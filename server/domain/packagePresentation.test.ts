@@ -88,7 +88,21 @@ test("工作台布局：接受 workspace 文案，拒绝重复表单与非法 la
   assert.throws(() => validatePresentation({ workspace: "big" }), /workspace（需要对象）/);
 });
 
-test("未声明 layout 的旧包保持 page 骨架：不会因为新增字段而变成工作台", () => {
+test("多轮工作区契约：显式透传字段组和结果映射，拒绝坏结果契约；旧包仍无 multiTurn", () => {
+  const multiTurn = {
+    stateKey: "episode-state",
+    identityFields: ["series", "episode_no"],
+    createFields: ["series", "episode_no", "series_bible", "ratio", "mp"],
+    segmentFields: ["segment", "shots", "brief"],
+    results: { keyField: "segment", statusField: "status", runIdField: "sceneRunId", outputsField: "outputs" },
+  };
+  const parsed = validatePresentation({ layout: "workspace", workspace: { multiTurn } });
+  assert.deepEqual(parsed?.workspace?.multiTurn, multiTurn);
+  assert.throws(() => validatePresentation({ workspace: { multiTurn: { ...multiTurn, results: { keyField: "segment" } } } }), /workspace\.multiTurn\.results\./);
+  assert.equal(validatePresentation({ hero: { headline: "legacy" } })?.workspace?.multiTurn, undefined);
+});
+
+ test("未声明 layout 的旧包保持 page 骨架：不会因为新增字段而变成工作台", () => {
   const presentation = validatePresentation({ hero: { headline: "旧包" }, page: [{ type: "form" }] });
   assert.equal(presentation?.layout, undefined);
   assert.equal(presentation?.page?.length, 1);

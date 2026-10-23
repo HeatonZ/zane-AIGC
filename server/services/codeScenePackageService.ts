@@ -269,6 +269,15 @@ interface LoadedPackage {
   loadedAt: string;
 }
 
+function validPackageFieldValue(field: { type: string; options?: string[]; maximum?: number; minimum?: number }, value: unknown): boolean {
+  if (field.type === "text" || field.type === "textarea") return typeof value === "string" && (!field.maximum || value.length <= field.maximum);
+  if (field.type === "number") return typeof value === "number" && Number.isFinite(value) && (field.minimum === undefined || value >= field.minimum) && (field.maximum === undefined || value <= field.maximum);
+  if (field.type === "select") return typeof value === "string" && (!field.options || field.options.includes(value));
+  if (field.type === "json") return value !== undefined;
+  if (field.type === "image_list" || field.type === "audio_list") return Array.isArray(value) && (!field.maximum || value.length <= field.maximum);
+  return false;
+}
+
 const OPERATOR_IDENTITY = {
   ownerUserId: "@operator",
   submitter: { userId: "@operator", username: "operator", displayName: "运维管理员" },
@@ -1108,7 +1117,7 @@ export class CodeScenePackageService {
     const body = asRecord(raw) ?? {};
     const project = await this.projectDirectory();
     if (!project) throw new HttpError(409, "请先配置项目目录", "PROJECT_NOT_CONFIGURED");
-    const inputs = this.resolveUserInputs(project, packageId, loaded.manifest, asRecord(body.inputValues) ?? {});
+    const inputs = this.resolveUserInputs(project, packageId, loaded.manifest, { ...asRecord(body.inputValues), ...(typeof body.action === "string" ? { action: body.action } : {}) });
     const requestedId = typeof body.packageRunId === "string" && body.packageRunId ? body.packageRunId : undefined;
     if (requestedId && !/^[a-f0-9-]{36}$/i.test(requestedId)) throw new HttpError(400, "包运行ID无效", "INVALID_PACKAGE_RUN_ID");
 
@@ -1119,6 +1128,7 @@ export class CodeScenePackageService {
       // 发起人身份必须显式传下去：子运行与产出的归属靠它，缺了就会落到 @operator 上。
       void this.executeRun(packageId, loaded, reserved.packageRunId, {
         inputs,
+        ...(typeof body.action === "string" ? { action: body.action } : {}),
         ...(typeof body.runTitle === "string" && body.runTitle.trim() ? { title: body.runTitle.trim().slice(0, 120) } : {}),
       }, this.ownerOf({ identity: current }));
     }
@@ -1131,6 +1141,8 @@ export class CodeScenePackageService {
    */
   private resolveUserInputs(project: string, packageId: string, manifest: DeclaredScenePackageManifest, supplied: Record<string, unknown>): Record<string, JsonValue> {
     const declared = this.effectiveInputs(project, packageId, manifest);
+    const presentation = this.effectivePresentation(project, packageId, manifest);
+    const multiTurn = presentation?.workspace?.multiTurn;
     const fields = declared.map((field) => normalizeInputField(field)).filter((field): field is NonNullable<typeof field> => Boolean(field));
     const values: Record<string, JsonValue> = {};
     for (const field of fields) {
@@ -1139,9 +1151,13 @@ export class CodeScenePackageService {
       else if (field.defaultValue !== undefined) values[field.key] = field.defaultValue;
     }
     for (const field of fields) {
+      if (multiTurn && supplied.action === "run_segment" && multiTurn.createFields.includes(field.key)) continue;
+      if (multiTurn && supplied.action === "create_episode" && multiTurn.segmentFields.includes(field.key)) continue;
       const issue = workflowInputIssue(field, values[field.key]);
       if (issue) throw new HttpError(400, issue.message, issue.code, { inputKey: field.key, expectedType: field.type, nextAction: "correct_input_values" });
     }
+    if (multiTurn && supplied.action === "run_segment") values.action = "run_segment";
+    if (multiTurn && supplied.action === "create_episode") values.action = "create_episode";
     return values;
   }
 
@@ -1345,6 +1361,45 @@ export class CodeScenePackageService {
    * - **体积上限**：超 `MAX_STORE_VALUE_BYTES` 报 400 而不是截断——被截断的 JSON 在页面上
    *   会显示成半截数据，比不显示更误导。
    */
+  async mutateMultiTurnState(identity: Identity, packageId: string, raw: unknown) {
+    const loaded = this.requireRunnable(packageId);
+    const workspace = asRecord(loaded.manifest.presentation?.workspace);
+    const contract = asRecord(workspace?.multiTurn) as { stateKey: string; identityFields: string[]; createFields: string[]; segmentFields: string[]; results?: { keyField: string; statusField: string; runIdField: string; outputsField: string } } | undefined;
+    if (!contract) throw new HttpError(404, "服务未声明多轮工作区", "PACKAGE_MULTITURN_NOT_DECLARED");
+    if (!this.deps.access) throw new HttpError(503, "场景包授权服务未启用", "PACKAGES_DISABLED");
+    this.deps.access.authorizePackage(identity, packageId);
+    const body = asRecord(raw) ?? {};
+    if (body.operation !== "create_episode") throw new HttpError(400, "仅允许 create_episode 操作", "INVALID_MULTITURN_OPERATION");
+    if (body.key !== undefined && body.key !== contract.stateKey) throw new HttpError(400, "状态键与声明不符", "INVALID_PACKAGE_STORE_KEY");
+    if (body.value !== undefined) throw new HttpError(400, "不接受 value；请直接提交声明字段", "INVALID_MULTITURN_FIELDS");
+    const fields = [...new Set([...contract.createFields, ...contract.identityFields])];
+    const rawInputs = asRecord(body.inputs);
+    if (!rawInputs || Object.keys(body).some(field => !["operation", "key", "revision", "inputs"].includes(field)) || Object.keys(rawInputs).some(field => !fields.includes(field))) throw new HttpError(400, "建集字段与声明不符", "INVALID_MULTITURN_FIELDS");
+    const input = Object.fromEntries(fields.filter(field => rawInputs[field] !== undefined).map(field => [field, rawInputs[field]]));
+    if (fields.some(field => !(field in input))) throw new HttpError(400, "建集字段与声明不符", "INVALID_MULTITURN_FIELDS");
+    const definitions = new Map(loaded.manifest.inputs.map(field => [String(field.key), field]));
+    for (const field of contract.identityFields) if (typeof input[field] !== "string" || !(input[field] as string).trim()) throw new HttpError(400, `字段 ${field} 不能为空`, "INVALID_MULTITURN_FIELDS");
+    for (const [field, value] of Object.entries(input)) {
+      const definition = definitions.get(field) as { type: string; options?: string[]; maximum?: number; minimum?: number } | undefined;
+      if (!definition || !validPackageFieldValue(definition, value)) throw new HttpError(400, `字段 ${field} 类型或取值无效`, "INVALID_MULTITURN_FIELDS");
+    }
+    const identityFields = Object.fromEntries(contract.identityFields.map(field => [field, input[field]]));
+    const episodeKey = `${String(identityFields.series).trim()} #${String(identityFields.episode_no).trim()}`;
+    const current = await this.readStoreDocument(identity, packageId, contract.stateKey);
+    const expected = body.revision;
+    if (!Number.isSafeInteger(expected) || expected !== (current?.revision ?? 0)) throw new HttpError(409, "工程状态已更新，请重新读取", "PACKAGE_STORE_CONFLICT", { currentRevision: current?.revision ?? 0 });
+    const episodes = asRecord(current?.value)?.episodes;
+    const record = asRecord(episodes)?.[episodeKey];
+    if (record) throw new HttpError(409, "该集已存在，请重新读取后选择", "PACKAGE_EPISODE_EXISTS");
+    return this.startForUser(identity, packageId, { action: "create_episode", inputValues: { ...input, action: "create_episode" } });
+  }
+
+  private async readStoreDocument(_identity: Identity, packageId: string, key: string) {
+    const project = await this.projectDirectory();
+    const document = this.deps.store.getDocument<{ packageId: string; key: string; revision: number; value: JsonValue }>(project, PACKAGE_STORE_COLLECTION, storeDocumentId(packageId, key));
+    return document;
+  }
+
   async readState(identity: Identity, packageId: string, key?: string) {
     if (!this.deps.access) throw new HttpError(503, "场景包授权服务未启用", "PACKAGES_DISABLED");
     this.deps.access.authorizePackage(identity, packageId);

@@ -131,6 +131,11 @@ export class PackageCatalogueService {
    * 配置型包没有这条账，但这里**不能直接 404**：那会变成「存在但无权限」与「不存在」不可区分的探测口。
    * 所以先走配置型的 `getAvailable`（内含授权与存在性检查），确有权限且确实存在时，才报「没有可显示的工程状态」。
    */
+  async createMultiTurnState(identity: Identity, packageId: string, raw: unknown) {
+    if (!this.isCodePackage(packageId)) throw new HttpError(404, "服务未声明多轮工作区", "PACKAGE_MULTITURN_NOT_DECLARED");
+    return { ...(await this.code!.mutateMultiTurnState(identity, packageId, raw)), source: "code" as const };
+  }
+
   async state(identity: Identity, packageId: string, key?: string) {
     if (this.isCodePackage(packageId)) return { ...(await this.code!.readState(identity, packageId, key)), source: "code" as const };
     await this.config.getAvailable(identity, packageId);

@@ -3,9 +3,33 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MultiTurnServiceFields } from "./MultiTurnServiceFields";
 import { ServicePage, ServiceActionBar } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { validatePresentation } from "../../server/domain/packageContracts.js";
+
+test("多轮服务真实工作区组件按状态只渲染当前阶段字段，并显示多集多段", () => {
+  const create = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
+    episodes: {}, selectedEpisode: "", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onSelect: () => {}, onSubmit: () => {},
+  }));
+  assert.match(create, /创建剧集/);
+  assert.match(create, /SERIES_FIELD SERIES_BIBLE ASSET_FIELDS/);
+  assert.doesNotMatch(create, /SEGMENT_FIELD|选择剧集/);
+
+  const workspace = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
+    episodes: {
+      "剧A #1": { series: "剧A", episode_no: "1", segments: { s01: { status: "completed" }, s02: { status: "failed" } } },
+      "剧A #2": { series: "剧A", episode_no: "2", segments: { s01: { status: "running" } } },
+    }, selectedEpisode: "剧A #1", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onSelect: () => {}, onSubmit: () => {},
+  }));
+  assert.match(workspace, /SEGMENT_FIELD/);
+  assert.doesNotMatch(workspace, /SERIES_FIELD|SERIES_BIBLE|ASSET_FIELDS/);
+  assert.match(workspace, /剧A #1/); assert.match(workspace, /剧A #2/);
+  assert.match(workspace, /s01 completed/); assert.match(workspace, /s02 failed/); assert.match(workspace, /s01 running/);
+  assert.match(workspace, /生成分段/);
+});
 
 /**
  * 每个服务包可以有自己的页面，但页面只能由基础组件拼出来。

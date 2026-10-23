@@ -405,3 +405,34 @@ test("包工程状态只读接口：本人可读原样账，未授权 403，无�
   assert.ok([404, 405].includes(writeAttempt.status), "状态接口不得接受写入：" + writeAttempt.status);
   assert.deepEqual((await h.api("/api/v1/self/packages/stated/state", owner.token)).data.value, { activeEpisodeLabel: "我家猫有点大 #1", segments: ["s01", "s02"], bibleReady: true });
 });
+
+test("多轮建集经正式包运行入口落到账本；packageRunId 可查且重复/旧 revision 不覆盖", async (t) => {
+  const h = await harness(t);
+  const owner = await h.createUser("episodeowner");
+  await writePackage(h.settings.projectDirectory, "drama_episode", {
+    title: "短剧", version: "1.0.0", executor: { sceneId: "demo", versionId: "version-a" },
+    inputs: [ { key: "series", type: "text", required: true }, { key: "episode_no", type: "text", required: true }, { key: "series_bible", type: "textarea", required: true }, { key: "ratio", type: "text", required: true }, { key: "mp", type: "number", required: true }, { key: "segment", type: "text", required: true }, { key: "shots", type: "json", required: true } ],
+    presentation: { layout: "workspace", workspace: { multiTurn: { stateKey: "episode-state", identityFields: ["series", "episode_no"], createFields: ["series", "episode_no", "series_bible", "ratio", "mp"], segmentFields: ["segment", "shots"] } } },
+  }, `export default function create(framework) { return { async run({ inputs, action }) {
+    if (action !== "create_episode") throw new Error("unexpected action");
+    const current = await framework.store.get("episode-state"); const value = current?.value ?? { episodes: {} };
+    const key = inputs.series + " #" + inputs.episode_no; value.episodes[key] = { ...inputs, key, segments: {} };
+    await framework.store.set("episode-state", value, { expectedRevision: current?.revision ?? 0 }); return { episodeKey: key };
+  } }; }`);
+  await h.code.loadAll();
+  await h.access.setPackages({ userId: owner.user.id, revision: h.access.get(owner.user.id)!.revision, packageIds: ["drama_episode"] }, new Set(["drama_episode"]));
+  const create = async (body: unknown) => h.api("/api/v1/self/packages/drama_episode/state", owner.token, body);
+  const payload = (revision: number, series = "测试剧", episode_no = "01") => ({ operation: "create_episode", key: "episode-state", revision, inputs: { series, episode_no, series_bible: "夜景", ratio: "9:16", mp: 1080 } });
+  const response = await create(payload(0));
+  assert.equal(response.response.status, 201, JSON.stringify(response.data));
+  const packageRunId = response.data.packageRun.packageRunId as string; assert.ok(packageRunId);
+  await until(() => h.store.getDocument<{ status: string }>(h.settings.projectDirectory, "codeScenePackageRuns", packageRunId)?.status === "completed");
+  const state = await h.api("/api/v1/self/packages/drama_episode/state?key=episode-state", owner.token);
+  assert.equal(state.response.status, 200); assert.equal(state.data.value.episodes["测试剧 #01"].ratio, "9:16"); assert.equal(state.data.value.episodes["测试剧 #01"].mp, 1080);
+  const record = await h.api("/api/v1/self/package-runs/" + packageRunId, owner.token);
+  assert.equal(record.data.status, "completed");
+  const storedRun = h.store.getDocument<{ runIds: string[] }>(h.settings.projectDirectory, "codeScenePackageRuns", packageRunId)!;
+  assert.deepEqual(storedRun.runIds, [], "建集不运行场景、不触发场景额外计费");
+  const duplicate = await create(payload(state.data.revision)); assert.equal(duplicate.response.status, 409); assert.equal(duplicate.data.code, "PACKAGE_EPISODE_EXISTS");
+  const stale = await create(payload(0, "另剧", "02")); assert.equal(stale.response.status, 409); assert.equal(stale.data.code, "PACKAGE_STORE_CONFLICT");
+});

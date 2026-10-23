@@ -15,6 +15,7 @@ import { reusableInputs } from "../lib/packageRunInputs";
 import CopyableId from "../components/CopyableId";
 import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/ServiceJsonField";
 import { stateSummaryNode } from "../components/ServiceStateSummary";
+import { MultiTurnServiceFields } from "../components/MultiTurnServiceFields";
 import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceCard, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, useScrolled, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
@@ -91,7 +92,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [packages, setPackages] = useState<ServicePackage[]>([]);
   const [activePackage, setActivePackage] = useState<ActivePackage>();
   /** 包的只读工程账（「这一集已出了哪几段」这类）——包自己写的，宿主原样投影。 */
-  const [packageState, setPackageState] = useState<{ key: string; value: unknown } | null>(null);
+  const [packageState, setPackageState] = useState<{ key: string; value: unknown; revision: number } | null>(null);
+  const [selectedEpisode, setSelectedEpisode] = useState("");
   const [packageValues, setPackageValues] = useState<Record<string, unknown>>({});
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
   const [packageRuns, setPackageRuns] = useState<ServiceRunSummary[]>([]);
@@ -146,10 +148,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     // 工程账：读不到就当没有（新包/没出过片），不阻断打开服务。
     // 包声明了 stateKey 就按它取那条账；不传 key 服务端会回落「最近更新的一条」，可能与包声明的不一致。
     setPackageState(null);
-    const stateKey = detail.presentation?.workspace?.stateSummary?.stateKey;
-    void api<{ key: string; value: unknown }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
-      .then(state => setPackageState({ key: state.key, value: state.value }))
-      .catch(() => setPackageState(null));
+    const detailPackageId = detail.packageId;
+    const stateKey = detail.presentation?.workspace?.multiTurn?.stateKey ?? detail.presentation?.workspace?.stateSummary?.stateKey;
+    setSelectedEpisode("");
+    void api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
+      .then(state => { if (activePackage?.packageId === detailPackageId) setPackageState({ key: state.key, value: state.value, revision: state.revision }); })
+      .catch(() => { if (activePackage?.packageId === detailPackageId) setPackageState(null); });
     if (carried) setNotice(carried.notice.notice);
     else setPrefill(undefined);
     // 预检只读、不计费：打开服务就先算一次上限价，用户填表时能看到「这次要花多少」。
@@ -202,6 +206,54 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       setNotice(reusable.notice);
     } catch (e) { setError((e as Error).message); } finally { setReuseBusy(""); }
   }
+  async function createMultiTurnEpisode() {
+    if (!activePackage) return;
+    const multiTurn = activePackage.presentation?.workspace?.multiTurn;
+    if (!multiTurn) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const inputs = Object.fromEntries([...new Set([...multiTurn.identityFields, ...multiTurn.createFields])]
+        .map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
+      const accepted = await api<{ packageRun: { packageRunId: string; status: string } }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state`, jsonBody({ operation: "create_episode", key: multiTurn.stateKey, revision: packageState?.revision ?? 0, inputs }));
+      const episodeKey = `${String(inputs.series).trim()} #${String(inputs.episode_no).trim()}`;
+      setNotice("剧集创建任务已受理；正在等待档案写入工程账。");
+      let createdState: { key: string; value: unknown; revision: number } | undefined;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        try {
+          const state = await api<{ key: string; value: unknown; revision: number }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
+          const episodes = state.value && typeof state.value === "object" ? (state.value as { episodes?: Record<string, unknown> }).episodes : undefined;
+          if (episodes?.[episodeKey]) { createdState = state; break; }
+          const run = await api<{ packageRun: { status: string; error?: string } }>(`/api/v1/self/package-runs/${encodeURIComponent(accepted.packageRun.packageRunId)}`);
+          if (["failed", "cancelled"].includes(run.packageRun.status)) throw new Error(run.packageRun.error ?? "剧集创建运行失败；可查看该运行日志后重试。");
+        } catch (error) {
+          if ((error as Error).message.includes("创建运行失败")) throw error;
+        }
+      }
+      if (!createdState) throw new Error(`剧集创建运行 ${accepted.packageRun.packageRunId} 已受理但档案尚未回账；请按此 runId 查询，不要重复提交。`);
+      setPackageState(createdState);
+      setSelectedEpisode(episodeKey);
+      setPackageValues({ ...activePackage.inputDefaults });
+      setNotice("剧集档案已保存。现在可以选择本集，逐段提交。");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  function multiTurnEpisodes() {
+    const value = packageState?.value;
+    return value && typeof value === "object" ? ((value as { episodes?: Record<string, unknown> }).episodes ?? {}) : {};
+  }
+  function primaryPackageAction() {
+    const multiTurn = activePackage?.presentation?.workspace?.multiTurn;
+    if (!multiTurn) { void submitPackage(); return; }
+    if (Object.keys(multiTurnEpisodes()).length === 0) { void createMultiTurnEpisode(); return; }
+    if (selectedEpisode && multiTurnEpisodes()[selectedEpisode]) void submitPackage();
+    else setError("请先选择一集，再填写并生成分段。");
+  }
+  function primaryPackageLabel() {
+    const multiTurn = activePackage?.presentation?.workspace?.multiTurn;
+    if (!multiTurn) return undefined;
+    return Object.keys(multiTurnEpisodes()).length === 0 ? "创建剧集" : "生成分段";
+  }
   async function loadPackageRuns() {
     const data = await api<{ items: ServiceRunSummary[] }>("/api/v1/self/package-runs");
     setPackageRuns(data.items);
@@ -209,6 +261,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   }
   async function submitPackage() {
     if (!activePackage) return;
+    const multiTurn = activePackage.presentation?.workspace?.multiTurn;
     const inWorkspace = activePackage.presentation?.layout === "workspace";
     setBusy(true); setError(""); setNotice("");
     // 提交与「提交后的刷新」必须分开：刷新失败不等于提交失败。
@@ -216,13 +269,35 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     // 用户以为没提交上又点一次，服务端两次都受理，积分就被扣了两份。
     let accepted = false;
     try {
-      const prepared = await api<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody({ versionId: activePackage.versionId, inputValues: packageValues }));
+      const episode = multiTurn && packageState?.value && typeof packageState.value === "object" ? ((packageState.value as { episodes?: Record<string, { series?: string; episode_no?: string | number }> }).episodes?.[selectedEpisode]) : undefined;
+      const runInputs = multiTurn ? { ...Object.fromEntries(multiTurn.identityFields.map(key => [key, episode?.[key as "series" | "episode_no"]]).filter(([, value]) => value !== undefined)), action: "run_segment", ...packageValues } : packageValues;
+      const runPlan = { versionId: activePackage.versionId, inputValues: runInputs };
+      const prepared = await api<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody(runPlan));
       if (prepared.credits) setCredits(prepared.credits);
       const total = prepared.costPlan?.total ?? 0;
       if (!(await confirm({ message: total > 0 ? "本次最多消耗 " + formatPoints(total) + " 积分，跑完按成功项结算并退还差额。确认提交？" : "确认提交这个服务？", confirmLabel: "确认提交" }))) return;
-      const result = await api<{ packageRun: ServiceRunDetail }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/runs", jsonBody({ versionId: activePackage.versionId, inputValues: packageValues, packageRunId: crypto.randomUUID() }));
+      const result = await api<{ packageRun: ServiceRunDetail }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/runs", jsonBody({ ...runPlan, packageRunId: crypto.randomUUID() }));
       setPackageRun(result.packageRun);
       accepted = true;
+      if (multiTurn) {
+        const keyField = multiTurn.results?.keyField ?? "segment";
+        const segmentKey = String(runInputs[keyField] ?? "").trim();
+        if (!segmentKey) throw new Error("运行已提交，但缺少段号；请到作品记录核对本次运行。");
+        setNotice(`第 ${segmentKey} 段已提交；状态与产物正在同步回工程账。`);
+      let packageStateUnavailable = false;
+      const stateRefreshStartedAt = Date.now();
+      const refresh = async () => {
+        if (!packageStateUnavailable) {
+          try {
+            const state = await api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
+            setPackageState({ key: state.key, value: state.value, revision: state.revision });
+          } catch { packageStateUnavailable = true; }
+        }
+        if (Date.now() - stateRefreshStartedAt > 20 * 60 * 1000) return;
+        setTimeout(() => void refresh(), 2000);
+      };
+      void refresh();
+      }
       if (inWorkspace) {
         // 工作台：留在当前页，结果在右侧原地出现；输入不清空，方便改一句再生成。
         setStartedAt(new Date().toISOString());
@@ -486,7 +561,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               summary={activePackage.summary}
               cost={estimatedCost}
               busy={busy}
-              onSubmit={() => void submitPackage()}
+              onSubmit={primaryPackageAction}
               onBack={() => { setActivePackage(undefined); setPageAction(undefined); }}
               form={serviceFields()}
               result={workspaceResult()}
@@ -519,8 +594,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                   cost={estimatedCost}
                   available={credits?.available}
                   busy={busy}
-                  cta={activePackage.presentation?.resultLabels?.cta}
-                  onSubmit={() => void submitPackage()}
+                  cta={primaryPackageLabel() ?? activePackage.presentation?.resultLabels?.cta}
+                  onSubmit={primaryPackageAction}
                 />
               </form>}
             />
@@ -758,6 +833,36 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 表单字段：两种布局共用同一份渲染，避免工作台与营销页各写一套。 */
   function serviceFields() {
     if (!activePackage) return null;
+    const multiTurn = activePackage.presentation?.workspace?.multiTurn;
+    if (multiTurn) {
+      const declared = new Set(multiTurn.createFields);
+      const creating = (Array.isArray(packageState?.value) ? packageState.value : (packageState?.value && typeof packageState.value === "object" ? (packageState.value as { episodes?: unknown }).episodes : undefined)) as Record<string, unknown> | undefined;
+      const episodes = creating && typeof creating === "object" ? creating : {};
+      const selected = selectedEpisode && episodes[selectedEpisode] ? selectedEpisode : "";
+      const segmentSet = new Set(multiTurn.segmentFields);
+      const submitCreate = async () => createMultiTurnEpisode();
+      const selectEpisode = (key: string) => {
+        setSelectedEpisode(key);
+        const episode = episodes[key] as Record<string, unknown> | undefined;
+        if (episode) setPackageValues(current => ({ ...current, ...Object.fromEntries(multiTurn.segmentFields.map(field => [field, activePackage.inputDefaults[field]]).filter(([, value]) => value !== undefined)), segment: "", shots: [], brief: "", continuity_note: "", target_seconds: activePackage.inputDefaults.target_seconds ?? "" }));
+      };
+      return <MultiTurnServiceFields
+        episodes={episodes as Record<string, { segments?: Record<string, { status?: string }>; [key: string]: unknown }>}
+        selectedEpisode={selected}
+        createFields={<>{activePackage.fields.filter(field => declared.has(field.key) && !field.hidden).map(field => renderMultiTurnField(field))}</>}
+        segmentFields={<>
+          {activePackage.fields.filter(field => segmentSet.has(field.key) && !field.hidden).map(field => renderMultiTurnField(field))}
+          {(() => {
+            const episode = episodes[selected] as { series_bible?: string; bible?: string; character_assets?: unknown; scene_assets?: unknown; prop_assets?: unknown; voice_reference_audio?: unknown; ratio?: string; mp?: number };
+            const inherited = ["series_bible", "bible", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio", "ratio", "mp"]
+              .map(key => episode?.[key as keyof typeof episode]).filter(value => value !== undefined && value !== null && value !== "");
+            return inherited.length ? <div className="zclient-muted">本段自动继承集级设定、资产与画幅/像素；无需重复填写。</div> : null;
+          })()}
+        </>}
+        busy={busy} cost={estimatedCost} available={credits?.available}
+        onCreate={() => void submitCreate()} onSelect={selectEpisode} onSubmit={() => void submitPackage()}
+      />;
+    }
     return <>
       <ServiceQuickStarts
         presentation={activePackage.presentation}
@@ -771,7 +876,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
           void refreshEstimate(next);
         }}
       />
-      {activePackage.fields.filter(field => !field.hidden).map(field => <label className="zclient-field" key={field.key}>
+      {activePackage.fields.filter(field => !field.hidden).map(field => renderMultiTurnField(field))}
+    </>;
+  }
+
+  function renderMultiTurnField(field: ActivePackage["fields"][number]) {
+      return <label className="zclient-field" key={field.key}>
         <span className="zclient-field-label">{field.label}{field.required ? <em>必填</em> : null}</span>
         {/image|video|audio/.test(field.type) ? <UserMediaInput
           label={field.label}
@@ -810,8 +920,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                   onChange={value => updatePackageValue(field.key, value)}
                 />
               : <input className="zclient-input" type="text" placeholder={String((field as { placeholder?: string }).placeholder ?? "")} value={typeof packageValues[field.key] === "string" ? packageValues[field.key] as string : packageValues[field.key] === undefined ? "" : String(packageValues[field.key])} onChange={event => updatePackageValue(field.key, event.target.value)} />}
-      </label>)}
-    </>;
+      </label>;
   }
 }
 

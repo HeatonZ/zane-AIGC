@@ -89,6 +89,7 @@ export interface PackagePresentation {
      * stateKey 选定包里的哪条工程账，省略时取该包最近更新的那条。
      */
     stateSummary?: { title?: string; format?: "list" | "text"; stateKey?: string };
+    multiTurn?: { stateKey: string; identityFields: string[]; createFields: string[]; segmentFields: string[]; results?: { keyField: string; statusField: string; runIdField: string; outputsField: string } };
   };
   /** 页面区块（有序）。省略时由 hero/highlights 自动合成默认页，旧包无需改配置。 */
   page?: PackagePageBlock[];
@@ -174,6 +175,25 @@ export function validatePresentation(raw: unknown): PackagePresentation | undefi
     ...(stateSummaryRaw.format === "list" || stateSummaryRaw.format === "text" ? { format: stateSummaryRaw.format as "list" | "text" } : {}),
     ...(text(stateSummaryRaw.stateKey, 200, "workspace.stateSummary.stateKey") ? { stateKey: text(stateSummaryRaw.stateKey, 200, "workspace.stateSummary.stateKey")! } : {}),
   } : undefined;
+  const multiTurnRaw = asRecord(workspaceRaw?.multiTurn);
+  if (workspaceRaw?.multiTurn !== undefined && !multiTurnRaw) invalid("workspace.multiTurn（需要对象）");
+  if (multiTurnRaw?.results !== undefined && !asRecord(multiTurnRaw.results)) invalid("workspace.multiTurn.results（需要对象）");
+  const stringList = (field: unknown, max: number, label: string, min = 0) => {
+    if (!Array.isArray(field) || field.length < min || field.length > max || field.some(item => typeof item !== "string" || item.length < 1 || item.length > 200)) invalid(label);
+    return field as string[];
+  };
+  const multiTurn = multiTurnRaw ? {
+    stateKey: text(multiTurnRaw.stateKey, 200, "workspace.multiTurn.stateKey") ?? invalid("workspace.multiTurn.stateKey"),
+    identityFields: stringList(multiTurnRaw.identityFields, 8, "workspace.multiTurn.identityFields", 1),
+    createFields: stringList(multiTurnRaw.createFields, 40, "workspace.multiTurn.createFields"),
+    segmentFields: stringList(multiTurnRaw.segmentFields, 40, "workspace.multiTurn.segmentFields"),
+    ...(asRecord(multiTurnRaw.results) ? { results: {
+      keyField: text(asRecord(multiTurnRaw.results)!.keyField, 200, "workspace.multiTurn.results.keyField") ?? invalid("workspace.multiTurn.results.keyField"),
+      statusField: text(asRecord(multiTurnRaw.results)!.statusField, 200, "workspace.multiTurn.results.statusField") ?? invalid("workspace.multiTurn.results.statusField"),
+      runIdField: text(asRecord(multiTurnRaw.results)!.runIdField, 200, "workspace.multiTurn.results.runIdField") ?? invalid("workspace.multiTurn.results.runIdField"),
+      outputsField: text(asRecord(multiTurnRaw.results)!.outputsField, 200, "workspace.multiTurn.results.outputsField") ?? invalid("workspace.multiTurn.results.outputsField"),
+    } } : {}),
+  } : undefined;
   const workspace = workspaceRaw ? {
     ...(text(workspaceRaw.title, 80, "workspace.title") ? { title: text(workspaceRaw.title, 80, "workspace.title")! } : {}),
     ...(text(workspaceRaw.subtitle, 300, "workspace.subtitle") ? { subtitle: text(workspaceRaw.subtitle, 300, "workspace.subtitle")! } : {}),
@@ -181,6 +201,7 @@ export function validatePresentation(raw: unknown): PackagePresentation | undefi
     ...(text(workspaceRaw.emptyHint, 200, "workspace.emptyHint") ? { emptyHint: text(workspaceRaw.emptyHint, 200, "workspace.emptyHint")! } : {}),
     ...(typeof workspaceRaw.history === "boolean" ? { history: workspaceRaw.history } : {}),
     ...(stateSummary && Object.keys(stateSummary).length ? { stateSummary } : {}),
+    ...(multiTurn ? { multiTurn } : {}),
   } : undefined;
   // 工作台布局自带表单与结果区，再配 page 会出现两套表单，直接拒绝而不是静默忽略。
   if (layout === "workspace" && page?.some(block => block.type === "form" || block.type === "results")) {

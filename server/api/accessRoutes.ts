@@ -161,6 +161,10 @@ export function createAccessRouter(access: AccessService, portal: UserPortalServ
   });
   // 只读工程状态：包在 run() 里用 framework.store.set 写的账，这里原样投影给页面。
   // 只有 GET，没有对应的写路由——写入入口只有包自己的运行期。
+  router.post("/api/v1/self/packages/:packageId/state", async (req,res) => {
+    if (!packages) throw new HttpError(503, "场景包服务未启用", "PACKAGES_DISABLED");
+    res.status(201).json(await packages.createMultiTurnState(identity(res), String(req.params.packageId), req.body));
+  });
   router.get("/api/v1/self/packages/:packageId/state", async (req,res) => {
     if (!packages) throw new HttpError(503, "场景包服务未启用", "PACKAGES_DISABLED");
     const input = parsed(ownPackageStateQuery, { packageId: req.params.packageId, ...(req.query.key === undefined ? {} : { key: req.query.key }) });
