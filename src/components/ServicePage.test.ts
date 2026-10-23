@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MultiTurnServiceFields } from "./MultiTurnServiceFields";
@@ -29,6 +30,15 @@ test("多轮服务真实工作区组件按状态只渲染当前阶段字段，�
   assert.match(workspace, /剧A #1/); assert.match(workspace, /剧A #2/);
   assert.match(workspace, /s01 completed/); assert.match(workspace, /s02 failed/); assert.match(workspace, /s01 running/);
   assert.match(workspace, /生成分段/);
+});
+
+test("建集和分段都经 packageRun 路径受理；建集不再假装同步写入", async () => {
+  const portalPath = fileURLToPath(new URL("../features/UserPortal.tsx", import.meta.url));
+  const portal = await readFile(portalPath, "utf8");
+  assert.match(portal, /packageRun: \{ packageRunId: string; status: string \}/);
+  assert.match(portal, /已受理但档案尚未回账/);
+  assert.match(portal, /action: "run_segment"/);
+  assert.match(portal, /accepted \? "已提交成功，列表刷新失败/);
 });
 
 /**
