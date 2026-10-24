@@ -62,13 +62,36 @@ const h3Prompt = (character, voice, prop) => [
 const prompts = [h3Prompt(2, 2, true), h3Prompt(1, 1, false)];
 
 
+// V3 动态组合只展开「被选中项」的子输入。兜底必须带 options（每项 key + inputs.required），
+// 否则 comfyDynamicComboSchemas 展开为空，resolution.aspect_ratio 之类的子项根本不存在。
+// 取值核对自 ComfyUI-Easy-Media nodes/basic.py（resolution）与 nodes/project.py（sampling_mode / enabled_tiling）。
+const RESIZE_METHODS = ["stretch", "resize", "pad", "pad (white)", "pad_edge", "pad_edge_pixel", "crop", "pillarbox_blur"];
+const resizeMethod = () => ["COMBO", { "default": "stretch", "multiselect": false, "options": RESIZE_METHODS }];
 // Faithful node schemas for the nodes the director workflow uses, so the smoke also runs without ComfyUI.
 const nodeSchemas = {
   "easy multiTrackEditor": {
     "required": {
       "resolution": [
         "COMFY_DYNAMICCOMBO_V3",
-        {}
+        {
+          "options": [
+            { "key": "width x height (auto)", "inputs": { "required": { "resize_method": resizeMethod() } } },
+            { "key": "width x height (shortest)", "inputs": { "required": { "resize_to_pixel": ["INT", { "default": 960, "min": 64, "max": 8096, "step": 8 }], "resize_method": resizeMethod() } } },
+            { "key": "width x height (longest)", "inputs": { "required": { "resize_to_pixel": ["INT", { "default": 960, "min": 64, "max": 8096, "step": 8 }], "resize_method": resizeMethod() } } },
+            { "key": "width x height (custom)", "inputs": { "required": { "width": ["INT", { "default": 544, "min": 32, "max": 8096, "step": 8 }], "height": ["INT", { "default": 960, "min": 32, "max": 8096, "step": 8 }], "resize_method": resizeMethod() } } },
+            {
+              "key": "width x height (megapixels)",
+              "inputs": {
+                "required": {
+                  "aspect_ratio": ["COMBO", { "default": "1:1 (Square)", "multiselect": false, "options": ["1:1 (Square)", "2:3 (Portrait Photo)", "3:2 (Photo)", "3:4 (Portrait Standard)", "4:3 (Standard)", "9:16 (Portrait Widescreen)", "16:9 (Widescreen)", "21:9 (Ultrawide)"] }],
+                  "megapixels": ["FLOAT", { "default": 1, "min": 0.1, "max": 16, "step": 0.1 }]
+                }
+              }
+            },
+            { "key": "480 x 832 (9:16)", "inputs": { "required": { "resize_method": resizeMethod() } } },
+            { "key": "1920 x 1080 (16:9)", "inputs": { "required": { "resize_method": resizeMethod() } } }
+          ]
+        }
       ],
       "format": [
         "COMBO",
@@ -205,7 +228,22 @@ const nodeSchemas = {
       ],
       "sampling_mode": [
         "COMFY_DYNAMICCOMBO_V3",
-        {}
+        {
+          "options": [
+            { "key": "single", "inputs": { "required": {} } },
+            { "key": "dual", "inputs": { "required": {} } },
+            {
+              "key": "selflift",
+              "inputs": {
+                "required": {
+                  "transition_ratio": ["FLOAT", { "default": 0.6, "min": 0.05, "max": 0.95, "step": 0.05 }],
+                  "lowres_scale": ["FLOAT", { "precision": 3, "default": 0.6, "min": 0.25, "max": 1, "step": 0.001, "round": 0.001 }]
+                }
+              }
+            },
+            { "key": "passthrough", "inputs": { "required": {} } }
+          ]
+        }
       ],
       "1st_pass_only": [
         "BOOLEAN",
@@ -229,7 +267,12 @@ const nodeSchemas = {
       ],
       "enabled_tiling": [
         "COMFY_DYNAMICCOMBO_V3",
-        {}
+        {
+          "options": [
+            { "key": "false", "inputs": { "required": {} } },
+            { "key": "true", "inputs": { "required": { "tile_count": ["INT", { "default": 2, "min": 2, "max": 8, "step": 1 }] } } }
+          ]
+        }
       ]
     }
   },
