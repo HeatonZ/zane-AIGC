@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ServiceJsonField, isObjectArrayField, type ServiceJsonFieldShape } from "./ServiceJsonField";
+import { ServiceJsonField, isObjectArrayField, serializeObjectArrayRows, type ServiceJsonFieldShape } from "./ServiceJsonField";
 import { ServiceWorkspace } from "./ServiceWorkspace";
 import { validatePresentation } from "../../server/domain/packageContracts.js";
 
@@ -37,6 +37,9 @@ test("声明 inputMode=object_array 且行字段非空时渲染行表单，不�
   assert.match(html, /context/);
 });
 
+test("对象数组值按旧 json 字段契约序列化为字符串", () => {
+  assert.equal(serializeObjectArrayRows([{ index: 1, prompt: "拆快递" }]), '[{"index":1,"prompt":"拆快递"}]');
+});
 test("未声明行表单的 json/textarea 字段保持原文本域，老包渲染不变", () => {
   for (const field of [
     { key: "payload", label: "原始 JSON", type: "json", required: false, hidden: false },

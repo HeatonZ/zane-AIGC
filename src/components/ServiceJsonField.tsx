@@ -32,6 +32,11 @@ export function isObjectArrayField(field: Pick<ServiceJsonFieldShape, "type" | "
   return field.type === "json" && field.inputMode === "object_array" && (field.itemFields?.length ?? 0) > 0;
 }
 
+/** 服务页 JSON 字段的旧取值契约：对象数组仍以 JSON 字符串进入 packageValues。 */
+export function serializeObjectArrayRows(rows: unknown[]): string {
+  return JSON.stringify(rows);
+}
+
 export function ServiceJsonField({ field, value, disabled = false, onChange }: {
   field: ServiceJsonFieldShape;
   value: unknown;
@@ -43,7 +48,8 @@ export function ServiceJsonField({ field, value, disabled = false, onChange }: {
       field={field as unknown as Parameters<typeof ObjectArrayInput>[0]["field"]}
       value={value}
       disabled={disabled}
-      onChange={rows => onChange(rows)}
+      // 服务页状态沿用旧 json 字段的字符串契约；提交时服务端再按 inputMode 校验数组。
+      onChange={rows => onChange(serializeObjectArrayRows(rows))}
     />;
   }
   return <textarea

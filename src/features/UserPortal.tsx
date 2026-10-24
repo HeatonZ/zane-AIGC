@@ -214,7 +214,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     try {
       const inputs = Object.fromEntries([...new Set([...multiTurn.identityFields, ...multiTurn.createFields])]
         .map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
-      const accepted = await api<{ packageRun: { packageRunId: string; status: string } }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state`, jsonBody({ operation: "create_episode", key: multiTurn.stateKey, revision: packageState?.revision ?? 0, inputs }));
+      const accepted = await api<{ packageRun: { packageRunId: string; status: string } }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/runs`, jsonBody({ action: "create_episode", inputValues: inputs, packageRunId: crypto.randomUUID() }));
       const episodeKey = `${String(inputs.series).trim()} #${String(inputs.episode_no).trim()}`;
       setNotice("剧集创建任务已受理；正在等待档案写入工程账。");
       let createdState: { key: string; value: unknown; revision: number } | undefined;

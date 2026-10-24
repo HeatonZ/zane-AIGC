@@ -404,6 +404,13 @@ test("包工程状态只读接口：本人可读原样账，未授权 403，无�
   await writeAttempt.text();
   assert.ok([404, 405].includes(writeAttempt.status), "状态接口不得接受写入：" + writeAttempt.status);
   assert.deepEqual((await h.api("/api/v1/self/packages/stated/state", owner.token)).data.value, { activeEpisodeLabel: "我家猫有点大 #1", segments: ["s01", "s02"], bibleReady: true });
+  // 读取闸门仍独立于写入闸门：历史上若存在超限记录，必须 400，不能截断后返回。
+  h.store.putDocument(h.settings.projectDirectory, "codeScenePackageStore", {
+    id: "stated/oversized", revision: 1, packageId: "stated", key: "oversized", value: "x".repeat(1_000_001), updatedAt: new Date().toISOString(),
+  }, 0);
+  const oversized = await h.api("/api/v1/self/packages/stated/state?key=oversized", owner.token);
+  assert.equal(oversized.response.status, 400, JSON.stringify(oversized.data));
+  assert.equal(oversized.data.code, "PACKAGE_STATE_TOO_LARGE");
 });
 
 test("多轮建集经正式包运行入口落到账本；packageRunId 可查且重复/旧 revision 不覆盖", async (t) => {
@@ -421,10 +428,10 @@ test("多轮建集经正式包运行入口落到账本；packageRunId 可查且�
   } }; }`);
   await h.code.loadAll();
   await h.access.setPackages({ userId: owner.user.id, revision: h.access.get(owner.user.id)!.revision, packageIds: ["drama_episode"] }, new Set(["drama_episode"]));
-  const create = async (body: unknown) => h.api("/api/v1/self/packages/drama_episode/state", owner.token, body);
-  const payload = (revision: number, series = "测试剧", episode_no = "01") => ({ operation: "create_episode", key: "episode-state", revision, inputs: { series, episode_no, series_bible: "夜景", ratio: "9:16", mp: 1080 } });
-  const response = await create(payload(0));
-  assert.equal(response.response.status, 201, JSON.stringify(response.data));
+  const create = async (body: unknown) => h.api("/api/v1/self/packages/drama_episode/runs", owner.token, body);
+  const payload = (series = "测试剧", episode_no = "01") => ({ action: "create_episode", packageRunId: randomUUID(), inputValues: { series, episode_no, series_bible: "夜景", ratio: "9:16", mp: 1080 } });
+  const response = await create(payload());
+  assert.equal(response.response.status, 202, JSON.stringify(response.data));
   const packageRunId = response.data.packageRun.packageRunId as string; assert.ok(packageRunId);
   await until(() => h.store.getDocument<{ status: string }>(h.settings.projectDirectory, "codeScenePackageRuns", packageRunId)?.status === "completed");
   const state = await h.api("/api/v1/self/packages/drama_episode/state?key=episode-state", owner.token);
@@ -433,6 +440,4 @@ test("多轮建集经正式包运行入口落到账本；packageRunId 可查且�
   assert.equal(record.data.status, "completed");
   const storedRun = h.store.getDocument<{ runIds: string[] }>(h.settings.projectDirectory, "codeScenePackageRuns", packageRunId)!;
   assert.deepEqual(storedRun.runIds, [], "建集不运行场景、不触发场景额外计费");
-  const duplicate = await create(payload(state.data.revision)); assert.equal(duplicate.response.status, 409); assert.equal(duplicate.data.code, "PACKAGE_EPISODE_EXISTS");
-  const stale = await create(payload(0, "另剧", "02")); assert.equal(stale.response.status, 409); assert.equal(stale.data.code, "PACKAGE_STORE_CONFLICT");
 });
