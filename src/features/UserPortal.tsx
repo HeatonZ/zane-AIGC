@@ -15,7 +15,7 @@ import { reusableInputs } from "../lib/packageRunInputs";
 import CopyableId from "../components/CopyableId";
 import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/ServiceJsonField";
 import { stateSummaryNode } from "../components/ServiceStateSummary";
-import { MultiTurnServiceFields } from "../components/MultiTurnServiceFields";
+import { MultiTurnServiceFields, segmentScopeValues } from "../components/MultiTurnServiceFields";
 import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceCard, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, useScrolled, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
@@ -94,6 +94,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 包的只读工程账（「这一集已出了哪几段」这类）——包自己写的，宿主原样投影。 */
   const [packageState, setPackageState] = useState<{ key: string; value: unknown; revision: number } | null>(null);
   const [selectedEpisode, setSelectedEpisode] = useState("");
+  /** 多轮（短剧）工作区里正在处理的分段：段级输入、提交与结果都以它为准。 */
+  const [selectedSegment, setSelectedSegment] = useState("");
+  const [selectedSegmentRunId, setSelectedSegmentRunId] = useState("");
+  /** 剧集工作区当前显示「新建剧集」表单，还是显示选中剧集的设定与分段。 */
+  const [episodeFormOpen, setEpisodeFormOpen] = useState(false);
   const [packageValues, setPackageValues] = useState<Record<string, unknown>>({});
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
   const [packageRuns, setPackageRuns] = useState<ServiceRunSummary[]>([]);
@@ -151,6 +156,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     const detailPackageId = detail.packageId;
     const stateKey = detail.presentation?.workspace?.multiTurn?.stateKey ?? detail.presentation?.workspace?.stateSummary?.stateKey;
     setSelectedEpisode("");
+    setSelectedSegment("");
+    setSelectedSegmentRunId("");
+    setEpisodeFormOpen(false);
     void api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
       .then(state => { if (activePackage?.packageId === detailPackageId) setPackageState({ key: state.key, value: state.value, revision: state.revision }); })
       .catch(() => { if (activePackage?.packageId === detailPackageId) setPackageState(null); });
@@ -233,6 +241,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       if (!createdState) throw new Error(`剧集创建运行 ${accepted.packageRun.packageRunId} 已受理但档案尚未回账；请按此 runId 查询，不要重复提交。`);
       setPackageState(createdState);
       setSelectedEpisode(episodeKey);
+      setSelectedSegment("");
+      setSelectedSegmentRunId("");
+      setEpisodeFormOpen(false);
       setPackageValues({ ...activePackage.inputDefaults });
       setNotice("剧集档案已保存。现在可以选择本集，逐段提交。");
     } catch (e) { setError((e as Error).message); }
@@ -245,19 +256,65 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   function primaryPackageAction() {
     const multiTurn = activePackage?.presentation?.workspace?.multiTurn;
     if (!multiTurn) { void submitPackage(); return; }
-    if (Object.keys(multiTurnEpisodes()).length === 0) { void createMultiTurnEpisode(); return; }
-    if (selectedEpisode && multiTurnEpisodes()[selectedEpisode]) void submitPackage();
-    else setError("请先选择一集，再填写并生成分段。");
+    if (episodeFormOpen || Object.keys(multiTurnEpisodes()).length === 0) { void createMultiTurnEpisode(); return; }
+    if (!selectedEpisode || !multiTurnEpisodes()[selectedEpisode]) { setError("请先选择一集，再填写并生成分段。"); return; }
+    if (!selectedSegment) { setError("请先在本集分段列表中选择一段，或点「新建分段」。"); return; }
+    void submitPackage();
   }
   function primaryPackageLabel() {
     const multiTurn = activePackage?.presentation?.workspace?.multiTurn;
     if (!multiTurn) return undefined;
-    return Object.keys(multiTurnEpisodes()).length === 0 ? "创建剧集" : "生成分段";
+    if (episodeFormOpen || Object.keys(multiTurnEpisodes()).length === 0) return "创建剧集";
+    return "生成分段";
   }
   async function loadPackageRuns() {
     const data = await api<{ items: ServiceRunSummary[] }>("/api/v1/self/package-runs");
     setPackageRuns(data.items);
     return data.items;
+  }
+  /** 分段键来自包的 results.keyField 声明（短剧包是 segment），缺省时回落 segment。 */
+  function multiTurnSegmentKey() {
+    return activePackage?.presentation?.workspace?.multiTurn?.results?.keyField ?? "segment";
+  }
+  /** 段级输入的默认值：只取本包声明的段级字段，避免把集级设定带进分段。 */
+  /** 只重算段级字段：集级设定留在原处，段级值不会跨集沿用。 */
+  function applySegmentScope(record?: Record<string, unknown>) {
+    if (!activePackage) return;
+    setPackageValues(current => ({ ...current, ...segmentScopeValues({
+      defaults: activePackage!.inputDefaults,
+      segmentFields: activePackage!.presentation?.workspace?.multiTurn?.segmentFields ?? [],
+      keyField: multiTurnSegmentKey(),
+      record,
+    }) }));
+  }
+  /**
+   * 切换剧集只换集：段级输入回到本包默认值，不沿用上一集的段号/画面/简述。
+   * 集级设定来自所选剧集档案，不从输入框继承。
+   */
+  function selectMultiTurnEpisode(key: string) {
+    setSelectedEpisode(key);
+    setSelectedSegment("");
+    setPackageRun(undefined);
+    setEpisodeFormOpen(false);
+    applySegmentScope();
+  }
+  /** 选中一段：段级输入按该段已有记录回填，缺的回到默认值。 */
+  function selectMultiTurnSegment(key: string) {
+    setSelectedSegment(key);
+    setPackageRun(undefined);
+    const episode = multiTurnEpisodes()[selectedEpisode] as Record<string, unknown> | undefined;
+    const record = (episode?.segments as Record<string, Record<string, unknown>> | undefined)?.[key];
+    // 结果归属于具体分段：选中该段即切到它自己的那次运行，避免展示上一段的产物。
+    setSelectedSegmentRunId(typeof record?.packageRunId === "string" ? record.packageRunId : "");
+    applySegmentScope({ ...(record ?? {}), [multiTurnSegmentKey()]: key });
+  }
+  /** 新建分段：清空段级输入并等待用户填段号，不覆盖上一段。 */
+  function newMultiTurnSegment() {
+    setSelectedSegment("__new__");
+    setSelectedSegmentRunId("");
+    setPackageRun(undefined);
+    applySegmentScope();
+    setNotice("已新建一段：填好段号与这一段要拍什么，再点「生成分段」。");
   }
   async function submitPackage() {
     if (!activePackage) return;
@@ -283,6 +340,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         const keyField = multiTurn.results?.keyField ?? "segment";
         const segmentKey = String(runInputs[keyField] ?? "").trim();
         if (!segmentKey) throw new Error("运行已提交，但缺少段号；请到作品记录核对本次运行。");
+        setSelectedSegment(segmentKey);
+        setSelectedSegmentRunId(result.packageRun.packageRunId);
         setNotice(`第 ${segmentKey} 段已提交；状态与产物正在同步回工程账。`);
       let packageStateUnavailable = false;
       const stateRefreshStartedAt = Date.now();
@@ -778,6 +837,16 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
 
   /** 工作台右侧：当前这次运行的实时状态与产出；没有在跑就显示最近一次完成的结果。 */
   function workspaceResult() {
+    if (selectedSegmentRunId && (!packageRun || packageRun.packageRunId !== selectedSegmentRunId)) {
+      return <div className="zclient-empty">
+        <div>当前分段已有提交</div>
+        <div>正在读取第 {selectedSegment} 段的结果。</div>
+        <button type="button" className="zclient-btn zclient-btn-ghost" disabled={busy} onClick={() => void attempt(async () => {
+          const latest = await api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(selectedSegmentRunId));
+          setPackageRun(latest);
+        })}>查看本段结果</button>
+      </div>;
+    }
     if (packageRun && packageRun.stage !== "completed") {
       const partial = packageRun.progress && packageRun.progress.completed > 0;
       return <div className="zclient-empty">
@@ -840,27 +909,31 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const episodes = creating && typeof creating === "object" ? creating : {};
       const selected = selectedEpisode && episodes[selectedEpisode] ? selectedEpisode : "";
       const segmentSet = new Set(multiTurn.segmentFields);
-      const submitCreate = async () => createMultiTurnEpisode();
-      const selectEpisode = (key: string) => {
-        setSelectedEpisode(key);
-        const episode = episodes[key] as Record<string, unknown> | undefined;
-        if (episode) setPackageValues(current => ({ ...current, ...Object.fromEntries(multiTurn.segmentFields.map(field => [field, activePackage.inputDefaults[field]]).filter(([, value]) => value !== undefined)), segment: "", shots: [], brief: "", continuity_note: "", target_seconds: activePackage.inputDefaults.target_seconds ?? "" }));
+      const episodeFields = <>{activePackage.fields.filter(field => declared.has(field.key) && !field.hidden).map(field => renderMultiTurnField(field))}</>;
+      const selectedEpisodeRecord = episodes[selected] as Record<string, unknown> | undefined;
+      const openNewEpisode = () => {
+        setEpisodeFormOpen(true);
+        setSelectedEpisode("");
+        setSelectedSegment("");
+        setSelectedSegmentRunId("");
+        setPackageRun(undefined);
+        // New episode creation starts from package defaults, never from the previous episode.
+        setPackageValues({ ...activePackage.inputDefaults });
       };
+      const createFields = episodeFormOpen || Object.keys(episodes).length === 0 ? episodeFields : null;
       return <MultiTurnServiceFields
         episodes={episodes as Record<string, { segments?: Record<string, { status?: string }>; [key: string]: unknown }>}
         selectedEpisode={selected}
-        createFields={<>{activePackage.fields.filter(field => declared.has(field.key) && !field.hidden).map(field => renderMultiTurnField(field))}</>}
+        selectedSegment={selectedSegment}
+        createFields={createFields}
         segmentFields={<>
           {activePackage.fields.filter(field => segmentSet.has(field.key) && !field.hidden).map(field => renderMultiTurnField(field))}
-          {(() => {
-            const episode = episodes[selected] as { series_bible?: string; bible?: string; character_assets?: unknown; scene_assets?: unknown; prop_assets?: unknown; voice_reference_audio?: unknown; ratio?: string; mp?: number };
-            const inherited = ["series_bible", "bible", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio", "ratio", "mp"]
-              .map(key => episode?.[key as keyof typeof episode]).filter(value => value !== undefined && value !== null && value !== "");
-            return inherited.length ? <div className="zclient-muted">本段自动继承集级设定、资产与画幅/像素；无需重复填写。</div> : null;
-          })()}
+          {selectedEpisodeRecord && <div className="zclient-muted">本段自动继承本集的全局设定、资产与画幅/像素；无需重复填写。</div>}
         </>}
         busy={busy} cost={estimatedCost} available={credits?.available}
-        onCreate={() => void submitCreate()} onSelect={selectEpisode} onSubmit={() => void submitPackage()}
+        onCreate={() => void createMultiTurnEpisode()} onNewEpisode={openNewEpisode}
+        onSelect={selectMultiTurnEpisode} onSelectSegment={selectMultiTurnSegment}
+        onNewSegment={newMultiTurnSegment} onSubmit={() => void submitPackage()}
       />;
     }
     return <>

@@ -4,15 +4,15 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MultiTurnServiceFields } from "./MultiTurnServiceFields";
+import { MultiTurnServiceFields, segmentScopeValues } from "./MultiTurnServiceFields";
 import { ServicePage, ServiceActionBar } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { validatePresentation } from "../../server/domain/packageContracts.js";
 
 test("多轮服务真实工作区组件按状态只渲染当前阶段字段，并显示多集多段", () => {
   const create = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
-    episodes: {}, selectedEpisode: "", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onSelect: () => {}, onSubmit: () => {},
+    episodes: {}, selectedEpisode: "", selectedSegment: "", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
   }));
   assert.match(create, /创建剧集/);
   assert.match(create, /SERIES_FIELD SERIES_BIBLE ASSET_FIELDS/);
@@ -22,14 +22,74 @@ test("多轮服务真实工作区组件按状态只渲染当前阶段字段，�
     episodes: {
       "剧A #1": { series: "剧A", episode_no: "1", segments: { s01: { status: "completed" }, s02: { status: "failed" } } },
       "剧A #2": { series: "剧A", episode_no: "2", segments: { s01: { status: "running" } } },
-    }, selectedEpisode: "剧A #1", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onSelect: () => {}, onSubmit: () => {},
+    }, selectedEpisode: "剧A #1", selectedSegment: "s01", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
   }));
   assert.match(workspace, /SEGMENT_FIELD/);
-  assert.doesNotMatch(workspace, /SERIES_FIELD|SERIES_BIBLE|ASSET_FIELDS/);
-  assert.match(workspace, /剧A #1/); assert.match(workspace, /剧A #2/);
-  assert.match(workspace, /s01 completed/); assert.match(workspace, /s02 failed/); assert.match(workspace, /s01 running/);
+  assert.match(workspace, /本集全局设定|SERIES_FIELD/);
+  assert.match(workspace, /剧A #1/); assert.doesNotMatch(workspace, /剧A #2.*s01 running/);
+  assert.match(workspace, /s01 completed/); assert.match(workspace, /s02 failed/);
   assert.match(workspace, /生成分段/);
+  assert.match(workspace, /创建新剧集/);
+  assert.match(workspace, /data-segment-key="s01"/);
+  assert.match(workspace, /data-selected-segment="s01"/);
+});
+
+test("多轮工作区的分段选择与新建动作有明确的段级语义", () => {
+  const html = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
+    episodes: { "剧A #1": { segments: { s01: { status: "completed" } } } },
+    selectedEpisode: "剧A #1", selectedSegment: "__new__", createFields: createElement("div", null, "EPISODE_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELDS"), busy: false,
+    onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
+  }));
+  assert.match(html, /分段时间线/);
+  assert.match(html, /新建分段/);
+  assert.match(html, /当前分段：__new__/);
+  assert.match(html, /SEGMENT_FIELDS/);
+  assert.doesNotMatch(html, /生成分段[\s\S]*EPISODE_FIELDS/);
+});
+
+test("切换剧集时段级输入回到默认值，不携带上一集数据", () => {
+  const scoped = segmentScopeValues({
+    defaults: { segment: "", brief: "默认", shots: [], ratio: "16:9" },
+    segmentFields: ["segment", "brief", "shots"], keyField: "segment",
+  });
+  assert.deepEqual(scoped, { segment: "", brief: "默认", shots: [] });
+  const selected = segmentScopeValues({
+    defaults: { segment: "", brief: "默认", shots: [] },
+    segmentFields: ["segment", "brief", "shots"], keyField: "segment",
+    record: { segment: "s02", brief: "本段", shots: [{ prompt: "镜头" }] },
+  });
+  assert.deepEqual(selected, { segment: "s02", brief: "本段", shots: [{ prompt: "镜头" }] });
+});
+
+test("非 multiTurn 包仍按原有普通工作区渲染", () => {
+  const html = renderToStaticMarkup(createElement(ServiceWorkspace, {
+    presentation: validatePresentation({ layout: "workspace", workspace: { title: "普通工具" } }),
+    title: "普通工具", form: createElement("div", null, "ORDINARY_FIELDS"), result: createElement("div", null, "ORDINARY_RESULT"), onSubmit: () => {},
+  }));
+  assert.match(html, /ORDINARY_FIELDS/);
+  assert.match(html, /ORDINARY_RESULT/);
+  assert.doesNotMatch(html, /创建新剧集|分段时间线/);
+});
+
+test("无剧集时创建字段必现；新建剧集态不展示分段字段", () => {
+  const empty = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
+    episodes: {}, selectedEpisode: "", selectedSegment: "", createFields: createElement("div", null, "EPISODE_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELDS"), busy: false,
+    onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
+  }));
+  assert.match(empty, /EPISODE_FIELDS/);
+  assert.doesNotMatch(empty, /SEGMENT_FIELDS/);
+  // 已存在剧集且进入新建态：创建字段可见，且该集分段字段仍可操作（互不覆盖）。
+  const creating = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
+    episodes: { "剧A #1": { segments: { s01: { status: "completed" } } } },
+    selectedEpisode: "", selectedSegment: "", createFields: createElement("div", null, "EPISODE_FIELDS"),
+    segmentFields: createElement("div", null, "SEGMENT_FIELDS"), busy: false,
+    onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
+  }));
+  assert.match(creating, /EPISODE_FIELDS/);
+  assert.doesNotMatch(creating, /当前分段/);
 });
 
 test("建集和分段都经 packageRun 路径受理；建集不再假装同步写入", async () => {
