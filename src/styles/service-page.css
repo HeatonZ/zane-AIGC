@@ -488,3 +488,176 @@
 }
 .sws-history-reuse:hover:not(:disabled) { border-color: var(--svc-accent, #2f6b4f); color: var(--svc-accent, #2f6b4f); }
 .sws-history-reuse:disabled { opacity: .5; cursor: default; }
+
+/* ─────────────────────────────────────────────────────────────
+   多轮（短剧）工作台：剧集 → 本集分段 → 所选段工作区，三栏常驻。
+
+   为什么单独一套骨架样式：出图工具是「左调参、右出结果」的一次性动作，
+   短剧是「先建一集，再一段一段往下做」的结构化过程。左边两栏是结构（常驻），
+   右边是当前这一段的参数与产出——把九个集级字段塞进一条窄栏，
+   用户既看不出多集多段，也分不清哪次提交在建集、哪次在出段。
+   ───────────────────────────────────────────────────────────── */
+.mtw { display: flex; flex-direction: column; min-height: calc(100vh - 60px); background: #f3f4f1; }
+.mtw-head {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 16px clamp(16px, 3vw, 28px);
+  border-bottom: 1px solid #e2e3dd; background: #fff;
+}
+.mtw-back {
+  padding: 6px 12px; border: 1px solid #d6d7d1; border-radius: 999px;
+  background: #fff; color: #5b625b; font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.mtw-back:hover { border-color: var(--svc-accent, #2f6b4f); color: var(--svc-accent, #2f6b4f); }
+.mtw-head-copy { flex: 1 1 260px; min-width: 0; display: grid; gap: 3px; }
+.mtw-head-copy h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
+.mtw-head-copy p { margin: 0; color: #6b736b; font-size: 12.5px; line-height: 1.5; }
+
+/* 三栏：结构两栏固定宽度，工作区吃掉剩余宽度 */
+.mtw-body {
+  flex: 1; display: grid;
+  grid-template-columns: minmax(190px, 232px) minmax(190px, 248px) minmax(0, 1fr);
+  min-height: 0;
+}
+.mtw-col {
+  display: flex; flex-direction: column; gap: 10px;
+  min-width: 0; min-height: 0;
+  padding: 16px 14px;
+  border-right: 1px solid #e2e3dd; background: #fff;
+  overflow-y: auto; max-height: calc(100vh - 60px);
+}
+.mtw-stage { border-right: 0; background: #f6f7f4; padding: 18px clamp(16px, 2.2vw, 26px); }
+.mtw-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mtw-col-head h2 { margin: 0; font-size: 12.5px; font-weight: 620; color: #5b625b; letter-spacing: .02em; }
+.mtw-new {
+  padding: 4px 10px; border: 1px solid #d6d7d1; border-radius: 999px;
+  background: #fff; color: #4b524b; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap;
+}
+.mtw-new:hover:not(:disabled) { border-color: var(--svc-accent, #2f6b4f); color: var(--svc-accent, #2f6b4f); }
+.mtw-new:disabled { opacity: .45; cursor: not-allowed; }
+.mtw-list, .mtw-timeline { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.mtw-item {
+  width: 100%; display: grid; gap: 2px; justify-items: start; text-align: left;
+  padding: 9px 11px; border: 1px solid #e4e6e0; border-radius: 10px;
+  background: #fff; color: inherit; font: inherit; cursor: pointer;
+  transition: border-color .12s ease, background .12s ease;
+}
+.mtw-item:hover:not(:disabled) { border-color: #c8cdc4; }
+.mtw-item[aria-pressed="true"] {
+  border-color: var(--svc-accent, #2f6b4f); background: var(--svc-accent-soft, #eef4f0);
+  box-shadow: inset 2px 0 0 var(--svc-accent, #2f6b4f);
+}
+.mtw-item:disabled { opacity: .55; cursor: not-allowed; }
+.mtw-item-title { font-size: 13px; font-weight: 600; color: #232823; }
+.mtw-item-meta { font-size: 11px; color: #7c837b; font-variant-numeric: tabular-nums; }
+.mtw-item[data-status="completed"] .mtw-item-meta { color: #4d7c52; }
+.mtw-item[data-status="failed"] .mtw-item-meta { color: #a2554e; }
+.mtw-item[data-status="running"] .mtw-item-meta { color: #8a6a2f; }
+.mtw-item.is-draft { border-style: dashed; }
+.mtw-empty {
+  margin: 0; padding: 12px 12px; border: 1px dashed #d9dcd4; border-radius: 10px;
+  background: #fbfcfa; color: #7c837b; font-size: 12px; line-height: 1.6;
+}
+
+/* 工作区公共 */
+.mtw-stage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.mtw-stage-head h2 { margin: 0 0 3px; font-size: 16px; font-weight: 640; letter-spacing: -.01em; }
+.mtw-stage-head p { margin: 0; max-width: 62ch; color: #6b736b; font-size: 12.5px; line-height: 1.55; }
+.mtw-hint { margin: 0; color: #8b918a; font-size: 11.5px; line-height: 1.55; }
+.mtw-cost { display: flex; align-items: baseline; gap: 4px; flex: none; }
+.mtw-cost strong { font-size: 20px; font-weight: 660; letter-spacing: -.03em; color: var(--svc-accent, #2f6b4f); font-variant-numeric: tabular-nums; }
+.mtw-cost span { color: #8b918a; font-size: 11px; }
+.mtw-primary {
+  padding: 11px 20px; border: 0; border-radius: 10px;
+  background: var(--svc-accent, #2f6b4f); color: #fff;
+  font: inherit; font-size: 13.5px; font-weight: 620; cursor: pointer;
+  transition: filter .12s ease, transform .12s ease;
+}
+.mtw-primary:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+.mtw-primary:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+.mtw-ghost {
+  padding: 10px 16px; border: 1px solid #d6d7d1; border-radius: 10px;
+  background: #fff; color: #4b524b; font: inherit; font-size: 13px; cursor: pointer;
+}
+.mtw-ghost:hover:not(:disabled) { border-color: var(--svc-accent, #2f6b4f); color: var(--svc-accent, #2f6b4f); }
+.mtw-stage-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid #e6e8e2; }
+/* 出片按钮贴底常驻：右栏自己滚动，段级字段加产出可能很长，按钮跟着滚走就找不到提交入口 */
+.mtw-stage-actions.is-sticky {
+  position: sticky; bottom: 0; z-index: 2;
+  margin-top: auto; padding-bottom: 4px;
+  background: linear-gradient(180deg, rgba(246, 247, 244, .72), #f6f7f4 32%);
+  backdrop-filter: blur(4px);
+}
+
+/* 建集向导：字段分块，资产上传独立成块，不再是一列长表单 */
+.mtw-wizard { display: grid; gap: 14px; }
+.mtw-create-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; align-items: start; }
+.mtw-card {
+  display: grid; gap: 8px; align-content: start;
+  padding: 14px 16px; border: 1px solid #e2e5de; border-radius: 14px; background: #fff;
+}
+.mtw-card h3 { margin: 0; font-size: 13px; font-weight: 620; color: #3f4740; }
+.mtw-card-fields { display: grid; gap: 12px; }
+.mtw-card-fields .zclient-field { gap: 6px; }
+.mtw-card-fields .zclient-textarea { min-height: 132px; font-size: 13.5px; line-height: 1.6; }
+.mtw-card-fields .zclient-input { padding: 10px 12px; font-size: 13.5px; }
+
+/* 未选段/未选集：给进度与引导，不留一片空白 */
+.mtw-overview { display: grid; gap: 14px; align-content: start; }
+.mtw-state { min-width: 0; }
+.mtw-segment-states { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.mtw-segment-states li {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 8px 11px; border: 1px solid #e4e6e0; border-radius: 10px; background: #fff;
+}
+.mtw-segment-states strong { font-size: 12.5px; font-weight: 600; color: #232823; }
+.mtw-segment-states span { font-size: 11.5px; color: #7c837b; }
+.mtw-segment-states li[data-status="completed"] span { color: #4d7c52; }
+.mtw-segment-states li[data-status="failed"] span { color: #a2554e; }
+.mtw-segment-states li[data-status="running"] span { color: #8a6a2f; }
+
+/* 段工作区：段级字段在左，继承来的集级设定在右（只读） */
+.mtw-segment { display: grid; gap: 14px; align-content: start; }
+.mtw-segment-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 300px); gap: 16px; align-items: start; }
+.mtw-segment-fields { display: grid; gap: 12px; min-width: 0; }
+.mtw-segment-fields .zclient-field { gap: 6px; }
+.mtw-segment-fields .zclient-textarea { min-height: 104px; font-size: 13.5px; line-height: 1.6; }
+.mtw-segment-fields .zclient-input { padding: 10px 12px; font-size: 13.5px; }
+.mtw-inherit {
+  display: grid; gap: 8px; align-content: start;
+  padding: 12px 14px; border: 1px solid #e2e5de; border-radius: 12px; background: #fbfcfa;
+}
+.mtw-inherit h3 { margin: 0; font-size: 12.5px; font-weight: 620; color: #3f4740; }
+.mtw-inherit dl { display: grid; gap: 7px; margin: 0; }
+.mtw-inherit dl > div { display: grid; gap: 1px; }
+.mtw-inherit dt { color: #8b918a; font-size: 11px; }
+.mtw-inherit dd { margin: 0; color: #333b33; font-size: 12.5px; line-height: 1.5; word-break: break-word; }
+
+/* 该段产出：归属具体分段，不混入别段历史 */
+.mtw-output { display: grid; gap: 8px; }
+.mtw-output h3 { margin: 0; font-size: 12.5px; font-weight: 620; color: #5b625b; }
+.mtw-result { min-height: 0; }
+.mtw-result .zclient-gallery { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.mtw-result .zclient-shot { border-radius: 14px; border-color: #dfe1da; background: #fff; aspect-ratio: auto; display: grid; place-items: center; padding: 10px; }
+.mtw-result .zclient-shot img, .mtw-result .zclient-shot video { width: auto; height: auto; max-width: 100%; max-height: min(58vh, 560px); object-fit: contain; border-radius: 8px; }
+.mtw-result .zclient-shot figcaption { display: none; }
+.mtw-result .zclient-gallery > .zclient-shot:only-child { grid-column: 1 / -1; justify-self: center; width: fit-content; max-width: 100%; }
+.mtw-result .zclient-empty {
+  width: 100%; min-height: clamp(200px, 34vh, 380px);
+  display: grid; align-content: center; justify-items: center; gap: 8px;
+  padding: 28px 22px; text-align: center;
+  border: 1px dashed #cfd2ca; border-radius: 16px; background: rgba(255, 255, 255, .6); color: #7c837b;
+}
+.mtw-result .zclient-empty > :first-child { color: #4b524b; font-size: 14.5px; font-weight: 600; }
+
+/* 中屏：结构两栏收窄，段工作区的继承块落到下面 */
+@media (max-width: 1180px) {
+  .mtw-body { grid-template-columns: minmax(170px, 200px) minmax(170px, 210px) minmax(0, 1fr); }
+  .mtw-segment-body { grid-template-columns: 1fr; }
+}
+/* 窄屏：三栏改单列堆叠，结构在上、工作区在下，仍然不放大横幅 */
+@media (max-width: 980px) {
+  .mtw-body { grid-template-columns: 1fr; }
+  .mtw-col { max-height: none; border-right: 0; border-bottom: 1px solid #e2e3dd; }
+  .mtw-stage { border-bottom: 0; }
+  .mtw-list, .mtw-timeline { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+}

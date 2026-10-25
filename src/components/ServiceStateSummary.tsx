@@ -39,7 +39,7 @@ export function stateSummaryNode(config: StateSummaryConfig | undefined, value: 
     <div className="sws-state-meta">
       <span>{bibleReady ? "本集全局设定已存" : "还没存全局设定"}</span>
       <span>{segments.length ? `已出 ${segments.length} 段` : ""}</span>
-      {mergedAt && <span>整集最近一次重拼：{new Date(mergedAt).toLocaleString("zh-CN")}</span>}
+      {mergedAt && <span>整集最近一次更新：{new Date(mergedAt).toLocaleString("zh-CN")}</span>}
     </div>
   </div>;
 }

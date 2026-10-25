@@ -28,7 +28,8 @@ test("有账时按 list 形态渲染段号与集名，并说明全局设定是�
   assert.match(html, /我家猫有点大 #1/);
   assert.match(html, /本集全局设定已存/);
   assert.match(html, /已出 2 段/);
-  assert.match(html, /整集最近一次重拼/);
+  assert.match(html, /整集最近一次更新/);
+  assert.doesNotMatch(html, /自动重拼|自动拼整集|重拼/);
   // 段号必须按账里的顺序出现，不能排序或去重打乱进度。
   assert.ok(html.indexOf("s01") < html.indexOf("s02"));
 });

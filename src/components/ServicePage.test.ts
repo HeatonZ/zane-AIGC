@@ -4,49 +4,136 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MultiTurnServiceFields, segmentScopeValues } from "./MultiTurnServiceFields";
+import { MultiTurnWorkspace, segmentScopeValues } from "./MultiTurnWorkspace";
+import { groupCreateFields, inheritedItems } from "../lib/multiTurnLayout";
 import { ServicePage, ServiceActionBar } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { validatePresentation } from "../../server/domain/packageContracts.js";
 
-test("多轮服务真实工作区组件按状态只渲染当前阶段字段，并显示多集多段", () => {
-  const create = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
-    episodes: {}, selectedEpisode: "", selectedSegment: "", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
-  }));
-  assert.match(create, /创建剧集/);
-  assert.match(create, /SERIES_FIELD SERIES_BIBLE ASSET_FIELDS/);
-  assert.doesNotMatch(create, /SEGMENT_FIELD|选择剧集/);
+/** 三栏骨架的渲染辅助：只关心「哪一栏出现了什么」，不关心具体字段控件。 */
+const renderWorkspace = (props: Partial<Parameters<typeof MultiTurnWorkspace>[0]> = {}) => renderToStaticMarkup(createElement(MultiTurnWorkspace, {
+  title: "短剧出片",
+  subtitle: "左边是剧集，中间是本集分段，右边是所选这一段的参数与产出。",
+  episodes: {},
+  selectedEpisode: "",
+  selectedSegment: "",
+  creating: true,
+  createGroups: [{ id: "identity", title: "剧集信息", fields: createElement("div", null, "IDENTITY_FIELDS") },
+    { id: "bible", title: "这一集的全局设定", fields: createElement("div", null, "BIBLE_FIELDS") },
+    { id: "assets", title: "资产素材", fields: createElement("div", null, "ASSET_FIELDS") }],
+  inherited: [],
+  onCreate: () => {}, onCancelCreate: () => {}, onNewEpisode: () => {}, onSelectEpisode: () => {},
+  onSelectSegment: () => {}, onNewSegment: () => {}, busy: false, onSubmit: () => {},
+  ...props,
+}));
 
-  const workspace = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
-    episodes: {
-      "剧A #1": { series: "剧A", episode_no: "1", segments: { s01: { status: "completed" }, s02: { status: "failed" } } },
-      "剧A #2": { series: "剧A", episode_no: "2", segments: { s01: { status: "running" } } },
-    }, selectedEpisode: "剧A #1", selectedSegment: "s01", createFields: createElement("div", null, "SERIES_FIELD SERIES_BIBLE ASSET_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELD"), busy: false, onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
-  }));
-  assert.match(workspace, /SEGMENT_FIELD/);
-  assert.match(workspace, /本集全局设定|SERIES_FIELD/);
-  assert.match(workspace, /剧A #1/); assert.doesNotMatch(workspace, /剧A #2.*s01 running/);
-  assert.match(workspace, /s01 completed/); assert.match(workspace, /s02 failed/);
-  assert.match(workspace, /生成分段/);
-  assert.match(workspace, /创建新剧集/);
-  assert.match(workspace, /data-segment-key="s01"/);
-  assert.match(workspace, /data-selected-segment="s01"/);
+test("无剧集时首屏是建集向导：字段分块、资产独立成块，且不含段级字段", () => {
+  const html = renderWorkspace();
+  assert.match(html, /data-mtw-stage="wizard"/);
+  assert.match(html, /新建一集/);
+  assert.match(html, /data-create-group="identity"/);
+  assert.match(html, /data-create-group="bible"/);
+  assert.match(html, /data-create-group="assets"/);
+  assert.match(html, /IDENTITY_FIELDS/); assert.match(html, /BIBLE_FIELDS/); assert.match(html, /ASSET_FIELDS/);
+  // 建集按钮文案＝「创建剧集」，并写明建集不出片；不能出现出段按钮。
+  assert.match(html, /创建剧集/);
+  assert.match(html, /建集本身不出片/);
+  assert.doesNotMatch(html, /出这一段/);
+  // 段级字段不得出现在建集首屏。
+  assert.doesNotMatch(html, /SEGMENT_FIELDS|data-mtw-stage="segment"/);
+  // 结构区常驻：即使一集都没有，剧集栏与分段栏也在，并给出空态与新建入口。
+  assert.match(html, /data-mtw="episodes"/);
+  assert.match(html, /data-mtw="segments"/);
+  assert.match(html, /还没有剧集/);
+  assert.match(html, /新建剧集/);
+  assert.match(html, /本集还没有分段|左边先选一集/);
 });
 
-test("多轮工作区的分段选择与新建动作有明确的段级语义", () => {
-  const html = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
-    episodes: { "剧A #1": { segments: { s01: { status: "completed" } } } },
-    selectedEpisode: "剧A #1", selectedSegment: "__new__", createFields: createElement("div", null, "EPISODE_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELDS"), busy: false,
-    onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
-  }));
-  assert.match(html, /分段时间线/);
-  assert.match(html, /新建分段/);
-  assert.match(html, /当前分段：__new__/);
+test("有剧集时三栏同时出现：剧集列表、本集分段、段工作区", () => {
+  const html = renderWorkspace({
+    episodes: {
+      "剧A #1": { series: "剧A", episode_no: "1", segments: { s01: { status: "completed" }, s02: { status: "failed" } } },
+      "剧A #2": { series: "剧A", episode_no: "2", segments: {} },
+    },
+    selectedEpisode: "剧A #1", selectedSegment: "s01", creating: false,
+    segmentFields: createElement("div", null, "SEGMENT_FIELDS"),
+    inherited: [{ label: "剧集名", value: "剧A" }, { label: "人物资产", value: "已上传 2 个" }],
+    segmentStatus: "completed",
+  });
+  assert.match(html, /data-mtw="episodes"/);
+  assert.match(html, /data-mtw="segments"/);
+  assert.match(html, /data-mtw="stage"/);
+  // 三栏顺序：剧集 → 分段 → 段工作区。
+  const order = ["data-mtw=\"episodes\"", "data-mtw=\"segments\"", "data-mtw=\"stage\""].map(name => html.indexOf(name));
+  assert.ok(order.every(position => position >= 0), "三栏都要渲染：" + JSON.stringify(order));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "三栏顺序必须是 剧集→分段→段工作区");
+  // 剧集列表显示每一集，未选中集不串段。
+  assert.match(html, /data-episode-key="剧A #1"/);
+  assert.match(html, /data-episode-key="剧A #2"/);
+  assert.match(html, /1\/2 段已出片/);
+  // 本集分段列出该集两段与状态；另一集的段不出现。
+  assert.match(html, /data-segment-key="s01"/);
+  assert.match(html, /data-segment-key="s02"/);
+  assert.match(html, /已出片/); assert.match(html, /没成功/);
+  // 段工作区只挂段级字段，集级设定只读展示，不重复渲染上传控件。
   assert.match(html, /SEGMENT_FIELDS/);
-  assert.doesNotMatch(html, /生成分段[\s\S]*EPISODE_FIELDS/);
+  assert.match(html, /data-mtw-stage="segment"/);
+  assert.match(html, /data-selected-segment="s01"/);
+  assert.match(html, /本段继承本集设定/);
+  assert.match(html, /已上传 2 个/);
+  // 选中段时按钮才是「出这一段」，建集按钮不在这屏。
+  assert.match(html, /出这一段/);
+  assert.doesNotMatch(html, /data-mtw-stage="wizard"/);
+});
+
+test("未选段时结果区不空白：显示本集进度/分段状态与「先选一段」引导", () => {
+  const html = renderWorkspace({
+    episodes: { "剧A #1": { segments: { s01: { status: "completed" }, s02: { status: "running" } } } },
+    selectedEpisode: "剧A #1", selectedSegment: "", creating: false,
+    segmentFields: createElement("div", null, "SEGMENT_FIELDS"),
+    stateSummary: createElement("div", null, "STATE_SUMMARY"),
+    inherited: [{ label: "剧集名", value: "剧A" }],
+  });
+  assert.match(html, /data-mtw-stage="episode"/);
+  assert.match(html, /在中间栏选中一段开始配置/);
+  assert.match(html, /STATE_SUMMARY/);
+  assert.match(html, /s01/); assert.match(html, /生成中/);
+  assert.match(html, /本集设定（每一段都继承）/);
+  // 没选段就不挂段级字段，也没有「出这一段」这个提交按钮（引导文案里提到它不算）。
+  assert.doesNotMatch(html, /SEGMENT_FIELDS/);
+  assert.doesNotMatch(html, />出这一段</);
+
+  // 连剧集都没选：也要有引导与本集进度，不是空白画布。
+  const picking = renderWorkspace({ episodes: { "剧A #1": {} }, selectedEpisode: "", creating: false, stateSummary: createElement("div", null, "STATE_SUMMARY") });
+  assert.match(picking, /data-mtw-stage="pick-episode"/);
+  assert.match(picking, /先选一集/);
+  assert.match(picking, /STATE_SUMMARY/);
+  assert.match(picking, /共 1 集/);
+});
+
+test("建集字段按语义分块：资产上传独立成块，任意多轮包都适用", () => {
+  const groups = groupCreateFields([
+    { key: "series", label: "剧集名", type: "text" },
+    { key: "episode_no", label: "集号", type: "text" },
+    { key: "series_bible", label: "全局设定", type: "textarea" },
+    { key: "ratio", label: "画幅", type: "select" },
+    { key: "character_assets", label: "人物资产", type: "image_list" },
+    { key: "voice_reference_audio", label: "参考音色", type: "audio_list" },
+  ]);
+  assert.deepEqual(groups.map(group => group.id), ["identity", "bible", "look", "assets"]);
+  assert.deepEqual(groups.find(group => group.id === "assets")!.fields.map(field => field.key), ["character_assets", "voice_reference_audio"]);
+  // 没有资产字段的包不会留一个空块。
+  assert.deepEqual(groupCreateFields([{ key: "a", label: "A", type: "text" }]).map(group => group.id), ["identity"]);
+  // 只读继承项：媒体只报数量，空值不占位。
+  assert.deepEqual(inheritedItems([
+    { key: "series", label: "剧集名", type: "text" },
+    { key: "ratio", label: "画幅", type: "select" },
+    { key: "character_assets", label: "人物资产", type: "image_list" },
+  ], { series: "剧A", character_assets: [{ url: "a" }, { url: "b" }] }), [
+    { label: "剧集名", value: "剧A" },
+    { label: "人物资产", value: "已上传 2 个" },
+  ]);
+  assert.deepEqual(inheritedItems([{ key: "series", label: "剧集名", type: "text" }], undefined), []);
 });
 
 test("切换剧集时段级输入回到默认值，不携带上一集数据", () => {
@@ -70,26 +157,21 @@ test("非 multiTurn 包仍按原有普通工作区渲染", () => {
   }));
   assert.match(html, /ORDINARY_FIELDS/);
   assert.match(html, /ORDINARY_RESULT/);
-  assert.doesNotMatch(html, /创建新剧集|分段时间线/);
+  assert.doesNotMatch(html, /新建剧集|本集分段|data-mtw=/);
 });
 
-test("无剧集时创建字段必现；新建剧集态不展示分段字段", () => {
-  const empty = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
-    episodes: {}, selectedEpisode: "", selectedSegment: "", createFields: createElement("div", null, "EPISODE_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELDS"), busy: false,
-    onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
-  }));
-  assert.match(empty, /EPISODE_FIELDS/);
-  assert.doesNotMatch(empty, /SEGMENT_FIELDS/);
-  // 已存在剧集且进入新建态：创建字段可见，且该集分段字段仍可操作（互不覆盖）。
-  const creating = renderToStaticMarkup(createElement(MultiTurnServiceFields, {
-    episodes: { "剧A #1": { segments: { s01: { status: "completed" } } } },
-    selectedEpisode: "", selectedSegment: "", createFields: createElement("div", null, "EPISODE_FIELDS"),
-    segmentFields: createElement("div", null, "SEGMENT_FIELDS"), busy: false,
-    onCreate: () => {}, onNewEpisode: () => {}, onSelect: () => {}, onSelectSegment: () => {}, onNewSegment: () => {}, onSubmit: () => {},
-  }));
-  assert.match(creating, /EPISODE_FIELDS/);
-  assert.doesNotMatch(creating, /当前分段/);
+test("多轮工作台按 workspace.multiTurn 是否存在分流，按钮文案与动作一致", async () => {
+  const portal = await readFile(fileURLToPath(new URL("../features/UserPortal.tsx", import.meta.url)), "utf8");
+  // 分流判据：multiTurn 存在走新三栏骨架；否则仍是通用 ServiceWorkspace。
+  assert.match(portal, /layout === "workspace" && activePackage\.presentation\?\.workspace\?\.multiTurn/);
+  assert.match(portal, /<MultiTurnWorkspace/);
+  assert.match(portal, /<ServiceWorkspace/);
+  // 建集与出段是两个独立动作，按钮文案跟着状态切换。
+  assert.match(portal, /if \(multiTurnCreating\(\)\) return "创建剧集";/);
+  assert.match(portal, /return "出这一段";/);
+  assert.match(portal, /if \(multiTurnCreating\(\)\) \{ void createMultiTurnEpisode\(\); return; \}/);
+  // 页面上不得再出现「自动重拼/自动拼整集」的说法。
+  assert.doesNotMatch(portal, /自动重拼|自动拼整集|生成分段/);
 });
 
 test("建集和分段都经 packageRun 路径受理；建集不再假装同步写入", async () => {
@@ -98,7 +180,26 @@ test("建集和分段都经 packageRun 路径受理；建集不再假装同步�
   assert.match(portal, /packageRun: \{ packageRunId: string; status: string \}/);
   assert.match(portal, /已受理但档案尚未回账/);
   assert.match(portal, /action: "run_segment"/);
+  // 段提交只送身份 + 段级字段：集级设定/资产/画幅由包从本集档案继承，
+  // 否则取消掉的建集草稿会覆盖这一集已存的设定。
+  assert.match(portal, /\[\.\.\.multiTurn\.identityFields, \.\.\.multiTurn\.segmentFields\]/);
+  assert.match(portal, /\.\.\.segmentOnly\b/);
   assert.match(portal, /accepted \? "已提交成功，列表刷新失败/);
+});
+
+test("打开服务时工程账必须真的回填：异步守卫不能读闭包里的旧 activePackage", async () => {
+  const portal = await readFile(fileURLToPath(new URL("../features/UserPortal.tsx", import.meta.url)), "utf8");
+  // 回归：曾用 `activePackage?.packageId === detailPackageId` 当守卫。activePackage 在
+  // openPackage 的闭包里是打开之前的值，首次打开恒为 undefined，判等永不成立 →
+  // setPackageState 从不执行 → 有剧集也显示「还没有剧集」，并强制进建集向导。
+  assert.doesNotMatch(portal, /activePackage\?\.packageId === detailPackageId/);
+  assert.match(portal, /const openToken = \+\+openSequence\.current;/);
+  assert.match(portal, /if \(openToken === openSequence\.current\) setPackageState\(/);
+  // 打开序号必须在 setPackageState(null) 之后递增，否则旧请求会覆盖新服务。
+  const reset = portal.indexOf("setPackageState(null)");
+  const token = portal.indexOf("const openToken = ++openSequence.current;");
+  const fill = portal.indexOf("if (openToken === openSequence.current) setPackageState(");
+  assert.ok(reset >= 0 && token > reset && fill > token, "清空→取序号→回填的顺序必须成立");
 });
 
 /**

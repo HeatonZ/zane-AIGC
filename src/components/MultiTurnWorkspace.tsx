@@ -1,0 +1,231 @@
+import { type ReactNode } from "react";
+import { formatPoints } from "../../server/domain/creditUnits.js";
+
+type Segment = { status?: string; packageRunId?: string; error?: string; [key: string]: unknown };
+type Episode = Record<string, unknown> & { segments?: Record<string, Segment> };
+
+/** 建集向导里的一块：剧集与画面、这一集的全局设定、资产素材各成一块。 */
+export type MultiTurnCreateGroup = { id: string; title: string; hint?: string; fields: ReactNode };
+
+/** 段工作区里只读展示的一条「本段继承本集设定」。 */
+export type MultiTurnInheritedItem = { label: string; value: string };
+
+/**
+ * 段级输入的作用域计算：只取本包声明的段级字段。
+ * 切集时没有 record → 段号清空、其余回到默认值，绝不沿用上一集的段号/画面/简述；
+ * 选中某段时用该段已记下的值回填，段号固定为所选的段。
+ */
+export function segmentScopeValues({ defaults, segmentFields, keyField, record }: {
+  defaults: Record<string, unknown>;
+  segmentFields: string[];
+  keyField: string;
+  record?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const base = Object.fromEntries(segmentFields.filter(field => defaults[field] !== undefined).map(field => [field, defaults[field]]));
+  const scopedRecord = Object.fromEntries(segmentFields
+    .filter(field => record?.[field] !== undefined)
+    .map(field => [field, record![field]]));
+  return { ...base, ...scopedRecord, [keyField]: String(record?.[keyField] ?? "") };
+}
+
+/** 段状态只说人话：不出现 running/failed 这类内部词。 */
+function segmentStatusLabel(status?: string) {
+  if (status === "completed") return "已出片";
+  if (status === "running") return "生成中";
+  if (status === "failed") return "没成功";
+  return "待出片";
+}
+
+/**
+ * 多轮（短剧）工作台骨架：剧集 → 本集分段 → 所选段的工作区，三栏常驻。
+ *
+ * 为什么不能塞进通用工具骨架：出图工具是「左调参、右出结果」的一次性动作，
+ * 短剧是「先建一集，再一段一段往下做」的结构化过程。把集级九个字段塞进左窄栏，
+ * 用户既看不到「多集多段」这个结构，也分不清哪次提交是在建集、哪次是在出段。
+ *
+ * 三条硬约束：
+ * - 结构区常驻：没有剧集、没有分段时也要显示空态与「新建」入口，不能让结构消失。
+ * - 建集与出段是两个独立动作：建集按钮只建档案并写明后果，不与出片共用一个按钮。
+ * - 右侧不留空白：没选段时显示本集进度与「先选一段」引导，而不是一片空画布。
+ */
+export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stateSummary, cost, available, busy, onSubmit }: {
+  title: string;
+  subtitle?: string;
+  onBack?: () => void;
+  episodes: Record<string, Episode>;
+  selectedEpisode: string;
+  selectedSegment: string;
+  /** 正在建集（无剧集时恒为 true：首屏就是建集向导）。 */
+  creating: boolean;
+  createGroups: MultiTurnCreateGroup[];
+  onCreate: () => void;
+  onCancelCreate: () => void;
+  onNewEpisode: () => void;
+  onSelectEpisode: (key: string) => void;
+  onSelectSegment: (key: string) => void;
+  onNewSegment: () => void;
+  /** 段级字段（只有选中某段时才挂载）。 */
+  segmentFields?: ReactNode;
+  /** 集级设定/资产/画幅的只读投影：段工作区里不重复渲染上传控件。 */
+  inherited: MultiTurnInheritedItem[];
+  segmentStatus?: string;
+  /** 所选这一段的产出；未选段时调用方传 undefined。 */
+  result?: ReactNode;
+  /** 本集进度（包写进工程账的摘要）。 */
+  stateSummary?: ReactNode;
+  cost?: number | null;
+  available?: number;
+  busy: boolean;
+  onSubmit: () => void;
+}) {
+  const keys = Object.keys(episodes);
+  const activeEpisode = selectedEpisode && episodes[selectedEpisode] ? selectedEpisode : "";
+  const segments = activeEpisode ? Object.entries(episodes[activeEpisode]?.segments ?? {}) : [];
+  const draft = selectedSegment === "__new__";
+  const short = available !== undefined && typeof cost === "number" && available < cost;
+
+  return <div className="mtw">
+    <header className="mtw-head">
+      {onBack && <button type="button" className="mtw-back" onClick={onBack} aria-label="返回全部服务">← 全部服务</button>}
+      <div className="mtw-head-copy">
+        <h1>{title}</h1>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+    </header>
+
+    <div className="mtw-body">
+      {/* 第一栏：剧集（常驻结构区） */}
+      <section className="mtw-col mtw-episodes" aria-label="剧集" data-mtw="episodes">
+        <header className="mtw-col-head">
+          <h2>剧集</h2>
+          <button type="button" className="mtw-new" disabled={busy} onClick={onNewEpisode}>+ 新建剧集</button>
+        </header>
+        {keys.length ? <ul className="mtw-list">{keys.map(key => {
+          const list = Object.values(episodes[key]?.segments ?? {});
+          const done = list.filter(item => item?.status === "completed").length;
+          return <li key={key}>
+            <button type="button" className="mtw-item" aria-pressed={activeEpisode === key} data-episode-key={key} disabled={busy} onClick={() => onSelectEpisode(key)}>
+              <span className="mtw-item-title">{key}</span>
+              <span className="mtw-item-meta">{list.length ? `${done}/${list.length} 段已出片` : "还没有分段"}</span>
+            </button>
+          </li>;
+        })}</ul> : <p className="mtw-empty">还没有剧集。先建一集，再一段一段往下出。</p>}
+      </section>
+
+      {/* 第二栏：本集分段（常驻结构区） */}
+      <section className="mtw-col mtw-segments" aria-label="本集分段" data-mtw="segments" data-episode={activeEpisode || undefined}>
+        <header className="mtw-col-head">
+          <h2>本集分段</h2>
+          <button type="button" className="mtw-new" disabled={busy || !activeEpisode} onClick={onNewSegment}>+ 新建分段</button>
+        </header>
+        {!activeEpisode
+          ? <p className="mtw-empty">左边先选一集（或新建一集），这里会显示本集的分段时间线。</p>
+          : segments.length || draft
+            ? <ol className="mtw-timeline">
+              {draft && <li>
+                <button type="button" className="mtw-item is-draft" aria-pressed="true" data-segment-key="__new__" disabled={busy} onClick={() => onSelectSegment("__new__")}>
+                  <span className="mtw-item-title">新的一段</span><span className="mtw-item-meta">未提交</span>
+                </button>
+              </li>}
+              {segments.map(([key, value]) => <li key={key}>
+                <button type="button" className="mtw-item" aria-pressed={selectedSegment === key} data-segment-key={key} data-status={value.status ?? "pending"} disabled={busy} onClick={() => onSelectSegment(key)}>
+                  <span className="mtw-item-title">{key}</span>
+                  <span className="mtw-item-meta">{segmentStatusLabel(value.status)}</span>
+                </button>
+              </li>)}
+            </ol>
+            : <p className="mtw-empty">本集还没有分段。点「+ 新建分段」开始第一段。</p>}
+      </section>
+
+      {/* 第三栏：所选段的工作区 / 建集向导 / 引导 */}
+      <section className="mtw-col mtw-stage" aria-label="所选段工作区" data-mtw="stage">
+        {creating
+          ? <div className="mtw-wizard" data-mtw-stage="wizard">
+            <header className="mtw-stage-head">
+              <div>
+                <h2>新建一集</h2>
+                <p>建集只写这一集的档案：全局设定、人物/场景/道具资产、画幅与像素。建好之后才逐段出片——建集本身不出片，也不消耗积分。</p>
+              </div>
+            </header>
+            <div className="mtw-create-grid">
+              {createGroups.map(group => <section className="mtw-card" key={group.id} data-create-group={group.id}>
+                <h3>{group.title}</h3>
+                {group.hint && <p className="mtw-hint">{group.hint}</p>}
+                <div className="mtw-card-fields">{group.fields}</div>
+              </section>)}
+            </div>
+            <div className="mtw-stage-actions is-sticky">
+              <button type="button" className="mtw-primary" disabled={busy} onClick={onCreate}>{busy ? "提交中…" : "创建剧集"}</button>
+              {keys.length > 0 && <button type="button" className="mtw-ghost" disabled={busy} onClick={onCancelCreate}>取消</button>}
+              <span className="mtw-hint">点「创建剧集」只会生成这一集的档案；之后在中间栏逐段出片。</span>
+            </div>
+          </div>
+
+          : !activeEpisode
+            ? <div className="mtw-overview" data-mtw-stage="pick-episode">
+              <header className="mtw-stage-head">
+                <div>
+                  <h2>先选一集</h2>
+                  <p>左边选中一集后，这里显示这一集的进度、分段状态，以及每一段要填的东西。</p>
+                </div>
+              </header>
+              {stateSummary && <div className="mtw-state">{stateSummary}</div>}
+              <p className="mtw-empty">共 {keys.length} 集；点左边任意一集继续。</p>
+            </div>
+
+            : !selectedSegment
+              ? <div className="mtw-overview" data-mtw-stage="episode" data-episode={activeEpisode}>
+                <header className="mtw-stage-head">
+                  <div>
+                    <h2>{activeEpisode}</h2>
+                    <p>这一集已建好。在中间栏选中一段开始配置，或新建一段；选中后这里才会出现「出这一段」。</p>
+                  </div>
+                  <button type="button" className="mtw-primary" disabled={busy} onClick={onNewSegment}>+ 新建分段</button>
+                </header>
+                {stateSummary && <div className="mtw-state">{stateSummary}</div>}
+                {segments.length
+                  ? <ul className="mtw-segment-states">{segments.map(([key, value]) => <li key={key} data-status={value.status ?? "pending"}>
+                    <strong>{key}</strong><span>{segmentStatusLabel(value.status)}</span>
+                  </li>)}</ul>
+                  : <p className="mtw-empty">本集还没有分段：先新建一段，填好这一段要拍什么，再点「出这一段」。</p>}
+                {inherited.length > 0 && <section className="mtw-inherit" aria-label="本集设定">
+                  <h3>本集设定（每一段都继承）</h3>
+                  <dl>{inherited.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+                </section>}
+              </div>
+
+              : <div className="mtw-segment" data-mtw-stage="segment" data-selected-segment={selectedSegment}>
+                <header className="mtw-stage-head">
+                  <div>
+                    <h2>{draft ? "新的一段" : `第 ${selectedSegment} 段`}</h2>
+                    <p>{activeEpisode} · {segmentStatusLabel(segmentStatus)}</p>
+                  </div>
+                  <div className="mtw-cost">
+                    {cost === null || cost === undefined
+                      ? <strong>按量计费</strong>
+                      : <><strong>{formatPoints(cost)}</strong><span>积分 / 次</span></>}
+                  </div>
+                </header>
+                {stateSummary && <div className="mtw-state">{stateSummary}</div>}
+                <div className="mtw-segment-body">
+                  <div className="mtw-segment-fields">{segmentFields}</div>
+                  {inherited.length > 0 && <aside className="mtw-inherit" aria-label="本段继承本集设定">
+                    <h3>本段继承本集设定</h3>
+                    <p className="mtw-hint">这一段的全局设定、资产与画幅都取自本集档案，不用重复上传或重填。</p>
+                    <dl>{inherited.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+                  </aside>}
+                </div>
+                <section className="mtw-output" aria-label="这一段产出">
+                  <h3>这一段产出</h3>
+                  <div className="mtw-result">{result}</div>
+                </section>
+                {/* 出片按钮贴底常驻：段级字段与产出都可能很长，按钮跟着内容滚走会让人找不到怎么提交。 */}
+                <div className="mtw-stage-actions is-sticky">
+                  <button type="button" className="mtw-primary" disabled={busy} onClick={onSubmit}>{busy ? "提交中…" : "出这一段"}</button>
+                  <span className="mtw-hint">{short ? "余额不足，请先充值或兑换。" : "按上限预扣，按成功项结算并退还差额；未生成的部分自动退回。"}</span>
+                </div>
+              </div>}
+      </section>
+    </div>
+  </div>;
+}
