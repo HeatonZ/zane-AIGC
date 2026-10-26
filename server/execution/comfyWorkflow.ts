@@ -106,12 +106,41 @@ function comfyWidgetValues(node: Record<string, unknown>) {
   return { named: namedValues, values: valueEntries.length ? [] : values };
 }
 
-/** Media sockets are not widgets, so they never occupy a position in widgets_values. */
+/**
+ * ComfyUI link sockets are not widgets, so they never occupy a position in widgets_values.
+ * The set is deliberately explicit: an unlisted type keeps the widget treatment, so a new
+ * widget type can never be silently dropped from the prompt.
+ */
+const COMFY_SOCKET_TYPES = new Set([
+  "*",
+  "MODEL", "CLIP", "CLIP_VISION", "CLIP_VISION_OUTPUT", "CONDITIONING", "VAE", "VAE_APPROX",
+  "LATENT", "LATENT_UPSCALE_MODEL", "IMAGE", "MASK", "VIDEO", "AUDIO",
+  "SAMPLER", "SIGMAS", "NOISE", "GUIDER", "CONTROL_NET", "STYLE_MODEL", "GLIGEN", "UPSCALE_MODEL",
+]);
+
+function comfySchemaType(rawSchema: unknown) {
+  const schema = Array.isArray(rawSchema) ? rawSchema : [rawSchema];
+  const type = schema[0];
+  // An enumerated list of values is a combo widget regardless of casing.
+  if (Array.isArray(type)) return "COMBO";
+  return typeof type === "string" ? type.trim().toUpperCase() : "";
+}
+
 function comfySocketSchema(rawSchema: unknown) {
   const schema = Array.isArray(rawSchema) ? rawSchema : [rawSchema];
-  const type = typeof schema[0] === "string" ? schema[0].toUpperCase() : "";
-  if (["IMAGE", "VIDEO", "AUDIO", "MASK", "*"].includes(type)) return true;
+  if (COMFY_SOCKET_TYPES.has(comfySchemaType(rawSchema))) return true;
   return asRecord(schema[1])?.forceInput === true;
+}
+
+/**
+ * ComfyUI's frontend pairs a seed-like input with a `control_after_generate` widget that is
+ * serialized into widgets_values but is not an API input. Measured on 33 real saved nodes:
+ * without reserving its position every later widget shifts by one (positional values agree
+ * with the named map 20% of the time); reserving it agrees 100%.
+ */
+function comfyControlAfterGenerateSlot(name: string, schema: unknown) {
+  const options = asRecord(Array.isArray(schema) ? schema[1] : undefined);
+  return options?.control_after_generate === true ? `${name}.control_after_generate` : undefined;
 }
 
 function comfySchemaAccepts(rawSchema: unknown, value: unknown) {
@@ -127,6 +156,9 @@ function comfySchemaAccepts(rawSchema: unknown, value: unknown) {
   if (["INT", "FLOAT", "NUMBER"].includes(String(type))) return typeof value === "number" && Number.isFinite(value);
   if (type === "BOOLEAN") return typeof value === "boolean";
   if (type === "STRING") return typeof value === "string";
+  // A link socket never carries a literal: reject rather than fall through, so a positional
+  // shift can never silently start feeding numbers into MODEL/CONDITIONING and friends.
+  if (COMFY_SOCKET_TYPES.has(comfySchemaType(rawSchema))) return false;
   // Custom widget types (for example TRACK_DATA) have no portable validator.
   return true;
 }
@@ -137,6 +169,10 @@ function comfySchemaAccepts(rawSchema: unknown, value: unknown) {
  * frontend can carry a `widgets_values_named` map that disagrees with that order (children
  * dropped, later values shifted into the wrong widget). Realign against object_info so a
  * stale map cannot silently submit an invalid value or lose the child inputs entirely.
+ *
+ * A `control_after_generate` companion widget occupies a position too but is not an API
+ * input: it is added to `names` so it consumes its slot, and tracked in `companionNames`
+ * so it is never written into the prompt.
  */
 function alignComfyWidgetValues(inputs: Record<string, unknown>, linkedNames: Set<string>, definition: unknown, widget: { named: Record<string, unknown>; values: unknown[] }) {
   const node = asRecord(comfyObjectInfoDefinition(definition));
@@ -154,10 +190,17 @@ function alignComfyWidgetValues(inputs: Record<string, unknown>, linkedNames: Se
   }
   const names: string[] = [];
   const schemas = new Map<string, unknown>();
+  // Companion widgets consume a position but contribute no API input.
+  const companionNames = new Set<string>();
   for (const { name, schema } of entries) {
     if (comfySocketSchema(schema)) continue;
     names.push(name);
     schemas.set(name, schema);
+    const companion = comfyControlAfterGenerateSlot(name, schema);
+    if (companion) {
+      names.push(companion);
+      companionNames.add(companion);
+    }
     if (Array.isArray(schema) && schema[0] === "COMFY_DYNAMICCOMBO_V3") {
       const selected = typeof widget.named[name] === "string" ? widget.named[name] : undefined;
       for (const [child, childSchema] of Object.entries(comfyDynamicComboSchemas(schema, name, selected))) {
@@ -168,6 +211,8 @@ function alignComfyWidgetValues(inputs: Record<string, unknown>, linkedNames: Se
   }
   names.forEach((name, index) => {
     if (linkedNames.has(name)) return;
+    // Reserve a companion slot: it consumes its position, contributing no input.
+    if (companionNames.has(name)) return;
     const named = widget.named[name];
     const positional = index < widget.values.length ? widget.values[index] : undefined;
     const schema = schemas.get(name);

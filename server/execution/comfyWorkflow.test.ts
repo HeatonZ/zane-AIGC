@@ -1,6 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { comfyAutogrowImageInputNames, convertComfyUIWorkflow, summarizeComfyUINodeInfo } from "./comfyWorkflow.js";
+
+/** Real `GET /object_info/SelfLiftAvatarH3Sampler` snapshot taken from the live ComfyUI. */
+const samplerObjectInfo = JSON.parse(readFileSync(new URL("../../scripts/fixtures/selflift-avatar-h3-sampler-object-info.json", import.meta.url), "utf8"));
+
+/** Exactly what ComfyUI saved for the node: 17 positional values, 15 of them API widgets. */
+const SAMPLER_VALUES = [0, "randomize", 1, 6, 0.5, 0, 0.5, 1, "h3_upscaler_lms_v0.1_fp32.safetensors", false, "auto", 4, "auto", "spatial", 4096, 4, ""];
+/** The unpatched map: high_res_model is absent because ComfyUI never serializes a link socket. */
+const SAMPLER_NAMED = {
+  seed: 0, control_after_generate: "randomize", cfg: 1, transition_step: 6, lowres_scale: 0.5, rho: 0,
+  w_min: 0.5, w_max: 1, upscaler_model: "h3_upscaler_lms_v0.1_fp32.safetensors", highres_tiling: false,
+  tiling_mode: "auto", tiling_tiles: 4, tiling_axis: "auto", highres_tiling_mode: "spatial",
+  highres_token_chunk: 4096, highres_weight_cache_gb: 4, selflift_tiling_plan: "",
+};
+
+/** Serve one node's object_info through the same fetch path the converter uses in production. */
+async function convertAgainstObjectInfo(nodes: unknown[], objectInfo: unknown) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: unknown) => {
+    assert.match(String(url), /\/object_info\//);
+    return new Response(JSON.stringify(objectInfo), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    return await convertComfyUIWorkflow({ nodes, links: [] }, "http://comfy.test:8188");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
 
 test("节点schema摘要：必选/可选输入、COMBO选项与输出命名", () => {
   const info = summarizeComfyUINodeInfo({ TestNode: {
@@ -62,4 +90,101 @@ test("空输入与非法负载返回 unknown 而不是抛错", async () => {
   assert.equal((await convertComfyUIWorkflow(null)).format, "unknown");
   assert.equal((await convertComfyUIWorkflow({})).format, "unknown");
   assert.equal((await convertComfyUIWorkflow({ nodes: [] })).format, "unknown");
+});
+
+test("连线型接口不占widget位：MODEL等被跳过，17项位置值与真实控件逐项对齐", async () => {
+  const node = {
+    id: 205, type: "SelfLiftAvatarH3Sampler", mode: 0,
+    inputs: [
+      { name: "low_res_model", type: "MODEL", link: 407 },
+      { name: "high_res_model", type: "MODEL", link: null },
+      { name: "seed", type: "INT", link: null, widget: { name: "seed" } },
+    ],
+    outputs: [{ name: "LATENT", type: "LATENT" }],
+    widgets_values: SAMPLER_VALUES,
+    widgets_values_named: SAMPLER_NAMED,
+  };
+  const result = await convertAgainstObjectInfo([node], samplerObjectInfo);
+  assert.equal(result.format, "ui");
+  const inputs = (result.graph["205"] as { inputs: Record<string, unknown> }).inputs;
+
+  // The link socket must not survive as a literal — that was the 'int' object crash.
+  assert.equal(Object.hasOwn(inputs, "high_res_model"), false, "MODEL 接口不得出现在 prompt 输入里");
+  assert.equal(Object.hasOwn(inputs, "low_res_model"), false, "未连线的 MODEL 接口也不得被当作可填值");
+
+  // Every one of the 15 API widgets lands on its own value, not shifted by the sockets.
+  const expected: Record<string, unknown> = {
+    seed: 0, cfg: 1, transition_step: 6, lowres_scale: 0.5, rho: 0, w_min: 0.5, w_max: 1,
+    upscaler_model: "h3_upscaler_lms_v0.1_fp32.safetensors", highres_tiling: false, tiling_mode: "auto",
+    tiling_tiles: 4, tiling_axis: "auto", highres_tiling_mode: "spatial", highres_token_chunk: 4096,
+    highres_weight_cache_gb: 4,
+  };
+  assert.deepEqual(inputs, expected);
+  // Spelled out individually so a single drift names the exact widget that moved.
+  assert.equal(inputs.highres_weight_cache_gb, 4, "4 属于 highres_weight_cache_gb，不得错位到 high_res_model");
+  assert.equal(inputs.tiling_tiles, 4);
+  assert.equal(inputs.rho, 0);
+  assert.equal(inputs.cfg, 1);
+  assert.equal(inputs.transition_step, 6);
+  // control_after_generate is serialized but is not an API input.
+  assert.equal(Object.hasOwn(inputs, "control_after_generate"), false);
+  assert.equal(Object.hasOwn(inputs, "selflift_tiling_plan"), false, "仅 UI 报告的 widget 不是 API 输入");
+  assert.equal(Object.keys(inputs).length, 15);
+});
+
+test("control_after_generate 伙伴控件占位：位置数组不错位一位", async () => {
+  const objectInfo = {
+    SeedNode: {
+      input: {
+        required: {
+          model: ["MODEL"],
+          seed: ["INT", { default: 0, control_after_generate: true }],
+          steps: ["INT", { default: 20 }],
+          sampler_name: [[["euler", "dpmpp_2m"]][0], {}],
+        },
+      },
+      input_order: { required: ["model", "seed", "steps", "sampler_name"] },
+    },
+  };
+  // Real ComfyUI serialization: seed, control_after_generate, steps, sampler_name.
+  const node = { id: 1, type: "SeedNode", mode: 0, inputs: [], outputs: [], widgets_values: [777, "randomize", 25, "euler"] };
+  const result = await convertAgainstObjectInfo([node], objectInfo);
+  const inputs = (result.graph["1"] as { inputs: Record<string, unknown> }).inputs;
+  assert.deepEqual(inputs, { seed: 777, steps: 25, sampler_name: "euler" });
+});
+
+test("V3动态combo回归：父选项+子项按object_info顺序展开，连线接口仍不占位", async () => {
+  const dynamic = ["COMFY_DYNAMICCOMBO_V3", { options: [
+    { key: "auto", inputs: { required: { resize_method: ["COMBO", { options: ["stretch", "pad"] }] } } },
+    { key: "pixel", inputs: { required: { resize_to_pixel: ["INT", { default: 960 }], resize_method: ["COMBO", { options: ["stretch", "pad"] }] } } },
+  ] }];
+  const objectInfo = {
+    Editor: {
+      input: {
+        required: { model: ["MODEL"], resolution: dynamic, format: [[["mp4", "webm"]][0], {}] },
+        optional: { audio: ["AUDIO"], prompt_override: ["STRING"] },
+      },
+      input_order: { required: ["model", "resolution", "format"], optional: ["audio", "prompt_override"] },
+    },
+  };
+  // ComfyUI serializes: resolution, resize_to_pixel, resize_method, format, prompt_override.
+  const node = {
+    id: 14, type: "Editor", mode: 0, inputs: [], outputs: [],
+    widgets_values: ["pixel", 960, "pad", "mp4", "override text"],
+    // The selected option decides which children materialize; positional order supplies values.
+    widgets_values_named: { resolution: "pixel" },
+  };
+  const result = await convertAgainstObjectInfo([node], objectInfo);
+  const inputs = (result.graph["14"] as { inputs: Record<string, unknown> }).inputs;
+  assert.deepEqual(inputs, {
+    resolution: "pixel",
+    "resolution.resize_to_pixel": 960,
+    "resolution.resize_method": "pad",
+    format: "mp4",
+    prompt_override: "override text",
+  });
+  // The MODEL socket and the AUDIO socket hold no position, so format is still "mp4".
+  assert.equal(inputs.format, "mp4");
+  assert.equal(Object.hasOwn(inputs, "model"), false);
+  assert.equal(Object.hasOwn(inputs, "audio"), false);
 });
