@@ -59,6 +59,12 @@ test("素材项目：精确筛选、q检索、项目计数去重排序及清空/
   const cleared = await h.assets.update(z1.id, { revision: v2.asset.revision, project: "" });
   assert.equal(cleared.project, undefined);
   assert.equal(h.assets.projects(project).find(item => item.project === "Zeta")?.count, 1);
+  const owned = (await h.assets.save({ createId: id("project-owned"), name: "owned", kind: "image", project: "Zeta" }, { bytes: Buffer.from("owned"), filename: "owned.png" }, { ownerUserId: "user-1", authorize: () => {} })).asset;
+  assert.deepEqual(h.assets.ownProjects(project, "user-1"), [{ project: "Zeta", count: 1 }]);
+  assert.deepEqual(h.assets.ownProjects(project, "user-2"), []);
+  await h.assets.update(owned.id, { revision: owned.revision, archived: true });
+  assert.deepEqual(h.assets.ownProjects(project, "user-1"), []);
+  assert.equal(h.assets.projects(project).find(item => item.project === "Zeta")?.count, 2);
   void a1; void a2; void z2;
 });
 
