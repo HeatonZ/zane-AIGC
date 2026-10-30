@@ -220,11 +220,17 @@ export class UserPortalService {
       throw error;
     }
   }
-  async upload(identity: Identity, assetId: string, name: string, kind: "image" | "video" | "audio", bytes: Buffer, filename: string) {
-    this.access.refresh(identity); const project = await this.project();
-    if (this.scenes.assets.get(project, assetId)) throw new HttpError(409, "素材ID已存在，请读取同一ID对账，不重复上传", "ASSET_ALREADY_EXISTS");
-    const saved = await this.scenes.assets.save({ name, kind }, { bytes, filename }, { ownerUserId: identity.id, assetId, authorize: () => { this.access.refresh(identity); } });
+  async upload(identity: Identity, assetId: string, name: string, kind: "image" | "video" | "audio", bytes: Buffer, filename: string, project?: string) {
+    this.access.refresh(identity); const projectDirectory = await this.project();
+    if (this.scenes.assets.get(projectDirectory, assetId)) throw new HttpError(409, "素材ID已存在，请读取同一ID对账，不重复上传", "ASSET_ALREADY_EXISTS");
+    const saved = await this.scenes.assets.save({ name, kind, ...(project === undefined ? {} : { project }) }, { bytes, filename }, { ownerUserId: identity.id, assetId, authorize: () => { this.access.refresh(identity); } });
     return { reference: saved.reference, asset: { id: saved.asset.id, revision: saved.asset.revision, name: saved.asset.name, kind, currentVersion: saved.asset.currentVersion }, nextAction: "save_reference" };
+  }
+  async ownAssetProjects(identity: Identity) {
+    this.access.refresh(identity);
+    const projectDirectory = await this.project();
+    const current = this.access.refresh(identity);
+    return { projects: this.scenes.assets.ownProjects(projectDirectory, current.id) };
   }
   async listOwnAssets(identity: Identity, query: unknown) {
     this.access.refresh(identity);

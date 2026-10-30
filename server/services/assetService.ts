@@ -14,7 +14,7 @@ import { isRunId, mediaContentTypeExtension, runArtifactPaths } from "../artifac
 import { SqliteStore } from "../storage/sqliteStore.js";
 import { HttpError } from "../errors.js";
 import { assetMetadataSchema, assetKindSchema, assetSourceSchema, updateAssetSchema } from "../domain/assetLibraryContracts.js";
-import { assetCatalog, ownAssetCatalog, assetEnvelope, assetVersions, assetVersion, parseAssetInput } from "./assetCatalog.js";
+import { assetCatalog, ownAssetCatalog, assetEnvelope, assetVersions, assetVersion, parseAssetInput, assetProjects } from "./assetCatalog.js";
 
 export const assetCategories: AssetCategory[] = ["character", "scene", "prop", "voice", "material"];
 export const assetMediaUrl = (id: string, version: number) => "/api/v1/assets/" + id + "/versions/" + version + "/media";
@@ -29,6 +29,8 @@ export class AssetService {
   }
   catalog(project: string, query: unknown = {}, actorId = "") { return assetCatalog(this.list(project), query, project, actorId); }
   ownedCatalog(project: string, query: unknown, ownerUserId: string) { return ownAssetCatalog(this.list(project), query, project, ownerUserId, asset => this.reference(asset)); }
+  projects(project: string) { return assetProjects(this.list(project)); }
+  ownProjects(project: string, ownerUserId: string) { return assetProjects(ownerUserId ? this.list(project).filter(asset => asset.ownerUserId === ownerUserId && !asset.archivedAt) : []); }
   detail(project: string, id: string) { const asset = this.required(project, id); return assetEnvelope(asset, this.reference(asset)); }
   versionsPage(project: string, id: string, query: unknown = {}, actorId = "") { const asset = this.required(project, id); return assetVersions(asset, query, project, actorId, version => this.reference(asset, version)); }
   versionDetail(project: string, id: string, version: number, query: unknown = {}) { const asset = this.required(project, id); return assetVersion(asset, version, query, this.reference(asset, version)); }
@@ -195,8 +197,9 @@ export class AssetService {
     access?.authorize();
     const asset: AssetRecord = existing ?? { ...(access?.ownerUserId ? { ownerUserId: access.ownerUserId } : {}), id: createId, revision: 0, name, category, kind, description: "", group: "", tags: [], createdAt: now, updatedAt: now, currentVersion: 0, versions: [] };
     const version = { ...blob, version: asset.currentVersion + 1, createdAt: now, ...(origin ? { source: origin.source, parameters: origin.parameters } : {}) };
+    const nextProject = body.project === undefined ? asset.project : body.project || undefined;
     try {
-      const saved = this.put(project, { ...asset, name, category, description: body.description ?? asset.description ?? "", group: body.group ?? asset.group, tags: body.tags ?? asset.tags, updatedAt: now, currentVersion: version.version, versions: [...asset.versions, version] }, existing?.revision ?? 0);
+      const saved = this.put(project, { ...asset, name, category, description: body.description ?? asset.description ?? "", group: body.group ?? asset.group, tags: body.tags ?? asset.tags, project: nextProject, updatedAt: now, currentVersion: version.version, versions: [...asset.versions, version] }, existing?.revision ?? 0);
       return { asset: saved, reference: this.reference(saved) };
     } catch (error) { if (!existing && error instanceof HttpError && error.code === "ASSET_CONFLICT") throw duplicate(); throw error; }
   }
@@ -210,6 +213,6 @@ export class AssetService {
     const category = body.category ?? asset.category;
     if ((category === "voice" && asset.kind !== "audio") || (["character", "scene", "prop"].includes(category) && asset.kind !== "image")) throw new HttpError(400, "素材分类与类型不匹配", "INVALID_ASSET_REQUEST");
     authorize?.();
-    return this.put(projectDirectory, { ...asset, name, category, description: body.description ?? asset.description ?? "", group: body.group ?? asset.group, tags: body.tags ?? asset.tags, updatedAt: new Date().toISOString(), ...(body.archived === true ? { archivedAt: new Date().toISOString() } : body.archived === false ? { archivedAt: undefined } : {}) }, asset.revision);
+    return this.put(projectDirectory, { ...asset, name, category, description: body.description ?? asset.description ?? "", group: body.group ?? asset.group, tags: body.tags ?? asset.tags, project: body.project === undefined ? asset.project : body.project || undefined, updatedAt: new Date().toISOString(), ...(body.archived === true ? { archivedAt: new Date().toISOString() } : body.archived === false ? { archivedAt: undefined } : {}) }, asset.revision);
   }
 }

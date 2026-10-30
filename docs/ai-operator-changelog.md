@@ -2,6 +2,9 @@
 
 各版本的功能与行为变更记录，已从操作手册正文拆出：手册只保留当前仍生效的操作契约，历史小节按需读取。这是滚动窗口——新条目在最前面，超出体积预算时最早的整条记录被移除，需要更早的沿革请查 git 历史。
 
+## 项目素材分类（1.7.14）
+素材记录新增可选 project（trim 后最多160字符；缺失或空串表示未分类），不回填旧记录。管理员与本人目录均可按项目精确筛选，并将项目名纳入 q 搜索；新增只读项目目录工具返回去重项目和素材计数，按计数降序、名称升序，本人范围只统计本人未归档素材。上传、收藏和更新支持 project：省略时版本更新保留已有值，非空值覆盖，空串清空；管理端素材库可填写项目、选择项目筛选并在已有值中自动补全。
+
 ## 任务模块下线（1.7.13）
 工作台的「任务」模块整体移除：/api/v1/tasks 的 8 个端点（列表、详情、创建、更新、确认、重跑单项、取消、删除）与对应 MCP 工具 list_tasks/get_task/create_task/update_task/confirm_task/rerun_task_item/cancel_task/delete_task 均不再存在，调用返回 404。批量出片改由代码子工程（场景包）承担——每个包在发布快照里声明自己的执行场景与页面。
 名字相近但**语义未变**的两项保留：任务草稿（/api/v1/task-drafts，创作页输入历史）与流程任务并发（/api/v1/settings/task-concurrency，全系统运行队列的并发上限），端点、契约与前端入口都不变；库里已有的任务记录未删除，不迁移、不清理。
@@ -240,9 +243,3 @@ UI、HTTP、MCP统一复用基础core.hermes，不按Writer/AIXG或场景新增�
 ## 系统反馈与普通用户 Agent 反馈隔离（1.5.8）
 
 系统反馈：submit_system_feedback调用前保存feedbackId，userId由凭证决定，关联runId校验权限。list_own_system_feedback/get_own_system_feedback仅本人；管理员list_system_feedback/get_system_feedback后以revision调用handle_system_feedback。正文最多8000字符、回复最多4000，列表明确省略，详情完整返回。反馈不进入Agent、evolution、模板或运行，不触发生成。回执丢失先按原ID读对账，不能自动换ID或重放；冲突重读revision，分页变化重读首页。pending可处理中/解决/不采纳，结束后必须先显式重新处理。
-
-## 任务草稿收藏（1.5.7）
-
-管理端任务草稿使用 list_task_drafts/get_task_draft/set_task_draft_favorite；本人输入草稿使用 list_own_drafts/get_own_draft/set_own_draft_favorite。二者仍在原权威SQLite，历史全局草稿仅管理员可访问，不补用户归属，不建第二套工作区。
-isFavorite为布尔值，旧草稿默认false；收藏组置顶，管理端组内按createdAt、本人组内按updatedAt从新到旧，再按稳定ID破同序。收藏/取消收藏不改变内容、最近保存时间、发布版或执行状态，正常编辑保存保留收藏状态；读、收藏和保存都不调用模型。
-先保存原draftId并读取revision，再发送明确isFavorite:true/false，不发toggle。管理端写入revision是get_task_draft或list_task_drafts.workspaceRevision返回的工作区整数，不是分页哈希；本人写入用草稿自身revision。旧revision返回409 DRAFT_REVISION_CONFLICT；5xx或响应丢失先get同一draftId核对目标状态与revision，不能换ID、自动重放或覆盖。列表默认50最多200，hasMore时沿nextCursor继续；收藏或其它相关写入改变列表后，旧游标409 ACCESS_PAGE_CHANGED，重读首页，不能拼接不同快照。元数据页明确省略大摘要/输入/执行记录，单草稿get读取完整输入，管理端runResult仍省略，有runId时按get_run另读。

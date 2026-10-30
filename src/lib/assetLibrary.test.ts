@@ -20,9 +20,9 @@ const asset = { id: createId, revision: 1, currentVersion: 1, versionCount: 1, v
 test("素材前端：检索/版本分页参数透传，读取不写outbox", async t => {
   browser(t); const urls: URL[] = [];
   globalThis.fetch = (async (input, options) => { urls.push(new URL(String(input), "http://localhost")); assert.equal((options?.headers as Record<string, string>)["X-Zane-Actor"], "admin-a"); return json({ schemaVersion: 1, catalogRevision: "snapshot", assets: [], assetId: createId, revision: 1, versions: [], total: 0, hasMore: false, version: { version: 2, reference: { assetId: createId, assetVersion: 2 } } }); }) as typeof fetch;
-  await listAssets({ q: "雨夜", kind: "image", group: "第一集", tag: "角色", limit: 1, cursor: "opaque" });
+  await listAssets({ q: "雨夜", kind: "image", group: "第一集", project: "漫剧", tag: "角色", limit: 1, cursor: "opaque" });
   await listAssetVersions(createId, { limit: 1, cursor: "versions-page" }); await getAssetVersion(createId, 2, { includeParameters: true, parametersOffset: 8000, parametersLimit: 1000 });
-  assert.equal(urls[0].searchParams.get("q"), "雨夜"); assert.equal(urls[0].searchParams.get("group"), "第一集"); assert.equal(urls[0].searchParams.get("cursor"), "opaque"); assert.equal(urls[1].searchParams.get("cursor"), "versions-page"); assert.equal(urls[2].searchParams.get("parametersOffset"), "8000"); assert.equal(pendingAssetWrites().length, 0);
+  assert.equal(urls[0].searchParams.get("q"), "雨夜"); assert.equal(urls[0].searchParams.get("group"), "第一集"); assert.equal(urls[0].searchParams.get("project"), "漫剧"); assert.equal(urls[0].searchParams.get("cursor"), "opaque"); assert.equal(urls[1].searchParams.get("cursor"), "versions-page"); assert.equal(urls[2].searchParams.get("parametersOffset"), "8000"); assert.equal(pendingAssetWrites().length, 0);
 });
 
 test("素材上传：说明和标签正确编码，发送前保留createId，确认响应后清除", async t => {

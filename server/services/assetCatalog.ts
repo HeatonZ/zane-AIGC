@@ -1,6 +1,6 @@
 import type * as z from "zod/v4";
 import { assetQuerySchema, assetPageSchema, assetVersionQuerySchema, ownAssetQuerySchema } from "../domain/assetLibraryContracts.js";
-import type { AssetEnvelope, AssetPage, AssetSummary, AssetVersionSummary, AssetVersionPage, AssetVersionEnvelope, OwnAssetPage } from "../domain/assetLibraryContracts.js";
+import type { AssetEnvelope, AssetPage, AssetSummary, AssetVersionSummary, AssetVersionPage, AssetVersionEnvelope, OwnAssetPage, AssetProjectUsage } from "../domain/assetLibraryContracts.js";
 import type { AssetRecord, AssetReference, AssetVersion } from "../domain/productionContracts.js";
 import { contentRevision } from "../domain/sceneContent.js";
 import { HttpError } from "../errors.js";
@@ -38,23 +38,28 @@ function page<T>(items: T[], query: { limit: number; cursor?: string }, binding:
   const hasMore = nextOffset < items.length;
   return { selected, total: items.length, hasMore, ...(hasMore ? { nextCursor: Buffer.from(JSON.stringify({ format: "asset-page/v1", binding, revision, offset: nextOffset })).toString("base64url") } : {}) };
 }
+export function assetProjects(assets: AssetRecord[]): AssetProjectUsage[] {
+  const counts = new Map<string, number>();
+  for (const asset of assets) { const project = asset.project?.trim(); if (project) counts.set(project, (counts.get(project) ?? 0) + 1); }
+  return [...counts].map(([project, count]) => ({ project, count })).sort((a, b) => b.count - a.count || a.project.localeCompare(b.project));
+}
 export function assetCatalog(assets: AssetRecord[], raw: unknown, project: string, actorId: string): AssetPage {
   const { limit, cursor, ...filters } = parseAssetInput(assetQuerySchema, raw);
   const q = filters.q.toLocaleLowerCase();
-  const selected = assets.filter(asset => (filters.archived || !asset.archivedAt) && (!filters.kind || asset.kind === filters.kind) && (!filters.category || asset.category === filters.category) && (filters.group === undefined || asset.group === filters.group) && (filters.tag === undefined || asset.tags.includes(filters.tag)) && (!q || [asset.name, asset.description ?? "", asset.group, ...asset.tags].join(" ").toLocaleLowerCase().includes(q)))
+  const selected = assets.filter(asset => (filters.archived || !asset.archivedAt) && (!filters.kind || asset.kind === filters.kind) && (!filters.category || asset.category === filters.category) && (filters.group === undefined || asset.group === filters.group) && (filters.tag === undefined || asset.tags.includes(filters.tag)) && (!filters.project || asset.project === filters.project) && (!q || [asset.name, asset.description ?? "", asset.group, asset.project ?? "", ...asset.tags].join(" ").toLocaleLowerCase().includes(q)))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   const catalogRevision = contentRevision(assets.map(asset => [asset.id, asset.revision]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
   const { selected: result, ...pagination } = page(selected, { limit, cursor }, contentRevision({ project, actorId, filters, view: "catalog" }), catalogRevision);
   return { schemaVersion: 1, catalogRevision, assets: result.map(assetSummary), ...pagination, nextAction: "get_asset" };
 }
 export function ownAssetCatalog(assets: AssetRecord[], raw: unknown, project: string, ownerUserId: string, reference: (asset: AssetRecord) => AssetReference): OwnAssetPage {
-  const { limit, cursor, q: search, kind } = parseAssetInput(ownAssetQuerySchema, raw);
+  const { limit, cursor, q: search, kind, project: projectFilter } = parseAssetInput(ownAssetQuerySchema, raw);
   const owned = ownerUserId ? assets.filter(asset => asset.ownerUserId === ownerUserId) : [];
   const catalogRevision = contentRevision(owned.map(asset => [asset.id, asset.revision]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
   const q = search.toLocaleLowerCase();
-  const selected = owned.filter(asset => !asset.archivedAt && (!kind || asset.kind === kind) && (!q || [asset.name, asset.description ?? "", asset.group, ...asset.tags].join(" ").toLocaleLowerCase().includes(q)))
+  const selected = owned.filter(asset => !asset.archivedAt && (!kind || asset.kind === kind) && (!projectFilter || asset.project === projectFilter) && (!q || [asset.name, asset.description ?? "", asset.group, asset.project ?? "", ...asset.tags].join(" ").toLocaleLowerCase().includes(q)))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
-  const { selected: result, ...pagination } = page(selected, { limit, cursor }, contentRevision({ project, actorId: ownerUserId, filters: { q: search, kind }, view: "own-catalog" }), catalogRevision);
+  const { selected: result, ...pagination } = page(selected, { limit, cursor }, contentRevision({ project, actorId: ownerUserId, filters: { q: search, kind, project: projectFilter }, view: "own-catalog" }), catalogRevision);
   return {
     schemaVersion: 1, catalogRevision,
     assets: result.map(asset => { const { ownerUserId: _owner, ...summary } = assetSummary(asset); return { ...summary, reference: reference(asset) }; }),

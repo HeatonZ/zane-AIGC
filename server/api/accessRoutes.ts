@@ -222,7 +222,7 @@ export function createAccessRouter(access: AccessService, portal: UserPortalServ
   router.post("/api/v1/self/runs/:runId/review", async (req,res) => { const input = parsed(ownReviewRequest,req.body); res.status(202).json(await portal.action(identity(res),String(req.params.runId),"review",input)); });
   router.post("/api/v1/self/runs/:runId/resume", async (req,res) => { const input = parsed(z.object({ newRunId:z.uuid() }).strict(),req.body); res.status(202).json(await portal.action(identity(res),String(req.params.runId),"resume",input)); });
   router.post("/api/v1/self/assets/upload", express.raw({ type:"application/octet-stream",limit:"250mb" }), async (req,res) => {
-    const input = parsed(z.object({ assetId:z.uuid(),name:z.string().trim().min(1).max(160),kind:z.enum(["image","video","audio"]) }).strict(),req.query);
+    const input = parsed(z.object({ assetId:z.uuid(),name:z.string().trim().min(1).max(160),kind:z.enum(["image","video","audio"]),project:z.string().trim().max(160).optional() }).strict(),req.query);
     if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400,"请选择非空媒体文件","INVALID_ACCESS_REQUEST");
     let filename: string; try { filename = decodeURIComponent(req.get("X-File-Name") ?? "media.bin"); } catch { throw new HttpError(400,"文件名无效","INVALID_ACCESS_REQUEST"); }
     // 配额在读取到完整请求体之后、写入之前记账：计数与字节双限，超出返回 429 与 Retry-After。
@@ -232,8 +232,10 @@ export function createAccessRouter(access: AccessService, portal: UserPortalServ
       if (quota.retryAfterSeconds) res.set("Retry-After", String(quota.retryAfterSeconds));
       throw new HttpError(quota.status ?? 429, quota.message, quota.code ?? "UPLOAD_QUOTA_EXCEEDED");
     }
-    res.status(201).json(await portal.upload(identity(res),input.assetId,input.name,input.kind,req.body,filename));
+    res.status(201).json(await portal.upload(identity(res),input.assetId,input.name,input.kind,req.body,filename,input.project));
   });
+  // 必须注册在 /:assetId 之前，否则 projects 会被当成素材ID。
+  router.get("/api/v1/self/assets/projects", async (_req,res) => { res.set("Cache-Control", "no-store"); res.json(await portal.ownAssetProjects(identity(res))); });
   router.get("/api/v1/self/assets", async (req,res) => { res.set("Cache-Control", "no-store"); res.json(await portal.listOwnAssets(identity(res),parsed(ownAssetQuerySchema,req.query))); });
   router.get("/api/v1/self/assets/:assetId", async (req,res) => res.json(await portal.getAsset(identity(res),String(req.params.assetId))));
   return router;

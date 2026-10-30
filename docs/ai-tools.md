@@ -640,7 +640,15 @@ GET /api/v1/self/assets
 
 副作用：read
 
-分页读取本人未归档素材，按名称/说明/分组/标签检索并按媒体类型筛选；不返回他人或未归属历史。摘要省略版本历史与大参数；previewUrl 仅供预览，不是执行端下载凭证。游标绑定身份、筛选与目录快照，ASSET_PAGE_CHANGED 重读第一页。
+分页读取本人未归档素材，按名称/说明/分组/项目/标签检索并按媒体类型或项目筛选；不返回他人或未归属历史。摘要省略版本历史与大参数；previewUrl 仅供预览，不是执行端下载凭证。游标绑定身份、筛选与目录快照，ASSET_PAGE_CHANGED 重读第一页。
+
+## list_own_asset_projects
+
+GET /api/v1/self/assets/projects
+
+副作用：read
+
+只读本人素材项目计数 [{project,count}]，范围仅本人未归档素材，按计数降序、名称升序；空项目不计入。用于 list_own_assets 的 project 筛选，不生成。
 
 ## upload_own_asset
 
@@ -648,7 +656,7 @@ POST /api/v1/self/assets/upload
 
 副作用：write
 
-上传本人媒体。调用前保存 assetId(UUID)，重复 ID 拒绝；回执丢失用 get_own_asset 对账。filePath 是 MCP 所在机器路径，最大250MB。不执行生成。
+上传本人媒体。调用前保存 assetId(UUID)，重复 ID 拒绝；回执丢失用 get_own_asset 对账。filePath 是 MCP 所在机器路径，最大250MB；可选 project 分类（≤160字符）。不执行生成。
 
 ## get_own_asset
 
@@ -1048,7 +1056,15 @@ GET /api/v1/assets
 
 副作用：read
 
-管理员素材库：按名称/说明/分组/标签检索，kind/category/group/tag 筛选，默认24条最多100条；archived:true 包含归档。仅返回元数据摘要，版本与参数明确省略；用 nextCursor 继续，ASSET_PAGE_CHANGED 重读第一页。执行输入固定 assetId+assetVersion。
+管理员素材库：按名称/说明/分组/项目/标签检索，kind/category/group/tag/project 筛选，默认24条最多100条；archived:true 包含归档。仅返回元数据摘要，版本与参数明确省略；用 nextCursor 继续，ASSET_PAGE_CHANGED 重读第一页。执行输入固定 assetId+assetVersion。
+
+## list_asset_projects
+
+GET /api/v1/assets/projects
+
+副作用：read
+
+管理员只读。返回素材库内非空项目的去重计数 [{project,count}]，按计数降序、名称升序，供 list_assets 的 project 筛选与前端下拉；空/缺失项目不计入。不生成。
 
 ## get_asset
 
@@ -1080,7 +1096,7 @@ POST /api/v1/assets
 
 副作用：write
 
-将完成步骤或最终输出收藏为素材。source 精确定位输出；新建先保存 createId，新增版本带 assetId+当前 revision，二者互斥。可保存 description/group/tags 供 AI 检索。可能复制/下载输出，不重新生成；丢回执先 get_asset 对账，不换 ID 重投。
+将完成步骤或最终输出收藏为素材。source 精确定位输出；新建先保存 createId，新增版本带 assetId+当前 revision，二者互斥。可保存 description/group/tags/project 供 AI 检索；project 空串=清空/未分类。可能复制/下载输出，不重新生成；丢回执先 get_asset 对账，不换 ID 重投。
 
 ## upload_asset
 
@@ -1088,7 +1104,7 @@ POST /api/v1/assets/upload
 
 副作用：write
 
-上传 MCP 所在机器的本地媒体（最多250MB），filePath 须绝对路径。新建先保存 createId，新增版本带 assetId+revision。支持 description/group/tags；返回固定 reference，无完整历史。丢回执先查询原 ID；不会自动重试。
+上传 MCP 所在机器的本地媒体（最多250MB），filePath 须绝对路径。新建先保存 createId，新增版本带 assetId+revision。支持 description/group/tags/project；project 空串=清空/未分类，省略=保留原值。返回固定 reference，无完整历史。丢回执先查询原 ID；不会自动重试。
 
 ## update_asset
 
@@ -1096,7 +1112,7 @@ PATCH /api/v1/assets/{assetId}
 
 副作用：write
 
-部分更新名称/说明/分类/分组/标签/归档；不删除版本，tags 提供时完整替换。必须带当前 revision，409 重读。归档后历史固定引用仍可用。
+部分更新名称/说明/分类/分组/标签/项目/归档；不删除版本，tags 提供时完整替换。project 省略=保留、空串=清空、非空=覆盖。必须带当前 revision，409 重读。归档后历史固定引用仍可用。
 
 ## list_clip_selections
 

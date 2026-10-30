@@ -31,15 +31,28 @@ async function harness(t: TestContext) {
 test("素材HTTP权限：管理员管理、身份归属、用户不能伪造/越权，HEAD/Range同权", async t => {
   const h = await harness(t); const admin = await h.account("admin", "admin"), user = await h.account("user", "user"); const assetId = randomUUID();
   assert.equal((await fetch(h.base + "/api/v1/assets")).status, 401);
-  const uploaded = await h.upload(admin.token, assetId, "&description=rain&group=chapter&tags=%5B%22tag%22%5D"); assert.equal(uploaded.status, 201);
-  const saved = await uploaded.json(); assert.equal(saved.asset.ownerUserId, admin.user.id); assert.equal(saved.asset.description, "rain"); assert.deepEqual(saved.asset.tags, ["tag"]); assert.equal(saved.asset.versions, undefined);
+  assert.equal((await h.upload(admin.token, assetId, "&description=rain&group=chapter&project=Project%20X&tags=%5B%22tag%22%5D")).status, 201);
+  const saved = await (await h.request("/api/v1/assets/" + assetId, admin.token)).json(); assert.equal(saved.asset.ownerUserId, admin.user.id); assert.equal(saved.asset.description, "rain"); assert.deepEqual(saved.asset.tags, ["tag"]); assert.equal(saved.asset.project, "Project X"); assert.equal(saved.asset.versions, undefined);
+  const projects = await h.request("/api/v1/assets/projects", admin.token); assert.equal(projects.status, 200); assert.deepEqual(await projects.json(), { projects: [{ project: "Project X", count: 1 }] });
+  assert.equal((await (await h.request("/api/v1/assets?project=Project%20X", admin.token)).json()).total, 1);
+  assert.equal((await h.request("/api/v1/assets/projects", user.token)).status, 403);
   for (const route of ["/api/v1/assets", "/api/v1/assets/" + assetId, "/api/v1/assets/" + assetId + "/versions", "/api/v1/assets/" + assetId + "/versions/1"]) assert.equal((await h.request(route, user.token)).status, 403, route);
   assert.equal((await h.upload(user.token, randomUUID())).status, 403);
   assert.equal((await h.request("/api/v1/assets/" + assetId, user.token, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision: 1, name: "steal" }) })).status, 403);
   const media = "/api/v1/assets/" + assetId + "/versions/1/media";
   for (const init of [{ method: "GET" }, { method: "HEAD" }, { headers: { Range: "bytes=2-5" } }]) assert.equal((await h.request(media, user.token, init)).status, 404);
   assert.equal((await h.request(media, admin.token, { method: "HEAD" })).headers.get("content-length"), "10"); assert.equal((await h.request(media, admin.token, { headers: { Range: "bytes=2-5" } })).status, 206);
-  assert.equal((await h.upload(admin.token, randomUUID(), "&ownerUserId=" + user.user.id)).status, 400);
+  // project trim、projects 端点计数、精确筛选命中/不命中（本 harness 只注册管理素材路由，self 路由见 accessRoutes.test.ts）。
+  const byProject = await h.assets.save({ createId: id("project-test"), name: "by project", kind: "image", project: "  漫剧  " }, { bytes: Buffer.from("x"), filename: "x.png" });
+  assert.equal(byProject.asset.project, "漫剧");
+  const projectRecord = h.assets.get(h.settings.projectDirectory, byProject.asset.id)!;
+  assert.equal(projectRecord.project, "漫剧");
+  const unprojected = await h.assets.save({ name: "unclassified", kind: "image", project: "   " }, { bytes: Buffer.from("u"), filename: "u.png" });
+  assert.equal(h.assets.get(h.settings.projectDirectory, unprojected.asset.id)?.project, undefined);
+  assert.deepEqual(await (await h.request("/api/v1/assets/projects", admin.token)).json(), { projects: [{ project: "Project X", count: 1 }, { project: "漫剧", count: 1 }] });
+  assert.equal((await (await h.request("/api/v1/assets?project=%20%20%E6%BC%AB%E5%89%A7%20%20", admin.token)).json()).total, 1, "查询参数同样trim后精确匹配");
+  assert.equal((await (await h.request("/api/v1/assets?project=Other", admin.token)).json()).total, 0);
+  assert.equal((await (await h.request("/api/v1/assets?q=Project", admin.token)).json()).total, 2, "q检索命中project文本和group文本");
   for (const query of ["?limit=0", "?limit=101", "?archived=oops", "?kind=pdf", "?q=a&q=b"]) assert.equal((await h.request("/api/v1/assets" + query, admin.token)).status, 400);
   const owned = await h.assets.save({ name: "本人附件", kind: "image" }, { bytes: Buffer.from("input"), filename: "input.png" }, { assetId: randomUUID(), ownerUserId: user.user.id, authorize: () => { h.access.refresh(user.identity); } });
   assert.equal((await h.request(owned.reference.previewUrl!, user.token, { method: "HEAD" })).status, 200);
@@ -73,8 +86,9 @@ test("真实stdio MCP素材库隔离闭环：上传/说明检索/版本/收藏/�
   }
   const call = await connect(admin.token), denied = await connect(user.token);
   const file = path.join(h.root, "角色参考.png"); await writeFile(file, "isolated image"); const createId = randomUUID();
-  const upload = await call("upload_asset", { createId, filePath: file, name: "角色", kind: "image", category: "character", description: "雨夜正面角色参考", group: "第一集", tags: ["角色", "雨夜"] }); assert.equal(upload.ok, true); assert.equal(upload.data.asset.id, createId); assert.deepEqual(upload.data.asset.tags, ["角色", "雨夜"]);
+  const upload = await call("upload_asset", { createId, filePath: file, name: "角色", kind: "image", category: "character", description: "雨夜正面角色参考", group: "第一集", project: "第一集", tags: ["角色", "雨夜"] }); assert.equal(upload.ok, true); assert.equal(upload.data.asset.id, createId); assert.deepEqual(upload.data.asset.tags, ["角色", "雨夜"]); assert.equal(upload.data.asset.project, "第一集");
   const found = await call("list_assets", { q: "正面", group: "第一集", tag: "雨夜", limit: 1 }); assert.equal(found.data.assets[0].id, createId); assert.equal(found.data.assets[0].versionsOmitted, true);
+  assert.equal((await call("list_assets", { project: "第一集" })).data.total, 1); assert.equal((await call("list_assets", { project: "不存在" })).data.total, 0);
   const reread = await call("get_asset", { assetId: createId }); assert.equal(reread.data.asset.revision, 1);
   assert.equal((await call("upload_asset", { createId, filePath: file, kind: "image" })).error?.code, "ASSET_ALREADY_EXISTS");
   const v2 = await call("upload_asset", { filePath: file, assetId: createId, revision: 1, name: "角色二版", kind: "image", description: "新说明", tags: ["更新"] }); assert.equal(v2.ok, true); assert.equal(v2.data.reference.assetVersion, 2); assert.equal(v2.data.asset.category, "character"); assert.equal(v2.data.asset.group, "第一集");
@@ -94,6 +108,7 @@ test("真实stdio MCP素材库隔离闭环：上传/说明检索/版本/收藏/�
   let text = source.data.parameters.text, offset = source.data.parameters.nextOffset;
   while (offset !== undefined) { const chunk = (await call("get_asset_version", { assetId: saved.data.asset.id, version: 1, includeParameters: true, parametersOffset: offset })).data.parameters; text += chunk.text; offset = chunk.nextOffset; } assert.equal(JSON.parse(text).step.promptTemplate, "雨夜人物");
   assert.equal((await denied("list_assets")).error?.code, "ADMIN_REQUIRED"); assert.equal((await denied("get_asset", { assetId: createId })).error?.code, "ADMIN_REQUIRED");
+  const projects = await call("list_asset_projects"); assert.deepEqual(projects.data.projects, [{ project: "第一集", count: 1 }]); assert.equal((await denied("list_asset_projects")).error?.code, "ADMIN_REQUIRED");
   assert.equal((await denied("upload_asset", { createId: randomUUID(), filePath: file, kind: "image" })).error?.code, "ADMIN_REQUIRED");
   const invalid = await call("update_asset", { assetId: createId, revision: 3, ownerUserId: user.user.id }); assert.equal(invalid.ok, false);
 });

@@ -243,6 +243,18 @@ test("本人素材目录：只列自己的未归档固定版本，筛选/分页�
   assert.equal((await h.api("/api/v1/self/assets?kind=image&q=first", b.token)).data.total, 0);
   assert.equal((await h.api("/api/v1/self/assets/" + first.assetId, b.token)).response.status, 404);
   assert.equal((await h.api("/api/v1/self/assets?kind=image&q=third", a.token)).data.assets[0].id, changed.assetId);
+  // 项目维度：self 上传接受可选 project；项目目录只统计本人未归档素材；project 精确筛选与 q 检索命中。
+  const projectUpload = randomUUID();
+  const withProject = await fetch(h.base + "/api/v1/self/assets/upload?" + new URLSearchParams({ assetId: projectUpload, name: "project picture", kind: "image", project: "OwnProject" }), { method: "POST", headers: { Authorization: "Bearer " + a.token, "Content-Type": "application/octet-stream", "X-File-Name": "project.png" }, body: Buffer.from("project") });
+  assert.equal(withProject.status, 201); assert.equal(h.assets.get(h.settings.projectDirectory, projectUpload)!.project, "OwnProject");
+  assert.deepEqual((await h.api("/api/v1/self/assets/projects", a.token)).data, { projects: [{ project: "OwnProject", count: 1 }] });
+  assert.deepEqual((await h.api("/api/v1/self/assets/projects", b.token)).data, { projects: [] });
+  assert.equal((await h.api("/api/v1/self/assets?project=OwnProject", a.token)).data.assets[0].id, projectUpload);
+  assert.equal((await h.api("/api/v1/self/assets?project=OwnProject", b.token)).data.total, 0);
+  assert.equal((await h.api("/api/v1/self/assets?q=ownproject", a.token)).data.assets[0].id, projectUpload);
+  assert.equal((await h.api("/api/v1/self/assets?project=" + encodeURIComponent("  OwnProject  "), a.token)).data.total, 1);
+  const cleared = await h.assets.update(projectUpload, { revision: 1, project: "" }); assert.equal(cleared.project, undefined);
+  assert.deepEqual((await h.api("/api/v1/self/assets/projects", a.token)).data, { projects: [] });
 });
 test("提交前再次核验：prepare后撤销授权，拒绝入队并保留原ID语义；旧发布版本明确冲突",async t=>{
   const h=await harness(t);const a=await h.create("alpha");await h.access.setScenes({userId:a.user.id,revision:1,sceneIds:["demo"]});const old=h.scenes.prepare.bind(h.scenes);const gate=deferred<void>();const started=deferred<void>();h.scenes.prepare=async(...args)=>{const result=await old(...args);started.resolve();await gate.promise;return result;};const runId=randomUUID();const submitting=h.api("/api/v1/self/scenes/demo/runs",a.token,{versionId:"version-a",runId,inputValues:{flag:true}});await started.promise;await h.access.setScenes({userId:a.user.id,revision:2,sceneIds:[]});gate.resolve();assert.equal((await submitting).response.status,403);assert.equal(h.store.getRun(h.settings.projectDirectory,runId),undefined);

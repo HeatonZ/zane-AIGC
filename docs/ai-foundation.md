@@ -1,6 +1,6 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.13。当前 143 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.14。当前 145 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
@@ -696,11 +696,12 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 
 ### assets
 
-管理员素材库：本地上传/运行收藏、说明/分组/标签检索与筛选、快照分页、固定版本引用、版本分页与生成参数分段、revision写入和稳定createId对账；普通用户另有按身份隔离的本人素材分页目录（客户端不开放素材库，仅 AI/HTTP 读取与上传）
+管理员素材库：本地上传/运行收藏、说明/分组/项目/标签检索与筛选、项目计数、快照分页、固定版本引用、版本分页与生成参数分段、revision写入和稳定createId对账；普通用户另有按身份隔离的本人素材分页目录与项目计数（客户端不开放素材库，仅 AI/HTTP 读取与上传）
 
 | 工具 | 副作用 |
 | --- | --- |
 | `list_assets` | read |
+| `list_asset_projects` | read |
 | `get_asset` | read |
 | `list_asset_versions` | read |
 | `get_asset_version` | read |
@@ -708,6 +709,7 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 | `upload_asset` | write |
 | `update_asset` | write |
 | `list_own_assets` | read |
+| `list_own_asset_projects` | read |
 
 ### clip-selections
 

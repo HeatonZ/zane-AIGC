@@ -45,7 +45,24 @@ test("素材库：稳定创建ID并发、旧revision及历史固定引用", asyn
   assert.throws(() => h.assets.versionsPage(project, createId, { cursor: page.nextCursor }, "admin"), isCode("ASSET_PAGE_CHANGED"));
 });
 
-test("素材库：大生成参数明确省略/分段，非法字段不静默截断", async t => {
+test("素材项目：精确筛选、q检索、项目计数去重排序及清空/省略更新语义", async t => {
+  const h = await productionHarness(t), project = h.settings.projectDirectory;
+  const create = async (name: string, projectName?: string) => (await h.assets.save({ createId: id("project-" + name), name, kind: "image", ...(projectName === undefined ? {} : { project: projectName }) }, { bytes: Buffer.from(name), filename: "asset.png" })).asset;
+  const z1 = await create("zed-1", "Zeta"), a1 = await create("alpha-1", "Alpha"), a2 = await create("alpha-2", "Alpha"), z2 = await create("zed-2", "Zeta"), empty = await create("empty", "   ");
+  assert.equal(z1.project, "Zeta"); assert.equal(empty.project, undefined);
+  assert.equal(h.assets.catalog(project, { project: "Zeta" }).total, 2);
+  assert.equal(h.assets.catalog(project, { project: "Missing" }).total, 0);
+  assert.equal(h.assets.catalog(project, { q: "Zet" }).total, 2);
+  assert.deepEqual(h.assets.projects(project), [{ project: "Alpha", count: 2 }, { project: "Zeta", count: 2 }]);
+  const v2 = await h.assets.save({ assetId: z1.id, revision: z1.revision, name: z1.name, kind: "image" }, { bytes: Buffer.from("v2"), filename: "asset.png" });
+  assert.equal(v2.asset.project, "Zeta");
+  const cleared = await h.assets.update(z1.id, { revision: v2.asset.revision, project: "" });
+  assert.equal(cleared.project, undefined);
+  assert.equal(h.assets.projects(project).find(item => item.project === "Zeta")?.count, 1);
+  void a1; void a2; void z2;
+});
+
+ test("素材库：大生成参数明确省略/分段，非法字段不静默截断", async t => {
   const h = await productionHarness(t), project = h.settings.projectDirectory;
   const { asset } = await h.assets.save({ name: "参数素材", kind: "image" }, { bytes: Buffer.from("image"), filename: "image.png" });
   const parameters = { prompt: "雨夜人物".repeat(6000) };

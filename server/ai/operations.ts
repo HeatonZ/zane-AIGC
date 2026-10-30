@@ -32,7 +32,7 @@ export { NOTIFICATION_WEBHOOK_CONTRACT };
 export { LOCAL_MEDIA_CONTRACT } from "../domain/localMedia.js";
 export { RUN_QUALITY_CONTRACT };
 export { DIRECT_LLM_CONTRACT } from "../domain/directLlm.js";
-export const AI_CONTRACT_VERSION = "1.7.13";
+export const AI_CONTRACT_VERSION = "1.7.14";
 export interface AiOperation {
   name: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; description: string;
   schema: z.ZodObject; success: number; effect: "read" | "write" | "execute";
@@ -137,8 +137,9 @@ export const aiOperations: AiOperation[] = [
   self("cancel_own_run", "/api/v1/self/runs/{runId}/cancel", "POST", "请求取消本人已接受任务，无需保留场景授权；仍需有效身份及本人归属，遵循真实状态。", run,"write"),
   self("review_own_run", "/api/v1/self/runs/{runId}/review", "POST", "可能付费。仅本人且仍授权；用最新 reviewId 批准或退回。普通用户不允许 Agent 反馈（问题走 submit_system_feedback），不能改流程、输出或 stepChanges。409 重读，不重放。", run.extend(ownReviewRequest.shape).strict(),"execute",202),
   self("resume_own_run", "/api/v1/self/runs/{runId}/resume", "POST", "按本人既有执行快照续跑，可能付费。保存 newRunId；不能绕过 waiting，不能修改流程或输入。", run.extend({newRunId:z.uuid()}).strict(),"execute",202),
-  self("list_own_assets", "/api/v1/self/assets", "GET", "分页读取本人未归档素材，按名称/说明/分组/标签检索并按媒体类型筛选；不返回他人或未归属历史。摘要省略版本历史与大参数；previewUrl 仅供预览，不是执行端下载凭证。游标绑定身份、筛选与目录快照，ASSET_PAGE_CHANGED 重读第一页。", ownAssetQuerySchema),
-  { ...self("upload_own_asset", "/api/v1/self/assets/upload", "POST", "上传本人媒体。调用前保存 assetId(UUID)，重复 ID 拒绝；回执丢失用 get_own_asset 对账。filePath 是 MCP 所在机器路径，最大250MB。不执行生成。", z.object({assetId:z.uuid(),filePath:z.string().min(1),name:z.string().min(1).max(160),kind:z.enum(["image","video","audio"])}).strict(),"write",201),upload:true },
+  self("list_own_assets", "/api/v1/self/assets", "GET", "分页读取本人未归档素材，按名称/说明/分组/项目/标签检索并按媒体类型或项目筛选；不返回他人或未归属历史。摘要省略版本历史与大参数；previewUrl 仅供预览，不是执行端下载凭证。游标绑定身份、筛选与目录快照，ASSET_PAGE_CHANGED 重读第一页。", ownAssetQuerySchema),
+  self("list_own_asset_projects", "/api/v1/self/assets/projects", "GET", "只读本人素材项目计数 [{project,count}]，范围仅本人未归档素材，按计数降序、名称升序；空项目不计入。用于 list_own_assets 的 project 筛选，不生成。", empty),
+  { ...self("upload_own_asset", "/api/v1/self/assets/upload", "POST", "上传本人媒体。调用前保存 assetId(UUID)，重复 ID 拒绝；回执丢失用 get_own_asset 对账。filePath 是 MCP 所在机器路径，最大250MB；可选 project 分类（≤160字符）。不执行生成。", z.object({assetId:z.uuid(),filePath:z.string().min(1),name:z.string().min(1).max(160),kind:z.enum(["image","video","audio"]),project:z.string().trim().max(160).optional()}).strict(),"write",201),upload:true },
   self("get_own_asset", "/api/v1/self/assets/{assetId}", "GET", "按预先保存的 ID 读取本人上传素材与固定版本引用；不返回存储文件路径。", z.object({assetId:id}).strict()),
   self("list_own_tokens", "/api/v1/self/tokens", "GET", "分页读取本人 AI 凭证元数据，不返回密钥。禁用/改角色/重置密码使旧凭证失效。", accessPage),
   self("create_own_token", "/api/v1/self/tokens", "POST", "保存 tokenId 后创建90天本人 AI 凭证，继承实时角色与场景授权。token 明文只返回一次，立即保存；丢回执先按原 ID 对账并显式吊销，不重放。", credentialCreate,"write",201),
@@ -188,13 +189,14 @@ export const aiOperations: AiOperation[] = [
   operation("get_run_critique", "/api/v1/quality/critiques/{critiqueId}", "GET", "按 critiqueId 读取一条完整质检意见并给出下一步：open→update_run_critique，accepted→preview_rerun（按建议局部重做前先预览），dismissed/fixed→get_run_audit。不存在返回 404 RUN_CRITIQUE_NOT_FOUND。只读，不重跑、不发布、不调用模型。", runCritiqueKey),
   operation("update_run_critique", "/api/v1/quality/critiques/{critiqueId}", "PATCH", "用当前 revision 收敛一条质检意见的状态：open→accepted|dismissed，accepted→fixed|dismissed，dismissed|fixed→open（显式重开，不允许静默跳转）。可选 note 记录处理理由。非法跳转 409 RUN_CRITIQUE_STATE_CONFLICT；revision 过期 409 RUN_CRITIQUE_REVISION_CONFLICT（重读同一 critiqueId 后再决定，不盲重试）。只更新质检记录，不重跑、不发布、不调用模型、不计费。", updateRunCritique.extend({ critiqueId: runCritiqueKey.shape.critiqueId }).strict(), "write"),
   operation("audit_run_with_hermes", "/api/v1/runs/{runId}/audit/hermes", "POST", "直连 Hermes 做第三方质检，**会真实调用模型、可能计费，一次请求不自动重试**：按 get_run_audit 同一份材料包（更小预算）拼装固定提示词，调用工作台已启用的 Hermes Profile（可指定 profile/provider/model），要求只返回一个 JSON 对象 verdict/score/summary/findings/recommendations 并逐字段校验；任一项不符即 502 RUN_AUDIT_INVALID_OUTPUT 且不写入任何记录。通过后写入 source=hermes 的意见（状态 open）。profile 省略取已启用列表第一个（空则 400 RUN_AUDIT_PROFILE_UNAVAILABLE），不存在 404 RUN_AUDIT_PROFILE_NOT_FOUND，超时 RUN_AUDIT_TIMEOUT，网关或凭证失败 RUN_AUDIT_HERMES_FAILED。响应丢失用同一 critiqueId 对账；记录不存在时由操作者显式决定是否重跑（会再次计费）。不改运行、不重跑、不发布、不生成媒体。", runHermesAudit, "execute", 201),
-  operation("list_assets", "/api/v1/assets", "GET", "管理员素材库：按名称/说明/分组/标签检索，kind/category/group/tag 筛选，默认24条最多100条；archived:true 包含归档。仅返回元数据摘要，版本与参数明确省略；用 nextCursor 继续，ASSET_PAGE_CHANGED 重读第一页。执行输入固定 assetId+assetVersion。", assetQuerySchema),
+  operation("list_assets", "/api/v1/assets", "GET", "管理员素材库：按名称/说明/分组/项目/标签检索，kind/category/group/tag/project 筛选，默认24条最多100条；archived:true 包含归档。仅返回元数据摘要，版本与参数明确省略；用 nextCursor 继续，ASSET_PAGE_CHANGED 重读第一页。执行输入固定 assetId+assetVersion。", assetQuerySchema),
+  operation("list_asset_projects", "/api/v1/assets/projects", "GET", "管理员只读。返回素材库内非空项目的去重计数 [{project,count}]，按计数降序、名称升序，供 list_assets 的 project 筛选与前端下拉；空/缺失项目不计入。不生成。", empty),
   operation("get_asset", "/api/v1/assets/{assetId}", "GET", "读取素材元数据、说明、revision、versionCount 与当前固定 reference，不返回版本历史（用 list_asset_versions 按页读取）。可用 createId 对账丢失的创建回执。执行输入直接用 assetId+assetVersion，不把 previewUrl 当下载授权；内部解析不向外部服务转发工作台凭证。", z.object({ assetId: id }).strict()),
   operation("list_asset_versions", "/api/v1/assets/{assetId}/versions", "GET", "按页读取素材版本（从新到旧）与精确 source/sha256/bytes/reference，生成参数明确省略。游标绑定素材 revision、对象与身份；变化需重读第一页。", assetPageSchema.extend({ assetId: id })),
   operation("get_asset_version", "/api/v1/assets/{assetId}/versions/{version}", "GET", "读取一个固定素材版本，不生成、不下载。includeParameters:true 按 JSON 字符分段读取生成参数（默认8000、最多16000）；hasMore 时沿 nextOffset 继续，拼完再解析，不能把片段当完整 JSON。媒体 GET/HEAD/Range 地址在 reference。", assetVersionQuerySchema.extend({ assetId: id, version: z.int().positive() })),
-  operation("save_asset", "/api/v1/assets", "POST", "将完成步骤或最终输出收藏为素材。source 精确定位输出；新建先保存 createId，新增版本带 assetId+当前 revision，二者互斥。可保存 description/group/tags 供 AI 检索。可能复制/下载输出，不重新生成；丢回执先 get_asset 对账，不换 ID 重投。", saveAssetSchema, "write", 201),
-  { ...operation("upload_asset", "/api/v1/assets/upload", "POST", "上传 MCP 所在机器的本地媒体（最多250MB），filePath 须绝对路径。新建先保存 createId，新增版本带 assetId+revision。支持 description/group/tags；返回固定 reference，无完整历史。丢回执先查询原 ID；不会自动重试。", uploadAssetSchema.safeExtend({ filePath: z.string().min(1) }), "write", 201), upload: true },
-  operation("update_asset", "/api/v1/assets/{assetId}", "PATCH", "部分更新名称/说明/分类/分组/标签/归档；不删除版本，tags 提供时完整替换。必须带当前 revision，409 重读。归档后历史固定引用仍可用。", updateAssetSchema.extend({ assetId: id }), "write"),
+  operation("save_asset", "/api/v1/assets", "POST", "将完成步骤或最终输出收藏为素材。source 精确定位输出；新建先保存 createId，新增版本带 assetId+当前 revision，二者互斥。可保存 description/group/tags/project 供 AI 检索；project 空串=清空/未分类。可能复制/下载输出，不重新生成；丢回执先 get_asset 对账，不换 ID 重投。", saveAssetSchema, "write", 201),
+  { ...operation("upload_asset", "/api/v1/assets/upload", "POST", "上传 MCP 所在机器的本地媒体（最多250MB），filePath 须绝对路径。新建先保存 createId，新增版本带 assetId+revision。支持 description/group/tags/project；project 空串=清空/未分类，省略=保留原值。返回固定 reference，无完整历史。丢回执先查询原 ID；不会自动重试。", uploadAssetSchema.safeExtend({ filePath: z.string().min(1) }), "write", 201), upload: true },
+  operation("update_asset", "/api/v1/assets/{assetId}", "PATCH", "部分更新名称/说明/分类/分组/标签/项目/归档；不删除版本，tags 提供时完整替换。project 省略=保留、空串=清空、非空=覆盖。必须带当前 revision，409 重读。归档后历史固定引用仍可用。", updateAssetSchema.extend({ assetId: id }), "write"),
   operation("list_clip_selections", "/api/v1/clip-selections", "GET", "查询持久化镜头选版清单；runId 筛选同一续跑/修订家族。", z.object({ runId: runId.optional() }).strict()),
   operation("create_clip_selection", "/api/v1/clip-selections", "POST", "从终态运行的 foreach 视频步骤创建选片清单；成功镜头自动固定为素材版本，失败镜头保留空位。", z.object({ sourceRunId: runId, stepId: id, outputKey: id, name: z.string().min(1).max(160) }).strict(), "write", 201),
   operation("get_clip_selection", "/api/v1/clip-selections/{id}", "GET", "读取清单、revision、完整 shotId、选择与 lastRunId；不要猜镜头 ID。", z.object({ id }).strict()),

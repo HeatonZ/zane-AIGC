@@ -11,7 +11,7 @@ export default function SaveAssetButton({ source, kind }: { source: AssetSource;
   return <><button className="text-button production-save-asset" type="button" onClick={() => setOpen(true)}><Save size={13} />{saved ? "已收藏 / 再保存" : "存入素材库"}</button>{open && <SaveAssetDialog source={source} kind={kind} onClose={() => setOpen(false)} onSaved={() => { setSaved(true); setOpen(false); }} />}</>;
 }
 function SaveAssetDialog({ source, kind, onClose, onSaved }: { source: AssetSource; kind: AssetKind; onClose(): void; onSaved(): void }) {
-  const [form, setForm] = useState<AssetMetadataForm>({ name: "", category: "material", description: "", group: "", tags: "" });
+  const [form, setForm] = useState<AssetMetadataForm>({ name: "", category: "material", description: "", group: "", project: "", tags: "" });
   const [createId] = useState(() => crypto.randomUUID()); const [existing, setExisting] = useState(""); const [search, setSearch] = useState(""); const [assets, setAssets] = useState<AssetSummary[]>([]); const [cursor, setCursor] = useState<string>(); const [loading, setLoading] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   const modal = useModalFocus(onClose, busy);
   useEffect(() => { const controller = new AbortController(); setLoading(true); setAssets([]); setExisting(""); setCursor(undefined); const timer = setTimeout(() => { listAssets({ kind, q: search, limit: 24 }, controller.signal).then(result => { setAssets(result.assets); setCursor(result.nextCursor); }).catch(reason => { if (!controller.signal.aborted) setError(reason.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); }); }, 150); return () => { clearTimeout(timer); controller.abort(); }; }, [kind, search]);

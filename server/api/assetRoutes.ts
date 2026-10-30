@@ -48,6 +48,11 @@ export function createAssetRouter(service: AssetService) {
     const saved = await service.save(input, { bytes: req.body, filename }, { ownerUserId: res.locals.identity?.id, authorize: () => authorize(res) });
     res.status(201).json(assetEnvelope(saved.asset, saved.reference));
   });
+  // 必须注册在 /:assetId 之前，否则 projects 会被当成素材ID。
+  router.get("/api/v1/assets/projects", async (_req, res) => {
+    const { projectDirectory } = await service.loadSettings(); authorize(res);
+    res.json({ projects: service.projects(projectDirectory) });
+  });
   router.get("/api/v1/assets/:assetId", async (req, res) => {
     const { projectDirectory } = await service.loadSettings(); authorize(res);
     res.json(service.detail(projectDirectory, req.params.assetId));

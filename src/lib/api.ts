@@ -343,7 +343,8 @@ export function reviewWorkflowRun(runId: string, body: { reviewId: string; actio
   return productionRequest<{ runId: string; status: string }>("/api/v1/runs/" + runId + "/review", { method: "POST", body: JSON.stringify(body) });
 }
 
-export function listAssets(query: { q?: string; kind?: string; category?: string; group?: string; tag?: string; archived?: boolean; limit?: number; cursor?: string } = {}, signal?: AbortSignal) {
+export function listAssetProjects(signal?: AbortSignal) { return productionRequest<{ projects: Array<{ project: string; count: number }> }>("/api/v1/assets/projects", { signal, cache: "no-store" }); }
+export function listAssets(query: { q?: string; kind?: string; category?: string; group?: string; tag?: string; project?: string; archived?: boolean; limit?: number; cursor?: string } = {}, signal?: AbortSignal) {
   const params = new URLSearchParams(Object.entries(query).filter(([,value]) => value !== undefined && value !== "").map(([key,value]) => [key, String(value)]));
   return productionRequest<AssetPage>("/api/v1/assets?" + params, { signal, cache: "no-store" }).then(readAssetPage);
 }
@@ -366,9 +367,9 @@ async function trackedAssetWrite<T>(operation: "upload" | "save" | "update", tar
     throw new Error((error as Error).message + "；素材回执未确认，已保留ID=" + id + "。到素材库读取对账，不要重复提交。");
   }
 }
-export function saveAsset(body: { source: AssetSource; name: string; category: string; description?: string; group?: string; tags?: string[]; createId?: string; assetId?: string; revision?: number }) { return trackedAssetWrite("save", body, () => productionRequest<AssetEnvelope>("/api/v1/assets", { method: "POST", body: JSON.stringify(body) }).then(readAssetEnvelope)); }
+export function saveAsset(body: { source: AssetSource; name: string; category: string; description?: string; group?: string; project?: string; tags?: string[]; createId?: string; assetId?: string; revision?: number }) { return trackedAssetWrite("save", body, () => productionRequest<AssetEnvelope>("/api/v1/assets", { method: "POST", body: JSON.stringify(body) }).then(readAssetEnvelope)); }
 export function updateAsset(id: string, body: Record<string, unknown>) { return trackedAssetWrite("update", { assetId: id, revision: Number(body.revision) }, () => productionRequest<{ asset: AssetSummary; nextAction: string }>("/api/v1/assets/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(body) }).then(readAssetMutation)); }
-export function uploadAsset(file: File, metadata: { name: string; kind: AssetKind; category: string; description?: string; group?: string; tags?: string[]; createId?: string; assetId?: string; revision?: number }) {
+export function uploadAsset(file: File, metadata: { name: string; kind: AssetKind; category: string; description?: string; group?: string; project?: string; tags?: string[]; createId?: string; assetId?: string; revision?: number }) {
   const params = new URLSearchParams(Object.entries(metadata).filter(([,value]) => value !== undefined).map(([key,value]) => [key, Array.isArray(value) ? JSON.stringify(value) : String(value)]));
   return trackedAssetWrite("upload", metadata, () => productionRequest<AssetEnvelope>("/api/v1/assets/upload?" + params, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) }, body: file }).then(readAssetEnvelope));
 }

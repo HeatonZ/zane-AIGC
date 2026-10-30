@@ -1,8 +1,8 @@
 # AI 工作台操作手册（伞式目录）
 
-契约版本：1.7.13。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
+契约版本：1.7.14。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 80501 字节、28 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 80934 字节、28 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -30,7 +30,7 @@
 | 5 | 审核不能绕过（整节，含下列子节） | 3502 | zane://guide/5 |
 | 5.1 | ↳ 循环内确认点与并发引用（1.5.41） | 2267 | zane://guide/5.1 |
 | 6 | 局部修改与断点恢复 | 2344 | zane://guide/6 |
-| 7 | 素材与媒体 | 6035 | zane://guide/7 |
+| 7 | 素材与媒体 | 6468 | zane://guide/7 |
 | 8 | 选片与成片整理 | 938 | zane://guide/8 |
 | 9 | 响应丢失与冲突恢复（最重要） | 1425 | zane://guide/9 |
 | 10 | 配置场景与发布业务 | 7373 | zane://guide/10 |
@@ -251,7 +251,7 @@ resume_run 复用已持久化完成步骤，但尚未checkpoint的远程请求�
 
 素材元数据维护、运行收藏、归档和版本管理仅管理员（含使用管理员本人凭证的AI）可用。普通用户可用list_own_assets分页检索自己的未归档素材；新客户端不提供素材库页面或选择入口，媒体输入只上传本次任务文件，素材目录仍按身份开放给AI/HTTP。upload_own_asset上传的素材归属从已验证身份取得。本人目录不返回他人或未归属历史，也不能维护管理员素材。UI、HTTP、MCP共用AssetService与SQLite，没有AI旁路库。
 媒体执行输入首选真实assetId+assetVersion；previewUrl只是需鉴权的浏览器/HTTP显示接口，不是执行端读取凭证。后端在预检/入队阶段校验固定版本，提交时从权威素材服务归档同一任务私有副本。Hermes/AIXG把归档字节转换为inline图片附件，ComfyUI读取并上传同一来源，参考图顺序保持一致；不会把本机路径文本当图片，也不让两端自行取最新版。Hermes保留现有inline图片预算、必要时压缩；不会改变固定素材版本，ComfyUI继续使用原归档字节。不向ComfyUI/外部URL转发工作台token。管理员已有本后台同源（同协议/端口、loopback等价）或相对固定版本媒体地址也按同一服务解析；跨源地址仍为外部源，不取得本机素材权限，代理地址请用固定ID引用。普通用户仍只接受本人固定引用、不接受路径或URL。第三方multipart步骤（core.http_request的multipartImages）除本运行归档图片外，也接受本运行内已上传的ComfyUI图片附件：表单上传的图与同一次运行上游步骤产出的图都没有运行内归档副本，按配置的comfyuiBaseUrl从ComfyUI取回原字节后按引用顺序上传，只接受普通文件名/子目录段；显式开启multipartLocalFiles（默认false）后还可读取管理员本地导出根目录内的真实文件，与core.code的localExport/fileAccess共用同一授权边界并取真实路径校验包含性，拒绝越界与符号链接逃逸，用于「本地素材目录→第三方图生图」的固定流程。INVALID_ASSET_REFERENCE/ASSET_FILE_MISSING在排队前拒绝，不重传素材、不改提示词；读原runId确认真实失败后，显式resume_run保存新的runId并复用已完成步骤，不自动触发付费生成。OpenAPI x-asset-media-execution和媒体inputRequirements.mediaExecution提供机器契约。
-list_assets默认24条、最多100条，可用q检索名称/description/分组/标签，用kind/category/group/tag筛选；archived:true包含归档。摘要含currentVersion/versionCount/revision/versionsOmitted，不携带历史与大参数。hasMore时用同一筛选的nextCursor继续；游标绑定项目、身份、筛选与目录快照。ASSET_PAGE_CHANGED重读第一页，不拼接不同快照。
+list_assets默认24条、最多100条，可用q检索名称/description/分组/项目/标签，用kind/category/group/tag/project筛选；archived:true包含归档。摘要含currentVersion/versionCount/revision/versionsOmitted，不携带历史与大参数。hasMore时用同一筛选的nextCursor继续；游标绑定项目、身份、筛选与目录快照。ASSET_PAGE_CHANGED重读第一页，不拼接不同快照。项目值trim后最多160字符；缺失/空串是未分类。list_asset_projects返回非空项目的去重素材数，按count降序、项目名localeCompare升序；list_own_asset_projects只统计本人未归档素材。
 get_asset读取一个摘要和当前固定reference；list_asset_versions分页读取新到旧的历史，每版含固定reference和parametersOmitted。get_asset_version读取一个版本；includeParameters:true按parametersOffset/parametersLimit读取JSON字符片段（默认8000、最多16000）。hasMore时沿nextOffset续读，完整拼接后解析，不能把片段当完整参数。
 固定输入示例：
 
@@ -260,12 +260,12 @@ get_asset读取一个摘要和当前固定reference；list_asset_versions分页�
 ~~~
 
 不要只传 assetId，也不要运行时自动改成 currentVersion。归档不删除历史版本。
-upload_asset 读取 MCP 进程所在机器的绝对 filePath，流式上传到后台（最多250MB），返回固定版本reference。远程后台不能看到AI所在机器的路径；用上传，不直接把该路径作为后台输入。
+upload_asset 读取 MCP 进程所在机器的绝对 filePath，流式上传到后台（最多250MB），返回固定版本reference；支持可选project。远程后台不能看到AI所在机器的路径；用上传，不直接把该路径作为后台输入。
 HTTP 上传 POST /api/v1/assets/upload?createId=预先保存的UUID&kind=image&category=material，Content-Type:application/octet-stream，X-File-Name 用 encodeURIComponent 编码；请求体是文件字节，不是 JSON 或 multipart。
 upload_asset/save_asset新建必须先生成并持久保存createId；响应丢失先get_asset(assetId=createId)对账，ASSET_ALREADY_EXISTS不是幂等成功，不换ID重投。新增版本带assetId+当前revision且不带createId；回执丢失核对同ID的revision/currentVersion/source/sha256，不盲追加第二版。并发创建同ID只有一个成功。
-description（最多4000字）、group（160字）、tags（最多30个，每个80字）用于检索和选材；tags更新时完整替换，其他未提供元数据保留。新建未指定category默认material，新增版本未指定分类保留原值。类型/分类不匹配、未知键与错误类型会拒绝，不静默截断。HTTP上传tags是JSON数组查询参数；不是逗号串。
+description（最多4000字）、group（160字）、project（trim后最多160字）、tags（最多30个，每个80字）用于检索和选材；tags更新时完整替换，其他未提供元数据保留。project省略保留已有值、非空覆盖、空串清除为未分类。新建未指定category默认material，新增版本未指定分类保留原值。类型/分类不匹配、未知键与错误类型会拒绝，不静默截断。HTTP上传tags是JSON数组查询参数；不是逗号串。
 素材写入只保留按身份隔离的未确认操作ID/基线revision记录，用于按原ID对账；不缓存或恢复素材快照，重载仍读取服务端。
-update_asset 必须带当前revision；409后重读，不能盲覆盖。
+update_asset 必须带当前revision；project省略表示保持，空串显式清除、非空覆盖；409后重读，不能盲覆盖。
 
 媒体访问：GET/HEAD /api/v1/assets/{assetId}/versions/{version}/media 支持Range。
 缩放预览（显示用）：GET /api/v1/assets/{assetId}/versions/{version}/preview?w=512、GET /api/v1/runs/{runId}/media/{filename}/preview?w=512，或在 output-media 上加 w。仅图片返回 WebP 派生图，非图片或缩放失败回退原字节；鉴权、HEAD/Range 与原媒体一致，不修改原媒体，也不用于执行/导出。需要原始字节时省略 w。

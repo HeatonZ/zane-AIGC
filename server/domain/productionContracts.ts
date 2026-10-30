@@ -2,7 +2,7 @@ export type AssetKind = "image" | "video" | "audio";
 export type AssetCategory = "character" | "scene" | "prop" | "voice" | "material";
 export interface AssetSource { runId: string; stepId?: string; itemIndex?: number; outputKey: string; mediaIndex: number }
 export interface AssetVersion { version: number; createdAt: string; sha256: string; bytes: number; filename: string; originalName: string; source?: AssetSource; parameters?: Record<string, unknown> }
-export interface AssetRecord { ownerUserId?: string; id: string; revision: number; name: string; category: AssetCategory; kind: AssetKind; description?: string; group: string; tags: string[]; createdAt: string; updatedAt: string; archivedAt?: string; currentVersion: number; versions: AssetVersion[] }
+export interface AssetRecord { ownerUserId?: string; id: string; revision: number; name: string; category: AssetCategory; kind: AssetKind; description?: string; group: string; tags: string[]; project?: string; createdAt: string; updatedAt: string; archivedAt?: string; currentVersion: number; versions: AssetVersion[] }
 export interface AssetReference { assetId: string; assetVersion: number; previewUrl?: string; assetName?: string }
 export interface PendingReview {
   id: string; stepId: string; name: string; createdAt: string; instruction?: string;
