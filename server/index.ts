@@ -1,6 +1,7 @@
 import { TaskConcurrencyService } from "./services/taskConcurrencyService.js";
 import { createTaskConcurrencyRouter } from "./api/taskConcurrencyRoutes.js";
 import { NotificationWebhookService } from "./services/notificationWebhookService.js";
+import { RunSubscriptionService } from "./services/runSubscriptionService.js";
 import { createNotificationRelayRouter, createNotificationWebhookRouter } from "./api/notificationWebhookRoutes.js";
 import { LocalExportService } from "./services/localExportSettings.js";
 import { DirectLlmService } from "./services/directLlmService.js";
@@ -47,7 +48,7 @@ import { loadCapabilityPackages } from "./capabilities/loadPackages.js";
 import { createCapabilityRouter } from "./api/capabilityRoutes.js";
 import { createRunRouter } from "./api/runRoutes.js";
 import { log } from "./observability/logger.js";
-import { comfyuiMaxConcurrency, databaseFile, maxActiveRuns, shutdownTimeoutMs, localExportRoot, directLlmEnvironment } from "./config.js";
+import { comfyuiMaxConcurrency, databaseFile, maxActiveRuns, shutdownTimeoutMs, localExportRoot, directLlmEnvironment, runSubscriptionRouteConfig } from "./config.js";
 import type { SavedSettings } from "./domain/types.js";
 import { resolveIterationConcurrency } from "./domain/iterationConcurrency.js";
 import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs, isProduction, port, host, localDirectory, settingsFile, distDirectory, defaults, workspaceFile } from "./config.js";
@@ -108,6 +109,10 @@ const creditService = new CreditService(metadataStore);
 // 运行事件聚合通知：只旁路观察事件并异步投递，不参与运行状态机，也不建旁路数据库。
 // ZANE_ADMIN_TOKEN 同时作为入站转发的运维凭证：管理员已经有它，不必再维护第二把钥匙。
 const notificationWebhook = new NotificationWebhookService(metadataStore, process.env.ZANE_ADMIN_TOKEN ?? "");
+// 运行状态订阅：接收路由只来自服务端环境配置（config.ts 启动期已校验），按认证用户索引；
+// 客户端请求体不携带任何 url/secret。状态通知由持久 outbox 定时有界投递，停机前尽力清一次。
+const runSubscriptions = new RunSubscriptionService({ store: metadataStore, routes: runSubscriptionRouteConfig });
+let runSubscriptionTimer: ReturnType<typeof setInterval> | undefined;
 const runService: RunService = new RunService({ store: metadataStore, executors, loadSettings: readSettings, getMaxActiveRuns: () => taskConcurrency.getLimit(), getMaxActiveRunsPerUser: () => maxActiveRunsPerUser, getLocalExportRoot: () => localExport.root(), resolveAssets: (project, workflow, values) => assetService.resolveInputs(project, workflow, values), metricsTracker: runMetricsTracker, credits: creditService, observeEvents: (run, events) => notificationWebhook.observe(run, events) });
 let lifecycle: ProductionLifecycle | undefined;
 const upgradeBootId = process.env.ZANE_UPGRADE_OPERATION_ID;
@@ -189,7 +194,7 @@ app.use(createQualityRouter(new RunQualityService(
   undefined,
   userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; },
 ), new StepFeedbackService({ loadSettings: readSettings, getRun: (project, id) => runService.getRun(project, id) })));
-app.use(createAccessRouter(accessService, portalService, creditService, packageCatalogue));
+app.use(createAccessRouter(accessService, portalService, creditService, packageCatalogue, runSubscriptions));
 app.use(createPackageRouter(packageService, codeScenePackages));
 app.use(createAiRouter(aiScenes, runService, readSettings, userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; }));
 app.use(createRunRouter(runService, readSettings, userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; }));
@@ -286,6 +291,8 @@ app.use(createErrorHandler(isProduction, (error, status, context) => {
 const server = app.listen(port, host, () => {
   void (async () => {
     await runService.start();
+    runSubscriptionTimer = setInterval(() => { void runSubscriptions.dispatch(20).catch(error => log("warn", "run_subscription.dispatch_failed", { error: error instanceof Error ? error.message : String(error) })); }, 1_000);
+    runSubscriptionTimer.unref?.();
     // 场景包加载失败只记录在该包状态里，绝不阻塞工作台启动。
     await codeScenePackages.loadAll().then(
       result => log("info", "scene_packages.loaded", { loaded: result.loaded, failed: result.failed, packageIds: result.packages.filter(item => item.status === "ok").map(item => item.packageId) }),
@@ -316,12 +323,14 @@ let shuttingDown = false;
 async function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (runSubscriptionTimer) clearInterval(runSubscriptionTimer);
   log("info", "server.shutdown_started");
   server.close();
   publicUserServer?.close();
   await lifecycle?.close();
   await Promise.all([runService.shutdown(shutdownTimeoutMs), workspaceService.shutdown()]);
   // 通知队列最后做一次短促的尽力投递；不等待过久，也不影响停机。
+  await runSubscriptions.dispatch(20).catch(() => undefined);
   await notificationWebhook.shutdown();
   server.closeAllConnections();
   publicUserServer?.closeAllConnections();

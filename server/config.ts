@@ -151,6 +151,36 @@ export const directLlmEnvironment = {
   apiKeyEnv: nonEmpty(process.env.ZANE_DIRECT_LLM_API_KEY_ENV) ?? "",
   model: nonEmpty(process.env.ZANE_DIRECT_LLM_MODEL) ?? "",
 };
+/** 运行订阅投递路由：仅服务端环境变量提供的按用户映射，客户端请求里的 url/secret 一律不采纳。
+ *  这里只在启动期做形状校验并快速失败（写错就拒绝启动，不静默丢弃）；https/loopback 等投递策略
+ *  仍由 RunSubscriptionService.routeFor 在每次使用时把关。 */
+export interface RunSubscriptionRouteSetting { url: string; secret: string; timeoutMs: number; durableAgentDuplicate?: boolean }
+const runSubscriptionReservedKeys = new Set(["__proto__", "constructor", "prototype"]);
+export function parseRunSubscriptionRoutes(raw: string | undefined): Record<string, RunSubscriptionRouteSetting> {
+  if (!raw || !raw.trim()) return {};
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error("ZANE_RUN_SUBSCRIPTION_ROUTES 必须是 JSON 对象文本"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("ZANE_RUN_SUBSCRIPTION_ROUTES 必须是 JSON 对象：键为认证用户ID，值为 { url, secret, timeoutMs, durableAgentDuplicate? }");
+  const routes: Record<string, RunSubscriptionRouteSetting> = {};
+  for (const [userId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    const invalid = (reason: string) => new Error(`ZANE_RUN_SUBSCRIPTION_ROUTES[${userId || "<空>"}] ${reason}`);
+    if (runSubscriptionReservedKeys.has(userId)) throw invalid("不接受保留键");
+    if (!userId.trim()) throw invalid("用户ID不能为空");
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw invalid("必须是对象");
+    const row = entry as Record<string, unknown>;
+    const allowedKeys = ["url", "secret", "timeoutMs", "durableAgentDuplicate"];
+    const unknownKeys = Object.keys(row).filter(key => !allowedKeys.includes(key));
+    if (unknownKeys.length) throw invalid(`不接受字段 ${unknownKeys.join(",")}`);
+    if (typeof row.url !== "string" || !row.url.trim()) throw invalid("url 必须是非空字符串");
+    try { new URL(row.url); } catch { throw invalid("url 必须是可解析的完整 URL"); }
+    if (typeof row.secret !== "string" || row.secret.length < 16) throw invalid("secret 必须是至少16字符的字符串");
+    if (typeof row.timeoutMs !== "number" || !Number.isFinite(row.timeoutMs) || row.timeoutMs <= 0) throw invalid("timeoutMs 必须是正数");
+    if (row.durableAgentDuplicate !== undefined && typeof row.durableAgentDuplicate !== "boolean") throw invalid("durableAgentDuplicate 只接受 boolean");
+    routes[userId] = Object.freeze({ url: row.url, secret: row.secret, timeoutMs: row.timeoutMs, ...(row.durableAgentDuplicate === true ? { durableAgentDuplicate: true } : {}) });
+  }
+  return Object.freeze(routes);
+}
+export const runSubscriptionRouteConfig = parseRunSubscriptionRoutes(process.env.ZANE_RUN_SUBSCRIPTION_ROUTES);
 // 同一 ComfyUI 上游地址的全局请求并发预算；步骤 for_each 的 maxConcurrency 在此之内生效，防止多任务同时压垮单 GPU。
 export const comfyuiMaxConcurrency = boundedInteger(process.env.ZANE_COMFYUI_MAX_CONCURRENCY, 2, 1, 32);
 export const shutdownTimeoutMs = Math.max(1000, Number.parseInt(process.env.ZANE_SHUTDOWN_TIMEOUT_MS ?? "15000", 10) || 15000);

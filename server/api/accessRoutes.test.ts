@@ -13,6 +13,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { aiHarness } from "../testing/aiSupport.js";
 import { AccessService } from "../services/accessService.js";
+import { RunSubscriptionService } from "../services/runSubscriptionService.js";
 import { UserPortalService } from "../services/userPortalService.js";
 import { PackageService } from "../services/packageService.js";
 import { PackageCatalogueService } from "../services/packageCatalogueService.js";
@@ -25,10 +26,10 @@ import { HttpError } from "../errors.js";
 import { deferred, until } from "../testing/testSupport.js";
 import { accessPage, userCreate } from "../ai/accessSchemas.js";
 const password = "isolation-password-2026";
-async function harness(t:TestContext,review=false) {
+async function harness(t:TestContext,review=false,subscriptions?:RunSubscriptionService) {
   const h=await aiHarness(t,{review});const access=new AccessService(h.store,h.workspace,"");const portal=new UserPortalService(access,h.scenes,h.service);const packages=new PackageService(h.store,h.scenes,h.service,access);const catalogue=new PackageCatalogueService(packages);
   const resolveSubmitter=(userId:string)=>{const user=access.find(userId);return user ? {userId:user.id,username:user.username,displayName:user.displayName} : undefined;};
-  const app=express();app.use(express.json());app.use(createAuthRouter(access));app.use(access.middleware(async()=>h.settings.projectDirectory));app.use(createAccessRouter(access,portal,undefined,catalogue));app.use(createAiRouter(h.scenes,h.service,async()=>h.settings,resolveSubmitter));app.use(createRunRouter(h.service,async()=>h.settings,resolveSubmitter));app.use(createRunMediaExportRouter(new RunMediaExportService(async()=>h.settings,(project,id)=>h.service.getRun(project,id))));app.use(createAssetRouter(h.assets));app.use(createMediaRouter(async()=>h.settings));
+  const app=express();app.use(express.json());app.use(createAuthRouter(access));app.use(access.middleware(async()=>h.settings.projectDirectory));app.use(createAccessRouter(access,portal,undefined,catalogue,subscriptions));app.use(createAiRouter(h.scenes,h.service,async()=>h.settings,resolveSubmitter));app.use(createRunRouter(h.service,async()=>h.settings,resolveSubmitter));app.use(createRunMediaExportRouter(new RunMediaExportService(async()=>h.settings,(project,id)=>h.service.getRun(project,id))));app.use(createAssetRouter(h.assets));app.use(createMediaRouter(async()=>h.settings));
   app.get("/api/workspace",async(_req,res)=>res.json({workspace:await h.workspace.get()}));
   app.use((error:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(error instanceof HttpError ? error.status : 500).json({error:(error as Error).message,code:error instanceof HttpError ? error.code : "INTERNAL_ERROR"}));
   const server=app.listen(0,"127.0.0.1");await new Promise<void>(resolve=>server.once("listening",resolve));t.after(()=>new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();}));
@@ -37,6 +38,40 @@ async function harness(t:TestContext,review=false) {
   const create = async (name:string,role:"admin"|"user"="user") => {const user=(await access.create({userId:randomUUID(),username:name,displayName:name,password,role})).user;const session=await access.login(name,password);return {user,token:session.token,identity:access.authenticate(session.token)};};
   return {...h,access,portal,packages,base,api,create};
 }
+test("运行订阅：认证、严格参数、归属隔离、读取与revision取消", async t => {
+  const h = await harness(t);
+  const a = await h.create("subscription-owner"), b = await h.create("subscription-other");
+  // The fixture accounts are separate from the route owner, so use a service configured for the real HTTP identity.
+  const routed = new RunSubscriptionService({ store: h.store, routes: { [a.user.id]: { url: "https://agent.example/hook", secret: "secret", timeoutMs: 1000 }, [b.user.id]: { url: "https://agent.example/other", secret: "secret-2", timeoutMs: 1000 } } });
+  const project = h.settings.projectDirectory, runId = randomUUID();
+  const workflow = (await h.workspace.get()) as any; const version = workflow.sceneVersions.demo.versions[0];
+  await h.service.submit({ runId, workflow: version.workflow as any, inputValues: { flag: true, story: "test" } }, { ownerUserId: a.user.id, authorize: () => undefined });
+  const app = express(); app.use(express.json()); app.use(h.access.middleware(async () => project)); app.use(createAccessRouter(h.access, h.portal, undefined, undefined, routed));
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof HttpError ? error.status : 500).json({ code: error instanceof HttpError ? error.code : "INTERNAL_ERROR" }));
+  const server = app.listen(0, "127.0.0.1"); await new Promise<void>(resolve => server.once("listening", resolve)); t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  const base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  const call = async (route: string, token = "", body?: unknown) => { const response = await fetch(base + route, { method: body === undefined ? "GET" : "POST", headers: { ...(token ? { Authorization: "Bearer " + token } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { response, data: await response.json() as any }; };
+  const packageRunId = randomUUID(); h.store.putDocument(project, "packageRuns", { id: packageRunId, revision: 0, status: "running", ownerUserId: a.user.id }, 0);
+  const subId = randomUUID(), packageSubId = randomUUID();
+  assert.equal((await call("/api/v1/self/run-subscriptions", a.token, { subscriptionId: packageSubId, runKind: "package_run", runId: packageRunId, statuses: ["completed"] })).response.status, 201);
+  assert.equal((await call("/api/v1/self/run-subscriptions", b.token, { subscriptionId: randomUUID(), runKind: "package_run", runId: packageRunId, statuses: ["completed"] })).data.code, "SUBSCRIPTION_RUN_NOT_FOUND");
+  assert.equal((await call("/api/v1/self/run-subscriptions", "", { subscriptionId: subId, runKind: "scene_run", runId, statuses: ["completed"] })).response.status, 401);
+  assert.equal((await call("/api/v1/self/run-subscriptions", a.token, { subscriptionId: subId, runKind: "scene_run", runId, statuses: ["completed"], url: "https://evil", secret: "x" })).response.status, 400);
+  const payload = { subscriptionId: subId, runKind: "scene_run", runId, statuses: ["completed"] };
+  const created = await call("/api/v1/self/run-subscriptions", a.token, payload); assert.equal(created.response.status, 201);
+  assert.equal(created.data.subscription.id, subId);
+  const retried = await call("/api/v1/self/run-subscriptions", a.token, payload); assert.equal(retried.response.status, 200); assert.equal(retried.data.created, false);
+  assert.equal((await call("/api/v1/self/run-subscriptions", a.token, { ...payload, statuses: ["failed"] })).response.status, 409);
+  assert.equal((await call("/api/v1/self/run-subscriptions/" + subId, b.token)).response.status, 404);
+  const fetched = await call("/api/v1/self/run-subscriptions/" + subId, a.token);
+  assert.equal(fetched.data.subscription.id, subId);
+  assert.ok(Array.isArray(fetched.data.delivery.events));
+  assert.equal(fetched.data.delivery.accepted, 0);
+  assert.doesNotMatch(JSON.stringify(fetched.data), /agent\.example|secret/);
+  assert.equal((await call("/api/v1/self/run-subscriptions/" + subId + "/cancel", a.token, { revision: 99 })).data.code, "SUBSCRIPTION_CONFLICT");
+  const cancelled = await call("/api/v1/self/run-subscriptions/" + subId + "/cancel", a.token, { revision: 1 }); assert.equal(cancelled.data.subscription.status, "cancelled");
+});
+
 test("身份：匿名不能读取业务；本机显式初始化首管理员，无默认账户且密码摘要不返回",async t=>{
   const h=await harness(t);assert.equal((await h.api("/api/workspace")).response.status,401);assert.equal((await h.api("/api/auth/status")).data.initialized,false);
   const setup={userId:randomUUID(),username:"firstadmin",displayName:"管理员",password,role:"admin"};const result=await h.api("/api/auth/setup","",setup);assert.equal(result.response.status,201);assert.ok(result.response.headers.get("set-cookie")?.includes("HttpOnly"));assert.doesNotMatch(JSON.stringify(result.data),/passwordHash|authVersion|token/);

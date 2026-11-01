@@ -562,6 +562,30 @@ GET /api/v1/self/runs
 
 按本人归属过滤后分页任务；不会返回其他用户或未归属历史任务。q 按字面匹配运行标题、流程名、场景 ID、运行编号、错误与提交人，只在本人的任务内搜索；游标绑定关键字，换 q 后必须从第一页重读。
 
+## create_own_run_subscription
+
+POST /api/v1/self/run-subscriptions
+
+副作用：write
+
+为本人拥有的 scene_run 或 package_run 建立持久状态订阅。创建前生成并保存 subscriptionId；响应丢失后按原 ID 读取对账。只传编号、运行种类、原 runId、关注状态和可选业务上下文；目标路由/凭证只来自服务端按认证用户映射的配置。发送给 Hermes 的通知明确要求新会话先用同一 runId 重读状态后再行动。
+
+## get_own_run_subscription
+
+GET /api/v1/self/run-subscriptions/{subscriptionId}
+
+副作用：read
+
+按本人身份读取订阅状态、revision、nextAction，以及该订阅的通知派发摘要（已投递时间、尝试次数、下次重试时间、最后错误码，最多20条事件明细）。摘要不含接收URL、secret、请求体或堆栈；他人或不存在均404。
+
+## cancel_own_run_subscription
+
+POST /api/v1/self/run-subscriptions/{subscriptionId}/cancel
+
+副作用：write
+
+用当前 revision 取消本人订阅并原子取消未投递通知；旧 revision 冲突后先读取当前订阅。
+
 ## get_own_run
 
 GET /api/v1/self/runs/{runId}

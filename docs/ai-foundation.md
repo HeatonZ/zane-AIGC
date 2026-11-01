@@ -1,6 +1,6 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.14。当前 145 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.14。当前 148 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
@@ -525,6 +525,16 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 | `get_own_draft` | read |
 | `save_own_draft` | write |
 | `set_own_draft_favorite` | write |
+
+### run-status-subscriptions
+
+本人对 scene_run 与 package_run 建立/读取/取消持久状态订阅；服务端按已验证用户身份选择唯一的 Hermes 接收路由，客户端不能提交URL或凭证。状态通知要求新会话按原runId重新读取后再行动；持久outbox有界重试。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `create_own_run_subscription` | write |
+| `get_own_run_subscription` | read |
+| `cancel_own_run_subscription` | write |
 
 ### business-run-details
 

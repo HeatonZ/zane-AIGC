@@ -1,13 +1,60 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { backup, DatabaseSync } from "node:sqlite";
 import type { RunArtifactPaths, RunEvent, RunRecord, RunStatus, RunSubmitter } from "../domain/types.js";
 import type { CreditAccountRow, CreditEntry, CreditEntryKind, RedeemBatch, RedeemCode } from "../domain/creditContracts.js";
 import { fromUnits, toUnits, formatPoints } from "../domain/creditUnits.js";
 
 export interface RunListQuery { ownerUserId?: string; limit?: number; before?: { createdAt: string; runId: string }; status?: RunStatus; sceneId?: string; q?: string }
+
+export type RunSubscriptionKind = "scene_run" | "package_run";
+export type RunSubscriptionStatus = "active" | "cancelled";
+export type RunOutboxStatus = "pending" | "claimed" | "accepted" | "failed" | "cancelled";
+export type RunTransitionIdentity = `journal:${number}` | `snapshot:${string}`;
+export type RunSubscriptionEventStatus = "waiting" | "completed" | "completed_with_errors" | "failed" | "cancelled" | "stale";
+/**
+ * 订阅请求只描述「谁订阅哪条运行的哪些状态」。
+ * 当前状态、owner 与转移身份一律由存储在事务内重新读取，调用方不能提供，
+ * 因此不存在「先读快照、再创建」之间丢失转移的窗口。
+ */
+export interface RunSubscriptionRequest {
+  id: string; ownerUserId: string; projectDirectory: string; runKind: RunSubscriptionKind; runId: string;
+  statuses: RunSubscriptionEventStatus[];
+  context?: Record<string, unknown>;
+}
+export interface RunSubscription extends RunSubscriptionRequest {
+  revision: number; status: RunSubscriptionStatus; createdAt: string; cancelledAt?: string;
+}
+export interface RunSubscriptionResult { subscription: RunSubscription; created: boolean }
+export interface RunOutboxItem {
+  outboxId: string; subscriptionId: string; transitionIdentity: RunTransitionIdentity; projectDirectory: string;
+  runKind: RunSubscriptionKind; runId: string; eventStatus: string;
+  status: RunOutboxStatus; attempts: number; lastError?: string; nextAt: string; createdAt: string;
+  claimedAt?: string; leaseExpiresAt?: string; claimToken?: string; acceptedAt?: string;
+}
+/** 事件只保留转移元数据；运行/包的业务快照（输入、凭证、提示词）不进入 outbox。 */
+interface RunTransitionSource { projectDirectory: string; runKind: RunSubscriptionKind; runId: string; status: string }
 /** 搜索词按字面匹配：把 LIKE 通配符转义成普通字符，% 与 _ 不再被当成通配。 */
+const SUBSCRIPTION_EVENT_STATUSES = new Set<RunSubscriptionEventStatus>(["waiting", "completed", "completed_with_errors", "failed", "cancelled", "stale"]);
+const JOURNALED_STATUSES = new Set(["queued", "running", "waiting", "completed", "completed_with_errors", "failed", "cancelled", "stale"]);
+function normalizeJournalStatus(status: unknown): string | undefined {
+  if (typeof status !== "string") return undefined;
+  const normalized = status === "waiting_confirm" ? "waiting" : status;
+  return JOURNALED_STATUSES.has(normalized) ? normalized : undefined;
+}
+function sceneEventStatus(type: string): string | undefined {
+  if (type === "run.started") return "running";
+  if (type === "run.recovered_queued") return "queued";
+  if (!type.startsWith("run.")) return undefined;
+  return normalizeJournalStatus(type.slice(4));
+}
+function packageDocumentStatus(collection: string, status: unknown): string | undefined {
+  if (collection === "packageRuns" && typeof status === "string" && !["queued", "running", "waiting_confirm", "completed", "completed_with_errors", "failed", "cancelled"].includes(status)) return undefined;
+  if (collection === "codeScenePackageRuns" && typeof status === "string" && !["running", "completed", "failed", "cancelled"].includes(status)) return undefined;
+  return normalizeJournalStatus(status);
+}
+
 function runSearchPattern(q: string) {
   return "%" + q.replace(/[\\%_]/g, (char) => "\\" + char) + "%";
 }
@@ -57,7 +104,7 @@ export class SqliteStore {
     this.database = new DatabaseSync(filename);
     this.database.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     const version = Number((this.stmt("PRAGMA user_version").get() as { user_version: number }).user_version);
-    if (version > 3) { this.database.close(); throw new Error(`数据库版本 ${version} 高于当前应用支持的版本 3`); }
+    if (version > 6) { this.database.close(); throw new Error(`数据库版本 ${version} 高于当前应用支持的版本 6`); }
     if (version === 0) this.transaction(() => {
       this.database.exec(`
         CREATE TABLE workspace (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -113,6 +160,69 @@ export class SqliteStore {
         CREATE INDEX IF NOT EXISTS redeem_codes_batch ON redeem_codes(batch_id, status);
         PRAGMA user_version = 3;
       `));
+    if (version < 4) this.transaction(() => this.database.exec(`
+      CREATE TABLE IF NOT EXISTS run_transition_journal (
+        journal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_directory TEXT NOT NULL,
+        source_kind TEXT NOT NULL CHECK(source_kind IN ('scene_run_event','package_run_document')),
+        source_collection TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_revision INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(project_directory, source_kind, source_collection, source_id, source_revision)
+      );
+      CREATE INDEX IF NOT EXISTS run_transition_journal_recent ON run_transition_journal(project_directory, journal_id);
+      PRAGMA user_version = 4;
+    `));
+    if (version < 5) this.transaction(() => this.database.exec(`
+      CREATE TABLE IF NOT EXISTS run_subscriptions (
+        subscription_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, project_directory TEXT NOT NULL,
+        run_kind TEXT NOT NULL CHECK(run_kind IN ('scene_run','package_run')), run_id TEXT NOT NULL,
+        statuses_json TEXT NOT NULL, context_json TEXT NOT NULL, revision INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active','cancelled')), created_at TEXT NOT NULL, cancelled_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS run_subscriptions_match ON run_subscriptions(project_directory,run_kind,run_id,status);
+      CREATE INDEX IF NOT EXISTS run_subscriptions_owner ON run_subscriptions(owner_user_id,created_at DESC);
+      CREATE TABLE IF NOT EXISTS run_wake_outbox (
+        outbox_id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL REFERENCES run_subscriptions(subscription_id),
+        transition_identity TEXT NOT NULL, project_directory TEXT NOT NULL, run_kind TEXT NOT NULL, run_id TEXT NOT NULL,
+        event_status TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','claimed','accepted','failed','cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_at TEXT NOT NULL, created_at TEXT NOT NULL,
+        claimed_at TEXT, accepted_at TEXT, UNIQUE(subscription_id,transition_identity)
+      );
+      CREATE INDEX IF NOT EXISTS run_wake_outbox_ready ON run_wake_outbox(status,next_at,created_at);
+      PRAGMA user_version = 5;
+    `));
+    // v6：outbox 只保留转移元数据（runId/runKind/status/transitionID），并给领取加租约与令牌。
+    // v5 的 snapshot_json 可能含有输入、凭证或提示词，迁移时直接丢弃，不做兼容读取。
+    if (version < 6) this.transaction(() => {
+      const columns = (this.database.prepare("PRAGMA table_info(run_wake_outbox)").all() as Array<{ name: string }>).map(column => column.name);
+      if (columns.includes("snapshot_json") || !columns.includes("claim_token")) {
+        this.database.exec(`
+          DROP INDEX IF EXISTS run_wake_outbox_ready;
+          ALTER TABLE run_wake_outbox RENAME TO run_wake_outbox_v5;
+          CREATE TABLE run_wake_outbox (
+            outbox_id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL REFERENCES run_subscriptions(subscription_id),
+            transition_identity TEXT NOT NULL, project_directory TEXT NOT NULL, run_kind TEXT NOT NULL, run_id TEXT NOT NULL,
+            event_status TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','claimed','accepted','failed','cancelled')),
+            attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_at TEXT NOT NULL, created_at TEXT NOT NULL,
+            claimed_at TEXT, lease_expires_at TEXT, claim_token TEXT, accepted_at TEXT,
+            UNIQUE(subscription_id,transition_identity)
+          );
+          INSERT INTO run_wake_outbox (outbox_id,subscription_id,transition_identity,project_directory,run_kind,run_id,event_status,status,attempts,last_error,next_at,created_at,claimed_at,accepted_at)
+            SELECT outbox_id,subscription_id,transition_identity,project_directory,run_kind,run_id,event_status,
+              CASE WHEN status='claimed' THEN 'pending' ELSE status END,
+              attempts,last_error,next_at,created_at,claimed_at,accepted_at
+            FROM run_wake_outbox_v5;
+          DROP TABLE run_wake_outbox_v5;
+          CREATE INDEX IF NOT EXISTS run_wake_outbox_ready ON run_wake_outbox(status,next_at,created_at);
+        `);
+      }
+      this.database.exec("PRAGMA user_version = 6;");
+    });
     this.database.exec("CREATE INDEX IF NOT EXISTS access_credentials_hash ON production_documents(project_directory, json_extract(snapshot_json, '$.hash')) WHERE collection='credentials'; CREATE INDEX IF NOT EXISTS runs_owner_recent ON runs(project_directory, json_extract(snapshot_json, '$.ownerUserId'), created_at DESC, run_id DESC);");
     // 卡密可绑定一个具体服务：用卡登录后直接进入该服务，不再让用户挑。
     const batchColumns = this.database.prepare("PRAGMA table_info(redeem_batches)").all() as unknown as Array<{ name: string }>;
@@ -219,6 +329,8 @@ export class SqliteStore {
     return events.map((event) => {
       const stored: RunEvent = { runId: run.runId, sequence: ++sequence, at: now, ...event };
       append.run(projectDirectory, run.runId, stored.sequence, stored.type, now, JSON.stringify(stored));
+      const status = sceneEventStatus(stored.type);
+      if (status) this.journalTransition(projectDirectory, "scene_run_event", "runs", run.runId, stored.sequence, status, now);
       return stored;
     });
   }
@@ -636,9 +748,148 @@ export class SqliteStore {
       const current = this.getDocument<T>(project, collection, value.id);
       if ((current?.revision ?? 0) !== expectedRevision) throw new Error("DOCUMENT_CONFLICT");
       const saved = { ...value, revision: expectedRevision + 1 };
-      this.stmt("INSERT INTO production_documents VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_directory, collection, id) DO UPDATE SET revision=excluded.revision, snapshot_json=excluded.snapshot_json, updated_at=excluded.updated_at").run(project, collection, value.id, saved.revision, JSON.stringify(saved), new Date().toISOString());
+      const now = new Date().toISOString();
+      this.stmt("INSERT INTO production_documents VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_directory, collection, id) DO UPDATE SET revision=excluded.revision, snapshot_json=excluded.snapshot_json, updated_at=excluded.updated_at").run(project, collection, value.id, saved.revision, JSON.stringify(saved), now);
+      if (collection === "packageRuns" || collection === "codeScenePackageRuns") {
+        const status = packageDocumentStatus(collection, (saved as { status?: unknown }).status);
+        const previousStatus = packageDocumentStatus(collection, (current as { status?: unknown } | undefined)?.status);
+        if (status && status !== previousStatus) this.journalTransition(project, "package_run_document", collection, value.id, saved.revision, status, now);
+      }
       return saved;
     });
+  }
+
+  private subscriptionFromRow(row: Record<string, unknown>): RunSubscription {
+    return { id: String(row.subscription_id), ownerUserId: String(row.owner_user_id), projectDirectory: String(row.project_directory), runKind: row.run_kind as RunSubscriptionKind, runId: String(row.run_id), statuses: JSON.parse(String(row.statuses_json)) as RunSubscription["statuses"], context: JSON.parse(String(row.context_json)) as Record<string, unknown>, revision: Number(row.revision), status: row.status as RunSubscriptionStatus, createdAt: String(row.created_at), ...(row.cancelled_at ? { cancelledAt: String(row.cancelled_at) } : {}) };
+  }
+  private outboxFromRow(row: Record<string, unknown>): RunOutboxItem {
+    return { outboxId:String(row.outbox_id),subscriptionId:String(row.subscription_id),transitionIdentity:String(row.transition_identity) as RunTransitionIdentity,projectDirectory:String(row.project_directory),runKind:row.run_kind as RunSubscriptionKind,runId:String(row.run_id),eventStatus:String(row.event_status),status:row.status as RunOutboxStatus,attempts:Number(row.attempts),...(row.last_error ? { lastError:String(row.last_error) } : {}),nextAt:String(row.next_at),createdAt:String(row.created_at),...(row.claimed_at ? { claimedAt:String(row.claimed_at) } : {}),...(row.lease_expires_at ? { leaseExpiresAt:String(row.lease_expires_at) } : {}),...(row.claim_token ? { claimToken:String(row.claim_token) } : {}),...(row.accepted_at ? { acceptedAt:String(row.accepted_at) } : {}) };
+  }
+  /** outbox 只写转移元数据；调用方与来源快照都不参与持久化。 */
+  private enqueueWake(subscriptionId: string, identity: RunTransitionIdentity, source: RunTransitionSource, at: string): boolean {
+    const row = this.stmt("SELECT * FROM run_subscriptions WHERE subscription_id=? AND status='active'").get(subscriptionId) as Record<string,unknown>|undefined;
+    if (!row) return false;
+    const sub=this.subscriptionFromRow(row);
+    if (sub.projectDirectory!==source.projectDirectory || sub.runKind!==source.runKind || sub.runId!==source.runId || !sub.statuses.includes(source.status as never)) return false;
+    const id=createHash("sha256").update(subscriptionId+"|"+identity).digest("hex");
+    return this.stmt("INSERT OR IGNORE INTO run_wake_outbox (outbox_id,subscription_id,transition_identity,project_directory,run_kind,run_id,event_status,status,next_at,created_at) VALUES (?,?,?,?,?,?,?, 'pending',?,?)").run(id,subscriptionId,identity,source.projectDirectory,source.runKind,source.runId,source.status,at,at).changes>0;
+  }
+  /** 来源写入已在同一事务内完成，这里只按 journal 记录的状态入队，不再读取运行快照。 */
+  private enqueueTransition(row: {journalId:number;projectDirectory:string;sourceKind:string;sourceId:string;status:string;createdAt:string}) {
+    const kind:RunSubscriptionKind=row.sourceKind==="scene_run_event"?"scene_run":"package_run";
+    const source:RunTransitionSource={projectDirectory:row.projectDirectory,runKind:kind,runId:row.sourceId,status:row.status};
+    const subs=this.stmt("SELECT subscription_id FROM run_subscriptions WHERE project_directory=? AND run_kind=? AND run_id=? AND status='active'").all(row.projectDirectory,kind,row.sourceId) as Array<{subscription_id:string}>;
+    for(const sub of subs)this.enqueueWake(sub.subscription_id,`journal:${row.journalId}` as RunTransitionIdentity,source,row.createdAt);
+  }
+  private journalTransition(project:string,kind:"scene_run_event"|"package_run_document",collection:string,id:string,revision:number,status:string,at:string){
+    this.stmt("INSERT OR IGNORE INTO run_transition_journal (project_directory, source_kind, source_collection, source_id, source_revision, status, created_at) VALUES (?,?,?,?,?,?,?)").run(project,kind,collection,id,revision,status,at);
+    const row=this.stmt("SELECT journal_id AS journalId, project_directory AS projectDirectory, source_kind AS sourceKind, source_id AS sourceId, status, created_at AS createdAt FROM run_transition_journal WHERE project_directory=? AND source_kind=? AND source_collection=? AND source_id=? AND source_revision=?").get(project,kind,collection,id,revision) as {journalId:number;projectDirectory:string;sourceKind:string;sourceId:string;status:string;createdAt:string}|undefined;
+    if(row)this.enqueueTransition(row);
+  }
+  /** 事务内读取权威当前状态；包运行同时检查两个集合，避免调用方指定集合或状态。 */
+  private currentRunState(input: RunSubscriptionRequest): { status: string; ownerUserId?: string; sourceCollection: string } {
+    if (input.runKind === "scene_run") {
+      const row = this.stmt("SELECT status, json_extract(snapshot_json,'$.ownerUserId') AS owner_user_id FROM runs WHERE project_directory=? AND run_id=?").get(input.projectDirectory, input.runId) as { status: string; owner_user_id: string | null } | undefined;
+      if (!row) throw new Error("SUBSCRIPTION_RUN_NOT_FOUND");
+      return { status: row.status, sourceCollection: "runs", ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}) };
+    }
+    const read = (collection: string) => this.stmt("SELECT json_extract(snapshot_json,'$.status') AS status, json_extract(snapshot_json,'$.ownerUserId') AS owner_user_id FROM production_documents WHERE project_directory=? AND collection=? AND id=?").get(input.projectDirectory, collection, input.runId) as { status: string; owner_user_id: string | null } | undefined;
+    const configured = read("packageRuns"), code = read("codeScenePackageRuns");
+    if (configured && code) throw new Error("SUBSCRIPTION_RUN_AMBIGUOUS");
+    const row = configured ?? code;
+    if (!row) throw new Error("SUBSCRIPTION_RUN_NOT_FOUND");
+    return { status: row.status, sourceCollection: configured ? "packageRuns" : "codeScenePackageRuns", ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}) };
+  }
+  /** 调用方不得传状态或快照：当前状态、owner 与转移身份都在本事务内重新读取。 */
+  createRunSubscription(input:RunSubscriptionRequest):RunSubscriptionResult {
+    if(!input.id || input.id.length>200)throw new Error("INVALID_SUBSCRIPTION_ID");
+    if(!input.ownerUserId||!input.projectDirectory||!input.runId||(input.runKind!=="scene_run"&&input.runKind!=="package_run"))throw new Error("INVALID_SUBSCRIPTION_REQUEST");
+    if(!Array.isArray(input.statuses)||!input.statuses.length||input.statuses.some(status=>!SUBSCRIPTION_EVENT_STATUSES.has(status)))throw new Error("INVALID_SUBSCRIPTION_STATUS");
+    const statuses=[...new Set(input.statuses)], statusesJson=JSON.stringify(statuses), contextJson=JSON.stringify(input.context??{});
+    return this.transaction(()=>{
+      const old=this.stmt("SELECT * FROM run_subscriptions WHERE subscription_id=?").get(input.id) as Record<string,unknown>|undefined;
+      if(old){const sub=this.subscriptionFromRow(old);if(sub.ownerUserId!==input.ownerUserId||sub.projectDirectory!==input.projectDirectory||sub.runKind!==input.runKind||sub.runId!==input.runId||JSON.stringify(sub.statuses)!==statusesJson||JSON.stringify(sub.context)!==contextJson)throw new Error("SUBSCRIPTION_CONFLICT");return {subscription:sub,created:false};}
+      const current=this.currentRunState(input);
+      if(!current.ownerUserId||current.ownerUserId!==input.ownerUserId)throw new Error("SUBSCRIPTION_FORBIDDEN");
+      const status=normalizeJournalStatus(current.status);
+      const now=new Date().toISOString();
+      this.stmt("INSERT INTO run_subscriptions VALUES (?,?,?,?,?,?,?,1,'active',?,NULL)").run(input.id as string,input.ownerUserId as string,input.projectDirectory as string,input.runKind as string,input.runId as string,statusesJson,contextJson,now);
+      const subscription=this.getRunSubscription(input.id,input.ownerUserId)!;
+      if(status&&statuses.includes(status as never)) {
+        const sourceKind=input.runKind==="scene_run"?"scene_run_event":"package_run_document";
+        const sourceCollection=current.sourceCollection;
+        const prior=sourceCollection ? this.stmt("SELECT journal_id AS journalId,project_directory AS projectDirectory,source_kind AS sourceKind,source_id AS sourceId,status,created_at AS createdAt FROM run_transition_journal WHERE project_directory=? AND source_kind=? AND source_collection=? AND source_id=? AND status=? ORDER BY journal_id DESC LIMIT 1").get(input.projectDirectory,sourceKind,sourceCollection,input.runId,status) as {journalId:number;projectDirectory:string;sourceKind:string;sourceId:string;status:string;createdAt:string}|undefined : undefined;
+        if(prior)this.enqueueTransition(prior);
+        else this.enqueueWake(input.id,`snapshot:${status}` as RunTransitionIdentity,{projectDirectory:input.projectDirectory,runKind:input.runKind,runId:input.runId,status},now);
+      }
+      return {subscription,created:true};
+    });
+  }
+  getRunSubscription(id:string,ownerUserId:string):RunSubscription|undefined {const row=this.stmt("SELECT * FROM run_subscriptions WHERE subscription_id=? AND owner_user_id=?").get(id,ownerUserId) as Record<string,unknown>|undefined;return row?this.subscriptionFromRow(row):undefined;}
+  cancelRunSubscription(id:string,ownerUserId:string,expectedRevision:number):RunSubscription {
+    return this.transaction(()=>{const current=this.getRunSubscription(id,ownerUserId);if(!current)throw new Error("SUBSCRIPTION_NOT_FOUND");if(current.revision!==expectedRevision)throw new Error("SUBSCRIPTION_CONFLICT");if(current.status==="cancelled")return current;const now=new Date().toISOString();const updated=this.stmt("UPDATE run_subscriptions SET status='cancelled',revision=revision+1,cancelled_at=? WHERE subscription_id=? AND owner_user_id=? AND revision=? AND status='active'").run(now,id,ownerUserId,expectedRevision);if(!updated.changes)throw new Error("SUBSCRIPTION_CONFLICT");this.stmt("UPDATE run_wake_outbox SET status='cancelled',claim_token=NULL,lease_expires_at=NULL WHERE subscription_id=? AND status IN ('pending','claimed')").run(id as string);return this.getRunSubscription(id,ownerUserId)!;});
+  }
+  /**
+   * 领取带过期租约：只有 pending，或「claimed 且租约已过期」才能被领取。
+   * 每次领取生成新 claimToken 并延长租约；并发连接不会立即抢走同一条事件。
+   */
+  claimRunOutbox(limit=20,now=new Date().toISOString(),leaseMs=60_000):RunOutboxItem[]{
+    const claimedAt=Date.parse(now);
+    if(!Number.isFinite(claimedAt))throw new Error("INVALID_OUTBOX_TIME");
+    if (!Number.isFinite(leaseMs) || !Number.isFinite(limit)) throw new Error("INVALID_OUTBOX_LEASE");
+    const lease=Math.max(1_000,Math.min(3_600_000,Math.trunc(leaseMs)));
+    const leaseExpiresAt=new Date(claimedAt+lease).toISOString();
+    return this.transaction(()=>{
+      const rows=this.stmt("SELECT o.* FROM run_wake_outbox o JOIN run_subscriptions s ON s.subscription_id=o.subscription_id WHERE s.status='active' AND o.next_at<=? AND (o.status='pending' OR (o.status='claimed' AND o.lease_expires_at IS NOT NULL AND o.lease_expires_at<=?)) ORDER BY o.created_at,o.outbox_id LIMIT ?").all(now,now,Math.max(1,Math.min(100,limit))) as Array<Record<string,unknown>>;
+      const out:RunOutboxItem[]=[];
+      for(const row of rows){
+        const token=randomUUID();
+        const changes=Number(this.stmt("UPDATE run_wake_outbox SET status='claimed',attempts=attempts+1,claimed_at=?,lease_expires_at=?,claim_token=? WHERE outbox_id=? AND status=? AND COALESCE(claim_token,'')=? AND next_at<=?").run(now,leaseExpiresAt,token,row.outbox_id as string,row.status as string,typeof row.claim_token==="string"?row.claim_token:"",now).changes);
+        if(!changes)continue;
+        out.push(this.outboxFromRow({...row,status:'claimed',attempts:Number(row.attempts)+1,claimed_at:now,lease_expires_at:leaseExpiresAt,claim_token:token}));
+      }
+      return out;
+    });
+  }
+  /**
+   * 完成必须携带领取时的 claimToken；租约过期、已被重新领取或订阅已取消都拒绝，
+   * accepted/failed 是不可变终态，任何后续重试都不能覆盖。
+   */
+  recordRunOutboxAttempt(id:string,claimToken:string,result:{outcome:"retry";error:string;nextAt:string}|{outcome:"accepted"}|{outcome:"failed";error:string},now=new Date().toISOString()):RunOutboxItem{
+    if(!claimToken)throw new Error("OUTBOX_CLAIM_TOKEN_REQUIRED");
+    const attemptedAt=Date.parse(now);
+    if(!Number.isFinite(attemptedAt))throw new Error("INVALID_OUTBOX_TIME");
+    return this.transaction(()=>{
+      const row=this.stmt("SELECT * FROM run_wake_outbox WHERE outbox_id=?").get(id as string) as Record<string,unknown>|undefined;
+      if(!row)throw new Error("OUTBOX_NOT_FOUND");
+      const status=String(row.status);
+      if(status==="accepted"||status==="failed")throw new Error("OUTBOX_TERMINAL");
+      if(status==="cancelled")throw new Error("OUTBOX_CANCELLED");
+      if(status!=="claimed")throw new Error("OUTBOX_NOT_CLAIMED");
+      if(row.claim_token!==claimToken)throw new Error("OUTBOX_LEASE_LOST");
+      const expiresAt=row.lease_expires_at?Date.parse(String(row.lease_expires_at)):NaN;
+      if(!Number.isFinite(expiresAt)||expiresAt<=attemptedAt)throw new Error("OUTBOX_LEASE_EXPIRED");
+      const sub=this.stmt("SELECT status FROM run_subscriptions WHERE subscription_id=?").get(row.subscription_id as string) as {status:string}|undefined;
+      if(sub?.status!=="active"){
+        // 取消优先：即使完成请求先到达，也不能把已取消的事件写成 accepted。
+        const cancelled=Number(this.stmt("UPDATE run_wake_outbox SET status='cancelled',claim_token=NULL,lease_expires_at=NULL WHERE outbox_id=? AND status='claimed' AND claim_token=?").run(id as string,claimToken).changes);
+        if(!cancelled)throw new Error("OUTBOX_LEASE_LOST");
+        return this.outboxFromRow(this.stmt("SELECT * FROM run_wake_outbox WHERE outbox_id=?").get(id) as Record<string,unknown>);
+      }
+      const guard=" WHERE outbox_id=? AND status='claimed' AND claim_token=? AND lease_expires_at>?";
+      let changes=0;
+      if(result.outcome==="retry")changes=Number(this.stmt("UPDATE run_wake_outbox SET status='pending',last_error=?,next_at=?,claim_token=NULL,lease_expires_at=NULL"+guard).run(result.error.slice(0,1000),result.nextAt,id as string,claimToken,now).changes);
+      else if(result.outcome==="accepted")changes=Number(this.stmt("UPDATE run_wake_outbox SET status='accepted',last_error=NULL,accepted_at=?,claim_token=NULL,lease_expires_at=NULL"+guard).run(now,id as string,claimToken,now).changes);
+      else changes=Number(this.stmt("UPDATE run_wake_outbox SET status='failed',last_error=?,next_at=?,claim_token=NULL,lease_expires_at=NULL"+guard).run(result.error.slice(0,1000),now,id as string,claimToken,now).changes);
+      if(!changes)throw new Error("OUTBOX_LEASE_LOST");
+      return this.outboxFromRow(this.stmt("SELECT * FROM run_wake_outbox WHERE outbox_id=?").get(id) as Record<string,unknown>);
+    });
+  }
+  listRunOutbox(subscriptionId:string):RunOutboxItem[]{return (this.stmt("SELECT * FROM run_wake_outbox WHERE subscription_id=? ORDER BY created_at,outbox_id").all(subscriptionId) as Array<Record<string,unknown>>).map(row=>this.outboxFromRow(row));}
+
+  listRunTransitions(project: string, after = 0, limit = 1000) {
+    return this.database.prepare("SELECT journal_id AS journalId, project_directory AS projectDirectory, source_kind AS sourceKind, source_collection AS sourceCollection, source_id AS sourceId, source_revision AS sourceRevision, status, created_at AS createdAt FROM run_transition_journal WHERE project_directory=? AND journal_id>? ORDER BY journal_id LIMIT ?")
+      .all(project, after, Math.max(1, Math.min(1000, limit))) as Array<{ journalId: number; projectDirectory: string; sourceKind: string; sourceCollection: string; sourceId: string; sourceRevision: number; status: string; createdAt: string }>;
   }
 
   /** 删除单个文档；仅由惰性清理（过期凭证等）使用，不做级联。 */

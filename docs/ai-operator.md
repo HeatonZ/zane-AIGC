@@ -2,7 +2,7 @@
 
 契约版本：1.7.14。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 80934 字节、28 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 82078 字节、28 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -33,7 +33,7 @@
 | 7 | 素材与媒体 | 6468 | zane://guide/7 |
 | 8 | 选片与成片整理 | 938 | zane://guide/8 |
 | 9 | 响应丢失与冲突恢复（最重要） | 1425 | zane://guide/9 |
-| 10 | 配置场景与发布业务 | 7373 | zane://guide/10 |
+| 10 | 配置场景与发布业务 | 8517 | zane://guide/10 |
 | 10.1 | 输入契约与轻量结果 | 1274 | zane://guide/10.1 |
 | 10.2 | 日志查看（管理员，1.5.37）（整节，含下列子节） | 6755 | zane://guide/10.2 |
 | 10.2.1 | ↳ 日志内容的可读性（1.7.9） | 2968 | zane://guide/10.2.1 |
@@ -326,6 +326,9 @@ list_option_presets分页读取共享预设、revision和usedBySceneIds；save_o
 RESOURCE_REVISION_CONFLICT返回resource、expectedRevision、currentRevision和conflicts；重新读目标对象再决策。无关场景的变化不会让单场景写入误冲突；共享预设和发布目录变化会使关联场景revision失效。
 只有高级批量工作区操作才get_workspace→保存完整base→编辑完整workspace→merge_workspace。base不能是摘要或被截断的JSON；不直接写SQLite、JSON镜像或陈旧localStorage。
 HTTP高级POST /api/v1/runs仍可提交完整workflow；常规生产优先固定发布版submit_scene。
+
+运行状态订阅（本人）
+create_own_run_subscription 只接受 runKind（scene_run/package_run）、原 runId、关注的状态和可选业务context。ownerUserId、projectDirectory、接收URL与secret均由服务端身份、当前项目和部署映射决定；不存在或含糊的接收配置会拒绝创建。创建前权威SQLite会核验运行存在且归属本人；包运行也必须在两个包运行集合中唯一且归属本人。读取用 get_own_run_subscription，除订阅状态与revision外还返回该订阅的派发摘要（已投递时间、累计尝试次数、下次重试时间、最后错误码，最多20条事件明细，超出以hasMore标记）；摘要不含接收URL、secret、请求体或堆栈。取消用当前revision的 cancel_own_run_subscription。状态通知经持久outbox有界派发；Hermes收到的事件声明为新会话，并要求先按同一runId经工作台读取最新状态再行动。配置ZANE_RUN_SUBSCRIPTION_ROUTES为仅服务端环境的JSON对象，键为认证用户ID，值含url、secret、timeoutMs及可选durableAgentDuplicate；不得放进客户端配置或仓库。
 
 ## 10.1 输入契约与轻量结果
 

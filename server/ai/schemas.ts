@@ -38,3 +38,6 @@ export const changes = z.object({
 export const scenePreparation = z.object({ versionId: id, inputValues: values }).strict();
 export const sceneSubmission = scenePreparation.extend({ runId, runTitle: z.string().max(120).optional() }).strict();
 export const runStatuses = z.enum(["queued", "running", "cancelling", "waiting", "completed", "failed", "cancelled", "stale"]);
+export const runSubscriptionCreate = z.object({ subscriptionId: id, runKind: z.enum(["scene_run", "package_run"]), runId, statuses: z.array(z.enum(["waiting", "completed", "completed_with_errors", "failed", "cancelled", "stale"])).min(1).max(6), context: z.record(z.string(), z.json()).optional() }).strict();
+export const runSubscriptionKey = z.object({ subscriptionId: id }).strict();
+export const runSubscriptionCancel = runSubscriptionKey.extend({ revision: z.int().positive() }).strict();

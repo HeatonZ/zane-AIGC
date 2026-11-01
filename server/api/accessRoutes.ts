@@ -15,6 +15,8 @@ import { AI_CONTRACT_VERSION, aiOperations } from "../ai/operations.js";
 import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueOperations } from "../ai/discovery.js";
 import { ownAssetQuerySchema } from "../domain/assetLibraryContracts.js";
 import type { CreditService } from "../services/creditService.js";
+import type { RunSubscriptionService } from "../services/runSubscriptionService.js";
+import { runSubscriptionCreate, runSubscriptionKey, runSubscriptionCancel } from "../ai/schemas.js";
 import { creditLedgerQuery, redeemCodeRequest, createRedeemBatch, redeemCodeKey, redeemBatchKey, adjustUserCredits, voidRedeemCodeRequest, voidRedeemBatchRequest } from "../domain/creditContracts.js";
 import { signupRegister, ownPackageQuery, ownPackageStateQuery, packageRunKey, packageAccess } from "../ai/accessSchemas.js";
 import type { PackageCatalogueService } from "../services/packageCatalogueService.js";
@@ -66,10 +68,58 @@ export function createAuthRouter(access: AccessService, signup?: { enabled: bool
   // Logout is handled after the identity gate, not by an unauthenticated bypass.
   return router;
 }
-export function createAccessRouter(access: AccessService, portal: UserPortalService, credits?: CreditService, packages?: PackageCatalogueService) {
+/** 运行订阅领域错误的统一映射：服务层抛内部错误名，HTTP 面只回稳定 code；
+ *  归属类失败一律伪装 404，避免用错误码探测他人运行/订阅是否存在。 */
+function runSubscriptionHttpError(error: unknown): HttpError | undefined {
+  const name = error instanceof Error ? error.message : "";
+  switch (name) {
+    case "SUBSCRIPTION_IDENTITY_REQUIRED": return new HttpError(401, "需要有效的用户身份", "AUTH_REQUIRED");
+    case "SUBSCRIPTION_ROUTE_UNAVAILABLE": return new HttpError(503, "当前用户未配置运行通知路由", "SUBSCRIPTION_ROUTE_UNAVAILABLE");
+    case "SUBSCRIPTION_RUN_NOT_FOUND":
+    case "SUBSCRIPTION_FORBIDDEN": return new HttpError(404, "运行不存在", "SUBSCRIPTION_RUN_NOT_FOUND");
+    case "SUBSCRIPTION_RUN_AMBIGUOUS": return new HttpError(409, "运行标识同时存在于多个包运行集合，无法订阅", "SUBSCRIPTION_RUN_AMBIGUOUS");
+    case "SUBSCRIPTION_NOT_FOUND": return new HttpError(404, "运行订阅不存在", "SUBSCRIPTION_NOT_FOUND");
+    case "SUBSCRIPTION_CONFLICT": return new HttpError(409, "订阅编号或revision已变化，请按原编号重新读取对账", "SUBSCRIPTION_CONFLICT");
+    case "INVALID_SUBSCRIPTION_ID":
+    case "INVALID_SUBSCRIPTION_REQUEST":
+    case "INVALID_SUBSCRIPTION_STATUS": return new HttpError(400, "订阅参数无效", "INVALID_SUBSCRIPTION_REQUEST");
+    default: return undefined;
+  }
+}
+export function createAccessRouter(access: AccessService, portal: UserPortalService, credits?: CreditService, packages?: PackageCatalogueService, subscriptions?: RunSubscriptionService) {
   const router = Router();
   const uploadQuotaLimiter = new UploadQuotaLimiter();
   const feedback = new SystemFeedbackService(access, async () => (await portal.scenes.loadSettings()).projectDirectory);
+  // 运行状态订阅（本人）：接收路由与凭证只来自服务端按认证用户映射的环境配置，请求体不携带
+  // url/secret/owner；账户状态在处理器内经 access.refresh 再次核验，凭证失效即 fail-closed。
+  const subscriptionIdentity = (res: Response) => {
+    const principal = identity(res);
+    if (!principal) throw new HttpError(401, "请登录", "AUTH_REQUIRED");
+    return { userId: access.refresh(principal).id, authenticated: true as const };
+  };
+  router.post("/api/v1/self/run-subscriptions", async (req,res) => {
+    if (!subscriptions) throw new HttpError(503, "运行订阅服务未启用", "RUN_SUBSCRIPTIONS_DISABLED");
+    const input = parsed(runSubscriptionCreate, req.body);
+    const projectDirectory = (await portal.scenes.loadSettings()).projectDirectory;
+    if (!projectDirectory) throw new HttpError(409, "请先配置项目目录", "PROJECT_NOT_CONFIGURED");
+    let result: ReturnType<RunSubscriptionService["create"]>;
+    try { result = subscriptions.create({ identity: subscriptionIdentity(res), projectDirectory, id: input.subscriptionId, runKind: input.runKind, runId: input.runId, statuses: input.statuses, context: input.context }); }
+    catch (error) { const mapped = runSubscriptionHttpError(error); if (mapped) throw mapped; throw error; }
+    res.status(result.created ? 201 : 200).json({ subscription: result.subscription, created: result.created, nextAction: "get_own_run_subscription" });
+  });
+  router.get("/api/v1/self/run-subscriptions/:subscriptionId", (req,res) => {
+    if (!subscriptions) throw new HttpError(503, "运行订阅服务未启用", "RUN_SUBSCRIPTIONS_DISABLED");
+    const input = parsed(runSubscriptionKey, { subscriptionId: req.params.subscriptionId });
+    const detail = subscriptions.detail(subscriptionIdentity(res), input.subscriptionId);
+    if (!detail) throw new HttpError(404, "运行订阅不存在", "SUBSCRIPTION_NOT_FOUND");
+    res.json({ subscription: detail.subscription, delivery: detail.delivery, nextAction: detail.subscription.status === "active" ? "cancel_own_run_subscription" : "get_own_run" });
+  });
+  router.post("/api/v1/self/run-subscriptions/:subscriptionId/cancel", (req,res) => {
+    if (!subscriptions) throw new HttpError(503, "运行订阅服务未启用", "RUN_SUBSCRIPTIONS_DISABLED");
+    const input = parsed(runSubscriptionCancel, { ...req.body, subscriptionId: req.params.subscriptionId });
+    try { res.json({ subscription: subscriptions.cancel(subscriptionIdentity(res), input.subscriptionId, input.revision), nextAction: "get_own_run_subscription" }); }
+    catch (error) { const mapped = runSubscriptionHttpError(error); if (mapped) throw mapped; throw error; }
+  });
   router.get("/api/v1/self/system-feedback", async (req,res) => res.json(await feedback.list(identity(res), req.query)));
   router.post("/api/v1/self/system-feedback", async (req,res) => res.status(201).json(await feedback.create(identity(res), req.body)));
   router.get("/api/v1/self/system-feedback/:feedbackId", async (req,res) => res.json(await feedback.get(identity(res), { feedbackId: req.params.feedbackId })));
