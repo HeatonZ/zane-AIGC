@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { backup, DatabaseSync } from "node:sqlite";
 import { cp, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createServer } from "node:net";
 import { ProductionUpdater, databaseFingerprint, type UpgradeDependencies, type UpgradeSettings } from "./productionUpdater.js";
 import { atomicJson } from "./mcpReload.js";
 import { temporaryDirectory, deferred } from "../testing/testSupport.js";
@@ -11,6 +12,11 @@ import { readUpgradeStatus } from "../services/workbenchUpdateService.js";
 import { upgradeStatusSchema, type UpgradeRecord } from "../domain/workbenchUpdateContracts.js";
 
 async function fixture(t: test.TestContext) {
+  const port=await new Promise<number>((resolve,reject)=>{
+    const server=createServer();
+    server.once("error",reject);
+    server.listen(0,"127.0.0.1",()=>{const address=server.address();if(!address||typeof address==="string"){server.close();reject(new Error("无法分配测试端口"));return;}const assigned=address.port;server.close(error=>error?reject(error):resolve(assigned));});
+  });
   const root=await temporaryDirectory(t), dataDirectory=path.join(root,"data"), leaseFile=path.join(dataDirectory,"production-runtime.json");
   await mkdir(dataDirectory);
   await writeFile(path.join(root,"package.json"),JSON.stringify({type:"module"}));
@@ -20,11 +26,11 @@ async function fixture(t: test.TestContext) {
   const database=path.join(dataDirectory,"zane.db");
   const db=new DatabaseSync(database);db.exec("CREATE TABLE fixture (id TEXT PRIMARY KEY,value TEXT); INSERT INTO fixture VALUES ('preserved','original');");db.close();
   const metrics={ready:true,queued:0,active:0,preparing:0}, unfinished:Record<string,number>={};
-  let current={schemaVersion:1 as const,pid:process.pid,instanceId:randomUUID(),key:randomUUID(),port:65432,root,entry:path.join(root,"dist-server/index.js"),socket:"test-socket",startedAt:new Date().toISOString()};
+  let current={schemaVersion:1 as const,pid:process.pid,instanceId:randomUUID(),key:randomUUID(),port,root,entry:path.join(root,"dist-server/index.js"),socket:"test-socket",startedAt:new Date().toISOString()};
   let serving=true,releaseId="old-release",bootId:string|undefined;
   await atomicJson(leaseFile,current);
   const calls:{action:string;operationId?:string}[]=[], starts:{operationId:string;releaseId:string}[]=[];
-  const settings:UpgradeSettings={root,dataDirectory,port:65432,probeHost:"127.0.0.1",leaseFile};
+  const settings:UpgradeSettings={root,dataDirectory,port,probeHost:"127.0.0.1",leaseFile};
   let lostShutdown=false,lostActivation=false,busyRace=false,health=true,changedDatabase=false;
   const dependencies:UpgradeDependencies={
     verifyProcess:async lease=>{assert.equal(lease.instanceId,current.instanceId);},
