@@ -131,3 +131,27 @@ test("detail returns bounded delivery summary and never leaks route material", a
   assert.ok(!serialized.includes(route.secret) && !serialized.includes(route.url) && !serialized.includes("agent.run"));
   assert.equal(svc.detail({ authenticated: true, userId: "user-b" }, "sub-1"), undefined);
 });
+
+test("listForRun returns the run's subscriptions with delivery summaries and enforces ownership", async t => {
+  const { store } = await fixture(t);
+  const svc = service(store, async () => ({ outcome: "retry", reason: "network" }), () => new Date(dueTime));
+  await svc.dispatch();
+  const listed = svc.listForRun(identity, "run-1");
+  assert.equal(listed.runId, "run-1");
+  assert.equal(listed.subscriptions.length, 1);
+  const only = listed.subscriptions[0]!;
+  assert.equal(only.id, "sub-1");
+  assert.deepEqual(only.statuses, ["waiting", "completed"]);
+  assert.equal(only.status, "active");
+  assert.equal(only.revision, 1);
+  assert.equal(only.delivery.total, 1);
+  assert.equal(only.delivery.attempts, 1);
+  assert.equal(only.delivery.lastError, "delivery_network");
+  const serialized = JSON.stringify(listed);
+  assert.ok(!serialized.includes(route.secret) && !serialized.includes(route.url) && !serialized.includes("agent.run"));
+  // 取消后仍可回读（唤醒要能确认来源），但归属隔离：他人与该运行无订阅时只得到空数组
+  store.cancelRunSubscription("sub-1", "user-a", 1);
+  assert.equal(svc.listForRun(identity, "run-1").subscriptions[0]?.status, "cancelled");
+  assert.deepEqual(svc.listForRun({ authenticated: true, userId: "user-b" }, "run-1").subscriptions, []);
+  assert.deepEqual(svc.listForRun(identity, "run-unknown").subscriptions, []);
+});

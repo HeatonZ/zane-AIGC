@@ -32,7 +32,7 @@ export { NOTIFICATION_WEBHOOK_CONTRACT };
 export { LOCAL_MEDIA_CONTRACT } from "../domain/localMedia.js";
 export { RUN_QUALITY_CONTRACT };
 export { DIRECT_LLM_CONTRACT } from "../domain/directLlm.js";
-export const AI_CONTRACT_VERSION = "1.7.14";
+export const AI_CONTRACT_VERSION = "1.7.15";
 export interface AiOperation {
   name: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; description: string;
   schema: z.ZodObject; success: number; effect: "read" | "write" | "execute";
@@ -132,6 +132,7 @@ export const aiOperations: AiOperation[] = [
   self("get_own_run_subscription", "/api/v1/self/run-subscriptions/{subscriptionId}", "GET", "按本人身份读取订阅状态、revision、nextAction，以及该订阅的通知派发摘要（已投递时间、尝试次数、下次重试时间、最后错误码，最多20条事件明细）。摘要不含接收URL、secret、请求体或堆栈；他人或不存在均404。", runSubscriptionKey),
   self("cancel_own_run_subscription", "/api/v1/self/run-subscriptions/{subscriptionId}/cancel", "POST", "用当前 revision 取消本人订阅并原子取消未投递通知；旧 revision 冲突后先读取当前订阅。", runSubscriptionCancel, "write"),
   self("get_own_run", "/api/v1/self/runs/{runId}", "GET", "读取本人任务的 revision、固定快照版本、步骤计数与真实时间。每步含 startedAt，结束后写 durationMs；for_each 的 durationMs 是墙钟总历时、不含审核等待。progress 是步骤计数，不是耗时百分比或 ETA。输入/动态分别按需读取，不返回执行流程或内部错误路径。RUN_PREPARING 时稍后查询同一 ID。", run),
+  self("list_own_run_subscriptions", "/api/v1/self/runs/{runId}/subscriptions", "GET", "只读列出本人某次运行的全部订阅（含已取消，最新在前）：关注状态集合、revision、创建/取消时间，以及每个订阅的通知派发摘要（已投递时间、尝试次数、最后错误码，最多20条）。唤醒后据此确认通知来源；未订阅过返回空数组。不返回接收地址、密钥、请求体或堆栈。", run),
   self("get_own_run_inputs", "/api/v1/self/runs/{runId}/inputs", "GET", "只读本人运行原始输入快照，标签/类型/范围取运行快照而非最新场景。inputKey 选字段；valueOffset/valueLimit 分段字符串(Unicode码点)、数组(项)、对象(键)，默认2000、最大8192。maxValueBytes 为单页总值预算，省略明确标记、不能当空值。游标绑定运行/查询/revision，变化 409 RESULT_PAGE_CHANGED 重读首页。不返回媒体本机路径或任意 URL。", run.extend(runInputQuery.shape).strict()),
   self("get_own_run_activity", "/api/v1/self/runs/{runId}/activity", "GET", "按 sequence 增量分页本人任务的业务事件：排队、执行、步骤/逐项完成与失败、审核和结束。默认30、最大100；hasMore 时用 nextSequence 继续。过滤内部 checkpoint 与错误 payload，不返回日志、提示词或连接配置；空页不代表执行结束，状态用 get_own_run 核验。只读。", run.extend(runActivityQuery.shape).strict()),
   self("get_own_outputs", "/api/v1/self/runs/{runId}/outputs", "GET", "分页读取本人最终结果；数组用 valueOffset/valueLimit；长文本可用 textLimit（最大32768）与 textOffset 按 Unicode 码点读取，valuePage.kind:string 标记。大值明确省略或分段；媒体用权限校验的 output-media 地址，不返回本机路径。", run.extend(outputQuery.shape).strict()),

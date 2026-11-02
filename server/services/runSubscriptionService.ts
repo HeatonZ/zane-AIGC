@@ -5,6 +5,7 @@ import { sendHermesWake, type HermesWakeResult } from "./hermesWakeDelivery.js";
 export interface RunSubscriptionStore {
   createRunSubscription(input: RunSubscriptionRequest): { subscription: RunSubscription; created: boolean };
   getRunSubscription(id: string, ownerUserId: string): RunSubscription | undefined;
+  listRunSubscriptionsByRun(runId: string, ownerUserId: string): RunSubscription[];
   cancelRunSubscription(id: string, ownerUserId: string, expectedRevision: number): RunSubscription;
   claimRunOutbox(limit?: number, now?: string, leaseMs?: number): RunOutboxItem[];
   listRunOutbox(subscriptionId: string): RunOutboxItem[];
@@ -94,6 +95,17 @@ export class RunSubscriptionService {
     const subscription = this.options.store.getRunSubscription(id, verifiedUser(identity));
     if (!subscription) return undefined;
     return { subscription, delivery: deliverySummary(this.options.store.listRunOutbox(subscription.id)) };
+  }
+
+  /** 本人名下某次运行的全部订阅（含已取消）与各自派发摘要；唤醒后据此确认通知来源，未订阅过返回空数组。 */
+  listForRun(identity: VerifiedRunIdentity, runId: string): { runId: string; subscriptions: Array<RunSubscription & { delivery: RunSubscriptionDelivery }> } {
+    const userId = verifiedUser(identity);
+    return {
+      runId,
+      subscriptions: this.options.store.listRunSubscriptionsByRun(runId, userId).map(subscription => ({
+        ...subscription, delivery: deliverySummary(this.options.store.listRunOutbox(subscription.id)),
+      })),
+    };
   }
 
   cancel(identity: VerifiedRunIdentity, id: string, expectedRevision: number) {

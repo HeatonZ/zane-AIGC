@@ -1,6 +1,6 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.14。当前 148 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.15。当前 149 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
@@ -534,6 +534,7 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 | --- | --- |
 | `create_own_run_subscription` | write |
 | `get_own_run_subscription` | read |
+| `list_own_run_subscriptions` | read |
 | `cancel_own_run_subscription` | write |
 
 ### business-run-details

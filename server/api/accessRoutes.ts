@@ -256,6 +256,11 @@ export function createAccessRouter(access: AccessService, portal: UserPortalServ
   router.post("/api/v1/self/drafts", async (req,res) => res.json(await portal.saveDraft(identity(res),parsed(ownDraft,req.body))));
   router.get("/api/v1/self/runs", async (req,res) => res.json(await portal.listRuns(identity(res),parsed(runListPage,req.query))));
   router.get("/api/v1/self/runs/:runId", async (req,res) => res.json(await portal.getRun(identity(res),String(req.params.runId))));
+  // 唤醒后回读：某次运行在本人的全部订阅（含已取消）与各自派发摘要，用于确认通知来源与投递结果。
+  router.get("/api/v1/self/runs/:runId/subscriptions", (req,res) => {
+    if (!subscriptions) throw new HttpError(503, "运行订阅服务未启用", "RUN_SUBSCRIPTIONS_DISABLED");
+    res.json(subscriptions.listForRun(subscriptionIdentity(res), String(req.params.runId)));
+  });
   const results = (query: Record<string, unknown>) => ({ ...query, ...(query.includeValues === undefined ? {} : { includeValues: query.includeValues === "true" ? true : query.includeValues === "false" ? false : query.includeValues }) });
   router.get("/api/v1/self/runs/:runId/inputs", async (req,res) => res.json(await portal.inputs(identity(res),String(req.params.runId),parsed(runInputQuery,results(req.query)))));
   router.get("/api/v1/self/runs/:runId/activity", async (req,res) => res.json(await portal.activity(identity(res),String(req.params.runId),parsed(runActivityQuery,req.query))));

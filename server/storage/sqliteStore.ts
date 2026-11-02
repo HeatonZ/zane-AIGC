@@ -826,6 +826,11 @@ export class SqliteStore {
     });
   }
   getRunSubscription(id:string,ownerUserId:string):RunSubscription|undefined {const row=this.stmt("SELECT * FROM run_subscriptions WHERE subscription_id=? AND owner_user_id=?").get(id,ownerUserId) as Record<string,unknown>|undefined;return row?this.subscriptionFromRow(row):undefined;}
+  /** 本人名下某次运行的全部订阅（含已取消），最新创建在前；用于唤醒后回读通知来源。 */
+  listRunSubscriptionsByRun(runId:string,ownerUserId:string):RunSubscription[] {
+    const rows=this.stmt("SELECT * FROM run_subscriptions WHERE run_id=? AND owner_user_id=? ORDER BY created_at DESC, subscription_id").all(runId,ownerUserId) as Record<string,unknown>[];
+    return rows.map(row=>this.subscriptionFromRow(row));
+  }
   cancelRunSubscription(id:string,ownerUserId:string,expectedRevision:number):RunSubscription {
     return this.transaction(()=>{const current=this.getRunSubscription(id,ownerUserId);if(!current)throw new Error("SUBSCRIPTION_NOT_FOUND");if(current.revision!==expectedRevision)throw new Error("SUBSCRIPTION_CONFLICT");if(current.status==="cancelled")return current;const now=new Date().toISOString();const updated=this.stmt("UPDATE run_subscriptions SET status='cancelled',revision=revision+1,cancelled_at=? WHERE subscription_id=? AND owner_user_id=? AND revision=? AND status='active'").run(now,id,ownerUserId,expectedRevision);if(!updated.changes)throw new Error("SUBSCRIPTION_CONFLICT");this.stmt("UPDATE run_wake_outbox SET status='cancelled',claim_token=NULL,lease_expires_at=NULL WHERE subscription_id=? AND status IN ('pending','claimed')").run(id as string);return this.getRunSubscription(id,ownerUserId)!;});
   }

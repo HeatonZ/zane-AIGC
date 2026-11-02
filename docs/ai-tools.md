@@ -594,6 +594,14 @@ GET /api/v1/self/runs/{runId}
 
 读取本人任务的 revision、固定快照版本、步骤计数与真实时间。每步含 startedAt，结束后写 durationMs；for_each 的 durationMs 是墙钟总历时、不含审核等待。progress 是步骤计数，不是耗时百分比或 ETA。输入/动态分别按需读取，不返回执行流程或内部错误路径。RUN_PREPARING 时稍后查询同一 ID。
 
+## list_own_run_subscriptions
+
+GET /api/v1/self/runs/{runId}/subscriptions
+
+副作用：read
+
+只读列出本人某次运行的全部订阅（含已取消，最新在前）：关注状态集合、revision、创建/取消时间，以及每个订阅的通知派发摘要（已投递时间、尝试次数、最后错误码，最多20条）。唤醒后据此确认通知来源；未订阅过返回空数组。不返回接收地址、密钥、请求体或堆栈。
+
 ## get_own_run_inputs
 
 GET /api/v1/self/runs/{runId}/inputs
