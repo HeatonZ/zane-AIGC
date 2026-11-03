@@ -1,0 +1,89 @@
+{
+  "prompt": [
+    141,
+    "49d3018b-1819-4a40-b9eb-47a99dce5568",
+    {
+      "1": {
+        "class_type": "LoadImage",
+        "inputs": {
+          "image": "probe_corrupt_20261103.png"
+        }
+      },
+      "2": {
+        "class_type": "SaveImage",
+        "inputs": {
+          "images": [
+            "1",
+            0
+          ],
+          "filename_prefix": "probe_should_never_exist"
+        }
+      }
+    },
+    {
+      "client_id": "aigc-fidelity-probe",
+      "create_time": 1793697055334
+    },
+    [
+      "2"
+    ]
+  ],
+  "outputs": {},
+  "status": {
+    "status_str": "error",
+    "completed": false,
+    "messages": [
+      [
+        "execution_start",
+        {
+          "prompt_id": "49d3018b-1819-4a40-b9eb-47a99dce5568",
+          "timestamp": 1793697055336
+        }
+      ],
+      [
+        "execution_cached",
+        {
+          "nodes": [],
+          "prompt_id": "49d3018b-1819-4a40-b9eb-47a99dce5568",
+          "timestamp": 1793697055393
+        }
+      ],
+      [
+        "execution_error",
+        {
+          "prompt_id": "49d3018b-1819-4a40-b9eb-47a99dce5568",
+          "node_id": "1",
+          "node_type": "LoadImage",
+          "executed": [],
+          "exception_message": "Truncated File Read\n",
+          "exception_type": "OSError",
+          "traceback": [
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\execution.py\", line 548, in execute\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all, execution_block_cb=execution_block_cb, pre_execute_cb=pre_execute_cb, v3_data=v3_data)\n                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\execution.py\", line 353, in get_output_data\n    return_values = await _async_map_node_over_list(prompt_id, unique_id, obj, input_data_all, obj.FUNCTION, allow_interrupt=True, execution_block_cb=execution_block_cb, pre_execute_cb=pre_execute_cb, v3_data=v3_data)\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\execution.py\", line 327, in _async_map_node_over_list\n    await process_inputs(input_dict, i)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\execution.py\", line 315, in process_inputs\n    result = f(**inputs)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\nodes.py\", line 1775, in load_image\n    img = node_helpers.pillow(Image.open, image_path)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\node_helpers.py\", line 62, in pillow\n    x = fn(arg)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Lib\\site-packages\\ultralytics\\utils\\patches.py\", line 75, in image_open\n    return _image_open(filename, *args, **kwargs)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Lib\\site-packages\\PIL\\Image.py\", line 3559, in open\n    im = _open_core(fp, filename, prefix, formats)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Lib\\site-packages\\PIL\\Image.py\", line 3547, in _open_core\n    im = factory(fp, filename)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Lib\\site-packages\\PIL\\ImageFile.py\", line 147, in __init__\n    self._open()\n    ~~~~~~~~~~^^\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Lib\\site-packages\\PIL\\PngImagePlugin.py\", line 782, in _open\n    s = ImageFile._safe_read(self.fp, length)\n",
+            "  File \"D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Lib\\site-packages\\PIL\\ImageFile.py\", line 719, in _safe_read\n    raise OSError(msg)\n"
+          ],
+          "current_inputs": {
+            "image": [
+              "probe_corrupt_20261103.png"
+            ]
+          },
+          "current_outputs": [
+            "1",
+            "2"
+          ],
+          "timestamp": 1793697055757
+        }
+      ]
+    ]
+  },
+  "meta": {}
+}

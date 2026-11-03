@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { mediaContentTypeExtension } from "../artifacts/runArtifacts.js";
 import { resolveComfyInputBindingTarget } from "../comfyuiBindingTarget.js";
@@ -31,17 +31,50 @@ function comfyApiErrorMessage(body: unknown, fallback: string) {
   const nodeErrors = asRecord(root?.node_errors);
   if (nodeErrors && Object.keys(nodeErrors).length) {
     const detail = Object.entries(nodeErrors).map(([nodeId, value]) => {
+      // ComfyUI 的 node_errors[nodeId].errors 是对象数组（每条含 message/details/type），
+      // 不是字符串；按字符串判断会退回整段 JSON，把可直接读的原因埋回转义文本里。
+      const expanded = comfyNodeErrorsText(value);
+      if (expanded) return `节点 ${nodeId}：${expanded}`;
       const node = asRecord(value);
       const messages = [
-        typeof node?.errors === "string" ? node.errors : undefined,
         typeof node?.message === "string" ? node.message : undefined,
         typeof node?.details === "string" ? node.details : undefined,
       ].filter((item): item is string => Boolean(item));
-      return `${nodeId}: ${messages.join("；") || JSON.stringify(value)}`;
+      // 结构异常（如 errors 不是数组也不是字符串）时保留原始报文，便于按上游格式自查。
+      return `节点 ${nodeId}：${messages.join("；") || JSON.stringify(value)}`;
     }).join("；");
     if (detail) parts.push(`节点错误：${detail}`);
   }
   return parts.length ? parts.join("；") : fallback;
+}
+
+/** 逐条展开 node_errors[id]；结构不是可识别的错误列表时返回 undefined，交由调用方退回原始 JSON。 */
+function comfyNodeErrorsText(value: unknown) {
+  const node = asRecord(value);
+  if (!node) return undefined;
+  const errors = node.errors;
+  if (Array.isArray(errors)) {
+    const segments: string[] = [];
+    for (const item of errors) {
+      const entry = asRecord(item);
+      if (!entry) return undefined;
+      const pieces = [entry.message, entry.details, entry.type]
+        .filter((candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0)
+        .map((candidate) => candidate.trim());
+      if (!pieces.length) return undefined;
+      segments.push(pieces.join("；"));
+    }
+    return segments.length ? segments.join("；") : undefined;
+  }
+  return typeof errors === "string" && errors.trim() ? errors.trim() : undefined;
+}
+
+/** 单步内的轮询超时与「单步整体超时」是两件事的同一截断点，用类型区分，避免文案互相掩盖。 */
+class ComfyRequestTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ComfyRequestTimeoutError";
+  }
 }
 
 async function fetchJson(url: string, init: RequestInit = {}, parentSignal?: AbortSignal, timeoutMs = workflowTimeoutMs(defaultWorkflowTimeoutMinutes), timeoutLabelMinutes = timeoutMs / 60 / 1000): Promise<unknown> {
@@ -70,7 +103,7 @@ async function fetchJson(url: string, init: RequestInit = {}, parentSignal?: Abo
     return body;
   } catch (error) {
     if (timedOut && !parentSignal?.aborted && !initSignal?.aborted) {
-      throw new Error(`ComfyUI 请求超时（单步上限 ${workflowTimeoutLabel(timeoutLabelMinutes)}）`);
+      throw new ComfyRequestTimeoutError(`ComfyUI 请求超时（单步上限 ${workflowTimeoutLabel(timeoutLabelMinutes)}）`);
     }
     throw error;
   } finally {
@@ -600,6 +633,224 @@ async function bindComfyImageList(graph: Record<string, Record<string, unknown>>
   throw new Error(`${stepName} 的 ${nodeType}.${property} 不支持图片列表；请绑定 IMAGE 输入或 ComfyUI 动态图片组`);
 }
 
+const comfyFailureMessageLimit = 600;
+const comfyFailureCaptureLimitBytes = 1024 * 1024;
+const comfyFailureTracebackLimitBytes = 64 * 1024;
+const comfyFailureFieldLimitBytes = 16 * 1024;
+const comfyFailureStringLimit = 2048;
+
+function comfyText(value: unknown) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** 台账是单行文本：换行压成 " / "，超长截断并标注，避免多行异常把台账撑散。 */
+function comfySingleLineText(value: unknown) {
+  const raw = comfyText(value);
+  if (!raw) return "";
+  const single = raw.split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean).join(" / ");
+  if (single.length <= comfyFailureMessageLimit) return single;
+  const marker = "…（已截断）";
+  return `${single.slice(0, comfyFailureMessageLimit - marker.length)}${marker}`;
+}
+
+function comfyNodeLabel(detail: Record<string, unknown> | undefined) {
+  const nodeId = typeof detail?.node_id === "number" ? String(detail.node_id) : comfyText(detail?.node_id);
+  const nodeType = comfyText(detail?.node_type);
+  if (nodeId && nodeType) return `节点 ${nodeId} ${nodeType}`;
+  if (nodeId) return `节点 ${nodeId}`;
+  return nodeType ? `节点 ${nodeType}` : "";
+}
+
+/**
+ * 失败文案按 status.messages 的真实内容分三态：执行异常、被中断、两者皆无。
+ * 中断报文没有 exception_message，混用「节点执行失败」会把两种事实说成一种。
+ */
+function comfyFailureMessage(messages: unknown[], statusStr: string | undefined, submittedPromptId: string | undefined) {
+  const findDetail = (kind: string) => {
+    const found = messages.find((item) => Array.isArray(item) && item[0] === kind);
+    return Array.isArray(found) ? asRecord(found[1]) : undefined;
+  };
+  const detailPromptId = [findDetail("execution_error"), findDetail("execution_interrupted")]
+    .map((detail) => comfyText(detail?.prompt_id))
+    .find((value) => value);
+  const promptId = submittedPromptId ?? detailPromptId;
+  const promptSuffix = promptId ? `；prompt_id=${promptId}` : "";
+  const executionError = findDetail("execution_error");
+  if (executionError) {
+    const header = [comfyNodeLabel(executionError), comfyText(executionError.exception_type)].filter(Boolean).join("，");
+    const text = comfySingleLineText(executionError.exception_message);
+    const prefix = `ComfyUI 执行失败${header ? `（${header}）` : ""}${text ? "：" : ""}`;
+    const suffix = promptSuffix;
+    const available = Math.max(0, comfyFailureMessageLimit - prefix.length - suffix.length);
+    const safeText = text.length > available ? `${text.slice(0, Math.max(0, available - 7))}…（截断）` : text;
+    return { promptId, message: `${prefix}${safeText}${suffix}` };
+  }
+  const interrupted = findDetail("execution_interrupted");
+  if (interrupted) {
+    const exceptionType = comfyText(interrupted.exception_type) || "InterruptProcessingException";
+    const label = comfyNodeLabel(interrupted);
+    const message = `ComfyUI 执行被中断（${exceptionType}）${label ? `：${label}` : ""}${promptSuffix}`;
+    return { promptId, message: comfySingleLineText(message) };
+  }
+  const types = [...new Set(messages.filter(Array.isArray).map((item) => item[0]).filter((type): type is string => typeof type === "string"))];
+  return { promptId, message: `ComfyUI 执行失败：status_str=${statusStr ?? "未知"}；消息类型=${types.join("、") || "无"}${promptSuffix}` };
+}
+
+function comfyByteLength(value: string) {
+  return Buffer.byteLength(value, "utf8");
+}
+
+function comfyByteSlice(value: string, maxBytes: number) {
+  if (comfyByteLength(value) <= maxBytes) return value;
+  const marker = "…";
+  const markerBytes = comfyByteLength(marker);
+  const contentBudget = Math.max(0, maxBytes - markerBytes);
+  let used = 0;
+  let result = "";
+  for (const char of value) {
+    const size = comfyByteLength(char);
+    if (used + size > contentBudget) break;
+    used += size;
+    result += char;
+  }
+  return `${result}${marker}`;
+}
+
+function comfyFailureFileName(promptId: string | undefined) {
+  const safe = (promptId ?? "").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
+  return safe ? `comfy-failure-${safe}.json` : `comfy-failure-unknown-${Date.now()}.json`;
+}
+
+function comfyTruncatedField(value: unknown) {
+  const keys = Array.isArray(value) ? value.map((_, index) => String(index)) : Object.keys(asRecord(value) ?? {});
+  return { _truncated: true, keys: keys.slice(0, 256), ...(keys.length > 256 ? { keysTruncated: true } : {}) };
+}
+
+function comfyTruncatedTraceback(traceback: unknown) {
+  if (typeof traceback === "string") return comfyByteSlice(traceback, comfyFailureTracebackLimitBytes);
+  if (!Array.isArray(traceback)) return traceback;
+  const kept: unknown[] = [];
+  let used = 0;
+  for (const frame of traceback) {
+    const size = comfyByteLength(typeof frame === "string" ? frame : JSON.stringify(frame) ?? "");
+    if (used + size > comfyFailureTracebackLimitBytes) {
+      const room = comfyFailureTracebackLimitBytes - used;
+      if (room > 0 && typeof frame === "string") kept.push(comfyByteSlice(frame, room));
+      break;
+    }
+    kept.push(frame);
+    used += size;
+  }
+  return kept;
+}
+
+/** 按字段降级：traceback 按帧截到 64KB，超大输入/输出只留字段名。 */
+function comfyDegradedFailureEntry(entry: Record<string, unknown>) {
+  const status = asRecord(entry.status);
+  if (!status) return entry;
+  const messages = Array.isArray(status.messages) ? status.messages : [];
+  const degraded = messages.map((item) => {
+    if (!Array.isArray(item)) return item;
+    const detail = asRecord(item[1]);
+    if (!detail) return item;
+    const nextDetail: Record<string, unknown> = { ...detail };
+    if (nextDetail.traceback !== undefined) nextDetail.traceback = comfyTruncatedTraceback(nextDetail.traceback);
+    for (const key of ["current_inputs", "current_outputs"]) {
+      const field = nextDetail[key];
+      if (field !== undefined && comfyByteLength(JSON.stringify(field) ?? "") > comfyFailureFieldLimitBytes) nextDetail[key] = comfyTruncatedField(field);
+    }
+    return [item[0], nextDetail];
+  });
+  return { ...entry, status: { ...status, messages: degraded } };
+}
+
+/** 单条字符串降级到 2KB 级别：防止个别超长字段把落盘预算吃光。 */
+function comfyTruncateStrings(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return value.length > comfyFailureStringLimit ? `${value.slice(0, comfyFailureStringLimit)}…` : value;
+  if (depth > 24) return value;
+  if (Array.isArray(value)) return value.map((item) => comfyTruncateStrings(item, depth + 1));
+  const record = asRecord(value);
+  if (!record) return value;
+  const next: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(record)) next[key] = comfyTruncateStrings(item, depth + 1);
+  return next;
+}
+
+/** 兜底：极端报文也必须有落盘副本，只保留可定位的节点与异常三要素。 */
+function comfyMinimalFailureEntry(entry: Record<string, unknown>) {
+  const status = asRecord(entry.status);
+  const messages = Array.isArray(status?.messages) ? status.messages : [];
+  const identity = messages.map((item) => {
+    if (!Array.isArray(item)) return item;
+    const detail = asRecord(item[1]);
+    if (!detail) return item;
+    return [item[0], {
+      prompt_id: detail.prompt_id,
+      node_id: detail.node_id,
+      node_type: detail.node_type,
+      exception_type: detail.exception_type,
+      exception_message: typeof detail.exception_message === "string" ? comfyByteSlice(detail.exception_message, comfyFailureStringLimit) : undefined,
+    }];
+  });
+  return { _truncated: true, status: { status_str: status?.status_str, completed: status?.completed, messages: identity } };
+}
+
+interface ComfyFailureCapture {
+  baseUrl: string;
+  workflowFile: string | undefined;
+  stepName: string;
+  promptId: string | undefined;
+  historyEntry: Record<string, unknown>;
+}
+
+function comfyFailureCaptureBody(capture: ComfyFailureCapture) {
+  const base = {
+    capturedAt: new Date().toISOString(),
+    baseUrl: capture.baseUrl,
+    workflowFile: capture.workflowFile,
+    stepName: capture.stepName,
+    promptId: capture.promptId,
+    historyEntry: capture.historyEntry as unknown,
+  };
+  if (comfyByteLength(JSON.stringify(base)) <= comfyFailureCaptureLimitBytes) return JSON.stringify(base);
+  // 超限先按字段降级，仍超限才塌成身份摘要——无论多大都要留下副本。
+  let body: Record<string, unknown> = { ...base, historyEntry: comfyTruncateStrings(comfyDegradedFailureEntry(capture.historyEntry)) };
+  if (comfyByteLength(JSON.stringify(body)) <= comfyFailureCaptureLimitBytes) return JSON.stringify(body);
+  body = { ...base, historyEntry: comfyMinimalFailureEntry(asRecord(body.historyEntry) ?? capture.historyEntry) };
+  const minimal = JSON.stringify(body);
+  // 极端情况下 envelope 元数据自身也可能超预算；保留 ISO 时间和 prompt_id，明确标记正文降级。
+  if (comfyByteLength(minimal) <= comfyFailureCaptureLimitBytes) return minimal;
+  const hardLimitEnvelope = {
+    capturedAt: base.capturedAt,
+    baseUrl: comfyByteSlice(capture.baseUrl, 512),
+    workflowFile: capture.workflowFile ? comfyByteSlice(capture.workflowFile, 512) : undefined,
+    stepName: comfyByteSlice(capture.stepName, 512),
+    promptId: capture.promptId ? comfyByteSlice(capture.promptId, 512) : undefined,
+    historyEntry: { _truncated: true, status: { status_str: "error", messages: [] } },
+  };
+  return JSON.stringify(hardLimitEnvelope);
+}
+
+async function captureComfyFailure(context: StepExecutionContext | undefined, capture: ComfyFailureCapture) {
+  const directory = context?.artifacts?.directory;
+  const fileName = comfyFailureFileName(capture.promptId);
+  if (!directory) return;
+  try {
+    const body = comfyFailureCaptureBody(capture);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, fileName), body, "utf8");
+    log("info", "comfy.failure_captured", { step: capture.stepName, promptId: capture.promptId ?? "", file: fileName, bytes: comfyByteLength(body) });
+  } catch (error) {
+    // 落盘失败只是可观测性降级：台账里必须仍是 ComfyUI 的原始失败原因。
+    log("warn", "comfy.failure_capture_failed", {
+      step: capture.stepName,
+      promptId: capture.promptId ?? "",
+      file: fileName,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function runComfyUIStep(step: RunStep, inputs: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, baseUrl: string, signal?: AbortSignal, inputFields: RunInputField[] = [], variableTypes: Map<string, string> = new Map(), timeoutMs = workflowTimeoutMs(defaultWorkflowTimeoutMinutes), context?: StepExecutionContext, transform?: ComfyPromptTransform) {
   throwIfAborted(signal);
   const workflowFile = step.comfyui?.workflowFile;
@@ -772,22 +1023,36 @@ export async function runComfyUIStep(step: RunStep, inputs: Record<string, JsonV
       await delayWithAbort(pollDelayMs, signal);
       pollDelayMs = Math.min(pollDelayMs * 1.5, 5_000);
       const remainingMs = Math.max(1, deadline - Date.now());
-      const found = asRecord(await fetchJson(`${baseUrl}/history/${encodeURIComponent(promptId)}`, {}, signal, Math.min(timeoutMs, remainingMs), timeoutMs / 60 / 1000));
+      const budgetMs = Math.min(timeoutMs, remainingMs);
+      let found: Record<string, unknown> | undefined;
+      try {
+        found = asRecord(await fetchJson(`${baseUrl}/history/${encodeURIComponent(promptId)}`, {}, signal, budgetMs, timeoutMs / 60 / 1000));
+      } catch (error) {
+        // 轮询预算被单步剩余时间截断时，这次超时就是单步超时本身；交给下面的超时分支统一汇报，
+        // 否则最终文案会变成「ComfyUI 请求超时」并丢掉 prompt_id。
+        if (error instanceof ComfyRequestTimeoutError && budgetMs >= remainingMs) break;
+        throw error;
+      }
       if (found && found[promptId]) {
         history = found;
         break;
       }
     }
-    if (!history) throw new Error(`等待 ComfyUI 任务完成超时（单步上限 ${workflowTimeoutLabel(timeoutMs / 60 / 1000)}）`);
+    if (!history) throw new Error(`等待 ComfyUI 任务完成超时（单步上限 ${workflowTimeoutLabel(timeoutMs / 60 / 1000)}）；prompt_id=${promptId}`);
     const historyEntry = asRecord(asRecord(history)?.[promptId]);
     const status = asRecord(historyEntry?.status);
     if (status?.status_str === "error") {
       const messages = Array.isArray(status.messages) ? status.messages : [];
-      const executionError = messages.find((item) => Array.isArray(item) && item[0] === "execution_error");
-      const detail = Array.isArray(executionError) ? asRecord(executionError[1]) : undefined;
-      const errorMessage = typeof detail?.exception_message === "string" ? detail.exception_message : "ComfyUI 节点执行失败";
-      const nodeType = typeof detail?.node_type === "string" ? `（${detail.node_type}）` : "";
-      throw new Error(`ComfyUI 执行失败${nodeType}：${errorMessage}`);
+      const failure = comfyFailureMessage(messages, typeof status.status_str === "string" ? status.status_str : undefined, promptId);
+      // 失败原因进台账前，先把完整 history entry 落到 run 目录：8188 日志滚掉后仍可回溯。
+      await captureComfyFailure(context, {
+        baseUrl,
+        workflowFile,
+        stepName: step.name,
+        promptId,
+        historyEntry: historyEntry ?? {},
+      });
+      throw new Error(failure.message);
     }
     const outputValues: Record<string, JsonValue> = {};
     for (const binding of bindings.filter((item) => item.direction === "output")) {
