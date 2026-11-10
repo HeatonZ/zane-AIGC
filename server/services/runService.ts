@@ -20,6 +20,7 @@ import { validateWorkflowShape, validateCarryReferences, validateStartConditionR
 import { validateWorkflowInputs } from "../domain/inputValidation.js";
 import { normalizeRunWorkflow } from "../domain/workflowValues.js";
 import { prepareRun } from "./runPreparation.js";
+import { classifyRunPool, type RunPool } from "../domain/runPool.js";
 
 interface ServiceOptions {
   store: SqliteStore;
@@ -27,6 +28,8 @@ interface ServiceOptions {
   loadSettings(): Promise<SavedSettings>;
   maxActiveRuns?: number;
   getMaxActiveRuns?(): number;
+  /** 两池运行级上限（ComfyUI / 非 ComfyUI）。未提供时退回上面单个上限，两池共用同一数值。 */
+  getConcurrencyLimits?(): import("../domain/taskConcurrencyContracts.js").TaskConcurrencyLimits;
   /** 单账户在跑上限；0 或省略表示只受全局并发限制。 */
   getMaxActiveRunsPerUser?(): number;
   /** 可选：core.code 本地导出的受控根目录；返回空串表示关闭。运行开始时读取一次。 */
@@ -46,7 +49,7 @@ export interface RunCreditHooks {
   release(userId: string, runId: string, reason: string): unknown;
   settle(run: RunRecord): import("../domain/scenePricing.js").RunCreditSettlement | undefined;
 }
-interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean }
+interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean; pool: RunPool }
 function key(projectDirectory: string, runId: string) { return `${projectDirectory}\n${runId}`; }
 
 export class RunService {
@@ -70,8 +73,23 @@ export class RunService {
   isPreparingFor(project: string, runId: string, userId: string) { return this.preparingOwners.get(key(project,runId)) === userId; }
   /** Re-evaluate admission after a committed configuration change. Existing jobs are not interrupted. */
   refreshConcurrency() { this.pump(); }
-  private concurrencyLimit() { return this.options.getMaxActiveRuns?.() ?? this.options.maxActiveRuns ?? 2; }
-  metrics() { return { maxActiveRuns: this.concurrencyLimit(), queued: this.queue.length, active: this.active.size, preparing: this.preparing.size, accepting: this.accepting, ready: this.started && !this.closed, subscribers: this.events.eventNames().filter((name) => name !== "shutdown").reduce((sum, name) => sum + this.events.listenerCount(name), 0) }; }
+  /** 两池运行级上限：maxActiveRuns 只约束含 ComfyUI 步骤的运行；未提供 getConcurrencyLimits 时两池共用旧上限。 */
+  private concurrencyLimits() {
+    const limits = this.options.getConcurrencyLimits?.();
+    if (limits) return limits;
+    const legacy = this.options.getMaxActiveRuns?.() ?? this.options.maxActiveRuns ?? 2;
+    return { maxActiveRuns: legacy, generalMaxActiveRuns: legacy };
+  }
+  private poolCounts() {
+    const counts = { comfyuiActive: 0, generalActive: 0, comfyuiQueued: 0, generalQueued: 0 };
+    for (const job of this.active.values()) { if (job.pool === "comfyui") counts.comfyuiActive++; else counts.generalActive++; }
+    for (const prepared of this.queue) { if (classifyRunPool(prepared.executionWorkflow) === "comfyui") counts.comfyuiQueued++; else counts.generalQueued++; }
+    return counts;
+  }
+  metrics() {
+    const limits = this.concurrencyLimits();
+    return { maxActiveRuns: limits.maxActiveRuns, generalMaxActiveRuns: limits.generalMaxActiveRuns, queued: this.queue.length, active: this.active.size, preparing: this.preparing.size, ...this.poolCounts(), accepting: this.accepting, ready: this.started && !this.closed, subscribers: this.events.eventNames().filter((name) => name !== "shutdown").reduce((sum, name) => sum + this.events.listenerCount(name), 0) };
+  }
 
   async start() {
     if (this.started) return;
@@ -402,14 +420,21 @@ export class RunService {
 
   private pump() {
     if (!this.started || !this.accepting || this.closed) return;
-    const limit = this.concurrencyLimit();
-    while (this.active.size < limit && this.queue.length) {
-      const prepared = this.queue.shift()!;
+    const limits = this.concurrencyLimits();
+    const counts = { comfyui: 0, general: 0 };
+    for (const job of this.active.values()) counts[job.pool]++;
+    // 逐条扫描而不是只看队头：一个池满时不能挡住另一个池里已就绪的运行，也不能让被挡住的队首饿死后面的同池任务。
+    for (let index = 0; index < this.queue.length;) {
+      const prepared = this.queue[index];
+      const pool = classifyRunPool(prepared.executionWorkflow);
+      if (counts[pool] >= (pool === "comfyui" ? limits.maxActiveRuns : limits.generalMaxActiveRuns)) { index++; continue; }
+      this.queue.splice(index, 1);
       const project = prepared.settings.projectDirectory;
       if (this.store.getRun(project, prepared.runId)?.status !== "queued") continue;
       const controller = new AbortController();
-      const job: ActiveJob = { prepared, controller, done: Promise.resolve(), shutdown: false };
+      const job: ActiveJob = { prepared, controller, done: Promise.resolve(), shutdown: false, pool };
       this.active.set(key(project, prepared.runId), job);
+      counts[pool]++;
       job.done = this.execute(job).finally(() => { this.active.delete(key(project, prepared.runId)); this.pump(); });
     }
   }

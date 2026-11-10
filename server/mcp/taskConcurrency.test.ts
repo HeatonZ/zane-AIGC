@@ -23,17 +23,17 @@ test("真实stdio MCP隔离闭环：鉴权读取→revision写入→HTTP/调度�
     const payload = result.structuredContent as ApiResult; assert.ok(payload.ok);
     return taskConcurrencySettingsSchema.parse(payload.data);
   }
-  const initial = await call("get_task_concurrency"); assert.equal(initial.revision, 0); assert.equal(initial.maxActiveRuns, 2);
+  const initial = await call("get_task_concurrency"); assert.equal(initial.revision, 0); assert.equal(initial.maxActiveRuns, 2); assert.equal(initial.generalMaxActiveRuns, 2);
   const invalid = await client.callTool({ name: "update_task_concurrency", arguments: { revision: 0, maxActiveRuns: 33 } }); assert.equal(invalid.isError, true);
   // Intentionally discard the successful write receipt and reconcile by fixed ID.
   await call("update_task_concurrency", { revision: initial.revision, maxActiveRuns: 5 });
-  const saved = await call("get_task_concurrency"); assert.equal(saved.id, initial.id); assert.equal(saved.revision, 1); assert.equal(saved.maxActiveRuns, 5);
+  const saved = await call("get_task_concurrency"); assert.equal(saved.id, initial.id); assert.equal(saved.revision, 1); assert.equal(saved.maxActiveRuns, 5); assert.equal(saved.generalMaxActiveRuns, 2);
   assert.deepEqual(saved, await (await h.request()).json()); assert.equal(h.service.metrics().maxActiveRuns, 5);
   const stale = await client.callTool({ name: "update_task_concurrency", arguments: { revision: 0, maxActiveRuns: 7 } });
   assert.equal(stale.isError, true); assert.equal((stale.structuredContent as ApiResult).error?.code, "RESOURCE_REVISION_CONFLICT");
   assert.match((stale.structuredContent as ApiResult).error!.recovery, /get_task_concurrency/);
   assert.deepEqual(await call("get_task_concurrency"), saved);
-  const lowered = await call("update_task_concurrency", { revision: saved.revision, maxActiveRuns: 1 });
-  assert.equal(lowered.revision, 2); assert.equal(h.config.getLimit(), 1); assert.equal(h.service.metrics().maxActiveRuns, 1);
+  const lowered = await call("update_task_concurrency", { revision: saved.revision, maxActiveRuns: 1, generalMaxActiveRuns: 1 });
+  assert.equal(lowered.revision, 2); assert.equal(h.config.getLimit(), 1); assert.deepEqual(h.config.getLimits(), { maxActiveRuns: 1, generalMaxActiveRuns: 1 }); assert.equal(h.service.metrics().maxActiveRuns, 1); assert.equal(h.service.metrics().generalMaxActiveRuns, 1);
   assert.equal(h.store.listRuns(h.settings.projectDirectory).runs.length, 0); assert.equal(h.executions, 0);
 });

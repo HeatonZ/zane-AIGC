@@ -134,7 +134,10 @@ export const defaults: SavedSettings = {
 
 
 export const databaseFile = path.join(localDirectory, "zane.db");
+/** 含 ComfyUI 生成步骤的流程运行上限；纯非 ComfyUI 流程由 generalMaxActiveRuns 单独约束。 */
 export const maxActiveRuns = boundedInteger(process.env.ZANE_MAX_ACTIVE_RUNS, 2, 1, 32);
+/** 不含 ComfyUI 生成步骤的流程运行上限；默认 8，与 maxActiveRuns 同一次 revision 保存。 */
+export const generalMaxActiveRuns = boundedInteger(process.env.ZANE_MAX_ACTIVE_GENERAL_RUNS, 8, 1, 32);
 /** 单账户在跑上限（排队+执行+等待审核）；0 表示不限制，只保留全局并发。 */
 export const maxActiveRunsPerUser = boundedInteger(process.env.ZANE_MAX_ACTIVE_RUNS_PER_USER, 0, 0, 32);
 /** 自助注册：默认关闭；开启后用户入口可自行建号（仍需管理员授权场景与兑换积分）。 */

@@ -8,7 +8,7 @@ GET /api/v1/settings/task-concurrency
 
 副作用：read
 
-读取全系统流程任务并发配置（固定单例）与 revision、环境默认值、当前 active/queued/preparing 计数。未保存时 revision 为 0、默认取 ZANE_MAX_ACTIVE_RUNS（2，范围1–32）。不启动任务，不接受作用域参数。
+读取流程任务并发配置（固定单例）与 revision、环境默认值、两组上限与分池计数。maxActiveRuns 只限制含 ComfyUI 生成步骤的运行，generalMaxActiveRuns 限制纯非 ComfyUI 的运行；worker.active/queued 是两池合计，comfyuiActive/comfyuiQueued 与 generalActive/generalQueued 分池计数。未保存时 revision 为 0，默认 maxActiveRuns=ZANE_MAX_ACTIVE_RUNS（2）、generalMaxActiveRuns=ZANE_MAX_ACTIVE_GENERAL_RUNS（8），均 1–32。不启动任务，不接受作用域参数。
 
 ## get_system_metrics
 
@@ -16,7 +16,7 @@ GET /api/v1/maintenance/metrics
 
 副作用：read
 
-只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、queued/active/preparing/accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。
+只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、generalMaxActiveRuns 两组上限，queued/active/preparing 合计，comfyuiActive/comfyuiQueued/generalActive/generalQueued 分池计数，accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。
 
 ## get_system_logs
 
@@ -40,7 +40,7 @@ PATCH /api/v1/settings/task-concurrency
 
 副作用：write
 
-用当前 revision 更新系统流程任务并发 maxActiveRuns（1–32），SQLite 即时生效。调高放行排队任务，调低不取消已运行任务；已有排队任务可能开始执行。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。
+用当前 revision 更新流程并发上限，SQLite 即时生效：maxActiveRuns（含 ComfyUI 生成步骤的 run 上限，1–32）与可选 generalMaxActiveRuns（纯非 ComfyUI 的 run 上限，1–32；省略=保持当前生效值），两者同一次 revision 保存。调高放行对应池的排队任务，调低不取消已运行任务，active 可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。
 
 ## get_notification_webhook
 

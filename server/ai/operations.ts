@@ -32,7 +32,7 @@ export { NOTIFICATION_WEBHOOK_CONTRACT };
 export { LOCAL_MEDIA_CONTRACT } from "../domain/localMedia.js";
 export { RUN_QUALITY_CONTRACT };
 export { DIRECT_LLM_CONTRACT } from "../domain/directLlm.js";
-export const AI_CONTRACT_VERSION = "1.7.15";
+export const AI_CONTRACT_VERSION = "1.7.16";
 export interface AiOperation {
   name: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; description: string;
   schema: z.ZodObject; success: number; effect: "read" | "write" | "execute";
@@ -56,11 +56,11 @@ const workspace = z.object({ format: z.literal("zane-studio.workspace/v1"), revi
  * Restating either here re-sends it on every MCP session and lets the copies drift apart. */
 const self = (name: string, path: string, method: AiOperation["method"], description: string, schema: z.ZodObject, effect: AiOperation["effect"] = "read", success = 200): AiOperation => ({ ...operation(name,path,method,description,schema,effect,success), access: "authenticated" });
 export const aiOperations: AiOperation[] = [
-  operation("get_task_concurrency", "/api/v1/settings/task-concurrency", "GET", "读取全系统流程任务并发配置（固定单例）与 revision、环境默认值、当前 active/queued/preparing 计数。未保存时 revision 为 0、默认取 ZANE_MAX_ACTIVE_RUNS（2，范围1–32）。不启动任务，不接受作用域参数。", taskConcurrencyQuery),
-  operation("get_system_metrics", "/api/v1/maintenance/metrics", "GET", "只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、queued/active/preparing/accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。", empty),
+  operation("get_task_concurrency", "/api/v1/settings/task-concurrency", "GET", "读取流程任务并发配置（固定单例）与 revision、环境默认值、两组上限与分池计数。maxActiveRuns 只限制含 ComfyUI 生成步骤的运行，generalMaxActiveRuns 限制纯非 ComfyUI 的运行；worker.active/queued 是两池合计，comfyuiActive/comfyuiQueued 与 generalActive/generalQueued 分池计数。未保存时 revision 为 0，默认 maxActiveRuns=ZANE_MAX_ACTIVE_RUNS（2）、generalMaxActiveRuns=ZANE_MAX_ACTIVE_GENERAL_RUNS（8），均 1–32。不启动任务，不接受作用域参数。", taskConcurrencyQuery),
+  operation("get_system_metrics", "/api/v1/maintenance/metrics", "GET", "只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、generalMaxActiveRuns 两组上限，queued/active/preparing 合计，comfyuiActive/comfyuiQueued/generalActive/generalQueued 分池计数，accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。", empty),
   operation("get_system_logs", "/api/v1/maintenance/logs", "GET", "只读进程内结构化日志窗口（有界环形缓冲，重启清零；容量 ZANE_LOG_BUFFER_ENTRIES）。excludeEvent 可排除前缀（逗号分隔）。游标是 sequence keyset 锚点、追加安全；换筛选复用旧游标 400 INVALID_LOG_CURSOR，更早条目被容量挤出 409 LOG_PAGE_CHANGED 须重读第一页。字段已脱敏、超长值标记 truncated；不含提示词与运行输入全文。细节见手册 §10.2。", systemLogQuery),
   operation("get_ops_log", "/api/v1/maintenance/logs/ops", "GET", "只读运维日志文件尾部；file 只取服务端白名单成员，不接受任意路径（不是文件读取代理）。默认末尾200行（最大2000），可按 level/q 过滤。必须读 complete/scannedWholeFile：complete 才是整份文件，超限只扫描末尾窗口。行已脱敏。细节见手册 §10.2。", opsLogQuery),
-  operation("update_task_concurrency", "/api/v1/settings/task-concurrency", "PATCH", "用当前 revision 更新系统流程任务并发 maxActiveRuns（1–32），SQLite 即时生效。调高放行排队任务，调低不取消已运行任务；已有排队任务可能开始执行。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。", updateTaskConcurrency, "write"),
+  operation("update_task_concurrency", "/api/v1/settings/task-concurrency", "PATCH", "用当前 revision 更新流程并发上限，SQLite 即时生效：maxActiveRuns（含 ComfyUI 生成步骤的 run 上限，1–32）与可选 generalMaxActiveRuns（纯非 ComfyUI 的 run 上限，1–32；省略=保持当前生效值），两者同一次 revision 保存。调高放行对应池的排队任务，调低不取消已运行任务，active 可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。", updateTaskConcurrency, "write"),
   operation("get_notification_webhook", "/api/v1/settings/notification-webhook", "GET", "读取运行事件聚合通知的固定单例配置、revision、投递统计与可用平台适配器（formats：id/label/maxChars）。地址含平台 token：只返回 urlMasked 与 hasUrl，明文永不回显。只读，不发送通知、不执行生成。", notificationWebhookQuery),
   operation("update_notification_webhook", "/api/v1/settings/notification-webhook", "PATCH", "用当前 revision 更新运行事件聚合通知：url 三态（省略=保持、空串=清除、非空=替换）、webhookFormat（discord|slack|feishu|generic）、events（白名单，完整替换）、aggregateSeconds（5–300）、enabled，以及入站转发的 relayEnabled/relayToken（同样三态）。启用要求已有地址且至少 1 个事件；清空地址同时关闭转发。地址明文存本机 SQLite，读接口只回掩码。仅改配置，不发送、不执行；409 或回执丢失先 get_notification_webhook 对账。", updateNotificationWebhook, "write"),
   operation("test_notification_webhook", "/api/v1/settings/notification-webhook/test", "POST", "按已保存适配器向该地址真实发送一条固定测试消息。唯一立即出网的配置操作：一次请求、不重试（429/5xx 最多再试一次），失败返回 sent:false 与脱敏摘要而非抛错。不改配置、不调用模型、不计费。", notificationWebhookQuery, "write"),

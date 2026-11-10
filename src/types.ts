@@ -496,10 +496,14 @@ export interface TaskConcurrencySettings {
   revision: number;
   maxActiveRuns: number;
   defaultMaxActiveRuns: number;
+  /** 不含 ComfyUI 生成步骤的流程运行上限；与 maxActiveRuns 同一次 revision 保存。 */
+  generalMaxActiveRuns: number;
+  defaultGeneralMaxActiveRuns: number;
   source: "environment" | "saved";
   scope: "system";
   applyPolicy: "immediate_without_interrupting_active_runs";
-  worker: { active: number; queued: number; preparing: number };
+  /** active/queued 是两池合计；分池计数用于判断哪一池在排队。 */
+  worker: { active: number; queued: number; preparing: number; comfyuiActive: number; comfyuiQueued: number; generalActive: number; generalQueued: number };
   nextAction: "update_with_revision";
 }
 

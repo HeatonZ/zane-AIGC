@@ -14,12 +14,13 @@ test("并发UI客户端：读取服务端快照，写入带revision，冲突/回
   const calls: Array<{ path: string; init?: RequestInit }> = [];
   globalThis.fetch = async (input, init) => {
     calls.push({ path: String(input), init });
-    return new Response(JSON.stringify({ revision: 4, maxActiveRuns: 3 }), { headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ revision: 4, maxActiveRuns: 3, generalMaxActiveRuns: 8, worker: { active: 2, queued: 3, preparing: 0, comfyuiActive: 1, comfyuiQueued: 2, generalActive: 1, generalQueued: 1 } }), { headers: { "Content-Type": "application/json" } });
   };
-  assert.deepEqual(await loadTaskConcurrency(), { revision: 4, maxActiveRuns: 3 });
+  const snapshot = { revision: 4, maxActiveRuns: 3, generalMaxActiveRuns: 8, worker: { active: 2, queued: 3, preparing: 0, comfyuiActive: 1, comfyuiQueued: 2, generalActive: 1, generalQueued: 1 } };
+  assert.deepEqual(await loadTaskConcurrency(), snapshot);
   assert.equal(calls[0].path, "/api/v1/settings/task-concurrency");
-  await saveTaskConcurrency({ revision: 4, maxActiveRuns: 2 });
-  assert.equal(calls[1].init?.method, "PATCH"); assert.deepEqual(JSON.parse(calls[1].init?.body as string), { revision: 4, maxActiveRuns: 2 });
+  await saveTaskConcurrency({ revision: 4, maxActiveRuns: 2, generalMaxActiveRuns: 7 });
+  assert.equal(calls[1].init?.method, "PATCH"); assert.deepEqual(JSON.parse(calls[1].init?.body as string), { revision: 4, maxActiveRuns: 2, generalMaxActiveRuns: 7 });
   for (const mode of ["conflict", "lost"] as const) {
     let writes = 0;
     globalThis.fetch = async () => {

@@ -9,6 +9,9 @@ export const AI_OPERATOR_CHANGELOG = [
   "",
   "各版本的功能与行为变更记录，已从操作手册正文拆出：手册只保留当前仍生效的操作契约，历史小节按需读取。这是滚动窗口——新条目在最前面，超出体积预算时最早的整条记录被移除，需要更早的沿革请查 git 历史。",
   "",
+  "## 流程并发分池：ComfyUI 与非 ComfyUI 互不占位（1.7.16）",
+  "运行级并发上限拆成两池：`maxActiveRuns`（`ZANE_MAX_ACTIVE_RUNS`，默认 2）只限制执行工作流里含 ComfyUI 生成步骤的运行，新增 `generalMaxActiveRuns`（`ZANE_MAX_ACTIVE_GENERAL_RUNS`，默认 8）限制纯非 ComfyUI 的运行，均 1–32、与 maxActiveRuns 同一次 revision 保存（省略该字段时保持当前生效值）；旧保存文档没有该字段时回落到环境默认值，不迁移历史行。池满只影响对应池，另一池的排队任务照常开始；混合流程只要有一个 ComfyUI 步骤即计入 ComfyUI 池。判据只看执行工作流步骤（kind=comfyui、capabilityId=core.comfyui 或 comfyui.* 前缀、显式 comfyui 配置），不看场景名，for_each 不改变归类，core.code 内部自调 8188 不计。ComfyUI 步骤级 ZANE_COMFYUI_MAX_CONCURRENCY 与 for_each 的 maxConcurrency 仍独立生效。get_task_concurrency/get_system_metrics 的 active/queued 仍为两池合计，另加 comfyuiActive/comfyuiQueued/generalActive/generalQueued 与 generalMaxActiveRuns。",
+  "",
   "## 运行订阅按 run 回读（1.7.15）",
   "新增只读工具 list_own_run_subscriptions（GET /api/v1/self/runs/{runId}/subscriptions）：按本人身份列出某次运行的全部订阅（含已取消，最新在前），每项带关注状态集合、revision、创建/取消时间与该订阅的通知派发摘要；唤醒后据此确认通知来源，未订阅过返回空数组。不返回接收地址、密钥、请求体或堆栈。",
   "",
@@ -249,10 +252,6 @@ export const AI_OPERATOR_CHANGELOG = [
   "UI、HTTP、MCP统一复用基础core.hermes，不按Writer/AIXG或场景新增执行器；输出仍要求一个完整对象、全部已声明字段、无未知字段，类型按原契约校验。",
   "通用JSON容错仅限两类且不组合：顶层对象被一个多余右花括号提前关闭、后面仍有逗号与字段时删除该结构括号；或把字符串内原始LF/CR/TAB转义为JSON写法（解析后字符不变，已转义内容与字符串外空白不改）。只有整个回复能完整解析且顶层字段无缺失/未知/重复才接受；其他控制字符、反斜杠后裸换行、未完成JSON、多个回复仍失败。不提取第一个对象、不截断、不拼接、不改写字符串/镜头/时长、不补内容、不猜字段。",
   "1.5.14起的完整对象定位同样写入hermes.output_json_repaired（kind:prose_wrapped_json_object、offset、inner），沿用上述边界且不叠加第二类修复；日志都只含步骤/Profile/类型/位置与修复数量，不含正文与凭证。容错与定位都不额外请求模型、不触发重投；格式问题仍为failed，以「Hermes 输出 JSON 格式无效」说明并按get_run/get_step_result或本人工具对账。后台升级不改写历史失败任务，结果替换只允许已完成步骤，经用户明确批准后显式resume_run/resume_own_run并保存新runId（未checkpoint的Writer仍会重调、可能计费），读取不生成。OpenAPI的x-hermes-output-json记录机器契约。",
-  "",
-  "## 系统反馈与普通用户 Agent 反馈隔离（1.5.8）",
-  "",
-  "系统反馈：submit_system_feedback调用前保存feedbackId，userId由凭证决定，关联runId校验权限。list_own_system_feedback/get_own_system_feedback仅本人；管理员list_system_feedback/get_system_feedback后以revision调用handle_system_feedback。正文最多8000字符、回复最多4000，列表明确省略，详情完整返回。反馈不进入Agent、evolution、模板或运行，不触发生成。回执丢失先按原ID读对账，不能自动换ID或重放；冲突重读revision，分页变化重读首页。pending可处理中/解决/不采纳，结束后必须先显式重新处理。",
   "",
 ].join("\n");
 

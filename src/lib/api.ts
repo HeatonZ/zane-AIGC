@@ -484,7 +484,7 @@ export function cancelWorkflowRun(runId: string) {
 export function loadTaskConcurrency() {
   return request<import("../types").TaskConcurrencySettings>("/api/v1/settings/task-concurrency");
 }
-export function saveTaskConcurrency(input: { revision: number; maxActiveRuns: number }) {
+export function saveTaskConcurrency(input: { revision: number; maxActiveRuns: number; generalMaxActiveRuns?: number }) {
   // Never retry a configuration write. A lost receipt must be reconciled with GET first.
   return request<import("../types").TaskConcurrencySettings>("/api/v1/settings/task-concurrency", { method: "PATCH", body: JSON.stringify(input) });
 }

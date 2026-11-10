@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classifyRunPool, isComfyUiStep } from "./runPool.js";
+import type { RunStep, RunWorkflowDefinition } from "./types.js";
+
+const step = (patch: Partial<RunStep> = {}): RunStep => ({ id: "step", name: "步骤", kind: "capability", ...patch });
+
+test("运行分池只看执行工作流步骤：kind、能力ID与显式 ComfyUI 配置任一命中即 ComfyUI", () => {
+  assert.equal(classifyRunPool({ steps: [step({ kind: "comfyui" })] }), "comfyui");
+  assert.equal(classifyRunPool({ steps: [step({ capabilityId: "core.comfyui" })] }), "comfyui");
+  assert.equal(classifyRunPool({ steps: [step({ capabilityId: "comfyui.h3_long_video" })] }), "comfyui");
+  assert.equal(classifyRunPool({ steps: [step({ comfyui: { workflowFile: "comfy.json" } })] }), "comfyui");
+  // Empty config shells are not ComfyUI execution steps.
+  assert.equal(classifyRunPool({ steps: [step({ comfyui: {} as NonNullable<RunStep["comfyui"]> })] }), "general");
+  // 普通能力、显式空 comfyui 字段与“配置里自己请求 8188”的 core.code 都不算 ComfyUI 步骤。
+  assert.equal(classifyRunPool({ steps: [step({ capabilityId: "core.code", capabilityConfig: { code: "fetch('http://127.0.0.1:8188/prompt')" } })] }), "general");
+  assert.equal(classifyRunPool({ steps: [step({ comfyui: undefined })] }), "general");
+  assert.equal(classifyRunPool({ steps: [] }), "general");
+  assert.equal(classifyRunPool(undefined), "general");
+});
+
+test("分池判据与场景名无关，混合工作流按最严格的步骤计入 ComfyUI 池", () => {
+  const general = step({ id: "script", capabilityId: "core.code" });
+  const comfy = step({ id: "generate", kind: "comfyui" });
+  assert.equal(classifyRunPool({ sceneId: "comfyui-scene", name: "名称里写着 ComfyUI", steps: [general] } as RunWorkflowDefinition), "general");
+  assert.equal(classifyRunPool({ sceneId: "general-scene", name: "纯文本流程", steps: [general, comfy] } as RunWorkflowDefinition), "comfyui");
+  assert.equal(classifyRunPool({ steps: [comfy, general] }), "comfyui");
+});
+
+test("for_each 包装不改变判据：遍历的步骤本身决定整条运行的分池", () => {
+  assert.equal(classifyRunPool({ steps: [step({ kind: "comfyui", execution: { mode: "for_each", sourceRef: "input.shots" } })] }), "comfyui");
+  assert.equal(classifyRunPool({ steps: [step({ capabilityId: "core.code", execution: { mode: "for_each", sourceRef: "input.items" } })] }), "general");
+  // 步骤级 for_each 之外还有流程级 exec 包装，同样只看步骤集合。
+  const iterative = { execution: { mode: "for_each" as const, sourceRef: "input.items" }, steps: [step({ kind: "comfyui" })] };
+  assert.equal(classifyRunPool(iterative), "comfyui");
+  assert.equal(isComfyUiStep(step({ kind: "comfyui" })), true);
+  assert.equal(isComfyUiStep(step({ capabilityId: "core.code" })), false);
+});

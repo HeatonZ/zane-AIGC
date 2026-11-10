@@ -1,6 +1,6 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.15。当前 149 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.16。当前 149 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
@@ -320,7 +320,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-task-concurrency
 
-管理员在集成连接/HTTP/MCP配置全系统流程任务并发，复用SQLite权威服务与revision冲突保护；默认环境变量2、范围1–32、保存值跨重启/项目目录持久化。即时调整队列放行，不中断已执行任务，不提交新任务或调用模型（已有排队任务可开始）；for_each和ComfyUI并发独立。读取不写入，丢失回执先同ID对账，无自动重放。
+管理员在集成连接/HTTP/MCP配置流程任务并发，复用SQLite权威服务与revision冲突保护；运行级并发分两池：maxActiveRuns（默认ZANE_MAX_ACTIVE_RUNS=2）只限制含ComfyUI生成步骤的运行，generalMaxActiveRuns（默认ZANE_MAX_ACTIVE_GENERAL_RUNS=8）限制纯非ComfyUI的运行，均1–32、同一次revision保存、跨重启/项目目录持久化。即时调整队列放行，不中断已执行任务，不提交新任务或调用模型（已有排队任务可开始）；for_each和ComfyUI步骤级并发独立。计数按active/queued合计另加分池字段，读取不写入，丢失回执先同ID对账，无自动重放。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -363,7 +363,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### workbench-metrics
 
-管理员只读运行时指标快照：进程内存/运行时长与运行队列（maxActiveRuns、queued/active/preparing、accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
+管理员只读运行时指标快照：进程内存/运行时长与运行队列（maxActiveRuns/generalMaxActiveRuns 两组运行级上限、queued/active/preparing 合计、comfyuiActive/comfyuiQueued/generalActive/generalQueued 分池计数、accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
 
 | 工具 | 副作用 |
 | --- | --- |
