@@ -7,6 +7,7 @@ import { runLongTextVideoStep } from "../../execution/longTextVideo.js";
 import { runVideoConcatStep } from "../../execution/videoConcat.js";
 import { executeThirdPartyJsonRequest, validateThirdPartyRequestStep } from "../../execution/thirdPartyJsonRequest.js";
 import { runH3SceneAdapter } from "../../h3SceneAdapter.js";
+import { runH3TalkingSceneAdapter } from "../../h3TalkingSceneAdapter.js";
 const factory: CapabilityFactory = (runtime) => {
   const implementations = {
     "core.hermes": runtime.hermes,
@@ -21,6 +22,7 @@ const factory: CapabilityFactory = (runtime) => {
     "comfyui.long_text_video": (context: Parameters<typeof runtime.comfyui>[0]) => runLongTextVideoStep(context, (next) => runtime.comfyui(next)),
     "media.video_concat": runVideoConcatStep,
     "comfyui.h3_long_video": (context: Parameters<typeof runtime.comfyui>[0]) => runtime.comfyui(context, async ({ graph, workflow, baseUrl, timeoutMs, request }) => ({ outputs: await runH3SceneAdapter(context.step, graph, workflow, context.inputValues, context.stepValues, baseUrl, timeoutMs, context.signal, request) })),
+    "comfyui.h3_talking_video": (context: Parameters<typeof runtime.comfyui>[0]) => runtime.comfyui(context, async ({ timeoutMs, request }) => ({ outputs: await runH3TalkingSceneAdapter(context.step, context.inputValues, context.stepValues, timeoutMs, context.signal, request) })),
   };
   return builtinCapabilities.map((definition) => ({ definition: { ...definition, dependencyMode: ["comfyui.commerce_pack", "comfyui.long_text_video"].includes(definition.id) ? "all-prior" : "declared" }, ...(definition.id === "core.comfyui" ? { validate: prepareComfyOutputCounts } : {}), ...(definition.id === "core.http_request" ? { validate: validateThirdPartyRequestStep } : {}), execute: implementations[definition.id as keyof typeof implementations] }));
 };
