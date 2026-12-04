@@ -138,8 +138,8 @@ export default function Dashboard({ drafts, scenes, workflows, optionPresets, sc
             </button>
           </div>
           <div className="integration-list">
-            {[{ id: "hermes", title: "Hermes Agent", caption: "Profile Gateway 状态" }, { id: "comfyui", title: "ComfyUI", caption: "图像与视频生成" }].map((item) => {
-              const state = connectorMap.get(item.id as "hermes" | "comfyui");
+            {[{ id: "comfyui", title: "ComfyUI", caption: "图像与视频生成" }].map((item) => {
+              const state = connectorMap.get("comfyui");
               return (
                 <button className="integration-row" key={item.id} onClick={() => onNavigate("connections")}>
                   <ConnectorMark state={state} />

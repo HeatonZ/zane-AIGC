@@ -55,7 +55,7 @@ export const defaultScenes: SceneModule[] = [
   // 旧版兼容示例：图片选择与多规格排版仍可执行，但 media.select_references / media.image_layout 已标记 compatibilityOnly。
   { ...basicImageLayoutPackage.scene, title: "基础图片排版（旧版兼容）", summary: "仅兼容已发布快照与历史运行；新场景直接绑定已授权媒体并用 core.code 处理数据" } as SceneModule,
   // Retain the old package for explicit compatibility, not as the default first solution.
-  { ...commercePackPackage.scene, title: "电商图包（旧版兼容）", summary: "仅保留旧图包协议与旧排版；新场景用 Hermes + core.code + ComfyUI 直接生成完整成图", description: "已有图包流程保留；新场景用通用逐项执行 + 基础ComfyUI 直接生成包含文字与版式的完整图片，数据编排用 core.code，不为每个商品场景定制执行器。" } as SceneModule,
+  { ...commercePackPackage.scene, title: "电商图包（旧版兼容）", summary: "仅保留旧图包协议与旧排版；新场景用直连 core.llm + core.code + ComfyUI 直接生成完整成图", description: "已有图包流程保留；新场景用通用逐项执行 + 基础ComfyUI 直接生成包含文字与版式的完整图片，数据编排用 core.code，不为每个商品场景定制执行器。" } as SceneModule,
 ];
 
 export function getScene(sceneId: string | undefined, availableScenes: SceneModule[]): SceneModule {

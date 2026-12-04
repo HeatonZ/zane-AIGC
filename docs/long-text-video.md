@@ -21,9 +21,7 @@
 - `production_notes`：画面风格、改编要求与需保留的内容。
 - `target_seconds`、`ratio`、`mp`：目标时长、画幅和生成百万像素；默认60秒、9:16、0.7MP。
 
-- 分镜对齐、素材映射、上下文续接与整片拼接都不再造长文专用步骤：`prepare_console` 用 `core.code` 做确定性计算，`console` 只绑定 ComfyUI 节点。
-Hermes 当前不传送音频附件，因此 Writer 不会假装听过样本；它依据音色对应说明写对白和声线分配，实际音频由最终 ComfyUI 步骤绑定到导演台工程的音色输入。
-Hermes 当前不传送音频附件，因此 Writer 不会假装听过样本；它依据音色对应说明写对白和声线分配，实际音频由 `LoadAudio` 接入 H3 的 `ref_audios`。
+- 分镜对齐、素材映射、上下文续接与整片拼接都不再造长文专用步骤：`prepare_console` 用 `core.code` 做确定性计算，`console` 只绑定 ComfyUI 节点。`core.llm` 当前不把音频附件发送给模型，因此 Writer 不会假装听过样本；它依据音色对应说明写对白和声线分配，实际音频由最终 ComfyUI 步骤经 `LoadAudio` 接入 H3 的 `ref_audios`。
 
 ### 场景输入与 ComfyUI 媒体端口
 
@@ -37,7 +35,7 @@ Hermes 当前不传送音频附件，因此 Writer 不会假装听过样本；�
 
 Writer 输出 `storyboard` 可读文本和 `shots` 对象数组。每项含连续递增 `index`、5..15秒的数字 `seconds`、1-based `characters/scenes/props/voices` 编号数组，以及镜头任务、`visual_description`、逐字对白、起止状态；不输出模型提示词。
 
-AIXG 复用基础 Hermes 的 `for_each` 遍历 `step.writer.outputs.shots`，只输出当前镜头的非空 text `prompt`（六段 H3 格式）。生成步骤仍遍历 Writer 原始 `shots`，`inputs.prompts` 引用 `step.aixg.outputs.prompt` 汇总列表；程序仅按对应顺序注入提示词，不让模型改写原镜头元数据。整列表数量、所有分镜和提示词的非空/类型/长度、时长与素材引用在第一次 ComfyUI 提交前校验；六段标题只是建议，缺段、重复或顺序不一致仅给 ⚠ 非阻断提示，不因格式停止生成。提示在生成前写入既有步骤/逐项 warnings，UI、HTTP/MCP 可读取；实际结果也保留 applied_shot.prompt_warnings。格式异常不截断可能包含动作/对白的尾部，追加既有禁音乐策略；AIXG 缺失、失败或空提示词直接停止，不回退 Writer 提示词。旧发布快照未配置 `prompts` 输入时保持原有 inline `prompt` 协议。
+AIXG 使用 `core.llm` 的 `for_each` 遍历 `step.writer.outputs.shots`，只输出当前镜头的非空 text `prompt`（六段 H3 格式）。生成步骤仍遍历 Writer 原始 `shots`，`inputs.prompts` 引用 `step.aixg.outputs.prompt` 汇总列表；程序仅按对应顺序注入提示词，不让模型改写原镜头元数据。整列表数量、所有分镜和提示词的非空/类型/长度、时长与素材引用在第一次 ComfyUI 提交前校验；六段标题只是建议，缺段、重复或顺序不一致仅给 ⚠ 非阻断提示，不因格式停止生成。提示在生成前写入既有步骤/逐项 warnings，UI、HTTP/MCP 可读取；实际结果也保留 applied_shot.prompt_warnings。格式异常不截断可能包含动作/对白的尾部，追加既有禁音乐策略；AIXG 缺失、失败或空提示词直接停止，不回退 Writer 提示词。旧发布快照未配置 `prompts` 输入时保持原有 inline `prompt` 协议。
 AIXG 以 `for_each` 逐镜转换 Writer 的每个分镜：每次调用只转换当前镜头，输出单对象契约 `{"prompt":"六段完整H3提示词"}`（非空字符串），逐项结果按镜头顺序汇总为与 `step.writer.outputs.shots` 等长的数组，不改写镜头元数据。单镜调用不要求模型拼装 JSON 数组（批量数组在实测中反复出现边界标点缺陷，已弃用）；某镜失败即停止，续跑复用已完成项。六段标题只是建议，缺段、重复或顺序不一致只给警告，不因格式停止生成，也不截断可能包含动作/对白的尾部。AIXG 缺失、失败或空提示词直接停止，不回退 Writer 提示词。
 Writer 和 AIXG 用 `<Character n>/<Scene n>/<Prop n>/<Voice n>` 全局编号；程序按**当前镜头**所选素材编译为 H3 的 `<Picture n>/<Audio n>` 局部编号。超出参考容量、资产不存在、结构不合法会在提交 ComfyUI 前报错，不静默漏图或漏音色。
 Writer 和 AIXG 用 `<Character n>/<Scene n>/<Prop n>/<Voice n>` 全局编号；`prepare_console` 把全局标记按**当前镜头**所选素材编译为 `<Picture n>/<Audio n>` 局部编号。分镜连续性、5..15 秒、编号存在且不重复、每镜 9 图 3 音上限都在提交 ComfyUI 前校验，不静默漏图或漏音色。音色参考由工程节点一次性提供给每个镜头，`<Audio n>` 按全部镜头实际使用到的音色升序编号，与音轨顺序一致。
@@ -57,7 +55,7 @@ npm run check
 # check 包含真实 stdio MCP、长文与导演台隔离冒烟、文档漂移检查
 ```
 
-服务需配置 Writer 与 AIXG Profile、ComfyUI 与本地项目目录。正式部署须另外获得明确确认，核验工作台进程身份、worker queued/active/preparing均为0并备份数据后正常切换；不重启 Hermes Gateway 或 ComfyUI。仅构建不代表运行中的后台或场景已升级。
+服务需配置 Writer 与 AIXG 的直连提供商 `providerId/model`、ComfyUI 与本地项目目录。正式部署须另外获得明确确认，核验工作台进程身份、worker queued/active/preparing均为0并备份数据后正常切换；外部服务与 ComfyUI 不随工作台升级重启。仅构建不代表运行中的后台或场景已升级。
 
 `npm run scene:install:long-video` 只用于明确授权安装**新场景**：通过 SQLite 权威工作区 API 做三方合并，安装前备份工作区并发布新场景，不覆盖旧场景或其他工作流；重复安装不会升级已有场景。已有长文场景应先读取当前草稿和发布快照，在当前 revision 下合并 AIXG 步骤与四类用途，保留自定义输入/绑定/预设，校验及差异核对后显式发布。不要直接用新版整包覆盖已有未发布修改。
 

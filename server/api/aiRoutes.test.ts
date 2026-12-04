@@ -13,6 +13,11 @@ test("AI发布场景：发现、固定选项/默认值、纯预检、拒绝草�
   const h = await aiHarness(t);
   const manifest = await (await fetch(h.base + "/api/v1/ai")).json() as { contractVersion: string; worker: { ready: boolean }; operations: unknown[] };
   assert.equal(manifest.contractVersion, AI_CONTRACT_VERSION); assert.equal(manifest.worker.ready, true); assert.equal(manifest.operations.length, aiOperations.length);
+  const nav = await post(h.base, "/api/v1/ai/navigation", { intent: "准备提交这个场景" });
+  assert.equal(nav.status, 200); const recommendation = await nav.json() as { intent: string; tools: Array<{ name: string; effect: string }> };
+  assert.equal(recommendation.intent, "prepare_submission"); assert.equal(recommendation.tools.find(tool => tool.name === "submit_scene")?.effect, "execute");
+  assert.equal((await post(h.base, "/api/v1/ai/navigation", { intent: "未知".repeat(100) })).status, 400);
+  const unmatched = await post(h.base, "/api/v1/ai/navigation", { intent: "查" }); assert.equal(unmatched.status, 200); assert.deepEqual((await unmatched.json() as { intent: string; tools: unknown[] }), { intent: "unknown", nextAction: "意图未匹配。可描述为发现能力、找场景、准备提交、查询运行、读取媒体、质检或交付；完整目录用 get_workbench?detail=full。", tools: [] });
   const catalogue = await h.scenes.list(); assert.equal(catalogue.scenes[0].publishedVersionId, "version-a"); assert.equal(catalogue.scenes[1].publishedVersionId, null);
   const selected = await h.scenes.get("demo"); assert.notEqual(selected.workflow.name, "不能运行的草稿"); assert.deepEqual(selected.workflow.inputs[1].options, ["已发布值"]);
   const preview = await post(h.base, "/api/v1/scenes/demo/prepare", { versionId: "version-a", inputValues: {} }); assert.equal(preview.status, 200);
@@ -69,7 +74,7 @@ test("AI预检拒绝无效素材版本、缺失能力与能力版本变化，不
   const bad = await post(h.base, "/api/v1/scenes/demo/prepare", { versionId: "version-a", inputValues: { images: [{ assetId: "absent", assetVersion: 1 }] } }); assert.equal(bad.status, 400); assert.equal((await bad.json() as { code: string }).code, "INVALID_ASSET_REFERENCE");
   const base2 = await h.workspace.get(); version.workflow.inputs.pop(); version.workflow.steps[0].capabilityId = "absent.capability"; await h.workspace.merge(base2, desired);
   const capability = await post(h.base, "/api/v1/scenes/demo/prepare", { versionId: "version-a", inputValues: {} }); assert.equal(capability.status, 400); assert.equal((await capability.json() as { code: string }).code, "UNSUPPORTED_CAPABILITY");
-  const installed = h.executors.definitions().find(item => item.legacy.kind === "hermes")!;
+  const installed = h.executors.definitions().find(item => item.legacy.kind === "capability")!;
   const base3 = await h.workspace.get(); version.workflow.steps[0] = { ...version.workflow.steps[0], kind: installed.legacy.kind, capabilityId: installed.id, capabilityVersion: "not-installed" }; await h.workspace.merge(base3, desired);
   const mismatch = await post(h.base, "/api/v1/scenes/demo/prepare", { versionId: "version-a", inputValues: {} }); assert.equal(mismatch.status, 409); assert.equal((await mismatch.json() as { code: string }).code, "CAPABILITY_VERSION_MISMATCH");
   assert.equal(h.store.listRuns(h.settings.projectDirectory).runs.length, 0);

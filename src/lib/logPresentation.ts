@@ -24,7 +24,7 @@ const categoryTable: Array<[prefix: string, category: LogCategory]> = [
   ["run.", { id: "run", label: "运行" }],
   ["step.", { id: "step", label: "步骤" }],
   ["review.", { id: "review", label: "审核" }],
-  ["hermes.", { id: "hermes", label: "Hermes" }],
+  ["model.", { id: "model", label: "模型" }],
   ["comfy.", { id: "comfy", label: "ComfyUI" }],
   ["direct_llm.", { id: "direct", label: "直连模型" }],
   ["package.", { id: "package", label: "场景包" }],
@@ -95,10 +95,10 @@ export const eventLabels: Record<string, string> = {
   "review.approve": "审核已批准",
   "review.redo": "审核已退回",
 
-  "hermes.request_failed": "Hermes 请求失败",
-  "hermes.runs_endpoint_unavailable": "Hermes runs 接口不可用",
-  "hermes.output_json_repaired": "Hermes 输出已修复",
-  "hermes.response_capture_failed": "Hermes 原文保存失败",
+  "model.request_failed": "模型 请求失败",
+  "model.runs_endpoint_unavailable": "模型 runs 接口不可用",
+  "model.output_json_repaired": "模型 输出已修复",
+  "model.response_capture_failed": "模型 原文保存失败",
 
   "comfy.binding_remapped": "ComfyUI 绑定已重映射",
 
@@ -241,22 +241,22 @@ export function describeEvent(event: string, fields: LogFields): string {
       const version = textValue(fields.contractVersion);
       return version ? `契约版本 ${version}` : "";
     }
-    case "hermes.request_failed":
+    case "model.request_failed":
       return join([
         textValue(fields.profile) ?? (fields.directLlm ? "直连模型" : undefined),
         textValue(fields.endpoint) ?? textValue(fields.baseUrl),
         withCode(fields, errorText(fields)),
       ]);
-    case "hermes.runs_endpoint_unavailable": {
+    case "model.runs_endpoint_unavailable": {
       const status = numberValue(fields.status);
       return join([textValue(fields.profile), status === undefined ? undefined : `HTTP ${status}`, "已回退 chat/completions"]);
     }
-    case "hermes.output_json_repaired": {
+    case "model.output_json_repaired": {
       const repair = fields.repair && typeof fields.repair === "object" ? Object.keys(fields.repair as LogFields).join("/") : textValue(fields.kind);
       const step = textValue(fields.stepId);
       return join([step ? `步骤 ${step}` : undefined, repair ? `已修复输出 JSON（${repair}）` : "已修复输出 JSON"]);
     }
-    case "hermes.response_capture_failed": {
+    case "model.response_capture_failed": {
       const step = textValue(fields.stepId);
       const name = textValue(fields.errorName);
       return join([step ? `步骤 ${step}` : undefined, name ? `保存原文失败：${name}` : "保存原文失败"]);
@@ -801,11 +801,11 @@ export function narrativeFor(event: string, fields: LogFields): string {
     case "review.redo": return `人工退回${step ? `，重新执行「${step}」` : ""}`;
 
     // ---- 外部服务 ----
-    case "hermes.request_failed":
-      return `调用 Hermes 失败${reason ? `：${reason}` : ""}${textValue(fields.profile) ? `（配置 ${textValue(fields.profile)}）` : ""}`;
-    case "hermes.runs_endpoint_unavailable": return "Hermes 新版接口不可用，已自动改用旧接口";
-    case "hermes.output_json_repaired": return `模型回复的格式有小问题，已自动修复${step ? `（步骤 ${step}）` : ""}`;
-    case "hermes.response_capture_failed": return `模型回复保存失败${reason ? `：${reason}` : ""}`;
+    case "model.request_failed":
+      return `调用 模型 失败${reason ? `：${reason}` : ""}${textValue(fields.profile) ? `（配置 ${textValue(fields.profile)}）` : ""}`;
+    case "model.runs_endpoint_unavailable": return "模型 新版接口不可用，已自动改用旧接口";
+    case "model.output_json_repaired": return `模型回复的格式有小问题，已自动修复${step ? `（步骤 ${step}）` : ""}`;
+    case "model.response_capture_failed": return `模型回复保存失败${reason ? `：${reason}` : ""}`;
     case "comfy.binding_remapped": return `ComfyUI 工作流节点已自动改接${step ? `（步骤 ${step}）` : ""}`;
     case "direct_llm.request_failed": return `调用直连模型失败${reason ? `：${reason}` : ""}`;
     case "direct_llm.models_failed": return `读取直连模型列表失败${reason ? `：${reason}` : ""}`;

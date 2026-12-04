@@ -469,7 +469,7 @@ export class ProductionUpdater {
       candidate=await this.awaitCandidate(pid,id,id,options.healthTimeoutMs ?? 30000);
       await this.save({newInstanceId:candidate.lease.instanceId});
       await this.activate(candidate,id);
-      await this.save({state:"completed",servingConfirmed:true,message:"升级完成；Hermes/ComfyUI 未重启，任务未自动续跑",nextAction:"refresh_when_edits_saved"});
+      await this.save({state:"completed",servingConfirmed:true,message:"升级完成；模型/ComfyUI 未重启，任务未自动续跑",nextAction:"refresh_when_edits_saved"});
       await this.pruneReleases().catch(() => undefined);
       return this.record;
     } catch (error) {

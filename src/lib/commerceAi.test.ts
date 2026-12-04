@@ -8,9 +8,9 @@ import { loadCapabilityPackages } from "../../server/capabilities/loadPackages";
 import { validateWorkflowShape } from "../../server/domain/workflowValidation";
 const retired = ["media.select_references", "media.image_layout", "text.template", "core.manual", "core.condition", "data.select", "data.zip", "comfyui.commerce_pack", "comfyui.h3_long_video", "comfyui.long_text_video"];
 
-test("AI电商模板只用 Hermes/ComfyUI/core.code，旧发布包不修改且导入导出不丢审核/媒体/对齐契约", async () => {
+test("AI电商模板只用大模型/ComfyUI/core.code，旧发布包不修改且导入导出不丢审核/媒体/对齐契约", async () => {
   const pkg = parseScenePackage(JSON.parse(await readFile("examples/scenes/commerce-ai.json", "utf8")));
-  const registry = await loadCapabilityPackages({ async hermes() { throw new Error("禁止调用模型"); }, async comfyui() { throw new Error("禁止调用模型"); }, async condition() { return { result: true }; } });
+  const registry = await loadCapabilityPackages({ async llm() { throw new Error("禁止调用模型"); }, async comfyui() { throw new Error("禁止调用模型"); }, async condition() { return { result: true }; } });
   validateWorkflowShape(pkg.workflow as unknown as Record<string, unknown>);
   for (const step of pkg.workflow.steps) {
     registry.prepareStep(step);

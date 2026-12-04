@@ -200,7 +200,7 @@ test("本地导出：core.code 在沙箱之外落盘，沙箱仍不能访问文�
   // 用真实能力目录：core.code 走生产注册表与真实沙箱，而不是测试桩。
   const { loadCapabilityPackages } = await import("../capabilities/loadPackages.js");
   const executors = await loadCapabilityPackages({
-    async hermes() { throw new Error("测试禁止调用 Hermes"); },
+    async llm() { throw new Error("测试禁止调用大模型"); },
     async comfyui() { throw new Error("测试禁止调用 ComfyUI"); },
     async condition() { return { result: true }; },
     async thirdPartyRequest() { throw new Error("测试禁止调用第三方接口"); },
@@ -219,7 +219,7 @@ test("本地导出：core.code 在沙箱之外落盘，沙箱仍不能访问文�
   const media = archivedMediaValue(runId, filename);
   const outputs = await executors.execute({
     runId, artifacts: runArtifactPaths(projectDirectory, runId), step: prepared, inputValues: { images: media },
-    stepValues: new Map(), types: new Map(), inputFields: [], settings: { projectDirectory, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] },
+    stepValues: new Map(), types: new Map(), inputFields: [], settings: { projectDirectory, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 },
     localExportRoot: out, signal: AbortSignal.timeout(30000),
   } as never);
   // 沙箱依旧逃不出去，而宿主按计划把归档媒体复制到了受控目录。
@@ -238,7 +238,7 @@ test("本地导出：根目录经 RunService→executeWorkflow 注入，未配�
   const out = path.join(root, "out");
   const { loadCapabilityPackages } = await import("../capabilities/loadPackages.js");
   const executors = await loadCapabilityPackages({
-    async hermes() { throw new Error("测试禁止调用 Hermes"); },
+    async llm() { throw new Error("测试禁止调用大模型"); },
     async comfyui() { throw new Error("测试禁止调用 ComfyUI"); },
     async condition() { return { result: true }; },
     async thirdPartyRequest() { throw new Error("测试禁止调用第三方接口"); },
@@ -321,7 +321,7 @@ test("本地导出：下游步骤可导出尚未归档的 ComfyUI 输出（归�
   const out = path.join(root, "out");
   const { loadCapabilityPackages } = await import("../capabilities/loadPackages.js");
   const executors = await loadCapabilityPackages({
-    async hermes() { throw new Error("测试禁止调用 Hermes"); },
+    async llm() { throw new Error("测试禁止调用大模型"); },
     async comfyui() { throw new Error("测试禁止调用 ComfyUI"); },
     async condition() { return { result: true }; },
     async thirdPartyRequest() { throw new Error("测试禁止调用第三方接口"); },
@@ -363,7 +363,7 @@ test("本地导出：未归档的远程 URL 媒体仍然明确失败，不因回
   const out = path.join(root, "out");
   const { loadCapabilityPackages } = await import("../capabilities/loadPackages.js");
   const executors = await loadCapabilityPackages({
-    async hermes() { throw new Error("测试禁止调用 Hermes"); },
+    async llm() { throw new Error("测试禁止调用大模型"); },
     async comfyui() { throw new Error("测试禁止调用 ComfyUI"); },
     async condition() { return { result: true }; },
     async thirdPartyRequest() { throw new Error("测试禁止调用第三方接口"); },
@@ -400,7 +400,7 @@ test("本地导出：局部重做复用祖先媒体时，RunService 传入授权
   const out = path.join(root, "out");
   const { loadCapabilityPackages } = await import("../capabilities/loadPackages.js");
   const executors = await loadCapabilityPackages({
-    async hermes() { throw new Error("测试禁止调用 Hermes"); },
+    async llm() { throw new Error("测试禁止调用大模型"); },
     async comfyui() { throw new Error("测试禁止调用 ComfyUI"); },
     async condition() { return { result: true }; },
     async thirdPartyRequest() { throw new Error("测试禁止调用第三方接口"); },

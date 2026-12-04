@@ -12,15 +12,13 @@ import type * as z from "zod/v4";
 import { aiOperations, AI_CONTRACT_VERSION } from "../ai/operations.js";
 import { scenePreparation, sceneSubmission } from "../ai/schemas.js";
 import { PUBLIC_USER_OPERATOR_GUIDE, aiGuideText } from "../ai/guide.js";
-import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueFeatures, catalogueOperations } from "../ai/discovery.js";
+import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueFeatures, catalogueOperations, navigationQuery, navigateIntent } from "../ai/discovery.js";
 import { createAiOpenApi } from "../ai/openapi.js";
 import type { RunRecord, SavedSettings } from "../domain/types.js";
 import { isActiveRunStatus } from "../domain/types.js";
 import { isRunId } from "../artifacts/runArtifacts.js";
 import { HttpError } from "../errors.js";
 import { AiSceneService } from "../services/aiSceneService.js";
-import { listHermesProfiles } from "../services/hermesProfiles.js";
-import { HermesModelCatalogService } from "../services/hermesModelCatalogService.js";
 import type { RunService } from "../services/runService.js";
 
 function parsed<S extends z.ZodType>(schema: S, body: unknown): z.output<S> {
@@ -48,7 +46,11 @@ export function createAiRouter(scenes: AiSceneService, runs: RunService, loadSet
   router.get("/api/v1/ai", async (req, res) => {
     const settings = await loadSettings();
     const { detail } = parsed(catalogueDetailQuery, { detail: req.query.detail });
-    res.json({ ...(res.locals.identity ? {identity:publicUser(res.locals.identity),mode:"admin"} : {}), name: "zane-workbench", contractVersion: AI_CONTRACT_VERSION, security: res.locals.httpSecurityPolicy, worker: runs.metrics(), projectConfigured: Boolean(settings.projectDirectory), projectDirectory: settings.projectDirectory, endpoints: { openapi: "/api/v1/ai/openapi.json", guide: "/api/v1/ai/guide", scenes: "/api/v1/scenes", capabilities: "/api/v1/capabilities", assets: "/api/v1/assets" }, features: catalogueFeatures(AI_FOUNDATION_FEATURES, detail), runtimeContext: { enabledHermesProfiles: settings.enabledHermesProfiles, workflowTimeoutMinutes: settings.workflowTimeoutMinutes, comfyuiConfigured: Boolean(settings.comfyuiBaseUrl) }, submissionPolicy: { clientRunIdRequiredForAi: true, duplicateRunId: "409_RUN_ALREADY_EXISTS", lostResponse: "query_same_run_id_do_not_resubmit", exactlyOnce: false }, operations: catalogueOperations(aiOperations, detail), ...(detail === "summary" ? { catalogueSummary: CATALOGUE_SUMMARY_OMISSION } : {}) });
+    res.json({ ...(res.locals.identity ? {identity:publicUser(res.locals.identity),mode:"admin"} : {}), name: "zane-workbench", contractVersion: AI_CONTRACT_VERSION, security: res.locals.httpSecurityPolicy, worker: runs.metrics(), projectConfigured: Boolean(settings.projectDirectory), projectDirectory: settings.projectDirectory, endpoints: { openapi: "/api/v1/ai/openapi.json", guide: "/api/v1/ai/guide", scenes: "/api/v1/scenes", capabilities: "/api/v1/capabilities", assets: "/api/v1/assets" }, features: catalogueFeatures(AI_FOUNDATION_FEATURES, detail), runtimeContext: { workflowTimeoutMinutes: settings.workflowTimeoutMinutes, comfyuiConfigured: Boolean(settings.comfyuiBaseUrl) }, submissionPolicy: { clientRunIdRequiredForAi: true, duplicateRunId: "409_RUN_ALREADY_EXISTS", lostResponse: "query_same_run_id_do_not_resubmit", exactlyOnce: false }, operations: catalogueOperations(aiOperations, detail), ...(detail === "summary" ? { catalogueSummary: CATALOGUE_SUMMARY_OMISSION } : {}) });
+  });
+  router.post("/api/v1/ai/navigation", (req, res) => {
+    const { intent } = parsed(navigationQuery, req.body);
+    res.json(navigateIntent(intent, aiOperations, "admin"));
   });
   router.get("/api/v1/ai/openapi.json", (_req, res) => res.json(createAiOpenApi({ userOnly: Boolean(res.locals.publicUserOnly) })));
   router.get("/api/v1/ai/guide", (req, res) => {
@@ -61,28 +63,6 @@ export function createAiRouter(scenes: AiSceneService, runs: RunService, loadSet
     res.type("text/markdown").send(text);
   });
   router.get("/api/workspace/status", async (_req, res) => res.json(await scenes.workspace.status()));
-  // Read-only Hermes profile/model discovery. Same services as the web editor; no scene writes,
-  // no publishing and no generation. Model catalogs come from the gateway's own picker inventory.
-  const hermesModels = new HermesModelCatalogService();
-  router.get("/api/v1/hermes/profiles", async (_req, res) => res.json({ profiles: await listHermesProfiles(), nextAction: "list_hermes_models" }));
-  router.get("/api/v1/hermes/models", async (req, res) => {
-    const value = (key: string) => typeof req.query[key] === "string" ? req.query[key] as string : undefined;
-    const flag = (key: string) => {
-      const raw = value(key);
-      if (raw === undefined) return undefined;
-      if (raw !== "true" && raw !== "false") throw new HttpError(400, `${key}必须是true或false`, "INVALID_HERMES_MODEL_QUERY");
-      return raw === "true";
-    };
-    const limit = value("limit");
-    res.set("Cache-Control", "no-store").json(await hermesModels.list({
-      profile: value("profile") ?? "",
-      ...(value("q") ? { q: value("q") } : {}),
-      ...(limit === undefined ? {} : { limit: Number(limit) }),
-      ...(value("cursor") ? { cursor: value("cursor") } : {}),
-      ...(flag("refresh") === undefined ? {} : { refresh: flag("refresh") }),
-      ...(flag("includeUnconfigured") === undefined ? {} : { includeUnconfigured: flag("includeUnconfigured") }),
-    }));
-  });
   const query = (req: Request) => {
     const result: Record<string, unknown> = { ...req.query };
     for (const [key, value] of Object.entries(result)) {

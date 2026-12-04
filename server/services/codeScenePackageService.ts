@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,6 +25,10 @@ import type { RunService } from "./runService.js";
 import type { SqliteStore } from "../storage/sqliteStore.js";
 
 export const PACKAGE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+/** 场景包唯一计费判定：只认服务端会话角色，客户端传入的 admin/isAdmin 字段不参与。 */
+export function isScenePackageBillableIdentity(identity?: Identity): boolean {
+  return Boolean(identity && identity.role !== "admin");
+}
 const STORE_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,200}$/;
 // 必须与配置型场景包的 `packageRuns` 集合分开：两者记录形状不同，共用会让读取方互相污染。
 const PACKAGE_RUNS_COLLECTION = "codeScenePackageRuns";
@@ -34,6 +38,12 @@ const executorSchema = z.object({
   sceneId: z.string().min(1),
   versionId: z.string().min(1),
 });
+/** 无执行器的本地包只能 opt-in 这些非模型动作；生成模型动作仍必须走固定版本执行器。 */
+const LOCAL_PACKAGE_ACTIONS = ["bootstrap", "import", "rules", "review", "task.tick"] as const;
+const localExecutionPolicySchema = z.object({
+  mode: z.literal("local"),
+  actions: z.array(z.enum(LOCAL_PACKAGE_ACTIONS)).min(1).max(LOCAL_PACKAGE_ACTIONS.length),
+}).strict();
 /**
  * 多场景执行清单的一项：`key` 是包代码里用来选场景的名字，sceneId/versionId 是固定发布版。
  * 一个包可以声明多条（如短剧的「四视图 / 场景图 / 分镜 / 出片」），代码用 framework.scenes.run({ scene: key }) 选。
@@ -74,6 +84,7 @@ const packageJsonSchema = z.object({
     version: z.string().min(1),
     // 规格 §2：executor 可省略，省略时取管理端配置（管理端为准）。
     executor: executorSchema.optional(),
+    executionPolicy: localExecutionPolicySchema.optional(),
     /** 多场景清单：短剧这类一条流水线要用多个场景的包，用清单声明，代码按 key 选。 */
     executors: executorsSchema.optional(),
     inputs: z.array(z.record(z.string(), z.unknown())).optional(),
@@ -115,6 +126,8 @@ export interface DeclaredScenePackageManifest {
   title: string;
   version: string;
   executor?: CodeScenePackageExecutor;
+  /** 本地受限包策略；声明后可不配 executor，但只接受这里列举的动作。 */
+  executionPolicy?: { mode: "local"; actions: ReadonlyArray<(typeof LOCAL_PACKAGE_ACTIONS)[number]> };
   /** 多场景清单（可选）：一条流水线要用多个场景时声明，代码按 key 选。 */
   executors?: CodeScenePackageExecutorEntry[];
   inputs: Array<Record<string, unknown>>;
@@ -195,6 +208,9 @@ export interface CodeScenePackageFramework {
     workbenchBaseUrl: string;
     packageId: string;
     packageRunId: string;
+    /** 由 host 从已认证身份派生；本地私有包的状态与调试日志都应带这个值。 */
+    ownerUserId: string;
+    ownerScope: string;
   };
   package: { packageId: string; title: string; version: string };
   scenes: {
@@ -231,12 +247,19 @@ export interface CodeScenePackageDependencies {
   credits?: Pick<CreditService, "balance" | "reserve" | "release" | "settlePackage">;
   /** 包授权（packageIds）与身份刷新：用户面路径必须用它判定，管理员不受限。 */
   access?: Pick<AccessService, "authorizePackage" | "refresh">;
+  /** 周期任务每轮复核权限、余额与已固定场景；不传则不会启动任何自动任务。 */
+  authorizeTaskRound?(identity: Identity, packageId: string, manifest: CodeScenePackageManifest): Promise<void> | void;
   loadSettings(): Promise<SavedSettings>;
   workbenchBaseUrl?(): string;
   packagesRoot?(projectDirectory: string): string;
   resolveOwner?(): { ownerUserId: string; submitter?: RunSubmitter } | undefined;
   importEntry?(url: string): Promise<unknown>;
   now?(): Date;
+}
+
+/** 由已认证身份派生，不接受包输入或请求体里的 userId；只用于隔离键，不暴露身份原文。 */
+export function ownerScopeOf(ownerUserId: string): string {
+  return "u_" + createHash("sha256").update(ownerUserId).digest("hex").slice(0, 32);
 }
 
 /** 一次运行的身份与计费上下文：用户面路径由路由传入，管理端路径回退操作员。 */
@@ -246,14 +269,43 @@ export interface CodeScenePackageInvocation {
   packageRunId?: string;
   inputValues?: Record<string, JsonValue>;
   runTitle?: string;
+  /** host 内部复核用：包写入这个状态键时，必须在提交瞬间仍等于该 revision。 */
+  expectedStore?: { key: string; revision: number };
 }
 
 interface InvocationContext {
   packageRunId: string;
   projectDirectory: string;
   ownerUserId: string;
+  ownerScope: string;
   submitter?: RunSubmitter;
   runIds: string[];
+  signal?: AbortSignal;
+  expectedStore?: { key: string; revision: number };
+}
+
+export interface TaskHookContext {
+  action: string;
+  inputs: Record<string, JsonValue>;
+  runId: string;
+  signal: AbortSignal;
+  log: (level: "info" | "warn" | "error", message: string, fields?: Record<string, unknown>) => void;
+}
+
+export type PackageTaskHookName = "start" | "pause" | "tick" | "dispose";
+
+interface PackageTaskState {
+  identity: Identity;
+  packageId: string;
+  controller: AbortController;
+  timer?: NodeJS.Timeout;
+  inFlight?: Promise<void>;
+  inFlightPackageRunId?: string;
+  /** 暂停后重启时等待上一轮真正结算，避免旧轮次与新轮次并发写同一份状态。 */
+  barrier?: Promise<void>;
+  rounds: number;
+  stopped: boolean;
+  error?: string;
 }
 
 interface LoadedPackage {
@@ -266,6 +318,7 @@ interface LoadedPackage {
   entryPath: string;
   framework: CodeScenePackageFramework;
   run: (input: unknown) => unknown;
+  taskHooks?: Partial<Record<PackageTaskHookName, (input: TaskHookContext) => unknown>>;
   loadedAt: string;
 }
 
@@ -289,6 +342,8 @@ export class CodeScenePackageService {
   private readonly active = new AsyncLocalStorage<InvocationContext>();
   private readonly busy = new Set<string>();
   private importCounter = 0;
+  private readonly tasks = new Map<string, PackageTaskState>();
+  private disposed = false;
 
   constructor(private readonly deps: CodeScenePackageDependencies) {}
 
@@ -338,6 +393,7 @@ export class CodeScenePackageService {
   }
 
   async loadAll(): Promise<{ loaded: number; failed: number; disabled: number; packages: CodeScenePackageRegistryEntry[] }> {
+    this.disposed = false;
     const project = await this.projectDirectory();
     this.statuses.clear();
     this.entries.clear();
@@ -513,6 +569,7 @@ export class CodeScenePackageService {
   }
 
   private async loadOne(project: string, packageId: string, root: string): Promise<CodeScenePackageRegistryEntry> {
+    this.stopPackageTasks(packageId, "package reload");
     const directory = path.join(root, packageId);
     const loadedAt = this.now().toISOString();
 
@@ -530,6 +587,7 @@ export class CodeScenePackageService {
       const executor = this.effectiveExecutor(config, declared);
       // 多场景包没有单一 executor，但清单非空同样算「已配置执行场景」。
       const executors = this.effectiveExecutors(config, declared);
+      const localPolicy = declared.executionPolicy?.mode === "local" ? declared.executionPolicy : undefined;
       // 管理端配置为准（规格 §2/§6）：package.json 只作默认值。缺执行场景时该包不可运行，
       // 但磁盘代码仍要能列出来，让管理员在配置面板里补选。
       const manifest: DeclaredScenePackageManifest = declared;
@@ -545,10 +603,15 @@ export class CodeScenePackageService {
         writeLog("info", "scene_package.disabled", { packageId, directory });
         return status;
       }
-      if (!executor && !executors.length) {
+      if (!executor && !executors.length && !localPolicy) {
         throw new HttpError(400, "未配置执行场景：请在此场景包的配置面板选择执行场景与已发布版本", "CODE_PACKAGE_EXECUTOR_REQUIRED", { packageId });
       }
-      const resolved: CodeScenePackageManifest = { ...manifest, ...(executor ? { executor } : {}), ...(executors.length > 1 ? { executors } : {}) };
+      const resolved: CodeScenePackageManifest = {
+        ...manifest,
+        ...(executor ? { executor } : {}),
+        ...(executors.length > 1 ? { executors } : {}),
+        ...(localPolicy ? { executionPolicy: localPolicy } : {}),
+      };
       const entryPath = path.resolve(directory, resolved.entry);
       const relative = path.relative(directory, entryPath);
       if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -579,6 +642,12 @@ export class CodeScenePackageService {
       if (typeof run !== "function") {
         throw new HttpError(400, "场景包工厂必须返回 { run }", "PACKAGE_ENTRY_INVALID", { packageId });
       }
+      const taskRaw = asRecord(created)?.task as Record<string, unknown> | undefined;
+      const taskHooks: NonNullable<LoadedPackage["taskHooks"]> = {};
+      for (const name of ["start", "pause", "tick", "dispose"] as const) {
+        const hook = taskRaw?.[name];
+        if (typeof hook === "function") taskHooks[name] = hook as (input: TaskHookContext) => unknown;
+      }
 
       const loaded: LoadedPackage = {
         packageId,
@@ -589,6 +658,7 @@ export class CodeScenePackageService {
         entryPath,
         framework,
         run: run as (input: unknown) => unknown,
+        ...(Object.keys(taskHooks).length ? { taskHooks } : {}),
         loadedAt,
       };
       this.entries.set(packageId, loaded);
@@ -645,6 +715,7 @@ export class CodeScenePackageService {
       title: meta.title,
       version: meta.version,
       executor: meta.executor,
+      ...(meta.executionPolicy ? { executionPolicy: meta.executionPolicy } : {}),
       ...(meta.executors?.length ? { executors: meta.executors } : {}),
       inputs: meta.inputs ?? [],
       entry: meta.entry ?? DEFAULT_ENTRY,
@@ -657,6 +728,7 @@ export class CodeScenePackageService {
 
   private createFramework(packageId: string, manifest: CodeScenePackageManifest): CodeScenePackageFramework {
     const service = this;
+    const userScoped = () => service.isPrivateWorkbench(service.active.getStore()?.projectDirectory ?? "", packageId, manifest);
     return {
       env: {
         get projectDirectory() {
@@ -668,6 +740,12 @@ export class CodeScenePackageService {
         packageId,
         get packageRunId() {
           return service.active.getStore()?.packageRunId ?? "";
+        },
+        get ownerUserId() {
+          return service.active.getStore()?.ownerUserId ?? "";
+        },
+        get ownerScope() {
+          return service.active.getStore()?.ownerScope ?? "";
         },
       },
       package: { packageId, title: manifest.title, version: manifest.version },
@@ -685,8 +763,8 @@ export class CodeScenePackageService {
         save: (nameOrInput, mediaValue) => service.assetSave(nameOrInput, mediaValue),
       },
       store: {
-        get: (key) => service.storeGet(packageId, key),
-        set: (key, value, options) => service.storeSet(packageId, key, value, options),
+        get: (key) => service.storeGet(packageId, key, userScoped()),
+        set: (key, value, options) => service.storeSet(packageId, key, value, options, userScoped()),
       },
       log: (level, message, fields) => service.packageLog(packageId, manifest, level, message, fields),
     };
@@ -718,6 +796,9 @@ export class CodeScenePackageService {
     const requestedKey = body.scene ?? body.sceneKey;
     const chosen = this.pickExecutor(executors, requestedKey);
     if (!chosen) {
+      if (!executors.length && manifest.executionPolicy?.mode === "local") {
+        throw new HttpError(409, "本地受限包不能直接调用模型执行器；生成模型动作必须由 host 声明固定场景与版本", "PACKAGE_LOCAL_MODEL_ACTION_DENIED", { packageId });
+      }
       throw new HttpError(400, requestedKey === undefined || requestedKey === null || requestedKey === ""
         ? "场景包未配置执行场景"
         : "场景包没有声明这个场景键：" + String(requestedKey) + "；可用：" + executors.map((entry) => entry.key).join("、"),
@@ -792,24 +873,29 @@ export class CodeScenePackageService {
     return this.deps.assets.save(body, undefined, { ownerUserId: context.ownerUserId, authorize: () => undefined });
   }
 
-  private async storeGet(packageId: string, key: string): Promise<{ value: JsonValue; revision: number } | undefined> {
+  private async storeGet(packageId: string, key: string, userScoped = false): Promise<{ value: JsonValue; revision: number } | undefined> {
     if (!STORE_KEY_PATTERN.test(key)) throw new HttpError(400, "存储键无效", "INVALID_PACKAGE_STORE_KEY", { key });
     const context = this.requireContext();
-    const document = this.deps.store.getDocument<{ id: string; revision: number; value: JsonValue }>(context.projectDirectory, PACKAGE_STORE_COLLECTION, storeDocumentId(packageId, key));
+    if (context.signal?.aborted) throw new HttpError(409, "运行已取消，不能继续读取包状态", "PACKAGE_RUN_CANCELLED");
+    const document = this.deps.store.getDocument<{ id: string; revision: number; value: JsonValue }>(context.projectDirectory, PACKAGE_STORE_COLLECTION, storeDocumentId(packageId, key, userScoped ? context.ownerScope : undefined));
     if (!document) return undefined;
     return { value: document.value, revision: document.revision };
   }
 
-  private async storeSet(packageId: string, key: string, value: unknown, options?: { expectedRevision?: number }): Promise<{ revision: number }> {
+  private async storeSet(packageId: string, key: string, value: unknown, options?: { expectedRevision?: number }, userScoped = false): Promise<{ revision: number }> {
     if (!STORE_KEY_PATTERN.test(key)) throw new HttpError(400, "存储键无效", "INVALID_PACKAGE_STORE_KEY", { key });
     const context = this.requireContext();
+    if (context.signal?.aborted) throw new HttpError(409, "运行已取消，不能继续写入包状态", "PACKAGE_RUN_CANCELLED");
     const serialized = jsonValue(value);
-    const id = storeDocumentId(packageId, key);
+    const scope = userScoped ? context.ownerScope : undefined;
+    const id = storeDocumentId(packageId, key, scope);
     const current = this.deps.store.getDocument<{ revision: number }>(context.projectDirectory, PACKAGE_STORE_COLLECTION, id);
-    const expected = options?.expectedRevision ?? 0;
+    // host 在工作台动作受理时读取的 revision 必须在真正提交时仍然成立；
+    // 不接受「受理时检查、异步写回时覆盖」的 TOCTOU。
+    const expected = context.expectedStore?.key === key ? context.expectedStore.revision : options?.expectedRevision ?? 0;
     if (!Number.isSafeInteger(expected) || expected < 0) throw new HttpError(400, "revision 无效", "INVALID_PACKAGE_STORE_REVISION", { key });
     try {
-      const saved = this.deps.store.putDocumentChecked(context.projectDirectory, PACKAGE_STORE_COLLECTION, { id, revision: expected, packageId, key, value: serialized, updatedAt: this.now().toISOString() }, expected);
+      const saved = this.deps.store.putDocumentChecked(context.projectDirectory, PACKAGE_STORE_COLLECTION, { id, revision: expected, packageId, key, ...(scope ? { scope } : {}), value: serialized, updatedAt: this.now().toISOString() }, expected);
       return { revision: saved.revision };
     } catch (error) {
       if ((error as Error).message === "DOCUMENT_CONFLICT") {
@@ -889,6 +975,15 @@ export class CodeScenePackageService {
     return validatePresentation(raw);
   }
 
+  /** 与用户面 reviewWorkbench 契约同源：管理端覆盖生效后仍保持同一个隔离判断。 */
+  private isPrivateWorkbench(project: string, packageId: string, manifest: CodeScenePackageManifest): boolean {
+    try {
+      return this.effectivePresentation(project, packageId, manifest)?.workspace?.reviewWorkbench?.private === true;
+    } catch {
+      return isPrivateReviewWorkbench(manifest);
+    }
+  }
+
   /**
    * 上限价：代码包的调用次数由包代码决定，提交时无法预知，因此每个声明的计价项按 1 次计。
    * 这是**上限**——结算只退不补扣，多跑的不会额外收费，少跑的按实际退还。
@@ -928,6 +1023,15 @@ export class CodeScenePackageService {
       if (!project) throw new HttpError(409, "请先配置项目目录", "PROJECT_NOT_CONFIGURED");
 
       const owner = this.ownerOf(invocation);
+      const submittedAction = invocation.inputValues?.action;
+      if (!loaded.executor && !loaded.manifest.executors?.length) {
+        const allowed = loaded.manifest.executionPolicy?.actions ?? [];
+        if (typeof submittedAction !== "string" || !allowed.includes(submittedAction as (typeof LOCAL_PACKAGE_ACTIONS)[number])) {
+          throw new HttpError(409, "本地场景包只允许执行声明的本地动作；生成模型动作需要固定场景与版本", "PACKAGE_LOCAL_ACTION_DENIED", {
+            packageId, action: typeof submittedAction === "string" ? submittedAction : "(missing)", allowed,
+          });
+        }
+      }
       const createdAt = this.now().toISOString();
       // 同 ID 重放：响应丢失后客户端只查这个 ID，不换 ID 重提；不重复执行、不重复扣费。
       const existing = this.deps.store.getDocument<CodeScenePackageRun>(project, PACKAGE_RUNS_COLLECTION, packageRunId);
@@ -940,7 +1044,7 @@ export class CodeScenePackageService {
 
       const plan = this.planCost(this.effectivePricing(project, packageId, loaded.manifest));
       // 计费只发生在用户自助路径：管理员入口没有积分账户，不该被扣费。
-      const billable = Boolean(invocation.identity && invocation.identity.role !== "admin" && plan && this.deps.credits);
+      const billable = Boolean(isScenePackageBillableIdentity(invocation.identity) && invocation.inputValues?.action !== "select_take" && plan && this.deps.credits);
       const inputValues = (invocation.inputValues ?? {}) as Record<string, JsonValue>;
       const record: CodeScenePackageRun = {
         id: packageRunId,
@@ -996,7 +1100,7 @@ export class CodeScenePackageService {
   }
 
   /** 执行一次已占位的包运行，并落终态。start() 与 invoke() 共用这一条路径。 */
-  private async executeRun(packageId: string, loaded: LoadedPackage, packageRunId: string, raw?: unknown, actor?: { ownerUserId: string; submitter?: RunSubmitter }): Promise<{
+  private async executeRun(packageId: string, loaded: LoadedPackage, packageRunId: string, raw?: unknown, actor?: { ownerUserId: string; submitter?: RunSubmitter }, internal?: { expectedStore?: { key: string; revision: number }; signal?: AbortSignal }): Promise<{
     packageRunId: string;
     packageId: string;
     status: "completed" | "failed";
@@ -1014,8 +1118,11 @@ export class CodeScenePackageService {
       packageRunId,
       projectDirectory: project,
       ownerUserId: owner.ownerUserId,
+      ownerScope: ownerScopeOf(owner.ownerUserId),
       submitter: owner.submitter,
       runIds: [],
+      ...(internal?.expectedStore ? { expectedStore: internal.expectedStore } : {}),
+      ...(internal?.signal ? { signal: internal.signal } : {}),
     };
 
     const abort = new AbortController();
@@ -1106,7 +1213,7 @@ export class CodeScenePackageService {
    * 与配置型包同一套语义——`packageIds` 是唯一授权单元，执行用包配置的场景，
    * 运行记录复用 RunService 队列与 codeScenePackageRuns 集合，不自建状态机。
    */
-  async startForUser(identity: Identity, packageId: string, raw: unknown): Promise<{
+  async startForUser(identity: Identity, packageId: string, raw: unknown, internal?: { expectedStore?: { key: string; revision: number }; signal?: AbortSignal }): Promise<{
     packageRun: ReturnType<CodeScenePackageService["viewUserRun"]>;
     created: boolean;
     nextAction: "poll_own_package_run";
@@ -1130,7 +1237,7 @@ export class CodeScenePackageService {
         inputs,
         ...(typeof body.action === "string" ? { action: body.action } : {}),
         ...(typeof body.runTitle === "string" && body.runTitle.trim() ? { title: body.runTitle.trim().slice(0, 120) } : {}),
-      }, this.ownerOf({ identity: current }));
+      }, this.ownerOf({ identity: current }), internal);
     }
     return { packageRun: this.viewUserRun(saved), created: reserved.created, nextAction: "poll_own_package_run" };
   }
@@ -1152,11 +1259,18 @@ export class CodeScenePackageService {
     }
     for (const field of fields) {
       if (multiTurn && supplied.action === "run_segment" && multiTurn.createFields.includes(field.key)) continue;
+      if (multiTurn && supplied.action === "select_take" && multiTurn.createFields.includes(field.key)) continue;
+      if (multiTurn && supplied.action === "select_take" && multiTurn.segmentFields.includes(field.key) && !["segment"].includes(field.key)) continue;
       if (multiTurn && supplied.action === "create_episode" && multiTurn.segmentFields.includes(field.key)) continue;
       const issue = workflowInputIssue(field, values[field.key]);
       if (issue) throw new HttpError(400, issue.message, issue.code, { inputKey: field.key, expectedType: field.type, nextAction: "correct_input_values" });
     }
     if (multiTurn && supplied.action === "run_segment") values.action = "run_segment";
+    if (multiTurn && supplied.action === "select_take") {
+      if (typeof supplied.take_id !== "string" || !supplied.take_id.trim()) throw new HttpError(400, "历史版本ID不能为空", "INVALID_TAKE_ID");
+      values.take_id = supplied.take_id;
+      values.action = "select_take";
+    }
     if (multiTurn && supplied.action === "create_episode") values.action = "create_episode";
     return values;
   }
@@ -1251,6 +1365,178 @@ export class CodeScenePackageService {
     const project = await this.projectDirectory();
     if (!project) return undefined;
     return this.deps.store.getDocument<CodeScenePackageRun>(project, PACKAGE_RUNS_COLLECTION, packageRunId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Host 任务生命周期：只在内存里按 owner+package 持有 timer，不写全局 cron；
+  // 每轮都通过宿主自身的权限/计费/固定执行器路径，start/pause 只能是显式用户动作。
+  // ---------------------------------------------------------------------------
+
+  private taskKey(ownerId: string, packageId: string): string {
+    return ownerScopeOf(ownerId) + ":" + packageId;
+  }
+
+  taskLifecycle(packageId: string) {
+    const loaded = this.entries.get(packageId);
+    if (!loaded?.taskHooks?.tick) return undefined;
+    const presentation = this.effectivePresentation(loaded.projectDirectory, packageId, loaded.manifest);
+    return presentation?.workspace?.reviewWorkbench?.task?.lifecycle;
+  }
+
+  taskStatus(identity: Identity, packageId: string) {
+    const state = this.tasks.get(this.taskKey(identity.id, packageId));
+    return { active: Boolean(state && !state.stopped), rounds: state?.rounds ?? 0, error: state?.error };
+  }
+
+  /** 显式启动或恢复：已有进行中的任务不重复建 timer；单进程内每个 owner+package 唯一。 */
+  async startTask(identity: Identity, packageId: string, lifecycle: { intervalMs: number; maxRounds?: number; fixedInputs?: Record<string, string | number | boolean> }) {
+    if (this.disposed) throw new HttpError(503, "服务正在关闭，不能启动自动任务", "PACKAGE_TASK_SHUTTING_DOWN");
+    if (!this.deps.access) throw new HttpError(503, "场景包授权服务未启用", "PACKAGES_DISABLED");
+    const current = this.deps.access.refresh(identity);
+    this.deps.access.authorizePackage(current, packageId);
+    const loaded = this.requireRunnable(packageId);
+    const declaredLifecycle = this.taskLifecycle(packageId);
+    if (!loaded.taskHooks?.tick || !declaredLifecycle) throw new HttpError(409, "这个场景包没有完整声明可由宿主驱动的周期任务", "PACKAGE_TASK_NOT_DECLARED", { packageId });
+    lifecycle = { ...declaredLifecycle, ...lifecycle };
+    const key = this.taskKey(current.id, packageId);
+    const existing = this.tasks.get(key);
+    if (existing && !existing.stopped) return { ...this.taskStatus(current, packageId), nextAction: "poll_package_review_workbench" as const };
+    const controller = new AbortController();
+    const state: PackageTaskState = {
+      identity: current,
+      packageId,
+      controller,
+      rounds: existing?.rounds ?? 0,
+      stopped: false,
+      ...(existing?.inFlight ? { barrier: existing.inFlight } : {}),
+    };
+    this.tasks.set(key, state);
+    state.timer = setTimeout(() => { void this.runTaskRound(key, loaded, lifecycle); }, 0);
+    return { ...this.taskStatus(current, packageId), nextAction: "poll_package_review_workbench" as const };
+  }
+
+  /** 显式暂停：取消在途写入并阻止后续轮次；已完成的轮次不回滚。 */
+  pauseTask(identity: Identity, packageId: string) {
+    if (!this.deps.access) throw new HttpError(503, "场景包授权服务未启用", "PACKAGES_DISABLED");
+    const current = this.deps.access.authorizePackage(identity, packageId);
+    const key = this.taskKey(current.id, packageId);
+    const state = this.tasks.get(key);
+    if (!state || state.stopped) return { active: false, rounds: state?.rounds ?? 0, nextAction: "poll_package_review_workbench" as const };
+    state.stopped = true;
+    state.controller.abort(new HttpError(409, "用户暂停了周期任务", "PACKAGE_TASK_PAUSED"));
+    if (state.timer) clearTimeout(state.timer);
+    return { active: false, rounds: state.rounds, nextAction: "poll_package_review_workbench" as const };
+  }
+
+  private async runTaskRound(key: string, loaded: LoadedPackage, lifecycle: { intervalMs: number; maxRounds?: number; fixedInputs?: Record<string, string | number | boolean> }) {
+    const state = this.tasks.get(key);
+    if (!state || state.stopped) return;
+    if (state.inFlight) return;
+    if (lifecycle.maxRounds !== undefined && state.rounds >= lifecycle.maxRounds) {
+      state.stopped = true;
+      return;
+    }
+    let ownPackageRunId: string | undefined;
+    state.inFlight = (async () => {
+      try {
+        // 恢复的任务必须等上一轮在途写入结算完，否则「暂停→重启」会并发写同一份 owner scope。
+        if (state.barrier) await state.barrier.catch(() => undefined);
+        if (this.disposed || state.controller.signal.aborted) return;
+        // 每轮都重新授权/核账/确认固定执行器；撤销授权或余额耗尽在下一轮立刻停。
+        await this.deps.authorizeTaskRound?.(state.identity, state.packageId, loaded.manifest);
+        const hook = loaded.taskHooks?.tick!;
+        const project = await this.projectDirectory();
+        const packageRunId = randomUUID();
+        ownPackageRunId = packageRunId;
+        const reserved = await this.reserveRun(state.packageId, loaded, {
+          identity: state.identity,
+          inputValues: { action: "task.tick" },
+          packageRunId,
+        });
+        if (!reserved.created) return;
+        state.inFlightPackageRunId = packageRunId;
+        const context: InvocationContext = {
+          packageRunId,
+          projectDirectory: project,
+          ownerUserId: state.identity.id,
+          ownerScope: ownerScopeOf(state.identity.id),
+          submitter: { userId: state.identity.id, username: state.identity.username, displayName: state.identity.displayName },
+          runIds: [],
+          signal: state.controller.signal,
+        };
+        const input: TaskHookContext = {
+          action: "task.tick",
+          inputs: { action: "task.tick", ...(lifecycle.fixedInputs ?? {}) as Record<string, JsonValue> },
+          runId: packageRunId,
+          signal: state.controller.signal,
+          log: (level, message, fields) => this.packageLog(state.packageId, loaded.manifest, level, message, fields),
+        };
+        const result = await this.active.run(context, async () => hook(input));
+        // 包代码可能忽略 signal；宿主仍以取消时的边界为准，abort 后不写成功态、不按成功结算。
+        if (this.disposed || state.controller.signal.aborted) {
+          throw new HttpError(409, "周期任务已取消，不能写回运行结果", "PACKAGE_TASK_CANCELLED");
+        }
+        const finishedAt = this.now().toISOString();
+        this.updateRun(project, packageRunId, current => ({ ...current, status: "completed", finishedAt, updatedAt: finishedAt, result: jsonValue(result) }));
+        this.settle(project, packageRunId);
+        state.rounds += 1;
+        state.inFlightPackageRunId = undefined;
+        if (lifecycle.maxRounds !== undefined && state.rounds >= lifecycle.maxRounds) state.stopped = true;
+      } catch (error) {
+        const project = await this.projectDirectory();
+        const message = this.safeError(error);
+        writeLog("warn", "scene_package.task_round_failed", { packageId: state.packageId, error: message, code: error instanceof HttpError ? error.code : "INTERNAL" });
+        // 不再排下一轮：授权/余额撤销后必须停下来，不私建重试。
+        if (this.tasks.get(key) === state) {
+          state.stopped = true;
+          state.error = message;
+        }
+        if (ownPackageRunId) {
+          this.updateRun(project, ownPackageRunId, current => ({ ...current, status: "failed", finishedAt: this.now().toISOString(), error: message, errorCode: error instanceof HttpError ? error.code : "PACKAGE_TASK_ROUND_FAILED" }));
+          // 授权撤销、hook 抛错或取消都不能把预扣永久挂在账上。
+          this.settle(project, ownPackageRunId, 0);
+        }
+      } finally {
+        state.inFlight = undefined;
+        state.inFlightPackageRunId = undefined;
+        if (this.tasks.get(key) === state && !state.stopped && !this.disposed) {
+          state.timer = setTimeout(() => { void this.runTaskRound(key, loaded, lifecycle); }, Math.max(lifecycle.intervalMs, 1000));
+        }
+      }
+    })();
+    await state.inFlight;
+  }
+
+  private stopPackageTasks(packageId: string, reason: string) {
+    for (const [key, state] of this.tasks) {
+      if (state.packageId !== packageId) continue;
+      state.stopped = true;
+      state.controller.abort(new HttpError(503, "场景包任务已停止：" + reason, "PACKAGE_TASK_STOPPED"));
+      if (state.timer) clearTimeout(state.timer);
+      this.tasks.delete(key);
+    }
+  }
+
+  /** 服务 shutdown 的 safe wrapper：停止新轮次、取消在途写入、等待它们结算。 */
+  async dispose(timeoutMs = 5000): Promise<void> {
+    this.disposed = true;
+    const pending: Array<Promise<void>> = [];
+    for (const [key, state] of this.tasks) {
+      state.stopped = true;
+      state.controller.abort(new HttpError(503, "服务正在关闭", "PACKAGE_TASK_SHUTTING_DOWN"));
+      if (state.timer) clearTimeout(state.timer);
+      if (state.inFlight) pending.push(state.inFlight);
+      this.tasks.delete(key);
+    }
+    for (const loaded of this.entries.values()) {
+      const dispose = loaded.taskHooks?.dispose;
+      if (dispose) {
+        try {
+          await dispose({ action: "dispose", inputs: {}, runId: "", signal: new AbortController().signal, log: () => undefined });
+        } catch (error) { writeLog("warn", "scene_package.task_dispose_failed", { packageId: loaded.packageId, error: this.safeError(error) }); }
+      }
+    }
+    await Promise.race([Promise.allSettled(pending), new Promise(resolve => setTimeout(resolve, Math.min(Math.max(timeoutMs, 0), 30000)))]);
   }
 
   // ---------------------------------------------------------------------------
@@ -1403,14 +1689,16 @@ export class CodeScenePackageService {
   async readState(identity: Identity, packageId: string, key?: string) {
     if (!this.deps.access) throw new HttpError(503, "场景包授权服务未启用", "PACKAGES_DISABLED");
     this.deps.access.authorizePackage(identity, packageId);
-    this.requireRunnable(packageId);
+    const loaded = this.requireRunnable(packageId);
     if (key !== undefined && !STORE_KEY_PATTERN.test(key)) throw new HttpError(400, "存储键无效", "INVALID_PACKAGE_STORE_KEY", { key });
     const project = await this.projectDirectory();
     if (!project) throw new HttpError(409, "请先配置项目目录", "PROJECT_NOT_CONFIGURED");
+    const userScoped = this.isPrivateWorkbench(project, packageId, loaded.manifest);
+    const scope = userScoped ? ownerScopeOf(identity.id) : undefined;
     // listDocuments 已按 updated_at DESC 排：不带 key 时取到的第一条就是该包最近更新的那条账。
     const documents = this.deps.store.listDocuments<{ packageId: string; key: string; revision: number; value: JsonValue }>(project, PACKAGE_STORE_COLLECTION)
-      .filter((document) => document.packageId === packageId);
-    const chosen = key === undefined ? documents[0] : documents.find((document) => document.key === key);
+      .filter((document) => document.packageId === packageId && (userScoped ? (document as { scope?: string }).scope === scope : !(document as { scope?: string }).scope));
+    const chosen = key === undefined ? documents[0] : documents.find((document) => document.key === key && (userScoped ? (document as { scope?: string }).scope === scope : !(document as { scope?: string }).scope));
     if (!chosen) throw new HttpError(404, "这个服务还没有可显示的工程状态", "PACKAGE_STATE_NOT_FOUND", { packageId, ...(key === undefined ? {} : { key }) });
     const value = chosen.value ?? null;
     const bytes = Buffer.byteLength(JSON.stringify(value), "utf8");
@@ -1564,8 +1852,16 @@ export class CodeScenePackageService {
   }
 }
 
-function storeDocumentId(packageId: string, key: string) {
-  return packageId + "/" + key;
+function storeDocumentId(packageId: string, key: string, scope?: string) {
+  return scope ? packageId + "/" + scope + "/" + key : packageId + "/" + key;
+}
+
+/** 私有工作台是包级声明；管理端覆盖也要经过 presentation 校验，因此这里读的是生效后的 manifest。 */
+function isPrivateReviewWorkbench(manifest: CodeScenePackageManifest): boolean {
+  const presentation = asRecord(manifest.presentation);
+  const workspace = presentation ? asRecord(presentation.workspace) : undefined;
+  const contract = workspace ? asRecord(workspace.reviewWorkbench) : undefined;
+  return contract?.private === true;
 }
 
 /**

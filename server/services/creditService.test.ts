@@ -104,7 +104,7 @@ test("上限价：逐项来源按输入长度计算，前序来源用 maxItems �
     shots: { unit: "per_item", credits: 10, maxItems: 4 },
   } };
   const workflowValue = workflow([
-    { id: "writer", name: "writer", kind: "hermes" },
+    { id: "writer", name: "writer", kind: "capability", capabilityId: "core.llm" },
     { id: "shots", name: "shots", kind: "comfyui", execution: { mode: "for_each", sourceRef: "step.writer.outputs.shots" } },
   ]);
   const plan = planSceneCost(pricing, workflowValue, {});
@@ -113,7 +113,7 @@ test("上限价：逐项来源按输入长度计算，前序来源用 maxItems �
   assert.equal(plan.steps.shots.capped, true);
 
   const inputSourced = workflow([
-    { id: "writer", name: "writer", kind: "hermes" },
+    { id: "writer", name: "writer", kind: "capability", capabilityId: "core.llm" },
     { id: "shots", name: "shots", kind: "comfyui", execution: { mode: "for_each", sourceRef: "input.items" } },
   ]);
   const sized = planSceneCost(pricing, inputSourced, { items: ["a", "b"] });
@@ -123,7 +123,7 @@ test("上限价：逐项来源按输入长度计算，前序来源用 maxItems �
 
 test("发布校验：只能给外部步骤定价，逐项前序来源必须声明 maxItems", () => {
   const flow = workflow([
-    { id: "writer", name: "writer", kind: "hermes" },
+    { id: "writer", name: "writer", kind: "capability", capabilityId: "core.llm" },
     { id: "code", name: "code", kind: "capability", capabilityId: "core.code" },
     { id: "shots", name: "shots", kind: "comfyui", execution: { mode: "for_each", sourceRef: "step.writer.outputs.shots" } },
   ]);
@@ -505,7 +505,7 @@ test("小数定价：0.05 分按厘精确结算，不产生浮点误差", async 
     store.applyCreditDelta({ userId, delta: 1, kind: "admin_grant", idempotencyKey: "g-cent" });
     // 0.05 分 × 3 次调用：浮点会得到 0.15000000000000002，厘域必须是 15 厘 = 0.15 分。
     const plan = planSceneCost({ version: 1, base: 0, steps: { gen: { unit: "per_call", credits: 0.05 } } }, {
-      inputs: [], outputs: [], steps: [{ id: "gen", name: "gen", kind: "hermes" }],
+      inputs: [], outputs: [], steps: [{ id: "gen", name: "gen", kind: "capability", capabilityId: "core.llm" }],
     } as never, {});
     assert.equal(plan.total, 0.05);
     assert.equal(toUnits(plan.total), 5);
@@ -554,7 +554,7 @@ test("精度回归：多笔小额乘加、余额减法与结算都不留浮点�
 
     // 0.05 × 3 = 0.15000000000000002；计划价、预扣与流水都必须是 0.15。
     const plan = planSceneCost({ version: 1, base: 0, steps: { gen: { unit: "per_item", credits: 0.05, maxItems: 3 } } }, {
-      inputs: [{ key: "items", type: "text" }], outputs: [], steps: [{ id: "gen", name: "gen", kind: "hermes", execution: { mode: "for_each", sourceRef: "input.items" } }],
+      inputs: [{ key: "items", type: "text" }], outputs: [], steps: [{ id: "gen", name: "gen", kind: "capability", capabilityId: "core.llm", execution: { mode: "for_each", sourceRef: "input.items" } }],
     } as never, { items: ["a", "b", "c"] });
     assert.equal(plan.total, 0.15);
     assert.equal(plan.steps.gen.credits, 0.05);

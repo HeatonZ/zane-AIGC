@@ -52,7 +52,7 @@ test("good and syntax-bad packages load independently; reload recovers one packa
     store,
     scenes: { prepare: async () => ({ workflow: {}, inputValues: {} }) } as never,
     runs: { submit: async () => ({}), wait: async () => ({}), cancel: async () => ({}), getRun: async () => undefined } as never,
-    loadSettings: async () => ({ projectDirectory: project, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }),
+    loadSettings: async () => ({ projectDirectory: project, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }),
   });
 
   const loaded = await service.loadAll();
@@ -214,7 +214,7 @@ test("package async throw yields failed package run and package status error whi
     store,
     scenes: { prepare: async () => ({ workflow: {}, inputValues: {} }) } as never,
     runs: { submit: async () => ({}), wait: async () => ({}), cancel: async () => ({}), getRun: async () => undefined } as never,
-    loadSettings: async () => ({ projectDirectory: project, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }),
+    loadSettings: async () => ({ projectDirectory: project, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }),
   });
   await service.loadAll();
 
@@ -403,7 +403,7 @@ test("多场景包：executors 清单可按 key 选场景，未声明的 key 拒
       },
     } as never,
     runs: { submit: async (input: { runId: string }) => ({ runId: input.runId, status: "completed" }), wait: async () => ({}), cancel: async () => ({}), getRun: async () => undefined } as never,
-    loadSettings: async () => ({ projectDirectory: project, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }),
+    loadSettings: async () => ({ projectDirectory: project, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }),
   });
 
   const loaded = await service.loadAll();

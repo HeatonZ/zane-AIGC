@@ -49,8 +49,8 @@ const commerceWorkflow = (planPrompt = commercePlanPrompt) => ({
   name: "电商套图 · 商品原图直接排版",
   inputs: [{ key: "product_images", label: "商品图", type: "image_list", required: true }],
   steps: [
-    { id: "plan", name: "套图方案", kind: "hermes", hermesProfile: "ecom-design", inputs: [{ key: "input_1", label: "新输入", sourceRef: "input.product_images", selection: { mode: "all" } }], outputs: [{ key: "cards", type: "json" }], promptTemplate: planPrompt },
-    { id: "step_muz67l21_2", name: "转提示词", kind: "hermes", hermesProfile: "aixg", inputs: [{ key: "input_1", label: "新输入", sourceRef: "input.product_images", selection: { mode: "all" } }], outputs: [{ key: "result", type: "text" }], promptTemplate: commercePromptStep },
+    { id: "plan", name: "套图方案", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "input_1", label: "新输入", sourceRef: "input.product_images", selection: { mode: "all" } }], outputs: [{ key: "cards", type: "json" }], promptTemplate: planPrompt },
+    { id: "step_muz67l21_2", name: "转提示词", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "input_1", label: "新输入", sourceRef: "input.product_images", selection: { mode: "all" } }], outputs: [{ key: "result", type: "text" }], promptTemplate: commercePromptStep },
     { id: "step_muz6cbw4_3", name: "生图", kind: "comfyui", inputs: [{ key: "input_1", label: "新输入变量", sourceRef: "input.product_images", valueSource: "reference" }], outputs: [{ key: "result", type: "image_list" }], promptTemplate: "", comfyui: { workflowFile: "Zane/i2i_UI.json", bindings: [] } },
   ],
   outputs: [],
@@ -601,8 +601,8 @@ test("参考生视频补丁保持原行为并已入库注册", () => {
     name: "AI文生视频流程",
     inputs: [],
     steps: [
-      { id: "generate", name: "内容生成", kind: "hermes", inputs: [{ key: "input_1", label: "新输入", sourceRef: "input.references" }], outputs: [], promptTemplate: "基于参考图、用户想法来联想并设计扩写成详细的制作级分镜视频脚本\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}" },
-      { id: "step_mul07sy6_2", name: "提示词", kind: "hermes", inputs: [], outputs: [], promptTemplate: "基于文案转换为提示词，模型：Minimax H3，r2v，视频脚本：{{step.generate.outputs.result}}" },
+      { id: "generate", name: "内容生成", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "input_1", label: "新输入", sourceRef: "input.references" }], outputs: [], promptTemplate: "基于参考图、用户想法来联想并设计扩写成详细的制作级分镜视频脚本\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}" },
+      { id: "step_mul07sy6_2", name: "提示词", kind: "capability", capabilityId: "core.llm", inputs: [], outputs: [], promptTemplate: "基于文案转换为提示词，模型：Minimax H3，r2v，视频脚本：{{step.generate.outputs.result}}" },
     ],
     outputs: [],
   } as unknown as RunWorkflowDefinition;

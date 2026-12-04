@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RunOutboxItem, RunOutboxStatus, RunSubscription, RunSubscriptionEventStatus, RunSubscriptionKind, RunSubscriptionRequest } from "../storage/sqliteStore.js";
-import { sendHermesWake, type HermesWakeResult } from "./hermesWakeDelivery.js";
+import { sendWebhookDelivery, type WebhookDeliveryResult } from "./webhookDelivery.js";
 
 export interface RunSubscriptionStore {
   createRunSubscription(input: RunSubscriptionRequest): { subscription: RunSubscription; created: boolean };
@@ -46,7 +46,7 @@ export interface RunSubscriptionDelivery {
 export interface RunSubscriptionServiceOptions {
   store: RunSubscriptionStore;
   routes: RunSubscriptionRouteConfig;
-  send?: typeof sendHermesWake;
+  send?: typeof sendWebhookDelivery;
   now?: () => Date;
   maxAttempts?: number;
   baseRetryMs?: number;
@@ -56,7 +56,7 @@ export interface RunSubscriptionServiceOptions {
 }
 
 export class RunSubscriptionService {
-  private readonly send: typeof sendHermesWake;
+  private readonly send: typeof sendWebhookDelivery;
   private readonly now: () => Date;
   private readonly maxAttempts: number;
   private readonly baseRetryMs: number;
@@ -65,7 +65,7 @@ export class RunSubscriptionService {
   private readonly timeoutMs: number;
 
   constructor(private readonly options: RunSubscriptionServiceOptions) {
-    this.send = options.send ?? sendHermesWake;
+    this.send = options.send ?? sendWebhookDelivery;
     this.now = options.now ?? (() => new Date());
     this.maxAttempts = boundedInteger(options.maxAttempts, 8, 1, 100);
     this.baseRetryMs = boundedInteger(options.baseRetryMs, 1_000, 100, 3_600_000);
@@ -155,7 +155,7 @@ export class RunSubscriptionService {
           context: subscription.context,
         },
       };
-      let result: HermesWakeResult;
+      let result: WebhookDeliveryResult;
       try {
         result = await this.send({
           url: route.url, secret: route.secret, eventId: item.outboxId, payload,
@@ -217,7 +217,7 @@ function boundedInteger(value: number | undefined, fallback: number, min: number
   if (!Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(value)));
 }
-function safeDeliveryError(result: Extract<HermesWakeResult, { outcome: "retry" }>): string {
+function safeDeliveryError(result: Extract<WebhookDeliveryResult, { outcome: "retry" }>): string {
   return `delivery_${result.reason}${result.status === undefined ? "" : `_http_${Math.max(100, Math.min(599, Math.trunc(result.status)))}`}`;
 }
 const DELIVERY_EVENT_LIMIT = 20;

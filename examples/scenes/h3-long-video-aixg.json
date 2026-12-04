@@ -6,8 +6,8 @@
     "id": "scene_h3_long_video",
     "title": "H3 数字人长视频",
     "shortTitle": "H3 长视频",
-    "summary": "音频分段 → Hermes AIXG 提示词 → H3 顺序生成 → 合成长视频",
-    "description": "上传一段音频和 1 至 6 张有序参考图，H3 自动分析分段，Hermes aixg 根据音频导演简报和图片逐段写提示词，再用指定的 MiniMax H3 工作流按顺序生成并合成带原音频的视频。",
+    "summary": "音频分段 → AIXG 提示词 → H3 顺序生成 → 合成长视频",
+    "description": "上传一段音频和 1 至 6 张有序参考图，H3 自动分析分段，AIXG 根据音频导演简报和图片逐段写提示词，再用指定的 MiniMax H3 工作流按顺序生成并合成带原音频的视频。",
     "cover": "",
     "coverPosition": "center",
     "accent": "coral",
@@ -218,10 +218,12 @@
         }
       },
       {
-        "id": "hermes_prompts",
+        "id": "aixg_prompts",
         "name": "AIXG 逐段写 H3 提示词",
-        "kind": "hermes",
-        "hermesProfile": "aixg",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "segment",
@@ -267,7 +269,7 @@
           "sourceRef": "step.analyze_audio.outputs.segments_json.segments",
           "onError": "stop"
         },
-        "promptTemplate": "你是 AIXG 创作助手，负责为 MiniMax H3 数字人长视频的当前音频分段写可执行的镜头提示词。本步骤逐段执行，使用 Hermes 的 aixg Profile。\n\n当前段结构化分析：\n{{iteration.item}}\n全片分段数量：{{step.analyze_audio.outputs.segment_count}}\n音频模式：{{input.mode}}\n\n用户创作引导（可含完整剧本、视频脚本要求、情绪、镜头、节奏和风格；留空表示没有额外要求）：\n{{input.creative_guidance}}\n\n素材说明（用户指定每张图用途和场景要求）：\n{{input.material_note}}\n参考图以附件形式按上传顺序提供：{{input.reference_images}}\n\n请根据用户创作引导、当前段内容、素材说明和参考图，自由完成一段有画面感、可执行的创作提示词。你可以自行决定叙述结构、语言（中文、英文或混合）、详略和表达方式，无需组织 H3 固定章节、英文标题或 Shot 标签。\n\n先理解整份剧本与视频要求，再选取适合当前音频段的内容。全片要求跨段保持一致；带时间点或分段标记的要求按当前段的原音频 start、end、index 对应应用。没有时间点时，结合本段转写、情绪和它在全片中的位置提炼本段的表演与镜头，不在每个片段重复整份剧本。用户明确指定的表演、构图、运镜和风格优先于自动分析生成的默认导演建议；未指定的部分再由当前段导演简报补充。素材说明决定参考图的人物、服装、环境和用途。\n\n当前段的 index、音频起止边界、generation_frames、visual_type、audio_role 和 audio_section 是工作流的运行事实，创意围绕当前分段展开。参考图按上传顺序使用，保持已声明人物与环境的连续性。performance 段让人物跟随当前音频自然说话或演唱；atmosphere 段保持闭嘴并按创作方向表演；environment 段呈现指定环境。将当前段落实成一个连续镜头。\n\n系统提交给 H3 前会自动适配六段结构、参考图标记与单镜头协议，工作流合成时恢复原始音频；你只需写当前段的创意内容。\n\n只输出一个 JSON 对象：{\"task\":{\"index\":当前段的 0 起始整数段号,\"prompt\":\"当前段的自由创作提示词\"}}。task 只包含 index 和 prompt，JSON 之外不附加说明。"
+        "promptTemplate": "你是 AIXG 创作助手，负责为 MiniMax H3 数字人长视频的当前音频分段写可执行的镜头提示词。本步骤逐段执行。\n\n当前段结构化分析：\n{{iteration.item}}\n全片分段数量：{{step.analyze_audio.outputs.segment_count}}\n音频模式：{{input.mode}}\n\n用户创作引导（可含完整剧本、视频脚本要求、情绪、镜头、节奏和风格；留空表示没有额外要求）：\n{{input.creative_guidance}}\n\n素材说明（用户指定每张图用途和场景要求）：\n{{input.material_note}}\n参考图以附件形式按上传顺序提供：{{input.reference_images}}\n\n请根据用户创作引导、当前段内容、素材说明和参考图，自由完成一段有画面感、可执行的创作提示词。你可以自行决定叙述结构、语言（中文、英文或混合）、详略和表达方式，无需组织 H3 固定章节、英文标题或 Shot 标签。\n\n先理解整份剧本与视频要求，再选取适合当前音频段的内容。全片要求跨段保持一致；带时间点或分段标记的要求按当前段的原音频 start、end、index 对应应用。没有时间点时，结合本段转写、情绪和它在全片中的位置提炼本段的表演与镜头，不在每个片段重复整份剧本。用户明确指定的表演、构图、运镜和风格优先于自动分析生成的默认导演建议；未指定的部分再由当前段导演简报补充。素材说明决定参考图的人物、服装、环境和用途。\n\n当前段的 index、音频起止边界、generation_frames、visual_type、audio_role 和 audio_section 是工作流的运行事实，创意围绕当前分段展开。参考图按上传顺序使用，保持已声明人物与环境的连续性。performance 段让人物跟随当前音频自然说话或演唱；atmosphere 段保持闭嘴并按创作方向表演；environment 段呈现指定环境。将当前段落实成一个连续镜头。\n\n系统提交给 H3 前会自动适配六段结构、参考图标记与单镜头协议，工作流合成时恢复原始音频；你只需写当前段的创意内容。\n\n只输出一个 JSON 对象：{\"task\":{\"index\":当前段的 0 起始整数段号,\"prompt\":\"当前段的自由创作提示词\"}}。task 只包含 index 和 prompt，JSON 之外不附加说明。"
       },
       {
         "id": "generate_video",
@@ -317,7 +319,7 @@
           "adapter": "h3_long_video",
           "h3LongVideo": {
             "planRef": "step.analyze_audio.outputs.segments_json",
-            "promptRowsRef": "step.hermes_prompts.outputs.task",
+            "promptRowsRef": "step.aixg_prompts.outputs.task",
             "referenceImagesRef": "input.reference_images",
             "materialNoteRef": "input.material_note"
           },

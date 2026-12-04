@@ -5,10 +5,10 @@ import { harness, id } from "../testing/testSupport.js";
 import type { CapabilityRuntime } from "../capabilities/package.js";
 import { createRuntimeMediaValue } from "../runtimeValue.js";
 
-let hermesCalls = 0;
+let llmCalls = 0;
 let thirdPartyCalls = 0;
 const runtime: CapabilityRuntime = {
-  async hermes() { hermesCalls += 1; return { result: "清新自然的日系生活风格" }; },
+  async llm() { llmCalls += 1; return { result: "清新自然的日系生活风格" }; },
   async comfyui() { throw new Error("生图步骤不应在本验证中执行"); },
   async condition() { throw new Error("旧条件步骤不应在本验证中执行"); },
   // 第三方接口用可控替身计数：开始条件不满足时不得发出任何请求，也不产生第三方费用。
@@ -21,7 +21,7 @@ const gateRule = { id: "r1", leftRef: "input.reference", operator: "is_not_empty
 const styleWorkflow = (startCondition: unknown) => ({
   sceneId: "test", name: "开始条件验证", inputs: [{ key: "reference", type: "image_list" }, { key: "flag", type: "boolean" }],
   steps: [
-    { id: "analyzer", name: "推理风格", kind: "hermes", hermesProfile: "writer", promptTemplate: "分析风格", inputs: [{ key: "images", sourceRef: "input.reference" }], outputs: [{ key: "result", type: "text" }], ...(startCondition ? { startCondition } : {}) },
+    { id: "analyzer", name: "推理风格", kind: "capability", capabilityId: "core.llm", capabilityVersion: "1", promptTemplate: "分析风格", inputs: [{ key: "images", sourceRef: "input.reference" }], outputs: [{ key: "result", type: "text" }], ...(startCondition ? { startCondition } : {}) },
     { id: "style", name: "风格结果", kind: "capability", capabilityId: "core.code", capabilityVersion: "1", capabilityConfig: { code: "return { value: inputs.analyzed ?? inputs.fallback };", timeoutMs: 5000 }, inputs: [{ key: "analyzed", sourceRef: "step.analyzer.outputs.result" }, { key: "fallback", valueSource: "literal", literalType: "text", literalValue: fallback }], outputs: [{ key: "value", type: "text" }] },
   ],
   outputs: [{ key: "style", type: "text", sourceRef: "step.style.outputs.value" }],
@@ -30,19 +30,19 @@ const styleWorkflow = (startCondition: unknown) => ({
 test("开始条件：满足时执行，不满足时整步跳过且输出按 null 参与下游", async (t) => {
   const { service, settings } = await harness(t, { executors: registry });
   await service.start();
-  hermesCalls = 0;
+  llmCalls = 0;
   const runA = await service.submit({ runId: id("start-condition-run"), inputValues: { reference, flag: true }, workflow: styleWorkflow({ match: "all", rules: [gateRule] }) });
   const resultA = await service.wait(settings.projectDirectory, runA.runId);
   assert.equal(resultA.status, "completed", resultA.error);
-  assert.equal(hermesCalls, 1);
+  assert.equal(llmCalls, 1);
   assert.equal(resultA.outputs[0]?.value, "清新自然的日系生活风格");
   assert.deepEqual(resultA.steps.map((step) => step.status), ["completed", "completed"]);
 
-  hermesCalls = 0;
+  llmCalls = 0;
   const runB = await service.submit({ runId: id("start-condition-skip"), inputValues: { reference: [], flag: false }, workflow: styleWorkflow({ match: "all", rules: [gateRule] }) });
   const resultB = await service.wait(settings.projectDirectory, runB.runId);
   assert.equal(resultB.status, "completed", resultB.error);
-  assert.equal(hermesCalls, 0, "开始条件不满足时不得调用模型");
+  assert.equal(llmCalls, 0, "开始条件不满足时不得调用模型");
   assert.equal(resultB.outputs[0]?.value, fallback);
   assert.equal(resultB.steps[0].status, "skipped");
   assert.equal(resultB.steps[0].message, "开始条件未满足");

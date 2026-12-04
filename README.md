@@ -34,9 +34,6 @@ Vite 默认使用 `5174`，开发 API 默认使用 `8798`，前端会把 `/api` 
    API_HOST=127.0.0.1
    API_PORT=8799
    APP_DATA_DIR=F:/zane-studio-data/production
-   HERMES_HOME=C:/Users/Windows11/.hermes
-   HERMES_API_BASE_URL=
-   HERMES_API_KEY=
    FFMPEG_BIN=ffmpeg.exe
    FFPROBE_BIN=ffprobe.exe
    COMFYUI_BASE_URL=http://127.0.0.1:8188
@@ -53,25 +50,15 @@ Vite 默认使用 `5174`，开发 API 默认使用 `8798`，前端会把 `/api` 
    npm run start
    ```
 
-   推荐用 `npm run update:prod`（`start:prod` 为同一入口）提交独立后台安全升级：先在隔离快照构建并完整验收，再自动等待空闲、备份 SQLite/配置、正常切换与健康检查。请求会输出固定 operationId，可用 `npm run update:prod:status` 对账；忙碌/待审核只等待，不自动审批或续跑。详细流程与回退边界见 `docs/production-updates.md`。新后台就绪后，已接入常驻外壳的本项目 MCP 自动替换适配子进程并刷新目录，不重启 Hermes Gateway 或 ComfyUI。首次旧后台需先正常 Ctrl+C、旧 MCP 需在空闲客户端重载一次；更换凭证仍需客户端重载。完整行为与限制见 `docs/mcp-runtime.md`。启动后打开 `http://127.0.0.1:8799`（如果修改了端口则使用对应端口）。`npm run start` 会提供 `dist/` 下的前端文件和 `/api` 接口，不需要再启动 `npm run dev` 或 `vite preview`。
+   推荐用 `npm run update:prod`（`start:prod` 为同一入口）提交独立后台安全升级：先在隔离快照构建并完整验收，再自动等待空闲、备份 SQLite/配置、正常切换与健康检查。请求会输出固定 operationId，可用 `npm run update:prod:status` 对账；忙碌/待审核只等待，不自动审批或续跑。详细流程与回退边界见 `docs/production-updates.md`。新后台就绪后，常驻 MCP 外壳会自动替换适配子进程并刷新目录；外部服务与 ComfyUI 不在本项目升级范围内。完整行为与限制见 `docs/mcp-runtime.md`。启动后打开 `http://127.0.0.1:8799`（如果修改了端口则使用对应端口）。`npm run start` 会提供 `dist/` 下的前端文件和 `/api` 接口，不需要再启动 `npm run dev` 或 `vite preview`。
 
 正式环境的连接设置保存在 `APP_DATA_DIR/connections.json`，工作区、运行索引和事件以同一目录的 `zane.db` 为权威存储，`workspace.json` 保留为兼容导出镜像。开发环境默认使用 `.local/`。发布新版本时执行 `npm run update:prod`，按上述先验收、等待空闲、备份、正常切换和 MCP 同步流程后台完成；前端只提示保存后刷新，不强制刷新。
 
-## Hermes API Server
+## 大模型与外部服务
 
-Hermes 步骤通过 Hermes API Server 的 OpenAI 兼容接口执行。请在 Hermes Home 的 `.env` 中启用 API Server 并设置 `API_SERVER_KEY`，然后重启 Gateway：
+`core.llm` 步骤始终通过“集成连接 → 直连模型提供商”注册表调用提供商。每个步骤选择注册表中的 `providerId`（省略时使用保留的默认提供商）和可选 `model`；提供商记录保存协议、地址、凭证和模型目录，配置与查询模型不会调用模型，只有执行固定发布版本时才发出请求。直连提供商支持 OpenAI Chat 和 Anthropic 兼容协议，凭证只由服务端读取，不进入场景发布快照、运行归档或日志。
 
-```dotenv
-API_SERVER_ENABLED=true
-API_SERVER_KEY=替换为本机专用密钥
-API_SERVER_PORT=8642
-```
-
-多 Profile Gateway 还需要在每个被调用 Profile 的 `profiles/<profile>/.env` 中设置该 Profile 自己的 `API_SERVER_KEY`。应用会自动读取密钥和端口；`HERMES_API_BASE_URL` 可覆盖自动推导的本机地址。只有在远程 API Server 或所有 Profile 共用同一个密钥时，才在应用 `.env` 中设置 `HERMES_API_KEY`。
-
-Hermes 请求遇到 socket 重置、Gateway 重载或 `502/503/504` 时会自动重试，不会第一次失败就结束。默认在首次请求之外重试 6 次，并使用 250ms 起、最多 4s 的指数退避；可通过 `HERMES_RETRY_ATTEMPTS`、`HERMES_RETRY_INITIAL_DELAY_MS` 和 `HERMES_RETRY_MAX_DELAY_MS` 调整。长时间 Agent 任务使用 Hermes `/v1/runs` 异步接口和幂等键，重试不会重复启动同一个任务。
-
-图片以 `data:image/...` 多模态内容发送。Hermes API 不接收视频，视频输入会由 `ffprobe` 读取时长，再用 `ffmpeg` 抽取最多 6 张代表帧；可通过 `FFMPEG_BIN` 和 `FFPROBE_BIN` 指定可执行文件路径。
+`core.llm` 可接收图片和视频输入。视频先由 `ffprobe` 读取时长，再用 `ffmpeg` 抽取最多 6 张代表帧；可通过 `FFMPEG_BIN` 和 `FFPROBE_BIN` 指定可执行文件路径。ComfyUI 继续通过连接设置中的地址执行工作流。
 
 ## 项目目录与运行归档
 
@@ -89,7 +76,7 @@ Hermes 请求遇到 socket 重置、Gateway 重载或 `502/503/504` 时会自动
 
 也可以通过 `ZANE_PROJECT_DIR` 设置默认项目目录。应用内“运行记录”页可查看输入、状态和结果，并复制单次运行目录路径。运行元数据与事件存入 SQLite，输入/输出文件继续归档到项目目录，不依赖浏览器草稿存储。
 
-应用内“集成连接”页的“单步运行超时”控制每个 ComfyUI 或 Hermes 步骤的最长执行时间，默认 10 分钟，可设置为 1–1440 分钟。也可以通过 `ZANE_WORKFLOW_TIMEOUT_MINUTES` 设置默认值；连接页保存的值优先。
+应用内“集成连接”页的“单步运行超时”控制每个 `core.llm` 或 ComfyUI 步骤的最长执行时间，默认 10 分钟，可设置为 1–1440 分钟。也可以通过 `ZANE_WORKFLOW_TIMEOUT_MINUTES` 设置默认值；连接页保存的值优先。
 
 ## 更新正式环境而不覆盖配置
 
@@ -98,7 +85,7 @@ Hermes 请求遇到 socket 重置、Gateway 重载或 `502/503/504` 时会自动
 发布更新时按下面的顺序操作：
 
 1. 保留 `.env.production` 和 `APP_DATA_DIR`，不要把它们替换成开发环境配置。
-2. 重新核验正式服务的进程身份和数据目录，确认没有 queued/running/waiting/preparing 等未处理任务；备份现有数据库（含 WAL/SHM）、连接配置与项目归档，再通过原服务管理方式正常停止。不要重复使用旧 PID，不连带重启 Hermes Gateway 或 ComfyUI。
+2. 重新核验正式服务的进程身份和数据目录，确认没有 queued/running/waiting/preparing 等未处理任务；备份现有数据库（含 WAL/SHM）、连接配置与项目归档，再通过原服务管理方式正常停止。不要重复使用旧 PID；外部服务与 ComfyUI 不随工作台升级重启。
 3. 更新代码并执行 `npm run build`。
 4. 重新执行 `npm run start`，仍然使用原来的正式地址和端口。
 
@@ -108,23 +95,22 @@ Hermes 请求遇到 socket 重置、Gateway 重载或 `502/503/504` 时会自动
 
 场景和流程编辑会自动保存为暂存内容，创作页与运行流程始终使用最近一次发布的版本。完成编辑后，在“流程配置”页发布即可让暂存内容生效；“版本管理”可将历史发布版本一键应用到暂存内容，之后仍需再次发布才会生效。版本标识是场景内容快照 MD5 的前 8 位；每个场景最多保留最近 10 个发布版本。场景导出包含当前暂存内容；导入后作为未发布的新场景，需要检查并发布后才能使用。
 
-`.env.example` 列出了常用配置项。`API_HOST`、`API_PORT`、`APP_DATA_DIR`、`DIST_DIR`、`HERMES_HOME`、`HERMES_API_BASE_URL`、`HERMES_API_KEY`、`HERMES_RETRY_ATTEMPTS`、`HERMES_RETRY_INITIAL_DELAY_MS`、`HERMES_RETRY_MAX_DELAY_MS`、`FFMPEG_BIN`、`FFPROBE_BIN`、`COMFYUI_BASE_URL`、`ZANE_PROJECT_DIR`、`ZANE_WORKFLOW_TIMEOUT_MINUTES`、`ZANE_COMFYUI_MAX_CONCURRENCY`、`ZANE_LOG_LEVEL`、`ZANE_UPLOAD_MAX_PER_WINDOW`、`ZANE_UPLOAD_MAX_BYTES_PER_WINDOW` 用于 API；`VITE_API_PROXY_TARGET` 只用于开发环境代理。
+`.env.example` 列出了常用配置项。`API_HOST`、`API_PORT`、`APP_DATA_DIR`、`DIST_DIR`、`FFMPEG_BIN`、`FFPROBE_BIN`、`COMFYUI_BASE_URL`、`ZANE_PROJECT_DIR`、`ZANE_WORKFLOW_TIMEOUT_MINUTES`、`ZANE_COMFYUI_MAX_CONCURRENCY`、`ZANE_LOG_LEVEL`、`ZANE_UPLOAD_MAX_PER_WINDOW`、`ZANE_UPLOAD_MAX_BYTES_PER_WINDOW` 用于 API；直连提供商的配置通过“集成连接”页写入服务端权威存储；`VITE_API_PROXY_TARGET` 只用于开发环境代理。
 
 ## 当前能力
 
 - `流程配置` 使用表单编辑场景输入、按顺序执行的步骤、每步输入/输出和场景最终输出，不提供图形画布。
 - 工作台支持将单个场景导出为 JSON，也可以从 JSON 导入场景和对应流程配置。
-- 步骤输入和 ComfyUI 输入绑定可引用场景字段、前序步骤输出，也可以配置带类型的固定值；最终输出可引用场景字段或任意步骤输出。Hermes 提示词可插入这些引用。
+- 步骤输入和 ComfyUI 输入绑定可引用场景字段、前序步骤输出，也可以配置带类型的固定值；最终输出可引用场景字段或任意步骤输出。`core.llm` 的提示词模板可插入这些引用。
 - 场景输入表单随流程定义生成；流程与草稿由共享工作区保存，浏览器仅保留未确认写入的防丢 outbox，重载仍显示服务端场景、不自动应用或恢复旧编辑；运行元数据存入 SQLite，文件归档到项目目录。
-- 集成页可启用多个 Hermes Profile，并通过 API Server 的 `/v1/models` 检查认证和连通性；ComfyUI 使用 `/system_stats` 检查。
+- 集成页可配置多个直连模型提供商，按 `providerId` 管理协议、地址、凭证和模型目录；ComfyUI 使用 `/system_stats` 检查连接。
 - 后台 Worker 默认允许 2 个流程并发，可通过 `ZANE_MAX_ACTIVE_RUNS` 调整；步骤启用 `for_each` 后可配置 `execution.maxConcurrency`（1–32），ComfyUI 同一上游地址按已请求的最大并行数限流，不同地址互不阻塞。同一地址还有全局并发预算 `ZANE_COMFYUI_MAX_CONCURRENCY`（1–32，默认 2）：所有任务对同一 ComfyUI 的同时请求数不超过该预算，防止多任务同时压垮单 GPU。
-- 运行中的流程可以点击“取消运行”。服务端会中止 Hermes API 请求，ComfyUI 会调用 `/interrupt`；关闭页面不会取消后台任务。“继续编辑”会恢复草稿输入和上次运行结果。
+- 运行中的流程可以点击“取消运行”。服务端会中止当前步骤请求，ComfyUI 会调用 `/interrupt`；关闭页面不会取消后台任务。“继续编辑”会恢复草稿输入和上次运行结果。
 - 失败记录可以在“运行记录”页点击“从失败步骤继续”；取消记录或服务重启后标记为“待恢复”的记录可以点击“从断点继续”。操作会按原记录的工作流快照创建新运行，复用已完成或已跳过步骤及已完成的逐项结果，只重试未完成的逐项并继续后续步骤；原记录和输入文件会保留。服务中断时正在执行的步骤或逐项可能被外部服务实际完成但尚未保存，续跑时可能重复执行。
-- Hermes Profile 从 `HERMES_HOME` 下的 `config.yaml` 和 `profiles/*/config.yaml` 发现。Hermes 连接状态按 Profile 检查 API Server 和 API 密钥。
 - ComfyUI 工作流支持直接选择画布（UI）格式；后台在读取和运行时会实时转换为 `/prompt` 所需的 API 图，不需要用户手动导出 API JSON。
 - 连接设置写入 `.local/connections.json`，该目录已加入 `.gitignore`。
 
-目前流程定义和输入/输出引用已可编辑、保存；任务执行引擎会按步骤调用 Hermes API Server 和 ComfyUI。集成页显示的 Hermes 状态表示所选 Profile 的 API Server 可用；ComfyUI 画布工作流会在后台转换后提交。
+目前流程定义和输入/输出引用已可编辑、保存；任务执行引擎会按步骤调用直连模型提供商、ComfyUI 或 Tela 能力。工作台同时通过 MCP 提供同一业务操作面；ComfyUI 画布工作流会在后台转换后提交。
 
 ## 能力包与结果修订
 
@@ -159,7 +145,7 @@ Git Bash 等价写法：`TEMP=F:/code/zane-drama/.tmp-build TMP="$TEMP" npm run 
 npm run check       # 类型检查、文档漂移、自动发现测试、构建与隔离冒烟验证
 ```
 
-运行测试不会调用真实 Hermes/ComfyUI 生成服务。后续资产去重、工作流编译与进一步连接器拆分尚未包含在本轮改造中。
+运行测试不会调用真实模型或 ComfyUI 生成服务。后续资产去重、工作流编译与进一步连接器拆分尚未包含在本轮改造中。
 
 ## 电商套图（独立场景）
 
@@ -189,8 +175,7 @@ AI文生视频、AI参考生视频、文生无设计版使用 `Zane/video_双采
 - [AI 工具目录](docs/ai-tools.md)：当前工具与参数 schema 同源，含管理员和当前用户操作。
 - [OpenAPI 3.1 契约](docs/ai-openapi.json)：机器可读的 AI 操作面、媒体与高级 HTTP 提交入口。
 - [接管验收与启用](docs/ai-handover.md)：上线前检查、部署边界与当前限制。
-- [Hermes comfyui-dev 接入](docs/hermes-workbench.md)：profile 配置、操作技能、角色隔离、安装与真实 Hermes 只读验收。
-- 客户端配置示例：[通用 stdio JSON](examples/mcp/stdio.json)、[Codex TOML](examples/mcp/codex.toml)、[Hermes YAML](examples/mcp/hermes.yaml)。
+- 客户端配置示例：[通用 stdio JSON](examples/mcp/stdio.json)、[Codex TOML](examples/mcp/codex.toml)。
 
 ~~~powershell
 npm ci
@@ -208,7 +193,7 @@ MCP 客户端直接运行 node dist-server/mcp/index.js；它只访问 ZANE_BASE
 AI 提交必须先保存 UUID runId 与 versionId；响应丢失只查询原 ID，不自动重新POST或换 ID。wait_run 最长30秒，停止等待不取消运行。
 
 文档同步：npm run docs:ai；漂移检查：npm run docs:ai:check。隔离协议/编译产物验收：npm run test:ai:smoke（需要先构建后台）。以上已接入 npm run check。
-2026-10-02：基础能力契约扩展到1.1.0、41个业务工具；新增场景草稿/发布闭环、共享选项、输入schema/示例和轻量结果。261项全量测试及16项Python接入回归通过，真实Node stdio和Hermes隔离验收通过，comfyui-dev操作技能升级到1.2.0。正式8799已上线并通过Node/Hermes只读验收，数据保留状态见 [基础能力升级记录](docs/archive/backend-foundation-2026-10-02.md)；前一轮1.0.0记录保留于 [后台升级记录](docs/archive/backend-upgrade-2026-10-02.md)。未调用真实生成，旧Hermes会话需要时在空闲状态重载MCP并新建会话。
+2026-10-02：基础能力契约扩展到1.1.0、41个业务工具；新增场景草稿/发布闭环、共享选项、输入schema/示例和轻量结果。261项全量测试及16项Python接入回归通过，真实Node stdio隔离验收通过。正式8799已上线，数据保留状态见 [基础能力升级记录](docs/archive/backend-foundation-2026-10-02.md)；前一轮1.0.0记录保留于 [后台升级记录](docs/archive/backend-upgrade-2026-10-02.md)。未调用真实生成。
 
 ## 管理员后台与用户使用页（契约1.4.0）
 
@@ -220,9 +205,9 @@ AI 提交必须先保存 UUID runId 与 versionId；响应丢失只查询原 ID�
 - 系统反馈（契约1.5.8）：普通用户移除直接向 Agent 提交退回意见的入口，HTTP/MCP 同样拒绝 feedback 字段；保留确认和无意见退回。用户在“系统反馈”提交问题/建议并查看本人处理进度，管理员在后台“系统反馈”读取完整内容、回复及更新待处理/处理中/已解决/不采纳状态。已结束反馈须显式重新处理。反馈使用现有 SQLite 权威服务，不自动注入 Agent、evolution 或工作流，也不触发生成；提交先保存 feedbackId，处理带 revision，未知回执读取原ID对账，不自动重放。
 - 媒体：本人上传时先保存 assetId，使用 assetId + assetVersion 固定引用；不接受服务器本地路径。媒体与HEAD/Range也检查归属。
 - 历史：旧场景/任务/素材原地保留；没有可靠归属的历史资源仅管理员可见，不自动发给新用户。旧浏览器无归属 outbox 保留，管理页可下载备份但不会自动恢复。
-- AI：token 由管理员在管理后台“用户管理 → 本人 AI 凭证”创建（用户端已不再提供 AI 接入入口；HTTP/MCP 仍保留 list_own_tokens / create_own_token / revoke_own_token）。明文仅显示一次，90天有效，stdio/HTTP配置 ZANE_API_TOKEN。comfyui-dev 若需管理业务，使用管理员本人的 token；profile 名称不能提权。示例配置不包含真实凭证，不提交密钥到仓库。旧后台1.3.0与新MCP1.4.0不兼容，先安排工作台正式升级再启用。
+- AI：token 由管理员在管理后台“用户管理 → 本人 AI 凭证”创建（用户端已不再提供 AI 接入入口；HTTP/MCP 仍保留 list_own_tokens / create_own_token / revoke_own_token）。明文仅显示一次，90天有效，stdio/HTTP配置 ZANE_API_TOKEN。权限由服务端身份和实时授权决定。示例配置不包含真实凭证，不提交密钥到仓库。
 
-本次代码不等于正式服务已切换，正式账户和 Hermes token 仍需在正常升级后显式配置。完整实现范围、启用和限制见 [管理员/用户设计与实施](docs/admin-user-design.md)。临时验收避免影响当前网页：
+本次代码不等于正式服务已切换，正式账户、直连提供商和客户端凭证仍需在正常升级后显式配置。完整实现范围、启用和限制见 [管理员/用户设计与实施](docs/admin-user-design.md)。临时验收避免影响当前网页：
 
 ~~~powershell
 $env:DIST_DIR = "F:/code/zane-drama/.local/user-access-web"

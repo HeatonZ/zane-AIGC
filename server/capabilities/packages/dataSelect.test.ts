@@ -8,7 +8,7 @@ import { createRuntimeMediaValue, isRuntimeMediaValue } from "../../runtimeValue
 import { harness, id } from "../../testing/testSupport.js";
 
 const runtime: CapabilityRuntime = {
-  async hermes() { throw new Error("不应调用 Hermes"); },
+  async llm() { throw new Error("不应调用大模型"); },
   async comfyui() { throw new Error("不应调用 ComfyUI"); },
   async condition() { throw new Error("不应调用条件适配器"); },
 };

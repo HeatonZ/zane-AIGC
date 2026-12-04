@@ -288,14 +288,16 @@ export class SceneDraftService {
   }
   async delete(sceneId: string, revision: string) {
     const result = await this.workspace.mutateScoped(current => {
-      assertRevision("/scenes/" + sceneId + "/draft", revision, sceneDraftFromWorkspace(current, sceneId).revision);
+      const currentScene = sceneDraftFromWorkspace(current, sceneId);
+      assertRevision("/scenes/" + sceneId + "/draft", revision, currentScene.revision);
+      const removedVersionIds = currentScene.versions.map(version => version.versionId);
       current.scenes = records(current.scenes).filter(scene => scene.id !== sceneId);
       current.workflows = Object.fromEntries(Object.entries(asRecord(current.workflows) ?? {}).filter(([id]) => id !== sceneId));
       current.sceneVersions = Object.fromEntries(Object.entries(asRecord(current.sceneVersions) ?? {}).filter(([id]) => id !== sceneId));
       current.drafts = records(current.drafts).filter(draft => draft.sceneId !== sceneId);
-      return { workspace: current, result: { sceneId, deleted: true } };
+      return { workspace: current, result: { sceneId, deleted: true, deletedVersionIds: removedVersionIds, preservedRuns: true, preservedAssets: true, nextAction: "list_scenes" } };
     });
-    return { ...result.result, workspaceRevision: result.workspace.revision, preservedRuns: true, preservedAssets: true };
+    return { ...result.result, workspaceRevision: result.workspace.revision };
   }
   async listPresets(q = "", limit = 20, cursor?: string) {
     let after = "";

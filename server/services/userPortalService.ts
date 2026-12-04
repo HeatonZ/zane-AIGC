@@ -13,11 +13,12 @@ import { businessRun, businessRunInputs, BUSINESS_EVENT_TYPES, scrubBusinessValu
 import type { RunInputQuery } from "../ai/accessSchemas.js";
 import type { CreditLedgerQuery } from "../domain/creditContracts.js";
 import { isRunId } from "../artifacts/runArtifacts.js";
+import type { RunQualityService } from "./runQualityService.js";
 
 interface UserDraft { id: string; revision: number; userId: string; sceneId: string; versionId: string; title: string; runTitle?: string; inputValues: Record<string, JsonValue>; updatedAt: string; isFavorite?: boolean }
 export const userRun = businessRun;
 export class UserPortalService {
-  constructor(readonly access: AccessService, readonly scenes: AiSceneService, readonly runs: RunService, readonly credits?: import("./creditService.js").CreditService) {}
+  constructor(readonly access: AccessService, readonly scenes: AiSceneService, readonly runs: RunService, readonly credits?: import("./creditService.js").CreditService, private readonly quality?: RunQualityService) {}
   private async project() { return (await this.scenes.loadSettings()).projectDirectory; }
   async list(identity: Identity, query: { limit?: number; cursor?: string }) {
     const snapshot = await this.scenes.workspace.get(); const current = this.access.refresh(identity);
@@ -114,12 +115,14 @@ export class UserPortalService {
     if (run.ownerUserId !== identity.id) throw new HttpError(404, "任务不存在", "OBJECT_NOT_FOUND");
     return run;
   }
-  private viewRun(project: string, run: RunRecord) {
-    return userRun(run, this.access.store.firstEventAt(project, run.runId, "run.started"));
+  private viewRun(project: string, run: RunRecord, withQuality = false) {
+    // 只有本人详情读取质检投影；列表不为每条运行额外扫描 critique，避免 N+1。
+    // quality 依赖可选：未注入时回执仍返回 unverified/not_applicable，不抛错。
+    return userRun(run, this.access.store.firstEventAt(project, run.runId, "run.started"), withQuality ? this.quality?.qualityFor(project, run) : undefined);
   }
   async getRun(identity: Identity, runId: string) {
     const run = await this.ownRun(identity, runId);
-    return this.viewRun(await this.project(), run);
+    return this.viewRun(await this.project(), run, true);
   }
   async inputs(identity: Identity, runId: string, query: RunInputQuery) {
     return businessRunInputs(await this.ownRun(identity, runId), query);

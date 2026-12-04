@@ -299,8 +299,8 @@ export function migrateLongTextToDirectorConsole(workflow: RunWorkflowDefinition
   for (const id of KEPT_STEP_IDS) {
     const step = next.steps.find(candidate => candidate.id === id)!;
     assert.ok(step, `缺少步骤 ${id}`);
-    assert.equal(step.kind, "hermes", `步骤 ${id} 类型已变化`);
-    assert.equal(step.capabilityId, "core.hermes", `步骤 ${id} 能力已变化`);
+    assert.equal(step.kind, "capability", `步骤 ${id} 类型已变化`);
+    assert.equal(step.capabilityId, "core.llm", `步骤 ${id} 能力已变化`);
   }
   next.steps = [
     ...next.steps.filter(step => KEPT_STEP_IDS.includes(step.id)),

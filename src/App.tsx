@@ -27,6 +27,7 @@ const History = lazy(() => import("./features/History"));
 const WorkflowRuns = lazy(() => import("./features/WorkflowRuns"));
 const Library = lazy(() => import("./features/Library"));
 const PackageManagement = lazy(() => import("./features/PackageManagement"));
+const AdminSceneReview = lazy(() => import("./features/AdminSceneReview"));
 const UserManagement = lazy(() => import("./features/UserManagement"));
 const CreditManagement = lazy(() => import("./features/CreditManagement"));
 const SystemFeedback = lazy(() => import("./features/SystemFeedback"));
@@ -48,6 +49,7 @@ const navLabels: Record<PageId, string> = {
   runs: "运行记录",
   assets: "素材库",
   packages: "场景包",
+  sceneReview: "场景包审核台",
   connections: "集成连接",
   studio: "创作场景",
   flows: "流程配置",
@@ -56,7 +58,6 @@ const navLabels: Record<PageId, string> = {
 
 
 const initialConnectors: ConnectorState[] = [
-  { id: "hermes", name: "Hermes Agent", status: "not_configured", message: "等待检查" },
   { id: "comfyui", name: "ComfyUI", status: "not_configured", message: "等待检查" },
 ];
 
@@ -301,15 +302,14 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
     }
   }
 
-  const refreshConnections = useCallback(async (enabledHermesProfiles?: string[]) => {
+  const refreshConnections = useCallback(async () => {
     setRefreshing(true);
     try {
-      const states = await checkConnections(enabledHermesProfiles);
+      const states = await checkConnections();
       setConnectors(states);
       return states;
     } catch (error) {
       setConnectors([
-        { id: "hermes", name: "Hermes Agent", status: "disconnected", message: "本地 API 暂不可用" },
         { id: "comfyui", name: "ComfyUI", status: "disconnected", message: "本地 API 暂不可用" },
       ]);
       throw error;
@@ -693,6 +693,7 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
             {page === "history" && <History drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onSetFavorite={changeDraftFavorite} favoriteBusy={draftFavoriteBusy} favoriteUnknown={draftFavoriteUnknown} onReconcileFavorites={reconcileDraftFavorites} />}
             {page === "runs" && <WorkflowRuns scenes={scenes} onNavigate={setPage} initialSceneFilter={runsSceneFilter} onSceneFilterChange={setRunsSceneFilter} selectedRunId={selectedRunId} onSelectRun={selectRun} onCancelRun={cancelWorkflowRun} onResumeRun={resumeWorkflowRun} onRerunRun={rerunWorkflowRun} activeRunId={selectedRunId !== null && activeRunIds.includes(selectedRunId) ? selectedRunId : null} submissionPending={selectedRunId !== null && pendingSubmissionIds.includes(selectedRunId)} runStartError={selectedRunId ? runStartErrors[selectedRunId] : undefined} />}
             {page === "packages" && <PackageManagement scenes={scenes} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} />}
+            {page === "sceneReview" && <AdminSceneReview onBack={() => setPage("home")} onLogout={onLogout} />}
             {page === "assets" && <Library drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onOpenRun={runId => { selectRun(runId); setPage("runs"); }} />}
             {page === "users" && <UserManagement />}
             {page === "credits" && <CreditManagement />}

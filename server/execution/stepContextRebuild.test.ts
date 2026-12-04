@@ -26,8 +26,8 @@ const workflow: RunWorkflowDefinition = {
     { key: "refs", type: "image_list", required: false },
   ], outputs: [],
   steps: [
-    { id: "writer", name: "编剧", kind: "hermes", hermesProfile: "default", inputs: [{ key: "brief", sourceRef: "input.brief" }], outputs: [{ key: "storyboard", type: "json" }] },
-    { id: "render", name: "生成", kind: "hermes", hermesProfile: "default", hermesProvider: "custom:chat", hermesModel: "gpt-x", inputs: [{ key: "storyboard", sourceRef: "step.writer.outputs.storyboard" }, { key: "refs", sourceRef: "input.refs" }], outputs: [{ key: "image", type: "image_list" }] },
+    { id: "writer", name: "编剧", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "brief", sourceRef: "input.brief" }], outputs: [{ key: "storyboard", type: "json" }] },
+    { id: "render", name: "生成", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "storyboard", sourceRef: "step.writer.outputs.storyboard" }, { key: "refs", sourceRef: "input.refs" }], outputs: [{ key: "image", type: "image_list" }] },
   ],
 };
 
@@ -58,7 +58,7 @@ test("重建执行期上下文：媒体输入包回 runtime 形态、上游步�
 test("重建逐项上下文：来源项与 iteration.item 按执行期同一规则注入", () => {
   const iterative: RunWorkflowDefinition = {
     sceneId: "test-scene", name: "逐项", inputs: [{ key: "items", type: "json", required: true }], outputs: [],
-    steps: [{ id: "shot", name: "逐镜", kind: "hermes", hermesProfile: "default", inputs: [{ key: "item", sourceRef: "iteration.item" }], outputs: [{ key: "text", type: "text" }], execution: { mode: "for_each", sourceRef: "input.items" } }],
+    steps: [{ id: "shot", name: "逐镜", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "item", sourceRef: "iteration.item" }], outputs: [{ key: "text", type: "text" }], execution: { mode: "for_each", sourceRef: "input.items" } }],
   };
   const source = run(iterative, [
     { stepId: "shot", name: "逐镜", status: "completed_with_errors", outputs: { text: ["甲", null] }, items: [

@@ -85,7 +85,7 @@ export function readTalkingPlan(value: unknown): { projectId: string; revision: 
 /** 提示词表：长度必须等于段数，元素只允许 {index,prompt}，正文交给插件补 FL2VA 外壳。 */
 export function talkingPromptRows(value: unknown, count: number): Map<number, string> {
   if (!Array.isArray(value) || value.length !== count) {
-    throw new Error('Hermes 提示词数量必须与口播分段数量一致');
+    throw new Error('模型 提示词数量必须与口播分段数量一致');
   }
   const result = new Map<number, string>();
   for (const entry of value) {
@@ -93,10 +93,10 @@ export function talkingPromptRows(value: unknown, count: number): Map<number, st
     const index = row?.index;
     const prompt = row?.prompt;
     if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count || result.has(index)) {
-      throw new Error('Hermes 提示词段号缺失、重复或越界');
+      throw new Error('模型 提示词段号缺失、重复或越界');
     }
     if (Object.keys(row!).some((key) => key !== 'index' && key !== 'prompt')) {
-      throw new Error('Hermes 每段只能返回 index 和 prompt，音频时间与帧数由系统保留');
+      throw new Error('模型 每段只能返回 index 和 prompt，音频时间与帧数由系统保留');
     }
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > PROMPT_LIMIT) {
       throw new Error('第 ' + (index + 1) + ' 段提示词为空或超过 ' + PROMPT_LIMIT + ' 字');

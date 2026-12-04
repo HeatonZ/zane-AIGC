@@ -1,6 +1,4 @@
 import { carryValue } from "../domain/iterationCarry.js";
-import { hermesModelSelectionError } from "../domain/hermesModelSelection.js";
-import { validateStepFeedback } from "../domain/stepFeedback.js";
 import { isDeepStrictEqual } from "node:util";
 import { HttpError } from "../errors.js";
 import { isActiveRunStatus } from "../domain/types.js";
@@ -67,7 +65,7 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
   if (isActiveRunStatus(source.status)) throw new HttpError(409, "运行中不能修改结果，请等待结束或取消后再操作", "RUN_STILL_ACTIVE");
   if (source.workflow.execution?.mode === "for_each") throw new HttpError(409, "旧式整流程逐项记录暂不支持局部重做，请先迁移为步骤级逐项执行");
   const request = asRecord(body); if (!request) invalid("局部重做请求格式无效");
-  const allowed = new Set(["inputOverrides", "stepOverrides", "outputOverrides", "rerunSteps", "feedback"]);
+  const allowed = new Set(["inputOverrides", "stepOverrides", "outputOverrides", "rerunSteps"]);
   if (Object.keys(request).some((key) => !allowed.has(key))) invalid("局部重做请求包含不支持的字段");
   const workflow = structuredClone(source.workflow);
   const inputValues = structuredClone(source.inputValues);
@@ -96,26 +94,14 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
       if (!isDeepStrictEqual(inputValues[key], value)) { changedInputKeys.push(key); inputValues[key] = structuredClone(value) as JsonValue; }
     }
   }
-  const feedback = array(request.feedback, "步骤反馈").map(raw => validateStepFeedback(source, raw));
-  const feedbackScopes = new Map<string, Set<number | "all">>();
-  for (const entry of feedback) {
-    const scopes = feedbackScopes.get(entry.stepId) ?? new Set<number | "all">();
-    const scope = entry.itemIndex ?? "all";
-    if (scopes.has(scope) || (scopes.size > 0 && (scope === "all" || scopes.has("all")))) invalid("同一步骤不能提交重复或重叠范围的反馈");
-    scopes.add(scope); feedbackScopes.set(entry.stepId, scopes);
-    if (entry.itemIndex === undefined) full.set(entry.stepId, "根据用户反馈修订结果");
-    else select(entry.stepId, entry.itemIndex);
-  }
   const editKeys = new Set<string>();
   for (const raw of array(request.stepOverrides, "步骤配置修改")) {
     const step = checkStep(raw.stepId);
     const key = step.id + ":" + (raw.itemIndex ?? "all"); if (editKeys.has(key)) invalid("同一步骤配置被重复修改"); editKeys.add(key);
-    const fields = new Set(["stepId", "itemIndex", "promptTemplate", "hermesProfile", "hermesProvider", "hermesModel", "capabilityConfig", "inputs", "comfyui"]);
+    const fields = new Set(["stepId", "itemIndex", "promptTemplate", "capabilityConfig", "inputs", "comfyui"]);
     if (Object.keys(raw).some((field) => !fields.has(field))) invalid("只允许修改步骤参数，不能修改步骤 ID、执行方式或输出契约");
     if (Object.keys(raw).every((field) => field === "stepId" || field === "itemIndex")) invalid("步骤修改没有参数");
-    for (const field of ["promptTemplate", "hermesProfile", "hermesProvider", "hermesModel"]) if (raw[field] !== undefined && typeof raw[field] !== "string") invalid(field + "必须是文本");
-    const selectionError = hermesModelSelectionError(raw.hermesProvider, raw.hermesModel);
-    if (selectionError) invalid(selectionError);
+    if (raw.promptTemplate !== undefined && typeof raw.promptTemplate !== "string") invalid("promptTemplate必须是文本");
     if (raw.capabilityConfig !== undefined && !asRecord(raw.capabilityConfig)) invalid("能力配置格式无效");
     if (raw.inputs !== undefined && (!Array.isArray(raw.inputs) || raw.inputs.some((input) => !asRecord(input)))) invalid("步骤输入格式无效");
     if (raw.comfyui !== undefined && !asRecord(raw.comfyui)) invalid("ComfyUI 配置格式无效");
@@ -165,7 +151,6 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
     }
     target.outputs = { ...target.outputs, ...normalized }; target.replaced = true;
     if (record?.items) record.outputs = aggregate(step, record.items);
-    if (feedback.some(entry => entry.stepId === step.id)) invalid("同一步骤不能同时替换结果和反馈重做");
     if (step.execution?.carry && index !== undefined) {
       if (replacedChainIndexes.has(step.id)) invalid("状态传递链一次只能替换一项；请先完成本次后缀重算再替换其它项");
       replacedChainIndexes.set(step.id, index);
@@ -195,7 +180,6 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
     const stepDirty = roots.some((ref) => { const id = /^step\.([a-zA-Z0-9_-]+)\.outputs\./.exec(ref)?.[1]; return id && dirty.has(id); });
     const opaque = definition && definition.dependencyMode !== "declared";
     const inherited = inputDirty || stepDirty || Boolean(opaque && (changedInputKeys.length || workflow.steps.slice(0, position).some((prior) => dirty.has(prior.id))));
-    if (inherited && feedback.some(entry => entry.stepId === step.id && entry.itemIndex !== undefined)) invalid(step.name + "的逐项来源受上游修改影响，请先完成上游重做，再反馈单项结果");
     if (inherited && array(request.stepOverrides, "步骤配置修改").some((edit) => edit.stepId === step.id && edit.itemIndex !== undefined)) invalid(step.name + "的逐项来源受上游修改影响，请先完成上游重做，再修改单项参数");
     if (replaced.has(step.id)) {
       if (inherited) invalid(step.name + "同时受上游修改影响，请先重做上游，再替换此结果");
@@ -246,7 +230,7 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
     if (!globalEdits.has(step.id)) for (const item of record?.items ?? []) {
       if (item.stepSnapshot && !itemStepOverrides.some((override) => override.stepId === step.id && override.itemIndex === item.index)) itemStepOverrides.push({ stepId: step.id, itemIndex: item.index, step: item.stepSnapshot, sourceValue: item.value });
     }
-    plan.steps.push({ stepId: step.id, name: step.name, action: "run", reason: inherited ? "上游数据或依赖已变化" : step.execution?.carry && partial ? "状态传递链已变化，保留完成前缀并重算后续项" : full.get(step.id) ?? (indexes ? feedback.some(entry => entry.stepId === step.id) ? "根据用户反馈修订选定项，复用其他成功项" : "只重做选定项，复用其他成功项" : "原步骤未完成"), ...(partial ? { runItemIndexes: [...indexes!].sort((a, b) => a - b), reuseItemIndexes: reusableItems.map((item) => item.index).sort((a, b) => a - b) } : {}) });
+    plan.steps.push({ stepId: step.id, name: step.name, action: "run", reason: inherited ? "上游数据或依赖已变化" : step.execution?.carry && partial ? "状态传递链已变化，保留完成前缀并重算后续项" : full.get(step.id) ?? (indexes ? "只重做选定项，复用其他成功项" : "原步骤未完成"), ...(partial ? { runItemIndexes: [...indexes!].sort((a, b) => a - b), reuseItemIndexes: reusableItems.map((item) => item.index).sort((a, b) => a - b) } : {}) });
   }
-  return { workflow, inputValues, plan, reusedSteps, itemSources, itemStepOverrides, request: { ...structuredClone(request) as RerunRequest, ...(feedback.length ? { feedback } : {}) } };
+  return { workflow, inputValues, plan, reusedSteps, itemSources, itemStepOverrides, request: structuredClone(request) as RerunRequest };
 }

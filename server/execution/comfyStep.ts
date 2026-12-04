@@ -14,7 +14,7 @@ import { convertComfyUIWorkflow, comfyAutogrowImageInputNames, fetchComfyUIJson 
 import { readComfyAudioSource } from "./comfyAudioSource.js";
 import { resolveComfyInputBindings } from "./comfyBindings.js";
 import { bindComfyAudioPaths, groupComfyMediaBindings } from "./comfyMediaBindings.js";
-import { fetchMediaResponse, mimeTypeForMediaPath } from "./hermesStep.js";
+import { fetchMediaResponse, mimeTypeForMediaPath } from "./llmMessage.js";
 import { log } from "../observability/logger.js";
 import { mediaKindFromWorkflowType, createRuntimeMediaValue } from "../runtimeValue.js";
 import type { StepExecutionContext } from "./workflowExecutor.js";
@@ -256,11 +256,21 @@ function readComfyOutputValue(history: unknown, promptId: string, nodeId: string
   return toJsonValue(value);
 }
 
-function coerceComfyInputValue(value: JsonValue | undefined, binding: RunComfyBinding, stepName: string, required = binding.required): JsonValue | undefined {
-  if (value === undefined) throw new Error(`${stepName} 的输入引用没有值`);
-  // Optional scene inputs are represented as null by the Studio. Leaving the
-  // ComfyUI widget untouched lets it keep its own default (for example, a
-  // random seed) instead of trying to convert null into a number.
+function coerceComfyInputValue(
+  value: JsonValue | undefined,
+  binding: RunComfyBinding,
+  stepName: string,
+  required = binding.required,
+  allowOmitted = false,
+): JsonValue | undefined {
+  // Optional scene inputs are represented as null/"" by the Studio or omitted
+  // (undefined) by API/MCP callers. Leaving the ComfyUI widget untouched lets
+  // it keep its own default (for example, a random seed) instead of failing or
+  // trying to convert an empty value into a number.
+  if (value === undefined) {
+    if (allowOmitted) return undefined;
+    throw new Error(`${stepName} 的输入引用「${binding.label ?? binding.key}」没有值`);
+  }
   if ((value === null || value === "") && !required) return undefined;
   if (binding.options?.length) {
     if ((value === null || value === "") && !required) return undefined;
@@ -870,6 +880,9 @@ export async function runComfyUIStep(step: RunStep, inputs: Record<string, JsonV
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`${step.name} 的 ComfyUI 工作流「${workflowFile}」格式无效：${detail}`);
   }
+  // Bindings mutate the execution graph. Keep the converted graph so switch specialization can
+  // tell an author-saved sample (which may be absent on this host) from runtime-uploaded media.
+  const authorGraph = structuredClone(graph);
   const bindings = step.comfyui?.bindings ?? [];
   const nodeInfoCache = new Map<string, Promise<unknown>>();
   const resolvedBindings = resolveComfyInputBindings({ bindings, inputs, stepValues, inputFields, variableTypes, stepName: step.name });
@@ -981,7 +994,9 @@ export async function runComfyUIStep(step: RunStep, inputs: Record<string, JsonV
       const availableProperties = Object.keys(nodeInputs);
       throw new Error(`${step.name} 的 ComfyUI 工作流「${workflowFile}」节点 ${binding.nodeId}${nodeType} 没有输入属性 ${binding.property}（可用属性：${availableProperties.join("、") || "无"}）。工作流可能已更换，请重新绑定节点和属性。`);
     }
-    const converted = coerceComfyInputValue(value, binding, step.name, sourceField?.required ?? binding.required);
+    const required = sourceField?.required ?? binding.required;
+    const allowOmitted = binding.required === false || (sourceField !== undefined && !required);
+    const converted = coerceComfyInputValue(value, binding, step.name, required, allowOmitted);
     if (converted !== undefined) nodeInputs[binding.property] = converted;
   }
   if (transform) {
@@ -991,7 +1006,10 @@ export async function runComfyUIStep(step: RunStep, inputs: Record<string, JsonV
     if (transformed.graph) graph = transformed.graph;
   }
   // Runtime bindings (including carry.hasPrevious) are authoritative, not saved widget defaults.
-  graph = specializeComfyStaticSwitches(graph);
+  graph = specializeComfyStaticSwitches(graph, {
+    baseline: authorGraph,
+    onDisconnect: ({ nodeId, input, reason }) => log("warn", "comfy.switch_branch_disconnected", { step: step.name, workflowFile, nodeId, input, reason }),
+  });
   let promptId: string | undefined;
   let promptSubmitted = false;
   let interruptPromise: Promise<void> | undefined;

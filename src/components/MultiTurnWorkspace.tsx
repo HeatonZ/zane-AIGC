@@ -1,7 +1,8 @@
 import { type ReactNode } from "react";
 import { formatPoints } from "../../server/domain/creditUnits.js";
 
-type Segment = { status?: string; packageRunId?: string; error?: string; [key: string]: unknown };
+type Take = { takeId: string; at?: string; status?: string; error?: string; packageRunId?: string; files?: string[] };
+type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string; [key: string]: unknown };
 type Episode = Record<string, unknown> & { segments?: Record<string, Segment> };
 
 /** 建集向导里的一块：剧集与画面、这一集的全局设定、资产素材各成一块。 */
@@ -48,7 +49,7 @@ function segmentStatusLabel(status?: string) {
  * - 建集与出段是两个独立动作：建集按钮只建档案并写明后果，不与出片共用一个按钮。
  * - 右侧不留空白：没选段时显示本集进度与「先选一段」引导，而不是一片空画布。
  */
-export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stateSummary, cost, available, busy, onSubmit }: {
+export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stateSummary, cost, available, busy, onSubmit, onSelectTake }: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
@@ -77,6 +78,7 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   available?: number;
   busy: boolean;
   onSubmit: () => void;
+  onSelectTake?: (takeId: string, setCurrent: boolean) => void;
 }) {
   const keys = Object.keys(episodes);
   const activeEpisode = selectedEpisode && episodes[selectedEpisode] ? selectedEpisode : "";
@@ -130,7 +132,7 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
               {segments.map(([key, value]) => <li key={key}>
                 <button type="button" className="mtw-item" aria-pressed={selectedSegment === key} data-segment-key={key} data-status={value.status ?? "pending"} disabled={busy} onClick={() => onSelectSegment(key)}>
                   <span className="mtw-item-title">{key}</span>
-                  <span className="mtw-item-meta">{segmentStatusLabel(value.status)}</span>
+                  <span className="mtw-item-meta">{segmentStatusLabel(value.status)} · 第 {Math.max(1, value.takes?.length ?? 0)} 版</span>
                 </button>
               </li>)}
             </ol>
@@ -215,6 +217,14 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
                     <dl>{inherited.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
                   </aside>}
                 </div>
+                {(segments.find(([key]) => key === selectedSegment)?.[1].takes?.length ?? 0) > 1 && <section className="mtw-output" aria-label="历史版本">
+                  <h3>历史版本</h3>
+                  <ol>{segments.find(([key]) => key === selectedSegment)?.[1].takes?.map(take => <li key={take.takeId}>
+                    <time>{take.at ?? "时间未知"}</time> · {segmentStatusLabel(take.status)} {take.status === "failed" && <span>{String(take.error ?? "").slice(0, 100)}</span>}
+                    <button type="button" disabled={busy} onClick={() => onSelectTake?.(take.takeId, false)}>查看</button>
+                    {take.takeId !== segments.find(([key]) => key === selectedSegment)?.[1].activeTakeId && take.status === "completed" && <button type="button" disabled={busy} onClick={() => onSelectTake?.(take.takeId, true)}>设为当前</button>}
+                  </li>)}</ol>
+                </section>}
                 <section className="mtw-output" aria-label="这一段产出">
                   <h3>这一段产出</h3>
                   <div className="mtw-result">{result}</div>

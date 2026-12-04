@@ -32,7 +32,7 @@ export async function harness(t: TestContext, options: { executor?: StepExecutor
   const root = await temporaryDirectory(t, async () => { await service?.shutdown(100); store?.close(); });
   const projectDirectory = path.join(root, "project");
   await mkdir(projectDirectory);
-  const settings: SavedSettings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] };
+  const settings: SavedSettings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1 };
   store = new SqliteStore(path.join(root, "metadata.db"));
   const executors = options.executors ?? new ExecutorRegistry().register(options.executor ?? { kind: "fake", async execute() { return { value: "ok" }; } });
   service = new RunService({ store, executors, loadSettings: async () => settings, maxActiveRuns: options.maxActiveRuns ?? 1, getMaxActiveRuns: options.getMaxActiveRuns, getConcurrencyLimits: options.getConcurrencyLimits, getLocalExportRoot: options.getLocalExportRoot, execute: options.execute });

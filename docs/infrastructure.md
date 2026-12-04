@@ -83,7 +83,7 @@ queued -> running -> completed / failed / cancelled
 
 ## 能力包与选择性修订
 
-执行器注册、设计器配置与结果通用展示由能力声明驱动。新增包放在 `server/capabilities/packages/`，无需扩展核心适配器分支；Hermes/ComfyUI 核心连接函数仍由服务组装。
+执行器注册、设计器配置与结果通用展示由能力声明驱动。新增包放在 `server/capabilities/packages/`，无需扩展核心适配器分支；直连模型提供商/ComfyUI 核心连接函数仍由服务组装。
 
 已结束运行支持编辑中间结果、整步/单项重做及新版本对比。修订前纯预览依赖失效范围，未变化的成功结果复用，未知依赖保守重算。源版本不被覆盖；排队修订可跨重启恢复，正在执行的修订遵守同样的中断/续跑语义。原归档媒体仍可能被新版本引用，当前不提供祖先运行自动回收。详见 `docs/capabilities-and-reruns.md`。
 
@@ -94,13 +94,9 @@ queued -> running -> completed / failed / cancelled
 ```dotenv
 ZANE_MAX_ACTIVE_RUNS=2
 ZANE_SHUTDOWN_TIMEOUT_MS=15000
-HERMES_RETRY_ATTEMPTS=6
-HERMES_RETRY_INITIAL_DELAY_MS=250
-HERMES_RETRY_MAX_DELAY_MS=4000
 ```
 
 `ZANE_MAX_ACTIVE_RUNS` 为整个流程的并发上限（1–32），不是 GPU 并发数。ComfyUI 同地址仍串行。`ZANE_SHUTDOWN_TIMEOUT_MS` 是优雅关闭的等待时间，单位毫秒。
-`HERMES_RETRY_ATTEMPTS` 是首次请求之外的重试次数（0–20）；后两个配置控制 Hermes 网络重试的指数退避等待时间，单位毫秒。默认值分别为 6、250 和 4000。
 
 发布前执行 `npm run check`。停止服务，备份现有数据目录，再更新代码/构建并使用同一个数据目录重新启动。第一次升级前建议额外保留旧 `workspace.json` 与整个项目归档目录，便于回退。
 
@@ -116,7 +112,7 @@ HERMES_RETRY_MAX_DELAY_MS=4000
 
 1. 继续完善素材生命周期（显式引用索引与可验证的回收）及全部输出归档下载的流式化；素材库与内容哈希归档已落地。
 2. 完整工作流编译器：在现有修订依赖计划和运行快照之上，扩展全流程跨步骤引用/类型检查。
-3. 进一步抽离 Hermes/ComfyUI 连接器、模型调用与工作流格式转换。
+3. 进一步抽离模型提供商/ComfyUI 连接器、模型调用与工作流格式转换。
 4. 实体级工作区存储与更细粒度协同冲突处理、outbox 冲突解决交互。
 5. 在线备份、事件保留/压缩与历史数据维护；在确有多机需求时再加入任务租约。
 

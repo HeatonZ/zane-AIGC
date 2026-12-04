@@ -10,11 +10,11 @@ import { RunService, type RunCreditHooks } from "../services/runService.js";
 import { AssetService } from "../services/assetService.js";
 import { ClipSelectionService } from "../services/clipSelectionService.js";
 import { temporaryDirectory } from "./testSupport.js";
-export async function productionHarness(t: TestContext, executor?: StepExecutor, workbenchBaseUrl?: () => string, thirdPartyRequest?: CapabilityRuntime["thirdPartyRequest"], getLocalExportRoot?: () => string, comfyui?: CapabilityRuntime["comfyui"], hermes?: CapabilityRuntime["hermes"]) {
+export async function productionHarness(t: TestContext, executor?: StepExecutor, workbenchBaseUrl?: () => string, thirdPartyRequest?: CapabilityRuntime["thirdPartyRequest"], getLocalExportRoot?: () => string, comfyui?: CapabilityRuntime["comfyui"], llm?: CapabilityRuntime["llm"]) {
   let store: SqliteStore, service: RunService, assets: AssetService, clips: ClipSelectionService;
   const root = await temporaryDirectory(t, async () => { await service.shutdown(100); store.close(); });
-  const settings: SavedSettings = { projectDirectory:path.join(root,"project"),comfyuiBaseUrl:"http://127.0.0.1:1",workflowTimeoutMinutes:1,enabledHermesProfiles:[] }; await mkdir(settings.projectDirectory);
-  const executors = await loadCapabilityPackages({ hermes: hermes ?? (async () => { throw new Error("测试禁止调用 Hermes"); }), comfyui: comfyui ?? (async () => { throw new Error("测试禁止调用 ComfyUI"); }), async condition() { return { result:true }; }, thirdPartyRequest: thirdPartyRequest ?? (async () => { throw new Error("测试禁止调用第三方接口"); }) });
+  const settings: SavedSettings = { projectDirectory:path.join(root,"project"),comfyuiBaseUrl:"http://127.0.0.1:1",workflowTimeoutMinutes:1 }; await mkdir(settings.projectDirectory);
+  const executors = await loadCapabilityPackages({ llm: llm ?? (async () => { throw new Error("测试禁止调用大模型"); }), comfyui: comfyui ?? (async () => { throw new Error("测试禁止调用 ComfyUI"); }), async condition() { return { result:true }; }, thirdPartyRequest: thirdPartyRequest ?? (async () => { throw new Error("测试禁止调用第三方接口"); }) });
   executors.register(executor ?? {kind:"fake",async execute(){return {value:"ok"};}});
   // 积分钩子默认不接；需要计费闭环的测试显式传 credits（与生产 index.ts 同一装配方式）。
   // 积分钩子延迟绑定：useCredits 可在 open() 之后调用，RunService 在提交/结算时读取。

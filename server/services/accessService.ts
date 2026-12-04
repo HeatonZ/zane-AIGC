@@ -11,7 +11,17 @@ import { asRecord } from "../domain/workflowValues.js";
 import { LoginLimiter } from "../security/loginLimiter.js";
 import { PUBLIC_ENTRY_CONTRACT } from "../security/contracts.js";
 import { assertRequestOrigin } from "../security/requestOrigin.js";
-import { allowLanIngress, host as configuredHost } from "../config.js";
+import { allowLanIngress, host as configuredHost, managementAuthMode } from "../config.js";
+
+/** 管理面免鉴权身份：与 ZANE_ADMIN_TOKEN 的运维身份同形，refresh() 对其原样返回。 */
+const MANAGEMENT_OPERATOR_IDENTITY: Identity = { id: "@operator", username: "operator", displayName: "本机运维", role: "admin", enabled: true, revision: 1, sceneIds: [], createdAt: "", updatedAt: "" };
+
+/** 回环来源判定：只认 TCP 对端地址；trust proxy 未开启时转发头不可信，此处也不读取。 */
+export function isLoopbackPeer(address: string | undefined) {
+  if (!address) return false;
+  const value = address.trim().toLowerCase();
+  return value === "127.0.0.1" || value === "::1" || value === "::ffff:127.0.0.1" || value.startsWith("127.");
+}
 
 /** Read-only discovery of the configured management listener; never reveals a LAN address or path. */
 export function managementListenerKind(host = configuredHost): "loopback" | "lan" | "all-interfaces" {
@@ -72,7 +82,7 @@ export function accessPagination<T extends { id: string; revision: number }>(all
   return { revision, total: all.length, items, hasMore, ...(hasMore ? { nextCursor: Buffer.from(JSON.stringify({ scope, revision, offset: offset + items.length })).toString("base64url") } : {}) };
 }
 export class AccessService {
-  constructor(readonly store: SqliteStore, readonly workspace: WorkspaceService, readonly operatorToken = process.env.ZANE_ADMIN_TOKEN ?? "", readonly loginLimiter = new LoginLimiter()) {
+  constructor(readonly store: SqliteStore, readonly workspace: WorkspaceService, readonly operatorToken = process.env.ZANE_ADMIN_TOKEN ?? "", readonly loginLimiter = new LoginLimiter(), readonly managementAuth: "required" | "open" = managementAuthMode) {
     if (operatorToken && operatorToken.length < 32) throw new Error("ZANE_ADMIN_TOKEN 至少32个字符，不能使用默认或短凭证");
   }
   private users() { return this.store.listDocuments<StoredUser>(SYSTEM, "users"); }
@@ -276,12 +286,26 @@ export class AccessService {
         if (!req.path.startsWith("/api/") || ["/api/health", "/api/ready"].includes(req.path)) { next(); return; }
         res.set("Cache-Control", "no-store");
         const bearer = req.get("Authorization"); const cookie = (req.get("Cookie") ?? "").split(";").map(value => value.trim()).find(value => value.startsWith("zane_session="))?.slice(13);
-        const identity = this.authenticate(bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie ?? "");
+        const token = bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie ?? "";
+        // 管理/内部面免鉴权：只在「非用户入口 + 回环来源 + 显式开启」同时成立时生效。
+        // 带了有效凭证仍按真实身份执行（便于本机管理员保留自己的身份与 X-Zane-Actor 校验）；
+        // 无凭证或凭证已失效（过期 Cookie、旧 token）时降为固定本机运维身份，不返回 401。
+        // 用户入口 publicUserOnly 永远不走这条分支，其原有鉴权链不变。
+        const managementOpen = this.managementAuth === "open" && !res.locals.publicUserOnly && isLoopbackPeer(req.socket?.remoteAddress);
+        let identity: Identity; let fallback = false;
+        if (managementOpen) {
+          try { identity = this.authenticate(token); }
+          catch { identity = MANAGEMENT_OPERATOR_IDENTITY; fallback = true; }
+        } else {
+          identity = this.authenticate(token);
+        }
         if (res.locals.publicUserOnly && identity.role !== "user") throw new HttpError(403, "此入口不接受管理员凭证，请使用私有管理入口", "PUBLIC_USER_ONLY");
         if (!bearer && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
           assertRequestOrigin(req);
         }
-        if (req.get("X-Zane-Actor") && req.get("X-Zane-Actor") !== identity.id) throw new HttpError(409, "登录身份已变化，请重新加载页面", "IDENTITY_CHANGED");
+        // 降级身份下不把页面残留的旧 X-Zane-Actor 当成身份变化：那只是本地管理面的免登录退化，
+        // 不是登录身份真的换了；真实凭证认证时仍严格校验。
+        if (!fallback && req.get("X-Zane-Actor") && req.get("X-Zane-Actor") !== identity.id) throw new HttpError(409, "登录身份已变化，请重新加载页面", "IDENTITY_CHANGED");
         res.locals.identity = identity;
         res.locals.authorizeRunMedia = (run: import("../domain/types.js").RunRecord) => {
           const current = this.refresh(identity);
@@ -305,7 +329,8 @@ export class AccessService {
           const asset = this.store.getDocument<{ ownerUserId?: string }>(project, "assets", id);
           if (asset?.ownerUserId !== current.id) throw new HttpError(404, "素材不存在", "OBJECT_NOT_FOUND");
         };
-        if (identity.role === "admin" || req.path.startsWith("/api/v1/self/") || ["/api/v1/ai", "/api/v1/ai/guide", "/api/v1/ai/openapi.json"].includes(req.path)) { next(); return; }
+        // AI discovery navigation is user filtered by the route; allow it through the shared gate.
+        if (identity.role === "admin" || req.path.startsWith("/api/v1/self/") || ["/api/v1/ai", "/api/v1/ai/guide", "/api/v1/ai/openapi.json", "/api/v1/ai/navigation"].includes(req.path)) { next(); return; }
         if (["GET", "HEAD"].includes(req.method)) {
           const target = mediaAuthorizationTarget(req.path);
           if (target?.kind === "run") {

@@ -16,7 +16,7 @@ function text(value: unknown, label: string, required = false) {
   return value.trim();
 }
 function planPrompt(value: unknown, shot: string, selected: string[]) {
-  if (!Array.isArray(value)) throw new Error("Hermes套图脚本必须是数组，每项含id和prompt；请从脚本步骤重试");
+  if (!Array.isArray(value)) throw new Error("模型套图脚本必须是数组，每项含id和prompt；请从脚本步骤重试");
   const rows = value.map((row) => asRecord(row));
   const ids = rows.map((row) => row?.id);
   if (rows.some((row) => !row || typeof row.id !== "string" || typeof row.prompt !== "string" || !row.prompt.trim() || row.prompt.length > 6000) || new Set(ids).size !== ids.length || ids.length !== selected.length || selected.some((id) => !ids.includes(id))) throw new Error("套图脚本的id/数量/提示词与所选清单不一致，不能静默漏图；请从脚本步骤重试");

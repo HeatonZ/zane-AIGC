@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyRunPool, isComfyUiStep } from "./runPool.js";
+import { classifyRunPool, isComfyUiStep, isGpuStep } from "./runPool.js";
 import type { RunStep, RunWorkflowDefinition } from "./types.js";
 
 const step = (patch: Partial<RunStep> = {}): RunStep => ({ id: "step", name: "步骤", kind: "capability", ...patch });
@@ -8,6 +8,7 @@ const step = (patch: Partial<RunStep> = {}): RunStep => ({ id: "step", name: "�
 test("运行分池只看执行工作流步骤：kind、能力ID与显式 ComfyUI 配置任一命中即 ComfyUI", () => {
   assert.equal(classifyRunPool({ steps: [step({ kind: "comfyui" })] }), "comfyui");
   assert.equal(classifyRunPool({ steps: [step({ capabilityId: "core.comfyui" })] }), "comfyui");
+  assert.equal(classifyRunPool({ steps: [step({ capabilityId: "core.tela" })] }), "comfyui");
   assert.equal(classifyRunPool({ steps: [step({ capabilityId: "comfyui.h3_long_video" })] }), "comfyui");
   assert.equal(classifyRunPool({ steps: [step({ comfyui: { workflowFile: "comfy.json" } })] }), "comfyui");
   // Empty config shells are not ComfyUI execution steps.
@@ -35,4 +36,14 @@ test("for_each 包装不改变判据：遍历的步骤本身决定整条运行�
   assert.equal(classifyRunPool(iterative), "comfyui");
   assert.equal(isComfyUiStep(step({ kind: "comfyui" })), true);
   assert.equal(isComfyUiStep(step({ capabilityId: "core.code" })), false);
+});
+
+test("Tela 是独立于 ComfyUI 的 GPU 步骤，但和 ComfyUI 共用运行池", () => {
+  const tela = step({ capabilityId: "core.tela" });
+  const comfy = step({ capabilityId: "core.comfyui" });
+  assert.equal(isComfyUiStep(tela), false);
+  assert.equal(isGpuStep(tela), true);
+  assert.equal(isGpuStep(comfy), true);
+  assert.equal(classifyRunPool({ steps: [tela] }), "comfyui");
+  assert.equal(classifyRunPool({ steps: [tela, comfy] }), "comfyui");
 });

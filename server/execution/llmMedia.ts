@@ -3,23 +3,23 @@ import path from "node:path";
 import { mediaContentTypeExtension } from "../artifacts/runArtifacts.js";
 import { asRecord } from "../domain/workflowValues.js";
 
-export type HermesImageSource =
+export type LlmImageSource =
   | { kind: "url"; url: string }
   | { kind: "bytes"; bytes: Buffer; filename: string; contentType?: string };
-export interface HermesImageSourceOptions {
+export interface LlmImageSourceOptions {
   sourceLimitBytes: number;
   signal?: AbortSignal;
   readComfy(media: Record<string, unknown>): Promise<{ bytes: Buffer; contentType?: string }>;
-  /** 只影响失败文案里的服务名；默认保持既有 Hermes 文案不变。 */
+  /** 只影响失败文案里的服务名；默认保持既有 大模型 文案不变。 */
   label?: string;
 }
 
 /** Consume the already-authorized, normalized execution input, not previewUrl.
  * Fixed asset references retain {assetId, assetVersion, path} after archival.
  * Both plain paths and that structured shape use the same bounded file reader. */
-export async function readHermesImageSource(value: unknown, options: HermesImageSourceOptions): Promise<HermesImageSource> {
+export async function readLlmImageSource(value: unknown, options: LlmImageSourceOptions): Promise<LlmImageSource> {
   const { sourceLimitBytes, signal } = options;
-  const label = options.label ?? "Hermes";
+  const label = options.label ?? "大模型";
   signal?.throwIfAborted();
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -45,7 +45,7 @@ export async function readHermesImageSource(value: unknown, options: HermesImage
   if (!media) throw new Error(`${label} 图片输入格式无效`);
   // A resolved fixed asset's path is authoritative. Do not fetch its authenticated
   // display URL, or mistake display metadata for a ComfyUI attachment.
-  if (typeof media.path === "string" && media.path.trim()) return readHermesImageSource(media.path, options);
+  if (typeof media.path === "string" && media.path.trim()) return readLlmImageSource(media.path, options);
   if (typeof media.filename === "string") {
     const source = await options.readComfy(media);
     signal?.throwIfAborted();

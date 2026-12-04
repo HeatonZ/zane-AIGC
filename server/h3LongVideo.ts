@@ -180,14 +180,14 @@ export function normalizeH3Prompt(value: string, index: number, imageCount = 1, 
 
 function promptMap(value: unknown, segments: unknown[], imageCount: number): Map<number, string> {
   const count = segments.length;
-  if (!Array.isArray(value) || value.length !== count) throw new Error('Hermes 提示词数量必须与音频分段数量一致');
+  if (!Array.isArray(value) || value.length !== count) throw new Error('模型 提示词数量必须与音频分段数量一致');
   const result = new Map<number, string>();
   for (const entry of value) {
     const row = record(entry);
     const index = row?.index;
     const rawPrompt = row?.prompt;
     if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count || result.has(index)) {
-      throw new Error('Hermes 提示词段号缺失、重复或越界');
+      throw new Error('模型 提示词段号缺失、重复或越界');
     }
     if (typeof rawPrompt !== 'string' || !rawPrompt.trim() || rawPrompt.length > 20_000) {
       throw new Error('第 ' + (index + 1) + ' 段提示词为空或过长');
@@ -195,7 +195,7 @@ function promptMap(value: unknown, segments: unknown[], imageCount: number): Map
     const segment = record(segments[index]);
     const prompt = normalizeH3Prompt(rawPrompt, index, imageCount, typeof segment?.visual_type === 'string' ? segment.visual_type : 'performance');
     if (Object.keys(row!).some((key) => key !== 'index' && key !== 'prompt')) {
-      throw new Error('Hermes 每段只能返回 index 和 prompt，音频时间与帧数由系统保留');
+      throw new Error('模型 每段只能返回 index 和 prompt，音频时间与帧数由系统保留');
     }
     const headings = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
     const matches = [...prompt.matchAll(/^(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music):[ \t]*$/gm)];
@@ -285,7 +285,7 @@ export async function runH3LongVideo(
       throw new Error('本机 SelfLift 采样器要求标准 Euler，请将 KSamplerSelect.sampler_name 绑定为 euler');
     }
   }
-  // Every segment gets the exact Hermes text from its stored final_prompt.
+  // Every segment gets the exact 模型 text from its stored final_prompt.
   referenceInputs.prompt = [loaderId, 11];
   loaderInputs.mode = exported.mode;
   loaderInputs.project_id = projectId;

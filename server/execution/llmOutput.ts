@@ -1,7 +1,7 @@
-/** Shared by every core.hermes step, irrespective of profile or scene. */
+/** Shared structured-output contract for direct large-model steps. */
 import { jsonrepair } from "jsonrepair";
 
-export const HERMES_OUTPUT_JSON_CONTRACT = {
+export const LLM_OUTPUT_JSON_CONTRACT = {
   version: "3",
   input: "one_json_object_matching_declared_output_keys",
   acceptedWrapper: [
@@ -33,14 +33,14 @@ export const HERMES_OUTPUT_JSON_CONTRACT = {
   boundedCompletion: "at_most_three_syntax_operations_inside_one_located_object_under_a_state_budget_no_model_no_network",
   repairDependency: "jsonrepair_3_15_0_offline_no_runtime_network_and_no_runtime_dependency",
   modelRetry: "none",
-  diagnostics: "hermes.output_json_repaired_log_with_step_profile_kind_and_offset_no_content",
-  failure: "run_or_step_failed_with_Hermes_output_JSON_message_no_automatic_resubmit",
+  diagnostics: "llm.output_json_repaired_log_with_step_and_offset_no_content",
+  failure: "run_or_step_failed_with_llm_output_JSON_message_no_automatic_resubmit",
 } as const;
 
-export type HermesOutputRepair =
+export type LlmOutputRepair =
   | { kind: "premature_root_closing_brace"; offset: number }
   | { kind: "literal_string_whitespace"; offset: number; count: number }
-  | { kind: "prose_wrapped_json_object"; offset: number; inner?: HermesOutputRepair }
+  | { kind: "prose_wrapped_json_object"; offset: number; inner?: LlmOutputRepair }
   | { kind: "streamed_residual_reemit"; offset: number }
   | { kind: "completed_residual_repair"; offset: number; operations: number }
   | { kind: "premature_list_closer"; offset: number }
@@ -56,12 +56,12 @@ export type HermesOutputRepair =
  * when the step explicitly opts in. Every other failure is a content-level defect
  * that resubmitting would reproduce.
  */
-export class HermesOutputParseError extends Error {
-  readonly code = "HERMES_OUTPUT_JSON_INVALID";
+export class LlmOutputParseError extends Error {
+  readonly code = "LLM_OUTPUT_JSON_INVALID";
   readonly transient: boolean;
   constructor(message: string, transient: boolean) {
     super(message);
-    this.name = "HermesOutputParseError";
+    this.name = "LlmOutputParseError";
     this.transient = transient;
   }
 }
@@ -72,7 +72,7 @@ function jsonSource(text: string) {
   return (fenced?.[1] ?? trimmed).trim();
 }
 
-export function parseHermesJson(text: string): unknown {
+export function parseLlmJson(text: string): unknown {
   return JSON.parse(jsonSource(text)) as unknown;
 }
 
@@ -198,13 +198,13 @@ function validateObject(value: unknown, declaredKeys: readonly string[], label: 
   return result;
 }
 
-interface HermesOutputAttempt {
+interface LlmOutputAttempt {
   value: Record<string, unknown>;
-  repair?: HermesOutputRepair;
+  repair?: LlmOutputRepair;
 }
 
 /** Strict first, then at most one repair family per candidate source. */
-function attemptObject(source: string, declaredKeys: readonly string[], label: string): HermesOutputAttempt | undefined {
+function attemptObject(source: string, declaredKeys: readonly string[], label: string): LlmOutputAttempt | undefined {
   try {
     return { value: validateObject(JSON.parse(source) as unknown, declaredKeys, label) };
   } catch {
@@ -241,8 +241,8 @@ function attemptObject(source: string, declaredKeys: readonly string[], label: s
  * of the response contains no braces at all, which proves no second object was
  * skipped, and when exactly one candidate validates the declared key set.
  */
-function locateProseObject(text: string, declaredKeys: readonly string[], label: string): HermesOutputAttempt | undefined {
-  const accepted: Array<HermesOutputAttempt & { offset: number }> = [];
+function locateProseObject(text: string, declaredKeys: readonly string[], label: string): LlmOutputAttempt | undefined {
+  const accepted: Array<LlmOutputAttempt & { offset: number }> = [];
   const budget = Math.max(4096, text.length * 8);
   let examined = 0;
   for (let index = 0; index < text.length && examined <= budget; index++) {
@@ -580,7 +580,7 @@ function prefixIsFragmentsOrProse(prefix: string, _declaredKeys: readonly string
  * preceding debris must be fragment or prose only. Only that one slice is ever
  * completed, never the surrounding debris.
  */
-function locateStreamedResidual(text: string, declaredKeys: readonly string[]): HermesOutputAttempt | undefined {
+function locateStreamedResidual(text: string, declaredKeys: readonly string[]): LlmOutputAttempt | undefined {
   const starts = declaredRootStarts(text, declaredKeys);
   let examined = 0;
   const budget = Math.max(4096, text.length * 8);
@@ -613,7 +613,7 @@ function locateStreamedResidual(text: string, declaredKeys: readonly string[]): 
  * The continuation must be a bare element, never a member key, so a genuine
  * extra member is never welded onto the accepted object.
  */
-function locatePrematureListCloser(text: string, declaredKeys: readonly string[]): HermesOutputAttempt | undefined {
+function locatePrematureListCloser(text: string, declaredKeys: readonly string[]): LlmOutputAttempt | undefined {
   const starts = declaredRootStarts(text, declaredKeys);
   if (starts.length !== 1 || starts[0] !== 0) return;
   const budget = Math.max(4096, text.length * 8);
@@ -678,7 +678,7 @@ function stringLiteralEnd(text: string, start: number) {
  * mis-closed list already carries a complete element: an empty list tells us
  * nothing about what was meant, so nothing is invented there.
  */
-function locateWrongFinalCloser(text: string, declaredKeys: readonly string[]): HermesOutputAttempt | undefined {
+function locateWrongFinalCloser(text: string, declaredKeys: readonly string[]): LlmOutputAttempt | undefined {
   const starts = declaredRootStarts(text, declaredKeys);
   if (starts.length !== 1 || starts[0] !== 0) return;
   if (rootEndFrom(text, 0) !== undefined) return;
@@ -708,7 +708,7 @@ function locateWrongFinalCloser(text: string, declaredKeys: readonly string[]): 
  * rewritten, and a response whose bracket types are consistent (so the strict
  * locator already returned) never reaches this family.
  */
-function locateLooseRootCompletion(source: string, declaredKeys: readonly string[]): HermesOutputAttempt | undefined {
+function locateLooseRootCompletion(source: string, declaredKeys: readonly string[]): LlmOutputAttempt | undefined {
   const starts = declaredRootStarts(source, declaredKeys);
   if (starts.length !== 1 || starts[0] !== 0) return;
   if (rootEndFrom(source, 0) !== undefined) return;
@@ -735,9 +735,9 @@ function locateLooseRootCompletion(source: string, declaredKeys: readonly string
  * call models.
  *
  * `label` only changes the user-visible service name in failures; the default keeps
- * core.hermes wording byte-identical, and core.llm's direct mode passes 直连模型提供商.
+ * core.大模型 wording byte-identical, and core.llm's direct mode passes 直连模型提供商.
  */
-export function parseHermesOutput(text: string, declaredKeys: readonly string[], label = "Hermes"): HermesOutputAttempt {
+export function parseLlmOutput(text: string, declaredKeys: readonly string[], label = "大模型"): LlmOutputAttempt {
   const source = jsonSource(text);
   let value: unknown;
   try {
@@ -755,7 +755,7 @@ export function parseHermesOutput(text: string, declaredKeys: readonly string[],
     if (wrongCloser) return wrongCloser;
     const looseRoot = locateLooseRootCompletion(source, declaredKeys);
     if (looseRoot) return looseRoot;
-    throw new HermesOutputParseError(
+    throw new LlmOutputParseError(
       `${label} 输出 JSON 格式无效：${error instanceof Error ? error.message : String(error)}；未截断内容或自动重试模型`,
       streamedArtifactSignature(source, declaredKeys),
     );

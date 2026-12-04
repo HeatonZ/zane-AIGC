@@ -43,7 +43,7 @@ async function localMediaHarness(t: Parameters<typeof temporaryDirectory>[0], op
   await mkdir(projectDirectory, { recursive: true });
   const exportsRoot = path.join(base, "exports");
   await mkdir(exportsRoot, { recursive: true });
-  const settings: SavedSettings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] };
+  const settings: SavedSettings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1 };
   const runs = new Map<string, RunRecord>();
   // LocalExportService 只读取 SQLite 单例来取得根目录；这里用只读桩提供同一个根值。
   const store = { getDocument: () => (options.configured === false ? undefined : { id: "local-export", revision: 1, root: exportsRoot }) } as unknown as SqliteStore;
@@ -185,7 +185,7 @@ test("本地媒体：未配置导出根目录时不做任何文件系统读取",
 
 test("本地媒体：路由在缺少管理员鉴权中间件时 fail closed", async (t) => {
   const base = await temporaryDirectory(t);
-  const settings: SavedSettings = { projectDirectory: path.join(base, "project"), comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] };
+  const settings: SavedSettings = { projectDirectory: path.join(base, "project"), comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 };
   await mkdir(settings.projectDirectory, { recursive: true });
   const store = { getDocument: () => undefined } as unknown as SqliteStore;
   const app = express();

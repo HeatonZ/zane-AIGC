@@ -21,8 +21,8 @@ const fixtureFiles = [];
 for (const [index, bytes] of fixtures.entries()) { const file = path.join(temporary, "reference-" + index + ".png"); await writeFile(file, bytes); fixtureFiles.push(file); }
 let child, exited, logs = "", mockError, promptSequence = 0, failedOnce = false;
 const client = new Client({ name: "commerce-ai-isolated-smoke", version: "1" });
-const hermesRuns = new Map(), outputs = new Map(), uploads = new Map(), generations = new Map();
-const hermesRequests = [], comfyRequests = [];
+const modelRequests = [], outputs = new Map(), uploads = new Map(), generations = new Map();
+const comfyRequests = [];
 const bounded = async (promise, ms = 30000) => { let timer; try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("AI commerce smoke timeout\n" + logs.slice(-4500))), ms); })]); } finally { clearTimeout(timer); } };
 const body = async request => { const chunks = []; for await (const chunk of request) chunks.push(chunk); return Buffer.concat(chunks); };
 const json = (response, value, status = 200) => { response.writeHead(status, { "Content-Type": "application/json" }); response.end(JSON.stringify(value)); };
@@ -30,12 +30,14 @@ const textOf = content => typeof content === "string" ? content : content.filter
 const makeCards = (count, testcase) => Array.from({ length: count }, (_, index) => ({
   id: "card_" + (index + 1), role: index === 0 ? "hero" : "selling_point", goal: "表达已确认的卖点" + index,
   brief: "完整电商设计稿" + (index + 1) + "，黑绿视觉、非对称构图与图形设计，图中直接生成标题“测试商品”，保持商品外观。" + testcase,}));
-const hermes = createServer(async (request, response) => {
+const directLlm = createServer(async (request, response) => {
   try {
-    assert.equal(request.headers.authorization, "Bearer commerce-ai-test-only");
-    if (request.method === "POST" && /\/v1\/runs$/.test(request.url)) {
-      const data = JSON.parse((await body(request)).toString("utf8")); const content = data.input[0].content, text = textOf(content);
+    assert.equal(request.headers.authorization, "Bearer isolated-smoke-model-key");
+    if (request.method === "POST" && request.url === "/chat/completions") {
+      const data = JSON.parse((await body(request)).toString("utf8"));
+      const content = data.messages.at(-1).content, text = textOf(content);
       const images = typeof content === "string" ? [] : content.filter(part => part.type === "image_url").map(part => { assert.match(part.image_url.url, /^data:image\/[^;]+;base64,/); return hash(Buffer.from(part.image_url.url.split(",")[1], "base64")); });
+      modelRequests.push({ stage: "", images });
       let value, stage;
       if (text.includes("1. product_brief（")) { stage = "brief"; value = { product_brief: "商品为用户提供的测试商品，外观与参考一致；只使用用户确认事实，未知结构不能推测。" }; assert.equal(images.length, text.includes("CASE:no_style") ? 2 : 3); }
       else if (text.includes("1. visual_direction（")) {
@@ -57,11 +59,10 @@ const hermes = createServer(async (request, response) => {
         assert.ok(!text.includes('"__zaneRuntime"'), "typed media must be attachments, not JSON text");
         value = { prompt: "PROMPT:" + card.id + ":" + card.brief + "，使用<image1>保持商品外观；直接生成含标题、图形、背景与完整设计的最终电商成图。" };
       }
-      const runId = randomUUID(); hermesRuns.set(runId, JSON.stringify(value)); hermesRequests.push({ stage, images }); return json(response, { run_id: runId, status: "queued" });
+      modelRequests.at(-1).stage = stage;
+      return json(response, { choices: [{ message: { content: JSON.stringify(value) } }] });
     }
-    const runId = /\/v1\/runs\/([^/]+)$/.exec(request.url)?.[1];
-    if (request.method === "GET" && hermesRuns.has(runId)) return json(response, { run_id: runId, status: "completed", output: hermesRuns.get(runId) });
-    return json(response, { error: "unexpected Hermes test endpoint" }, 404);
+    return json(response, { error: "unexpected direct LLM test endpoint" }, 404);
   } catch (error) { mockError = error; json(response, { error: String(error) }, 500); }
 });
 const graph = { "471": { class_type: "ImageConsumer", inputs: { images: null, prompt: "" } }, "476": { class_type: "Seed", inputs: { seed: 0 } }, "481": { class_type: "Canvas", inputs: { aspect_ratio: "1:1 (Square)", megapixels: 1 } }, "479": { class_type: "Switch", inputs: { switch: true } }, "461": { class_type: "SaveImage", inputs: { images: ["471", 0] } } };
@@ -89,9 +90,9 @@ const comfy = createServer(async (request, response) => {
   } catch (error) { mockError = error; json(response, { error: String(error) }, 500); }
 });
 try {
-  await new Promise(resolve => hermes.listen(0, "127.0.0.1", resolve)); await new Promise(resolve => comfy.listen(0, "127.0.0.1", resolve));
-  const hermesBase = "http://127.0.0.1:" + hermes.address().port, comfyBase = "http://127.0.0.1:" + comfy.address().port;
-  child = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_ENV: "production", API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: path.join(temporary, "data"), ZANE_PROJECT_DIR: project, HERMES_HOME: path.join(temporary, "no-real-hermes"), HERMES_API_BASE_URL: hermesBase, HERMES_API_KEY: "commerce-ai-test-only", HERMES_RETRY_ATTEMPTS: "0", COMFYUI_BASE_URL: comfyBase, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
+  await new Promise(resolve => directLlm.listen(0, "127.0.0.1", resolve)); await new Promise(resolve => comfy.listen(0, "127.0.0.1", resolve));
+  const directLlmBase = "http://127.0.0.1:" + directLlm.address().port, comfyBase = "http://127.0.0.1:" + comfy.address().port;
+  child = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_ENV: "production", API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: path.join(temporary, "data"), ZANE_PROJECT_DIR: project, ZANE_DIRECT_LLM_BASE_URL: directLlmBase, ZANE_DIRECT_LLM_API_KEY_ENV: "SMOKE_MODEL_KEY", SMOKE_MODEL_KEY: "isolated-smoke-model-key", ZANE_DIRECT_LLM_MODEL: "isolated-smoke-model", COMFYUI_BASE_URL: comfyBase, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
   exited = new Promise(resolve => child.once("exit", resolve));
   const base = await bounded(new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", code => reject(new Error("Isolated server exited " + code + "\n" + logs))); child.stderr.on("data", chunk => logs += chunk); child.stdout.on("data", chunk => { logs += chunk; const match = /server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs); if (match) resolve(match[1]); }); }));
   for (let index = 0; index < 100; index++) { if ((await fetch(base + "/api/ready")).ok) break; await new Promise(resolve => setTimeout(resolve, 30)); }
@@ -99,6 +100,7 @@ try {
   const raw = async (name, arguments_ = {}) => { const response = await bounded(client.callTool({ name, arguments: arguments_ })); return response.structuredContent ?? { ok: false, text: response.content }; };
   const call = async (name, arguments_ = {}) => { const result = await raw(name, arguments_); assert.equal(result?.ok, true, name + ": " + JSON.stringify(result)); return result.data; };
   await call("initialize_workspace", { format: "zane-studio.workspace/v1", scenes: [], workflows: {}, optionPresets: [], drafts: [], sceneVersions: {} });
+  await call("update_direct_llm_provider", { providerId: "direct-llm-default", revision: 0, name: "isolated direct LLM", protocol: "openai-chat", baseUrl: directLlmBase, apiKeyEnv: "SMOKE_MODEL_KEY", models: ["isolated-smoke-model"], enabled: true });
   const definitions = []; let cursor;
   do { const page = await call("list_capabilities", { limit: 2, ...(cursor ? { cursor } : {}) }); definitions.push(...page.capabilities); cursor = page.nextCursor; } while (cursor);
   assert.equal(definitions.find(item => item.id === "core.code").usage.compatibilityOnly, undefined); assert.equal(definitions.find(item => item.id === "data.zip").usage.compatibilityOnly, true, "列表对齐已退役，改用 core.code");
@@ -121,9 +123,9 @@ try {
   const observe = async runId => { for (let index = 0; index < 10; index++) { const state = await call("wait_run", { runId, timeoutSeconds: 10 }); if (["waiting", "completed", "failed", "cancelled"].includes(state.status)) return call("get_run", { runId }); } throw new Error("run did not reach a checkpoint"); };
   const approve = async run => { assert.equal(run.status, "waiting", JSON.stringify(run)); await call("review_run", { runId: run.runId, reviewId: run.pendingReview.id, action: "approve" }); return observe(run.runId); };
   const submit = async inputValues => { const runId = randomUUID(); await call("prepare_scene", { sceneId: pkg.scene.id, versionId, inputValues }); await call("submit_scene", { sceneId: pkg.scene.id, versionId, runId, inputValues }); assert.equal((await call("get_run", { runId })).runId, runId); return observe(runId); };
-  const admissions = () => ({ hermes: hermesRequests.length, comfy: comfyRequests.length });
+  const admissions = () => ({ model: modelRequests.length, comfy: comfyRequests.length });
   const pre = admissions(); assert.equal((await raw("prepare_scene", { sceneId: pkg.scene.id, versionId, inputValues: values("9") })).error.status, 400); assert.deepEqual(admissions(), pre);
-  let run = await submit(values()); assert.equal(run.status, "waiting", JSON.stringify(run)); assert.equal(run.pendingReview.stepId, "prompt_jobs"); assert.equal(comfyRequests.length, 0); assert.equal(hermesRequests.filter(item => item.stage === "prompt").length, 0);
+  let run = await submit(values()); assert.equal(run.status, "waiting", JSON.stringify(run)); assert.equal(run.pendingReview.stepId, "prompt_jobs"); assert.equal(comfyRequests.length, 0); assert.equal(modelRequests.filter(item => item.stage === "prompt").length, 0);
   assert.equal((await raw("submit_scene", { sceneId: pkg.scene.id, versionId, runId: run.runId, inputValues: values() })).error.code, "RUN_ALREADY_EXISTS");
   assert.equal((await raw("review_run", { runId: run.runId, reviewId: randomUUID(), action: "approve" })).error.code, "REVIEW_CONFLICT");
   run = await approve(run); assert.equal(run.status, "waiting", JSON.stringify(run)); assert.equal(run.pendingReview.stepId, "sample"); assert.equal(comfyRequests.length, 1, "only the sample before approval");
@@ -145,21 +147,21 @@ try {
   assert.equal((await fetch(base + exported.downloadUrl.replace(exported.revision, "0".repeat(64)))).status, 409);
   const changes = { rerunSteps: [{ stepId: "remaining", itemIndexes: [0] }] };
   const preview = await call("preview_rerun", { sourceRunId: run.runId, changes }); assert.equal(preview.steps.find(step => step.stepId === "sample").action, "reuse"); assert.deepEqual(preview.steps.find(step => step.stepId === "remaining").runItemIndexes, [0]);
-  const beforeRerun = admissions(), rerunId = randomUUID(); await call("rerun", { sourceRunId: run.runId, runId: rerunId, changes }); let revised = await observe(rerunId); if (revised.status === "waiting") revised = await approve(revised); assert.equal(revised.status, "completed"); assert.equal(admissions().comfy, beforeRerun.comfy + 1); assert.equal(admissions().hermes, beforeRerun.hermes); assert.equal(JSON.stringify(await call("get_run", { runId: run.runId })), originalRun);
+  const beforeRerun = admissions(), rerunId = randomUUID(); await call("rerun", { sourceRunId: run.runId, runId: rerunId, changes }); let revised = await observe(rerunId); if (revised.status === "waiting") revised = await approve(revised); assert.equal(revised.status, "completed"); assert.equal(admissions().comfy, beforeRerun.comfy + 1); assert.equal(admissions().model, beforeRerun.model); assert.equal(JSON.stringify(await call("get_run", { runId: run.runId })), originalRun);
   assert.equal((await call("get_run_media_export", { runId: rerunId, outputKey: "images" })).fileCount, 3, "reused ancestor media remains exportable");
-  for (const testcase of ["duplicate", "missing", "badrole", "badshape"]) { const before = admissions(); const bad = await submit(values("3", testcase)); assert.equal(bad.status, "failed", testcase); assert.equal(admissions().comfy, before.comfy); assert.equal(hermesRequests.length, before.hermes + 2, "no AIXG or render after invalid plan"); }
+  for (const testcase of ["duplicate", "missing", "badrole", "badshape"]) { const before = admissions(); const bad = await submit(values("3", testcase)); assert.equal(bad.status, "failed", testcase); assert.equal(admissions().comfy, before.comfy); assert.equal(modelRequests.length, before.model + 2, "no AIXG or render after invalid plan"); }
   for (const testcase of ["extra_images", "no_images"]) { const before = admissions(); let bad = await submit(values("3", testcase)); bad = await approve(bad); assert.equal(bad.status, "failed", JSON.stringify(bad)); assert.equal(admissions().comfy, before.comfy + 1, "sample output cardinality fails before rest"); assert.ok(testcase === "no_images" || JSON.stringify(bad).includes("要求1项媒体"), JSON.stringify(bad)); }
   const beforeSingle = admissions(); let single = await submit(values("1", "single")); single = await approve(single); single = await approve(single); single = await approve(single); assert.equal(single.status, "completed"); assert.equal(admissions().comfy, beforeSingle.comfy + 1); assert.equal(single.steps.find(step => step.stepId === "remaining").items.length, 0); assert.deepEqual(single.outputs.find(output => output.key === "images").value.map(image => image.url), single.steps.find(step => step.stepId === "sample").outputs.images.map(image => image.url), "single-item delivery preserves the original model image"); assert.equal((await call("get_run_media_export", { runId: single.runId, outputKey: "images" })).fileCount, 1);
     let noStyle = await submit(values("1", "no_style", false)); noStyle = await approve(noStyle); noStyle = await approve(noStyle); noStyle = await approve(noStyle); assert.equal(noStyle.status, "completed"); assert.equal(comfyRequests.at(-1).refs.length, 2, "empty optional style group is valid while all product images remain attached"); assert.deepEqual(comfyRequests.at(-1).refs, [hash(fixtures[0]), hash(fixtures[1])]);
   let failed = await submit(values("3", "fail_once")); failed = await approve(failed); failed = await approve(failed); assert.equal(failed.status, "failed");
   const partial = await call("get_run_media_export", { runId: failed.runId, stepId: "sample", outputKey: "images" }); assert.equal(partial.incomplete, true); assert.equal(partial.fileCount, 1);
-  const beforeResume = admissions(), resumedId = randomUUID(); await call("resume_run", { sourceRunId: failed.runId, runId: resumedId }); let resumed = await observe(resumedId); if (resumed.status === "waiting") resumed = await approve(resumed); assert.equal(resumed.status, "completed"); assert.equal(admissions().hermes, beforeResume.hermes); assert.equal(admissions().comfy, beforeResume.comfy + 1, "only failed item generates on explicit resume");
+  const beforeResume = admissions(), resumedId = randomUUID(); await call("resume_run", { sourceRunId: failed.runId, runId: resumedId }); let resumed = await observe(resumedId); if (resumed.status === "waiting") resumed = await approve(resumed); assert.equal(resumed.status, "completed"); assert.equal(admissions().model, beforeResume.model); assert.equal(admissions().comfy, beforeResume.comfy + 1, "only failed item generates on explicit resume");
   assert.equal(mockError, undefined, String(mockError));
   console.log("AI commerce smoke passed: real stdio MCP, basic-only workflow, draft conflict/publication reconciliation, all product/style references without model-authored selection (including an empty style group), plan/sample/final reviews, 3 and 1-image direct model-output paths without layout or overlays, invalid-plan no-generation, pagination, selective rerun/ancestor export, explicit failure/resume, revision ZIP/HEAD. No real models or production data.");
 } finally {
   await client.close().catch(() => {});
   if (child && child.exitCode === null) { child.kill("SIGTERM"); await bounded(exited, 12000).catch(() => { if (child.exitCode === null) child.kill("SIGKILL"); }); }
-  await Promise.all([comfy, hermes].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
+  await Promise.all([comfy, directLlm].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
   const target = path.resolve(temporary), boundary = path.resolve(os.tmpdir()) + path.sep;
   if (!target.startsWith(boundary) || !path.basename(target).startsWith("zane-commerce-ai-")) throw new Error("Unsafe temporary cleanup target");
   await rm(target, { recursive: true, force: true });

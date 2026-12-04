@@ -8,7 +8,7 @@ import { asRecord, parseWorkflowJsonPath } from "../domain/workflowValues.js";
 import type { JsonValue, RunStep } from "../domain/types.js";
 import { createRuntimeMediaValue, isRuntimeMediaValue, type RuntimeMediaItem } from "../runtimeValue.js";
 import type { StepExecutionContext } from "./workflowExecutor.js";
-import { fetchMediaResponse } from "./hermesStep.js";
+import { fetchMediaResponse } from "./llmMessage.js";
 import { THIRD_PARTY_MEDIA_LIMITS } from "./thirdPartyMediaContract.js";
 
 const fieldName = z.string().regex(/^[A-Za-z][A-Za-z0-9_.[\]-]{0,127}$/);
@@ -108,7 +108,7 @@ async function localRootImagePath(context: StepExecutionContext, item: { locator
 }
 
 /** ComfyUI attachments carry no run-local copy: their bytes live in the configured ComfyUI
- *  input/output directory, exactly where the ComfyUI and Hermes executors already read them.
+ *  input/output directory, exactly where the ComfyUI and 模型 executors already read them.
  *  Only ordinary path segments are accepted, so a crafted filename cannot point the request
  *  outside the ComfyUI media directory. */
 function comfyAttachmentParts(item: RuntimeMediaItem) {

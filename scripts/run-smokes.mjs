@@ -15,8 +15,6 @@ const logDir = path.join(root, ".local", "smoke-logs");
 
 const SMOKES = [
   { name: "server", file: "scripts/smoke-server.mjs", npm: "test:smoke" },
-  { name: "hermes-output", file: "scripts/smoke-hermes-output.mjs", npm: "test:hermes-output:smoke" },
-  { name: "hermes-feedback", file: "scripts/smoke-hermes-feedback.mjs", npm: "test:feedback:smoke" },
   { name: "commerce-pack", file: "scripts/smoke-commerce-pack.mjs", npm: "test:commerce:smoke" },
   { name: "ai", file: "scripts/smoke-ai.mjs", npm: "test:ai:smoke" },
   { name: "basic-capabilities", file: "scripts/smoke-basic-capabilities.mjs", npm: "test:basic:smoke" },

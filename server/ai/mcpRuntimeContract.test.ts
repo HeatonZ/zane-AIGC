@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AI_MCP_TRANSPORT_CONTRACT, AI_CONTRACT_VERSION } from "./operations.js";
+import { AI_MCP_TRANSPORT_CONTRACT, AI_CONTRACT_VERSION, aiOperations } from "./operations.js";
 import { createAiOpenApi } from "./openapi.js";
 import { AI_GUIDE_SECTIONS, AI_OPERATOR_GUIDE, AI_OPERATOR_GUIDE_INDEX } from "./guide.js";
-import { AI_FOUNDATION_FEATURES } from "./features.js";
+import { AI_FOUNDATION_FEATURES, AI_MCP_EXCLUDED_OPERATION_NAMES } from "./features.js";
 
 test("MCP 运行同步的机器契约/发现/手册同源，不把运维重启伪装为业务执行接口", () => {
   const api=createAiOpenApi();assert.deepEqual(api["x-mcp-transport"],AI_MCP_TRANSPORT_CONTRACT);
@@ -21,4 +21,23 @@ test("MCP 运行同步的机器契约/发现/手册同源，不把运维重启�
   // 分节正文逐个注册为 zane://guide/<节号>，且都是整本手册里的连续文本（不改写、不拼装）。
   assert.ok(AI_GUIDE_SECTIONS.length>=10);assert.ok(AI_GUIDE_SECTIONS.every(section=>section.uri==="zane://guide/"+section.id&&AI_OPERATOR_GUIDE.includes(section.text)));
   assert.ok(!Object.keys(api.paths).some(route=>route.includes("shutdown") || route.includes("restart")));
+});
+
+test("MCP 工具排除仅由场景包专属功能项决定，并保留共享运行工具", () => {
+  const packages = AI_FOUNDATION_FEATURES.find(feature => feature.id === "scene-packages")!;
+  const expected = packages.operations.filter(name => !AI_FOUNDATION_FEATURES.some(feature => feature.id !== "scene-packages" && (feature.operations as readonly string[]).includes(name)));
+  assert.deepEqual([...AI_MCP_EXCLUDED_OPERATION_NAMES].sort(), expected.sort());
+  const httpApi = createAiOpenApi();
+  const mcpApi = createAiOpenApi({ mcpExcludedOperationNames: AI_MCP_EXCLUDED_OPERATION_NAMES });
+  for (const name of expected) {
+    const operation = aiOperations.find(item => item.name === name)!;
+    const httpDocument = (httpApi.paths[operation.path][operation.method.toLowerCase()] as Record<string, unknown>);
+    const mcpDocument = (mcpApi.paths[operation.path][operation.method.toLowerCase()] as Record<string, unknown>);
+    assert.equal(httpDocument["x-mcp-tool"], name, "HTTP OpenAPI remains unchanged");
+    assert.equal(mcpDocument["x-mcp-tool"], undefined, "MCP OpenAPI must not advertise package-only operations as tools");
+  }
+  for (const name of ["list_own_runs", "get_own_run"]) {
+    assert.ok(aiOperations.some(operation => operation.name === name));
+    assert.ok(!AI_MCP_EXCLUDED_OPERATION_NAMES.has(name));
+  }
 });

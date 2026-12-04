@@ -74,8 +74,10 @@
       {
         "id": "image_edit_writer",
         "name": "Writer 整理想法",
-        "kind": "hermes",
-        "hermesProfile": "writer",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "reference_images",
@@ -101,8 +103,10 @@
       {
         "id": "qwen_image_prompt",
         "name": "AIXG → Qwen Image 2.1 编辑提示词",
-        "kind": "hermes",
-        "hermesProfile": "aixg",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "reference_images",

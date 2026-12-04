@@ -43,7 +43,7 @@ Writer 输出整套视觉方向和恰好1–8张（默认5张）的设计计划�
 
 模板 `examples/scenes/commerce-ai.json` 可通过现有 HTTP/MCP 场景服务创建草稿或显式更新既有场景。替换原“电商套图”入口须保留目标 sceneId，读取当前 revision 后保存、校验、显式发布。旧发布快照、旧后置排版流程和历史运行不自动替换；旧输入契约继续取其固定发布版本，旧任务续跑仍采用原快照。
 
-需要启用 `writer`、`aixg` Profile 并核对已有 `Zane/i2i_UI.json` 节点：471.images/prompt、476.seed、481.aspect_ratio/megapixels、479.switch、461.images。没有切换工作流、改写 Hermes 上游或创建新的任务数据库。工作台代码升级仍按隔离验收、空闲检查、数据备份与正常切换执行；不重启 Hermes Gateway 或 ComfyUI。
+需要为 Writer 与 AIXG 步骤分别选择已启用的直连提供商 `providerId` 和 `model`，并核对已有 `Zane/i2i_UI.json` 节点：471.images/prompt、476.seed、481.aspect_ratio/megapixels、479.switch、461.images。没有切换工作流、改写外部模型服务或创建新的任务数据库。工作台代码升级仍按隔离验收、空闲检查、数据备份与正常切换执行；外部服务与 ComfyUI 不随工作台升级重启。
 
 ## 审核与验收
 

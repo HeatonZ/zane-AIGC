@@ -61,6 +61,9 @@ export default function Sidebar({ page, sceneId, scenes, onNavigate, onOpenScene
         <button className={`nav-item ${page === "packages" ? "active" : ""}`} onClick={() => onNavigate("packages")} aria-label="场景包" title="场景包">
           <Package size={17} /><span>场景包</span>
         </button>
+        <button className={`nav-item ${page === "sceneReview" ? "active" : ""}`} onClick={() => onNavigate("sceneReview")} aria-label="场景包审核台" title="场景包审核台">
+          <Sparkles size={17} /><span>场景包审核台</span>
+        </button>
         <button className={`nav-item ${page === "flows" ? "active" : ""}`} onClick={() => onNavigate("flows")} aria-label="流程配置" title="流程配置">
           <Workflow size={17} /><span>流程配置</span>
         </button>

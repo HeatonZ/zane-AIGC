@@ -9,7 +9,7 @@ function parse<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
   if (!result.success) throw new HttpError(400, "系统反馈参数无效：" + result.error.message, "INVALID_SYSTEM_FEEDBACK");
   return result.data;
 }
-/** Human support inbox only. Never forwards feedback to Hermes, workflow execution or evolution. */
+/** Human support inbox only. Never forwards feedback to 模型, workflow execution or evolution. */
 export class SystemFeedbackService {
   constructor(readonly access: AccessService, readonly loadProject: () => Promise<string>) {}
   private authorize(identity: Identity, admin: boolean) {

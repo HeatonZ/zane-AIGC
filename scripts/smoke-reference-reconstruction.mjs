@@ -25,8 +25,8 @@ for (const [runId, hasImages] of [[imageRunId, true], [textRunId, false]]) {
   assert.equal(run.steps.find(s => s.stepId === condition.id)?.outputs?.result, hasImages);
   const branchMatches = (step, expected) => (step.startCondition?.rules ?? []).some(r => r.leftRef === `step.${condition.id}.outputs.result` && r.rightValue === String(expected))
     || (step.runCondition?.conditionStepId === condition.id && step.runCondition.expectedResult === expected);
-  const reverse = run.workflow.steps.find(s => s.kind === "hermes" && s.hermesProfile === "aixg" && branchMatches(s, true));
-  assert.ok(reverse, "缺少 Hermes AIXG 有图分支步骤");
+  const reverse = run.workflow.steps.find(s => s.capabilityId === "core.llm" && branchMatches(s, true));
+  assert.ok(reverse, "缺少直连大模型有图分支步骤");
   const reversedRecord = run.steps.find(s => s.stepId === reverse.id);
   assert.equal(reversedRecord?.status, hasImages ? "completed" : "skipped");
   if (hasImages) {

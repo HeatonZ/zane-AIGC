@@ -47,7 +47,8 @@ test("日志页把“没有产生”与“被容量挤出”区分开，并给�
 test("日志页提供按事件前缀的快捷筛选，值与服务端前缀语义一致", () => {
   const html = renderToStaticMarkup(createElement(Logs));
   // The chips are shortcuts into the same server-side prefix filter, not a client-side view.
-  for (const label of ["运行", "接口", "Hermes", "ComfyUI", "场景包", "权限"]) assert.ok(html.includes(label), "缺少快捷前缀：" + label);
+  for (const label of ["运行", "接口", "ComfyUI", "场景包", "权限"]) assert.ok(html.includes(label), "缺少快捷前缀：" + label);
+  assert.ok(!html.includes("Hermes"), "已移除的 Hermes 日志入口不应残留");
   assert.match(html, /事件名前缀/);
 });
 
@@ -67,7 +68,7 @@ test("日志展示：已知事件都能读出中文名、分类与摘要", () =>
   const samples: Array<[string, Record<string, unknown>, RegExp]> = [
     ["http.request", { method: "GET", path: "/api/v1/tasks", status: 200, durationMs: 12 }, /GET \/api\/v1\/tasks → 200 · 12ms/],
     ["run.execution_failed", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", error: "boom" }, /运行 0b2ddab7 · boom/],
-    ["hermes.request_failed", { profile: "writer", baseUrl: "http://127.0.0.1:8080", errorMessage: "ECONNREFUSED" }, /writer · http:\/\/127\.0\.0\.1:8080 · ECONNREFUSED/],
+    ["direct_llm.request_failed", { providerId: "writer", protocol: "openai-chat", errorMessage: "ECONNREFUSED" }, /writer · openai-chat · ECONNREFUSED/],
     ["comfy.binding_remapped", { step: "出图", bindingKey: "positive", from: "196", to: "201" }, /196 → 201/],
     ["package.item_submit_failed", { packageRunId: "11111111-2222-4333-8444-555555555555", itemId: "shot-1", error: "upstream 500" }, /场景包 11111111 · 项 shot-1 · upstream 500/],
   ];

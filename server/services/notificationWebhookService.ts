@@ -416,7 +416,11 @@ export class NotificationWebhookService {
       this.stats.failedMessages += 1;
       this.stats.droppedEvents += batch.length + this.pending.length;
       this.stats.lastError = outcome.error;
-      log("warn", "notification.webhook_failed", { url: maskNotificationWebhookUrl(current.url), status: outcome.status, error: outcome.error, events: batch.length + this.pending.length });
+      log("warn", "notification.webhook_failed", {
+        url: maskNotificationWebhookUrl(current.url), status: outcome.status, error: outcome.error,
+        events: batch.length + this.pending.length,
+        runIds: [...new Set(batch.flatMap(event => event.runId ? [event.runId] : []))],
+      });
       this.pending.length = 0;
       this.stats.pendingEvents = 0;
       break;

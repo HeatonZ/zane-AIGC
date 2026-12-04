@@ -19,7 +19,8 @@ export function repairVideoWorkflow(workflow, { reference, saveNodeId = "92", re
   const next = structuredClone(workflow);
   for (const step of next.steps) {
     if (step.kind === "comfyui" || step.comfyui === undefined) continue;
-    assert.equal(step.kind, "hermes", "Unexpected non-Comfy step with legacy configuration");
+    assert.equal(step.kind, "capability", "Unexpected non-Comfy step with legacy configuration");
+    assert.equal(step.capabilityId, "core.llm", "Unexpected retained capability in legacy configuration");
     assert.equal(step.comfyui.workflowFile, "", "Do not discard a nonempty legacy workflow");
     assert.deepEqual(step.comfyui.bindings, [], "Do not discard nonempty legacy bindings");
     assert.ok(Object.keys(step.comfyui).every(key => ["workflowFile", "bindings"].includes(key)), "Do not discard adapter-specific configuration");
@@ -44,7 +45,7 @@ export function repairVideoWorkflow(workflow, { reference, saveNodeId = "92", re
       assert.equal(binding.sourceRef, desired.sourceRef, "Do not replace a different reference binding");
       Object.assign(binding, desired);
     } else generate.comfyui.bindings.push(desired);
-    for (const step of next.steps.filter(step => step.kind === "hermes")) {
+    for (const step of next.steps.filter(step => step.kind === "capability" && step.capabilityId === "core.llm")) {
       if (!(step.inputs ?? []).some(item => item.sourceRef === "input.references")) step.inputs.push({ key: "references", label: "有序参考图", sourceRef: "input.references", valueSource: "reference" });
       if (!(step.promptTemplate ?? "").includes(REFERENCE_MARKER)) {
         step.promptTemplate = `${step.promptTemplate ?? ""}\n\n${REFERENCE_MARKER}\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。`;

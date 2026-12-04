@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import type { RunRecord } from "../domain/types.js";
-import { businessRun, businessRunInputs } from "./runDetailService.js";
+import { businessRun, businessRunInputs, runReceipt, withRunReceipt } from "./runDetailService.js";
 import { runInputQuery } from "../ai/accessSchemas.js";
 function fixture(): RunRecord {
   return { runId: randomUUID(), sceneId: "business", workflowName: "业务流程", status: "waiting", createdAt: "2026-10-04T01:00:00.000Z", startedAt: "2026-10-04T01:00:00.000Z",
@@ -65,4 +65,35 @@ test("业务摘要只暴露警告数量，不将建议当成失败或泄漏警�
   assert.ok(!("warningCount" in view.steps[1]));
   record.steps[0].items![0].warnings!.push("新的建议");
   assert.notEqual(businessRun(record).revision, view.revision);
+});
+
+test("运行回执来自固定运行快照、输入与素材有界省略，选择器及revision契约可回读", () => {
+  const record=fixture();record.status="completed";
+  record.workflow.publishedScene={versionId:"fixed-version",version:"v7",publishedAt:"2026-10-01T00:00:00Z"};
+  record.workflow.inputs=[{key:"reference",type:"image_list",required:true},...Array.from({length:30},(_,i)=>({key:`field-${i}`,type:"text"}))];
+  record.inputValues={reference:[{assetId:"asset-a",assetVersion:3,assetName:"reference",previewUrl:"https://secret.invalid/x",path:"F:/private/a.png"}],private:"PRIVATE_VALUE"};
+  record.outputs=[{key:"final-image",label:"成图",type:"image_list",value:["internal-locator"]}];
+  record.steps[0].outputTypes={picture:"image_list"};record.steps[0].outputs={picture:"internal-locator"};
+  record.resumedFromRunId="prior-run";record.steps[0].reusedFromRunId="actual-source";
+  const receipt=runReceipt(record,"owner","2026-10-04T01:00:01.000Z");
+  assert.equal(receipt.runId,record.runId);assert.equal(receipt.snapshot.versionId,"fixed-version");
+  assert.equal(receipt.inputs.fields.length,24);assert.equal(receipt.inputs.fieldsOmitted,7);assert.ok(receipt.inputs.fields.every(field=>field.valueOmitted));
+  assert.deepEqual(receipt.fixedAssets.references[0],{assetId:"asset-a",assetVersion:3,assetName:"reference",source:{origin:"recorded_input_field",fieldKey:"reference"}});
+  assert.equal(receipt.artifacts.mediaExport.available,true);assert.equal(receipt.artifacts.mediaExport.selector.tool,"get_own_run_media_export");
+  assert.equal(receipt.artifacts.imagePreview.selector.tool,"get_own_run_image");assert.equal(receipt.reuse.state,"recorded");
+  assert.deepEqual(receipt.reuse.sources.map(source=>source.kind),["resume","step_reuse"]);
+  const receiptJson=JSON.stringify(receipt);for(const forbidden of ["PRIVATE_VALUE","private","secret.invalid","F:/","internal-locator","PRIVATE_PROMPT"]) assert.ok(!receiptJson.includes(forbidden),forbidden);
+  assert.equal(withRunReceipt(record,"operator").receipt.access,"operator");
+  assert.equal(receipt.revision,runReceipt(record,"owner","2026-10-04T01:00:01.000Z").revision);
+});
+
+test("旧运行与缺失快照明确unknown、不读取当前场景或祖先；回执状态沿用原nextAction",()=>{
+  const record=fixture();record.workflow.publishedScene=undefined;record.status="queued";record.resumedFromRunId=undefined;
+  const receipt=runReceipt(record,"owner");
+  assert.equal(receipt.snapshot.source,"historical_snapshot_unknown");assert.equal(receipt.snapshot.versionId,null);
+  assert.equal(receipt.status,"queued");assert.equal(receipt.nextAction,"wait");assert.equal(receipt.reuse.state,"none_recorded");
+  record.inputValues={oldMedia:"F:/old/path.png"};record.workflow.inputs=[{key:"oldMedia",type:"image"}];
+  const unknown=runReceipt(record,"owner");assert.deepEqual(unknown.fixedAssets.unknownFields,[{fieldKey:"oldMedia",reason:"legacy_or_runtime_locator_omitted"}]);
+  assert.deepEqual(unknown.fixedAssets.references,[]);
+  record.status="waiting";assert.equal(runReceipt(record,"owner").nextAction,"review");
 });

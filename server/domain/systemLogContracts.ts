@@ -39,7 +39,7 @@ export const systemLogEntrySchema = z.object({
   sequence: z.int().positive().describe("进程内自增序号，跨条目唯一且单调；缺号表示被容量挤出或按筛选跳过"),
   time: z.string().describe("日志写入时间（ISO 8601，UTC）"),
   level: z.enum(logLevels),
-  event: z.string().describe("结构化事件名，例如 http.request、run.execution_failed、hermes.request_failed"),
+  event: z.string().describe("结构化事件名，例如 http.request、run.execution_failed、model.request_failed"),
   /** Redacted structured fields. Typed as unknown per key so the value projection stays honest:
    *  redaction guarantees JSON-serialisable output, but the shape is per-event and open. */
   fields: z.record(z.string(), z.unknown()).describe("该事件的结构化字段；凭证/密钥类键值已替换为[REDACTED]，超长值截断并置truncated"),
@@ -62,7 +62,7 @@ export const systemLogQuery = z.object({
   event: boundedText(200).optional().describe("事件名筛选：前缀匹配（如run.匹配所有run.*事件），大小写不敏感"),
   excludeEvent: boundedText(1000).optional().describe("排除的事件名前缀，逗号分隔（如 http. 排除全部接口调用）；与 event 同时给出时先按 event 包含、再按 excludeEvent 排除。用于把「接口心跳」这类无业务内容的条目挡在外面，仍是服务端过滤，不是页面内筛选"),
   q: boundedText(200).optional().describe("关键字筛选：在事件名与已脱敏字段JSON中做大小写不敏感的子串匹配"),
-  runId: z.string().regex(/^[a-f0-9-]{36}$/i).optional().describe("按运行ID关联筛选：匹配字段中的runId（含sourceRunId）。用于把一次运行的run.*/hermes.*/comfy.*日志聚到一起"),
+  runId: z.string().regex(/^[a-f0-9-]{36}$/i).optional().describe("按运行ID关联筛选：匹配字段中的runId（含sourceRunId）。用于把一次运行的run.*/model.*/comfy.*日志聚到一起"),
   sceneId: boundedText(200).optional().describe("按场景ID关联筛选：匹配字段中的sceneId"),
   packageRunId: z.string().regex(/^[a-f0-9-]{36}$/i).optional().describe("按场景包运行ID筛选：匹配字段中的packageRunId。场景包内 log() 写入的 scene_package.log 事件带这个字段，用它能把一次包运行的全部日志（含它提交的子运行的包级日志）聚到一起；与 runId 同时给出时两个条件都要满足"),
 }).strict();

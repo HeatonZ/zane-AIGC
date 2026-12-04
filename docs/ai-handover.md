@@ -2,7 +2,7 @@
 
 接口交付日期：2026-10-01；正式升级与AI使用体验检查：2026-10-02；AI契约版本：1.1.0。
 
-本机Hermes `comfyui-dev` 已接入，技能1.2.0已安装，职责保持灵活的工作台业务协作者。基础能力代码、隔离验收及正式1.1.0切换均已完成；最终Node/Hermes只读验收和数据保留状态见 [基础能力升级记录](archive/backend-foundation-2026-10-02.md)。[前一轮1.0.0升级记录](archive/backend-upgrade-2026-10-02.md)保留历史，不能重复执行旧一次性脚本。
+本机 AI 客户端已接入，技能与职责保持灵活的工作台业务协作者。基础能力代码、隔离验收及正式1.1.0切换均已完成；数据保留状态见 [基础能力升级记录](archive/backend-foundation-2026-10-02.md)。[前一轮1.0.0升级记录](archive/backend-upgrade-2026-10-02.md)保留历史，不能重复执行旧一次性脚本。
 
 ## 当前已实现
 
@@ -25,19 +25,17 @@
 2. 安装锁定依赖并构建：npm ci、npm run build。新建或再次升级环境需要安排正常切换/重启；仅构建不会让正在运行的旧进程自动加载新接口。
 3. 用 GET /api/v1/ai 确认正式后台实际返回 contractVersion:1.1.0，worker.ready/accepting:true，projectConfigured:true；核对 projectDirectory 是目标项目。
 4. npm run ai:doctor 只读验收真实 stdio、工具/资源/场景/能力目录；不创建任务或调用生成。未发布场景或旧版后台会明确失败。
-5. 将 examples/mcp/stdio.json、examples/mcp/codex.toml 或 examples/mcp/hermes.yaml 的启动路径、后台地址调整后合并进所用客户端配置。不要覆盖已有整份配置。
+5. 将 examples/mcp/stdio.json 或 examples/mcp/codex.toml 的启动路径、后台地址调整后合并进所用客户端配置。不要覆盖已有整份配置。
 6. 客户端重载后先读 zane://guide 的伞式目录（正文按 zane://guide/<节号> 按需读取，整本用 HTTP detail=full），运行 get_workbench/list_scenes/get_scene。不要一接入就调用 submit_scene。
 7. 用明确授权的小任务验证一条真实生产链；保留 runId、版本、事件游标和审核记录。外部生成费用、凭据和客户端授权由用户确认。
 
-基础接口交付阶段不自动修改客户端全局配置、不自动重启正式服务、不自动执行付费验收。之后用户指定的 Hermes comfyui-dev profile 已定向接入，见下节；其他客户端/profile 保持不动。不同后台环境和项目不能混用 runId 对账。
+基础接口交付阶段不自动修改客户端全局配置、不自动重启正式服务、不自动执行付费验收。不同后台环境和项目不能混用 runId 对账。
 
-## Hermes comfyui-dev 定向接入
+工作站使用统一的工作台 MCP 连接。客户端技能只提供通用操作策略，按实时业务与能力选择操作，不绑定固定场景、工具清单或代理分工。不同后台环境和项目不能混用 runId 对账。
 
-用户最终选择 Hermes comfyui-dev profile 控制工作台，而不是 Codex 或 comfyui profile。原 comfyui 的工作台接入已撤回，config/SOUL 恢复为首次安装前内容，保留生产执行职责。comfyui-dev 的 MCP 配置和技能已安装；SOUL 已整体改为灵活的工作台业务协作者，共享代理名录也同步更新，不再保留直接生成引擎的开发测试职责。按实时业务与能力选择操作，不绑定固定场景、工具清单或代理分工。保留 DaVinci MCP 与其他配置，不修改 Hermes 上游。
+前一轮1.0.0（历史）：2026-10-02完成全量232测试，正式切换到新PID 89348。实际正式 Node stdio MCP 注册、调用、资源/提示词、guide读取通过，AI入口为契约1.0.0、worker就绪；升级前后及最终复查数据库逐表哈希和连接配置一致。没有重启外部服务/ComfyUI，没有调用真实模型或生成媒体。备份与回执见 [后台升级记录](archive/backend-upgrade-2026-10-02.md)。
 
-前一轮1.0.0（历史）：2026-10-02重新同步契约并完成全量232测试与16项Python回归，正式切换到新PID 89348。实际正式Node/Hermes MCP注册、调用、资源/提示词、guide及1.1.1技能读取通过，AI入口为契约1.0.0、worker就绪；升级前后及最终复查数据库逐表哈希和连接配置一致。用户层CLI launcher的路径问题也已修复，chat --help返回0。没有重启Gateway/ComfyUI，没有调用真实模型或生成媒体。备份与回执见 [后台升级记录](archive/backend-upgrade-2026-10-02.md)；职责、重装/撤回、只读doctor、会话重载和CLI验证边界见 [Hermes接入说明](hermes-workbench.md)。
-
-注意：工具注册成功不等于正式可执行。也不能把工作台 runId 当成 ComfyUI prompt_id，或让作为流程节点的控制 profile 再提交工作台导致自调用。当前控制者为 comfyui-dev，现有 comfyui 生产节点不做迁移。
+注意：工具注册成功不等于正式可执行。也不能把工作台 runId 当成 ComfyUI prompt_id，或让作为流程节点的 AI 客户端再提交工作台导致自调用。
 
 ## 自动化验收
 
@@ -47,7 +45,7 @@
 - npm run test:ai:smoke：在临时端口/临时SQLite/临时项目启动编译后的后台和真实MCP进程，走发布场景→预检→提交→审核→完成→局部重做，另走创建→编辑→校验→发布/重复回执→固定输入→执行→轻量结果→恢复/删除与预设闭环→安装doctor。
 - npm run check：统一执行原有检查和新增 AI 验收；原有电商/长视频验收仍保留。
 
-隔离 AI 冒烟仅执行本地条件节点；Hermes目录和ComfyUI地址指向无服务夹具，不使用正式数据，不调用模型。
+隔离 AI 冒烟仅执行本地条件节点；模型提供商与 ComfyUI 地址指向无服务夹具，不使用正式数据，不调用模型。
 
 ## 基础接口交付阶段验证结果（历史）
 
@@ -68,9 +66,9 @@
 - 媒体返回地址和元数据，不把大视频嵌入工具结果；AI需使用HTTP媒体地址预览/下载。
 - 选片合成按清单顺序整理成片（本地 core.code 自定义代码），不是裁切/转场/字幕时间线编辑器。
 
-实际后台升级与选定Hermes客户端接入已完成。开始真实业务前仍需明确生成和审核授权范围，并用一个明确授权的小任务验收；本次没有做付费生成。
+实际后台升级与 AI 客户端接入已完成。开始真实业务前仍需明确生成和审核授权范围，并用一个明确授权的小任务验收；本次没有做付费生成。
 
-基础能力已补齐上述操作面，261项全量测试、16项Python回归和Hermes安装客户端隔离验收通过（41业务工具+4辅助工具）。新功能的AI配套是完成条件，见 [基础能力手册](ai-foundation.md)与 [开发规范](ai-development.md)。实际部署、正式响应体积测量与验收边界见 [基础能力升级记录](archive/backend-foundation-2026-10-02.md)和 [AI友好性审查](ai-usability.md)。
+基础能力已补齐上述操作面，261项全量测试与真实 stdio MCP 隔离验收通过。新功能的AI配套是完成条件，见 [基础能力手册](ai-foundation.md)与 [开发规范](ai-development.md)。实际部署、正式响应体积测量与验收边界见 [基础能力升级记录](archive/backend-foundation-2026-10-02.md)和 [AI友好性审查](ai-usability.md)。
 
 ## 契约来源
 

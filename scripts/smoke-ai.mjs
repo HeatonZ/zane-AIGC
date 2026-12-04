@@ -9,16 +9,14 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const withHermes = process.argv.includes("--hermes");
-const hermesEnvironment = ["ZANE_HERMES_PYTHON", "ZANE_HERMES_SOURCE", "ZANE_HERMES_PROFILE_HOME"];
-if (withHermes && hermesEnvironment.some(key => !process.env[key])) throw new Error("Hermes smoke requires " + hermesEnvironment.join(", ") + "; it never starts chat/gateway.");
+
 const temporary = await mkdtemp(path.join(os.tmpdir(), "zane-ai-smoke-"));
 const project = path.join(temporary, "project"); await mkdir(project);
 const client = new Client({ name: "zane-ai-smoke", version: "1.0.0" });
-let child; let exited; let doctor; let doctorExited; let hermesDoctor; let hermesDoctorExited; let logs = "";
+let child, exited, doctor, doctorExited, logs = "";
 const bounded = async (promise, milliseconds = 20000) => { let timer; try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("AI smoke timeout\n" + logs.slice(-4000))), milliseconds); })]); } finally { clearTimeout(timer); } };
 try {
-  child = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_ENV: "production", API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: path.join(temporary, "data"), ZANE_PROJECT_DIR: project, HERMES_HOME: path.join(temporary, "no-hermes"), COMFYUI_BASE_URL: "http://127.0.0.1:1", ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
+  child = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_ENV: "production", API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: path.join(temporary, "data"), ZANE_PROJECT_DIR: project, COMFYUI_BASE_URL: "http://127.0.0.1:1", ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
   exited = new Promise(resolve => child.once("exit", resolve));
   const base = await bounded(new Promise((resolve, reject) => {
     child.once("error", reject); child.once("exit", code => reject(new Error("Isolated backend exited " + code + "\n" + logs)));
@@ -33,7 +31,13 @@ try {
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist-server/mcp/index.js")], cwd: root, env: { ...process.env, ZANE_BASE_URL: base }, stderr: "pipe" }); transport.stderr?.on("data", chunk => { logs += chunk; });
   await bounded(client.connect(transport));
   const { aiOperations, AI_CONTRACT_VERSION } = await import("../dist-server/ai/operations.js");
-  const tools = await client.listTools(); assert.equal(tools.tools.length, aiOperations.length);
+  const { AI_MCP_EXCLUDED_OPERATION_NAMES } = await import("../dist-server/ai/features.js");
+  const tools = await client.listTools();
+  const { MCP_IMAGE_TOOL_NAMES } = await import("../dist-server/mcp/server.js");
+  const expectedToolNames = [...aiOperations.map(operation => operation.name).filter(name => !AI_MCP_EXCLUDED_OPERATION_NAMES.has(name)), ...MCP_IMAGE_TOOL_NAMES].sort();
+  const actualToolNames = tools.tools.map(tool => tool.name).sort();
+  assert.deepEqual(actualToolNames, expectedToolNames);
+  for (const name of AI_MCP_EXCLUDED_OPERATION_NAMES) assert.ok(!actualToolNames.includes(name), name + " is not a shared MCP tool");
   const call = async (name, args = {}) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError && result.structuredContent?.ok, name + ": " + JSON.stringify(result)); return result.structuredContent.data; };
   // wait_run may legitimately time out while a slow Windows disk persists the
   // transition. Observe the same ID again; never resubmit or approve on timeout.
@@ -86,13 +90,6 @@ try {
   console.log("Task draft favorites MCP acceptance passed: shared SQLite + explicit true/false + preserved content/time + edit retention + pagination invalidation + stale revision + lost receipt reconciliation; no models called.");
   const basicCatalog = await call("list_capabilities", { limit: 1 }); assert.equal(basicCatalog.capabilities.length, 1); assert.ok(basicCatalog.hasMore && basicCatalog.nextCursor); assert.equal(basicCatalog.selectionPolicy.sceneSpecificLogic, "core.code");
   const nextBasics = await call("list_capabilities", { limit: 100, cursor: basicCatalog.nextCursor }); assert.equal(nextBasics.revision, basicCatalog.revision); assert.ok(nextBasics.capabilities.some(item => item.id === "media.image_layout" && item.inputs.some(input => input.key === "layout" && input.valueSchema))); assert.ok(nextBasics.capabilities.some(item => item.id === "media.select_references"));
-  // Hermes provider/model selection: the read-only discovery tools work over real stdio MCP even
-  // with no Hermes home configured (empty profile list, honest 404 for an unknown profile) and
-  // never call a model. The step fields themselves are covered by scene draft validation below.
-  const hermesProfiles = await call("list_hermes_profiles"); assert.deepEqual(hermesProfiles.profiles, []);
-  const missingProfileModels = await client.callTool({ name: "list_hermes_models", arguments: { profile: "missing" } }); assert.equal(missingProfileModels.isError, true); assert.equal(missingProfileModels.structuredContent.error.code, "HERMES_PROFILE_NOT_FOUND");
-  const badModelQuery = await client.callTool({ name: "list_hermes_models", arguments: { profile: "bad profile" } }); assert.equal(badModelQuery.isError, true); assert.equal(badModelQuery.structuredContent.error.code, "INVALID_HERMES_MODEL_QUERY");
-  console.log("Hermes model discovery MCP acceptance passed: profile listing + unknown-profile 404 + invalid query rejection; no gateway, no credentials, no model calls.");
   assert.equal((await call("get_workbench")).contractVersion, AI_CONTRACT_VERSION); assert.equal((await call("list_scenes")).scenes[0].sceneId, scene.id);
   // 伞式目录（真实 stdio）：会话级 zane://guide 只回目录，正文按节读取，未知节号是明确的资源不存在。
   const guideIndex = await client.readResource({ uri: "zane://guide" }); const guideIndexText = String(guideIndex.contents[0].text);
@@ -230,28 +227,19 @@ try {
   const qwenBefore = await call("get_scene_draft", { sceneId: qwenSceneId });
   const qwenWorkflow = structuredClone(qwenPackage.workflow);
   qwenWorkflow.sceneId = qwenSceneId;
+  for (const step of qwenWorkflow.steps.slice(0, 2)) { step.kind = "capability"; step.capabilityId = "core.llm"; step.capabilityVersion = "1"; step.capabilityConfig = { outputMode: "json" }; }
+  qwenWorkflow.steps[2].kind = "comfyui"; qwenWorkflow.steps[2].capabilityId = "core.comfyui"; qwenWorkflow.steps[2].capabilityVersion = "1";
   qwenWorkflow.inputs = qwenWorkflow.inputs.filter(input => input.key !== "seed");
   qwenWorkflow.steps[2].inputs = qwenWorkflow.steps[2].inputs.filter(input => input.key !== "seed");
   qwenWorkflow.steps[2].comfyui.bindings = qwenWorkflow.steps[2].comfyui.bindings.filter(binding => binding.key !== "seed");
-  const invalidQwen = structuredClone(qwenWorkflow); invalidQwen.steps[0].hermesProfile = 21;
+  const invalidQwen = structuredClone(qwenWorkflow); invalidQwen.steps[0].capabilityConfig = 42;
   assert.equal((await client.callTool({ name: "update_scene_draft", arguments: { sceneId: qwenSceneId, revision: qwenBefore.revision, workflow: invalidQwen } })).isError, true);
-  // A step-level provider/model override is validated at draft write time and preserved as declared.
-  const invalidSelection = structuredClone(qwenWorkflow); invalidSelection.steps[0].hermesProvider = "bad provider";
-  assert.equal((await client.callTool({ name: "update_scene_draft", arguments: { sceneId: qwenSceneId, revision: qwenBefore.revision, workflow: invalidSelection } })).isError, true);
-  const invalidModel = structuredClone(qwenWorkflow); invalidModel.steps[0].hermesModel = "x".repeat(201);
-  assert.equal((await client.callTool({ name: "update_scene_draft", arguments: { sceneId: qwenSceneId, revision: qwenBefore.revision, workflow: invalidModel } })).isError, true);
-  assert.equal((await call("get_scene_draft", { sceneId: qwenSceneId })).revision, qwenBefore.revision);
-  qwenWorkflow.steps[0].hermesProvider = "custom:smoke";
-  qwenWorkflow.steps[0].hermesModel = "anthropic/claude-opus-5";
   // Ignore the save receipt, simulating a client that lost it; reconcile the same scene, never replay.
   await client.callTool({ name: "update_scene_draft", arguments: { sceneId: qwenSceneId, revision: qwenBefore.revision, workflow: qwenWorkflow } });
   const qwenSaved = await call("get_scene_draft", { sceneId: qwenSceneId });
   assert.notEqual(qwenSaved.revision, qwenBefore.revision);
-  assert.equal(qwenSaved.workflow.steps[0].hermesProfile, "writer");
-  assert.equal(qwenSaved.workflow.steps[0].hermesProvider, "custom:smoke");
-  assert.equal(qwenSaved.workflow.steps[0].hermesModel, "anthropic/claude-opus-5");
-  assert.equal(qwenSaved.workflow.steps[1].hermesProfile, "aixg");
-  assert.equal(qwenSaved.workflow.steps[1].hermesProvider, undefined);
+  assert.equal(qwenSaved.workflow.steps[0].capabilityId, "core.llm");
+  assert.equal(qwenSaved.workflow.steps[1].capabilityId, "core.llm");
   assert.equal(qwenSaved.workflow.steps[1].inputs.find(input => input.key === "prompt").sourceRef, QWEN_IMAGE_21_WRITER_REF);
   assert.equal(qwenSaved.workflow.steps[0].promptTemplate, qwenWorkflow.steps[0].promptTemplate);
   assert.deepEqual(qwenSaved.workflow.steps[0].inputs, qwenWorkflow.steps[0].inputs);
@@ -268,7 +256,7 @@ try {
   assert.equal(staleQwen.structuredContent.error.code, "RESOURCE_REVISION_CONFLICT");
   assert.equal((await call("validate_scene_draft", { sceneId: qwenSceneId, revision: qwenSaved.revision })).valid, true);
   const oldQwen = await call("get_scene", { sceneId: qwenSceneId, versionId: previousQwenVersionId });
-  assert.equal(oldQwen.workflow.steps.length, 2); assert.equal(oldQwen.workflow.steps[0].hermesProfile, "aixg");
+  assert.equal(oldQwen.workflow.steps.length, 2); assert.equal(oldQwen.workflow.steps[0].capabilityId, "core.llm");
   assert.equal(oldQwen.workflow.steps[1].comfyui.bindings.find(binding => binding.key === "prompt").sourceRef, QWEN_IMAGE_21_PROMPT_REF);
   assert.equal(Object.keys(oldQwen.inputSchema.properties).length, 8); assert.ok(Object.hasOwn(oldQwen.inputSchema.properties, "negative_prompt"));
   const qwenPage = await call("list_scenes", { limit: 1 });
@@ -277,8 +265,8 @@ try {
   const qwenVersionId = randomUUID();
   await client.callTool({ name: "publish_scene", arguments: { sceneId: qwenSceneId, revision: qwenSaved.revision, publicationId: qwenVersionId } });
   const publishedQwen = await call("get_scene", { sceneId: qwenSceneId, versionId: qwenVersionId });
-  assert.equal(publishedQwen.versionId, qwenVersionId); assert.equal(publishedQwen.workflow.steps[0].capabilityId, "core.hermes");
-  assert.equal(publishedQwen.workflow.steps[1].capabilityId, "core.hermes");
+  assert.equal(publishedQwen.versionId, qwenVersionId); assert.equal(publishedQwen.workflow.steps[0].capabilityId, "core.llm");
+  assert.equal(publishedQwen.workflow.steps[1].capabilityId, "core.llm");
   assert.equal(publishedQwen.workflow.steps[2].capabilityId, "core.comfyui");
   assert.deepEqual(Object.keys(publishedQwen.inputSchema.properties), ["reference_images", "prompt", "ratio", "mp"]);
   assert.equal(publishedQwen.inputSchema.properties.prompt.title, "想法");
@@ -315,6 +303,10 @@ try {
   console.log("Qwen Image 2.1 Writer MCP acceptance passed: four declared fields + passthrough seed/extra inputs + writer-to-aixg references + ordered references + shared HTTP draft + validation + stale/concurrent revision + lost receipts + fixed publication + pagination; no models called.");
   // Scene inputs declare media type only; legacy mediaRole stays accepted for released snapshots.
   const longPackage = JSON.parse(await readFile(path.join(root, "examples/scenes/long-text-to-video.json"), "utf8"));
+  for (const step of longPackage.workflow.steps.slice(0, 2)) { step.kind = "capability"; step.capabilityId = "core.llm"; step.capabilityVersion = "1"; step.capabilityConfig = { outputMode: "json" }; }
+  const longGenerate = longPackage.workflow.steps.find(step => step.id === "generate");
+  longGenerate.capabilityId = "comfyui.long_text_video";
+  longGenerate.capabilityVersion = "1";
   const longId = longPackage.scene.id;
   const longCreated = await call("create_scene", { scene: longPackage.scene, workflow: longPackage.workflow });
   assert.equal(longCreated.publishedVersionId, null);
@@ -343,7 +335,6 @@ try {
   const longPublished = await call("get_scene", { sceneId: longId, versionId: longVersionId });
   assert.deepEqual(longPublished.inputRequirements.filter(field => field.mediaRole).map(field => field.mediaRole), []);
   assert.equal(longPublished.inputSchema.properties.voice_reference_audio["x-media-role"], undefined);
-  assert.equal(longPublished.workflow.steps[1].hermesProfile, "aixg");
   // A released snapshot's legacy role survives the draft round-trip without being added to new fields.
   const roleDraft = await call("get_scene_draft", { sceneId: longId });
   const legacyDraft = structuredClone(roleDraft.workflow); legacyDraft.inputs.find(field => field.key === "voice_reference_audio").mediaRole = "voice_reference";
@@ -392,16 +383,6 @@ try {
   let doctorLog = ""; doctor = spawn(process.execPath, [path.join(root, "scripts/check-ai-access.mjs")], { cwd: root, windowsHide: true, env: { ...process.env, ZANE_BASE_URL: base }, stdio: ["ignore", "pipe", "pipe"] }); doctor.stdout.on("data", chunk => { doctorLog += chunk; }); doctor.stderr.on("data", chunk => { doctorLog += chunk; });
   doctorExited = new Promise((resolve, reject) => { doctor.once("error", reject); doctor.once("exit", resolve); });
   const code = await bounded(doctorExited); assert.equal(code, 0, doctorLog); assert.match(doctorLog, /"generationExecuted": false/);
-  if (withHermes) {
-    hermesDoctor = spawn(process.env.ZANE_HERMES_PYTHON, ["-B", path.join(root, "scripts/check-hermes-workbench.py"), "--profile-home", process.env.ZANE_HERMES_PROFILE_HOME, "--hermes-source", process.env.ZANE_HERMES_SOURCE, "--base-url", base, "--expected-project", project], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    let hermesLog = "";
-    hermesDoctor.stdout.on("data", chunk => { hermesLog += chunk; }); hermesDoctor.stderr.on("data", chunk => { hermesLog += chunk; });
-    hermesDoctorExited = new Promise((resolve, reject) => { hermesDoctor.once("error", reject); hermesDoctor.once("exit", resolve); });
-    assert.equal(await bounded(hermesDoctorExited, 30000), 0, hermesLog);
-    assert.match(hermesLog, /"toolDiscoveryPassed": true/); assert.match(hermesLog, /"backendChecked": true/); assert.match(hermesLog, /"ok": true/); assert.match(hermesLog, /"generationExecuted": false/);
-    console.log("Hermes MCP acceptance passed: installed Hermes registration/dispatch + resources/prompts + isolated backend/project + published scene; no model calls, no profile/backend restart.");
-    console.log(hermesLog);
-  }
   const finalSceneDraft = await call("get_scene_draft", { sceneId: scene.id });
   await call("delete_scene", { sceneId: scene.id, revision: finalSceneDraft.revision });
   assert.equal((await call("list_scenes")).total, 0);
@@ -411,7 +392,6 @@ try {
 } catch (error) { console.error(error); if (logs) console.error(logs.slice(-8000)); process.exitCode = 1; }
 finally {
   await client.close().catch(() => undefined);
-  if (hermesDoctor && hermesDoctor.exitCode === null && hermesDoctor.signalCode === null) { hermesDoctor.kill("SIGTERM"); await hermesDoctorExited.catch(() => undefined); }
   if (doctor && doctor.exitCode === null && doctor.signalCode === null) { doctor.kill("SIGTERM"); await doctorExited.catch(() => undefined); }
   if (child && child.exitCode === null && child.signalCode === null) { child.kill("SIGTERM"); try { await bounded(exited, 10000); } catch { child.kill("SIGKILL"); await exited; } }
   // temporary is the exact directory returned by mkdtemp above, never production data.

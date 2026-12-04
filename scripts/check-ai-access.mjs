@@ -11,12 +11,14 @@ let logs = "";
 try {
   await access(entry).catch(() => { throw new Error("MCP尚未构建，先运行 npm run build:server"); });
   const { aiOperations, AI_CONTRACT_VERSION } = await import("../dist-server/ai/operations.js");
+  const { AI_MCP_EXCLUDED_OPERATION_NAMES } = await import("../dist-server/ai/features.js");
   const transport = new StdioClientTransport({ command: process.execPath, args: [entry], cwd: root, env: { ...process.env, ZANE_BASE_URL: base }, stderr: "pipe" });
   transport.stderr?.on("data", chunk => { logs += chunk; });
   await client.connect(transport);
   const tools = await client.listTools();
   const names = new Set(tools.tools.map(tool => tool.name));
-  if (aiOperations.some(operation => !names.has(operation.name))) throw new Error("MCP工具目录不完整");
+  if (aiOperations.some(operation => !AI_MCP_EXCLUDED_OPERATION_NAMES.has(operation.name) && !names.has(operation.name))) throw new Error("MCP工具目录不完整");
+  if ([...AI_MCP_EXCLUDED_OPERATION_NAMES].some(name => names.has(name))) throw new Error("场景包专属操作仍暴露为MCP工具");
   const read = async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args });
     if (result.isError || !result.structuredContent?.ok) throw new Error(name + ": " + JSON.stringify(result.structuredContent ?? result));

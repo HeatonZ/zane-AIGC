@@ -107,8 +107,8 @@
       {
         "id": "product_brief",
         "name": "Writer · 商品事实与外观约束",
-        "kind": "hermes",
-        "capabilityId": "core.hermes",
+        "kind": "capability",
+        "capabilityId": "core.llm",
         "capabilityVersion": "1",
         "inputs": [
           {
@@ -141,13 +141,13 @@
           }
         ],
         "promptTemplate": "你是商品资料分析Writer。只分析真实商品图片与用户资料，不调用工具，不生成图片。区分商品参考与风格参考，只整理已确认事实、可见外观、需保持的商品结构/颜色/Logo/包装文字以及未知信息。禁止把未知材质、尺寸、功效、认证、配件写成事实。资料不足不等于禁止视觉设计：可以设计背景、人物情境、光线、版式、装饰图形、放大细节和文字层级；设计表达不是商品性能证明，不要把人物、场景和图形一律列为禁区。风险与未知信息只用于内部策划，不作为消费者画面文案。只返回JSON对象，product_brief为完整文本。",
-        "hermesProfile": "writer"
+        "capabilityConfig": { "outputMode": "json" }
       },
       {
         "id": "plan",
         "name": "Writer · 整套电商视觉设计",
-        "kind": "hermes",
-        "capabilityId": "core.hermes",
+        "kind": "capability",
+        "capabilityId": "core.llm",
         "capabilityVersion": "1",
         "inputs": [
           {
@@ -196,7 +196,7 @@
           }
         ],
         "promptTemplate": "你是电商视觉设计师，任务是策划一套可由AI直接生成的完整电商设计稿，不是整理商品照片，也不是为后续排版生成底图。结合商品真实信息、图片、目标人群、用户需求和画幅，输出统一视觉方向visual_direction以及恰好image_count项cards。\nvisual_direction必须设计整套配色、文字层级、图文关系、装饰元素、商品呈现和跨图阅读节奏。每项只含id、role、goal、brief：id唯一；role可重复，但每张必须有明确不同的沟通任务和视觉构图，不能用正面商品换背景/换大小凑张数。role从hero/selling_point/detail/lifestyle/specs/package选择，未知规格和配件不能硬编。图1是一张完整主视觉，后续根据真实资料安排情境、可见结构、细节或主题延展；允许有设计理由的人物情境、背景、色块、线条、局部放大与视觉标注，保持商品身份和可见结构，不虚构商品性能。\nbrief是一张完整成图的自然语言设计要求：写明主体构图、背景、图形元素、商品大小位置、视觉焦点、文字层级及需要出现在图中的准确短文案。需要文字时直接在brief中用引号列出，不拆成后置文案字段；用户要求无字时仍设计完整画面。图文在AI生图时一体生成，不要求预留给程序填字，不禁止图中有文字。消费者文案要简短自然，不能把“面向某某人群”“未经验证的性能”等内部策划/风险说明写进成图。不得编造品牌、参数、功效、认证或价格；资料少仍要完成视觉设计，不得退化为五张重复白底图。\n不要求Writer选择或编号素材。自定义代码步骤已把本次输入中的全部商品图和风格图（若有）按商品→风格顺序合并成同一组有序参考图，每张设计都收到这组附件；风格图仅作视觉参考。brief如需引用素材使用<Product 1>、<Style 1>等真实分组标签，由reference_map映射为真实附件序号<Picture N>，不能生成路径。不要输出layout、宽高、坐标、字体文件或独立文案列表，不为后期排版设计。只返回JSON对象visual_direction和cards，不调用生图工具。",
-        "hermesProfile": "writer"
+        "capabilityConfig": { "outputMode": "json" }
       },
       {
         "id": "plan_contract",
@@ -324,8 +324,8 @@
       {
         "id": "prompts",
         "name": "AIXG · 完整设计转成生图提示词",
-        "kind": "hermes",
-        "capabilityId": "core.hermes",
+        "kind": "capability",
+        "capabilityId": "core.llm",
         "capabilityVersion": "1",
         "inputs": [
           {
@@ -364,7 +364,7 @@
           }
         ],
         "promptTemplate": "你负责把已经确认的电商完整设计转成Qwen图生图自然语言prompt，不调用工具。输入包括整套视觉方向、本张完整设计、商品事实与真实参考图。输出是最终电商设计稿，不是商品摄影底图，也不是等后期填字的留白模板。\n完整保留本张brief的版式、图文关系、字体层级、背景、装饰图形、放大标注、构图节奏与所需短文案；准确短文案用引号原样写入prompt，让图像模型直接生成这些文字与整个画面。不能擅自删去文字、图形或情境，不能把设计简化为“只换背景/保持居中/不要文字”。用户明确要求无字时才无字，但仍完成视觉设计。按reference_map的<Product N>/<Style N>到<Picture N>映射和当前真实附件顺序把商品与风格引用转换为<image1>、<image2>等，说明哪张提供商品事实、哪张提供视觉参考，不虚构图片编号。\n保持商品身份、颜色及真实可见结构，不添加未经确认的材质性能、尺寸、认证、品牌或配件。背景、人物情境和图形设计不等于虚构性能，不要一律禁止；不要把内部风险说明变成可见文案。prompt必须描述一张完整、可直接交付的电商设计成图，所有视觉与文字都在同一次AI生图中完成，不提程序排版、后置贴字或坐标。只返回JSON对象prompt，值为完整自然语言生图要求。",
-        "hermesProfile": "aixg",
+        "capabilityConfig": { "outputMode": "json" },
         "execution": {
           "mode": "for_each",
           "sourceRef": "step.prompt_jobs.outputs.rows",

@@ -7,8 +7,7 @@ import { harness, id } from "../testing/testSupport.js";
 import { WorkspaceService } from "./workspaceService.js";
 import { AccessService } from "./accessService.js";
 import { buildRunAudit, RunQualityService } from "./runQualityService.js";
-import { runAuditQuery, runAuditSchema, runHermesAuditResult } from "../domain/runQualityContracts.js";
-import { HermesAuditOutputError } from "../execution/hermesAudit.js";
+import { runAuditQuery, runAuditSchema } from "../domain/runQualityContracts.js";
 import { publicRequestAllowed } from "../security/publicEntry.js";
 
 function fixtureRun(): RunRecord {
@@ -20,15 +19,15 @@ function fixtureRun(): RunRecord {
       publishedScene: { versionId: "version-q", version: "abcd1234", publishedAt: "2026-10-01T00:00:00.000Z" },
       inputs: [{ key: "brief", type: "text", required: true }, { key: "reference", type: "image" }],
       steps: [
-        { id: "writer", name: "写分镜", kind: "hermes", hermesProfile: "default", hermesModel: "anthropic/claude-opus-5", outputs: [{ key: "storyboard", type: "json", label: "分镜" }] },
-        { id: "shots", name: "逐镜生成", kind: "hermes", execution: { mode: "for_each" }, outputs: [{ key: "image", type: "image_list" }] },
+        { id: "writer", name: "写分镜", kind: "capability", capabilityId: "core.llm", outputs: [{ key: "storyboard", type: "json", label: "分镜" }] },
+        { id: "shots", name: "逐镜生成", kind: "capability", capabilityId: "core.llm", execution: { mode: "for_each" }, outputs: [{ key: "image", type: "image_list" }] },
         { id: "pack", name: "打包", kind: "core.code", capabilityId: "core.code", capabilityVersion: "1.0.0", outputs: [{ key: "manifest", type: "json" }, { key: "missing", type: "text" }] },
       ],
       outputs: [{ key: "final", type: "json", sourceRef: "step.pack.outputs.manifest" }],
     },
     inputValues: { brief: "一句话" + "长".repeat(600), reference: { assetId: "asset-1", assetVersion: 2, path: "F:/internal/secret.png", previewUrl: "https://internal/secret" } },
     steps: [
-      { stepId: "writer", name: "写分镜", capabilityId: "core.hermes", status: "completed", startedAt: "2026-10-10T01:00:03.000Z", durationMs: 12000,
+      { stepId: "writer", name: "写分镜", capabilityId: "core.llm", status: "completed", startedAt: "2026-10-10T01:00:03.000Z", durationMs: 12000,
         agentPrompt: "PROMPT-WRITER " + "x".repeat(3000), warnings: ["第一条建议", "第二条建议", "第三条建议"],
         outputs: { storyboard: { shots: [1, 2, 3] } }, outputTypes: { storyboard: "json" } },
       { stepId: "shots", name: "逐镜生成", status: "completed_with_errors", startedAt: "2026-10-10T01:00:20.000Z", durationMs: 90000,
@@ -58,8 +57,6 @@ test("质检证据包：有界提示词、逐项抽样、输出只给元数据�
   assert.equal(writer.agent?.promptPage.total, "PROMPT-WRITER ".length + 3000);
   assert.equal(writer.agent?.promptPage.hasMore, true);
   assert.equal(writer.agent?.nextAction, "get_run", "提示词全文只在运行原始快照里");
-  assert.equal(writer.model?.profile, "default");
-  assert.equal(writer.model?.model, "anthropic/claude-opus-5");
   assert.equal(writer.warningCount, 3);
   assert.deepEqual(writer.outputs.map(item => [item.key, item.present]), [["storyboard", true]]);
   const shots = packet.steps[1]!;
@@ -108,7 +105,7 @@ test("质检证据包：字节预算耗尽时显式省略而不是静默丢弃�
   assert.equal(buildRunAudit(run, runAuditQuery.parse({ runId: run.runId }), []).steps[2]!.status, "pending");
 });
 
-async function qualityHarness(t: Parameters<typeof harness>[0], runner?: ConstructorParameters<typeof RunQualityService>[4]) {
+async function qualityHarness(t: Parameters<typeof harness>[0]) {
   const h = await harness(t);
   const workspace = new WorkspaceService(h.store, path.join(h.root, "workspace.json"));
   t.after(() => workspace.shutdown());
@@ -123,7 +120,7 @@ async function qualityHarness(t: Parameters<typeof harness>[0], runner?: Constru
   const member = await create("qa-user", "user");
   const run = fixtureRun();
   h.store.importRun(h.settings.projectDirectory, run);
-  const service = new RunQualityService(access, async () => h.settings, async (project, runId) => h.store.getRun(project, runId), () => false, runner);
+  const service = new RunQualityService(access, async () => h.settings, async (project, runId) => h.store.getRun(project, runId), () => false);
   return { ...h, access, admin, member, run, service };
 }
 
@@ -188,62 +185,4 @@ test("质检意见：列表只给索引且游标绑定快照，状态机与revis
   assert.equal(packet.critiqueSummary.open, 2);
   assert.equal(packet.critiqueSummary.byVerdict.fail, 1);
   assert.doesNotMatch(JSON.stringify(packet.critiqueSummary), /整体可用|先修 shots/);
-});
-
-test("直连 Hermes 质检：严格校验后才写入，失败不产生记录，响应丢失按同一ID对账", async t => {
-  const calls: Array<Record<string, unknown>> = [];
-  const valid = {
-    verdict: "warn", score: 68, summary: "提示词清楚，但逐镜失败未被上游拦住",
-    findings: [{ severity: "major", message: "第2镜失败仍算完成", stepId: "shots", itemIndex: 1 }, { severity: "info", message: "耗时偏长" }],
-    recommendations: ["在 shots 步骤加失败处理"],
-  };
-  const h = await qualityHarness(t, async options => { calls.push(options as unknown as Record<string, unknown>); return { value: valid, repaired: false, raw: JSON.stringify(valid), promptBytes: 1234 }; });
-  h.settings.enabledHermesProfiles = [];
-  await assert.rejects(() => h.service.hermesAudit(h.admin.identity, { runId: h.run.runId, critiqueId: randomUUID() }), (error: { code?: string }) => error.code === "RUN_AUDIT_PROFILE_UNAVAILABLE");
-  h.settings.enabledHermesProfiles = ["default"];
-  const auditId = randomUUID();
-  const result = await h.service.hermesAudit(h.admin.identity, { runId: h.run.runId, critiqueId: auditId, focus: "重点看失败处理" });
-  assert.equal(runHermesAuditResult.safeParse(result).success, true);
-  assert.equal(result.critique.source, "hermes");
-  assert.equal(result.critique.reviewer, "Hermes 质检（default）");
-  assert.equal(result.critique.status, "open");
-  assert.equal(result.critique.verdict, "warn");
-  assert.equal(result.critique.score, 68);
-  assert.deepEqual(result.critique.findings.map(item => item.id), ["f1", "f2"]);
-  assert.equal(result.critique.findings[0]!.stepId, "shots");
-  assert.equal(result.target.profile, "default");
-  assert.equal(result.promptBytes, 1234);
-  assert.equal(calls.length, 1);
-  const packet = calls[0]!.packet as { runId: string; evidenceBudget: { promptBytesBudget: number } };
-  assert.equal(packet.runId, h.run.runId);
-  assert.equal(packet.evidenceBudget.promptBytesBudget, 24 * 1024, "交给模型的证据包预算小于给人看的材料包");
-  assert.equal(calls[0]!.focus, "重点看失败处理");
-  // 同一 critiqueId 再评审必须被拒，不允许重复付费。
-  await assert.rejects(() => h.service.hermesAudit(h.admin.identity, { runId: h.run.runId, critiqueId: auditId }), (error: { code?: string }) => error.code === "RUN_CRITIQUE_ALREADY_EXISTS");
-  assert.equal(calls.length, 1);
-});
-
-test("直连 Hermes 质检：输出契约不符、超时与网关失败都不写入记录并给出可读错误", async t => {
-  const h = await qualityHarness(t, async () => ({ value: { verdict: "maybe", score: 200, summary: "", findings: [], recommendations: [] }, repaired: false, raw: "{\"verdict\":\"maybe\"}", promptBytes: 10 }));
-  h.settings.enabledHermesProfiles = ["default"];
-  const bad = await h.service.hermesAudit(h.admin.identity, { runId: h.run.runId, critiqueId: randomUUID() }).catch((error: { code?: string; details?: Record<string, unknown> }) => error);
-  assert.equal((bad as { code?: string }).code, "RUN_AUDIT_INVALID_OUTPUT");
-  assert.match(String((bad as { details?: Record<string, unknown> }).details?.rawReply), /maybe/);
-  assert.equal((await h.service.listCritiques(h.admin.identity, { runId: h.run.runId })).total, 0, "校验失败不得留下半条记录");
-
-  const steps = await qualityHarness(t, async () => ({ value: { verdict: "pass", score: 90, summary: "ok", findings: [{ severity: "minor", message: "步骤不存在", stepId: "ghost" }], recommendations: [] }, repaired: true, raw: "{}", promptBytes: 10 }));
-  steps.settings.enabledHermesProfiles = ["default"];
-  await assert.rejects(() => steps.service.hermesAudit(steps.admin.identity, { runId: steps.run.runId, critiqueId: randomUUID() }), (error: { code?: string; details?: Record<string, unknown> }) => error.code === "RUN_AUDIT_INVALID_OUTPUT" && Array.isArray(error.details?.allowedStepIds));
-
-  const broken = await qualityHarness(t, async () => { throw new HermesAuditOutputError("Hermes 质检 输出 JSON 格式无效", "not json"); });
-  broken.settings.enabledHermesProfiles = ["default"];
-  await assert.rejects(() => broken.service.hermesAudit(broken.admin.identity, { runId: broken.run.runId, critiqueId: randomUUID() }), (error: { code?: string; details?: Record<string, unknown> }) => error.code === "RUN_AUDIT_INVALID_OUTPUT" && error.details?.rawReply === "not json");
-
-  const timeout = await qualityHarness(t, async () => { const error = new Error("aborted"); error.name = "AbortError"; throw error; });
-  timeout.settings.enabledHermesProfiles = ["default"];
-  await assert.rejects(() => timeout.service.hermesAudit(timeout.admin.identity, { runId: timeout.run.runId, critiqueId: randomUUID() }), (error: { code?: string }) => error.code === "RUN_AUDIT_TIMEOUT");
-
-  const failed = await qualityHarness(t, async () => { throw new Error("Hermes API 请求失败：网关不可达"); });
-  failed.settings.enabledHermesProfiles = ["default"];
-  await assert.rejects(() => failed.service.hermesAudit(failed.admin.identity, { runId: failed.run.runId, critiqueId: randomUUID() }), (error: { code?: string }) => error.code === "RUN_AUDIT_HERMES_FAILED");
 });

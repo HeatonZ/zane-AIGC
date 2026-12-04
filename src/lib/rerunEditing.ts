@@ -1,15 +1,6 @@
-import { feedbackMessageMaxLength } from "../../server/domain/feedbackContracts.js";
 import type { RerunRequest, StepEdit } from "../../server/domain/rerunContracts.js";
 import type { JsonValue, WorkflowRunRecord, WorkflowStepDefinition } from "../types";
-export type RerunMode = "rerun" | "replace" | "feedback";
-export function canFeedbackStep(run: WorkflowRunRecord, stepId: string, itemIndex?: number): boolean {
-  if (["queued", "running", "cancelling", "waiting"].includes(run.status)) return false;
-  const definition = run.workflow?.steps.find(step => step.id === stepId);
-  const record = run.steps.find(step => step.stepId === stepId);
-  if (definition?.kind !== "hermes") return false;
-  const target = itemIndex === undefined ? record : record?.items?.find(item => item.index === itemIndex);
-  return Boolean(target?.status === "completed" && Object.keys(target.outputs ?? {}).length || itemIndex === undefined && record?.items?.some(item => item.status === "completed" && Object.keys(item.outputs ?? {}).length));
-}
+export type RerunMode = "rerun" | "replace";
 export function editableStep(run: WorkflowRunRecord, stepId: string, itemIndex?: number) {
   const base = run.workflow?.steps.find((step) => step.id === stepId);
   if (!base) throw new Error("没有找到步骤快照");
@@ -25,14 +16,8 @@ export function parseOutputDraft(type: string, draft: string): JsonValue {
   if (type === "text") return draft;
   try { return JSON.parse(draft) as JsonValue; } catch { throw new Error("请填写有效的 JSON；媒体可通过选择本地文件替换"); }
 }
-export function buildRerunChanges(run: WorkflowRunRecord, stepId: string, itemIndex: number | undefined, mode: RerunMode, draftStep: WorkflowStepDefinition, outputDrafts: Record<string, string>, feedback = ""): RerunRequest {
+export function buildRerunChanges(run: WorkflowRunRecord, stepId: string, itemIndex: number | undefined, mode: RerunMode, draftStep: WorkflowStepDefinition, outputDrafts: Record<string, string>): RerunRequest {
   const base = editableStep(run, stepId, itemIndex);
-  if (mode === "feedback") {
-    if (!canFeedbackStep(run, stepId, itemIndex)) throw new Error("此 Hermes 步骤或逐项尚无可反馈的已完成结果");
-    const message = feedback.trim();
-    if (!message || message.length > feedbackMessageMaxLength) throw new Error("请填写反馈意见，最多 " + feedbackMessageMaxLength + " 字");
-    return { feedback: [{ stepId, ...(itemIndex === undefined ? {} : { itemIndex }), message }] };
-  }
   if (mode === "replace") {
     if (base.execution?.mode === "for_each" && itemIndex === undefined) throw new Error("逐项步骤请选择具体的一项");
     const original = editableOutputs(run, stepId, itemIndex);
@@ -46,7 +31,7 @@ export function buildRerunChanges(run: WorkflowRunRecord, stepId: string, itemIn
     return { outputOverrides: [{ stepId, ...(itemIndex === undefined ? {} : { itemIndex }), outputs }] };
   }
   const edit: StepEdit = { stepId, ...(itemIndex === undefined ? {} : { itemIndex }) };
-  for (const key of ["promptTemplate", "hermesProfile", "hermesProvider", "hermesModel", "capabilityConfig", "inputs", "comfyui"] as const) {
+  for (const key of ["promptTemplate", "capabilityConfig", "inputs", "comfyui"] as const) {
     if (JSON.stringify(draftStep[key]) !== JSON.stringify(base[key]) && draftStep[key] !== undefined) Object.assign(edit, { [key]: structuredClone(draftStep[key]) });
   }
   return Object.keys(edit).some((key) => key !== "stepId" && key !== "itemIndex") ? { stepOverrides: [edit] } : { rerunSteps: [{ stepId, ...(itemIndex === undefined ? {} : { itemIndexes: [itemIndex] }) }] };

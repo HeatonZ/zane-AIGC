@@ -1,4 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import sharp from "sharp";
+import { runArtifactPaths } from "../artifacts/runArtifacts.js";
 import { createRunMediaExportRouter } from "./runMediaExportRoutes.js";
 import { RunMediaExportService } from "../services/runMediaExportService.js";
 import { SystemFeedbackService } from "../services/systemFeedbackService.js";
@@ -86,6 +88,14 @@ test("权限：用户默认空授权，旧管理API/SSE/任意流程不能绕过
   assert.equal((await h.api("/api/v1/runs",a.token,{runId:randomUUID(),workflow:{},ownerUserId:"someone"})).response.status,403);
   const spoof=await fetch(h.base+"/api/v1/self/account",{headers:{Authorization:"Bearer "+a.token,"X-Zane-Actor":"someone"}});assert.equal(spoof.status,409);
   const workbench=(await h.api("/api/v1/ai",a.token)).data;assert.equal(workbench.mode,"user");assert.ok(!workbench.operations.some((operation:any)=>operation.name==="get_workspace"));assert.ok(!("projectDirectory" in workbench));
+  // 目标导航同样先按实时身份过滤：普通用户拿不到管理员专属工具，也不知道它们存在。
+  const navigationResult=await h.api("/api/v1/ai/navigation",a.token,{intent:"质检这批结果"});
+  assert.equal(navigationResult.response.status,200);
+  const navigation=navigationResult.data;
+  assert.equal(navigation.intent,"quality_check");
+  assert.ok(navigation.tools.every((tool:any)=>tool.access==="authenticated"));
+  assert.ok(!navigation.tools.some((tool:any)=>["get_run_audit","submit_run_critique","audit_run_with_hermes"].includes(tool.name)));
+  assert.equal((await h.api("/api/v1/ai/navigation",a.token,{intent:"读取媒体文件"})).data.tools.every((tool:any)=>tool.name.startsWith("get_own_")||tool.name==="get_own_run_image"),true);
 });
 test("场景授权：只读发布标题与表单，未发布不可用，授权/目录变更使跨页游标失效",async t=>{
   const h=await harness(t);const a=await h.create("alpha");await h.access.setScenes({userId:a.user.id,revision:1,sceneIds:["demo","unpublished"]});
@@ -299,10 +309,28 @@ async function mcp(t:TestContext,base:string,token:string) {
   const transport=new StdioClientTransport({command:process.execPath,args:["--import","tsx",path.resolve("server/mcp/index.ts")],cwd:process.cwd(),env:{...process.env,ZANE_BASE_URL:base,ZANE_API_TOKEN:token},stderr:"pipe"});const client=new Client({name:"user-access-test",version:"1"});await client.connect(transport);t.after(()=>client.close());
   return {client,call:async(name:string,args:Record<string,unknown>={})=>{const result=await client.callTool({name,arguments:args});return result.structuredContent as {ok:boolean;data:any;error?:{code:string}};}};
 }
+test("本人 MCP 图片工具返回图片内容且拒绝其他用户读取", async t => {
+  const h=await harness(t); const owner=await h.create("image-owner"); const stranger=await h.create("image-stranger");
+  await h.access.setScenes({userId:owner.user.id,revision:1,sceneIds:["demo"]});
+  const runId=randomUUID(); await h.portal.submit(owner.identity,{sceneId:"demo",versionId:"version-a",inputValues:{flag:true},runId});
+  await h.service.wait(h.settings.projectDirectory,runId);
+  const png=await sharp({create:{width:12,height:9,channels:3,background:"cornflowerblue"}}).png().toBuffer();
+  const mediaDirectory=path.join(runArtifactPaths(h.settings.projectDirectory,runId).directory,"outputs","media"); await mkdir(mediaDirectory,{recursive:true}); await writeFile(path.join(mediaDirectory,"owned.png"),png);
+  const run=h.store.getRun(h.settings.projectDirectory,runId)!; run.outputs=[{key:"images",label:"image",type:"image_list",value:[{filename:"owned.png",url:`/api/v1/runs/${runId}/media/owned.png`}]}]; h.store.saveRun(h.settings.projectDirectory,run,[]);
+  const user=await mcp(t,h.base,owner.token), other=await mcp(t,h.base,stranger.token);
+  const metadata=await user.call("get_own_run_media_export",{runId,outputKey:"images"}); assert.equal(metadata.ok,true);
+  const result=await user.client.callTool({name:"get_own_run_image",arguments:{runId,outputKey:"images",revision:metadata.data.revision}});
+  assert.ok(!result.isError, JSON.stringify(result.structuredContent)); const block=result.content.find(item=>item.type==="image"); assert.ok(block&&block.type==="image", JSON.stringify(result.structuredContent));
+  assert.equal(block.mimeType,"image/png"); assert.deepEqual(Buffer.from(block.data,"base64"),png);
+  const denied=await other.call("get_own_run_image",{runId,outputKey:"images",revision:metadata.data.revision}); assert.equal(denied.ok,false); assert.equal(denied.error?.code,"OBJECT_NOT_FOUND");
+  await h.access.setScenes({userId:owner.user.id,revision:2,sceneIds:[]});
+  const revoked=await user.call("get_own_run_image",{runId,outputKey:"images",revision:metadata.data.revision}); assert.equal(revoked.ok,false); assert.equal(revoked.error?.code,"SCENE_ACCESS_DENIED");
+});
 test("真实stdio MCP隔离闭环：管理员创建/授权→本人凭证→用户发现/草稿/预检/提交/结果；管理员工具不能提权",async t=>{
   const h=await harness(t);const admin=await h.create("admin","admin");const management=await mcp(t,h.base,admin.token);const userId=randomUUID();const created=await management.call("create_user",{userId,username:"mcpuser",displayName:"MCP用户",password});assert.equal(created.ok,true);assert.equal((await management.call("set_user_scene_access",{userId,revision:1,sceneIds:["demo"]})).ok,true);
   const login=await h.access.login("mcpuser",password);const issued=h.access.createCredential(h.access.authenticate(login.token),{tokenId:randomUUID(),name:"user MCP"});const user=await mcp(t,h.base,issued.token);
   assert.equal((await user.call("get_current_user")).data.user.id,userId);assert.deepEqual((await user.call("list_available_scenes")).data.items.map((scene:any)=>scene.sceneId),["demo"]);assert.equal((await user.call("get_workspace")).error?.code,"ADMIN_REQUIRED");
+  assert.equal((await user.call("delete_scene",{sceneId:"demo",revision:(await management.call("get_scene_draft",{sceneId:"demo"})).data.revision})).error?.code,"ADMIN_REQUIRED");
   const ownAssetId=randomUUID(),ownFile=path.join(h.root,"mcp-own-picture.png");await writeFile(ownFile,"owned MCP picture");const ownUpload=await user.call("upload_own_asset",{assetId:ownAssetId,filePath:ownFile,name:"MCP reusable picture",kind:"image"});assert.equal(ownUpload.ok,true);assert.equal(h.assets.get(h.settings.projectDirectory,ownAssetId)?.ownerUserId,userId);
   const ownAssets=await user.call("list_own_assets",{q:"reusable",kind:"image",limit:1});assert.equal(ownAssets.ok,true);assert.equal(ownAssets.data.total,1);assert.equal(ownAssets.data.assets[0].id,ownAssetId);assert.equal(ownAssets.data.assets[0].reference.assetVersion,1);assert.ok(!("ownerUserId" in ownAssets.data.assets[0]));
   assert.equal((await user.call("get_own_asset",{assetId:ownAssetId})).data.reference.assetId,ownAssetId);
@@ -380,12 +408,19 @@ test("新增详情经真实stdio MCP到同一业务服务：输入/动态分页�
   const transport=new StdioClientTransport({command:process.execPath,args:["--import","tsx",path.resolve("server/mcp/index.ts")],cwd:process.cwd(),env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>typeof entry[1]==="string")),ZANE_BASE_URL:h.base,ZANE_API_TOKEN:a.token},stderr:"pipe"});const client=new Client({name:"run-detail-isolation",version:"1"});t.after(()=>client.close());await client.connect(transport);
   const call=async(name:string,args:Record<string,unknown>)=>(await client.callTool({name,arguments:args})).structuredContent as Record<string,any>;
   const detail=await call("get_own_run",{runId});assert.equal(detail.ok,true);assert.equal(detail.data.runId,runId);assert.equal(detail.data.progress.completed,2);assert.equal(detail.data.steps[0].itemProgress.completed,1);assert.ok(detail.data.steps[0].startedAt);assert.equal(typeof detail.data.steps[0].durationMs,"number");
+  assert.equal(detail.data.receipt.format,"zane-studio.run-receipt/v1");assert.equal(detail.data.receipt.runId,runId);assert.equal(detail.data.receipt.access,"owner");
+  assert.equal(detail.data.receipt.snapshot.versionId,"version-a");assert.equal(detail.data.receipt.snapshot.source,"recorded_published_snapshot");
+  assert.ok(detail.data.receipt.inputs.fields.every((field:any)=>field.valueOmitted));assert.ok(detail.data.receipt.artifacts.finalOutputs.selector.tool.includes("own"));assert.ok(detail.data.receipt.artifacts.mediaExport.revision.semantics.includes("MEDIA_EXPORT_CHANGED"));
+  assert.equal(detail.data.receipt.nextAction,"read_outputs");assert.doesNotMatch(JSON.stringify(detail.data.receipt),/PRIVATE|private|agent\.example/);
+  const admin=await h.create("receiptadmin","admin");const adminRaw=(await h.api("/api/v1/runs/"+runId,admin.token)).data;
+  assert.equal(adminRaw.receipt.access,"operator");assert.equal(adminRaw.receipt.artifacts.finalOutputs.selector.tool,"get_run_outputs");assert.equal(adminRaw.receipt.runId,runId);
+  const runCountBefore=h.store.listRuns(h.settings.projectDirectory).runs.length;
   const first=await call("get_own_run_inputs",{runId,limit:1});assert.equal(first.ok,true);assert.equal(first.data.inputs[0].value,true);const second=await call("get_own_run_inputs",{runId,limit:1,cursor:first.data.nextCursor});assert.equal(second.data.inputs[0].value,"已发布值");
   const meta=await call("get_own_run_inputs",{runId,includeValues:false});assert.equal(meta.data.inputs[0].omissionReason,"metadata_only");
   const activity=await call("get_own_run_activity",{runId,limit:1});assert.equal(activity.ok,true);assert.equal(activity.data.events.length,1);const later=await call("get_own_run_activity",{runId,limit:1,afterSequence:activity.data.nextSequence});assert.ok(later.data.nextSequence>activity.data.nextSequence);
   const text=await call("get_own_outputs",{runId,outputKey:"text",textLimit:2,textOffset:2});assert.equal(text.data.outputs[0].value,"乙丙");assert.equal(text.data.outputs[0].valuePage.kind,"string");
   const item=await call("get_own_step_result",{runId,stepId:"first",itemIndex:0,outputKey:"value",textLimit:2,textOffset:2});assert.equal(item.data.items[0].outputs[0].value,"乙丙");assert.equal(item.data.items[0].startedAt,"2026-10-08T00:00:00.000Z");assert.equal(item.data.items[0].durationMs,57);
-  const before=h.store.listRuns(h.settings.projectDirectory).runs.length;await call("get_own_run_inputs",{runId,limit:1});assert.equal(h.store.listRuns(h.settings.projectDirectory).runs.length,before);
+  await call("get_own_run",{runId});await call("get_own_run_inputs",{runId,limit:1});assert.equal(h.store.listRuns(h.settings.projectDirectory).runs.length,runCountBefore);
   const invalid=await client.callTool({name:"get_own_run_activity",arguments:{runId,afterSequence:-1}});assert.equal(invalid.isError,true);
   done.outputs[0].value="请访问 F:/private/key.txt 获取结果";done.steps[0].outputs={value:"请访问 F:/private/key.txt 获取结果"};h.store.saveRun(h.settings.projectDirectory,done,[]);
   const redacted=await call("get_own_outputs",{runId,outputKey:"text",textLimit:2,textOffset:4});assert.doesNotMatch(JSON.stringify(redacted),/private|key.txt|F:/);
@@ -627,7 +662,7 @@ test("媒体打包：本人/管理员同一服务，他人/未归属历史不可
   run.ownerUserId = undefined; h.store.saveRun(h.settings.projectDirectory, run, []); assert.equal((await h.api(own, a.token)).response.status, 404); assert.equal((await h.api(own, admin.token)).response.status, 200);
 });
 
-test("服务运行原始输入真实stdio MCP闭环：固定快照经MCP可读、可带进新提交，他人404且不改来源运行", async t => {
+test("服务运行原始输入HTTP闭环：固定快照可读并带进新提交；包专属操作不在MCP工具目录", async t => {
   const h = await harness(t), admin = await h.create("pkginputadmin", "admin"), a = await h.create("pkginputuser"), b = await h.create("pkginputother");
   // 组件场景：一个必填文本 + 一个图片输入，覆盖「文本原样带过去、媒体只带固定引用」。
   const scene = { id: "pkg-input-scene", title: "输入场景", summary: "", description: "", cover: "", accent: "green", stages: [] };
@@ -651,44 +686,49 @@ test("服务运行原始输入真实stdio MCP闭环：固定快照经MCP可读�
   await h.access.setPackages({ userId: a.user.id, revision: h.access.get(a.user.id)!.revision, packageIds: ["mcp-input-svc"] }, new Set(["mcp-input-svc"]));
   // 本人固定素材（用户面上传回执的形状）。
   const assetId = randomUUID(), file = path.join(h.root, "pkg-ref.png"); await writeFile(file, "reference picture");
-  const user = await mcp(t, h.base, a.token), other = await mcp(t, h.base, b.token);
+  const user = await mcp(t, h.base, a.token);
   const uploaded = await user.call("upload_own_asset", { assetId, filePath: file, name: "参考图", kind: "image" }); assert.equal(uploaded.ok, true);
   const packageRunId = randomUUID(), runId = randomUUID();
-  const submitted = await user.call("submit_own_package", { packageId: "mcp-input-svc", versionId: published.version.versionId, inputValues: { prompt: "一只橘猫", images: [uploaded.data.reference] }, runId, packageRunId });
-  assert.equal(submitted.ok, true, JSON.stringify(submitted.error));
+  const tools = await user.client.listTools();
+  const toolNames = new Set(tools.tools.map(tool => tool.name));
+  assert.ok(!toolNames.has("submit_own_package"));
+  assert.ok(!toolNames.has("get_own_package_run_inputs"));
+  const submitted = await h.api("/api/v1/self/packages/mcp-input-svc/runs", a.token, { versionId: published.version.versionId, inputValues: { prompt: "一只橘猫", images: [uploaded.data.reference] }, runId, packageRunId });
+  assert.equal(submitted.response.status, 202, JSON.stringify(submitted.data));
   // 子运行的 runId 由服务端新建；等包运行终态，再用管理员视图取内部子运行做对照。
   await until(() => ["completed", "failed", "cancelled"].includes(h.store.getDocument<{ status: string }>(h.settings.projectDirectory, "packageRuns", packageRunId)?.status ?? ""));
   assert.equal(h.store.getDocument<{ status: string }>(h.settings.projectDirectory, "packageRuns", packageRunId)?.status, "completed");
 
-  // 经 MCP 读取原始输入：字段来自发布快照，值来自提交快照，媒体只有固定引用。
-  const inputs = await user.call("get_own_package_run_inputs", { packageRunId, valueLimit: 3 });
-  assert.equal(inputs.ok, true, JSON.stringify(inputs.error));
+  // HTTP 原始输入读取仍基于固定发布/提交快照，媒体只返回固定素材引用。
+  const inputs = await h.api(`/api/v1/self/package-runs/${packageRunId}/inputs?valueLimit=3`, a.token);
+  assert.equal(inputs.response.status, 200, JSON.stringify(inputs.data));
   assert.equal(inputs.data.packageId, "mcp-input-svc");
   assert.equal(inputs.data.versionId, published.version.versionId);
   assert.deepEqual(inputs.data.inputs.map((field: any) => field.key), ["prompt", "images"]);
   // valueLimit 是码点分段，不是整段返回；第二段接着读完必须等于原值。
   assert.equal(inputs.data.inputs[0].value, "一只橘");
   assert.equal(inputs.data.inputs[0].valuePage.hasMore, true, "valueLimit 必须真的分段");
-  const rest = await user.call("get_own_package_run_inputs", { packageRunId, inputKey: "prompt", valueOffset: 3 });
+  const rest = await h.api(`/api/v1/self/package-runs/${packageRunId}/inputs?inputKey=prompt&valueOffset=3`, a.token);
   assert.equal(rest.data.inputs[0].value, "猫");
   assert.deepEqual(inputs.data.inputs[1].value, [{ assetId, assetVersion: 1, assetName: "参考图" }]);
-  assert.ok(!JSON.stringify(inputs.data).includes(h.settings.projectDirectory), "MCP 不得返回本机路径");
+  assert.ok(!JSON.stringify(inputs.data).includes(h.settings.projectDirectory), "HTTP 不得返回本机路径");
 
   // 复用：把读到的值直接带进新一次提交（新的包运行ID），来源运行的输入快照不变。
   const reuseValues = { prompt: "一只橘猫", images: inputs.data.inputs[1].value };
-  const prepared = await user.call("prepare_own_package", { packageId: "mcp-input-svc", versionId: published.version.versionId, inputValues: reuseValues });
-  assert.equal(prepared.ok, true, JSON.stringify(prepared.error));
+  const prepared = await h.api("/api/v1/self/packages/mcp-input-svc/prepare", a.token, { versionId: published.version.versionId, inputValues: reuseValues });
+  assert.equal(prepared.response.status, 200, JSON.stringify(prepared.data));
+  assert.equal(prepared.data.valid, true);
   const secondPackageRunId = randomUUID();
-  assert.equal((await user.call("submit_own_package", { packageId: "mcp-input-svc", versionId: published.version.versionId, inputValues: reuseValues, runId: randomUUID(), packageRunId: secondPackageRunId })).ok, true);
+  assert.equal((await h.api("/api/v1/self/packages/mcp-input-svc/runs", a.token, { versionId: published.version.versionId, inputValues: reuseValues, runId: randomUUID(), packageRunId: secondPackageRunId })).response.status, 202);
   await until(() => ["completed", "failed", "cancelled"].includes(h.store.getDocument<{ status: string }>(h.settings.projectDirectory, "packageRuns", secondPackageRunId)?.status ?? ""));
   const sourceRecord = h.store.getDocument<{ inputValues: Record<string, unknown> }>(h.settings.projectDirectory, "packageRuns", packageRunId)!;
   assert.equal(sourceRecord.inputValues.prompt, "一只橘猫", "复用不得改写来源运行的输入快照");
 
-  // 他人读同一条服务运行一律 404；非法参数在 MCP 层就被拒绝（协议级 isError）。
-  assert.equal((await other.call("get_own_package_run_inputs", { packageRunId })).error?.code, "OBJECT_NOT_FOUND");
-  assert.equal((await user.client.callTool({ name: "get_own_package_run_inputs", arguments: { packageRunId, valueLimit: 9000 } })).isError, true);
-  assert.equal((await user.call("get_own_package_run_inputs", { packageRunId, inputKey: "missing" })).error?.code, "INPUT_NOT_AVAILABLE");
-  assert.equal((await user.client.callTool({ name: "get_own_package_run_inputs", arguments: { packageRunId: "not-a-uuid" } })).isError, true);
+  // HTTP 对他人运行返回404并校验分页参数；该包专属读取工具已从 MCP 目录移除。
+  assert.equal((await h.api(`/api/v1/self/package-runs/${packageRunId}/inputs`, b.token)).response.status, 404);
+  assert.equal((await h.api(`/api/v1/self/package-runs/${packageRunId}/inputs?valueLimit=9000`, a.token)).response.status, 400);
+  assert.equal((await h.api(`/api/v1/self/package-runs/${packageRunId}/inputs?inputKey=missing`, a.token)).data.code, "INPUT_NOT_AVAILABLE");
+  assert.equal((await h.api("/api/v1/self/package-runs/not-a-uuid/inputs", a.token)).response.status, 400);
   // 管理员工具不能提权读取用户的服务运行输入之外的内部数据。
   assert.equal((await user.call("get_run", { runId })).error?.code, "ADMIN_REQUIRED");
   assert.equal(admin.user.role, "admin");

@@ -82,8 +82,26 @@ test("有剧集时三栏同时出现：剧集列表、本集分段、段工作�
   assert.match(html, /本段继承本集设定/);
   assert.match(html, /已上传 2 个/);
   // 选中段时按钮才是「出这一段」，建集按钮不在这屏。
-  assert.match(html, /出这一段/);
-  assert.doesNotMatch(html, /data-mtw-stage="wizard"/);
+  assert.match(html, /data-segment-key="s01"[\s\S]*?第 1 版/);
+  assert.doesNotMatch(html, /aria-label="历史版本"/);
+
+});
+
+test("take 历史只在多版本时展示，列出失败摘要并区分查看与设为当前", () => {
+  const html = renderWorkspace({
+    episodes: { "剧A #1": { segments: { s01: { status: "completed", activeTakeId: "take-2", takes: [
+      { takeId: "take-1", at: "2026-10-28T01:00:00.000Z", status: "completed" },
+      { takeId: "take-2", at: "2026-10-28T02:00:00.000Z", status: "completed" },
+      { takeId: "take-3", at: "2026-10-28T03:00:00.000Z", status: "failed", error: "upstream timeout" },
+    ] } } } },
+    selectedEpisode: "剧A #1", selectedSegment: "s01", creating: false,
+    onSelectTake: () => {},
+  });
+  assert.match(html, /第 3 版/);
+  assert.match(html, /aria-label="历史版本"/);
+  assert.match(html, /upstream timeout/);
+  assert.match(html, /设为当前/);
+  assert.match(html, /查看/);
 });
 
 test("未选段时结果区不空白：显示本集进度/分段状态与「先选一段」引导", () => {

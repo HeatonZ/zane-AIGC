@@ -23,8 +23,8 @@ function workflow(): RunWorkflowDefinition {
     name: "长文出视频 · Writer分镜与AIXG提示词 · 单工作流续接",
     inputs: [{ key: "content", type: "textarea", required: true }, { key: "ratio", type: "select", required: true }, { key: "mp", type: "select", required: true }],
     steps: [
-      step("writer", "hermes", "core.hermes", { outputs: [{ key: "storyboard", type: "text" }, { key: "shots", type: "json" }] }),
-      step("aixg", "hermes", "core.hermes", { outputs: [{ key: "prompts", type: "json" }] }),
+      step("writer", "capability", "core.llm", { outputs: [{ key: "storyboard", type: "text" }, { key: "shots", type: "json" }] }),
+      step("aixg", "capability", "core.llm", { outputs: [{ key: "prompts", type: "json" }] }),
       step("align", "capability", "data.zip", { outputs: [{ key: "rows", type: "json" }] }),
       step("references", "capability", "media.select_references", { outputs: [{ key: "prompt", type: "text" }, { key: "bundle", type: "json" }] }),
       step("records", "capability", "data.zip", { outputs: [{ key: "rows", type: "json" }] }),
@@ -120,7 +120,7 @@ function codeContext(values: Record<string, JsonValue>): StepExecutionContext {
   return {
     runInputValues: {}, runId: "test", artifacts: { directory: "", inputs: "", workflow: "", runtime: "", output: "" },
     step: prepareStep(), inputValues: values, stepValues: new Map(), types: new Map(),
-    settings: { projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }, inputFields: [],
+    settings: { projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }, inputFields: [],
     signal: AbortSignal.timeout(30000),
   } as StepExecutionContext;
 }

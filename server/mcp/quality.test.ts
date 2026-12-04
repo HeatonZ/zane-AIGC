@@ -11,7 +11,7 @@ import { AccessService } from "../services/accessService.js";
 import { RunQualityService } from "../services/runQualityService.js";
 import { createQualityRouter } from "../api/qualityRoutes.js";
 import { HttpError } from "../errors.js";
-import { runAuditSchema, runCritiqueEnvelope, runCritiquePage, runHermesAuditResult } from "../domain/runQualityContracts.js";
+import { runAuditSchema, runCritiqueEnvelope, runCritiquePage } from "../domain/runQualityContracts.js";
 import type { RunRecord } from "../domain/types.js";
 import type { ApiResult } from "./httpClient.js";
 
@@ -20,7 +20,7 @@ import type { ApiResult } from "./httpClient.js";
  * `server/mcp/index.ts` adapter against an isolated HTTP backend, so this covers
  * schema → tool registration → HTTP → service, not just the service in isolation.
  */
-test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见、直连评审，普通用户与无效参数被拒", async t => {
+test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见，普通用户与无效参数被拒", async t => {
   const h = await harness(t);
   const workspace = new WorkspaceService(h.store, path.join(h.root, "workspace.json"));
   t.after(() => workspace.shutdown());
@@ -38,7 +38,7 @@ test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见�
     workflow: {
       publishedScene: { versionId: "version-m", version: "beef0002", publishedAt: "2026-10-01T00:00:00.000Z" },
       inputs: [{ key: "brief", type: "text", required: true }],
-      steps: [{ id: "writer", name: "写分镜", kind: "hermes", hermesProfile: "default", outputs: [{ key: "storyboard", type: "json" }] }],
+      steps: [{ id: "writer", name: "写分镜", kind: "capability", capabilityId: "core.llm", outputs: [{ key: "storyboard", type: "json" }] }],
       outputs: [{ key: "final", type: "json", sourceRef: "step.writer.outputs.storyboard" }],
     },
     inputValues: { brief: "三镜短片" },
@@ -47,10 +47,7 @@ test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见�
     artifacts: { directory: "F:/private/mcp-run", inputs: "", workflow: "", runtime: "", output: "" },
   };
   h.store.importRun(h.settings.projectDirectory, run);
-  h.settings.enabledHermesProfiles = ["default"];
-  const audited = { verdict: "warn", score: 75, summary: "分镜可用但镜头数待确认", findings: [{ severity: "minor", message: "镜头数没有对账", stepId: "writer" }], recommendations: ["在 brief 里写死镜头数"] };
-  const service = new RunQualityService(access, async () => h.settings, async (project, runId) => h.store.getRun(project, runId), () => false,
-    async () => ({ value: audited, repaired: false, raw: JSON.stringify(audited), promptBytes: 999 }));
+  const service = new RunQualityService(access, async () => h.settings, async (project, runId) => h.store.getRun(project, runId), () => false);
   const app = express();
   app.use(express.json());
   app.use(access.middleware(async () => h.settings.projectDirectory));
@@ -74,13 +71,13 @@ test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见�
   }
 
   const tools = await client.listTools();
+  assert.ok(!tools.tools.some(tool => /hermes|request_step_agent_feedback/.test(tool.name)));
   const expected: Record<string, { readOnly: boolean; openWorld: boolean }> = {
     get_run_audit: { readOnly: true, openWorld: false },
     submit_run_critique: { readOnly: false, openWorld: false },
     list_run_critiques: { readOnly: true, openWorld: false },
     get_run_critique: { readOnly: true, openWorld: false },
     update_run_critique: { readOnly: false, openWorld: false },
-    audit_run_with_hermes: { readOnly: false, openWorld: true },
   };
   for (const [name, facts] of Object.entries(expected)) {
     const tool = tools.tools.find(item => item.name === name);
@@ -88,7 +85,7 @@ test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见�
     assert.equal(tool.annotations?.readOnlyHint, facts.readOnly, name + " readOnlyHint");
     assert.equal(tool.annotations?.idempotentHint, facts.readOnly, name + " idempotentHint");
     assert.equal(tool.annotations?.destructiveHint, !facts.readOnly, name + " destructiveHint");
-    assert.equal(tool.annotations?.openWorldHint, facts.openWorld, name + " openWorldHint（只有直连评审会离开本机）");
+    assert.equal(tool.annotations?.openWorldHint, facts.openWorld, name + " openWorldHint");
   }
 
   // 证据包：截断、省略与「不内联输出值」都必须穿过 MCP 边界后依然成立。
@@ -136,25 +133,12 @@ test("真实stdio MCP隔离闭环：质检工具经MCP读证据包、留意见�
   assert.equal(accepted.critique.status, "accepted");
   assert.equal(accepted.nextAction, "preview_rerun");
 
-  // 直连 Hermes 评审：付费操作靠预分配 critiqueId 对账。
-  const auditCritiqueId = randomUUID();
-  const hermes = runHermesAuditResult.parse((await call(client, "audit_run_with_hermes", { runId: run.runId, critiqueId: auditCritiqueId, focus: "重点看镜头数" })).payload.data);
-  assert.equal(hermes.critique.source, "hermes");
-  assert.equal(hermes.critique.id, auditCritiqueId);
-  assert.equal(hermes.target.profile, "default");
-  assert.equal(hermes.promptBytes, 999);
-  assert.equal(hermes.nextAction, "get_run_critique");
-  assert.equal((await call(client, "audit_run_with_hermes", { runId: run.runId, critiqueId: auditCritiqueId })).payload.error?.code, "RUN_CRITIQUE_ALREADY_EXISTS");
-  for (const args of [{ runId: run.runId }, { runId: run.runId, critiqueId: "not-a-uuid" }, { runId: run.runId, critiqueId: randomUUID(), focus: "x".repeat(2001) }]) {
-    assert.equal((await call(client, "audit_run_with_hermes", args)).isError, true, JSON.stringify(args));
-  }
-
   // 普通用户凭证不能触达这条通道，即使工具在服务端存在。
   const userTransport = spawn(member.token);
   const userClient = new Client({ name: "isolated-run-quality-user", version: "1.0.0" });
   t.after(() => userClient.close());
   await userClient.connect(userTransport);
-  for (const [name, args] of [["get_run_audit", { runId: run.runId }], ["submit_run_critique", body], ["list_run_critiques", { runId: run.runId }], ["audit_run_with_hermes", { runId: run.runId, critiqueId: randomUUID() }]] as Array<[string, Record<string, unknown>]>) {
+  for (const [name, args] of [["get_run_audit", { runId: run.runId }], ["submit_run_critique", body], ["list_run_critiques", { runId: run.runId }]] as Array<[string, Record<string, unknown>]>) {
     const result = await call(userClient, name, args);
     assert.equal(result.isError, true, name + " 不应向普通用户开放");
     assert.equal(result.payload.error?.code, "ADMIN_REQUIRED", name);

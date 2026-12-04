@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Check, Clock3, Copy, Layers3, PackageCheck } from "lucide-react";
 import type { OwnRun } from "../lib/accessApi";
-import { elapsedRun, progressPercent, runDate, runDuration, runStatusDescriptions, runStatusLabels } from "../lib/runDetails";
+import { elapsedRun, progressPercent, runDate, runDuration, runQualityLine, runQualityStateLabels, runStatusDescriptions, runStatusLabels } from "../lib/runDetails";
 import { useLiveClock } from "../hooks/useLiveClock";
 
 export function RunMetrics({ progress, outputCount, expectedOutputCount, createdAt, finishedAt, totalDurationMs, status }: {
@@ -35,6 +35,14 @@ export default function RunOverview({ run, actions }: { run: OwnRun; actions?: R
       <span>结束 <b>{run.finishedAt ? runDate(run.finishedAt) : "尚未结束"}</b></span>{run.queueDurationMs !== undefined && <span>排队 <b>{runDuration(run.queueDurationMs)}</b></span>}</div>
     <div className="run-id-row"><code title={run.runId}>{run.runId}</code><button type="button" className="run-icon-button" onClick={() => void copyId()} aria-label="复制完整任务 ID">{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "已复制" : "复制 ID"}</button>
       <span>快照固定 · {run.reviewCount} 次确认</span></div>{copyError && <p className="access-error">{copyError}</p>}
+    {run.receipt && <details className="business-snapshot-meta run-receipt"><summary>运行回执 · 固定快照与产物入口</summary><dl>
+      <div><dt>场景 / 版本</dt><dd>{run.receipt.snapshot.sceneId} · {run.receipt.snapshot.versionId ?? "历史未记录版本"}</dd></div>
+      <div><dt>质检分层</dt><dd>{runQualityLine(run.receipt.quality)}</dd><dd>执行完成不等于规格/内容/交付已验证；{runQualityStateLabels[run.receipt.quality.overall] ?? run.receipt.quality.overall}只是评审结论。</dd></div>
+      <div><dt>固定素材引用</dt><dd>{run.receipt.fixedAssets.references.length} 项{run.receipt.fixedAssets.unknownFields.length ? ` · ${run.receipt.fixedAssets.unknownFields.length} 项旧引用未知` : ""}</dd></div>
+      <div><dt>产物入口</dt><dd>{run.receipt.artifacts.finalOutputs.selector.tool} · {run.receipt.artifacts.stepResults.selector.tool} · {run.receipt.artifacts.mediaExport.selector.tool}</dd></div>
+      <div><dt>复用来源</dt><dd>{run.receipt.reuse.sources.length ? run.receipt.reuse.sources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
+      <div><dt>回执 revision</dt><dd>{run.receipt.revision}</dd></div>
+    </dl></details>}
     {actions && <div className="run-detail-actions">{actions}</div>}
   </header>;
 }

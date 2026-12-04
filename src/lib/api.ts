@@ -1,5 +1,6 @@
 import { sceneDiffPageSchema, sceneDiffValuePageSchema } from "../../server/ai/sceneDiffSchemas";
 import type { SceneDiffPage, SceneDiffValuePage } from "../../server/domain/sceneDiffContracts";
+import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "../../server/domain/telaContracts";
 import { currentActorId } from "./accessApi";
 import type {
   ComfyUIWorkflowDetail,
@@ -9,8 +10,6 @@ import type {
   ComfyUIWorkflowSummary,
   ConnectionSettings,
   ConnectorState,
-  HermesModelCatalog,
-  HermesProfile,
   JsonValue,
   WorkflowDefinition,
   WorkflowRunHistoryItem,
@@ -167,37 +166,36 @@ export function loadConnectionSettings() {
   return request<ConnectionSettings>("/api/settings");
 }
 
-export function loadHermesProfiles() {
-  return request<HermesProfile[]>("/api/hermes/profiles");
+const telaSettingsRoute = "/api/v1/settings/tela";
+export type TelaSettingsUpdate = Omit<TelaSettings, "id" | "format" | "configured" | "nextAction">;
+
+export async function loadTelaSettings() {
+  return telaSettingsSchema.parse(await request<unknown>(telaSettingsRoute));
 }
 
-/** Read-only gateway model catalog for one Profile; never returns credentials. */
-export function loadHermesModels(input: { profile: string; q?: string; limit?: number; cursor?: string; refresh?: boolean; includeUnconfigured?: boolean }, signal?: AbortSignal) {
-  const params = new URLSearchParams(Object.entries(input).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
-  return request<HermesModelCatalog>("/api/hermes/models?" + params, { signal });
+export async function saveTelaSettings(input: TelaSettingsUpdate) {
+  return telaSettingsSchema.parse(await request<unknown>(telaSettingsRoute, { method: "PATCH", body: JSON.stringify(input) }));
 }
 
-export function saveConnectionSettings(input: {
-  enabledHermesProfiles: string[];
-  comfyuiBaseUrl: string;
-  projectDirectory: string;
-  workflowTimeoutMinutes: number;
-}) {
-  return request<ConnectionSettings>("/api/settings", {
-    method: "PUT",
-    body: JSON.stringify(input),
-  });
+export async function checkTela() {
+  return telaReadinessSchema.parse(await request<unknown>(`${telaSettingsRoute}/check`, { method: "POST", body: "{}" }, 75_000));
 }
 
-export function checkConnections(enabledHermesProfiles?: string[]) {
-  return request<ConnectorState[]>("/api/integrations/check", {
-    method: "POST",
-    body: JSON.stringify({ enabledHermesProfiles }),
-  });
+export async function loadTelaModels(directory: TelaDirectory, offset = 0) {
+  const query = new URLSearchParams({ directory, offset: String(offset), limit: "100" });
+  return telaInventorySchema.parse(await request<unknown>(`${telaSettingsRoute}/models?${query}`));
 }
 
 export function loadComfyUIWorkflows() {
   return request<ComfyUIWorkflowSummary[]>("/api/comfyui/workflows");
+}
+
+export function saveConnectionSettings(input: { comfyuiBaseUrl: string; projectDirectory: string; workflowTimeoutMinutes: number }) {
+  return request<ConnectionSettings>("/api/settings", { method: "PUT", body: JSON.stringify(input) });
+}
+
+export function checkConnections() {
+  return request<ConnectorState[]>("/api/integrations/check", { method: "POST", body: "{}" });
 }
 
 export async function pickLocalMediaFile(type: "image" | "video") {
@@ -339,7 +337,7 @@ export function loadClipCandidates(id: string, signal?: AbortSignal) { return pr
 export function updateClipSelection(id: string, body: { revision: number; shotId?: string; source?: AssetSource | null; shotOrder?: string[]; name?: string }) { return productionRequest<{ selection: ClipSelection }>("/api/v1/clip-selections/" + id, { method: "PATCH", body: JSON.stringify(body) }); }
 export function composeClipSelection(id: string, revision: number) { return productionRequest<{ runId: string; status: string; selection: ClipSelection }>("/api/v1/clip-selections/" + id + "/compose", { method: "POST", body: JSON.stringify({ revision }) }); }
 
-export function reviewWorkflowRun(runId: string, body: { reviewId: string; action: "approve" | "redo"; feedback?: string; outputs?: Record<string,JsonValue>; stepChanges?: Record<string, unknown> }) {
+export function reviewWorkflowRun(runId: string, body: { reviewId: string; action: "approve" | "redo"; outputs?: Record<string,JsonValue>; stepChanges?: Record<string, unknown> }) {
   return productionRequest<{ runId: string; status: string }>("/api/v1/runs/" + runId + "/review", { method: "POST", body: JSON.stringify(body) });
 }
 
@@ -534,6 +532,30 @@ export function deleteDirectLlmProvider(providerId: string, revision: number) {
 /** 向上游查询可用模型并缓存到该提供商；真实访问上游一次 GET，但不调用模型、不计生成费用。 */
 export function queryDirectLlmModels(providerId: string) {
   return request<import("../types").DirectLlmModelQuery>("/api/v1/settings/direct-llm/providers/" + encodeURIComponent(providerId) + "/models", { method: "POST", body: JSON.stringify({}) });
+}
+
+/** System MCP service registry. tokenEnv is a variable name only; token values are never returned. */
+export function loadMcpServers(query: { limit?: number; cursor?: string; q?: string } = {}) {
+  const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
+  const suffix = params.size ? "?" + params : "";
+  return request<import("../types").McpServerList>("/api/v1/settings/mcp-servers" + suffix);
+}
+export function getMcpServer(serverId: string) {
+  return request<import("../types").McpServer>("/api/v1/settings/mcp-servers/" + encodeURIComponent(serverId));
+}
+export function createMcpServer(input: { serverId: string; name: string; url: string; tokenEnv?: string; enabled?: boolean }) {
+  return request<import("../types").McpServer>("/api/v1/settings/mcp-servers", { method: "POST", body: JSON.stringify(omitUndefined(input)) });
+}
+export function updateMcpServer(serverId: string, input: import("../types").McpServerInput) {
+  // tokenEnv 省略表示保持已保存的变量名；不要在这里补空串，否则会清空它。
+  return request<import("../types").McpServer>("/api/v1/settings/mcp-servers/" + encodeURIComponent(serverId), { method: "PATCH", body: JSON.stringify(omitUndefined(input)) });
+}
+export function deleteMcpServer(serverId: string, revision: number) {
+  return request<import("../types").McpServerDeletion>("/api/v1/settings/mcp-servers/" + encodeURIComponent(serverId), { method: "DELETE", body: JSON.stringify({ revision }) });
+}
+/** 工具发现：真实访问该 MCP 服务，但只发 initialize/initialized/tools/list，不调用工具、不生成、不计费。 */
+export function discoverMcpTools(serverId: string) {
+  return request<import("../types").McpToolDiscovery>("/api/v1/settings/mcp-servers/" + encodeURIComponent(serverId) + "/tools", { method: "POST", body: JSON.stringify({}) });
 }
 
 /** 省略 undefined 字段而不是序列化成 null：服务端用「字段缺失」表达「保持原值」。 */

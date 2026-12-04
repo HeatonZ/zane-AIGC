@@ -1,7 +1,5 @@
 import type { JsonValue } from "./types.js";
 
-export const feedbackMessageMaxLength = 10_000;
-
 export interface StepFeedback {
   stepId: string;
   itemIndex?: number;
@@ -16,9 +14,4 @@ export interface StepFeedbackRecord extends StepFeedback {
   originalOutputs: Record<string, JsonValue>;
   sourceValue?: JsonValue;
   originalItems?: Array<{ index: number; value: JsonValue; outputs: Record<string, JsonValue> }>;
-}
-
-export interface HermesFeedbackContext {
-  notes: Array<{ message: string; sourceRunId: string; createdAt: string }>;
-  originalOutputs?: Record<string, JsonValue>;
 }

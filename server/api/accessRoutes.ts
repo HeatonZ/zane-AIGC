@@ -12,7 +12,7 @@ import { accessPage, adminSetup, authLogin, userCreate, userUpdate, userAccess, 
 import { draftFavoriteRequest } from "../ai/taskDraftSchemas.js";
 import { outputQuery, stepResultQuery } from "../ai/sceneSchemas.js";
 import { AI_CONTRACT_VERSION, aiOperations } from "../ai/operations.js";
-import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueOperations } from "../ai/discovery.js";
+import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueOperations, navigateIntent, navigationQuery } from "../ai/discovery.js";
 import { ownAssetQuerySchema } from "../domain/assetLibraryContracts.js";
 import type { CreditService } from "../services/creditService.js";
 import type { RunSubscriptionService } from "../services/runSubscriptionService.js";
@@ -20,6 +20,7 @@ import { runSubscriptionCreate, runSubscriptionKey, runSubscriptionCancel } from
 import { creditLedgerQuery, redeemCodeRequest, createRedeemBatch, redeemCodeKey, redeemBatchKey, adjustUserCredits, voidRedeemCodeRequest, voidRedeemBatchRequest } from "../domain/creditContracts.js";
 import { signupRegister, ownPackageQuery, ownPackageStateQuery, packageRunKey, packageAccess } from "../ai/accessSchemas.js";
 import type { PackageCatalogueService } from "../services/packageCatalogueService.js";
+import type { PackageReviewWorkbenchService } from "../services/packageReviewWorkbenchService.js";
 import type { CdkLoginService } from "../services/cdkLoginService.js";
 const parsed = <S extends z.ZodType>(schema: S, value: unknown): z.output<S> => { const result = schema.safeParse(value); if (!result.success) throw new HttpError(400, result.error.issues.map(issue => issue.path.join(".") + ": " + issue.message).join("; "), "INVALID_ACCESS_REQUEST"); return result.data; };
 const identity = (res: Response): Identity => res.locals.identity;
@@ -86,7 +87,7 @@ function runSubscriptionHttpError(error: unknown): HttpError | undefined {
     default: return undefined;
   }
 }
-export function createAccessRouter(access: AccessService, portal: UserPortalService, credits?: CreditService, packages?: PackageCatalogueService, subscriptions?: RunSubscriptionService) {
+export function createAccessRouter(access: AccessService, portal: UserPortalService, credits?: CreditService, packages?: PackageCatalogueService, subscriptions?: RunSubscriptionService, workbench?: PackageReviewWorkbenchService) {
   const router = Router();
   const uploadQuotaLimiter = new UploadQuotaLimiter();
   const feedback = new SystemFeedbackService(access, async () => (await portal.scenes.loadSettings()).projectDirectory);
@@ -132,8 +133,24 @@ export function createAccessRouter(access: AccessService, portal: UserPortalServ
     const { detail } = parsed(catalogueDetailQuery, { detail: req.query.detail });
     res.json({ name: "zane-workbench", contractVersion: AI_CONTRACT_VERSION, identity: publicUser(current), mode: "user", security: access.securityPolicy(Boolean(res.locals.publicUserOnly)), worker: { ready: portal.runs.metrics().ready, accepting: portal.runs.metrics().accepting }, operations: catalogueOperations(aiOperations.filter(operation => operation.access === "authenticated"), detail), nextAction: "list_available_scenes", submissionPolicy: { clientRunIdRequiredForAi: true, lostResponse: "query_same_run_id_do_not_resubmit" }, ...(detail === "summary" ? { catalogueSummary: CATALOGUE_SUMMARY_OMISSION } : {}) });
   });
+  // 目标导航与 get_workbench 同源：管理员走完整目录；普通用户只拿到 authenticated 操作与
+  // user 模式推荐，管理员专属工具名不会出现在他们的导航结果里。
+  router.post("/api/v1/ai/navigation", (req,res,next) => {
+    const current = identity(res);
+    if (current.role === "admin") { next(); return; }
+    const { intent } = parsed(navigationQuery, req.body);
+    res.json(navigateIntent(intent, aiOperations, "user"));
+  });
   router.post("/api/v1/self/logout", (_req,res) => { access.logout(identity(res)); res.clearCookie("zane_session", { path: "/" }); res.json({ loggedOut: true }); });
   router.get("/api/v1/self/account", (_req,res) => res.json({ user: publicUser(access.refresh(identity(res))), nextAction: identity(res).role === "admin" ? "list_users" : "list_available_scenes" }));
+  // 管理面板里的场景包审核台入口：只读会话校验。请求体/query 里的 isAdmin、role 一律不读取，
+  // 非管理员由会话中间件与 authorizeAdmin 共同拒绝。
+  const sceneReviewAccess = (_req: express.Request, res: Response) => {
+    res.locals.authorizeAdmin();
+    res.json({ allowed: true, user: publicUser(access.refresh(identity(res))), nextAction: "open_scene_review_workbench" });
+  };
+  router.get("/api/v1/admin/scene-review/access", sceneReviewAccess);
+  router.post("/api/v1/admin/scene-review/access", sceneReviewAccess);
   router.get("/api/v1/users", (req,res) => { res.locals.authorizeAdmin(); res.json(access.list(parsed(accessPage,req.query))); });
   router.post("/api/v1/users", async (req,res) => res.status(201).json(await access.create(parsed(userCreate,req.body),false,res.locals.authorizeAdmin)));
   router.get("/api/v1/users/:userId", (req,res) => { res.locals.authorizeAdmin(); res.json({ user: access.get(String(req.params.userId)) }); });
@@ -214,6 +231,17 @@ export function createAccessRouter(access: AccessService, portal: UserPortalServ
     if (!packages) throw new HttpError(503, "场景包服务未启用", "PACKAGES_DISABLED");
     const input = parsed(ownPackageStateQuery, { packageId: req.params.packageId, ...(req.query.key === undefined ? {} : { key: req.query.key }) });
     res.json(await packages.state(identity(res), input.packageId, input.key));
+  });
+  // 通用审查工作台：状态只读；受限动作最终走同一个 startForUser，不新增任意 store 写入。
+  router.get("/api/v1/self/packages/:packageId/workbench", async (req,res) => {
+    if (!workbench) throw new HttpError(503, "场景包工作台未启用", "PACKAGE_WORKBENCH_DISABLED");
+    res.set("Cache-Control", "no-store");
+    res.json(await workbench.get(identity(res), String(req.params.packageId)));
+  });
+  router.post("/api/v1/self/packages/:packageId/workbench/actions", async (req,res) => {
+    assertRequestOrigin(req);
+    if (!workbench) throw new HttpError(503, "场景包工作台未启用", "PACKAGE_WORKBENCH_DISABLED");
+    res.status(202).json(await workbench.act(identity(res), String(req.params.packageId), req.body));
   });
   router.get("/api/v1/self/package-runs", async (req,res) => {
     if (!packages) throw new HttpError(503, "场景包服务未启用", "PACKAGES_DISABLED");

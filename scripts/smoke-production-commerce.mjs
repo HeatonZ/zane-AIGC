@@ -29,7 +29,7 @@ assert.ok(!condition.capabilityId || condition.capabilityId === "core.condition"
 assert.equal(condition.kind, "control"); assert.equal(condition.control.type, "condition");
 assert.equal(condition.control.rules.length, 1);
 assert.deepEqual({ leftRef: condition.control.rules[0].leftRef, operator: condition.control.rules[0].operator, valueSource: condition.control.rules[0].valueSource, rightValue: condition.control.rules[0].rightValue }, { leftRef: "input.generation_mode", operator: "equals", valueSource: "literal", rightValue: "AI场景重绘" });
-for (const step of workflow.steps.slice(1, 3)) { assert.ok(!step.capabilityId || step.capabilityId === "core.hermes"); assert.equal(step.kind, "hermes"); assert.deepEqual(step.runCondition, { conditionStepId: "use_ai", expectedResult: true }); }
+for (const step of workflow.steps.slice(1, 3)) { assert.ok(!step.capabilityId || step.capabilityId === "core.llm"); assert.equal(step.kind, "capability"); assert.deepEqual(step.runCondition, { conditionStepId: "use_ai", expectedResult: true }); }
 assert.ok(!workflow.steps[3].capabilityId || workflow.steps[3].capabilityId === "comfyui.commerce_pack");
 assert.equal(workflow.steps[3].kind, "comfyui"); assert.equal(workflow.steps[3].comfyui.adapter, "commerce_pack");
 assert.ok(workflow.steps.every((step) => !step.review?.enabled), "Unexpected approval gate");
@@ -50,7 +50,7 @@ try {
   assert.equal(run.status, "completed", run.error ?? "Run did not complete within 40s");
   assert.equal(run.steps[0].outputs.result, false);
   assert.equal(run.steps[1].status, "skipped"); assert.equal(run.steps[2].status, "skipped");
-  report.checks.push("本地原图保真分支完成；2 个 Hermes 步骤均 skipped");
+  report.checks.push("本地原图保真分支完成；2 个直连大模型步骤均 skipped");
   const images = run.outputs.find((item) => item.key === "images").value;
   const rows = run.outputs.find((item) => item.key === "commerce_manifest").value.flat();
   assert.equal(images.length, 18); assert.equal(rows.length, 18);

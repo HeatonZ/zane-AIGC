@@ -105,8 +105,10 @@
       {
         "id": "writer",
         "name": "Writer · 制作级分镜与对白",
-        "kind": "hermes",
-        "hermesProfile": "writer",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "content",
@@ -170,8 +172,10 @@
       {
         "id": "aixg",
         "name": "AIXG · 逐镜转换H3提示词",
-        "kind": "hermes",
-        "hermesProfile": "aixg",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "execution": {
           "mode": "for_each",
           "sourceRef": "step.writer.outputs.shots",

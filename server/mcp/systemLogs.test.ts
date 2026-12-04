@@ -70,7 +70,7 @@ test("真实stdio MCP隔离闭环：日志只读工具经MCP分页/筛选/409对
 
   const runId = "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b";
   buffer.append("info", "run.queued", { runId, sceneId: "demo", authorization: "Bearer mcp-leak" });
-  buffer.append("warn", "hermes.output_json_repaired", { runId, stepId: "aixg" });
+  buffer.append("warn", "direct_llm.request_failed", { runId, stepId: "aixg", providerId: "aixg" });
   buffer.append("error", "run.execution_failed", { runId, sceneId: "demo", error: "boom" });
 
   const page = systemLogPageSchema.parse((await call("get_system_logs", { runId })).payload.data);
@@ -82,7 +82,7 @@ test("真实stdio MCP隔离闭环：日志只读工具经MCP分页/筛选/409对
 
   // Filters are real, not decorative: each one narrows the same window.
   assert.equal(systemLogPageSchema.parse((await call("get_system_logs", { level: "error" })).payload.data).total, 1);
-  assert.equal(systemLogPageSchema.parse((await call("get_system_logs", { event: "hermes." })).payload.data).total, 1);
+  assert.equal(systemLogPageSchema.parse((await call("get_system_logs", { event: "direct_llm." })).payload.data).total, 1);
   assert.equal(systemLogPageSchema.parse((await call("get_system_logs", { q: "aixg" })).payload.data).total, 1);
   assert.equal(systemLogPageSchema.parse((await call("get_system_logs", { sceneId: "demo" })).payload.data).total, 2);
 
@@ -128,7 +128,7 @@ test("真实stdio MCP隔离闭环：日志只读工具经MCP分页/筛选/409对
   const snapshot = buffer.snapshot();
   assert.equal(snapshot.dropped, 0);
   const appended = snapshot.entries.map(entry => entry.event);
-  for (const event of ["run.queued", "hermes.output_json_repaired", "run.execution_failed"]) {
+  for (const event of ["run.queued", "direct_llm.request_failed", "run.execution_failed"]) {
     assert.ok(appended.includes(event), "只读调用后仍应保留已写入的条目：" + event);
   }
   assert.equal((await call("get_system_logs", {})).payload.ok, true);

@@ -5,6 +5,7 @@ import { defaultWorkflows } from "../data/workflows.js";
 import { harness, id } from "../../server/testing/testSupport.js";
 import { normalizeMediaList, resolveStepInputs } from "../../server/domain/workflowValues.js";
 import { createRuntimeMediaValue } from "../../server/runtimeValue.js";
+import { ExecutorRegistry } from "../../server/execution/executorRegistry.js";
 
 const definition = defaultWorkflows.text_to_image;
 test("默认文生图用条件步骤反推图片，随后只走同一个纯文生图步骤", () => {
@@ -13,7 +14,6 @@ test("默认文生图用条件步骤反推图片，随后只走同一个纯文�
   assert.equal(definition.inputs.find(f => f.key === "denoise"), undefined);
   assert.equal(definition.steps[0].control?.rules[0].leftRef, "input.reference_images");
   const reverse = definition.steps.find(s => s.id === "reverse_prompt")!;
-  assert.equal(reverse.hermesProfile, "aixg");
   assert.deepEqual(reverse.runCondition, { conditionStepId: definition.steps[0].id, expectedResult: true });
   assert.equal(reverse.inputs[0].sourceRef, "input.reference_images");
   const prepare = definition.steps.find(s => s.id === "prompt_prepare")!;
@@ -51,10 +51,11 @@ test("可导入场景同样只把反推文本送入 T2I，不绑定原图、late
 
 test("空描述单图、多图、附加要求、空列表及未传图片都通过文本链路生成", async (t) => {
   const calls: string[] = [];
-  const { executors, service, settings } = await harness(t);
+  const executors = new ExecutorRegistry();
+  const { service, settings } = await harness(t, { executors });
   const reversedText = "写实咖啡店展示柜，中层从左到右是一块巧克力蛋糕和四只透明盖餐碗，下层左侧橙子篮、右侧三明治，底层饮料瓶。";
   executors.register({ kind: "control", async execute(ctx) { return { result: normalizeMediaList(ctx.inputValues.reference_images).length > 0 }; } });
-  executors.register({ kind: "hermes", async execute(ctx) {
+  executors.register({ kind: "fake", async execute(ctx) {
     calls.push(ctx.step.id);
     const inputs = resolveStepInputs(ctx.step, ctx.inputValues, ctx.stepValues);
     if (ctx.step.id === "reverse_prompt") {
@@ -80,6 +81,12 @@ test("空描述单图、多图、附加要求、空列表及未传图片都通�
   } });
   await service.start();
   const configured = structuredClone(definition);
+  for (const configuredStep of configured.steps) if (configuredStep.kind === "capability") {
+    configuredStep.kind = "fake" as typeof configuredStep.kind;
+    delete configuredStep.capabilityId;
+    delete configuredStep.capabilityVersion;
+    delete configuredStep.capabilityConfig;
+  }
   // The default model remains an editor placeholder; bindings are model-specific configuration.
   const generator = configured.steps.find(s => s.id === "text_to_image")!;
   generator.comfyui!.workflowFile = "test-t2i.json";

@@ -44,10 +44,10 @@ export interface RunCreditRecord {
 
 /** 「会调外部服务」的步骤集合：与 aiSceneService.boundaries 的 externalSteps 同一口径。 */
 export function isExternallyBilledStep(step: RunStep) {
-  return step.kind === "hermes"
-    || (step.kind === "comfyui" && step.capabilityId !== "media.video_concat" && step.comfyui?.adapter !== "video_concat")
+  return (step.kind === "comfyui" && step.capabilityId !== "media.video_concat" && step.comfyui?.adapter !== "video_concat")
     || step.capabilityId === "core.http_request"
-    || step.capabilityId === "core.llm";
+    || step.capabilityId === "core.llm"
+    || step.capabilityId === "core.mcp_tool";
 }
 
 export function parseScenePricing(value: unknown): ScenePricing | undefined {

@@ -1,4 +1,3 @@
-import { readFeedbackSourceAliases } from "../artifacts/feedbackSources.js";
 import { archiveRerunMedia } from "../artifacts/rerunMedia.js";
 import { validateWorkflowInputs } from "../domain/inputValidation.js";
 import { planRerun, type PlannedRerun } from "./rerunPlanner.js";
@@ -7,7 +6,6 @@ import { validateWorkflowShape, validateCarryReferences, validateStartConditionR
 import { resolveIterationConcurrency } from "../domain/iterationConcurrency.js";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { captureStepFeedback } from "../domain/stepFeedback.js";
 import { HttpError } from "../errors.js";
 import { log } from "../observability/logger.js";
 import { asRecord, normalizeRunWorkflow, normalizeWorkflowMediaInputs } from "../domain/workflowValues.js";
@@ -145,17 +143,15 @@ export async function prepareRun(body: unknown, runId: string, settings: SavedSe
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   inputValues = normalizeWorkflowMediaInputs(executionWorkflow, inputValues);
   const createdAt = new Date().toISOString();
-  const feedbackHistory = [...structuredClone(resumeSource?.feedbackHistory ?? []), ...(rerun?.request.feedback ?? []).map(feedback => captureStepFeedback(resumeSource!, feedback, createdAt))];
+  const feedbackHistory = resumeSource?.feedbackHistory;
   const artifacts = await prepareRunArtifacts(settings, runId, executionWorkflow, inputValues, createdAt, runTitle || undefined);
-  let feedbackSourceAliases: Record<string, string> | undefined;
   try {
     if (rerun) await archiveRerunMedia(rerun, artifacts);
-    if (feedbackHistory.length) feedbackSourceAliases = await readFeedbackSourceAliases(settings.projectDirectory, runId, feedbackHistory);
   }
   catch (error) {
     await discardRunArtifacts(settings.projectDirectory, runId).catch(failure => log("warn", "run.preparation_cleanup_failed", { runId, error: String(failure) }));
     throw error;
   }
   const packageRunId = typeof input?.packageRunId === "string" && input.packageRunId ? input.packageRunId : undefined;
-  return { runId, executionWorkflow, inputValues, settings, artifacts, createdAt, ...(feedbackHistory.length ? { feedbackHistory, feedbackSourceAliases } : {}), ...(runTitle ? { runTitle } : {}), ...(packageRunId ? { packageRunId } : {}), ...(resumedFromRunId ? { resumedFromRunId, resumeSource } : {}), ...(rerunFromRunId ? { rerunFromRunId, rerun } : {}) };
+  return { runId, executionWorkflow, inputValues, settings, artifacts, createdAt, ...(feedbackHistory?.length ? { feedbackHistory } : {}), ...(runTitle ? { runTitle } : {}), ...(packageRunId ? { packageRunId } : {}), ...(resumedFromRunId ? { resumedFromRunId, resumeSource } : {}), ...(rerunFromRunId ? { rerunFromRunId, rerun } : {}), ...(resumeSource ? { resumeSourceDirectory: resumeSource.artifacts.directory } : {}) };
 }

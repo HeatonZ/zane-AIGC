@@ -9,20 +9,24 @@ import { accessPage } from "../ai/accessSchemas.js";
  *  第三方质检员（人或另一个AI）难以稳定地据此给出可比对的结论。本通道提供三件事：
  *    1) 只读的质检材料包（get_run_audit）：把一次运行压缩成有界、带省略标记的证据索引；
  *    2) 结构化质检意见（submit/get/list/update_run_critique）：结论可持久化、可revision保护地收敛；
- *    3) 直连 Hermes 的第三方质检（audit_run_with_hermes）：用固定提示词与固定输出契约调用
- *       管理员已启用的 Hermes Profile，把模型回复严格解析成一条质检意见。
  *
  *  边界（与既有能力一致，不新建旁路）：
  *    - 全部操作仅管理员；普通用户入口的 publicRequestAllowed 白名单不含这些路径；
  *    - 质检意见保存在服务端 SQLite 的 run-critiques 集合，revision 冲突保护，不写第二份业务库；
  *    - 只读材料包不内联最终输出值（用 get_run_outputs 分页读），不返回本机路径，不执行生成；
- *    - audit_run_with_hermes 是唯一可能计费的执行操作：一次请求不自动重试，响应丢失用同一
- *      critiqueId 读取质检记录对账，不换 ID 重投。 */
+ *    3) 结构化质检意见可以由人工或外部 agent 提交；工作台不内置第三方模型评审。 */
 
 /** Machine contract for the run quality channel; mirrored into the AI OpenAPI as x-run-quality. */
 export const RUN_QUALITY_CONTRACT = {
   version: "1",
-  scope: "管理员对一次运行做第三方质检：有界证据包 + 结构化质检意见 + 直连 Hermes 评审",
+  scope: "管理员对一次运行做第三方质检：有界证据包 + spec/content/delivery 分层结构化质检意见；执行完成不等于质量或交付通过",
+  layers: {
+    spec: "尺寸/时长/可解码性等技术规格的通过、失败或未验证",
+    content: "视觉/听觉/语义等人工或外部 AI 质检（缺 scope 的旧意见按此解释）",
+    delivery: "实际交付/落地证据（例如路径、哈希）的验收；媒体导出/落地回执仍是文件证据本身",
+  },
+  projection: "运行回执的 quality 只投影本 run 的 run-critiques 最新一条（createdAt 倒序、ID 破同序），不含 summary/findings/建议；缺失即 unverified，不推断通过",
+  overall: "任一适用分层最新 fail→fail；否则任一 warn→warn；否则任一适用分层缺失→unverified；全部 pass→pass；运行未终止或无输出时相应分层 not_applicable",
   access: {
     role: "admin",
     userEntry: "不出现在用户专用入口白名单；普通用户读取自己的运行仍用 get_own_run/get_own_step_result",
@@ -34,7 +38,6 @@ export const RUN_QUALITY_CONTRACT = {
     listCritiques: { method: "GET", path: "/api/v1/runs/{runId}/critiques" },
     getCritique: { method: "GET", path: "/api/v1/quality/critiques/{critiqueId}" },
     updateCritique: { method: "PATCH", path: "/api/v1/quality/critiques/{critiqueId}" },
-    hermesAudit: { method: "POST", path: "/api/v1/runs/{runId}/audit/hermes" },
   },
   auditPacket: {
     bound: "每条提示词/回复按 promptLimit 截断（默认2000、最大8000码点），整包内联提示词字节有硬预算；超出部分显式标记 promptOmitted 并给出 promptPage 续读坐标",
@@ -43,10 +46,11 @@ export const RUN_QUALITY_CONTRACT = {
     noPaths: "不返回本机路径、运行归档目录、绑定配置或能力内部实现，只返回可解释业务结果所需字段",
   },
   critique: {
+    scopes: ["spec", "content", "delivery"],
     verdicts: ["pass", "warn", "fail"],
     severities: ["info", "minor", "major", "critical"],
     statuses: ["open", "accepted", "dismissed", "fixed"],
-    sources: ["manual", "agent", "hermes"],
+    sources: ["manual", "agent"],
     lifecycle: {
       open: ["accepted", "dismissed"],
       accepted: ["fixed", "dismissed"],
@@ -55,25 +59,20 @@ export const RUN_QUALITY_CONTRACT = {
     },
     idempotency: "critiqueId 由客户端预生成；重复 ID 返回 409 RUN_CRITIQUE_ALREADY_EXISTS，不是幂等成功",
     revision: "更新状态必须带当前 revision；409 RUN_CRITIQUE_REVISION_CONFLICT 后重读，不盲重试",
-    writeScope: "submit_run_critique 只接受 source=manual|agent；source=hermes 只能由 audit_run_with_hermes 写入",
-  },
-  hermesAudit: {
-    paid: "会真实调用管理员已启用的 Hermes Profile 一次（可能计费），不自动重试",
-    output: "固定输出契约 verdict/score/summary/findings/recommendations；JSON 不可严格解析或字段不符时保持失败且不写入质检记录",
-    recovery: "响应丢失用同一 critiqueId 调 get_run_critique 对账；记录不存在时由操作者显式决定是否重跑（会再次计费）",
+    writeScope: "submit_run_critique 只接受 source=manual|agent",
   },
   errors: [
     "ADMIN_REQUIRED", "INVALID_RUN_QUALITY_REQUEST", "RUN_NOT_FOUND", "RUN_PREPARING",
     "RUN_CRITIQUE_NOT_FOUND", "RUN_CRITIQUE_ALREADY_EXISTS", "RUN_CRITIQUE_REVISION_CONFLICT", "RUN_CRITIQUE_STATE_CONFLICT",
-    "RUN_AUDIT_STEP_NOT_FOUND", "RUN_AUDIT_PROFILE_UNAVAILABLE", "RUN_AUDIT_PROFILE_NOT_FOUND",
-    "RUN_AUDIT_TIMEOUT", "RUN_AUDIT_INVALID_OUTPUT", "RUN_AUDIT_HERMES_FAILED",
+    "RUN_AUDIT_STEP_NOT_FOUND",
   ],
 } as const;
 
 export const runCritiqueVerdict = z.enum(["pass", "warn", "fail"]);
+export const runCritiqueScope = z.enum(["spec", "content", "delivery"]);
 export const runCritiqueSeverity = z.enum(["info", "minor", "major", "critical"]);
 export const runCritiqueStatus = z.enum(["open", "accepted", "dismissed", "fixed"]);
-export const runCritiqueSource = z.enum(["manual", "agent", "hermes"]);
+export const runCritiqueSource = z.enum(["manual", "agent"]);
 export const runAuditStepStatus = z.enum(["pending", "running", "completed", "completed_with_errors", "skipped", "failed", "cancelled"]);
 
 export const runCritiqueFinding = z.object({
@@ -90,22 +89,22 @@ export const runCritiqueFinding = z.object({
 export const runCritiqueFindingInput = runCritiqueFinding.extend({ id: id.optional() });
 
 export const runCritiqueModel = z.object({
-  profile: z.string().min(1).max(200).optional(),
-  provider: z.string().min(1).max(80).optional(),
+  providerId: z.string().min(1).max(200).optional(),
   model: z.string().min(1).max(200).optional(),
 }).strict();
 
-/** 手工/外部AI提交的质检意见；source=hermes 由 audit_run_with_hermes 独占写入。 */
+/** 手工/外部AI提交的质检意见。 */
 export const createRunCritique = z.object({
   runId,
   critiqueId: z.uuid().describe("客户端事先生成并保存的 UUID；响应丢失时用同一 ID 读取质检记录对账，不换 ID 重投"),
+  scope: runCritiqueScope.default("content").describe("评审范围：spec=尺寸/时长/可解码性等规格；content=视觉/听觉/语义；delivery=实际交付/落地证据。省略按 content"),
   verdict: runCritiqueVerdict,
   score: z.int().min(0).max(100).describe("可选 0–100 质量分；不同评分者口径不同，只作趋势参考，不参与自动决策").optional(),
   summary: z.string().trim().min(1).max(4000).describe("一段话结论：这次运行整体算不算达标、主要问题是什么"),
   findings: z.array(runCritiqueFindingInput).max(50).default([]).describe("问题清单；每条给出严重级别，失败级问题必须可定位到步骤或证据"),
   recommendations: z.array(z.string().trim().min(1).max(1000)).max(20).default([]).describe("可执行建议；要能被下一步直接照做（例如用 rerun 的 stepOverrides 改哪个字段）"),
   reviewer: z.string().trim().min(1).max(120).describe("质检者标识：人工写用户名，外部AI写模型或工具名；不写入任何凭证"),
-  source: z.enum(["manual", "agent"]).default("manual").describe("manual=人工质检；agent=外部AI通过MCP质检；hermes 只由直连评审操作写入"),
+  source: z.enum(["manual", "agent"]).default("manual").describe("manual=人工质检；agent=外部AI通过MCP质检"),
   stepId: id.optional(),
   itemIndex: z.int().nonnegative().optional(),
   model: runCritiqueModel.optional(),
@@ -117,6 +116,7 @@ export const runCritiqueSchema = z.object({
   runId,
   stepId: id.optional(),
   itemIndex: z.int().nonnegative().optional(),
+  scope: runCritiqueScope.optional().describe("旧记录可能缺失，读取时按 content 解释，不回写历史"),
   verdict: runCritiqueVerdict,
   score: z.int().min(0).max(100).optional(),
   summary: z.string().max(4000),
@@ -177,7 +177,7 @@ const auditValuePage = z.object({
   nextValueOffset: z.int().nonnegative().optional(),
 }).strict();
 
-/** 一次 Hermes/LLM 调用的质检视角：实际发出的提示词 + 解析失败时才有的原始回复。 */
+/** 一次外部模型调用的质检视角：实际发出的提示词 + 解析失败时才有的原始回复。 */
 export const runAuditAgentSchema = z.object({
   promptAvailable: z.boolean().describe("已执行步骤会记录实际发送的提示词；旧记录或非模型步骤为 false"),
   promptBytes: z.int().nonnegative(),
@@ -235,7 +235,6 @@ export const runAuditStepSchema = z.object({
   reused: z.boolean(),
   replaced: z.boolean(),
   reusedFromRunId: runId.optional(),
-  model: runCritiqueModel.optional().describe("该步骤在运行快照里声明的 Hermes/LLM 目标；直连模式以步骤结果为准"),
   itemProgress: runAuditSideCounts.optional(),
   itemSample: z.array(runAuditItemSchema).optional(),
   itemSampleOmitted: z.int().nonnegative().optional().describe("未内联的逐项数量；用 get_step_result 的 itemIndex 继续读取"),
@@ -298,27 +297,6 @@ export const runAuditSchema = z.object({
   }).strict(),
   omissionNotes: z.array(z.string()).optional().describe("本次材料包明确省略了什么；省略不等于没有数据"),
   revision: z.string(),
-  nextAction: z.enum(["submit_run_critique", "get_run_critique", "inspect_hermes_response", "inspect_outputs"]),
+  nextAction: z.enum(["submit_run_critique", "get_run_critique", "inspect_outputs"]),
 }).strict();
 export type RunAudit = z.infer<typeof runAuditSchema>;
-
-/** 直连 Hermes 的第三方质检：用固定提示词与固定输出契约评审一次运行。 */
-export const runHermesAudit = z.object({
-  runId,
-  critiqueId: z.uuid().describe("客户端事先生成并保存的 UUID；质检记录用它做ID，响应丢失时读取同一ID对账，不换ID重投"),
-  profile: z.string().min(1).max(200).describe("本机已启用的 Hermes Profile；省略时取工作台已启用列表的第一个，列表为空则拒绝").optional(),
-  provider: z.string().max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$/).optional(),
-  model: z.string().max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$/).optional(),
-  focus: z.string().trim().max(2000).describe("可选：本次质检重点关注什么（例如 提示词与产物是否一致）。它只作为评审要求附加在固定提示词后面，不能改写输出契约").optional(),
-  stepId: id.optional().describe("只质检一个步骤；省略时质检整次运行"),
-}).strict();
-
-export const runHermesAuditResult = z.object({
-  critique: runCritiqueSchema,
-  target: z.object({ profile: z.string(), provider: z.string().optional(), model: z.string().optional() }).strict(),
-  acceptedFields: z.array(z.string()).describe("模型实际返回且被采纳的顶层字段"),
-  repaired: z.boolean().describe("true 表示回复经过一次确定性修复（多余根括号或字符串内原始换行），原始内容未改动"),
-  promptBytes: z.int().nonnegative(),
-  durationMs: z.int().nonnegative(),
-  nextAction: z.literal("get_run_critique"),
-}).strict();

@@ -422,7 +422,7 @@ test("关闭之后才返回的提交准备，不访问已关闭的 SQLite", asyn
   const submitting = service.submit(submission(id("late-preparation")));
   await service.shutdown(0);
   store.close();
-  settings.resolve({ projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] });
+  settings.resolve({ projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 });
   await assert.rejects(submitting, (error) => error instanceof HttpError && error.status === 503);
 });
 
@@ -432,7 +432,7 @@ test("排队的单项修订跨 SQLite 重开恢复，保留参数和复用范围
   let store: SqliteStore | undefined;
   const root = await temporaryDirectory(t, async () => { await service?.shutdown(100); store?.close(); });
   const projectDirectory = path.join(root, "project"); await mkdir(projectDirectory);
-  const settings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] };
+  const settings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1 };
   const calls: { step: string; value?: string; prompt?: string }[] = [];
   let blocking = false;
   const executors = new ExecutorRegistry().register({ kind: "fake", async execute(context) {
@@ -551,7 +551,7 @@ test("运行事件旁路：接收事件与运行快照、抛错不影响执行�
   const store = new SqliteStore(":memory:");
   const root = await temporaryDirectory(t, () => store.close());
   const projectDirectory = path.join(root, "project"); await mkdir(projectDirectory);
-  const settings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] };
+  const settings = { projectDirectory, comfyuiBaseUrl: "http://127.0.0.1:1", workflowTimeoutMinutes: 1 };
   const executors = new ExecutorRegistry().register({ kind: "fake", async execute() { return { value: "ok" }; } });
   const service = new RunService({
     store, executors, loadSettings: async () => settings, maxActiveRuns: 1,

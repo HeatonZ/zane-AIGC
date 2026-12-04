@@ -79,5 +79,7 @@ test("MCP编辑发布后的能力固定与源草稿比较，UI和API一致；旧
   assert.equal(item.draftRevision, draft.revision); assert.equal(item.draftMatchesPublished, true);
   assert.equal(sceneDraftMatchesVersion(workspace.scenes[0], workspace.workflows.sync, [], workspace.sceneVersions.sync.versions[0] as SceneVersion), item.draftMatchesPublished);
   await assert.rejects(h.scenes.drafts.update("sync", { revision: created.revision, scene: { id: "sync", title: "旧快照覆盖" } }), error => error instanceof HttpError && error.status === 409);
-  const deleted = await h.scenes.drafts.delete("sync", draft.revision); assert.equal(deleted.deleted, true); assert.deepEqual((await h.scenes.list()).scenes, []);
+  const deleted = await h.scenes.drafts.delete("sync", draft.revision); assert.equal(deleted.deleted, true); assert.deepEqual(deleted.deletedVersionIds, [published.versionId]); assert.equal(deleted.preservedRuns, true); assert.equal(deleted.preservedAssets, true); assert.equal(deleted.nextAction, "list_scenes"); assert.deepEqual((await h.scenes.list()).scenes, []);
+  assert.deepEqual((await h.workspace.get())?.sceneVersions, {}); assert.deepEqual((await h.workspace.get())?.drafts, []);
+  await assert.rejects(h.scenes.drafts.get("sync"), error => error instanceof HttpError && error.status === 404);
 });

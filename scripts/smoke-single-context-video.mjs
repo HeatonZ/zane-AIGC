@@ -18,7 +18,7 @@ const pkg = JSON.parse(await readFile(path.join(root, "examples/scenes/long-text
 const ui = JSON.parse(await readFile(path.join(root, "scripts/fixtures/context-video-workflow.json"), "utf8"));
 const schemas = JSON.parse(await readFile(path.join(root, "scripts/fixtures/context-video-object-info.json"), "utf8"));
 const temporary = await mkdtemp(path.join(os.tmpdir(), "zane-single-context-smoke-"));
-const data = path.join(temporary, "data"), project = path.join(temporary, "project"), hermes = path.join(temporary, "hermes");
+const data = path.join(temporary, "data"), project = path.join(temporary, "project");
 const client = new Client({ name: "single-workflow-context-smoke", version: "1.0.0" });
 const image = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#abbacc" } }).png().toBuffer();
 let child, exited, logs = "", failSecond = true, writerCalls = 0, aixgCalls = 0, lastWriterShots, shotCount = 2, malformed = "", expectedVoiceBytes = [];
@@ -107,7 +107,9 @@ const fixture = createServer(async (req, res) => {
         assert.ok(!reachable.has("256"), "false branch must not validate LoadVideo");
         assert.ok(!Object.hasOwn(graph["256"].inputs, "file"), "no fallback to sample video");
       } else {
-        assert.ok(!Object.hasOwn(graph["266"].inputs, "on_false")); assert.ok(!Object.hasOwn(graph["301"].inputs, "on_false"));
+        // The continuation branches read the uploaded predecessor, so the inactive yet
+        // file-free guidance/crop branches keep their UI links (they are self-contained).
+        assert.ok(Object.hasOwn(graph["266"].inputs, "on_false")); assert.ok(Object.hasOwn(graph["301"].inputs, "on_false"));
         assert.ok(reachable.has("256"));
         const filename = graph["256"].inputs.file; assert.ok(uploads.has(filename));
         assert.deepEqual(uploads.get(filename), await readFile(path.join(temporary, `clip-${index - 1}.mp4`)), "use the immediate predecessor's exact bytes");
@@ -139,17 +141,14 @@ async function finished(base, id) {
   throw new Error("run timeout");
 }
 try {
-  await mkdir(data); await mkdir(project); for (const profile of ["writer", "aixg"]) {
-    await mkdir(path.join(hermes, "profiles", profile), { recursive: true });
-    await writeFile(path.join(hermes, "profiles", profile, "config.yaml"), `name: ${profile}\n`);
-  }
+  await mkdir(data); await mkdir(project);
   for (const [index, color, frequency] of [[1, "red", 440], [2, "blue", 880], [3, "green", 1320]]) await exec(process.env.FFMPEG_BIN || "ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=${color}:s=160x90:r=24:d=0.5`, "-f", "lavfi", "-i", `sine=frequency=${frequency}:sample_rate=48000:duration=0.5`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path.join(temporary, `clip-${index}.mp4`)], { windowsHide: true, timeout: 30000 });
   await exec(process.env.FFMPEG_BIN || "ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=1", path.join(temporary, "voice.wav")], { windowsHide: true });
   await exec(process.env.FFMPEG_BIN || "ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=48000:duration=1", path.join(temporary, "voice-two.wav")], { windowsHide: true });
   fixture.listen(0, "127.0.0.1"); await new Promise(resolve => fixture.once("listening", resolve));
   const upstream = "http://127.0.0.1:" + fixture.address().port;
-  await writeFile(path.join(data, "connections.json"), JSON.stringify({ enabledHermesProfiles: ["writer", "aixg"], comfyuiBaseUrl: upstream, projectDirectory: project, workflowTimeoutMinutes: 1 }));
-  child = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: data, ZANE_PROJECT_DIR: project, HERMES_HOME: hermes, HERMES_API_BASE_URL: upstream, HERMES_API_KEY: "synthetic-not-real", COMFYUI_BASE_URL: upstream, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
+  await writeFile(path.join(data, "connections.json"), JSON.stringify({ comfyuiBaseUrl: upstream, projectDirectory: project, workflowTimeoutMinutes: 1 }));
+  child = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: data, ZANE_PROJECT_DIR: project, ZANE_DIRECT_LLM_BASE_URL: upstream, ZANE_DIRECT_LLM_API_KEY_ENV: "SMOKE_MODEL_KEY", SMOKE_MODEL_KEY: "isolated-smoke-model-key", ZANE_DIRECT_LLM_MODEL: "isolated-smoke-model", COMFYUI_BASE_URL: upstream, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
   exited = new Promise(resolve => child.once("exit", resolve));
   const base = await bounded(new Promise((resolve, reject) => { child.on("error", reject); child.stderr.on("data", chunk => { logs += chunk; }); child.stdout.on("data", chunk => { logs += chunk; const match = /server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs); if (match) resolve(match[1]); }); child.once("exit", code => reject(new Error("server exited " + code + " " + logs))); }));
   const mathInfo = await http(base, "/api/comfyui/node-info?type=ComfyMathExpression"); assert.ok(mathInfo.inputs.some(input => input.name === "values.b"));
@@ -158,11 +157,12 @@ try {
   transport.stderr?.on("data", chunk => { logs += chunk; }); await bounded(client.connect(transport));
   const raw = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
   const call = async (name, args) => { const response = await raw(name, args); assert.equal(response?.ok, true, name + ": " + JSON.stringify(response)); return response.data; };
+  await call("update_direct_llm_provider", { providerId: "direct-llm-default", revision: 0, name: "isolated direct LLM", protocol: "openai-chat", baseUrl: upstream, apiKeyEnv: "SMOKE_MODEL_KEY", models: ["isolated-smoke-model"], enabled: true });
   const sceneId = "single_context_smoke", scene = { ...pkg.scene, id: sceneId }, workflow = { ...pkg.workflow, sceneId };
   let draft = await call("create_scene", { scene, workflow });
   assert.deepEqual(workflow.steps.map(step => step.id), ["writer", "aixg", "align", "references", "records", "generate", "assemble"]);
-  assert.equal(workflow.steps.find(step => step.id === "writer").hermesProfile, "writer");
-  assert.equal(workflow.steps.find(step => step.id === "aixg").hermesProfile, "aixg");
+  assert.equal(workflow.steps.find(step => step.id === "writer").capabilityId, "core.llm");
+  assert.equal(workflow.steps.find(step => step.id === "aixg").capabilityId, "core.llm");
   assert.equal(workflow.steps.find(step => step.id === "aixg").execution, undefined); assert.equal((await call("validate_scene_draft", { sceneId, revision: draft.revision })).valid, true);
   const staleRevision = draft.revision; workflow.name += " · isolated";
   await call("update_scene_draft", { sceneId, revision: staleRevision, workflow }); // dropped receipt: reconcile by original scene ID

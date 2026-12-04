@@ -10,8 +10,14 @@ import type { CapabilityRuntime, CapabilityPackage } from "./package.js";
 import templateFactory from "./packages/textTemplate.js";
 import dataSelectFactory from "./packages/dataSelect.js";
 import { harness, id, temporaryDirectory } from "../testing/testSupport.js";
-const runtime: CapabilityRuntime = { async hermes() { throw new Error("不应调用 Hermes"); }, async comfyui() { throw new Error("不应调用 ComfyUI"); }, async condition() { return { result: true }; } };
+const runtime: CapabilityRuntime = { async llm() { throw new Error("不应调用 模型"); }, async comfyui() { throw new Error("不应调用 ComfyUI"); }, async condition() { return { result: true }; } };
 async function template() { return await templateFactory(runtime) as CapabilityPackage; }
+
+test("能力目录注册 core.llm，并拒绝已移除的 Hermes 步骤", async () => {
+  const registry = await loadCapabilityPackages(runtime);
+  assert.equal(registry.definitions().some((item) => item.id === "core.llm"), true);
+  assert.throws(() => registry.prepareStep({ id: "legacy-hermes", name: "旧 Hermes", kind: "hermes", inputs: [], outputs: [] }), /未安装此能力|不支持/);
+});
 
 test("能力目录自动发现内置与新增包，旧适配器映射不丢失", async () => {
   const registry = await loadCapabilityPackages(runtime);
@@ -126,7 +132,7 @@ test("旧条件步骤与条件选择保留仅旧版兼容，已发布形态仍�
   executors.registerCapability(await template());
   executors.registerCapability(await dataSelectFactory(runtime) as CapabilityPackage);
   executors.register({ kind: "control", async execute(context) { return { result: (context.inputValues.flag as boolean) === true }; } });
-  executors.register({ kind: "hermes", async execute() { return { result: "活泼高级" }; } });
+  executors.register({ kind: "writer-fake", async execute() { return { result: "活泼高级" }; } });
   await service.start();
   const legacyStep = (id: string, name: string) => id === "gate"
     ? { id, name, kind: "control", control: { type: "condition", match: "all", rules: [{ id: "rule_legacy_1", leftRef: "input.flag", operator: "equals", valueSource: "literal", rightValue: "true", rightRef: "" }] }, outputs: [{ key: "result", type: "boolean" }] }
@@ -137,7 +143,7 @@ test("旧条件步骤与条件选择保留仅旧版兼容，已发布形态仍�
           { key: "when_false", valueSource: "literal", literalType: "text", literalValue: "固定默认风格" },
         ], outputs: [{ key: "value", type: "text" }] }
       : id === "writer"
-        ? { id, name, kind: "hermes", hermesProfile: "writer", promptTemplate: "分析风格", inputs: [{ key: "input_1", sourceRef: "input.reference" }], outputs: [{ key: "result", type: "text" }], runCondition: { conditionStepId: "gate", expectedResult: true } }
+        ? { id, name, kind: "writer-fake", promptTemplate: "分析风格", inputs: [{ key: "input_1", sourceRef: "input.reference" }], outputs: [{ key: "result", type: "text" }], runCondition: { conditionStepId: "gate", expectedResult: true } }
         : { id, name, kind: "capability", capabilityId: "text.template", capabilityConfig: { template: "{{style}}" }, inputs: [{ key: "style", sourceRef: "step.merge.outputs.value" }], outputs: [{ key: "text", type: "text" }] };
   const steps = ["gate", "writer", "merge", "render"].map(id => legacyStep(id, id));
   const run = await service.submit({ runId: id("legacy-condition-compat"), inputValues: { flag: false, reference: [] }, workflow: {

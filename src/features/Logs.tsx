@@ -25,7 +25,6 @@ const runIdPattern = /^[a-f0-9-]{36}$/i;
 const quickPrefixes = [
   { prefix: "run.", label: "运行" },
   { prefix: "http.", label: "接口" },
-  { prefix: "hermes.", label: "Hermes" },
   { prefix: "comfy.", label: "ComfyUI" },
   { prefix: "package.", label: "场景包" },
   { prefix: "access.", label: "权限" },

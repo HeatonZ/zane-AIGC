@@ -2,6 +2,7 @@ import * as z from "zod/v4";
 import { HttpError } from "../errors.js";
 import { hasAtMostTwoDecimals } from "./creditUnits.js";
 import { asRecord } from "./workflowValues.js";
+import { validateReviewWorkbench, type ReviewWorkbenchContract } from "./reviewWorkbenchContract.js";
 import type { JsonValue, RunInputField, RunWorkflowDefinition } from "./types.js";
 
 /** 包内一项引用前序产出的方式：取全部、取第 N 个、或按前序项逐项配对（for_each）。 */
@@ -90,6 +91,8 @@ export interface PackagePresentation {
      */
     stateSummary?: { title?: string; format?: "list" | "text"; stateKey?: string };
     multiTurn?: { stateKey: string; identityFields: string[]; createFields: string[]; segmentFields: string[]; results?: { keyField: string; statusField: string; runIdField: string; outputsField: string } };
+    /** 通用受限审查工作台：只读包状态 + 声明式动作，不提供任意 store 写或前端脚本。 */
+    reviewWorkbench?: ReviewWorkbenchContract;
   };
   /** 页面区块（有序）。省略时由 hero/highlights 自动合成默认页，旧包无需改配置。 */
   page?: PackagePageBlock[];
@@ -194,6 +197,7 @@ export function validatePresentation(raw: unknown): PackagePresentation | undefi
       outputsField: text(asRecord(multiTurnRaw.results)!.outputsField, 200, "workspace.multiTurn.results.outputsField") ?? invalid("workspace.multiTurn.results.outputsField"),
     } } : {}),
   } : undefined;
+  const reviewWorkbench = validateReviewWorkbench(workspaceRaw?.reviewWorkbench);
   const workspace = workspaceRaw ? {
     ...(text(workspaceRaw.title, 80, "workspace.title") ? { title: text(workspaceRaw.title, 80, "workspace.title")! } : {}),
     ...(text(workspaceRaw.subtitle, 300, "workspace.subtitle") ? { subtitle: text(workspaceRaw.subtitle, 300, "workspace.subtitle")! } : {}),
@@ -202,6 +206,7 @@ export function validatePresentation(raw: unknown): PackagePresentation | undefi
     ...(typeof workspaceRaw.history === "boolean" ? { history: workspaceRaw.history } : {}),
     ...(stateSummary && Object.keys(stateSummary).length ? { stateSummary } : {}),
     ...(multiTurn ? { multiTurn } : {}),
+    ...(reviewWorkbench ? { reviewWorkbench } : {}),
   } : undefined;
   // 工作台布局自带表单与结果区，再配 page 会出现两套表单，直接拒绝而不是静默忽略。
   if (layout === "workspace" && page?.some(block => block.type === "form" || block.type === "results")) {

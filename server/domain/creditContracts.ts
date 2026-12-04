@@ -112,7 +112,7 @@ export const CREDIT_CONTRACT = {
   unit: "credits（服务定价单位，不是上游成本镜像：上游不回传 token 账单与 GPU 秒数）",
   precision: "金额最多两位小数；内部一律用「厘」整数（1 分 = 100 厘）做加减乘，只在接口与界面边界换算成分。单价、基础分、面值与调账数量超出两位小数在写入前被拒绝，不静默截断；余额、流水、预扣、结算与对账合计都不带浮点尾数。",
   pricingSource: "场景草稿 scene.pricing → 发布快照固化 → 运行提交时随 credit.pricing 固化",
-  billableSteps: "hermes / comfyui（不含纯拼接 media.video_concat）/ core.http_request / core.llm；给本地步骤定价在发布校验被拒绝",
+  billableSteps: "model / comfyui（不含纯拼接 media.video_concat）/ core.http_request / core.llm；给本地步骤定价在发布校验被拒绝",
   units: { per_call: "每次调用计一次", per_item: "按成功项计；逐项来源为前序步骤输出时必须声明 maxItems 作为预估上限" },
   timing: {
     reserve: "submit 按上限价预扣，幂等键 run_reserve:<runId>；余额不足 402 CREDIT_INSUFFICIENT 且不进入队列；提交被拒绝时全额释放",

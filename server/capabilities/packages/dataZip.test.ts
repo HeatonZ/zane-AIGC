@@ -44,7 +44,7 @@ test("媒体all保留组序、空组与编号，旧输出不新增bundle，新�
   context.step.outputs!.push({ key: "bundle", type: "json" }); const result = await pkg.execute(context);
   const bundle = result.bundle as Record<string, unknown>; assert.equal(runtimeMediaItems(bundle.images).length, 2); assert.deepEqual(bundle.indices, { products: [2], styles: [1] });
 });
-test("Hermes嵌套JSON媒体仍识别为实际附件，模板不泄露媒体JSON或路径", () => {
+test("大模型嵌套JSON媒体仍识别为实际附件，模板不泄露媒体JSON或路径", () => {
   const images = createRuntimeMediaValue("image", ["C:/private/product.png"]);
   assert.equal(workflowMediaValueKind(images, "json"), "image"); assert.equal(workflowMediaValueKind({}, "json"), undefined);
   assert.throws(() => workflowMediaValueKind(images, "audio_list"), /不一致/);

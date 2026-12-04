@@ -7,7 +7,7 @@ import { createCapabilityRouter } from "../api/capabilityRoutes.js";
 import { HttpError } from "../errors.js";
 import type { CapabilityPackage, CapabilityRuntime } from "../capabilities/package.js";
 import { capabilityDefinitionSchema } from "../ai/capabilitySchemas.js";
-const runtime: CapabilityRuntime = { async hermes() { throw new Error("禁止模型调用"); }, async comfyui() { throw new Error("禁止媒体生成"); }, async condition() { throw new Error("目录只读"); } };
+const runtime: CapabilityRuntime = { async llm() { throw new Error("禁止模型调用"); }, async comfyui() { throw new Error("禁止媒体生成"); }, async condition() { throw new Error("目录只读"); } };
 const demo = (id: string): CapabilityPackage => ({ definition: { id, version: "1", label: id, description: "隔离目录", category: "数据", usage: { whenToUse: "仅测试" }, legacy: { kind: "capability" }, inputs: [], outputs: [], config: [], editor: { inputs: "ports", outputs: "ports" }, result: { renderer: "auto" } }, async execute() { throw new Error("只读"); } });
 const failure = (code: string, status = 400) => (error: unknown) => error instanceof HttpError && error.code === code && error.status === status;
 
@@ -18,7 +18,7 @@ test("统一能力目录声明完整值schema，旧版兼容与旧专用适配�
   assert.match(page.revision, /^[a-f0-9]{64}$/); assert.equal(page.hasMore, false);
   for (const item of page.capabilities) assert.equal(capabilityDefinitionSchema.safeParse(item).success, true, item.id);
   const ids = page.capabilities.map((item) => item.id);
-  assert.ok(["core.hermes", "core.comfyui", "core.http_request", "core.code", "data.zip", "media.image_layout", "media.select_references", "media.video_concat"].every((id) => ids.includes(id)));
+  assert.ok(["core.llm", "core.comfyui", "core.http_request", "core.code", "data.zip", "media.image_layout", "media.select_references", "media.video_concat"].every((id) => ids.includes(id)));
   assert.ok(page.capabilities.every((item) => typeof item.usage?.whenToUse === "string" && item.usage.whenToUse.trim()));
   assert.deepEqual(registry.definitions(), before);
   const layout = page.capabilities.find((item) => item.id === "media.image_layout")!; assert.ok(layout.inputs.find((input) => input.key === "layout")?.valueSchema?.properties);

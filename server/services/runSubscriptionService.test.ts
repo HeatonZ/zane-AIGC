@@ -4,7 +4,7 @@ import path from "node:path";
 import { SqliteStore } from "../storage/sqliteStore.js";
 import { temporaryDirectory } from "../testing/testSupport.js";
 import { RunSubscriptionService, type RunSubscriptionRoute } from "./runSubscriptionService.js";
-import type { HermesWakeOptions, HermesWakeResult } from "./hermesWakeDelivery.js";
+import type { WebhookDeliveryOptions, WebhookDeliveryResult } from "./webhookDelivery.js";
 
 const identity = { authenticated: true, userId: "user-a" } as const;
 const route: RunSubscriptionRoute = { url: "https://agent.example/webhook", secret: "private-secret", timeoutMs: 1000, durableAgentDuplicate: true };
@@ -21,14 +21,14 @@ async function fixture(t: TestContext) {
   return { store, request };
 }
 
-function service(store: SqliteStore, send: (options: HermesWakeOptions) => Promise<HermesWakeResult>, now: () => Date, routes: Record<string, RunSubscriptionRoute | undefined> = { "user-a": route }) {
+function service(store: SqliteStore, send: (options: WebhookDeliveryOptions) => Promise<WebhookDeliveryResult>, now: () => Date, routes: Record<string, RunSubscriptionRoute | undefined> = { "user-a": route }) {
   return new RunSubscriptionService({ store, send, now, routes, baseRetryMs: 1000, maxRetryMs: 4000, maxAttempts: 3 });
 }
 const dueTime = "2030-01-01T00:00:00.000Z";
 
 test("worker dispatches explicit runId context and accepts durable duplicate response", async t => {
   const { store } = await fixture(t);
-  let sent: HermesWakeOptions | undefined;
+  let sent: WebhookDeliveryOptions | undefined;
   const svc = service(store, async options => { sent = options; return { outcome: "accepted", status: 200, deliveryId: options.eventId }; }, () => new Date(dueTime));
   assert.deepEqual(await svc.dispatch(), { claimed: 1, accepted: 1, retried: 0, failed: 0, stale: 0 });
   assert.equal(sent?.url, route.url);

@@ -4,7 +4,7 @@
  * This script starts the compiled workbench from THIS worktree with temporary
  * data/project/port, connects through the real stdio MCP entry, and uses real
  * local HTTP receivers:
- *   - receiver A verifies the Hermes wake HMAC and only accepts valid signatures;
+ *   - receiver A verifies the run-subscription webhook HMAC and only accepts valid signatures;
  *   - receiver B intentionally expects a different secret, so the service's
  *     valid signature is rejected with 401 and the outbox must retry, not accept;
  *   - a notification receiver records generic webhook/relay payloads.
@@ -12,8 +12,8 @@
  * It also performs a real workbench process restart with a pending outbox and a
  * previously accepted outbox, proving the accepted event is not replayed.
  *
- * Only local condition scenes are used. No Hermes gateway, ComfyUI, external
- * model, production data, production port, commit, or push is involved.
+ * Only local condition scenes are used. No external model, ComfyUI, production
+ * data, production port, commit, or push is involved.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -35,8 +35,7 @@ if (!existsSync(compiledBackend) || !existsSync(compiledMcp)) {
   throw new Error("Missing isolated build. Run `npm run build:server` in this worktree first.");
 }
 
-const outputRoot = process.env.ZANE_SMOKE_OUTPUT_ROOT
-  || (existsSync("F:/temp/hermes/2026-11-01") ? "F:/temp/hermes/2026-11-01" : os.tmpdir());
+const outputRoot = process.env.ZANE_SMOKE_OUTPUT_ROOT || os.tmpdir();
 await mkdir(outputRoot, { recursive: true });
 const temporary = await mkdtemp(path.join(outputRoot, "zane-subscriptions-smoke-"));
 const project = path.join(temporary, "project");
@@ -107,7 +106,7 @@ function workbenchEnvironment(port) {
   for (const key of [
     "ZANE_ADMIN_TOKEN", "ZANE_API_TOKEN", "ZANE_RUN_SUBSCRIPTION_ROUTES", "APP_DATA_DIR",
     "ZANE_PROJECT_DIR", "API_HOST", "API_PORT", "ZANE_PUBLIC_USER_PORT", "ZANE_PUBLIC_USER_HOST",
-    "ZANE_MCP_RELOAD_FILE", "ZANE_UPGRADE_OPERATION_ID", "HERMES_HOME", "COMFYUI_BASE_URL",
+    "ZANE_MCP_RELOAD_FILE", "ZANE_UPGRADE_OPERATION_ID", "COMFYUI_BASE_URL",
   ]) delete environment[key];
   const routes = {
     [userA.id]: { url: receiverA.url, secret: routeSecretA, timeoutMs: 5000 },
@@ -120,7 +119,6 @@ function workbenchEnvironment(port) {
     API_PORT: String(port),
     APP_DATA_DIR: dataDirectory,
     ZANE_PROJECT_DIR: project,
-    HERMES_HOME: path.join(temporary, "no-hermes"),
     COMFYUI_BASE_URL: "http://127.0.0.1:1",
     ZANE_SHUTDOWN_TIMEOUT_MS: "1000",
     ZANE_ADMIN_TOKEN: adminToken,
@@ -784,7 +782,6 @@ try {
     realStdioMcp: true,
     actualHttpHmacReceiver: true,
     externalGeneration: false,
-    hermesGatewayStarted: false,
     comfyUiStarted: false,
     productionTouched: false,
     phases: observed.phases,

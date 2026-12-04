@@ -6,14 +6,14 @@
 
 - 输入 `reference_images` 是有序图片列表，描述可留空。
 - 第一步用普通条件节点判断图片列表是否非空。
-- 有图：Hermes `aixg` 反推提示词 → 整理文本 → 纯文生图。
+- 有图：`core.llm` 反推提示词 → 整理文本 → 纯文生图。
 - 无图：原有文字润色（如场景配置有此步骤）→ 整理文本 → 同一个纯文生图步骤。
 - 反推步骤设置有图执行的 `runCondition`；文字润色可设置无图执行。最终 ComfyUI 生图步骤不设这两个分支条件，不需要两个生成器或结果选择节点。
 - 原图只绑定反推步骤。整理步骤消费反推文本和可选用户要求；ComfyUI 只绑定正向/负向提示词、画幅、像素等参数。
 - 不添加 `LoadImage`、`VAEEncode`、图像条件、参考 latent 或输入重绘强度。纯文生图从空 latent 采样。
-- 路由、Profile、输入引用和模型参数都由工作流声明，Studio 和执行引擎不按场景名称硬编码。
+- 路由、直连提供商的 `providerId/model`、输入引用和模型参数都由工作流声明，Studio 和执行引擎不按场景名称硬编码。
 
-可导入 `examples/scenes/text-to-image-reference.json`，确认本机 Hermes Profile 和纯文生图模型文件。正式示例使用 `Zane/t2i_UI.json`，不再引用 `reference-reconstruction_UI.json`。基础默认定义的 ComfyUI 文件仍为待配置占位，不替用户选择模型。独立的图生图场景不受影响。
+可导入 `examples/scenes/text-to-image-reference.json`，确认直连模型提供商的 `providerId/model` 和纯文生图模型文件。正式示例使用 `Zane/t2i_UI.json`，不再引用 `reference-reconstruction_UI.json`。基础默认定义的 ComfyUI 文件仍为待配置占位，不替用户选择模型。独立的图生图场景不受影响。
 
 ## 提示词要求
 

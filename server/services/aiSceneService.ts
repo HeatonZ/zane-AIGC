@@ -81,7 +81,7 @@ export class AiSceneService {
       if (typeof step.execution?.reviewAfterItems === "number") reviews.push({ stepId: step.id, name: step.name, instruction: step.review?.instruction ?? "", scope: "batch_checkpoint", afterItems: step.execution.reviewAfterItems });
       return reviews;
     });
-    return { externalSteps: workflow.steps.filter(step => step.kind === "hermes" || (step.kind === "comfyui" && step.capabilityId !== "media.video_concat" && step.comfyui?.adapter !== "video_concat") || step.capabilityId === "core.http_request").map(step => ({ stepId: step.id, name: step.name, capabilityId: step.capabilityId ?? null, kind: step.kind, mayCostMoney: true })), reviewSteps, notices: ["外部服务未在预检中调用，无法保证在线或预估最终费用。", "waiting 必须用当前 reviewId 处理，不能用 resume/rerun 绕过。", "提交和后续审核可能触发付费生成；响应丢失只查询预先保存的 runId。"] };
+    return { externalSteps: workflow.steps.filter(step => step.kind === "model" || (step.kind === "comfyui" && step.capabilityId !== "media.video_concat" && step.comfyui?.adapter !== "video_concat") || step.capabilityId === "core.http_request" || step.capabilityId === "core.llm" || step.capabilityId === "core.mcp_tool" || step.capabilityId === "core.tela").map(step => ({ stepId: step.id, name: step.name, capabilityId: step.capabilityId ?? null, kind: step.kind, mayCostMoney: step.capabilityId !== "core.tela" })), reviewSteps, notices: ["外部服务未在预检中调用，无法保证在线或预估最终费用。", "waiting 必须用当前 reviewId 处理，不能用 resume/rerun 绕过。", "提交和审核可能触发上游生成；响应丢失只查询预先保存的 runId。"] };
   }
   /**
    * 发布版预检。requireInputs:false 供任务草稿使用：默认值、类型、选项、素材版本与文件照常校验，

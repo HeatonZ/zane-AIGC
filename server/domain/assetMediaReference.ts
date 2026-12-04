@@ -39,10 +39,10 @@ export const ASSET_MEDIA_EXECUTION_CONTRACT = {
   execution: "authorized_submission_to_asset_service_to_private_run_copy_to_executor_upload",
   imageConsumers: {
     source: "same_authorized_fixed_version_private_run_copy",
-    hermes: "private_image_bytes_to_inline_data_url",
+    llm: "private_image_bytes_to_inline_data_url",
     comfyui: "private_image_bytes_to_upload_in_reference_order",
     thirdPartyHttp: "current_run_authorized_image_bytes_to_multipart_in_reference_order_no_preview_fallback; a ComfyUI attachment from the same run (uploaded input or upstream output) is read through the configured ComfyUI view route, because it has no run-local archive copy",
-    hermesSizePolicy: "existing_inline_budget_may_resize_without_reselecting_asset_version",
+    llmSizePolicy: "existing_inline_budget_may_resize_without_reselecting_asset_version",
   },
   audioConsumers: {
     source: "same_authorized_fixed_version_private_run_copy",

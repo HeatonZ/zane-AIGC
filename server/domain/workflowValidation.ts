@@ -1,5 +1,4 @@
 import { validWorkflowMediaRole } from "./workflowMediaRoles.js";
-import { hermesModelSelectionError } from "./hermesModelSelection.js";
 import { HttpError } from "../errors.js";
 import { iterationCarrySchema } from "./iterationCarry.js";
 import { MAX_ITEM_RETRIES, MAX_ITEM_RETRY_DELAY_SECONDS } from "./iterationRetry.js";
@@ -125,9 +124,8 @@ export function validateWorkflowShape(value: Record<string, unknown>) {
   for (const raw of list(value.outputs, "最终输出")) if (/^iteration\.(previous|hasPrevious|index)(?:$|[.[])/.test(String(asRecord(raw)?.sourceRef))) invalid("状态引用仅在当前逐项步骤内有效");
   for (const item of list(value.steps, "流程步骤")) {
     const step = record(item, "步骤");
-    text(step.promptTemplate, "步骤提示词", true); text(step.hermesProfile, "Profile", true);
-    const selectionError = hermesModelSelectionError(step.hermesProvider, step.hermesModel);
-    if (selectionError) invalid(selectionError);
+    text(step.promptTemplate, "步骤提示词", true);
+    if (step.kind === "model" || step.capabilityId === "core.model" || step.kind === "hermes" || step.capabilityId === "core.hermes") invalid("旧模型步骤已移除；请改用 core.llm 或其他已注册能力");
     text(step.capabilityId, "能力包 ID", true); text(step.capabilityVersion, "能力包版本", true);
     if (step.capabilityConfig !== undefined) record(step.capabilityConfig, "能力包配置");
     for (const raw of list(step.inputs, "步骤输入", true)) {

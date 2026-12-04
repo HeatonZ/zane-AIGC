@@ -79,7 +79,7 @@ export async function auditProduction({ baseUrl, outputDirectory }) {
   await check("就绪状态", async () => { const value = await json("/api/ready"); assert.equal(value.status, "ready"); assert.equal(value.worker.accepting, true); });
   const settings = await check("正式连接配置", () => json("/api/settings"));
   const catalog = await check("能力目录", () => json("/api/v1/capabilities"));
-  await check("Hermes/ComfyUI 可达性（不生成）", async () => { const response = await request("/api/integrations/check", { method: "POST" }); assert.equal(response.status, 200); const result = await response.json(); assert.ok(result.every((item) => item.status === "connected"), JSON.stringify(result)); return result; });
+  await check("ComfyUI 可达性（不生成）", async () => { const response = await request("/api/integrations/check", { method: "POST" }); assert.equal(response.status, 200); const result = await response.json(); assert.ok(result.every((item) => item.status === "connected"), JSON.stringify(result)); return result; });
   await check("素材库 API", async () => { const value = await json("/api/v1/assets"); assert.ok(Array.isArray(value.assets)); });
   await check("选片清单 API", async () => { const value = await json("/api/v1/clip-selections"); assert.ok(Array.isArray(value.selections)); });
   const workspace = await check("正式共享工作区", async () => { const value = (await json("/api/workspace")).workspace; assert.ok(value && Array.isArray(value.scenes)); assert.ok(value.workflows); return value; });
@@ -116,7 +116,6 @@ export async function auditProduction({ baseUrl, outputDirectory }) {
       for (const output of workflow.outputs) { const match = /^step\.([^.]+)\.outputs\.([^.\[|]+)/.exec(output.sourceRef); if (match) { const step = workflow.steps.find((item) => item.id === match[1]); assert.ok(step, `Unknown output step ${match[1]}`); assert.ok(step.outputs.some((item) => item.key === match[2]), `Unknown output key ${output.sourceRef}`); } }
     }, scene.id);
     for (const step of workflow.steps) {
-      if (step.kind === "hermes") await check(`${step.name}: Hermes Profile`, async () => assert.ok(settings.enabledHermesProfiles.includes(step.hermesProfile ?? "default"), `Profile ${step.hermesProfile} 未启用`), scene.id);
       if (step.capabilityId) await check(`${step.name}: 能力注册`, async () => assert.ok(catalog.capabilities.some((capability) => capability.id === step.capabilityId)), scene.id);
       const comfy = step.comfyui;
       if (step.kind !== "comfyui" || !comfy) continue;
@@ -139,7 +138,7 @@ export async function auditProduction({ baseUrl, outputDirectory }) {
       }
       if (scene.title.includes("参考生视频")) {
         const mediaBindings = (comfy.bindings ?? []).filter((binding) => binding.direction === "input" && /image/.test(binding.type));
-        if (!mediaBindings.length) record("参考图片接入视频生成节点", "fail", "输入图片仅传入 Hermes；ComfyUI 视频节点没有图片绑定，不能保证参考生视频语义", scene.id);
+        if (!mediaBindings.length) record("参考图片接入视频生成节点", "fail", "输入图片没有绑定到 ComfyUI 视频节点，不能保证参考生视频语义", scene.id);
       }
     }
     if (!completed) { record("历史成功产物", "pending", "没有已完成运行；需新增真实生成测试（不把无历史当成通过）", scene.id); continue; }

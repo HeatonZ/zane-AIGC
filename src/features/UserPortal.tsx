@@ -15,6 +15,7 @@ import { reusableInputs } from "../lib/packageRunInputs";
 import CopyableId from "../components/CopyableId";
 import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/ServiceJsonField";
 import { stateSummaryNode } from "../components/ServiceStateSummary";
+import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
 import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnWorkspace";
 import { groupCreateFields, inheritedItems } from "../lib/multiTurnLayout";
 import { RecentShot } from "../components/RecentShot";
@@ -98,6 +99,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 多轮（短剧）工作区里正在处理的分段：段级输入、提交与结果都以它为准。 */
   const [selectedSegment, setSelectedSegment] = useState("");
   const [selectedSegmentRunId, setSelectedSegmentRunId] = useState("");
+  const [selectedTakeId, setSelectedTakeId] = useState("");
   /** 剧集工作区当前显示「新建剧集」表单，还是显示选中剧集的设定与分段。 */
   const [episodeFormOpen, setEpisodeFormOpen] = useState(false);
   const [packageValues, setPackageValues] = useState<Record<string, unknown>>({});
@@ -371,6 +373,29 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setPackageRun(undefined);
     applySegmentScope();
     setNotice("已新建一段：填好段号与这一段要拍什么，再点「出这一段」。");
+  }
+  async function selectTake(takeId: string, setCurrent: boolean) {
+    if (!activePackage || !selectedEpisode || !selectedSegment) return;
+    const multiTurn = activePackage.presentation?.workspace?.multiTurn;
+    const episode = multiTurnEpisodes()[selectedEpisode] as Record<string, unknown> | undefined;
+    const inputs = { ...Object.fromEntries(multiTurn?.identityFields.map(key => [key, episode?.[key]]) ?? []), action: "select_take", segment: selectedSegment, take_id: takeId };
+    if (!setCurrent) { setSelectedTakeId(takeId); setPackageRun(undefined); return; }
+    const runPlan = { versionId: activePackage.versionId, inputValues: inputs };
+    setBusy(true); setError("");
+    try {
+      const submitted = await api<{ packageRun: ServiceRunDetail }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/runs", jsonBody({ ...runPlan, packageRunId: crypto.randomUUID() }));
+      setPackageRun(submitted.packageRun);
+      let settled = submitted.packageRun;
+      for (let attempt = 0; attempt < 120 && settled.stage !== "completed" && settled.stage !== "failed"; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        settled = await api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(submitted.packageRun.packageRunId));
+      }
+      if (settled.stage !== "completed") throw new Error("切换历史版本未完成，请稍后按运行记录核对：" + serviceStageLabel(settled.stage));
+      setPackageRun(settled);
+      const state = await api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
+      setPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
   }
   async function submitPackage() {
     if (!activePackage) return;
@@ -686,7 +711,19 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     </header>
 
     <main className="zclient-main">
-      {page === "services" && activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.multiTurn
+      {page === "services" && activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.reviewWorkbench
+        ? <div style={themeStyle}>
+            {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
+            {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
+            <PackageReviewWorkbench
+              key={activePackage.packageId}
+              packageId={activePackage.packageId}
+              contract={activePackage.presentation.workspace.reviewWorkbench}
+              api={api}
+              onBack={() => { setActivePackage(undefined); setPageAction(undefined); }}
+            />
+          </div>
+        : page === "services" && activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.multiTurn
         ? <div style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
             {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
@@ -714,6 +751,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               available={credits?.available}
               busy={busy}
               onSubmit={primaryPackageAction}
+              onSelectTake={(takeId, setCurrent) => void selectTake(takeId, setCurrent)}
             />
           </div>
         : page === "services" && activePackage && activePackage.presentation?.layout === "workspace"
@@ -944,6 +982,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 工作台右侧：当前这次运行的实时状态与产出；没有在跑就显示最近一次完成的结果。 */
   function workspaceResult() {
     const multiTurn = activePackage?.presentation?.workspace?.multiTurn;
+    const takes = multiTurnSegmentRecord()?.takes as Array<{ takeId: string; packageRunId?: string; status?: string; outputs?: unknown[] }> | undefined;
+    const selectedTake = takes?.find(take => take.takeId === selectedTakeId);
+    if (selectedTakeId && selectedTake) {
+      if (selectedTake.packageRunId) return resultGallery(selectedTake.packageRunId);
+      return <div className="zclient-empty">此版本没有可读取的运行记录。</div>;
+    }
     if (selectedSegmentRunId && (!packageRun || packageRun.packageRunId !== selectedSegmentRunId)) {
       return <div className="zclient-empty">
         <div>当前分段已有提交</div>

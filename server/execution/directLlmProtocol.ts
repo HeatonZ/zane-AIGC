@@ -4,7 +4,7 @@ import {
 } from "../domain/directLlm.js";
 import { asRecord } from "../domain/workflowValues.js";
 
-/** 与 Hermes 消息同形，但刻意不 import Hermes 传输模块的类型：直连路径不依赖 Hermes。 */
+/** 与 模型 消息同形，但刻意不 import 模型 传输模块的类型：直连路径不依赖 模型。 */
 export type DirectLlmMessagePart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string; detail: "high" } };
@@ -45,7 +45,7 @@ export function directLlmAuthenticationHeader(protocol: DirectLlmProtocol): stri
 const dataUrlPattern = /^data:([a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*);base64,([a-z0-9+/=\s]+)$/i;
 
 /** 把既有的 base64 data URL 拆成 Anthropic 的 image source 结构。
- *  这里只做拆分，不重新编码：编码、压缩与 10MB 预算全部复用 core.hermes 的既有构造。
+ *  这里只做拆分，不重新编码：编码、压缩与 10MB 预算全部复用 core.llm 的既有构造。
  *  非 data URL 的 http(s) 图片交给 Anthropic 的 url source。 */
 export function directLlmAnthropicImageSource(url: string): Record<string, unknown> {
   const match = dataUrlPattern.exec(url.trim());

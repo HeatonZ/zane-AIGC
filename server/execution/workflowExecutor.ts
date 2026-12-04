@@ -4,8 +4,7 @@ import { resolveIterationConcurrency } from "../domain/iterationConcurrency.js";
 import { itemRetryDelayMs, iterationRetryPolicy } from "../domain/iterationRetry.js";
 import { isTransientItemFailure } from "./itemRetry.js";
 import { delayWithAbort } from "./cancellation.js";
-import { feedbackForStep } from "../domain/stepFeedback.js";
-import type { HermesFeedbackContext, StepFeedbackRecord } from "../domain/feedbackContracts.js";
+import type { StepFeedbackRecord } from "../domain/feedbackContracts.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createRuntimeMediaValue, isRuntimeMediaValue, mediaKindFromWorkflowType, selectRuntimeMedia } from "../runtimeValue.js";
@@ -22,11 +21,12 @@ export interface PreparedRun {
   createdAt: string;
   runTitle?: string;
   feedbackHistory?: StepFeedbackRecord[];
-  feedbackSourceAliases?: Record<string, string>;
   resumedFromRunId?: string;
   /** 由哪个服务（包）运行创建；媒体授权据此跳过内部场景授权。 */
   packageRunId?: string;
   resumeSource?: RunRecord;
+  /** 续跑/局部重做来源运行的归档目录：供步骤跨 runId 读取防重复付费标记（不参与步骤跳过）。 */
+  resumeSourceDirectory?: string;
   rerunFromRunId?: string;
   rerun?: import("../services/rerunPlanner.js").PlannedRerun;
   /** Resolved once per run from the admin local-export setting; absent means the feature is off. */
@@ -43,10 +43,10 @@ export interface StepExecutionContext {
   iterationItems?: readonly JsonValue[];
   /** Stable step-level iteration index for local artifacts; absent for a single execution. */
   itemIndex?: number;
-  feedback?: HermesFeedbackContext;
-  /** Persist the exact outgoing Hermes text before the external request starts. */
+  workflowItemIndex?: number;
+  /** Persist the exact outgoing model prompt before the external request starts. */
   captureAgentPrompt?: (prompt: string) => Promise<void>;
-  /** Persist the exact untrimmed Hermes response when parsing or output validation fails. */
+  /** Persist the exact untrimmed model response when parsing or output validation fails. */
   captureAgentResponse?: (response: string) => Promise<void>;
   runId: string;
   artifacts: RunArtifactPaths;
@@ -60,6 +60,10 @@ export interface StepExecutionContext {
   localExportRoot?: string;
   /** 本运行及其授权祖先运行；本地导出只在这些运行的归档目录里读取媒体字节。 */
   localExportRunIds?: string[];
+  /** 续跑/局部重做来源运行的归档目录：供步骤读取跨 runId 的防重复付费标记。 */
+  resumeSourceDirectory?: string;
+  /** 局部重做来源运行：用户显式要求重做，步骤不得复用来源运行的已完成结果。 */
+  rerunFromRunId?: string;
   signal: AbortSignal;
 }
 export type ExecutionResult = Pick<RunRecord, "runId" | "status" | "steps" | "outputs" | "startedAt" | "finishedAt" | "durationMs" | "error" | "cancellationReason" | "archiveWarnings" | "pendingReview" | "resumedFromRunId" | "artifacts">;
@@ -211,8 +215,8 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     return { inputs: { ...baseInputs, "iteration.item": mediaKind ? sourceItem : itemValue }, values };
   }
 
-  async function executeStep(step: RunStep, stepInputValues: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>, iterationItems?: readonly JsonValue[], itemIndex?: number, warningTarget?: Pick<RunStepRecord, "warnings" | "agentPrompt" | "agentResponse">) {
-    const feedback = feedbackForStep(prepared.feedbackHistory ?? [], step.id, itemIndex, itemIndex === undefined ? undefined : iterationItems?.[itemIndex], prepared.feedbackSourceAliases);
+  async function executeStep(step: RunStep, stepInputValues: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>, iterationItems?: readonly JsonValue[], itemIndex?: number, warningTarget?: Pick<RunStepRecord, "warnings" | "agentPrompt" | "agentResponse">, workflowItemIndex?: number) {
+    const resumeSourceDirectory = prepared.resumeSourceDirectory;
     return context.executeStep({ warn: warningTarget ? async message => {
       const warnings = warningTarget.warnings ?? (warningTarget.warnings = []);
       if (!warnings.includes(message)) { warnings.push(message); await persistRuntime("running"); }
@@ -222,10 +226,10 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     } : undefined, captureAgentResponse: warningTarget ? async response => {
       warningTarget.agentResponse = response;
       await persistRuntime("running");
-    } : undefined, runId, artifacts, runInputValues: inputValues, iterationItems, itemIndex, feedback, step, inputValues: stepInputValues, stepValues, types, settings, inputFields: executionWorkflow.inputs, localExportRoot: prepared.localExportRoot, localExportRunIds: prepared.localExportRunIds, signal: runController.signal });
+    } : undefined, runId, artifacts, runInputValues: inputValues, iterationItems, itemIndex, workflowItemIndex, step, inputValues: stepInputValues, stepValues, types, settings, inputFields: executionWorkflow.inputs, localExportRoot: prepared.localExportRoot, localExportRunIds: prepared.localExportRunIds, resumeSourceDirectory, rerunFromRunId: prepared.rerunFromRunId, signal: runController.signal });
   }
 
-  async function executeWorkflowItem(itemIndex: number, itemInputValues: Record<string, JsonValue>, resumeState?: { steps: RunStepRecord[]; values: Map<string, Record<string, JsonValue>>; types: Map<string, string>; startIndex: number }): Promise<RunItemResult> {
+  async function executeWorkflowItem(workflowItemIndex: number, itemInputValues: Record<string, JsonValue>, resumeState?: { steps: RunStepRecord[]; values: Map<string, Record<string, JsonValue>>; types: Map<string, string>; startIndex: number }): Promise<RunItemResult> {
     const values = resumeState?.values ?? new Map<string, Record<string, JsonValue>>();
     const types = resumeState?.types ?? new Map<string, string>();
     if (!resumeState) {
@@ -497,7 +501,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
               break;
             }
             try {
-              const outputs = await executeStep(itemStep, currentInputs, currentValues, currentTypes, sourceItems, itemIndex, itemRecord);
+              const outputs = await executeStep(itemStep, currentInputs, currentValues, currentTypes, sourceItems, itemIndex, itemRecord, workflowItemIndex);
               itemRecord.outputs = outputs;
               if (carry) carryValue(outputs[carry.outputKey], carryType, "本项传递输出");
               itemRecord.status = "completed";
@@ -626,7 +630,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
         itemSteps.push({ stepId: step.id, name: step.name, status: "running", startedAt: stepStartedAt, inputs: stepInputs, inputLabels, outputLabels, outputTypes });
         syncSteps(itemSteps);
         await persistRuntime("running");
-        const outputs = await executeStep(step, itemInputValues, values, types, undefined, undefined, itemSteps[itemSteps.length - 1]);
+        const outputs = await executeStep(step, itemInputValues, values, types, undefined, undefined, itemSteps[itemSteps.length - 1], workflowItemIndex);
         values.set(step.id, outputs);
         for (const output of step.outputs ?? []) types.set(`step.${step.id}.outputs.${output.key}`, output.type);
         itemSteps[itemSteps.length - 1] = finishStepTiming({ ...itemSteps[itemSteps.length - 1], stepId: step.id, name: step.name, status: "completed" as const, inputs: stepInputs, inputLabels, outputs, outputLabels, outputTypes });
@@ -671,7 +675,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     itemSteps.splice(0, itemSteps.length, ...archivedSteps);
     const status = itemCancelled ? "cancelled" as const : itemFailure ? "failed" as const : pendingReview ? "waiting" as const : "completed" as const;
     return {
-      index: itemIndex,
+      index: workflowItemIndex,
       value: null,
       status,
       steps: itemSteps,

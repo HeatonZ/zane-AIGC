@@ -10,7 +10,9 @@ import { aiHarness } from "../testing/aiSupport.js";
 import { createThirdPartyJsonRequester } from "../execution/thirdPartyJsonRequest.js";
 import { id } from "../testing/testSupport.js";
 import { aiOperations } from "../ai/operations.js";
+import { AI_MCP_EXCLUDED_OPERATION_NAMES } from "../ai/features.js";
 import { AI_GUIDE_SECTIONS, aiGuideSection } from "../ai/guide.js";
+import { MCP_IMAGE_TOOL_NAMES } from "./server.js";
 import type { ApiResult } from "./httpClient.js";
 import type { AssetRecord, AssetReference } from "../domain/productionContracts.js";
 
@@ -32,7 +34,11 @@ test("真实stdio MCP：工具schema/资源/提示词发现，发布场景→预
   const calls: string[] = [];
   const h = await aiHarness(t, { review: true, executor: { kind: "fake", async execute({ step }) { calls.push(step.id); return { value: "MCP " + step.id }; } } });
   const { client, call } = await connect(t, h.base);
-  const tools = await client.listTools(); assert.deepEqual(tools.tools.map(tool => tool.name).sort(), aiOperations.map(operation => operation.name).sort());
+  const tools = await client.listTools();
+  const toolNames = tools.tools.map(tool => tool.name);
+  assert.deepEqual(toolNames.sort(), [...aiOperations.map(operation => operation.name).filter(name => !AI_MCP_EXCLUDED_OPERATION_NAMES.has(name)), ...MCP_IMAGE_TOOL_NAMES].sort());
+  for (const name of AI_MCP_EXCLUDED_OPERATION_NAMES) assert.ok(!toolNames.includes(name), `${name} is scene-package-only and must not be registered as an MCP tool`);
+  for (const name of ["list_own_runs", "get_own_run", "get_run_image", "get_own_run_image"]) assert.ok(toolNames.includes(name), `${name} must be registered on the MCP surface`);
   // 工具元数据每次会话固定下发，因此按字节设预算：说明只写调用前必须知道的事实
   // （字段语义在各工具自己的 inputSchema 里，长篇理由在手册分节）。超预算先去重，不要加长说明。
   const toolsBytes = Buffer.byteLength(JSON.stringify(tools.tools), "utf8");
@@ -66,7 +72,8 @@ test("真实stdio MCP：工具schema/资源/提示词发现，发布场景→预
   const changelog = await client.readResource({ uri: "zane://guide/changelog" }); assert.ok("text" in changelog.contents[0]); assert.match(String(changelog.contents[0].text), /## 局域网管理入口（1\.5\.34）/);
   const openapi = await client.readResource({ uri: "zane://openapi" }); assert.ok("text" in openapi.contents[0]); assert.equal(JSON.parse(String(openapi.contents[0].text)).openapi, "3.1.0");
   // 完整契约设体积上限：把重复的错误矩阵或重复 schema 重新内联回来，这里会先失败。
-  assert.ok(Buffer.byteLength(String(openapi.contents[0].text), "utf8") <= 700_000, "OpenAPI 完整文档超过 700000 字节：把重复的错误矩阵/schema 收回 components 复用");
+  // 1.7.22 瓶颈观测新增操作与完整契约组件（约 11.5KB）。按实际增量放宽至 720000。
+  assert.ok(Buffer.byteLength(String(openapi.contents[0].text), "utf8") <= 720_000, "OpenAPI 完整文档超过 720000 字节：把重复的错误矩阵/schema 收回 components 复用");
   // 导航索引：不整份载入也能看懂契约面（契约版本、x-* 键、逐路径操作事实）。
   const openapiIndex = await client.readResource({ uri: "zane://openapi/index" }); assert.ok("text" in openapiIndex.contents[0]);
   const navigator = JSON.parse(String(openapiIndex.contents[0].text)) as { contractKeys: string[]; full: { resource: string }; operations: Array<{ operationId: string; effect: string; access: string; mcpTool?: string }> };
@@ -77,6 +84,9 @@ test("真实stdio MCP：工具schema/资源/提示词发现，发布场景→预
   // 只有 MCP 工具才声明副作用与权限：纯 HTTP 端点（媒体 HEAD、openapi.json 等）本来就没有。
   assert.ok(navigator.operations.filter(item => item.mcpTool).every(item => item.effect && item.access), "MCP 工具必须在导航索引里声明副作用与权限");
   assert.equal(navigator.operations.find(item => item.mcpTool === "submit_scene")?.effect, "execute");
+  assert.equal(navigator.operations.find(item => item.operationId === "list_available_packages")?.mcpTool, undefined);
+  assert.equal(navigator.operations.find(item => item.operationId === "publish_package")?.mcpTool, undefined);
+  assert.equal(navigator.operations.find(item => item.operationId === "get_own_run")?.mcpTool, "get_own_run");
   assert.ok(Buffer.byteLength(String(openapiIndex.contents[0].text), "utf8") < 40_000, "导航索引必须显著小于完整文档，否则按需读取没有意义");
   const prompt = await client.getPrompt({ name: "operate-workbench", arguments: { goal: "测试接管" } }); assert.match(JSON.stringify(prompt), /测试接管/);
   assert.equal((await call("get_workbench")).payload.ok, true); assert.equal((await call("list_scenes")).payload.ok, true); assert.equal((await call("list_capabilities")).payload.ok, true);
@@ -94,6 +104,36 @@ test("真实stdio MCP：工具schema/资源/提示词发现，发布场景→预
   const newId = id("mcp-rerun"); assert.equal((await call("rerun", { sourceRunId: runId, runId: newId, changes })).payload.ok, true); await call("wait_run", { runId: newId, timeoutSeconds: 2 });
   assert.deepEqual(calls, ["first", "last", "last"]);
   const events = (await call("get_run_events", { runId: newId, after: 0, limit: 1 })).payload.data as { events: unknown[]; hasMore: boolean }; assert.equal(events.events.length, 1); assert.equal(events.hasMore, true);
+});
+
+test("真实stdio MCP：目标导航按真实目录匹配，只返回有界effect/access且不执行", async t => {
+  const h = await aiHarness(t);
+  const { call, client } = await connect(t, h.base);
+  const before = h.store.listRuns(h.settings.projectDirectory).runs.length;
+  const tool = (await client.listTools()).tools.find(item => item.name === "navigate_workbench")!;
+  assert.equal(tool.annotations?.readOnlyHint, true);
+  assert.equal(tool.annotations?.openWorldHint, false);
+  for (const [intent, expected] of [["发现能力", "discover_capabilities"], ["找场景", "find_scene"], ["准备提交场景", "prepare_submission"], ["查询运行状态", "query_run"], ["读取媒体", "read_media"], ["质检运行", "quality_check"], ["交付结果", "deliver_output"]] as const) {
+    const result = await call("navigate_workbench", { intent });
+    assert.equal(result.payload.ok, true);
+    const data = result.payload.data as { intent: string; tools: Array<{ name: string; effect: string; access: string }> };
+    assert.equal(data.intent, expected);
+    assert.ok(data.tools.length > 0 && data.tools.length <= 8);
+    for (const recommendation of data.tools) {
+      const operation = aiOperations.find(item => item.name === recommendation.name);
+      if (recommendation.name === "get_run_image" || recommendation.name === "get_own_run_image") {
+        assert.ok(MCP_IMAGE_TOOL_NAMES.includes(recommendation.name));
+        assert.equal(recommendation.effect, "read");
+      } else {
+        assert.ok(operation, "只推荐真实操作：" + recommendation.name);
+        assert.equal(recommendation.effect, operation!.effect);
+        assert.equal(recommendation.access, operation!.access ?? "admin");
+      }
+    }
+  }
+  assert.equal(h.store.listRuns(h.settings.projectDirectory).runs.length, before, "只读导航不能创建运行");
+  const unknown = await call("navigate_workbench", { intent: "天气如何" });
+  assert.deepEqual(unknown.payload.data, { intent: "unknown", nextAction: "意图未匹配。可描述为发现能力、找场景、准备提交、查询运行、读取媒体、质检或交付；完整目录用 get_workbench?detail=full。", tools: [] });
 });
 
 test("真实stdio MCP：本地流式上传、固定版本、metadata revision冲突，媒体Range", async t => {
@@ -401,4 +441,40 @@ test("真实stdio MCP：第三方生图归档URL经core.code按文件名选择�
   // 响应丢失对账：同一runId重复提交被拒绝，不重复计费。
   assert.equal((await call("submit_scene", { sceneId, versionId, runId, inputValues })).payload.error?.status, 409);
   assert.equal(sends, 1);
+});
+
+test("stdio MCP 显式删除场景：revision 冲突拒绝、版本随工作区移除、历史运行与媒体保留", async t => {
+  const h = await aiHarness(t); const { client, call } = await connect(t, h.base);
+  const deletion = (await client.listTools()).tools.find(tool => tool.name === "delete_scene");
+  assert.ok(deletion, "delete_scene 必须在 MCP 工具目录中注册"); assert.equal(deletion!.annotations?.destructiveHint, true); assert.equal(deletion!.annotations?.readOnlyHint, false); assert.equal(deletion!.annotations?.idempotentHint, false);
+  assert.deepEqual((deletion!.inputSchema as any).required?.slice().sort(), ["revision", "sceneId"]);
+  const created = await call("create_scene", { scene: { id: "mcp-delete", title: "待删除场景" }, workflow: { name: "待删除场景", inputs: [], steps: [{ id: "only", name: "only", kind: "fake", outputs: [{ key: "value", type: "text" }] }], outputs: [{ key: "result", type: "text", sourceRef: "step.only.outputs.value" }] } });
+  assert.equal(created.payload.ok, true); const draft = created.payload.data as Record<string, any>;
+  const publicationId = randomUUID();
+  assert.equal((await call("publish_scene", { sceneId: "mcp-delete", revision: draft.revision, publicationId })).payload.ok, true);
+  const runId = randomUUID();
+  assert.equal((await call("submit_scene", { sceneId: "mcp-delete", versionId: publicationId, runId, inputValues: {} })).payload.ok, true);
+  await call("wait_run", { runId, timeoutSeconds: 5 });
+  // 发布写入版本后草稿 revision 已前进，旧 revision 必须被拒绝，且不能顺手删掉别的东西
+  const current = (await call("get_scene_draft", { sceneId: "mcp-delete" })).payload.data as Record<string, any>;
+  assert.notEqual(current.revision, draft.revision);
+  const stale = await call("delete_scene", { sceneId: "mcp-delete", revision: draft.revision });
+  assert.equal(stale.payload.ok, false); assert.equal(stale.payload.error?.code, "RESOURCE_REVISION_CONFLICT"); assert.equal(stale.payload.error?.details?.currentRevision, current.revision);
+  assert.equal((await call("get_scene_draft", { sceneId: "mcp-delete" })).payload.ok, true);
+  // 不存在的场景给明确 404，而不是静默成功
+  const missing = await call("delete_scene", { sceneId: "no-such-scene", revision: draft.revision });
+  assert.equal(missing.payload.ok, false); assert.equal(missing.payload.error?.code, "SCENE_NOT_FOUND"); assert.equal(missing.payload.error?.status, 404);
+  const deleted = await call("delete_scene", { sceneId: "mcp-delete", revision: current.revision });
+  assert.equal(deleted.payload.ok, true);
+  const receipt = deleted.payload.data as Record<string, any>;
+  assert.equal(receipt.deleted, true); assert.deepEqual(receipt.deletedVersionIds, [publicationId]); assert.equal(receipt.preservedRuns, true); assert.equal(receipt.preservedAssets, true); assert.equal(receipt.nextAction, "list_scenes"); assert.equal(typeof receipt.workspaceRevision, "number");
+  assert.equal((await call("get_scene_draft", { sceneId: "mcp-delete" })).payload.error?.status, 404);
+  assert.equal((await call("get_scene", { sceneId: "mcp-delete" })).payload.error?.status, 404);
+  const catalog = (await call("list_scenes", { limit: 200 })).payload.data as any;
+  assert.ok(!catalog.scenes.some((item: any) => item.sceneId === "mcp-delete"));
+  // 历史运行、产出与素材不随场景删除消失，其他场景（含已发布版）不受影响
+  const runs = h.store.listRuns(h.settings.projectDirectory, { sceneId: "mcp-delete" }).runs; assert.equal(runs.length, 1); assert.equal(runs[0]!.status, "completed");
+  assert.equal((await call("get_run", { runId })).payload.ok, true); assert.equal((await call("get_run_outputs", { runId, outputKey: "result" })).payload.ok, true);
+  assert.equal((await call("get_scene", { sceneId: "demo", versionId: "version-a" })).payload.ok, true);
+  assert.equal(h.store.listRuns(h.settings.projectDirectory).runs.length, 1);
 });

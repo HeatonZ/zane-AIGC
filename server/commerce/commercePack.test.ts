@@ -14,6 +14,13 @@ import type { JsonValue, RunWorkflowDefinition } from "../domain/types.js";
 import { commerceRunRows } from "../api/commercePackRoutes.js";
 
 const pkg = JSON.parse(await readFile(new URL("../../examples/scenes/commerce-pack.json", import.meta.url), "utf8"));
+for (const step of pkg.workflow.steps) {
+  if (step.id === "product_brief" || step.id === "shot_plan") {
+    step.kind = "model-fake";
+    delete step.capabilityId;
+    delete step.capabilityVersion;
+  }
+}
 async function sourceImage() { return sharp({ create: { width: 400, height: 700, channels: 3, background: "#dd9966" } }).png().toBuffer(); }
 async function inputs(shots = ["hero", "selling_point", "detail"], preset = "自定义平台") {
   return { project_name: "测试套图", product_name: "通勤保温杯 & 茶杯", selling_points: "便携设计\n防滑底部", reference_images: ["data:image/png;base64," + (await sourceImage()).toString("base64")], product_specs: "容量500mL", package_contents: "杯体 × 1", audience: "通勤", generation_mode: "原图保真排版", platform_preset: preset, platform_profiles: [{ id: "taobao", width: 600, height: 600 }, { id: "xiaohongshu", width: 600, height: 800 }], shot_types: shots, visual_style: "简洁高级", brand_notes: "不要改商品结构", add_text: true };
@@ -42,9 +49,9 @@ test("后置文字转义、完整排版、尺寸校验；Amazon hero永不叠字
   await assert.rejects(composeCommerceImage(await sourceImage(), profile, "selling_point", { ...copy, sellingPoints: "太长".repeat(1000) }), /文案过长/);
 });
 
-test("原图保真场景走现有引擎：跳过Hermes/Comfy，输出六张多比例成图", async (t) => {
+test("原图保真场景走现有引擎：跳过模型/Comfy，输出六张多比例成图", async (t) => {
   const h = await harness(t, { executor: { kind: "control", async execute() { return { result: false }; } } });
-  h.executors.register({ kind: "hermes", async execute() { throw new Error("Strict mode must not call Hermes"); } });
+  h.executors.register({ kind: "model-fake", async execute() { throw new Error("Strict mode must not call model"); } });
   h.executors.register({ kind: "comfyui", execute: (context) => runCommercePackStep(context, async () => { throw new Error("Strict mode must not generate"); }) });
   await h.service.start();
   const runId = id("commerce-strict");
@@ -66,7 +73,7 @@ test("原图保真场景走现有引擎：跳过Hermes/Comfy，输出六张多�
 
 test("AI重绘复用底图；白底hero独立生成，缺失脚本/输出不伪装成功", async (t) => {
   const h = await harness(t, { executor: { kind: "control", async execute() { return { result: true }; } } });
-  h.executors.register({ kind: "hermes", async execute({ step }): Promise<Record<string, JsonValue>> { return step.id === "product_brief" ? { product_brief: { facts: "仅用户事实" } } : { shot_plan: [{ id: "hero", prompt: "准确商品摄影" }] }; } });
+  h.executors.register({ kind: "model-fake", async execute({ step }): Promise<Record<string, JsonValue>> { return step.id === "product_brief" ? { product_brief: { facts: "仅用户事实" } } : { shot_plan: [{ id: "hero", prompt: "准确商品摄影" }] }; } });
   const prompts: string[] = [];
   h.executors.register({ kind: "comfyui", execute: (context) => runCommercePackStep(context, async (patched) => {
     assert.equal(patched.step.comfyui!.adapter, undefined);
@@ -85,7 +92,7 @@ test("AI重绘复用底图；白底hero独立生成，缺失脚本/输出不伪�
 
 test("逐项失败保持部分成功，局部重做只重做失败卡片并保留前次成图来源", async (t) => {
   const h = await harness(t, { executor: { kind: "control", async execute() { return { result: true }; } } });
-  h.executors.register({ kind: "hermes", async execute({ step }): Promise<Record<string, JsonValue>> { return step.id === "product_brief" ? { product_brief: {} } : { shot_plan: [{ id: "hero", prompt: "主图" }, { id: "detail", prompt: "细节" }] }; } });
+  h.executors.register({ kind: "model-fake", async execute({ step }): Promise<Record<string, JsonValue>> { return step.id === "product_brief" ? { product_brief: {} } : { shot_plan: [{ id: "hero", prompt: "主图" }, { id: "detail", prompt: "细节" }] }; } });
   const calls = new Map<string, number>();
   h.executors.register({ kind: "comfyui", execute: (context) => runCommercePackStep(context, async (patched) => {
     const shot = String(asRecord(patched.inputValues["iteration.item"])?.id); const count = (calls.get(shot) ?? 0) + 1; calls.set(shot, count);
@@ -110,7 +117,7 @@ test("非法脚本不能静默漏图，取消不会再写成图", async (t) => {
   const root = await temporaryDirectory(t);
   const values = { ...await inputs(["hero"], "淘宝 / 天猫"), generation_mode: "AI场景重绘", "iteration.item": "hero" };
   const controller = new AbortController();
-  const context = { runId: id("commerce-invalid"), artifacts: { directory: root, inputs: "", workflow: "", runtime: "", output: "" }, step: pkg.workflow.steps.at(-1), runInputValues: values, inputValues: values, stepValues: new Map([["shot_plan", { shot_plan: [] }]]), types: new Map<string, string>(), inputFields: pkg.workflow.inputs, settings: { projectDirectory: root, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }, signal: controller.signal };
+  const context = { runId: id("commerce-invalid"), artifacts: { directory: root, inputs: "", workflow: "", runtime: "", output: "" }, step: pkg.workflow.steps.at(-1), runInputValues: values, inputValues: values, stepValues: new Map([["shot_plan", { shot_plan: [] }]]), types: new Map<string, string>(), inputFields: pkg.workflow.inputs, settings: { projectDirectory: root, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }, signal: controller.signal };
   await assert.rejects(runCommercePackStep(context, async () => { throw new Error("Must not run"); }), /脚本/);
   context.stepValues.set("shot_plan", { shot_plan: [{ id: "hero", prompt: "照片" }] } as never);
   await assert.rejects(runCommercePackStep(context, async () => {

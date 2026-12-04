@@ -87,8 +87,10 @@
       {
         "id": "step_aixg_reverse_prompt",
         "name": "参考图提示词反推",
-        "kind": "hermes",
-        "hermesProfile": "aixg",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "reference_images",
@@ -122,8 +124,10 @@
       {
         "id": "step_mukr3erd_2",
         "name": "润色",
-        "kind": "hermes",
-        "hermesProfile": "writer",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [],
         "outputs": [
           {
@@ -151,8 +155,10 @@
       {
         "id": "step_mukrnpps_3",
         "name": "整理纯文生图提示词",
-        "kind": "hermes",
-        "hermesProfile": "aixg",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "reverse_prompt",

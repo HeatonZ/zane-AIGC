@@ -4,6 +4,7 @@ import type { JsonValue, RunInputField, RunRecord, RunStepRecord } from "../doma
 import type { RunInputQuery } from "../ai/accessSchemas.js";
 import { resultPage } from "./runResultService.js";
 import { HttpError } from "../errors.js";
+import { projectRunQuality, type RunQualityProjection } from "../domain/runQualityProjection.js";
 
 /** Business values may contain legitimate keys such as workflow/parameters. Redact
  * locators, not arbitrary business keys; never project executor configuration. */
@@ -23,7 +24,183 @@ const countStatuses = (items: Array<{status: string}>) => ({
   running: items.filter(item => item.status === "running").length,
   pending: items.filter(item => item.status === "pending").length,
 });
-export function businessRun(run: RunRecord, executionStartedAt?: string) {
+export const RUN_RECEIPT_FORMAT = "zane-studio.run-receipt/v1";
+export type RunReceiptView = "owner" | "operator";
+const RECEIPT_FIELD_LIMIT = 24;
+const RECEIPT_REF_LIMIT = 60;
+const RECEIPT_STEP_LIMIT = 40;
+const RECEIPT_KEY_LIMIT = 50;
+const RECEIPT_SCAN_NODE_LIMIT = 2000;
+const RECEIPT_SCAN_DEPTH_LIMIT = 8;
+const isMediaOutputType = (type: string) => /^(image|video|audio)(_list)?$/i.test(type);
+const isImageOutputType = (type: string) => /^image(_list)?$/i.test(type);
+const receiptLabel = (value: unknown, fallback: string) => {
+  const text = String(scrubBusinessValue(typeof value === "string" && value ? value : fallback));
+  return text.length > 160 ? text.slice(0, 160) + "…" : text;
+};
+function runNextAction(run: RunRecord) {
+  return run.status === "waiting" ? "review" : ["running", "queued", "cancelling"].includes(run.status) ? "wait" : ["failed", "stale", "cancelled"].includes(run.status) ? "inspect_before_resume" : "read_outputs";
+}
+interface ReceiptAssetRef {
+  assetId: string;
+  assetVersion: number;
+  assetName?: string;
+  source: { origin: "recorded_input_field" | "recorded_input_extra_key"; fieldKey: string; fieldLabel?: string };
+}
+function scanAssetRefs(value: unknown, fieldKey: string, fieldLabel: string | undefined, declared: boolean) {
+  const refs: ReceiptAssetRef[] = [];
+  const seen = new Set<string>();
+  let nodes = 0;
+  let found = 0;
+  let unresolved = false;
+  const visit = (node: unknown, depth: number): void => {
+    if (nodes++ >= RECEIPT_SCAN_NODE_LIMIT || depth > RECEIPT_SCAN_DEPTH_LIMIT) return;
+    if (node === null || node === undefined || node === "") return;
+    if (Array.isArray(node)) { node.forEach(item => visit(item, depth + 1)); return; }
+    const record = asRecord(node);
+    if (!record) {
+      if (typeof node === "string" && /(?:[a-z]:[\\/]|(?:^|\s)\/(?:home|tmp|var|Users)\/|file:)/i.test(node)) unresolved = true;
+      return;
+    }
+    if (typeof record.assetId === "string" && Number.isSafeInteger(record.assetVersion) && Number(record.assetVersion) > 0) {
+      found++;
+      const id = `${fieldKey}:${record.assetId}:${record.assetVersion}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        refs.push({ assetId: record.assetId, assetVersion: Number(record.assetVersion),
+          ...(typeof record.assetName === "string" ? { assetName: receiptLabel(record.assetName, "") } : {}),
+          source: { origin: declared ? "recorded_input_field" : "recorded_input_extra_key", fieldKey, ...(fieldLabel ? { fieldLabel } : {}) } });
+      }
+      return;
+    }
+    if (Object.keys(record).some(key => ["path", "filePath", "locator", "__zaneRuntime", "previewUrl", "url"].includes(key))) unresolved = true;
+    Object.values(record).forEach(item => visit(item, depth + 1));
+  };
+  visit(value, 0);
+  return { refs, found, unresolved };
+}
+/** Compact, read-back receipt derived only from the recorded run snapshot. No second database,
+ * no current-scene lookup, no generation, no output values and no ancestor object reads. */
+export function runReceipt(run: RunRecord, view: RunReceiptView = "operator", executionStartedAt?: string, quality?: RunQualityProjection) {
+  const workflow = run.workflow ?? { inputs: [], outputs: [], steps: [] };
+  const declared = workflow.inputs ?? [];
+  const values = run.inputValues ?? {};
+  const inputFields: Array<{ key: string; label: string; type: string; required: boolean; present: boolean; valueOmitted: true; fixedAssetCount: number; unknownAssetReference?: true }> = [];
+  const assetRefs: ReceiptAssetRef[] = [];
+  const unknownFields: Array<{ fieldKey: string; reason: "legacy_or_runtime_locator_omitted" }> = [];
+  let refsFound = 0;
+  const pushRefs = (refs: ReceiptAssetRef[], found: number) => {
+    refsFound += found;
+    for (const ref of refs) if (assetRefs.length < RECEIPT_REF_LIMIT) assetRefs.push(ref);
+  };
+  const declaredKeys = new Set<string>();
+  for (const field of declared.slice(0, RECEIPT_FIELD_LIMIT)) {
+    declaredKeys.add(field.key);
+    const present = Object.hasOwn(values, field.key);
+    const scanned = present && isMediaWorkflowType(field.type) ? scanAssetRefs(values[field.key], field.key, asRecord(field)?.label ? receiptLabel(asRecord(field)!.label, field.key) : undefined, true) : { refs: [], found: 0, unresolved: false };
+    pushRefs(scanned.refs, scanned.found);
+    if (scanned.unresolved) unknownFields.push({ fieldKey: field.key, reason: "legacy_or_runtime_locator_omitted" });
+    inputFields.push({ key: field.key, label: asRecord(field)?.label ? receiptLabel(asRecord(field)!.label, field.key) : field.key,
+      type: field.type, required: Boolean(field.required), present, valueOmitted: true,
+      fixedAssetCount: scanned.found, ...(scanned.unresolved ? { unknownAssetReference: true as const } : {}) });
+  }
+  for (const [key, value] of Object.entries(values)) {
+    if (declaredKeys.has(key)) continue;
+    const scanned = scanAssetRefs(value, key, undefined, false);
+    pushRefs(scanned.refs, scanned.found);
+  }
+  const published = workflow.publishedScene;
+  const nextAction = runNextAction(run);
+  const terminal = run.status === "completed" || run.status === "failed" || run.status === "cancelled" || run.status === "stale";
+  const finalOutputs = (run.outputs ?? []).slice(0, RECEIPT_KEY_LIMIT).map(output => ({ key: output.key, type: output.type, label: receiptLabel(output.label, output.key), media: isMediaOutputType(output.type) }));
+  const stepSelectors = (run.steps ?? []).slice(0, RECEIPT_STEP_LIMIT).map(step => {
+    const keys = Object.keys(step.outputs ?? {}).slice(0, RECEIPT_KEY_LIMIT);
+    const items = step.items ?? [];
+    return { stepId: step.stepId, status: step.status, outputCount: keys.length, itemCount: items.length,
+      ...(keys.some(key => isMediaOutputType(step.outputTypes?.[key] ?? "")) ? { hasMediaOutput: true } : {}),
+      ...(items.some(item => Object.keys(item.outputs ?? {}).some(key => isMediaOutputType(step.outputTypes?.[key] ?? ""))) ? { hasItemMediaOutput: true } : {}) };
+  });
+  const mediaCandidates: Array<{ outputKey: string; stepId?: string; itemIndex?: number }> = (run.outputs ?? []).filter(output => isMediaOutputType(output.type)).map(output => ({ outputKey: output.key }));
+  for (const step of run.steps ?? []) {
+    for (const key of Object.keys(step.outputs ?? {})) if (isMediaOutputType(step.outputTypes?.[key] ?? "")) mediaCandidates.push({ stepId: step.stepId, outputKey: key });
+    for (const item of step.items ?? []) for (const key of Object.keys(item.outputs ?? {})) if (isMediaOutputType(step.outputTypes?.[key] ?? "")) mediaCandidates.push({ stepId: step.stepId, itemIndex: item.index, outputKey: key });
+    if (mediaCandidates.length > RECEIPT_KEY_LIMIT) break;
+  }
+  const mediaSelected = mediaCandidates.slice(0, RECEIPT_KEY_LIMIT);
+  const imageCandidates = finalOutputs.filter(output => isImageOutputType(output.type)).map(output => ({ outputKey: output.key }));
+  const reuseSources: Array<{ kind: "resume" | "rerun" | "step_reuse" | "item_reuse"; runId: string; evidence: string; stepId?: string; itemIndex?: number }> = [];
+  if (run.resumedFromRunId) reuseSources.push({ kind: "resume", runId: run.resumedFromRunId, evidence: "run.resumedFromRunId" });
+  if (run.rerunFromRunId) reuseSources.push({ kind: "rerun", runId: run.rerunFromRunId, evidence: "run.rerunFromRunId" });
+  for (const step of run.steps ?? []) {
+    if (step.reusedFromRunId) reuseSources.push({ kind: "step_reuse", runId: step.reusedFromRunId, evidence: "step.reusedFromRunId", stepId: step.stepId });
+    for (const item of step.items ?? []) if (item.reusedFromRunId) reuseSources.push({ kind: "item_reuse", runId: item.reusedFromRunId, evidence: "step.item.reusedFromRunId", stepId: step.stepId, itemIndex: item.index });
+  }
+  const receipt = {
+    format: RUN_RECEIPT_FORMAT,
+    runId: run.runId,
+    access: view,
+    projection: "run_receipt" as const,
+    snapshot: {
+      sceneId: run.sceneId,
+      ...(published ? { versionId: published.versionId, version: published.version, publishedAt: published.publishedAt } : { versionId: null, version: null, publishedAt: null }),
+      source: published ? "recorded_published_snapshot" as const : "historical_snapshot_unknown" as const,
+      ...(published ? {} : { note: "历史运行未保存发布版本元数据；不回退当前场景版本。" }),
+    },
+    status: run.status,
+    nextAction,
+    ...(executionStartedAt ? { startedAt: executionStartedAt } : {}),
+    inputs: {
+      total: declared.length, fields: inputFields, fieldsOmitted: Math.max(0, declared.length - inputFields.length),
+      nextAction: view === "owner" ? "get_own_run_inputs" : "get_run",
+    },
+    fixedAssets: {
+      references: assetRefs,
+      referencesFound: refsFound,
+      referencesOmitted: Math.max(0, refsFound - assetRefs.length),
+      unknownFields,
+      verification: "recorded_run_snapshot_only",
+    },
+    artifacts: {
+      finalOutputs: {
+        available: finalOutputs.length > 0,
+        count: run.outputs?.length ?? 0,
+        selector: { tool: view === "owner" ? "get_own_outputs" : "get_run_outputs", outputKeys: finalOutputs, omitted: Math.max(0, (run.outputs?.length ?? 0) - finalOutputs.length) },
+        revision: { source: "run_outputs", semantics: "服务端按 status 与 outputs 计算；分页/值分段沿用返回的 revision，变化返回 409 RESULT_PAGE_CHANGED 并重读第一页。" },
+      },
+      stepResults: {
+        available: stepSelectors.length > 0,
+        count: run.steps?.length ?? 0,
+        selector: { tool: view === "owner" ? "get_own_step_result" : "get_step_result", steps: stepSelectors, omitted: Math.max(0, (run.steps?.length ?? 0) - stepSelectors.length) },
+        revision: { source: "get_step_result", semantics: "服务端按步骤状态、输出、warnings 与逐项结果计算；warnings 变化也会使 revision 变化，旧 cursor 409 后重读第一页。" },
+      },
+      mediaExport: {
+        available: terminal && mediaSelected.length > 0,
+        state: !terminal ? "run_not_terminal" : mediaSelected.length ? "archived_candidate" : "no_recorded_media_output",
+        selector: { tool: view === "owner" ? "get_own_run_media_export" : "get_run_media_export", candidates: mediaSelected, omitted: Math.max(0, mediaCandidates.length - mediaSelected.length) },
+        revision: { source: "media_export", semantics: "先读取导出信息取得 revision；下载/media-image 必须携带该 revision，归档或状态变化返回 409 MEDIA_EXPORT_CHANGED，按原 runId 重读，不重新生成。" },
+      },
+      imagePreview: {
+        available: terminal && imageCandidates.length > 0,
+        selector: { tool: view === "owner" ? "get_own_run_image" : "get_run_image", candidates: imageCandidates, requiresRevisionFrom: view === "owner" ? "get_own_run_media_export" : "get_run_media_export" },
+        revision: { source: "media_export", semantics: "revision 来自同名 media-export 读取结果；不是图片字节的哈希，变化后按 409 重读导出信息。" },
+      },
+    },
+    reuse: {
+      state: reuseSources.length ? "recorded" : "none_recorded",
+      sources: reuseSources.slice(0, RECEIPT_REF_LIMIT),
+      sourcesOmitted: Math.max(0, reuseSources.length - RECEIPT_REF_LIMIT),
+    },
+    // 质检投影始终存在：没有依赖或没有评审记录时是 unverified/not_applicable，而不是省略字段。
+    // 不把执行 completed 自动当成规格/内容/交付通过，也不虚构交付路径或哈希。
+    quality: quality ?? projectRunQuality(run, []),
+  };
+  return { ...receipt, revision: contentRevision(receipt) };
+}
+export type RunReceipt = ReturnType<typeof runReceipt>;
+export function withRunReceipt(run: RunRecord, view: RunReceiptView = "operator", executionStartedAt?: string, quality?: RunQualityProjection) {
+  return { ...run, receipt: runReceipt(run, view, executionStartedAt, quality) };
+}
+export function businessRun(run: RunRecord, executionStartedAt?: string, quality?: RunQualityProjection) {
   const definitions = run.workflow.steps;
   // Include future steps from the recorded snapshot, not just executed records.
   const ids = [...new Set([...definitions.map(step => step.id), ...run.steps.map(step => step.stepId)])];
@@ -73,7 +250,8 @@ export function businessRun(run: RunRecord, executionStartedAt?: string) {
     expectedOutputCount: run.workflow.outputs.length,
     reviewCount: run.reviewHistory?.length ?? 0,
     projection: "business" as const,
-    nextAction: run.status === "waiting" ? "review" : ["running", "queued", "cancelling"].includes(run.status) ? "wait" : ["failed", "stale", "cancelled"].includes(run.status) ? "inspect_before_resume" : "read_outputs",
+    nextAction: runNextAction(run),
+    receipt: runReceipt(run, "owner", executionStartedAt, quality),
   };
   return { ...summary, revision: contentRevision(summary) };
 }

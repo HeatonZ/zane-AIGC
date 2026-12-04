@@ -2,7 +2,6 @@ import { createScene } from "./sceneStorage";
 import { createId } from "./ids";
 import { canonicalWorkflowType, migrateLegacyComfyInputFormats, normalizeWorkflowMediaTypes } from "./workflowMigration";
 import { validWorkflowMediaRole } from "../../server/domain/workflowMediaRoles.js";
-import { hermesModelSelectionError } from "../../server/domain/hermesModelSelection.js";
 import type {
   JsonValue,
   SceneModule,
@@ -38,7 +37,7 @@ const workflowFieldTypes: WorkflowFieldType[] = ["text", "textarea", "number", "
 const workflowVariableTypes: WorkflowVariableType[] = ["text", "number", "boolean", "image_list", "video_list", "audio_list", "json"];
 const workflowExecutionModes = ["once", "for_each"] as const;
 const workflowIterationErrorPolicies = ["continue", "stop"] as const;
-const workflowStepKinds: WorkflowStepDefinition["kind"][] = ["hermes", "comfyui", "manual", "control", "capability"];
+const workflowStepKinds: WorkflowStepDefinition["kind"][] = ["comfyui", "manual", "control", "capability"];
 const workflowConditionOperators: NonNullable<WorkflowStepDefinition["control"]>["rules"][number]["operator"][] = [
   "equals", "not_equals", "greater_than", "greater_or_equal", "less_than", "less_or_equal",
   "contains", "not_contains", "is_empty", "is_not_empty",
@@ -329,11 +328,6 @@ function normalizeWorkflowStep(value: unknown, index: number): WorkflowStepDefin
       ...(rawExecution.carry === undefined ? {} : { carry: normalizeCarry(rawExecution.carry) }),
     };
   }
-  if (typeof value.hermesProfile === "string") step.hermesProfile = value.hermesProfile;
-  const selectionError = hermesModelSelectionError(value.hermesProvider, value.hermesModel);
-  if (selectionError) throw new Error(`步骤“${step.name}”的${selectionError}`);
-  if (typeof value.hermesProvider === "string" && value.hermesProvider.trim()) step.hermesProvider = value.hermesProvider.trim();
-  if (typeof value.hermesModel === "string" && value.hermesModel.trim()) step.hermesModel = value.hermesModel.trim();
   if (isRecord(value.comfyui)) {
     if (!Array.isArray(value.comfyui.bindings)) throw new Error(`步骤“${step.name}”的 ComfyUI 绑定无效`);
     step.comfyui = {

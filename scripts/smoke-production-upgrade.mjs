@@ -15,7 +15,7 @@ const fixture=path.join(temporary,"fixture"),dataDirectory=path.join(temporary,"
 await mkdir(fixture);await mkdir(project);await writeFile(path.join(fixture,"package.json"),JSON.stringify({type:"module"}));
 for(const directory of ["dist-server","dist"]) await cp(path.join(root,directory),path.join(fixture,directory),{recursive:true});
 await symlink(path.join(root,"node_modules"),path.join(fixture,"node_modules"),process.platform==="win32"?"junction":"dir");
-const env={...process.env,APP_DATA_DIR:dataDirectory,ZANE_PROJECT_DIR:project,API_HOST:"127.0.0.1",API_PORT:"0",ZANE_MCP_RELOAD_FILE:marker,HERMES_HOME:path.join(temporary,"no-hermes"),COMFYUI_BASE_URL:"http://127.0.0.1:1",ZANE_RELEASE_ID:"old-smoke-release"};
+const env={...process.env,APP_DATA_DIR:dataDirectory,ZANE_PROJECT_DIR:project,API_HOST:"127.0.0.1",API_PORT:"0",ZANE_MCP_RELOAD_FILE:marker,COMFYUI_BASE_URL:"http://127.0.0.1:1",ZANE_RELEASE_ID:"old-smoke-release"};
 let logs="",mcpLogs="",base,supervisorPid,transport,updater,applying;
 const client=new Client({name:"safe-upgrade-proof",version:"1.0"});
 const bounded=async(promise,ms=90000)=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("upgrade smoke timeout\n"+logs.slice(-2000)+mcpLogs.slice(-1000))),ms);})]);}finally{clearTimeout(timer);}};
@@ -67,7 +67,7 @@ try {
   assert.equal((await call("get_workbench_upgrade",{operationId})).operation.state,"completed");
   assert.equal((await call("get_run",{runId})).status,"completed");assert.equal((await call("get_run_outputs",{runId})).outputs[0].value,true);
   assert.equal((await call("list_runs",{limit:10})).runs.length,1,"upgrade must not enqueue another business run");
-  console.log(JSON.stringify({status:"passed",temporary,isolated:true,formalServiceSwitched:false,externalGeneration:false,hermesGatewayRestarted:false,comfyUiRestarted:false,checks:["isolated-preparation-old-service-alive","waiting-review-not-auto-approved","same-ID-HTTP-and-stdio-MCP-status","fresh-process-and-backup-closed-receipt","candidate-business-fence-before-activation","healthy-new-version","same-stdio-supervisor-after-switch","original-run-and-output-preserved-no-replay"]},null,2));
+  console.log(JSON.stringify({status:"passed",temporary,isolated:true,formalServiceSwitched:false,externalGeneration:false,comfyUiRestarted:false,checks:["isolated-preparation-old-service-alive","waiting-review-not-auto-approved","same-ID-HTTP-and-stdio-MCP-status","fresh-process-and-backup-closed-receipt","candidate-business-fence-before-activation","healthy-new-version","same-stdio-supervisor-after-switch","original-run-and-output-preserved-no-replay"]},null,2));
 } catch(error) { console.error(logs.slice(-2500)+"\n"+mcpLogs.slice(-2000));throw error; }
 finally {
   await client.close().catch(()=>{});await transport?.close().catch(()=>{});

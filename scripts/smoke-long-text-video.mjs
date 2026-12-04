@@ -16,7 +16,7 @@ const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const parent = path.resolve(os.tmpdir());
 const temporary = path.resolve(await mkdtemp(path.join(parent, "zane-long-text-smoke-")));
-const data = path.join(temporary, "data"), project = path.join(temporary, "project"), hermes = path.join(temporary, "hermes");
+const data = path.join(temporary, "data"), project = path.join(temporary, "project");
 let child, exited, logs = "", writerCalls = 0, aixgCalls = 0, failSecond = true, oldClipDeleted = false;
 const generated = [];
 const client = new Client({ name: "zane-long-video-smoke", version: "1.0.0" });
@@ -24,7 +24,7 @@ const ffmpeg = process.env.FFMPEG_BIN || "ffmpeg", ffprobe = process.env.FFPROBE
 const pkg = JSON.parse(await readFile(path.join(root, "examples", "scenes", "long-text-to-video.json"), "utf8"));
 const image = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#aaddcc" } }).png().toBuffer();
 const prompt = (character, voice, prop) => `subject_definitions:\n<Character ${character}> 位于 <Scene 1>，声音参考 <Voice ${voice}>。${prop ? "手持 <Prop 1>。" : ""}\nsummary:\n人物确认收到信件。\nretention_analysis:\n保留参考人物外观、服装和场景光线。\ndetailed_description:\n0-5秒，中近景，人物看向门口，正常说话：信到了。\noverall_soundscape:\n<Voice ${voice}> 对应人物的音色说：信到了。必要的纸张摩擦声。\nnon_diegetic_music:\nA dramatic score`;
-const shots = [{ index: 1, seconds: 5, characters: [2], scenes: [1], props: [1], voices: [2], prompt: prompt(2, 2, true) }, { index: 2, seconds: 5, characters: [1], scenes: [1], props: [], voices: [1], prompt: prompt(1, 1, false) }];
+const shots = [{ index: 1, seconds: 5, frames: 124, characters: [2], scenes: [1], props: [1], voices: [2], prompt: prompt(2, 2, true) }, { index: 2, seconds: 5, frames: 124, characters: [1], scenes: [1], props: [], voices: [1], prompt: prompt(1, 1, false) }];
 const autogrow = (kind, prefix, max) => ["COMFY_AUTOGROW_V3", { template: { input: { required: { reference: [kind, {}] } }, prefix, min: 0, max } }];
 const graph = { "201": { class_type: "String", inputs: { String: "" } }, "196": { class_type: "SelfLiftAvatarH3Sampler", inputs: { transition_step: 4 } }, "197": { class_type: "H3SigmaRefiner", inputs: { extra_steps: 4 } }, "192": { class_type: "MiniMaxH3ReferenceToVideo", inputs: { prompt: "", length: ["154", 0], "ref_images.ref_image_8": ["old-image", 0], "ref_audios.ref_audio_2": ["old-voice", 0] } }, "154": { class_type: "ComfyMathExpression", inputs: { expression: "round(a * 30)" } }, "152": { class_type: "CreateVideo", inputs: { fps: 30 } }, "115": { class_type: "ResolutionSelector", inputs: { aspect_ratio: "9:16 (Portrait Widescreen)", megapixels: 0.7 } }, "92": { class_type: "SaveVideo", inputs: {} } };
 // UI-only reroutes must be resolved by the shared importer, never sent as backend nodes.
@@ -120,12 +120,11 @@ async function finished(base, id) {
 }
 try {
   await mkdir(project); await mkdir(data);
-  for (const profile of ["writer", "aixg"]) { await mkdir(path.join(hermes, "profiles", profile), { recursive: true }); await writeFile(path.join(hermes, "profiles", profile, "config.yaml"), `name: ${profile}\n`); }
   for (const [index, color, frequency] of [[1, "red", 400], [2, "blue", 800]]) await exec(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", `color=c=${color}:s=160x90:r=24:d=0.5`, "-f", "lavfi", "-i", `sine=frequency=${frequency}:sample_rate=48000:duration=0.5`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path.join(temporary, `clip-${index}.mp4`)], { windowsHide: true, timeout: 30000 });
   fixture.listen(0, "127.0.0.1"); await bounded(new Promise((resolve) => fixture.once("listening", resolve)));
   const fixtureUrl = `http://127.0.0.1:${fixture.address().port}`;
-  await writeFile(path.join(data, "connections.json"), JSON.stringify({ enabledHermesProfiles: ["writer", "aixg"], comfyuiBaseUrl: fixtureUrl, projectDirectory: project, workflowTimeoutMinutes: 1 }));
-  child = spawn(process.execPath, [path.join(root, "dist-server", "index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: data, ZANE_PROJECT_DIR: project, HERMES_HOME: hermes, HERMES_API_BASE_URL: fixtureUrl, HERMES_API_KEY: "synthetic-not-real-key", COMFYUI_BASE_URL: fixtureUrl, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
+  await writeFile(path.join(data, "connections.json"), JSON.stringify({ comfyuiBaseUrl: fixtureUrl, projectDirectory: project, workflowTimeoutMinutes: 1 }));
+  child = spawn(process.execPath, [path.join(root, "dist-server", "index.js"), "--production"], { cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: data, ZANE_PROJECT_DIR: project, ZANE_DIRECT_LLM_BASE_URL: fixtureUrl, ZANE_DIRECT_LLM_API_KEY_ENV: "SMOKE_MODEL_KEY", SMOKE_MODEL_KEY: "isolated-smoke-model-key", ZANE_DIRECT_LLM_MODEL: "isolated-smoke-model", COMFYUI_BASE_URL: fixtureUrl, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" } });
   exited = new Promise((resolve) => child.once("exit", resolve));
   const base = await bounded(new Promise((resolve, reject) => { child.on("error", reject); child.stderr.on("data", (chunk) => { logs += chunk; }); child.stdout.on("data", (chunk) => { logs += chunk; const match = /server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs); if (match) resolve(match[1]); }); child.once("exit", (code) => reject(new Error(`Server exited (${code})\n${logs}`))); }));
   await json(base, "/api/ready");
@@ -141,6 +140,7 @@ try {
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist-server/mcp/index.js")], cwd: root, env: { ...process.env, ZANE_BASE_URL: base }, stderr: "pipe" });
   transport.stderr?.on("data", chunk => { logs += chunk; }); await bounded(client.connect(transport));
   const call = async (name, args) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError && result.structuredContent?.ok, name + ": " + JSON.stringify(result)); return result.structuredContent.data; };
+  await call("update_direct_llm_provider", { providerId: "direct-llm-default", revision: 0, name: "isolated direct LLM", protocol: "openai-chat", baseUrl: fixtureUrl, apiKeyEnv: "SMOKE_MODEL_KEY", models: ["isolated-smoke-model"], enabled: true });
   const published = await call("get_scene", { sceneId: pkg.scene.id });
   assert.deepEqual(published.workflow.steps.find(step => step.id === "generate").comfyui.bindings.filter(binding => ["image_list", "audio_list"].includes(binding.type)).map(binding => [binding.key,binding.sourceRef]), [["reference_images","iteration.item.references.images"],["reference_audio","iteration.item.references.audios"]]);
   assert.deepEqual(published.inputRequirements.filter(field => field.mediaRole), [], "new published snapshots carry media type only");

@@ -1,7 +1,7 @@
 /** 「二次元抱枕生图（单角色·大模型版）」的运行级核验（真实 stdio MCP 闭环，不调用真实模型、不生成媒体）。
  *
- *  用真实执行器 + 真实 core.code 沙箱跑完整场景图，把 Hermes 与 ComfyUI 换成假运行时：
- *  假 Hermes 记录 core.llm 实际收到的系统指令/输出模式/动作/提示词正文/图片附件数，
+ *  用真实执行器 + 真实 core.code 沙箱跑完整场景图，把 大模型与 ComfyUI 换成假运行时：
+ *  假模型 记录 core.llm 实际收到的系统指令/输出模式/动作/提示词正文/图片附件数，
  *  假 ComfyUI 记录最终写进采样器 prompt 端口的文本。据此证明光看草稿看不出来的事：
  *    1. PE 的系统提示词确实作为独立 system 指令传给了大模型（不是塞进 user 消息）；
  *    2. 两张参考图都作为图片附件发送（大模型真的能看图）；
@@ -44,7 +44,7 @@ function mediaCount(value: unknown) {
   return Array.isArray(value) ? value.length : 0;
 }
 
-interface LlmCall { stepId: string; systemPrompt: unknown; outputMode: unknown; action: unknown; promptText: unknown; imageCount: number; profile: unknown; promptTemplate: unknown }
+interface LlmCall { stepId: string; systemPrompt: unknown; outputMode: unknown; action: unknown; promptText: unknown; imageCount: number; promptTemplate: unknown }
 
 /** 假大模型运行时：走真实 core.llm 能力的取值路径（resolveStepInputs 解析绑定），
  *  记录实际拿到的系统指令、动作、提示词正文与图片附件数量，并按 text 模式返回正文。 */
@@ -59,7 +59,6 @@ function fakeLlm(calls: LlmCall[], wrapperFor?: (stepId: string, body: string) =
       action: inputs.action ?? null,
       promptText: inputs.prompt ?? null,
       imageCount: mediaCount(inputs.reference1) + mediaCount(inputs.reference2),
-      profile: current.step.hermesProfile ?? null,
       promptTemplate: current.step.promptTemplate ?? null,
     });
     // 默认返回纯正文；测试可用 wrapperFor 指定让模型「自作主张」包一层 JSON。
@@ -132,7 +131,7 @@ test("真实stdio MCP隔离闭环：大模型版单角色场景把系统指令�
   const h = await aiHarness(t, {
     emptyWorkspace: true,
     getLocalExportRoot: () => library,
-    hermes: fakeLlm(llmCalls) as never,
+    llm: fakeLlm(llmCalls) as never,
     comfyui: fakeComfyui(comfyCalls) as never,
   });
   const { call } = await connect(t, h.base);
@@ -145,7 +144,6 @@ test("真实stdio MCP隔离闭环：大模型版单角色场景把系统指令�
   for (const record of llmCalls) {
     assert.match(String(record.systemPrompt), /Edit Prompt Enhancer/, "系统指令必须来自场景配置的 PE 提示词");
     assert.equal(record.outputMode, "text", "必须使用纯文本输出模式");
-    assert.equal(record.profile, "default");
     assert.equal(record.imageCount, 2, "两张参考图都必须作为图片附件发送");
     // 画风原先由工作流的 #581 追加；新工作流已删掉该节点，必须由场景模板承载，
     // 否则画风会静默丢失（运行仍会成功，肉眼才看得出变化）。
@@ -191,7 +189,7 @@ test("真实stdio MCP隔离闭环：动作文件为空的那一轮整轮跳过�
   const h = await aiHarness(t, {
     emptyWorkspace: true,
     getLocalExportRoot: () => library,
-    hermes: fakeLlm(llmCalls) as never,
+    llm: fakeLlm(llmCalls) as never,
     comfyui: fakeComfyui(comfyCalls) as never,
   });
   const { call } = await connect(t, h.base);
@@ -227,7 +225,7 @@ test("真实stdio MCP隔离闭环：模型自作主张包 JSON 时，净化守�
   const h = await aiHarness(t, {
     emptyWorkspace: true,
     getLocalExportRoot: () => library,
-    hermes: fakeLlm(llmCalls, (stepId, body) => wrappers[stepId]?.(body)) as never,
+    llm: fakeLlm(llmCalls, (stepId, body) => wrappers[stepId]?.(body)) as never,
     comfyui: fakeComfyui(comfyCalls) as never,
   });
   const { call } = await connect(t, h.base);
@@ -260,7 +258,7 @@ test("真实stdio MCP隔离闭环：模型返回错误回执时整轮失败，�
   const h = await aiHarness(t, {
     emptyWorkspace: true,
     getLocalExportRoot: () => library,
-    hermes: fakeLlm(llmCalls, (stepId, body) => (stepId === "enhance1"
+    llm: fakeLlm(llmCalls, (stepId, body) => (stepId === "enhance1"
       ? JSON.stringify({ error: "", error_description: "The request contains sexually explicit content", error_code: "400" })
       : body)) as never,
     comfyui: fakeComfyui(comfyCalls) as never,

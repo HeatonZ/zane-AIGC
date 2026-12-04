@@ -19,7 +19,7 @@ export class TaskConcurrencyService {
   ) { taskConcurrencyLimit.parse(defaultLimit); taskConcurrencyLimit.parse(defaultGeneralLimit); }
 
   private saved() { return this.store.getDocument<SavedConcurrency>(SYSTEM, COLLECTION, ID); }
-  /** 调度器读取的两池上限：maxActiveRuns 只约束含 ComfyUI 步骤的运行。 */
+  /** 调度器读取的两池上限：maxActiveRuns 约束含 ComfyUI 或 Tela GPU 步骤的运行。 */
   getLimits(): TaskConcurrencyLimits {
     const saved = this.saved();
     return {

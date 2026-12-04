@@ -128,7 +128,12 @@ function comfySchemaType(rawSchema: unknown) {
 
 function comfySocketSchema(rawSchema: unknown) {
   const schema = Array.isArray(rawSchema) ? rawSchema : [rawSchema];
-  if (COMFY_SOCKET_TYPES.has(comfySchemaType(rawSchema))) return true;
+  const type = comfySchemaType(rawSchema);
+  // V3 autogrow inputs materialize child link sockets; the parent never occupies a
+  // widgets_values slot. Matchtype inputs are lazy link sockets too (for example the
+  // optional branches of ComfySwitchNode). Treat both as sockets before positional
+  // alignment, or a widget value can slide into a dynamically generated input.
+  if (type === "COMFY_AUTOGROW_V3" || type === "COMFY_MATCHTYPE_V3" || COMFY_SOCKET_TYPES.has(type)) return true;
   return asRecord(schema[1])?.forceInput === true;
 }
 
@@ -164,6 +169,27 @@ function comfySchemaAccepts(rawSchema: unknown, value: unknown) {
 }
 
 /**
+ * Fail closed only for the known ComfySwitchNode selector: both serialized sources name the
+ * same BOOLEAN widget slot but disagree. Generic nodes keep the historical named-first fallback;
+ * this never coerces non-booleans into true/false and never overrides a linked selector.
+ */
+function comfyAssertSwitchConflict(
+  source: { id: string; nodeType: string } | undefined,
+  name: string,
+  schema: unknown,
+  named: unknown,
+  positional: unknown,
+  index: number,
+) {
+  if (!source || source.nodeType !== "ComfySwitchNode" || name !== "switch") return;
+  if (comfySchemaType(schema) !== "BOOLEAN") return;
+  if (typeof named !== "boolean" || typeof positional !== "boolean" || named === positional) return;
+  throw new Error(
+    `ComfyUI 开关控件冲突：节点 ${source.id} ComfySwitchNode.switch 的命名值 ${named} 与位置值 ${positional}（widgets_values[${index}]）不一致；请修正工作流后重试`,
+  );
+}
+
+/**
  * ComfyUI serializes widgets positionally, expanding a V3 dynamic combo into the parent
  * selection followed by the selected option's children. Files edited outside the ComfyUI
  * frontend can carry a `widgets_values_named` map that disagrees with that order (children
@@ -174,7 +200,13 @@ function comfySchemaAccepts(rawSchema: unknown, value: unknown) {
  * input: it is added to `names` so it consumes its slot, and tracked in `companionNames`
  * so it is never written into the prompt.
  */
-function alignComfyWidgetValues(inputs: Record<string, unknown>, linkedNames: Set<string>, definition: unknown, widget: { named: Record<string, unknown>; values: unknown[] }) {
+function alignComfyWidgetValues(
+  inputs: Record<string, unknown>,
+  linkedNames: Set<string>,
+  definition: unknown,
+  widget: { named: Record<string, unknown>; values: unknown[] },
+  source?: { id: string; nodeType: string },
+) {
   const node = asRecord(comfyObjectInfoDefinition(definition));
   const input = asRecord(node?.input);
   const order = asRecord(node?.input_order);
@@ -216,6 +248,7 @@ function alignComfyWidgetValues(inputs: Record<string, unknown>, linkedNames: Se
     const named = widget.named[name];
     const positional = index < widget.values.length ? widget.values[index] : undefined;
     const schema = schemas.get(name);
+    comfyAssertSwitchConflict(source, name, schema, named, positional, index);
     if (named !== undefined && comfySchemaAccepts(schema, named)) { inputs[name] = named; return; }
     if (comfySchemaAccepts(schema, positional)) { inputs[name] = positional; return; }
     if (named !== undefined) inputs[name] = named;
@@ -501,8 +534,13 @@ export async function convertComfyUIWorkflow(payload: unknown, baseUrl?: string,
 
     const widget = comfyWidgetValues(node);
     const definition = Object.keys(widget.named).length || widget.values.length ? await loadObjectInfo(nodeType) : undefined;
-    if (definition) alignComfyWidgetValues(inputs, linkedNames, definition, widget);
+    if (definition) alignComfyWidgetValues(inputs, linkedNames, definition, widget, { id, nodeType });
     else {
+      // Without object_info only the known ComfySwitchNode contract can be checked: one
+      // BOOLEAN widget named `switch` at positional slot 0. Other nodes retain legacy precedence.
+      if (nodeType === "ComfySwitchNode" && !linkedNames.has("switch") && widget.values.length === 1) {
+        comfyAssertSwitchConflict({ id, nodeType }, "switch", ["BOOLEAN"], widget.named.switch, widget.values[0], 0);
+      }
       const apiInputNames = comfyObjectInfoInputNames(definition);
       const isApiInput = (name: string) => {
         if (!apiInputNames.length) return true;

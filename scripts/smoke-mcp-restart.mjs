@@ -12,7 +12,7 @@ import { root, controlRequest } from "./production-runtime.mjs";
 const temporary=await mkdtemp(path.join(os.tmpdir(),"zane-mcp-restart-smoke-"));
 const project=path.join(temporary,"project"),dataDirectory=path.join(temporary,"data"),marker=path.join(temporary,"mcp-generation.json");await mkdir(project);
 let backend,backendExit,base,logs="",mcpLogs="",changes=0;const started=[];
-const env={...process.env,API_HOST:"127.0.0.1",APP_DATA_DIR:dataDirectory,ZANE_PROJECT_DIR:project,ZANE_MCP_RELOAD_FILE:marker,HERMES_HOME:path.join(temporary,"no-hermes"),COMFYUI_BASE_URL:"http://127.0.0.1:1"};
+const env={...process.env,API_HOST:"127.0.0.1",APP_DATA_DIR:dataDirectory,ZANE_PROJECT_DIR:project,ZANE_MCP_RELOAD_FILE:marker,COMFYUI_BASE_URL:"http://127.0.0.1:1"};
 const bounded=async(promise,ms=60000)=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("restart smoke timeout\n"+logs.slice(-1500)+mcpLogs.slice(-1500))),ms);})]);}finally{clearTimeout(timer);}};
 const eventually=async predicate=>{const until=Date.now()+20000;while(Date.now()<until){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error("restart smoke state timeout\n"+mcpLogs.slice(-2000));};
 async function start(port="0"){
@@ -60,7 +60,7 @@ try{
   const lease=JSON.parse(await readFile(path.join(dataDirectory,"production-runtime.json"),"utf8"));
   const operationId=randomUUID();await controlRequest(lease,"shutdown",operationId);assert.equal(await bounded(backendExit),0);
   const receipt=JSON.parse(await readFile(path.join(dataDirectory,"backups","restart-"+operationId,"receipt.json"),"utf8"));assert.ok(receipt.closedAt);assert.equal(receipt.operationId,operationId);
-  const proof={status:"passed",temporary,base,supervisorPid,runId,compiledBackend:true,realStdioMcp:true,isolated:true,externalGeneration:false,hermesGatewayRestarted:false,comfyUiRestarted:false,checks:["fresh-process-identity","waiting-busy-rejection","SQLite-and-config-backup-before-shutdown","durable-closed-receipt","same-stdio-transport-after-production-restart","catalog-change-notification","HTTP-failure-no-replay","single-original-run-reconciled-after-restart","resources-and-prompts-after-restart"]};
+  const proof={status:"passed",temporary,base,supervisorPid,runId,compiledBackend:true,realStdioMcp:true,isolated:true,externalGeneration:false,modelGatewayRestarted:false,comfyUiRestarted:false,checks:["fresh-process-identity","waiting-busy-rejection","SQLite-and-config-backup-before-shutdown","durable-closed-receipt","same-stdio-transport-after-production-restart","catalog-change-notification","HTTP-failure-no-replay","single-original-run-reconciled-after-restart","resources-and-prompts-after-restart"]};
   const proofDirectory=path.join(root,".local","mcp-restart-proof");await mkdir(proofDirectory,{recursive:true});await writeFile(path.join(proofDirectory,"acceptance.json"),JSON.stringify(proof,null,2)+"\n");console.log(JSON.stringify(proof,null,2));
 }catch(error){console.error(logs.slice(-2500)+"\n"+mcpLogs.slice(-2500));throw error;}
 finally{

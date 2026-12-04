@@ -64,7 +64,10 @@
       {
         "id": "generate",
         "name": "内容生成",
-        "kind": "hermes",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "input_1",
@@ -80,13 +83,15 @@
             "description": "视频脚本"
           }
         ],
-        "promptTemplate": "基于参考图、用户想法来联想并扩写视频脚本，自然语言描述主体、场景、构图、动作、细节\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}\n\n[Zane 参考图约束]\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。",
-        "hermesProfile": "writer"
+        "promptTemplate": "基于参考图、用户想法来联想并扩写视频脚本，自然语言描述主体、场景、构图、动作、细节\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}\n\n[Zane 参考图约束]\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。"
       },
       {
         "id": "step_mul07sy6_2",
         "name": "提示词",
-        "kind": "hermes",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "references",
@@ -103,8 +108,7 @@
             "description": "提示词结果"
           }
         ],
-        "promptTemplate": "基于文案转换为提示词，模型：Minimax H3，r2v，文案脚本：{{step.generate.outputs.result}}\n\n[Zane 参考图约束]\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。",
-        "hermesProfile": "aixg"
+        "promptTemplate": "基于文案转换为提示词，模型：Minimax H3，r2v，文案脚本：{{step.generate.outputs.result}}\n\n[Zane 参考图约束]\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。"
       },
       {
         "id": "step_mul09e0j_3",

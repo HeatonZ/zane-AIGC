@@ -32,7 +32,7 @@ API：GET/POST /api/v1/assets、POST /api/v1/assets/upload、GET/PATCH /api/v1/a
 - 每次等待都有新的 reviewId；旧页面、重复提交和并发确认返回 409，不重复执行下游。
 - 关页面、正常重启后等待状态不变；已确认但尚未执行的队列快照也能恢复。
 
-API：POST /api/v1/runs/:runId/review，body 为 { reviewId, action: approve | redo, outputs?, stepChanges? }。outputs 只支持单次节点；redo 可更改 promptTemplate、hermesProfile、capabilityConfig、inputs。界面目前提供提示词编辑，其余参数可用 API 修改。
+API：POST /api/v1/runs/:runId/review，body 为 { reviewId, action: approve | redo, outputs?, stepChanges? }。outputs 只支持单次节点；redo 可更改 promptTemplate、capabilityConfig、inputs。界面目前提供提示词编辑，其余参数可用 API 修改。
 
 ## 3. 镜头选版与成片整理
 
@@ -42,7 +42,7 @@ API：POST /api/v1/runs/:runId/review，body 为 { reviewId, action: approve | r
 - 镜头归组按分镜源值匹配，不只按数组序号；内容不同的同序号镜头不会被误套。重复相同内容时保守按原索引匹配。
 - 清单内有固定 shotId；每镜可选择不同运行版本。选定片段复制进独立资产归档，清单固定引用素材版本。
 - 新候选不会覆盖既有选择；可手动刷新候选、调整镜头顺序。
-- 完整选片后才允许整理。整理提交一个只包含 core.code 自定义代码步骤的新运行，不调用 Writer、Hermes 或 ComfyUI 生成。
+- 完整选片后才允许整理。整理提交一个只包含 core.code 自定义代码步骤的新运行，不调用模型或 ComfyUI 生成。
 - 整理输入保存清单完整快照与版本；自定义代码步骤按镜头顺序输出成片媒体序列，manifest 记录每镜固定的素材版本，不生成新媒体文件。
 - 第一版不提供裁切、轨道编辑、转场或字幕时间线；不是完整剪辑器。
 - 若原运行文件被手工移除，已经选定并归档的片段仍能合成；未选定候选可能无法预览/保存。

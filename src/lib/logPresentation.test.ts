@@ -25,7 +25,7 @@ test("日志重点：同一原因的失败合并成一组，而不是刷满整�
   const mixed = summarizeLogEntries([
     entry(1, "warn", "http.error", { method: "GET", path: "/a", status: 401, error: "未登录" }),
     entry(2, "warn", "http.error", { method: "GET", path: "/a", status: 500, error: "未登录" }),
-    entry(3, "error", "run.execution_failed", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", error: "Hermes 超时" }),
+    entry(3, "error", "run.execution_failed", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", error: "模型超时" }),
   ]);
   assert.equal(mixed.failures.length, 3);
 });
@@ -109,14 +109,14 @@ test("日志正文：一句话说清发生了什么，不出现路径与字段�
   assert.equal(narrativeFor("run.queued", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", sceneId: "commerce" }), "任务已进入队列（场景 commerce）");
   assert.equal(narrativeFor("run.started", {}), "任务开始执行");
   assert.equal(narrativeFor("run.completed", { durationMs: 125000 }), "任务已完成，用时 2 分 5 秒");
-  assert.equal(narrativeFor("run.execution_failed", { error: "Hermes 网络连接失败" }), "任务执行失败：Hermes 网络连接失败");
+  assert.equal(narrativeFor("run.execution_failed", { error: "模型网络连接失败" }), "任务执行失败：模型网络连接失败");
   assert.equal(narrativeFor("step.started", { stepName: "出图" }), "开始执行步骤「出图」");
   assert.equal(narrativeFor("step.completed", { stepName: "出图", durationMs: 46620 }), "步骤「出图」完成，用时 47 秒");
   assert.equal(narrativeFor("step.failed", { stepName: "出图", error: "上游 500" }), "步骤「出图」失败：上游 500");
   assert.equal(narrativeFor("step.item.failed", { stepName: "出图", itemIndex: 1, error: "timeout" }), "第 2 项失败（出图）：timeout");
   assert.equal(narrativeFor("review.approve", { stepName: "出图" }), "人工确认通过，继续执行「出图」");
   assert.equal(narrativeFor("review.redo", { stepName: "出图" }), "人工退回，重新执行「出图」");
-  assert.equal(narrativeFor("hermes.request_failed", { profile: "writer", errorMessage: "connect ECONNREFUSED" }), "调用 Hermes 失败：connect ECONNREFUSED（配置 writer）");
+  assert.equal(narrativeFor("direct_llm.request_failed", { providerId: "writer", errorMessage: "connect ECONNREFUSED" }), "调用直连模型失败：connect ECONNREFUSED");
   assert.equal(narrativeFor("comfy.binding_remapped", { step: "出图" }), "ComfyUI 工作流节点已自动改接（步骤 出图）");
   assert.equal(narrativeFor("backend_ready", { pid: 1, port: 8799 }), "后台服务已就绪");
   assert.equal(narrativeFor("mcp.restarted", { workerPid: 12 }), "AI 工具服务已重启");
@@ -232,13 +232,13 @@ test("日志重点：摘要卡片的三个计数与分组一致", () => {
 
 test("日志展示：事件名有中文标签与分类，未登记事件原样显示不猜名字", () => {
   assert.equal(eventLabel("run.execution_failed"), "运行执行失败");
-  assert.equal(eventLabel("hermes.request_failed"), "Hermes 请求失败");
+  assert.equal(eventLabel("direct_llm.request_failed"), "直连模型请求失败");
   // An unregistered event must show its real name; inventing a label would mislead.
   assert.equal(eventLabel("something.new"), "something.new");
 
   assert.equal(eventCategory("run.execution_failed").id, "run");
   assert.equal(eventCategory("http.request").id, "http");
-  assert.equal(eventCategory("hermes.request_failed").id, "hermes");
+  assert.equal(eventCategory("direct_llm.request_failed").id, "direct");
   assert.equal(eventCategory("comfy.binding_remapped").id, "comfy");
   assert.equal(eventCategory("direct_llm.request_failed").id, "direct");
   assert.equal(eventCategory("backend_ready").id, "watchdog");
@@ -262,8 +262,8 @@ test("日志展示：摘要优先给出排障所需的事实（请求行、错�
   assert.equal(describeEvent("http.error", { method: "GET", path: "/api/x", status: 403, code: "FORBIDDEN" }), "GET /api/x → HTTP 403 · FORBIDDEN");
   // Run events lead with a short id; the full id stays in the field list.
   assert.equal(describeEvent("run.queued", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", sceneId: "demo" }), "运行 0b2ddab7 · 场景 demo");
-  assert.equal(describeEvent("run.execution_failed", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", error: "Hermes 网络连接失败" }), "运行 0b2ddab7 · Hermes 网络连接失败");
-  assert.equal(describeEvent("hermes.request_failed", { profile: "writer", baseUrl: "http://127.0.0.1:8080", code: "ECONNREFUSED", errorMessage: "connect ECONNREFUSED" }), "writer · http://127.0.0.1:8080 · connect ECONNREFUSED（ECONNREFUSED）");
+  assert.equal(describeEvent("run.execution_failed", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", error: "模型网络连接失败" }), "运行 0b2ddab7 · 模型网络连接失败");
+  assert.equal(describeEvent("direct_llm.request_failed", { providerId: "writer", protocol: "openai-chat", code: "ECONNREFUSED", errorMessage: "connect ECONNREFUSED" }), "writer · openai-chat · connect ECONNREFUSED（ECONNREFUSED）");
   assert.equal(describeEvent("server.public_user_listening", { host: "0.0.0.0", port: 8800, entryMode: "user-only" }), "0.0.0.0:8800 · user-only");
   assert.equal(describeEvent("server.mcp_reload_published", { contractVersion: "1.7.9" }), "契约版本 1.7.9");
   assert.equal(describeEvent("comfy.binding_remapped", { step: "出图", bindingKey: "positive", from: "196", to: "201" }), "步骤 出图 · positive · 196 → 201");

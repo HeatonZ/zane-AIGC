@@ -17,11 +17,11 @@ npm run start:prod
 
 已经停机但存在旧数据时，启动脚本也会先对只读打开的 SQLite 做备份。数据库备份不包含项目目录的大体积媒体文件；已归档媒体不会移动/删除，媒体仍按原项目备份策略保留。
 
-这是用户显式运维命令，不是 AI 业务工具。不会启动/重启 Hermes Gateway、ComfyUI 或其他 MCP，也不授予任何生成/发布/审批权限。构建失败会保持停机，修复后再执行命令；不会悄悄恢复旧代码或重复业务请求。
+这是用户显式运维命令，不是 AI 业务工具。不会启动/重启外部服务、ComfyUI 或其他 MCP，也不授予任何生成/发布/审批权限。构建失败会保持停机，修复后再执行命令；不会悄悄恢复旧代码或重复业务请求。
 
 ## Windows 后台守护
 
-正式后台可以由 Windows 计划任务每分钟运行 `npm run watch:prod`。watchdog 只在 `/api/health` 和 `/api/ready` 不可用、8799 端口已释放且没有进行中的升级时启动 `dist-server/index.js --production`；升级的 `preparing/checking/ready/waiting/stopping/switching/starting` 状态会跳过自动启动。它不强杀进程、不复用旧 PID，也不重启 Hermes Gateway 或 ComfyUI。启动日志写入 `APP_DATA_DIR/watchdog-server.log`，动作日志写入 `APP_DATA_DIR/watchdog.log`。
+正式后台可以由 Windows 计划任务每分钟运行 `npm run watch:prod`。watchdog 只在 `/api/health` 和 `/api/ready` 不可用、8799 端口已释放且没有进行中的升级时启动 `dist-server/index.js --production`；升级的 `preparing/checking/ready/waiting/stopping/switching/starting` 状态会跳过自动启动。它不强杀进程、不复用旧 PID，也不重启外部服务或 ComfyUI。启动日志写入 `APP_DATA_DIR/watchdog-server.log`，动作日志写入 `APP_DATA_DIR/watchdog.log`。
 
 计划任务应设置为“如果任务已经运行则不启动新实例”，并使用当前用户的交互式凭据。升级仍只通过 `npm run start:prod` 完成；watchdog 不参与版本构建、备份、切换或任务恢复。
 
@@ -44,7 +44,7 @@ MCP 启动命令仍是 `node F:/code/zane-drama/dist-server/mcp/index.js`；`npm
 **首次部署不能让已运行的旧进程凭空获得常驻转接层。**
 
 1. 旧后台无本地正常切换租约时，`start:prod` 明确停止并提示在原终端 Ctrl+C。先核对真实任务/待审核状态为空，并正常关闭；再次执行命令会先备份现有数据库。
-2. 已运行的旧 MCP 要在空闲客户端重载一次，之后相同启动命令会进入常驻外壳。Hermes 对应会话可以使用 `/reload-mcp`，这是会话工具重连，不是 Gateway 重启；该命令也会重连同 profile 的其他 MCP，须避开其在途调用。
+2. 已运行的旧 MCP 要在空闲客户端重载一次，之后相同启动命令会进入常驻外壳。若客户端支持动态发现，切换后会刷新工具目录；不支持时按客户端自身方式重新加载该 MCP 连接，避开在途写入。
 3. 以后执行 `start:prod`，无需为这次代码升级手动重连工作台 MCP。
 4. 更换 ZANE_API_TOKEN、ZANE_BASE_URL 或客户端启动环境，仍需客户端重载，后台命令不会替用户修改另一进程的身份/配置。
 
@@ -64,4 +64,4 @@ npm run check
 npm run docs:ai:check
 ```
 
-真实编译后台与真实 stdio MCP，临时端口/项目/数据库；本地 condition 流程验证待审核拒绝升级、空闲备份/正常退出、同一 MCP 客户端在后台重启后继续调用、目录通知和原 runId 对账。另有适配器换版、在途写入排空、丢响应不重放、损坏/跨地址代次和契约不一致回归。没有真实模型、Gateway 重启、ComfyUI 调用或生产审批。
+真实编译后台与真实 stdio MCP，临时端口/项目/数据库；本地 condition 流程验证待审核拒绝升级、空闲备份/正常退出、同一 MCP 客户端在后台重启后继续调用、目录通知和原 runId 对账。另有适配器换版、在途写入排空、丢响应不重放、损坏/跨地址代次和契约不一致回归。没有真实模型、外部服务重启、ComfyUI 调用或生产审批。

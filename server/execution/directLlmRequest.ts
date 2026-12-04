@@ -3,7 +3,6 @@ import { asRecord } from "../domain/workflowValues.js";
 import { redactErrorText } from "../security/errorHandler.js";
 import { workflowTimeoutLabel } from "../config.js";
 import { cancellationError, throwIfAborted } from "./cancellation.js";
-import { describeHermesError } from "../hermesTransport.js";
 import { log } from "../observability/logger.js";
 import {
   buildDirectLlmModelsRequest, buildDirectLlmCompletionRequest, directLlmCompletionText,
@@ -30,6 +29,23 @@ const directLlmResponseLimit = 32 * 1024 * 1024;
 const environmentSecretLimit = 8192;
 
 const settingsHint = "请在「集成连接 → 直连模型提供商」维护该提供商";
+
+function describeNetworkError(error: unknown) {
+  const name = error instanceof Error ? error.name : typeof error;
+  const message = error instanceof Error ? error.message : String(error);
+  let cause: unknown = error instanceof Error ? (error as Error & { cause?: unknown }).cause : undefined;
+  let code: string | undefined;
+  let causeMessage: string | undefined;
+  const seen = new Set<unknown>();
+  while (cause && typeof cause === "object" && !seen.has(cause)) {
+    seen.add(cause);
+    const details = cause as { code?: unknown; message?: unknown; cause?: unknown };
+    if (!code && typeof details.code === "string") code = details.code;
+    if (!causeMessage && typeof details.message === "string") causeMessage = details.message;
+    cause = details.cause;
+  }
+  return { name, message, code, causeMessage };
+}
 
 /**
  * 解析本次请求要用的密钥：优先用提供商保存的明文 apiKey；否则回退读取 apiKeyEnv 指向的
@@ -70,7 +86,7 @@ function upstreamSummary(status: number, payload: unknown, apiKey: string) {
 
 /**
  * 直连模型的单次补全：一次 POST，无重试。
- * 聊天补全不是幂等操作，重发可能让上游重复计费，所以这里与 Hermes 网关的
+ * 聊天补全不是幂等操作，重发可能让上游重复计费，所以这里与 模型 网关的
  * /v1/runs 准入不同：失败即失败，由调用方对账后显式重做。
  *
  * 协议不同只改变 URL、鉴权头与请求/响应形状（见 directLlmProtocol.ts）；
@@ -104,7 +120,7 @@ export async function requestDirectLlmCompletion(options: DirectLlmRequestOption
     if (signal?.aborted) throw cancellationError();
     if (error instanceof Error && error.name === "AbortError") throw new Error(`直连模型提供商请求超时（单步上限 ${workflowTimeoutLabel(timeoutMs / 60 / 1000)}）`);
     if (error instanceof TypeError) {
-      const details = describeHermesError(error);
+      const details = describeNetworkError(error);
       // 记录里只放地址与协议，不放任何请求头（鉴权头在其中），也不放密钥。
       log("error", "direct_llm.request_failed", { providerId: options.providerId, protocol: options.protocol, baseUrl: options.baseUrl, errorName: details.name, errorMessage: scrubSecret(details.message, apiKey), ...(details.code ? { code: details.code } : {}) });
       const detail = [details.code, details.causeMessage, details.message].filter((item, index, items): item is string => Boolean(item) && items.indexOf(item) === index).join(" / ");
@@ -162,7 +178,7 @@ export async function requestDirectLlmModels(options: Omit<DirectLlmRequestOptio
     if (signal?.aborted) throw cancellationError();
     if (error instanceof Error && error.name === "AbortError") throw new Error(`直连模型提供商查询模型超时（单步上限 ${workflowTimeoutLabel(timeoutMs / 60 / 1000)}）`);
     if (error instanceof TypeError) {
-      const details = describeHermesError(error);
+      const details = describeNetworkError(error);
       log("error", "direct_llm.models_failed", { providerId: options.providerId, protocol: options.protocol, baseUrl: options.baseUrl, endpoint: directLlmModelsSuffix, errorName: details.name, errorMessage: scrubSecret(details.message, apiKey), ...(details.code ? { code: details.code } : {}) });
       const detail = [details.code, details.causeMessage, details.message].filter((item, index, items): item is string => Boolean(item) && items.indexOf(item) === index).join(" / ");
       throw new Error(`直连模型提供商查询模型失败：网络连接失败（${options.baseUrl}）：${scrubSecret(detail, apiKey) || "未知网络错误"}`);

@@ -2,14 +2,14 @@
 
 ## 基础优先：复用 → 补强 → 自定义代码替代专用步骤
 
-不为长文、商品图、分镜等场景各造一个执行器。Profile、提示词、数据引用、ComfyUI工作流/节点绑定及通用逐项/条件/审核机制优先复用；现有基础能力不足时先拆出或补强通用能力。场景特有的数据编排（含旧H3节点的时间轴、提示词注入、帧数/音频协议适配）用 core.code 自定义代码与基础组合表达，不再新增专用适配。
+不为长文、商品图、分镜等场景各造一个执行器。提示词、数据引用、能力配置、ComfyUI工作流/节点绑定及通用逐项/条件/审核机制优先复用；现有基础能力不足时先拆出或补强通用能力。场景特有的数据编排（含旧H3节点的时间轴、提示词注入、帧数/音频协议适配）用 core.code 自定义代码与基础组合表达，不再新增专用适配。
 
 - **媒体引用选择**（`media.select_references`，旧版兼容）：输入各组素材与从1开始的序号，输出选中媒体、映射提示词、引用表；通用配置groups支持image/audio/video。已标记`usage.compatibilityOnly:true`，仍注册可执行以兼容已发布快照与历史运行，但不再向新步骤提供：新场景把已授权媒体输入直接绑定到模型或ComfyUI步骤，需要按序号/分组选择、重排或合并时用一个`core.code`步骤——声明媒体输入与`image_list`/`video_list`/`audio_list`输出端口，代码按`filename`返回需要的顺序（可重复），运行期仍使用同一批已授权归档文件。
 - **图片画布与排版**（`media.image_layout`，旧版兼容）：输入恰好一张图与layout规格，本地输出图片和layout_manifest；批量用通用逐项执行。已标记`usage.compatibilityOnly:true`，仍可执行旧快照，但新场景不再新增本地画布与排版步骤：图中版式、图形与文案由图像模型直接生成，其他数据编排用`core.code`。
-- **H3节点适配**（`comfyui.h3_long_video`、`comfyui.long_text_video`，旧版兼容）：只保留在已有发布快照与历史运行中继续执行；旧`long_text_video`标识不变，显示为“H3原生有声适配”。新场景不再新增这类专用适配，改用 Hermes + `core.code` + 基础ComfyUI + 通用逐项执行组合，成片由 ComfyUI 工作流或导演台直接输出。
-- **旧电商图包**：`comfyui.commerce_pack`只兼容现有发布快照和旧图包ZIP/清单协议，`usage.compatibilityOnly:true`；排版已调用基础服务。新场景用 Hermes + `core.code` + 基础ComfyUI（需要生成时）+ 通用逐项执行组合，图中文字与版式由图像模型直接生成；多平台尺寸/文案/清单作为配置和普通JSON输出。旧确定性排版不自动猜平台政策，也不自动产生旧图包ZIP协议。
+- **H3节点适配**（`comfyui.h3_long_video`、`comfyui.long_text_video`，旧版兼容）：只保留在已有发布快照与历史运行中继续执行；旧`long_text_video`标识不变，显示为“H3原生有声适配”。新场景不再新增这类专用适配，改用 `core.llm` + `core.code` + 基础ComfyUI + 通用逐项执行组合，成片由 ComfyUI 工作流或导演台直接输出。
+- **旧电商图包**：`comfyui.commerce_pack`只兼容现有发布快照和旧图包ZIP/清单协议，`usage.compatibilityOnly:true`；排版已调用基础服务。新场景用 `core.llm` + `core.code` + 基础ComfyUI（需要生成时）+ 通用逐项执行组合，图中文字与版式由图像模型直接生成；多平台尺寸/文案/清单作为配置和普通JSON输出。旧确定性排版不自动猜平台政策，也不自动产生旧图包ZIP协议。
 
-旧版兼容示例集中在默认目录末尾并标注“（旧版兼容）”：`examples/scenes/basic-image-layout.json`（素材选择 → 通用逐项排版）、`examples/scenes/commerce-ai.json`（AI整图生成，内含旧媒体选择步骤）与`examples/scenes/commerce-pack.json`。它们仍可执行、历史运行不变，但依赖的`media.select_references`/`media.image_layout`已标记compatibilityOnly，不再作为新场景方案；不给已有工作区自动插入/改写场景。新场景用Hermes + `core.code` + 基础ComfyUI：把已授权媒体直接绑定到模型或ComfyUI步骤，数据传递与拼装写在自定义代码里，图中文字与版式由图像模型一次生成。
+旧版兼容示例集中在默认目录末尾并标注“（旧版兼容）”：`examples/scenes/basic-image-layout.json`（素材选择 → 通用逐项排版）、`examples/scenes/commerce-ai.json`（AI整图生成，内含旧媒体选择步骤）与`examples/scenes/commerce-pack.json`。它们仍可执行、历史运行不变，但依赖的`media.select_references`/`media.image_layout`已标记compatibilityOnly，不再作为新场景方案；不给已有工作区自动插入/改写场景。新场景用`core.llm` + `core.code` + 基础ComfyUI：把已授权媒体直接绑定到模型或ComfyUI步骤，数据传递与拼装写在自定义代码里，图中文字与版式由图像模型一次生成。
 
 目录统一由现有执行器注册表投影：`GET /api/v1/capabilities?limit=50`与MCP `list_capabilities`同源，只有一个扁平目录、按安装注册顺序返回，不再接受`tier`参数。UI/MCP把compatibilityOnly的退役执行方式排除在新步骤候选外，仅在当前步骤已使用时保留显示，避免隐藏后丢配置或自动切换。响应包含usage（whenToUse + compatibilityOnly）、端口/配置valueSchema、完整目录revision、hasMore和nextCursor；失效游标400，目录变化409 CAPABILITY_PAGE_CHANGED。客户端读完整分页后才使用目录，不静默截断。
 
@@ -31,8 +31,7 @@
 1. 打开“运行记录”，选择已结束的运行。
 2. 点击“修改结果 / 局部重做”，或展开步骤点击“重做本步骤 / 替换本步结果”。逐项结果可使用“只重做第 N 项 / 替换此项结果”。
 3. 选择操作：
-   - **反馈并重做 Hermes 结果**：无需改提示词，填写哪里不好和希望如何修改；系统会把反馈与原结果一起交给 Hermes。支持整步或某一项，前序与独立分支复用，下游依赖重新计算。
-   - **修改参数 / 重新生成**：可改能力配置、提示词、Hermes Profile、步骤输入引用或固定值；不改参数也可重做。
+   - **修改参数 / 重新生成**：可改能力配置、提示词、步骤输入引用或固定值；不改参数也可重做。
    - **直接替换生成结果**：修改中间文本/JSON，或选择本地图像、视频文件；该步骤不再调用生成器。音频可用 JSON 路径列表替换。本地替换文件在任务接受前复制到新版本的媒体归档，删除原选择文件不影响该修订。
 4. 点击“预览影响范围”，确认哪些步骤替换、重算、复用，以及逐项步骤要重做的项。预览不创建任务，也不调用模型。再编辑会废弃旧预览。
 5. 点击“创建新版本并执行”。服务接受后才跳转到新运行；提交失败时编辑器保留草稿。
@@ -40,15 +39,12 @@
 
 例如三镜头逐项生成只重做第二镜：第一、第三镜的成功结果复用；后续汇总/合成步骤重新执行，独立分支复用。修改中间分镜文本后，生成步骤使用新文本，不需要再次让 Writer 生成全文。
 
-### Hermes 反馈闭环
+### 审核退回与重做
 
-- 创作结果页及运行记录中展开 Hermes 步骤，点击“反馈并重做”；逐项结果可点击“反馈并重做第 N 项”。
-- 填写具体问题和修改目标，预览影响范围后提交，创建关联到原运行的新修订版。原结果、已发布场景和提示词不会被覆盖。
-- 人工确认关卡可直接填写“退回重做的反馈意见”，再点击退回；同一运行重新执行当前关卡，保留前序结果，并产生新的确认令牌。
-- “Hermes 反馈历史”保存意见、作用范围、时间、来源运行和当时原结果；再次反馈时累积意见，但使用最新被反馈的结果作修订参考。断点恢复与服务重启不会丢失反馈。
-- 单项意见只应用于同一索引且来源内容未变的项，避免修改列表后误用另一项的反馈；整批意见会应用于所有项，但每次只把该项自己的原结果交给模型。
-- API/MCP 局部重做使用 `changes.feedback: [{ stepId, message, itemIndex? }]`，审核退回使用 `{ reviewId, action: "redo", feedback: "具体意见" }`。只接受已有完成结果的 Hermes 步骤；空意见、伪造原结果、重叠范围或同时替换并反馈同一步骤会被拒绝。
-- 提交反馈重做可能产生模型及下游生成费用，预览本身不执行生成。
+- 创作结果页及运行记录中展开需要确认的步骤，可编辑当前提示词或结果后提交审核退回；逐项结果可只重做第 N 项。
+- 审核退回使用 `{ reviewId, action: "redo" }` 及可选的 `outputs / stepChanges`，不接受 `feedback` 字段；用户问题通过“系统反馈”提交，不注入运行或模型。退回按当前运行的确认令牌和真实状态执行，不绕过审核工作流。
+- 已结束运行可使用局部重做或替换中间结果；原结果、已发布场景和提示词不会被覆盖。
+- 重做可能产生模型及下游生成费用，预览本身不执行生成。
 
 ## 能力包开发
 
@@ -85,9 +81,9 @@ export default factory;
 - 运行快照固定 `capabilityId`、`capabilityVersion` 和有效配置。能力缺失或版本不一致在排队前拒绝，避免静默用新实现重放旧流程。
 - `legacy` 将旧的 kind/ComfyUI adapter 映射到内置能力；旧场景无需先批量迁移。新自定义包使用 `kind: "capability"`。
 - 配置支持 `text / textarea / number / boolean / select / json / reference`。默认写入 `capabilityConfig`；`path` 可映射到旧嵌套配置。JSON 配置为对象/数组；无效草稿不会被旧值偷偷代替后继续执行。
-- `editor` 决定端口、ComfyUI bindings、Profile、提示词、条件编辑区；固定输出端口不可增删或改 key/类型。
+- `editor` 决定端口、ComfyUI bindings、能力配置、提示词、条件编辑区；固定输出端口不可增删或改 key/类型。
 - `result.renderer` 支持 `auto / text / json / media`。本机制覆盖这些通用展示方式，不声称任意定制界面都无需扩展前端。
-- 工厂可使用注入的 Hermes、ComfyUI、条件运行接口，或直接实现本地能力；连接器核心仍由服务组装，不是全部从 `server/index.ts` 抽离了。
+- 工厂可使用注入的直连模型、ComfyUI、条件运行接口，或直接实现本地能力；连接器核心仍由服务组装，不是全部从 `server/index.ts` 抽离了。
 - 包执行器应返回与端口契约相符的 JSON 数据。`validate(step)` 可补充包自己的参数预检。
 
 ### 依赖声明与复用
@@ -130,7 +126,7 @@ export default factory;
 { "outputOverrides": [{ "stepId": "writer", "outputs": { "text": "修改后的文案" } }] }
 ```
 
-`stepOverrides` 只接受 `promptTemplate / hermesProfile / capabilityConfig / inputs / comfyui`；不能改步骤身份、执行方式或输出契约。配置对象是**完整替换**而非深合并，清空可用 `{}`，之后依能力默认值进行准备。`outputOverrides.outputs` 只替换提交的输出 key，其他输出保留。场景输入整体修改目前通过 API；界面支持编辑选中步骤自己的输入。
+`stepOverrides` 只接受 `promptTemplate / capabilityConfig / inputs / comfyui`；不能改步骤身份、执行方式或输出契约。配置对象是**完整替换**而非深合并，清空可用 `{}`，之后依能力默认值进行准备。`outputOverrides.outputs` 只替换提交的输出 key，其他输出保留。场景输入整体修改目前通过 API；界面支持编辑选中步骤自己的输入。
 
 ## 版本、恢复与边界
 

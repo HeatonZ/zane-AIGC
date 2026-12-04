@@ -37,7 +37,7 @@ node --import tsx scripts/update-production.mjs recover --id <UUID>
 5. 每次读取当前生产租约、核验实例与实际进程；等待期间实例变化会停止升级。复用现有本机控制管道栅栏业务请求、检查空闲、备份权威 SQLite/配置，确认原实例 closedAt 与端口关闭后才替换 dist/dist-server。停机回执未知只读取原备份回执，绝不换 ID 或盲重放。
 6. 新进程启动时传入固定 releaseId 和升级 ID，业务请求保持503隔离，仅健康/就绪检查允许读取。新实例 PID、实例 ID、releaseId 与就绪均匹配后才本机显式 activate 开放。激活回执丢失按同一实例 inspect 确认，不重放业务。
 7. 页面轮询已认证的只读 release 接口，发现新版本提示先保存再刷新；不强制刷新，不自动恢复或重放按身份隔离的防丢 outbox。前端只有在自身 releaseId 已知时才比较；普通 Vite 构建优先使用 `VITE_WORKBENCH_RELEASE`，否则沿用 `ZANE_RELEASE_ID`，避免无版本前端把任意服务端版本误判为更新并反复提示。正式发布由升级脚本给前后端注入同一个 releaseId。
-8. Hermes Gateway、ComfyUI 不重启；业务场景、发布快照、历史运行与任务 ID 不自动替换。运维回执不是新的业务任务数据库。
+8. 外部服务与 ComfyUI 不重启；业务场景、发布快照、历史运行与任务 ID 不自动替换。运维回执不是新的业务任务数据库。
 
 ## 回退及故障
 
@@ -47,7 +47,7 @@ node --import tsx scripts/update-production.mjs recover --id <UUID>
 - 数据库已变化、候选身份不明确、停机/启动/激活回执未知：保持 needs_attention，保留原 ID、备份和产物，不自动恢复数据库、不继续重复启动。旧代码不一定兼容新 schema，不能仅凭启动失败就恢复 SQLite。
 - 管理进程崩溃遗留锁：recover 只接管确认退出的同一操作；PID 仍存在或复用时拒绝。切换开始后的恢复只对账，不盲继续目录替换或启动。
 - 安全性优先于“任何失败都不停机”；needs_attention 可能需要管理员处理，不能承诺零停机或任意数据库变更都自动回退。
-- 首次旧服务没有运行租约/控制管道时，仅需一次在旧终端正常 Ctrl+C 关闭；不要 taskkill、不要重启 Hermes/ComfyUI。之后使用此管理入口。
+- 首次旧服务没有运行租约/控制管道时，仅需一次在旧终端正常 Ctrl+C 关闭；不要 taskkill、不要重启外部服务或 ComfyUI。之后使用此管理入口。
 
 ## 操作回执与 AI 配套
 
@@ -89,4 +89,4 @@ Set-ScheduledTask -TaskName 'Zane Watchdog' -Action $action -Settings $settings
 - 端口空闲且无进行中升级、无遗留生产进程：按正常方式启动后台并轮询就绪；8 秒未确认记 `backend_start_unconfirmed` 并退出 1。
 - 升级进行中（`upgrade_in_progress_skip`）或检测到 `dist-server` 生产进程遗留：不干预，交由升级流程处理。
 
-处置 `backend_degraded`：先用 `npm run update:prod:status` 排除升级中断，再用原服务管理方式查看后台日志与 Hermes/ComfyUI 状态；确认进程僵死需人工正常停止后由看门狗拉起，不要 taskkill 后立刻重启。
+处置 `backend_degraded`：先用 `npm run update:prod:status` 排除升级中断，再用原服务管理方式查看后台日志、外部服务与 ComfyUI 状态；确认进程僵死需人工正常停止后由看门狗拉起，不要 taskkill 后立刻重启。

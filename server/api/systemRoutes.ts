@@ -11,13 +11,10 @@ import type { ExecutorRegistry } from "../execution/executorRegistry.js";
 import { HttpError } from "../errors.js";
 import type { RunService } from "../services/runService.js";
 import type { WorkspaceService } from "../services/workspaceService.js";
-import { checkHermesProfiles, listHermesProfiles } from "../services/hermesProfiles.js";
-import { HermesModelCatalogService } from "../services/hermesModelCatalogService.js";
 import { writeJsonFile } from "../storage/jsonFileStore.js";
 
 function publicSettings(settings: SavedSettings) {
   return {
-    enabledHermesProfiles: settings.enabledHermesProfiles,
     comfyuiBaseUrl: settings.comfyuiBaseUrl,
     projectDirectory: settings.projectDirectory,
     workflowTimeoutMinutes: settings.workflowTimeoutMinutes,
@@ -149,18 +146,12 @@ export function createSettingsRouter(deps: {
 
   router.put("/api/settings", async (request, response) => {
     const current = await readSettings();
-    const profiles = await listHermesProfiles();
-    const available = new Set(profiles.map((profile) => profile.id));
-    const requestedProfiles: string[] = Array.isArray(request.body?.enabledHermesProfiles)
-      ? (request.body.enabledHermesProfiles as unknown[]).filter((id): id is string => typeof id === "string" && available.has(id))
-      : current.enabledHermesProfiles;
     const requestedWorkflowTimeoutMinutes = request.body?.workflowTimeoutMinutes;
     if (requestedWorkflowTimeoutMinutes !== undefined && parseWorkflowTimeoutMinutes(requestedWorkflowTimeoutMinutes) === undefined) {
       response.status(400).json({ error: `单步运行超时必须是 ${minimumWorkflowTimeoutMinutes} 到 ${maximumWorkflowTimeoutMinutes} 分钟的整数` });
       return;
     }
     const next: SavedSettings = {
-      enabledHermesProfiles: [...new Set(requestedProfiles)],
       comfyuiBaseUrl: normalizeBaseUrl(request.body?.comfyuiBaseUrl, defaults.comfyuiBaseUrl),
       projectDirectory: normalizeProjectDirectory(request.body?.projectDirectory, current.projectDirectory),
       workflowTimeoutMinutes: normalizeWorkflowTimeoutMinutes(requestedWorkflowTimeoutMinutes, current.workflowTimeoutMinutes),
@@ -375,49 +366,18 @@ export function createComfyuiRouter(deps: { readSettings: () => Promise<SavedSet
   return router;
 }
 
-export function createIntegrationRouter(deps: { readSettings: () => Promise<SavedSettings>; hermesModels?: HermesModelCatalogService }) {
+export function createIntegrationRouter(deps: { readSettings: () => Promise<SavedSettings> }) {
   const { readSettings } = deps;
   const router = Router();
-  router.get("/api/hermes/profiles", async (_request, response) => {
-    response.json(await listHermesProfiles());
-  });
-
-  // Read-only model picker inventory per Profile. The same service backs the AI operation, so
-  // the web editor and MCP see one contract; nothing here writes scenes or executes.
-  const hermesModels = deps.hermesModels ?? new HermesModelCatalogService();
-  router.get("/api/hermes/models", async (request, response) => {
-    const query = (key: string) => typeof request.query[key] === "string" ? request.query[key] as string : undefined;
-    const flag = (key: string) => {
-      const value = query(key);
-      if (value === undefined) return undefined;
-      if (value !== "true" && value !== "false") throw new HttpError(400, `${key}必须是true或false`, "INVALID_HERMES_MODEL_QUERY");
-      return value === "true";
-    };
-    const rawLimit = query("limit");
-    response.set("Cache-Control", "no-store").json(await hermesModels.list({
-      profile: query("profile") ?? "",
-      ...(query("q") ? { q: query("q") } : {}),
-      ...(rawLimit === undefined ? {} : { limit: Number(rawLimit) }),
-      ...(query("cursor") ? { cursor: query("cursor") } : {}),
-      ...(flag("refresh") === undefined ? {} : { refresh: flag("refresh") }),
-      ...(flag("includeUnconfigured") === undefined ? {} : { includeUnconfigured: flag("includeUnconfigured") }),
-    }));
-  });
 
   router.post("/api/integrations/check", async (_request, response) => {
     const settings = await readSettings();
-    const requestedProfiles = Array.isArray(_request.body?.enabledHermesProfiles)
-      ? _request.body.enabledHermesProfiles.filter((id: unknown): id is string => typeof id === "string")
-      : settings.enabledHermesProfiles;
-    const [hermes, comfyui] = await Promise.all([
-      checkHermesProfiles(requestedProfiles),
-      probe(
-        "comfyui",
-        "ComfyUI",
-        settings.comfyuiBaseUrl ? `${settings.comfyuiBaseUrl}/system_stats` : "",
-      ),
-    ]);
-    response.json([hermes, comfyui]);
+    const comfyui = await probe(
+      "comfyui",
+      "ComfyUI",
+      settings.comfyuiBaseUrl ? `${settings.comfyuiBaseUrl}/system_stats` : "",
+    );
+    response.json([comfyui]);
   });
   return router;
 }

@@ -1,6 +1,6 @@
 import RunMediaDownloadButton from "./RunMediaDownloadButton";
 import RunWarnings from "./RunWarnings";
-import { Check, ChevronRight, Copy, Download, History as HistoryIcon, MessageSquare, Pencil, RotateCcw, Square } from "lucide-react";
+import { Check, ChevronRight, Copy, Download, History as HistoryIcon, Pencil, RotateCcw, Square } from "lucide-react";
 import { useState } from "react";
 import { useLiveClock } from "../hooks/useLiveClock";
 import { RunMetrics } from "./RunOverview";
@@ -97,7 +97,6 @@ export default function WorkflowRunPanel({
   onResumeRun,
   resumePending = false,
   onRerunStep,
-  onFeedbackStep,
   workflow,
   onReviewSubmitted,
   onComposedRun,
@@ -110,8 +109,7 @@ export default function WorkflowRunPanel({
   resumePending?: boolean;
   onComposedRun?: (runId: string) => void;
   onReviewSubmitted?: () => void;
-  onRerunStep?: (stepId?: string, itemIndex?: number, mode?: "rerun" | "replace" | "feedback") => void;
-  onFeedbackStep?: (stepId: string, itemIndex?: number) => void;
+  onRerunStep?: (stepId?: string, itemIndex?: number, mode?: "rerun" | "replace") => void;
   workflow?: WorkflowDefinition;
 }) {
   const [copied, setCopied] = useState(false);
@@ -120,8 +118,6 @@ export default function WorkflowRunPanel({
   const hasRunningSteps = liveRun && result.steps.some(step => step.status === "running");
   const now = useLiveClock(hasRunningSteps);
   const { capabilities } = useCapabilities();
-  const feedbackAllowed = !["queued", "running", "cancelling", "waiting"].includes(result.status);
-  const submitFeedback = onFeedbackStep ?? (onRerunStep ? (stepId: string, itemIndex?: number) => onRerunStep(stepId, itemIndex, "feedback") : undefined);
   const cancelled = result.status === "cancelled";
   const snapshotWorkflow = (result as WorkflowRunRecord).workflow ?? workflow;
   const statuses = [...new Set([...(snapshotWorkflow?.steps.map(step => step.id) ?? []), ...result.steps.map(step => step.stepId)])]
@@ -162,7 +158,7 @@ export default function WorkflowRunPanel({
       {selectingClips && <ClipSelectionDialog run={result as WorkflowRunRecord} onClose={() => setSelectingClips(false)} onComposed={runId => { setSelectingClips(false); if (onComposedRun) onComposedRun(runId); else onOpenRuns?.(); }} />}
       {result.status === "waiting" && result.pendingReview && (onReviewSubmitted ? <ReviewPanel key={result.pendingReview.id} run={result as WorkflowRunRecord} onSubmitted={onReviewSubmitted} /> : <div className="production-review"><strong>等待确认：{result.pendingReview.name}</strong>{onOpenRuns && <button className="text-button" onClick={onOpenRuns}>前往运行记录处理</button>}</div>)}
       {result.reviewHistory?.length ? <details className="run-input-snapshot"><summary>确认历史（{result.reviewHistory.length} 次）</summary><ol className="run-history-list">{result.reviewHistory.map((review, index) => <li key={review.reviewId || index}><strong>{result.steps.find(step => step.stepId === review.stepId)?.name ?? review.stepId} · {review.action === "approve" ? "已确认" : "退回重做"}</strong><small>{new Date(review.at).toLocaleString("zh-CN")}</small>{review.feedback && <p>{review.feedback}</p>}{review.originalOutputs && <details><summary>确认前结果</summary><RunValueView value={review.originalOutputs} type="json" /></details>}{review.editedOutputs && <details><summary>修改后的结果</summary><RunValueView value={review.editedOutputs} type="json" /></details>}</li>)}</ol></details> : null}
-      {result.feedbackHistory?.length ? <details className="run-input-snapshot hermes-feedback-history"><summary>Hermes 反馈历史（{result.feedbackHistory.length} 条）</summary><ol>{result.feedbackHistory.map(feedback => <li key={feedback.id}><strong>{result.steps.find(step => step.stepId === feedback.stepId)?.name ?? feedback.stepId}{feedback.itemIndex === undefined ? " · 整步" : " · 第 " + (feedback.itemIndex + 1) + " 项"}</strong><small>{new Date(feedback.createdAt).toLocaleString("zh-CN")} · 来源版本 {feedback.sourceRunId.slice(0, 8)}</small><p>{feedback.message}</p><details><summary>查看反馈时的原结果</summary><RunValueView value={feedback.originalItems ? { outputs: feedback.originalOutputs, items: feedback.originalItems } : feedback.originalOutputs} type="json" /></details></li>)}</ol></details> : null}
+      {result.feedbackHistory?.length ? <details className="run-input-snapshot run-feedback-history"><summary>旧版步骤反馈（{result.feedbackHistory.length} 条）</summary><ol>{result.feedbackHistory.map(feedback => <li key={feedback.id}><strong>{result.steps.find(step => step.stepId === feedback.stepId)?.name ?? feedback.stepId}{feedback.itemIndex === undefined ? " · 整步" : " · 第 " + (feedback.itemIndex + 1) + " 项"}</strong><small>{new Date(feedback.createdAt).toLocaleString("zh-CN")} · 来源版本 {feedback.sourceRunId.slice(0, 8)}</small><p>{feedback.message}</p><details><summary>查看反馈时的原结果</summary><RunValueView value={feedback.originalItems ? { outputs: feedback.originalOutputs, items: feedback.originalItems } : feedback.originalOutputs} type="json" /></details></li>)}</ol></details> : null}
       {cancelled && <div className="workflow-run-cancellation-reason" role="status"><strong>取消原因</strong><span>{result.cancellationReason ?? (result.error && result.error !== "运行已取消" ? result.error : "这条历史记录没有保存具体取消原因")}</span></div>}
       {result.error && !cancelled && <div className="workflow-run-error" role="alert">{result.error}</div>}
       {result.archiveWarnings?.length ? <div className="workflow-run-warning" role="status">部分生成媒体没有复制到项目目录：{result.archiveWarnings.join("；")}</div> : null}
@@ -178,11 +174,10 @@ export default function WorkflowRunPanel({
       <ol className="workflow-run-steps">
         {result.steps.map((step) => {
           const definition = (result as WorkflowRunRecord).workflow?.steps.find(definition => definition.id === step.stepId) ?? workflow?.steps.find(definition => definition.id === step.stepId);
-          const isHermes = definition ? definition.kind === "hermes" : step.capabilityId === "core.hermes";
           const inputValues = step.inputs ?? {};
           const outputValues = step.outputs ?? {};
           const outputRenderer = capabilities.find((item) => item.id === step.capabilityId && item.version === step.capabilityVersion)?.result.renderer;
-          const legacyPromptTemplate = isHermes && !step.agentPrompt && !step.items?.length ? definition?.promptTemplate : undefined;
+          const legacyPromptTemplate = !step.agentPrompt && !step.items?.length ? definition?.promptTemplate : undefined;
           const inputKeys = Object.keys(inputValues);
           const inputCount = inputKeys.length + (step.agentPrompt || legacyPromptTemplate ? 1 : 0);
           const outputKeys = [...new Set([...Object.keys(step.outputLabels ?? {}), ...Object.keys(outputValues)])];
@@ -194,12 +189,11 @@ export default function WorkflowRunPanel({
               </summary>
               <div className="workflow-run-step-content"><RunWarnings warnings={step.warnings} />
                 {onRerunStep && <div className="rerun-step-actions"><button className="text-button" type="button" onClick={() => onRerunStep(step.stepId, undefined, "rerun")}>重做本步骤</button>{step.status === "completed" && !step.items?.length && <button className="text-button" type="button" onClick={() => onRerunStep(step.stepId, undefined, "replace")}>修改本步结果</button>}{step.reusedFromRunId && <small>{step.replaced ? "使用手动替换结果" : "复用历史结果"}</small>}</div>}
-                {submitFeedback && feedbackAllowed && isHermes && ((step.status === "completed" && Object.keys(outputValues).length > 0) || step.items?.some(item => item.status === "completed" && Object.keys(item.outputs ?? {}).length > 0)) && <div className="rerun-step-actions"><button className="text-button workflow-run-feedback" type="button" onClick={() => submitFeedback(step.stepId)}><MessageSquare size={14} />{step.items?.length ? "反馈并重做整个步骤" : "反馈并重做"}</button><small>说明哪里不好，让 Hermes 根据原结果修改</small></div>}
                 <section className="workflow-run-step-section">
                   <div className="workflow-run-step-section-heading"><strong>输入</strong><small>{inputCount}</small></div>
                   {inputCount ? <dl>{step.agentPrompt && <div className="workflow-run-step-value"><dt>提示词<small>实际发送</small></dt><dd><StepValue value={step.agentPrompt} type="text" /></dd></div>}{legacyPromptTemplate && <div className="workflow-run-step-value"><dt>提示词模板<small>旧记录未保存实际文本</small></dt><dd><StepValue value={legacyPromptTemplate} type="text" /></dd></div>}{inputKeys.map((key) => <div className="workflow-run-step-value" key={key}><dt>{step.inputLabels?.[key] ?? key}<small>{step.inputLabels?.[key] ? key : ""}</small></dt><dd><StepValue value={inputValues[key]} /></dd></div>)}</dl> : <p className="workflow-run-step-empty">未配置步骤输入</p>}
                 </section>
-                {step.agentResponse !== undefined && <section className="workflow-run-step-section workflow-run-step-agent-response"><div className="workflow-run-step-section-heading"><strong>Hermes 原始返回</strong><small>解析失败时保存</small></div><dl><div className="workflow-run-step-value"><dt>完整响应<small>保留首尾空白</small></dt><dd><StepValue value={step.agentResponse} type="text" /></dd></div></dl></section>}
+                {step.agentResponse !== undefined && <section className="workflow-run-step-section workflow-run-step-agent-response"><div className="workflow-run-step-section-heading"><strong>模型原始返回</strong><small>解析失败时保存</small></div><dl><div className="workflow-run-step-value"><dt>完整响应<small>保留首尾空白</small></dt><dd><StepValue value={step.agentResponse} type="text" /></dd></div></dl></section>}
                 <section className="workflow-run-step-section">
                   <div className="workflow-run-step-section-heading"><strong>输出</strong><small>{outputKeys.length}</small></div>
                   {outputKeys.length ? <dl>{outputKeys.map((key) => <div className="workflow-run-step-value" key={key}><dt>{step.outputLabels?.[key] ?? key}<small>{step.outputLabels?.[key] ? key : ""}</small></dt><dd>{Object.prototype.hasOwnProperty.call(outputValues, key) ? <StepValue value={outputValues[key]} source={["completed", "completed_with_errors"].includes(step.status) ? { runId: result.runId, stepId: step.stepId, outputKey: key } : undefined} type={outputRenderer === "text" || outputRenderer === "json" ? outputRenderer : step.outputTypes?.[key]} /> : <p className="workflow-run-step-empty">{step.status === "running" ? "步骤完成后生成" : step.status === "skipped" ? "步骤未执行" : "尚未生成"}</p>}</dd></div>)}</dl> : <p className="workflow-run-step-empty">此步骤没有定义输出</p>}
@@ -211,16 +205,15 @@ export default function WorkflowRunPanel({
                       const itemInputValues = item.inputs ?? {};
                       const itemOutputValues = item.outputs ?? {};
                       const itemInputKeys = Object.keys(itemInputValues);
-                      const legacyItemPromptTemplate = isHermes && !item.agentPrompt ? item.stepSnapshot?.promptTemplate ?? definition?.promptTemplate : undefined;
+                      const legacyItemPromptTemplate = !item.agentPrompt ? item.stepSnapshot?.promptTemplate ?? definition?.promptTemplate : undefined;
                       const itemInputCount = itemInputKeys.length + (item.agentPrompt || legacyItemPromptTemplate ? 1 : 0);
                       const itemOutputKeys = [...new Set([...Object.keys(step.outputLabels ?? {}), ...Object.keys(itemOutputValues)])];
                       return <details className="workflow-run-step-item" key={`${step.stepId}-item-${item.index}`}>
                         <summary><strong>第 {item.index + 1} 项</strong><span className={`workflow-run-step-status ${item.status}`}>{stepItemStatusLabel(item.status)}</span><small>{outputValueLabel(item.value)}</small><small>用时 {stepDurationLabel(item, now, liveRun)}</small>{!!item.warnings?.length && <small>⚠ {item.warnings.length} 条提示</small>}</summary>
                         <div className="workflow-run-step-item-content">
                           {onRerunStep && <div className="rerun-step-actions"><button className="text-button" type="button" onClick={() => onRerunStep(step.stepId, item.index, "rerun")}>只重做第 {item.index + 1} 项</button>{item.status === "completed" && <button className="text-button" type="button" onClick={() => onRerunStep(step.stepId, item.index, "replace")}>替换此项结果</button>}{item.reusedFromRunId && <small>复用历史结果</small>}</div>}
-                          {submitFeedback && feedbackAllowed && isHermes && item.status === "completed" && Object.keys(itemOutputValues).length > 0 && <div className="rerun-step-actions"><button className="text-button workflow-run-feedback" type="button" onClick={() => submitFeedback(step.stepId, item.index)}><MessageSquare size={14} />反馈并重做第 {item.index + 1} 项</button></div>}
                           {item.error && <div className="workflow-run-item-error">{item.error}</div>}<RunWarnings warnings={item.warnings} />
-                          {item.agentResponse !== undefined && <section className="workflow-run-step-agent-response"><div className="workflow-run-step-section-heading"><strong>Hermes 原始返回</strong><small>解析失败时保存</small></div><dl><div className="workflow-run-step-value"><dt>完整响应<small>保留首尾空白</small></dt><dd><StepValue value={item.agentResponse} type="text" /></dd></div></dl></section>}
+                          {item.agentResponse !== undefined && <section className="workflow-run-step-agent-response"><div className="workflow-run-step-section-heading"><strong>模型原始返回</strong><small>解析失败时保存</small></div><dl><div className="workflow-run-step-value"><dt>完整响应<small>保留首尾空白</small></dt><dd><StepValue value={item.agentResponse} type="text" /></dd></div></dl></section>}
                           <div className="workflow-run-step-item-values">
                             <section><div className="workflow-run-step-section-heading"><strong>输入</strong><small>{itemInputCount}</small></div>{itemInputCount ? <dl>{item.agentPrompt && <div className="workflow-run-step-value"><dt>提示词<small>实际发送</small></dt><dd><StepValue value={item.agentPrompt} type="text" /></dd></div>}{legacyItemPromptTemplate && <div className="workflow-run-step-value"><dt>提示词模板<small>旧记录未保存实际文本</small></dt><dd><StepValue value={legacyItemPromptTemplate} type="text" /></dd></div>}{itemInputKeys.map((key) => <div className="workflow-run-step-value" key={key}><dt>{step.inputLabels?.[key] ?? key}<small>{step.inputLabels?.[key] ? key : ""}</small></dt><dd><StepValue value={itemInputValues[key]} /></dd></div>)}</dl> : <p className="workflow-run-step-empty">未配置步骤输入</p>}</section>
                             <section><div className="workflow-run-step-section-heading"><strong>输出</strong><small>{itemOutputKeys.length}</small></div>{itemOutputKeys.length ? <dl>{itemOutputKeys.map((key) => <div className="workflow-run-step-value" key={key}><dt>{step.outputLabels?.[key] ?? key}<small>{step.outputLabels?.[key] ? key : ""}</small></dt><dd>{Object.prototype.hasOwnProperty.call(itemOutputValues, key) ? <StepValue value={itemOutputValues[key]} source={item.status === "completed" ? { runId: result.runId, stepId: step.stepId, itemIndex: item.index, outputKey: key } : undefined} type={outputRenderer === "text" || outputRenderer === "json" ? outputRenderer : step.outputTypes?.[key]} /> : <p className="workflow-run-step-empty">尚未生成</p>}</dd></div>)}</dl> : <p className="workflow-run-step-empty">此项没有输出</p>}</section>

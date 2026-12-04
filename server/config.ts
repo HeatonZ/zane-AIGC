@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
-import os from "node:os";
 import path from "node:path";
 import type { SavedSettings } from "./domain/types.js";
 
@@ -84,49 +83,12 @@ export const localDirectory = path.resolve(nonEmpty(process.env.APP_DATA_DIR) ??
 export const settingsFile = path.join(localDirectory, "connections.json");
 export const workspaceFile = path.join(localDirectory, "workspace.json");
 export const distDirectory = path.resolve(nonEmpty(process.env.DIST_DIR) ?? "dist");
-/**
- * Hermes install root for the workbench. Resolution order is deliberately explicit:
- *   ZANE_HERMES_HOME ?? HERMES_HOME ?? HERMES_INSTALL_ROOT ?? %USERPROFILE%\.hermes
- *
- * HERMES_HOME alone is unsafe here: a Hermes profile session exports it pointing at
- * <root>/profiles/<name>, so a launcher-started server resolves that profile directory and
- * discovers "default" only — every real profile silently vanishes because the missing
- * `profiles/` directory is swallowed by a silent catch. ZANE_HERMES_HOME belongs to this
- * workbench and is never shadowed by a launcher's profile environment. A configured value
- * that points at a single profile directory is corrected to its install root when the sibling
- * layout is unambiguous, so a mis-set value degrades loudly instead of silently.
- */
-function resolveHermesHome() {
-  const configured = nonEmpty(process.env.ZANE_HERMES_HOME) ?? nonEmpty(process.env.HERMES_HOME) ?? nonEmpty(process.env.HERMES_INSTALL_ROOT);
-  if (!configured) return path.join(os.homedir(), ".hermes");
-  const home = path.resolve(configured);
-  // A Hermes profile session pins HERMES_HOME to <root>/profiles/<name>. Discover siblings from
-  // the shared root when the layout is unambiguous; leave genuine single-profile homes alone.
-  const profileName = path.basename(home), profilesDirectory = path.dirname(home);
-  if (path.basename(profilesDirectory).toLowerCase() === "profiles" && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(profileName)
-    && existsSync(path.join(path.dirname(profilesDirectory), "config.yaml")) && existsSync(path.join(home, "config.yaml"))) {
-    return path.dirname(profilesDirectory);
-  }
-  return home;
-}
-export const hermesHome = resolveHermesHome();
-export const hermesHomeSource = nonEmpty(process.env.ZANE_HERMES_HOME) ? "ZANE_HERMES_HOME"
-  : nonEmpty(process.env.HERMES_HOME) ? "HERMES_HOME"
-    : nonEmpty(process.env.HERMES_INSTALL_ROOT) ? "HERMES_INSTALL_ROOT" : "default";
-/** False when the resolved directory has no `profiles/` subdirectory, i.e. discovery will be partial. */
-export const hermesHomeIsInstallRoot = existsSync(path.join(hermesHome, "profiles"));
 export const configuredComfyuiBaseUrl = nonEmpty(process.env.COMFYUI_BASE_URL)?.replace(/\/+$/, "");
 export const configuredWorkflowTimeoutMinutes = normalizeWorkflowTimeoutMinutes(process.env.ZANE_WORKFLOW_TIMEOUT_MINUTES);
-// Network retries are deliberately bounded: enough time for a local Hermes Gateway
-// reload to finish, without making a genuinely offline service look hung forever.
-export const hermesRetryAttempts = boundedInteger(process.env.HERMES_RETRY_ATTEMPTS, 6, 0, 20);
-export const hermesRetryInitialDelayMs = boundedInteger(process.env.HERMES_RETRY_INITIAL_DELAY_MS, 250, 0, 10_000);
-export const hermesRetryMaxDelayMs = boundedInteger(process.env.HERMES_RETRY_MAX_DELAY_MS, 4_000, 0, 60_000);
 export const ffmpegBinary = nonEmpty(process.env.FFMPEG_BIN) ?? "ffmpeg";
 export const ffprobeBinary = nonEmpty(process.env.FFPROBE_BIN) ?? "ffprobe";
 export const execFileAsync = promisify(execFile);
 export const defaults: SavedSettings = {
-  enabledHermesProfiles: ["default"],
   comfyuiBaseUrl: configuredComfyuiBaseUrl ?? "http://127.0.0.1:8188",
   projectDirectory: nonEmpty(process.env.ZANE_PROJECT_DIR) ? path.resolve(process.env.ZANE_PROJECT_DIR as string) : "",
   workflowTimeoutMinutes: configuredWorkflowTimeoutMinutes,
@@ -134,9 +96,9 @@ export const defaults: SavedSettings = {
 
 
 export const databaseFile = path.join(localDirectory, "zane.db");
-/** 含 ComfyUI 生成步骤的流程运行上限；纯非 ComfyUI 流程由 generalMaxActiveRuns 单独约束。 */
+/** 含 ComfyUI 或 Tela GPU 生成步骤的流程运行上限；纯非 GPU 流程由 generalMaxActiveRuns 单独约束。 */
 export const maxActiveRuns = boundedInteger(process.env.ZANE_MAX_ACTIVE_RUNS, 2, 1, 32);
-/** 不含 ComfyUI 生成步骤的流程运行上限；默认 8，与 maxActiveRuns 同一次 revision 保存。 */
+/** 不含 ComfyUI 或 Tela GPU 生成步骤的流程运行上限；默认 8，与 maxActiveRuns 同一次 revision 保存。 */
 export const generalMaxActiveRuns = boundedInteger(process.env.ZANE_MAX_ACTIVE_GENERAL_RUNS, 8, 1, 32);
 /** 单账户在跑上限（排队+执行+等待审核）；0 表示不限制，只保留全局并发。 */
 export const maxActiveRunsPerUser = boundedInteger(process.env.ZANE_MAX_ACTIVE_RUNS_PER_USER, 0, 0, 32);
@@ -198,6 +160,16 @@ if (allowLanIngressValue !== undefined && allowLanIngressValue !== "true" && all
   throw new Error("ZANE_ALLOW_LAN_INGRESS 只接受 true/false");
 }
 export const allowLanIngress = allowLanIngressValue === "true";
+// 管理/内部面（8799 管理入口，非用户入口）的鉴权模式。
+//   required（默认）：保持原有登录/AI凭证校验，行为不变。
+//   open：管理面不再要求凭证，但只在「管理入口 + 回环来源」同时成立时生效；
+//         用户入口（publicUserOnly）与其鉴权链完全不受影响。
+// 该开关只影响身份解析，不放宽路由白名单、归属校验或发布/执行边界。
+const managementAuthValue = nonEmpty(process.env.ZANE_MANAGEMENT_AUTH);
+if (managementAuthValue !== undefined && managementAuthValue !== "required" && managementAuthValue !== "open") {
+  throw new Error("ZANE_MANAGEMENT_AUTH 只接受 required/open");
+}
+export const managementAuthMode: "required" | "open" = managementAuthValue === "open" ? "open" : "required";
 const loginNumber = (key: string) => nonEmpty(process.env[key]) === undefined ? undefined : Number(process.env[key]);
 const loginWindowSeconds = loginNumber("ZANE_LOGIN_WINDOW_SECONDS");
 if (loginWindowSeconds !== undefined && !Number.isInteger(loginWindowSeconds)) throw new Error("ZANE_LOGIN_WINDOW_SECONDS 必须为整数秒");

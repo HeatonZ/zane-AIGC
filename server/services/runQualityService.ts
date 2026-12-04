@@ -4,29 +4,22 @@ import { HttpError } from "../errors.js";
 import { contentRevision } from "../domain/sceneContent.js";
 import { isMediaWorkflowType } from "../domain/workflowValues.js";
 import type { RunRecord, RunStep, RunStepItemRecord, RunStepRecord, RunSubmitter, SavedSettings } from "../domain/types.js";
-import { workflowTimeoutMs } from "../config.js";
 import { scrubBusinessValue } from "./runDetailService.js";
-import { listHermesProfiles } from "./hermesProfiles.js";
 import {
-  createRunCritique, runAuditQuery, runCritiqueKey, runCritiqueModel, runCritiqueQuery, runCritiqueSeverity,
-  runCritiqueVerdict, runHermesAudit, updateRunCritique,
+  createRunCritique, runAuditQuery, runCritiqueKey, runCritiqueQuery,
+  updateRunCritique,
   type RunAudit, type RunAuditQuery, type RunCritique,
 } from "../domain/runQualityContracts.js";
-import { HermesAuditOutputError, requestHermesAudit, type HermesAuditResult, type HermesAuditTarget } from "../execution/hermesAudit.js";
+import { projectRunQuality, type RunQualityProjection } from "../domain/runQualityProjection.js";
 
 const COLLECTION = "run-critiques";
 /** 输入值内联总预算；超出部分显式标记并按 get_run 读取原始快照。 */
 const INPUT_BYTES_BUDGET = 16 * 1024;
 /** get_run_audit 的内联提示词总预算（每条另受 promptLimit 限制）。 */
 const AUDIT_PROMPT_BYTES_BUDGET = 48 * 1024;
-/** 交给 Hermes 评审的证据包更小：它是付费请求的提示词，不是给人看的完整材料。 */
-const HERMES_AUDIT_PROMPT_BYTES_BUDGET = 24 * 1024;
 const WARNING_INLINE_LIMIT = 5;
 const WARNING_TEXT_LIMIT = 300;
 const MESSAGE_TEXT_LIMIT = 500;
-const DIAGNOSTIC_RAW_LIMIT = 4000;
-
-export type HermesAuditRunner = (options: { target: HermesAuditTarget; packet: unknown; focus?: string; stepId?: string; timeoutMs: number; signal?: AbortSignal }) => Promise<HermesAuditResult>;
 
 interface AuditBudget { promptBytes: number; promptLimit: number; promptBytesBudget: number }
 
@@ -122,9 +115,6 @@ function auditStep(stepId: string, order: number, run: RunRecord, query: RunAudi
   const itemWarnings = items.reduce((count, item) => count + (item.warnings?.length ?? 0), 0);
   const warningCount = warnings.length + itemWarnings;
   const sampled = query.itemSample > 0 ? items.slice(0, query.itemSample) : [];
-  const model = definition && (definition.hermesProfile || definition.hermesProvider || definition.hermesModel)
-    ? runCritiqueModel.parse({ ...(definition.hermesProfile ? { profile: definition.hermesProfile } : {}), ...(definition.hermesProvider ? { provider: definition.hermesProvider } : {}), ...(definition.hermesModel ? { model: definition.hermesModel } : {}) })
-    : undefined;
   const agent = record ? agentEvidence(record, budget) : undefined;
   return {
     stepId,
@@ -144,7 +134,6 @@ function auditStep(stepId: string, order: number, run: RunRecord, query: RunAudi
     reused: Boolean(record?.reusedFromRunId),
     replaced: Boolean(record?.replaced),
     ...(record?.reusedFromRunId ? { reusedFromRunId: record.reusedFromRunId } : {}),
-    ...(model ? { model } : {}),
     ...(items.length ? { itemProgress: countStatuses(items) } : {}),
     ...(sampled.length ? { itemSample: sampled.map(item => ({ index: item.index, status: item.status, ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {}), outputKeys: Object.keys(item.outputs ?? {}), ...(item.error ? { error: true as const } : {}), ...(() => { const evidence = agentEvidence(item, budget); return evidence ? { agent: evidence } : {}; })() })) } : {}),
     ...(items.length > sampled.length ? { itemSampleOmitted: items.length - sampled.length } : {}),
@@ -248,14 +237,14 @@ export function buildRunAudit(run: RunRecord, query: RunAuditQuery, critiques: R
       "步骤与最终输出只给元数据，值用 get_step_result / get_run_outputs 分页读取。",
       "输入值受字节预算约束，valueOmitted 表示该字段未内联，原始快照用 get_run 读取。",
       ...(query.itemSample < (run.steps.reduce((count, step) => Math.max(count, step.items?.length ?? 0), 0)) ? ["for_each 只内联每个步骤的前若干项，其余用 get_step_result 的 itemIndex 读取。"] : []),
-      "原始回复只在 Hermes 输出解析或校验失败时存在；responseAvailable=false 代表没有失败快照，不代表模型没有回复。",
+      "原始回复只在外部模型输出解析或校验失败时存在；responseAvailable=false 代表没有失败快照，不代表模型没有回复。",
     ],
-    nextAction: critiques.length === 0 ? "submit_run_critique" as const : hasResponse ? "inspect_hermes_response" as const : run.outputs.length ? "inspect_outputs" as const : "get_run_critique" as const,
+    nextAction: critiques.length === 0 ? "submit_run_critique" as const : hasResponse ? "inspect_outputs" as const : run.outputs.length ? "inspect_outputs" as const : "get_run_critique" as const,
   };
   return { ...body, revision: contentRevision(body) };
 }
 
-/** 任务质检（仅管理员）：有界证据包 + 结构化质检意见 + 直连 Hermes 的第三方评审。
+/** 任务质检（仅管理员）：有界证据包 + 结构化质检意见。
  *  UI/HTTP/MCP 复用本服务；质检意见保存在服务端 SQLite，不新建旁路业务库。 */
 export class RunQualityService {
   constructor(
@@ -263,7 +252,6 @@ export class RunQualityService {
     readonly loadSettings: () => Promise<SavedSettings>,
     readonly getRun: (project: string, runId: string) => Promise<RunRecord | undefined>,
     private readonly isPreparing: (project: string, runId: string) => boolean = () => false,
-    private readonly runner: HermesAuditRunner = requestHermesAudit,
     private readonly resolveSubmitter?: (userId: string) => RunSubmitter | undefined,
   ) {}
   private authorize(identity: Identity, admin = true) {
@@ -284,6 +272,16 @@ export class RunQualityService {
     return this.access.store.listDocuments<RunCritique>(project, COLLECTION)
       .filter(item => (!runId || item.runId === runId))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  }
+  /** 只读：把一次运行的最新质检意见压成有界 quality 投影。
+   *  调用方必须先完成该 run 的访问校验（管理员或本人）；这里不写库、不生成、不调用模型。 */
+  qualityFor(project: string, run: RunRecord): RunQualityProjection {
+    return projectRunQuality(run, this.critiques(project, run.runId));
+  }
+  /** 只读查询入口：只持有 runId 的调用方（例如管理员运行详情）用这个；运行不存在返回 undefined。 */
+  async latestForRun(project: string, runId: string): Promise<RunQualityProjection | undefined> {
+    const run = await this.getRun(project, runId);
+    return run ? this.qualityFor(project, run) : undefined;
   }
   async audit(identity: Identity, input: unknown) {
     const query = parse(runAuditQuery, input, "INVALID_RUN_QUALITY_REQUEST");
@@ -308,6 +306,7 @@ export class RunQualityService {
     try {
       const critique = this.access.store.putDocumentChecked<RunCritique>(project, COLLECTION, {
         id: data.critiqueId, revision: 0, runId: run.runId,
+        scope: data.scope,
         ...(data.stepId ? { stepId: data.stepId } : {}), ...(data.itemIndex !== undefined ? { itemIndex: data.itemIndex } : {}),
         verdict: data.verdict, ...(data.score !== undefined ? { score: data.score } : {}), summary: data.summary,
         findings, recommendations: data.recommendations, reviewer: data.reviewer, source: data.source,
@@ -352,86 +351,5 @@ export class RunQualityService {
       if ((error as Error).message === "DOCUMENT_CONFLICT") throw new HttpError(409, "质检意见版本冲突；读取原ID和当前revision后再决定", "RUN_CRITIQUE_REVISION_CONFLICT", { critiqueId: data.critiqueId });
       throw error;
     }
-  }
-  /** 直连 Hermes 的第三方质检：唯一可能计费的质检操作，一次请求不自动重试。 */
-  async hermesAudit(identity: Identity, input: unknown, signal?: AbortSignal) {
-    const data = parse(runHermesAudit, input, "INVALID_RUN_QUALITY_REQUEST");
-    const { project, run } = await this.run(identity, data.runId);
-    this.authorize(identity);
-    const existing = this.access.store.getDocument<RunCritique>(project, COLLECTION, data.critiqueId);
-    if (existing) throw new HttpError(409, "该质检意见ID已存在；读取同一ID对账，不重复评审或换ID重投", "RUN_CRITIQUE_ALREADY_EXISTS", { critiqueId: data.critiqueId, status: existing.status });
-    const settings = await this.loadSettings();
-    this.authorize(identity);
-    const profile = data.profile ?? settings.enabledHermesProfiles[0];
-    if (!profile) throw new HttpError(400, "工作台没有启用任何 Hermes Profile；请先在连接设置里启用，或显式指定 profile", "RUN_AUDIT_PROFILE_UNAVAILABLE");
-    if (data.profile && !(await listHermesProfiles()).some(item => item.id === data.profile)) throw new HttpError(404, "本机不存在此 Hermes Profile", "RUN_AUDIT_PROFILE_NOT_FOUND", { profile: data.profile });
-    const known = new Set(run.workflow.steps.map(step => step.id));
-    if (data.stepId && !known.has(data.stepId)) throw new HttpError(404, "没有找到此步骤", "RUN_AUDIT_STEP_NOT_FOUND", { runId: run.runId, stepId: data.stepId });
-    const packet = buildRunAudit(run, { runId: run.runId, stepId: data.stepId, promptLimit: 4000, itemSample: 2 }, this.critiques(project, run.runId).slice(0, 5), { promptBytesBudget: HERMES_AUDIT_PROMPT_BYTES_BUDGET });
-    const target: HermesAuditTarget = { profile, ...(data.provider ? { provider: data.provider } : {}), ...(data.model ? { model: data.model } : {}) };
-    const started = Date.now();
-    let result: HermesAuditResult;
-    try {
-      result = await this.runner({ target, packet, ...(data.focus ? { focus: data.focus } : {}), ...(data.stepId ? { stepId: data.stepId } : {}), timeoutMs: workflowTimeoutMs(settings.workflowTimeoutMinutes), signal });
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      if (error instanceof HermesAuditOutputError) throw new HttpError(502, "Hermes 质检回复不符合质检输出契约：" + error.message, "RUN_AUDIT_INVALID_OUTPUT", { critiqueId: data.critiqueId, profile, rawReply: error.raw.slice(0, DIAGNOSTIC_RAW_LIMIT), rawReplyTruncated: error.raw.length > DIAGNOSTIC_RAW_LIMIT });
-      if (error instanceof Error && error.name === "AbortError") throw new HttpError(504, "Hermes 质检超时；用同一 critiqueId 读取质检记录对账后再决定是否重跑（会再次计费）", "RUN_AUDIT_TIMEOUT", { critiqueId: data.critiqueId, profile });
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("质检证据包过大")) throw new HttpError(400, message, "INVALID_RUN_QUALITY_REQUEST", { critiqueId: data.critiqueId });
-      throw new HttpError(502, "Hermes 质检调用失败：" + message, "RUN_AUDIT_HERMES_FAILED", { critiqueId: data.critiqueId, profile });
-    }
-    const verdict = runCritiqueVerdict.safeParse(result.value.verdict);
-    const score = typeof result.value.score === "number" ? result.value.score : typeof result.value.score === "string" && /^\d+$/.test(result.value.score.trim()) ? Number(result.value.score.trim()) : undefined;
-    const summary = typeof result.value.summary === "string" ? result.value.summary.trim() : "";
-    const rawFindings = Array.isArray(result.value.findings) ? result.value.findings : undefined;
-    const rawRecommendations = Array.isArray(result.value.recommendations) ? result.value.recommendations : undefined;
-    const invalid = (reason: string) => new HttpError(502, "Hermes 质检回复不符合质检输出契约：" + reason, "RUN_AUDIT_INVALID_OUTPUT", { critiqueId: data.critiqueId, profile, rawReply: result.raw.slice(0, DIAGNOSTIC_RAW_LIMIT), rawReplyTruncated: result.raw.length > DIAGNOSTIC_RAW_LIMIT, allowedStepIds: [...known] });
-    if (!verdict.success) throw invalid("verdict 必须是 pass、warn 或 fail");
-    if (score !== undefined && (!Number.isSafeInteger(score) || score < 0 || score > 100)) throw invalid("score 必须是 0–100 的整数");
-    if (!summary) throw invalid("summary 不能为空");
-    if (summary.length > 4000) throw invalid("summary 超过 4000 字");
-    if (!rawFindings) throw invalid("findings 必须是数组");
-    if (rawFindings.length > 50) throw invalid("findings 超过 50 条");
-    if (!rawRecommendations) throw invalid("recommendations 必须是数组");
-    if (rawRecommendations.length > 20) throw invalid("recommendations 超过 20 条");
-    const findings: RunCritique["findings"] = [];
-    for (const [index, entry] of rawFindings.entries()) {
-      const item = entry && typeof entry === "object" && !Array.isArray(entry) ? entry as Record<string, unknown> : undefined;
-      if (!item) throw invalid(`findings[${index}] 不是对象`);
-      const severity = runCritiqueSeverity.safeParse(item.severity);
-      const message = typeof item.message === "string" ? item.message.trim() : "";
-      if (!severity.success) throw invalid(`findings[${index}].severity 必须是 info、minor、major 或 critical`);
-      if (!message) throw invalid(`findings[${index}].message 不能为空`);
-      const stepId = typeof item.stepId === "string" && item.stepId.trim() ? item.stepId.trim() : undefined;
-      if (stepId && !known.has(stepId)) throw invalid(`findings[${index}].stepId 引用了不存在的步骤：${stepId}`);
-      const itemIndex = Number.isSafeInteger(item.itemIndex) && Number(item.itemIndex) >= 0 ? Number(item.itemIndex) : undefined;
-      findings.push({
-        id: "f" + (index + 1), severity: severity.data, message: message.slice(0, 2000),
-        ...(typeof item.category === "string" && item.category.trim() ? { category: item.category.trim().slice(0, 60) } : {}),
-        ...(typeof item.evidence === "string" && item.evidence.trim() ? { evidence: item.evidence.trim().slice(0, 2000) } : {}),
-        ...(stepId ? { stepId } : {}), ...(itemIndex !== undefined ? { itemIndex } : {}),
-      });
-    }
-    const recommendations: string[] = [];
-    for (const [index, entry] of rawRecommendations.entries()) {
-      if (typeof entry !== "string" || !entry.trim()) throw invalid(`recommendations[${index}] 必须是非空字符串`);
-      recommendations.push(entry.trim().slice(0, 1000));
-    }
-    const now = new Date().toISOString();
-    const actor = this.authorize(identity);
-    let critique: RunCritique;
-    try {
-      critique = this.access.store.putDocumentChecked<RunCritique>(project, COLLECTION, {
-        id: data.critiqueId, revision: 0, runId: run.runId, ...(data.stepId ? { stepId: data.stepId } : {}),
-        verdict: verdict.data, ...(score !== undefined ? { score } : {}), summary: summary.slice(0, 4000), findings, recommendations,
-        reviewer: "Hermes 质检（" + profile + (data.model ? " / " + data.model : "") + "）", source: "hermes", model: target,
-        status: "open", handledBy: actor.id, createdAt: now, updatedAt: now,
-      }, 0, () => { this.authorize(identity); });
-    } catch (error) {
-      if ((error as Error).message === "DOCUMENT_CONFLICT") throw new HttpError(409, "该质检意见ID已存在；读取同一ID对账，不重复评审或换ID重投", "RUN_CRITIQUE_ALREADY_EXISTS", { critiqueId: data.critiqueId });
-      throw error;
-    }
-    return { critique, target, acceptedFields: Object.keys(result.value), repaired: result.repaired, promptBytes: result.promptBytes, durationMs: Date.now() - started, nextAction: "get_run_critique" as const };
   }
 }

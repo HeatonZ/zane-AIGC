@@ -15,7 +15,7 @@ const available = [ffmpegBinary, ffprobeBinary].every((binary) => spawnSync(bina
 function context(directory: string, clips: JsonValue[], shots: JsonValue[]): StepExecutionContext {
   const runId = randomUUID();
   const inputValues = { clips, shots };
-  return { runId, inputValues, runInputValues: inputValues, stepValues: new Map(), types: new Map(), artifacts: runArtifactPaths(directory, runId), settings: { projectDirectory: directory, comfyuiBaseUrl: "", enabledHermesProfiles: [], workflowTimeoutMinutes: 1 }, inputFields: [], signal: new AbortController().signal, step: { id: "assemble", name: "顺序拼接", kind: "comfyui", inputs: [{ key: "clips", sourceRef: "input.clips" }, { key: "shots", sourceRef: "input.shots" }], comfyui: { adapter: "video_concat", workflowFile: "builtin:video_concat", bindings: [] } } };
+  return { runId, inputValues, runInputValues: inputValues, stepValues: new Map(), types: new Map(), artifacts: runArtifactPaths(directory, runId), settings: { projectDirectory: directory, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }, inputFields: [], signal: new AbortController().signal, step: { id: "assemble", name: "顺序拼接", kind: "comfyui", inputs: [{ key: "clips", sourceRef: "input.clips" }, { key: "shots", sourceRef: "input.shots" }], comfyui: { adapter: "video_concat", workflowFile: "builtin:video_concat", bindings: [] } } };
 }
 
 test("normalizes frame rate and audio without introducing background music or TTS", () => {

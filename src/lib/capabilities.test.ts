@@ -4,8 +4,9 @@ import { applyCapabilityToStep, capabilityForStep, capabilityConfigErrors, readC
 import { builtinCapabilities } from "../../server/capabilities/definitions.js";
 import type { CapabilityDefinition } from "./capabilities";
 import type { WorkflowStepDefinition } from "../types";
-const step: WorkflowStepDefinition = { id: "s", name: "步骤", kind: "hermes", inputs: [{ key: "text", label: "文本", sourceRef: "input.text" }], outputs: [{ key: "text", label: "文本", type: "text" }], promptTemplate: "old" };
+const step: WorkflowStepDefinition = { id: "s", name: "步骤", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "text", label: "文本", sourceRef: "input.text" }], outputs: [{ key: "text", label: "文本", type: "text" }], promptTemplate: "old" };
 const custom: CapabilityDefinition = { id: "custom.demo", version: "2", label: "新能力", description: "无需核心 UI 改动", category: "数据", legacy: { kind: "capability" }, inputs: [{ key: "text", label: "文本", type: "text" }], outputs: [{ key: "result", label: "结果", type: "json" }], config: [{ key: "count", label: "数量", type: "number", defaultValue: 3 }], editor: { inputs: "ports", outputs: "ports" }, result: { renderer: "json" } };
+const mapped: CapabilityDefinition = { ...custom, legacy: { kind: "comfyui", adapter: "demo" }, config: [{ key: "planRef", path: "comfyui.h3LongVideo.planRef", label: "计划", type: "reference", required: true }] };
 test("声明驱动新能力的输入输出、默认配置与版本，不修改原步骤", () => {
   const next = applyCapabilityToStep(step, custom);
   assert.equal(next.kind, "capability"); assert.equal(next.capabilityVersion, "2"); assert.equal(next.capabilityConfig?.count, 3);
@@ -13,11 +14,10 @@ test("声明驱动新能力的输入输出、默认配置与版本，不修改�
   assert.equal(capabilityForStep(next, [custom])?.id, custom.id);
 });
 test("旧能力映射与嵌套配置修改保留其他字段", () => {
-  const h3 = builtinCapabilities.find((item) => item.id === "comfyui.h3_long_video")!;
-  const old: WorkflowStepDefinition = { ...step, kind: "comfyui", comfyui: { adapter: "h3_long_video", workflowFile: "h3.json", bindings: [], h3LongVideo: { planRef: "input.plan", promptRowsRef: "input.prompts", referenceImagesRef: "input.images" } } };
-  assert.equal(capabilityForStep(old, builtinCapabilities)?.id, h3.id);
-  const next = writeCapabilityConfig(old, h3.config[0], "input.new_plan");
-  assert.equal(readCapabilityConfig(next, h3.config[0]), "input.new_plan"); assert.equal(next.comfyui?.h3LongVideo?.promptRowsRef, "input.prompts");
+  const old: WorkflowStepDefinition = { ...step, kind: "comfyui", capabilityId: undefined, capabilityVersion: undefined, comfyui: { adapter: "demo", workflowFile: "demo.json", bindings: [], h3LongVideo: { planRef: "input.plan", promptRowsRef: "input.prompts", referenceImagesRef: "input.images" } } };
+  assert.equal(capabilityForStep(old, [mapped])?.id, mapped.id);
+  const next = writeCapabilityConfig(old, mapped.config[0], "input.new_plan");
+  assert.equal(readCapabilityConfig(next, mapped.config[0]), "input.new_plan"); assert.equal(next.comfyui?.h3LongVideo?.promptRowsRef, "input.prompts");
   assert.equal(old.comfyui?.h3LongVideo?.planRef, "input.plan");
   assert.ok(capabilityConfigErrors({ capabilityConfig: { count: "bad" } }, custom).length);
 });

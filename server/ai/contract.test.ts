@@ -10,12 +10,22 @@ import type { CapabilityRuntime } from "../capabilities/package.js";
 import { aiOperations } from "./operations.js";
 import { AI_GUIDE_SECTIONS, AI_OPERATOR_GUIDE, AI_OPERATOR_GUIDE_INDEX, aiGuideSection, aiGuideText } from "./guide.js";
 import { AI_OPERATOR_CHANGELOG } from "./guideChangelog.js";
-import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueFeatures, catalogueOperations } from "./discovery.js";
+import { CATALOGUE_SUMMARY_OMISSION, catalogueDetailQuery, catalogueFeatures, catalogueOperations, navigateIntent, navigationQuery } from "./discovery.js";
+import { MCP_IMAGE_TOOL_NAMES } from "../mcp/server.js";
 import { directLlmAnthropicVersion } from "../domain/directLlm.js";
+import { validateWorkflowShape } from "../domain/workflowValidation.js";
 import { aiHarness } from "../testing/aiSupport.js";
 import { publicRequestAllowed } from "../security/publicEntry.js";
 
-const runtime: CapabilityRuntime = { async hermes() { throw new Error("只读契约测试不调用 Hermes"); }, async comfyui() { throw new Error("只读契约测试不调用 ComfyUI"); }, async condition() { return { result: true }; } };
+const runtime: CapabilityRuntime = { async llm() { throw new Error("只读契约测试不调用大模型"); }, async comfyui() { throw new Error("只读契约测试不调用 ComfyUI"); }, async condition() { return { result: true }; } };
+
+test("Hermes 已从 AI 操作、OpenAPI 和活动手册中移除", () => {
+  assert.equal(aiOperations.some((operation) => /hermes/i.test(operation.name + operation.path + operation.description)), false);
+  const api = createAiOpenApi() as Record<string, any>;
+  assert.equal(Object.keys(api.paths).some((path) => /hermes/i.test(path)), false);
+  assert.equal(AI_OPERATOR_GUIDE.includes("Hermes"), false);
+  assert.equal(AI_FOUNDATION_FEATURES.some((feature) => /hermes/i.test(feature.id + feature.description)), false);
+});
 
 test("AI机器契约：每个MCP工具对应OpenAPI，JSON递归引用全部可解析", () => {
   const api = createAiOpenApi(); const names = new Set<string>();
@@ -81,7 +91,6 @@ test("能力散文只引用已注册能力：描述里出现的能力 ID 必须�
   const documents = [
     ...aiOperations.map((operation) => ({ name: "operation:" + operation.name, text: operation.description })),
     { name: "guide", text: AI_OPERATOR_GUIDE },
-    { name: "guide-changelog", text: AI_OPERATOR_CHANGELOG },
     { name: "foundation", text: AI_FOUNDATION_GUIDE },
   ];
   const unknown = new Map<string, string[]>();
@@ -92,6 +101,10 @@ test("能力散文只引用已注册能力：描述里出现的能力 ID 必须�
     }
   }
   assert.deepEqual([...unknown.entries()].map(([id, where]) => `${id} (${[...new Set(where)].join(", ")})`), [], "散文引用了未注册的能力 ID");
+  // 历史小节可以保留当时的 Hermes 能力名，但不得把错误全局替换留下的伪能力或伪字段带进来。
+  for (const stale of ["core.model", "modelProfile", "modelProvider", "modelModel", "list_model_profiles", "list_model_models"]) {
+    assert.equal(AI_OPERATOR_CHANGELOG.includes(stale), false, "历史 changelog 残留伪能力/伪字段：" + stale);
+  }
 });
 
 test("AI手册体积预算：伞式目录与会话级拆分不随版本小节无限膨胀", () => {
@@ -123,7 +136,12 @@ test("AI手册体积预算：伞式目录与会话级拆分不随版本小节无
   // x-credits 契约，这里只增长功能登记本身；后续新增功能仍应先拆分而不是继续抬高上限。
   // 1.7.7 新增通知 Webhook（3 个工具 + 1 条功能矩阵）：投递语义在 §10.4 与 x-notification-webhook，
   // 1.7.8 只在积分/卡密功能矩阵里补一句「卡即身份」，这里只增长功能登记，按实际增量放宽。
-  assert.ok(foundationBytes <= 64_000, `基础能力文档 ${foundationBytes} 字节超过 64000 预算：把长文留在 operations.ts/CHANGELOG，不要复制进功能矩阵`);
+  // 1.7.17 新增 MCP 服务域（6 个工具 + 1 条功能矩阵）：连接与发现语义、令牌口径、异步防重都在 §1.7 与
+  // x-mcp-connections，功能矩阵只留登记与一句调用前事实；按实际增量放宽 1.5KB。
+  // 1.7.20 目标导航：功能矩阵只加一条 navigate_workbench 登记与一句「只读、不改变权限」。
+  // 调高前实测：并行工作树的既有内容已到 65521 字节（不含本项说明），65500 上限在本项之前就已越界；
+  // 这里按「现有体积 + 本项实际增量」设到 66000，后续新增仍应先下沉说明，不要继续抬上限。
+  assert.ok(foundationBytes <= 66_000, `基础能力文档 ${foundationBytes} 字节超过 66000 预算：把长文留在 operations.ts/CHANGELOG，不要复制进功能矩阵`);
   // 变更记录是滚动窗口：预算超限时从末尾整条删除最早的记录，因此断言只能依赖
   // 「结构仍然成立」（倒序、有最新条目、能按需读取），不能钉死某个历史版本号。
   assert.ok(changelogBytes <= 88_000, `变更记录 ${changelogBytes} 字节超过 88000 预算：追加新条目时从末尾整条删除最早的记录，不要压缩合并`);
@@ -159,7 +177,11 @@ test("AI工具说明预算：说明只写调用前事实，字段语义与长文
   // 1.7.10 新增 get_own_package_run_inputs（约 0.4KB，服务运行原始输入）：分页/省略语义与
   // get_own_run_inputs 相同，说明只写「字段取固定快照、值可带进新提交」，其余指向既有工具，
   // 因此按实际增量放宽 0.5KB。
-  assert.ok(total <= 44_500, `工具说明合计 ${total} 字节超过 44500 预算：字段语义在 schema 里，长文在手册分节`);
+  // 1.7.18 新增 land_run_media（约 0.2KB，单张媒体落盘）：路径限制与幂等语义在 x-local-export
+  // 和手册分节，说明只保留调用前事实，因此按实际增量放宽 0.5KB。
+  // 1.7.20 新增 navigate_workbench（约 0.1KB 说明）。调高前实测既有合计 44984 字节，只剩 16 字节余量，
+  // 已容不下任何新工具；按「现有合计 + 实际增量」设到 45500，说明本身仍只写调用前事实。
+  assert.ok(total <= 45_500, `工具说明合计 ${total} 字节超过 45500 预算：字段语义在 schema 里，长文在手册分节`);
   const longest = aiOperations.map(operation => ({ name: operation.name, bytes: bytes(operation.description) })).reduce((a, b) => a.bytes >= b.bytes ? a : b);
   assert.ok(longest.bytes <= 900, `工具说明 ${longest.name} 为 ${longest.bytes} 字节超过 900 预算：把它拆到手册分节并在说明里引用节号`);
   // 瘦身不得删掉「调用前就得知道」的事实：写操作必须仍然说明先保存哪个 ID。
@@ -201,21 +223,25 @@ test("AI手册伞式目录契约：目录列出全部节、正文按节可读且
   assert.ok(aiGuideText("full")!.startsWith(AI_OPERATOR_CHANGELOG));
   assert.ok(aiGuideText("full")!.includes(AI_OPERATOR_GUIDE));
   assert.equal(aiGuideText("changelog"), AI_OPERATOR_CHANGELOG);
-  // "12" 已是被占用的真实节号（积分与卡密），未知值改用真正不存在的节号。
-  for (const missing of ["", "0", "1.7", "12.1", "bogus", "handbook "]) assert.equal(aiGuideText(missing), undefined, "未知 detail 必须返回 undefined：" + missing);
+  // "12" 已是被占用的真实节号（积分与卡密），未知值改用真正不存在的节号；
+  // 1.7.17 新增的 MCP 小节占用了 1.7，因此改用 1.99。
+  for (const missing of ["", "0", "1.99", "12.1", "bogus", "handbook "]) assert.equal(aiGuideText(missing), undefined, "未知 detail 必须返回 undefined：" + missing);
   // 目录必须能把最关键的恢复规则指出来，否则「只读目录」的 AI 会漏掉它。
   assert.match(AI_OPERATOR_GUIDE_INDEX, /响应丢失/);
   assert.match(AI_OPERATOR_GUIDE_INDEX, /zane:\/\/guide\/9/);
 });
 
-test("AI契约接受 Hermes 单项反馈和退回意见，拒绝空文本和伪造快照", () => {
+test("AI契约拒绝已删除的反馈字段并保留通用重做", () => {
   const preview = aiOperations.find(operation => operation.name === "preview_rerun")!.schema;
   const sourceRunId = "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b";
-  assert.equal(preview.safeParse({ sourceRunId, changes: { feedback: [{ stepId: "writer", itemIndex: 1, message: "加强冲突" }] } }).success, true);
-  assert.equal(preview.safeParse({ sourceRunId, changes: { feedback: [{ stepId: "writer", message: " " }] } }).success, false);
-  assert.equal(preview.safeParse({ sourceRunId, changes: { feedback: [{ stepId: "writer", message: "意见", originalOutputs: {} }] } }).success, false);
+  assert.equal(preview.safeParse({ sourceRunId, changes: { rerunSteps: [{ stepId: "writer" }] } }).success, true);
+  assert.equal(preview.safeParse({ sourceRunId, changes: { feedback: [{ stepId: "writer", message: "加强冲突" }] } }).success, false);
   const review = aiOperations.find(operation => operation.name === "review_run")!.schema;
-  assert.equal(review.safeParse({ runId: sourceRunId, reviewId: "review", action: "redo", feedback: "缩短开头" }).success, true);
+  assert.equal(review.safeParse({ runId: sourceRunId, reviewId: "review", action: "redo" }).success, true);
+  assert.equal(review.safeParse({ runId: sourceRunId, reviewId: "review", action: "redo", feedback: "缩短开头" }).success, false);
+  for (const deletedTool of ["list_model_profiles", "list_model_models", "request_step_agent_feedback", "audit_run_with_model"]) {
+    assert.equal(aiOperations.some(operation => operation.name === deletedTool), false, deletedTool);
+  }
 });
 
 
@@ -274,7 +300,7 @@ test("AI手册HTTP入口：默认只回伞式目录，节号取正文，未知de
   assert.ok(full.includes(index) && full.includes(section), "full 必须同时含目录与全部正文");
   const changelog = await (await fetch(h.base + "/api/v1/ai/guide?detail=changelog")).text();
   assert.ok(changelog.startsWith("# 版本变更记录"));
-  for (const bad of ["99", "1.7", "", "bogus"]) assert.equal((await fetch(h.base + "/api/v1/ai/guide?detail=" + bad)).status, 400, "未知 detail 必须 400：" + bad);
+  for (const bad of ["99", "1.99", "", "bogus"]) assert.equal((await fetch(h.base + "/api/v1/ai/guide?detail=" + bad)).status, 400, "未知 detail 必须 400：" + bad);
 });
 
 test("AI发现接口：detail分级经HTTP契约暴露，默认与full都可用", async t => {
@@ -290,6 +316,49 @@ test("AI发现接口：detail分级经HTTP契约暴露，默认与full都可用"
   assert.equal((await fetch(h.base + "/api/v1/ai?detail=bogus")).status, 400);
 });
 
+test("目标导航：常见意图映射真实工具、写操作显式标注、用户模式不越权", () => {
+  // 导航是只读发现：它只从同一个操作目录挑出下一步，不另造工具名，也不改写 effect/access。
+  const routes: Array<[string, string]> = [
+    ["发现能力", "discover_capabilities"],
+    ["找一个已发布的场景", "find_scene"],
+    ["准备提交这次运行", "prepare_submission"],
+    ["查询运行状态", "query_run"],
+    ["读取媒体文件", "read_media"],
+    ["质检这批结果", "quality_check"],
+    ["交付结果并落盘", "deliver_output"],
+  ];
+  const operations = new Map(aiOperations.map(operation => [operation.name, operation]));
+  for (const [text, intent] of routes) {
+    const navigation = navigateIntent(text, aiOperations);
+    assert.equal(navigation.intent, intent, text);
+    assert.ok(navigation.tools.length > 0 && navigation.tools.length <= 8, text + " 的推荐必须有界且非空");
+    for (const tool of navigation.tools) {
+      if (tool.transport === "mcp") { assert.ok(MCP_IMAGE_TOOL_NAMES.includes(tool.name as typeof MCP_IMAGE_TOOL_NAMES[number]), "MCP 专属推荐必须是真实注册的图片工具：" + tool.name); continue; }
+      const operation = operations.get(tool.name);
+      assert.ok(operation, "导航推荐了不存在的工具：" + tool.name);
+      assert.equal(tool.effect, operation.effect, tool.name + " 的副作用必须与操作目录一致");
+      assert.equal(tool.access, operation.access ?? "admin", tool.name + " 的权限必须与操作目录一致");
+    }
+  }
+  // 写/执行工具不能被描述成只读：这里直接钉住两个最容易误判的下一步。
+  assert.equal(navigateIntent("准备提交运行", aiOperations).tools.find(tool => tool.name === "submit_scene")!.effect, "execute");
+  assert.equal(navigateIntent("交付结果", aiOperations).tools.find(tool => tool.name === "land_run_media")!.effect, "write");
+  // 未知目标返回可预测的空结果与下一步，不猜工具名、不抛错。
+  const unknown = navigateIntent("随便聊聊天气", aiOperations);
+  assert.equal(unknown.intent, "unknown");
+  assert.deepEqual(unknown.tools, []);
+  assert.match(unknown.nextAction, /get_workbench\?detail=full/);
+  // 用户模式先过滤管理员操作：推荐里不出现管理员专属工具，也不出现管理员专属的 MCP 图片工具。
+  for (const [text] of routes) assert.ok(navigateIntent(text, aiOperations, "user").tools.every(tool => tool.access === "authenticated"), text + " 的用户导航泄露了管理员工具");
+  assert.ok(!navigateIntent("质检结果", aiOperations, "user").tools.some(tool => tool.name === "get_run_audit"));
+  assert.ok(!navigateIntent("读取媒体", aiOperations, "user").tools.some(tool => tool.transport === "mcp" && tool.access === "admin"));
+  // 输入有界：超长/空白/伪造字段都拒绝，导航参数不能夹带身份或目标覆盖。
+  assert.equal(navigationQuery.safeParse({ intent: "x".repeat(161) }).success, false);
+  assert.equal(navigationQuery.safeParse({ intent: "   " }).success, false);
+  assert.equal(navigationQuery.safeParse({ intent: "查询运行", userId: "forged" }).success, false);
+  assert.equal(navigationQuery.safeParse({ intent: "查询运行" }).success, true);
+});
+
 test("AI基础能力覆盖门禁：每个功能的工具存在，每个工具都有功能归属", () => {
   const operations = new Set(aiOperations.map(operation => operation.name)); const covered = new Set<string>(); const ids = new Set<string>();
   for (const feature of AI_FOUNDATION_FEATURES) {
@@ -298,6 +367,9 @@ test("AI基础能力覆盖门禁：每个功能的工具存在，每个工具都
   }
   for (const operation of aiOperations) assert.ok(covered.has(operation.name), "新工具必须同步登记AI功能矩阵：" + operation.name);
   for (const name of ["create_scene", "get_scene_draft", "update_scene_draft", "validate_scene_draft", "publish_scene", "restore_scene_draft", "delete_scene", "list_option_presets", "save_option_preset", "delete_option_preset", "get_run_outputs", "get_step_result"]) assert.ok(operations.has(name));
+  const deletion = ((createAiOpenApi().components?.schemas as Record<string, any>).SceneDeletion);
+  assert.deepEqual(deletion.required, ["sceneId", "deleted", "deletedVersionIds", "preservedRuns", "preservedAssets", "workspaceRevision", "nextAction"]);
+  assert.equal(deletion.properties.deleted.const, true); assert.equal(deletion.properties.preservedRuns.const, true); assert.equal(deletion.properties.preservedAssets.const, true); assert.equal(deletion.properties.nextAction.const, "list_scenes");
 });
 
 test("AI基础能力文档由功能矩阵生成，不允许手册与实际工具漂移", async () => {
@@ -411,18 +483,27 @@ test("系统反馈机器契约与普通审核边界：唯一原子工具、默�
 
 test("AI机器契约：通用开始条件进入步骤schema，拒绝无效规则并保留旧条件兼容", () => {
   const operation = aiOperations.find(item => item.name === "update_scene_draft")!;
-  const base = { sceneId: "scene", revision: "a".repeat(64), workflow: { inputs: [], outputs: [], steps: [{ id: "step", name: "step", kind: "hermes", startCondition: { match: "all", rules: [{ id: "r1", leftRef: "input.reference", operator: "is_not_empty", valueSource: "literal", rightValue: "", rightRef: "" }] } }] } };
+  const validStep = { id: "step", name: "step", kind: "capability", capabilityId: "core.llm" };
+  const base = { sceneId: "scene", revision: "a".repeat(64), workflow: { inputs: [], outputs: [], steps: [{ ...validStep, startCondition: { match: "all", rules: [{ id: "r1", leftRef: "input.reference", operator: "is_not_empty", valueSource: "literal", rightValue: "", rightRef: "" }] } }] } };
   assert.equal(operation.schema.safeParse(base).success, true);
   const referenced = { match: "any", rules: [{ id: "r1", leftRef: "input.flag", operator: "equals", valueSource: "reference", rightRef: "step.other.outputs.value", rightValue: "" }] };
-  assert.equal(operation.schema.safeParse({ ...base, workflow: { inputs: [], outputs: [], steps: [{ id: "step", name: "step", kind: "hermes", startCondition: referenced }] } }).success, true);
+  assert.equal(operation.schema.safeParse({ ...base, workflow: { inputs: [], outputs: [], steps: [{ ...validStep, startCondition: referenced }] } }).success, true);
   for (const startCondition of [
     { match: "all" },
     { match: "all", rules: [{ leftRef: "input.reference" }] },
     { match: "sometimes", rules: [{ id: "r1", leftRef: "input.reference", operator: "is_not_empty", valueSource: "literal", rightValue: "", rightRef: "" }] },
     { match: "all", rules: [{ id: "r1", leftRef: "input.reference", operator: "is_not_empty", valueSource: "maybe", rightValue: "", rightRef: "" }] },
-  ]) assert.equal(operation.schema.safeParse({ ...base, workflow: { inputs: [], outputs: [], steps: [{ id: "step", name: "step", kind: "hermes", startCondition }] } }).success, false, JSON.stringify(startCondition));
+  ]) assert.equal(operation.schema.safeParse({ ...base, workflow: { inputs: [], outputs: [], steps: [{ ...validStep, startCondition }] } }).success, false, JSON.stringify(startCondition));
   const legacy = { id: "cond", name: "判断", kind: "control", control: { type: "condition", match: "all", rules: [{ id: "r1", leftRef: "input.flag", operator: "is_not_empty", valueSource: "literal", rightValue: "", rightRef: "" }] }, outputs: [{ key: "result", type: "boolean" }] };
   assert.equal(operation.schema.safeParse({ ...base, workflow: { inputs: [], outputs: [], steps: [legacy] } }).success, true);
+  for (const removedStep of [
+    { ...validStep, kind: "hermes", capabilityId: "core.hermes" },
+    { ...validStep, kind: "model", capabilityId: "core.model" },
+  ]) {
+    const workflow = { inputs: [], outputs: [], steps: [removedStep] };
+    assert.equal(operation.schema.safeParse({ ...base, workflow }).success, true, "结构层只校验形状");
+    assert.throws(() => validateWorkflowShape(workflow), /旧模型步骤已移除/);
+  }
   assert.ok(JSON.stringify(createAiOpenApi()).includes("startCondition"), "OpenAPI 必须包含开始条件");
   // 开始条件的行为契约写在手册正文与 schema 里；changelog 是滚动窗口，不保证该历史条目仍在。
   assert.match(AI_OPERATOR_GUIDE, /startCondition/);
@@ -430,7 +511,7 @@ test("AI机器契约：通用开始条件进入步骤schema，拒绝无效规则
 
 test("AI草稿媒体引用类型字段显式可操作，拒绝未声明类型与伪造配置", () => {
   const operation = aiOperations.find(item => item.name === "update_scene_draft")!;
-  const base = { sceneId: "scene", revision: "a".repeat(64), workflow: { inputs: [], outputs: [], steps: [{ id: "step", name: "step", kind: "hermes", inputs: [{ key: "refs", sourceRef: "iteration.item.references.images", referenceType: "image_list" }] }] } };
+  const base = { sceneId: "scene", revision: "a".repeat(64), workflow: { inputs: [], outputs: [], steps: [{ id: "step", name: "step", kind: "capability", capabilityId: "core.llm", inputs: [{ key: "refs", sourceRef: "iteration.item.references.images", referenceType: "image_list" }] }] } };
   assert.equal(operation.schema.safeParse(base).success, true);
   for (const referenceType of ["image", "json", "unknown"]) {
     const invalid = structuredClone(base); invalid.workflow.steps[0].inputs[0].referenceType = referenceType;
@@ -566,13 +647,15 @@ test("直连模型提供商机器契约：密钥明文入库但永不回显、�
   for (const fact of ["apiKey", "明文", "本机 SQLite", "环境变量", "direct", "chat/completions", "回显", "本机"]) {
     assert.ok(feature.description.includes(fact), "功能说明缺少边界事实：" + fact);
   }
-  assert.match(AI_OPERATOR_GUIDE, /### 直连模型提供商（core\.llm\.direct，1\.5\.40）/);
+  assert.match(AI_OPERATOR_GUIDE, /### 直连模型提供商（core\.llm，1\.5\.40；x-direct-llm v3）/);
 
   const api = createAiOpenApi();
   const directLlm = api["x-direct-llm"];
-  assert.equal(directLlm.version, "2");
+  assert.equal(directLlm.version, "3");
   assert.equal(directLlm.capabilityId, "core.llm");
-  assert.equal(directLlm.mode.default, false, "direct 默认 false 是向后兼容的关键事实");
+  assert.equal(directLlm.mode.default, "always-direct");
+  assert.equal(directLlm.mode.type, "always-direct");
+  assert.match(directLlm.mode.disabled, /no direct switch|not applicable/i);
   const fields = directLlm.providers.fields;
   assert.equal(fields.apiKeyEnv.format, "^[A-Z][A-Z0-9_]{0,127}$");
   assert.equal(fields.apiKeyEnv.precedence, "apiKey (plaintext, saved) wins; otherwise apiKeyEnv is read from process.env at request time");
@@ -659,7 +742,7 @@ test("直连模型提供商机器契约：密钥明文入库但永不回显、�
 test("core.llm 技能文本引用进入机器契约：能力目录、手册与功能矩阵同源", async () => {
   // 能力目录是唯一权威声明：skillRef 必须是可选的 reference 字段，且说明里写清来源与边界。
   const registry = await loadCapabilityPackages({
-    async hermes() { return {}; }, async condition() { return {}; }, async comfyui() { return {}; },
+    async llm() { return {}; }, async condition() { return {}; }, async comfyui() { return {}; },
   });
   const definition = registry.definitions().find(item => item.id === "core.llm")!;
   const skill = definition.config.find(field => field.key === "skillRef");

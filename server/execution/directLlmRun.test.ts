@@ -3,9 +3,9 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { loadCapabilityPackages } from "../capabilities/loadPackages.js";
-import { runHermesStep } from "./hermesStep.js";
+import { runLlmStep } from "./llmStep.js";
 import { DirectLlmService } from "../services/directLlmService.js";
-import { harness, id, workflow } from "../testing/testSupport.js";
+import { harness, id } from "../testing/testSupport.js";
 import type { RunWorkflowDefinition } from "../domain/types.js";
 
 const plaintextKey = "sk-live-RUN-PLAINTEXT-SENTINEL-1a2b3c4d5e6f";
@@ -15,7 +15,7 @@ const plaintextKey = "sk-live-RUN-PLAINTEXT-SENTINEL-1a2b3c4d5e6f";
 test("运行级闭环：core.llm 的 direct 步骤从提供商注册表取协议/地址/模型，直连该提供商端点", async t => {
   let direct: DirectLlmService;
   const executors = await loadCapabilityPackages({
-    hermes: (context, options) => runHermesStep(context.step, context.inputValues, context.stepValues, context.types, context.settings, context.signal, context.feedback, context.captureAgentPrompt, context.captureAgentResponse, options),
+    llm: (context, options) => runLlmStep(context.step, context.inputValues, context.stepValues, context.types, context.settings, context.signal, context.captureAgentPrompt, context.captureAgentResponse, options),
     async condition() { return { result: true }; },
     async comfyui() { throw new Error("本测试不调用 ComfyUI"); },
     directLlm: selection => direct.target(selection.providerId, selection.model),
@@ -67,7 +67,7 @@ test("运行级闭环：core.llm 的 direct 步骤从提供商注册表取协议
     const completed = await h.service.wait(h.settings.projectDirectory, runId);
     assert.equal(completed.status, "completed", JSON.stringify(completed.steps.map(step => [step.stepId, step.status, step.message])));
     assert.equal(requests.length, 1);
-    assert.equal(requests[0]!.url, "https://api.anthropic.com/v1/messages", "必须打到该提供商的协议端点，而不是 Hermes");
+    assert.equal(requests[0]!.url, "https://api.anthropic.com/v1/messages", "必须打到该提供商的协议端点");
     assert.equal(requests[0]!.headers["x-api-key"], plaintextKey, "直连请求确实使用页面上保存的明文密钥");
     assert.equal(requests[0]!.body.model, "claude-sonnet-4", "模型从步骤配置解析");
     assert.equal(requests[0]!.body.system, "你是提示词增强器。");
@@ -87,7 +87,7 @@ test("运行级闭环：core.llm 的 direct 步骤从提供商注册表取协议
       if (text) assert.doesNotMatch(text, new RegExp(plaintextKey), file + " 绝不能含密钥明文");
     }
 
-    // 步骤不写 model 时用提供商的第一个模型（不猜默认模型，也不用 Hermes）。
+    // 步骤不写 model 时用提供商的第一个模型（不猜默认模型）。
     const noModel = structuredClone(definition);
     delete (noModel.steps[0]!.capabilityConfig as Record<string, unknown>).model;
     const defaultRunId = id("direct-llm-provider-default-model");
@@ -96,43 +96,14 @@ test("运行级闭环：core.llm 的 direct 步骤从提供商注册表取协议
     assert.equal(defaultRun.status, "completed", JSON.stringify(defaultRun.steps.map(step => step.message)));
     assert.equal(requests[1]!.body.model, "claude-sonnet-4", "省略 model 时用提供商 models 的第一个");
 
-    // 同一流程关掉 direct 就会回到 Hermes：这里没有 Hermes 环境，因此必须因 Profile 失败，
-    // 而不是悄悄用了直连提供商。
-    const hermesRunId = id("direct-llm-disabled-falls-back");
-    const hermesDefinition = structuredClone(definition);
-    (hermesDefinition.steps[0]!.capabilityConfig as Record<string, unknown>).direct = false;
-    await h.service.submit({ runId: hermesRunId, workflow: hermesDefinition, inputValues: {} });
-    const hermesRun = await h.service.wait(h.settings.projectDirectory, hermesRunId);
-    assert.equal(hermesRun.status, "failed");
-    assert.match(String(hermesRun.steps.find(step => step.stepId === "enhance")?.message), /Hermes Profile/);
-    assert.equal(requests.length, 2, "关掉 direct 后不得再请求提供商端点");
+    const unflaggedRunId = id("direct-llm-without-flag");
+    const unflaggedDefinition = structuredClone(definition);
+    delete unflaggedDefinition.steps[0]!.capabilityConfig!.direct;
+    await h.service.submit({ runId: unflaggedRunId, workflow: unflaggedDefinition, inputValues: {} });
+    const unflaggedRun = await h.service.wait(h.settings.projectDirectory, unflaggedRunId);
+    assert.equal(unflaggedRun.status, "completed", unflaggedRun.error);
+    assert.equal(requests.length, 3);
   } finally {
     globalThis.fetch = originalFetch;
   }
-});
-
-test("运行级回归：direct 缺省（未写入配置）时 core.llm 仍走 Hermes 路径，行为逐字节不变", async t => {
-  const calls: Array<unknown> = [];
-  let directLlmReads = 0;
-  const executors = await loadCapabilityPackages({
-    hermes: (context, options) => { calls.push({ stepId: context.step.id, options }); return Promise.resolve({ text: "来自 Hermes" }); },
-    async condition() { return { result: true }; },
-    async comfyui() { throw new Error("本测试不调用 ComfyUI"); },
-    // 未开启 direct 时这个 runtime 钩子一次都不应被调用。
-    directLlm: () => { directLlmReads++; throw new Error("未开启 direct 时不得读取直连注册表"); },
-  });
-  const h = await harness(t, { executors });
-  const runId = id("direct-llm-default-hermes");
-  await h.service.start();
-  await h.service.submit({
-    runId,
-    workflow: { sceneId: "s", name: "默认路径", inputs: [], steps: [{ id: "enhance", name: "增强", kind: "capability", capabilityId: "core.llm", capabilityVersion: "1", promptTemplate: "改写", inputs: [], outputs: [{ key: "text", type: "text" }] }], outputs: [{ key: "result", type: "text", sourceRef: "step.enhance.outputs.text" }] } as RunWorkflowDefinition,
-    inputValues: {},
-  });
-  const run = await h.service.wait(h.settings.projectDirectory, runId);
-  assert.equal(run.status, "completed", JSON.stringify(run.steps.map(step => step.message)));
-  assert.deepEqual(calls, [{ stepId: "enhance", options: { systemPrompt: undefined, outputMode: "json" } }], "未开启 direct 时必须保持历史调用形态");
-  assert.equal(directLlmReads, 0, "未开启 direct 时不得接触直连注册表");
-  assert.equal(run.outputs.find(output => output.key === "result")?.value, "来自 Hermes");
-  assert.ok(workflow);
 });

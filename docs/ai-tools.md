@@ -8,7 +8,7 @@ GET /api/v1/settings/task-concurrency
 
 副作用：read
 
-读取流程任务并发配置（固定单例）与 revision、环境默认值、两组上限与分池计数。maxActiveRuns 只限制含 ComfyUI 生成步骤的运行，generalMaxActiveRuns 限制纯非 ComfyUI 的运行；worker.active/queued 是两池合计，comfyuiActive/comfyuiQueued 与 generalActive/generalQueued 分池计数。未保存时 revision 为 0，默认 maxActiveRuns=ZANE_MAX_ACTIVE_RUNS（2）、generalMaxActiveRuns=ZANE_MAX_ACTIVE_GENERAL_RUNS（8），均 1–32。不启动任务，不接受作用域参数。
+读取 GPU 与通用运行池的上限、默认值、队列计数和当前 revision。未保存时 revision 为 0。
 
 ## get_system_metrics
 
@@ -16,7 +16,15 @@ GET /api/v1/maintenance/metrics
 
 副作用：read
 
-只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、generalMaxActiveRuns 两组上限，queued/active/preparing 合计，comfyuiActive/comfyuiQueued/generalActive/generalQueued 分池计数，accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。
+只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、generalMaxActiveRuns 两组上限，queued/active/preparing 合计，comfyuiActive/comfyuiQueued（GPU 池，含 ComfyUI 与 Tela）/generalActive/generalQueued 分池计数，accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。
+
+## get_bottleneck_report
+
+GET /api/v1/maintenance/bottleneck-report
+
+副作用：read
+
+管理员只读瓶颈报告，按资源池与提供商汇总有界运行历史、队列快照和通知失败。耗时为本地生命周期观测，不代表上游延迟；详见手册 §10.5 与 schema。
 
 ## get_system_logs
 
@@ -40,7 +48,7 @@ PATCH /api/v1/settings/task-concurrency
 
 副作用：write
 
-用当前 revision 更新流程并发上限，SQLite 即时生效：maxActiveRuns（含 ComfyUI 生成步骤的 run 上限，1–32）与可选 generalMaxActiveRuns（纯非 ComfyUI 的 run 上限，1–32；省略=保持当前生效值），两者同一次 revision 保存。调高放行对应池的排队任务，调低不取消已运行任务，active 可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。
+用当前 revision 更新流程并发上限，SQLite 即时生效：maxActiveRuns（含 ComfyUI 或 Tela 生成步骤的 GPU run 上限，1–32）与可选 generalMaxActiveRuns（纯非 GPU 生成 run 上限，1–32；省略=保持当前生效值），两者同一次 revision 保存。调高放行对应池的排队任务，调低不取消已运行任务，active 可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。
 
 ## get_notification_webhook
 
@@ -98,13 +106,45 @@ PATCH /api/v1/settings/local-export
 
 用当前 revision 设置本地导出根目录 root（绝对路径、不能是盘符根；空串关闭该能力）。保存前真实创建并写入探测。该 root 是 localExport 与 fileAccess 的唯一安全边界：任何 target/路径归一化后必须落在其内，否则 LOCAL_EXPORT_OUTSIDE_ROOT / FILE_OUTSIDE_ROOT，符号链接指向根外同样拒绝。仅改配置，不发布、不执行。409 或回执丢失先 get_local_export 对账。
 
+## get_tela_settings
+
+GET /api/v1/settings/tela
+
+副作用：read
+
+读取管理员 Tela 配置与 revision，不启动 CLI。
+
+## update_tela_settings
+
+PATCH /api/v1/settings/tela
+
+副作用：write
+
+按当前 revision 保存 Tela 配置；409/回执丢失先读 get_tela_settings 对账。
+
+## check_tela
+
+POST /api/v1/settings/tela/check
+
+副作用：execute
+
+运行 Tela 版本与 doctor 检查，不执行 render。
+
+## list_tela_models
+
+GET /api/v1/settings/tela/models
+
+副作用：read
+
+分页读取受限模型目录元数据，不读文件内容。
+
 ## list_direct_llm_providers
 
 GET /api/v1/settings/direct-llm/providers
 
 副作用：read
 
-分页读取「直连模型提供商」注册表与列表 revision；core.llm 步骤 direct=true 时按该提供商的 protocol 直接请求，完全不走 Hermes。密钥以明文存本机 SQLite（产品选定），读接口永不回显明文、只给 credential.apiKeyMasked 与 hasApiKey；baseUrl 允许本机/内网。含保留的默认提供商（providerId direct-llm-default，reservedDefault，不可删除）。默认limit24、最大100；目录变化 409 DIRECT_LLM_PROVIDER_PAGE_CHANGED 重读第一页。契约 x-direct-llm v2，细节见手册 §1.4。
+分页读取「直连模型提供商」注册表与列表 revision；core.llm 始终按所选提供商的 protocol 直接请求，没有关闭直连的开关。密钥以明文存本机 SQLite（产品选定），读接口永不回显明文、只给 credential.apiKeyMasked 与 hasApiKey；baseUrl 允许本机/内网。含保留的默认提供商（providerId direct-llm-default，reservedDefault，不可删除）。默认limit24、最大100；目录变化 409 DIRECT_LLM_PROVIDER_PAGE_CHANGED 重读第一页。契约 x-direct-llm v3，细节见手册 §1.4。
 
 ## get_direct_llm_provider
 
@@ -146,6 +186,54 @@ POST /api/v1/settings/direct-llm/providers/{providerId}/models
 
 按该提供商协议 GET <baseUrl>/models（真实访问一次，用保存的明文密钥或 apiKeyEnv 指向的环境变量），成功后与已有 models 合并去重并更新 modelsFetchedAt。手填模型永不丢失，返回 data:[] 也不清空本地列表。只发一次 GET、不重试、不调用模型、不计费。失败明确报错并带上游状态码，绝不用空列表冒充成功。并发改动返回409，本次结果不写入。
 
+## list_mcp_servers
+
+GET /api/v1/settings/mcp-servers
+
+副作用：read
+
+分页读取 MCP 服务（URL/变量名/启用/工具目录）；**令牌值永不返回**。limit≤100，目录变化 409 重读首页。见 §1.7。
+
+## get_mcp_server
+
+GET /api/v1/settings/mcp-servers/{serverId}
+
+副作用：read
+
+按 serverId 读配置、revision 与工具目录；不存在 404。只读，不连上游。
+
+## create_mcp_server
+
+POST /api/v1/settings/mcp-servers
+
+副作用：write
+
+新建服务；serverId 预生成并保存，回执丢失用 get 对账，重复 409。只改配置，不连接、不发现、不计费。
+
+## update_mcp_server
+
+PATCH /api/v1/settings/mcp-servers/{serverId}
+
+副作用：write
+
+用当前 revision 更新；tokenEnv 省略=保持、空串=清除。409 或回执丢失先重读同一 ID。
+
+## delete_mcp_server
+
+DELETE /api/v1/settings/mcp-servers/{serverId}
+
+副作用：write
+
+用当前 revision 删除配置与工具缓存；不删运行、媒体或快照。409 先 list 对账。
+
+## discover_mcp_tools
+
+POST /api/v1/settings/mcp-servers/{serverId}/tools
+
+副作用：write
+
+initialize→initialized→tools/list（含分页）发现并写回缓存；**不调用工具、不生成、不计费**；失败 502 不写空列表。
+
 ## get_own_run_media_export
 
 GET /api/v1/self/runs/{runId}/media-export
@@ -153,6 +241,14 @@ GET /api/v1/self/runs/{runId}/media-export
 副作用：read
 
 本人终态运行媒体归档ZIP信息；实时身份、场景授权与归属校验，与管理员复用同一导出服务。可用stepId显式导出已完成部分，不读取任意路径、不调用模型；返回固定revision下载地址。
+
+## land_run_media
+
+POST /api/v1/runs/{runId}/media-landing
+
+副作用：write
+
+管理员按revision将单张归档图片/音频写入local-export根目录；target须在根内、扩展名一致。默认skip，相同内容幂等；支持overwrite/fail。返回路径和SHA256。
 
 ## get_workbench_upgrade
 
@@ -520,7 +616,7 @@ POST /api/v1/self/scenes/{sceneId}/runs
 
 副作用：execute
 
-可能付费。先保存 runId；服务端由发布快照构造流程与归属，允许额外输入键透传。可选 runTitle（≤120字符）作为运行标题。图片固定版本归档后 Hermes/AIXG 读为 inline 图片、ComfyUI 上传同一来源；不使用 previewUrl 作凭证。版本/授权变化拒绝；响应丢失只查同一 runId。
+可能付费。先保存 runId；服务端由发布快照构造流程与归属，允许额外输入键透传。可选 runTitle（≤120字符）作为运行标题。图片固定版本归档后 core.llm 读为 inline 图片、ComfyUI 上传同一来源；不使用 previewUrl 作凭证。版本/授权变化拒绝；响应丢失只查同一 runId。
 
 ## list_own_drafts
 
@@ -568,7 +664,7 @@ POST /api/v1/self/run-subscriptions
 
 副作用：write
 
-为本人拥有的 scene_run 或 package_run 建立持久状态订阅。创建前生成并保存 subscriptionId；响应丢失后按原 ID 读取对账。只传编号、运行种类、原 runId、关注状态和可选业务上下文；目标路由/凭证只来自服务端按认证用户映射的配置。发送给 Hermes 的通知明确要求新会话先用同一 runId 重读状态后再行动。
+为本人拥有的 scene_run 或 package_run 建立持久状态订阅。创建前生成并保存 subscriptionId；响应丢失后按原 ID 读取对账。只传编号、运行种类、原 runId、关注状态和可选业务上下文；目标路由/凭证只来自服务端按认证用户映射的配置。发送给外部 Agent 的通知明确要求新会话先用同一 runId 重读状态后再行动。
 
 ## get_own_run_subscription
 
@@ -592,7 +688,7 @@ GET /api/v1/self/runs/{runId}
 
 副作用：read
 
-读取本人任务的 revision、固定快照版本、步骤计数与真实时间。每步含 startedAt，结束后写 durationMs；for_each 的 durationMs 是墙钟总历时、不含审核等待。progress 是步骤计数，不是耗时百分比或 ETA。输入/动态分别按需读取，不返回执行流程或内部错误路径。RUN_PREPARING 时稍后查询同一 ID。
+按保存的 runId 读取本人任务的 revision、固定快照版本、步骤计数与真实时间；receipt 为只读回执（quality 分层见 x-run-quality；缺失即未验证），字段语义见 RunReceipt schema/手册。每步含 startedAt，结束后写 durationMs；for_each 的 durationMs 是墙钟总历时、不含审核等待。progress 是步骤计数，不是耗时百分比或 ETA。输入/动态分别按需读取，不返回执行流程或内部错误路径。RUN_PREPARING 时稍后查询同一 ID。
 
 ## list_own_run_subscriptions
 
@@ -632,7 +728,7 @@ GET /api/v1/self/runs/{runId}/steps/{stepId}
 
 副作用：read
 
-按步骤/逐项读取本人业务结果与真实用时，复用结果分页；长文本可用 textOffset/textLimit 分段。不返回提示词或工作流配置，也不返回管理员可见的 Hermes 原始错误回复。
+按步骤/逐项读取本人业务结果与真实用时，复用结果分页；长文本可用 textOffset/textLimit 分段。不返回提示词或工作流配置，也不返回管理员可见的 外部模型原始错误回复。
 
 ## wait_own_run
 
@@ -656,7 +752,7 @@ POST /api/v1/self/runs/{runId}/review
 
 副作用：execute
 
-可能付费。仅本人且仍授权；用最新 reviewId 批准或退回。普通用户不允许 Agent 反馈（问题走 submit_system_feedback），不能改流程、输出或 stepChanges。409 重读，不重放。
+可能付费。仅本人且仍授权；用最新 reviewId 批准或退回。系统问题走 submit_system_feedback；此操作只提交审核决定。409 重读，不重放。
 
 ## resume_own_run
 
@@ -730,6 +826,14 @@ GET /api/v1/ai
 
 首先读取：契约版本、当前身份、可用操作入口与 security（entryMode、管理入口监听类别 managementIngress、登录限流策略；只读发现，AI 不能修改监听或限流配置）。detail（默认 summary）只返回路由/副作用/权限事实并显式标记省略的说明文本，detail=full 返回完整说明。管理员含项目配置与 worker 管理摘要，普通用户仅就绪/接受状态。用户专用入口拒绝管理路径与管理员凭证，429 遵守 Retry-After 不自动重放。不会执行外部生成。
 
+## navigate_workbench
+
+POST /api/v1/ai/navigation
+
+副作用：read
+
+按目标匹配既有工具与真实effect/access，不调用工具、不写入。未知目标返回空列表。
+
 ## list_capabilities
 
 GET /api/v1/capabilities
@@ -737,22 +841,6 @@ GET /api/v1/capabilities
 副作用：read
 
 分页读取已安装能力及 usage 适用范围；目录统一、不分基础/专用等级，场景差异用 Profile/提示词/输入输出/ComfyUI 绑定表达，场景特有编排用 core.code。compatibilityOnly:true 仅兼容已有发布快照与历史运行。能力级事实（重试/沙箱限制/端口语义/valueSchema/退役清单）以各能力的 usage 与 description 为唯一来源。compatibilityUsage=true 额外返回退役能力被引用的场景数（仅第一页）。默认limit50、最大100。
-
-## list_hermes_profiles
-
-GET /api/v1/hermes/profiles
-
-副作用：read
-
-只读列出本机 Hermes Home 中真实存在的 Profile（id、是否默认），用于步骤 hermesProfile 与 list_hermes_models 的 profile 参数。只读目录与 config.yaml 存在性，不返回凭证、密钥变量名或网关地址，不修改配置，也不调用模型。
-
-## list_hermes_models
-
-GET /api/v1/hermes/models
-
-副作用：read
-
-按 Profile 只读读取网关模型选择器目录（GET /api/model/options），返回 currentProvider/currentModel 与可分页 Provider 行（slug/显示名/是否当前/是否有凭证/模型ID）。不返回凭证、密钥变量名、上游 base_url 或账号；无凭证 Provider 默认不返回（includeUnconfigured=true 才列出）。只读：不写场景、不发布、不执行、不改 Profile 或网关默认值。目录按 Profile 缓存60秒，refresh=true 绕过；profile 必填且须为本机真实 Profile（否则404 HERMES_PROFILE_NOT_FOUND）；游标变化 409 HERMES_MODEL_PAGE_CHANGED 重读第一页；网关不可达 502 HERMES_MODELS_UNAVAILABLE，此时仍可手工填写 provider 与模型。
 
 ## get_workspace_status
 
@@ -936,7 +1024,7 @@ POST /api/v1/scenes/{sceneId}/runs
 
 副作用：execute
 
-执行已确认的发布版场景，可能调用付费 Hermes/ComfyUI，运行失败不自动重试。开始条件不满足的步骤直接跳过（不调用模型或外部服务、不计费），输出为 null、下游按 null 继续。必须提供固定 versionId 与预先保存的 runId；响应丢失只查同一 runId，不换 ID 再提交。素材固定版本由后端解析并归档（Hermes/AIXG 转 inline 图片，ComfyUI 上传同一来源）；audio_list 上传契约见 x-asset-media-execution.audioConsumers；UI 格式工作流按 x-comfy-ui-routing 解析 Reroute 链与扇出（循环/缺失/多来源/非零出口 400 INVALID_COMFY_REROUTE）；运行绑定后按 x-comfy-static-switch 只断开已证明静态布尔值的 ComfySwitchNode 未选中输入；Hermes 返回按 x-hermes-output-json 严格解析。细节见手册 §3、§7。
+执行已确认的发布版场景，可能调用付费大模型/ComfyUI，运行失败不自动重试。开始条件不满足的步骤直接跳过（不调用模型或外部服务、不计费），输出为 null、下游按 null 继续。必须提供固定 versionId 与预先保存的 runId；响应丢失只查同一 runId，不换 ID 再提交。素材固定版本由后端解析并归档（core.llm 转 inline 图片，ComfyUI 上传同一来源）；audio_list 上传契约见 x-asset-media-execution.audioConsumers；UI 格式工作流按 x-comfy-ui-routing 解析 Reroute 链与扇出（循环/缺失/多来源/非零出口 400 INVALID_COMFY_REROUTE）；运行绑定后按 x-comfy-static-switch 只断开已证明静态布尔值的 ComfySwitchNode 未选中输入；大模型返回按 x-llm-output-json 严格解析。细节见手册 §3、§7。
 
 ## list_runs
 
@@ -960,7 +1048,7 @@ GET /api/v1/runs/{runId}/steps/{stepId}/result
 
 副作用：read
 
-读取指定步骤结果与真实用时，不带提示词、输入或完整流程。可指定 outputKey/itemIndex；foreach 结果 cursor 分页、数组值分段，文本可显式 textOffset/textLimit 分段；Hermes 解析或输出校验失败时返回完整原始回复的分页投影，保留首尾空白。结果变化（含 warnings 或原始回复）时旧 cursor 409 重读第一页。warnings 为非阻断提示，不当成 error 或自动重试原因。
+读取指定步骤结果与真实用时，不带提示词、输入或完整流程。可指定 outputKey/itemIndex；foreach 结果 cursor 分页、数组值分段，文本可显式 textOffset/textLimit 分段；外部模型解析或输出校验失败时返回完整原始回复的分页投影，保留首尾空白。结果变化（含 warnings 或原始回复）时旧 cursor 409 重读第一页。warnings 为非阻断提示，不当成 error 或自动重试原因。
 
 ## get_run
 
@@ -968,7 +1056,7 @@ GET /api/v1/runs/{runId}
 
 副作用：read
 
-读取完整运行快照、输入、步骤结果、pendingReview 与输出，并返回 submitter 身份快照。步骤与 for_each 各项含 startedAt 与结束后的 durationMs；已执行 Hermes 步骤含实际发送的 agentPrompt（for_each 在各 item.agentPrompt），解析或输出校验失败时保存完整未 trim 的原始回复 agentResponse（用 get_step_result 分页读取）。旧记录有归属但无快照时按当前档案补齐，不改写历史；原失败快照不因后台修复而改写。waiting 是审核不是失败；pendingReview.scope=batch_items 表示 for_each 循环内确认点（步骤仍 running，afterItems 是已产出项数）；stale 需显式恢复。
+读取完整运行快照、输入、步骤结果、pendingReview 与输出，并返回 submitter 身份快照；receipt 为只读回执（quality 分层见 x-run-quality；缺失即未验证），字段语义见 RunReceipt schema/手册。步骤与 for_each 各项含 startedAt 与结束后的 durationMs；已执行大模型步骤含实际发送的 agentPrompt（for_each 在各 item.agentPrompt），解析或输出校验失败时保存完整未 trim 的原始回复 agentResponse（用 get_step_result 分页读取）。旧记录有归属但无快照时按当前档案补齐，不改写历史；原失败快照不因后台修复而改写。waiting 是审核不是失败；pendingReview.scope=batch_items 表示 for_each 循环内确认点（步骤仍 running，afterItems 是已产出项数）；stale 需显式恢复。
 
 ## wait_run
 
@@ -1008,7 +1096,7 @@ POST /api/v1/runs/{sourceRunId}/rerun/preview
 
 副作用：read
 
-先预览局部修改会复用/替换/重跑哪些节点和镜头；不执行生成。changes 里的配置对象是完整替换，不是局部 merge。Hermes 结果可用 changes.feedback 提交 stepId、可选 itemIndex 和 message，不必改提示词。
+先预览局部修改会复用/替换/重跑哪些节点和镜头；不执行生成。changes 里的配置对象是完整替换，不是局部 merge。
 
 ## rerun
 
@@ -1024,7 +1112,7 @@ POST /api/v1/runs/{runId}/review
 
 副作用：execute
 
-处理当前 pendingReview：approve 可启动后续付费生成，redo 重做当前步骤并再次审核。必须使用最新 reviewId；outputs 编辑仅单次节点，foreach 是整批审核、不支持 outputs 编辑。pendingReview.scope=batch_items 表示 for_each 循环内确认点（execution.reviewAfterItems=N）：approve 复用已完成的前 N 项继续剩余项、不再在该点暂停，redo 重做截至该点的这一段并再次暂停；都不重复生成已确认的前段。Hermes redo 可填 feedback，连同原结果交模型修订并保存历史。409 后重读，不重放旧决定。
+处理当前 pendingReview：approve 可启动后续付费生成，redo 重做当前步骤并再次审核。必须使用最新 reviewId；outputs 编辑仅单次节点，foreach 是整批审核、不支持 outputs 编辑。pendingReview.scope=batch_items 表示 for_each 循环内确认点（execution.reviewAfterItems=N）：approve 复用已完成的前 N 项继续剩余项、不再在该点暂停，redo 重做截至该点的这一段并再次暂停；都不重复生成已确认的前段。409 后重读，不重放旧决定。
 
 ## get_run_audit
 
@@ -1034,21 +1122,13 @@ GET /api/v1/runs/{runId}/audit
 
 只读一次运行的质检材料包（契约 x-run-quality v1）：有界、可续读、带省略标记的证据索引——运行身份与固定发布版本、血缘、pendingReview、脱敏且受预算的输入值、逐步状态/真实用时/警告/审核状态/逐项计数/输出元数据，以及该步骤实际发出的提示词与解析失败时才保存的原始回复（按 promptLimit 截断，默认2000、最大8000码点，另有整包预算）。省略或未读完的项给出 promptPage 与 nextAction；for_each 只内联前 itemSample 项（默认2、最大10）；步骤与最终输出一律不内联值，只给元数据。不返回本机路径、归档目录、提示词模板或连接配置。只读，不生成、不调用模型、不计费。
 
-## request_step_agent_feedback
-
-POST /api/v1/runs/{runId}/steps/{stepId}/feedback
-
-副作用：execute
-
-把一条反馈连同执行期上下文交给该步骤原本调用的 Agent 一次，返回原文与按该步骤输出契约解析的修订结果——**不重做**：不排队、不新建运行、不写运行记录、不改场景、不发布、不生成媒体（契约 x-step-agent-feedback v1）。上下文按运行快照真实重建（解析后的步骤输入、上游结果、逐项来源项、原结果与步骤级 Profile/provider/model），结论与后续重做一致；不返回完整提示词。真实调用模型、可能计费、一次请求不自动重试；解析失败返回 502 STEP_FEEDBACK_AGENT_FAILED 并带一段原文，回执丢失核实后自行决定是否重发（会再次计费）。要采纳修订仍须显式走反馈重做链路（review_run redo 或 preview_rerun/rerun 的 changes.feedback），两者共用同一份反馈校验。仅管理员，见手册 §6。
-
 ## submit_run_critique
 
 POST /api/v1/runs/{runId}/critiques
 
 副作用：write
 
-为一次运行提交结构化质检意见（契约 x-run-quality v1）：verdict=pass|warn|fail、可选0–100分、summary、findings（severity/category/evidence/stepId/itemIndex）与 recommendations。先保存 critiqueId（UUID）：重复 ID 返回 409 RUN_CRITIQUE_ALREADY_EXISTS（不是幂等成功），回执丢失读同一 ID 对账、不换 ID 重投。source 只接受 manual|agent；source=hermes 由 audit_run_with_hermes 独占写入。findings 省略 id 时服务端按顺序补 f1..fN；引用不存在步骤的 finding 直接拒绝，不静默丢弃证据。新记录 revision=1、status=open。只写质检记录，不重跑、不发布、不调用模型、不计费。
+为一次运行提交结构化质检意见（契约 x-run-quality v1）：scope=spec|content|delivery（默认content，旧记录缺失按content读）、verdict=pass|warn|fail、可选0–100分、summary、findings（severity/category/evidence/stepId/itemIndex）与 recommendations。先保存 critiqueId（UUID）：重复 ID 返回 409 RUN_CRITIQUE_ALREADY_EXISTS（不是幂等成功），回执丢失读同一 ID 对账、不换 ID 重投。source 只接受 manual|agent；findings 省略 id 时服务端按顺序补 f1..fN；引用不存在步骤的 finding 直接拒绝，不静默丢弃证据。新记录 revision=1、status=open。只写质检记录，不重跑、不发布、不调用模型、不计费。
 
 ## list_run_critiques
 
@@ -1073,14 +1153,6 @@ PATCH /api/v1/quality/critiques/{critiqueId}
 副作用：write
 
 用当前 revision 收敛一条质检意见的状态：open→accepted|dismissed，accepted→fixed|dismissed，dismissed|fixed→open（显式重开，不允许静默跳转）。可选 note 记录处理理由。非法跳转 409 RUN_CRITIQUE_STATE_CONFLICT；revision 过期 409 RUN_CRITIQUE_REVISION_CONFLICT（重读同一 critiqueId 后再决定，不盲重试）。只更新质检记录，不重跑、不发布、不调用模型、不计费。
-
-## audit_run_with_hermes
-
-POST /api/v1/runs/{runId}/audit/hermes
-
-副作用：execute
-
-直连 Hermes 做第三方质检，**会真实调用模型、可能计费，一次请求不自动重试**：按 get_run_audit 同一份材料包（更小预算）拼装固定提示词，调用工作台已启用的 Hermes Profile（可指定 profile/provider/model），要求只返回一个 JSON 对象 verdict/score/summary/findings/recommendations 并逐字段校验；任一项不符即 502 RUN_AUDIT_INVALID_OUTPUT 且不写入任何记录。通过后写入 source=hermes 的意见（状态 open）。profile 省略取已启用列表第一个（空则 400 RUN_AUDIT_PROFILE_UNAVAILABLE），不存在 404 RUN_AUDIT_PROFILE_NOT_FOUND，超时 RUN_AUDIT_TIMEOUT，网关或凭证失败 RUN_AUDIT_HERMES_FAILED。响应丢失用同一 critiqueId 对账；记录不存在时由操作者显式决定是否重跑（会再次计费）。不改运行、不重跑、不发布、不生成媒体。
 
 ## list_assets
 

@@ -2,9 +2,9 @@
 
 ## 当前配置（2026-10-05）
 
-`图片 + 想法 → Hermes writer（整理编辑说明） → Hermes aixg（转模型提示词） → ComfyUI 图生图`
+`图片 + 想法 → core.llm writer（整理编辑说明） → core.llm aixg（转模型提示词） → ComfyUI 图生图`
 
-仅使用基础 Hermes 和 ComfyUI 步骤，没有新增执行器、任务数据库或浏览器场景库。
+仅使用基础 `core.llm` 和 ComfyUI 步骤，没有新增执行器、任务数据库或浏览器场景库。
 
 | 公开输入 key | 页面名称 | 类型及默认 |
 | --- | --- | --- |
@@ -18,8 +18,8 @@
 
 ## 步骤与绑定
 
-- `image_edit_writer`：基础 Hermes，Profile `writer`，输入原始有序图片和想法；输出非空 text `edit_brief`。只整理用户目标、参考图角色、修改及保持约束，不扩写故事，不自行增删主体、文字或生成参数。
-- `qwen_image_prompt`：基础 Hermes，Profile `aixg`；输入同一图片列表和 `step.image_edit_writer.outputs.edit_brief`，提示词模板也只引用整理结果；输出非空 text `prompt`。不绕过 Writer 使用原始想法。
+- `image_edit_writer`：基础 `core.llm`，使用直连提供商 `providerId/model` 和独立 system 指令，输入原始有序图片和想法；输出非空 text `edit_brief`。只整理用户目标、参考图角色、修改及保持约束，不扩写故事，不自行增删主体、文字或生成参数。
+- `qwen_image_prompt`：基础 `core.llm`，使用直连提供商 `providerId/model`；输入同一图片列表和 `step.image_edit_writer.outputs.edit_brief`，提示词模板也只引用整理结果；输出非空 text `prompt`。不绕过 Writer 使用原始想法。
 - `image_to_image`：原基础 ComfyUI。步骤 `inputs.prompt` 与正向 binding 同时指向 `step.qwen_image_prompt.outputs.prompt`；图片仍完整绑定 `471.images`。
 - 画幅/像素绑定 `481.aspect_ratio` / `481.megapixels`，`479.switch` 固定为 true，选用 `481 → 480` 建立的目标画布。参考图仍输入 `471` 的 Qwen 编辑条件，不能因目标画布改成无参考图生成。固定 false 会走原图 latent，导致目标画幅和像素不参与输出尺寸选择；此分支已在本机真实工作流只读核对。
 - seed 保留 `476.seed`；未开放的负向/步数/CFG/缩放等使用原 ComfyUI 工作流固定配置。不会覆盖 ComfyUI 文件、模型或上游代码。
@@ -38,7 +38,7 @@
 
 `server/domain/qwenImagePrompt.ts` 提供纯配置模板。旧 `addQwenImage21PromptStep` 保留为旧版兼容工具，不是新版五输入流程的自动迁移器，也不写 SQLite、发布或调用模型。现有 HTTP/MCP 编辑工具直接传入完整流程，新字段沿同一业务服务保存与验证。
 
-writer/aixg 的视觉 Profile、`Zane/i2i_UI.json`、模型文件、节点及端口必须在本机已配置。配置保存不表示发布，隔离协议测试通过不表示真实模型生成质量已验收。
+writer/aixg 的直连提供商 `providerId/model`、`Zane/i2i_UI.json`、模型文件、节点及端口必须在本机已配置。配置保存不表示发布，隔离协议测试通过不表示真实模型生成质量已验收。
 
 ## 回归与验收边界
 

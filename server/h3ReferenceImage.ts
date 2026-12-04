@@ -39,7 +39,7 @@ async function download(url: string, signal?: AbortSignal) {
   return { bytes: Buffer.concat(chunks), contentType: (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() };
 }
 
-/** Accept the same ordered media values as scene inputs and Hermes attachments. */
+/** Accept the same ordered media values as scene inputs and 模型 attachments. */
 export async function readH3ReferenceImage(value: unknown, baseUrl: string, signal?: AbortSignal) {
   throwIfAborted(signal);
   const item = asRecord(value);

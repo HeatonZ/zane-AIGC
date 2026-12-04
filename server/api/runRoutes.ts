@@ -5,6 +5,8 @@ import { isRunId } from "../artifacts/runArtifacts.js";
 import { isActiveRunStatus } from "../domain/types.js";
 import type { RunRecord, RunStatus, RunSubmitter, SavedSettings } from "../domain/types.js";
 import { runSubmitter } from "../services/accessService.js";
+import { runReceipt } from "../services/runDetailService.js";
+import type { RunQualityService } from "../services/runQualityService.js";
 import { HttpError } from "../errors.js";
 import { RunService } from "../services/runService.js";
 import type { RunSummaryRow } from "../storage/sqliteStore.js";
@@ -21,7 +23,7 @@ function runSummary(run: RunSummaryRow, resolveSubmitter?: RunSubmitterResolver)
   return { ...run, ...(submitter ? { submitter } : {}) };
 }
 function validateId(id: unknown): string { if (typeof id !== "string" || !isRunId(id)) throw new HttpError(400, "运行记录编号无效"); return id; }
-export function createRunRouter(service: RunService, loadSettings: () => Promise<SavedSettings>, resolveSubmitter?: RunSubmitterResolver) {
+export function createRunRouter(service: RunService, loadSettings: () => Promise<SavedSettings>, resolveSubmitter?: RunSubmitterResolver, quality?: RunQualityService) {
   const router = Router();
   router.use(["/api/v1/runs", "/api/workflows/runs", "/api/workflows/run"], (_request, response, next) => { response.set("Cache-Control", "no-store"); next(); });
   const list = async (request: Request, response: Response) => {
@@ -70,7 +72,9 @@ export function createRunRouter(service: RunService, loadSettings: () => Promise
       throw new HttpError(409, "运行正在准备素材，请稍后读取", "RUN_PREPARING");
     }
     if (!run) throw new HttpError(404, "没有找到这条运行记录");
-    response.json(decorateRun(run, resolveSubmitter));
+    const decorated = decorateRun(run, resolveSubmitter);
+    // 只读质检投影：没有注入 quality 依赖时 runReceipt 仍给出 unverified/not_applicable，不抛错。
+    response.json({ ...decorated, receipt: runReceipt(decorated, "operator", service.store.firstEventAt(projectDirectory, id, "run.started"), quality?.qualityFor(projectDirectory, decorated)) });
   });
   router.post(["/api/v1/runs/:runId/cancel", "/api/workflows/runs/:runId/cancel"], async (request, response) => {
     const { projectDirectory } = await loadSettings();

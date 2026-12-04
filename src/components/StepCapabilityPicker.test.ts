@@ -8,11 +8,11 @@ import { loadCapabilityPackages } from "../../server/capabilities/loadPackages.j
 import { capabilityChoices } from "../lib/capabilities";
 import type { WorkflowStepDefinition } from "../types";
 const step: WorkflowStepDefinition = { id: "s", name: "生成", kind: "comfyui", comfyui: { workflowFile: "workflow.json", bindings: [] }, inputs: [], outputs: [], promptTemplate: "" };
-const catalog = async () => (await loadCapabilityPackages({ async hermes() { throw new Error("禁止模型调用"); }, async comfyui() { throw new Error("禁止媒体生成"); }, async condition() { throw new Error("目录只读"); } })).definitions();
+const catalog = async () => (await loadCapabilityPackages({ async llm() { throw new Error("禁止模型调用"); }, async comfyui() { throw new Error("禁止媒体生成"); }, async condition() { throw new Error("目录只读"); } })).definitions();
 
 test("新步骤只提供未退役的执行方式；场景差异用提示词、绑定与 core.code 表达", async () => {
   const definitions = await catalog();
-  for (const id of ["core.hermes", "core.comfyui", "core.http_request", "core.code"]) {
+  for (const id of ["core.llm", "core.comfyui", "core.http_request", "core.code"]) {
     assert.ok(capabilityChoices(definitions, "core.code").some((item) => item.id === id), id + " 必须仍可作为新步骤候选");
   }
   const markup = renderToStaticMarkup(createElement(StepCapabilityPicker, { step: { ...step, kind: "capability", capabilityId: "core.code" }, capabilities: definitions, onChange() { throw new Error("展示不能修改流程"); } }));

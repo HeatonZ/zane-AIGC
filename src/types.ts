@@ -3,7 +3,7 @@ export type { WorkflowMediaRole };
 
 export type SceneId = string;
 
-export type PageId = "home" | "history" | "runs" | "assets" | "packages" | "connections" | "studio" | "flows" | "users" | "credits" | "feedback" | "logs";
+export type PageId = "home" | "history" | "runs" | "assets" | "packages" | "sceneReview" | "connections" | "studio" | "flows" | "users" | "credits" | "feedback" | "logs";
 
 export interface SceneModule {
   id: SceneId;
@@ -43,7 +43,7 @@ export interface WorkspaceSnapshot {
 export type ConnectionStatus = "connected" | "not_configured" | "disconnected";
 
 export interface ConnectorState {
-  id: "hermes" | "comfyui";
+  id: "comfyui";
   name: string;
   status: ConnectionStatus;
   message: string;
@@ -51,20 +51,12 @@ export interface ConnectorState {
 }
 
 export interface ConnectionSettings {
-  enabledHermesProfiles: string[];
   comfyuiBaseUrl: string;
   projectDirectory: string;
   workflowTimeoutMinutes: number;
 }
 
 export type SceneDetails = Omit<SceneModule, "id">;
-
-export interface HermesProfile {
-  id: string;
-  isDefault: boolean;
-}
-
-export type { HermesModelCatalogPage as HermesModelCatalog, HermesModelProviderSummary as HermesModelProvider } from "../server/domain/hermesModelContracts";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -129,7 +121,7 @@ export interface WorkflowObjectArrayItemField {
   placeholder?: string;
   options?: string[];
 }
-export type WorkflowStepKind = "hermes" | "comfyui" | "manual" | "control" | "capability";
+export type WorkflowStepKind = "comfyui" | "manual" | "control" | "capability";
 export type WorkflowVariableType = Exclude<WorkflowFieldType, "textarea" | "select">;
 export type WorkflowValueSource = "literal" | "reference";
 
@@ -235,10 +227,6 @@ export interface WorkflowStepDefinition {
   capabilityId?: string;
   capabilityVersion?: string;
   capabilityConfig?: Record<string, JsonValue>;
-  hermesProfile?: string;
-  /** Optional request-level provider/model override for this Hermes step; both omitted keeps the profile default. */
-  hermesProvider?: string;
-  hermesModel?: string;
   inputs: WorkflowStepInput[];
   outputs: WorkflowStepOutput[];
   promptTemplate: string;
@@ -450,6 +438,7 @@ export interface WorkflowRunRecord extends WorkflowRunResult {
   runTitle?: string;
   inputValues: Record<string, JsonValue>;
   workflow?: WorkflowDefinition;
+  receipt?: import("../server/services/runDetailService.js").RunReceipt;
 }
 
 export interface ComfyUIWorkflowSummary {
@@ -540,7 +529,7 @@ export interface DirectLlmProvider {
   apiKeyEnvPattern: string;
   providerIdPattern: string;
   scope: "system";
-  appliesTo: "core.llm.direct";
+  appliesTo: "core.llm";
   request: {
     method: "POST";
     endpointSuffix: string;
@@ -584,6 +573,71 @@ export interface DirectLlmProviderDeletion {
   providerId: string;
   deleted: boolean;
   nextAction: "list_direct_llm_providers";
+}
+
+/** System MCP service registry (Streamable HTTP). 只保存 URL 与可选 tokenEnv 的**变量名**，
+ *  令牌值永不返回；工具目录是最近一次成功发现的缓存。 */
+export interface McpTool {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+}
+
+export interface McpServer {
+  format: "zane-studio.mcp-server/v1";
+  serverId: string;
+  name: string;
+  url: string;
+  tokenEnv: string;
+  hasToken: boolean;
+  tokenAvailable: boolean;
+  enabled: boolean;
+  configured: boolean;
+  tools: McpTool[];
+  toolsFetchedAt: string | null;
+  revision: number;
+  transport: "streamable-http";
+  protocolVersion: string;
+  nextAction: "discover_tools_or_update_with_revision";
+}
+
+export interface McpServerList {
+  format: "zane-studio.mcp-server-list/v1";
+  revision: string;
+  total: number;
+  servers: McpServer[];
+  hasMore: boolean;
+  nextCursor?: string;
+  transport: "streamable-http";
+  protocolVersion: string;
+  maxTools: number;
+  nextAction: "create_or_update_server_then_discover_tools";
+}
+
+export interface McpToolDiscovery {
+  format: "zane-studio.mcp-tool-discovery/v1";
+  serverId: string;
+  revision: number;
+  tools: McpTool[];
+  toolsFetchedAt: string;
+  protocolVersion: string;
+  nextAction: "use_tool_name_in_step";
+}
+
+export interface McpServerDeletion {
+  serverId: string;
+  deleted: boolean;
+  nextAction: "list_mcp_servers";
+}
+
+export interface McpServerInput {
+  revision: number;
+  name: string;
+  url: string;
+  tokenEnv?: string;
+  enabled: boolean;
 }
 
 /** 更新请求体。**apiKey 是三态**：省略=保持已保存的密钥、空串=清除、非空=替换；

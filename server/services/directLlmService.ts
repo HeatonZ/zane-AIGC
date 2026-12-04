@@ -198,7 +198,7 @@ export class DirectLlmService {
       apiKeyEnvPattern: DIRECT_LLM_API_KEY_ENV_PATTERN,
       providerIdPattern: DIRECT_LLM_PROVIDER_ID_PATTERN,
       scope: "system",
-      appliesTo: "core.llm.direct",
+      appliesTo: "core.llm",
       request: {
         method: "POST", endpointSuffix: directLlmEndpointSuffix[provider.protocol], modelsEndpointSuffix: directLlmModelsSuffix,
         authentication: provider.protocol === "anthropic" ? "x-api-key 头（含 anthropic-version: " + directLlmAnthropicVersion + "）" : "Authorization: Bearer 头", retries: 0, timeoutSource: "workflowTimeoutMinutes",

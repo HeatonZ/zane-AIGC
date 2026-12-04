@@ -896,10 +896,6 @@ a.text-button { text-decoration: none; }
 .step-profile-row .field-group { width: min(100%, 290px); }
 .step-profile-row .text-button { min-height: 35px; white-space: nowrap; }
 .designer-profile-error { padding: 8px 10px; margin-top: 10px; color: #9c5f4f; font-size: 9px; background: #fbf4f0; border-radius: 4px; }
-.hermes-model-subsection { padding-top: 4px; }
-.hermes-model-subsection .step-profile-row { flex-wrap: wrap; padding-top: 8px; }
-.hermes-model-subsection .designer-field-explainer { flex-wrap: wrap; margin-bottom: 0; }
-.hermes-model-current { padding: 7px 10px; margin: 8px 0 0; color: #506747; font-size: 9px; background: #f3f6ee; border-radius: 4px; }
 .direct-llm-subsection { padding-top: 4px; }
 .direct-llm-subsection .step-profile-row { flex-wrap: wrap; padding-top: 8px; }
 .direct-llm-subsection .designer-field-explainer { flex-wrap: wrap; margin-bottom: 0; }
@@ -1123,13 +1119,7 @@ fieldset.rerun-dialog-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 
 .run-status-label.waiting,.workflow-run-result.waiting .workflow-run-heading h3{color:#9a6c22}.run-status-dot.waiting{background:#d5a749}
 
-.hermes-feedback-editor { margin: 14px 0; }
-.hermes-feedback-editor textarea { min-height: 112px; resize: vertical; }
-.hermes-feedback-editor small, .hermes-feedback-history small { color: var(--text-muted, #777); line-height: 1.6; }
 .workflow-run-feedback { color: var(--accent, #ad511a); }
-.hermes-feedback-history ol { display: grid; gap: 14px; padding-left: 20px; }
-.hermes-feedback-history li > small { display: block; margin-top: 4px; }
-.hermes-feedback-history p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
 
 .capability-picker-help { margin: 7px 0 0; color: #7c8477; font-size: 10px; line-height: 1.6; }
 .capability-picker-help p { margin: 5px 0 0; }
@@ -1581,7 +1571,7 @@ fieldset.rerun-dialog-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .logs-level-info{color:#4c7750;background:#edf3e9}
 .logs-level-warn{color:#8a7434;background:#f7f2e2}
 .logs-level-error{color:#9c4a3b;background:#fbece8}
-/* 分类让同类事件可整列扫读，例如连续看 ComfyUI 或 Hermes 的失败。 */
+/* 分类让同类事件可整列扫读，例如连续看 ComfyUI 的失败。 */
 .logs-category{flex:0 0 auto;padding:1px 6px;border:1px solid #e2e8dd;border-radius:3px;color:#66735f;font-size:10px;white-space:nowrap}
 .logs-title{display:flex;align-items:baseline;gap:8px;flex:1 1 auto;min-width:0;overflow:hidden}
 .logs-label{flex:0 0 auto;color:#2f4030;font-size:12px;font-weight:600;white-space:nowrap}

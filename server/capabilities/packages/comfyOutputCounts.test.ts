@@ -11,7 +11,7 @@ test("基础ComfyUI可选数量契约逐次校验，不截断/补齐且旧快照
   const one = { images: createRuntimeMediaValue("image", ["one.png"]) }; assert.equal(validateComfyOutputCounts(step, one), one);
   for (const images of [[], ["one.png", "two.png"]]) assert.throws(() => validateComfyOutputCounts(step, { images }), /要求1项媒体/);
   const legacy = { ...step, capabilityConfig: undefined }; const two = { images: ["one.png", "two.png"] }; assert.equal(validateComfyOutputCounts(legacy, two), two);
-  let called = 0; const registry = await loadCapabilityPackages({ async hermes() { return {}; }, async condition() { return {}; }, async comfyui() { called++; return two; } });
+  let called = 0; const registry = await loadCapabilityPackages({ async llm() { return {}; }, async condition() { return {}; }, async comfyui() { called++; return two; } });
   const context = { step, inputValues: {}, stepValues: new Map() } as unknown as StepExecutionContext;
   await assert.rejects(registry.execute(context), /要求1项媒体/); assert.equal(called, 1);
   assert.deepEqual(await registry.execute({ ...context, step: legacy }), two);

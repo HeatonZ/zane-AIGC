@@ -78,7 +78,7 @@ async function failureContext(t: TestContext) {
     inputValues: {} as Record<string, JsonValue>,
     stepValues: new Map(),
     types: new Map(),
-    settings: { projectDirectory: root, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] },
+    settings: { projectDirectory: root, comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 },
     inputFields: [],
     signal: new AbortController().signal,
     warn: async () => undefined,

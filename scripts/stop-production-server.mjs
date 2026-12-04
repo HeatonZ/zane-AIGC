@@ -25,7 +25,7 @@ try {
   else {
     let lease;
     try { lease=JSON.parse(await readFile(settings.leaseFile,"utf8")); }
-    catch { throw new Error("现有后台尚无正常切换接口。首次升级请在原工作台终端 Ctrl+C 正常关闭，再运行 npm run start:prod；不使用 taskkill。Hermes/ComfyUI 不用重启。"); }
+    catch { throw new Error("现有后台尚无正常切换接口。首次升级请在原工作台终端 Ctrl+C 正常关闭，再运行 npm run start:prod；不使用 taskkill。ComfyUI 不用重启。"); }
     if(lease.schemaVersion!==1 || !Number.isSafeInteger(lease.pid) || lease.pid<=0 || lease.port!==settings.port || path.resolve(lease.root)!==root || path.resolve(lease.entry)!==path.join(root,"dist-server","index.js") || typeof lease.socket!=="string" || typeof lease.instanceId!=="string" || typeof lease.key!=="string") throw new Error("运行租约与本项目不一致；没有停止任何进程。");
     await verifyProcess(lease);
     const identity=await controlRequest(lease,"inspect");
@@ -52,6 +52,6 @@ try {
       await new Promise(resolve=>setTimeout(resolve,100));
     }
     if(!closed || await portIsOpen(settings.port, settings.probeHost)) throw new Error("旧服务未确认完成正常关闭；没有强制结束进程，本次不继续构建。");
-    console.log("旧工作台已正常关闭。新后台就绪后将通知本项目 MCP 自动切换；Hermes Gateway/ComfyUI 保持不动。");
+    console.log("旧工作台已正常关闭。新后台就绪后将通知本项目 MCP 自动切换；ComfyUI 保持不动。");
   }
 } catch(error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode=1; }

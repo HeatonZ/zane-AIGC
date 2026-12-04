@@ -88,8 +88,8 @@ function seeded() {
   const buffer = new LogBuffer(50);
   buffer.append("info", "http.request", { requestId: "r1", method: "GET", path: "/api/health", status: 200 });
   buffer.append("info", "run.queued", { runId, sceneId: "demo" });
-  buffer.append("warn", "hermes.output_json_repaired", { stepId: "aixg", runId, repair: { kind: "trailing_brace" } });
-  buffer.append("error", "run.execution_failed", { runId, error: "Hermes 网络连接失败（http://127.0.0.1:8080）" });
+  buffer.append("warn", "direct_llm.request_failed", { stepId: "aixg", providerId: "aixg", runId, repair: { kind: "trailing_brace" } });
+  buffer.append("error", "run.execution_failed", { runId, error: "模型网络连接失败（http://127.0.0.1:8080）" });
   buffer.append("info", "workspace.migrated_from_json", { revision: 7, sceneId: "other" });
   return buffer;
 }

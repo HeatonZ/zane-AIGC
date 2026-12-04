@@ -174,8 +174,10 @@
       {
         "id": "product_brief",
         "name": "理解商品事实与视觉禁区",
-        "kind": "hermes",
-        "hermesProfile": "writer",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "product_name",
@@ -225,8 +227,10 @@
       {
         "id": "shot_plan",
         "name": "规划所选套图的逐张视觉脚本",
-        "kind": "hermes",
-        "hermesProfile": "writer",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [
           {
             "key": "product_brief",

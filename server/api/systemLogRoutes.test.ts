@@ -77,7 +77,7 @@ test("日志HTTP：管理员可读且响应符合契约，未认证401、普通�
 test("日志HTTP：筛选经查询串生效，无效参数400且不静默忽略未知键", async t => {
   const h = await logHarness(t);
   h.buffer.append("info", "run.queued", { runId, sceneId: "demo" });
-  h.buffer.append("warn", "hermes.output_json_repaired", { runId, stepId: "aixg" });
+  h.buffer.append("warn", "direct_llm.request_failed", { runId, stepId: "aixg", providerId: "aixg" });
   h.buffer.append("error", "comfy.failed", { sceneId: "other" });
 
   assert.equal((await h.get("/api/v1/maintenance/logs?runId=" + runId)).data.total, 2);
@@ -85,7 +85,7 @@ test("日志HTTP：筛选经查询串生效，无效参数400且不静默忽略�
   assert.equal((await h.get("/api/v1/maintenance/logs?sceneId=demo")).data.total, 1);
   assert.equal((await h.get("/api/v1/maintenance/logs?sceneId=other")).data.total, 1);
   assert.equal((await h.get("/api/v1/maintenance/logs?level=warn")).data.total, 2);
-  assert.equal((await h.get("/api/v1/maintenance/logs?event=hermes.")).data.total, 1);
+  assert.equal((await h.get("/api/v1/maintenance/logs?event=direct_llm.")).data.total, 1);
   assert.equal((await h.get("/api/v1/maintenance/logs?q=aixg")).data.total, 1);
   const limited = await h.get("/api/v1/maintenance/logs?limit=1");
   assert.equal(limited.data.entries.length, 1);

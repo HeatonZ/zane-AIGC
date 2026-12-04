@@ -134,7 +134,7 @@ function patchCommercePromptStep(step: RunStep, changes: string[]): RunStep {
   return labelImageInputs(next, COMMERCE_PRODUCT_IMAGE_INPUT_LABEL, "input.", changes);
 }
 
-/** Idempotent, and safe for both commerce scenes: only the two Hermes steps and their labels change.
+/** Idempotent, and safe for both commerce scenes: only the two 模型 steps and their labels change.
  * Reference numbering is applied first, then the e-commerce design body replaces the plan prose while
  * preserving that numbering block verbatim (see sceneCommerceDesign). */
 export function applyCommercePackImageNumbering(workflow: RunWorkflowDefinition): { workflow: RunWorkflowDefinition; changes: string[] } {

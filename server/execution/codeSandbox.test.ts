@@ -12,13 +12,13 @@ import { harness, id, temporaryDirectory } from "../testing/testSupport.js";
 import codeStepFactory from "../capabilities/packages/codeStep.js";
 import type { CapabilityPackage, CapabilityRuntime } from "../capabilities/package.js";
 
-const pkg = (await codeStepFactory({ async hermes() { throw new Error("不应调用 Hermes"); }, async comfyui() { throw new Error("不应调用 ComfyUI"); }, async condition() { throw new Error("不应调用条件适配器"); } } as CapabilityRuntime)) as CapabilityPackage;
+const pkg = (await codeStepFactory({ async llm() { throw new Error("不应调用大模型"); }, async comfyui() { throw new Error("不应调用 ComfyUI"); }, async condition() { throw new Error("不应调用条件适配器"); } } as CapabilityRuntime)) as CapabilityPackage;
 
 function step(code: string, outputs: RunStep["outputs"], inputs: RunStep["inputs"] = [], config: Record<string, unknown> = {}): RunStep {
   return { id: "code", name: "代码步骤", kind: "capability", capabilityId: "core.code", capabilityVersion: pkg.definition.version, capabilityConfig: { code, timeoutMs: 3000, ...config }, inputs, outputs };
 }
 function context(current: RunStep, inputValues: Record<string, JsonValue> = {}, signal?: AbortSignal): StepExecutionContext {
-  return { runInputValues: inputValues, runId: "test", artifacts: { directory: "", inputs: "", workflow: "", runtime: "", output: "" }, step: current, inputValues, stepValues: new Map(), types: new Map(), settings: { projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }, inputFields: [], signal: signal ?? AbortSignal.timeout(30000) } as StepExecutionContext;
+  return { runInputValues: inputValues, runId: "test", artifacts: { directory: "", inputs: "", workflow: "", runtime: "", output: "" }, step: current, inputValues, stepValues: new Map(), types: new Map(), settings: { projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }, inputFields: [], signal: signal ?? AbortSignal.timeout(30000) } as StepExecutionContext;
 }
 
 test("自定义代码：声明输入经沙箱计算，返回各输出端口的类型化结果", async () => {

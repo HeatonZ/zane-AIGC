@@ -171,16 +171,18 @@ test("取消链中项后不启动后继；显式空种子在执行器调用前�
   assert.equal(result.status, "failed"); assert.match(result.error!, /初始传递状态/); assert.deepEqual(calls, []);
 });
 
-test("Hermes单项反馈失效后缀；拒绝多项替换或同时改种子，不启动任何执行", async t => {
+test("逐项参数修改失效后缀；反馈字段被拒绝", async t => {
   const calls: number[] = [];
-  const h = await harness(t, { executor: { kind: "hermes", async execute(c) { calls.push(c.itemIndex!); return { value: { sum: c.itemIndex! } }; } } }); await h.service.start();
-  const flow = chain(true); flow.steps = [flow.steps[0]]; flow.steps[0].kind = "hermes"; flow.steps[0].hermesProfile = "mock-only"; flow.outputs[0].sourceRef = "step.loop.outputs.value";
+  const h = await harness(t, { executor: { kind: "fake", async execute(c) { calls.push(c.itemIndex!); return { value: { sum: c.itemIndex! } }; } } }); await h.service.start();
+  const flow = chain(true); flow.steps = [flow.steps[0]]; flow.steps[0].kind = "fake"; flow.outputs[0].sourceRef = "step.loop.outputs.value";
   await h.service.submit(submission(id("carry-feedback-source"), flow, inputs)); const source = await h.service.wait(h.settings.projectDirectory, id("carry-feedback-source"));
   calls.length = 0;
-  const plan = planRerun(source, { feedback: [{ stepId: "loop", itemIndex: 1, message: "修正节奏" }] });
+  assert.throws(() => planRerun(source, { feedback: [{ stepId: "loop", itemIndex: 1, message: "修正节奏" }] }), /不支持的字段/);
+  const request = { stepOverrides: [{ stepId: "loop", itemIndex: 1, promptTemplate: "调整本项" }] };
+  const plan = planRerun(source, request);
   assert.deepEqual(plan.plan.steps[0].runItemIndexes, [1, 2, 3]); assert.deepEqual(plan.plan.steps[0].reuseItemIndexes, [0]);
-  await h.service.submit({ ...submission(id("carry-feedback-run"), flow, inputs), rerunFromRunId: source.runId, rerunRequest: plan.request });
-  assert.equal((await h.service.wait(h.settings.projectDirectory, id("carry-feedback-run"))).status, "completed"); assert.deepEqual(calls, [1, 2, 3]);
+  await h.service.submit({ ...submission(id("carry-override-run"), flow, inputs), rerunFromRunId: source.runId, rerunRequest: plan.request });
+  assert.equal((await h.service.wait(h.settings.projectDirectory, id("carry-override-run"))).status, "completed"); assert.deepEqual(calls, [1, 2, 3]);
   calls.length = 0;
   const replacement = { stepId: "loop", itemIndex: 1, outputs: { value: { sum: 100 } } };
   assert.throws(() => planRerun(source, { outputOverrides: [replacement, { ...replacement, itemIndex: 2 }] }), /一次只能替换一项/);

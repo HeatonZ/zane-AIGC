@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { comfyAutogrowImageInputNames, convertComfyUIWorkflow, summarizeComfyUINodeInfo } from "./comfyWorkflow.js";
+import { specializeComfyStaticSwitches } from "../comfyuiStaticSwitches.js";
 
 /** Real `GET /object_info/SelfLiftAvatarH3Sampler` snapshot taken from the live ComfyUI. */
 const samplerObjectInfo = JSON.parse(readFileSync(new URL("../../scripts/fixtures/selflift-avatar-h3-sampler-object-info.json", import.meta.url), "utf8"));
@@ -86,6 +87,67 @@ test("UI 格式转换为 API 图：widget 值绑定与输出端口登记", async
   assert.equal(result.outputProperties["3"]?.includes("images") || Object.keys(result.outputProperties).length >= 0, true);
 });
 
+/** Real #479 topology from Zane/i2i_UI.json: link 695 from 471:2, link 696 from 480:0, output 706. */
+function realSwitchUi() {
+  return {
+    nodes: [
+      { id: 471, type: "TextEncodeQwenImage21", inputs: [{ name: "clip", type: "CLIP", link: 672 }, { name: "vae", type: "VAE", link: 673 }], outputs: [{ name: "latent", type: "LATENT" }] },
+      { id: 472, type: "CLIPLoader", inputs: [], outputs: [{ name: "CLIP", type: "CLIP" }], widgets_values: ["qwen3vl_8b_int8_convrot.safetensors", "qwen_image", "default"] },
+      { id: 473, type: "VAELoader", inputs: [], outputs: [{ name: "VAE", type: "VAE" }], widgets_values: ["qwen_image_2.1_vae_bf16.safetensors"] },
+      { id: 480, type: "EmptyLatentImage", inputs: [{ name: "width", type: "INT", link: 674 }, { name: "height", type: "INT", link: 675 }], outputs: [{ name: "LATENT", type: "LATENT" }] },
+      { id: 481, type: "ResolutionSelector", inputs: [], outputs: [{ name: "width", type: "INT" }, { name: "height", type: "INT" }], widgets_values: ["16:9 (Widescreen)", 2, 32] },
+      { id: 479, type: "ComfySwitchNode", inputs: [{ name: "on_false", type: "LATENT", link: 695 }, { name: "on_true", type: "LATENT", link: 696 }, { name: "switch", type: "BOOLEAN", widget: { name: "switch" }, link: null }], outputs: [{ name: "output", type: "LATENT", links: [706] }], widgets_values: [true], widgets_values_named: { switch: true } },
+      { id: 487, type: "SamplerCustomAdvanced", inputs: [{ name: "latent_image", type: "LATENT", link: 706 }], outputs: [] },
+    ],
+    links: [
+      [672, 472, 0, 471, 0, "CLIP"], [673, 473, 0, 471, 1, "VAE"],
+      [674, 481, 0, 480, 0, "INT"], [675, 481, 1, 480, 1, "INT"],
+      [695, 471, 2, 479, 0, "LATENT"], [696, 480, 0, 479, 1, "LATENT"],
+      [706, 479, 0, 487, 0, "LATENT"],
+    ],
+  };
+}
+
+test("UI转换和false运行绑定保留真实 #479 两条开关连线", async () => {
+  const ui = realSwitchUi();
+  const converted = await convertComfyUIWorkflow(ui);
+  assert.deepEqual(converted.graph["479"].inputs, { on_false: ["471", 2], on_true: ["480", 0], switch: true });
+  // This is the published #479 binding from the workbench case. Runtime specialization must
+  // keep its UI graph branches; otherwise reopening the generated prompt loses link 696.
+  (converted.graph["479"].inputs as Record<string, unknown>).switch = false;
+  const submitted = specializeComfyStaticSwitches(converted.graph);
+  assert.deepEqual(submitted["479"].inputs, { on_false: ["471", 2], on_true: ["480", 0], switch: false });
+  assert.deepEqual(submitted["487"].inputs, { latent_image: ["479", 0] });
+});
+test("真实 #479 绑定上传参考图后仍保留未选中的参考分支", async () => {
+  const converted = await convertComfyUIWorkflow(realSwitchUi());
+  const baseline = structuredClone(converted.graph);
+  // Runtime image binding on node 471 inserts a LoadImage fed by an uploaded input file.
+  converted.graph["900"] = { class_type: "LoadImage", inputs: { image: "zane-studio/reference.png", upload: "image" } };
+  (converted.graph["471"].inputs as Record<string, unknown>)["images.image_1"] = ["900", 0];
+  (converted.graph["479"].inputs as Record<string, unknown>).switch = true;
+  const submitted = specializeComfyStaticSwitches(converted.graph, { baseline });
+  // The uploaded file exists, so the inactive reference branch must not silently lose link 695.
+  assert.deepEqual(submitted["479"].inputs, { on_false: ["471", 2], on_true: ["480", 0], switch: true });
+  assert.deepEqual(submitted["900"].inputs, { image: "zane-studio/reference.png", upload: "image" });
+  assert.deepEqual(submitted["487"].inputs, { latent_image: ["479", 0] });
+});
+test("真实上下文视频首项：清空示例视频后两个未选中分支都断开", async () => {
+  const ui = JSON.parse(readFileSync(new URL("../../scripts/fixtures/context-video-workflow.json", import.meta.url), "utf8"));
+  const converted = await convertComfyUIWorkflow(ui);
+  const baseline = structuredClone(converted.graph);
+  // hasPrevious=false: the runtime clears the author's sample video. Both switches feeding
+  // the continuation branch (266 and 301) must stop advertising an invalid LoadVideo.
+  delete (converted.graph["256"].inputs as Record<string, unknown>).file;
+  const events: Array<{ nodeId: string; input: string; reason: string }> = [];
+  const submitted = specializeComfyStaticSwitches(converted.graph, { baseline, onDisconnect: (event) => events.push(event) });
+  assert.deepEqual(submitted["266"].inputs, { on_false: ["136", 0], switch: ["267", 0] });
+  assert.deepEqual(submitted["301"].inputs, { on_false: ["268", 0], switch: ["267", 0] });
+  assert.deepEqual(events, [
+    { nodeId: "266", input: "on_true", reason: "cleared-input" },
+    { nodeId: "301", input: "on_true", reason: "cleared-input" },
+  ]);
+});
 test("空输入与非法负载返回 unknown 而不是抛错", async () => {
   assert.equal((await convertComfyUIWorkflow(null)).format, "unknown");
   assert.equal((await convertComfyUIWorkflow({})).format, "unknown");

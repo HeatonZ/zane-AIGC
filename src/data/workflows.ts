@@ -5,9 +5,9 @@ import type { SceneId, SceneModule, WorkflowDefinition } from "../types";
 import imageToImagePackage from "../../examples/scenes/image-to-image-qwen21.json";
 
 export const defaultWorkflows: Record<string, WorkflowDefinition> = {
-  commerce_ai: commerceAiPackage.workflow as WorkflowDefinition,
-  basic_image_layout: basicImageLayoutPackage.workflow as WorkflowDefinition,
-  commerce_pack: commercePackPackage.workflow as WorkflowDefinition,
+  commerce_ai: commerceAiPackage.workflow as unknown as WorkflowDefinition,
+  basic_image_layout: basicImageLayoutPackage.workflow as unknown as WorkflowDefinition,
+  commerce_pack: commercePackPackage.workflow as unknown as WorkflowDefinition,
   comic: {
     sceneId: "comic",
     name: "漫剧制作流程",
@@ -21,8 +21,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
       {
         id: "script",
         name: "剧本策划",
-        kind: "hermes",
-        hermesProfile: "default",
+        kind: "capability", capabilityId: "core.llm",
         inputs: [
           { key: "project_name", label: "项目名称", sourceRef: "input.project_name" },
           { key: "story_seed", label: "故事种子", sourceRef: "input.story_seed" },
@@ -38,8 +37,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
       {
         id: "storyboard",
         name: "分镜设计",
-        kind: "hermes",
-        hermesProfile: "writer",
+        kind: "capability", capabilityId: "core.llm",
         inputs: [
           { key: "screenplay", label: "剧本", sourceRef: "step.script.outputs.screenplay" },
           { key: "character_bible", label: "角色设定", sourceRef: "step.script.outputs.character_bible" },
@@ -86,8 +84,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
       {
         id: "product_brief",
         name: "商品理解",
-        kind: "hermes",
-        hermesProfile: "default",
+        kind: "capability", capabilityId: "core.llm",
         inputs: [
           { key: "product_name", label: "商品名称", sourceRef: "input.product_name" },
           { key: "selling_points", label: "核心卖点", sourceRef: "input.selling_points" },
@@ -99,8 +96,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
       {
         id: "shotlist",
         name: "镜头脚本",
-        kind: "hermes",
-        hermesProfile: "writer",
+        kind: "capability", capabilityId: "core.llm",
         inputs: [
           { key: "product_brief", label: "商品企划", sourceRef: "step.product_brief.outputs.product_brief" },
           { key: "visual_style", label: "视觉方向", sourceRef: "input.visual_style" },
@@ -161,8 +157,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
       {
         id: "reverse_prompt",
         name: "参考图提示词反推",
-        kind: "hermes",
-        hermesProfile: "aixg",
+        kind: "capability", capabilityId: "core.llm",
         runCondition: { conditionStepId: "has_reference_images", expectedResult: true },
         inputs: [{ key: "reference_images", label: "参考图片", sourceRef: "input.reference_images" }],
         outputs: [{ key: "prompt", label: "反推后的正向提示词", type: "text" }],
@@ -171,8 +166,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
       {
         id: "prompt_prepare",
         name: "整理纯文生图提示词",
-        kind: "hermes",
-        hermesProfile: "aixg",
+        kind: "capability", capabilityId: "core.llm",
         inputs: [
           { key: "reverse_prompt", label: "参考图反推文本", sourceRef: "step.reverse_prompt.outputs.prompt" },
           { key: "prompt", label: "任务说明", sourceRef: "input.prompt" },
@@ -198,7 +192,7 @@ export const defaultWorkflows: Record<string, WorkflowDefinition> = {
     ],
     outputs: [{ key: "image", label: "生成图像", type: "image_list", sourceRef: "step.text_to_image.outputs.image" }],
   },
-  image_to_image: imageToImagePackage.workflow as WorkflowDefinition,
+  image_to_image: imageToImagePackage.workflow as unknown as WorkflowDefinition,
 };
 
 export function cloneDefaultWorkflows() {

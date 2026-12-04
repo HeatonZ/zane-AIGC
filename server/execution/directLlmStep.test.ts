@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runHermesStep } from "./hermesStep.js";
+import { runLlmStep } from "./llmStep.js";
 import { normalizeDirectLlmApiKey, normalizeDirectLlmApiKeyEnv, normalizeDirectLlmBaseUrl, normalizeDirectLlmModel, type DirectLlmTarget } from "../domain/directLlm.js";
 import type { RunStep, SavedSettings } from "../domain/types.js";
 
-const settings: SavedSettings = { enabledHermesProfiles: ["default"], comfyuiBaseUrl: "", projectDirectory: "", workflowTimeoutMinutes: 1 };
+const settings: SavedSettings = { comfyuiBaseUrl: "", projectDirectory: "", workflowTimeoutMinutes: 1 };
 const keyEnv = "ZANE_TEST_DIRECT_LLM_KEY";
 /** 明文密钥哨兵：任何日志、错误、请求体里出现它就说明护栏破了。 */
 const plaintextKey = "sk-live-PLAINTEXT-SENTINEL-0f9a8b7c6d5e4f3a";
@@ -25,18 +25,9 @@ const directTarget = (extra: Partial<DirectLlmTarget> = {}): DirectLlmTarget => 
   apiKey: plaintextKey, apiKeyEnv: "ZANE_TEST_NEVER_READ_KEY_ENV", model: "qwen2.5-7b-instruct", ...extra,
 });
 
-/** Fake fetch: record every request; never reach a real provider.
- *  默认设置 HERMES_API_KEY/HERMES_API_BASE_URL 哨兵值：
- *   - 直连路径若误用 Hermes 凭证或网关地址，测试会立刻看到；
- *   - 「非直连」回归用例可以真正走到 Hermes 请求构造，而不依赖本机 Hermes Profile。
- *  两种通道的响应信封不同：Hermes 的轮询端点返回 {run_id,status,output}，
- *  直连提供商直接返回协议信封（OpenAI choices / Anthropic content），因此 hermesReply 可单独给。 */
-async function captureRequests<T>(reply: string, status: number, run: () => Promise<T>, hermesReply = reply) {
+async function captureRequests<T>(reply: string, status: number, run: () => Promise<T>) {
   const originalFetch = globalThis.fetch;
-  const original = { key: process.env.HERMES_API_KEY, base: process.env.HERMES_API_BASE_URL };
   const captured: Captured[] = [];
-  process.env.HERMES_API_KEY = "hermes-key-must-not-be-used";
-  process.env.HERMES_API_BASE_URL = "http://127.0.0.1:8642";
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     const url = String(input);
@@ -45,26 +36,21 @@ async function captureRequests<T>(reply: string, status: number, run: () => Prom
       headers: Object.fromEntries(headers.entries()),
       body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {},
     });
-    // Hermes 的 Runs 入口先 202 受理、再由轮询返回最终 output；直连提供商只有一个响应。
     if (url.endsWith("/v1/runs")) return new Response(JSON.stringify({ run_id: "run_test", status: "started" }), { status: 202, headers: { "Content-Type": "application/json" } });
-    if (url.includes("/v1/runs/")) return new Response(JSON.stringify({ run_id: "run_test", status: "completed", output: hermesReply }), { status: 200, headers: { "Content-Type": "application/json" } });
     return new Response(reply, { status, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
   try { return { result: await run(), captured }; }
   finally {
     globalThis.fetch = originalFetch;
-    for (const [name, value] of [["HERMES_API_KEY", original.key], ["HERMES_API_BASE_URL", original.base]] as const) {
-      if (value === undefined) delete process.env[name]; else process.env[name] = value;
-    }
   }
 }
 
 const ok = (content: string) => JSON.stringify({ choices: [{ message: { role: "assistant", content } }] });
 
 test("直连模式（openai-chat）POST <baseUrl>/chat/completions，用页面上保存的明文密钥", async () => {
-  const { result, captured } = await captureRequests(ok("{\"text\":\"直连结果\"}"), 200, () => runHermesStep(
+  const { result, captured } = await captureRequests(ok("{\"text\":\"直连结果\"}"), 200, () => runLlmStep(
     step(), {}, new Map(), new Map(), settings,
-    undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined,
     { systemPrompt: "你是提示词增强器。", outputMode: "json", direct: directTarget() },
   ));
   assert.deepEqual(result, { text: "直连结果" });
@@ -75,7 +61,6 @@ test("直连模式（openai-chat）POST <baseUrl>/chat/completions，用页面�
   assert.equal(captured[0]!.body.model, "qwen2.5-7b-instruct", "模型名必须取自提供商解析结果");
   assert.equal(captured[0]!.body.stream, false);
   // 直连不使用 hermesProvider/hermesModel 覆盖，也不发送 Runs API 的字段。
-  assert.equal("input" in captured[0]!.body, false, "直连不能发送 Hermes /v1/runs 的 input 字段");
   assert.equal("provider" in captured[0]!.body, false);
   const messages = captured[0]!.body.messages as Array<{ role: string; content: unknown }>;
   assert.equal(messages.length, 2);
@@ -89,9 +74,9 @@ test("直连模式（openai-chat）POST <baseUrl>/chat/completions，用页面�
 /** 上游消息属于不可信文本：除了先做通用脱敏、再抹掉本次实际使用的密钥，
  *  还要挡住「上游把收到的 key 原样回显、但前面没有任何 apiKey/Bearer 标签」的情况。 */
 test("直连模式（anthropic）POST <baseUrl>/messages，用 x-api-key 与 anthropic-version，system 走顶层字段", async () => {
-  const { result, captured } = await captureRequests(JSON.stringify({ content: [{ type: "text", text: "前半段" }, { type: "text", text: "后半段" }] }), 200, () => runHermesStep(
+  const { result, captured } = await captureRequests(JSON.stringify({ content: [{ type: "text", text: "前半段" }, { type: "text", text: "后半段" }] }), 200, () => runLlmStep(
     step(), {}, new Map(), new Map(), settings,
-    undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined,
     { systemPrompt: "你是提示词增强器。", outputMode: "text", direct: directTarget({ protocol: "anthropic", baseUrl: "https://api.anthropic.com/v1", providerId: "claude", model: "claude-sonnet-4" }) },
   ));
   // 多个 text 内容块必须拼接，不能只取第一块。
@@ -111,8 +96,8 @@ test("直连模式（anthropic）POST <baseUrl>/messages，用 x-api-key 与 ant
 test("密钥优先级：明文 apiKey 非空时不读 apiKeyEnv；为空时回退环境变量并正常工作", async () => {
   // 未设置 ZANE_TEST_NEVER_READ_KEY_ENV：如果实现错误地优先用环境变量，这里会直接失败。
   delete process.env.ZANE_TEST_NEVER_READ_KEY_ENV;
-  const primary = await captureRequests(ok("{\"text\":\"ok\"}"), 200, () => runHermesStep(
-    step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, undefined,
+  const primary = await captureRequests(ok("{\"text\":\"ok\"}"), 200, () => runLlmStep(
+    step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined,
     { outputMode: "json", direct: directTarget() },
   ));
   assert.deepEqual(primary.result, { text: "ok" });
@@ -121,8 +106,8 @@ test("密钥优先级：明文 apiKey 非空时不读 apiKeyEnv；为空时回�
   const original = process.env[keyEnv];
   process.env[keyEnv] = "environment-fallback-secret";
   try {
-    const fallback = await captureRequests(ok("{\"text\":\"ok\"}"), 200, () => runHermesStep(
-      step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, undefined,
+    const fallback = await captureRequests(ok("{\"text\":\"ok\"}"), 200, () => runLlmStep(
+      step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined,
       { outputMode: "json", direct: directTarget({ apiKey: "", apiKeyEnv: keyEnv }) },
     ));
     assert.deepEqual(fallback.result, { text: "ok" });
@@ -153,7 +138,7 @@ test("直连图片附件按协议分别映射：OpenAI 用 image_url，Anthropic
   });
 });
 
-test("直连字段不全时 0 次请求，且文案只说自己而不是 Hermes，也不泄露密钥", async () => {
+test("直连字段不全时 0 次请求，且错误不泄露密钥", async () => {
   for (const [label, target, expected] of [
     ["未启用", directTarget({ enabled: false }), /直连模型提供商未启用/],
     ["缺地址", directTarget({ baseUrl: "" }), /未配置服务地址/],
@@ -162,10 +147,9 @@ test("直连字段不全时 0 次请求，且文案只说自己而不是 Hermes�
   ] as const) {
     const { captured } = await captureRequests(ok("{}"), 200, async () => {
       await assert.rejects(
-        () => runHermesStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, undefined, { outputMode: "json", direct: target }),
+        () => runLlmStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, { outputMode: "json", direct: target }),
         (error: Error) => {
           assert.match(error.message, expected, label);
-          assert.doesNotMatch(error.message, /Hermes/, label + " 的直连失败文案不得提 Hermes");
           assert.doesNotMatch(error.message, new RegExp(plaintextKey), label + " 的错误消息不得含密钥明文");
           return true;
         },
@@ -179,11 +163,10 @@ test("明文密钥为空且环境变量不存在时 0 次请求，文案说明�
   delete process.env.ZANE_TEST_MISSING_KEY_ENV;
   const { captured } = await captureRequests(ok("{}"), 200, async () => {
     await assert.rejects(
-      () => runHermesStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, undefined, { outputMode: "json", direct: directTarget({ apiKey: "", apiKeyEnv: "ZANE_TEST_MISSING_KEY_ENV" }) }),
+      () => runLlmStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, { outputMode: "json", direct: directTarget({ apiKey: "", apiKeyEnv: "ZANE_TEST_MISSING_KEY_ENV" }) }),
       (error: Error) => {
         assert.match(error.message, /未配置 API 密钥/);
         assert.match(error.message, /ZANE_TEST_MISSING_KEY_ENV/, "文案要指出是哪个环境变量缺失");
-        assert.doesNotMatch(error.message, /Hermes/);
         return true;
       },
     );
@@ -197,10 +180,9 @@ test("直连 401/403/其它错误映射为认证失败/请求失败，上游回�
     // 第二种形态带 key=value 标签，用来说明通用脱敏规则也在生效。
     const { captured } = await captureRequests(JSON.stringify({ error: { message: "invalid key " + plaintextKey + " (apiKey=sk-live-abcdefghijklmnop)" } }), status, async () => {
       await assert.rejects(
-        () => runHermesStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, undefined, { outputMode: "json", direct: directTarget() }),
+        () => runLlmStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, { outputMode: "json", direct: directTarget() }),
         (error: Error) => {
           assert.match(error.message, expected);
-          assert.doesNotMatch(error.message, /Hermes/);
           assert.doesNotMatch(error.message, new RegExp(plaintextKey), "上游回显的密钥必须被抹掉");
           assert.doesNotMatch(error.message, /sk-live-abcdefghijklmnop/, "其它密钥形态也必须按通用规则脱敏");
           return true;
@@ -214,56 +196,10 @@ test("直连 401/403/其它错误映射为认证失败/请求失败，上游回�
 test("直连响应缺少文本内容时明确失败，不返回空串", async () => {
   await captureRequests(JSON.stringify({ choices: [{ message: {} }] }), 200, async () => {
     await assert.rejects(
-      () => runHermesStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, undefined, { outputMode: "json", direct: directTarget() }),
+      () => runLlmStep(step(), {}, new Map(), new Map(), settings, undefined, undefined, undefined, { outputMode: "json", direct: directTarget() }),
       /没有返回文本内容/,
     );
   });
-});
-
-test("直连路径完全不读 Hermes Profile：hermesProfile 无效也能执行，hermesProvider/hermesModel 被忽略", async () => {
-  const { result, captured } = await captureRequests(ok("{\"text\":\"直连结果\"}"), 200, () => runHermesStep(
-    step({ hermesProfile: "不存在的 Profile 名", hermesProvider: "custom:whatever", hermesModel: "some/model" }),
-    {}, new Map(), new Map(), settings,
-    undefined, undefined, undefined, undefined,
-    { outputMode: "json", direct: directTarget() },
-  ));
-  assert.deepEqual(result, { text: "直连结果" }, "无效 Profile 不得阻断直连");
-  assert.equal(captured.length, 1);
-  assert.equal(captured[0]!.body.model, "qwen2.5-7b-instruct", "模型只能来自直连目标");
-  assert.equal("provider" in captured[0]!.body, false, "hermesProvider 不得进入直连请求体");
-});
-
-test("不传 direct 时保持历史 Hermes 路径：请求打到 Hermes 网关，绝不碰提供商端点", async () => {
-  // Hermes 通道的 output 字段承载模型回复文本；这里给一个合法的 JSON 输出。
-  const { result, captured } = await captureRequests(ok("{}"), 200, () => runHermesStep(
-    step({ hermesProfile: "default" }), {}, new Map(), new Map(), settings,
-    undefined, undefined, undefined, undefined, { outputMode: "json" },
-  ), "{\"text\":\"来自 Hermes\"}");
-  assert.deepEqual(result, { text: "来自 Hermes" }, "非直连路径仍按同样的 JSON 契约解析回复");
-  assert.ok(captured.length >= 1, "非直连路径必须发出 Hermes 请求");
-  assert.equal(captured[0]!.url, "http://127.0.0.1:8642/v1/runs", "必须打到 Hermes 网关的 Runs 入口");
-  assert.equal(captured[0]!.headers["authorization"], "Bearer hermes-key-must-not-be-used", "非直连路径使用 Hermes 网关密钥");
-  assert.equal("providerId" in captured[0]!.body, false, "Hermes 请求体不得携带直连字段");
-  assert.equal("input" in captured[0]!.body, true, "Hermes 用 input 承载消息");
-});
-
-test("非直连路径只用 Hermes 网关凭证，绝不使用任何提供商密钥", async () => {
-  // 提供商明文密钥即使出现在环境变量里也不会被读：非直连路径只认 Hermes 网关密钥，
-  // 因此这条断言与本机是否存在 Hermes Profile/.env 无关。
-  const original = process.env.ZANE_TEST_NEVER_READ_KEY_ENV;
-  process.env.ZANE_TEST_NEVER_READ_KEY_ENV = plaintextKey;
-  try {
-    const { captured } = await captureRequests(ok("{}"), 200, () => runHermesStep(
-      step({ hermesProfile: "default" }), {}, new Map(), new Map(), settings,
-      undefined, undefined, undefined, undefined, { outputMode: "json" },
-    ), "{\"text\":\"来自 Hermes\"}");
-    assert.ok(captured.length >= 1, "必须真的发出了 Hermes 请求，否则这条断言没有意义");
-    for (const request of captured) {
-      assert.doesNotMatch(JSON.stringify(request), new RegExp(plaintextKey), "非直连请求里不得出现提供商明文密钥");
-    }
-  } finally {
-    if (original === undefined) delete process.env.ZANE_TEST_NEVER_READ_KEY_ENV; else process.env.ZANE_TEST_NEVER_READ_KEY_ENV = original;
-  }
 });
 
 test("直连地址与密钥归一化：去掉末尾斜杠，拒绝内嵌凭证/查询串/非http，密钥只做长度与换行校验", () => {

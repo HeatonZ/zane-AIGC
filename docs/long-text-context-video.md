@@ -6,8 +6,8 @@
 
 新草稿共7步，但只有两次AI调用，视频脚本与模型提示词分开：
 
-1. **Writer**（writer Profile，一次）：完成长文改编与制作级视频分镜脚本，输出可读 `storyboard` 和原始 `shots`；包括每镜叙事任务、景别/机位/站位/动作/光线、起止连续性、素材选择、时长、逐字对白与语气/停顿/时间。**不输出prompt或H3提示词外壳**。
-2. **AIXG**（aixg Profile，一次批量）：只转换Writer已确定的全部分镜，输出按原顺序一一对应的 `prompts` 字符串数组；不重新编剧、拆镜、改台词、时长或素材选择。
+1. **Writer**（`core.llm` 直连提供商，一次）：完成长文改编与制作级视频分镜脚本，输出可读 `storyboard` 和原始 `shots`；包括每镜叙事任务、景别/机位/站位/动作/光线、起止连续性、素材选择、时长、逐字对白与语气/停顿/时间。**不输出prompt或H3提示词外壳**。
+2. **AIXG**（`core.llm` 直连提供商，一次批量）：只转换Writer已确定的全部分镜，输出按原顺序一一对应的 `prompts` 字符串数组；不重新编剧、拆镜、改台词、时长或素材选择。
 3. **align / data.zip**：原始Writer分镜与AIXG提示词等长对齐，校验分镜结构和1-based连续序号；原始shots不含prompt，不接受Writer混入模型提示词。
 4. **references / media.select_references（旧版兼容）**：按原始selection选择本镜素材，将全局标签确定性映射为实际Picture/Audio编号。该步骤已标记 `compatibilityOnly:true`，只为已发布快照保留；新场景直接绑定已授权媒体输入，省略这一定位步骤。
 5. **records / data.zip**：保持原始Writer镜头对象，将映射后的prompt和逐镜媒体包对齐为执行记录。
@@ -71,17 +71,17 @@ ComfyUI JSON 的 `widgets_values_named` 可能优先于 `widgets_values`；本�
 - 首段对round(seconds*24)向上对齐17k+5。
 - 续段先加入22帧上下文，再对齐，避免裁掉上下文后新内容缩短。
 - 统一131.expression：`max(5, round(a * 24) + 22 * b) + (5 - (max(5, round(a * 24) + 22 * b) % 17)) % 17`，b是iteration.hasPrevious；首项不加上下文，后续加22帧。
-- Hermes在一次输出中把续段prompt采样时间整体加22/24秒（约0.9167秒），不把新对白写进会被裁掉的上下文；结构化分镜和对白新段相对时间保持原值。
+- `core.llm` 在一次输出中把续段 prompt 采样时间整体加 22/24 秒（约 0.9167 秒），不把新对白写进会被裁掉的上下文；结构化分镜和对白新段相对时间保持原值。
 - 保留原图尾帧采样、Guide、音频羽化、时序裁切及颜色转移。帧网格可能使片长略高于目标，不为凑整数加速对白。
 - 音色参考不复用文字/背景声；禁止音乐、演唱、哼唱。明确呼吸、反应、停顿、收尾，不重复上一段句尾或已完成动作。
 
 ## 验收
 
-`npm run test:context-video:smoke`使用临时端口/项目/数据、真实stdio MCP、模拟Hermes/ComfyUI服务和真实FFmpeg，覆盖7步Writer/AIXG各一次、Writer无prompt、AIXG消费原始分镜、执行记录保留原始脚本、提示词素材映射与采样补偿、原图开关拓扑转换、无样例首段、三段滚动carry、单段、前段准确字节上传、失败只重做续段、revision冲突/丢回执对账、Writer缺字段/混入prompt、AIXG数量不等/非文本、无效素材/乱序生成前拒绝、逐项分页及音轨合成。测试图是原图拓扑的去布局fixture，不要求本机模型/安装路径；真实原图文件保持不变。
+`npm run test:context-video:smoke`使用临时端口/项目/数据、真实stdio MCP、模拟`core.llm`/ComfyUI服务和真实FFmpeg，覆盖7步Writer/AIXG各一次、Writer无prompt、AIXG消费原始分镜、执行记录保留原始脚本、提示词素材映射与采样补偿、原图开关拓扑转换、无样例首段、三段滚动carry、单段、前段准确字节上传、失败只重做续段、revision冲突/丢回执对账、Writer缺字段/混入prompt、AIXG数量不等/非文本、无效素材/乱序生成前拒绝、逐项分页及音轨合成。测试图是原图拓扑的去布局fixture，不要求本机模型/安装路径；真实原图文件保持不变。
 
 真实生成必须有业务授权。使用受鉴权的管理员高级HTTP运行入口，通过同一RunService绑定本人身份，不为测试发布生产场景，不直接写任务SQLite，不建旁路任务库。提交前保存UUID runId；丢回执只对账，不自动重投。真实短测建议恰好两段各5秒、低像素；失败停止，不自动付费重试。此7步草稿本轮不调用真实模型，不能复用旧11步样片作为新配置的真实验收。
 
-可导入配置见 `examples/scenes/long-text-context-video.json`。Writer一次制作、AIXG一次批量转换减少逐镜调用，但超长内容仍受所选Profile的上下文/输出预算限制；响应被截断或结构无效会停在数据阶段，不自动增加AI重试/旁路补全。
+可导入配置见 `examples/scenes/long-text-context-video.json`。Writer一次制作、AIXG一次批量转换减少逐镜调用，但超长内容仍受所选模型的上下文/输出预算限制；响应被截断或结构无效会停在数据阶段，不自动增加AI重试/旁路补全。
 
 技术成功（节点/时间轴/音轨/续接来源正确）不代表视听质量必然达标。应交付真实样片供验收，未生成不能宣称真实端到端成功。
 

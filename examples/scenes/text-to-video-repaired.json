@@ -58,7 +58,10 @@
       {
         "id": "generate",
         "name": "内容生成",
-        "kind": "hermes",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [],
         "outputs": [
           {
@@ -68,14 +71,15 @@
             "description": "视频脚本"
           }
         ],
-        "promptTemplate": "基于用户想法来联想并扩写视频脚本，自然语言描述主体、场景、构图、动作、细节\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}",
-        "hermesProfile": "writer"
+        "promptTemplate": "基于用户想法来联想并扩写视频脚本，自然语言描述主体、场景、构图、动作、细节\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}"
       },
       {
         "id": "step_mul07sy6_2",
         "name": "提示词",
-        "kind": "hermes",
-        "hermesProfile": "aixg",
+        "kind": "capability",
+        "capabilityId": "core.llm",
+        "capabilityVersion": "1",
+        "capabilityConfig": { "outputMode": "json" },
         "inputs": [],
         "outputs": [
           {

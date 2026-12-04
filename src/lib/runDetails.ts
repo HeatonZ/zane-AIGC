@@ -16,6 +16,14 @@ export const runStatusDescriptions: Record<string, string> = {
   cancelled: "任务已停止，已有结果保留。需要继续时可按原快照续跑。",
   stale: "服务中断留下了未结束的任务，请先核对已有结果再恢复。",
 };
+export const runQualityStateLabels: Record<string, string> = {
+  pass: "通过", warn: "有警告", fail: "未通过", unverified: "未验证", not_applicable: "不适用",
+};
+/** 只展示四层状态，不展开 summary/findings；缺失显示「未验证」，不写成通过。 */
+export function runQualityLine(quality: { spec: { state: string }; content: { state: string }; delivery: { state: string }; overall: string }): string {
+  const label = (state: string) => runQualityStateLabels[state] ?? state;
+  return `规格 ${label(quality.spec.state)} · 内容 ${label(quality.content.state)} · 交付 ${label(quality.delivery.state)} · 总评 ${label(quality.overall)}`;
+}
 export function runDate(value?: string): string {
   if (!value || !Number.isFinite(Date.parse(value))) return "未记录";
   return new Date(value).toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });

@@ -48,10 +48,10 @@ export const ITERATION_RETRY_CONTRACT = {
   default: "0 retries; omitting both fields keeps the historical single-attempt behavior",
   bounds: { itemRetries: "0..3", itemRetryDelaySeconds: "0..60; default 5, exponential backoff capped at 60" },
   retryable: [
-    "hermes_http_408_429_5xx",
-    "hermes_network_socket_failure",
-    "hermes_request_timeout",
-    "hermes_output_parse_failure_caused_by_an_upstream_cut_off",
+    "model_http_408_429_5xx",
+    "model_network_socket_failure",
+    "model_request_timeout",
+    "model_output_parse_failure_caused_by_an_upstream_cut_off",
   ],
   notRetryable: [
     "authentication_401_403",

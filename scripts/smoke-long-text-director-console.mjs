@@ -33,7 +33,7 @@ const FILM_ORDER_CODE = [
   "return { video: clips, manifest: { format: \"zane.film-order/v1\", count: clips.length, shots: rows } };",
 ].join("\n");
 const temporary = path.resolve(await mkdtemp(path.join(parent, "zane-director-console-smoke-")));
-const data = path.join(temporary, "data"), project = path.join(temporary, "project"), hermes = path.join(temporary, "hermes");
+const data = path.join(temporary, "data"), project = path.join(temporary, "project");
 const directorWorkflow = path.resolve("D:/project/comfyui/new/ComfyUI/user/default/workflows/Zane/MiniMaxH3-极简导演台+.json");
 const workflowFile = "Zane/MiniMaxH3-极简导演台+.json";
 const ffmpeg = process.env.FFMPEG_BIN || "ffmpeg", ffprobe = process.env.FFPROBE_BIN || "ffprobe";
@@ -516,16 +516,13 @@ async function finished(base, id) {
 
 try {
   await mkdir(project); await mkdir(data); await rm(path.join(temporary, "clip.mp4"), { force: true });
-  await mkdir(path.join(hermes, "profiles", "writer"), { recursive: true }); await mkdir(path.join(hermes, "profiles", "aixg"), { recursive: true });
-  await writeFile(path.join(hermes, "profiles", "writer", "config.yaml"), "name: writer\n");
-  await writeFile(path.join(hermes, "profiles", "aixg", "config.yaml"), "name: aixg\n");
   await exec(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=160x90:r=24:d=1", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path.join(temporary, "clip.mp4")], { windowsHide: true, timeout: 30000 });
   fixture.listen(0, "127.0.0.1"); await bounded(new Promise(resolve => fixture.once("listening", resolve)));
   const fixtureUrl = `http://127.0.0.1:${fixture.address().port}`;
-  await writeFile(path.join(data, "connections.json"), JSON.stringify({ enabledHermesProfiles: ["writer", "aixg"], comfyuiBaseUrl: fixtureUrl, projectDirectory: project, workflowTimeoutMinutes: 2 }));
+  await writeFile(path.join(data, "connections.json"), JSON.stringify({ comfyuiBaseUrl: fixtureUrl, projectDirectory: project, workflowTimeoutMinutes: 2 }));
   child = spawn(process.execPath, [path.join(root, "dist-server", "index.js"), "--production"], {
     cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: data, ZANE_PROJECT_DIR: project, HERMES_HOME: hermes, HERMES_API_BASE_URL: fixtureUrl, HERMES_API_KEY: "synthetic-not-real-key", COMFYUI_BASE_URL: fixtureUrl, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" },
+    env: { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: data, ZANE_PROJECT_DIR: project, ZANE_DIRECT_LLM_BASE_URL: fixtureUrl, ZANE_DIRECT_LLM_API_KEY_ENV: "SMOKE_MODEL_KEY", SMOKE_MODEL_KEY: "isolated-smoke-model-key", ZANE_DIRECT_LLM_MODEL: "isolated-smoke-model", COMFYUI_BASE_URL: fixtureUrl, ZANE_SHUTDOWN_TIMEOUT_MS: "1000" },
   });
   exited = new Promise(resolve => child.once("exit", resolve));
   const base = await bounded(new Promise((resolve, reject) => {
@@ -536,6 +533,8 @@ try {
   }));
   await json(base, "/api/ready");
   await json(base, "/api/workspace/initialize", { format: "zane-studio.workspace/v1", scenes: [], workflows: {}, optionPresets: [], drafts: [], sceneVersions: {} });
+  const providerResponse = await fetch(base + "/api/v1/settings/direct-llm/providers/direct-llm-default", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision: 0, name: "isolated direct LLM", protocol: "openai-chat", baseUrl: fixtureUrl, apiKeyEnv: "SMOKE_MODEL_KEY", models: ["isolated-smoke-model"], enabled: true }) });
+  assert.equal(providerResponse.status, 200, await providerResponse.text());
 
   const summary = await json(base, `/api/comfyui/workflow?filename=${encodeURIComponent(workflowFile)}`);
   const audioBridges = summary.nodes.filter(node => node.type === "easy makeAudioList");
@@ -559,14 +558,14 @@ try {
       { key: "mp", label: "生成像素", type: "select", required: true, options: ["0.4", "0.7", "0.98"], defaultValue: "0.7" },
     ],
     steps: [
-      step("writer", "hermes", "core.hermes", {
-        hermesProfile: "writer",
+      step("writer", "capability", "core.llm", {
+        capabilityConfig: { outputMode: "json" },
         inputs: [{ key: "content", sourceRef: "input.content" }, { key: "characters", sourceRef: "input.character_assets" }, { key: "scenes", sourceRef: "input.scene_assets" }, { key: "props", sourceRef: "input.prop_assets" }],
         outputs: [{ key: "storyboard", type: "text" }, { key: "shots", type: "json" }],
         promptTemplate: "你是长文/剧情视频的制作导演、编剧和分镜师。禁止任何音乐。\n{{input.content}}\n资产说明：{{input.asset_notes}}",
       }),
-      step("aixg", "hermes", "core.hermes", {
-        hermesProfile: "aixg",
+      step("aixg", "capability", "core.llm", {
+        capabilityConfig: { outputMode: "json" },
         inputs: [{ key: "shots", sourceRef: "step.writer.outputs.shots" }, { key: "characters", sourceRef: "input.character_assets" }, { key: "scenes", sourceRef: "input.scene_assets" }, { key: "props", sourceRef: "input.prop_assets" }],
         outputs: [{ key: "prompts", type: "json" }],
         promptTemplate: "你是 AIXG 模型提示词转换师，一次批量转换全部分镜，不重新改编。\n分镜：{{step.writer.outputs.shots}}",

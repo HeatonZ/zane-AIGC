@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import type { InputHTMLAttributes, TextareaHTMLAttributes } from "react";
-import { loadComfyUINodeInfo, loadComfyUIWorkflow, loadComfyUIWorkflows, loadConnectionSettings, loadDirectLlmProviders, loadHermesModels, loadHermesProfiles } from "../lib/api";
+import { loadComfyUINodeInfo, loadComfyUIWorkflow, loadComfyUIWorkflows, loadDirectLlmProviders } from "../lib/api";
 import { clearConfirmedStaleComfyBindings } from "../lib/comfyBindingValidation";
 import { allReferenceOptions, carryReferenceOptions, conditionOperators, defaultControlConfig, defaultStartCondition, inputReferenceOptions, inputValueType, isMediaArrayReference, isWorkflowArrayReference, iterationItemReferenceOption, newConditionRule, outputReferenceOptions, referenceOption, referencePathError, referenceTypeLabel, referenceWithJsonPath, splitReferencePath, stepOutputOptions } from "../lib/workflowReferences";
 import type {
@@ -33,8 +33,6 @@ import type {
   ComfyUIWorkflowNode,
   ComfyUIWorkflowSummary,
   DirectLlmProvider,
-  HermesModelCatalog,
-  HermesProfile,
   JsonValue,
   SceneId,
   SceneModule,
@@ -62,6 +60,7 @@ import SceneVersionsDialog from "./SceneVersionsDialog";
 import SceneDiffDialog from "../components/SceneDiffDialog";
 import StepCapabilityPicker from "../components/StepCapabilityPicker";
 import CapabilityConfigEditor from "../components/CapabilityConfigEditor";
+import McpToolStepConfig from "../components/McpToolStepConfig";
 import { useCapabilities } from "../hooks/useCapabilities";
 import { applyCapabilityToStep, capabilityForStep, capabilityConfigErrors, type CapabilityDefinition } from "../lib/capabilities";
 import { builtinCapabilities } from "../../server/capabilities/definitions.js";
@@ -169,7 +168,6 @@ const outputTypeOptions: Array<[WorkflowStepOutput["type"], string]> = [
 ];
 
 const stepKindLabels: Record<WorkflowStepKind, string> = {
-  hermes: "Hermes Agent",
   comfyui: "ComfyUI",
   manual: "人工处理",
   control: "控制节点",
@@ -274,12 +272,12 @@ function newOutputField(index: number): WorkflowOutputField {
   return { key: `output_${index}`, label: "新输出", type: "text", sourceRef: "" };
 }
 
-function newStep(index: number, profile: string): WorkflowStepDefinition {
+function newStep(index: number): WorkflowStepDefinition {
   return {
     id: `step_${Date.now().toString(36)}_${index}`,
     name: `新步骤 ${index}`,
-    kind: "hermes",
-    hermesProfile: profile,
+    kind: "capability",
+    capabilityId: "core.llm",
     inputs: [],
     outputs: [{ key: "result", label: "结构化结果", type: "json" }],
     promptTemplate: "",
@@ -393,7 +391,7 @@ function literalValueError(type: WorkflowVariableType, value: string) {
   return "";
 }
 
-function defaultHermesOutputs(): WorkflowStepOutput[] {
+function defaultLlmOutputs(): WorkflowStepOutput[] {
   return [{ key: "result", label: "结构化结果", type: "json" }];
 }
 
@@ -516,14 +514,6 @@ function syncComfySourceFormat(
 
 export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, scene, workflow, optionPresets, versionRecord, onSceneChange, onSortScenes, onChange, onOptionPresetsChange, onPublish, onApplyVersion, onOpenConnections }: FlowDesignerProps) {
   const [selection, setSelection] = useState<Selection>({ kind: "inputs" });
-  const [profiles, setProfiles] = useState<HermesProfile[]>([]);
-  const [enabledProfiles, setEnabledProfiles] = useState<string[]>([]);
-  const [profileError, setProfileError] = useState("");
-  const [modelCatalog, setModelCatalog] = useState<HermesModelCatalog | null>(null);
-  const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
-  const [modelCatalogError, setModelCatalogError] = useState("");
-  const [modelCatalogRefresh, setModelCatalogRefresh] = useState(0);
-  // 直连提供商注册表：direct 步骤用它选提供商与模型，与 Hermes Profile/目录完全无关。
   const [directProviders, setDirectProviders] = useState<DirectLlmProvider[]>([]);
   const [directProvidersLoading, setDirectProvidersLoading] = useState(false);
   const [directProvidersError, setDirectProvidersError] = useState("");
@@ -550,15 +540,6 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
   const [referencePathToInsert, setReferencePathToInsert] = useState("");
   const workflowRef = useRef(workflow);
   workflowRef.current = workflow;
-
-  useEffect(() => {
-    Promise.all([loadHermesProfiles(), loadConnectionSettings()])
-      .then(([foundProfiles, settings]) => {
-        setProfiles(foundProfiles);
-        setEnabledProfiles(settings.enabledHermesProfiles);
-      })
-      .catch(() => setProfileError("无法读取 Hermes Profile，请检查本地 API 服务。"));
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -602,28 +583,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
     : [];
   const selectedControl = selectedStep?.control ?? defaultControlConfig();
 
-  // The gateway model catalog is advisory: an unreachable gateway must not block editing, so a
-  // failure only drops the suggestions and leaves free-text entry usable.
-  const selectedDirect = selectedStep?.capabilityConfig?.direct === true;
-  const selectedProfile = selectedDirect ? "" : selectedStep?.hermesProfile ?? "";
-  useEffect(() => {
-    if (!selectedProfile) { setModelCatalog(null); setModelCatalogError(""); return; }
-    const controller = new AbortController();
-    setModelCatalogLoading(true);
-    setModelCatalogError("");
-    loadHermesModels({ profile: selectedProfile, limit: 100 }, controller.signal)
-      .then((catalog) => { setModelCatalog(catalog); setModelCatalogLoading(false); })
-      .catch((reason) => {
-        if (controller.signal.aborted) return;
-        setModelCatalog(null);
-        setModelCatalogLoading(false);
-        setModelCatalogError(reason instanceof Error ? reason.message : "无法读取模型目录");
-      });
-    return () => controller.abort();
-  }, [selectedProfile, modelCatalogRefresh]);
-
-  // 直连提供商目录同样是建议性的：读取失败只丢掉下拉候选，仍可手工填写 providerId 与模型。
-  // 它只在 direct 步骤上加载，因此非直连步骤完全不接触注册表，也不受其可用性影响。
+  const selectedDirect = selectedStep?.capabilityId === "core.llm";
   useEffect(() => {
     if (!selectedDirect) { setDirectProviders([]); setDirectProvidersError(""); return; }
     const controller = new AbortController();
@@ -733,7 +693,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
   }
 
   function addStep() {
-    const step = newStep(workflow.steps.length + 1, enabledProfiles[0] ?? profiles[0]?.id ?? "default");
+    const step = newStep(workflow.steps.length + 1);
     update({ ...workflow, steps: [...workflow.steps, step] });
     setSelection({ kind: "step", stepId: step.id });
   }
@@ -1017,10 +977,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
     updateStep(stepId, (step) => {
       const next = applyCapabilityToStep(step, definition);
       if (definition.editor.condition) next.control = step.control ?? defaultControlConfig();
-      if (definition.editor.profile) {
-        next.hermesProfile = step.hermesProfile ?? enabledProfiles[0] ?? profiles[0]?.id ?? "";
-        if (step.kind === "control" || !next.outputs.length) next.outputs = defaultHermesOutputs();
-      }
+      if (definition.id === "core.llm" && (step.kind === "control" || !next.outputs.length)) next.outputs = defaultLlmOutputs();
       return next;
     });
   }
@@ -1120,8 +1077,6 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
           else if (error) messages.push(`${step.name} 的${input.label || input.key} ${error}`);
         }
       });
-      if (step.kind === "hermes" && !step.hermesProfile) messages.push(`${step.name} 还没有选择 Hermes Profile`);
-      if (step.kind === "hermes" && !step.outputs.length) messages.push(`${step.name} 至少需要定义一个步骤输出`);
       if (step.outputs.some((output) => !output.key.trim())) messages.push(`${step.name} 的输出需要设置字段 key`);
       if (new Set(step.outputs.map((output) => output.key.trim())).size !== step.outputs.length) messages.push(`${step.name} 的输出 key 不能重复`);
       if (step.runCondition && !workflow.steps.slice(0, index).some((candidate) => candidate.id === step.runCondition?.conditionStepId && candidate.kind === "control")) {
@@ -1384,7 +1339,8 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
               <StepCapabilityPicker key={selectedStep.id} step={selectedStep} capabilities={capabilities} onChange={(id) => changeStepCapability(selectedStep.id, id)} />
             </div>
             {capabilityError && <div className="notice" role="status">能力目录未连接，暂时显示内置能力。{capabilityError}</div>}
-            {selectedCapability ? <CapabilityConfigEditor step={selectedStep} definition={selectedCapability} references={selectedStepReferenceOptions} onChange={(next) => updateStep(selectedStep.id, () => next)} onDraftPending={(key, flush) => { if (flush) pendingConfigFlushRef.current.set(key, flush); else pendingConfigFlushRef.current.delete(key); }} /> : <div className="notice error" role="alert">此能力包未安装，现有配置保留；请安装对应能力后再运行。</div>}
+            {selectedCapability && selectedStep.capabilityId === "core.mcp_tool" ? <McpToolStepConfig step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} onOpenConnections={onOpenConnections} /> : null}
+            {selectedCapability ? <CapabilityConfigEditor step={selectedStep} definition={selectedStep.capabilityId === "core.mcp_tool" ? { ...selectedCapability, label: "参数与输出映射", description: "工具参数、参考图映射、异步轮询与输出路径；服务和工具在上方选择。", config: selectedCapability.config.filter((field) => field.key !== "connectionId" && field.key !== "toolName") } : selectedDirect ? { ...selectedCapability, config: selectedCapability.config.filter(field => field.key !== "providerId" && field.key !== "model") } : selectedCapability} references={selectedStepReferenceOptions} onChange={(next) => updateStep(selectedStep.id, () => next)} onDraftPending={(key, flush) => { if (flush) pendingConfigFlushRef.current.set(key, flush); else pendingConfigFlushRef.current.delete(key); }} /> : <div className="notice error" role="alert">此能力包未安装，现有配置保留；请安装对应能力后再运行。</div>}
             <div className="designer-subsection execution-config-section step-execution-section">
               <div className="field-group"><label className="field-label"><input type="checkbox" checked={selectedStep.review?.enabled ?? false} onChange={event => updateStep(selectedStep.id, step => ({ ...step, review: { ...step.review, enabled: event.target.checked } }))} /> 完成后等待人工确认</label><p className="studio-field-hint">结果确认或修改后才执行后续步骤。逐项执行时，整批完成后确认。</p>{selectedStep.review?.enabled && <input className="text-input" placeholder="确认说明，例如：核对人物设定、对白和镜头顺序" value={selectedStep.review.instruction ?? ""} onChange={event => updateStep(selectedStep.id, step => ({ ...step, review: { enabled: true, instruction: event.target.value } }))} />}</div>
               <div className="designer-subsection-heading"><div><h3>步骤执行</h3><p>只让当前步骤按列表逐项运行，前后步骤仍按一次执行</p></div></div>
@@ -1455,28 +1411,8 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
                 {selectedStep.runCondition && <div className="select-wrap"><select value={String(selectedStep.runCondition.expectedResult)} onChange={(event) => updateStep(selectedStep.id, (step) => ({ ...step, runCondition: step.runCondition ? { ...step.runCondition, expectedResult: event.target.value === "true" } : undefined }))} aria-label="条件期望结果"><option value="true">结果为真时执行</option><option value="false">结果为假时执行</option></select><ChevronDown size={14} /></div>}
               </div>
             </div>}
-            {selectedCapability?.editor.profile && !selectedDirect && <div className="step-profile-row"><div className="field-group"><label className="field-label">Hermes Profile</label><div className="select-wrap"><select value={selectedStep.hermesProfile ?? ""} onChange={(event) => updateStep(selectedStep.id, (step) => ({ ...step, hermesProfile: event.target.value }))}><option value="">选择 Profile</option>{profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.id}{profile.isDefault ? "（默认）" : enabledProfiles.includes(profile.id) ? "（已启用）" : "（未启用）"}</option>)}</select><ChevronDown size={14} /></div></div><button className="text-button" onClick={onOpenConnections}>管理 Profile <ArrowRight size={13} /></button></div>}
-            {selectedCapability?.editor.profile && !selectedDirect && <div className="designer-subsection hermes-model-subsection">
-              <div className="designer-subsection-heading"><div><h3>Provider 与模型</h3><p>可选：只覆盖本步骤的请求级选择，不改 Profile 配置与网关默认值；都留空时按 Profile 默认模型执行</p></div>
-                <button className="text-button" type="button" disabled={!selectedStep.hermesProfile || modelCatalogLoading} onClick={() => setModelCatalogRefresh((current) => current + 1)}>{modelCatalogLoading ? "读取中…" : "重新读取目录"}</button></div>
-              {!selectedStep.hermesProfile && <div className="designer-field-explainer"><Info size={14} /><span>先选择 Hermes Profile，才能读取该 Profile 的 Provider 与模型目录。</span></div>}
-              {selectedStep.hermesProfile && modelCatalogError && <div className="designer-profile-error">{modelCatalogError}（可手工填写；只有执行时才需要网关可达）</div>}
-              {selectedStep.hermesProfile && modelCatalog && <div className="hermes-model-current">目录当前生效：{modelCatalog.currentProvider || "未声明"} · {modelCatalog.currentModel || "未声明"}（{modelCatalog.providers.length} 个 Provider，每 Provider 最多显示 200 个模型）</div>}
-              <div className="step-profile-row">
-                <div className="field-group"><label className="field-label">Hermes Provider（可选）</label>
-                  <input className="text-input" list="hermes-provider-options" placeholder="例如 custom:my-chat" value={selectedStep.hermesProvider ?? ""} onChange={(event) => updateStep(selectedStep.id, (step) => ({ ...step, hermesProvider: event.target.value || undefined }))} />
-                  <datalist id="hermes-provider-options">{(modelCatalog?.providers ?? []).map((provider) => <option key={provider.slug} value={provider.slug}>{provider.name}{provider.isCurrent ? "（当前）" : ""}</option>)}</datalist>
-                </div>
-                <div className="field-group"><label className="field-label">Hermes 模型（可选）</label>
-                  <input className="text-input" list="hermes-model-options" placeholder="例如 anthropic/claude-opus-5" value={selectedStep.hermesModel ?? ""} onChange={(event) => updateStep(selectedStep.id, (step) => ({ ...step, hermesModel: event.target.value || undefined }))} />
-                  <datalist id="hermes-model-options">{(modelCatalog?.providers.find((provider) => provider.slug === (selectedStep.hermesProvider ?? modelCatalog.currentProvider))?.models ?? []).map((model) => <option key={model} value={model} />)}</datalist>
-                </div>
-              </div>
-              {(selectedStep.hermesProvider || selectedStep.hermesModel) && <div className="designer-field-explainer"><Info size={14} /><span>本步骤将按 {selectedStep.hermesProvider ? `Provider「${selectedStep.hermesProvider}」` : "Profile 默认 Provider"} 与 {selectedStep.hermesModel ? `模型「${selectedStep.hermesModel}」` : "Profile 默认模型"} 执行；换模型不会自动重算已有结果，需重新执行或局部重做。</span>
-                <button className="text-button" type="button" onClick={() => updateStep(selectedStep.id, (step) => ({ ...step, hermesProvider: undefined, hermesModel: undefined }))}>清除选择</button></div>}
-            </div>}
-            {selectedCapability?.editor.profile && selectedDirect && <div className="designer-subsection direct-llm-subsection">
-              <div className="designer-subsection-heading"><div><h3>直连提供商与模型</h3><p>本步骤完全不经过 Hermes：不读 Profile、不解析网关地址或网关密钥；只按所选提供商的协议直接请求它</p></div>
+            {selectedDirect && <div className="designer-subsection direct-llm-subsection">
+              <div className="designer-subsection-heading"><div><h3>直连提供商与模型</h3><p>大模型步骤按所选提供商的协议发送请求</p></div>
                 <button className="text-button" type="button" disabled={directProvidersLoading} onClick={() => setDirectProvidersRefresh((current) => current + 1)}>{directProvidersLoading ? "读取中…" : "重新读取提供商"}</button></div>
               {directProvidersError && <div className="designer-profile-error">{directProvidersError}（仍可手工填写 providerId；只有执行时才需要该提供商可达）</div>}
               <div className="step-profile-row">
@@ -1499,9 +1435,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
                 return <div className="designer-field-explainer"><Info size={14} /><span>本步骤会请求 {chosen.baseUrl}{chosen.request.endpointSuffix}（{chosen.protocol === "anthropic" ? "x-api-key" : "Authorization: Bearer"}，密钥取环境变量 {chosen.apiKeyEnv || "（未配置）"} 的值，执行时从工作台进程环境读取）。密钥值不写入场景、不进入运行记录。</span>
                   <button className="text-button" type="button" onClick={onOpenConnections}>管理提供商 <ArrowRight size={13} /></button></div>;
               })()}
-              {selectedStep.capabilityConfig?.direct !== true && <div className="designer-field-explainer"><Info size={14} /><span>只有 capabilityConfig.direct 勾选后才会使用这里的提供商。</span></div>}
             </div>}
-            {profileError && <div className="designer-profile-error">{profileError}</div>}
 
             {selectedCapability?.editor.condition && <div className="designer-subsection condition-editor">
               <div className="designer-subsection-heading"><div><h3>条件判断</h3><p>比较前序数据，按全部或任一规则输出真假结果</p></div><span>输出：result · 布尔值</span></div>
@@ -1603,7 +1537,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
 
 
             {selectedCapability?.editor.inputs === "ports" && !selectedCapability.editor.condition && <div className="designer-subsection">
-               <div className="designer-subsection-heading"><div><h3>步骤输入</h3><p>{selectedStep.kind === "hermes" ? "把文本和结构化数据映射给 Hermes；媒体会作为附件发送，JSON 可填写字段路径" : "选择变量引用，或为当前步骤填写固定值"}</p></div><span>{selectedStep.inputs.length} 项映射</span></div>
+               <div className="designer-subsection-heading"><div><h3>步骤输入</h3><p>{selectedDirect ? "把文本、结构化数据和媒体附件发送给模型，引用 JSON 时可填写字段路径" : "选择变量引用，或为当前步骤填写固定值"}</p></div><span>{selectedStep.inputs.length} 项映射</span></div>
               {selectedStep.inputs.map((input, index) => {
                 const valueSource = input.valueSource ?? "reference";
                 const referenceOptions = selectedStepReferenceOptions;
@@ -1633,7 +1567,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
             {selectedCapability?.editor.prompt && <div className="designer-subsection prompt-subsection">
               <div className="designer-subsection-heading"><div><h3>提示词模板</h3><p>使用上方步骤输入，也可直接插入场景变量引用</p></div><span><Braces size={13} />变量引用</span></div>
               <div className={`prompt-reference-tools ${promptReferenceType === "json" ? "has-json-path" : ""}`}><div className="select-wrap"><select value={referenceToInsert} onChange={(event) => { setReferenceToInsert(event.target.value); setReferencePathToInsert(""); }} aria-label="选择要插入的引用"><option value="">选择输入或前序输出</option>{selectedStepPromptOptions.map((option) => <option key={option.value} value={option.value}>{option.label}（{option.value}）</option>)}</select><ChevronDown size={14} /></div>{promptReferenceType === "json" && <><input className="text-input json-path-input" value={referencePathToInsert} onChange={(event) => setReferencePathToInsert(event.target.value)} placeholder="字段路径，如 [0].prompt" title="数组可写 [0].prompt；对象数组可写 shots[0].prompt" aria-label="插入引用的 JSON 字段路径" aria-invalid={Boolean(referencePathToInsert.trim() && promptReferencePathError)} />{referencePathToInsert.trim() && promptReferencePathError && <small className="json-path-error">{promptReferencePathError}</small>}</>}<button type="button" className="button button-outline" onClick={insertReference} disabled={!referenceToInsert || Boolean(promptReferencePathError)}>插入引用</button></div>
-              <DeferredTextarea ref={promptRef} className="text-input prompt-textarea" value={selectedStep.promptTemplate} onCommit={(value) => updateStep(selectedStep.id, (step) => ({ ...step, promptTemplate: value }))} placeholder="编写此步骤交给 Hermes 的任务描述……" />
+              <DeferredTextarea ref={promptRef} className="text-input prompt-textarea" value={selectedStep.promptTemplate} onCommit={(value) => updateStep(selectedStep.id, (step) => ({ ...step, promptTemplate: value }))} placeholder="编写此步骤交给模型的任务描述……" />
             </div>}
           </section>}
 

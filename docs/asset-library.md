@@ -45,18 +45,18 @@
 
 AI 契约现为 1.5.26；1.5.0 引入的兼容边界继续生效：list_assets/get_asset/写入响应改为素材摘要，不再返回整份 versions；管理员应通过 list_asset_versions/get_asset_version 读取历史和参数。普通用户 `list_own_assets` 返回本人素材摘要及当前固定 reference，不返回历史版本/大参数；其分页游标绑定身份、筛选和目录快照。新建管理员上传/收藏需要 createId。存量素材、内部归档和普通用户本人附件接口保持兼容。
 
-代码更新后须按项目正式升级约定核验进程身份、空闲任务和备份，再正常切换工作台及同步 MCP 编译产物。开发与隔离验收不会重启生产、Hermes Gateway 或 ComfyUI。
+代码更新后须按项目正式升级约定核验进程身份、空闲任务和备份，再正常切换工作台及同步 MCP 编译产物。开发与隔离验收不会重启生产、外部服务或 ComfyUI。
 
 ## 执行端素材读取与 401
 
-任务媒体输入首选真实 {"assetId":"素材ID","assetVersion":1} 固定引用。previewUrl 是需要身份校验的浏览器/HTTP 显示接口，不是执行端下载凭证。后端预检和入队复用 AssetService/SQLite 的固定版本校验，提交时归档任务私有副本。AIXG 提示词步骤与 ComfyUI 生成步骤都消费这个固定版本来源：Hermes/AIXG 识别内部归档对象的 path，读取字节并转换为 inline 图片附件；ComfyUI 读取同一来源的原字节并按参考图绑定顺序上传。不会只把路径文本写进提示词，也不会让两端分别取 currentVersion；不向 Hermes/ComfyUI 或外部 URL 转发工作台 token，不公开媒体、不增加临时签名旁路。
+任务媒体输入首选真实 {"assetId":"素材ID","assetVersion":1} 固定引用。previewUrl 是需要身份校验的浏览器/HTTP 显示接口，不是执行端下载凭证。后端预检和入队复用 AssetService/SQLite 的固定版本校验，提交时归档任务私有副本。`core.llm` 提示词步骤与 ComfyUI 生成步骤都消费这个固定版本来源：`core.llm` 识别内部归档对象的 path，读取字节并转换为 inline 图片附件；ComfyUI 读取同一来源的原字节并按参考图绑定顺序上传。不会只把路径文本写进提示词，也不会让两端分别取 currentVersion；不向模型提供商/ComfyUI 或外部 URL 转发工作台 token，不公开媒体、不增加临时签名旁路。
 
-Hermes 继续执行现有单图及整个 inline 请求的预算，必要时压缩图片；固定素材版本和参考图顺序不变，ComfyUI 仍使用原始归档字节。图片在预算内时，两端收到的图片字节完全一致。
+`core.llm` 继续执行现有单图及整个 inline 请求的预算，必要时压缩图片；固定素材版本和参考图顺序不变，ComfyUI 仍使用原始归档字节。图片在预算内时，两端收到的图片字节完全一致。
 
-若固定引用通过预检，但 AIXG 在发出模型请求前报“图片输入缺少可读取的文件或 URL”，这是旧图片适配器未消费归档对象 path 的兼容漏点，不是提示词配置或素材上传失败。升级后同一固定引用可直接被两个基础步骤读取，不需要重新上传素材或修改提示词；续跑仍需明确授权。
+若固定引用通过预检，但 `core.llm` 在发出模型请求前报“图片输入缺少可读取的文件或 URL”，这是旧图片适配器未消费归档对象 path 的兼容漏点，不是提示词配置或素材上传失败。升级后同一固定引用可直接被两个基础步骤读取，不需要重新上传素材或修改提示词；续跑仍需明确授权。
 
 管理员既有的相对 /api/v1/assets/{id}/versions/{version}/media，以及当前后台同源（同协议/端口，localhost、127.0.0.1、::1 等价）的完整地址，也解析为同一固定素材引用。跨源/代理地址不取得本机素材权限，使用固定 ID 引用；普通用户仍只接受本人附件的固定引用，路径、URL 和他人素材在原权限服务中拒绝。无效版本/类型返回 INVALID_ASSET_REFERENCE，文件丢失返回 ASSET_FILE_MISSING，预检不访问外部生成服务。
 
 若旧运行在提示词完成后报“媒体服务返回 401”，先查询原 runId 确认真实状态，升级后显式调用 resume_run（sourceRunId=原运行、runId=预先保存的新ID）。原运行与发布快照不修改，已完成提示词步骤按断点规则复用；不会要求重传仍存在的原素材、改提示词或自动重新执行付费步骤。续跑仍是需明确授权的执行操作。
 
-机器契约由 OpenAPI x-asset-media-execution 与媒体 inputRequirements.mediaExecution 同源提供；imageConsumers 明确两个图片消费端的共同来源和 Hermes 预算策略。npm run test:asset:execution:smoke 使用临时鉴权后台、真实 stdio MCP 及 loopback mock AIXG/ComfyUI，跑固定素材输入 → AIXG 图片提示词 → ComfyUI 的完整双端链路，核对两端图片 SHA256 和参考图顺序、提示词输出连接、不转发工作台凭证、预检无生成、分页/旧 revision/丢回执对账，以及用户归属隔离。可显式传入 --fixture <绝对图片路径> --asset-id <ID> --fixture-sha256 <SHA256> 只读复现指定图片；所有导入、版本测试和运行都在临时项目/数据库中，不修改原素材、不调用真实模型或生产运行。
+机器契约由 OpenAPI x-asset-media-execution 与媒体 inputRequirements.mediaExecution 同源提供；imageConsumers 明确两个图片消费端的共同来源和模型附件预算策略。npm run test:asset:execution:smoke 使用临时鉴权后台、真实 stdio MCP 及 loopback mock `core.llm`/ComfyUI，跑固定素材输入 → `core.llm` 图片提示词 → ComfyUI 的完整双端链路，核对两端图片 SHA256 和参考图顺序、提示词输出连接、不转发工作台凭证、预检无生成、分页/旧 revision/丢回执对账，以及用户归属隔离。可显式传入 --fixture <绝对图片路径> --asset-id <ID> --fixture-sha256 <SHA256> 只读复现指定图片；所有导入、版本测试和运行都在临时项目/数据库中，不修改原素材、不调用真实模型或生产运行。

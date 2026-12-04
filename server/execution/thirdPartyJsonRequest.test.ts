@@ -14,7 +14,7 @@ import type { StepExecutionContext } from "./workflowExecutor.js";
 
 const baseContext = (step: StepExecutionContext["step"], inputValues: Record<string, any> = {}, warnings: string[] = []): StepExecutionContext => ({
   runInputValues: inputValues, runId: "test", artifacts: { directory: "", inputs: "", workflow: "", runtime: "", output: "" }, step,
-  inputValues, stepValues: new Map(), types: new Map(), settings: { projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1, enabledHermesProfiles: [] }, inputFields: [], signal: new AbortController().signal,
+  inputValues, stepValues: new Map(), types: new Map(), settings: { projectDirectory: "", comfyuiBaseUrl: "", workflowTimeoutMinutes: 1 }, inputFields: [], signal: new AbortController().signal,
   warn: async (message: string) => { warnings.push(message); },
 });
 

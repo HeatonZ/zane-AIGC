@@ -201,8 +201,8 @@ export default function DirectLlmConfig() {
         });
       await read(saved.providerId);
       setNotice(saved.enabled
-        ? `提供商「${saved.name}」已保存并启用；core.llm 勾选「直连模型提供商」并选择它后会直接请求 ${saved.baseUrl}${saved.request.endpointSuffix}，不再经过 Hermes。`
-        : `提供商「${saved.name}」已保存为关闭；core.llm 步骤选择它时会明确失败，不会静默回退 Hermes。`);
+        ? `提供商「${saved.name}」已保存并启用；core.llm 选择它后会直接请求 ${saved.baseUrl}${saved.request.endpointSuffix}。`
+        : `提供商「${saved.name}」已保存为关闭；core.llm 步骤选择它时会明确失败。`);
     } catch (reason) {
       // The server may already have committed. Disable writes until the operator explicitly reconciles.
       setNeedsReconcile(true);
@@ -268,7 +268,7 @@ export default function DirectLlmConfig() {
   const protocol = directLlmProtocolOptions.find((option) => option.value === draft.protocol)!;
   return (
     <form className="connection-settings" onSubmit={save}>
-      <div className="connection-section-heading"><div><span className="section-index">06</span><div><h2>直连模型提供商</h2><p>让大模型调用步骤脱离 Hermes，直接请求你配置的兼容端点；管理员配置，可配置多个提供商</p></div></div><button type="button" className="button button-outline" onClick={() => void read(selectedId)} disabled={busy}><RefreshCw size={14} />重新读取目录</button></div>
+      <div className="connection-section-heading"><div><span className="section-index">06</span><div><h2>直连模型提供商</h2><p>为大模型步骤配置一个或多个兼容端点</p></div></div><button type="button" className="button button-outline" onClick={() => void read(selectedId)} disabled={busy}><RefreshCw size={14} />重新读取目录</button></div>
       <div className="connection-fields">
         <div className="field-group">
           <label className="field-label" htmlFor="direct-llm-provider-select">提供商（{providers.length}{hasMore ? "+" : ""}）</label>
@@ -350,7 +350,7 @@ export default function DirectLlmConfig() {
 
         <div className="field-group">
           <label className="field-label" htmlFor="direct-llm-enabled"><input id="direct-llm-enabled" type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} disabled={busy || needsReconcile} /> 启用此提供商</label>
-          <small className="field-help">关闭（默认）时它不能被 direct 步骤使用，执行会明确失败而不是静默回退 Hermes；只有 core.llm 里显式勾选 <code>direct</code> 并选中此提供商的调用才会走这里。</small>
+          <small className="field-help">启用后，选择此提供商的 core.llm 步骤才可调用该端点。</small>
         </div>
       </div>
 

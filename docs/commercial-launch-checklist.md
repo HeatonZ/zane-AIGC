@@ -88,7 +88,7 @@ npm run update:prod:status
 ```
 
 升级脚本会：快照源码 → 完整 `npm run check` → 备份 SQLite 与配置 → 正常关闭 → 切换 → 健康检查 → 激活。
-**不会**重启 Hermes Gateway 或 ComfyUI。
+**不会**重启外部服务或 ComfyUI。
 
 ## 5. 升级后验收（逐条打勾）
 
@@ -135,7 +135,7 @@ npm run update:prod:status
 
 ## 7. 明确不做的事
 
-- 不改 Hermes Gateway / ComfyUI 配置，不重启它们；
+- 不改外部服务或 ComfyUI 配置，不重启它们；
 - 不为历史场景追溯定价，不补扣历史运行；
 - 不删除任何既有场景、素材、运行或用户；
 - 不在升级窗口内创建新用户或批量发码（避免与迁移争锁）。

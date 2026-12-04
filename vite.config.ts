@@ -3,22 +3,19 @@ import react from "@vitejs/plugin-react";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-// Keep esbuild's spilled temp files on the project's own volume.
-//
 // esbuild hands inputs larger than 1 MiB to its Go helper through a temp file,
-// which the helper then removes. On this machine that removal fails on the C:
-// volume and succeeds on F:, for every esbuild version tested (0.25.12 and
-// 0.28.2), independent of file permissions or antivirus exclusions:
+// and on this Windows host the helper's own deletion of that file fails:
 //
 //   C:\...\Temp\esbuild-<hash>: Access is denied.
 //
-// The failure is specific to the esbuild helper process: plain Node and plain Go
-// both create, read and delete the same >1 MiB files on C: without error, and the
-// leaked file is deletable immediately after the call returns.
-//
-// `vite build` passes each rendered chunk (~1.6 MiB) to esbuild, so the web build
-// failed every time. Pointing TEMP at the project volume fixes it: 4/4 consecutive
-// builds and a full `npm run check` passed. .local/ is already gitignored.
+// The failure is inside the esbuild helper process, not in the file system: the
+// leaked file is writable/deletable by Node and PowerShell immediately after the
+// call, and relocating TEMP to F: does not help for esbuild 0.25.12 (measured:
+// 4/4 attempts failed on C:, F:\temp and .local/tmp alike). `vite build` passes
+// each rendered chunk to esbuild for minification, so any chunk over 1 MiB breaks
+// the build. The durable fix is to keep every rendered chunk below that threshold
+// by splitting the React runtime into its own vendor chunk; no system-level
+// security or antivirus policy is changed.
 const projectTemp = path.join(process.cwd(), ".local", "tmp");
 try {
   mkdirSync(projectTemp, { recursive: true });
@@ -36,7 +33,17 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     define: { __WORKBENCH_RELEASE__: JSON.stringify(workbenchRelease) },
-    build: { outDir: env.DIST_DIR ?? "dist" },
+    build: {
+      outDir: env.DIST_DIR ?? "dist",
+      rollupOptions: {
+        output: {
+          // Keep the rendered entry chunk below esbuild's 1 MiB temp-file threshold.
+          manualChunks(id) {
+            if (id.includes("node_modules") && /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "react-vendor";
+          },
+        },
+      },
+    },
     server: {
       host: env.VITE_DEV_HOST ?? "127.0.0.1",
       port: Number(env.VITE_DEV_PORT ?? 5174),

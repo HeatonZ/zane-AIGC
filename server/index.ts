@@ -6,6 +6,8 @@ import { createNotificationRelayRouter, createNotificationWebhookRouter } from "
 import { LocalExportService } from "./services/localExportSettings.js";
 import { DirectLlmService } from "./services/directLlmService.js";
 import { createDirectLlmRouter } from "./api/directLlmRoutes.js";
+import { McpConnectionService } from "./services/mcpConnectionService.js";
+import { createMcpRouter } from "./api/mcpRoutes.js";
 import { createLocalExportRouter } from "./api/localExportRoutes.js";
 import { createLocalMediaRouter } from "./api/localMediaRoutes.js";
 import { createRunMediaExportRouter } from "./api/runMediaExportRoutes.js";
@@ -13,10 +15,11 @@ import { RunMediaExportService } from "./services/runMediaExportService.js";
 import { createWorkbenchUpdateRouter } from "./api/workbenchUpdateRoutes.js";
 import { createMetricsRouter } from "./api/metricsRoutes.js";
 import { createSystemLogRouter } from "./api/systemLogRoutes.js";
+import { createBottleneckRouter } from "./api/bottleneckRoutes.js";
+import { BottleneckService } from "./services/bottleneckService.js";
 import { SystemLogService } from "./services/systemLogService.js";
 import { createQualityRouter } from "./api/qualityRoutes.js";
 import { RunQualityService } from "./services/runQualityService.js";
-import { StepFeedbackService } from "./services/stepFeedbackService.js";
 import { systemLogBuffer } from "./observability/logger.js";
 import { RunMetricsTracker } from "./services/runMetricsTracker.js";
 import { createHealthRouter, createWorkspaceRouter, createFilesRouter, createSettingsRouter, createComfyuiRouter, createIntegrationRouter } from "./api/systemRoutes.js";
@@ -30,6 +33,7 @@ import { createPackageRouter } from "./api/packageRoutes.js";
 import { PackageService } from "./services/packageService.js";
 import { PackageCatalogueService } from "./services/packageCatalogueService.js";
 import { CodeScenePackageService } from "./services/codeScenePackageService.js";
+import { PackageReviewWorkbenchService } from "./services/packageReviewWorkbenchService.js";
 import { CdkLoginService } from "./services/cdkLoginService.js";
 import { createAiRouter } from "./api/aiRoutes.js";
 import { appendVary, createCompressionMiddleware } from "./api/compression.js";
@@ -54,7 +58,7 @@ import { resolveIterationConcurrency } from "./domain/iterationConcurrency.js";
 import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs, isProduction, port, host, localDirectory, settingsFile, distDirectory, defaults, workspaceFile } from "./config.js";
 import { evaluateCondition } from "./execution/controlCondition.js";
 import { runComfyUIStep } from "./execution/comfyStep.js";
-import { runHermesStep } from "./execution/hermesStep.js";
+import { runLlmStep } from "./execution/llmStep.js";
 import { ResourceQueues } from "./execution/resourceQueue.js";
 import express from "express";
 import { randomUUID } from "node:crypto";
@@ -67,6 +71,10 @@ import { executeThirdPartyJsonRequest } from "./execution/thirdPartyJsonRequest.
 import { LoginLimiter } from "./security/loginLimiter.js";
 import { publicUserPort, publicUserHost, loginLimitOptions, trustProxySetting, allowLanIngress, maxActiveRunsPerUser, selfSignupEnabled, signupGrantCredits } from "./config.js";
 import { CreditService } from "./services/creditService.js";
+import { TelaService } from "./services/telaService.js";
+import { createTelaRouter } from "./api/telaRoutes.js";
+import { executeTelaStep } from "./execution/telaStep.js";
+import { TelaGpuQueue } from "./execution/telaGpuQueue.js";
 
 validatePublicListener(host, port, publicUserPort, allowLanIngress);
 const app = express();
@@ -74,7 +82,10 @@ app.disable("x-powered-by");
 // Only a configured, same-host reverse proxy may set X-Forwarded-*; unset keeps headers untrusted.
 if (trustProxySetting !== undefined) app.set("trust proxy", trustProxySetting);
 const comfyuiQueues = new ResourceQueues();
+const gpuQueue = new TelaGpuQueue();
 const metadataStore = new SqliteStore(databaseFile);
+const telaService = new TelaService(metadataStore);
+const mcpConnections = new McpConnectionService(metadataStore);
 const workspaceService = new WorkspaceService(metadataStore, workspaceFile);
 const executors = await loadCapabilityPackages({
   async condition({ step, inputValues, stepValues, types }) {
@@ -83,7 +94,7 @@ const executors = await loadCapabilityPackages({
     const results = control.rules.map((rule) => evaluateCondition(rule, inputValues, stepValues, types));
     return { result: control.match === "all" ? results.every(Boolean) : results.some(Boolean) };
   },
-  hermes: ({ step, inputValues, stepValues, types, settings, signal, feedback, captureAgentPrompt, captureAgentResponse }, options) => runHermesStep(step, inputValues, stepValues, types, settings, signal, feedback, captureAgentPrompt, captureAgentResponse, options),
+  llm: (context, options) => runLlmStep(context.step, context.inputValues, context.stepValues, context.types, context.settings, context.signal, context.captureAgentPrompt, context.captureAgentResponse, { ...options, direct: options?.direct }),
   comfyui: (context, transform) => {
     // The per-step budget must match the concurrency the executor actually uses, including a
     // referenced (possibly empty = unlimited) value, before it is clamped by the global GPU budget.
@@ -92,10 +103,12 @@ const executors = await loadCapabilityPackages({
       try { stepConcurrency = resolveIterationConcurrency(context.step, context.inputValues).value; }
       catch { stepConcurrency = 1; }
     }
-    return comfyuiQueues.run(context.settings.comfyuiBaseUrl, () => runComfyUIStep(context.step, context.inputValues, context.stepValues, context.settings.comfyuiBaseUrl, context.signal, context.inputFields, context.types, workflowTimeoutMs(context.settings.workflowTimeoutMinutes), context, transform), context.signal, Math.min(stepConcurrency, comfyuiMaxConcurrency));
+    return comfyuiQueues.run(context.settings.comfyuiBaseUrl, () => gpuQueue.shared(() => runComfyUIStep(context.step, context.inputValues, context.stepValues, context.settings.comfyuiBaseUrl, context.signal, context.inputFields, context.types, workflowTimeoutMs(context.settings.workflowTimeoutMinutes), context, transform), context.signal), context.signal, Math.min(stepConcurrency, comfyuiMaxConcurrency));
   },
   thirdPartyRequest: executeThirdPartyJsonRequest,
   directLlm: selection => directLlm.target(selection.providerId, selection.model),
+  mcpConnection: { connection: serverId => mcpConnections.connection(serverId) },
+  tela: context => gpuQueue.exclusive(() => executeTelaStep(context, telaService), context.signal),
 });
 const assetService: AssetService = new AssetService(metadataStore, readSettings, (project, id) => runService.getRun(project, id), () => {
   const address = server.address();
@@ -152,12 +165,26 @@ const codeScenePackages = new CodeScenePackageService({
   // 计费与授权都复用既有服务：代码包不允许自建第二套账，也不允许自建第二套授权。
   credits: creditService,
   access: accessService,
+  authorizeTaskRound: async (identity, packageId, manifest) => {
+    const current = accessService.refresh(identity);
+    accessService.authorizePackage(current, packageId);
+    // 固定版本必须在包声明里；运行期不接受临时 sceneId/versionId，也不许空账号启动模型轮次。
+    if (manifest.executor?.sceneId && !manifest.executor.versionId) throw new Error("固定场景版本缺失");
+    if (!current.id) throw new Error("账号不存在");
+    // 管理员在场景包工作台内不建积分账户、不参与预扣/结算；普通用户的模型轮次仍沿宿主
+    // package run 的计费路径，账户不存在或余额不足时 reserveRun 会直接拒绝。
+    if (current.role !== "admin") {
+      const account = metadataStore.creditAccount(current.id);
+      if (!account) throw new Error("账号不存在");
+    }
+  },
   loadSettings: readSettings,
   workbenchBaseUrl: () => localBackendUrl(host, port),
 });
 // 用户面唯一入口：场景包就是磁盘代码子工程，历史配置型包仅作为回退保留读取。
 // 同一 packageId 只出一条目录项（代码包优先），运行记录按 packageRunId 归属分流。
 const packageCatalogue = new PackageCatalogueService(packageService, codeScenePackages);
+const packageReviewWorkbench = new PackageReviewWorkbenchService(codeScenePackages);
 // CDK 登录：新卡自动建号、充值、只授权卡绑定的那个包（未绑定时按 defaultPackageIds，当前为空）。
 const cdkLoginService = new CdkLoginService(
   metadataStore,
@@ -173,32 +200,37 @@ const cdkLoginService = new CdkLoginService(
   },
   () => [],
 );
-const portalService = new UserPortalService(accessService, aiScenes, runService, creditService);
+// 任务质检（仅管理员）：有界证据包 + 结构化质检意见 + 外部的第三方评审。
+// 复用同一 RunService 运行快照与 AccessService 身份，不新建旁路业务库。
+// 同一个实例也供用户详情与管理员运行详情读取 quality 投影，避免第二套服务或第二份状态。
+const runQualityService = new RunQualityService(
+  accessService, readSettings,
+  (project, id) => runService.getRun(project, id),
+  (project, id) => runService.isPreparing(project, id),
+  userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; },
+);
+const portalService = new UserPortalService(accessService, aiScenes, runService, creditService, runQualityService);
 app.use((_req, res, next) => { res.locals.httpSecurityPolicy = accessService.securityPolicy(Boolean(res.locals.publicUserOnly)); next(); });
 app.use(createAuthRouter(accessService, { enabled: selfSignupEnabled, grant: signupGrantCredits, credits: creditService }, cdkLoginService));
 app.use(accessService.middleware(async () => (await readSettings()).projectDirectory));
 app.use(createTaskConcurrencyRouter(taskConcurrency));
 app.use(createNotificationWebhookRouter(notificationWebhook));
 app.use(createLocalExportRouter(localExport));
+app.use(createTelaRouter(telaService));
 app.use(createDirectLlmRouter(directLlm));
+app.use(createMcpRouter(mcpConnections));
 app.use(createLocalMediaRouter({ loadSettings: readSettings, getRun: (project, id) => runService.getRun(project, id), localExport }));
 app.use(createWorkbenchUpdateRouter(localDirectory, process.env.ZANE_RELEASE_ID ?? "unversioned", isProduction));
 app.use(createMetricsRouter(runService, metadataStore, runMetricsTracker));
 app.use(createSystemLogRouter(new SystemLogService(systemLogBuffer, localDirectory)));
-// 任务质检（仅管理员）：有界证据包 + 结构化质检意见 + 直连 Hermes 的第三方评审。
-// 复用同一 RunService 运行快照与 AccessService 身份，不新建旁路业务库。
-app.use(createQualityRouter(new RunQualityService(
-  accessService, readSettings,
-  (project, id) => runService.getRun(project, id),
-  (project, id) => runService.isPreparing(project, id),
-  undefined,
-  userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; },
-), new StepFeedbackService({ loadSettings: readSettings, getRun: (project, id) => runService.getRun(project, id) })));
-app.use(createAccessRouter(accessService, portalService, creditService, packageCatalogue, runSubscriptions));
+app.use(createBottleneckRouter(new BottleneckService({ store: metadataStore, loadProject: async () => (await readSettings()).projectDirectory, metrics: () => runService.metrics(), logSnapshot: () => systemLogBuffer.snapshot() })));
+// 任务质检路由：同一个 RunQualityService 实例（上面已创建），不另起一套。
+app.use(createQualityRouter(runQualityService));
+app.use(createAccessRouter(accessService, portalService, creditService, packageCatalogue, runSubscriptions, packageReviewWorkbench));
 app.use(createPackageRouter(packageService, codeScenePackages));
 app.use(createAiRouter(aiScenes, runService, readSettings, userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; }));
-app.use(createRunRouter(runService, readSettings, userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; }));
-app.use(createRunMediaExportRouter(new RunMediaExportService(readSettings, (project, id) => runService.getRun(project, id))));
+app.use(createRunRouter(runService, readSettings, userId => { const user = accessService.find(userId); return user ? runSubmitter(user) : undefined; }, runQualityService));
+app.use(createRunMediaExportRouter(new RunMediaExportService(readSettings, (project, id) => runService.getRun(project, id), localExport)));
 app.use(createCapabilityRouter(executors, workspaceService));
 app.use(createAssetRouter(assetService));
 app.use(createClipSelectionRouter(new ClipSelectionService(assetService, runService)));
@@ -325,6 +357,7 @@ async function shutdown(exitCode = 0) {
   shuttingDown = true;
   if (runSubscriptionTimer) clearInterval(runSubscriptionTimer);
   log("info", "server.shutdown_started");
+  await codeScenePackages.dispose(shutdownTimeoutMs);
   server.close();
   publicUserServer?.close();
   await lifecycle?.close();

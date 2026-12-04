@@ -1,4 +1,3 @@
-import { captureStepFeedback, validateStepFeedback } from "../domain/stepFeedback.js";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
@@ -73,7 +72,7 @@ export class RunService {
   isPreparingFor(project: string, runId: string, userId: string) { return this.preparingOwners.get(key(project,runId)) === userId; }
   /** Re-evaluate admission after a committed configuration change. Existing jobs are not interrupted. */
   refreshConcurrency() { this.pump(); }
-  /** 两池运行级上限：maxActiveRuns 只约束含 ComfyUI 步骤的运行；未提供 getConcurrencyLimits 时两池共用旧上限。 */
+  /** 两池运行级上限：maxActiveRuns 约束含 ComfyUI 或 Tela GPU 步骤的运行；未提供 getConcurrencyLimits 时两池共用旧上限。 */
   private concurrencyLimits() {
     const limits = this.options.getConcurrencyLimits?.();
     if (limits) return limits;
@@ -232,9 +231,7 @@ export class RunService {
         : Boolean(result && ["completed", "completed_with_errors"].includes(result.status));
       if (!definition || !result || !stepResultAvailable) throw new HttpError(409, "待确认步骤结果不可用");
       const originalOutputs = structuredClone(result.outputs ?? {});
-      if (body.feedback !== undefined && body.action !== "redo") throw new HttpError(400, "反馈意见仅用于退回重做", "INVALID_FEEDBACK");
-      const feedback = body.feedback === undefined ? undefined : captureStepFeedback(run, validateStepFeedback(run, { stepId: definition.id, message: body.feedback }), new Date().toISOString());
-      const feedbackHistory = [...(run.feedbackHistory ?? []), ...(feedback ? [feedback] : [])];
+      if (body.feedback !== undefined) throw new HttpError(400, "退回重做不接受反馈参数", "INVALID_FEEDBACK");
       const edited = body.outputs === undefined ? undefined : asRecord(body.outputs);
       if (body.outputs !== undefined && (!edited || body.action !== "approve" || definition.execution?.mode === "for_each")) throw new HttpError(400, "只能在确认单次步骤时修改输出；逐项步骤请退回重做");
       if (edited) {
@@ -258,19 +255,19 @@ export class RunService {
       }
       if (body.stepChanges !== undefined) {
         const changes = asRecord(body.stepChanges);
-        if (body.action !== "redo" || !changes || Object.keys(changes).some(field => !["promptTemplate", "hermesProfile", "hermesProvider", "hermesModel", "capabilityConfig", "inputs"].includes(field))) throw new HttpError(400, "退回重做参数无效");
+        if (body.action !== "redo" || !changes || Object.keys(changes).some(field => !["promptTemplate", "capabilityConfig", "inputs"].includes(field))) throw new HttpError(400, "退回重做参数无效");
         workflow.steps[position] = this.options.executors.prepareStep({ ...definition, ...changes });
         validateWorkflowShape(workflow as unknown as Record<string, unknown>);
       }
       if (body.action === "approve") result.review = { status: "approved", id: run.pendingReview.id, decidedAt: new Date().toISOString() };
-      const history: NonNullable<RunRecord["reviewHistory"]> = [...(run.reviewHistory ?? []), { reviewId: run.pendingReview.id, stepId: definition.id, action: body.action, at: new Date().toISOString(), ...(actorId ? { actorId } : {}), originalOutputs, ...(feedback ? { feedback: feedback.message, feedbackId: feedback.id } : {}), ...(edited ? { editedOutputs: structuredClone(result.outputs) } : {}) }];
+      const history: NonNullable<RunRecord["reviewHistory"]> = [...(run.reviewHistory ?? []), { reviewId: run.pendingReview.id, stepId: definition.id, action: body.action, at: new Date().toISOString(), ...(actorId ? { actorId } : {}), originalOutputs, ...(edited ? { editedOutputs: structuredClone(result.outputs) } : {}) }];
       const steps = body.action === "redo" ? run.steps.filter(step => workflow.steps.findIndex(item => item.id === step.stepId) < position) : run.steps;
-      const source: RunRecord = { ...run, steps, workflow, pendingReview: undefined, reviewHistory: history, ...(feedbackHistory.length ? { feedbackHistory } : {}) };
-      const prepared: PreparedRun = { ...submission, executionWorkflow: workflow, resumeSource: source, rerun: undefined, feedbackHistory };
+      const source: RunRecord = { ...run, steps, workflow, pendingReview: undefined, reviewHistory: history };
+      const prepared: PreparedRun = { ...submission, executionWorkflow: workflow, resumeSource: source, rerun: undefined };
       if (!this.accepting) throw new HttpError(503, "服务正在关闭，本次确认未提交");
       authorize?.();
       const next: RunRecord = { ...source, status: "queued", outputs: [], error: undefined, finishedAt: undefined, durationMs: undefined };
-      await this.persist(project, next, [{ type: "review." + body.action, stepId: definition.id, payload: { reviewId: run.pendingReview.id, edited: Boolean(edited), ...(actorId ? { actorId } : {}), ...(feedback ? { feedbackId: feedback.id } : {}) } }, { type: "run.queued" }], prepared);
+      await this.persist(project, next, [{ type: "review." + body.action, stepId: definition.id, payload: { reviewId: run.pendingReview.id, edited: Boolean(edited), ...(actorId ? { actorId } : {}) } }, { type: "run.queued" }], prepared);
       this.queue.push(prepared); setImmediate(() => this.pump()); return next;
     } finally { this.preparing.delete(runKey); }
   }
@@ -296,7 +293,7 @@ export class RunService {
    *  这些引用的字节仍留在祖先归档里，因此本地导出必须能定位它们。
    *  链在提交时已按来源运行做过权限校验，这里只做有界的确定性遍历。 */
   private lineageRunIds(projectDirectory: string, runId: string): string[] {
-    const allowed = [runId];
+    const allowed = [runId, ...(() => { const run = this.store.getRun(projectDirectory, runId); const source = run?.resumedFromRunId ?? run?.rerunFromRunId; return source ? [source] : []; })()];
     const seen = new Set(allowed);
     let ancestor = this.store.getRun(projectDirectory, runId)?.resumedFromRunId ?? this.store.getRun(projectDirectory, runId)?.rerunFromRunId;
     for (let depth = 0; ancestor && depth < 50; depth++) {

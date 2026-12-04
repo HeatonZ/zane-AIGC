@@ -1,10 +1,21 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.16。当前 149 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.24。当前 158 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
 每个功能列出它使用的操作名与副作用。HTTP 方法与路径不再在这里重复：见 ai-tools.md 与 ai-openapi.json，也可用 get_workbench 的 features[].operations 或 list_capabilities 实时读取。
+
+### tela-cli
+
+MiniMax H3 的本机 Tela CLI 配置、检查与 core.tela 运行入口。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `get_tela_settings` | read |
+| `update_tela_settings` | write |
+| `check_tela` | execute |
+| `list_tela_models` | read |
 
 ### scene-packages
 
@@ -36,7 +47,7 @@
 
 ### credits-and-redeem
 
-积分与卡密（SaaS 计费单位，不是上游成本镜像）。定价写在场景草稿 scene.pricing 并随发布快照固化；只能给会调外部服务的步骤定价（hermes / comfyui 非纯拼接 / core.http_request / core.llm）。per_call 按次、per_item 按成功项，前序来源必须声明 maxItems 作为上限。时序：prepare 返回 costPlan 与余额 → submit 按上限预扣（402 CREDIT_INSUFFICIENT 不入队）→ 终态按成功产出结算并退差额，charged 不超过预扣、永不补扣；复用项不重复计费。账本 append-only，幂等键 run_reserve:<runId>/run_settle:<runId>，丢回执按同一 runId 对账。单账户在跑上限 ZANE_MAX_ACTIVE_RUNS_PER_USER 超出 429 USER_RUN_LIMIT_REACHED。卡密明文保存在本机 SQLite，`create_redeem_batch` 幂等（同 batchId 重复提交返回原批次与明文，created=false），`list_redeem_codes` 可随时逐张回读完整卡密与状态（仅管理员，不进用户端/日志/运行记录），旧批次 recoverable=false 只有末四位；作废有单张 `void_redeem_code` 与整批 `void_redeem_batch`：已兑换的码也可以作废（退款场景），默认 reclaim=true 按面值从兑换人账户收回并写 cdk_refund 负向流水（幂等键 cdk_refund:<codeId>）；余额不足不阻止作废，扣到余额为 0 为止，未收回的差额在 shortfall（单张）与 shortfall/partial（整批）返回，永不产生负余额；reclaim=false 只作废不退分，includeRedeemed=false 退回「只作废未使用的」旧行为；卡即身份，兑换人失去最后一枚有效卡时账户自动停用（suspendedUsers 返回）并让既有会话/AI 凭证立即失效，兑换新卡即恢复，多卡用户不受单张作废影响；他人已用/不存在/作废统一 REDEEM_CODE_INVALID 防枚举。自助注册默认关闭（ZANE_SELF_SIGNUP），新账号空场景授权。口径与时序细节见手册 §12 与 x-credits 契约。
+积分与卡密（SaaS 计费单位，不是上游成本镜像）。定价写在场景草稿 scene.pricing 并随发布快照固化；只能给会调外部服务的步骤定价（comfyui 非纯拼接 / core.http_request / core.llm）。per_call 按次、per_item 按成功项，前序来源必须声明 maxItems 作为上限。时序：prepare 返回 costPlan 与余额 → submit 按上限预扣（402 CREDIT_INSUFFICIENT 不入队）→ 终态按成功产出结算并退差额，charged 不超过预扣、永不补扣；复用项不重复计费。账本 append-only，幂等键 run_reserve:<runId>/run_settle:<runId>，丢回执按同一 runId 对账。单账户在跑上限 ZANE_MAX_ACTIVE_RUNS_PER_USER 超出 429 USER_RUN_LIMIT_REACHED。卡密明文保存在本机 SQLite，`create_redeem_batch` 幂等（同 batchId 重复提交返回原批次与明文，created=false），`list_redeem_codes` 可随时逐张回读完整卡密与状态（仅管理员，不进用户端/日志/运行记录），旧批次 recoverable=false 只有末四位；作废有单张 `void_redeem_code` 与整批 `void_redeem_batch`：已兑换的码也可以作废（退款场景），默认 reclaim=true 按面值从兑换人账户收回并写 cdk_refund 负向流水（幂等键 cdk_refund:<codeId>）；余额不足不阻止作废，扣到余额为 0 为止，未收回的差额在 shortfall（单张）与 shortfall/partial（整批）返回，永不产生负余额；reclaim=false 只作废不退分，includeRedeemed=false 退回「只作废未使用的」旧行为；卡即身份，兑换人失去最后一枚有效卡时账户自动停用（suspendedUsers 返回）并让既有会话/AI 凭证立即失效，兑换新卡即恢复，多卡用户不受单张作废影响；他人已用/不存在/作废统一 REDEEM_CODE_INVALID 防枚举。自助注册默认关闭（ZANE_SELF_SIGNUP），新账号空场景授权。口径与时序细节见手册 §12 与 x-credits 契约。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -67,7 +78,7 @@
 
 ### generic-start-condition
 
-通用开始条件startCondition：每个步骤（hermes/comfyui/手动/能力/旧条件节点）都可声明match(all|any)+rules（左值引用input/前序step输出，运算符equals/not_equals/greater_than/greater_or_equal/less_than/less_or_equal/contains/not_contains/is_empty/is_not_empty，右侧为字面量或另一个引用，字面量 rightValue 可省略并按空串处理）；规则不满足时该步骤整步跳过、逐项模式下按项跳过，其声明输出按null参与下游引用，模型与外部服务不会被调用也不计费。开始条件必须在提交前通过引用存在性与结构校验（引用后续步骤/未知引用/空规则/无效匹配方式均拒绝），重做规划按其引用步骤失效旧结果。旧core.condition条件步骤、runCondition与data.select条件选择保留为compatibilityOnly仅兼容已发布快照，新场景不再需要它们：分支跳过由开始条件+null输出表达。配置不发布不执行，发布快照固定后行为才生效，历史运行不自动替换。
+通用开始条件startCondition：每个步骤（comfyui/手动/能力/旧条件节点）都可声明match(all|any)+rules（左值引用input/前序step输出，运算符equals/not_equals/greater_than/greater_or_equal/less_than/less_or_equal/contains/not_contains/is_empty/is_not_empty，右侧为字面量或另一个引用，字面量 rightValue 可省略并按空串处理）；规则不满足时该步骤整步跳过、逐项模式下按项跳过，其声明输出按null参与下游引用，模型与外部服务不会被调用也不计费。开始条件必须在提交前通过引用存在性与结构校验（引用后续步骤/未知引用/空规则/无效匹配方式均拒绝），重做规划按其引用步骤失效旧结果。旧core.condition条件步骤、runCondition与data.select条件选择保留为compatibilityOnly仅兼容已发布快照，新场景不再需要它们：分支跳过由开始条件+null输出表达。配置不发布不执行，发布快照固定后行为才生效，历史运行不自动替换。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -112,19 +123,45 @@
 
 ### llm-step
 
-通用大模型调用基础步骤core.llm：默认走已启用的 Hermes Profile（可用 list_hermes_profiles/list_hermes_models 查真实目录），把 capabilityConfig.systemPrompt 作为独立 system 消息、把 promptTemplate+步骤输入作为 user 消息发送；系统指令还可来自 capabilityConfig.skillRef（引用 input.<key> 或 step.<id>.outputs.<key>，可带 JSON 路径，多个引用按换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文或本步骤文本输入作为系统指令，原样发送不剥 frontmatter/不裁剪，与 systemPrompt 同时填写时固定文本在前、技能文本在后，引用写法非法在校验/预检阶段失败、执行期引用不存在或指向媒体在请求前失败、解析为空记录步骤警告；声明为 image_list/video_list 的步骤输入会作为多模态附件一并发送，沿用与 core.hermes 相同的抽帧、压缩与 10MB 内联上限（图片压缩缓存对续跑/重做复用，不重复编码）。输出模式 capabilityConfig.outputMode 两种：json（默认）要求模型只返回一个 JSON 对象且字段与声明输出端口完全一致，缺失或多余字段都判为失败，沿用同一套严格解析与单一家族修复（不截断、不自动重投模型）；text 要求恰好声明一个 text 输出端口，并把模型回复原文（不解析 JSON、不裁剪首尾空白）作为该输出返回，用于「直接产出提示词正文」这类场景。请求级 provider/model 覆盖沿用 hermesProvider/hermesModel（仅非直连路径）。capabilityConfig.direct（boolean，默认 false）开启第二条执行路径，它**完全脱离 Hermes**：不读 Hermes Profile、不解析网关地址、不使用网关密钥。选中 capabilityConfig.providerId（list_direct_llm_providers 返回的稳定 ID）+ 可选 capabilityConfig.model，worker 按该提供商的 protocol 直接请求：openai-chat 为 POST <baseUrl>/chat/completions（Authorization: Bearer <环境变量值>），anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01，system 作为顶层字段，图片用 base64 source 块）。省略 providerId 时用保留的默认提供商（1.5.39 单例或环境默认值 ZANE_DIRECT_LLM_BASE_URL/ZANE_DIRECT_LLM_API_KEY_ENV/ZANE_DIRECT_LLM_MODEL），因此升级前的已发布快照继续可用；省略 model 时用提供商的第一个模型，都没有则在发出任何请求之前明确失败。密钥优先用提供商里保存的明文 apiKey（**明文保存在本机 SQLite，用户明确选择的存储方式；请自行保护数据目录、数据库副本与备份**），为空时回退 apiKeyEnv 指向的工作台服务进程环境变量。读写分离：list/get 永不回显明文，只给 credential.configured/source/apiKeyMasked（末尾 4 位）与 hasApiKey；明文不进日志与进程内日志缓冲（observability/logRedaction 对 apiKey/secret 整值替换）、不进运行记录与运行输入归档、不进步骤结果与错误消息（上游原样回显的密钥会被显式抹掉）、不进场景发布快照（快照只有步骤的 providerId/model）与任何导出清单。update 的密钥字段是三态：省略=保持已保存的密钥（只改名称或地址不会清空）、显式空串=清除、非空=替换。可用模型用 query_direct_llm_models 向该提供商 GET <baseUrl>/models 拉取并缓存（与手填模型合并去重，失败明确报错、不伪装空列表、不调用模型）。两条路径共用完全相同的附件构造与 JSON 契约，因此切换模式只改变「谁被调用」，不改变发出去的内容；直连失败在步骤结果里明确说明是直连而非 Hermes，且与 Hermes 路径一样一次请求不自动重试（补全非幂等，重发可能重复计费）。这是真实模型调用，可能计费；配置、预检与查询模型都不调用模型，发布快照固定后提交执行才发出请求，取消即中断。机器契约 x-llm-step v1 与 x-direct-llm v2。
+通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）；一次请求不自动重试，补全非幂等。密钥明文存本机 SQLite、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-llm-step v1 与 x-direct-llm v3。
 
 | 工具 | 副作用 |
 | --- | --- |
 | `list_capabilities` | read |
-| `list_hermes_profiles` | read |
-| `list_hermes_models` | read |
 | `list_direct_llm_providers` | read |
 | `get_direct_llm_provider` | read |
 | `create_direct_llm_provider` | write |
 | `update_direct_llm_provider` | write |
 | `delete_direct_llm_provider` | write |
 | `query_direct_llm_models` | write |
+| `create_scene` | write |
+| `get_scene_draft` | read |
+| `update_scene_draft` | write |
+| `validate_scene_draft` | read |
+| `publish_scene` | write |
+| `get_scene` | read |
+| `prepare_scene` | read |
+| `submit_scene` | execute |
+| `get_step_result` | read |
+| `resume_run` | execute |
+| `rerun` | execute |
+| `submit_own_scene` | execute |
+| `get_own_step_result` | read |
+| `resume_own_run` | execute |
+
+### mcp-tool-step
+
+系统 MCP 服务（Streamable HTTP，允许本机/内网）与通用步骤 core.mcp_tool：配置只存 URL 与令牌变量名（值永不落库/回显/进日志），发现不调用工具、不生成、不计费；步骤按 connectionId+toolName 选工具，arguments 为 JSON 模板，referenceImages 只读本运行图片；异步任务 id 写入运行归档后只查同一任务，续跑不重复生成。详见 §1.7 与 x-mcp-connections v1。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `list_mcp_servers` | read |
+| `get_mcp_server` | read |
+| `create_mcp_server` | write |
+| `update_mcp_server` | write |
+| `delete_mcp_server` | write |
+| `discover_mcp_tools` | write |
+| `list_capabilities` | read |
 | `create_scene` | write |
 | `get_scene_draft` | read |
 | `update_scene_draft` | write |
@@ -243,7 +280,7 @@ for_each 步骤的两个通用可选配置，仍然只用基础步骤组合、�
 
 ### for-each-item-retry
 
-for_each 步骤的可选逐项瞬时重试，仍然只用基础步骤组合、不新增场景专用执行器。execution.itemRetries=0–3（默认0=与历史逐字节一致只执行一次）与可选 execution.itemRetryDelaySeconds=0–60（默认5，指数退避、上限60）只对瞬时类失败生效：Hermes HTTP 408/429/5xx、网络/套接字中断、请求超时，以及上游半途断流导致的输出解析失败（HermesTransientError 与带 transient 标记的 HermesOutputParseError，按错误类型判类而非匹配文案）；鉴权401/403、参数/校验、schema/契约不符、业务4xx、取消、直连模型与 ComfyUI 失败一律不重试。重试发生在单项内部，项序、reviewAfterItems 调度屏障与 carry 连续完成前缀复用边界都不改变；每次重试在该项 warnings 追加一条（第几项第几次尝试、原因、等待秒数、重试会再次调用模型并可能计费），等待用可中断延时，取消运行立即停止且不再发起下一次尝试；重试耗尽后按原 onError=stop/carry 失败路径处理，错误取最后一次。负数、小数、超过上限、非数字或用于非 for_each 步骤在 validate_scene_draft/prepare_scene/submit_scene 返回 400 INVALID_WORKFLOW，不静默回退。未声明这两个字段的 for_each、已发布快照与历史运行行为逐字节不变；配置与预检不调用模型、不生成、不计费。机器契约 x-for-each-item-retry v1。
+for_each 步骤的可选逐项瞬时重试，仍然只用基础步骤组合、不新增场景专用执行器。execution.itemRetries=0–3（默认0=与历史逐字节一致只执行一次）与可选 execution.itemRetryDelaySeconds=0–60（默认5，指数退避、上限60）只对带 transient 标记的 LlmOutputParseError（上游半途断流导致的输出解析失败）生效，按错误类型判类而非匹配文案；鉴权401/403、参数/校验、schema/契约不符、业务4xx、取消、直连模型与其他失败一律不重试。重试发生在单项内部，项序、reviewAfterItems 调度屏障与 carry 连续完成前缀复用边界都不改变；每次重试在该项 warnings 追加一条（第几项第几次尝试、原因、等待秒数、重试会再次调用模型并可能计费），等待用可中断延时，取消运行立即停止且不再发起下一次尝试；重试耗尽后按原 onError=stop/carry 失败路径处理，错误取最后一次。负数、小数、超过上限、非数字或用于非 for_each 步骤在 validate_scene_draft/prepare_scene/submit_scene 返回 400 INVALID_WORKFLOW，不静默回退。未声明这两个字段的 for_each、已发布快照与历史运行行为逐字节不变；配置与预检不调用模型、不生成、不计费。机器契约 x-for-each-item-retry v1。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -320,7 +357,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-task-concurrency
 
-管理员在集成连接/HTTP/MCP配置流程任务并发，复用SQLite权威服务与revision冲突保护；运行级并发分两池：maxActiveRuns（默认ZANE_MAX_ACTIVE_RUNS=2）只限制含ComfyUI生成步骤的运行，generalMaxActiveRuns（默认ZANE_MAX_ACTIVE_GENERAL_RUNS=8）限制纯非ComfyUI的运行，均1–32、同一次revision保存、跨重启/项目目录持久化。即时调整队列放行，不中断已执行任务，不提交新任务或调用模型（已有排队任务可开始）；for_each和ComfyUI步骤级并发独立。计数按active/queued合计另加分池字段，读取不写入，丢失回执先同ID对账，无自动重放。
+系统单例按 revision 配置运行并发。GPU 池涵盖 ComfyUI 和 Tela，其他流程使用通用池。上限即时生效，保存回执丢失后读取同一单例对账。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -363,11 +400,19 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### workbench-metrics
 
-管理员只读运行时指标快照：进程内存/运行时长与运行队列（maxActiveRuns/generalMaxActiveRuns 两组运行级上限、queued/active/preparing 合计、comfyuiActive/comfyuiQueued/generalActive/generalQueued 分池计数、accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
+管理员只读运行时指标快照：进程内存/运行时长与运行队列（maxActiveRuns/generalMaxActiveRuns 两组运行级上限、queued/active/preparing 合计、comfyuiActive/comfyuiQueued（GPU 池，含 ComfyUI 与 Tela）/generalActive/generalQueued 分池计数、accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
 
 | 工具 | 副作用 |
 | --- | --- |
 | `get_system_metrics` | read |
+
+### bottleneck-observability
+
+管理员只读瓶颈报告按资源池与provider汇总有界运行与队列耗时，不读内容明细不写库。详见手册 §10.5。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `get_bottleneck_report` | read |
 
 ### system-logs
 
@@ -403,12 +448,13 @@ AI电商套图仅复用基础Writer/AIXG完整视觉设计、已授权媒体输�
 
 ### generic-run-media-export
 
-按最终/步骤/逐项媒体输出读取终态归档ZIP信息，HTTP/MCP/UI共用只读导出服务；只读已授权本运行及祖先归档，不读取任意路径或下载远程媒体，不调用模型。返回revision、计数、incomplete和需鉴权下载地址；旧revision409。普通用户实时身份/场景授权/归属，HEAD与下载同权限；元数据不塞媒体列表，详细结果复用分页工具。
+按最终/步骤/逐项媒体输出读取终态归档ZIP信息，HTTP/MCP/UI共用只读导出服务；只读已授权本运行及祖先归档，不读取任意路径或下载远程媒体，不调用模型。返回revision、计数、incomplete和需鉴权下载地址；旧revision409。普通用户实时身份/场景授权/归属，HEAD与下载同权限；元数据不塞媒体列表，详细结果复用分页工具。MCP get_run_image/get_own_run_image 用相同 revision 和归属边界读取单张归档图片并返回 image 内容块，单张上限20MB。新增 GET /api/v1/self/runs/{runId}/media-file：按同一 revision/归属校验直接返回单张图片或音频原始字节（附件名、ETag、sha256），供调用方自行保存，不产生ZIP；新增管理员 land_run_media：把单张图片/音频原子写入 local-export 根目录内（扩展名必须与归档一致，onConflict 默认skip，相同内容幂等返回skipped_identical），供自动化取文件本体。
 
 | 工具 | 副作用 |
 | --- | --- |
 | `get_run_media_export` | read |
 | `get_own_run_media_export` | read |
+| `land_run_media` | write |
 | `get_run_outputs` | read |
 | `get_step_result` | read |
 | `get_own_outputs` | read |
@@ -416,7 +462,7 @@ AI电商套图仅复用基础Writer/AIXG完整视觉设计、已授权媒体输�
 
 ### safe-workbench-upgrade
 
-本机专用升级管理脚本在隔离源码快照先执行完整check，再等待queued/running/preparing/waiting归零，核验新鲜实例、通过现有生命周期备份SQLite并正常切换。UUID运维回执不另建业务任务库；未知停机/激活回执按原ID对账、不重放。候选启动先隔离业务请求，健康就绪后明确激活；不重启Hermes/ComfyUI、不审批、不自动续跑。HTTP/MCP管理员只读升级状态；用户只读当前release并提示手动保存后刷新。运维执行限定本机CLI，不暴露HTTP/MCP任意执行代理。
+本机专用升级管理脚本在隔离源码快照先执行完整check，再等待queued/running/preparing/waiting归零，核验新鲜实例、通过现有生命周期备份SQLite并正常切换。UUID运维回执不另建业务任务库；未知停机/激活回执按原ID对账、不重放。候选启动先隔离业务请求，健康就绪后明确激活；不重启模型/ComfyUI、不审批、不自动续跑。HTTP/MCP管理员只读升级状态；用户只读当前release并提示手动保存后刷新。运维执行限定本机CLI，不暴露HTTP/MCP任意执行代理。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -437,9 +483,9 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 | `get_own_step_result` | read |
 | `resume_own_run` | execute |
 
-### hermes-output-json
+### model-output-json
 
-所有基础Hermes步骤共用完整JSON解析与声明字段校验；仅一个提前闭合顶层对象的多余括号或字符串内原始LF/CR/TAB可确定性修复，不组合修复；全回复解析且禁止未知/缺失/重复顶层字段，保留全部解码值并记录不含正文的修复日志；不截断、不提取首对象、不重试模型、不改历史运行，类型仍按既有输出契约校验。失败读原runId对账，显式续跑仍可能重新调用未checkpoint步骤
+所有基础模型步骤共用完整JSON解析与声明字段校验；仅一个提前闭合顶层对象的多余括号或字符串内原始LF/CR/TAB可确定性修复，不组合修复；全回复解析且禁止未知/缺失/重复顶层字段，保留全部解码值并记录不含正文的修复日志；不截断、不提取首对象、不重试模型、不改历史运行，类型仍按既有输出契约校验。失败读原runId对账，显式续跑仍可能重新调用未checkpoint步骤
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -467,7 +513,7 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 
 ### mcp-runtime-sync
 
-用户执行start:prod时新鲜进程核验、持久化待审核/在途请求门禁、SQLite备份和正常关闭；仅新后台就绪后替换本项目MCP适配子进程，保留stdio会话并通知目录刷新；在途调用排空，回执丢失明确unknown且不重放。首次旧进程需客户端重载一次，不重启Hermes Gateway/ComfyUI，也不向AI开放任意运维执行代理
+用户执行start:prod时新鲜进程核验、持久化待审核/在途请求门禁、SQLite备份和正常关闭；仅新后台就绪后替换本项目MCP适配子进程，保留stdio会话并通知目录刷新；在途调用排空，回执丢失明确unknown且不重放。首次旧进程需客户端重载一次，不重启直连模型提供商或ComfyUI，也不向AI开放任意运维执行代理
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -528,7 +574,7 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 
 ### run-status-subscriptions
 
-本人对 scene_run 与 package_run 建立/读取/取消持久状态订阅；服务端按已验证用户身份选择唯一的 Hermes 接收路由，客户端不能提交URL或凭证。状态通知要求新会话按原runId重新读取后再行动；持久outbox有界重试。
+本人对 scene_run 与 package_run 建立/读取/取消持久状态订阅；服务端按已验证用户身份选择唯一的通知接收路由，客户端不能提交URL或凭证。状态通知要求新会话按原runId重新读取后再行动；持久outbox有界重试。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -560,37 +606,13 @@ UI/HTTP/MCP同源业务详情：固定运行快照的步骤进度、未执行步
 
 ### discovery
 
-实时工作台、项目和能力发现；统一能力目录的适用范围与旧版兼容边界，目录revision绑定分页；core.code的新场景数据处理契约；媒体选择与合并、图片画布与排版等旧能力的兼容边界与值schema。发现负载分级：get_workbench的detail（默认summary）只返回路由、副作用与权限事实并显式标记省略的说明文本，detail=full返回完整说明；zane://guide默认只下发伞式目录（节号、标题、子节、字节数与最小铁律），正文按节读取zane://guide/<节号>（HTTP /api/v1/ai/guide?detail=<节号>，父节正文已含子节），整本走detail=full，历史版本小节在zane://guide/changelog；每节是独立资源，可单独列出与读取，目录本身不夹带正文。分级不改变业务语义。
+实时工作台、项目和能力发现；统一能力目录的适用范围与旧版兼容边界，目录revision绑定分页；core.code的新场景数据处理契约；媒体选择与合并、图片画布与排版等旧能力的兼容边界与值schema。navigate_workbench按目标只读匹配下一步并标注effect/access，不执行、不改变权限。发现负载分级：get_workbench的detail（默认summary）只返回路由、副作用与权限事实并显式标记省略的说明文本，detail=full返回完整说明；zane://guide默认只下发伞式目录（节号、标题、子节、字节数与最小铁律），正文按节读取zane://guide/<节号>（HTTP /api/v1/ai/guide?detail=<节号>，父节正文已含子节），整本走detail=full，历史版本小节在zane://guide/changelog；每节是独立资源，可单独列出与读取，目录本身不夹带正文。分级不改变业务语义。
 
 | 工具 | 副作用 |
 | --- | --- |
 | `get_workbench` | read |
+| `navigate_workbench` | read |
 | `list_capabilities` | read |
-
-### hermes-model-selection
-
-步骤级Hermes provider/model选择：每个Hermes步骤可声明hermesProvider/hermesModel，作为请求级provider/model发送给网关（两者都省略时请求体保持历史行为，按Profile默认模型执行）；只作用于声明它的步骤（含for_each逐项），不修改Profile配置、网关默认模型或历史运行快照。校验：provider≤80字符、模型≤200字符，只允许字母数字与 _ . : @ / -，草稿校验、发布预检与执行前各校验一次；同时设置时按该Provider解析凭证与端点，只设模型时/v1/runs入口按所选模型执行、旧版chat/completions回退入口需网关开启direct_model_requests。配套只读发现：list_hermes_profiles列出本机真实Profile，list_hermes_models按Profile读取网关模型选择器目录（slug/显示名/是否当前/是否有凭证/模型ID，每Provider最多200个并明确标记截断；不返回凭证、密钥环境变量名或上游地址），目录按Profile缓存60秒、refresh显式重读、游标绑定profile与revision（变化409重读第一页）、网关不可达502且可继续手工填写。重做/反馈链路同样可修改这两个字段（preview_rerun/rerun的stepOverrides、review_run的stepChanges）。
-
-| 工具 | 副作用 |
-| --- | --- |
-| `list_hermes_profiles` | read |
-| `list_hermes_models` | read |
-| `create_scene` | write |
-| `get_scene_draft` | read |
-| `update_scene_draft` | write |
-| `validate_scene_draft` | read |
-| `publish_scene` | write |
-| `get_scene` | read |
-| `prepare_scene` | read |
-| `submit_scene` | execute |
-| `get_step_result` | read |
-| `resume_run` | execute |
-| `preview_rerun` | read |
-| `rerun` | execute |
-| `review_run` | execute |
-| `submit_own_scene` | execute |
-| `get_own_step_result` | read |
-| `resume_own_run` | execute |
 
 ### workspace
 
@@ -621,7 +643,7 @@ UI/HTTP/MCP同源业务详情：固定运行快照的步骤进度、未执行步
 
 ### scenes
 
-与网页同源同序的revision绑定分页目录，显式草稿/发布名称与差异；场景展示取对应scene.title，不以独立workflow.name代替，不改历史；场景草稿创建/编辑/校验/发布/恢复/删除，固定版本输入契约和预检，允许额外输入键透传并保留，已声明字段仍按类型/必填校验；用基础步骤组合新场景，不为场景另造执行器；Qwen Image 2.1图生图以基础Hermes writer整理有序图片与想法，再由aixg将text edit_brief转为text prompt连接正向端口；仅图片/想法/seed/ratio/mp五项输入，画幅与MP走目标画布且参考图片仍参与条件编码，其余参数用固定配置，revision保护编辑后显式发布；双采视频复用workflowFile和bindings的草稿编辑/校验/显式发布，长文精简草稿采用Writer一次写制作级视频分镜（storyboard/shots无prompt）→基础Hermes aixg一次批量转换prompts、不重编剧情→data.zip等长对齐与确定性素材映射→同一个ComfyUI上下文开关工作流for_each.carry串行续接→拼接，共7步、两次AI调用，保留Writer时长/对白/选择与整镜JSON/24fps；业务分类留在上游，ComfyUI仅接收图片/音频/视频列表；基础引用选择images/audios/videos输出按分组顺序合并，H3本镜分类素材先选择并合并为references.images/audios，保留全局标签到连续局部编号的映射；场景输入不再配置素材用途子类（mediaRole只兼容旧发布快照），分类写在输入名称里，固定发布契约原样回传旧值；revision编辑不自动迁移或发布
+与网页同源同序的revision绑定分页目录，显式草稿/发布名称与差异；场景展示取对应scene.title，不以独立workflow.name代替，不改历史；场景草稿创建/编辑/校验/发布/恢复/删除，固定版本输入契约和预检，允许额外输入键透传并保留，已声明字段仍按类型/必填校验；用基础步骤组合新场景，不为场景另造执行器；Qwen Image 2.1图生图以基础模型 writer整理有序图片与想法，再由aixg将text edit_brief转为text prompt连接正向端口；仅图片/想法/seed/ratio/mp五项输入，画幅与MP走目标画布且参考图片仍参与条件编码，其余参数用固定配置，revision保护编辑后显式发布；双采视频复用workflowFile和bindings的草稿编辑/校验/显式发布，长文精简草稿采用Writer一次写制作级视频分镜（storyboard/shots无prompt）→基础模型 aixg一次批量转换prompts、不重编剧情→data.zip等长对齐与确定性素材映射→同一个ComfyUI上下文开关工作流for_each.carry串行续接→拼接，共7步、两次AI调用，保留Writer时长/对白/选择与整镜JSON/24fps；业务分类留在上游，ComfyUI仅接收图片/音频/视频列表；基础引用选择images/audios/videos输出按分组顺序合并，H3本镜分类素材先选择并合并为references.images/audios，保留全局标签到连续局部编号的映射；场景输入不再配置素材用途子类（mediaRole只兼容旧发布快照），分类写在输入名称里，固定发布契约原样回传旧值；revision编辑不自动迁移或发布
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -657,7 +679,7 @@ UI/HTTP/MCP同源业务详情：固定运行快照的步骤进度、未执行步
 
 ### runs
 
-固定发布版执行、管理员分页历史/详情含服务端验证并记录的提交人身份快照；list_runs与list_own_runs可用q按字面搜索标题/流程/场景/编号/错误/提交人，游标绑定筛选条件（换q或status/sceneId须重读第一页，管理端400 INVALID_RUN_CURSOR、本人端400 INVALID_ACCESS_CURSOR）；步骤和for_each各项保存startedAt/durationMs；get_run保存已执行Hermes步骤实际发送提示词agentPrompt，解析或输出校验失败时保存完整未trim原始回复agentResponse，for_each按item.agentPrompt/agentResponse保存；get_step_result可分页读逐项用时与原始回复；有界等待、事件、取消和恢复
+固定发布版执行、管理员分页历史/详情含服务端验证并记录的提交人身份快照；list_runs与list_own_runs可用q按字面搜索标题/流程/场景/编号/错误/提交人，游标绑定筛选条件（换q或status/sceneId须重读第一页，管理端400 INVALID_RUN_CURSOR、本人端400 INVALID_ACCESS_CURSOR）；步骤和for_each各项保存startedAt/durationMs；get_run保存已执行模型步骤实际发送提示词agentPrompt，解析或输出校验失败时保存完整未trim原始回复agentResponse，for_each按item.agentPrompt/agentResponse保存；get_step_result可分页读逐项用时与原始回复；有界等待、事件、取消和恢复
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -671,7 +693,7 @@ UI/HTTP/MCP同源业务详情：固定运行快照的步骤进度、未执行步
 
 ### results
 
-最终输出/单步/逐项按需读取和媒体引用；可选textOffset/textLimit按Unicode码点读取长文本，Hermes失败原始回复agentResponse同样分页且明确valuePage与页预算，不静默截断
+最终输出/单步/逐项按需读取和媒体引用；可选textOffset/textLimit按Unicode码点读取长文本，模型失败原始回复agentResponse同样分页且明确valuePage与页预算，不静默截断
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -680,18 +702,17 @@ UI/HTTP/MCP同源业务详情：固定运行快照的步骤进度、未执行步
 
 ### revision-and-review
 
-修订反馈、局部重做预览和执行、显式审核。request_step_agent_feedback 是其中**不重做**的一条：把反馈连同执行期上下文（真实重建的步骤输入、上游结果、逐项来源项、原结果与步骤级 Profile/provider/model）交给该步骤原本调用的 Agent 一次并返回修订结果，不排队、不新建运行、不写运行记录、不发布、不生成媒体；要采纳仍必须显式走重做链路（review_run redo 带 feedback，或 preview_rerun/rerun 的 changes.feedback），两条路共用同一份反馈校验与长度上限。
+局部重做预览、执行和显式审核；通用 review redo 会重做当前步骤并产生新的 reviewId，但不接受模型反馈，系统问题走 submit_system_feedback。preview_rerun/rerun 只接受输入、步骤配置与显式重跑范围，changes 中的对象/数组是完整替换；重做和续跑必须遵守真实状态，不绕过审核，不自动重放丢失回执。
 
 | 工具 | 副作用 |
 | --- | --- |
 | `preview_rerun` | read |
 | `rerun` | execute |
 | `review_run` | execute |
-| `request_step_agent_feedback` | execute |
 
 ### asset-execution-access
 
-UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为同一任务私有归档，Hermes/AIXG读取字节构造inline图片、ComfyUI按参考图顺序上传同一来源；基础audio_list从已授权固定音色私有路径读取原字节，按引用顺序上传再连接LoadAudio；旧media.select_references/data.zip中间JSON仍可被历史快照使用；每文件100MB、合法既有附件不重传、preview不回退、失败在prompt前停止且不自动重试，机器契约audioConsumers；Hermes保留现有预算/压缩，不改选版本，不依赖受保护previewUrl或转发工作台token；管理员兼容本后台同源/相对固定素材URL，预检提前拒绝错误版本/类型/丢失文件；普通用户仍仅本人固定引用；原运行不变、显式断点续跑不盲重放
+UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为同一任务私有归档，模型/AIXG读取字节构造inline图片、ComfyUI按参考图顺序上传同一来源；基础audio_list从已授权固定音色私有路径读取原字节，按引用顺序上传再连接LoadAudio；旧media.select_references/data.zip中间JSON仍可被历史快照使用；每文件100MB、合法既有附件不重传、preview不回退、失败在prompt前停止且不自动重试，机器契约audioConsumers；模型保留现有预算/压缩，不改选版本，不依赖受保护previewUrl或转发工作台token；管理员兼容本后台同源/相对固定素材URL，预检提前拒绝错误版本/类型/丢失文件；普通用户仍仅本人固定引用；原运行不变、显式断点续跑不盲重放
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -735,9 +756,18 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 | `update_clip_selection` | write |
 | `compose_clip_selection` | execute |
 
+### run-receipt
+
+只读运行回执（含 quality 分层）；详见手册。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `get_own_run` | read |
+| `get_run` | read |
+
 ### run-quality-audit
 
-仅管理员的任务质检通道（第三方质检员），不新增执行器、不改运行状态机、不进用户入口。get_run_audit 给出有界证据包（逐步状态/用时/警告/输出元数据 + 实际发出的提示词与解析失败时的原始回复；按 promptLimit 截断、for_each 只抽样前 itemSample 项、省略项显式标记），输出值一律不内联——值走 get_step_result/get_run_outputs，提示词全文走 get_run。submit/get/update/list_run_critique 在服务端 SQLite（run-critiques，revision 保护）保存结构化结论：verdict/score/summary/findings/recommendations/reviewer/source；critiqueId 预生成、重复409，状态机 open→accepted|dismissed、accepted→fixed|dismissed、dismissed|fixed→open，非法跳转与revision冲突都是409，列表只给索引。audit_run_with_hermes 直连已启用的 Hermes Profile 评审（可能计费、一次请求不自动重试）：固定输出契约严格校验，不符即502且不写入记录，响应丢失用同一 critiqueId 对账。质检意见不注入Agent、不自动重跑、不发布、不代表用户反馈（用户问题走 submit_system_feedback）；按建议改流程仍必须 preview_rerun→rerun。机器契约 x-run-quality v1。
+仅管理员的任务质检通道，不新增执行器、不改运行状态机、不进用户入口。get_run_audit 给出有界证据包（逐步状态/用时/警告/输出元数据 + 实际发出的提示词与解析失败时的原始回复；按 promptLimit 截断、for_each 只抽样前 itemSample 项、省略项显式标记），输出值一律不内联——值走 get_step_result/get_run_outputs，提示词全文走 get_run。submit/get/update/list_run_critique 在服务端 SQLite（run-critiques，revision 保护）保存结构化结论：scope(spec|content|delivery，默认content)、verdict/score/summary/findings/recommendations/reviewer/source(manual|agent)；critiqueId 预生成、重复409，状态机 open→accepted|dismissed、accepted→fixed|dismissed、dismissed|fixed→open，非法跳转与revision冲突都是409，列表只给索引。工作台不内置模型评审工具；外部 AI 读取证据后按同一契约自行 submit_run_critique。质检意见不注入Agent、不自动重跑、不发布、不代表用户反馈（用户问题走 submit_system_feedback）；按建议改流程仍必须 preview_rerun→rerun。机器契约 x-run-quality v1。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -746,7 +776,6 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 | `list_run_critiques` | read |
 | `get_run_critique` | read |
 | `update_run_critique` | write |
-| `audit_run_with_hermes` | execute |
 
 ## 最小使用闭环
 

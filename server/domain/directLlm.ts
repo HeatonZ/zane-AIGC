@@ -1,6 +1,6 @@
 import * as z from "zod/v4";
 
-/** 直连模型提供商注册表：core.llm 的第二条执行路径，**完全不经过 Hermes 网关**。
+/** 直连模型提供商注册表：core.llm 的唯一执行路径。
  *
  *  API 密钥有两种来源，优先级明确：提供商保存的明文 apiKey 非空则用它，否则回退 apiKeyEnv
  *  （值在工作台服务进程环境里读）。明文密钥是用户明确选择的存储方式：它会以明文写进本机
@@ -50,18 +50,18 @@ export const directLlmEndpointSuffix: Record<DirectLlmProtocol, string> = {
 export const directLlmModelsSuffix = "/models";
 
 export const DIRECT_LLM_CONTRACT = {
-  version: "2",
+  version: "3",
   capabilityId: "core.llm",
   mode: {
-    field: "capabilityConfig.direct", type: "boolean", default: false,
-    enabled: "worker sends the selected registry provider directly and never reads a Hermes Profile, a Hermes gateway URL or a Hermes API key",
-    disabled: "unchanged pre-1.5.39 behavior: the same Hermes Profile fields, the same hermesProvider/hermesModel overrides, /v1/runs with the /v1/chat/completions fallback, the same messages",
+    field: "capabilityId", type: "always-direct", default: "always-direct",
+    enabled: "worker sends the selected registry provider directly and never reads a gateway Profile, gateway URL or gateway API key",
+    disabled: "not applicable: core.llm has no direct switch and no gateway fallback",
   },
   migration: {
     from: "1.5.39 x-direct-llm v1 system singleton (GET/PATCH /api/v1/settings/direct-llm, MCP get_direct_llm/update_direct_llm, fixed document id direct-llm, fields enabled/baseUrl/apiKeyEnv/model)",
     to: "per-provider records in the @zane-system settings collection, document id <" + DIRECT_LLM_PROVIDER_ID_PREFIX + "><providerId>, each revision-protected; list/get/create/update/delete plus a model query operation",
     singletonRemoved: "the v1 singleton operations no longer exist. No published snapshot is rewritten and no historical run is changed.",
-    legacyResolution: "a step with capabilityConfig.direct=true and no capabilityConfig.providerId keeps working: it resolves the reserved provider id " + legacyDirectLlmProviderId + ", whose value is, in order, the new-style stored default provider, the still-present 1.5.39 singleton document (projected onto protocol openai-chat with models:[model]), then the environment defaults ZANE_DIRECT_LLM_BASE_URL/ZANE_DIRECT_LLM_API_KEY_ENV/ZANE_DIRECT_LLM_MODEL",
+    legacyResolution: "a core.llm step with no capabilityConfig.providerId keeps working: it resolves the reserved provider id " + legacyDirectLlmProviderId + ", whose value is, in order, the new-style stored default provider, the still-present 1.5.39 singleton document (projected onto protocol openai-chat with models:[model]), then the environment defaults ZANE_DIRECT_LLM_BASE_URL/ZANE_DIRECT_LLM_API_KEY_ENV/ZANE_DIRECT_LLM_MODEL",
     legacyRevision: "the legacy singleton and the environment defaults have no new-style revision yet, so they read as revision 0; the first successful save of that provider writes a new-style document and returns revision 1, and the legacy singleton document is removed in the same write",
     migrateBySelection: "select a provider in the step (capabilityConfig.providerId) to leave the reserved default behind; nothing is migrated automatically",
   },
@@ -134,18 +134,18 @@ export const DIRECT_LLM_CONTRACT = {
     sideEffect: "one upstream GET request and, only on success, one revision-protected cache write; no model is called and no generation cost is incurred",
   },
   request: {
-    timeout: "settings.workflowTimeoutMinutes, the same per-step budget as core.hermes; the model query uses it too",
+    timeout: "settings.workflowTimeoutMinutes, the per-step budget for core.llm; the model query uses it too",
     cancellation: "the run AbortSignal aborts the completion; the model query is admin-triggered and has no run signal",
     retries: "none: one request per call, because a chat completion is not idempotent and a resend could be billed twice",
     credentialResolution: "provider.apiKey (stored plaintext) when non-empty, otherwise process.env[provider.apiKeyEnv]; the resolved value only ever reaches the authentication header and the upstream-echo scrubber, never a log, error message, run record or response",
   },
-  multimodal: "declared image_list/video_list inputs reuse the exact core.hermes attachment path (frame extraction, compression, base64 data URL, 10 MB inline budget, compression cache); only the per-protocol image mapping differs, and an already-encoded data URL is re-split instead of re-encoded",
+  multimodal: "declared image_list/video_list inputs reuse the neutral attachment path (frame extraction, compression, base64 data URL, 10 MB inline budget, compression cache); only the per-protocol image mapping differs, and an already-encoded data URL is re-split instead of re-encoded",
   failureMessages: ["直连模型提供商未启用", "直连模型提供商未配置服务地址", "直连模型提供商未配置 API 密钥", "直连模型提供商未配置模型名", "直连模型提供商环境变量的值格式无效", "直连模型提供商认证失败", "直连模型提供商请求失败", "直连模型提供商请求超时", "直连模型提供商网络连接失败", "直连模型提供商没有返回文本内容", "该协议不支持列模型", "直连模型提供商不存在"],
   sideEffects: {
     configure: "none",
     queryModels: "one upstream GET /models request and, on success only, one revision-protected cache write; no model call, no generation, no cost",
     publish: "none",
-    execute: "one provider request per step; may incur provider cost, never retried automatically; no Hermes gateway, Hermes Profile or Hermes credential is read",
+    execute: "one provider request per step; may incur provider cost, never retried automatically; no gateway, Profile or gateway credential is read",
   },
 } as const;
 
@@ -201,7 +201,7 @@ export function directLlmCredentialView(plaintextApiKey: string, apiKeyEnv: stri
   };
 }
 
-/** 步骤配置里的直连选择：direct=true 时生效，与 Hermes 字段完全无关。 */
+/** core.llm 步骤的提供商选择；没有 direct 开关，providerId/model 始终生效。 */
 export interface DirectLlmStepSelection { providerId?: string; model?: string }
 
 export const directLlmProviderFields = {
@@ -211,7 +211,7 @@ export const directLlmProviderFields = {
   apiKey: z.string().max(directLlmApiKeyMaxLength).optional().describe("API 密钥明文，直接在页面上填写；保存后以明文存放在本机 SQLite（请自行保护数据目录与备份）。读出时永不回显：接口只返回 apiKeyMasked（末尾 4 位）与 credential.configured。**省略该字段表示保持已保存的密钥不变**（只改名称/地址不会清空密钥）；显式传空串 \"\" 表示清除密钥；传非空字符串表示替换它（不会与旧值拼接）。密钥不进场景发布快照、运行输入归档、导出清单、日志、步骤结果或错误消息"),
   apiKeyEnv: z.string().max(128).optional().describe("可选：只在 apiKey 为空（未填或已被清除）时使用的**环境变量名**（^[A-Z][A-Z0-9_]{0,127}$），值在执行时从工作台服务进程环境读取。它是 apiKey 的兼容回退，页面以直接填 apiKey 为主。传空串表示清除该回退"),
   models: z.array(z.string().max(200)).max(500).optional().describe("模型名列表（完整替换）；省略表示保持现有列表。可手填上游 /models 没有返回的名字；查询可用模型时与上游结果合并去重，不丢弃手填项"),
-  enabled: z.boolean().optional().describe("true 时该提供商可被 direct 步骤使用；默认 false。启用需要 name/baseUrl 以及 apiKey 或 apiKeyEnv 之一，否则 400 —— 不允许保存「看起来开启、实际不可用」的配置"),
+  enabled: z.boolean().optional().describe("true 时该提供商可被 core.llm 使用；默认 false。启用需要 name/baseUrl 以及 apiKey 或 apiKeyEnv 之一，否则 400 —— 不允许保存「看起来开启、实际不可用」的配置"),
 } as const;
 
 const providerIdField = z.string().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/);
@@ -289,7 +289,7 @@ export const directLlmProviderSchema = z.object({
   apiKeyEnvPattern: z.string(),
   providerIdPattern: z.string(),
   scope: z.literal("system"),
-  appliesTo: z.literal("core.llm.direct"),
+  appliesTo: z.literal("core.llm"),
   request: z.object({
     method: z.literal("POST"),
     endpointSuffix: z.string(),

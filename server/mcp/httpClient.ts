@@ -25,7 +25,8 @@ export class WorkbenchHttpClient {
     let sent = false;
     let requestId: string | undefined;
     let status: number | undefined;
-    const timeout = AbortSignal.timeout(Math.max(this.timeoutMs, operation.name.startsWith("wait_") ? (Number(args.timeoutSeconds ?? 20) + 5) * 1000 : 0));
+    const operationTimeout = operation.name.startsWith("wait_") ? (Number(args.timeoutSeconds ?? 20) + 5) * 1000 : operation.name === "check_tela" ? 75000 : 0;
+    const timeout = AbortSignal.timeout(Math.max(this.timeoutMs, operationTimeout));
     const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
     try {
       if (operation.upload) {

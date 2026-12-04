@@ -3,20 +3,9 @@ import type { ConditionExpression } from "./startCondition.js";
 import type { RuntimeMediaValue } from "../runtimeValue.js";
 
 export interface SavedSettings {
-  enabledHermesProfiles: string[];
   comfyuiBaseUrl: string;
   projectDirectory: string;
   workflowTimeoutMinutes: number;
-}
-
-export interface HermesProfile {
-  id: string;
-  isDefault: boolean;
-}
-
-export interface HermesApiConnection {
-  baseUrl: string;
-  apiKey: string;
 }
 
 export interface ComfyUIWorkflowSummary {
@@ -104,10 +93,6 @@ export interface RunStep {
   capabilityId?: string;
   capabilityVersion?: string;
   capabilityConfig?: Record<string, JsonValue>;
-  hermesProfile?: string;
-  /** Optional request-level provider/model override for this Hermes step; both omitted keeps the profile default. */
-  hermesProvider?: string;
-  hermesModel?: string;
   inputs?: RunStepInput[];
   outputs?: RunStepOutput[];
   promptTemplate?: string;
@@ -192,9 +177,9 @@ export interface RunStepRecord {
   message?: string;
   inputs?: Record<string, JsonValue>;
   inputLabels?: Record<string, string>;
-  /** Exact text sent to Hermes for this step execution, including resolved inputs and output instructions. */
+  /** Exact text sent to the model for this step execution. */
   agentPrompt?: string;
-  /** Exact untrimmed Hermes response, saved only when output parsing or validation fails. */
+  /** Exact untrimmed model response saved on output validation failure. */
   agentResponse?: string;
   outputs?: Record<string, JsonValue>;
   outputLabels?: Record<string, string>;
@@ -214,9 +199,9 @@ export interface RunStepItemRecord {
   finishedAt?: string;
   durationMs?: number;
   inputs?: Record<string, JsonValue>;
-  /** Exact text sent to Hermes for this iteration item. */
+  /** Exact text sent to the model for this step execution. */
   agentPrompt?: string;
-  /** Exact untrimmed Hermes response, saved only when output parsing or validation fails. */
+  /** Exact untrimmed model response saved on output validation failure. */
   agentResponse?: string;
   outputs?: Record<string, JsonValue>;
   error?: string;

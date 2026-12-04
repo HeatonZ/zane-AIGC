@@ -6,7 +6,7 @@ import RerunDialog, { type RerunTarget } from "../components/RerunDialog";
 import RunComparisonDialog from "../components/RunComparisonDialog";
 import type { RerunRequest } from "../../server/domain/rerunContracts.js";
 import WorkflowRunPanel from "../components/WorkflowRunPanel";
-import { runHistorySummary } from "../lib/runDetails";
+import { runHistorySummary, runQualityLine } from "../lib/runDetails";
 import type { PageId, SceneModule, WorkflowRunHistoryItem, WorkflowRunRecord, WorkflowRunSubmitter } from "../types";
 
 const statusLabels: Record<WorkflowRunHistoryItem["status"], string> = {
@@ -234,6 +234,14 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
             {detailLoading || submissionPending || (!selectedRun && activeRunId === selectedRunId) ? <div className="runs-loading"><LoaderCircle className="spin" size={17} />{submissionPending ? "正在准备素材并确认任务提交…" : "读取运行详情"}</div> : selectedRun ? <>
               <div className="run-detail-heading"><div><span className="eyebrow"><span className="eyebrow-line" />{getScene(selectedRun.sceneId, scenes).shortTitle.toUpperCase()}</span><h2>{getRunDisplayTitle(getScene(selectedRun.sceneId, scenes).shortTitle, selectedRun.runTitle)}</h2><small>提交人：{formatRunSubmitter(selectedRun.submitter)}</small><p><Clock3 size={13} />{formatDate(selectedRun.startedAt ?? "")} · {formatDuration(selectedRun.durationMs)}</p></div><span className={`run-status-label ${selectedRun.status}`}>{statusLabels[selectedRun.status]}</span></div>
               {selectedRun.rerunFromRunId && <div className="rerun-lineage"><span>由 {selectedRun.rerunFromRunId.slice(0, 8)} 修订</span><button className="text-button" onClick={() => onSelectRun(selectedRun.rerunFromRunId!)}>查看原运行</button><button className="text-button" disabled={comparing} onClick={() => void compareOriginal()}>{comparing ? "读取中…" : "对比原结果"}</button></div>}
+              {selectedRun.receipt && <details className="run-input-snapshot"><summary>运行回执 · 固定快照与产物入口</summary><dl>
+                <div><dt>场景 / 版本</dt><dd>{selectedRun.receipt.snapshot.sceneId} · {selectedRun.receipt.snapshot.versionId ?? "历史未记录版本"}</dd></div>
+                <div><dt>质检分层</dt><dd>{runQualityLine(selectedRun.receipt.quality)}</dd><dd>执行完成不等于规格/内容/交付已验证；详情走 list_run_critiques/get_run_critique。</dd></div>
+                <div><dt>输入 / 固定素材</dt><dd>{selectedRun.receipt.inputs.total} 字段 · {selectedRun.receipt.fixedAssets.references.length} 项引用</dd></div>
+                <div><dt>产物入口</dt><dd>{selectedRun.receipt.artifacts.finalOutputs.selector.tool} · {selectedRun.receipt.artifacts.mediaExport.selector.tool}</dd></div>
+                <div><dt>复用来源</dt><dd>{selectedRun.receipt.reuse.sources.length ? selectedRun.receipt.reuse.sources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
+                <div><dt>回执 revision</dt><dd>{selectedRun.receipt.revision}</dd></div>
+              </dl></details>}
               {selectedRun.rerunPlan && <details className="run-input-snapshot"><summary>查看本次重算范围</summary><ul>{selectedRun.rerunPlan.steps.map((step) => <li key={step.stepId}>{step.name}：{step.action === "reuse" ? "复用" : step.action === "replace" ? "替换" : "重算"} · {step.reason}</li>)}</ul></details>}
               <WorkflowRunPanel
                 result={selectedRun}

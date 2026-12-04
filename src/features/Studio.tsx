@@ -1,19 +1,17 @@
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, CircleHelp, Film, FolderOpen, Image as ImageIcon, LoaderCircle, Music2, Package, Play, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { loadWorkflowRun, loadConnectionSettings, pickLocalMediaFile, uploadComfyUIAudio, uploadComfyUIImage } from "../lib/api";
+import { loadConnectionSettings, pickLocalMediaFile, uploadComfyUIAudio, uploadComfyUIImage } from "../lib/api";
 import { createId } from "../lib/ids";
 import { AssetPickerDialog } from "../components/AssetBrowser";
 import JsonEditor from "../components/JsonEditor";
 import ObjectArrayInput from "../components/ObjectArrayInput";
-import RerunDialog, { type RerunTarget } from "../components/RerunDialog";
-import type { RerunRequest } from "../../server/domain/rerunContracts.js";
-import type { WorkflowRunRecord } from "../types";
 import WorkflowRunPanel from "../components/WorkflowRunPanel";
 import { canonicalWorkflowMediaType } from "../lib/workflowMigration";
 import { parseObjectArrayFormValue } from "../lib/objectArrayInput";
 import { visibleInputFields } from "../lib/workflowInputVisibility";
 import { appendMediaInputValue, mediaInputLabel, mediaInputPreviewUrl, mediaListValues, moveMediaInputValue, removeMediaInputValue } from "../lib/mediaInput";
-import type { JsonValue, PageId, SceneId, SceneModule, WorkflowDefinition, WorkflowDraft, WorkflowInputField, WorkflowRunResult } from "../types";
+import type { RerunRequest } from "../../server/domain/rerunContracts";
+import type { JsonValue, PageId, SceneId, SceneModule, WorkflowDefinition, WorkflowDraft, WorkflowInputField, WorkflowRunRecord, WorkflowRunResult } from "../types";
 
 interface StudioProps {
   sceneId: SceneId;
@@ -166,7 +164,7 @@ function DynamicField({
   );
 }
 
-export default function Studio({ sceneId, scene, workflow, publication, draft, onNavigate, onBack, onSaveDraft, onStartRun, onCancelRun, onRerunRun }: StudioProps) {
+export default function Studio({ sceneId, scene, workflow, publication, draft, onNavigate, onBack, onSaveDraft, onStartRun, onCancelRun }: StudioProps) {
   const studioWorkflow = workflow;
   const [values, setValues] = useState<Record<string, string>>(() => draftInputValues(studioWorkflow, draft));
   const [runTitle, setRunTitle] = useState(() => draft?.runTitle ?? "");
@@ -176,18 +174,6 @@ export default function Studio({ sceneId, scene, workflow, publication, draft, o
   const [projectDirectory, setProjectDirectory] = useState<string | null>(null);
   const [pickingField, setPickingField] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<WorkflowRunResult | null>(null);
-  const [feedbackTarget, setFeedbackTarget] = useState<{ run: WorkflowRunRecord; target: RerunTarget } | null>(null);
-  const feedbackRequestRef = useRef(0);
-  useEffect(() => { setFeedbackTarget(null); return () => { feedbackRequestRef.current += 1; }; }, [runResult?.runId]);
-  async function openFeedback(stepId: string, itemIndex?: number) {
-    if (!runResult) return;
-    const requestId = ++feedbackRequestRef.current;
-    setFormError("");
-    try {
-      const record = await loadWorkflowRun(runResult.runId);
-      if (feedbackRequestRef.current === requestId) setFeedbackTarget({ run: record, target: { stepId, itemIndex, mode: "feedback" } });
-    } catch (reason) { if (feedbackRequestRef.current === requestId) setFormError(reason instanceof Error ? reason.message : "无法读取反馈来源结果"); }
-  }
   const formRef = useRef<HTMLFormElement>(null);
   const currentRunIdRef = useRef<string | null>(null);
   const draftIdRef = useRef<string | null>(draft?.id ?? null);
@@ -409,9 +395,8 @@ export default function Studio({ sceneId, scene, workflow, publication, draft, o
               <button className="button button-dark" type="button" onClick={running ? cancelRun : run} disabled={!running && !projectDirectory}><>{running ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />}{running ? "取消运行" : "运行流程"}</></button>
             </div>
           </div>
-          {runResult && <WorkflowRunPanel result={runResult} workflow={workflow} onFeedbackStep={(stepId, itemIndex) => void openFeedback(stepId, itemIndex)} inputValues={runResult.artifacts ? undefined : draft?.inputValues} onOpenRuns={() => onNavigate("runs")} />}
+          {runResult && <WorkflowRunPanel result={runResult} workflow={workflow} inputValues={runResult.artifacts ? undefined : draft?.inputValues} onOpenRuns={() => onNavigate("runs")} />}
         </form>
-        {feedbackTarget && <RerunDialog run={feedbackTarget.run} target={feedbackTarget.target} onClose={() => setFeedbackTarget(null)} onSubmit={changes => onRerunRun(feedbackTarget.run, changes)} />}
         <aside className="studio-aside">
           <div className={`studio-aside-image ${scene.accent}`}><img src={scene.cover} alt="" style={{ objectPosition: scene.coverPosition }} /><span>{scene.shortTitle}制作</span></div>
           <div className="aside-section">

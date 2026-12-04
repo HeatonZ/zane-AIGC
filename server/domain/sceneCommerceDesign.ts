@@ -53,7 +53,7 @@ export const COMMERCE_DESIGN_MARKER = "[Zane 电商设计]";
  * reason is measurable rather than subjective: v5 emitted exactly 3.0 copy strings per card — the
  * precise maximum that v5's own rule 「每一张都要有 2–3 处图中文字」 allowed. The design language did
  * not move because the ceiling never moved: every v5 card is still one headline plus two small labels
- * on a light background. The user's own sample (F:\temp\hermes\2026-10-08\style_refs\_user\
+ * on a light background. The user's own sample (F:\temp\model\2026-10-08\style_refs\_user\
  * presser_b.jpg) carries 10 text blocks across 4 levels — main title, pill subtitle, 3 icon labels,
  * a "10 PCS" badge, and a 3-column bottom strip — plus 4 solid coloured circular icons, 3 dashed
  * arrows and starbursts. Two of this module's own lines forbade exactly that: 「信息密度不要过高」

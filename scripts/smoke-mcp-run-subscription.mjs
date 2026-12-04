@@ -45,7 +45,7 @@ try {
   const forged = await fetch(receiverUrl, { method: "POST", headers: { "content-type": "application/json", "x-webhook-timestamp": String(Date.now()), "x-webhook-signature-v2": "0".repeat(64), "x-request-id": randomUUID() }, body: "{}" });
   assert.equal(forged.status, 401);
   assert.equal(acceptedRequests, 0);
-  const env = { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: path.join(temporary, "data"), ZANE_PROJECT_DIR: project, ZANE_MCP_RELOAD_FILE: path.join(temporary, "mcp-generation.json"), HERMES_HOME: path.join(temporary, "no-hermes"), COMFYUI_BASE_URL: "http://127.0.0.1:1", ZANE_RUN_SUBSCRIPTION_ROUTES: JSON.stringify({ "@operator": { url: receiverUrl, secret, timeoutMs: 2000 } }) };
+  const env = { ...process.env, API_HOST: "127.0.0.1", API_PORT: "0", APP_DATA_DIR: path.join(temporary, "data"), ZANE_PROJECT_DIR: project, ZANE_MCP_RELOAD_FILE: path.join(temporary, "mcp-generation.json"), COMFYUI_BASE_URL: "http://127.0.0.1:1", ZANE_RUN_SUBSCRIPTION_ROUTES: JSON.stringify({ "@operator": { url: receiverUrl, secret, timeoutMs: 2000 } }) };
   backend = spawn(process.execPath, [path.join(root, "dist-server/index.js"), "--production"], { cwd: root, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const base = await timeout(new Promise((resolve, reject) => {
     backend.once("error", reject);

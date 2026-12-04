@@ -1,6 +1,6 @@
 /** Serializable capability contract. This module is also consumed by the browser; no Node dependencies. */
 export type CapabilityValue = string | number | boolean | null | CapabilityValue[] | { [key: string]: CapabilityValue };
-export type CapabilityStepKind = "hermes" | "comfyui" | "manual" | "control" | "capability";
+export type CapabilityStepKind = "comfyui" | "manual" | "control" | "capability";
 export type CapabilityPortType = "text" | "number" | "boolean" | "json" | "image_list" | "video_list" | "audio_list";
 /** Output ports are required by default; required:false is additive/optional for old snapshots. Input ports require explicit required:true. */
 export interface CapabilityPort { key: string; label: string; type: CapabilityPortType; required?: boolean; description?: string; valueSchema?: Record<string, CapabilityValue> }
@@ -24,7 +24,7 @@ export interface CapabilityDefinition {
   usage?: CapabilityUsage;
   legacy: { kind: CapabilityStepKind; adapter?: string };
   inputs: CapabilityPort[]; outputs: CapabilityPort[]; config: CapabilityConfigField[];
-  editor: { inputs: "bindings" | "ports"; outputs: "bindings" | "ports"; editablePorts?: boolean; editableInputs?: boolean; editableOutputs?: boolean; bindings?: boolean; profile?: boolean; prompt?: boolean; condition?: boolean; bindingTypes?: Array<{ direction: "input" | "output"; nodeType: string; property: string; type: CapabilityPortType }> };
+  editor: { inputs: "bindings" | "ports"; outputs: "bindings" | "ports"; editablePorts?: boolean; editableInputs?: boolean; editableOutputs?: boolean; bindings?: boolean; prompt?: boolean; condition?: boolean; bindingTypes?: Array<{ direction: "input" | "output"; nodeType: string; property: string; type: CapabilityPortType }> };
   /** Undeclared/opaque packages conservatively depend on all prior results and all scene inputs. */
   dependencyMode?: "declared" | "all-prior";
   result: { renderer: "auto" | "text" | "json" | "media" };

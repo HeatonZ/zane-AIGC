@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadCapabilityPackages } from "../capabilities/loadPackages.js";
-import { runHermesStep } from "./hermesStep.js";
+import { runLlmStep } from "./llmStep.js";
 import { harness, id } from "../testing/testSupport.js";
 import type { RunWorkflowDefinition } from "../domain/types.js";
 
@@ -12,7 +12,8 @@ import type { RunWorkflowDefinition } from "../domain/types.js";
  *  真实能力包、真实运行记录下成立，而不只是能力包单测里的假运行时。 */
 test("运行级闭环：core.llm 的 skillRef 引用 core.code 读出的 SKILL.md 正文，作为 system 消息发送", async t => {
   const executors = await loadCapabilityPackages({
-    hermes: (context, options) => runHermesStep(context.step, context.inputValues, context.stepValues, context.types, context.settings, context.signal, context.feedback, context.captureAgentPrompt, context.captureAgentResponse, options),
+    llm: (context, options) => runLlmStep(context.step, context.inputValues, context.stepValues, context.types, context.settings, context.signal, context.captureAgentPrompt, context.captureAgentResponse, options),
+    directLlm: () => ({ providerId: "fixture", enabled: true, protocol: "openai-chat", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", apiKey: "fixture-key", apiKeyEnv: "" }),
     async condition() { return { result: true }; },
     async comfyui() { throw new Error("本测试不调用 ComfyUI"); },
   });
@@ -39,7 +40,6 @@ test("运行级闭环：core.llm 的 skillRef 引用 core.code 读出的 SKILL.m
       },
       {
         id: "enhance", name: "提示词增强", kind: "capability", capabilityId: "core.llm", capabilityVersion: "1",
-        hermesProfile: "default",
         promptTemplate: "改写这条指令：{{input.idea}}",
         capabilityConfig: { skillRef: "step.load_skill.outputs.text", outputMode: "text" },
         inputs: [{ key: "idea", sourceRef: "input.idea", valueSource: "reference" }],
@@ -50,18 +50,11 @@ test("运行级闭环：core.llm 的 skillRef 引用 core.code 读出的 SKILL.m
   };
 
   const originalFetch = globalThis.fetch;
-  const originalKey = process.env.HERMES_API_KEY;
-  const originalBase = process.env.HERMES_API_BASE_URL;
   const bodies: Array<Record<string, unknown>> = [];
-  process.env.HERMES_API_KEY = "test-key";
-  process.env.HERMES_API_BASE_URL = "http://127.0.0.1:8642";
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/v1/runs")) {
-      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-      return new Response(JSON.stringify({ run_id: "run_skill", status: "started" }), { status: 202, headers: { "Content-Type": "application/json" } });
-    }
-    return new Response(JSON.stringify({ run_id: "run_skill", status: "completed", output: "最终提示词" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    assert.equal(String(input), "http://127.0.0.1:1/v1/chat/completions");
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return Response.json({ choices: [{ message: { content: "最终提示词" } }] });
   }) as typeof fetch;
   try {
     const runId = id("skill-ref-run");
@@ -70,7 +63,7 @@ test("运行级闭环：core.llm 的 skillRef 引用 core.code 读出的 SKILL.m
     const completed = await h.service.wait(h.settings.projectDirectory, runId);
     assert.equal(completed.status, "completed", JSON.stringify(completed.steps.map(step => [step.stepId, step.status, step.message])));
     assert.equal(bodies.length, 1);
-    const messages = bodies[0]!.input as Array<{ role: string; content: string }>;
+    const messages = bodies[0]!.messages as Array<{ role: string; content: string }>;
     assert.equal(messages[0]!.role, "system");
     assert.equal(messages[0]!.content, skillBody, "技能正文必须原样进入 system 消息（含 frontmatter）");
     assert.equal(messages[1]!.role, "user");
@@ -78,7 +71,5 @@ test("运行级闭环：core.llm 的 skillRef 引用 core.code 读出的 SKILL.m
     assert.equal(completed.outputs.find(output => output.key === "result")?.value, "最终提示词");
   } finally {
     globalThis.fetch = originalFetch;
-    if (originalKey === undefined) delete process.env.HERMES_API_KEY; else process.env.HERMES_API_KEY = originalKey;
-    if (originalBase === undefined) delete process.env.HERMES_API_BASE_URL; else process.env.HERMES_API_BASE_URL = originalBase;
   }
 });
