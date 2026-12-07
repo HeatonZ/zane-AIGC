@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { HttpError } from "../errors.js";
-import { TelaServeManager, TelaServeUnavailableError, type TelaServeProcess, type TelaServeRequest } from "./telaServe.js";
+import { TelaServeManager, TelaServeUnavailableError, fetchTelaJson, type TelaServeProcess, type TelaServeRequest } from "./telaServe.js";
 
 type FakeServeOptions = { freeStatus?: number; renderDelayMs?: number; healthStatus?: number };
 type FakeLaunch = { calls: number; configs: { executable: string; modelsPath: string; device: number; startTimeoutMs: number; startupOptions: string[] }[] };
@@ -316,4 +316,87 @@ test("render 超时会记录 timeout 告警并停止 serve", async () => {
   assert.deepEqual(timeout?.fields?.code, "TELA_PROCESS_TIMEOUT");
   assert.match(String(timeout?.fields?.stderr), /render stalled/);
   assert.equal(stopped, true);
+});
+
+async function jsonServer(t: TestContext, handler: (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => void) {
+  const server = createServer(handler);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  return { url: `http://127.0.0.1:${port}`, port };
+}
+
+function readBody(req: import("node:http").IncomingMessage) {
+  return new Promise<string>(resolve => {
+    const chunks: Buffer[] = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  });
+}
+
+test("Tela JSON 客户端不依赖全局 fetch 的隐藏超时", async t => {
+  const server = await jsonServer(t, (req, res) => {
+    void readBody(req).then(() => {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, waited: true }));
+      }, 1200);
+    });
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const error = new TypeError("fetch failed");
+    (error as TypeError & { cause?: unknown }).cause = Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" });
+    throw error;
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const response = await fetchTelaJson(`${server.url}/render`, { method: "POST", body: {}, timeoutMs: 20000 });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.waited, true);
+});
+
+test("Tela JSON 客户端发送 JSON 正文和内容类型", async t => {
+  let seen: { method?: string; contentType?: string; body?: string } = {};
+  const server = await jsonServer(t, async (req, res) => {
+    seen = { method: req.method, contentType: req.headers["content-type"], body: await readBody(req) };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await fetchTelaJson(`${server.url}/render`, { method: "POST", body: { prompt: "你好" }, timeoutMs: 5000 });
+  assert.equal(seen.method, "POST");
+  assert.equal(seen.contentType, "application/json");
+  assert.deepEqual(JSON.parse(seen.body ?? ""), { prompt: "你好" });
+});
+
+test("Tela JSON 客户端按总时长超时返回 TELA_PROCESS_TIMEOUT", async t => {
+  const server = await jsonServer(t, () => { /* never respond */ });
+  const started = Date.now();
+  await assert.rejects(fetchTelaJson(`${server.url}/render`, { method: "POST", body: {}, timeoutMs: 300 }), { code: "TELA_PROCESS_TIMEOUT", status: 504 });
+  assert.ok(Date.now() - started < 3000);
+});
+
+test("Tela JSON 客户端按调用方取消返回 AbortError", async t => {
+  const server = await jsonServer(t, () => { /* never respond */ });
+  const controller = new AbortController();
+  const pending = fetchTelaJson(`${server.url}/render`, { method: "POST", body: {}, timeoutMs: 20000, signal: controller.signal });
+  setTimeout(() => controller.abort(), 100);
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
+test("Tela JSON 客户端把连接失败映射为 TELA_SERVE_FAILED", async t => {
+  const server = await jsonServer(t, (_req, res) => res.end("{}"));
+  const unusedPort = server.port === 65535 ? 65534 : server.port + 1;
+  await assert.rejects(fetchTelaJson(`http://127.0.0.1:${unusedPort}/render`, { method: "POST", body: {}, timeoutMs: 2000 }), { code: "TELA_SERVE_FAILED" });
+});
+
+test("Tela JSON 客户端把无效 JSON 映射为 TELA_SERVE_INVALID_RESPONSE", async t => {
+  const server = await jsonServer(t, (_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("not-json");
+  });
+  await assert.rejects(fetchTelaJson(`${server.url}/render`, { method: "POST", body: {}, timeoutMs: 5000 }), { code: "TELA_SERVE_INVALID_RESPONSE" });
 });

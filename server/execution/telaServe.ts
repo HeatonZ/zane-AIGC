@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import type { TelaRole } from "../domain/telaContracts.js";
@@ -167,29 +168,64 @@ export const launchTelaServe: TelaServeLauncher = async config => {
   };
 };
 
-/** Minimal JSON client; local serve responses are small and always JSON. */
+/**
+ * Minimal JSON client over node:http. Global fetch carries undici's hidden
+ * headersTimeout/bodyTimeout defaults (300s), which abort long renders that
+ * send no response headers until they finish; here only init.timeoutMs applies.
+ */
 export const fetchTelaJson: TelaFetchJson = async (url, init) => {
   throwIfAborted(init.signal);
-  const timeout = AbortSignal.timeout(init.timeoutMs);
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-  try {
-    const response = await fetch(url, {
-      method: init.method,
-      headers: init.body === undefined ? undefined : { "content-type": "application/json" },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal,
+  const payload = init.body === undefined ? undefined : JSON.stringify(init.body);
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let req: ReturnType<typeof httpRequest> | undefined;
+    const finish = (action: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      init.signal?.removeEventListener("abort", onAbort);
+      action();
+    };
+    const fail = (error: unknown) => finish(() => reject(error));
+    const onAbort = () => {
+      req?.destroy();
+      fail(cancellationError());
+    };
+    const timer = setTimeout(() => {
+      req?.destroy();
+      fail(new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT"));
+    }, init.timeoutMs);
+    try {
+      req = httpRequest(url, {
+        method: init.method,
+        headers: payload === undefined ? undefined : {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+        },
+      }, response => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("error", () => fail(new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED")));
+        response.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let body: Record<string, unknown>;
+          try { body = text ? JSON.parse(text) as Record<string, unknown> : {}; }
+          catch { fail(new HttpError(502, "Tela serve 返回无效 JSON", "TELA_SERVE_INVALID_RESPONSE")); return; }
+          finish(() => resolve({ status: response.statusCode ?? 0, body }));
+        });
+      });
+    } catch {
+      fail(new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED"));
+      return;
+    }
+    req.on("error", () => {
+      if (settled) return;
+      fail(init.signal?.aborted ? cancellationError() : new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED"));
     });
-    const text = await response.text();
-    let body: Record<string, unknown>;
-    try { body = text ? JSON.parse(text) as Record<string, unknown> : {}; }
-    catch { throw new HttpError(502, "Tela serve 返回无效 JSON", "TELA_SERVE_INVALID_RESPONSE"); }
-    return { status: response.status, body };
-  } catch (error) {
-    if (init.signal?.aborted) throw cancellationError();
-    if (timeout.aborted) throw new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT");
-    if (error instanceof HttpError) throw error;
-    throw new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED");
-  }
+    init.signal?.addEventListener("abort", onAbort, { once: true });
+    if (init.signal?.aborted) { onAbort(); return; }
+    req.end(payload);
+  });
 };
 
 /**
