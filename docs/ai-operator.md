@@ -2,7 +2,7 @@
 
 契约版本：1.7.30。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 93681 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 93716 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -34,7 +34,7 @@
 | 7 | 素材与媒体 | 7478 | zane://guide/7 |
 | 8 | 选片与成片整理 | 938 | zane://guide/8 |
 | 9 | 响应丢失与冲突恢复（最重要） | 1425 | zane://guide/9 |
-| 10 | 配置场景与发布业务 | 9933 | zane://guide/10 |
+| 10 | 配置场景与发布业务 | 9968 | zane://guide/10 |
 | 10.1 | 输入契约与轻量结果 | 1274 | zane://guide/10.1 |
 | 10.2 | 日志查看（管理员，1.5.37）（整节，含下列子节） | 6755 | zane://guide/10.2 |
 | 10.2.1 | ↳ 日志内容的可读性（1.7.9） | 2968 | zane://guide/10.2.1 |
@@ -324,7 +324,7 @@ number类型的场景输入可配置minimum和maximum，都是包含边界且可
 需要用户以普通表单填写对象数组（如规格列表）时，输入字段配置示例：{key:'specs',label:'规格数组',type:'json',required:true,inputMode:'object_array',itemFields:[{key:'size',label:'尺寸',type:'select',required:true,options:['S','M','L']},{key:'stock',label:'库存',type:'number',required:false,minimum:0,maximum:999}] }。itemFields的key唯一，type支持text/number/boolean/select，select必须提供options；数字行字段可分别设包含minimum/maximum，不设置的一侧不限制。表单显示可增删行的“尺寸/库存”控件，运行值为{specs:[{size:'S',stock:24}]}这样的类型化对象数组，不要把JSON文本传给用户表单。服务端按固定发布快照校验行结构、类型、数字范围、必填和选项，最多100行。get_scene/get_available_scene返回itemFields/inputMode和对应inputSchema；步骤仍可把该数组作为JSON引用或逐项遍历。用当前draft revision更新并显式validate/publish，不自动修改现有发布版本。
 双采视频是现有ComfyUI配置：合并后的AI视频生成用core.code计算参考数量，并由startCondition在同一场景内选择Tela FL2VA、Tela Ref2VA或ComfyUI多音频分支。文生无设计版用Zane/video_双采.json；长文用Zane/video_双采_json.json。2条及以上参考音频走ComfyUI，不能同时带参考视频。改workflowFile必须同步核对bindings，不能只换文件名。
 文本入口192.prompt、秒数155.value、分辨率115、视频92.video；参考图仍接192.ref_images。长文shot_json把完整iteration.item序列化为text写201.String；196现在是SelfLiftAvatarH3Sampler，不可写String；197是H3SigmaRefiner。长文保留逐项执行、192.length=iteration.item.frames、152.fps=24、素材ref_images/音色ref_audios、原生对白和无音乐策略以及原有拼接。
-AI参考生视频的系统提示词必须写明参考图编号：writer（内容生成）步骤按上传顺序声明 图1、图2……，凡主体外观、结构、颜色、材质、logo 位置等可见事实必须标注依据 图N，且只能描述图上可见内容，不得据此猜测尺寸、容量、性能、认证、包装数量或不可见结构；aixg（提示词）步骤保持第1张对应 <Picture 1> 的映射，并与脚本引用的 图N 一一对应。附件本身不带编号语义，提示词不写编号时模型只能笼统引用“参考图”，等于放任它编造无法核验的外观事实。改这些提示词用 get_scene_draft/update_scene_draft 当前revision保存，validate_scene_draft后显式publish_scene；不自动改已发布快照或历史运行，也不在执行层临时拼编号。
+AI视频生成参考模式（原AI参考生视频）的系统提示词必须写明参考图编号：writer（内容生成）步骤按上传顺序声明 图1、图2……，凡主体外观、结构、颜色、材质、logo 位置等可见事实必须标注依据 图N，且只能描述图上可见内容，不得据此猜测尺寸、容量、性能、认证、包装数量或不可见结构；aixg（提示词）步骤保持第1张对应 <Picture 1> 的映射，并与脚本引用的 图N 一一对应。附件本身不带编号语义，提示词不写编号时模型只能笼统引用“参考图”，等于放任它编造无法核验的外观事实。改这些提示词用 get_scene_draft/update_scene_draft 当前revision保存，validate_scene_draft后显式publish_scene；不自动改已发布快照或历史运行，也不在执行层临时拼编号。
 电商套图（自研版与第三方版）的 套图方案 / 转提示词 系统提示词同样必须写明参考图编号：商品图附件按上传顺序编号为 图1、图2……（附件前的“第 N 张”即 图N），每个方案都必须写明产品外观依据哪几张 图N；没有编号时只有前两张沾光的方案有外观依据，后面的方案会凭空长外观。规划要求里的“第 1 张/后续图片/每张图”必须写成“第 1 个方案/后续方案/每个方案”，否则模型会把输出序号当成附件序号。商品图输入标签用“商品主图”，与提示词里的称呼一致，不要留“新输入”。改法同样是 get_scene_draft/update_scene_draft 当前revision → validate_scene_draft → 显式publish_scene；草稿有未发布改动时先人工核对，不用脚本强改。
 只迁移已确认场景的草稿，保留其他配置与旧发布/运行快照；核对已有未发布编辑后，用revision校验并显式publish_scene。配置迁移不submit_scene；需要外部客户端安装双采节点/工作流，草稿结构校验不会探测其安装。
 validate_scene_draft固定revision，无生成副作用地校验结构、已声明引用、默认值、预设与能力；不检查实际业务输入/素材，也不调用远程服务。
