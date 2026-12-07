@@ -259,14 +259,22 @@ test("增量 checkpoint 只重写变化步骤的 run_steps 行", (t) => {
 });
 
 test("逐项执行按最大并行数运行并保持结果顺序", async (t) => {
+  // 用屏障探测真实并发，不用短定时：Windows CI 的运行时落盘可能比 20ms 更慢，
+  // 会让两个执行器先后进入，把并发断言变成对机器速度的赌博。
   let active = 0;
   let peak = 0;
+  let release!: () => void;
+  const bothInFlight = new Promise<void>((resolve) => { release = resolve; });
   const { service, settings } = await harness(t, { executor: { kind: "fake", async execute({ inputValues }) {
     const item = inputValues["iteration.item"] as number;
     active += 1;
     peak = Math.max(peak, active);
+    if (active >= 2) release();
     try {
-      await new Promise((resolve) => setTimeout(resolve, item % 2 ? 20 : 5));
+      await Promise.race([
+        bothInFlight,
+        new Promise((_resolve, reject) => setTimeout(() => reject(new Error(`并发未达到 2：实际最多 ${peak}`)), 4000)),
+      ]);
       return { value: item };
     } finally {
       active -= 1;
