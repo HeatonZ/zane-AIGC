@@ -1,5 +1,5 @@
 import { workbenchFetch } from "./workbench-auth.mjs";
-/** Migrate only the four approved video scenes through revision-protected scene APIs.
+/** Migrate only the three approved active video scenes through revision-protected scene APIs.
  * Dry-run by default. --apply saves drafts; --apply --publish explicitly publishes.
  * Never submits runs, modifies ComfyUI graphs, restarts services, or writes a database.
  */
@@ -12,8 +12,7 @@ import { pathToFileURL } from "node:url";
 import { DUAL_VIDEO_FILES, migrateVideoSampling } from "../server/domain/videoWorkflowMigration.ts";
 
 export const VIDEO_SAMPLING_TARGETS = Object.freeze([
-  { sceneId: "scene_8ea4173e-d278-4703-9bec-418498ace6ee", title: "AI文生视频", mode: "text" },
-  { sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", title: "AI参考生视频", mode: "text" },
+  { sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", title: "AI视频生成", mode: "text" },
   { sceneId: "scene_e3ef7b38-2c2c-4f0a-9ab4-ddc729ba67af", title: "AI文生视频无设计版", mode: "text" },
   { sceneId: "scene_long_text_to_video", title: "长文出视频", mode: "json" },
 ]);

@@ -4,10 +4,10 @@ import { planSceneVersionRestore, assertUntargetedWorkspacePreserved, versionCon
 
 const SCENE = "scene_audio";
 const OTHER = "scene_other";
-const scene = { id: SCENE, title: "AI参考生视频" };
+const scene = { id: SCENE, title: "AI视频生成" };
 const workflow = { sceneId: SCENE, name: SCENE, inputs: [{ key: "prompt", type: "text" }], steps: [{ id: "s1", name: "生成", kind: "manual", inputs: [], outputs: [{ key: "video", type: "video_list" }] }], outputs: [{ key: "result", type: "video_list", sourceRef: "step.s1.outputs.video" }] };
 
-function version(id, publishedAt, title = "AI参考生视频") {
+function version(id, publishedAt, title = "AI视频生成") {
   const snapshotScene = { ...scene, title };
   const snapshotWorkflow = structuredClone(workflow);
   const base = { id, publishedAt, scene: snapshotScene, workflow: snapshotWorkflow, optionPresets: [] };

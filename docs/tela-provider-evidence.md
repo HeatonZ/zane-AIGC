@@ -212,9 +212,12 @@ whereas the earlier stalled v0.4.2 attempt began with ComfyUI occupying about
 
 ## Workbench video rollout
 
-The workbench published `AI视频生成` (`abca9735`) with Tela FL2VA and
+The workbench originally published two video scenes: `AI视频生成` (`abca9735`) with Tela FL2VA and
 `AI参考生视频` (`b4640e28`) with Tela Ref2VA for requests containing reference
-images. When users provide voice references, the existing ComfyUI branch
+images. The two scenes have since been merged into one published `AI视频生成`
+scene that routes text/first/last frames to FL2VA and ordered reference media
+to Ref2VA through `core.code` start conditions; historical version IDs and run
+IDs remain unchanged. When users provide voice references, the existing ComfyUI branch
 handles `<Audio N>` conditioning. Both Tela roles use the shared hybrid INT8
 checkpoint, their corresponding Pika H3 Flex LoRA at strength 1, the tested
 six-step sigma schedule, and the automatic VRAM budget. The scenes request

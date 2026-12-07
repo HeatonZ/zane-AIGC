@@ -1,5 +1,5 @@
 import { workbenchFetch } from "./workbench-auth.mjs";
-/** Two-scene production configuration repair. Dry-run by default; never submits model jobs. */
+/** One-scene production configuration repair for the merged video scene. Dry-run by default; never submits model jobs. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -10,8 +10,7 @@ import { createSceneVersion } from "../src/lib/sceneVersions.ts";
 import { publishedSnapshot } from "./audit-production.mjs";
 
 export const VIDEO_REPAIR_TARGETS = Object.freeze([
-  { sceneId: "scene_8ea4173e-d278-4703-9bec-418498ace6ee", title: "AI文生视频", reference: false },
-  { sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", title: "AI参考生视频", reference: true },
+  { sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", title: "AI视频生成", reference: true },
 ]);
 const REFERENCE_MARKER = "[Zane 参考图约束]";
 
