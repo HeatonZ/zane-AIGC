@@ -39,7 +39,7 @@ export { DIRECT_LLM_CONTRACT } from "../domain/directLlm.js";
 export { MCP_CONNECTION_CONTRACT } from "../domain/mcpConnections.js";
 export { QWEN_TTS_CONTRACT };
 export { VIDEO_POSTPROC_CONTRACT };
-export const AI_CONTRACT_VERSION = "1.7.29";
+export const AI_CONTRACT_VERSION = "1.7.30";
 export interface AiOperation {
   name: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; description: string;
   schema: z.ZodObject; success: number; effect: "read" | "write" | "execute";

@@ -747,7 +747,7 @@ test("core.llm 重试机器契约：0–2 次、仅明确临时 HTTP 失败、�
   assert.equal(retry.config.default, 0);
   assert.equal(retry.config.minimum, 0);
   assert.equal(retry.config.maximum, 2);
-  assert.deepEqual(retry.retryableStatus, [408, 429, 500, 502, 503, 504]);
+  assert.deepEqual(retry.retryableStatus, [408, 429, 500, 502, 503, 504, 524]);
   assert.match(String(retry.sideEffects), /may incur cost/);
   const feature = AI_FOUNDATION_FEATURES.find(item => item.id === "llm-step")!;
   assert.match(feature.description, /retries/);

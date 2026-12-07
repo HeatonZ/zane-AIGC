@@ -18,7 +18,9 @@ export class DirectLlmHttpError extends Error {
   }
 
   get retryable() {
-    return [408, 429, 500, 502, 503, 504].includes(this.status);
+    // 524 is an edge/origin timeout: the model may still be generating. A resend can recover
+    // the result, but it can also produce a second completion and a second bill.
+    return [408, 429, 500, 502, 503, 504, 524].includes(this.status);
   }
 }
 

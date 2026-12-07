@@ -76,6 +76,33 @@ test("core.llm retries only definite transient HTTP failures and forwards identi
   }
 });
 
+test("core.llm retries 524 edge origin timeout and forwards identical requests", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: string[] = [];
+  let attempts = 0;
+  const warnings: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    attempts += 1;
+    if (attempts === 1) return new Response("<html>origin timeout</html>", { status: 524 });
+    return Response.json({ choices: [{ message: { content: "ok" } }] });
+  }) as typeof fetch;
+  try {
+    const result = await runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 1, warn: async message => { warnings.push(message); } },
+    );
+    assert.deepEqual(result, { text: "ok" });
+    assert.equal(attempts, 2);
+    assert.deepEqual(bodies, [bodies[0], bodies[0]]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /HTTP 524/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("core.llm stops at the configured retry limit when the provider keeps failing", async () => {
   const originalFetch = globalThis.fetch;
   let attempts = 0;
@@ -99,7 +126,7 @@ test("core.llm stops at the configured retry limit when the provider keeps faili
 });
 
 test("core.llm does not retry auth, other 4xx, network, or parse failures", async () => {
-  for (const [status, reply] of [[401, "{}"], [400, "{}"], [200, "not-json"]] as const) {
+  for (const [status, reply] of [[401, "{}"], [400, "{}"], [404, "{}"], [200, "not-json"]] as const) {
     const originalFetch = globalThis.fetch;
     let attempts = 0;
     globalThis.fetch = (async () => {

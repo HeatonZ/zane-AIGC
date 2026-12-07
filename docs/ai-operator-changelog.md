@@ -2,6 +2,9 @@
 
 各版本的功能与行为变更记录，已从操作手册正文拆出：手册只保留当前仍生效的操作契约，历史小节按需读取。这是滚动窗口——新条目在最前面，超出体积预算时最早的整条记录被移除，需要更早的沿革请查 git 历史。
 
+## core.llm 524 边缘超时可重试（当前契约，1.7.30）
+core.llm 的 capabilityConfig.retries（0–2，默认 0）现在把 HTTP 524 也视为明确的临时失败：与 408/429/500/502/503/504 一样，仅在显式配置 retries 时按原请求体重发，共享单步超时预算并记录可重试警告。524 是边缘节点等待源站超时，源站可能仍在生成；重发可能取回结果，也可能重复生成并重复计费。鉴权、其他 4xx、网络故障、本地超时与输出解析失败仍不重试。机器契约 x-core-llm-retry v1 的 retryableStatus 同步增加 524。
+
 ## 步骤级并发：任务同时推进，限制落在实际执行步骤（当前契约，1.7.29）
 系统并发从「整条运行占池」改为「实际执行步骤占名额」：任务可以同时进入运行态并执行提示词等通用步骤，只有真正 GPU 步骤在 GPU 步骤池排队。canonical 字段 maxActiveGpuSteps / maxActiveGeneralSteps（默认 1–32）；环境变量 ZANE_MAX_ACTIVE_GPU_STEPS / ZANE_MAX_ACTIVE_GENERAL_STEPS 优先，旧名 ZANE_MAX_ACTIVE_RUNS / ZANE_MAX_ACTIVE_GENERAL_RUNS 回退。SQLite 旧文档只有 maxActiveRuns/generalMaxActiveRuns 时按原数值读取为 GPU/通用步骤上限，不改写历史行；v2 写入同时保存 canonical 字段与同步旧字段，支持旧版本回滚。读响应中的 maxActiveRuns/generalMaxActiveRuns 只是已弃用别名，现在表示步骤数。
 GPU 池分类按发布后能力与配置：ComfyUI、core.tela、core.qwen_tts、声明视频后处理的 core.code；远程 core.llm 即使模型名含 Qwen3 仍是通用步骤。permit 从取得名额并持久化 step.started / 逐项 running 记录开始，到本次 executeStep 返回结束；能力内部重试共用同一 permit，for_each 逐项重试与工作流级重试重新申请。每项独立申请，审核等待、跳过项与复用项不占名额。取消会中断等待且不写 startedAt；重启恢复 queued 运行后由调度器重新排队，不恢复内存 permit。调高即时放行等待步骤，调低不打断已取得名额的步骤。Qwen3-TTS 与 Tela、ComfyUI、视频后处理共享同一 GPU 互斥队列。

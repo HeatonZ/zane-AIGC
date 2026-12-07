@@ -11,7 +11,7 @@ export const CORE_LLM_RETRY_CONTRACT = {
     default: 0,
     meaning: "additional requests after the first request",
   },
-  retryableStatus: [408, 429, 500, 502, 503, 504],
+  retryableStatus: [408, 429, 500, 502, 503, 504, 524],
   nonRetryable: [
     "authentication_401_403",
     "other_4xx",
