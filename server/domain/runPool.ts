@@ -20,10 +20,18 @@ export function isComfyUiStep(step: RunStep): boolean {
   return Boolean(comfyui && typeof comfyui === "object" && Object.keys(comfyui).length > 0);
 }
 
+import type { StepConcurrencyPool } from "./taskConcurrencyContracts.js";
+
+export type { StepConcurrencyPool } from "./taskConcurrencyContracts.js";
+
 export function isGpuStep(step: RunStep): boolean {
   return step.capabilityId === "core.tela" || step.capabilityId === "core.qwen_tts"
     || (step.capabilityId === "core.code" && videoPostprocDeclarationSchema.safeParse(step.capabilityConfig?.videoPostprocess).success)
     || isComfyUiStep(step);
+}
+
+export function classifyStepPool(step: RunStep): StepConcurrencyPool {
+  return isGpuStep(step) ? "gpu" : "general";
 }
 
 export function classifyRunPool(workflow: Pick<RunWorkflowDefinition, "steps"> | undefined | null): RunPool {

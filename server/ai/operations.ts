@@ -39,7 +39,7 @@ export { DIRECT_LLM_CONTRACT } from "../domain/directLlm.js";
 export { MCP_CONNECTION_CONTRACT } from "../domain/mcpConnections.js";
 export { QWEN_TTS_CONTRACT };
 export { VIDEO_POSTPROC_CONTRACT };
-export const AI_CONTRACT_VERSION = "1.7.28";
+export const AI_CONTRACT_VERSION = "1.7.29";
 export interface AiOperation {
   name: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; description: string;
   schema: z.ZodObject; success: number; effect: "read" | "write" | "execute";
@@ -63,12 +63,12 @@ const workspace = z.object({ format: z.literal("zane-studio.workspace/v1"), revi
  * Restating either here re-sends it on every MCP session and lets the copies drift apart. */
 const self = (name: string, path: string, method: AiOperation["method"], description: string, schema: z.ZodObject, effect: AiOperation["effect"] = "read", success = 200): AiOperation => ({ ...operation(name,path,method,description,schema,effect,success), access: "authenticated" });
 export const aiOperations: AiOperation[] = [
-  operation("get_task_concurrency", "/api/v1/settings/task-concurrency", "GET", "读取 GPU 与通用运行池的上限、默认值、队列计数和当前 revision。未保存时 revision 为 0。", taskConcurrencyQuery),
-  operation("get_system_metrics", "/api/v1/maintenance/metrics", "GET", "只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、generalMaxActiveRuns 两组上限，queued/active/preparing 合计，comfyuiActive/comfyuiQueued（GPU 池，含 ComfyUI 与 Tela）/generalActive/generalQueued 分池计数，accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。", empty),
+  operation("get_task_concurrency", "/api/v1/settings/task-concurrency", "GET", "读取步骤级并发上限：maxActiveGpuSteps（GPU 步骤池）与 maxActiveGeneralSteps（通用步骤池）、环境默认值、运行生命周期计数（activeRuns/queuedRuns/preparingRuns）、步骤执行/排队计数（gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps）与当前 revision。maxActiveRuns/generalMaxActiveRuns 仅为已弃用兼容别名，现表示步骤数。未保存时 revision 为 0。", taskConcurrencyQuery),
+  operation("get_system_metrics", "/api/v1/maintenance/metrics", "GET", "只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（步骤上限 maxActiveGpuSteps/maxActiveGeneralSteps；运行生命周期 activeRuns/queuedRuns/preparingRuns；步骤资源计数 gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps；已弃用别名 active/queued/preparing 等同运行计数，comfyuiActive/comfyuiQueued/generalActive/generalQueued 等同步骤计数），accepting/ready/subscribers、未完成计数；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。", empty),
   operation("get_bottleneck_report", "/api/v1/maintenance/bottleneck-report", "GET", "管理员只读瓶颈报告，按资源池与提供商汇总有界运行历史、队列快照和通知失败。耗时为本地生命周期观测，不代表上游延迟；详见手册 §10.5 与 schema。", bottleneckReportQuery),
   operation("get_system_logs", "/api/v1/maintenance/logs", "GET", "只读进程内结构化日志窗口（有界环形缓冲，重启清零；容量 ZANE_LOG_BUFFER_ENTRIES）。excludeEvent 可排除前缀（逗号分隔）。游标是 sequence keyset 锚点、追加安全；换筛选复用旧游标 400 INVALID_LOG_CURSOR，更早条目被容量挤出 409 LOG_PAGE_CHANGED 须重读第一页。字段已脱敏、超长值标记 truncated；不含提示词与运行输入全文。细节见手册 §10.2。", systemLogQuery),
   operation("get_ops_log", "/api/v1/maintenance/logs/ops", "GET", "只读运维日志文件尾部；file 只取服务端白名单成员，不接受任意路径（不是文件读取代理）。默认末尾200行（最大2000），可按 level/q 过滤。必须读 complete/scannedWholeFile：complete 才是整份文件，超限只扫描末尾窗口。行已脱敏。细节见手册 §10.2。", opsLogQuery),
-  operation("update_task_concurrency", "/api/v1/settings/task-concurrency", "PATCH", "用当前 revision 更新流程并发上限，SQLite 即时生效：maxActiveRuns（含 ComfyUI 或 Tela 生成步骤的 GPU run 上限，1–32）与可选 generalMaxActiveRuns（纯非 GPU 生成 run 上限，1–32；省略=保持当前生效值），两者同一次 revision 保存。调高放行对应池的排队任务，调低不取消已运行任务，active 可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。", updateTaskConcurrency, "write"),
+  operation("update_task_concurrency", "/api/v1/settings/task-concurrency", "PATCH", "用当前 revision 更新步骤级并发上限，SQLite 即时生效、任务可同时推进：maxActiveGpuSteps（ComfyUI、Tela、Qwen3-TTS、视频后处理等 GPU 步骤同时执行上限，1–32）与可选 maxActiveGeneralSteps（提示词、远程 LLM、HTTP、代码等非 GPU 步骤上限，1–32；省略=保持当前生效值），两者同一次 revision 保存；旧客户端别名 maxActiveRuns/generalMaxActiveRuns 仍接受，但不可与 canonical 字段同时给出不同值。调高即时放行等待步骤，调低不打断已取得名额的步骤，执行中步骤数可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。", updateTaskConcurrency, "write"),
   operation("get_notification_webhook", "/api/v1/settings/notification-webhook", "GET", "读取运行事件聚合通知的固定单例配置、revision、投递统计与可用平台适配器（formats：id/label/maxChars）。地址含平台 token：只返回 urlMasked 与 hasUrl，明文永不回显。只读，不发送通知、不执行生成。", notificationWebhookQuery),
   operation("update_notification_webhook", "/api/v1/settings/notification-webhook", "PATCH", "用当前 revision 更新运行事件聚合通知。url 三态为省略保持、空串清除、非空替换。webhookFormat 支持 discord、slack、feishu、generic。events 按白名单完整替换。aggregateSeconds 为 5–300 秒。enabled 启用时要求有地址且至少 1 个事件，清除地址同时关闭通知。仅改配置。409 或回执丢失先 get_notification_webhook 对账。", updateNotificationWebhook, "write"),
   operation("test_notification_webhook", "/api/v1/settings/notification-webhook/test", "POST", "按已保存地址和平台发送固定测试消息。服务端仅在网络失败、超时、429 或 5xx 时重试一次。投递失败返回 sent:false 和脱敏摘要。回执丢失时可能已送达，先核对目标端。不改配置、不调用模型、不计费。", notificationWebhookQuery, "write"),

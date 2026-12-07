@@ -226,6 +226,8 @@ export class BottleneckService {
     if (filtered.length > query.limit) filtered = filtered.slice(0, query.limit);
     const metrics = Object.fromEntries(Object.entries(BOTTLENECK_CONTRACT.metricDefinitions).map(([key, value]) => [key, value])) as BottleneckReport["metrics"];
     const currentMetrics = this.deps.metrics();
+    // Canonical step counters first; legacy pool aliases remain for injected read-only snapshots.
+    const counter = (canonical: unknown, legacy: unknown) => Math.max(0, Number(canonical ?? legacy) || 0);
 
     const build = (groupsToRender: readonly MutableGroup[], omittedGroups: number, bytes: number): BottleneckReport => ({
       schemaVersion: 1,
@@ -234,10 +236,10 @@ export class BottleneckService {
       filters: { pool: query.pool ?? null, provider: query.provider ?? null, limit: query.limit },
       totals: { runsObserved: totalRuns.runsIncluded, completed: totalRuns.completed, failed: totalRuns.failed, cancelled: totalRuns.cancelled, stale: totalRuns.stale, uncertain: totalRuns.uncertain, retries: totalRuns.retries, active: totalRuns.active },
       currentQueue: {
-        comfyuiActive: Math.max(0, Number(currentMetrics.comfyuiActive) || 0),
-        comfyuiQueued: Math.max(0, Number(currentMetrics.comfyuiQueued) || 0),
-        generalActive: Math.max(0, Number(currentMetrics.generalActive) || 0),
-        generalQueued: Math.max(0, Number(currentMetrics.generalQueued) || 0),
+        comfyuiActive: counter(currentMetrics.gpuActiveSteps, currentMetrics.comfyuiActive),
+        comfyuiQueued: counter(currentMetrics.gpuQueuedSteps, currentMetrics.comfyuiQueued),
+        generalActive: counter(currentMetrics.generalActiveSteps, currentMetrics.generalActive),
+        generalQueued: counter(currentMetrics.generalQueuedSteps, currentMetrics.generalQueued),
       },
       notificationDelivery: { ...notification, processBufferDropped: logs.dropped },
       coverage: {

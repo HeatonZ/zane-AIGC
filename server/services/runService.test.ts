@@ -13,6 +13,7 @@ import { RunService } from "./runService.js";
 import { ExecutorRegistry } from "../execution/executorRegistry.js";
 import { HttpError } from "../errors.js";
 import { systemLogBuffer } from "../observability/logger.js";
+import { LlmOutputParseError } from "../execution/llmOutput.js";
 
 function assertStepTiming(step: { status: string; startedAt?: string; finishedAt?: string; durationMs?: number }, status: string) {
   assert.equal(step.status, status);
@@ -574,4 +575,56 @@ test("运行事件旁路：接收事件与运行快照、抛错不影响执行�
   fail = true;
   const failing = await service.submit(submission(id("observer-fails")));
   assert.equal((await service.wait(settings.projectDirectory, failing.runId)).status, "completed");
+});
+
+test("步骤级调度：两条混合运行同时进入通用步骤，第二条只在 GPU 步骤处等待", async t => {
+  const promptStarted: string[] = [];
+  const gpuEntered: string[] = [];
+  const gpuRelease = deferred<void>();
+  const definition = workflow([
+    { id: "prompt", name: "提示词", kind: "fake", outputs: [{ key: "value", type: "text" }] },
+    { id: "generate", name: "生图", kind: "fake", comfyui: { workflowFile: "generate.json" }, outputs: [{ key: "value", type: "text" }], inputs: [{ key: "prompt", sourceRef: "step.prompt.outputs.value" }] },
+  ]);
+  const h = await harness(t, {
+    maxActiveRuns: 1,
+    getConcurrencyLimits: () => ({ maxActiveRuns: 1, generalMaxActiveRuns: 4 }),
+    executor: { kind: "fake", async execute({ step, runId, signal }) {
+      if (step.id === "prompt") { promptStarted.push(runId); return { value: "prepared" }; }
+      gpuEntered.push(runId);
+      await waitForAbortable(gpuRelease.promise, signal);
+      return { value: "image" };
+    } },
+  });
+  await h.service.start();
+  const first = await h.service.submit(submission(id("step-level-first"), definition));
+  const second = await h.service.submit(submission(id("step-level-second"), definition));
+  await until(() => promptStarted.length === 2 && gpuEntered.length === 1);
+  const secondRunning = await h.service.getRun(h.settings.projectDirectory, second.runId);
+  assert.equal(secondRunning?.status, "running");
+  assert.equal(secondRunning?.steps.at(-1)?.stepId, "prompt");
+  assert.deepEqual(promptStarted, [first.runId, second.runId]);
+  assert.deepEqual(gpuEntered, [first.runId]);
+  gpuRelease.resolve();
+  await Promise.all([h.service.wait(h.settings.projectDirectory, first.runId), h.service.wait(h.settings.projectDirectory, second.runId)]);
+});
+
+test("逐项瞬时重试：首次尝试释放名额，下一次执行前重新取得并开始计时", async t => {
+  const calls: number[] = [];
+  const h = await harness(t, {
+    getConcurrencyLimits: () => ({ maxActiveGpuSteps: 1, maxActiveGeneralSteps: 1 }),
+    executor: { kind: "fake", async execute({ inputValues }) {
+      const item = inputValues["iteration.item"] as number;
+      calls.push(item);
+      if (item === 1 && calls.length === 1) throw new LlmOutputParseError("stream truncated", true);
+      return { value: item };
+    } },
+  });
+  await h.service.start();
+  const definition = workflow([{ id: "loop", name: "逐项", kind: "fake", execution: { mode: "for_each", sourceRef: "input.items", itemRetries: 1, itemRetryDelaySeconds: 0, onError: "stop" }, outputs: [{ key: "value", type: "json" }] }]);
+  definition.inputs = [{ key: "items", type: "json", required: true }];
+  const result = await h.service.wait(h.settings.projectDirectory, (await h.service.submit(submission(id("item-retry-permit"), definition, { items: [1, 2] }))).runId);
+  assert.equal(result.status, "completed");
+  assert.deepEqual(calls, [1, 1, 2]);
+  assert.equal(result.steps[0].items?.length, 2);
+  assert.ok(result.steps[0].items?.every(item => item.startedAt && item.finishedAt));
 });

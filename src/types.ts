@@ -483,19 +483,41 @@ export type { SystemLogPage, OpsLogPage, SystemLogEntry, SystemLogOpsLine, LogLe
 
 /** Administrator-only, system-wide scheduler configuration; never cached in localStorage. */
 export interface TaskConcurrencySettings {
-  format: "zane-studio.task-concurrency/v1";
+  format: "zane-studio.task-concurrency/v2";
   id: "task-concurrency";
   revision: number;
+  /** GPU 步骤池同时执行上限（ComfyUI、Tela、Qwen3-TTS、视频后处理）；任务本身可同时推进。 */
+  maxActiveGpuSteps: number;
+  defaultMaxActiveGpuSteps: number;
+  /** 通用步骤池同时执行上限（提示词、远程 LLM、HTTP、代码等非 GPU 步骤）。 */
+  maxActiveGeneralSteps: number;
+  defaultMaxActiveGeneralSteps: number;
+  /** @deprecated 旧运行级别名，等同 maxActiveGpuSteps；现在表示步骤数，不是运行数。 */
   maxActiveRuns: number;
-  defaultMaxActiveRuns: number;
-  /** 不含 ComfyUI 生成步骤的流程运行上限；与 maxActiveRuns 同一次 revision 保存。 */
+  /** @deprecated 旧运行级别名，等同 maxActiveGeneralSteps；现在表示步骤数，不是运行数。 */
   generalMaxActiveRuns: number;
-  defaultGeneralMaxActiveRuns: number;
   source: "environment" | "saved";
   scope: "system";
-  applyPolicy: "immediate_without_interrupting_active_runs";
-  /** active/queued 是两池合计；分池计数用于判断哪一池在排队。 */
-  worker: { active: number; queued: number; preparing: number; comfyuiActive: number; comfyuiQueued: number; generalActive: number; generalQueued: number };
+  applyPolicy: "immediate_without_interrupting_active_steps";
+  /** activeRuns/queuedRuns/preparingRuns 是运行生命周期；*Steps 是步骤资源计数。旧字段为兼容别名。 */
+  worker: {
+    activeRuns: number; queuedRuns: number; preparingRuns: number;
+    gpuActiveSteps: number; gpuQueuedSteps: number; generalActiveSteps: number; generalQueuedSteps: number;
+    /** @deprecated 等同 activeRuns。 */
+    active: number;
+    /** @deprecated 等同 queuedRuns。 */
+    queued: number;
+    /** @deprecated 等同 preparingRuns。 */
+    preparing: number;
+    /** @deprecated 等同 gpuActiveSteps（步骤数，不是运行数）。 */
+    comfyuiActive: number;
+    /** @deprecated 等同 gpuQueuedSteps（步骤数，不是运行数）。 */
+    comfyuiQueued: number;
+    /** @deprecated 等同 generalActiveSteps（步骤数，不是运行数）。 */
+    generalActive: number;
+    /** @deprecated 等同 generalQueuedSteps（步骤数，不是运行数）。 */
+    generalQueued: number;
+  };
   nextAction: "update_with_revision";
 }
 

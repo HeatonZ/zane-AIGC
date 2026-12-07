@@ -1,8 +1,8 @@
 # AI 工作台操作手册（伞式目录）
 
-契约版本：1.7.28。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
+契约版本：1.7.29。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 92778 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 93408 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -43,8 +43,8 @@
 | 10.5 | 资源池与提供商瓶颈观测（管理员，1.7.22） | 1750 | zane://guide/10.5 |
 | 11 | 接管验收清单 | 1954 | zane://guide/11 |
 | 13 | 场景包（1.7.0） | 6266 | zane://guide/13 |
-| 12 | 积分与卡密（1.6.0） | 5952 | zane://guide/12 |
-| 14 | Tela CLI 本地生成 | 3846 | zane://guide/14 |
+| 12 | 积分与卡密（1.6.0） | 6546 | zane://guide/12 |
+| 14 | Tela CLI 本地生成 | 3882 | zane://guide/14 |
 
 机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md；契约导航 zane://openapi/index（完整文档约0.6MB，按需读取）。本目录与 docs/ai-operator.md（目录 + 全部正文）同源，生成 npm run docs:ai，校验 npm run docs:ai:check。
 
@@ -458,7 +458,7 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 
 **幂等与对账。** 余额是账本（credit_entries，append-only）的物化值，两者同事务更新；幂等键是 `run_reserve:<runId>` / `run_settle:<runId>`，因此响应丢失后按同一 runId 查询即可对账，**不会重复扣费也不会重复退款**。`get_own_credits` 的 `available` 等于 `balance`：预扣（run_reserve）是**真扣款**，提交那一刻就已经从 balance 里减掉了，所以可用资金就是余额本身；`reserved` 表示「当前余额里有多少是进行中运行的未结算预扣」，只用于对账与显示进度，**不再从 available 里二次扣减**（否则同一笔钱会被扣两遍：提交时显示少一倍、结算后 reserved 归零又「回升」）。
 
-**租户公平配额。** `ZANE_MAX_ACTIVE_RUNS_PER_USER`（默认 0=不限制）限制单账户在跑数（排队+执行+等待审核都算占用）；超出返回 **429 USER_RUN_LIMIT_REACHED**，遵守 Retry-After 等待，不要靠换 runId 重试。流程级并发分两池、互不占位：含 ComfyUI 或 Tela 生成步骤的运行受 `maxActiveRuns`（`ZANE_MAX_ACTIVE_RUNS`，默认 2）限制，纯非 GPU 流程受 `generalMaxActiveRuns`（`ZANE_MAX_ACTIVE_GENERAL_RUNS`，默认 8）限制，两者均 1–32 且经 get_task_concurrency/update_task_concurrency 同一 revision 保存；ComfyUI 步骤级 `ZANE_COMFYUI_MAX_CONCURRENCY` 与 for_each 的 maxConcurrency 仍独立生效。Tela 与 ComfyUI 在步骤执行期间还通过同一 GPU 互斥屏障串行，避免两个本地生成 CLI 同时抢占显存。
+**租户公平配额与步骤并发。** `ZANE_MAX_ACTIVE_RUNS_PER_USER`（默认 0=不限制）限制单账户在跑数（排队+执行+等待审核都算占用）；超出返回 **429 USER_RUN_LIMIT_REACHED**，遵守 Retry-After 等待，不要靠换 runId 重试。系统并发按**实际执行步骤**分两池，任务可以同时推进：GPU 步骤（ComfyUI、Tela、Qwen3-TTS、视频后处理）受 `maxActiveGpuSteps`（`ZANE_MAX_ACTIVE_GPU_STEPS`；旧名 `ZANE_MAX_ACTIVE_RUNS`，默认 2）限制，提示词、远程 LLM、HTTP、代码等通用步骤受 `maxActiveGeneralSteps`（`ZANE_MAX_ACTIVE_GENERAL_STEPS`；旧名 `ZANE_MAX_ACTIVE_GENERAL_RUNS`，默认 8）限制，两者均 1–32 且经 get_task_concurrency/update_task_concurrency 同一 revision 保存；旧字段 maxActiveRuns/generalMaxActiveRuns 只是兼容别名，现在表示步骤数。步骤在取得名额后才写 startedAt 并开始计时，排队等待不计入步骤用时；取消会中断等待且不写开始记录。调高即时放行等待步骤，调低不打断已取得名额的步骤。for_each 每个实际执行项单独申请/释放名额，跳过项、审核等待与复用项不占名额；ComfyUI 步骤级 `ZANE_COMFYUI_MAX_CONCURRENCY` 与 for_each 的 maxConcurrency 仍独立生效。Qwen3-TTS 与 Tela、ComfyUI、视频后处理共享同一 GPU 互斥屏障串行，避免本地模型同时抢占显存。
 
 **卡密（CDK）。** 管理员 `create_redeem_batch` 生成批次（faceValue、count≤500），**固定返回 200**：用 `created` 区分本次新建与原批次回执（同 batchId 不新建、不重复发码）。明文存本机 SQLite，可随时 `list_redeem_codes` 回读与导出；明文上线前的旧批次 `recoverable=false`，只能作废重发。作废：`void_redeem_code` 单张、`void_redeem_batch` 整批；**已兑换也可退**，默认 `reclaim=true` 按面值收回并写 `cdk_refund`，余额不足扣到 0、缺口在 `shortfall`。明文不进用户端、日志与运行记录，兑换校验仍用哈希。用户 `redeem_own_code` 同码重复提交返回 `alreadyRedeemed` 且不重复加分；他人已用、不存在、作废统一 **REDEEM_CODE_INVALID** 防枚举，兑换与登录共用限流。
 
@@ -477,4 +477,4 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 可选 refCache=off/auto/dna 仅用于 Ref2VA，映射 --ref-cache；auto 由 Tela 决定是否启用 DnA 参考 KV 缓存。视频可选 attnQuant=fp8/fp4，映射 --quant attn=...；fp4 需要 Tela >=0.4.11 与 RTX 50 系 Blackwell（sm_120+），属于精度取舍而非无损承诺。两个字段省略时不发送对应参数，不改变旧场景；不开启其它量化，不替换底座、LoRA 或六步采样。refCache 需要 Tela >=0.4.9。新字段先保存并校验草稿，再显式发布；更新程序本身不自动切换场景发布版。
 系统设置 loras 可为每个已配置角色选择一份 LoRA，用 {file, strength} 指定；file 是 loras 内的相对文件名，例如 h3/model.safetensors，strength 为 0–2，默认 1。候选清单包含 loras 子目录。步骤可以通过 knots 设置从 1 严格递减到 0 的 sigma 数组；如填写 steps，步数须与 knots 的区间数一致。
 参考音频声线和外部强制音轨的语义不同：audio_reference 作为 --ref 传入，最多一段，提示词用 <Audio 1> 引用；audio_input 是强制音轨，作为 --audio 传入并配合 forced 使用。Tela 单次最多一段参考视频和一段参考音频；需要 <Audio 2> 及以上多段参考音频的场景必须复用 core.comfyui 的 ref_audios 多路绑定。可用 core.code 统计参考音频数量，按数量以开始条件分流 Tela 与 ComfyUI。秒数、画幅和像素到 frames/size 的转换可用 core.code。
-发布及预检只校验，提交获授权的固定发布版才运行 CLI。serve 关闭时每次执行采用单个 CLI 进程；开启后由工作台懒启动一个常驻 serve，三个角色共用它，启动参数取当前角色的已配置模型，不依赖 Tela 默认 preset；切换角色先 `/free`，其他 GPU 步骤开始前也会 `/free`；取消或超时会终止 serve，下一次 Tela 运行再冷启动。两种后端都与 ComfyUI 共用 GPU 池并互斥运行。恢复只复用带完成回执且哈希一致的输出；未知结果会阻止自动重放。
+发布及预检只校验，提交获授权的固定发布版才运行 CLI。serve 关闭时每次执行采用单个 CLI 进程；开启后由工作台懒启动一个常驻 serve，三个角色共用它，启动参数取当前角色的已配置模型，不依赖 Tela 默认 preset；切换角色先 `/free`，其他 GPU 步骤开始前也会 `/free`；取消或超时会终止 serve，下一次 Tela 运行再冷启动。两种后端都与 ComfyUI、Qwen3-TTS 和视频后处理共用 GPU 步骤池并互斥运行。恢复只复用带完成回执且哈希一致的输出；未知结果会阻止自动重放。

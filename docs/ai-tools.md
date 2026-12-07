@@ -8,7 +8,7 @@ GET /api/v1/settings/task-concurrency
 
 副作用：read
 
-读取 GPU 与通用运行池的上限、默认值、队列计数和当前 revision。未保存时 revision 为 0。
+读取步骤级并发上限：maxActiveGpuSteps（GPU 步骤池）与 maxActiveGeneralSteps（通用步骤池）、环境默认值、运行生命周期计数（activeRuns/queuedRuns/preparingRuns）、步骤执行/排队计数（gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps）与当前 revision。maxActiveRuns/generalMaxActiveRuns 仅为已弃用兼容别名，现表示步骤数。未保存时 revision 为 0。
 
 ## get_system_metrics
 
@@ -16,7 +16,7 @@ GET /api/v1/maintenance/metrics
 
 副作用：read
 
-只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（maxActiveRuns、generalMaxActiveRuns 两组上限，queued/active/preparing 合计，comfyuiActive/comfyuiQueued（GPU 池，含 ComfyUI 与 Tela）/generalActive/generalQueued 分池计数，accepting/ready/subscribers、未完成计数）；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。
+只读运行时指标：进程（node/平台/运行秒数/RSS/堆）与运行队列（步骤上限 maxActiveGpuSteps/maxActiveGeneralSteps；运行生命周期 activeRuns/queuedRuns/preparingRuns；步骤资源计数 gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps；已弃用别名 active/queued/preparing 等同运行计数，comfyuiActive/comfyuiQueued/generalActive/generalQueued 等同步骤计数），accepting/ready/subscribers、未完成计数；diagnostics=1 追加 SQLite PRAGMA quick_check。不含场景内容、运行明细或凭据，不执行变更。
 
 ## get_bottleneck_report
 
@@ -48,7 +48,7 @@ PATCH /api/v1/settings/task-concurrency
 
 副作用：write
 
-用当前 revision 更新流程并发上限，SQLite 即时生效：maxActiveRuns（含 ComfyUI 或 Tela 生成步骤的 GPU run 上限，1–32）与可选 generalMaxActiveRuns（纯非 GPU 生成 run 上限，1–32；省略=保持当前生效值），两者同一次 revision 保存。调高放行对应池的排队任务，调低不取消已运行任务，active 可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。
+用当前 revision 更新步骤级并发上限，SQLite 即时生效、任务可同时推进：maxActiveGpuSteps（ComfyUI、Tela、Qwen3-TTS、视频后处理等 GPU 步骤同时执行上限，1–32）与可选 maxActiveGeneralSteps（提示词、远程 LLM、HTTP、代码等非 GPU 步骤上限，1–32；省略=保持当前生效值），两者同一次 revision 保存；旧客户端别名 maxActiveRuns/generalMaxActiveRuns 仍接受，但不可与 canonical 字段同时给出不同值。调高即时放行等待步骤，调低不打断已取得名额的步骤，执行中步骤数可能暂时高于新上限。不提交任务、不审批、不发布、不调用模型。409 或回执丢失先 get_task_concurrency 对账，不自动重放。
 
 ## get_notification_webhook
 

@@ -1,6 +1,6 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.28。当前 163 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.29。当前 163 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
@@ -305,7 +305,7 @@ UI格式ComfyUI图在同一转换服务解析前端Reroute链与扇出，保留�
 
 ### for-each-checkpoint-and-concurrency
 
-for_each 步骤的两个通用可选配置，仍然只用基础步骤组合、不新增场景专用执行器。①execution.reviewAfterItems=N（仅mode=for_each）：第N项完成后暂停一次等待人工确认，用于「先出2张确认、再出剩余」而不必把批次拆成两个步骤。它是调度屏障——第N项完成前不派发第N项及其后的项，因此pendingReview（scope=batch_items、afterItems=N）出现时恰好完成N项，并发不会越过该点；该步骤保持running而非completed。approve复用已完成的前N项继续剩余项且不再在该点暂停；redo只重做截至该点的那一段并再次暂停（新reviewId）；两种动作都不重复生成已确认的前段，也不支持outputs编辑（逐项步骤仍只能退回重做）。它与步骤结尾的review.enabled相互独立、可同时配置，确认说明沿用review.instruction；N不小于遍历项数时不触发并在步骤warnings记录「审核点第N项未触发」；onError=stop或carry出现失败时按原失败路径处理，不伪装成确认点。②execution.maxConcurrencyRef=input.<key>：并发取自本场景已声明的number输入，与静态maxConcurrency互斥、与carry互斥（carry恒串行）。留空=不限制（取32，仍受ComfyUI全局并发预算ZANE_COMFYUI_MAX_CONCURRENCY与任务级ZANE_MAX_ACTIVE_RUNS约束）；0、负数、小数、超过32或非数字在validate_scene_draft/prepare_scene/submit_scene返回400 INVALID_ITERATION_CONCURRENCY，不在运行中途静默回退成串行。生效并发恒取min(解析值,本次遍历项数)。未声明这两个字段的for_each、已发布快照与历史运行行为逐字节不变；配置、预检与发布都不调用模型、不生成、不计费。
+for_each 步骤的两个通用可选配置，仍然只用基础步骤组合、不新增场景专用执行器。①execution.reviewAfterItems=N（仅mode=for_each）：第N项完成后暂停一次等待人工确认，用于「先出2张确认、再出剩余」而不必把批次拆成两个步骤。它是调度屏障——第N项完成前不派发第N项及其后的项，因此pendingReview（scope=batch_items、afterItems=N）出现时恰好完成N项，并发不会越过该点；该步骤保持running而非completed。approve复用已完成的前N项继续剩余项且不再在该点暂停；redo只重做截至该点的那一段并再次暂停（新reviewId）；两种动作都不重复生成已确认的前段，也不支持outputs编辑（逐项步骤仍只能退回重做）。它与步骤结尾的review.enabled相互独立、可同时配置，确认说明沿用review.instruction；N不小于遍历项数时不触发并在步骤warnings记录「审核点第N项未触发」；onError=stop或carry出现失败时按原失败路径处理，不伪装成确认点。②execution.maxConcurrencyRef=input.<key>：并发取自本场景已声明的number输入，与静态maxConcurrency互斥、与carry互斥（carry恒串行）。留空=不限制（取32，仍受步骤级 GPU/通用并发上限与 ComfyUI 全局并发预算 ZANE_COMFYUI_MAX_CONCURRENCY 约束）；0、负数、小数、超过32或非数字在validate_scene_draft/prepare_scene/submit_scene返回400 INVALID_ITERATION_CONCURRENCY，不在运行中途静默回退成串行。生效并发恒取min(解析值,本次遍历项数)。未声明这两个字段的for_each、已发布快照与历史运行行为逐字节不变；配置、预检与发布都不调用模型、不生成、不计费。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -410,7 +410,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-task-concurrency
 
-系统单例按 revision 配置运行并发。GPU 池涵盖 ComfyUI 和 Tela，其他流程使用通用池。上限即时生效，保存回执丢失后读取同一单例对账。
+系统单例按 revision 配置步骤级并发：GPU 步骤池涵盖 ComfyUI、Tela、Qwen3-TTS 与视频后处理，其余提示词/远程 LLM/HTTP/代码步骤使用通用池；任务本身可同时推进，只有实际步骤申请名额。上限即时影响后续 admission，已取得名额的步骤不被打断；等待步骤不写 startedAt。保存回执丢失后读取同一单例对账。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -443,7 +443,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### workbench-metrics
 
-管理员只读运行时指标快照：进程内存/运行时长与运行队列（maxActiveRuns/generalMaxActiveRuns 两组运行级上限、queued/active/preparing 合计、comfyuiActive/comfyuiQueued（GPU 池，含 ComfyUI 与 Tela）/generalActive/generalQueued 分池计数、accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
+管理员只读运行时指标快照：进程内存/运行时长与运行队列（步骤上限 maxActiveGpuSteps/maxActiveGeneralSteps；运行生命周期 activeRuns/queuedRuns/preparingRuns；步骤资源计数 gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps；已弃用别名 active/queued/preparing 与 comfyuiActive/comfyuiQueued/generalActive/generalQueued 分别等同运行与步骤计数；accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
 
 | 工具 | 副作用 |
 | --- | --- |

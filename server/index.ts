@@ -53,7 +53,7 @@ import { loadCapabilityPackages } from "./capabilities/loadPackages.js";
 import { createCapabilityRouter } from "./api/capabilityRoutes.js";
 import { createRunRouter } from "./api/runRoutes.js";
 import { log } from "./observability/logger.js";
-import { comfyuiMaxConcurrency, databaseFile, maxActiveRuns, generalMaxActiveRuns, shutdownTimeoutMs, localExportRoot, directLlmEnvironment, runSubscriptionRouteConfig } from "./config.js";
+import { comfyuiMaxConcurrency, databaseFile, maxActiveGpuSteps, maxActiveGeneralSteps, shutdownTimeoutMs, localExportRoot, directLlmEnvironment, runSubscriptionRouteConfig } from "./config.js";
 import type { SavedSettings } from "./domain/types.js";
 import { resolveIterationConcurrency } from "./domain/iterationConcurrency.js";
 import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs, isProduction, port, host, localDirectory, settingsFile, distDirectory, defaults, workspaceFile } from "./config.js";
@@ -139,7 +139,7 @@ const assetService: AssetService = new AssetService(metadataStore, readSettings,
   const address = server.address();
   return localBackendUrl(host, address && typeof address !== "string" ? address.port : port);
 });
-const taskConcurrency = new TaskConcurrencyService(metadataStore, maxActiveRuns, generalMaxActiveRuns, () => runService.metrics(), () => runService.refreshConcurrency());
+const taskConcurrency = new TaskConcurrencyService(metadataStore, maxActiveGpuSteps, maxActiveGeneralSteps, () => runService.metrics(), () => runService.refreshConcurrency());
 const localExport = new LocalExportService(metadataStore, localExportRoot);
 const directLlm = new DirectLlmService(metadataStore, directLlmEnvironment);
 const runMetricsTracker = new RunMetricsTracker();
@@ -150,7 +150,7 @@ const notificationWebhook = new NotificationWebhookService(metadataStore);
 // 客户端请求体不携带任何 url/secret。状态通知由持久 outbox 定时有界投递，停机前尽力清一次。
 const runSubscriptions = new RunSubscriptionService({ store: metadataStore, routes: runSubscriptionRouteConfig });
 let runSubscriptionTimer: ReturnType<typeof setInterval> | undefined;
-const runService: RunService = new RunService({ store: metadataStore, executors, loadSettings: readSettings, getMaxActiveRuns: () => taskConcurrency.getLimit(), getConcurrencyLimits: () => taskConcurrency.getLimits(), getMaxActiveRunsPerUser: () => maxActiveRunsPerUser, getLocalExportRoot: () => localExport.root(), resolveAssets: (project, workflow, values) => assetService.resolveInputs(project, workflow, values), metricsTracker: runMetricsTracker, credits: creditService, observeEvents: (run, events) => notificationWebhook.observe(run, events) });
+const runService: RunService = new RunService({ store: metadataStore, executors, loadSettings: readSettings, getStepConcurrencyLimits: () => taskConcurrency.getLimits(), getMaxActiveRunsPerUser: () => maxActiveRunsPerUser, getLocalExportRoot: () => localExport.root(), resolveAssets: (project, workflow, values) => assetService.resolveInputs(project, workflow, values), metricsTracker: runMetricsTracker, credits: creditService, observeEvents: (run, events) => notificationWebhook.observe(run, events) });
 let lifecycle: ProductionLifecycle | undefined;
 const upgradeBootId = process.env.ZANE_UPGRADE_OPERATION_ID;
 if (upgradeBootId && !/^[0-9a-f-]{36}$/i.test(upgradeBootId)) throw new Error("Invalid upgrade operation ID");

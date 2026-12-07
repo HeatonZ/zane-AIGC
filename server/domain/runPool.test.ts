@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyRunPool, isComfyUiStep, isGpuStep } from "./runPool.js";
+import { classifyRunPool, classifyStepPool, isComfyUiStep, isGpuStep } from "./runPool.js";
 import type { RunStep, RunWorkflowDefinition } from "./types.js";
 
 const step = (patch: Partial<RunStep> = {}): RunStep => ({ id: "step", name: "步骤", kind: "capability", ...patch });
@@ -54,4 +54,13 @@ test("core.code 声明 video_postprocess 时按 GPU 池调度，未声明或声�
   assert.equal(classifyRunPool({ steps: [video] }), "comfyui");
   assert.equal(isGpuStep(step({ capabilityId: "core.code", capabilityConfig: { videoPostprocess: { type: "video_postprocess", version: 2 } } })), true);
   assert.equal(isGpuStep(step({ capabilityId: "core.code" })), false);
+});
+
+test("步骤级分池把 Qwen3-TTS 当作 GPU，远程 core.llm 保持通用", () => {
+  assert.equal(classifyStepPool(step({ capabilityId: "core.qwen_tts" })), "gpu");
+  assert.equal(classifyStepPool(step({ capabilityId: "core.tela" })), "gpu");
+  assert.equal(classifyStepPool(step({ capabilityId: "core.comfyui" })), "gpu");
+  assert.equal(classifyStepPool(step({ capabilityId: "core.code", capabilityConfig: { videoPostprocess: { type: "video_postprocess", version: 1 } } })), "gpu");
+  assert.equal(classifyStepPool(step({ capabilityId: "core.llm", capabilityConfig: { providerId: "qwen3-provider", model: "Qwen3-235B" } })), "general");
+  assert.equal(classifyStepPool(step({ capabilityId: "core.code" })), "general");
 });

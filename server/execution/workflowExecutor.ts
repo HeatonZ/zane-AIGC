@@ -78,7 +78,8 @@ function finishStepTiming<T extends { startedAt?: string }>(record: T): T & { fi
 
 export interface ExecutionContext {
   controller: AbortController;
-  executeStep(context: StepExecutionContext): Promise<Record<string, JsonValue>>;
+  /** Called after a step permit is held, before any capability or external side effect. */
+  executeStep(context: StepExecutionContext, onPermitAcquired?: () => Promise<void>): Promise<Record<string, JsonValue>>;
   checkpoint(patch: Partial<RunRecord>): Promise<void>;
 }
 /** A step runs only when its start condition holds; every step type supports it. */
@@ -215,7 +216,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     return { inputs: { ...baseInputs, "iteration.item": mediaKind ? sourceItem : itemValue }, values };
   }
 
-  async function executeStep(step: RunStep, stepInputValues: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>, iterationItems?: readonly JsonValue[], itemIndex?: number, warningTarget?: Pick<RunStepRecord, "warnings" | "agentPrompt" | "agentResponse">, workflowItemIndex?: number) {
+  async function executeStep(step: RunStep, stepInputValues: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>, iterationItems?: readonly JsonValue[], itemIndex?: number, warningTarget?: Pick<RunStepRecord, "warnings" | "agentPrompt" | "agentResponse">, workflowItemIndex?: number, onPermitAcquired?: () => Promise<void>) {
     const resumeSourceDirectory = prepared.resumeSourceDirectory;
     return context.executeStep({ warn: warningTarget ? async message => {
       const warnings = warningTarget.warnings ?? (warningTarget.warnings = []);
@@ -226,7 +227,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     } : undefined, captureAgentResponse: warningTarget ? async response => {
       warningTarget.agentResponse = response;
       await persistRuntime("running");
-    } : undefined, runId, artifacts, runInputValues: inputValues, iterationItems, itemIndex, workflowItemIndex, step, inputValues: stepInputValues, stepValues, types, settings, inputFields: executionWorkflow.inputs, localExportRoot: prepared.localExportRoot, localExportRunIds: prepared.localExportRunIds, resumeSourceDirectory, rerunFromRunId: prepared.rerunFromRunId, signal: runController.signal });
+    } : undefined, runId, artifacts, runInputValues: inputValues, iterationItems, itemIndex, workflowItemIndex, step, inputValues: stepInputValues, stepValues, types, settings, inputFields: executionWorkflow.inputs, localExportRoot: prepared.localExportRoot, localExportRunIds: prepared.localExportRunIds, resumeSourceDirectory, rerunFromRunId: prepared.rerunFromRunId, signal: runController.signal }, onPermitAcquired);
   }
 
   async function executeWorkflowItem(workflowItemIndex: number, itemInputValues: Record<string, JsonValue>, resumeState?: { steps: RunStepRecord[]; values: Map<string, Record<string, JsonValue>>; types: Map<string, string>; startIndex: number }): Promise<RunItemResult> {
@@ -315,8 +316,14 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
         const itemRetry = iterationRetryPolicy(step.execution);
         const carryType = step.outputs?.find(output => output.key === carry?.outputKey)?.type ?? "json";
         let initialCarry: JsonValue = null;
-        const parent: RunStepRecord = { stepId: step.id, name: step.name, status: "running", startedAt: stepStartedAt, inputs: stepInputs, inputLabels, outputLabels, outputTypes, items: [] };
-        itemSteps.push(parent);
+        const parent: RunStepRecord = { stepId: step.id, name: step.name, status: "running", inputs: stepInputs, inputLabels, outputLabels, outputTypes, items: [] };
+        // A for_each parent is written as started only once its first item holds a permit; until
+        // then the step is a container waiting in the pool, not a started step.
+        let parentVisible = false;
+        const revealParent = () => {
+          if (!parentVisible) { parentVisible = true; itemSteps.push(parent); }
+          parent.startedAt ??= new Date().toISOString();
+        };
         syncSteps(itemSteps);
         try {
           const info = iterationSourceInfo(sourceRef);
@@ -329,6 +336,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
           if (carry?.initialSourceRef) initialCarry = carryValue(resolveWorkflowReference(carry.initialSourceRef, itemInputValues, values), carryType, "初始传递状态");
         } catch (error) {
           itemFailure = error instanceof Error ? error.message : `${step.name} 的逐项来源无效`;
+          revealParent();
           Object.assign(parent, finishStepTiming({ ...parent, status: "failed" as const, message: itemFailure }));
           syncSteps(itemSteps);
           await persistRuntime("running");
@@ -404,6 +412,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
           concurrency = resolveIterationConcurrency(step, itemInputValues);
         } catch (error) {
           itemFailure = error instanceof Error ? error.message : `${step.name} 的并发配置无效`;
+          revealParent();
           Object.assign(parent, finishStepTiming({ ...parent, status: "failed" as const, message: itemFailure }));
           syncSteps(itemSteps);
           await persistRuntime("running");
@@ -483,26 +492,31 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
             await persistRuntime("running");
             return;
           }
-          const itemRecord: RunStepItemRecord = { index: itemIndex, value: sourceItem, status: "running", startedAt: itemStartedAt, inputs: currentStepInputs, ...(itemStep !== step ? { stepSnapshot: structuredClone(itemStep) } : {}) };
-          setIterationItem(itemRecord);
-          syncSteps(itemSteps);
-          await persistRuntime("running");
-          // Retries stay inside this one item: order, checkpoint barrier and carry prefix reuse
-          // are untouched. A retry re-invokes the model, which is why the default is 0.
+          const itemRecord: RunStepItemRecord = { index: itemIndex, value: sourceItem, status: "running", inputs: currentStepInputs, ...(itemStep !== step ? { stepSnapshot: structuredClone(itemStep) } : {}) };
+          // Retries stay inside one item. Each attempt gets a fresh permit; the first attempt persists
+          // the running item only after that permit is held, so a queued item never starts early.
           let attemptNo = 1;
           for (;;) {
             if (runController.signal.aborted) {
-              // Also reached when the abort landed during the retry wait: never start another attempt.
+              // Also reached when the abort landed during permit wait or the retry delay.
               itemCancelled = true;
               stopScheduling = true;
-              itemRecord.status = "cancelled";
-              Object.assign(itemRecord, finishStepTiming(itemRecord));
+              Object.assign(itemRecord, finishStepTiming({ ...itemRecord, status: "cancelled" as const, startedAt: itemRecord.startedAt ?? new Date().toISOString() }));
               iterationProcessed[itemIndex] = true;
               itemRecord.error = String(runController.signal.reason ?? "运行已取消") || "运行已取消";
               break;
             }
+            const firstAttempt = attemptNo === 1;
+            const onPermitAcquired = firstAttempt || !itemRecord.startedAt ? async () => {
+              // Queue-wait time is not execution time: start the clock only after the permit is held.
+              itemRecord.startedAt = new Date().toISOString();
+              revealParent();
+              setIterationItem(itemRecord);
+              syncSteps(itemSteps);
+              await persistRuntime("running");
+            } : undefined;
             try {
-              const outputs = await executeStep(itemStep, currentInputs, currentValues, currentTypes, sourceItems, itemIndex, itemRecord, workflowItemIndex);
+              const outputs = await executeStep(itemStep, currentInputs, currentValues, currentTypes, sourceItems, itemIndex, itemRecord, workflowItemIndex, onPermitAcquired);
               itemRecord.outputs = outputs;
               if (carry) carryValue(outputs[carry.outputKey], carryType, "本项传递输出");
               itemRecord.status = "completed";
@@ -577,6 +591,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
         }
         const checkpointPaused = activeCheckpoint !== undefined && nextItemIndex >= activeCheckpoint && !itemCancelled && !stopScheduling;
         if (checkpointPaused) {
+          revealParent();
           // The batch stays "running" without a finish time: it is suspended, not complete. A hard
           // stop (onError:"stop"/carry) is not a checkpoint pause and keeps the existing failure path.
           const checkpointReviewId = randomUUID();
@@ -595,6 +610,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
           if (firstFailure) itemFailure = firstFailure[1];
         }
         if (itemCancelled) {
+          revealParent();
           Object.assign(parent, finishStepTiming({ ...parent, status: "cancelled" as const, message: String(runController.signal.reason ?? "运行已取消") || "运行已取消" }));
           syncSteps(itemSteps);
           await persistRuntime("running");
@@ -604,6 +620,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
         values.set(step.id, aggregatedOutputs);
         for (const output of step.outputs ?? []) types.set(`step.${step.id}.outputs.${output.key}`, canonicalWorkflowType(output.type));
         if (iterationFailed) {
+          revealParent();
           // Without carry, onError:"continue" keeps partial success: failed items stay in the
           // record, succeeded items feed downstream as arrays with null gaps, and the run completes.
           const partial = !carry && step.execution?.onError === "continue" && iterationSucceeded.some(Boolean);
@@ -620,6 +637,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
           if (reviewStep(step, parent)) break;
           continue;
         }
+        revealParent();
         Object.assign(parent, finishStepTiming({ ...parent, status: "completed" as const }));
         syncSteps(itemSteps);
         await persistRuntime("running");
@@ -628,13 +646,15 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
       }
 
       const fallback = step.fallback && conditionSatisfied(step.fallback.condition, itemInputValues, values, types) ? step.fallback : undefined;
-      const record: RunStepRecord = { stepId: step.id, name: step.name, status: "running", startedAt: stepStartedAt, inputs: stepInputs, inputLabels, outputLabels, outputTypes };
-      itemSteps.push(record);
-      syncSteps(itemSteps);
-      await persistRuntime("running");
+      const record: RunStepRecord = { stepId: step.id, name: step.name, status: "running", inputs: stepInputs, inputLabels, outputLabels, outputTypes };
       let outputs: Record<string, JsonValue>;
       try {
-        outputs = await executeStep(step, itemInputValues, values, types, undefined, undefined, record, workflowItemIndex);
+        outputs = await executeStep(step, itemInputValues, values, types, undefined, undefined, record, workflowItemIndex, async () => {
+          record.startedAt = new Date().toISOString();
+          itemSteps.push(record);
+          syncSteps(itemSteps);
+          await persistRuntime("running");
+        });
       } catch (error) {
         if (runController.signal.aborted) {
           itemCancelled = true;

@@ -19,7 +19,8 @@ import { validateWorkflowShape, validateCarryReferences, validateStartConditionR
 import { validateWorkflowInputs } from "../domain/inputValidation.js";
 import { normalizeRunWorkflow } from "../domain/workflowValues.js";
 import { prepareRun } from "./runPreparation.js";
-import { classifyRunPool, type RunPool } from "../domain/runPool.js";
+import { StepConcurrencyScheduler, StepSchedulerShutdownError } from "../execution/stepConcurrencyScheduler.js";
+import { classifyStepPool } from "../domain/runPool.js";
 
 interface ServiceOptions {
   store: SqliteStore;
@@ -27,8 +28,8 @@ interface ServiceOptions {
   loadSettings(): Promise<SavedSettings>;
   maxActiveRuns?: number;
   getMaxActiveRuns?(): number;
-  /** 两池运行级上限（ComfyUI / 非 ComfyUI）。未提供时退回上面单个上限，两池共用同一数值。 */
-  getConcurrencyLimits?(): import("../domain/taskConcurrencyContracts.js").TaskConcurrencyLimits;
+  /** Two-pool step-level limits; callers may omit this and use a single shared legacy limit. */
+  getStepConcurrencyLimits?(): import("../execution/stepConcurrencyScheduler.js").StepConcurrencyLimits;
   /** 单账户在跑上限；0 或省略表示只受全局并发限制。 */
   getMaxActiveRunsPerUser?(): number;
   /** 可选：core.code 本地导出的受控根目录；返回空串表示关闭。运行开始时读取一次。 */
@@ -48,7 +49,7 @@ export interface RunCreditHooks {
   release(userId: string, runId: string, reason: string): unknown;
   settle(run: RunRecord): import("../domain/scenePricing.js").RunCreditSettlement | undefined;
 }
-interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean; pool: RunPool }
+interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean }
 function key(projectDirectory: string, runId: string) { return `${projectDirectory}\n${runId}`; }
 
 export class RunService {
@@ -61,33 +62,50 @@ export class RunService {
   private readonly mirrors = new Map<string, Promise<void>>();
   private readonly mirrorPending = new Map<string, { run: RunRecord; events: RunEvent[]; resolve: () => void; done: Promise<void> }>();
   private readonly options: ServiceOptions;
+  private readonly stepScheduler: StepConcurrencyScheduler;
   private accepting = true;
   private started = false;
   private starting?: Promise<void>;
   private closed = false;
-  constructor(options: ServiceOptions) { this.options = options; this.events.setMaxListeners(0); }
+  constructor(options: ServiceOptions) {
+    this.options = options;
+    this.events.setMaxListeners(0);
+    this.stepScheduler = new StepConcurrencyScheduler(() => this.options.getStepConcurrencyLimits?.() ?? this.legacyStepLimits());
+  }
+  private legacyStepLimits() {
+    const legacy = this.options.getMaxActiveRuns?.() ?? this.options.maxActiveRuns ?? 2;
+    return { maxActiveGpuSteps: legacy, maxActiveGeneralSteps: legacy };
+  }
   get store() { return this.options.store; }
   private get metricsTracker() { return this.options.metricsTracker; }
   isPreparing(projectDirectory: string, runId: string) { return this.preparing.has(key(projectDirectory, runId)); }
   isPreparingFor(project: string, runId: string, userId: string) { return this.preparingOwners.get(key(project,runId)) === userId; }
-  /** Re-evaluate admission after a committed configuration change. Existing jobs are not interrupted. */
-  refreshConcurrency() { this.pump(); }
-  /** 两池运行级上限：maxActiveRuns 约束含 ComfyUI 或 Tela GPU 步骤的运行；未提供 getConcurrencyLimits 时两池共用旧上限。 */
-  private concurrencyLimits() {
-    const limits = this.options.getConcurrencyLimits?.();
-    if (limits) return limits;
-    const legacy = this.options.getMaxActiveRuns?.() ?? this.options.maxActiveRuns ?? 2;
-    return { maxActiveRuns: legacy, generalMaxActiveRuns: legacy };
+  /** Re-evaluate step admission after a committed configuration change. Existing permits are not interrupted. */
+  refreshConcurrency() { this.stepScheduler.refresh(); this.pump(); }
+  stepConcurrencyMetrics() { return this.stepScheduler.metrics(); }
+  private stepLimits() {
+    const limits = this.options.getStepConcurrencyLimits?.() ?? this.legacyStepLimits();
+    return { maxActiveGpuSteps: Math.max(1, Math.floor(limits.maxActiveGpuSteps)), maxActiveGeneralSteps: Math.max(1, Math.floor(limits.maxActiveGeneralSteps)) };
   }
-  private poolCounts() {
-    const counts = { comfyuiActive: 0, generalActive: 0, comfyuiQueued: 0, generalQueued: 0 };
-    for (const job of this.active.values()) { if (job.pool === "comfyui") counts.comfyuiActive++; else counts.generalActive++; }
-    for (const prepared of this.queue) { if (classifyRunPool(prepared.executionWorkflow) === "comfyui") counts.comfyuiQueued++; else counts.generalQueued++; }
-    return counts;
-  }
+  /**
+   * 运行生命周期计数（active/queued/preparing）与步骤资源计数量纲不同。
+   * canonical 字段是 *Runs / *Steps；旧运行字段保留为已弃用别名，不再用于任何运行准入。
+   */
   metrics() {
-    const limits = this.concurrencyLimits();
-    return { maxActiveRuns: limits.maxActiveRuns, generalMaxActiveRuns: limits.generalMaxActiveRuns, queued: this.queue.length, active: this.active.size, preparing: this.preparing.size, ...this.poolCounts(), accepting: this.accepting, ready: this.started && !this.closed, subscribers: this.events.eventNames().filter((name) => name !== "shutdown").reduce((sum, name) => sum + this.events.listenerCount(name), 0) };
+    const steps = this.stepScheduler.metrics();
+    const limits = this.stepLimits();
+    return {
+      maxActiveGpuSteps: limits.maxActiveGpuSteps, maxActiveGeneralSteps: limits.maxActiveGeneralSteps,
+      maxActiveRuns: limits.maxActiveGpuSteps, generalMaxActiveRuns: limits.maxActiveGeneralSteps,
+      activeRuns: this.active.size, queuedRuns: this.queue.length, preparingRuns: this.preparing.size,
+      active: this.active.size, queued: this.queue.length, preparing: this.preparing.size,
+      gpuActiveSteps: steps.gpuActiveSteps, gpuQueuedSteps: steps.gpuQueuedSteps,
+      generalActiveSteps: steps.generalActiveSteps, generalQueuedSteps: steps.generalQueuedSteps,
+      comfyuiActive: steps.gpuActiveSteps, comfyuiQueued: steps.gpuQueuedSteps,
+      generalActive: steps.generalActiveSteps, generalQueued: steps.generalQueuedSteps,
+      accepting: this.accepting, ready: this.started && !this.closed,
+      subscribers: this.events.eventNames().filter((name) => name !== "shutdown").reduce((sum, name) => sum + this.events.listenerCount(name), 0),
+    };
   }
 
   async start() {
@@ -417,21 +435,13 @@ export class RunService {
 
   private pump() {
     if (!this.started || !this.accepting || this.closed) return;
-    const limits = this.concurrencyLimits();
-    const counts = { comfyui: 0, general: 0 };
-    for (const job of this.active.values()) counts[job.pool]++;
-    // 逐条扫描而不是只看队头：一个池满时不能挡住另一个池里已就绪的运行，也不能让被挡住的队首饿死后面的同池任务。
-    for (let index = 0; index < this.queue.length;) {
-      const prepared = this.queue[index];
-      const pool = classifyRunPool(prepared.executionWorkflow);
-      if (counts[pool] >= (pool === "comfyui" ? limits.maxActiveRuns : limits.generalMaxActiveRuns)) { index++; continue; }
-      this.queue.splice(index, 1);
+    while (this.queue.length) {
+      const prepared = this.queue.shift()!;
       const project = prepared.settings.projectDirectory;
       if (this.store.getRun(project, prepared.runId)?.status !== "queued") continue;
       const controller = new AbortController();
-      const job: ActiveJob = { prepared, controller, done: Promise.resolve(), shutdown: false, pool };
+      const job: ActiveJob = { prepared, controller, done: Promise.resolve(), shutdown: false };
       this.active.set(key(project, prepared.runId), job);
-      counts[pool]++;
       job.done = this.execute(job).finally(() => { this.active.delete(key(project, prepared.runId)); this.pump(); });
     }
   }
@@ -443,7 +453,19 @@ export class RunService {
     try {
       await this.persist(project, { ...record, status: "running", startedAt: new Date().toISOString() }, [{ type: "run.started" }]);
       const result = await (this.options.execute ?? executeWorkflow)({ ...prepared, localExportRoot: this.options.getLocalExportRoot?.(), localExportRunIds: this.lineageRunIds(project, prepared.runId) }, {
-        controller, executeStep: (context) => this.options.executors.execute(context),
+        controller,
+        executeStep: (context, onPermitAcquired) => this.stepScheduler.run(classifyStepPool(context.step), async () => {
+          await onPermitAcquired?.();
+          return this.options.executors.execute(context);
+        }, context.signal).catch((error: unknown) => {
+          // Shutdown stops admitting steps: the waiting run leaves the pool and is marked stale
+          // (resumable) instead of starting new external work during the grace window.
+          if (error instanceof StepSchedulerShutdownError && !controller.signal.aborted) {
+            job.shutdown = true;
+            controller.abort("服务正在关闭");
+          }
+          throw error;
+        }),
         checkpoint: async (patch) => {
           if (this.closed || this.active.get(key(project, prepared.runId)) !== job) return;
           const previous = this.store.getRun(project, prepared.runId);
@@ -569,6 +591,7 @@ export class RunService {
 
   async shutdown(timeoutMs = 15000) {
     this.accepting = false;
+    this.stepScheduler.close();
     this.events.emit("shutdown");
     const wait = async (ms: number) => {
       const until = Date.now() + ms;
@@ -577,8 +600,10 @@ export class RunService {
     await wait(timeoutMs);
     for (const job of this.active.values()) {
       if (!isActiveRunStatus(this.store.getRun(job.prepared.settings.projectDirectory, job.prepared.runId)!.status)) continue;
-      job.shutdown = !job.controller.signal.aborted;
-      job.controller.abort("服务正在关闭");
+      if (!job.controller.signal.aborted) {
+        job.shutdown = true;
+        job.controller.abort("服务正在关闭");
+      }
     }
     await wait(5000);
     // Fence late executors/imports/preparations before closing the database.

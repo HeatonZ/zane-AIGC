@@ -15,6 +15,7 @@ import { MCP_IMAGE_TOOL_NAMES } from "../mcp/server.js";
 import { directLlmAnthropicVersion } from "../domain/directLlm.js";
 import { validateWorkflowShape } from "../domain/workflowValidation.js";
 import { aiHarness } from "../testing/aiSupport.js";
+import { harness } from "../testing/testSupport.js";
 import { publicRequestAllowed } from "../security/publicEntry.js";
 
 const runtime: CapabilityRuntime = { async llm() { throw new Error("只读契约测试不调用大模型"); }, async comfyui() { throw new Error("只读契约测试不调用 ComfyUI"); }, async condition() { return { result: true }; } };
@@ -782,4 +783,16 @@ test("core.llm 技能文本引用进入机器契约：能力目录、手册与�
   assert.ok(entries.length >= 2, "变更记录应至少保留两条");
   const [newest, next] = entries;
   assert.ok(AI_OPERATOR_CHANGELOG.indexOf(newest!) < AI_OPERATOR_CHANGELOG.indexOf(next!), "新条目必须排在更早条目之前");
+});
+
+test("SystemMetrics 契约：发布 schema 与真实运行指标使用同一组步骤级字段", async (t) => {
+  const api = createAiOpenApi() as Record<string, any>;
+  const runs = api.components.schemas.SystemMetrics.properties.runs as { required: string[]; properties: Record<string, { description?: string }> };
+  const h = await harness(t);
+  const payload = { ...h.service.metrics(), unfinished: {} };
+  assert.deepEqual(Object.keys(payload).sort(), Object.keys(runs.properties).sort());
+  for (const field of runs.required) assert.ok(field in payload, "required 字段不在实际指标中：" + field);
+  for (const field of ["maxActiveRuns", "generalMaxActiveRuns", "comfyuiActive", "generalActive"]) {
+    assert.match(runs.properties[field]?.description ?? "", /弃用/, field + " 应显式标注为弃用别名");
+  }
 });
