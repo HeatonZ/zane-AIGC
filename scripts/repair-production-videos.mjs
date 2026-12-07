@@ -6,6 +6,13 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { validateWorkflowShape } from "../server/domain/workflowValidation.ts";
+import {
+  MERGED_VIDEO_COMFY_STEP_ID,
+  MERGED_VIDEO_FL2VA_STEP_ID,
+  MERGED_VIDEO_OUTPUT_STEP_ID,
+  MERGED_VIDEO_PARAMETERS_STEP_ID,
+  MERGED_VIDEO_REF2VA_STEP_ID,
+} from "../server/domain/videoSceneMerge.ts";
 import { createSceneVersion } from "../src/lib/sceneVersions.ts";
 import { publishedSnapshot } from "./audit-production.mjs";
 
@@ -14,7 +21,73 @@ export const VIDEO_REPAIR_TARGETS = Object.freeze([
 ]);
 const REFERENCE_MARKER = "[Zane 参考图约束]";
 
+export function isMergedVideoWorkflow(workflow) {
+  return workflow.steps.some(step => step.id === MERGED_VIDEO_REF2VA_STEP_ID || step.id === MERGED_VIDEO_FL2VA_STEP_ID);
+}
+
+function mergedStep(workflow, id, capabilityId) {
+  const matches = workflow.steps.filter(step => step.id === id);
+  assert.equal(matches.length, 1, `Merged video scene must contain exactly one ${id} step`);
+  if (capabilityId) assert.equal(matches[0].capabilityId, capabilityId, `Merged ${id} step must be ${capabilityId}`);
+  return matches[0];
+}
+
+/** Verify an already-merged AI视频生成 workflow instead of rewriting it with the legacy repair. */
+export function validateMergedVideoWorkflow(workflow) {
+  const next = structuredClone(workflow);
+  assert.ok(next.inputs.some(field => field.key === "prompt" && field.type === "textarea"), "Merged video scene must take a prompt");
+  const references = next.inputs.find(field => field.key === "references");
+  assert.ok(references && references.type === "image_list", "Merged video scene must keep reference image input");
+  assert.equal(references.required, false, "Merged references are optional; frame-only and text-only runs must stay valid");
+  for (const key of ["first_frame", "last_frame"]) {
+    const field = next.inputs.find(item => item.key === key);
+    assert.ok(field && field.type === "image_list" && field.required === false, `Merged video scene must expose optional ${key}`);
+  }
+
+  const parameters = mergedStep(next, MERGED_VIDEO_PARAMETERS_STEP_ID, "core.code");
+  for (const key of ["reference_count", "audio_count", "frame_count"]) {
+    assert.ok((parameters.outputs ?? []).some(output => output.key === key), `Merged parameter step must expose ${key}`);
+  }
+
+  const fl2va = mergedStep(next, MERGED_VIDEO_FL2VA_STEP_ID, "core.tela");
+  assert.equal(fl2va.capabilityConfig?.role, "fl2va", "Merged first/last frame branch must run Tela FL2VA");
+  for (const key of ["first_frame", "last_frame"]) {
+    assert.ok((fl2va.inputs ?? []).some(input => input.key === key && input.sourceRef === `input.${key}`), `Merged FL2VA branch must bind ${key}`);
+  }
+
+  const ref2va = mergedStep(next, MERGED_VIDEO_REF2VA_STEP_ID, "core.tela");
+  assert.equal(ref2va.capabilityConfig?.role, "ref2va", "Merged reference branch must run Tela Ref2VA");
+  assert.ok((ref2va.inputs ?? []).some(input => input.key === "references" && input.sourceRef === "input.references"), "Merged Ref2VA branch must bind input.references");
+  assert.equal(ref2va.startCondition?.match, "all", "Merged Ref2VA branch must require every routing rule");
+  const rules = ref2va.startCondition?.rules ?? [];
+  assert.equal(rules.length, 2, "Merged Ref2VA branch must run only for references with at most one audio");
+  const byRef = Object.fromEntries(rules.map(rule => [rule.leftRef, rule]));
+  const referenceRule = byRef[`step.${MERGED_VIDEO_PARAMETERS_STEP_ID}.outputs.reference_count`];
+  const audioRule = byRef[`step.${MERGED_VIDEO_PARAMETERS_STEP_ID}.outputs.audio_count`];
+  assert.ok(referenceRule && referenceRule.operator === "greater_than" && referenceRule.rightValue === "0", "Merged Ref2VA branch must require at least one reference");
+  assert.ok(audioRule && audioRule.operator === "less_or_equal" && audioRule.rightValue === "1", "Merged Ref2VA branch must run only with at most one audio");
+
+  const comfy = mergedStep(next, MERGED_VIDEO_COMFY_STEP_ID, "core.comfyui");
+  assert.equal(comfy.comfyui?.workflowFile, "Zane/video_双采.json", "Merged multi-audio branch must use the dual-sampling workflow");
+  const comfyReferences = (comfy.comfyui?.bindings ?? []).find(binding => binding.direction === "input" && binding.key === "references");
+  assert.ok(comfyReferences && comfyReferences.property === "ref_images" && comfyReferences.sourceRef === "input.references", "Merged multi-audio branch must bind reference images to the H3 node");
+  assert.ok((comfy.comfyui?.bindings ?? []).some(binding => binding.direction === "input" && binding.key === "audio_references" && binding.property === "ref_audios"), "Merged multi-audio branch must bind reference audio");
+
+  const output = mergedStep(next, MERGED_VIDEO_OUTPUT_STEP_ID, "core.code");
+  for (const sourceRef of [`step.${MERGED_VIDEO_REF2VA_STEP_ID}.outputs.result`, `step.${MERGED_VIDEO_COMFY_STEP_ID}.outputs.result`, `step.${MERGED_VIDEO_FL2VA_STEP_ID}.outputs.result`]) {
+    assert.ok((output.inputs ?? []).some(input => input.sourceRef === sourceRef), `Merged output step must merge ${sourceRef}`);
+  }
+  assert.ok(next.outputs.some(item => item.type === "video_list" && item.sourceRef === `step.${MERGED_VIDEO_OUTPUT_STEP_ID}.outputs.${item.key}`), "Merged final output must expose the merge step");
+
+  validateWorkflowShape(next);
+  return next;
+}
+
 export function repairVideoWorkflow(workflow, { reference, saveNodeId = "92", referenceNodeId = "192" }) {
+  if (isMergedVideoWorkflow(workflow)) {
+    assert.ok(reference, "The merged AI视频生成 scene is always the reference-capable scene");
+    return validateMergedVideoWorkflow(workflow);
+  }
   const next = structuredClone(workflow);
   for (const step of next.steps) {
     if (step.kind === "comfyui" || step.comfyui === undefined) continue;
@@ -56,13 +129,18 @@ export function repairVideoWorkflow(workflow, { reference, saveNodeId = "92", re
 }
 
 export function prepareVideoRepair(workspace, graphNodes, schema) {
-  const saves = graphNodes.filter(node => node.type === "SaveVideo" && node.outputProperties.includes("video"));
-  const references = graphNodes.filter(node => node.type === "MiniMaxH3ReferenceToVideo");
-  assert.equal(saves.length, 1, "Ambiguous actual video output node");
-  assert.equal(references.length, 1, "Ambiguous actual H3 reference node");
-  const imageSchema = schema.input?.optional?.ref_images ?? schema.input?.required?.ref_images;
-  assert.equal(imageSchema?.[0], "COMFY_AUTOGROW_V3", "Installed H3 node must support real reference image ports");
-  assert.ok(imageSchema?.[1]?.template?.max >= 1);
+  // The ComfyUI graph and H3 schema only matter when rewriting a legacy workflow; a merged
+  // workflow is validated from its own bindings, so an unavailable ComfyUI does not block it.
+  const legacyGraph = () => {
+    const saves = graphNodes.filter(node => node.type === "SaveVideo" && node.outputProperties.includes("video"));
+    const references = graphNodes.filter(node => node.type === "MiniMaxH3ReferenceToVideo");
+    assert.equal(saves.length, 1, "Ambiguous actual video output node");
+    assert.equal(references.length, 1, "Ambiguous actual H3 reference node");
+    const imageSchema = schema?.input?.optional?.ref_images ?? schema?.input?.required?.ref_images;
+    assert.equal(imageSchema?.[0], "COMFY_AUTOGROW_V3", "Installed H3 node must support real reference image ports");
+    assert.ok(imageSchema?.[1]?.template?.max >= 1);
+    return { saveNodeId: saves[0].id, referenceNodeId: references[0].id };
+  };
   const desired = structuredClone(workspace);
   const changes = [];
   for (const target of VIDEO_REPAIR_TARGETS) {
@@ -71,7 +149,8 @@ export function prepareVideoRepair(workspace, graphNodes, schema) {
     const scene = workspace.scenes.find(item => item.id === target.sceneId);
     assert.equal(scene?.title, target.title);
     assert.deepEqual(workspace.workflows[target.sceneId], published.workflow, `Unpublished user edits in ${target.title}; do not overwrite them`);
-    const workflow = repairVideoWorkflow(published.workflow, { reference: target.reference, saveNodeId: saves[0].id, referenceNodeId: references[0].id });
+    const graph = isMergedVideoWorkflow(published.workflow) ? {} : legacyGraph();
+    const workflow = repairVideoWorkflow(published.workflow, { reference: target.reference, ...graph });
     if (JSON.stringify(workflow) === JSON.stringify(published.workflow)) continue;
     const version = createSceneVersion(scene, workflow, workspace.optionPresets);
     desired.workflows[target.sceneId] = workflow;
@@ -104,12 +183,22 @@ export async function main(argv = process.argv.slice(2)) {
   };
   const workspace = (await json("/api/workspace")).workspace;
   assert.ok(workspace, "No initialized production workspace");
-  const detail = await json(`/api/comfyui/workflow?filename=${encodeURIComponent("Zane/video_UI.json")}`);
-  const settings = await json("/api/settings");
-  const comfyBase = new URL(settings.comfyuiBaseUrl);
-  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(comfyBase.hostname) && !comfyBase.username && !comfyBase.password);
-  const schemas = await (await fetch(new URL("/object_info/MiniMaxH3ReferenceToVideo", comfyBase), { signal: AbortSignal.timeout(10000) })).json();
-  const { desired, changes } = prepareVideoRepair(workspace, detail.nodes, schemas.MiniMaxH3ReferenceToVideo);
+  const needsLegacyGraph = VIDEO_REPAIR_TARGETS.some(target => {
+    const published = publishedSnapshot(workspace, target.sceneId);
+    return published && !isMergedVideoWorkflow(published.workflow);
+  });
+  let graphNodes = [];
+  let schema = null;
+  if (needsLegacyGraph) {
+    const detail = await json(`/api/comfyui/workflow?filename=${encodeURIComponent("Zane/video_UI.json")}`);
+    const settings = await json("/api/settings");
+    const comfyBase = new URL(settings.comfyuiBaseUrl);
+    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(comfyBase.hostname) && !comfyBase.username && !comfyBase.password);
+    const schemas = await (await fetch(new URL("/object_info/MiniMaxH3ReferenceToVideo", comfyBase), { signal: AbortSignal.timeout(10000) })).json();
+    graphNodes = detail.nodes;
+    schema = schemas.MiniMaxH3ReferenceToVideo;
+  }
+  const { desired, changes } = prepareVideoRepair(workspace, graphNodes, schema);
   assertUntargetedWorkspacePreserved(workspace, desired);
   const report = { checkedAt: new Date().toISOString(), baseUrl: base.origin, apply: values.apply, changes: changes.map(({ workflow, ...change }) => change), otherScenesUntouched: true, sharedComfyGraphModified: false, modelJobsSubmitted: 0 };
   await writeFile(path.join(output, "repair-plan.json"), JSON.stringify(report,null,2));

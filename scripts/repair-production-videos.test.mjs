@@ -25,6 +25,33 @@ test("scope is limited to the one merged video scene; deprecated scene remains o
 test("text video removes only invalid legacy Comfy residue and binds actual SaveVideo output", () => { const original=fixtureWorkflow("scene_8ea4173e-d278-4703-9bec-418498ace6ee",false);const next=repairVideoWorkflow(original,{reference:false});assert.equal(next.steps[0].comfyui,undefined);assert.equal(next.steps[0].promptTemplate,original.steps[0].promptTemplate);assert.equal(original.steps[0].comfyui.workflowFile,"");assert.equal(next.steps[2].comfyui.bindings.find(b=>b.direction==="output").nodeId,"92");assert.deepEqual(next.outputs,original.outputs);assert.deepEqual(next.inputs,original.inputs); });
 test("references are wired directly to real H3 image slots and both direct LLM prompt steps", () => { const next=repairVideoWorkflow(workflow(VIDEO_REPAIR_TARGETS[0]),{reference:true});const generation=next.steps[2];const b=generation.comfyui.bindings.find(b=>b.key==="references");assert.equal(b.nodeId,"192");assert.equal(b.property,"ref_images");assert.equal(b.sourceRef,"input.references");assert.equal(b.required,true);assert.equal(b.type,"image_list");assert.ok(generation.inputs.some(i=>i.sourceRef==="input.references"));assert.ok(next.steps.filter(s=>s.capabilityId==="core.llm").every(s=>s.inputs.some(i=>i.sourceRef==="input.references")&&s.promptTemplate.includes("<Picture 1>"))); });
 test("repair is idempotent and never duplicates bindings or prompt constraints", () => { const once=repairVideoWorkflow(workflow(VIDEO_REPAIR_TARGETS[0]),{reference:true});assert.deepEqual(repairVideoWorkflow(once,{reference:true}),once); });
+test("merged workflow is validated in place instead of being treated as the legacy two-step shape", () => {
+  const pkg = parseScenePackage(JSON.parse(readFileSync(new URL("../examples/scenes/reference-to-video-repaired.json", import.meta.url), "utf8")));
+  const sceneId = pkg.scene.id;
+  const mergedWorkspace = {
+    format: "zane-studio.workspace/v1",
+    scenes: [{ id: sceneId, title: "AI视频生成" }],
+    workflows: { [sceneId]: pkg.workflow },
+    optionPresets: [],
+    drafts: [],
+    sceneVersions: { [sceneId]: { publishedVersionId: "merged-v1", versions: [{ id: "merged-v1", publishedAt: "2026-12-07T00:00:00.000Z", scene: pkg.scene, workflow: pkg.workflow, optionPresets: [] }] } },
+    revision: 1,
+  };
+  const { desired, changes } = prepareVideoRepair(mergedWorkspace, nodes, schema);
+  assert.equal(changes.length, 0);
+  assert.deepEqual(desired.workflows[sceneId], pkg.workflow);
+  const broken = structuredClone(mergedWorkspace);
+  broken.workflows[sceneId].steps.find(step => step.id === "tela_reference_video").inputs = [];
+  broken.sceneVersions[sceneId].versions[0].workflow = broken.workflows[sceneId];
+  assert.throws(() => prepareVideoRepair(broken, nodes, schema), /Ref2VA branch must bind input\.references/);
+});
+test("merged workflow does not depend on the legacy video_UI graph or H3 schema", () => {
+  const pkg = parseScenePackage(JSON.parse(readFileSync(new URL("../examples/scenes/reference-to-video-repaired.json", import.meta.url), "utf8")));
+  const sceneId = pkg.scene.id;
+  const mergedWorkspace = { format: "zane-studio.workspace/v1", scenes: [{ id: sceneId, title: "AI视频生成" }], workflows: { [sceneId]: pkg.workflow }, optionPresets: [], drafts: [], sceneVersions: { [sceneId]: { publishedVersionId: "merged-v1", versions: [{ id: "merged-v1", publishedAt: "2026-12-07T00:00:00.000Z", scene: pkg.scene, workflow: pkg.workflow, optionPresets: [] }] } }, revision: 1 };
+  const { changes } = prepareVideoRepair(mergedWorkspace, [], null);
+  assert.equal(changes.length, 0);
+});
 test("publication plan preserves other scenes, drafts and every old published version", () => { const {desired,changes}=prepareVideoRepair(workspace,nodes,schema);assert.equal(changes.length,1);assertUntargetedWorkspacePreserved(workspace,desired);for(const c of changes)assert.equal(desired.sceneVersions[c.sceneId].versions.length,workspace.sceneVersions[c.sceneId].versions.length+1); });
 test("unpublished user edits fail closed rather than being overwritten", () => { const changed=structuredClone(workspace);changed.workflows[VIDEO_REPAIR_TARGETS[0].sceneId].name+=" user edit";assert.throws(()=>prepareVideoRepair(changed,nodes,schema),/Unpublished user edits/); });
 test("unknown nonempty legacy configs and ambiguous Comfy graph fail closed", () => { const changed=structuredClone(fixtureWorkflow("scene_8ea4173e-d278-4703-9bec-418498ace6ee",false));changed.steps[0].comfyui.workflowFile="user.json";assert.throws(()=>repairVideoWorkflow(changed,{reference:false}),/nonempty/);assert.throws(()=>prepareVideoRepair(workspace,[...nodes,{id:"93",type:"SaveVideo",outputProperties:["video"]}],schema),/Ambiguous/);assert.throws(()=>prepareVideoRepair(workspace,nodes,{input:{}}),/reference image ports/); });
