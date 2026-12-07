@@ -29,6 +29,8 @@ npm run start:prod
 
 MCP 启动命令仍是 `node F:/code/zane-drama/dist-server/mcp/index.js`；`npm run mcp`、`npm run mcp:dev` 也保留。
 
+后台同时提供同源的 Streamable HTTP MCP 入口：`POST http://127.0.0.1:8799/mcp`。该入口必须带 `Authorization: Bearer <ZANE_API_TOKEN>`，使用无状态单请求交换，响应可为 JSON 或 SSE；不提供 GET/DELETE 会话操作。stdio 与 HTTP 共用工具注册、权威业务服务和实时身份校验。
+
 入口是常驻 stdio 转接层，真正的 HTTP 适配器在它自己的子进程中。成功启动正式后台会更新本项目/后台地址的 UUID 代次，常驻层约 500ms 检查一次：
 
 - 已发送的请求先等待返回或既有超时；不会切掉在途写入，也不会重放 tools/call。

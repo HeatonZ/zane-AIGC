@@ -1,0 +1,119 @@
+{
+  "format": "zane-studio-scene",
+  "version": 1,
+  "scene": {
+    "id": "image_generation",
+    "title": "生图场景",
+    "shortTitle": "生图场景",
+    "summary": "可选参考图，支持 GPT、本地 H3 提示词优化和自动回退。2 MP、4 MP 使用本地。",
+    "description": "上传参考图即可图生图，留空则文生图。自动模式在 1 MP 时优先使用 GPT，收到明确失败后转到本地提示词优化与 Tela H3 Image。所有本地路径均按 H3 Image 底模特性改写提示词。2 MP 和 4 MP 强制本地。",
+    "accent": "coral",
+    "stages": ["图片与提示词", "GPT 或本地提示词适配", "生成图片", "生成结果"]
+  },
+  "workflow": {
+    "sceneId": "image_generation",
+    "name": "生图场景",
+    "inputs": [
+      { "key": "provider", "label": "生成方式（auto 自动 / gpt GPT / local 本地）", "type": "select", "options": ["auto", "gpt", "local"], "required": true, "defaultValue": "auto" },
+      { "key": "prompt", "label": "提示词", "type": "textarea", "required": true, "placeholder": "描述要生成的画面，或说明参考图需要如何修改" },
+      { "key": "images", "label": "参考图", "type": "image_list", "required": false, "maximum": 4, "placeholder": "留空时文生图。上传后按图片顺序传给模型。" },
+      { "key": "mp", "label": "生成像素（MP，超过 1 时使用本地）", "type": "select", "options": ["1", "2", "4"], "required": true, "defaultValue": "1" },
+      { "key": "ratio", "label": "画幅（本地）", "type": "select", "options": ["1:1 (Square)", "2:3 (Portrait Photo)", "3:2 (Photo)", "3:4 (Portrait Standard)", "4:3 (Standard)", "9:16 (Portrait Widescreen)", "16:9 (Widescreen)", "21:9 (Ultrawide)"], "required": true, "defaultValue": "1:1 (Square)" },
+      { "key": "seed", "label": "固定种子（本地）", "type": "number", "required": false, "minimum": 0, "placeholder": "可留空。固定种子请填写非负整数。" },
+      { "key": "model", "label": "GPT Image 模型", "type": "select", "options": ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5", "gpt-image-2"], "hidden": true, "required": true, "defaultValue": "gpt-image-2.6-sunburst" }
+    ],
+    "steps": [
+      {
+        "id": "gpt_edit", "name": "GPT 图生图", "kind": "capability", "capabilityId": "core.http_request", "capabilityVersion": "2",
+        "capabilityConfig": {
+          "url": "https://c2a.zsfzsf.qzz.io/v1/images/edits", "method": "POST", "apiKeyEnv": "IMAGE_API_KEY", "bodyFormat": "multipart", "timeoutSeconds": 360, "retries": 0,
+          "bodyTemplate": { "model": "{{model}}", "prompt": "{{prompt}}", "quality": "auto", "n": 1, "response_format": "b64_json" },
+          "multipartImages": [{ "inputKey": "input_images", "fieldName": "image[]" }], "responseImages": { "path": "data", "base64Field": "b64_json", "expectedCount": 1 }
+        },
+        "inputs": [{ "key": "input_images", "sourceRef": "input.images", "referenceType": "image_list" }, { "key": "prompt", "sourceRef": "input.prompt" }, { "key": "model", "sourceRef": "input.model" }],
+        "outputs": [{ "key": "images", "label": "图片", "type": "image_list" }],
+        "startCondition": { "match": "all", "rules": [
+          { "id": "mp", "leftRef": "input.mp", "operator": "equals", "valueSource": "literal", "rightValue": "1" },
+          { "id": "provider", "leftRef": "input.provider", "operator": "not_equals", "valueSource": "literal", "rightValue": "local" },
+          { "id": "images", "leftRef": "input.images", "operator": "is_not_empty", "valueSource": "literal" }
+        ] },
+        "fallback": { "stepId": "load_local_prompt_skill", "on": "definite_failure", "errorCodes": ["THIRD_PARTY_HTTP_ERROR"], "condition": { "match": "all", "rules": [
+          { "id": "auto", "leftRef": "input.provider", "operator": "equals", "valueSource": "literal", "rightValue": "auto" }
+        ] } }
+      },
+      {
+        "id": "gpt_generate", "name": "GPT 文生图", "kind": "capability", "capabilityId": "core.http_request", "capabilityVersion": "2",
+        "capabilityConfig": {
+          "url": "https://c2a.zsfzsf.qzz.io/v1/images/generations", "method": "POST", "apiKeyEnv": "IMAGE_API_KEY", "bodyFormat": "json", "timeoutSeconds": 360, "retries": 0,
+          "bodyTemplate": { "model": "{{model}}", "prompt": "{{prompt}}", "quality": "auto", "n": 1, "response_format": "b64_json" },
+          "responseImages": { "path": "data", "base64Field": "b64_json", "expectedCount": 1 }
+        },
+        "inputs": [{ "key": "prompt", "sourceRef": "input.prompt" }, { "key": "model", "sourceRef": "input.model" }],
+        "outputs": [{ "key": "images", "label": "图片", "type": "image_list" }],
+        "startCondition": { "match": "all", "rules": [
+          { "id": "mp", "leftRef": "input.mp", "operator": "equals", "valueSource": "literal", "rightValue": "1" },
+          { "id": "provider", "leftRef": "input.provider", "operator": "not_equals", "valueSource": "literal", "rightValue": "local" },
+          { "id": "images", "leftRef": "input.images", "operator": "is_empty", "valueSource": "literal" }
+        ] },
+        "fallback": { "stepId": "load_local_prompt_skill", "on": "definite_failure", "errorCodes": ["THIRD_PARTY_HTTP_ERROR"], "condition": { "match": "all", "rules": [
+          { "id": "auto", "leftRef": "input.provider", "operator": "equals", "valueSource": "literal", "rightValue": "auto" }
+        ] } }
+      },
+      {
+        "id": "load_local_prompt_skill", "name": "读取 H3 Image 提示词技能", "kind": "capability", "capabilityId": "core.code", "capabilityVersion": "1",
+        "capabilityConfig": { "code": "return { text: await zane.fs.readText('skills/h3-image-prompt/SKILL.md') };", "timeoutMs": 5000, "fileAccess": { "enabled": true } },
+        "inputs": [],
+        "outputs": [{ "key": "text", "label": "H3 Image 提示词规则", "type": "text" }],
+        "startCondition": { "match": "any", "rules": [
+          { "id": "local", "leftRef": "input.provider", "operator": "equals", "valueSource": "literal", "rightValue": "local" },
+          { "id": "mp", "leftRef": "input.mp", "operator": "greater_than", "valueSource": "literal", "rightValue": "1" }
+        ] }
+      },
+      {
+        "id": "local_size", "name": "计算本地画布尺寸", "kind": "capability", "capabilityId": "core.code", "capabilityVersion": "1",
+        "capabilityConfig": { "code": "const pixels = Number(inputs.mp) * 1024 * 1024;\nconst [ratioWidth, ratioHeight] = String(inputs.ratio).split(' ')[0].split(':').map(Number);\nif (!pixels || !ratioWidth || !ratioHeight) throw new Error('画幅或像素值无效');\nconst width = Math.max(32, Math.round(Math.sqrt(pixels * ratioWidth / ratioHeight) / 32) * 32);\nconst height = Math.max(32, Math.round(Math.sqrt(pixels * ratioHeight / ratioWidth) / 32) * 32);\nreturn { size: width + 'x' + height };", "timeoutMs": 5000 },
+        "startCondition": { "match": "all", "rules": [
+          { "id": "edit", "leftRef": "step.gpt_edit.outputs.images", "operator": "is_empty", "valueSource": "literal" },
+          { "id": "generate", "leftRef": "step.gpt_generate.outputs.images", "operator": "is_empty", "valueSource": "literal" }
+        ] },
+        "inputs": [{ "key": "mp", "sourceRef": "input.mp" }, { "key": "ratio", "sourceRef": "input.ratio" }],
+        "outputs": [{ "key": "size", "label": "本地画布尺寸", "type": "text" }]
+      },
+      {
+        "id": "local_prompt", "name": "按 H3 Image 技能改写提示词", "kind": "capability", "capabilityId": "core.llm", "capabilityVersion": "1",
+        "capabilityConfig": { "providerId": "109422c3-c27f-4a92-acb3-93ee315b863c", "model": "group/my-chat", "outputMode": "text", "retries": 2, "skillRef": "step.load_local_prompt_skill.outputs.text" },
+        "promptTemplate": "请阅读已加载的 H3 Image 提示词技能，根据用户原始需求撰写适合 Tela MiniMax H3 Image 的完整画面提示词。\n用户原始需求：{{input.prompt}}\n参考图按照本次附图顺序编号为 <Picture 1>、<Picture 2> 等。请结合可见图像核对用户意图，不要臆测不可见内容。只输出最终提示词。",
+        "inputs": [{ "key": "prompt", "label": "用户原始需求", "sourceRef": "input.prompt" }, { "key": "images", "label": "按顺序排列的参考图", "sourceRef": "input.images", "referenceType": "image_list" }],
+        "outputs": [{ "key": "prompt", "label": "H3 Image 提示词", "type": "text" }],
+        "startCondition": { "match": "any", "rules": [
+          { "id": "local", "leftRef": "input.provider", "operator": "equals", "valueSource": "literal", "rightValue": "local" },
+          { "id": "mp", "leftRef": "input.mp", "operator": "greater_than", "valueSource": "literal", "rightValue": "1" },
+          { "id": "auto_fallback", "leftRef": "step.load_local_prompt_skill.outputs.text", "operator": "is_not_empty", "valueSource": "literal", "rightValue": "" }
+        ] }
+      },
+      {
+        "id": "local_image", "name": "Tela H3 Image 本地生图", "kind": "capability", "capabilityId": "core.tela", "capabilityVersion": "1",
+        "capabilityConfig": { "role": "image", "vramBudget": "auto" },
+        "inputs": [{ "key": "prompt", "sourceRef": "step.local_prompt.outputs.prompt" }, { "key": "references", "sourceRef": "input.images", "referenceType": "image_list" }, { "key": "size", "sourceRef": "step.local_size.outputs.size" }, { "key": "seed", "sourceRef": "input.seed" }],
+        "outputs": [{ "key": "result", "label": "图片", "type": "image_list" }],
+        "startCondition": { "match": "any", "rules": [
+          { "id": "local", "leftRef": "input.provider", "operator": "equals", "valueSource": "literal", "rightValue": "local" },
+          { "id": "mp", "leftRef": "input.mp", "operator": "greater_than", "valueSource": "literal", "rightValue": "1" },
+          { "id": "prompt", "leftRef": "step.local_prompt.outputs.prompt", "operator": "is_not_empty", "valueSource": "literal", "rightValue": "" }
+        ] }
+      },
+      {
+        "id": "result", "name": "整理生成结果", "kind": "capability", "capabilityId": "core.code", "capabilityVersion": "1",
+        "capabilityConfig": { "code": "const images = [inputs.edited, inputs.generated, inputs.local].find(items => items?.length);\nif (!images) throw new Error('没有生成图片');\nreturn { images };", "timeoutMs": 5000 },
+        "inputs": [
+          { "key": "edited", "sourceRef": "step.gpt_edit.outputs.images", "referenceType": "image_list" },
+          { "key": "generated", "sourceRef": "step.gpt_generate.outputs.images", "referenceType": "image_list" },
+          { "key": "local", "sourceRef": "step.local_image.outputs.result", "referenceType": "image_list" }
+        ],
+        "outputs": [{ "key": "images", "label": "生成结果", "type": "image_list" }]
+      }
+    ],
+    "outputs": [{ "key": "result", "label": "生成结果", "type": "image_list", "sourceRef": "step.result.outputs.images" }]
+  },
+  "optionPresets": []
+}

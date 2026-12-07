@@ -20,6 +20,8 @@ async function fixture(t: test.TestContext) {
   const root=await temporaryDirectory(t), dataDirectory=path.join(root,"data"), leaseFile=path.join(dataDirectory,"production-runtime.json");
   await mkdir(dataDirectory);
   await writeFile(path.join(root,"package.json"),JSON.stringify({type:"module"}));
+  await mkdir(path.join(root,"skills","fixture-skill"),{recursive:true});
+  await writeFile(path.join(root,"skills","fixture-skill","SKILL.md"),"fixture runtime skill");
   for (const directory of ["dist","dist-server"]) await mkdir(path.join(root,directory));
   await writeFile(path.join(root,"dist/index.html"),"old-web"); await writeFile(path.join(root,"dist-server/index.js"),"old-server");
   await symlink(path.resolve("node_modules"),path.join(root,"node_modules"),process.platform === "win32" ? "junction" : "dir");
@@ -56,6 +58,7 @@ async function fixture(t: test.TestContext) {
     runCheck:async(snapshot,_log,id)=>{
       assert.equal(calls.filter(call=>call.action === "shutdown").length,0);
       assert.equal(await readFile(path.join(root,"dist-server/index.js"),"utf8"),"old-server");
+      assert.equal(await readFile(path.join(snapshot,"skills","fixture-skill","SKILL.md"),"utf8"),"fixture runtime skill");
       assert.ok(!await import("node:fs/promises").then(fs=>fs.stat(path.join(snapshot,"data")).catch(()=>false)));
       for (const directory of ["dist","dist-server"]) await mkdir(path.join(snapshot,directory));
       await writeFile(path.join(snapshot,"dist/index.html"),"new-web-"+id); await writeFile(path.join(snapshot,"dist-server/index.js"),"new-server-"+id);

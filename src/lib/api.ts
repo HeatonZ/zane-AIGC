@@ -1,6 +1,7 @@
 import { sceneDiffPageSchema, sceneDiffValuePageSchema } from "../../server/ai/sceneDiffSchemas";
 import type { SceneDiffPage, SceneDiffValuePage } from "../../server/domain/sceneDiffContracts";
 import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "../../server/domain/telaContracts";
+import { qwenTtsReadinessSchema, qwenTtsSettingsSchema, type QwenTtsSettings } from "../../server/domain/qwenTtsContracts";
 import { currentActorId } from "./accessApi";
 import type {
   ComfyUIWorkflowDetail,
@@ -184,6 +185,21 @@ export async function checkTela() {
 export async function loadTelaModels(directory: TelaDirectory, offset = 0) {
   const query = new URLSearchParams({ directory, offset: String(offset), limit: "100" });
   return telaInventorySchema.parse(await request<unknown>(`${telaSettingsRoute}/models?${query}`));
+}
+
+const qwenTtsSettingsRoute = "/api/v1/settings/qwen-tts";
+export type QwenTtsSettingsUpdate = Omit<QwenTtsSettings, "id" | "format" | "configured" | "nextAction">;
+
+export async function loadQwenTtsSettings() {
+  return qwenTtsSettingsSchema.parse(await request<unknown>(qwenTtsSettingsRoute));
+}
+
+export async function saveQwenTtsSettings(input: QwenTtsSettingsUpdate) {
+  return qwenTtsSettingsSchema.parse(await request<unknown>(qwenTtsSettingsRoute, { method: "PATCH", body: JSON.stringify(input) }));
+}
+
+export async function checkQwenTts() {
+  return qwenTtsReadinessSchema.parse(await request<unknown>(`${qwenTtsSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
 }
 
 export function loadComfyUIWorkflows() {
@@ -498,17 +514,12 @@ export function saveLocalExport(input: { revision: number; root: string }) {
 export function loadNotificationWebhook() {
   return request<import("../types").NotificationWebhookSettings>("/api/v1/settings/notification-webhook");
 }
-export function saveNotificationWebhook(input: { revision: number; enabled?: boolean; url?: string; webhookFormat?: "discord" | "slack" | "feishu" | "generic"; events?: string[]; aggregateSeconds?: number; relayEnabled?: boolean; relayToken?: string }) {
-  // url 与 relayToken 都是三态：省略=保持、空串=清除、非空=替换。绝不在失败后重试。
+export function saveNotificationWebhook(input: { revision: number; enabled?: boolean; url?: string; webhookFormat?: "discord" | "slack" | "feishu" | "generic"; events?: string[]; aggregateSeconds?: number }) {
+  // url 三态：省略=保持、空串=清除、非空=替换。绝不在失败后重试。
   return request<import("../types").NotificationWebhookSettings>("/api/v1/settings/notification-webhook", { method: "PATCH", body: JSON.stringify(input) });
 }
 export function testNotificationWebhook() {
-  // 真实出网一次；失败以 sent:false 返回，调用方不自动重试。
   return request<import("../types").NotificationWebhookTestResult>("/api/v1/settings/notification-webhook/test", { method: "POST" });
-}
-/** 管理员转发一条自定义内容：目标与平台只来自服务端配置，请求体无法指定目标。 */
-export function relayNotification(input: { text: string; title?: string; source?: string }) {
-  return request<import("../types").NotificationRelayReceipt>("/api/v1/settings/notification-webhook/relay", { method: "POST", body: JSON.stringify(input) });
 }
 
 /** Direct model-provider registry. apiKey is the plaintext key typed on the page (stored plaintext in

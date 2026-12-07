@@ -3,6 +3,7 @@ import type { JsonValue, RunStep } from "../domain/types.js";
 import type { StepExecutionContext } from "../execution/workflowExecutor.js";
 import type { LlmStepOptions } from "../execution/llmStep.js";
 import type { DirectLlmStepSelection, DirectLlmTarget } from "../domain/directLlm.js";
+import type { VideoPostprocService } from "../services/videoPostprocService.js";
 export interface CapabilityPackage {
   definition: CapabilityDefinition;
   execute(context: StepExecutionContext): Promise<Record<string, JsonValue>>;
@@ -21,6 +22,8 @@ export interface CapabilityRuntime {
   /** core.mcp_tool：系统 MCP 服务注册表的运行期入口；只向执行器暴露 serverId/url/token。 */
   mcpConnection?: { connection(serverId: string): { serverId: string; url: string; token: string; enabled: boolean; tools?: string[]; revision?: number } };
   tela?(context: StepExecutionContext): Promise<Record<string, JsonValue>>;
+  qwenTts?(context: StepExecutionContext): Promise<Record<string, JsonValue>>;
+  videoPostprocess?: VideoPostprocService["execute"];
 }
 export interface ComfyPromptState { graph: Record<string, Record<string, unknown>>; workflow: unknown; context: StepExecutionContext; baseUrl: string; timeoutMs: number; request(route: string, init?: RequestInit, signal?: AbortSignal): Promise<unknown> }
 export type ComfyPromptTransform = (state: ComfyPromptState) => Promise<{ graph?: Record<string, Record<string, unknown>>; outputs?: Record<string, JsonValue> }>;

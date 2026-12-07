@@ -2,6 +2,7 @@ import { workflowMediaRoles, validWorkflowMediaRole } from "../domain/workflowMe
 import { isMediaWorkflowType } from "../domain/workflowValues.js";
 import { iterationCarrySchema } from "../domain/iterationCarry.js";
 import { scenePricingSchema } from "../domain/scenePricing.js";
+import { stepFallbackSchema } from "../domain/stepFallback.js";
 import * as z from "zod/v4";
 import { id, selection, stepInput, values } from "./schemas.js";
 
@@ -40,6 +41,7 @@ const step = extensible({
   control: conditionExpression.extend({ type: z.literal("condition") }).optional(),
   review: extensible({ enabled: z.boolean(), instruction: z.string().optional() }).optional(),
   runCondition: extensible({ conditionStepId: resourceId, expectedResult: z.boolean() }).optional(),
+  fallback: stepFallbackSchema.optional().describe("通用单次步骤回退：匹配明确错误且条件成立时，保留主步骤failed与fallbackStepId，按顺序执行目标步骤。目标自身开始条件仅控制常规入口，回退路径直接进入目标。结果从目标输出读取。取消、输入错误、配置错误或上游结果未知时停止。"),
   startCondition: conditionExpression.optional().describe("通用开始条件：规则不满足时步骤跳过，其输出按null参与下游引用；不新增条件节点。左值/右值引用input或前序step输出，运算符equals/not_equals/greater_than/greater_or_equal/less_than/less_or_equal/contains/not_contains/is_empty/is_not_empty；valueSource=reference时比较两个引用。旧control条件步骤与runCondition仍兼容已发布快照。"),
 });
 export const sceneDocument = extensible({ id: resourceId, title: z.string().min(1).max(200).describe("场景展示标题；目录取草稿，创作与版本列表取对应发布快照。独立于workflow.name，改名不自动发布或改写历史"), shortTitle: z.string().optional(), summary: z.string().optional(), description: z.string().optional(), cover: z.string().optional(), coverPosition: z.string().optional(), accent: z.enum(["green", "coral"]).optional(), stages: z.array(z.string()).optional(), pricing: scenePricingSchema.optional().describe("可选积分定价（发布快照固化）：base 为每次运行基础分；steps 按步骤 ID 定价，unit=per_call 按调用计、unit=per_item 按成功项计。只能给会调用外部服务的步骤（comfyui（不含纯拼接）/ core.http_request / core.llm）定价；逐项来源是前序步骤输出时必须给 maxItems 作为预估上限。提交时按上限预扣、终态按成功产出结算，差额退还且永不补扣。省略表示该场景不收费。") });

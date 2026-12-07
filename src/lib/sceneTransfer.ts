@@ -2,6 +2,7 @@ import { createScene } from "./sceneStorage";
 import { createId } from "./ids";
 import { canonicalWorkflowType, migrateLegacyComfyInputFormats, normalizeWorkflowMediaTypes } from "./workflowMigration";
 import { validWorkflowMediaRole } from "../../server/domain/workflowMediaRoles.js";
+import { stepFallbackSchema } from "../../server/domain/stepFallback.js";
 import type {
   JsonValue,
   SceneModule,
@@ -355,6 +356,16 @@ function normalizeWorkflowStep(value: unknown, index: number): WorkflowStepDefin
     step.review = { enabled: value.review.enabled, ...(typeof value.review.instruction === "string" ? { instruction: value.review.instruction } : {}) };
   }
   if (value.runCondition !== undefined) step.runCondition = normalizeRunCondition(value.runCondition, index);
+  if (value.startCondition !== undefined) {
+    if (!isRecord(value.startCondition)) throw new Error("场景包中的开始条件无效");
+    const { type: _type, ...condition } = normalizeControlConfig({ ...value.startCondition, type: "condition" }, index);
+    step.startCondition = condition;
+  }
+  if (value.fallback !== undefined) {
+    const fallback = stepFallbackSchema.safeParse(value.fallback);
+    if (!fallback.success) throw new Error("场景包中的步骤回退配置无效");
+    step.fallback = fallback.data;
+  }
   return step;
 }
 

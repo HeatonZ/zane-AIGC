@@ -13,142 +13,6 @@ export const NOTIFICATION_WEBHOOK_FORMAT = "zane-studio.notification-webhook/v1"
 export const NOTIFICATION_WEBHOOK_FORMATS = ["discord", "slack", "feishu", "generic"] as const;
 export type NotificationWebhookFormat = (typeof NOTIFICATION_WEBHOOK_FORMATS)[number];
 
-/** 入站转发（relay）：外部系统把一条文本 POST 给工作台，工作台按已配置的平台适配器转发出去。
- *  它复用同一份目标地址与平台格式，但不是运行事件：不做聚合、不参与运行状态机。
- *
- *  调用方是任意系统，**不能要求它们按我们的 schema 说话**：纯文本、任意 JSON、表单、
- *  Slack/Discord/飞书的原生载荷都要能接住，只有「什么都提取不出」才算错误。 */
-export const RELAY_TEXT_MAX_CHARS = 20_000;
-export const RELAY_TITLE_MAX_CHARS = 200;
-export const RELAY_SOURCE_MAX_CHARS = 80;
-export const RELAY_TOKEN_MIN_LENGTH = 24;
-export const RELAY_TOKEN_MAX_LENGTH = 200;
-export const relayTokenPattern = /^[A-Za-z0-9_-]{24,200}$/;
-
-/** 宽松输入：text 只需非空字符串；长度超限由调用方截断而不是拒绝。 */
-export const relayMessage = z.object({
-  text: z.string().min(1).describe("要转发的正文；超长按平台上限截断并明确标记"),
-  source: z.string().max(RELAY_SOURCE_MAX_CHARS).optional().describe("调用方标识（如 github、jenkins），只用于日志与回执，不参与路由"),
-  title: z.string().max(RELAY_TITLE_MAX_CHARS).optional().describe("可选标题；会作为正文首行加粗显示"),
-}).strict();
-
-export interface RelayInput { text: string; title?: string; source?: string }
-
-function textOf(value: unknown): string | undefined {
-  if (typeof value === "string") return value.trim() ? value : undefined;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return undefined;
-}
-
-function fieldOf(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
-  for (const key of keys) {
-    const found = textOf(record[key]);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-const textKeys = ["text", "content", "message", "msg", "body", "payload", "summary", "description", "detail", "alert", "notification", "event"] as const;
-const titleKeys = ["title", "subject", "header", "heading", "name"] as const;
-const sourceKeys = ["source", "from", "service", "app", "repo", "repository", "project"] as const;
-
-/** 从任意形状里尽力取出「一段可读文本」。取不到时把整个对象序列化，绝不因为结构陌生而拒收。 */
-function extract(record: Record<string, unknown>, depth = 0): { text: string; title?: string; source?: string } {
-  // 飞书/Lark：{msg_type, content:{text}}
-  const content = record.content;
-  if (content && typeof content === "object" && !Array.isArray(content)) {
-    const nested = extract(content as Record<string, unknown>, depth + 1);
-    if (nested.text) return { text: nested.text, ...(nested.title ? { title: nested.title } : {}), ...(fieldOf(record, sourceKeys) ? { source: fieldOf(record, sourceKeys)! } : {}) };
-  }
-  // 嵌套载荷：{data:{...}} / {payload:{...}} 再挖一层。
-  if (depth < 2) {
-    for (const key of ["data", "payload", "notification", "alert"] as const) {
-      const nested = record[key];
-      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
-        const inner = extract(nested as Record<string, unknown>, depth + 1);
-        if (inner.text) return { text: inner.text, ...(inner.title ? { title: inner.title } : {}), ...(fieldOf(record, sourceKeys) ? { source: fieldOf(record, sourceKeys)! } : {}) };
-      }
-    }
-  }
-  const text = fieldOf(record, textKeys);
-  const title = fieldOf(record, titleKeys);
-  const source = fieldOf(record, sourceKeys);
-  if (text) return { text, ...(title ? { title } : {}), ...(source ? { source } : {}) };
-  // 显式给了正文字段但内容为空（如 {"text":""}）：这是调用方本意就是空消息，明确拒绝，
-  // 而不是把它序列化成 {"text":""} 转发出去。
-  if (textKeys.some(key => typeof record[key] === "string")) throw new Error("正文字段为空");
-  // 兜底：结构不认识就把整个对象当正文，至少不丢信息。
-  const serialized = JSON.stringify(record, null, 2);
-  return { text: serialized, ...(title ? { title } : {}), ...(source ? { source } : {}) };
-}
-
-/**
- * 把任意入站请求体归一成 {text, title?, source?}：
- *  - Buffer/string：JSON 就解析后继续提取；不是 JSON 就当纯文本（保留换行）。
- *  - application/x-www-form-urlencoded：按表单取值。
- *  - 对象/数组：按常见字段名提取，取不到就序列化整个对象。
- * 只有空内容才抛错——外部系统不该为了「格式不对」被拒。
- */
-export function readRelayPayload(body: unknown, contentType = ""): RelayInput {
-  let value = body;
-  if (Buffer.isBuffer(value)) value = value.toString("utf8");
-  if (typeof value === "string") {
-    const raw = value.replace(/^\uFEFF/, "");
-    const trimmed = raw.trim();
-    if (!trimmed) throw new Error("转发内容为空");
-    if (/urlencoded/i.test(contentType)) {
-      const params = new URLSearchParams(trimmed);
-      const text = params.get("text") ?? params.get("content") ?? params.get("message") ?? "";
-      if (text.trim()) return {
-        text,
-        ...(params.get("title")?.trim() ? { title: params.get("title")!.trim().slice(0, RELAY_TITLE_MAX_CHARS) } : {}),
-        ...(params.get("source")?.trim() ? { source: params.get("source")!.trim().slice(0, RELAY_SOURCE_MAX_CHARS) } : {}),
-      };
-    }
-    if (/json/i.test(contentType) || trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (parsed !== null && typeof parsed === "object") return normalizeRelayRecord(parsed);
-      } catch { /* 声明是 JSON 但解析失败：按纯文本转发，不拒收 */ }
-    }
-    // 纯文本：原样保留换行与空白（只去掉首尾），这是最常见的「不规则调用」。
-    return { text: raw.trim() };
-  }
-  if (value !== null && typeof value === "object") return normalizeRelayRecord(value);
-  throw new Error("转发内容为空");
-}
-
-function normalizeRelayRecord(value: object): RelayInput {
-  if (Array.isArray(value)) {
-    const text = JSON.stringify(value, null, 2);
-    if (!text.trim() || text === "[]") throw new Error("转发内容为空");
-    return { text };
-  }
-  const record = value as Record<string, unknown>;
-  if (!Object.keys(record).length) throw new Error("转发内容为空");
-  const extracted = extract(record);
-  const text = extracted.text.trim();
-  if (!text) throw new Error("转发内容为空");
-  return {
-    text,
-    ...(extracted.title?.trim() ? { title: extracted.title.trim().slice(0, RELAY_TITLE_MAX_CHARS) } : {}),
-    ...(extracted.source?.trim() ? { source: extracted.source.trim().slice(0, RELAY_SOURCE_MAX_CHARS) } : {}),
-  };
-}
-
-export const relayReceiptSchema = z.object({
-  format: z.literal("zane-studio.notification-relay/v1"),
-  relayed: z.boolean().describe("目标平台是否接受了这次转发（HTTP 2xx）"),
-  status: z.int().nonnegative().describe("目标返回的 HTTP 状态；0 表示网络失败或超时"),
-  target: z.string().describe("目标地址掩码"),
-  webhookFormat: z.enum(NOTIFICATION_WEBHOOK_FORMATS),
-  chars: z.int().nonnegative().describe("实际转发正文长度（截断后）"),
-  truncated: z.boolean().describe("正文是否因平台上限被截断"),
-  attemptedAt: z.string(),
-  error: z.string().optional().describe("失败原因摘要（已脱敏）；成功时省略"),
-}).strict();
-export type RelayReceipt = z.infer<typeof relayReceiptSchema>;
-
 /** 可转发的事件白名单：只放业务上值得打扰人的节点，内部 checkpoint 与逐项 started 不在此列。 */
 export const NOTIFICATION_EVENT_TYPES = [
   "run.queued",
@@ -185,8 +49,6 @@ export const updateNotificationWebhook = z.object({
   webhookFormat: z.enum(NOTIFICATION_WEBHOOK_FORMATS).optional().describe("discord=发送 {content, allowed_mentions} 消息；generic=发送 {source,text,events[]} JSON"),
   events: z.array(eventTypeSchema).max(NOTIFICATION_EVENT_TYPES.length).optional().describe("要转发的事件类型，给出即完整替换；按固定白名单顺序去重保存"),
   aggregateSeconds: z.int().min(MIN_NOTIFICATION_AGGREGATE_SECONDS).max(MAX_NOTIFICATION_AGGREGATE_SECONDS).optional().describe("聚合窗口秒数：窗口内的事件合并成一条消息，避免刷屏与触发平台限流"),
-  relayEnabled: z.boolean().optional().describe("是否开放入站转发（外部系统调用 POST /api/v1/hooks/relay）；开启时目标地址必须已配置"),
-  relayToken: z.string().max(RELAY_TOKEN_MAX_LENGTH).optional().describe("入站转发凭证（24–200 位字母数字_-）。省略=保持、空串=清除并关闭入站转发、非空=替换。明文存本机 SQLite，读接口只回掩码"),
 }).strict();
 
 export const notificationWebhookSettingsSchema = z.object({
@@ -200,13 +62,6 @@ export const notificationWebhookSettingsSchema = z.object({
   webhookFormat: z.enum(NOTIFICATION_WEBHOOK_FORMATS),
   events: z.array(eventTypeSchema),
   supportedEvents: z.array(eventTypeSchema),
-  relay: z.object({
-    enabled: z.boolean(),
-    configured: z.boolean().describe("是否已保存入站转发凭证"),
-    tokenMasked: z.string().describe("凭证掩码（末4位）；永不返回明文"),
-    endpoint: z.string().describe("入站转发路径；需配合 Authorization: Bearer <relayToken>"),
-    maxChars: z.int().positive(),
-  }).strict(),
   formats: z.array(z.object({
     id: z.enum(NOTIFICATION_WEBHOOK_FORMATS),
     label: z.string(),
@@ -227,11 +82,8 @@ export const notificationWebhookSettingsSchema = z.object({
     deliveredEvents: z.int().nonnegative(),
     failedMessages: z.int().nonnegative(),
     droppedEvents: z.int().nonnegative(),
-    relayedMessages: z.int().nonnegative().describe("入站转发成功次数（本进程）"),
-    relayedFailed: z.int().nonnegative().describe("入站转发失败次数（本进程）"),
     lastAttemptAt: z.string().optional(),
     lastSuccessAt: z.string().optional(),
-    lastRelayAt: z.string().optional(),
     lastError: z.string().optional(),
   }).strict(),
   storageNotice: z.string(),
@@ -317,7 +169,7 @@ export const NOTIFICATION_WEBHOOK_STORAGE_NOTICE = "Webhook 地址通常包含�
 
 /** Machine contract for the run-event notification webhook; mirrored into the AI OpenAPI as x-notification-webhook. */
 export const NOTIFICATION_WEBHOOK_CONTRACT = {
-  version: "1",
+  version: "2",
   scope: "系统单例设置 notification-webhook；仅管理员，普通用户入口不提供",
   events: {
     whitelist: [...NOTIFICATION_EVENT_TYPES],
@@ -359,7 +211,7 @@ export const NOTIFICATION_WEBHOOK_CONTRACT = {
   sideEffects: {
     read: "none",
     update: "只改配置；不发送、不调用模型、不计费",
-    test: "向已保存地址真实发送一条固定测试消息；一次请求，不改变配置",
+    test: "向已保存地址发送固定测试消息，沿用投递重试策略，不改变配置",
   },
   errors: ["INVALID_NOTIFICATION_WEBHOOK_REQUEST", "RESOURCE_REVISION_CONFLICT", "NOTIFICATION_WEBHOOK_NOT_CONFIGURED", "ADMIN_REQUIRED"],
 } as const;

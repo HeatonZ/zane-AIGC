@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "zane-workbench-http": {
+      "url": "http://127.0.0.1:8799/mcp",
+      "headers": {
+        "Authorization": "Bearer REPLACE_WITH_OWN_API_TOKEN"
+      }
+    }
+  }
+}

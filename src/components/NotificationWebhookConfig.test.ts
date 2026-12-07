@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { loadNotificationWebhook, relayNotification, saveNotificationWebhook, testNotificationWebhook } from "../lib/api";
+import { loadNotificationWebhook, saveNotificationWebhook, testNotificationWebhook } from "../lib/api";
 import { notificationWebhookUrlError, validAggregateSeconds } from "./NotificationWebhookConfig";
 
 const originalFetch = globalThis.fetch;
@@ -51,18 +51,4 @@ test("通知UI客户端：读取快照、url三态写入、测试失败不自动
     await assert.rejects(saveNotificationWebhook({ revision: 2, events: ["run.completed"] }));
     assert.equal(writes, 1);
   }
-});
-
-test("入站转发客户端：relayNotification 直接 POST，不自动重试", async () => {
-  const calls: Array<{ path: string; init?: RequestInit }> = [];
-  globalThis.fetch = async (input, init) => {
-    calls.push({ path: String(input), init });
-    return new Response(JSON.stringify({ relayed: false, status: 404, target: "https://…hook", webhookFormat: "discord", chars: 3, truncated: false, attemptedAt: "2026-10-19T00:00:00.000Z", error: "目标返回 HTTP 404" }), { headers: { "Content-Type": "application/json" } });
-  };
-  const result = await relayNotification({ text: "hi", title: "T" });
-  assert.equal(result.relayed, false);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].path, "/api/v1/settings/notification-webhook/relay");
-  assert.equal(calls[0].init?.method, "POST");
-  assert.deepEqual(JSON.parse(calls[0].init?.body as string), { text: "hi", title: "T" });
 });

@@ -2,9 +2,9 @@ import type { DirectLlmTarget } from "../domain/directLlm.js";
 import type { JsonValue, RunStep, SavedSettings } from "../domain/types.js";
 import { canonicalWorkflowType, parseWorkflowLiteral, resolvePromptTemplate, resolveWorkflowValue, toJsonValue, workflowMediaValueKind, workflowReferenceRoot } from "../domain/workflowValues.js";
 import { createRuntimeMediaValue, mediaKindFromWorkflowType } from "../runtimeValue.js";
-import { workflowTimeoutMs } from "../config.js";
+import { workflowTimeoutLabel, workflowTimeoutMs } from "../config.js";
 import { cancellationError, throwIfAborted } from "./cancellation.js";
-import { requestDirectLlmCompletion } from "./directLlmRequest.js";
+import { DirectLlmHttpError, requestDirectLlmCompletion } from "./directLlmRequest.js";
 import { messageContent, type LlmMessage } from "./llmMessage.js";
 import { parseLlmJson, parseLlmOutput } from "./llmOutput.js";
 
@@ -13,6 +13,16 @@ export interface LlmStepOptions {
   outputMode?: "json" | "text";
   direct?: DirectLlmTarget;
   captureRawReply?: boolean;
+  retries?: number;
+  warn?: (message: string) => Promise<void> | void;
+}
+
+export function parseLlmRetries(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 2) {
+    throw new Error("重试次数必须是 0 到 2 的整数");
+  }
+  return value;
 }
 
 function validateDirectTarget(direct: DirectLlmTarget, stepName: string) {
@@ -56,6 +66,7 @@ export async function runLlmStep(
 ) {
   throwIfAborted(signal);
   const direct = validateDirectTarget(options.direct ?? { enabled: false, providerId: "", protocol: "openai-chat", baseUrl: "", apiKey: "", apiKeyEnv: "", model: "" }, step.name);
+  const retries = parseLlmRetries(options.retries);
   const outputs = step.outputs ?? [];
   if (!outputs.length) throw new Error(`${step.name} 至少需要定义一个步骤输出`);
   const outputKeys = outputs.map((item) => item.key.trim());
@@ -82,12 +93,24 @@ export async function runLlmStep(
     ...(options.systemPrompt?.trim() ? [{ role: "system" as const, content: options.systemPrompt.trim() }] : []),
     { role: "user" as const, content },
   ];
-  let rawResponse: string;
-  try {
-    rawResponse = await requestDirectLlmCompletion(direct, messages, workflowTimeoutMs(settings.workflowTimeoutMinutes), signal);
-  } catch (error) {
-    if (signal?.aborted) throw cancellationError();
-    throw error;
+  const timeoutMs = workflowTimeoutMs(settings.workflowTimeoutMinutes);
+  const deadline = Date.now() + timeoutMs;
+  let rawResponse = "";
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw new Error(`直连模型提供商请求超时（单步上限 ${workflowTimeoutLabel(timeoutMs / 60 / 1000)}）`);
+      rawResponse = await requestDirectLlmCompletion(direct, messages, remainingMs, signal);
+      break;
+    } catch (error) {
+      if (signal?.aborted) throw cancellationError();
+      if (!(error instanceof DirectLlmHttpError) || !error.retryable || attempt >= retries) throw error;
+      const delayMs = 250 * (2 ** attempt);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= delayMs) throw error;
+      await options.warn?.(`${step.name} 第${attempt + 1}次请求失败（HTTP ${error.status}），${delayMs} 毫秒后重试第${attempt + 2}次`);
+      await delayWithAbort(delayMs, signal);
+    }
   }
   try {
     if (textMode) {
@@ -108,3 +131,22 @@ export async function runLlmStep(
 }
 
 export { coerceLlmOutput };
+
+function delayWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    const timer = setTimeout(() => {
+      finish();
+      resolve();
+    }, delayMs);
+    const abort = () => {
+      finish();
+      reject(cancellationError());
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}

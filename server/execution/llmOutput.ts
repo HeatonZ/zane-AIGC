@@ -32,7 +32,7 @@ export const LLM_OUTPUT_JSON_CONTRACT = {
   contentTrustGate: "key_names_at_most_40_chars_without_newline_colon_or_cjk_punctuation_and_at_least_one_substantive_value",
   boundedCompletion: "at_most_three_syntax_operations_inside_one_located_object_under_a_state_budget_no_model_no_network",
   repairDependency: "jsonrepair_3_15_0_offline_no_runtime_network_and_no_runtime_dependency",
-  modelRetry: "none",
+  modelRetry: "json parsing never invokes the model again; transport retries are governed by x-core-llm-retry",
   diagnostics: "llm.output_json_repaired_log_with_step_and_offset_no_content",
   failure: "run_or_step_failed_with_llm_output_JSON_message_no_automatic_resubmit",
 } as const;

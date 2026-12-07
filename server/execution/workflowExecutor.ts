@@ -1,4 +1,5 @@
-import { evaluateConditionExpression } from "../domain/startCondition.js";
+import { evaluateConditionExpression, type ConditionExpression } from "../domain/startCondition.js";
+import { HttpError } from "../errors.js";
 import { carryValue } from "../domain/iterationCarry.js";
 import { resolveIterationConcurrency } from "../domain/iterationConcurrency.js";
 import { itemRetryDelayMs, iterationRetryPolicy } from "../domain/iterationRetry.js";
@@ -81,8 +82,7 @@ export interface ExecutionContext {
   checkpoint(patch: Partial<RunRecord>): Promise<void>;
 }
 /** A step runs only when its start condition holds; every step type supports it. */
-function startConditionSatisfied(step: RunStep, inputs: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>): boolean {
-  const condition = step.startCondition;
+function conditionSatisfied(condition: ConditionExpression | undefined, inputs: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>): boolean {
   if (!condition?.rules.length) return true;
   return evaluateConditionExpression(condition, (reference) => resolveWorkflowReference(reference, inputs, stepValues), (reference) => types.get(reference) ?? types.get(splitWorkflowReference(reference)?.root ?? reference));
 }
@@ -253,7 +253,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
       const reused = rerunReuse.get(step.id);
       if (reused) {
         const record = structuredClone(reused);
-        record.message = record.replaced ? "使用手动替换结果" : "复用未变化的历史结果";
+        if (!record.fallbackStepId) record.message = record.replaced ? "使用手动替换结果" : "复用未变化的历史结果";
         itemSteps.push(record);
         if (record.outputs) values.set(step.id, Object.fromEntries(Object.entries(record.outputs).map(([key, value]) => {
           const kind = mediaKindFromWorkflowType(step.outputs?.find((output) => output.key === key)?.type);
@@ -295,7 +295,8 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
           continue;
         }
       }
-      if (step.startCondition?.rules.length && !startConditionSatisfied(step, itemInputValues, values, types)) {
+      const triggeredFallback = itemSteps.some(record => record.fallbackStepId === step.id);
+      if (!triggeredFallback && !conditionSatisfied(step.startCondition, itemInputValues, values, types)) {
         const nullOutputs = skippedOutputs(step);
         values.set(step.id, nullOutputs);
         for (const output of step.outputs ?? []) types.set(`step.${step.id}.outputs.${output.key}`, output.type);
@@ -474,7 +475,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
             currentTypes.set("iteration.hasPrevious", "boolean");
             currentTypes.set("iteration.index", "number");
           }
-          if (itemStep.startCondition?.rules.length && !startConditionSatisfied(itemStep, currentInputs, currentValues, currentTypes)) {
+          if (!conditionSatisfied(itemStep.startCondition, currentInputs, currentValues, currentTypes)) {
             setIterationItem(finishStepTiming({ index: itemIndex, value: sourceItem, status: "skipped" as const, startedAt: itemStartedAt, inputs: currentStepInputs, outputs: skippedOutputs(itemStep), error: "开始条件未满足" }));
             iterationProcessed[itemIndex] = true;
             iterationSucceeded[itemIndex] = false;
@@ -626,34 +627,45 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
         continue;
       }
 
+      const fallback = step.fallback && conditionSatisfied(step.fallback.condition, itemInputValues, values, types) ? step.fallback : undefined;
+      const record: RunStepRecord = { stepId: step.id, name: step.name, status: "running", startedAt: stepStartedAt, inputs: stepInputs, inputLabels, outputLabels, outputTypes };
+      itemSteps.push(record);
+      syncSteps(itemSteps);
+      await persistRuntime("running");
+      let outputs: Record<string, JsonValue>;
       try {
-        itemSteps.push({ stepId: step.id, name: step.name, status: "running", startedAt: stepStartedAt, inputs: stepInputs, inputLabels, outputLabels, outputTypes });
-        syncSteps(itemSteps);
-        await persistRuntime("running");
-        const outputs = await executeStep(step, itemInputValues, values, types, undefined, undefined, itemSteps[itemSteps.length - 1], workflowItemIndex);
-        values.set(step.id, outputs);
-        for (const output of step.outputs ?? []) types.set(`step.${step.id}.outputs.${output.key}`, output.type);
-        itemSteps[itemSteps.length - 1] = finishStepTiming({ ...itemSteps[itemSteps.length - 1], stepId: step.id, name: step.name, status: "completed" as const, inputs: stepInputs, inputLabels, outputs, outputLabels, outputTypes });
-        syncSteps(itemSteps);
-        await persistRuntime("running");
-        if (reviewStep(step, itemSteps[itemSteps.length - 1])) break;
+        outputs = await executeStep(step, itemInputValues, values, types, undefined, undefined, record, workflowItemIndex);
       } catch (error) {
         if (runController.signal.aborted) {
           itemCancelled = true;
-          const activeStep = itemSteps[itemSteps.length - 1];
-          if (activeStep?.status === "running") {
-            Object.assign(activeStep, finishStepTiming({ ...activeStep, status: "cancelled" as const, message: String(runController.signal.reason ?? "运行已取消") || "运行已取消" }));
-          }
+          Object.assign(record, finishStepTiming({ ...record, status: "cancelled" as const, message: String(runController.signal.reason ?? "运行已取消") || "运行已取消" }));
           syncSteps(itemSteps);
           await persistRuntime("running");
           break;
         }
-        itemFailure = error instanceof Error ? error.message : `${step.name} 执行失败`;
-        itemSteps[itemSteps.length - 1] = finishStepTiming({ ...itemSteps[itemSteps.length - 1], stepId: step.id, name: step.name, status: "failed" as const, message: itemFailure, inputs: stepInputs, inputLabels, outputLabels, outputTypes });
+        const message = error instanceof Error ? error.message : `${step.name} 执行失败`;
+        const outcomeUnknown = error instanceof HttpError && error.details?.outcome === "unknown";
+        const fallbackStepId = fallback && error instanceof HttpError && error.status >= 500 && !outcomeUnknown && fallback.errorCodes.includes(error.code) ? fallback.stepId : undefined;
+        Object.assign(record, finishStepTiming({ ...record, status: "failed" as const, message, ...(outcomeUnknown ? { outcomeUnknown } : {}) }));
+        if (fallbackStepId) {
+          record.fallbackStepId = fallbackStepId;
+          record.warnings = [...(record.warnings ?? []), `主步骤失败，转到回退步骤 ${fallbackStepId}`];
+          record.outputs = skippedOutputs(step);
+          values.set(step.id, record.outputs);
+          for (const output of step.outputs ?? []) types.set(`step.${step.id}.outputs.${output.key}`, output.type);
+        }
         syncSteps(itemSteps);
         await persistRuntime("running");
+        if (fallbackStepId) continue;
+        itemFailure = message;
         break;
       }
+      values.set(step.id, outputs);
+      for (const output of step.outputs ?? []) types.set(`step.${step.id}.outputs.${output.key}`, output.type);
+      Object.assign(record, finishStepTiming({ ...record, status: "completed" as const, outputs }));
+      syncSteps(itemSteps);
+      await persistRuntime("running");
+      if (reviewStep(step, record)) break;
     }
 
     const itemOutputs = executionWorkflow.outputs.map((output) => {
@@ -700,10 +712,12 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
       const step = executionWorkflow.steps[index];
       const recorded = sourceSteps.get(step.id);
       const status = recorded?.status;
-      if (!recorded || (status !== "completed" && status !== "skipped")) break;
+      const fallbackRecorded = status === "failed" && step.fallback && recorded?.fallbackStepId === step.fallback.stepId;
+      if (!recorded || (status !== "completed" && status !== "skipped" && !fallbackRecorded)) break;
       savedSteps.push(recorded as unknown as RunStepRecord);
       const recordedOutputs = asRecord(recorded.outputs) as Record<string, JsonValue> | undefined;
-      if (status === "completed" && recordedOutputs) {
+      if (fallbackRecorded || status === "skipped") values.set(step.id, skippedOutputs(step));
+      else if (recordedOutputs) {
         const hydratedOutputs = { ...recordedOutputs };
         for (const output of step.outputs ?? []) {
           const mediaKind = mediaKindFromWorkflowType(output.type);

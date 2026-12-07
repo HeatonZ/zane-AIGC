@@ -172,8 +172,6 @@ test("AI工具说明预算：说明只写调用前事实，字段语义与长文
   // 写在手册 §12/§13 与 x-credits/x-packages 契约，工具说明只保留「调用前必须知道」的那几句。
   // 1.7.7 的 3 个通知 Webhook 工具（get/update/test）合计约 1.1KB：事件白名单、聚合与投递语义
   // 在 §10.4 与 x-notification-webhook，说明只保留调用前事实，因此按实际增量放宽 1.5KB。
-  // 1.7.9 新增 relay_notification（约 0.2KB，入站转发的管理员入口）：字段语义在 relayMessage schema，
-  // 调用前事实（不能指定目标、同步回执）留在说明里，因此按实际增量再放宽 0.5KB。
   // 1.7.10 新增 get_own_package_run_inputs（约 0.4KB，服务运行原始输入）：分页/省略语义与
   // get_own_run_inputs 相同，说明只写「字段取固定快照、值可带进新提交」，其余指向既有工具，
   // 因此按实际增量放宽 0.5KB。
@@ -737,6 +735,25 @@ test("直连模型提供商机器契约：密钥明文入库但永不回显、�
   }
   // 写配置本身不接触外部世界：既不生成也不计费。
   assert.equal((api.paths["/api/v1/settings/direct-llm/providers"] as { post: { "x-ai-effect": string } }).post["x-ai-effect"], "write");
+});
+
+test("core.llm 重试机器契约：0–2 次、仅明确临时 HTTP 失败、共享超时且不隐藏计费风险", () => {
+  const api = createAiOpenApi();
+  const retry = api["x-core-llm-retry"];
+  assert.equal(retry.version, "1");
+  assert.equal(retry.capabilityId, "core.llm");
+  assert.equal(retry.config.key, "retries");
+  assert.equal(retry.config.default, 0);
+  assert.equal(retry.config.minimum, 0);
+  assert.equal(retry.config.maximum, 2);
+  assert.deepEqual(retry.retryableStatus, [408, 429, 500, 502, 503, 504]);
+  assert.match(String(retry.sideEffects), /may incur cost/);
+  const feature = AI_FOUNDATION_FEATURES.find(item => item.id === "llm-step")!;
+  assert.match(feature.description, /retries/);
+  assert.match(feature.description, /0–2/);
+  assert.doesNotMatch(feature.description, /一次请求不自动重试/);
+  assert.match(AI_OPERATOR_GUIDE, /x-core-llm-retry v1/);
+  assert.equal(api["x-llm-output-json"].modelRetry, "json parsing never invokes the model again; transport retries are governed by x-core-llm-retry");
 });
 
 test("core.llm 技能文本引用进入机器契约：能力目录、手册与功能矩阵同源", async () => {

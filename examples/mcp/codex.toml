@@ -12,3 +12,13 @@ ZANE_BASE_URL = "http://127.0.0.1:8799"
 # Use your own account token. Do not commit actual credentials.
 ZANE_API_TOKEN = "REPLACE_WITH_OWN_API_TOKEN"
 ZANE_MCP_TIMEOUT_MS = "90000"
+
+# Streamable HTTP alternative: configure one entry, not both at once.
+[mcp_servers.zane-workbench-http]
+url = "http://127.0.0.1:8799/mcp"
+bearer_token_env_var = "ZANE_API_TOKEN"
+startup_timeout_sec = 20
+tool_timeout_sec = 120
+
+[mcp_servers.zane-workbench-http.env]
+ZANE_API_TOKEN = "REPLACE_WITH_OWN_API_TOKEN"

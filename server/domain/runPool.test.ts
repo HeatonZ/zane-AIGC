@@ -47,3 +47,11 @@ test("Tela 是独立于 ComfyUI 的 GPU 步骤，但和 ComfyUI 共用运行池"
   assert.equal(classifyRunPool({ steps: [tela] }), "comfyui");
   assert.equal(classifyRunPool({ steps: [tela, comfy] }), "comfyui");
 });
+
+test("core.code 声明 video_postprocess 时按 GPU 池调度，未声明或声明错误时不改分池", () => {
+  const video = step({ capabilityId: "core.code", capabilityConfig: { videoPostprocess: { type: "video_postprocess", version: 1 } } });
+  assert.equal(isGpuStep(video), true);
+  assert.equal(classifyRunPool({ steps: [video] }), "comfyui");
+  assert.equal(isGpuStep(step({ capabilityId: "core.code", capabilityConfig: { videoPostprocess: { type: "video_postprocess", version: 2 } } })), true);
+  assert.equal(isGpuStep(step({ capabilityId: "core.code" })), false);
+});

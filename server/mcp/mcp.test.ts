@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { aiHarness } from "../testing/aiSupport.js";
 import { createThirdPartyJsonRequester } from "../execution/thirdPartyJsonRequest.js";
+import { normalizeMediaList, resolveStepInputs } from "../domain/workflowValues.js";
+import type { RunWorkflowDefinition } from "../domain/types.js";
 import { id } from "../testing/testSupport.js";
 import { aiOperations } from "../ai/operations.js";
 import { AI_MCP_EXCLUDED_OPERATION_NAMES } from "../ai/features.js";
@@ -30,6 +32,109 @@ async function connect(t: Parameters<typeof aiHarness>[0], base: string) {
   return { client, call };
 }
 
+test("真实 stdio MCP：统一生图按 MP 和参考图路由，明确拒绝才回退", async t => {
+  const fixturePath = path.resolve("examples/scenes/image-generation.json");
+  const { scene, workflow } = JSON.parse(await readFile(fixturePath, "utf8")) as { scene: { id: string; title: string }; workflow: RunWorkflowDefinition };
+  const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: "blue" } }).png().toBuffer();
+  const key = "ZANE_TEST_UNIFIED_IMAGE_KEY";
+  process.env[key] = "isolated-test-key";
+  t.after(() => { delete process.env[key]; });
+  for (const step of workflow.steps.filter(step => step.capabilityId === "core.http_request")) {
+    step.capabilityConfig = { ...step.capabilityConfig, apiKeyEnv: key, url: "https://images.example.net" + new URL(String(step.capabilityConfig?.url)).pathname };
+  }
+  const calls: string[] = [];
+  let httpStatus = 200;
+  const setup = await aiHarness(t, {
+    getLocalExportRoot: () => path.resolve("skills/.."),
+    thirdPartyRequest: createThirdPartyJsonRequester({
+      async resolve() { return [{ address: "93.184.216.34", family: 4 }]; },
+      async send({ url, body }) {
+        const edit = url.pathname.endsWith("/edits");
+        calls.push(edit ? "gpt:edit" : "gpt:generate");
+        if (edit) assert.match(body?.toString() ?? "", /name="image\[\]"/);
+        return { status: httpStatus, contentType: "application/json", body: Buffer.from(JSON.stringify({ data: [{ b64_json: image.toString("base64") }] })) };
+      },
+    }),
+    async tela(context) {
+      const inputs = resolveStepInputs(context.step, context.inputValues, context.stepValues);
+      calls.push(`local:${normalizeMediaList(inputs.references).length}:${inputs.size}`);
+      const directory = path.join(context.artifacts.directory, "outputs", "media");
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, "fixture.png"), image);
+      return { result: [{ url: `/api/v1/runs/${context.runId}/media/fixture.png` }] };
+    },
+    async llm(context) {
+      const inputs = resolveStepInputs(context.step, context.inputValues, context.stepValues);
+      calls.push(`llm:${normalizeMediaList(inputs.images).length}`);
+      return { prompt: "H3 fixture prompt" };
+    },
+  });
+  const { call } = await connect(t, setup.base);
+  const invoke = async <Result>(name: string, args: Record<string, unknown>) => {
+    const { payload } = await call(name, args);
+    assert.equal(payload.ok, true, JSON.stringify(payload.error));
+    return payload.data as Result;
+  };
+  const sceneId = scene.id;
+  const draft = await invoke<{ revision: string }>("create_scene", { scene, workflow });
+  await invoke("validate_scene_draft", { sceneId, revision: draft.revision });
+  const versionId = randomUUID();
+  await invoke("publish_scene", { sceneId, revision: draft.revision, publicationId: versionId });
+  const published = await invoke<{ inputDefaults: Record<string, unknown>; workflow: RunWorkflowDefinition }>("get_scene", { sceneId, versionId });
+  assert.equal(published.inputDefaults.mp, "1");
+  assert.equal(published.inputDefaults.provider, "auto");
+  assert.deepEqual(published.workflow.inputs.find(field => field.key === "mp")?.options, ["1", "2", "4"]);
+  assert.equal(published.workflow.steps[0]?.fallback?.stepId, "load_local_prompt_skill");
+  const invalid = await call("prepare_scene", { sceneId, versionId, inputValues: { prompt: "测试", mp: "0.5" } });
+  assert.equal(invalid.payload.ok, false);
+  const filename = path.join(setup.root, "image.png");
+  await writeFile(filename, image);
+  const asset = await invoke<{ reference: AssetReference }>("upload_asset", { createId: randomUUID(), filePath: filename, kind: "image", name: "参考" });
+  for (const [provider, mp, hasImage, upstream, expectedCalls, status] of [
+    ["auto", "1", false, 200, ["gpt:generate"], "completed"],
+    ["gpt", "1", true, 200, ["gpt:edit"], "completed"],
+    ["auto", "1", true, 429, ["gpt:edit", "llm:1", "local:1:1024x1024"], "completed"],
+    ["auto", "1", false, 503, ["gpt:generate", "llm:0", "local:0:1024x1024"], "completed"],
+    ["gpt", "1", false, 429, ["gpt:generate"], "failed"],
+    ["auto", "1", false, 524, ["gpt:generate"], "failed"],
+    ["local", "1", true, 200, ["llm:1", "local:1:1024x1024"], "completed"],
+    ["gpt", "2", false, 200, ["llm:0", "local:0:1440x1440"], "completed"],
+    ["auto", "4", true, 200, ["llm:1", "local:1:2048x2048"], "completed"],
+  ] as const) {
+    calls.length = 0;
+    httpStatus = upstream;
+    const runId = randomUUID();
+    const inputValues = { provider, mp, prompt: "测试提示词", ...(hasImage ? { images: [asset.reference] } : {}) };
+    await invoke("prepare_scene", { sceneId, versionId, inputValues });
+    assert.deepEqual(calls, []);
+    await invoke("submit_scene", { sceneId, versionId, runId, inputValues });
+    const done = await invoke<{ status: string }>("wait_run", { runId, timeoutSeconds: 6 });
+    assert.equal(done.status, status, JSON.stringify(done));
+    assert.deepEqual(calls, expectedCalls);
+    const duplicate = await call("submit_scene", { sceneId, versionId, runId, inputValues });
+    assert.equal(duplicate.payload.error?.code, "RUN_ALREADY_EXISTS");
+    if (status === "completed") {
+      const output = await invoke<{ outputs: Array<{ value: unknown[] }> }>("get_run_outputs", { runId });
+      assert.equal(output.outputs[0]?.value.length, 1);
+    }
+    if (upstream === 429 && provider === "auto") {
+      const step = await invoke<{ status: string; fallbackStepId: string }>("get_step_result", { runId, stepId: "gpt_edit" });
+      assert.equal(step.status, "failed");
+      assert.equal(step.fallbackStepId, "load_local_prompt_skill");
+      const revised = randomUUID();
+      await invoke("rerun", { sourceRunId: runId, runId: revised, changes: { rerunSteps: [{ stepId: "result" }] } });
+      const redone = await invoke<{ status: string }>("wait_run", { runId: revised, timeoutSeconds: 6 });
+      assert.equal(redone.status, "completed", JSON.stringify(redone));
+      assert.deepEqual(calls, expectedCalls);
+    }
+    if (upstream === 524) {
+      const step = await invoke<{ outcomeUnknown: boolean; fallbackStepId?: string }>("get_step_result", { runId, stepId: "gpt_generate" });
+      assert.equal(step.outcomeUnknown, true);
+      assert.equal(step.fallbackStepId, undefined);
+    }
+  }
+});
+
 test("真实stdio MCP：工具schema/资源/提示词发现，发布场景→预检→审核→完成→局部重做", async t => {
   const calls: string[] = [];
   const h = await aiHarness(t, { review: true, executor: { kind: "fake", async execute({ step }) { calls.push(step.id); return { value: "MCP " + step.id }; } } });
@@ -49,8 +154,6 @@ test("真实stdio MCP：工具schema/资源/提示词发现，发布场景→预
   // 按同一口径只放宽这两个工具的实际体积，单条说明 1000 字节上限不变。
   // 1.7.7 新增 get/update/test_notification_webhook 三个工具（约 3.3KB schema+说明）：事件白名单、
   // 聚合与投递语义写在手册 §10.4 与 x-notification-webhook，这里按实际增量放宽；单条说明上限不变。
-  // 1.7.9 新增 relay_notification（约 0.6KB schema+说明，入站转发的管理员入口）：字段语义在
-  // relayMessage schema、行为在 §10.4 子节，按同一口径只放宽该工具的实际体积。
   // 1.7.11 服务页面：presentation 仍是自由 JSON 对象（schema 体积不变），增量来自
   // create/update/publish_package 三条说明各补一句「服务页面」指针（合计约 0.5KB）；
   // 区块字段、长度与校验口径都写在手册 §13，说明里不再复制。按实际增量放宽 1KB。

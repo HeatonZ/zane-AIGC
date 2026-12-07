@@ -46,7 +46,7 @@ export const runInputQuery = z.object({
   inputKey: id.optional(), cursor: z.string().min(1).max(4096).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   valueOffset: z.coerce.number().int().nonnegative().default(0),
-  valueLimit: z.coerce.number().int().min(1).max(8192).default(2000),
+  valueLimit: z.coerce.number().int().min(1).max(8192).default(8192),
   includeValues: z.boolean().default(true),
   maxValueBytes: z.coerce.number().int().min(1024).max(262144).default(32768),
 }).strict();

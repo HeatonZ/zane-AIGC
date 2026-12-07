@@ -94,6 +94,7 @@ function validateReferences(flow: RunWorkflowDefinition) {
     check(step.execution?.sourceRef, index, "steps/" + step.id + "/execution/sourceRef");
     check(step.execution?.carry?.initialSourceRef, index, "steps/" + step.id + "/execution/carry/initialSourceRef");
     step.control?.rules.forEach(rule => { check(rule.leftRef, index, "steps/" + step.id + "/rules/" + rule.id); if (rule.valueSource === "reference") check(rule.rightRef, index, "steps/" + step.id + "/rules/" + rule.id); });
+    step.fallback?.condition?.rules.forEach(rule => { check(rule.leftRef, index, "steps/" + step.id + "/fallback/condition/" + rule.id); if (rule.valueSource === "reference") check(rule.rightRef, index, "steps/" + step.id + "/fallback/condition/" + rule.id); });
     if (step.runCondition) { const condition = steps.get(step.runCondition.conditionStepId); if (!condition || condition.index >= index) throw new HttpError(400, "条件步骤不存在或位于后续", "INVALID_WORKFLOW_REFERENCE", { path: "steps/" + step.id + "/runCondition" }); }
   });
   check(flow.execution?.sourceRef, 0, "execution/sourceRef");

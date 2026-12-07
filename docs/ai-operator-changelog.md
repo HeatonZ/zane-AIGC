@@ -2,6 +2,12 @@
 
 各版本的功能与行为变更记录，已从操作手册正文拆出：手册只保留当前仍生效的操作契约，历史小节按需读取。这是滚动窗口——新条目在最前面，超出体积预算时最早的整条记录被移除，需要更早的沿革请查 git 历史。
 
+## Tela 常驻 serve（当前契约，1.7.28）
+Tela 设置新增 serveEnabled（默认 false）与 serveIdleFreeSeconds（默认 180，0 表示只由其他 GPU 步骤开始前显式释放）。开启后工作台懒启动一个只监听 127.0.0.1 的常驻 tela serve，ref2va、fl2va、image 三个角色共用；启动参数使用当前角色的已配置模型与模型根目录内的 LoRA 绝对路径，不依赖 Tela 默认 preset；切换角色先 /free。ComfyUI、Qwen TTS 和视频后处理开始前也会 /free。空闲计时器只在没有排队或运行任务时才释放显存，避免视频切 image 走远程 GPT 时中途释放 Tela；远程提示词/GPT 生图与本地 Tela 生图本身都不触发让渡。取消或超时会终止 serve，下一次 Tela 运行再冷启动；发送后失败保持未知结果语义，不自动重放。关闭开关后新运行回到 one-shot；进行中的 serve 渲染会完成后再停止进程，已发送结果仍按未知结果规则处理。
+
+## 运行事件通知收敛（当前契约，1.7.25）
+运行事件通知移除外部入站转发 POST /api/v1/hooks/relay、管理员自定义 relay 接口、relay 凭证配置与 relay_notification 工具。UI、HTTP 和 MCP 只保留运行事件聚合配置、平台适配、固定测试消息与投递统计。旧 SQLite 配置中的 relay 字段可被兼容读取，但不再出现在读模型；下次保存会清理这些字段。机器契约升级为 x-notification-webhook v2。
+
 ## Hermes 集成移除（当前契约，1.7.24）
 当前产品已移除 core.hermes、kind=hermes、Hermes Profile/catalog/feedback/audit/settings API 与 MCP 工具；旧 Hermes 发布快照不迁移、不再执行，历史运行与历史记录不改写。core.llm 始终通过直连模型提供商注册表执行，能力配置不再有 direct 开关，只使用 providerId/model；旧 direct 字段只忽略，不关闭直连，也没有网关回退路径。机器契约为 x-direct-llm v3。
 通用 review redo 不接受模型反馈；系统问题使用 submit_system_feedback。feedbackHistory 只作为历史运行记录读取，不由当前操作写入。
@@ -247,12 +253,6 @@ ZANE_PUBLIC_USER_PORT留空不开启；开启第二监听入口时默认要求�
 该开关只改变监听绑定，不放宽路径/方法白名单、角色校验或初始化限制：非回环管理入口仍服务完整管理面，并仍接受管理员会话与ZANE_ADMIN_TOKEN，因此必须用防火墙限制到预期网段。首个管理员初始化始终只在回环完成（LOCAL_SETUP_REQUIRED），与是否开启该开关无关；不要为了局域网初始化而放宽这一条。
 先get_workbench读取security.contractVersion/entryMode/loginRateLimit。默认900秒窗口同账号8次、可信请求IP30次（包括成功登录），最多4次并行密码校验；公私入口计数隔离，账户名忽略大小写，客户端X-Forwarded-For不可直接绕过。计数是有界进程内运维状态，重启会清空；同机代理默认多个用户共享来源桶，需根据实际流量调整。429 LOGIN_RATE_LIMITED带Retry-After及details.retryAfterSeconds，UI/MCP不自动重放。
 公开入口/生产环境错误保留稳定code、requestId及可操作revision/冲突字段，隐藏未知异常/本机路径/连接凭证；写入5xx或失去回执仍先按原ID对账。用户专用OpenAPI/guide只展示该入口允许的路径。HTTPS可信代理与Origin/Secure Cookie的既有配置问题、任务额度、上传强化和Agent隔离本轮暂未修改；入口限制不等于完整公网安全认证。
-
-## 系统任务并发（1.5.15）
-管理员在集成连接 → 系统任务并发设置；HTTP GET/PATCH /api/v1/settings/task-concurrency 与 MCP get_task_concurrency/update_task_concurrency 共用SQLite权威服务。固定ID task-concurrency，全系统一份，不按用户/项目创建配置。
-先读取当前revision（首次0），再用revision+maxActiveRuns保存，整数1–32。首次默认ZANE_MAX_ACTIVE_RUNS（省略为2），保存值优先且跨重启持久化；读操作不初始化或生成。
-保存立即调整队列：调高可能开始已有排队任务，调低不取消正在执行的任务，active可能暂时超过上限，直到低于新上限才放行。不创建任务、不审批、不发布、不重新生成；for_each步骤maxConcurrency与ComfyUI资源限流独立。
-参数错误返回400 INVALID_TASK_CONCURRENCY_REQUEST，旧revision返回409 RESOURCE_REVISION_CONFLICT；未认证401，非管理员403 ADMIN_REQUIRED。409或保存响应丢失先get_task_concurrency按同一固定ID对账，核对revision和值后由操作者决定，不自动重放旧请求。没有分页或大值。普通用户与未认证调用不可读写此管理员配置。
 
 ## 版本历史滚动窗口
 最早的升级流程细节已转入 docs/production-updates.md，仍保留该手册为运维参考。

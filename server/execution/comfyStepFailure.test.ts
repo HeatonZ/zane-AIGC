@@ -236,6 +236,21 @@ test("ComfyUI失败报错保真：超时文案带 prompt_id", async (t) => {
   assert.ok(message.includes(`；prompt_id=${promptId}`), message);
 });
 
+test("ComfyUI 历史读取失败保留传输错误类型及原因", async (t) => {
+  const stub = await comfyFetchStub(t);
+  const { directory, context } = await failureContext(t);
+  const originalFetch = globalThis.fetch;
+  const transportError = new TypeError("upstream disk timeout\ntransport disconnected", { cause: new Error("socket closed") });
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith(`${stub.baseUrl}/history/`)) return Promise.reject(transportError);
+    return originalFetch(input, init);
+  });
+
+  await assert.rejects(runFailure(stub.baseUrl, context), error => error === transportError);
+  await assert.rejects(readFile(path.join(directory, `comfy-failure-${stub.promptId}.json`)), { code: "ENOENT" });
+});
+
 test("ComfyUI提交期400：node_errors 对象数组逐条展开，结构异常退回 JSON", async (t) => {
   const stub = await comfyFetchStub(t, {
     promptStatus: 400,

@@ -269,6 +269,7 @@ async function sendThirdPartyAttempt(context: StepExecutionContext, transport: T
   const config = context.step.capabilityConfig ?? {};
   const timeoutSignal = AbortSignal.timeout(Number(config.timeoutSeconds ?? 120) * 1000);
   const signal = AbortSignal.any([context.signal, timeoutSignal]);
+  let sent = false;
   try {
     if (context.signal.aborted) throw context.signal.reason ?? new Error("已取消");
     let abortListener: (() => void) | undefined;
@@ -308,20 +309,27 @@ async function sendThirdPartyAttempt(context: StepExecutionContext, transport: T
     }
     signal.throwIfAborted();
     const maxResponseBytes = mediaConfig.responseImages ? THIRD_PARTY_MEDIA_LIMITS.responseBytes : MAX_RESPONSE_BYTES;
+    sent = true;
     const response = await transport.send({ url, method, headers, ...(body ? { body } : {}), addresses: resolved, signal, maxResponseBytes });
     if (context.signal.aborted) throw context.signal.reason ?? new Error("已取消");
-    if (timeoutSignal.aborted) throw new HttpError(504, "第三方请求超时", "THIRD_PARTY_REQUEST_TIMEOUT");
+    timeoutSignal.throwIfAborted();
     if (response.status < 200 || response.status >= 300) {
       const excerpt = thirdPartyErrorExcerpt(response);
-      throw new HttpError(502, "第三方接口返回HTTP " + response.status, "THIRD_PARTY_HTTP_ERROR", { status: response.status, ...(excerpt ? { responseExcerpt: excerpt } : {}) });
+      const unknown = response.status < 400 || response.status === 408 || response.status === 499 || response.status === 504 || response.status >= 520;
+      throw new HttpError(502, "第三方接口返回HTTP " + response.status, "THIRD_PARTY_HTTP_ERROR", { status: response.status, ...(unknown ? { outcome: "unknown" } : {}), ...(excerpt ? { responseExcerpt: excerpt } : {}) });
     }
     return { ...await thirdPartyResponseImages(context, parseResponse(response, maxResponseBytes), signal), status: response.status };
   } catch (error) {
     if (context.signal.aborted) throw context.signal.reason ?? error;
-    if (timeoutSignal.aborted) throw new HttpError(504, "第三方请求超时", "THIRD_PARTY_REQUEST_TIMEOUT");
-    if (error instanceof HttpError) throw error;
+    if (timeoutSignal.aborted) throw new HttpError(504, "第三方请求超时", "THIRD_PARTY_REQUEST_TIMEOUT", sent ? { outcome: "unknown" } : undefined);
+    if (error instanceof HttpError) {
+      if (sent && ["INVALID_THIRD_PARTY_JSON", "INVALID_THIRD_PARTY_IMAGE", "THIRD_PARTY_RESPONSE_TOO_LARGE"].includes(error.code)) {
+        throw new HttpError(error.status, error.message, error.code, { ...error.details, outcome: "unknown" });
+      }
+      throw error;
+    }
     // Avoid persisting transport errors that may contain a URL or request details.
-    throw new HttpError(502, "第三方HTTPS请求失败", "THIRD_PARTY_REQUEST_FAILED");
+    throw new HttpError(502, "第三方HTTPS请求失败", "THIRD_PARTY_REQUEST_FAILED", sent ? { outcome: "unknown" } : undefined);
   }
 }
 

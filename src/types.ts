@@ -236,6 +236,7 @@ export interface WorkflowStepDefinition {
   review?: { enabled: boolean; instruction?: string };
 /** Runs only when the rules hold; a skipped step contributes null outputs downstream. */
   startCondition?: WorkflowStartCondition;
+  fallback?: import("../server/domain/stepFallback.js").StepFallback;
   runCondition?: WorkflowRunCondition;
 }
 
@@ -316,6 +317,8 @@ export interface WorkflowDefinition {
 
 export interface WorkflowRunStepResult {
   warnings?: string[];
+  fallbackStepId?: string;
+  outcomeUnknown?: boolean;
   review?: { status: "pending" | "approved"; id: string; decidedAt?: string };
   reusedFromRunId?: string;
   replaced?: boolean;
@@ -683,13 +686,6 @@ export interface NotificationWebhookSettings {
   webhookFormat: "discord" | "slack" | "feishu" | "generic";
   events: string[];
   supportedEvents: string[];
-  relay: {
-    enabled: boolean;
-    configured: boolean;
-    tokenMasked: string;
-    endpoint: string;
-    maxChars: number;
-  };
   formats: Array<{ id: "discord" | "slack" | "feishu" | "generic"; label: string; maxChars: number }>;
   aggregateSeconds: number;
   scope: "system";
@@ -700,11 +696,8 @@ export interface NotificationWebhookSettings {
     deliveredEvents: number;
     failedMessages: number;
     droppedEvents: number;
-    relayedMessages: number;
-    relayedFailed: number;
     lastAttemptAt?: string;
     lastSuccessAt?: string;
-    lastRelayAt?: string;
     lastError?: string;
   };
   storageNotice: string;
@@ -721,16 +714,4 @@ export interface NotificationWebhookTestResult {
   attemptedAt: string;
   error?: string;
   nextAction: "update_with_revision" | "get_notification_webhook";
-}
-
-export interface NotificationRelayReceipt {
-  format: "zane-studio.notification-relay/v1";
-  relayed: boolean;
-  status: number;
-  target: string;
-  webhookFormat: "discord" | "slack" | "feishu" | "generic";
-  chars: number;
-  truncated: boolean;
-  attemptedAt: string;
-  error?: string;
 }

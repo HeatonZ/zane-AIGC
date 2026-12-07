@@ -21,6 +21,7 @@
     "check": "node scripts/check.mjs",
     "check:fast": "node scripts/check.mjs --fast",
     "test:smokes": "node scripts/run-smokes.mjs",
+    "test:python": "node scripts/run-python-tests.mjs",
     "test:smoke": "node scripts/smoke-server.mjs",
     "scene:install:commerce": "node --import tsx scripts/install-commerce-pack.mjs",
     "test:commerce:smoke": "node scripts/smoke-commerce-pack.mjs",

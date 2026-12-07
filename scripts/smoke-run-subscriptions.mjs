@@ -7,7 +7,7 @@
  *   - receiver A verifies the run-subscription webhook HMAC and only accepts valid signatures;
  *   - receiver B intentionally expects a different secret, so the service's
  *     valid signature is rejected with 401 and the outbox must retry, not accept;
- *   - a notification receiver records generic webhook/relay payloads.
+ *   - a notification receiver records generic webhook payloads.
  *
  * It also performs a real workbench process restart with a pending outbox and a
  * previously accepted outbox, proving the accepted event is not replayed.
@@ -45,11 +45,10 @@ await mkdir(project);
 const secrets = new Set();
 const adminToken = randomBytes(24).toString("base64url");
 const password = "isolated-subscription-" + randomBytes(6).toString("hex");
-const relayToken = randomBytes(24).toString("base64url");
 const routeSecretA = randomBytes(32).toString("base64url");
 const routeSecretB = randomBytes(32).toString("base64url");
 const receiverBExpectedSecret = randomBytes(32).toString("base64url");
-for (const secret of [adminToken, password, relayToken, routeSecretA, routeSecretB, receiverBExpectedSecret]) secrets.add(secret);
+for (const secret of [adminToken, password, routeSecretA, routeSecretB, receiverBExpectedSecret]) secrets.add(secret);
 const suffix = randomBytes(4).toString("hex");
 const userA = { id: randomUUID(), username: "subsmoke-a-" + suffix, displayName: "Subscription A", password, token: undefined };
 const userB = { id: randomUUID(), username: "subsmoke-b-" + suffix, displayName: "Subscription B", password, token: undefined };
@@ -117,6 +116,8 @@ function workbenchEnvironment(port) {
     NODE_ENV: "production",
     API_HOST: "127.0.0.1",
     API_PORT: String(port),
+    ZANE_PUBLIC_USER_HOST: "127.0.0.1",
+    ZANE_PUBLIC_USER_PORT: "0",
     APP_DATA_DIR: dataDirectory,
     ZANE_PROJECT_DIR: project,
     COMFYUI_BASE_URL: "http://127.0.0.1:1",
@@ -215,10 +216,7 @@ async function request(baseUrl, route, token, options = {}) {
   const headers = new Headers(options.headers ?? {});
   if (token) headers.set("Authorization", "Bearer " + token);
   let body;
-  if (options.rawBody !== undefined) {
-    body = options.rawBody;
-    headers.set("Content-Type", options.contentType ?? "text/plain");
-  } else if (options.body !== undefined) {
+  if (options.body !== undefined) {
     body = JSON.stringify(options.body);
     headers.set("Content-Type", "application/json");
   }
@@ -733,9 +731,16 @@ try {
   assert.notEqual(workbench.pid, oldPid, "restart must use a new OS process");
   note("workbench process restarted (" + oldBase + " -> " + base + "); pending outbox delivered once; accepted outbox count stayed 1");
 
-  phase("8. notification webhook + relay regression over real HTTP");
+  phase("8. notification webhook regression over real HTTP");
+  const listed = await admin.listTools();
+  assert.ok(!listed.tools.some(tool => tool.name === "relay_notification"));
+  for (const route of ["/api/v1/hooks/relay", "/api/v1/settings/notification-webhook/relay"]) {
+    const retired = await request(base, route, adminToken, { body: { text: "retired" } });
+    assert.equal(retired.status, 404, route);
+  }
   const initialWebhook = await mcpCall(admin, "get_notification_webhook");
   assert.equal(initialWebhook.revision, 0);
+  assert.ok(!Object.hasOwn(initialWebhook, "relay"));
   const updatedWebhook = await mcpCall(admin, "update_notification_webhook", {
     revision: initialWebhook.revision,
     url: receiverNotify.url,
@@ -743,35 +748,23 @@ try {
     events: ["run.completed"],
     aggregateSeconds: 5,
     enabled: true,
-    relayEnabled: true,
-    relayToken,
   });
   assert.equal(updatedWebhook.enabled, true);
   assert.equal(updatedWebhook.hasUrl, true);
+  assert.equal(updatedWebhook.webhookFormat, "generic");
+  assert.equal(updatedWebhook.aggregateSeconds, 5);
+  assert.deepEqual(updatedWebhook.events, ["run.completed"]);
   assert.ok(!JSON.stringify(updatedWebhook).includes(receiverNotify.url), "read model must mask the webhook URL");
-  assert.ok(!JSON.stringify(updatedWebhook).includes(relayToken), "read model must mask the relay token");
   const tested = await mcpCall(admin, "test_notification_webhook", {});
   assert.equal(tested.sent, true);
   assert.equal(tested.status, 200);
   const testPayload = await waitFor("notification test payload", () => receiverNotify.events.find(event => Array.isArray(event.body?.events) && event.body.events.some(item => item.type === "notification.test")));
   assert.match(testPayload.body.text, /工作台通知测试/);
-  const adminRelay = await mcpCall(admin, "relay_notification", { text: "管理员转发回归", title: "验收" });
-  assert.equal(adminRelay.relayed, true);
-  assert.equal(adminRelay.status, 200);
-  await waitFor("admin relay payload", () => receiverNotify.events.find(event => Array.isArray(event.body?.events) && event.body.events.some(item => item.type === "relay.message") && String(event.body.text).includes("管理员转发回归")));
-  const inboundRelay = await request(base, "/api/v1/hooks/relay", relayToken, { method: "POST", rawBody: "入站转发回归\n第二行", contentType: "text/plain" });
-  assert.equal(inboundRelay.status, 200, redact(JSON.stringify(inboundRelay.data)));
-  assert.equal(inboundRelay.data.relayed, true);
-  assert.equal(inboundRelay.data.status, 200);
-  await waitFor("inbound relay payload", () => receiverNotify.events.find(event => Array.isArray(event.body?.events) && event.body.events.some(item => item.type === "relay.message") && String(event.body.text).includes("入站转发回归")));
-  const badRelay = await request(base, "/api/v1/hooks/relay", "wrong-relay-token", { method: "POST", body: { text: "x" } });
-  assert.equal(badRelay.status, 401);
-  assert.equal(badRelay.data.code, "RELAY_TOKEN_INVALID");
   const notifyRun = await submitRun(mcpA, sceneFast.id, publishedFast, "notification-run-completed");
   await waitRun(mcpA, notifyRun, ["completed"]);
   const runPayload = await waitFor("run.completed notification payload", () => receiverNotify.events.find(event => Array.isArray(event.body?.events) && event.body.events.some(item => item.type === "run.completed" && item.runId === notifyRun)), 20_000, 100);
   assert.ok(runPayload.body.events.some(item => item.type === "run.completed" && item.runId === notifyRun));
-  note("notification test, admin relay, inbound relay token, bad-token 401 and real run.completed webhook all passed");
+  note("notification test and real run.completed webhook passed");
 
   const summary = {
     status: defects.length ? "failed" : "passed",

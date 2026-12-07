@@ -64,7 +64,7 @@ PATCH /api/v1/settings/notification-webhook
 
 副作用：write
 
-用当前 revision 更新运行事件聚合通知：url 三态（省略=保持、空串=清除、非空=替换）、webhookFormat（discord|slack|feishu|generic）、events（白名单，完整替换）、aggregateSeconds（5–300）、enabled，以及入站转发的 relayEnabled/relayToken（同样三态）。启用要求已有地址且至少 1 个事件；清空地址同时关闭转发。地址明文存本机 SQLite，读接口只回掩码。仅改配置，不发送、不执行；409 或回执丢失先 get_notification_webhook 对账。
+用当前 revision 更新运行事件聚合通知。url 三态为省略保持、空串清除、非空替换。webhookFormat 支持 discord、slack、feishu、generic。events 按白名单完整替换。aggregateSeconds 为 5–300 秒。enabled 启用时要求有地址且至少 1 个事件，清除地址同时关闭通知。仅改配置。409 或回执丢失先 get_notification_webhook 对账。
 
 ## test_notification_webhook
 
@@ -72,15 +72,7 @@ POST /api/v1/settings/notification-webhook/test
 
 副作用：write
 
-按已保存适配器向该地址真实发送一条固定测试消息。唯一立即出网的配置操作：一次请求、不重试（429/5xx 最多再试一次），失败返回 sent:false 与脱敏摘要而非抛错。不改配置、不调用模型、不计费。
-
-## relay_notification
-
-POST /api/v1/settings/notification-webhook/relay
-
-副作用：write
-
-管理员把一段内容转发到已配置的目标 Webhook（与外部系统的入站转发共用投递与适配器，但用管理员身份而非 relay token）。接受任意形状：纯文本、任意 JSON、表单、Slack/Discord/飞书原生载荷都归一成文本，只有空内容才 400。目标与平台只来自服务端配置，请求体不能指定目标；正文按平台上限截断。同步返回 relayed/status/target/chars/truncated；目标拒绝返回 relayed:false 而非抛错。
+按已保存地址和平台发送固定测试消息。服务端仅在网络失败、超时、429 或 5xx 时重试一次。投递失败返回 sent:false 和脱敏摘要。回执丢失时可能已送达，先核对目标端。不改配置、不调用模型、不计费。
 
 ## get_run_media_export
 
@@ -120,7 +112,7 @@ PATCH /api/v1/settings/tela
 
 副作用：write
 
-按当前 revision 保存 Tela 配置；409/回执丢失先读 get_tela_settings 对账。
+按当前 revision 完整保存 Tela 配置及可选角色 LoRA（loras 目录内相对文件名及 strength）；409/回执丢失先读 get_tela_settings 对账。
 
 ## check_tela
 
@@ -129,6 +121,54 @@ POST /api/v1/settings/tela/check
 副作用：execute
 
 运行 Tela 版本与 doctor 检查，不执行 render。
+
+## get_qwen_tts_settings
+
+GET /api/v1/settings/qwen-tts
+
+副作用：read
+
+读取管理员 Qwen3-TTS 本机 runner 配置与 revision，不启动 Python 或模型。
+
+## update_qwen_tts_settings
+
+PATCH /api/v1/settings/qwen-tts
+
+副作用：write
+
+按当前 revision 完整保存 Qwen3-TTS 的 Python、runner、模型目录、设备和超时配置；409或回执丢失先读取 get_qwen_tts_settings 对账。
+
+## check_qwen_tts
+
+POST /api/v1/settings/qwen-tts/check
+
+副作用：execute
+
+检查 Qwen3-TTS Python、runner 和模型路径是否存在，不启动 runner、不生成音频。
+
+## get_video_postproc_settings
+
+GET /api/v1/settings/video-postproc
+
+副作用：read
+
+读取管理员视频后处理 runner 配置与 revision；不启动 Python、不加载模型。
+
+## update_video_postproc_settings
+
+PATCH /api/v1/settings/video-postproc
+
+副作用：write
+
+按当前 revision 完整保存视频后处理 Python、runner、SeedVR2 CLI、RIFE、模型目录、batch size 与超时配置；409 或回执丢失先读取 get_video_postproc_settings 对账。
+
+## check_video_postproc_readiness
+
+POST /api/v1/settings/video-postproc/check
+
+副作用：read
+
+只读检查 Python、runner、SeedVR2 CLI/包装、RIFE、ffprobe 与 SeedVR2 3B FP8 DiT/FP16 VAE 的文件长度与 SHA-256；不启动推理。
 
 ## list_tela_models
 
@@ -912,7 +952,7 @@ POST /api/v1/scenes
 
 副作用：write
 
-创建单场景草稿及流程，可附带它引用的新预设；空工作区原子初始化。scene.id 先保存，响应丢失读同一 ID、不换 ID 重建。不会发布或生成。步骤支持 startCondition 开始条件（不满足即跳过、输出按 null 参与下游）与 for_each 执行配置。字段细节见手册 §10、§5.1。
+创建单场景草稿及流程，可附带引用的新预设；空工作区原子初始化。先保存 scene.id，响应丢失读同一 ID。步骤支持 startCondition、fallback 与 for_each，详见手册 §10。创建不发布、不执行。
 
 ## get_scene_draft
 
@@ -944,7 +984,7 @@ PATCH /api/v1/scenes/{sceneId}/draft
 
 副作用：write
 
-用当前内容 revision 完整替换提供的 scene/workflow 部分（省略部分保持不变，不是深层 patch）；可创建引用的新预设，不暗中覆盖共享预设。数字输入可配 minimum/maximum，required=false 允许留空；步骤可配 startCondition 与 for_each 执行配置，见手册 §5.1。不会发布或执行；冲突返回 currentRevision 后重读。能力级事实（含 ordinalField）以 list_capabilities 的 usage 与 description 为唯一来源。
+以当前 revision 完整替换提供的 scene/workflow 部分，省略部分保留。可添加引用的新预设。数字输入支持范围，步骤支持 startCondition、fallback、for_each，见手册 §10。配置不发布、不执行。冲突时按 currentRevision 重读。能力细节（含 ordinalField）见 list_capabilities。
 
 ## validate_scene_draft
 
@@ -1024,7 +1064,7 @@ POST /api/v1/scenes/{sceneId}/runs
 
 副作用：execute
 
-执行已确认的发布版场景，可能调用付费大模型/ComfyUI，运行失败不自动重试。开始条件不满足的步骤直接跳过（不调用模型或外部服务、不计费），输出为 null、下游按 null 继续。必须提供固定 versionId 与预先保存的 runId；响应丢失只查同一 runId，不换 ID 再提交。素材固定版本由后端解析并归档（core.llm 转 inline 图片，ComfyUI 上传同一来源）；audio_list 上传契约见 x-asset-media-execution.audioConsumers；UI 格式工作流按 x-comfy-ui-routing 解析 Reroute 链与扇出（循环/缺失/多来源/非零出口 400 INVALID_COMFY_REROUTE）；运行绑定后按 x-comfy-static-switch 只断开已证明静态布尔值的 ComfySwitchNode 未选中输入；大模型返回按 x-llm-output-json 严格解析。细节见手册 §3、§7。
+执行已确认发布版，可能调用付费大模型/ComfyUI；core.llm 仅按 x-core-llm-retry 显式重试。其他步骤失败不自动重试。开始条件不满足直接跳过；输出为 null、下游按 null 继续。必须提供固定 versionId 与预先保存的 runId；响应丢失只查同一 runId。素材固定版本由后端解析归档（见 x-asset-media-execution.audioConsumers）；UI 工作流按 x-comfy-ui-routing 与 x-comfy-static-switch 处理；大模型按 x-llm-output-json 解析。细节见手册 §3、§7。
 
 ## list_runs
 

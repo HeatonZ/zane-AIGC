@@ -3,6 +3,7 @@ import { HttpError } from "../errors.js";
 import { iterationCarrySchema } from "./iterationCarry.js";
 import { MAX_ITEM_RETRIES, MAX_ITEM_RETRY_DELAY_SECONDS } from "./iterationRetry.js";
 import { CONDITION_OPERATORS, conditionReferenceRoots } from "./startCondition.js";
+import { stepFallbackSchema } from "./stepFallback.js";
 import { asRecord, isMediaWorkflowType, splitWorkflowReference, parseWorkflowJsonPath } from "./workflowValues.js";
 
 /** Validate nested execution contracts before normalization or side effects. */
@@ -137,6 +138,16 @@ export function validateWorkflowShape(value: Record<string, unknown>) {
     }
     fields(list(step.outputs, "步骤输出", true), "步骤输出");
     execution(step.execution, step);
+    if (step.fallback !== undefined) {
+      const fallback = stepFallbackSchema.safeParse(step.fallback);
+      if (!fallback.success || asRecord(step.execution)?.mode === "for_each" || asRecord(value.execution)?.mode === "for_each") invalid("单次步骤回退配置");
+      for (const rule of fallback.data?.condition?.rules ?? []) {
+        for (const ref of [rule.leftRef, ...(rule.valueSource === "reference" ? [rule.rightRef] : [])]) {
+          const parsed = ref && splitWorkflowReference(ref);
+          if (!parsed || parsed.root.startsWith("iteration.")) invalid("步骤回退条件引用");
+        }
+      }
+    }
     const checkIteration = (ref: unknown) => {
       if (typeof ref === "string" && /^iteration\.(previous|hasPrevious|index)(?:$|[.[])/.test(ref) && !asRecord(step.execution)?.carry) invalid("状态引用需要启用步骤状态传递");
     };
@@ -201,8 +212,16 @@ export function validateWorkflowShape(value: Record<string, unknown>) {
 export function validateStartConditionReferences(flow: import("./types.js").RunWorkflowDefinition) {
   const inputs = new Set(flow.inputs.map((field) => field.key));
   const available = new Set<string>();
-  for (const step of flow.steps) {
-    for (const root of conditionReferenceRoots(step.startCondition)) {
+  const positions = new Map(flow.steps.map((step, index) => [step.id, index]));
+  for (const [index, step] of flow.steps.entries()) {
+    if (step.fallback) {
+      const targetIndex = positions.get(step.fallback.stepId);
+      const target = targetIndex === undefined ? undefined : flow.steps[targetIndex];
+      if (!target || targetIndex! <= index || target.execution?.mode === "for_each" || target.runCondition) {
+        throw new HttpError(400, "回退目标必须是后续单次步骤，且不能使用旧版运行条件", "INVALID_WORKFLOW_REFERENCE", { stepId: step.id, fallbackStepId: step.fallback.stepId });
+      }
+    }
+    for (const root of [...conditionReferenceRoots(step.startCondition), ...conditionReferenceRoots(step.fallback?.condition)]) {
       const known = root.startsWith("input.") ? inputs.has(root.slice(6)) : root.startsWith("iteration.") || available.has(root);
       if (!known) throw new HttpError(400, "开始条件引用不存在、未声明或引用后续步骤：" + root, "INVALID_WORKFLOW_REFERENCE", { stepId: step.id, reference: root });
     }
