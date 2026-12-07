@@ -214,8 +214,7 @@ whereas the earlier stalled v0.4.2 attempt began with ComfyUI occupying about
 
 The workbench originally published two video scenes: `AI视频生成` (`abca9735`) with Tela FL2VA and
 `AI参考生视频` (`b4640e28`) with Tela Ref2VA for requests containing reference
-images. The two scenes have since been merged into one published `AI视频生成`
-scene that routes text/first/last frames to FL2VA and ordered reference media
+images. The two scenes are merged into one `AI视频生成` scene contract that routes text/first/last frames to FL2VA and ordered reference media
 to Ref2VA through `core.code` start conditions; historical version IDs and run
 IDs remain unchanged. When users provide voice references, the existing ComfyUI branch
 handles `<Audio N>` conditioning. Both Tela roles use the shared hybrid INT8
