@@ -2,12 +2,13 @@ import { TaskConcurrencyService } from "./services/taskConcurrencyService.js";
 import { createTaskConcurrencyRouter } from "./api/taskConcurrencyRoutes.js";
 import { NotificationWebhookService } from "./services/notificationWebhookService.js";
 import { RunSubscriptionService } from "./services/runSubscriptionService.js";
-import { createNotificationRelayRouter, createNotificationWebhookRouter } from "./api/notificationWebhookRoutes.js";
+import { createNotificationWebhookRouter } from "./api/notificationWebhookRoutes.js";
 import { LocalExportService } from "./services/localExportSettings.js";
 import { DirectLlmService } from "./services/directLlmService.js";
 import { createDirectLlmRouter } from "./api/directLlmRoutes.js";
 import { McpConnectionService } from "./services/mcpConnectionService.js";
 import { createMcpRouter } from "./api/mcpRoutes.js";
+import { createMcpHttpRouter } from "./mcp/http.js";
 import { createLocalExportRouter } from "./api/localExportRoutes.js";
 import { createLocalMediaRouter } from "./api/localMediaRoutes.js";
 import { createRunMediaExportRouter } from "./api/runMediaExportRoutes.js";
@@ -52,7 +53,7 @@ import { loadCapabilityPackages } from "./capabilities/loadPackages.js";
 import { createCapabilityRouter } from "./api/capabilityRoutes.js";
 import { createRunRouter } from "./api/runRoutes.js";
 import { log } from "./observability/logger.js";
-import { comfyuiMaxConcurrency, databaseFile, maxActiveRuns, generalMaxActiveRuns, shutdownTimeoutMs, localExportRoot, directLlmEnvironment, runSubscriptionRouteConfig } from "./config.js";
+import { comfyuiMaxConcurrency, databaseFile, maxActiveGpuSteps, maxActiveGeneralSteps, shutdownTimeoutMs, localExportRoot, directLlmEnvironment, runSubscriptionRouteConfig } from "./config.js";
 import type { SavedSettings } from "./domain/types.js";
 import { resolveIterationConcurrency } from "./domain/iterationConcurrency.js";
 import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs, isProduction, port, host, localDirectory, settingsFile, distDirectory, defaults, workspaceFile } from "./config.js";
@@ -74,7 +75,12 @@ import { CreditService } from "./services/creditService.js";
 import { TelaService } from "./services/telaService.js";
 import { createTelaRouter } from "./api/telaRoutes.js";
 import { executeTelaStep } from "./execution/telaStep.js";
+import { TelaServeManager } from "./execution/telaServe.js";
 import { TelaGpuQueue } from "./execution/telaGpuQueue.js";
+import { QwenTtsService } from "./services/qwenTtsService.js";
+import { createQwenTtsRouter } from "./api/qwenTtsRoutes.js";
+import { VideoPostprocService } from "./services/videoPostprocService.js";
+import { createVideoPostprocRouter } from "./api/videoPostprocRoutes.js";
 
 validatePublicListener(host, port, publicUserPort, allowLanIngress);
 const app = express();
@@ -83,8 +89,22 @@ app.disable("x-powered-by");
 if (trustProxySetting !== undefined) app.set("trust proxy", trustProxySetting);
 const comfyuiQueues = new ResourceQueues();
 const gpuQueue = new TelaGpuQueue();
+const telaServe = new TelaServeManager({
+  markerFile: path.join(localDirectory, "tela-serve.json"),
+  // Lazy callback: runService is constructed below, but the timer only fires after startup.
+  isRunActive: () => {
+    const metrics = runService.metrics();
+    return metrics.active > 0 || metrics.queued > 0;
+  },
+});
 const metadataStore = new SqliteStore(databaseFile);
-const telaService = new TelaService(metadataStore);
+const telaService = new TelaService(metadataStore, undefined, settings => {
+  // 关闭常驻 serve 后，新运行立即回到 one-shot；已发送的进行中渲染保持未知结果语义。
+  if (settings.serveEnabled) telaServe.resume();
+  else void telaServe.stopWhenIdle();
+});
+const qwenTtsService = new QwenTtsService(metadataStore);
+const videoPostprocService = new VideoPostprocService(metadataStore);
 const mcpConnections = new McpConnectionService(metadataStore);
 const workspaceService = new WorkspaceService(metadataStore, workspaceFile);
 const executors = await loadCapabilityPackages({
@@ -103,30 +123,34 @@ const executors = await loadCapabilityPackages({
       try { stepConcurrency = resolveIterationConcurrency(context.step, context.inputValues).value; }
       catch { stepConcurrency = 1; }
     }
-    return comfyuiQueues.run(context.settings.comfyuiBaseUrl, () => gpuQueue.shared(() => runComfyUIStep(context.step, context.inputValues, context.stepValues, context.settings.comfyuiBaseUrl, context.signal, context.inputFields, context.types, workflowTimeoutMs(context.settings.workflowTimeoutMinutes), context, transform), context.signal), context.signal, Math.min(stepConcurrency, comfyuiMaxConcurrency));
+    return comfyuiQueues.run(context.settings.comfyuiBaseUrl, () => gpuQueue.shared(async () => {
+      await telaServe.freeIfIdle();
+      return runComfyUIStep(context.step, context.inputValues, context.stepValues, context.settings.comfyuiBaseUrl, context.signal, context.inputFields, context.types, workflowTimeoutMs(context.settings.workflowTimeoutMinutes), context, transform);
+    }, context.signal), context.signal, Math.min(stepConcurrency, comfyuiMaxConcurrency));
   },
   thirdPartyRequest: executeThirdPartyJsonRequest,
   directLlm: selection => directLlm.target(selection.providerId, selection.model),
   mcpConnection: { connection: serverId => mcpConnections.connection(serverId) },
-  tela: context => gpuQueue.exclusive(() => executeTelaStep(context, telaService), context.signal),
+  tela: context => gpuQueue.exclusive(() => executeTelaStep(context, telaService, telaServe), context.signal),
+  qwenTts: context => gpuQueue.exclusive(async () => { await telaServe.freeIfIdle(); return qwenTtsService.execute(context); }, context.signal),
+  videoPostprocess: (context, plan, source) => gpuQueue.exclusive(async () => { await telaServe.freeIfIdle(); return videoPostprocService.execute(context, plan, source); }, context.signal),
 });
 const assetService: AssetService = new AssetService(metadataStore, readSettings, (project, id) => runService.getRun(project, id), () => {
   const address = server.address();
   return localBackendUrl(host, address && typeof address !== "string" ? address.port : port);
 });
-const taskConcurrency = new TaskConcurrencyService(metadataStore, maxActiveRuns, generalMaxActiveRuns, () => runService.metrics(), () => runService.refreshConcurrency());
+const taskConcurrency = new TaskConcurrencyService(metadataStore, maxActiveGpuSteps, maxActiveGeneralSteps, () => runService.metrics(), () => runService.refreshConcurrency());
 const localExport = new LocalExportService(metadataStore, localExportRoot);
 const directLlm = new DirectLlmService(metadataStore, directLlmEnvironment);
 const runMetricsTracker = new RunMetricsTracker();
 const creditService = new CreditService(metadataStore);
 // 运行事件聚合通知：只旁路观察事件并异步投递，不参与运行状态机，也不建旁路数据库。
-// ZANE_ADMIN_TOKEN 同时作为入站转发的运维凭证：管理员已经有它，不必再维护第二把钥匙。
-const notificationWebhook = new NotificationWebhookService(metadataStore, process.env.ZANE_ADMIN_TOKEN ?? "");
+const notificationWebhook = new NotificationWebhookService(metadataStore);
 // 运行状态订阅：接收路由只来自服务端环境配置（config.ts 启动期已校验），按认证用户索引；
 // 客户端请求体不携带任何 url/secret。状态通知由持久 outbox 定时有界投递，停机前尽力清一次。
 const runSubscriptions = new RunSubscriptionService({ store: metadataStore, routes: runSubscriptionRouteConfig });
 let runSubscriptionTimer: ReturnType<typeof setInterval> | undefined;
-const runService: RunService = new RunService({ store: metadataStore, executors, loadSettings: readSettings, getMaxActiveRuns: () => taskConcurrency.getLimit(), getConcurrencyLimits: () => taskConcurrency.getLimits(), getMaxActiveRunsPerUser: () => maxActiveRunsPerUser, getLocalExportRoot: () => localExport.root(), resolveAssets: (project, workflow, values) => assetService.resolveInputs(project, workflow, values), metricsTracker: runMetricsTracker, credits: creditService, observeEvents: (run, events) => notificationWebhook.observe(run, events) });
+const runService: RunService = new RunService({ store: metadataStore, executors, loadSettings: readSettings, getStepConcurrencyLimits: () => taskConcurrency.getLimits(), getMaxActiveRunsPerUser: () => maxActiveRunsPerUser, getLocalExportRoot: () => localExport.root(), resolveAssets: (project, workflow, values) => assetService.resolveInputs(project, workflow, values), metricsTracker: runMetricsTracker, credits: creditService, observeEvents: (run, events) => notificationWebhook.observe(run, events) });
 let lifecycle: ProductionLifecycle | undefined;
 const upgradeBootId = process.env.ZANE_UPGRADE_OPERATION_ID;
 if (upgradeBootId && !/^[0-9a-f-]{36}$/i.test(upgradeBootId)) throw new Error("Invalid upgrade operation ID");
@@ -146,9 +170,6 @@ app.use(publicEntryGuard);
 // Registered before the routers so every JSON reply can negotiate an encoding.
 // Streamed bodies (media, ranged video, SSE) pass through untouched.
 app.use(createCompressionMiddleware());
-// 入站转发必须挂在 express.json **之前**：调用方形状不可控，声明 application/json 但语法坏掉的
-// 请求若交给全局解析器，会在进入路由前就 400，兜底逻辑根本执行不到。这个路由自己读原始文本。
-app.use(createNotificationRelayRouter(notificationWebhook));
 app.use(express.json({ limit: "16mb" }));
 const aiScenes = new AiSceneService(workspaceService, executors, assetService, readSettings);
 const accessService = new AccessService(metadataStore, workspaceService, process.env.ZANE_ADMIN_TOKEN ?? "", new LoginLimiter(loginLimitOptions));
@@ -213,10 +234,18 @@ const portalService = new UserPortalService(accessService, aiScenes, runService,
 app.use((_req, res, next) => { res.locals.httpSecurityPolicy = accessService.securityPolicy(Boolean(res.locals.publicUserOnly)); next(); });
 app.use(createAuthRouter(accessService, { enabled: selfSignupEnabled, grant: signupGrantCredits, credits: creditService }, cdkLoginService));
 app.use(accessService.middleware(async () => (await readSettings()).projectDirectory));
+app.use(createMcpHttpRouter(accessService, {
+  baseUrl: () => {
+    const address = server.address();
+    return localBackendUrl(host, address && typeof address !== "string" ? address.port : port);
+  },
+}));
 app.use(createTaskConcurrencyRouter(taskConcurrency));
 app.use(createNotificationWebhookRouter(notificationWebhook));
 app.use(createLocalExportRouter(localExport));
 app.use(createTelaRouter(telaService));
+app.use(createQwenTtsRouter(qwenTtsService));
+app.use(createVideoPostprocRouter(videoPostprocService));
 app.use(createDirectLlmRouter(directLlm));
 app.use(createMcpRouter(mcpConnections));
 app.use(createLocalMediaRouter({ loadSettings: readSettings, getRun: (project, id) => runService.getRun(project, id), localExport }));
@@ -361,7 +390,7 @@ async function shutdown(exitCode = 0) {
   server.close();
   publicUserServer?.close();
   await lifecycle?.close();
-  await Promise.all([runService.shutdown(shutdownTimeoutMs), workspaceService.shutdown()]);
+  await Promise.all([runService.shutdown(shutdownTimeoutMs), workspaceService.shutdown(), telaServe.stop()]);
   // 通知队列最后做一次短促的尽力投递；不等待过久，也不影响停机。
   await runSubscriptions.dispatch(20).catch(() => undefined);
   await notificationWebhook.shutdown();

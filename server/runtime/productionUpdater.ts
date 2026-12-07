@@ -26,7 +26,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const timestamp = () => new Date().toISOString();
 const terminal = new Set(["completed", "failed", "cancelled", "needs_attention"]);
-const sourceDirectories = ["server", "src", "scripts", "docs", "examples", "public"];
+const sourceDirectories = ["server", "src", "scripts", "docs", "examples", "public", "skills"];
 const sourceFiles = ["package.json", "package-lock.json", "tsconfig.json", "tsconfig.server.json", "vite.config.ts", "index.html", "README.md", "AGENTS.md", ".env.example", ".oxlintrc.json"];
 const assertInside = (directory: string, target: string) => {
   const relative = path.relative(path.resolve(directory), path.resolve(target));

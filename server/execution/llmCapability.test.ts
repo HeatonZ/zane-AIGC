@@ -117,7 +117,7 @@ test("core.llm 在运行时未注入注册表时，下发未启用状态而不�
     capabilityConfig: { outputMode: "text" },
     outputs: [{ key: "text", type: "text" }],
   }));
-  assert.deepEqual(record[0]!.options, { systemPrompt: undefined, outputMode: "text", direct: { enabled: false, providerId: "", protocol: "openai-chat", baseUrl: "", apiKey: "", apiKeyEnv: "", model: "" } });
+  assert.deepEqual(record[0]!.options, { systemPrompt: undefined, outputMode: "text", retries: 0, warn: undefined, direct: { enabled: false, providerId: "", protocol: "openai-chat", baseUrl: "", apiKey: "", apiKeyEnv: "", model: "" } });
 });
 
 test("prepareStep 不再写入已删除的 direct 配置", async () => {
@@ -144,6 +144,22 @@ test("core.llm 暴露技能文本引用配置，并声明它是可选字段", as
   assert.equal(skill?.type, "reference");
   assert.notEqual(skill?.required, true, "技能文本是可选配置，不能改变历史快照的必填口径");
   assert.match(String(skill?.description), /SKILL\.md/);
+});
+
+test("core.llm 发布 0–2 次可配置重试，草稿在调用模型前拒绝越界值", async () => {
+  const registry = await loadLlmRegistry([]);
+  const definition = registry.definitions().find(item => item.id === "core.llm")!;
+  const retries = definition.config.find(field => field.key === "retries")!;
+  assert.equal(retries.type, "number");
+  assert.equal(retries.defaultValue, 0);
+  assert.match(String(retries.description), /0–2/);
+  const base = {
+    id: "enhance", name: "提示词增强", kind: "capability" as const, capabilityId: "core.llm", capabilityVersion: "1",
+    promptTemplate: "改写", outputs: [{ key: "text", type: "text" as const }],
+  };
+  assert.doesNotThrow(() => registry.prepareStep({ ...base, capabilityConfig: { retries: 2 } }));
+  assert.throws(() => registry.prepareStep({ ...base, capabilityConfig: { retries: 3 } }), /重试次数/);
+  assert.throws(() => registry.prepareStep({ ...base, capabilityConfig: { retries: -1 } }), /重试次数/);
 });
 
 test("core.llm 把技能文本引用解析成系统指令，与固定 systemPrompt 合成同一条 system 消息", async () => {

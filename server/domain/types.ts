@@ -141,6 +141,7 @@ export interface RunStep {
 /** Generic start condition: the step only runs when the rules hold. Every step type
    * supports it; a skipped step contributes null outputs to later references. */
   startCondition?: ConditionExpression;
+  fallback?: import("./stepFallback.js").StepFallback;
   review?: { enabled: boolean; instruction?: string };
   runCondition?: { conditionStepId: string; expectedResult: boolean };
 }
@@ -163,6 +164,8 @@ export interface RunWorkflowDefinition {
 
 export interface RunStepRecord {
   warnings?: string[];
+  fallbackStepId?: string;
+  outcomeUnknown?: boolean;
   review?: { status: "pending" | "approved"; id: string; decidedAt?: string };
   reusedFromRunId?: string;
   replaced?: boolean;

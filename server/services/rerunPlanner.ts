@@ -31,6 +31,7 @@ function references(step: RunStep, catalog: readonly CapabilityDefinition[]) {
   add(step.execution?.carry?.initialSourceRef);
   for (const rule of step.control?.rules ?? []) { add(rule.leftRef); if (rule.valueSource === "reference") add(rule.rightRef); }
   for (const rule of step.startCondition?.rules ?? []) { add(rule.leftRef); if (rule.valueSource === "reference") add(rule.rightRef); }
+  for (const rule of step.fallback?.condition?.rules ?? []) { add(rule.leftRef); if (rule.valueSource === "reference") add(rule.rightRef); }
   if (step.runCondition) add("step." + step.runCondition.conditionStepId + ".outputs.result");
   for (const match of step.promptTemplate?.matchAll(/\{\{([^{}]+)\}\}/g) ?? []) add(match[1].trim());
   const definition = capabilityForStep(step, catalog);
@@ -159,6 +160,12 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
   if (!changedInputKeys.length && !full.size && !selected.size && !replaced.size && !replacedChainIndexes.size) invalid("请修改一个结果或选择要重做的步骤");
   for (const item of itemStepOverrides) if (globalEdits.has(item.stepId)) invalid("同一步骤不能同时修改全部项和单项参数");
   const dirty = new Set<string>();
+  const fallbackSources = new Map<string, string[]>();
+  for (const step of workflow.steps) if (step.fallback) {
+    const sources = fallbackSources.get(step.fallback.stepId) ?? [];
+    sources.push(step.id);
+    fallbackSources.set(step.fallback.stepId, sources);
+  }
   const reusedSteps: RunStepRecord[] = []; const itemSources: RunStepRecord[] = [];
   const plan: RerunPlan = { sourceRunId: source.runId, changedInputKeys, steps: [] };
   for (let position = 0; position < workflow.steps.length; position += 1) {
@@ -179,7 +186,8 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
     const inputDirty = roots.some((ref) => ref.startsWith("input.") && changedInputKeys.includes(ref.slice(6)));
     const stepDirty = roots.some((ref) => { const id = /^step\.([a-zA-Z0-9_-]+)\.outputs\./.exec(ref)?.[1]; return id && dirty.has(id); });
     const opaque = definition && definition.dependencyMode !== "declared";
-    const inherited = inputDirty || stepDirty || Boolean(opaque && (changedInputKeys.length || workflow.steps.slice(0, position).some((prior) => dirty.has(prior.id))));
+    const fallbackDirty = fallbackSources.get(step.id)?.some(sourceId => dirty.has(sourceId));
+    const inherited = inputDirty || stepDirty || fallbackDirty || Boolean(opaque && (changedInputKeys.length || workflow.steps.slice(0, position).some((prior) => dirty.has(prior.id))));
     if (inherited && array(request.stepOverrides, "步骤配置修改").some((edit) => edit.stepId === step.id && edit.itemIndex !== undefined)) invalid(step.name + "的逐项来源受上游修改影响，请先完成上游重做，再修改单项参数");
     if (replaced.has(step.id)) {
       if (inherited) invalid(step.name + "同时受上游修改影响，请先重做上游，再替换此结果");
@@ -218,7 +226,8 @@ export function planRerun(source: RunRecord, body: unknown, catalog: readonly Ca
       }
     }
     // Partial success keeps the recorded per-item results reusable like a completed step.
-    const mustRun = full.has(step.id) || inherited || Boolean(indexes) || !record || !["completed", "completed_with_errors", "skipped"].includes(record.status);
+    const redirected = record?.status === "failed" && step.fallback && record.fallbackStepId === step.fallback.stepId;
+    const mustRun = full.has(step.id) || inherited || Boolean(indexes) || !record || (!redirected && !["completed", "completed_with_errors", "skipped"].includes(record.status));
     if (!mustRun) {
       reusedSteps.push({ ...record!, reusedFromRunId: source.runId });
       plan.steps.push({ stepId: step.id, name: step.name, action: "reuse", reason: "输入和依赖未变化，复用原结果" }); continue;

@@ -1,13 +1,11 @@
 import {
   DEFAULT_NOTIFICATION_EVENTS, MAX_NOTIFICATION_PENDING_EVENTS, NOTIFICATION_EVENTS_PER_MESSAGE, NOTIFICATION_EVENT_TYPES,
   NOTIFICATION_MESSAGE_CHARS, NOTIFICATION_WEBHOOK_FORMAT, NOTIFICATION_WEBHOOK_ID, NOTIFICATION_WEBHOOK_STORAGE_NOTICE, NOTIFICATION_WEBHOOK_FORMATS,
-  RELAY_TEXT_MAX_CHARS, readRelayPayload, relayTokenPattern,
   isNotificationEventType, maskNotificationWebhookUrl, normalizeNotificationEvents, normalizeNotificationWebhookUrl,
   notificationWebhookSettingsSchema, updateNotificationWebhook,
-  type NotificationEvent, type NotificationWebhookFormat, type NotificationWebhookSettings, type NotificationWebhookTestResult, type RelayInput, type RelayReceipt,
+  type NotificationEvent, type NotificationWebhookFormat, type NotificationWebhookSettings, type NotificationWebhookTestResult,
 } from "../domain/notificationWebhook.js";
 import { HttpError } from "../errors.js";
-import { timingSafeEqual } from "node:crypto";
 import { notificationFormatAdapter, notificationMessageLimit } from "../domain/notificationFormats.js";
 import { log } from "../observability/logger.js";
 import { redactErrorText } from "../security/errorHandler.js";
@@ -29,8 +27,6 @@ interface SavedWebhook {
   webhookFormat: NotificationWebhookFormat;
   events: string[];
   aggregateSeconds: number;
-  relayEnabled: boolean;
-  relayToken: string;
 }
 
 interface DeliveryStats {
@@ -42,9 +38,6 @@ interface DeliveryStats {
   lastAttemptAt?: string;
   lastSuccessAt?: string;
   lastError?: string;
-  relayedMessages: number;
-  relayedFailed: number;
-  lastRelayAt?: string;
 }
 
 const defaults = {
@@ -53,8 +46,6 @@ const defaults = {
   webhookFormat: "discord" as NotificationWebhookFormat,
   events: [...DEFAULT_NOTIFICATION_EVENTS] as string[],
   aggregateSeconds: 30,
-  relayEnabled: false,
-  relayToken: "",
 };
 
 function invalid(message: string): never {
@@ -111,14 +102,6 @@ function delay(ms: number) {
   return new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); });
 }
 
-/** 定长比较：凭证校验不因提前返回的字符差异泄露长度或前缀。 */
-function safeEqual(left: string, right: string) {
-  const a = Buffer.from(left, "utf8");
-  const b = Buffer.from(right, "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-
 /** 平台限流给出的退避提示：Retry-After 头（秒）或 Discord 惯用的 JSON retry_after（秒，可为小数）。
  *  上限 5 秒——通知不值得让窗口阻塞太久；缺失或不可解析时退回固定退避。 */
 function retryDelayMs(header: string | null, body: string): number {
@@ -143,9 +126,9 @@ export class NotificationWebhookService {
   private timer: NodeJS.Timeout | undefined;
   private flushing: Promise<void> | undefined;
   private closed = false;
-  private readonly stats: DeliveryStats = { pendingEvents: 0, deliveredMessages: 0, deliveredEvents: 0, failedMessages: 0, droppedEvents: 0, relayedMessages: 0, relayedFailed: 0 };
+  private readonly stats: DeliveryStats = { pendingEvents: 0, deliveredMessages: 0, deliveredEvents: 0, failedMessages: 0, droppedEvents: 0 };
 
-  constructor(private readonly store: SqliteStore, private readonly operatorToken = "") {}
+  constructor(private readonly store: SqliteStore) {}
 
   private saved() { return this.store.getDocument<SavedWebhook>(SYSTEM, COLLECTION, NOTIFICATION_WEBHOOK_ID); }
 
@@ -158,8 +141,6 @@ export class NotificationWebhookService {
       webhookFormat: saved?.webhookFormat ?? defaults.webhookFormat,
       events: saved?.events ?? defaults.events,
       aggregateSeconds: saved?.aggregateSeconds ?? defaults.aggregateSeconds,
-      relayEnabled: saved?.relayEnabled ?? defaults.relayEnabled,
-      relayToken: saved?.relayToken ?? defaults.relayToken,
     };
   }
 
@@ -177,13 +158,6 @@ export class NotificationWebhookService {
       webhookFormat: current.webhookFormat,
       events: normalizeNotificationEvents(current.events),
       supportedEvents: [...NOTIFICATION_EVENT_TYPES],
-      relay: {
-        enabled: current.relayEnabled,
-        configured: Boolean(current.relayToken),
-        tokenMasked: current.relayToken ? "…" + current.relayToken.slice(-4) : "",
-        endpoint: "/api/v1/hooks/relay",
-        maxChars: RELAY_TEXT_MAX_CHARS,
-      },
       formats: NOTIFICATION_WEBHOOK_FORMATS.map(id => ({
         id, label: notificationFormatAdapter(id).label, maxChars: notificationFormatAdapter(id).maxChars,
       })),
@@ -223,15 +197,6 @@ export class NotificationWebhookService {
     }
     // 清空地址会同时关闭转发（这是清除动作的自然结果，不需要额外参数）。
     const finalEnabled = url ? (data.enabled ?? current.enabled) : false;
-    // 入站转发凭证三态：省略=保持、空串=清除并关闭、非空=替换。
-    let relayToken = current.relayToken;
-    if (data.relayToken !== undefined) {
-      const text = data.relayToken.trim();
-      if (text && !relayTokenPattern.test(text)) invalid("入站转发凭证必须是 24–200 位字母、数字、_ 或 -");
-      relayToken = text;
-    }
-    const relayEnabled = relayToken ? (data.relayEnabled ?? current.relayEnabled) : false;
-    if (relayEnabled && !url) invalid("启用入站转发前必须先配置目标 Webhook 地址");
     const next: SavedWebhook = {
       id: NOTIFICATION_WEBHOOK_ID,
       revision: data.revision,
@@ -240,8 +205,6 @@ export class NotificationWebhookService {
       webhookFormat: data.webhookFormat ?? current.webhookFormat,
       events,
       aggregateSeconds: data.aggregateSeconds ?? current.aggregateSeconds,
-      relayEnabled,
-      relayToken,
     };
     try {
       this.store.putDocumentChecked(SYSTEM, COLLECTION, next, data.revision, authorize);
@@ -250,76 +213,6 @@ export class NotificationWebhookService {
       throw error;
     }
     return this.read();
-  }
-
-  /**
-   * 入站转发：外部系统把一条文本交给工作台，工作台按已配置的平台适配器转发到目标 webhook。
-   * 与运行事件不同，它不聚合、不排队——调用方需要同步知道这次转发成功与否，所以直接返回回执。
-   * 目标地址与平台格式都只来自服务端配置，调用方不能指定任何目标。
-   *
-   * 两种凭证都可以：
-   *  - relayToken（管理员在页面上设置，只用于这个转发入口，权限最小）；
-   *  - ZANE_ADMIN_TOKEN（本机运维凭证，管理员已经有它，不必再维护第二把钥匙）。
-   * 两者都必须精确匹配；未启用时一律 404，不暴露该路径是否存在。
-   */
-  async relay(input: unknown, bearer: string | undefined, contentType = "", operatorToken = this.operatorToken): Promise<RelayReceipt> {
-    const current = this.current();
-    if (!current.relayEnabled) throw new HttpError(404, "入站转发未启用", "RELAY_NOT_ENABLED");
-    // 常量时间比较，避免按响应时间逐字符猜凭证。
-    const matchesRelay = Boolean(current.relayToken) && Boolean(bearer) && safeEqual(bearer!, current.relayToken);
-    const matchesOperator = Boolean(operatorToken) && Boolean(bearer) && safeEqual(bearer!, operatorToken);
-    if (!matchesRelay && !matchesOperator) {
-      throw new HttpError(401, "入站转发凭证无效：请使用 relay token 或 ZANE_ADMIN_TOKEN", "RELAY_TOKEN_INVALID");
-    }
-    return this.deliverRelay(input, current, contentType);
-  }
-
-  /** 管理员（网页/HTTP/MCP）用同一套转发逻辑：不需要 relay token，但同样只能发往已配置目标。 */
-  async relayAsAdmin(input: unknown, authorize: () => void, contentType = ""): Promise<RelayReceipt> {
-    authorize();
-    const current = this.current();
-    if (!current.url) throw new HttpError(409, "尚未配置目标 Webhook 地址", "NOTIFICATION_WEBHOOK_NOT_CONFIGURED");
-    return this.deliverRelay(input, current, contentType);
-  }
-
-  private async deliverRelay(input: unknown, current: ReturnType<NotificationWebhookService["current"]>, contentType = ""): Promise<RelayReceipt> {
-    // 外部调用方的形状不可控：纯文本、任意 JSON、表单、别家 webhook 载荷都归一成一段文本。
-    // 只有「什么都提取不出」才拒绝，并且明确说明是空内容而不是格式不符。
-    let normalized: RelayInput;
-    try {
-      normalized = readRelayPayload(input, contentType);
-    } catch (error) {
-      throw new HttpError(400, "转发内容为空：" + (error instanceof Error ? error.message : "无法从请求体提取文本"), "INVALID_RELAY_MESSAGE");
-    }
-    if (!current.url) throw new HttpError(409, "尚未配置目标 Webhook 地址", "NOTIFICATION_WEBHOOK_NOT_CONFIGURED");
-    const attemptedAt = new Date().toISOString();
-    const raw = normalized.title ? "**" + normalized.title + "**\n" + normalized.text : normalized.text;
-    const limit = notificationMessageLimit(current.webhookFormat);
-    const text = raw.length > limit ? raw.slice(0, limit) + "\n…（已截断）" : raw;
-    const truncated = text.length !== raw.length;
-    const event: NotificationEvent = {
-      type: "relay.message", at: attemptedAt, runId: "00000000-0000-0000-0000-000000000000",
-      sceneId: normalized.source ?? "relay", status: "completed",
-    };
-    const outcome = await this.sendWithText(current, text, [event]);
-    this.stats.lastRelayAt = attemptedAt;
-    if (outcome.ok) this.stats.relayedMessages += 1;
-    else {
-      this.stats.relayedFailed += 1;
-      this.stats.lastError = outcome.error;
-      log("warn", "notification.relay_failed", { target: maskNotificationWebhookUrl(current.url), status: outcome.status, error: outcome.error, source: normalized.source ?? "relay" });
-    }
-    return {
-      format: "zane-studio.notification-relay/v1",
-      relayed: outcome.ok,
-      status: outcome.status,
-      target: maskNotificationWebhookUrl(current.url),
-      webhookFormat: current.webhookFormat,
-      chars: text.length,
-      truncated,
-      attemptedAt,
-      ...(outcome.ok ? {} : { error: outcome.error }),
-    };
   }
 
   /** 手动测试走真实网络，但只发一条固定内容；失败返回结果而不是抛错，便于界面展示。 */
@@ -429,11 +322,6 @@ export class NotificationWebhookService {
 
   private async send(config: { url: string; webhookFormat: NotificationWebhookFormat }, events: NotificationEvent[]): Promise<{ ok: boolean; status: number; error?: string }> {
     const text = formatMessage(events, notificationMessageLimit(config.webhookFormat));
-    return this.sendWithText(config, text, events);
-  }
-
-  /** 平台无关的投递核心：正文已由调用方拼好，这里只负责按适配器出站、限流退避与错误归类。 */
-  private async sendWithText(config: { url: string; webhookFormat: NotificationWebhookFormat }, text: string, events: NotificationEvent[]): Promise<{ ok: boolean; status: number; error?: string }> {
     const adapter = notificationFormatAdapter(config.webhookFormat);
     const payload = adapter.build(text, events);
     let lastStatus = 0;

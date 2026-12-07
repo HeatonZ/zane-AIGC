@@ -2,6 +2,20 @@
 
 各版本的功能与行为变更记录，已从操作手册正文拆出：手册只保留当前仍生效的操作契约，历史小节按需读取。这是滚动窗口——新条目在最前面，超出体积预算时最早的整条记录被移除，需要更早的沿革请查 git 历史。
 
+## core.llm 524 边缘超时可重试（当前契约，1.7.30）
+core.llm 的 capabilityConfig.retries（0–2，默认 0）现在把 HTTP 524 也视为明确的临时失败：与 408/429/500/502/503/504 一样，仅在显式配置 retries 时按原请求体重发，共享单步超时预算并记录可重试警告。524 是边缘节点等待源站超时，源站可能仍在生成；重发可能取回结果，也可能重复生成并重复计费。鉴权、其他 4xx、网络故障、本地超时与输出解析失败仍不重试。机器契约 x-core-llm-retry v1 的 retryableStatus 同步增加 524。
+
+## 步骤级并发：任务同时推进，限制落在实际执行步骤（当前契约，1.7.29）
+系统并发从「整条运行占池」改为「实际执行步骤占名额」：任务可以同时进入运行态并执行提示词等通用步骤，只有真正 GPU 步骤在 GPU 步骤池排队。canonical 字段 maxActiveGpuSteps / maxActiveGeneralSteps（默认 1–32）；环境变量 ZANE_MAX_ACTIVE_GPU_STEPS / ZANE_MAX_ACTIVE_GENERAL_STEPS 优先，旧名 ZANE_MAX_ACTIVE_RUNS / ZANE_MAX_ACTIVE_GENERAL_RUNS 回退。SQLite 旧文档只有 maxActiveRuns/generalMaxActiveRuns 时按原数值读取为 GPU/通用步骤上限，不改写历史行；v2 写入同时保存 canonical 字段与同步旧字段，支持旧版本回滚。读响应中的 maxActiveRuns/generalMaxActiveRuns 只是已弃用别名，现在表示步骤数。
+GPU 池分类按发布后能力与配置：ComfyUI、core.tela、core.qwen_tts、声明视频后处理的 core.code；远程 core.llm 即使模型名含 Qwen3 仍是通用步骤。permit 从取得名额并持久化 step.started / 逐项 running 记录开始，到本次 executeStep 返回结束；能力内部重试共用同一 permit，for_each 逐项重试与工作流级重试重新申请。每项独立申请，审核等待、跳过项与复用项不占名额。取消会中断等待且不写 startedAt；重启恢复 queued 运行后由调度器重新排队，不恢复内存 permit。调高即时放行等待步骤，调低不打断已取得名额的步骤。Qwen3-TTS 与 Tela、ComfyUI、视频后处理共享同一 GPU 互斥队列。
+指标：activeRuns/queuedRuns/preparingRuns 是运行生命周期，gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps 是步骤资源计数；旧 active/queued/preparing 保留为运行计数别名，旧 comfyuiActive/comfyuiQueued/generalActive/generalQueued 保留为步骤计数别名。get_task_concurrency 格式为 zane-studio.task-concurrency/v2，applyPolicy=immediate_without_interrupting_active_steps。
+
+## Tela 常驻 serve（当前契约，1.7.28）
+Tela 设置新增 serveEnabled（默认 false）与 serveIdleFreeSeconds（默认 180，0 表示只由其他 GPU 步骤开始前显式释放）。开启后工作台懒启动一个只监听 127.0.0.1 的常驻 tela serve，ref2va、fl2va、image 三个角色共用；启动参数使用当前角色的已配置模型与模型根目录内的 LoRA 绝对路径，不依赖 Tela 默认 preset；切换角色先 /free。ComfyUI、Qwen TTS 和视频后处理开始前也会 /free。空闲计时器只在没有排队或运行任务时才释放显存，避免视频切 image 走远程 GPT 时中途释放 Tela；远程提示词/GPT 生图与本地 Tela 生图本身都不触发让渡。取消或超时会终止 serve，下一次 Tela 运行再冷启动；发送后失败保持未知结果语义，不自动重放。关闭开关后新运行回到 one-shot；进行中的 serve 渲染会完成后再停止进程，已发送结果仍按未知结果规则处理。
+
+## 运行事件通知收敛（当前契约，1.7.25）
+运行事件通知移除外部入站转发 POST /api/v1/hooks/relay、管理员自定义 relay 接口、relay 凭证配置与 relay_notification 工具。UI、HTTP 和 MCP 只保留运行事件聚合配置、平台适配、固定测试消息与投递统计。旧 SQLite 配置中的 relay 字段可被兼容读取，但不再出现在读模型；下次保存会清理这些字段。机器契约升级为 x-notification-webhook v2。
+
 ## Hermes 集成移除（当前契约，1.7.24）
 当前产品已移除 core.hermes、kind=hermes、Hermes Profile/catalog/feedback/audit/settings API 与 MCP 工具；旧 Hermes 发布快照不迁移、不再执行，历史运行与历史记录不改写。core.llm 始终通过直连模型提供商注册表执行，能力配置不再有 direct 开关，只使用 providerId/model；旧 direct 字段只忽略，不关闭直连，也没有网关回退路径。机器契约为 x-direct-llm v3。
 通用 review redo 不接受模型反馈；系统问题使用 submit_system_feedback。feedbackHistory 只作为历史运行记录读取，不由当前操作写入。
@@ -236,23 +250,6 @@ core.http_request新增可选capabilityConfig.retries（0–5次，默认0）与
 
 ## ComfyUI前端中继兼容（1.5.21）
 UI格式工作流在共享转换器中解析Reroute链及扇出，提交真实源节点/出口，不向ComfyUI提交前端虚拟中继；原工作流文件、场景、发布及API格式图不变。循环、缺失源、多源和非零中继出口为400 INVALID_COMFY_REROUTE，details含nodeId/reason；外部生成前拒绝，不自动改图或重试。按原runId核对失败结果后明确resume_run/rerun，可能计费；配置/校验/发布不等于模型生成，首段视频依赖与模型插件端口仍要另行核验。机器契约见OpenAPI x-comfy-ui-routing v1。
-
-## 步骤逐项串行状态传递（1.5.19）
-草稿steps[].execution可配{mode:for_each,sourceRef:input.shots,carry:{outputKey:video,initialSourceRef?:input.seed_video}}。outputKey必须是当前步骤已声明单次输出，不是聚合输出；仅步骤级可用。carry省略保持独立遍历；启用时maxConcurrency默认1、onError默认stop，显式其他值拒绝。initialSourceRef仅input/前序step，类型匹配输出；省略首项iteration.previous=null、iteration.hasPrevious=false；有效种子首项即true。随后previous来自紧邻上一成功项；iteration.index从0开始。previous保持声明媒体/JSON类型，可用媒体[0]/JSON路径；数值0、false、空文本有效，missing/null、空或无效媒体及错类型失败，不能回退到样例视频。
-通过既有create_scene/update_scene_draft与revision保存完整workflow部分，validate_scene_draft后使用事先保存publicationId显式发布；get_scene读固定快照，prepare_scene只预检，用户授权后submit_scene用事先保存runId执行，响应丢失只查原ID。ComfyUI基础绑定previous到上一段LoadVideo、hasPrevious到上下文开关；具体节点以实际导入图为准，首段视频加载器是否仍必需须单独本地验证，不用样例假装上下文。不能直接假设无缝画面会修正对白节奏。
-carry失败不执行后续项；resume_run/本人工具只复用来源值匹配且输出有效的连续完成前缀，第一处缺口或变化后重算。preview_rerun/rerun单项参数修改、反馈、重做会失效该项和后续；替换第k项保留替换结果但重算k+1后缀；一次请求每条状态链只能替换一项，需完成后缀后再替换其他项；不可同时替换并改上游。上游/种子改变重算整链，下游依赖按现有规则失效。不自动替换发布版或历史；执行/续跑/重做可能计费，未checkpoint外部请求不能保证不重复。get_step_result/get_own_step_result仍按items分页、输出省略与result revision读，不搬整批媒体；旧游标409重读。机器契约见OpenAPI x-for-each-carry v1。
-
-## 用户专用入口与登录安全（1.5.18）
-ZANE_PUBLIC_USER_PORT留空不开启；开启第二监听入口时默认要求管理API_HOST为回环地址，只有显式ZANE_ALLOW_LAN_INGRESS=true才允许管理入口同时绑定非回环（局域网）地址，缺省仍启动失败。ZANE_PUBLIC_USER_HOST单独控制用户入口绑定，设0.0.0.0即可在局域网直接访问用户入口，不需要该开关。两个入口共享同一服务和SQLite，不生成独立用户/AI场景库。公网白名单只允许普通用户原子操作和经归属/场景授权的媒体GET/HEAD/Range；初始化、管理UI/API/旧入口与管理员/应急凭证拒绝。管理操作保留在私有入口。
-该开关只改变监听绑定，不放宽路径/方法白名单、角色校验或初始化限制：非回环管理入口仍服务完整管理面，并仍接受管理员会话与ZANE_ADMIN_TOKEN，因此必须用防火墙限制到预期网段。首个管理员初始化始终只在回环完成（LOCAL_SETUP_REQUIRED），与是否开启该开关无关；不要为了局域网初始化而放宽这一条。
-先get_workbench读取security.contractVersion/entryMode/loginRateLimit。默认900秒窗口同账号8次、可信请求IP30次（包括成功登录），最多4次并行密码校验；公私入口计数隔离，账户名忽略大小写，客户端X-Forwarded-For不可直接绕过。计数是有界进程内运维状态，重启会清空；同机代理默认多个用户共享来源桶，需根据实际流量调整。429 LOGIN_RATE_LIMITED带Retry-After及details.retryAfterSeconds，UI/MCP不自动重放。
-公开入口/生产环境错误保留稳定code、requestId及可操作revision/冲突字段，隐藏未知异常/本机路径/连接凭证；写入5xx或失去回执仍先按原ID对账。用户专用OpenAPI/guide只展示该入口允许的路径。HTTPS可信代理与Origin/Secure Cookie的既有配置问题、任务额度、上传强化和Agent隔离本轮暂未修改；入口限制不等于完整公网安全认证。
-
-## 系统任务并发（1.5.15）
-管理员在集成连接 → 系统任务并发设置；HTTP GET/PATCH /api/v1/settings/task-concurrency 与 MCP get_task_concurrency/update_task_concurrency 共用SQLite权威服务。固定ID task-concurrency，全系统一份，不按用户/项目创建配置。
-先读取当前revision（首次0），再用revision+maxActiveRuns保存，整数1–32。首次默认ZANE_MAX_ACTIVE_RUNS（省略为2），保存值优先且跨重启持久化；读操作不初始化或生成。
-保存立即调整队列：调高可能开始已有排队任务，调低不取消正在执行的任务，active可能暂时超过上限，直到低于新上限才放行。不创建任务、不审批、不发布、不重新生成；for_each步骤maxConcurrency与ComfyUI资源限流独立。
-参数错误返回400 INVALID_TASK_CONCURRENCY_REQUEST，旧revision返回409 RESOURCE_REVISION_CONFLICT；未认证401，非管理员403 ADMIN_REQUIRED。409或保存响应丢失先get_task_concurrency按同一固定ID对账，核对revision和值后由操作者决定，不自动重放旧请求。没有分页或大值。普通用户与未认证调用不可读写此管理员配置。
 
 ## 版本历史滚动窗口
 最早的升级流程细节已转入 docs/production-updates.md，仍保留该手册为运维参考。

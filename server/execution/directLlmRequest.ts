@@ -11,6 +11,19 @@ import {
 
 export type { DirectLlmMessage, DirectLlmMessagePart } from "./directLlmProtocol.js";
 
+export class DirectLlmHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "DirectLlmHttpError";
+  }
+
+  get retryable() {
+    // 524 is an edge/origin timeout: the model may still be generating. A resend can recover
+    // the result, but it can also produce a second completion and a second bill.
+    return [408, 429, 500, 502, 503, 504, 524].includes(this.status);
+  }
+}
+
 /** 直连所需的最小配置。apiKey 是运行时已解析出的**明文密钥**（提供商保存的明文，或回退自
  *  apiKeyEnv 指向的环境变量）；它只在本模块内用于构造鉴权头，绝不进入日志、错误消息、
  *  运行记录、运行输入归档或接口响应。 */
@@ -85,9 +98,8 @@ function upstreamSummary(status: number, payload: unknown, apiKey: string) {
 }
 
 /**
- * 直连模型的单次补全：一次 POST，无重试。
- * 聊天补全不是幂等操作，重发可能让上游重复计费，所以这里与 模型 网关的
- * /v1/runs 准入不同：失败即失败，由调用方对账后显式重做。
+ * 直连模型的单次补全：一次 POST。调用方只可对带明确状态码的临时 HTTP 失败重试。
+ * 网络断线和本地超时不含可确认的 HTTP 回执，不能自动重发。
  *
  * 协议不同只改变 URL、鉴权头与请求/响应形状（见 directLlmProtocol.ts）；
  * 超时、取消、脱敏、错误文案与「不重试」在这里统一处理。
@@ -110,8 +122,8 @@ export async function requestDirectLlmCompletion(options: DirectLlmRequestOption
     const response = await fetch(request.url, { method: request.method, headers: request.headers, body: request.body, signal: controller.signal });
     const payload = await readPayload(response);
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) throw new Error(`直连模型提供商「${options.providerId}」认证失败（使用的是${credentialLabel(options)}）：请核对这份密钥是否有效`);
-      throw new Error(`直连模型提供商「${options.providerId}」请求失败：${upstreamSummary(response.status, payload, apiKey)}`);
+      if (response.status === 401 || response.status === 403) throw new DirectLlmHttpError(response.status, `直连模型提供商「${options.providerId}」认证失败（使用的是${credentialLabel(options)}）：请核对这份密钥是否有效`);
+      throw new DirectLlmHttpError(response.status, `直连模型提供商「${options.providerId}」请求失败：${upstreamSummary(response.status, payload, apiKey)}`);
     }
     const content = directLlmCompletionText(options.protocol, payload);
     if (typeof content !== "string") throw new Error(`直连模型提供商「${options.providerId}」没有返回文本内容`);

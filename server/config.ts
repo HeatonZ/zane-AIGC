@@ -96,11 +96,16 @@ export const defaults: SavedSettings = {
 
 
 export const databaseFile = path.join(localDirectory, "zane.db");
-/** 含 ComfyUI 或 Tela GPU 生成步骤的流程运行上限；纯非 GPU 流程由 generalMaxActiveRuns 单独约束。 */
-export const maxActiveRuns = boundedInteger(process.env.ZANE_MAX_ACTIVE_RUNS, 2, 1, 32);
-/** 不含 ComfyUI 或 Tela GPU 生成步骤的流程运行上限；默认 8，与 maxActiveRuns 同一次 revision 保存。 */
-export const generalMaxActiveRuns = boundedInteger(process.env.ZANE_MAX_ACTIVE_GENERAL_RUNS, 8, 1, 32);
-/** 单账户在跑上限（排队+执行+等待审核）；0 表示不限制，只保留全局并发。 */
+/** 步骤并发环境默认值：新步骤变量优先；旧运行变量保留为回退，非法值回落默认。 */
+export function resolveStepConcurrencyEnvironment(environment: Record<string, string | undefined>) {
+  return {
+    maxActiveGpuSteps: boundedInteger(environment.ZANE_MAX_ACTIVE_GPU_STEPS ?? environment.ZANE_MAX_ACTIVE_RUNS, 2, 1, 32),
+    maxActiveGeneralSteps: boundedInteger(environment.ZANE_MAX_ACTIVE_GENERAL_STEPS ?? environment.ZANE_MAX_ACTIVE_GENERAL_RUNS, 8, 1, 32),
+  };
+}
+/** GPU 步骤池环境默认值；只限制实际 GPU 步骤（ComfyUI、Tela、Qwen3-TTS、视频后处理）。 */
+export const { maxActiveGpuSteps, maxActiveGeneralSteps } = resolveStepConcurrencyEnvironment(process.env);
+/** 单账户在跑上限（排队+执行+等待审核）；0 表示不限制，只保留系统步骤并发。 */
 export const maxActiveRunsPerUser = boundedInteger(process.env.ZANE_MAX_ACTIVE_RUNS_PER_USER, 0, 0, 32);
 /** 自助注册：默认关闭；开启后用户入口可自行建号（仍需管理员授权场景与兑换积分）。 */
 const selfSignupValue = nonEmpty(process.env.ZANE_SELF_SIGNUP);

@@ -9,13 +9,13 @@ import { TaskConcurrencyService } from "../services/taskConcurrencyService.js";
 import { createTaskConcurrencyRouter } from "../api/taskConcurrencyRoutes.js";
 import { HttpError } from "../errors.js";
 
-export async function taskConcurrencyHarness(t: TestContext, options: { maxActiveRuns?: number; generalMaxActiveRuns?: number } = {}) {
-  const maxActiveRuns = options.maxActiveRuns ?? 2;
-  const generalMaxActiveRuns = options.generalMaxActiveRuns ?? 2;
+export async function taskConcurrencyHarness(t: TestContext, options: { maxActiveGpuSteps?: number; maxActiveGeneralSteps?: number } = {}) {
+  const maxActiveGpuSteps = options.maxActiveGpuSteps ?? 2;
+  const maxActiveGeneralSteps = options.maxActiveGeneralSteps ?? 2;
   let config: TaskConcurrencyService | undefined;
   let executions = 0;
-  const h = await harness(t, { getConcurrencyLimits: () => config?.getLimits() ?? { maxActiveRuns, generalMaxActiveRuns }, executor: { kind: "fake", async execute() { executions++; return { value: "test" }; } } });
-  config = new TaskConcurrencyService(h.store, maxActiveRuns, generalMaxActiveRuns, () => h.service.metrics(), () => h.service.refreshConcurrency());
+  const h = await harness(t, { getConcurrencyLimits: () => config?.getLimits() ?? { maxActiveGpuSteps, maxActiveGeneralSteps }, executor: { kind: "fake", async execute() { executions++; return { value: "test" }; } } });
+  config = new TaskConcurrencyService(h.store, maxActiveGpuSteps, maxActiveGeneralSteps, () => h.service.metrics(), () => h.service.refreshConcurrency());
   await h.service.start();
   const workspace = new WorkspaceService(h.store, path.join(h.root, "workspace.json"));
   t.after(() => workspace.shutdown());

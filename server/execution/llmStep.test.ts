@@ -29,6 +29,151 @@ async function captureBodies(reply: string, run: () => Promise<unknown>) {
 
 const messagesOf = (body: Record<string, unknown>) => body.messages as Array<{ role: string; content: unknown }>;
 
+test("core.llm retries is an opt-in integer between 0 and 2 and defaults to zero", async () => {
+  await assert.rejects(() => runLlmStep(
+    step(), {}, new Map(), new Map(), settings,
+    undefined, undefined, undefined,
+    { direct: directTarget, outputMode: "text", retries: -1 },
+  ), /重试次数/);
+  await assert.rejects(() => runLlmStep(
+    step(), {}, new Map(), new Map(), settings,
+    undefined, undefined, undefined,
+    { direct: directTarget, outputMode: "text", retries: 3 },
+  ), /重试次数/);
+  await assert.rejects(() => runLlmStep(
+    step(), {}, new Map(), new Map(), settings,
+    undefined, undefined, undefined,
+    { direct: directTarget, outputMode: "text", retries: 1.5 },
+  ), /重试次数/);
+});
+
+test("core.llm retries only definite transient HTTP failures and forwards identical requests", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: string[] = [];
+  let attempts = 0;
+  const warnings: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), directTarget.baseUrl + "/chat/completions");
+    bodies.push(String(init?.body));
+    attempts += 1;
+    if (attempts <= 2) return new Response(JSON.stringify({ error: "temporary" }), { status: 503 });
+    return Response.json({ choices: [{ message: { content: "ok" } }] });
+  }) as typeof fetch;
+  try {
+    const result = await runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 2, warn: async message => { warnings.push(message); } },
+    );
+    assert.deepEqual(result, { text: "ok" });
+    assert.equal(attempts, 3);
+    assert.deepEqual(bodies, [bodies[0], bodies[0], bodies[0]]);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0]!, /第1次请求失败/);
+    assert.doesNotMatch(warnings[0]!, /temporary|fixture-key/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("core.llm retries 524 edge origin timeout and forwards identical requests", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: string[] = [];
+  let attempts = 0;
+  const warnings: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    attempts += 1;
+    if (attempts === 1) return new Response("<html>origin timeout</html>", { status: 524 });
+    return Response.json({ choices: [{ message: { content: "ok" } }] });
+  }) as typeof fetch;
+  try {
+    const result = await runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 1, warn: async message => { warnings.push(message); } },
+    );
+    assert.deepEqual(result, { text: "ok" });
+    assert.equal(attempts, 2);
+    assert.deepEqual(bodies, [bodies[0], bodies[0]]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /HTTP 524/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("core.llm stops at the configured retry limit when the provider keeps failing", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    return Response.json({ error: "unavailable" }, { status: 503 });
+  }) as typeof fetch;
+  try {
+    for (const retries of [undefined, 0, 1, 2]) {
+      attempts = 0;
+      await assert.rejects(() => runLlmStep(
+        step(), {}, new Map(), new Map(), settings,
+        undefined, undefined, undefined,
+        { direct: directTarget, outputMode: "text", retries },
+      ), /unavailable/);
+      assert.equal(attempts, 1 + (retries ?? 0));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("core.llm does not retry auth, other 4xx, network, or parse failures", async () => {
+  for (const [status, reply] of [[401, "{}"], [400, "{}"], [404, "{}"], [200, "not-json"]] as const) {
+    const originalFetch = globalThis.fetch;
+    let attempts = 0;
+    globalThis.fetch = (async () => {
+      attempts += 1;
+      return new Response(reply, { status, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      await assert.rejects(() => runLlmStep(
+        step(), {}, new Map(), new Map(), settings,
+        undefined, undefined, undefined,
+        { direct: directTarget, outputMode: "json", retries: 2 },
+      ));
+      assert.equal(attempts, 1, `status ${status} must not retry`);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async () => { attempts += 1; throw new TypeError("network down"); }) as typeof fetch;
+  try {
+    await assert.rejects(() => runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 2 },
+    ), /网络连接失败/);
+    assert.equal(attempts, 1, "uncertain network failure must not retry");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    throw Object.assign(new Error("aborted"), { name: "AbortError" });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(() => runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 2 },
+    ), /请求超时/);
+    assert.equal(attempts, 1, "local timeout must not retry");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("core.llm 把系统指令作为独立 system 消息发送，user 消息只含任务提示词", async () => {
   const { bodies } = await captureBodies("{\"text\":\"ok\"}", () => runLlmStep(
     step(), {}, new Map(), new Map(), settings,

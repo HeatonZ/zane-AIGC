@@ -1,14 +1,59 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.24。当前 158 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.30。当前 163 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
 每个功能列出它使用的操作名与副作用。HTTP 方法与路径不再在这里重复：见 ai-tools.md 与 ai-openapi.json，也可用 get_workbench 的 features[].operations 或 list_capabilities 实时读取。
 
+### workflow-step-fallback
+
+通用单次步骤 fallback：按明确错误码与前序条件选择后续回退步骤，主步骤保留 failed 和 fallbackStepId。生图场景的发布流程中，所有本地路径先加载独立 H3 Image skill.md，再由 core.llm 结合用户提示与有序图像附件改写；发布快照固定选择 provider 和 group/my-chat，实际可用性取决于当前注册表。本地提示词步骤失败时终止、不降级到原提示词。1MP 自动路径的明确 GPT 失败经同一提示词技能回退后交给 Tela；2/4MP 跳过 GPT 强制本地；1MP GPT 成功不运行改写步骤。发布前可只读校验，执行可能计费。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `create_scene` | write |
+| `get_scene_draft` | read |
+| `update_scene_draft` | write |
+| `validate_scene_draft` | read |
+| `publish_scene` | write |
+| `get_scene` | read |
+| `prepare_scene` | read |
+| `submit_scene` | execute |
+| `get_step_result` | read |
+| `get_own_step_result` | read |
+| `resume_run` | execute |
+| `preview_rerun` | read |
+| `rerun` | execute |
+
+### qwen3-tts-step
+
+不依赖 ComfyUI 的本机 Qwen3-TTS 通用步骤：管理员配置独立 Python runner，步骤输入文本、预设声线、声音描述及可选当前运行参考音频；auto 模式优先参考音频 voice_clone，其次声音描述 voice_design，最后回退 custom_voice 预设声线；显式模式可覆盖。执行后归档一个 audio_list。配置、检查、草稿、校验和发布不调用模型，只有实际运行才生成；服务端固定 runner 参数与当前运行媒体边界，响应丢失按原 runId 对账。机器契约 x-qwen3-tts v1。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `get_qwen_tts_settings` | read |
+| `update_qwen_tts_settings` | write |
+| `check_qwen_tts` | execute |
+| `list_capabilities` | read |
+| `create_scene` | write |
+| `get_scene_draft` | read |
+| `update_scene_draft` | write |
+| `validate_scene_draft` | read |
+| `publish_scene` | write |
+| `get_scene` | read |
+| `prepare_scene` | read |
+| `submit_scene` | execute |
+| `get_step_result` | read |
+| `resume_run` | execute |
+| `rerun` | execute |
+| `submit_own_scene` | execute |
+| `get_own_step_result` | read |
+| `resume_own_run` | execute |
+
 ### tela-cli
 
-MiniMax H3 的本机 Tela CLI 配置、检查与 core.tela 运行入口。
+本机 MiniMax H3 的 Tela CLI、角色 LoRA 与 sigma 配置；场景校验、发布和运行复用权威服务。Tela 单次最多一段参考视频和一段参考音频，参考音频作为 --ref 传入；多段参考音频复用 ComfyUI 的 ref_audios 多路绑定。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -16,6 +61,14 @@ MiniMax H3 的本机 Tela CLI 配置、检查与 core.tela 运行入口。
 | `update_tela_settings` | write |
 | `check_tela` | execute |
 | `list_tela_models` | read |
+| `list_capabilities` | read |
+| `get_scene_draft` | read |
+| `update_scene_draft` | write |
+| `validate_scene_draft` | read |
+| `publish_scene` | write |
+| `get_scene` | read |
+| `prepare_scene` | read |
+| `submit_scene` | execute |
 
 ### scene-packages
 
@@ -123,7 +176,7 @@ MiniMax H3 的本机 Tela CLI 配置、检查与 core.tela 运行入口。
 
 ### llm-step
 
-通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）；一次请求不自动重试，补全非幂等。密钥明文存本机 SQLite、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-llm-step v1 与 x-direct-llm v3。
+通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。capabilityConfig.retries 可选 0–2 的整数，默认 0；仅对明确的 HTTP 408/429/500/502/503/504 作额外请求，鉴权、其他 4xx、网络故障、超时和输出解析失败不重试。每次重试共用步骤超时预算并记录不含上游正文/密钥的警告；补全非幂等，重试可能重复计费。密钥明文存本机 SQLite、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-core-llm-retry v1、x-llm-step v1 与 x-direct-llm v3。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -252,7 +305,7 @@ UI格式ComfyUI图在同一转换服务解析前端Reroute链与扇出，保留�
 
 ### for-each-checkpoint-and-concurrency
 
-for_each 步骤的两个通用可选配置，仍然只用基础步骤组合、不新增场景专用执行器。①execution.reviewAfterItems=N（仅mode=for_each）：第N项完成后暂停一次等待人工确认，用于「先出2张确认、再出剩余」而不必把批次拆成两个步骤。它是调度屏障——第N项完成前不派发第N项及其后的项，因此pendingReview（scope=batch_items、afterItems=N）出现时恰好完成N项，并发不会越过该点；该步骤保持running而非completed。approve复用已完成的前N项继续剩余项且不再在该点暂停；redo只重做截至该点的那一段并再次暂停（新reviewId）；两种动作都不重复生成已确认的前段，也不支持outputs编辑（逐项步骤仍只能退回重做）。它与步骤结尾的review.enabled相互独立、可同时配置，确认说明沿用review.instruction；N不小于遍历项数时不触发并在步骤warnings记录「审核点第N项未触发」；onError=stop或carry出现失败时按原失败路径处理，不伪装成确认点。②execution.maxConcurrencyRef=input.<key>：并发取自本场景已声明的number输入，与静态maxConcurrency互斥、与carry互斥（carry恒串行）。留空=不限制（取32，仍受ComfyUI全局并发预算ZANE_COMFYUI_MAX_CONCURRENCY与任务级ZANE_MAX_ACTIVE_RUNS约束）；0、负数、小数、超过32或非数字在validate_scene_draft/prepare_scene/submit_scene返回400 INVALID_ITERATION_CONCURRENCY，不在运行中途静默回退成串行。生效并发恒取min(解析值,本次遍历项数)。未声明这两个字段的for_each、已发布快照与历史运行行为逐字节不变；配置、预检与发布都不调用模型、不生成、不计费。
+for_each 步骤的两个通用可选配置，仍然只用基础步骤组合、不新增场景专用执行器。①execution.reviewAfterItems=N（仅mode=for_each）：第N项完成后暂停一次等待人工确认，用于「先出2张确认、再出剩余」而不必把批次拆成两个步骤。它是调度屏障——第N项完成前不派发第N项及其后的项，因此pendingReview（scope=batch_items、afterItems=N）出现时恰好完成N项，并发不会越过该点；该步骤保持running而非completed。approve复用已完成的前N项继续剩余项且不再在该点暂停；redo只重做截至该点的那一段并再次暂停（新reviewId）；两种动作都不重复生成已确认的前段，也不支持outputs编辑（逐项步骤仍只能退回重做）。它与步骤结尾的review.enabled相互独立、可同时配置，确认说明沿用review.instruction；N不小于遍历项数时不触发并在步骤warnings记录「审核点第N项未触发」；onError=stop或carry出现失败时按原失败路径处理，不伪装成确认点。②execution.maxConcurrencyRef=input.<key>：并发取自本场景已声明的number输入，与静态maxConcurrency互斥、与carry互斥（carry恒串行）。留空=不限制（取32，仍受步骤级 GPU/通用并发上限与 ComfyUI 全局并发预算 ZANE_COMFYUI_MAX_CONCURRENCY 约束）；0、负数、小数、超过32或非数字在validate_scene_draft/prepare_scene/submit_scene返回400 INVALID_ITERATION_CONCURRENCY，不在运行中途静默回退成串行。生效并发恒取min(解析值,本次遍历项数)。未声明这两个字段的for_each、已发布快照与历史运行行为逐字节不变；配置、预检与发布都不调用模型、不生成、不计费。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -357,26 +410,16 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-task-concurrency
 
-系统单例按 revision 配置运行并发。GPU 池涵盖 ComfyUI 和 Tela，其他流程使用通用池。上限即时生效，保存回执丢失后读取同一单例对账。
+系统单例按 revision 配置步骤级并发：GPU 步骤池涵盖 ComfyUI、Tela、Qwen3-TTS 与视频后处理，其余提示词/远程 LLM/HTTP/代码步骤使用通用池；任务本身可同时推进，只有实际步骤申请名额。上限即时影响后续 admission，已取得名额的步骤不被打断；等待步骤不写 startedAt。保存回执丢失后读取同一单例对账。
 
 | 工具 | 副作用 |
 | --- | --- |
 | `get_task_concurrency` | read |
 | `update_task_concurrency` | write |
 
-### notification-relay
-
-**入站转发**：别的系统把一条文本 POST 给工作台，工作台按已配置适配器转发到管理员指定的目标 Webhook——工作台是中间层，调用方不需要工作台账号。端点 POST /api/v1/hooks/relay，鉴权用管理员生成的 relay token（Bearer，24–200 位，常量时间比较），**不挂管理员身份中间件**；未启用 404 RELAY_NOT_ENABLED（不暴露路径存在性），凭证错误 401 RELAY_TOKEN_INVALID。体 {text（1–4000字）, title?（≤200，首行加粗）, source?（≤80，仅日志）}，**不能指定目标或平台**——两者只来自服务端配置，因此不是开放转发代理。与运行事件不同：不聚合不排队，同步返回回执 {relayed,status,target,chars,truncated,error?}；正文按平台上限截断并标记，超 4000 字 400。管理员也可用 relay_notification 发同样内容，不需 relay token。启用要求目标地址已配置；relayToken 三态（省略=保持、空串=清除并关闭、非空=替换）。目标拒绝返回 relayed:false 而非抛错；统计进 delivery.relayedMessages/relayedFailed。
-
-| 工具 | 副作用 |
-| --- | --- |
-| `get_notification_webhook` | read |
-| `update_notification_webhook` | write |
-| `relay_notification` | write |
-
 ### run-event-webhook
 
-管理员配置运行事件聚合通知（UI/HTTP/MCP同一SQLite单例，revision保护）：白名单事件（run.queued/started/waiting/completed/failed/cancelled/stale、step.failed、step.completed_with_errors、review.approve/redo）按 aggregateSeconds（5–300秒）合并后投递。中间层把「聚合」与「平台适配」分开：聚合层只产出统一文本与事件数组，平台差异集中在 domain/notificationFormats.ts 的适配器——discord 发 {content,allowed_mentions:{parse:[]}}（不触发@everyone，上限1900）、slack 发 {text,unfurl_links:false,unfurl_media:false}（2900）、feishu 发 {msg_type:text,content:{text}}（3500）、generic 发 {source,text,events[]}（1900）；换平台只改配置，不动事件与窗口。投递是运行状态机旁路：同步入队、异步发送，失败只计入 failedMessages/droppedEvents/lastError，不阻塞或改变运行、审核、结算与归档；429 按 Retry-After 头或响应体 retry_after 退避（上限5秒）后重试一次，失败不重排队，队列上限200，重启后未发送事件丢失（不落库）。地址通常含 token，明文存本机 SQLite，读接口只回 urlMasked（末4位），明文不进日志、运行记录、运行输入、发布快照或导出清单。url三态（省略=保持、空串=清除、非空=替换）；启用要求已有地址且至少1个事件，清空地址同时关闭转发。保存/启用/读取都不发送、不调用模型、不计费；只有 test_notification_webhook 会立即出网一次（失败返回 sent:false 而非抛错）。
+管理员通过 UI、HTTP 或 MCP 读写同一份运行事件通知配置。revision 保护保存，Webhook 地址只回掩码。可选 Discord、Slack、飞书或通用 JSON，指定事件白名单与 5–300 秒聚合窗口。保存配置后可向已保存地址发送固定测试消息，读取配置可查看本进程投递统计。机器契约 x-notification-webhook v2，手册 §10.4。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -400,7 +443,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### workbench-metrics
 
-管理员只读运行时指标快照：进程内存/运行时长与运行队列（maxActiveRuns/generalMaxActiveRuns 两组运行级上限、queued/active/preparing 合计、comfyuiActive/comfyuiQueued（GPU 池，含 ComfyUI 与 Tela）/generalActive/generalQueued 分池计数、accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
+管理员只读运行时指标快照：进程内存/运行时长与运行队列（步骤上限 maxActiveGpuSteps/maxActiveGeneralSteps；运行生命周期 activeRuns/queuedRuns/preparingRuns；步骤资源计数 gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps；已弃用别名 active/queued/preparing 与 comfyuiActive/comfyuiQueued/generalActive/generalQueued 分别等同运行与步骤计数；accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -776,6 +819,23 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 | `list_run_critiques` | read |
 | `get_run_critique` | read |
 | `update_run_critique` | write |
+
+### video-postprocess
+
+core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 补帧与 SeedVR2 3B FP8 超分并归档两个视频，不新增专用步骤。旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
+
+| 工具 | 副作用 |
+| --- | --- |
+| `get_video_postproc_settings` | read |
+| `update_video_postproc_settings` | write |
+| `check_video_postproc_readiness` | read |
+| `list_capabilities` | read |
+| `get_scene_draft` | read |
+| `validate_scene_draft` | read |
+| `publish_scene` | write |
+| `prepare_scene` | read |
+| `submit_scene` | execute |
+| `get_step_result` | read |
 
 ## 最小使用闭环
 

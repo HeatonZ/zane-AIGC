@@ -40,7 +40,7 @@ export const RUN_QUALITY_CONTRACT = {
     updateCritique: { method: "PATCH", path: "/api/v1/quality/critiques/{critiqueId}" },
   },
   auditPacket: {
-    bound: "每条提示词/回复按 promptLimit 截断（默认2000、最大8000码点），整包内联提示词字节有硬预算；超出部分显式标记 promptOmitted 并给出 promptPage 续读坐标",
+    bound: "每条提示词/回复按 promptLimit 截断（默认8192、最大8192码点），整包内联提示词字节有硬预算；超出部分显式标记 promptOmitted 并给出 promptPage 续读坐标",
     itemSample: "for_each 步骤只内联前 itemSample 项（默认2、最大10）的提示词与回复；其余项用 get_step_result 的 itemIndex 分页读取",
     values: "输入值经 scrubBusinessValue 去本机路径后内联，受字节预算约束；步骤输出与最终输出只给元数据，值用 get_step_result/get_run_outputs 读",
     noPaths: "不返回本机路径、运行归档目录、绑定配置或能力内部实现，只返回可解释业务结果所需字段",
@@ -257,7 +257,7 @@ const runAuditInputSchema = z.object({
 export const runAuditQuery = z.object({
   runId,
   stepId: id.optional().describe("只看一个步骤；省略时返回全部步骤的质检材料"),
-  promptLimit: z.coerce.number().int().min(200).max(8000).default(2000).describe("每条提示词/回复内联的最大 Unicode 码点数；默认2000、最大8000，超出按 promptPage 续读"),
+  promptLimit: z.coerce.number().int().min(200).max(8192).default(8192).describe("每条提示词/回复内联的最大 Unicode 码点数；默认8192、最大8192，超出按 promptPage 续读"),
   itemSample: z.coerce.number().int().min(0).max(10).default(2).describe("for_each 步骤内联的逐项数；默认2、最大10，其余用 get_step_result 的 itemIndex 读取"),
 }).strict();
 export type RunAuditQuery = z.infer<typeof runAuditQuery>;

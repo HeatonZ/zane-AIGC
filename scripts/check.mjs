@@ -13,7 +13,7 @@
 //     bounds its fan-out to keep startup budgets from CPU contention, so it is
 //     kept serial with test:smokes rather than overlapped.
 //
-// Schedule: [typecheck | lint | docs:ai:check] -> test -> build -> test:smokes
+// Schedule: [typecheck | lint | docs:ai:check | test:python] -> test -> build -> test:smokes
 //
 // --fast stops after the static gates. That is the inner loop for editing
 // (about 2s); it is a pre-flight check, NOT the acceptance gate. Only the full
@@ -93,6 +93,7 @@ const staticGates = await runParallel([
   { label: "typecheck", script: "typecheck" },
   { label: "lint", script: "lint" },
   { label: "docs:ai:check", script: "docs:ai:check" },
+  { label: "test:python", script: "test:python" },
 ]);
 const failedStatic = staticGates.filter((gate) => gate.code !== 0);
 if (failedStatic.length) {

@@ -1,0 +1,241 @@
+# Tela and MiniMax H3 provider evidence
+
+**Assessment date:** 2026-12-04
+
+**Scope:** Desktop/local assessment of `sfumato-ai/tela` as a MiniMax H3 execution provider, including source review, a Windows CLI readiness check, and one minimal end-to-end render. Performance validation on production workloads is pending.
+
+## Assessment
+
+Tela is a plausible local inference backend for a narrowly scoped H3 provider experiment, particularly where the deployment target is a supported NVIDIA GPU and the user explicitly accepts the model and software licenses. It should not yet be treated as a validated production provider on the strength of its README benchmark tables alone.
+
+The main blockers to broad deployment are licensing and environment fit. Tela is source-available under a custom license, not a standard permissive open-source license. MiniMax H3's own community license imposes a geographic exclusion including the United States, EU, UK, and South Korea in the reviewed revision; an intended deployment in those territories needs separate written authorization. Tela also targets CUDA/NVIDIA; its release binaries advertise Linux/Windows x86-64 and CUDA-capable NVIDIA architectures, while the vendor's H3 deployment guide describes larger multi-GPU baselines and community ROCm routes separately.
+
+## Tela software and license
+
+- The reviewed Tela repository HEAD is commit [`8b16ecdc08013ab1792ce9fefaa8ae0cf8682935`](https://github.com/sfumato-ai/tela/tree/8b16ecdc08013ab1792ce9fefaa8ae0cf8682935), with the README at that revision: [`README.md`](https://github.com/sfumato-ai/tela/blob/8b16ecdc08013ab1792ce9fefaa8ae0cf8682935/README.md) and [`LICENSE`](https://github.com/sfumato-ai/tela/blob/8b16ecdc08013ab1792ce9fefaa8ae0cf8682935/LICENSE). The repository's top-level license text identifies itself as “Sfumato Source-Available Community License v1.0” (December 2026).
+- The grant is no-charge for personal/non-commercial use, qualifying academic/nonprofit research, or legal entities whose annual gross revenue **and** cumulative external funding are each below USD 1M. A legal entity at or above USD 1M on either measure must obtain a paid commercial license before production or commercial use, integration, hosting, or distribution. This threshold aggregates parents, subsidiaries, and affiliates. The text calls the license revocable and requires redistribution to preserve the license and indicate modifications.
+- Tela's license only covers Tela software; pretrained weights, including MiniMax H3 and Qwen3-VL, retain their own licenses. Therefore, satisfying Tela's threshold does not grant H3 rights, and H3 authorization does not grant Tela commercial rights.
+- The README claims a single-binary C++20/CUDA engine, persistent HTTP server, and CLI for H3 Ref2VA, FL2VA, and H3-Image. A release page exists for [`v0.4.2`](https://github.com/sfumato-ai/tela/releases/tag/v0.4.2). Pin a specific release or commit for any later evaluation; do not use a floating `main` build as a reproducible integration target.
+
+## MiniMax H3 availability and license
+
+- MiniMax announced H3 as an open release on 2026-08-03. The official [announcement](https://www.minimaxi.com/news/minimax-h3-open-source) and [official GitHub repository](https://github.com/MiniMax-AI/MiniMax-H3/tree/42ed227ee7df40d41602854ae760620d6eb651fe) describe downloadable H3-Base FL2VA and Ref2VA checkpoints. The official Hugging Face repository is [`MiniMaxAI/MiniMax-H3`](https://huggingface.co/MiniMaxAI/MiniMax-H3/tree/42ed227ee7df40d41602854ae760620d6eb651fe).
+- Availability is not equivalent to permissive licensing. The official H3 license, pinned to the Hugging Face revision observed in search, is [`LICENSE` at bfc8ed0353f5a9733be73e6b2c98ec0948195b86](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/bfc8ed0353f5a9733be73e6b2c98ec0948195b86/LICENSE). It defines the excluded territories as the EU, UK, Republic of Korea, and USA, and restricts use of H3 works and outputs outside the “Applicable Territory”; it also restricts using H3 works or outputs to improve other AI models and imposes acceptable-use conditions. The license text can change: resolve and review the current pinned license before deployment, especially for hosted services, distribution, or output use.
+- MiniMax's [local deployment guide](https://platform.minimaxi.com/docs/guides/local-deploy-h3) says open weights include H3-Base, but not hosted H3-Context-IR or H3-Regenerate-2K. Accordingly, local Tela inference should not be represented as the full hosted H3 workflow or as guaranteed to reproduce MiniMax's complete 2K pipeline. The guide's tested ComfyUI, SGLang, and vLLM-Omni paths provide alternatives and useful baselines, but their outputs/configurations are not interchangeable with Tela's quantized checkpoints.
+- The official guide states H3-Base outputs 768p video/audio, at 24 FPS with 32 kHz stereo audio, and references a 4–15 second range. The guide treats 2K regeneration as a separate hosted component. It also says exact minimum hardware is not published for ComfyUI; absence of a published floor is not evidence that a given desktop GPU will fit.
+
+## Hardware and prerequisites
+
+- Tela README release binaries are advertised for Linux and Windows x86-64, with CUDA fatbins for NVIDIA `sm_86`, `sm_89`, and `sm_120`. It states an NVIDIA driver supporting CUDA 12.8+ and `ffmpeg` on `PATH` are required. Building from source calls for CUDA Toolkit 12.8+, CMake 3.28+, Ninja, and either GCC 13/15 on Linux or MSVC 2022 on Windows. Check Tela's pinned release/install documentation before translating these into product prerequisites.
+- README presents its pre-calibrated INT4/W4A8 checkpoint as compatible with `sm_86`/`sm_89`/`sm_120`/`sm_121`, with NVFP4 checkpoint targeting Blackwell `sm_120`/`sm_121`. The README also claims 6 GB streaming, but that is a workload-specific claim, not a general minimum VRAM guarantee. Its sample configurations list larger resident VRAM for common video workloads (roughly 16–26 GiB depending on task, precision, and GPU), with 6 GB requiring streaming and compromises.
+- The vendor's official [H3 local deployment guide](https://platform.minimaxi.com/docs/guides/local-deploy-h3) uses 8× B200 for its pinned SGLang quickstart (explicitly a reference topology, not a minimum). It reports a community vLLM-Omni route with 2× RTX 5090/4090 requiring at least 200 GiB available host RAM for the described offload setup. The guide further lists 4× MI300X ROCm results for vLLM-Omni, which does not establish Tela/ROCm compatibility. There is no evidence here that Tela runs on AMD, Apple silicon, CPU-only systems, or NVIDIA GPUs below its stated architectures.
+- H3's stack is large: the official guide reports about 108 GB weights in the upstream SGLang cookbook and about 135 GiB per checkpoint partition in its vLLM-Omni section. Tela's README offers quantized DiT weights around 11.8 GB (INT4) or 12.8 GB (NVFP4), but also requires text encoder, VAE, and potentially LoRA assets. Disk capacity, host RAM, GPU VRAM, model placement, and supported CUDA architecture all need verification for the exact chosen mode.
+
+## Performance evidence and reproducibility
+
+- Tela README reports RTX 4090 comparisons against ComfyUI 0.45 and rented RTX PRO 6000 Blackwell (`sm_120`) measurements. Examples include 3-second Ref2VA workloads in roughly 17–20 seconds of DiT time on the PRO 6000 with NVFP4 and 27–28 seconds on the 4090 for Tela INT8 plus Spark, versus a cited ComfyUI 0.45 INT8 dense 34.6-second result. The README also gives quantized-vs-INT8 PSNR/SSIM comparisons and duration-scaling measurements. These are vendor-authored results and are not an independent benchmark.
+- Some underlying evidence is linked publicly: raw [`metrics_r18_nvfp4_v2.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_r18_nvfp4_v2.json), [`metrics_rtx_pro_6000.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_rtx_pro_6000.json), and [`quant_eval_summary.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/quant_eval_summary.json), plus the [showcase dataset](https://huggingface.co/datasets/sfumato-ai/tela-showcase). These URLs use a mutable dataset `main` branch; preserve exact dataset revisions and file hashes before relying on results. README identifies matching prompts/seeds/inputs for some rows, but a reviewer still needs to inspect the raw files and scripts to establish complete end-to-end reproducibility, including exact software/build commits, GPU clocks/power state, warm/cold definition, repetitions, latency boundaries, and failure cases.
+- The strongest source-reviewed external reference is MiniMax's [local deployment guide](https://platform.minimaxi.com/docs/guides/local-deploy-h3), which pins model and SGLang revisions and gives workload shapes. It reports e.g. 4× H200, 1344×768, 124 frames, 50 steps: 75.10 s mean over three prompts/seeds for a stated topology; a separate vLLM-Omni recipe reports 2× RTX 5090 with CPU offload at 8m38s end-to-end for one validation run and ~22.6 GiB sampling peak per card. These figures are not directly comparable with Tela's DiT-only timings or workloads; they do establish that full local H3 deployment has substantial hardware and latency costs.
+- Official MiniMax announcement material describes capabilities, not a numerical comparative quality benchmark. Neither vendor benchmark should substitute for a local, task-matched acceptance test using fixed prompts, references, seeds, output settings, and a declared timing boundary. The present assessment did not inspect or execute benchmark artifacts, so claims such as “faster than ComfyUI across every modality” remain unverified here.
+
+## Integration implications
+
+On this Windows host, the SHA-256-verified v0.4.2 CLI is installed in
+`D:\soft\tela`. The command below tested the real CLI without starting a render.
+
+```powershell
+& 'D:\soft\tela\tela.exe' doctor --json --models 'D:\project\comfyui\models' --device 0
+```
+
+The initial doctor check reported a supported RTX 5070 Ti, FFmpeg and FFprobe,
+the release's default preset and calibration assets, video and audio VAEs, and
+one discovered hybrid INT8 checkpoint, but exited with code 1 while the
+recognized text encoder was absent. The documented
+[`qwen3vl_32b_minimax_h3_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors)
+was installed in `text_encoders`. Its observed size was 27,141,342,152 bytes
+and SHA-256 was
+`bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923`, matching
+the Hugging Face LFS metadata. `tela doctor --json` then exited 0 with
+`ok=true`, recognizing the text encoder, hybrid INT8 checkpoint, video/audio
+VAEs, RTX 5070 Ti (`sm_120`), FFmpeg, and FFprobe.
+
+For a provider assessment, the next useful gate is a source-only contract review followed by a user-authorized isolated technical evaluation on eligible hardware and within the applicable license territories. Pin Tela commit/release and all weight revisions; document model assets and checksums; validate HTTP API behavior, cancellation/error reporting, output media shape, and resource cleanup; then measure cold load and steady-state end-to-end time on representative inputs. Do not infer that Tela's custom HTTP API is compatible with existing providers solely because both expose HTTP.
+
+This note is evidence for the main integration owner, not an implementation recommendation or legal opinion. Confirm current licenses with the rights holders before deployment.
+
+## First local CLI acceptance run
+
+The existing ComfyUI model root has the FP16 Video VAE, INT8 Video VAE decoder,
+FP32 Audio VAE, and the community `minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors`
+checkpoint. The hybrid checkpoint is a candidate for the first load test. Its
+presence in `doctor` confirms discovery only. Tela v0.4.2 requires the INT8
+ConvRot encoder on disk for both `text=int8` and `text=int4`. The latter packs
+INT8 weights into W4A16 at load time. The existing ComfyUI NVFP4 AWQ encoder
+has a different tensor layout. [Tela v0.4.2 encoder loader](https://github.com/sfumato-ai/tela/blob/v0.4.2/native/src/models/qwen3vl/qwen3vl_weights.cpp)
+
+The expected byte count and SHA-256 below are the Hugging Face LFS object
+metadata. The hash verifies the contents of the download, and `doctor` checks
+for the default encoder filename. [Encoder file metadata](https://huggingface.co/api/models/Comfy-Org/MiniMax-H3/tree/main/text_encoders)
+
+```powershell
+$telaCli = 'D:\soft\tela\tela.exe'
+$modelsRoot = 'D:\project\comfyui\models'
+$encoderName = 'qwen3vl_32b_minimax_h3_int8_convrot.safetensors'
+$encoder = Get-Item -LiteralPath (Join-Path $modelsRoot "text_encoders\$encoderName") -ErrorAction Stop
+if ($encoder.Length -ne 27141342152) { throw 'Unexpected encoder file size' }
+if ((Get-FileHash -LiteralPath $encoder.FullName -Algorithm SHA256).Hash -ne 'bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923') {
+    throw 'Encoder SHA-256 mismatch'
+}
+& $telaCli doctor --json --models $modelsRoot --device 0
+if ($LASTEXITCODE -ne 0) { throw 'Tela doctor reported a readiness failure' }
+```
+
+The first authorized local generation test used five 320 × 320 frames, two
+Euler steps, a fixed seed, and no LoRA or audio to exercise text encoding,
+sampling, Video VAE decode, and MP4 muxing. At launch, ComfyUI was already
+using about 9 GiB of the 16 GiB GPU, so Tela used its 6 GB streaming budget.
+The direct CLI run was outside the workbench GPU queue. Tela loaded the hybrid
+checkpoint with 39/50 blocks streamed, mmap-loaded the 25.59 GB encoder, and
+completed without OOM. CLI wall time was 140.42 s, including 90.2 s cold
+startup; Tela reported 24.57 s prompt encoding, 10.54 s sample stage, 5.06 s
+decode, and 47.87 s total render time. FFprobe decoded a 320 × 320 MP4 with
+five frames. This verifies end-to-end compatibility for this small streaming
+workload. The timing is not a production benchmark: the workload is tiny and
+uses low-VRAM streaming while ComfyUI is resident.
+
+The test used five 320 × 320 frames, two Euler steps (`--knots 1,0.5,0`), seed
+42, no LoRA, and no audio. It wrote to a unique temporary MP4 and verified
+dimensions and frame count with FFprobe.
+[Tela CLI flag reference](https://github.com/sfumato-ai/tela/blob/v0.4.2/docs/cli.md#core-flags)
+
+```powershell
+$smokeOutput = Join-Path ([System.IO.Path]::GetTempPath()) "tela-smoke-$([guid]::NewGuid()).mp4"
+$renderArgs = @(
+    'render', '--models', $modelsRoot, '--device', '0', '--vram-budget', '6gb',
+    '--checkpoint', 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
+    '--text-encoder', $encoderName,
+    '--video-vae', 'minimax_h3_video_vae_fp16.safetensors',
+    '--video-vae-decode', 'minimax_h3_video_vae_int8_convrot.safetensors',
+    '--audio-vae', 'minimax_h3_audio_vae_fp32.safetensors',
+    '--quant', 'dit=int8', '--quant', 'text=int8', '--lora', 'none',
+    '--preview', 'off', '--sampler', 'euler', '--knots', '1,0.5,0',
+    '--size', '320x320', '--frames', '5', '--seed', '42', '--audio', 'none',
+    '--prompt', 'A yellow mug on a wooden table, fixed camera, soft daylight.',
+    '-o', $smokeOutput
+)
+$elapsed = Measure-Command {
+    & $telaCli @renderArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Tela render failed with exit code $LASTEXITCODE" }
+}
+$elapsed.TotalSeconds
+ffprobe -v error -select_streams v:0 -count_frames `
+    -show_entries stream=width,height,nb_read_frames -of json $smokeOutput
+if ($LASTEXITCODE -ne 0) { throw 'FFprobe could not read the smoke output' }
+```
+
+Record Tela's encode, sample, and decode timings alongside the CLI wall time.
+Verify that FFprobe reads five 320 × 320 frames. The completed run makes the
+existing hybrid checkpoint a usable starting point for the tested mode.
+
+A second acceptance run exercised a representative ten-second text-to-video
+shape: 1280 × 768 (0.94 MP), 243 frames, eight Euler steps, seed 42, generated
+audio, and a 12 GB budget. Tela split the clip into three 124-frame windows
+with 33-frame overlap and `pin` blending. The GPU was otherwise idle. The run
+produced an H.264 1280 × 768 video with 243 frames plus AAC audio, duration
+10.125 s, and no OOM. Tela reported 44.91 s encoding, 305.46 s DiT, 11.28 s
+decode, and 370.18 s total render time; CLI wall time was 420.86 s. The
+average sample step was about 12.4 s across all three windows. A nine-frame
+contact sheet showed a continuous forward camera move and a drifting red paper
+boat without visible window seams. The generated file is 15,464,218 bytes
+with SHA-256
+`4df08d32e65f1c3e8ef3a6a16350639c6df04746b94d735e481e8da596b9a9a6`.
+
+## Pika FL2VA LoRA speed check
+
+A later check loaded the Pika FL2VA LoRA on the existing hybrid checkpoint to
+see whether the posted short-clip settings reduce generation time. The CLI was
+upgraded from v0.4.2 to v0.4.4 after an v0.4.2 `--vram-budget auto` run stalled
+during host-memory staging and had to be stopped. [v0.4.3 fixed Windows host
+memory quarantine, lazy commit, and stage-scoped pin lifetimes](https://github.com/sfumato-ai/tela/pull/39),
+which matched the observed symptom. The successful run used:
+
+```powershell
+& 'D:\soft\tela-0.4.4\bin\tela.exe' render `
+  --models 'D:\project\comfyui\models' `
+  --checkpoint 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors' `
+  --quant dit=int8 --quant vae-video-dec=int8 --vram-budget 15gb --spark on `
+  --lora none --lora 'h3\pika_h3_flex_fl2va_v1_bf16.safetensors:1.0' `
+  --knots '1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0' --steps 6 `
+  --size 1280x704 --frames 121 --audio none --seed 1489 --preview off `
+  --prompt 'A red paper boat drifts forward along a narrow stream in a quiet autumn forest, gentle camera push-in, dappled afternoon sunlight, falling leaves, calm water reflections.' `
+  -o 'D:\project\comfyui\output\tela-pika-044-15gb-1280x704-121f.mp4'
+```
+
+Tela reported `LoRAs pika_h3_flex_fl2va_v1_bf16 1.0 fold`, so the LoRA was
+folded into the INT8 DiT at load time. Model readiness took 94.6 s. Render
+stages were prompt 10.14 s, DiT 52.00 s, decode 4.24 s, and total 74.67 s;
+the CLI printed 73.9 s excluding process startup and shutdown. The output was
+H.264 1280 × 704 at 24 fps with 124 frames and a duration of 5.166667 s.
+The file is 11,028,345 bytes with SHA-256
+`cfc5faeef9af4825c56f5cc0b6b41c7d526008f5676089ca2e65364dcbad7904`.
+
+This is not an apples-to-apples speed comparison with the prior ten-second
+run: this check used a shorter 121-frame clip, six sigma knots, folded LoRA,
+v0.4.4, and a 15 GB budget. Its useful finding is that the LoRA path works on
+the hybrid checkpoint under v0.4.4 and produces a valid MP4. Final wall time
+still included a large one-time model load, so a persistent `tela serve`
+process is the next step if repeated short renders need a fair steady-state
+measurement.
+
+### Ten-second automatic-budget run
+
+After installing Tela v0.4.4 alongside the original v0.4.2 binary, the same
+Pika LoRA and hybrid checkpoint were tested with `--vram-budget auto` at
+1280 × 704 for 243 frames, no audio, and seed 1489. Tela selected
+`budget_mib=14269`, streamed 23 of 50 DiT blocks, and loaded the model in
+109.2 s. This run completed without the v0.4.2 stall. The Pika LoRA again
+loaded at strength 1.0 with `fold` mode.
+
+Tela reported prompt encoding 9.65 s, DiT sampling 126.65 s, decode 8.72 s,
+and render total 148.41 s; the final per-clip event reported 149.57 s. The
+result is H.264 at 1280 × 704 and 24 fps, 243 frames, 10.125 s, with no audio.
+The MP4 is 10,513,674 bytes with SHA-256
+`acb1ec06dcac254b795328d85844cfee07aae0abaa5f29dec2f8a691d0057858`.
+
+The v0.4.4 ten-second run took about 2.0× the sampling time and 2.0× the
+render time of the earlier v0.4.4 5.17-second run, consistent with the doubled
+frame count. It does not establish a regression or speedup versus the original
+ten-second v0.4.2 run, because resolution, audio, sampler schedule, LoRA, and
+Tela version differ. The v0.4.4 run also began with about 15.7 GB free VRAM,
+whereas the earlier stalled v0.4.2 attempt began with ComfyUI occupying about
+4.4 GB.
+
+## Workbench video rollout
+
+The workbench published `AI视频生成` (`abca9735`) with Tela FL2VA and
+`AI参考生视频` (`b4640e28`) with Tela Ref2VA for requests containing reference
+images. When users provide voice references, the existing ComfyUI branch
+handles `<Audio N>` conditioning. Both Tela roles use the shared hybrid INT8
+checkpoint, their corresponding Pika H3 Flex LoRA at strength 1, the tested
+six-step sigma schedule, and the automatic VRAM budget. The scenes request
+generated audio and keep the existing form fields. Tela and ComfyUI share
+the workbench GPU pool, currently limited to one active run.
+
+The isolated run test used simulated providers to verify draft publication,
+text-to-video, first and last frames, ordered reference images, voice-reference
+routing, and MP4 archiving. The deployed settings passed `check_tela` against
+the installed v0.4.4 CLI. The deployed stdio MCP exposed both published
+versions and accepted the text-to-video preflight. No production model run was
+submitted during rollout. The workbench's two image scenes still use their
+existing published providers. Native Tela image evaluation requires the H3
+image checkpoint and a compatible image VAE.
+
+## Primary source index
+
+- Tela source, pinned README and license: [`sfumato-ai/tela` at `8b16ecdc08013ab1792ce9fefaa8ae0cf8682935`](https://github.com/sfumato-ai/tela/tree/8b16ecdc08013ab1792ce9fefaa8ae0cf8682935)
+- Tela release: [`v0.4.2`](https://github.com/sfumato-ai/tela/releases/tag/v0.4.2)
+- Official H3 source: [`MiniMax-AI/MiniMax-H3` pinned revision](https://github.com/MiniMax-AI/MiniMax-H3/tree/42ed227ee7df40d41602854ae760620d6eb651fe)
+- Official H3 license: [`LICENSE` pinned revision](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/bfc8ed0353f5a9733be73e6b2c98ec0948195b86/LICENSE)
+- Official H3 local deployment and benchmark guide: [MiniMax Platform](https://platform.minimaxi.com/docs/guides/local-deploy-h3)
+- Official H3 announcement: [MiniMax News](https://www.minimaxi.com/news/minimax-h3-open-source)
+- Tela benchmark raw files: [`metrics_r18_nvfp4_v2.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_r18_nvfp4_v2.json), [`metrics_rtx_pro_6000.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/metrics_rtx_pro_6000.json), [`quant_eval_summary.json`](https://huggingface.co/datasets/sfumato-ai/tela-showcase/blob/main/metrics/quant_eval_summary.json)

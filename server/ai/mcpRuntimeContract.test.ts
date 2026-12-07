@@ -14,6 +14,13 @@ test("MCP 运行同步的机器契约/发现/手册同源，不把运维重启�
   // 变更记录是滚动窗口，最早条目会被淘汰，不能把「changelog 里还能搜到」当成契约存在的证据。
   assert.match(JSON.stringify(AI_MCP_TRANSPORT_CONTRACT), /reconcile_original_id/);
   assert.equal(AI_MCP_TRANSPORT_CONTRACT.firstUpgrade, "one_time_client_reload_for_legacy_unsupervised_processes");
+  assert.deepEqual(AI_MCP_TRANSPORT_CONTRACT.transports.map(item => item.id), ["stdio", "streamable_http"]);
+  const http = AI_MCP_TRANSPORT_CONTRACT.transports.find(item => item.id === "streamable_http")!;
+  assert.equal(http.path, "/mcp");
+  assert.equal(http.authentication, "Authorization_Bearer_required");
+  assert.equal(http.lifecycle, "stateless_per_request_no_server_mcp_session");
+  assert.deepEqual([...http.methods], ["POST"]);
+  assert.deepEqual([...http.responses], ["application/json", "text/event-stream"]);
   assert.match(AI_OPERATOR_GUIDE,/响应丢失/);
   // 会话级资源已改为伞式目录：目录必须自己指出响应丢失的恢复规则，正文才按节读取。
   assert.match(AI_OPERATOR_GUIDE_INDEX,/响应丢失/);

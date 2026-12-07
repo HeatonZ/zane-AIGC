@@ -6,6 +6,8 @@ import vm from "node:vm";
 import { HttpError } from "../errors.js";
 import type { JsonValue, RunStep } from "../domain/types.js";
 import { asRecord, resolveStepInputs } from "../domain/workflowValues.js";
+import { parseVideoPostprocDeclaration, parseVideoPostprocPlan } from "../domain/videoPostprocContracts.js";
+import type { VideoPostprocService } from "../services/videoPostprocService.js";
 import { parseLocalExportConfig, parseLocalFileAccessConfig, pickExportPlanSource, type LocalFileAccessConfig, type LocalExportConfig } from "../domain/localExport.js";
 import { executeLocalExport } from "./localExport.js";
 import { listLocalDirectory, readLocalText, statLocalPath } from "./localFileAccess.js";
@@ -48,8 +50,17 @@ export const CODE_STEP_CONTRACT = {
     readOnly: "no write, create, delete or rename; directory listings, metadata, and explicitly requested text via readText (never executed or parsed, never written back)",
     limits: "at most 500 directory entries per list call, otherwise FILE_LIST_TOO_LARGE; at most 1 MB per readText call, otherwise FILE_TOO_LARGE; paths at most 1024 characters",
   },
+  videoPostprocess: {
+    declaration: { type: "video_postprocess", version: 2 },
+    legacyDeclaration: { declaration: { type: "video_postprocess", version: 1 }, status: "blocked RelayVSR compatibility only" },
+    enable: "Set capabilityConfig.videoPostprocess to version 2. Omit the field to disable.",
+    input: { key: "video", referenceType: "video_list", count: 1 },
+    planOutput: { key: "plan", type: "json", schema: "#/components/schemas/VideoPostprocPlan" },
+    hostOutputs: { interpolated: "video_list", upscaled: "video_list" },
+    execution: "Host runs RIFE then validated SeedVR2 3B FP8 via a local runner and archives both outputs. Version 1 RelayVSR plans remain blocked (VIDEO_POSTPROC_VALIDATION_BLOCKED). The sandbox supplies only the plan and cannot supply host outputs.",
+  },
   errors: ["INVALID_CODE_CONFIG", "INVALID_CODE_INPUT", "INVALID_CODE_OUTPUT", "CODE_SYNTAX_ERROR", "CODE_TIMEOUT", "CODE_OUTPUT_NOT_SERIALIZABLE", "CODE_OUTPUT_TOO_LARGE", "CODE_EXECUTION_FAILED", "LOCAL_EXPORT_DISABLED", "LOCAL_EXPORT_OUTSIDE_ROOT", "LOCAL_EXPORT_TOO_LARGE", "FILE_ACCESS_DISABLED", "FILE_OUTSIDE_ROOT", "FILE_NOT_FOUND", "FILE_LIST_TOO_LARGE", "FILE_TOO_LARGE", "FILE_ACCESS_FAILED"],
-  sideEffects: { prepare: "none", publish: "none", execute: "local CPU and memory only; no external service, no provider cost; with localExport enabled the host also copies declared input media into the admin-authorized root directory, and with fileAccess enabled it reads directory listings, metadata and explicitly requested text inside that same root", automaticRetries: false, cancellable: true },
+  sideEffects: { prepare: "none", publish: "none", execute: "JavaScript runs locally. Optional host operations provide local export, bounded file reads, and video model inference with run media archival when the runner is ready.", automaticRetries: false, cancellable: true },
 } as const;
 
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -116,6 +127,15 @@ export function validateCodeStep(step: RunStep) {
   }
   // 本地文件读取同样在预检阶段校验配置形状；根目录是否配置属于运行期授权，提交执行时才判定。
   parseLocalFileAccessConfig(step.capabilityConfig);
+  const videoPostprocess = asRecord(step.capabilityConfig)?.videoPostprocess;
+  if (videoPostprocess !== undefined) {
+    parseVideoPostprocDeclaration(videoPostprocess);
+    if (!step.inputs?.some((input) => input.key === "video" && input.referenceType === "video_list")) invalidConfig("videoPostprocess 需要声明 video 输入，referenceType 为 video_list");
+    for (const [key, type] of Object.entries({ plan: "json", ...CODE_STEP_CONTRACT.videoPostprocess.hostOutputs })) {
+      if (!outputs.some((output) => output.key === key && output.type === type)) invalidConfig("videoPostprocess 需要声明 " + key + " 输出，类型为 " + type);
+    }
+    if (exportConfig.enabled && pickExportPlanSource(step, exportConfig.planKey) === "plan") invalidConfig("本地导出需要单独声明导出计划端口");
+  }
 }
 
 /** Media lists enter the sandbox as a read-only JSON projection: only count, order and
@@ -262,27 +282,44 @@ async function acquireSandboxSlot(signal: AbortSignal) {
   };
 }
 
-export async function executeCodeStep(context: StepExecutionContext): Promise<Record<string, JsonValue>> {
+export async function executeCodeStep(context: StepExecutionContext, executeVideoPostproc?: VideoPostprocService["execute"]): Promise<Record<string, JsonValue>> {
   const step = context.step;
   validateCodeStep(step);
   const exportConfig = parseLocalExportConfig(step.capabilityConfig);
   const fileConfig = parseLocalFileAccessConfig(step.capabilityConfig);
   const timeoutMs = codeTimeoutMs(step);
   const resolved = resolveStepInputs(step, context.inputValues, context.stepValues) as Record<string, JsonValue>;
+  const videoPostprocessValue = asRecord(step.capabilityConfig)?.videoPostprocess;
+  const videoPostprocess = videoPostprocessValue === undefined ? undefined : parseVideoPostprocDeclaration(videoPostprocessValue);
+  let source: RuntimeMediaItem | undefined;
+  if (videoPostprocess) {
+    const video = resolved.video;
+    if (!isRuntimeMediaValue(video) || video.items.length !== 1 || video.items[0]?.kind !== "video") throw new HttpError(400, "video 输入需要一个已解析的视频", "INVALID_CODE_INPUT");
+    source = video.items[0];
+  }
   const inputMedia = new Map<string, RuntimeMediaItem>();
   collectInputMedia(Object.values(resolved), inputMedia);
   const inputs = Object.fromEntries(Object.entries(resolved).map(([key, value]) => [key, projectRuntimeMedia(value)]));
   const inputsLiteral = JSON.stringify(inputs);
   if (Buffer.byteLength(inputsLiteral, "utf8") > MAX_INPUT_BYTES) throw new HttpError(400, "代码输入序列化后超过 " + MAX_INPUT_BYTES / 1024 / 1024 + " MB，请先用基础步骤裁剪数据", "INVALID_CODE_INPUT");
   if (context.signal.aborted) throw context.signal.reason ?? new Error("已取消");
-  const releaseSlot = await acquireSandboxSlot(context.signal);
   // local_export 由宿主填写：用户代码只负责返回计划，不需要（也不能）伪造导出报告。
   const hostFilled = new Set(exportConfig.enabled && (step.outputs ?? []).some((output) => output.key === LOCAL_EXPORT_REPORT_KEY) ? [LOCAL_EXPORT_REPORT_KEY] : []);
+  if (videoPostprocess) for (const key of Object.keys(CODE_STEP_CONTRACT.videoPostprocess.hostOutputs)) hostFilled.add(key);
+  const releaseSlot = await acquireSandboxSlot(context.signal);
   let outputs: Record<string, JsonValue>;
   try {
     outputs = await runCodeStepInSandbox(context, step, inputsLiteral, inputMedia, timeoutMs, hostFilled, fileConfig);
   } finally {
     releaseSlot();
+  }
+  if (source) {
+    const plan = parseVideoPostprocPlan(outputs.plan);
+    if (videoPostprocess && videoPostprocess.version !== plan.schemaVersion) {
+      throw new HttpError(400, "video_postprocess 声明版本必须与 plan.schemaVersion 一致", "INVALID_CODE_OUTPUT");
+    }
+    if (!executeVideoPostproc) throw new HttpError(409, "视频后处理宿主未就绪", "VIDEO_POSTPROC_VALIDATION_BLOCKED");
+    Object.assign(outputs, await executeVideoPostproc(context, plan, source));
   }
   // 本地导出在沙箱之外由宿主完成：用户代码只提交 {source,target} 计划，拿不到写权限。
   // 计划无效或目标越界都会让整个步骤失败，绝不静默跳过。
@@ -408,7 +445,13 @@ async function runCodeStepInSandbox(context: StepExecutionContext, step: StepExe
   });
   await worker.terminate().catch(() => undefined);
   if (failure) throw failure;
-  if (reply.ok) return validateCodeOutputs(step, reply.value, inputMedia, hostFilled);
+  if (reply.ok) {
+    const returned = asRecord(reply.value);
+    if (returned && asRecord(step.capabilityConfig)?.videoPostprocess !== undefined && Object.keys(CODE_STEP_CONTRACT.videoPostprocess.hostOutputs).some((key) => Object.hasOwn(returned, key))) {
+      throw new HttpError(400, "interpolated 和 upscaled 输出由宿主填写", "INVALID_CODE_OUTPUT");
+    }
+    return validateCodeOutputs(step, reply.value, inputMedia, hostFilled);
+  }
   const trail = reply.logs?.length ? "；代码日志尾部：" + reply.logs.slice(-5).join(" | ") : "";
   if (reply.code === "CODE_TIMEOUT") throw new HttpError(504, reply.error + trail, "CODE_TIMEOUT");
   if (reply.code === "CODE_OUTPUT_NOT_SERIALIZABLE" || reply.code === "CODE_OUTPUT_TOO_LARGE") throw new HttpError(400, reply.error + trail, "INVALID_CODE_OUTPUT");
