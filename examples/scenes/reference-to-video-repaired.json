@@ -1,46 +1,57 @@
 {
   "format": "zane-studio-scene",
   "version": 1,
-  "exportedAt": "2026-10-01T14:31:12.143Z",
+  "exportedAt": "2026-12-07T00:00:00.000Z",
   "scene": {
-    "id": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-    "title": "AI参考生视频",
-    "shortTitle": "AI参考生视频",
+    "shortTitle": "AI视频生成",
     "summary": "",
-    "description": "",
+    "description": "底模：MiniMax H3。\n\n提示词原样送入 H3。参考图、参考视频和 0–1 条参考音频使用 Tela；2 条及以上参考音频使用 ComfyUI 多音频参考。参考视频只配合 0–1 条参考音频使用。",
     "cover": "",
-    "coverPosition": "center",
     "accent": "green",
-    "stages": []
+    "stages": [],
+    "id": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
+    "title": "AI视频生成",
+    "coverPosition": "center"
   },
   "workflow": {
+    "name": "AI视频生成流程",
     "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-    "name": "AI文生视频流程",
     "inputs": [
       {
-        "key": "thought",
-        "label": "想法",
-        "type": "textarea",
+        "label": "提示词（直接送进 H3）",
         "required": true,
-        "placeholder": "描述希望生成的内容"
+        "key": "prompt",
+        "type": "textarea",
+        "placeholder": "粘贴完整 H3 提示词；正文原样送进模型，不做改写。参考图按上传顺序对应 <Picture 1>、<Picture 2>…；参考视频对应 <Video 1>；参考音频在 Tela 分支对应 <Audio 1>，2 条及以上走 ComfyUI 时按上传顺序对应 <Audio 1>、<Audio 2>…。请在提示词中明确引用这些标签。参考视频只能配合 0–1 条参考音频。"
       },
       {
-        "key": "time",
         "label": "秒数",
+        "required": true,
+        "key": "time",
         "type": "number",
-        "required": true
+        "minimum": 3,
+        "maximum": 30
       },
       {
-        "key": "mp",
         "label": "像素",
-        "type": "number",
-        "required": false
+        "required": true,
+        "key": "mp",
+        "type": "select",
+        "options": [
+          "0.4",
+          "0.7",
+          "0.98",
+          "1",
+          "1.5"
+        ],
+        "optionPresetId": "option_preset_muyvawvt_2",
+        "defaultValue": "0.98"
       },
       {
-        "key": "ratio",
         "label": "画幅",
+        "required": true,
+        "key": "ratio",
         "type": "select",
-        "required": false,
         "options": [
           "1:1 (Square)",
           "2:3 (Portrait Photo)",
@@ -54,102 +65,234 @@
         "optionPresetId": "option_preset_mukmzjwh_1"
       },
       {
-        "key": "references",
         "label": "参考图",
-        "type": "image_list",
-        "required": true
+        "required": true,
+        "key": "references",
+        "type": "image_list"
+      },
+      {
+        "label": "参考视频（可选；Tela 对应 <Video 1>）",
+        "required": false,
+        "key": "video_references",
+        "type": "video_list",
+        "placeholder": "最多 1 段。仅在 0–1 条参考音频时使用；2 条及以上参考音频不能同时带参考视频。提示词中写 <Video 1> 引用它。"
+      },
+      {
+        "label": "参考音频（可选；1 条走 Tela，多条走 ComfyUI）",
+        "required": false,
+        "key": "audio_references",
+        "type": "audio_list",
+        "placeholder": "0–1 条：Tela 音频参考，提示词写 <Audio 1>；2 条及以上：ComfyUI 多音频参考，按上传顺序对应 <Audio 1>、<Audio 2>…。多条音频时不能同时带参考视频。"
       }
     ],
     "steps": [
       {
-        "id": "generate",
-        "name": "内容生成",
+        "promptTemplate": "",
+        "id": "tela_video_parameters",
+        "name": "计算视频尺寸、帧数与参考数量",
         "kind": "capability",
-        "capabilityId": "core.llm",
-        "capabilityVersion": "1",
-        "capabilityConfig": { "outputMode": "json" },
+        "capabilityId": "core.code",
+        "capabilityConfig": {
+          "code": "const scale = Math.sqrt(Number(inputs.mp ?? 0.4) * 1024 * 1024);\nconst [wide, high] = (inputs.ratio ?? '16:9').split(' ')[0].split(':').map(Number);\nconst width = Math.round(scale * Math.sqrt(wide / high) / 32) * 32;\nconst height = Math.round(scale * Math.sqrt(high / wide) / 32) * 32;\nconst frames = 5 + Math.ceil((Math.ceil(inputs.time * 24) - 5) / 17) * 17;\nconst audioCount = (inputs.audio_references ?? []).length;\nconst videoCount = (inputs.video_references ?? []).length;\nif (videoCount > 1) throw new Error(\"参考视频最多 1 段\");\nif (audioCount > 1 && videoCount > 0) throw new Error(\"2 条及以上参考音频使用 ComfyUI 多音频流程，不能同时带参考视频\");\nreturn { size: width + 'x' + height, frames, audio_count: audioCount, video_count: videoCount };",
+          "timeoutMs": 5000
+        },
         "inputs": [
           {
-            "key": "input_1",
-            "label": "新输入",
-            "sourceRef": "input.references"
+            "label": "mp",
+            "sourceRef": "input.mp",
+            "key": "mp"
+          },
+          {
+            "label": "ratio",
+            "sourceRef": "input.ratio",
+            "key": "ratio"
+          },
+          {
+            "label": "time",
+            "sourceRef": "input.time",
+            "key": "time"
+          },
+          {
+            "label": "audio_references",
+            "sourceRef": "input.audio_references",
+            "key": "audio_references"
+          },
+          {
+            "label": "video_references",
+            "sourceRef": "input.video_references",
+            "key": "video_references"
           }
         ],
         "outputs": [
           {
-            "key": "result",
-            "label": "视频脚本",
-            "type": "text",
-            "description": "视频脚本"
+            "label": "size",
+            "description": "",
+            "key": "size",
+            "type": "text"
+          },
+          {
+            "label": "frames",
+            "description": "",
+            "key": "frames",
+            "type": "number"
+          },
+          {
+            "label": "audio_count",
+            "description": "",
+            "key": "audio_count",
+            "type": "number"
+          },
+          {
+            "label": "video_count",
+            "description": "",
+            "key": "video_count",
+            "type": "number"
           }
-        ],
-        "promptTemplate": "基于参考图、用户想法来联想并扩写视频脚本，自然语言描述主体、场景、构图、动作、细节\n画面参数： {{input.ratio}}，{{input.time}}秒\n用户输入：{{input.thought}}\n\n[Zane 参考图约束]\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。"
+        ]
       },
       {
-        "id": "step_mul07sy6_2",
-        "name": "提示词",
+        "promptTemplate": "",
+        "id": "tela_reference_video",
+        "name": "Tela 视频生成",
         "kind": "capability",
-        "capabilityId": "core.llm",
+        "capabilityId": "core.tela",
         "capabilityVersion": "1",
-        "capabilityConfig": { "outputMode": "json" },
+        "capabilityConfig": {
+          "role": "ref2va",
+          "sampler": "lcm",
+          "spark": true,
+          "knots": [
+            1,
+            0.972973,
+            0.923077,
+            0.8,
+            0.571429,
+            0.333333,
+            0
+          ],
+          "referenceMegapixels": 0.5,
+          "refCache": "auto",
+          "attnQuant": "fp4"
+        },
         "inputs": [
           {
-            "key": "references",
-            "label": "有序参考图",
+            "label": "prompt",
+            "sourceRef": "input.prompt",
+            "key": "prompt"
+          },
+          {
+            "label": "size",
+            "sourceRef": "step.tela_video_parameters.outputs.size",
+            "key": "size"
+          },
+          {
+            "label": "frames",
+            "sourceRef": "step.tela_video_parameters.outputs.frames",
+            "key": "frames"
+          },
+          {
+            "label": "audio",
+            "sourceRef": "",
+            "key": "audio",
+            "valueSource": "literal",
+            "literalValue": "generate",
+            "literalType": "text"
+          },
+          {
+            "label": "seed",
+            "sourceRef": "",
+            "key": "seed",
+            "valueSource": "literal",
+            "literalValue": "-1",
+            "literalType": "number"
+          },
+          {
+            "label": "references",
             "sourceRef": "input.references",
-            "valueSource": "reference"
+            "key": "references",
+            "referenceType": "image_list"
+          },
+          {
+            "label": "参考视频",
+            "sourceRef": "input.video_references",
+            "key": "guide",
+            "referenceType": "video_list"
+          },
+          {
+            "label": "参考音频",
+            "sourceRef": "input.audio_references",
+            "key": "audio_reference",
+            "referenceType": "audio_list"
           }
         ],
         "outputs": [
           {
-            "key": "result",
-            "label": "提示词",
-            "type": "text",
-            "description": "提示词结果"
-          }
-        ],
-        "promptTemplate": "基于文案转换为提示词，模型：Minimax H3，r2v，文案脚本：{{step.generate.outputs.result}}\n\n[Zane 参考图约束]\n输入参考图将按原顺序直接传入 H3 模型；第1张对应 <Picture 1>，后续依次对应 <Picture 2> 等。严格保留参考图的主体外观、结构、颜色及用户指定构图；不虚构未上传的参考图，不擅自新增主体、对白或音乐。输出只需用户指定时长的一个连续镜头，明确引用实际存在的 Picture 编号。"
-      },
-      {
-        "id": "step_mul09e0j_3",
-        "name": "h3生成",
-        "kind": "comfyui",
-        "inputs": [
-          {
-            "key": "prompt",
-            "label": "提示词",
-            "sourceRef": "step.step_mul07sy6_2.outputs.result"
-          },
-          {
-            "key": "time",
-            "label": "秒数",
-            "sourceRef": "input.time"
-          },
-          {
-            "key": "mp",
-            "label": "像素",
-            "sourceRef": "input.mp"
-          },
-          {
-            "key": "ratio",
-            "label": "画幅",
-            "sourceRef": "input.ratio"
-          },
-          {
-            "key": "references",
-            "label": "参考图",
-            "sourceRef": "input.references",
-            "valueSource": "reference"
-          }
-        ],
-        "outputs": [
-          {
-            "key": "result",
             "label": "视频",
+            "description": "",
+            "key": "result",
             "type": "video_list"
           }
         ],
+        "startCondition": {
+          "match": "all",
+          "rules": [
+            {
+              "id": "audio_count_tela",
+              "leftRef": "step.tela_video_parameters.outputs.audio_count",
+              "operator": "less_or_equal",
+              "valueSource": "literal",
+              "rightValue": "1"
+            }
+          ]
+        }
+      },
+      {
         "promptTemplate": "",
+        "id": "step_mul09e0j_3",
+        "name": "ComfyUI 参考音频视频生成",
+        "kind": "comfyui",
+        "capabilityId": "core.comfyui",
+        "capabilityVersion": "1",
+        "inputs": [
+          {
+            "label": "提示词",
+            "sourceRef": "input.prompt",
+            "key": "prompt"
+          },
+          {
+            "label": "秒数",
+            "sourceRef": "input.time",
+            "key": "time"
+          },
+          {
+            "label": "像素",
+            "sourceRef": "input.mp",
+            "key": "mp"
+          },
+          {
+            "label": "画幅",
+            "sourceRef": "input.ratio",
+            "key": "ratio"
+          },
+          {
+            "label": "参考图",
+            "sourceRef": "input.references",
+            "key": "references"
+          },
+          {
+            "label": "参考音频",
+            "sourceRef": "input.audio_references",
+            "key": "audio_references"
+          }
+        ],
+        "outputs": [
+          {
+            "label": "视频",
+            "description": "",
+            "key": "result",
+            "type": "video_list"
+          }
+        ],
         "comfyui": {
           "workflowFile": "Zane/video_双采.json",
           "bindings": [
@@ -161,12 +304,7 @@
               "property": "prompt",
               "type": "text",
               "required": true,
-              "sourceRef": "step.step_mul07sy6_2.outputs.result",
-              "sourceOutputFormat": {
-                "stepId": "step_mul07sy6_2",
-                "outputKey": "result",
-                "type": "text"
-              }
+              "sourceRef": "input.prompt"
             },
             {
               "key": "time",
@@ -213,20 +351,77 @@
               "nodeId": "192",
               "property": "ref_images",
               "type": "image_list",
+              "required": false,
               "sourceRef": "input.references",
-              "valueSource": "reference",
-              "required": true
+              "valueSource": "reference"
+            },
+            {
+              "key": "audio_references",
+              "label": "参考音频",
+              "direction": "input",
+              "nodeId": "192",
+              "property": "ref_audios",
+              "type": "audio_list",
+              "required": false,
+              "sourceRef": "input.audio_references",
+              "valueSource": "reference"
+            }
+          ]
+        },
+        "startCondition": {
+          "match": "all",
+          "rules": [
+            {
+              "id": "audio_count_comfy",
+              "leftRef": "step.tela_video_parameters.outputs.audio_count",
+              "operator": "greater_than",
+              "valueSource": "literal",
+              "rightValue": "1"
             }
           ]
         }
+      },
+      {
+        "promptTemplate": "",
+        "id": "select_video_output",
+        "name": "返回生成视频",
+        "kind": "capability",
+        "capabilityId": "core.code",
+        "capabilityVersion": "1",
+        "capabilityConfig": {
+          "code": "return { result: [...(inputs.tela ?? []), ...(inputs.comfy ?? [])] };",
+          "timeoutMs": 5000
+        },
+        "inputs": [
+          {
+            "label": "tela",
+            "sourceRef": "step.tela_reference_video.outputs.result",
+            "key": "tela",
+            "referenceType": "video_list"
+          },
+          {
+            "label": "comfy",
+            "sourceRef": "step.step_mul09e0j_3.outputs.result",
+            "key": "comfy",
+            "referenceType": "video_list"
+          }
+        ],
+        "outputs": [
+          {
+            "label": "视频",
+            "description": "",
+            "key": "result",
+            "type": "video_list"
+          }
+        ]
       }
     ],
     "outputs": [
       {
-        "key": "result",
         "label": "生成结果",
+        "key": "result",
         "type": "video_list",
-        "sourceRef": "step.step_mul09e0j_3.outputs.result"
+        "sourceRef": "step.select_video_output.outputs.result"
       }
     ]
   },
@@ -243,6 +438,18 @@
         "9:16 (Portrait Widescreen)",
         "16:9 (Widescreen)",
         "21:9 (Ultrawide)"
+      ]
+    },
+    {
+      "id": "option_preset_muyvawvt_2",
+      "name": "视频像素",
+      "options": [
+        "0.4",
+        "0.7",
+        "0.98",
+        "1",
+        "1.5",
+        "2"
       ]
     }
   ]

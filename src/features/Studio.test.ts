@@ -34,9 +34,9 @@ test("创作输入保留已有草稿、显式null和标量默认值；旧JSON字
 
 test("场景标题与复制来源流程名不一致时，创作页主标题和表单标题都取场景快照", async () => {
   const pkg = parseScenePackage(JSON.parse(await readFile("examples/scenes/reference-to-video-repaired.json", "utf8")));
-  assert.equal(pkg.scene.title, "AI参考生视频");
+  assert.equal(pkg.scene.title, "AI视频生成");
   const before = structuredClone(pkg);
-  for (const name of ["AI文生视频流程", "自定义内部流程名", ""]) {
+  for (const name of ["内部流程名", "自定义内部流程名", ""]) {
     const html = renderToStaticMarkup(createElement(Studio, {
       sceneId: pkg.scene.id, scene: { ...pkg.scene, cover: "/reference-title-test.svg" }, workflow: { ...pkg.workflow, name },
       publication: { id: "fixed-reference-version", version: "1234abcd" },
@@ -44,9 +44,9 @@ test("场景标题与复制来源流程名不一致时，创作页主标题和�
       async onStartRun() { throw new Error("title rendering must not execute"); },
       onCancelRun() {}, async onRerunRun() {},
     }));
-    assert.match(html, /<h1>AI参考生视频<\/h1>/);
-    assert.match(html, /<h2>AI参考生视频<\/h2>/);
-    assert.doesNotMatch(html, /AI文生视频流程|自定义内部流程名/);
+    assert.match(html, /<h1>AI视频生成<\/h1>/);
+    assert.match(html, /<h2>AI视频生成<\/h2>/);
+    assert.doesNotMatch(html, /内部流程名|自定义内部流程名/);
     assert.match(html, /当前发布版/);
   }
   assert.deepEqual(pkg, before, "显示修复不改写场景或流程配置");

@@ -614,6 +614,8 @@ test("参考生视频补丁保持原行为并已入库注册", () => {
   const ids = SCENE_REFERENCE_IMAGE_PATCHES.map(patch => patch.sceneId);
   assert.deepEqual(ids, ["scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", "scene_657398fc-87bf-418e-ac18-295cfae9d904", "scene_48e63890-1801-429f-8dd6-0214f0a0cf0a"]);
   assert.equal(scenePatchesFor("all").length, 3);
+  assert.equal(scenePatchesFor("scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979")[0].title, "AI视频生成");
+  assert.equal(scenePatchesFor("AI视频生成")[0].sceneId, "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979");
   assert.equal(scenePatchesFor("scene_48e63890-1801-429f-8dd6-0214f0a0cf0a")[0].title, "电商套图第三方版");
   assert.throws(() => scenePatchesFor("scene_missing"), /未知场景/);
 });

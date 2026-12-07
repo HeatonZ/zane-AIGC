@@ -4,7 +4,7 @@
  * declares how an attachment is identified, the model can only gesture at "参考图" and quietly
  * asserts things it cannot verify. Two scenes already shipped that defect:
  *
- * - AI参考生视频: run ad7764fa wrote "与参考图一致" with two product photos and no 图N anywhere.
+ * - AI视频生成（合并自原 AI参考生视频）: run ad7764fa wrote "与参考图一致" with two product photos and no 图N anywhere.
  * - 电商套图 (自研版/第三方版): run e2fbafc0 produced 10 cards where only card 01/02 (and the
  *   closing card) cited an image; cards 03-09 had no appearance source at all, because the prompt
  *   never numbered the attachments and its only "第 1 张"/"后续图片" wording reads like attachment
@@ -23,7 +23,7 @@ export interface SceneImageNumberingPatch {
 }
 
 export const REFERENCE_VIDEO_SCENE_ID = "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979";
-export const REFERENCE_VIDEO_SCENE_TITLE = "AI参考生视频";
+export const REFERENCE_VIDEO_SCENE_TITLE = "AI视频生成";
 export const REFERENCE_VIDEO_GENERATE_STEP_ID = "generate";
 export const REFERENCE_VIDEO_PROMPT_STEP_ID = "step_mul07sy6_2";
 export const REFERENCE_VIDEO_IMAGE_INPUT_SOURCE = "input.references";

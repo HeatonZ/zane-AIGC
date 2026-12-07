@@ -12,6 +12,14 @@ function fixture(name: string) {
   const pkg = JSON.parse(readFileSync(new URL(`../../examples/scenes/${name}.json`, import.meta.url), "utf8"));
   const workflow = pkg.workflow as RunWorkflowDefinition;
   const generate = workflow.steps.find(step => step.kind === "comfyui" && step.comfyui?.workflowFile.startsWith("Zane/video"))!;
+  if (name === "reference-to-video-repaired") {
+    generate.comfyui!.bindings = generate.comfyui!.bindings!.map(binding => {
+      if (binding.key === "audio_references") return { ...binding, key: "reference_audio", sourceRef: "iteration.item.references.audios" };
+      return binding;
+    });
+    generate.execution = { mode: "for_each", sourceRef: "iteration.item.references" };
+    workflow.outputs = [{ key: "result", type: "video_list", sourceRef: `step.${generate.id}.outputs.result` }];
+  }
   generate.comfyui!.workflowFile = name === "long-text-to-video" ? "Zane/video_json.json" : "Zane/video_UI.json";
   if (name === "long-text-to-video") generate.comfyui!.bindings!.find(binding => binding.key === "shot_json")!.nodeId = "196";
   return workflow;

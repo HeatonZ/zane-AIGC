@@ -6,6 +6,8 @@ import path from "node:path";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 
+const REFERENCE_VIDEO_SCENE_ID = "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979";
+
 export function publishedSnapshot(workspace, sceneId) {
   const versions = workspace.sceneVersions?.[sceneId];
   return versions?.versions?.find((item) => item.id === versions.publishedVersionId);
@@ -136,7 +138,7 @@ export async function auditProduction({ baseUrl, outputDirectory }) {
         const result = bindingAvailability(binding, graph.nodes, schemas);
         record(`${step.name}: ${binding.direction} ${binding.nodeId}.${binding.property}`, result.status, result.message, scene.id);
       }
-      if (scene.title.includes("参考生视频")) {
+      if (scene.id === REFERENCE_VIDEO_SCENE_ID) {
         const mediaBindings = (comfy.bindings ?? []).filter((binding) => binding.direction === "input" && /image/.test(binding.type));
         if (!mediaBindings.length) record("参考图片接入视频生成节点", "fail", "输入图片没有绑定到 ComfyUI 视频节点，不能保证参考生视频语义", scene.id);
       }
