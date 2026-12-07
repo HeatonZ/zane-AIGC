@@ -75,8 +75,12 @@ test("本地导出：未配置根目录关闭、目标越界与非法计划都�
   for (const source of ["missing.png", "../evil.png", "sub/evil.png", ""]) {
     await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source, target: path.join(out, "a.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT", source);
   }
-  // 重复目标单独拒绝：否则后一项会静默覆盖前一项。
-  await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source: filename, target: path.join(out, "dup.png") }, { source: filename, target: path.join(out, "DUP.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT");
+  // 重复目标单独拒绝：否则后一项会静默覆盖前一项。大小写差异只有大小写不敏感的平台才是同一目标。
+  const duplicateTarget = path.join(out, "dup.png");
+  await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source: filename, target: duplicateTarget }, { source: filename, target: duplicateTarget }] } }), error => code(error) === "INVALID_CODE_OUTPUT");
+  if (process.platform === "win32") {
+    await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source: filename, target: path.join(out, "dup.png") }, { source: filename, target: path.join(out, "DUP.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT");
+  }
   assert.deepEqual(await readdir(out), [], "任何被拒绝的导出都不应留下文件");
 });
 
