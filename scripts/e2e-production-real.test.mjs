@@ -20,7 +20,7 @@ test("exactly one bounded fixture definition for each of nine distinct productio
   assert.equal("thought" in merged.inputs, false);
   assert.ok(cases.every(item => ["image", "video"].includes(item.expected)));
 });
-test("merged video reference case requires the executed Tela ref2va step", { skip: skipReason }, () => {
+test("merged video reference case requires the executed Tela ref2va step", () => {
   const run = {
     workflow: { steps: [{ id: "tela_reference_video", inputs: [{ key: "references", sourceRef: "input.references" }] }] },
     steps: [{ stepId: "tela_reference_video", status: "completed" }],
