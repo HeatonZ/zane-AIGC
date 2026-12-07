@@ -153,7 +153,7 @@ npm run check       # 类型检查、文档漂移、自动发现测试、构建�
 
 ## 视频场景双采工作流
 
-「AI视频生成」合并了原 AI文生视频与 AI参考生视频：首尾帧、参考图/参考视频和 0–1 条参考音频走 Tela，2 条及以上参考音频（不能同时带参考视频）回退 `Zane/video_双采.json`；文生无设计版使用 `Zane/video_双采.json`，长文使用 `Zane/video_双采_json.json` 的201号整镜JSON入口，保留原生24fps/音色/有声拼接。发布版本、安全迁移、AI入口和验收见 [双采迁移说明](docs/video-dual-sampling.md)。
+「AI视频生成」合并了原 AI文生视频与 AI参考生视频：文本、首尾帧、参考图/参考视频和 0–1 条参考音频走 Tela，2 条及以上参考音频（不能同时带参考视频）回退 `Zane/video_双采.json`；文生无设计版使用 `Zane/video_双采.json`，长文使用 `Zane/video_双采_json.json` 的201号整镜JSON入口，保留原生24fps/音色/有声拼接。发布版本、安全迁移、AI入口和验收见 [双采迁移说明](docs/video-dual-sampling.md)。
 
 ## 长文出视频（原生有声片段）
 
