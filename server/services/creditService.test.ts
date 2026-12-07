@@ -579,9 +579,10 @@ test("精度回归：多笔小额乘加、余额减法与结算都不留浮点�
     assert.equal(credits.balance(userId).balance, 0.2);
     assert.equal(credits.balance(userId).reserved, 0);
 
-    // 流水与对账合计同样不带尾数。
+    // 流水与对账合计同样不带尾数。同一毫秒内的 entry_id 是随机 UUID，排序不承诺插入顺序；
+    // 精度回归只比较金额集合，不依赖同毫秒条目的先后。
     const ledger = credits.ledger(userId, { limit: 20 });
-    assert.deepEqual(ledger.items.map(entry => entry.delta), [0.05, -0.15, 0.2, 0.1]);
+    assert.deepEqual(ledger.items.map(entry => entry.delta).sort((left, right) => left - right), [-0.15, 0.05, 0.1, 0.2]);
     const report = credits.reconciliation();
     assert.equal(report.totals.balance, 0.2);
     assert.deepEqual(store.creditIntegrity().mismatches, []);
