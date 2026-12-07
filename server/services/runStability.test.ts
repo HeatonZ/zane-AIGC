@@ -113,10 +113,12 @@ test("真实 HTTP 归档流中取消任务会断开上游，不等待下载超�
   h.settings.comfyuiBaseUrl = "http://127.0.0.1:" + (upstream.address() as { port: number }).port;
   const definition = workflow(); definition.steps[0].outputs![0].type = "video_list"; definition.outputs[0].type = "video_list";
   await h.service.start(); const run = await h.service.submit(submission(id("http-archive-cancellation"), definition));
-  await until(() => reading); const cancelledAt = Date.now(); await h.service.cancel(h.settings.projectDirectory, run.runId);
+  // 归档下载首字节在负载高的 Windows CI 上可能晚于默认 3s；等待条件本身单调
+  // （reading/disconnected 一旦为真不会再变），放宽边界，不把机器速度当断言。
+  await until(() => reading, 30000); const cancelledAt = Date.now(); await h.service.cancel(h.settings.projectDirectory, run.runId);
   const result = await h.service.wait(h.settings.projectDirectory, run.runId);
   assert.equal(result.status, "cancelled"); assert.ok(Date.now() - cancelledAt < 5000);
-  await until(() => disconnected); assert.equal(generated, 1);
+  await until(() => disconnected, 30000); assert.equal(generated, 1);
   assert.deepEqual(await readdir(path.join(run.artifacts.directory, "outputs", "media")).catch(() => []), []);
 });
 
