@@ -157,9 +157,15 @@ function normalizeWorkflowInput(value: unknown, index: number) {
   if (!validWorkflowMediaRole(value.mediaRole, input.type)) throw new Error("场景包中的素材用途与场景输入类型不兼容");
   if (value.mediaRole !== undefined) input.mediaRole = value.mediaRole;
   if (value.minimum !== undefined || value.maximum !== undefined) {
-    if (input.type !== "number" || (value.minimum !== undefined && (typeof value.minimum !== "number" || !Number.isFinite(value.minimum))) || (value.maximum !== undefined && (typeof value.maximum !== "number" || !Number.isFinite(value.maximum))) || (typeof value.minimum === "number" && typeof value.maximum === "number" && value.minimum > value.maximum)) throw new Error(`场景包中的场景输入“${input.label}”数字范围无效`);
-    if (typeof value.minimum === "number") input.minimum = value.minimum;
-    if (typeof value.maximum === "number") input.maximum = value.maximum;
+    const isMediaList = ["image_list", "video_list", "audio_list"].includes(input.type);
+    if (isMediaList) {
+      if (value.minimum !== undefined || (value.maximum !== undefined && (typeof value.maximum !== "number" || !Number.isSafeInteger(value.maximum) || value.maximum < 1))) throw new Error(`场景包中的场景输入“${input.label}”素材数量上限无效`);
+      if (typeof value.maximum === "number") input.maximum = value.maximum;
+    } else {
+      if (input.type !== "number" || (value.minimum !== undefined && (typeof value.minimum !== "number" || !Number.isFinite(value.minimum))) || (value.maximum !== undefined && (typeof value.maximum !== "number" || !Number.isFinite(value.maximum))) || (typeof value.minimum === "number" && typeof value.maximum === "number" && value.minimum > value.maximum)) throw new Error(`场景包中的场景输入“${input.label}”数字范围无效`);
+      if (typeof value.minimum === "number") input.minimum = value.minimum;
+      if (typeof value.maximum === "number") input.maximum = value.maximum;
+    }
   }
   if (value.defaultValue !== undefined) {
     if (!isJsonValue(value.defaultValue)) throw new Error(`场景包中的场景输入“${input.label}”默认值不是有效 JSON`);

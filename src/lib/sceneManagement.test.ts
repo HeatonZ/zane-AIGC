@@ -144,6 +144,19 @@ test("scene packages round-trip media selections and include only referenced pre
   assert.deepEqual(parsed.workflow.outputs[0].selection, { mode: "item", index: 0 });
 });
 
+test("scene packages accept media count limits and reject invalid numeric ranges", () => {
+  const mediaWorkflow = clone(workflow);
+  mediaWorkflow.inputs.push({ key: "first_frame", label: "首帧", type: "image_list", required: false, maximum: 1 });
+  const roundtrip = parseScenePackage(JSON.parse(serializeScenePackage(scene, mediaWorkflow, [])));
+  assert.equal(roundtrip.workflow.inputs.at(-1)?.maximum, 1);
+  const invalidNumber = clone(mediaWorkflow);
+  invalidNumber.inputs.push({ key: "time", label: "秒数", type: "number", required: true, maximum: 0, minimum: 5 });
+  assert.throws(() => parseScenePackage(JSON.parse(serializeScenePackage(scene, invalidNumber, []))), /数字范围无效/);
+  const invalidMedia = clone(mediaWorkflow);
+  invalidMedia.inputs[invalidMedia.inputs.length - 1]!.maximum = 0;
+  assert.throws(() => parseScenePackage(JSON.parse(serializeScenePackage(scene, invalidMedia, []))), /素材数量上限无效/);
+});
+
 test("importing a package creates a new scene and remaps a colliding preset", () => {
   const packageValue = parseScenePackage(JSON.parse(serializeScenePackage(scene, workflow, [sharedPreset])));
   const imported = prepareImportedScene(packageValue, [{ ...sharedPreset, options: ["水彩感"] }]);

@@ -66,7 +66,7 @@
       },
       {
         "label": "参考图",
-        "required": true,
+        "required": false,
         "key": "references",
         "type": "image_list"
       },
@@ -83,6 +83,22 @@
         "key": "audio_references",
         "type": "audio_list",
         "placeholder": "0–1 条：Tela 音频参考，提示词写 <Audio 1>；2 条及以上：ComfyUI 多音频参考，按上传顺序对应 <Audio 1>、<Audio 2>…。多条音频时不能同时带参考视频。"
+      },
+      {
+        "key": "first_frame",
+        "label": "首帧（可选）",
+        "type": "image_list",
+        "required": false,
+        "maximum": 1,
+        "placeholder": "可选首帧；与参考图、参考视频、参考音频互斥。单独使用走 FL2VA，可只传尾帧。"
+      },
+      {
+        "key": "last_frame",
+        "label": "尾帧（可选）",
+        "type": "image_list",
+        "required": false,
+        "maximum": 1,
+        "placeholder": "可选尾帧；与参考图、参考视频、参考音频互斥。单独使用走 FL2VA，可只传首帧。"
       }
     ],
     "steps": [
@@ -93,7 +109,7 @@
         "kind": "capability",
         "capabilityId": "core.code",
         "capabilityConfig": {
-          "code": "const scale = Math.sqrt(Number(inputs.mp ?? 0.4) * 1024 * 1024);\nconst [wide, high] = (inputs.ratio ?? '16:9').split(' ')[0].split(':').map(Number);\nconst width = Math.round(scale * Math.sqrt(wide / high) / 32) * 32;\nconst height = Math.round(scale * Math.sqrt(high / wide) / 32) * 32;\nconst frames = 5 + Math.ceil((Math.ceil(inputs.time * 24) - 5) / 17) * 17;\nconst audioCount = (inputs.audio_references ?? []).length;\nconst videoCount = (inputs.video_references ?? []).length;\nif (videoCount > 1) throw new Error(\"参考视频最多 1 段\");\nif (audioCount > 1 && videoCount > 0) throw new Error(\"2 条及以上参考音频使用 ComfyUI 多音频流程，不能同时带参考视频\");\nreturn { size: width + 'x' + height, frames, audio_count: audioCount, video_count: videoCount };",
+          "code": "const media = (value) => Array.isArray(value) ? value : value && typeof value === 'object' && Array.isArray(value.items) ? value.items : [];\nconst scale = Math.sqrt(Number(inputs.mp ?? 0.4) * 1024 * 1024);\nconst [wide, high] = (inputs.ratio ?? '16:9').split(' ')[0].split(':').map(Number);\nconst width = Math.round(scale * Math.sqrt(wide / high) / 32) * 32;\nconst height = Math.round(scale * Math.sqrt(high / wide) / 32) * 32;\nconst frames = 5 + Math.ceil((Math.ceil(inputs.time * 24) - 5) / 17) * 17;\nconst audioCount = media(inputs.audio_references).length;\nconst videoCount = media(inputs.video_references).length;\nconst referenceCount = media(inputs.references).length + videoCount + audioCount;\nconst frameCount = media(inputs.first_frame).length + media(inputs.last_frame).length;\nif (videoCount > 1) throw new Error(\"参考视频最多 1 段\");\nif (audioCount > 1 && videoCount > 0) throw new Error(\"2 条及以上参考音频使用 ComfyUI 多音频流程，不能同时带参考视频\");\nif (frameCount > 0 && referenceCount > 0) throw new Error(\"首帧/尾帧不能与参考图、参考视频或参考音频同时使用\");\nreturn { size: width + 'x' + height, frames, audio_count: audioCount, video_count: videoCount, reference_count: referenceCount, frame_count: frameCount };",
           "timeoutMs": 5000
         },
         "inputs": [
@@ -121,6 +137,24 @@
             "label": "video_references",
             "sourceRef": "input.video_references",
             "key": "video_references"
+          },
+          {
+            "key": "references",
+            "label": "references",
+            "sourceRef": "input.references",
+            "referenceType": "image_list"
+          },
+          {
+            "key": "first_frame",
+            "label": "first_frame",
+            "sourceRef": "input.first_frame",
+            "referenceType": "image_list"
+          },
+          {
+            "key": "last_frame",
+            "label": "last_frame",
+            "sourceRef": "input.last_frame",
+            "referenceType": "image_list"
           }
         ],
         "outputs": [
@@ -147,8 +181,105 @@
             "description": "",
             "key": "video_count",
             "type": "number"
+          },
+          {
+            "key": "reference_count",
+            "label": "reference_count",
+            "type": "number"
+          },
+          {
+            "key": "frame_count",
+            "label": "frame_count",
+            "type": "number"
           }
         ]
+      },
+      {
+        "id": "tela_first_last_video",
+        "name": "Tela 首尾帧视频生成",
+        "kind": "capability",
+        "capabilityId": "core.tela",
+        "capabilityVersion": "1",
+        "capabilityConfig": {
+          "role": "fl2va",
+          "sampler": "lcm",
+          "spark": true,
+          "knots": [
+            1,
+            0.972973,
+            0.923077,
+            0.8,
+            0.571429,
+            0.333333,
+            0
+          ],
+          "referenceMegapixels": 1,
+          "attnQuant": "fp4"
+        },
+        "inputs": [
+          {
+            "key": "prompt",
+            "label": "prompt",
+            "sourceRef": "input.prompt"
+          },
+          {
+            "key": "size",
+            "label": "size",
+            "sourceRef": "step.tela_video_parameters.outputs.size"
+          },
+          {
+            "key": "frames",
+            "label": "frames",
+            "sourceRef": "step.tela_video_parameters.outputs.frames"
+          },
+          {
+            "key": "audio",
+            "label": "audio",
+            "sourceRef": "",
+            "valueSource": "literal",
+            "literalValue": "generate",
+            "literalType": "text"
+          },
+          {
+            "key": "seed",
+            "label": "seed",
+            "sourceRef": "",
+            "valueSource": "literal",
+            "literalValue": "-1",
+            "literalType": "number"
+          },
+          {
+            "key": "first_frame",
+            "label": "首帧",
+            "sourceRef": "input.first_frame",
+            "referenceType": "image_list"
+          },
+          {
+            "key": "last_frame",
+            "label": "尾帧",
+            "sourceRef": "input.last_frame",
+            "referenceType": "image_list"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "result",
+            "label": "视频",
+            "type": "video_list"
+          }
+        ],
+        "startCondition": {
+          "match": "all",
+          "rules": [
+            {
+              "id": "reference_count_fl2va",
+              "leftRef": "step.tela_video_parameters.outputs.reference_count",
+              "operator": "equals",
+              "valueSource": "literal",
+              "rightValue": "0"
+            }
+          ]
+        }
       },
       {
         "promptTemplate": "",
@@ -236,6 +367,13 @@
         "startCondition": {
           "match": "all",
           "rules": [
+            {
+              "id": "reference_count_tela",
+              "leftRef": "step.tela_video_parameters.outputs.reference_count",
+              "operator": "greater_than",
+              "valueSource": "literal",
+              "rightValue": "0"
+            },
             {
               "id": "audio_count_tela",
               "leftRef": "step.tela_video_parameters.outputs.audio_count",
@@ -389,20 +527,26 @@
         "capabilityId": "core.code",
         "capabilityVersion": "1",
         "capabilityConfig": {
-          "code": "return { result: [...(inputs.tela ?? []), ...(inputs.comfy ?? [])] };",
+          "code": "return { result: [...(inputs.tela ?? []), ...(inputs.comfy ?? []), ...(inputs.firstLast ?? [])] };",
           "timeoutMs": 5000
         },
         "inputs": [
           {
+            "key": "tela",
             "label": "tela",
             "sourceRef": "step.tela_reference_video.outputs.result",
-            "key": "tela",
             "referenceType": "video_list"
           },
           {
+            "key": "comfy",
             "label": "comfy",
             "sourceRef": "step.step_mul09e0j_3.outputs.result",
-            "key": "comfy",
+            "referenceType": "video_list"
+          },
+          {
+            "key": "firstLast",
+            "label": "firstLast",
+            "sourceRef": "step.tela_first_last_video.outputs.result",
             "referenceType": "video_list"
           }
         ],
