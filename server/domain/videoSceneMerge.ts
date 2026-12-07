@@ -64,15 +64,8 @@ export function mergeVideoScenes(workflow: RunWorkflowDefinition): RunWorkflowDe
 
   const references = merged.inputs.find(field => field.key === "references");
   if (references) references.required = false;
-  const inputsBeforeFrames = merged.inputs.length;
   ensureFrameInput(merged.inputs, "first_frame", "首帧（可选）");
   ensureFrameInput(merged.inputs, "last_frame", "尾帧（可选）");
-  if (merged.inputs.length > inputsBeforeFrames && merged.inputs.find(field => field.key === "first_frame")?.key !== "first_frame") {
-    // Keep frame fields appended after all existing inputs, in first/last order.
-    const first = merged.inputs.pop()!;
-    const last = merged.inputs.pop()!;
-    merged.inputs.push(last, first);
-  }
 
   const params = merged.steps.find(step => step.id === MERGED_VIDEO_PARAMETERS_STEP_ID);
   if (!params) throw new Error("merged video source is missing tela_video_parameters");
