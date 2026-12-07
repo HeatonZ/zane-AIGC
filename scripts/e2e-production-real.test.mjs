@@ -15,6 +15,9 @@ test("exactly one bounded fixture definition for each of nine distinct productio
   assert.equal(new Set(cases.map(item => item.sceneId)).size, 9);
   assert.equal(new Set(cases.map(item => item.slug)).size, 9);
   assert.deepEqual(cases.map(item => item.slug), ["01-text-to-image", "02-image-to-image", "03-merged-video", "04-yanyu", "06-comfy-test", "07-video-no-design", "08-h3-digital-human", "09-long-text-video", "10-commerce-ai"]);
+  const merged = cases.find(item => item.slug === "03-merged-video");
+  assert.match(merged.inputs.prompt, /参考图/);
+  assert.equal("thought" in merged.inputs, false);
   assert.ok(cases.every(item => ["image", "video"].includes(item.expected)));
 });
 test("real commerce and long video stay within a one-shot minimum", { skip: skipReason }, () => {
