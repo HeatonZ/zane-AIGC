@@ -93,6 +93,32 @@ function messageOf(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function boundedTail(text: string, limit = 4000) {
+  return text.length <= limit ? text : text.slice(-limit);
+}
+
+function renderFailureFields(serve: TelaServeProcess, request: TelaServeRequest, error: unknown) {
+  let stdout = "";
+  let stderr = "";
+  try {
+    const logs = serve.logs();
+    stdout = boundedTail(logs.stdout ?? "");
+    stderr = boundedTail(logs.stderr ?? "");
+  } catch (logError) {
+    stdout = "";
+    stderr = `读取 serve 日志失败：${messageOf(logError)}`;
+  }
+  return {
+    pid: serve.pid,
+    port: serve.port,
+    role: request.role,
+    code: error instanceof HttpError ? error.code : "TELA_SERVE_FAILED",
+    error: messageOf(error),
+    stdout,
+    stderr,
+  };
+}
+
 /** Starts one long-lived `tela serve` child on an ephemeral loopback port. */
 export const launchTelaServe: TelaServeLauncher = async config => {
   const reserved = createServer();
@@ -349,11 +375,20 @@ export class TelaServeManager {
         });
       } catch (error) {
         if (request.signal?.aborted) { await this.stopInternal(); throw cancellationError(); }
-        if (error instanceof HttpError && error.code === "TELA_PROCESS_TIMEOUT") { await this.stopInternal(); throw error; }
+        if (error instanceof HttpError && error.code === "TELA_PROCESS_TIMEOUT") {
+          this.log("warn", "tela.serve.render_timeout", renderFailureFields(serve, request, error));
+          await this.stopInternal();
+          throw error;
+        }
+        this.log("warn", "tela.serve.render_failed", renderFailureFields(serve, request, error));
         await this.stopInternal();
         throw error instanceof HttpError ? error : new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED");
       }
-      if (response.status !== 200 || response.body.ok !== true) throw new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED");
+      if (response.status !== 200 || response.body.ok !== true) {
+        const error = new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED", { status: response.status, body: response.body });
+        this.log("warn", "tela.serve.render_failed", renderFailureFields(serve, request, error));
+        throw error;
+      }
       this.lastSignature = request.modelSignature;
     } finally {
       this.activeRender -= 1;

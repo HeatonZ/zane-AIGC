@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
+import { HttpError } from "../errors.js";
 import { TelaServeManager, TelaServeUnavailableError, type TelaServeProcess, type TelaServeRequest } from "./telaServe.js";
 
 type FakeServeOptions = { freeStatus?: number; renderDelayMs?: number; healthStatus?: number };
@@ -261,4 +262,58 @@ test("stopWhenIdle 忙碌时延后停止，阻止后续 serve 渲染", async t =
   } finally {
     await manager.stop();
   }
+});
+
+test("连接失败会记录 serve 日志尾部和错误码", async () => {
+  const logs: { level: string; event: string; fields?: Record<string, unknown> }[] = [];
+  const manager = new TelaServeManager({
+    fetchJson: async url => {
+      if (url.endsWith("/health")) return { status: 200, body: { ok: true, ready: true } };
+      throw new Error("socket hang up");
+    },
+    launch: async () => ({
+      pid: 9911,
+      port: 52667,
+      closed: new Promise(() => {}),
+      stop: async () => {},
+      logs: () => ({ stdout: "model loaded", stderr: "CUDA out of memory\nsecond line" }),
+    }),
+    startTimeoutMs: 1000,
+    log: (level, event, fields) => { logs.push({ level, event, fields }); },
+  });
+  await assert.rejects(manager.render(request()), { code: "TELA_SERVE_FAILED" });
+  const failure = logs.find(item => item.event === "tela.serve.render_failed");
+  assert.equal(failure?.level, "warn");
+  assert.deepEqual(failure?.fields?.pid, 9911);
+  assert.deepEqual(failure?.fields?.port, 52667);
+  assert.deepEqual(failure?.fields?.role, "ref2va");
+  assert.deepEqual(failure?.fields?.code, "TELA_SERVE_FAILED");
+  assert.match(String(failure?.fields?.error), /socket hang up/);
+  assert.match(String(failure?.fields?.stderr), /CUDA out of memory/);
+});
+
+test("render 超时会记录 timeout 告警并停止 serve", async () => {
+  const logs: { level: string; event: string; fields?: Record<string, unknown> }[] = [];
+  let stopped = false;
+  const manager = new TelaServeManager({
+    fetchJson: async url => {
+      if (url.endsWith("/health")) return { status: 200, body: { ok: true, ready: true } };
+      throw new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT");
+    },
+    launch: async () => ({
+      pid: 9912,
+      port: 52668,
+      closed: new Promise(() => {}),
+      stop: async () => { stopped = true; },
+      logs: () => ({ stdout: "ready", stderr: "render stalled" }),
+    }),
+    startTimeoutMs: 1000,
+    log: (level, event, fields) => { logs.push({ level, event, fields }); },
+  });
+  await assert.rejects(manager.render(request({ timeoutMs: 50 })), { code: "TELA_PROCESS_TIMEOUT" });
+  const timeout = logs.find(item => item.event === "tela.serve.render_timeout");
+  assert.equal(timeout?.level, "warn");
+  assert.deepEqual(timeout?.fields?.code, "TELA_PROCESS_TIMEOUT");
+  assert.match(String(timeout?.fields?.stderr), /render stalled/);
+  assert.equal(stopped, true);
 });
