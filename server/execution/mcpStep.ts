@@ -623,10 +623,12 @@ async function pollTask(client: McpStreamableHttpClient, config: McpToolStepConf
       if (isUnavailableText(text)) throw new HttpError(502, `MCP 异步任务结果不可用（任务 ${taskId}）：${redact(boundedText(text))}`, "MCP_TASK_RESULT_UNAVAILABLE", { taskId, polls });
       throw new HttpError(502, `MCP 异步任务查询失败（任务 ${taskId}）：${redact(boundedText(text))}`, "MCP_TOOL_ERROR", { taskId, polls });
     }
-    if (isPendingResult(result)) continue;
     const hasImage = collectImageBlocks(result).length > 0;
     const hasUrl = imageUrlsFromResult(result, config, result.structuredContent ?? parseMaybeJson(text) ?? {}).length > 0;
-    if (hasImage || hasUrl || (text && !isPendingResult(result))) return { result, polls, taskId };
+    // 完成结果可能回显提示词（例如 "still looking..."），不能让它盖过图片/URL 这类完成信号。
+    if (hasImage || hasUrl) return { result, polls, taskId };
+    if (isPendingResult(result)) continue;
+    if (text) return { result, polls, taskId };
   }
 }
 
