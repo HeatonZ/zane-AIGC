@@ -30,5 +30,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - uses: actions/setup-python@v5
+        if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check --no-input numpy av
+        if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
       - run: npm ci
       - run: ${{ matrix.script }}
