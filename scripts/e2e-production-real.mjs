@@ -15,6 +15,12 @@ const active = new Set(["queued", "running", "cancelling"]);
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+export function hasMergedReferenceBinding(run) {
+  const executed = (run.steps ?? []).find(step => step.stepId === "tela_reference_video");
+  const definition = (run.workflow?.steps ?? []).find(step => step.id === "tela_reference_video");
+  return executed?.status === "completed" && Boolean(definition?.inputs?.some(input => input.key === "references" && input.sourceRef === "input.references"));
+}
+
 export function realCases(fixtureDirectory) {
   const cup = path.join(fixtureDirectory, "synthetic-cup.png");
   const actor = path.join(fixtureDirectory, "synthetic-actor.png");
@@ -183,9 +189,7 @@ export async function main(argv = process.argv.slice(2)) {
         });
       }
       if (definition.sceneId === "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979") {
-        const videoSteps = run.workflow.steps.filter(step => step.kind === "comfyui");
-        const referenceBinding = videoSteps.some(step => step.comfyui?.bindings?.some(binding => binding.direction === "input" && /image/.test(binding.type ?? "") && binding.sourceRef === "input.references"));
-        if (!referenceBinding) { entry.semanticFailure = "参考图未绑定到视频生成节点；视频可生成不等于参考生视频通过"; entry.checks.push({ name: "参考图实际送入生成工作流", status: "fail", error: entry.semanticFailure }); }
+        if (!hasMergedReferenceBinding(run)) { entry.semanticFailure = "参考图未在已执行的 Tela 参考分支中绑定；视频可生成不等于参考生视频通过"; entry.checks.push({ name: "参考图实际送入生成工作流", status: "fail", error: entry.semanticFailure }); }
       }
       if (definition.sceneId === "commerce_pack") await check("AI电商分支及单图ZIP", async () => { assert.equal(run.steps.find(step => step.stepId === "product_brief")?.status, "completed"); assert.equal(run.steps.find(step => step.stepId === "shot_plan")?.status, "completed"); const output = run.outputs.find(item => item.key === "commerce_manifest"); const rows = output?.value?.flat(); assert.equal(rows?.length, 1); assert.equal(rows[0].generationMode, "AI场景重绘"); const response = await request(`/api/v1/runs/${entry.runId}/commerce-pack.zip`); assert.equal(response.status, 200); const bytes = Buffer.from(await response.arrayBuffer()); await writeFile(path.join(folder, "commerce-pack.zip"), bytes); return { images: rows.length, bytes: bytes.length }; });
       if (["scene_h3_long_video", "scene_long_text_to_video"].includes(definition.sceneId)) await check("成片保留音频", async () => { const video = entry.media.find(item => item.contentType.startsWith("video/")); assert.ok(video?.metadata.streams.some(stream => stream.codec_type === "audio")); return { duration: video.metadata.format.duration, codecs: video.metadata.streams.map(stream => stream.codec_name) }; });

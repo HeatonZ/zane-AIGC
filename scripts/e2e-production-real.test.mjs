@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { caseLimits, realCases, prepareFrontendMedia } from "./e2e-production-real.mjs";
+import { caseLimits, hasMergedReferenceBinding, realCases, prepareFrontendMedia } from "./e2e-production-real.mjs";
 const fixtureRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.local/production-real-e2e-20261001/fixtures");
 // Real-environment e2e fixtures live only where the harness captured them; on
 // machines without them the suite must skip, not fail.
@@ -19,6 +19,16 @@ test("exactly one bounded fixture definition for each of nine distinct productio
   assert.match(merged.inputs.prompt, /参考图/);
   assert.equal("thought" in merged.inputs, false);
   assert.ok(cases.every(item => ["image", "video"].includes(item.expected)));
+});
+test("merged video reference case requires the executed Tela ref2va step", { skip: skipReason }, () => {
+  const run = {
+    workflow: { steps: [{ id: "tela_reference_video", inputs: [{ key: "references", sourceRef: "input.references" }] }] },
+    steps: [{ stepId: "tela_reference_video", status: "completed" }],
+  };
+  assert.equal(hasMergedReferenceBinding(run), true);
+  assert.equal(hasMergedReferenceBinding({ ...run, steps: [{ stepId: "tela_reference_video", status: "skipped" }] }), false);
+  assert.equal(hasMergedReferenceBinding({ ...run, workflow: { steps: [{ id: "tela_reference_video", inputs: [{ key: "references", sourceRef: "input.other" }] }] } }), false);
+  assert.equal(hasMergedReferenceBinding({ ...run, workflow: { steps: [{ id: "step_mul09e0j_3", comfyui: { bindings: [{ direction: "input", type: "image", sourceRef: "input.references" }] } }] } }), false);
 });
 test("real commerce and long video stay within a one-shot minimum", { skip: skipReason }, () => {
   const cases = realCases(fixtureRoot);
