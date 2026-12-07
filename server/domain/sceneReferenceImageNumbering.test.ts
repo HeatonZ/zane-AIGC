@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parseScenePackage } from "../../src/lib/sceneTransfer.js";
 import { applyCommercePackImageNumbering, applyReferenceVideoImageNumbering, COMMERCE_PLAN_NUMBERING, COMMERCE_PROMPT_NUMBERING, REFERENCE_VIDEO_GENERATE_CONSTRAINT, REFERENCE_VIDEO_PROMPT_CONSTRAINT, SCENE_REFERENCE_IMAGE_PATCHES, scenePatchesFor } from "./sceneReferenceImageNumbering.js";
 import { COMMERCE_CARDS_DESCRIPTION, COMMERCE_DEFAULT_STYLE, COMMERCE_DEFAULT_STYLE_MARKER, COMMERCE_DEFAULT_STYLE_V4, COMMERCE_DENSITY_CLAUSE, COMMERCE_DENSITY_CLAUSE_MARKER, COMMERCE_DESIGN_MARKER, COMMERCE_DESIGN_REVISION, COMMERCE_PLAN_DESIGN_BODY, COMMERCE_PROMPT_DESIGN } from "./sceneCommerceDesign.js";
 import type { RunWorkflowDefinition } from "./types.js";
@@ -593,6 +595,11 @@ test("非字面量或已含新风格的 fallback 不被误改", () => {
   // 别的 key：不动
   const otherKey = applyCommercePackImageNumbering(make({ key: "hint", valueSource: "literal", literalValue: "简洁" }));
   assert.deepEqual(otherKey.changes, []);
+});
+
+test("合并后的 AI视频生成 明确拒绝历史编号补丁，而不是静默无改动", () => {
+  const pkg = parseScenePackage(JSON.parse(readFileSync(new URL("../../examples/scenes/reference-to-video-repaired.json", import.meta.url), "utf8")));
+  assert.throws(() => applyReferenceVideoImageNumbering(pkg.workflow), /仅适用于合并前的历史流程/);
 });
 
 test("参考生视频补丁保持原行为并已入库注册", () => {

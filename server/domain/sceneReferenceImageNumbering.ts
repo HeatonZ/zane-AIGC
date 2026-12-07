@@ -15,6 +15,7 @@
  */
 import { applyCommerceDesign, COMMERCE_DESIGN_MARKER } from "./sceneCommerceDesign.js";
 import type { RunStep, RunWorkflowDefinition } from "./types.js";
+import { MERGED_VIDEO_REF2VA_STEP_ID } from "./videoSceneMerge.js";
 
 export interface SceneImageNumberingPatch {
   sceneId: string;
@@ -101,8 +102,13 @@ function patchReferencePromptStep(step: RunStep, changes: string[]): RunStep {
   return { ...step, promptTemplate: appendBlock(prompt, REFERENCE_VIDEO_PROMPT_CONSTRAINT) };
 }
 
-/** Idempotent: an already patched draft yields no changes; unrelated steps stay untouched. */
+/** Idempotent: an already patched draft yields no changes; unrelated steps stay untouched.
+ * The merged AI视频生成 workflow has no writer/aixg prompt steps, so the historical patch
+ * must fail loudly there instead of reporting a successful no-op. */
 export function applyReferenceVideoImageNumbering(workflow: RunWorkflowDefinition): { workflow: RunWorkflowDefinition; changes: string[] } {
+  if ((workflow.steps ?? []).some(step => step.id === MERGED_VIDEO_REF2VA_STEP_ID)) {
+    throw new Error("合并后的 AI视频生成 不再包含 generate/step_mul07sy6_2 提示词步骤；参考图编号补丁仅适用于合并前的历史流程，请核对场景草稿形状后再决定是否需要迁移");
+  }
   const changes: string[] = [];
   const original = workflow.steps ?? [];
   const steps = original.map((step) => {
