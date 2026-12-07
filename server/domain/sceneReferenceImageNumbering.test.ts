@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parseScenePackage } from "../../src/lib/sceneTransfer.js";
 import { applyCommercePackImageNumbering, applyReferenceVideoImageNumbering, COMMERCE_PLAN_NUMBERING, COMMERCE_PROMPT_NUMBERING, REFERENCE_VIDEO_GENERATE_CONSTRAINT, REFERENCE_VIDEO_PROMPT_CONSTRAINT, SCENE_REFERENCE_IMAGE_PATCHES, scenePatchesFor } from "./sceneReferenceImageNumbering.js";
 import { COMMERCE_CARDS_DESCRIPTION, COMMERCE_DEFAULT_STYLE, COMMERCE_DEFAULT_STYLE_MARKER, COMMERCE_DEFAULT_STYLE_V4, COMMERCE_DENSITY_CLAUSE, COMMERCE_DENSITY_CLAUSE_MARKER, COMMERCE_DESIGN_MARKER, COMMERCE_DESIGN_REVISION, COMMERCE_PLAN_DESIGN_BODY, COMMERCE_PROMPT_DESIGN } from "./sceneCommerceDesign.js";
 import type { RunWorkflowDefinition } from "./types.js";
@@ -595,6 +597,11 @@ test("非字面量或已含新风格的 fallback 不被误改", () => {
   assert.deepEqual(otherKey.changes, []);
 });
 
+test("合并后的 AI视频生成 明确拒绝历史编号补丁，而不是静默无改动", () => {
+  const pkg = parseScenePackage(JSON.parse(readFileSync(new URL("../../examples/scenes/reference-to-video-repaired.json", import.meta.url), "utf8")));
+  assert.throws(() => applyReferenceVideoImageNumbering(pkg.workflow), /仅适用于合并前的历史流程/);
+});
+
 test("参考生视频补丁保持原行为并已入库注册", () => {
   const workflow = {
     sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
@@ -614,6 +621,8 @@ test("参考生视频补丁保持原行为并已入库注册", () => {
   const ids = SCENE_REFERENCE_IMAGE_PATCHES.map(patch => patch.sceneId);
   assert.deepEqual(ids, ["scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", "scene_657398fc-87bf-418e-ac18-295cfae9d904", "scene_48e63890-1801-429f-8dd6-0214f0a0cf0a"]);
   assert.equal(scenePatchesFor("all").length, 3);
+  assert.equal(scenePatchesFor("scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979")[0].title, "AI视频生成");
+  assert.equal(scenePatchesFor("AI视频生成")[0].sceneId, "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979");
   assert.equal(scenePatchesFor("scene_48e63890-1801-429f-8dd6-0214f0a0cf0a")[0].title, "电商套图第三方版");
   assert.throws(() => scenePatchesFor("scene_missing"), /未知场景/);
 });

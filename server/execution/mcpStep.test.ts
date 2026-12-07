@@ -159,6 +159,23 @@ test("MCP 异步（Magpie）：先记任务 id 再轮询同一任务，续跑不
   assert.equal((resumed.task as unknown as Record<string, unknown> | undefined)?.taskId, "task-1");
 });
 
+test("MCP 异步（Magpie）：带图片的完成结果即使回显提示词含 still 也不误判为 pending", async t => {
+  const image = await png();
+  const completedText = "Generated with magpie-ipv6-2/chatgpt2api/gpt-image-2.6-sunburst. The model drew from this prompt: Lu Zhi-bai is still looking at the open blue-lit watch in his hand.";
+  const fake = await fakeMcpServer(t, {
+    call: name => name === "generate_image"
+      ? { content: [{ type: "text", text: JSON.stringify({ id: "img_b0e3f7bd1c9f7d616a4e7666" }) }] }
+      : { content: [{ type: "text", text: completedText }, { type: "image", data: image.toString("base64"), mimeType: "image/png" }] },
+  });
+  const { ctx } = await context(t, step({ connectionId: "magpie-image", toolName: "generate_image", pollIntervalSeconds: 1, pollTimeoutSeconds: 30 }));
+
+  const outputs = await runMcpToolStep(ctx, runtime(fake.url));
+
+  assert.ok(outputs.images);
+  const calls = fake.requests.filter(request => request.rpc?.method === "tools/call").map(request => (request.rpc!.params as { name: string }).name);
+  assert.equal(calls.filter(name => name === "generation_result").length, 1);
+});
+
 test("MCP 步骤：Magpie 自然语言的 pending 任务 id 可提取，queued/running 不误判完成", async t => {
   const image = await png();
   const fake = await fakeMcpServer(t, {

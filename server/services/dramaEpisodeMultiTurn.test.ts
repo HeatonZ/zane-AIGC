@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
-const packageEntry = "F:/project/zane/scene-packages/drama_episode/index.mjs";
-const packageModule = await import(pathToFileURL(packageEntry).href);
+// 本机外部场景包；没有该包的 CI/开发机跳过这个集成用例，而不是在导入阶段整体失败。
+const packageEntry = process.env.ZANE_DRAMA_EPISODE_PACKAGE ?? "F:/project/zane/scene-packages/drama_episode/index.mjs";
+const packageModule = existsSync(packageEntry) ? await import(pathToFileURL(packageEntry).href) : undefined;
 
-test("drama_episode fake framework: 创建集、多段独立执行、继承、隔离、追加 take 与 revision 冲突重试", async (t) => {
+test("drama_episode fake framework: 创建集、多段独立执行、继承、隔离、追加 take 与 revision 冲突重试", { skip: packageModule ? false : `未找到外部场景包 ${packageEntry}` }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "drama-episode-multiturn-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let doc: { value: Record<string, any>; revision: number } | undefined;
@@ -41,7 +43,7 @@ test("drama_episode fake framework: 创建集、多段独立执行、继承、�
       outputs: async (runId: string) => ({ status: "completed", outputs: [{ key: "video", type: "video", value: `/api/v1/runs/${runId}/media/output.mp4` }] }),
     },
   };
-  const plugin = packageModule.default(framework);
+  const plugin = packageModule!.default(framework);
   const create = (series: string, episode_no: string) => plugin.run({ action: "create_episode", runId: "package-run-create", inputs: {
     series, episode_no, series_bible: `设定:${series}`, character_assets: [{ assetId: `${series}-char` }],
     scene_assets: [{ assetId: `${series}-scene` }], prop_assets: [{ assetId: `${series}-prop` },],
@@ -111,7 +113,7 @@ test("drama_episode 首次写入懒迁移旧段并限制 20 条 completed take�
       outputs: async (runId: string) => ({ outputs: [{ key: "video", type: "video", value: `/api/v1/runs/${runId}/media/output.mp4` }] }),
     },
   };
-  const plugin = packageModule.default(framework);
+  const plugin = packageModule!.default(framework);
   assert.equal(doc.value.episodes["旧 #1"].segments["1"].takes, undefined, "读路径不得迁移旧账");
   await plugin.run({ action: "run_segment", runId: "new-0", log: () => {}, inputs: { series: "旧", episode_no: "1", segment: "1", shots: [{ prompt: "镜头" }] } });
   let record = doc.value.episodes["旧 #1"].segments["1"];
@@ -147,7 +149,7 @@ test("drama_episode 不把缺失视频输出记为成功", async (t) => {
       outputs: async () => ({ outputs: [{ key: "text", type: "text", value: "not a video" }] }),
     },
   };
-  const plugin = packageModule.default(framework);
+  const plugin = packageModule!.default(framework);
   await plugin.run({ action: "create_episode", runId: "create", inputs: { series: "无视频", episode_no: "1", series_bible: "设定" } });
   await assert.rejects(plugin.run({ action: "run_segment", runId: "missing-video", log: () => {}, inputs: { series: "无视频", episode_no: "1", segment: "1", shots: [{ prompt: "镜头" }] } }), /没有视频产出/);
   assert.equal(doc?.value.episodes["无视频 #1"].segments["1"].status, "failed");

@@ -57,6 +57,8 @@ type ActivePackage = ServicePackage & {
   presentation?: ServicePresentation;
 };
 type ClientPage = "services" | "results" | "account" | "feedback";
+/** 历史侧栏的本地筛选：只改展示，不重新请求接口。 */
+type HistoryFilter = "all" | "active" | "completed" | "failed";
 type Shot = { key: string; label: string; kind: "image" | "video"; url: string };
 
 /** 用户面状态只说人话：不出现 queued/running 这类内部词。 */
@@ -112,8 +114,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number }>();
   const [ledger, setLedger] = useState<Array<{ entryId: string; delta: number; balanceAfter: number; kind: string; note?: string; createdAt: string }>>([]);
   const [pageAction, setPageAction] = useState<ServicePageAction>();
-  /** 工作台里刚提交的那一次：用来在右侧原地轮询到结果，而不是跳到「作品」页。 */
-  const [startedAt, setStartedAt] = useState<string>();
+  /** 历史侧栏当前筛选；只影响本地列表，不触发额外请求。 */
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   /** 正在读取哪一次运行的参数（按钮显示 loading，避免连点重复读取）。 */
   const [reuseBusy, setReuseBusy] = useState("");
   /** 「再做一次」带过来的参数：打开服务页时覆盖默认值，并在页面上说明带了什么。 */
@@ -137,6 +139,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const autoOpenedOnce = useRef(false);
   const { formRef, resultsRef } = useBlockAnchor(pageAction);
   const scrolled = useScrolled();
+  /** 当前服务是否还有进行中的任务：侧栏历史要跟着刷新，哪怕当前选中的已经完成。 */
+  const hasActiveRailRuns = packageRuns.some(item => item.packageId === activePackage?.packageId && ["queued", "running", "waiting_confirm"].includes(item.status));
 
   async function loadRuns(cursor?: string) {
     const data = await api<AccessPage<OwnRun>>("/api/v1/self/runs" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
@@ -158,6 +162,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setActivePackage(detail);
     setPackageValues(values);
     setEstimatedCost(null);
+    // 切换服务时清空上一次的结果与筛选：packageRuns 是整个账号的运行列表，
+    // 不清空会让新服务的结果区短暂显示上一个服务的历史。
+    setPackageRun(undefined);
+    setHistoryFilter("all");
     setPage("services");
     setPageAction(undefined);
     // 工程账：读不到就当没有（新包/没出过片），不阻断打开服务。
@@ -445,10 +453,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       };
       void refresh();
       }
-      if (inWorkspace) {
-        // 工作台：留在当前页，结果在右侧原地出现；输入不清空，方便改一句再生成。
-        setStartedAt(new Date().toISOString());
-      } else {
+      if (!inWorkspace) {
         setActivePackage(undefined);
         setPage("results");
         setPageAction(undefined);
@@ -574,8 +579,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     return () => { stopped = true; };
   }, [selectedSegmentRunId, packageRun?.packageRunId]);
   // 工作台：提交后原地轮询那一次服务运行，结果一到就替换右侧画布，不跳页。
+  // 从历史侧栏选中活动任务也走这里，因此不能再用「刚刚提交」的 startedAt 当门槛。
   useEffect(() => {
-    if (!startedAt || !packageRun) return;
+    if (!packageRun) return;
     if (!["queued", "running", "waiting_confirm"].includes(packageRun.status)) return;
     let stopped = false;
     let timer: number | undefined;
@@ -597,7 +603,21 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     };
     timer = window.setTimeout(tick, delayMs);
     return () => { stopped = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [startedAt, packageRun?.packageRunId, packageRun?.status, packageRun?.stage, packageRun?.progress?.completed]);
+  }, [packageRun?.packageRunId, packageRun?.status, packageRun?.stage, packageRun?.progress?.completed]);
+  /**
+   * 历史侧栏里可能有别的进行中任务：当前选中的已完成时，选中轮询会停，
+   * 但列表本身仍要更新。只在 rail 布局、当前服务有活动任务时每 3 秒刷新一次；
+   * 页面隐藏时跳过，避免后台标签页持续请求。
+   */
+  useEffect(() => {
+    if (activePackage?.presentation?.workspace?.historyPlacement !== "rail") return;
+    if (!hasActiveRailRuns) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void loadPackageRuns().catch(() => { /* 列表刷新失败不打断当前操作 */ });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [activePackage?.packageId, activePackage?.presentation?.workspace?.historyPlacement, hasActiveRailRuns]);
   useEffect(() => {
     if (!run || busy || !["queued", "running", "cancelling", "waiting"].includes(run.status)) return;
     let stopped = false;
@@ -769,7 +789,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               form={serviceFields()}
               result={workspaceResult()}
               stateSummary={workspaceStateSummary()}
-              history={workspaceHistory()}
+              history={activePackage.presentation.workspace?.historyPlacement === "rail" ? workspaceHistoryRail() : workspaceHistory()}
               resultActions={workspaceResultActions()}
             />
           </div>
@@ -963,7 +983,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
 
   /** 服务页里的结果区块：最近一次已完成任务的产出；没有就显示空提示。 */
   function latestResult() {
-    const latest = packageRuns.find(item => item.stage === "completed");
+    // packageRuns 是整个账号的运行列表：必须按当前服务过滤，否则切服务会显示别的包的产出。
+    const latest = packageRuns.find(item => item.packageId === activePackage?.packageId && item.stage === "completed");
     if (!latest) return <div className="zclient-empty"><div>还没有产出</div><div>填好输入点「生成」，结果会出现在这里。</div></div>;
     // 已完成但没读到媒体：说清楚是「这次没有图片」，不要写成「还在生成」——那是另一个状态。
     return resultGallery(latest.packageRunId, "这次已完成，但没有产出图片。换一组输入再试一次。");
@@ -1028,11 +1049,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
    * 点一张切到那次的结果，「套用」则把那次的参数填回左侧表单。
    */
   function workspaceHistory() {
-    const completed = packageRuns.filter(item => item.stage === "completed").slice(0, 8);
+    const completed = packageRuns.filter(item => item.packageId === activePackage?.packageId && item.stage === "completed").slice(0, 8);
     if (!completed.length) return <p className="sws-history-empty">还没有历史；生成过的图片会按时间排在这里。</p>;
     return <ul className="sws-history-strip">{completed.map(item => <li key={item.packageRunId}>
       <button type="button" className={`sws-history-item${packageRun?.packageRunId === item.packageRunId ? " is-active" : ""}`}
-        onClick={() => { setPackageRun(item); setStartedAt(undefined); }}
+        onClick={() => setPackageRun(item)}
         title={new Date(item.createdAt).toLocaleString("zh-CN")}>
         <HistoryThumb packageRunId={item.packageRunId} label={item.title} />
         <span>{new Date(item.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
@@ -1045,14 +1066,78 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     </li>)}</ul>;
   }
 
+  /**
+   * 历史侧栏：包含进行中、已完成、失败与取消的任务，默认全部展示。
+   * 选中一行把右侧结果区切到那一次；行尾「↺」直接套用那次的输入。
+   * 数据只取当前服务：packageRuns 是账号级列表，不能把别的服务混进来。
+   */
+  function workspaceHistoryRail() {
+    if (!activePackage) return null;
+    const runs = packageRuns.filter(item => item.packageId === activePackage.packageId);
+    const filtered = runs.filter(item => {
+      if (historyFilter === "active") return ["queued", "running", "waiting_confirm"].includes(item.status);
+      if (historyFilter === "completed") return item.stage === "completed";
+      if (historyFilter === "failed") return item.stage === "failed" || item.stage === "cancelled";
+      return true;
+    });
+    const filters: Array<[HistoryFilter, string]> = [["all", "全部"], ["active", "进行中"], ["completed", "已完成"], ["failed", "失败"]];
+    return <>
+      <div className="sws-history-filter" role="group" aria-label="筛选任务">
+        {filters.map(([value, label]) => <button key={value} type="button" className={historyFilter === value ? "is-active" : ""}
+          aria-pressed={historyFilter === value} onClick={() => setHistoryFilter(value)}>{label}</button>)}
+      </div>
+      {filtered.length
+        ? <ul className="sws-history-rail-list">{filtered.slice(0, 30).map(item => {
+          const active = ["queued", "running", "waiting_confirm"].includes(item.status);
+          const completed = item.stage === "completed";
+          const tone = completed ? "done" : item.stage === "failed" || item.stage === "cancelled" ? "fail" : active ? "active" : "muted";
+          const progress = item.progress && item.progress.total > 0 ? Math.round(item.progress.completed / item.progress.total * 100) : undefined;
+          const selected = packageRun?.packageRunId === item.packageRunId;
+          const select = () => { setPackageRun(item); setSelectedTakeId(""); };
+          return <li key={item.packageRunId}>
+            <div className={`sws-history-row${selected ? " is-selected" : ""}`}
+              role="button" tabIndex={0} aria-pressed={selected}
+              onClick={select}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); }
+              }}
+              title={new Date(item.createdAt).toLocaleString("zh-CN")}>
+              {completed
+                ? <span className="sws-history-thumb"><HistoryThumb packageRunId={item.packageRunId} label={item.title} /></span>
+                : <span className="sws-history-state" aria-hidden="true">{active ? "◌" : "!"}</span>}
+              <span className="sws-history-main">
+                <span className="sws-history-title">{item.title || "图片任务"}</span>
+                <span className="sws-history-meta">
+                  <span className="sws-history-status" data-tone={tone}>{serviceStageLabel(item.stage)}</span>
+                  {active && progress !== undefined && <span className="sws-history-progress" aria-hidden="true"><span style={{ width: progress + "%" }} /></span>}
+                  <span>{new Date(item.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
+                </span>
+              </span>
+              <button type="button" className="sws-history-quick-apply" disabled={Boolean(reuseBusy)}
+                onClick={event => { event.stopPropagation(); void applyRunInputs(item.packageRunId); }}
+                aria-label={`套用「${item.title || "这次任务"}」的输入`} title="套用这次输入">
+                {reuseBusy === item.packageRunId ? "…" : "↺"}
+              </button>
+            </div>
+          </li>;
+        })}</ul>
+        : <p className="sws-history-empty">{historyFilter === "all" ? "这个服务还没有任务；生成后进度会出现在这里。" : "没有符合筛选的任务。"}</p>}
+      <button type="button" className="sws-history-more" onClick={() => void attempt(() => navigateToPage("results"))}>
+        <span>查看全部作品</span><span aria-hidden="true">→</span>
+      </button>
+    </>;
+  }
+
   /** 结果区右上角：就地套用这次（或当前查看的这次）运行的参数，不用跳页重开服务。 */
   function workspaceResultActions() {
-    const target = packageRun ?? packageRuns.find(item => item.stage === "completed");
+    const currentRuns = activePackage ? packageRuns.filter(item => item.packageId === activePackage.packageId) : packageRuns;
+    const target = packageRun ?? currentRuns.find(item => item.stage === "completed");
     if (!target) return undefined;
     const busyThis = reuseBusy === target.packageRunId;
     return <button type="button" className="sws-reuse" disabled={Boolean(reuseBusy)} onClick={() => void applyRunInputs(target.packageRunId)}
       title="把这次生成用的参数填回左侧表单，改一改就能再生成">
-      {busyThis ? "读取参数中…" : "用这组参数"}
+      {busyThis ? "读取参数中…" : "套用这次输入"}
     </button>;
   }
 
@@ -1060,7 +1145,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   function serviceFields() {
     if (!activePackage) return null;
     return <>
-      <ServiceQuickStarts
+      {activePackage.presentation?.workspace?.showQuickStarts !== false && <ServiceQuickStarts
         presentation={activePackage.presentation}
         onApplyPrompt={(value, inputKey) => {
           const target = inputKey ?? activePackage.fields.find(field => field.type === "textarea" || field.type === "text")?.key;
@@ -1071,13 +1156,13 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
           setPackageValues(next);
           void refreshEstimate(next);
         }}
-      />
+      />}
       {activePackage.fields.filter(field => !field.hidden).map(field => renderMultiTurnField(field))}
     </>;
   }
 
   function renderMultiTurnField(field: ActivePackage["fields"][number]) {
-      return <label className="zclient-field" key={field.key}>
+      return <label className="zclient-field" key={field.key} data-field-key={field.key} data-field-type={field.type}>
         <span className="zclient-field-label">{field.label}{field.required ? <em>必填</em> : null}</span>
         {/image|video|audio/.test(field.type) ? <UserMediaInput
           label={field.label}

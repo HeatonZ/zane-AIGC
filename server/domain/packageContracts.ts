@@ -84,6 +84,12 @@ export interface PackagePresentation {
     emptyHint?: string;
     /** 底部最近几次产出的缩略条；省略=显示，false=隐藏。 */
     history?: boolean;
+    /** 历史区位置：bottom=结果下方（默认），rail=右侧栏，让历史和结果同屏。 */
+    historyPlacement?: "bottom" | "rail";
+    /** 历史区标题；省略时用户面使用默认文案。 */
+    historyTitle?: string;
+    /** 是否展示包配置的快捷风格入口；省略=显示，false=只保留正式输入字段。 */
+    showQuickStarts?: boolean;
     /**
      * 结果区上方的只读工程状态摘要。包把 framework.store 里的工程账投影成一段文本或列表，
      * 由用户面 `GET /api/v1/self/packages/{packageId}/state` 读取后渲染；读不到就整块不渲染。
@@ -198,12 +204,18 @@ export function validatePresentation(raw: unknown): PackagePresentation | undefi
     } } : {}),
   } : undefined;
   const reviewWorkbench = validateReviewWorkbench(workspaceRaw?.reviewWorkbench);
+  // 历史位置决定整页骨架，写错就拒绝；布尔开关同理，避免静默按默认值渲染。
+  if (workspaceRaw?.historyPlacement !== undefined && workspaceRaw.historyPlacement !== "bottom" && workspaceRaw.historyPlacement !== "rail") invalid("workspace.historyPlacement（bottom|rail）");
+  if (workspaceRaw?.showQuickStarts !== undefined && typeof workspaceRaw.showQuickStarts !== "boolean") invalid("workspace.showQuickStarts（需要布尔值）");
   const workspace = workspaceRaw ? {
     ...(text(workspaceRaw.title, 80, "workspace.title") ? { title: text(workspaceRaw.title, 80, "workspace.title")! } : {}),
     ...(text(workspaceRaw.subtitle, 300, "workspace.subtitle") ? { subtitle: text(workspaceRaw.subtitle, 300, "workspace.subtitle")! } : {}),
     ...(text(workspaceRaw.resultTitle, 40, "workspace.resultTitle") ? { resultTitle: text(workspaceRaw.resultTitle, 40, "workspace.resultTitle")! } : {}),
     ...(text(workspaceRaw.emptyHint, 200, "workspace.emptyHint") ? { emptyHint: text(workspaceRaw.emptyHint, 200, "workspace.emptyHint")! } : {}),
     ...(typeof workspaceRaw.history === "boolean" ? { history: workspaceRaw.history } : {}),
+    ...(workspaceRaw.historyPlacement === "bottom" || workspaceRaw.historyPlacement === "rail" ? { historyPlacement: workspaceRaw.historyPlacement as "bottom" | "rail" } : {}),
+    ...(text(workspaceRaw.historyTitle, 40, "workspace.historyTitle") ? { historyTitle: text(workspaceRaw.historyTitle, 40, "workspace.historyTitle")! } : {}),
+    ...(typeof workspaceRaw.showQuickStarts === "boolean" ? { showQuickStarts: workspaceRaw.showQuickStarts } : {}),
     ...(stateSummary && Object.keys(stateSummary).length ? { stateSummary } : {}),
     ...(multiTurn ? { multiTurn } : {}),
     ...(reviewWorkbench ? { reviewWorkbench } : {}),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bindingAvailability, mediaReferences, publishedSnapshot } from "./audit-production.mjs";
+import { bindingAvailability, mediaReferences, publishedSnapshot, referenceMediaWiring } from "./audit-production.mjs";
 
 test("uses the explicitly published version, not the last draft", () => {
   const workspace = { sceneVersions: { a: { publishedVersionId: "v1", versions: [{ id: "v1", workflow: { name: "published" } }, { id: "v2", workflow: { name: "draft" } }] } } };
@@ -25,4 +25,21 @@ test("media probes exclude remote URLs, non-media outputs, and unrelated APIs", 
   const url = "/api/v1/runs/abc/media/clip.mp4";
   const outputs = [{ type: "video_list", value: [{ url }, { url }, { url: "https://example.com/video.mp4" }, { url: "/api/settings" }] }, { type: "text", value: "/api/v1/runs/other/media/private.png" }];
   assert.deepEqual(mediaReferences(outputs, base), [{ url: base + url, type: "video_list" }]);
+});
+test("merged video reference images are audited on the Tela Ref2VA and ComfyUI audio branches", () => {
+  const workflow = { steps: [
+    { id: "tela_reference_video", kind: "capability", capabilityId: "core.tela", inputs: [{ key: "references", sourceRef: "input.references", referenceType: "image_list" }] },
+    { id: "step_mul09e0j_3", kind: "comfyui", comfyui: { workflowFile: "Zane/video_双采.json", bindings: [{ key: "references", direction: "input", property: "ref_images", type: "image_list", sourceRef: "input.references" }] } },
+  ] };
+  assert.equal(referenceMediaWiring(workflow).status, "pass");
+  const missingTela = structuredClone(workflow); missingTela.steps[0].inputs = [];
+  assert.equal(referenceMediaWiring(missingTela).status, "fail");
+  const missingComfy = structuredClone(workflow); missingComfy.steps[1].comfyui.bindings = [];
+  assert.equal(referenceMediaWiring(missingComfy).status, "fail");
+});
+test("historical video reference images keep the ComfyUI binding check", () => {
+  const workflow = { steps: [{ id: "video", kind: "comfyui", comfyui: { bindings: [{ key: "references", direction: "input", property: "ref_images", type: "image_list" }] } }] };
+  assert.equal(referenceMediaWiring(workflow).status, "pass");
+  workflow.steps[0].comfyui.bindings = [];
+  assert.equal(referenceMediaWiring(workflow).status, "fail");
 });

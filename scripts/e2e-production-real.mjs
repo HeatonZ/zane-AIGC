@@ -15,6 +15,12 @@ const active = new Set(["queued", "running", "cancelling"]);
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+export function hasMergedReferenceBinding(run) {
+  const executed = (run.steps ?? []).find(step => step.stepId === "tela_reference_video");
+  const definition = (run.workflow?.steps ?? []).find(step => step.id === "tela_reference_video");
+  return executed?.status === "completed" && Boolean(definition?.inputs?.some(input => input.key === "references" && input.sourceRef === "input.references"));
+}
+
 export function realCases(fixtureDirectory) {
   const cup = path.join(fixtureDirectory, "synthetic-cup.png");
   const actor = path.join(fixtureDirectory, "synthetic-actor.png");
@@ -24,9 +30,8 @@ export function realCases(fixtureDirectory) {
   return [
     { slug: "01-text-to-image", sceneId: "scene_bc9235eb-c72e-4a6f-acf3-0a6da7dfcefe", label: "AI文生图", expected: "image", inputs: { thought: "端到端测试素材：一只无文字的白色陶瓷杯放在浅灰色桌面上，窗边柔和自然光，居中静物摄影，背景干净。只需一张图，不要人物、文字或水印。", reference_images: [], ratio: "1:1 (Square)", mp: 0.4, denoise: 0.2, seed: 20261001 } },
     { slug: "02-image-to-image", sceneId: "image_to_image", label: "AI图生图", expected: "image", inputs: { reference_images: [cup], prompt: "保持参考图中白色陶瓷杯的形状、数量和居中构图，只把背景调整为柔和浅蓝色，真实静物摄影。不要增加文字、人物、其他物品。只生成一张图片。", ratio: "1:1 (Square)", seed: 20261001, steps: 12, mp: 0.4, empty: false } },
-    { slug: "03-text-to-video", sceneId: "scene_8ea4173e-d278-4703-9bec-418498ace6ee", label: "AI文生视频", expected: "video", inputs: video },
+    { slug: "03-merged-video", sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", label: "AI视频生成", expected: "video", inputs: { time: video.time, mp: video.mp, ratio: video.ratio, prompt: "严格沿用参考图：画面只出现参考图中的白色陶瓷杯，保持杯身、把手和灰色背景。固定机位，一个5秒镜头，光线轻微移动，不增加其他物品、文字或人物。", references: [cup] } },
     { slug: "04-yanyu", sceneId: "scene_4b7b159a-b66c-4a5c-8e44-38ab76a8e6b3", label: "颜域", expected: "video", inputs: { reference_images: [actor], ratio: "1:1 (Square)", mp: 0.4 } },
-    { slug: "05-reference-video", sceneId: "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979", label: "AI参考生视频", expected: "video", inputs: { ...video, thought: "严格沿用参考图：画面只出现参考图中的白色陶瓷杯，保持杯身、把手和灰色背景。固定机位，一个5秒镜头，光线轻微移动，不增加其他物品、文字或人物。", references: [cup] } },
     { slug: "06-comfy-test", sceneId: "scene_f439f612-add5-4c8e-a22c-2e2f670ce417", label: "测试comfy", expected: "video", inputs: { content: "用于最小端到端测试的一段5秒剧情，必须只有一个镜头、一个分镜：无文字的白色陶瓷杯静静放在灰色桌面上，窗边阳光缓慢移过杯身。固定机位，无人物、无对白、无音乐、不切镜头。不扩写额外剧情，只输出一个5秒片段。", ratio: "1:1 (Square)", mp: 0.4, images: [cup] } },
     { slug: "07-video-no-design", sceneId: "scene_e3ef7b38-2c2c-4f0a-9ab4-ddc729ba67af", label: "AI文生视频无设计版", expected: "video", inputs: video },
     { slug: "08-h3-digital-human", sceneId: "scene_h3_long_video", label: "H3 数字人长视频", expected: "video", inputs: { audio: [voice], reference_images: [actor], aspect_ratio: "1:1 (Square)", megapixels: 0.4, mode: "speaking", material_note: "图1是原创合成卡通人物，不是真实人物。保持短黑发、青绿色上衣和服装造型，正面半身，背景简洁。音频是 Windows SAPI 生成的测试语音。", creative_guidance: "只做一个短测试片段。角色面向镜头自然说出原音频，固定机位，不要切镜、字幕、音乐或新增人物。" } },
@@ -184,9 +189,7 @@ export async function main(argv = process.argv.slice(2)) {
         });
       }
       if (definition.sceneId === "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979") {
-        const videoSteps = run.workflow.steps.filter(step => step.kind === "comfyui");
-        const referenceBinding = videoSteps.some(step => step.comfyui?.bindings?.some(binding => binding.direction === "input" && /image/.test(binding.type ?? "") && binding.sourceRef === "input.references"));
-        if (!referenceBinding) { entry.semanticFailure = "参考图未绑定到视频生成节点；视频可生成不等于参考生视频通过"; entry.checks.push({ name: "参考图实际送入生成工作流", status: "fail", error: entry.semanticFailure }); }
+        if (!hasMergedReferenceBinding(run)) { entry.semanticFailure = "参考图未在已执行的 Tela 参考分支中绑定；视频可生成不等于参考生视频通过"; entry.checks.push({ name: "参考图实际送入生成工作流", status: "fail", error: entry.semanticFailure }); }
       }
       if (definition.sceneId === "commerce_pack") await check("AI电商分支及单图ZIP", async () => { assert.equal(run.steps.find(step => step.stepId === "product_brief")?.status, "completed"); assert.equal(run.steps.find(step => step.stepId === "shot_plan")?.status, "completed"); const output = run.outputs.find(item => item.key === "commerce_manifest"); const rows = output?.value?.flat(); assert.equal(rows?.length, 1); assert.equal(rows[0].generationMode, "AI场景重绘"); const response = await request(`/api/v1/runs/${entry.runId}/commerce-pack.zip`); assert.equal(response.status, 200); const bytes = Buffer.from(await response.arrayBuffer()); await writeFile(path.join(folder, "commerce-pack.zip"), bytes); return { images: rows.length, bytes: bytes.length }; });
       if (["scene_h3_long_video", "scene_long_text_to_video"].includes(definition.sceneId)) await check("成片保留音频", async () => { const video = entry.media.find(item => item.contentType.startsWith("video/")); assert.ok(video?.metadata.streams.some(stream => stream.codec_type === "audio")); return { duration: video.metadata.format.duration, codecs: video.metadata.streams.map(stream => stream.codec_name) }; });

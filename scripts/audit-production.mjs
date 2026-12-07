@@ -6,6 +6,8 @@ import path from "node:path";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 
+const REFERENCE_VIDEO_SCENE_ID = "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979";
+
 export function publishedSnapshot(workspace, sceneId) {
   const versions = workspace.sceneVersions?.[sceneId];
   return versions?.versions?.find((item) => item.id === versions.publishedVersionId);
@@ -43,6 +45,25 @@ export function mediaReferences(outputs, baseUrl) {
   };
   for (const output of outputs ?? []) if (/image|video|audio/.test(output.type ?? "")) visit(output.value, output.type);
   return [...found].map(([url, type]) => ({ url, type }));
+}
+
+/** Reference media must reach the branch that actually generates: the merged scene routes the
+ * normal case through Tela Ref2VA and only ≥2 audio through ComfyUI, while a historical
+ * single-step workflow hands images straight to its ComfyUI node. */
+export function referenceMediaWiring(workflow) {
+  const steps = workflow?.steps ?? [];
+  const ref2va = steps.find(step => step.id === "tela_reference_video");
+  if (ref2va) {
+    const bound = (ref2va.inputs ?? []).some(input => input.key === "references" && input.sourceRef === "input.references");
+    if (!bound) return { status: "fail", message: "参考图没有绑定到 Tela Ref2VA 分支，参考生视频语义无保证" };
+    const comfy = steps.find(step => step.kind === "comfyui");
+    const comfyBinding = (comfy?.comfyui?.bindings ?? []).find(binding => binding.direction === "input" && binding.key === "references");
+    if (!comfyBinding || comfyBinding.property !== "ref_images" || comfyBinding.sourceRef !== "input.references") return { status: "fail", message: "ComfyUI 多音频分支没有把参考图接到 ref_images，多音频参考语义无保证" };
+    return { status: "pass" };
+  }
+  const mediaBindings = steps.flatMap(step => step.kind === "comfyui" ? (step.comfyui?.bindings ?? []) : []).filter(binding => binding.direction === "input" && /image/.test(binding.type));
+  if (!mediaBindings.length) return { status: "fail", message: "输入图片没有绑定到 ComfyUI 视频节点，不能保证参考生视频语义" };
+  return { status: "pass" };
 }
 
 export async function auditProduction({ baseUrl, outputDirectory }) {
@@ -136,10 +157,10 @@ export async function auditProduction({ baseUrl, outputDirectory }) {
         const result = bindingAvailability(binding, graph.nodes, schemas);
         record(`${step.name}: ${binding.direction} ${binding.nodeId}.${binding.property}`, result.status, result.message, scene.id);
       }
-      if (scene.title.includes("参考生视频")) {
-        const mediaBindings = (comfy.bindings ?? []).filter((binding) => binding.direction === "input" && /image/.test(binding.type));
-        if (!mediaBindings.length) record("参考图片接入视频生成节点", "fail", "输入图片没有绑定到 ComfyUI 视频节点，不能保证参考生视频语义", scene.id);
-      }
+    }
+    if (scene.id === REFERENCE_VIDEO_SCENE_ID) {
+      const wiring = referenceMediaWiring(workflow);
+      record("参考图片接入生成分支", wiring.status, wiring.message, scene.id);
     }
     if (!completed) { record("历史成功产物", "pending", "没有已完成运行；需新增真实生成测试（不把无历史当成通过）", scene.id); continue; }
     const run = await check("历史成功运行详情", () => json("/api/v1/runs/" + completed.runId), scene.id);

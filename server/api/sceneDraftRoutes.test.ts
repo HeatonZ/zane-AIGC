@@ -166,7 +166,7 @@ test("HTTP场景标题独立于流程名；改名须显式发布且固定版本�
   const sceneId = "reference-title-regression";
   const route = "/api/v1/scenes/" + sceneId;
   const created = await request(h.base, "/api/v1/scenes", {
-    scene: { id: sceneId, title: "AI参考生视频" }, workflow: flow("AI文生视频流程"),
+    scene: { id: sceneId, title: "AI视频生成" }, workflow: flow("AI文生视频流程"),
   });
   assert.equal(created.status, 201);
   const draft = await created.json() as Record<string, any>;
@@ -174,15 +174,15 @@ test("HTTP场景标题独立于流程名；改名须显式发布且固定版本�
   const publishArgs = { revision: draft.revision, publicationId };
   assert.equal((await request(h.base, route + "/publish", publishArgs)).status, 201);
   const original = await (await fetch(h.base + route + "?versionId=" + publicationId)).json() as Record<string, any>;
-  assert.equal(original.scene.title, "AI参考生视频");
+  assert.equal(original.scene.title, "AI视频生成");
   assert.equal(original.workflow.name, "AI文生视频流程");
   const publishedDraft = await (await fetch(h.base + route + "/draft")).json() as Record<string, any>;
   const changed = await request(h.base, route + "/draft", {
-    revision: publishedDraft.revision, scene: { ...publishedDraft.scene, title: "参考生视频新标题" },
+    revision: publishedDraft.revision, scene: { ...publishedDraft.scene, title: "AI视频生成新标题" },
   }, "PATCH");
   assert.equal(changed.status, 200);
   const renamed = await changed.json() as Record<string, any>;
-  assert.equal(renamed.scene.title, "参考生视频新标题");
+  assert.equal(renamed.scene.title, "AI视频生成新标题");
   assert.equal(renamed.workflow.name, original.workflow.name);
   assert.equal(renamed.draftMatchesPublished, false);
   assert.equal((await request(h.base, route + "/draft", { revision: publishedDraft.revision, scene: publishedDraft.scene }, "PATCH")).status, 409);

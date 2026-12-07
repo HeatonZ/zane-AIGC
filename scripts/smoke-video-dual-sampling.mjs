@@ -36,6 +36,13 @@ try {
     const workflow = { ...pkg.workflow, sceneId };
     const generate = workflow.steps.find(step => step.kind === "comfyui" && step.comfyui?.workflowFile.startsWith("Zane/video"));
     generate.comfyui.workflowFile = mode === "json" ? "Zane/video_json.json" : "Zane/video_UI.json";
+    // reference-to-video-repaired is the merged survivor fixture; the sampling migration covers its
+    // historical dual-sampling shape, so drop the merged multi-audio binding and merge step this
+    // smoke does not migrate, restoring the legacy direct-output binding.
+    if (variant === "reference") {
+      generate.comfyui.bindings = generate.comfyui.bindings.filter(binding => binding.key !== "audio_references");
+      workflow.outputs = [{ key: "result", type: "video_list", sourceRef: `step.${generate.id}.outputs.result` }];
+    }
     if (mode === "json") generate.comfyui.bindings.find(binding => binding.key === "shot_json").nodeId = "196";
     if (variant === "no-design") { workflow.steps.shift(); workflow.steps[0].promptTemplate = "直接使用{{input.thought}}"; }
     const initial = await call("create_scene", { scene: { ...pkg.scene, id: sceneId, title: "隔离双采 " + variant }, workflow, optionPresets: pkg.optionPresets });

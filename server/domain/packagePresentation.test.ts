@@ -88,6 +88,30 @@ test("工作台布局：接受 workspace 文案，拒绝重复表单与非法 la
   assert.throws(() => validatePresentation({ workspace: "big" }), /workspace（需要对象）/);
 });
 
+test("workspace 支持历史侧栏与关闭快捷入口，并拒绝非法布局", () => {
+  const parsed = validatePresentation({
+    layout: "workspace",
+    workspace: {
+      historyPlacement: "rail",
+      historyTitle: "任务历史",
+      showQuickStarts: false,
+    },
+  });
+  assert.equal(parsed?.workspace?.historyPlacement, "rail");
+  assert.equal(parsed?.workspace?.historyTitle, "任务历史");
+  assert.equal(parsed?.workspace?.showQuickStarts, false);
+  assert.throws(() => validatePresentation({ workspace: { historyPlacement: "drawer" } }), /historyPlacement/);
+  assert.throws(() => validatePresentation({ workspace: { historyTitle: "x".repeat(41) } }), /historyTitle/);
+  assert.throws(() => validatePresentation({ workspace: { showQuickStarts: "no" } }), /showQuickStarts/);
+
+  // 未配置新字段的旧包保持原形状：默认底部历史、快捷入口开启，由用户面按 undefined 处理。
+  const legacy = validatePresentation({ layout: "workspace", workspace: { history: false } });
+  assert.equal(legacy?.workspace?.historyPlacement, undefined);
+  assert.equal(legacy?.workspace?.historyTitle, undefined);
+  assert.equal(legacy?.workspace?.showQuickStarts, undefined);
+  assert.equal(legacy?.workspace?.history, false);
+});
+
 test("多轮工作区契约：显式透传字段组和结果映射，拒绝坏结果契约；旧包仍无 multiTurn", () => {
   const multiTurn = {
     stateKey: "episode-state",
