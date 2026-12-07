@@ -3,7 +3,7 @@ import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from
 import path from "node:path";
 import * as z from "zod/v4";
 import type { JsonValue } from "../domain/types.js";
-import { asRecord } from "../domain/workflowValues.js";
+import { asRecord, resolveStepInputs } from "../domain/workflowValues.js";
 import type { McpConnectionService } from "../services/mcpConnectionService.js";
 import { HttpError } from "../errors.js";
 import { redactMcpText } from "./mcpClient.js";
@@ -96,9 +96,16 @@ function isSafeJsonValue(value: unknown, depth = 0): value is JsonValue {
   return Boolean(object && Object.values(object).every(item => isSafeJsonValue(item, depth + 1)));
 }
 
-function inputValue(context: StepExecutionContext, key: string): JsonValue | undefined {
-  if (key.startsWith("input.")) return context.inputValues[key.slice(6)];
-  return context.inputValues[key];
+/** Argument templates see declared step inputs, including values resolved from earlier steps. */
+function templateInputs(context: StepExecutionContext): Record<string, JsonValue> {
+  const resolved = resolveStepInputs(context.step, context.inputValues, context.stepValues) as Record<string, JsonValue>;
+  return {
+    ...context.inputValues,
+    ...Object.fromEntries((context.step.inputs ?? []).flatMap(input => {
+      const value = resolved[input.key];
+      return value === undefined ? [] : [[input.key, value]];
+    })),
+  };
 }
 
 /** 结果图片只允许来自配置的 MCP 服务同源，或步骤显式列出的主机（防 SSRF）。 */
@@ -111,26 +118,26 @@ function hostAllowed(url: URL, origin: string, allowed: readonly string[]): bool
   });
 }
 
-function renderTemplate(value: unknown, context: StepExecutionContext, depth = 0): JsonValue {
+function renderTemplate(value: unknown, inputs: Record<string, JsonValue>, depth = 0): JsonValue {
   if (depth > 32) throw new HttpError(400, "MCP 工具参数模板嵌套过深", "INVALID_MCP_STEP_CONFIG");
   if (typeof value === "string") {
     const exact = /^\{\{\s*([a-zA-Z][a-zA-Z0-9_.]*)\s*\}\}$/.exec(value);
     if (exact) {
-      const resolved = inputValue(context, exact[1]!);
+      const resolved = inputs[exact[1]!];
       if (resolved === undefined) throw new HttpError(400, "MCP 工具参数缺少模板输入：" + exact[1], "INVALID_MCP_STEP_INPUT");
       if (!isSafeJsonValue(resolved)) throw new HttpError(400, "MCP 工具参数不能直接发送媒体引用；请用 referenceImages 映射图片", "INVALID_MCP_STEP_INPUT");
       return structuredClone(resolved);
     }
     return value.replace(/\{\{\s*([a-zA-Z][a-zA-Z0-9_.]*)\s*\}\}/g, (_match, key: string) => {
-      const resolved = inputValue(context, key);
+      const resolved = inputs[key];
       if (resolved === undefined) throw new HttpError(400, "MCP 工具参数缺少模板输入：" + key, "INVALID_MCP_STEP_INPUT");
       if (resolved === null || typeof resolved === "object") throw new HttpError(400, "嵌入文本的 MCP 参数模板输入必须是文本、数字或布尔值：" + key, "INVALID_MCP_STEP_INPUT");
       return String(resolved);
     });
   }
-  if (Array.isArray(value)) return value.map(item => renderTemplate(item, context, depth + 1));
+  if (Array.isArray(value)) return value.map(item => renderTemplate(item, inputs, depth + 1));
   const object = asRecord(value);
-  if (object) return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, renderTemplate(item, context, depth + 1)]));
+  if (object) return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, renderTemplate(item, inputs, depth + 1)]));
   if (value === undefined) return null;
   if (value === null || typeof value === "number" || typeof value === "boolean") return value;
   throw new HttpError(400, "MCP 工具参数包含不可序列化的值", "INVALID_MCP_STEP_CONFIG");
@@ -642,7 +649,7 @@ export async function runMcpToolStep(context: StepExecutionContext, service: Mcp
   const redact = (text: string) => redactMcpText(text, connection.token);
   const timeoutMs = Math.max(1000, context.settings.workflowTimeoutMinutes * 60_000);
   const client = new Client({ url: connection.url, token: connection.token, timeoutMs });
-  const argumentsTemplate = renderTemplate(config.arguments, context) as Record<string, JsonValue>;
+  const argumentsTemplate = renderTemplate(config.arguments, templateInputs(context)) as Record<string, JsonValue>;
   const referenceArguments = await referenceImageValues(context, config, context.signal);
   const args = { ...argumentsTemplate, ...referenceArguments } as Record<string, unknown>;
   const requestHash = createHash("sha256").update(JSON.stringify({ serverId: connection.serverId, toolName: config.toolName, args })).digest("hex");

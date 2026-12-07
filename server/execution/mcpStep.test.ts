@@ -80,6 +80,37 @@ test("MCP 步骤：arguments 模板、嵌入文本与参考图 data URL 映射",
   assert.equal(fake.calls, 1);
 });
 
+test("MCP 步骤：工具参数模板可读取声明输入绑定的前序步骤输出", async t => {
+  let seen: Record<string, unknown> = {};
+  const fake = await fakeMcpServer(t, { call: (name, args) => { seen = { name, args }; return { content: [{ type: "text", text: "已提交" }] }; } });
+  const { ctx } = await context(t, step({
+    connectionId: "magpie-image", toolName: "generate_image",
+    arguments: { size: "{{size}}" },
+  }));
+  ctx.step.inputs = [{ key: "size", sourceRef: "step.gpt_size.outputs.size" }];
+  ctx.stepValues.set("gpt_size", { size: "1920x1088" });
+
+  await runMcpToolStep(ctx, runtime(fake.url));
+
+  assert.equal(seen.name, "generate_image");
+  assert.deepEqual(seen.args, { size: "1920x1088" });
+});
+
+test("MCP 步骤：声明输入不会把可直接发送的媒体引用带入工具参数", async t => {
+  const fake = await fakeMcpServer(t, { call: () => ({ content: [{ type: "text", text: "已提交" }] }) });
+  const { ctx, directory } = await context(t, step({
+    connectionId: "magpie-image", toolName: "generate_image",
+    arguments: { image: "{{product_images}}" },
+  }));
+  const file = path.join(directory, "outputs", "media", "ref.png");
+  await writeFile(file, await png());
+  ctx.step.inputs = [{ key: "product_images", sourceRef: "input.product_images" }];
+  ctx.inputValues = { product_images: createRuntimeMediaValue("image", [{ path: file }]) };
+
+  await assert.rejects(() => runMcpToolStep(ctx, runtime(fake.url)), { code: "INVALID_MCP_STEP_INPUT" });
+  assert.equal(fake.calls, 0);
+});
+
 test("MCP 步骤：图片内容块归档到本次运行并返回本运行媒体 URL", async t => {
   const image = await png();
   const fake = await fakeMcpServer(t, { call: () => ({ content: [{ type: "text", text: "done" }, { type: "image", data: image.toString("base64"), mimeType: "image/png" }] }) });
