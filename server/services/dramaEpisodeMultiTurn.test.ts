@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,9 +7,10 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 const packageEntry = "F:/project/zane/scene-packages/drama_episode/index.mjs";
-const packageModule = await import(pathToFileURL(packageEntry).href);
+const packageModule = existsSync(packageEntry) ? await import(pathToFileURL(packageEntry).href) : undefined;
 
 test("drama_episode fake framework: 创建集、多段独立执行、继承、隔离、追加 take 与 revision 冲突重试", async (t) => {
+  if (!packageModule) { t.skip("本地 drama_episode 包不存在，跳过"); return; }
   const root = await mkdtemp(path.join(os.tmpdir(), "drama-episode-multiturn-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let doc: { value: Record<string, any>; revision: number } | undefined;
@@ -96,6 +98,7 @@ test("drama_episode fake framework: 创建集、多段独立执行、继承、�
 });
 
 test("drama_episode 首次写入懒迁移旧段并限制 20 条 completed take、保留 running", async (t) => {
+  if (!packageModule) { t.skip("本地 drama_episode 包不存在，跳过"); return; }
   const root = await mkdtemp(path.join(os.tmpdir(), "drama-episode-take-cap-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const oldFiles = [path.join(root, "old.mp4")];
@@ -132,6 +135,7 @@ test("drama_episode 首次写入懒迁移旧段并限制 20 条 completed take�
 });
 
 test("drama_episode 不把缺失视频输出记为成功", async (t) => {
+  if (!packageModule) { t.skip("本地 drama_episode 包不存在，跳过"); return; }
   const root = await mkdtemp(path.join(os.tmpdir(), "drama-episode-missing-output-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let doc: { value: Record<string, any>; revision: number } | undefined;

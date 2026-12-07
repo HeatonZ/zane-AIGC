@@ -76,7 +76,11 @@ test("本地导出：未配置根目录关闭、目标越界与非法计划都�
     await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source, target: path.join(out, "a.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT", source);
   }
   // 重复目标单独拒绝：否则后一项会静默覆盖前一项。
-  await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source: filename, target: path.join(out, "dup.png") }, { source: filename, target: path.join(out, "DUP.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT");
+  await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source: filename, target: path.join(out, "dup.png") }, { source: filename, target: path.join(out, "dup.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT");
+  // Windows 文件系统大小写不敏感，大小写变体同样视为重复。
+  if (process.platform === "win32") {
+    await assert.rejects(() => executeLocalExport({ ...base, root: out, plan: { items: [{ source: filename, target: path.join(out, "dup.png") }, { source: filename, target: path.join(out, "DUP.png") }] } }), error => code(error) === "INVALID_CODE_OUTPUT");
+  }
   assert.deepEqual(await readdir(out), [], "任何被拒绝的导出都不应留下文件");
 });
 
