@@ -32,11 +32,18 @@ export function ServiceWorkspace({ presentation, title, summary, form, result, h
 }) {
   const workspace = presentation?.workspace ?? {};
   const [historyOpen, setHistoryOpen] = useState(true);
+  const rail = workspace.historyPlacement === "rail";
+  // 只有显式 surface=dark 才换深色骨架；legacy theme.dark 仍被 story_video 等旧包使用，
+  // 不能拿来当判据，否则会把这些包一起改暗。
+  const dark = presentation?.theme?.surface === "dark";
   const historyVisible = workspace.history !== false && historyOpen && Boolean(history);
-  return <div className="sws">
+  const railVisible = rail && historyVisible;
+  const historyTitle = workspace.historyTitle ?? "任务历史";
+  return <div className={"sws" + (dark ? " is-dark" : "")}>
     <header className="sws-head">
       {onBack && <button type="button" className="sws-back" onClick={onBack} aria-label="返回全部服务">← 全部服务</button>}
       <div className="sws-head-copy">
+        {rail && <div className="sws-brand"><span className="sws-brand-mark" aria-hidden="true">✦</span><span className="sws-badge">IMAGE STUDIO</span></div>}
         <h1>{workspace.title ?? title}</h1>
         <p>{workspace.subtitle ?? summary ?? ""}</p>
       </div>
@@ -48,9 +55,9 @@ export function ServiceWorkspace({ presentation, title, summary, form, result, h
       </div>
     </header>
 
-    <div className="sws-body">
+    <div className={"sws-body" + (railVisible ? " has-history-rail" : "")}>
       <section className="sws-controls" aria-label="参数">
-        <div className="sws-fields">{form}</div>
+        <div className={"sws-fields" + (rail ? " sws-composer" : "")}>{form}</div>
         <div className="sws-submit">
           <div className="sws-price">
             {/* 预检未完成/失败时不冒充价格：显示「按量计费」比一个省略号更诚实。 */}
@@ -71,9 +78,15 @@ export function ServiceWorkspace({ presentation, title, summary, form, result, h
         {stateSummary && <div className="sws-state">{stateSummary}</div>}
         <div className="sws-result">{result}</div>
       </section>
+
+      {/* 历史侧栏：与结果同屏，切任务不用滚到页面底部；窄屏由 CSS 落到内容下方。 */}
+      {railVisible && <aside className="sws-history-rail" aria-label={historyTitle}>
+        <h2>{historyTitle}</h2>
+        {history}
+      </aside>}
     </div>
 
-    {historyVisible && <section className="sws-history" aria-label="最近产出">
+    {!rail && historyVisible && <section className="sws-history" aria-label="最近产出">
       <h2>最近产出</h2>
       {history}
     </section>}

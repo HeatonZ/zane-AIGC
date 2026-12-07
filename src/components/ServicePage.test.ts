@@ -338,3 +338,115 @@ test("工作台默认显示历史条；配置隐藏时才不渲染", () => {
   assert.match(shown, /HISTORY/);
   assert.match(shown, /sws-history/);
 });
+
+test("历史侧栏工作台：深色主题与 rail 骨架只在配置开启时出现", () => {
+  const presentation = validatePresentation({
+    layout: "workspace",
+    theme: { surface: "dark", accent: "#22d3ee" },
+    workspace: { title: "生图", historyPlacement: "rail", historyTitle: "任务历史" },
+  });
+  const html = renderToStaticMarkup(createElement(ServiceWorkspace, {
+    presentation,
+    title: "生图",
+    form: createElement("div", null, "FIELDS"),
+    result: createElement("div", null, "RESULT-AREA"),
+    history: createElement("div", null, "RAIL_HISTORY"),
+    onSubmit: () => {},
+  }));
+  assert.match(html, /class="sws is-dark"/);
+  assert.match(html, /sws-body has-history-rail/);
+  assert.match(html, /sws-history-rail/);
+  assert.match(html, /sws-brand/);
+  assert.match(html, /IMAGE STUDIO/);
+  assert.match(html, /任务历史/);
+  assert.match(html, /RAIL_HISTORY/);
+  // rail 模式不渲染底部历史 wrapper，避免同一份历史出现两次。
+  assert.doesNotMatch(html, /class="sws-history"/);
+
+  // 旧包：只有 legacy dark 标记、没有 surface=dark 时仍保持浅色与底部历史。
+  const legacy = renderToStaticMarkup(createElement(ServiceWorkspace, {
+    presentation: validatePresentation({ layout: "workspace", theme: { dark: true }, workspace: { title: "普通工具" } }),
+    title: "普通工具", form: createElement("div"), result: createElement("div"), history: createElement("div", null, "BOTTOM_HISTORY"), onSubmit: () => {},
+  }));
+  assert.doesNotMatch(legacy, /is-dark/);
+  assert.doesNotMatch(legacy, /sws-brand|IMAGE STUDIO/);
+  assert.match(legacy, /sws-history/);
+  assert.match(legacy, /BOTTOM_HISTORY/);
+});
+
+test("输入舱 class 只用于 rail workspace，普通 workspace 保持原字段容器", () => {
+  const rail = renderToStaticMarkup(createElement(ServiceWorkspace, {
+    presentation: validatePresentation({
+      layout: "workspace",
+      theme: { surface: "dark" },
+      workspace: { title: "生图", historyPlacement: "rail" },
+    }),
+    title: "生图",
+    form: createElement("div", null, "RAIL_FIELDS"),
+    result: createElement("div", null, "RAIL_RESULT"),
+    cost: 12,
+    onSubmit: () => {},
+  }));
+  assert.match(rail, /class="sws-fields sws-composer"/);
+  assert.match(rail, /RAIL_FIELDS/);
+  assert.match(rail, /RAIL_RESULT/);
+  assert.match(rail, /sws-price|sws-submit-button/);
+
+  const bottom = renderToStaticMarkup(createElement(ServiceWorkspace, {
+    presentation: validatePresentation({ layout: "workspace", workspace: { title: "普通工具" } }),
+    title: "普通工具",
+    form: createElement("div", null, "BOTTOM_FIELDS"),
+    result: createElement("div", null, "BOTTOM_RESULT"),
+    onSubmit: () => {},
+  }));
+  assert.match(bottom, /class="sws-fields"/);
+  assert.doesNotMatch(bottom, /sws-composer/);
+  assert.match(bottom, /BOTTOM_FIELDS/);
+  assert.match(bottom, /BOTTOM_RESULT/);
+  assert.match(bottom, /sws-price|sws-submit-button/);
+});
+
+test("深色输入舱按字段语义排版，提交区和窄屏历史入口保持可用", async () => {
+  const css = await readFile(fileURLToPath(new URL("../styles/service-page.css", import.meta.url)), "utf8");
+  const mediaBlock = (query: string) => {
+    const start = css.indexOf(query);
+    assert.ok(start >= 0, `缺少 ${query}`);
+    const next = css.indexOf("@media", start + query.length);
+    return css.slice(start, next < 0 ? undefined : next);
+  };
+  const composerBase = "/* 深色 rail 的输入舱：只按字段语义突出描述和参考图，不依赖字段顺序 */";
+  const composerBaseAt = css.indexOf(composerBase);
+  assert.ok(composerBaseAt >= 0, "缺少深色输入舱基础规则");
+  assert.match(css, /\.sws\.is-dark \.sws-fields\.sws-composer/);
+  assert.match(css, /\.sws-composer \[data-field-key="prompt"\]/);
+  assert.match(css, /\.sws-composer \[data-field-key="images"\]/);
+  assert.match(css, /\.sws\.is-dark \.sws-fields\.sws-composer \[data-field-key="images"\] \.user-media-gallery[\s\S]*?minmax\(112px, 1fr\)/);
+  assert.match(css, /\.sws\.is-dark \.sws-submit/);
+  assert.match(css, /\.sws-price/);
+  assert.match(css, /\.sws-submit-button/);
+  assert.ok(css.indexOf("@media (max-width: 650px)") > composerBaseAt, "650px 覆盖规则必须位于 composer 基础规则之后");
+  const phone = mediaBlock("@media (max-width: 650px)");
+  assert.match(phone, /\.sws\.is-dark \.sws-submit/);
+  assert.match(phone, /\.sws-submit-button/);
+  assert.match(phone, /\.sws-composer \[data-field-key="prompt"\] \.zclient-textarea[^}]*min-height:\s*156px/);
+  assert.match(phone, /\.sws-composer \[data-field-key="images"\] \.user-media-gallery[\s\S]*?grid-template-columns:\s*repeat\(2,/);
+  assert.doesNotMatch(phone, /\.sws-fields\.sws-composer[^{}]*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(phone, /\.user-media-gallery[^{}]*\{[^}]*display:\s*none/);
+});
+
+test("历史侧栏在窄屏保留入口，快捷复用不依赖悬停", async () => {
+  const css = await readFile(fileURLToPath(new URL("../styles/service-page.css", import.meta.url)), "utf8");
+  const mediaBlock = (query: string) => {
+    const start = css.indexOf(query);
+    assert.ok(start >= 0, `缺少 ${query}`);
+    const next = css.indexOf("@media", start + query.length);
+    return css.slice(start, next < 0 ? undefined : next);
+  };
+  const narrow = mediaBlock("@media (max-width: 980px)");
+  assert.match(narrow, /\.sws-history-rail/);
+  assert.doesNotMatch(narrow, /\.sws-history-rail[^{]*\{[^}]*display:\s*none/);
+  const phone = mediaBlock("@media (max-width: 650px)");
+  assert.match(phone, /\.sws-history-quick-apply/);
+  assert.match(phone, /\.sws-history-quick-apply[^{]*\{[^}]*opacity:\s*1/);
+  assert.match(css, /@media \(hover:\s*none\),\s*\(pointer:\s*coarse\)\s*\{\s*\.sws-history-quick-apply\s*\{\s*opacity:\s*1/);
+});
