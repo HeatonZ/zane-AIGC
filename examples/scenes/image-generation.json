@@ -24,13 +24,19 @@
     ],
     "steps": [
       {
+        "id": "gpt_size", "name": "计算 GPT 请求尺寸", "kind": "capability", "capabilityId": "core.code", "capabilityVersion": "1",
+        "capabilityConfig": { "code": "const sizes = { '1:1': '1024x1024', '2:3': '1024x1536', '3:2': '1536x1024', '3:4': '1024x1365', '4:3': '1365x1024', '9:16': '1088x1920', '16:9': '1920x1088' };\nconst ratio = String(inputs.ratio).split(' ')[0];\nreturn { size: sizes[ratio] ?? 'auto' };", "timeoutMs": 5000 },
+        "inputs": [{ "key": "ratio", "sourceRef": "input.ratio" }],
+        "outputs": [{ "key": "size", "label": "GPT 请求尺寸", "type": "text" }]
+      },
+      {
         "id": "gpt_edit", "name": "GPT 图生图", "kind": "capability", "capabilityId": "core.http_request", "capabilityVersion": "2",
         "capabilityConfig": {
           "url": "https://c2a.zsfzsf.qzz.io/v1/images/edits", "method": "POST", "apiKeyEnv": "IMAGE_API_KEY", "bodyFormat": "multipart", "timeoutSeconds": 360, "retries": 0,
-          "bodyTemplate": { "model": "{{model}}", "prompt": "{{prompt}}", "quality": "auto", "n": 1, "response_format": "b64_json" },
+          "bodyTemplate": { "model": "{{model}}", "prompt": "{{prompt}}", "size": "{{size}}", "quality": "auto", "n": 1, "response_format": "b64_json" },
           "multipartImages": [{ "inputKey": "input_images", "fieldName": "image[]" }], "responseImages": { "path": "data", "base64Field": "b64_json", "expectedCount": 1 }
         },
-        "inputs": [{ "key": "input_images", "sourceRef": "input.images", "referenceType": "image_list" }, { "key": "prompt", "sourceRef": "input.prompt" }, { "key": "model", "sourceRef": "input.model" }],
+        "inputs": [{ "key": "input_images", "sourceRef": "input.images", "referenceType": "image_list" }, { "key": "prompt", "sourceRef": "input.prompt" }, { "key": "model", "sourceRef": "input.model" }, { "key": "size", "sourceRef": "step.gpt_size.outputs.size" }],
         "outputs": [{ "key": "images", "label": "图片", "type": "image_list" }],
         "startCondition": { "match": "all", "rules": [
           { "id": "mp", "leftRef": "input.mp", "operator": "equals", "valueSource": "literal", "rightValue": "1" },
@@ -45,10 +51,10 @@
         "id": "gpt_generate", "name": "GPT 文生图", "kind": "capability", "capabilityId": "core.http_request", "capabilityVersion": "2",
         "capabilityConfig": {
           "url": "https://c2a.zsfzsf.qzz.io/v1/images/generations", "method": "POST", "apiKeyEnv": "IMAGE_API_KEY", "bodyFormat": "json", "timeoutSeconds": 360, "retries": 0,
-          "bodyTemplate": { "model": "{{model}}", "prompt": "{{prompt}}", "quality": "auto", "n": 1, "response_format": "b64_json" },
+          "bodyTemplate": { "model": "{{model}}", "prompt": "{{prompt}}", "size": "{{size}}", "quality": "auto", "n": 1, "response_format": "b64_json" },
           "responseImages": { "path": "data", "base64Field": "b64_json", "expectedCount": 1 }
         },
-        "inputs": [{ "key": "prompt", "sourceRef": "input.prompt" }, { "key": "model", "sourceRef": "input.model" }],
+        "inputs": [{ "key": "prompt", "sourceRef": "input.prompt" }, { "key": "model", "sourceRef": "input.model" }, { "key": "size", "sourceRef": "step.gpt_size.outputs.size" }],
         "outputs": [{ "key": "images", "label": "图片", "type": "image_list" }],
         "startCondition": { "match": "all", "rules": [
           { "id": "mp", "leftRef": "input.mp", "operator": "equals", "valueSource": "literal", "rightValue": "1" },

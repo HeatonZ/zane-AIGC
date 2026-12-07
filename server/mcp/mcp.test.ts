@@ -84,7 +84,8 @@ test("真实 stdio MCP：统一生图按 MP 和参考图路由，明确拒绝才
   assert.equal(published.inputDefaults.mp, "1");
   assert.equal(published.inputDefaults.provider, "auto");
   assert.deepEqual(published.workflow.inputs.find(field => field.key === "mp")?.options, ["1", "2", "4"]);
-  assert.equal(published.workflow.steps[0]?.fallback?.stepId, "load_local_prompt_skill");
+  const gptStep = published.workflow.steps.find(step => step.id === "gpt_edit" || step.id === "gpt_generate")!;
+  assert.equal(gptStep.fallback?.stepId, "load_local_prompt_skill");
   const invalid = await call("prepare_scene", { sceneId, versionId, inputValues: { prompt: "测试", mp: "0.5" } });
   assert.equal(invalid.payload.ok, false);
   const filename = path.join(setup.root, "image.png");

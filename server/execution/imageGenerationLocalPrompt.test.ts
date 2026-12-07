@@ -47,7 +47,8 @@ test("生图工作流在 GPT 成功、本地选择和明确回退时正确路由
     await h.service.submit({ runId: id(runName), workflow: structuredClone(workflow), inputValues });
     const completed = await h.service.wait(h.settings.projectDirectory, id(runName));
     assert.equal(completed.status, "completed", completed.error);
-    assert.deepEqual(calls.map(call => call.id), expectCalls);
+    const callsWithoutSize = calls.filter(call => call.id !== "gpt_size");
+    assert.deepEqual(callsWithoutSize.map(call => call.id), expectCalls);
     return calls;
   };
   const input = { provider: "local", prompt: "角色坐在雨后的车站", images: [], mp: "1", ratio: "1:1 (Square)", model: "gpt-image-2.6-sunburst" };
@@ -55,8 +56,53 @@ test("生图工作流在 GPT 成功、本地选择和明确回退时正确路由
   assert.equal(gpt.some(call => call.id === "local_prompt"), false);
   await submit("image-prompt-local", input, ["load_local_prompt_skill", "local_size", "local_prompt", "local_image", "result"]);
   const large = await submit("image-prompt-large", { ...input, provider: "gpt", mp: "2" }, ["load_local_prompt_skill", "local_size", "local_prompt", "local_image", "result"]);
-  assert.equal(large.some(call => call.id.startsWith("gpt_")), false);
+  assert.equal(large.some(call => call.id.startsWith("gpt_") && call.id !== "gpt_size"), false);
   await submit("image-prompt-fallback", { ...input, provider: "auto" }, ["gpt_generate", "load_local_prompt_skill", "local_size", "local_prompt", "local_image", "result"], true);
+});
+
+test("生图工作流把画幅映射为 GPT size，图生图和文生图都发送 size", async () => {
+  const { workflow } = await readImageScene();
+  const steps = workflow.steps as unknown as Array<Record<string, any>>;
+  const byId = new Map(steps.map(step => [step.id as string, step]));
+  const sizeStep = byId.get("gpt_size")!;
+  assert.ok(sizeStep, "缺少 gpt_size 步骤");
+  assert.equal(sizeStep.capabilityId, "core.code");
+
+  const mappings: Array<[string, string]> = [
+    ["1:1 (Square)", "1024x1024"],
+    ["2:3 (Portrait Photo)", "1024x1536"],
+    ["3:2 (Photo)", "1536x1024"],
+    ["3:4 (Portrait Standard)", "1024x1365"],
+    ["4:3 (Standard)", "1365x1024"],
+    ["9:16 (Portrait Widescreen)", "1088x1920"],
+    ["16:9 (Widescreen)", "1920x1088"],
+    ["21:9 (Ultrawide)", "auto"],
+  ];
+  const mapRatio = new Function("inputs", sizeStep.capabilityConfig.code) as (inputs: { ratio: string }) => { size: string };
+  for (const [ratio, expected] of mappings) assert.deepEqual(mapRatio({ ratio }), { size: expected }, ratio);
+
+  for (const stepId of ["gpt_edit", "gpt_generate"]) {
+    const step = byId.get(stepId)!;
+    assert.ok((step.inputs as Array<Record<string, unknown>>).some(input => input.key === "size" && input.sourceRef === "step.gpt_size.outputs.size"), `${stepId} 未绑定 size`);
+    assert.equal((step.capabilityConfig as Record<string, any>).bodyTemplate.size, "{{size}}");
+  }
+  assert.ok(steps.findIndex(step => step.id === "gpt_size") < steps.findIndex(step => step.id === "gpt_edit"));
+  assert.deepEqual(byId.get("gpt_edit")!.startCondition, {
+    match: "all",
+    rules: [
+      { id: "mp", leftRef: "input.mp", operator: "equals", valueSource: "literal", rightValue: "1" },
+      { id: "provider", leftRef: "input.provider", operator: "not_equals", valueSource: "literal", rightValue: "local" },
+      { id: "images", leftRef: "input.images", operator: "is_not_empty", valueSource: "literal" },
+    ],
+  });
+  assert.deepEqual(byId.get("gpt_generate")!.startCondition, {
+    match: "all",
+    rules: [
+      { id: "mp", leftRef: "input.mp", operator: "equals", valueSource: "literal", rightValue: "1" },
+      { id: "provider", leftRef: "input.provider", operator: "not_equals", valueSource: "literal", rightValue: "local" },
+      { id: "images", leftRef: "input.images", operator: "is_empty", valueSource: "literal" },
+    ],
+  });
 });
 
 test("本地提示词技能或 core.llm 失败时，Tela 不会收到原始提示词", async t => {
