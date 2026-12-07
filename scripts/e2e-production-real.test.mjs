@@ -9,11 +9,12 @@ const fixtureRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 // machines without them the suite must skip, not fail.
 const skipReason = existsSync(fixtureRoot) ? false : "e2e fixtures not present on this machine";
 
-test("exactly one bounded fixture definition for each of eight distinct production scenes", { skip: skipReason }, () => {
+test("exactly one bounded fixture definition for each of nine distinct production scenes", { skip: skipReason }, () => {
   const cases = realCases(fixtureRoot);
-  assert.equal(cases.length, 8);
-  assert.equal(new Set(cases.map(item => item.sceneId)).size, 8);
-  assert.equal(new Set(cases.map(item => item.slug)).size, 8);
+  assert.equal(cases.length, 9);
+  assert.equal(new Set(cases.map(item => item.sceneId)).size, 9);
+  assert.equal(new Set(cases.map(item => item.slug)).size, 9);
+  assert.deepEqual(cases.map(item => item.slug), ["01-text-to-image", "02-image-to-image", "03-merged-video", "04-yanyu", "06-comfy-test", "07-video-no-design", "08-h3-digital-human", "09-long-text-video", "10-commerce-ai"]);
   assert.ok(cases.every(item => ["image", "video"].includes(item.expected)));
 });
 test("real commerce and long video stay within a one-shot minimum", { skip: skipReason }, () => {
