@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createServer } from "node:http";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import sharp from "sharp";
 import { createRuntimeMediaValue } from "../runtimeValue.js";
@@ -14,6 +16,19 @@ import type { StepExecutionContext } from "./workflowExecutor.js";
 
 async function png(): Promise<Buffer> {
   return sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 10, g: 20, b: 30 } } }).png().toBuffer();
+}
+
+async function imageSource(t: Parameters<typeof temporaryDirectory>[0], images: Record<string, Buffer>): Promise<string> {
+  const server = createServer((req, res) => {
+    const image = images[req.url ?? ""];
+    if (!image) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { "Content-Type": "image/png" });
+    res.end(image);
+  });
+  server.listen(0, "127.0.0.1");
+  await new Promise<void>(resolve => server.once("listening", resolve));
+  t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
 async function context(t: Parameters<typeof temporaryDirectory>[0], step: Record<string, unknown>, inputValues: Record<string, JsonValue> = {}, signal?: AbortSignal, warnings: string[] = []) {
@@ -123,6 +138,81 @@ test("MCP 步骤：图片内容块归档到本次运行并返回本运行媒体 
   const files = await readdir(path.join(directory, "outputs", "media"));
   assert.equal(files.length, 1);
   assert.deepEqual(await readFile(path.join(directory, "outputs", "media", files[0]!)), image);
+});
+
+test("MCP 异步（Magpie）：完成结果的内联图片与文本 URL 内容相同时只归档一次", async t => {
+  const image = await png();
+  const imageUrl = await imageSource(t, { "/image.png": image }) + "/image.png";
+  const fake = await fakeMcpServer(t, {
+    call: name => name === "generate_image"
+      ? { content: [{ type: "text", text: JSON.stringify({ id: "task-duplicate-image" }) }] }
+      : { content: [{ type: "image", data: image.toString("base64"), mimeType: "image/png" }, { type: "text", text: `Done: ${imageUrl}` }] },
+  });
+  const { ctx, directory } = await context(t, step({ connectionId: "magpie-image", toolName: "generate_image", pollIntervalSeconds: 1, imageHosts: ["127.0.0.1"] }));
+
+  const outputs = await runMcpToolStep(ctx, runtime(fake.url));
+
+  const media = outputs.images as unknown as { items: Array<{ locator: { type: string; value?: string } }> };
+  assert.equal(media.items.length, 1, "同一张图片的内联内容和 URL 只能返回一个媒体引用");
+  assert.equal(media.items[0]!.locator.type, "url");
+  assert.match(String(media.items[0]!.locator.value), /^\/api\/v1\/runs\/run-1\/media\//);
+  const files = await readdir(path.join(directory, "outputs", "media"));
+  assert.equal(files.length, 1, "不能留下未返回的重复归档文件");
+  assert.deepEqual(await readFile(path.join(directory, "outputs", "media", files[0]!)), image);
+});
+
+test("MCP 步骤：重复 resource_link 只返回一张已归档图片", async t => {
+  const image = await png();
+  const imageUrl = await imageSource(t, { "/image.png": image }) + "/image.png";
+  const fake = await fakeMcpServer(t, { call: () => ({ content: [{ type: "resource_link", uri: imageUrl }, { type: "resource_link", uri: imageUrl }] }) });
+  const { ctx, directory } = await context(t, step({ connectionId: "magpie-image", toolName: "generate_image", imageHosts: ["127.0.0.1"] }));
+
+  const outputs = await runMcpToolStep(ctx, runtime(fake.url));
+
+  const media = outputs.images as unknown as { items: unknown[] };
+  assert.equal(media.items.length, 1);
+  const files = await readdir(path.join(directory, "outputs", "media"));
+  assert.equal(files.length, 1);
+  assert.deepEqual(await readFile(path.join(directory, "outputs", "media", files[0]!)), image);
+});
+
+test("MCP 步骤：去重保留不同图片及其首次出现顺序", async t => {
+  const first = await png();
+  const second = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 200, g: 40, b: 60 } } }).png().toBuffer();
+  const base = await imageSource(t, { "/first.png": first, "/second.png": second });
+  const fake = await fakeMcpServer(t, { call: () => ({
+    content: [{ type: "image", data: first.toString("base64"), mimeType: "image/png" }, { type: "text", text: `Done: ${base}/second.png ${base}/first.png` }],
+  }) });
+  const { ctx, directory } = await context(t, step({ connectionId: "magpie-image", toolName: "generate_image", imageHosts: ["127.0.0.1"] }));
+
+  const outputs = await runMcpToolStep(ctx, runtime(fake.url));
+
+  const media = outputs.images as unknown as { items: Array<{ locator: { value: string } }> };
+  assert.equal(media.items.length, 2);
+  const archived = await Promise.all(media.items.map(item => readFile(path.join(directory, "outputs", "media", path.basename(item.locator.value)))));
+  assert.deepEqual(archived, [first, second]);
+  assert.equal((await readdir(path.join(directory, "outputs", "media"))).length, 2);
+});
+
+test("MCP 步骤：已有内联图片时仍拒绝未授权的结果 URL", async t => {
+  const image = await png();
+  const fake = await fakeMcpServer(t, { call: () => ({ content: [{ type: "image", data: image.toString("base64"), mimeType: "image/png" }, { type: "text", text: "Done: http://198.51.100.7/image.png" }] }) });
+  const { ctx, directory } = await context(t, step({ connectionId: "magpie-image", toolName: "generate_image" }));
+
+  await assert.rejects(() => runMcpToolStep(ctx, runtime(fake.url)), { code: "MCP_IMAGE_HOST_NOT_ALLOWED" });
+
+  assert.deepEqual(await readdir(path.join(directory, "outputs", "media")), []);
+});
+
+test("MCP 步骤：重复图片去重不绕过结果总大小上限", async t => {
+  const image = Buffer.concat([await png(), Buffer.alloc(17 * 1024 * 1024)]);
+  const base = await imageSource(t, { "/a.png": image, "/b.png": image, "/c.png": image, "/d.png": image });
+  const fake = await fakeMcpServer(t, { call: () => ({ structuredContent: { images: ["/a.png", "/b.png", "/c.png", "/d.png"].map(file => base + file) }, content: [] }) });
+  const { ctx, directory } = await context(t, step({ connectionId: "magpie-image", toolName: "generate_image", imagePaths: ["images"], imageHosts: ["127.0.0.1"] }));
+
+  await assert.rejects(() => runMcpToolStep(ctx, runtime(fake.url)), { code: "MCP_IMAGE_RESULT_INVALID" });
+
+  assert.deepEqual(await readdir(path.join(directory, "outputs", "media")), []);
 });
 
 test("MCP 异步（Magpie）：先记任务 id 再轮询同一任务，续跑不重复生成", async t => {

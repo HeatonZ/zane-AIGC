@@ -497,14 +497,22 @@ async function archiveImages(context: StepExecutionContext, images: ImageBytes[]
   if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) throw new HttpError(500, "MCP 图片归档目录无效", "MCP_IMAGE_RESULT_INVALID");
   const files: string[] = [];
   const valid: Array<{ bytes: Buffer; mime: string }> = [];
+  const seen = new Set<string>();
+  let total = 0;
   for (const image of images) {
     signal.throwIfAborted();
+    let validated: { bytes: Buffer; mime: string };
     if (image.mime?.startsWith("url:")) {
-    const fetched = await readRemoteBytes(image.mime.slice(4), signal, { token: options.token, origin: options.origin, allowedHosts: options.allowedHosts, restrictHosts: true, purpose: "MCP 结果图片" });
-      valid.push(validateImage(fetched.bytes, fetched.mime));
-    } else valid.push(validateImage(image.bytes, image.mime));
+      const fetched = await readRemoteBytes(image.mime.slice(4), signal, { token: options.token, origin: options.origin, allowedHosts: options.allowedHosts, restrictHosts: true, purpose: "MCP 结果图片" });
+      validated = validateImage(fetched.bytes, fetched.mime);
+    } else validated = validateImage(image.bytes, image.mime);
+    total += validated.bytes.length;
+    // 完成结果可能同时回显内联图片和同一张图的下载 URL；按字节内容去重，保留首次出现的那一份。
+    const digest = createHash("sha256").update(validated.bytes).digest("hex");
+    if (seen.has(digest)) continue;
+    seen.add(digest);
+    valid.push(validated);
   }
-  const total = valid.reduce((sum, image) => sum + image.bytes.length, 0);
   if (total > MAX_TOTAL_IMAGE_BYTES) throw new HttpError(400, "MCP 图片结果总大小超过 64MB", "MCP_IMAGE_RESULT_INVALID");
   try {
     for (const image of valid) {
