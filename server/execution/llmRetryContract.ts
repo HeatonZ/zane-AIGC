@@ -18,13 +18,16 @@ export const CORE_LLM_RETRY_CONTRACT = {
     "local_timeout",
     "network_failure",
     "cancellation",
-    "response_or_output_parse_failure",
+    "json_output_parse_failure",
+  ],
+  retryableOutput: [
+    "text_mode_empty_reply_after_trim",
   ],
   behavior: {
     requestBody: "byte-identical across attempts",
     backoff: "abortable exponential 250ms then 500ms",
     timeout: "all attempts and backoff share one workflow step timeout",
-    warnings: "one bounded warning per retry with attempt number, HTTP status and wait; no upstream body or credential",
+    warnings: "one bounded warning per retry with attempt number and reason; no upstream body or credential",
   },
   sideEffects: "each attempt is one model request and may incur cost; opt-in only",
 } as const satisfies JsonValue;

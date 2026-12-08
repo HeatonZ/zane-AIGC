@@ -748,6 +748,10 @@ test("core.llm 重试机器契约：0–2 次、仅明确临时 HTTP 失败、�
   assert.equal(retry.config.minimum, 0);
   assert.equal(retry.config.maximum, 2);
   assert.deepEqual(retry.retryableStatus, [408, 429, 500, 502, 503, 504, 524]);
+  assert.deepEqual(retry.retryableOutput, ["text_mode_empty_reply_after_trim"]);
+  assert.doesNotMatch(String(retry.nonRetryable), /response_or_output_parse_failure/);
+  assert.match(String(retry.nonRetryable), /json_output_parse_failure/);
+  assert.match(String(retry.behavior.warnings), /attempt number and reason/);
   assert.match(String(retry.sideEffects), /may incur cost/);
   const feature = AI_FOUNDATION_FEATURES.find(item => item.id === "llm-step")!;
   assert.match(feature.description, /retries/);

@@ -1,8 +1,8 @@
 # AI 工作台操作手册（伞式目录）
 
-契约版本：1.7.30。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
+契约版本：1.7.31。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 93392 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 93530 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -15,10 +15,10 @@
 
 | 节号 | 标题 | 字节 | 读取入口 |
 | --- | --- | --- | --- |
-| 1 | 接管前先检查（整节，含下列子节） | 23168 | zane://guide/1 |
+| 1 | 接管前先检查（整节，含下列子节） | 23306 | zane://guide/1 |
 | 1.1 | ↳ 基础优先，不按场景造步骤 | 2933 | zane://guide/1.1 |
 | 1.2 | ↳ 视频补帧与超分（core.code，RIFE + SeedVR2） | 1871 | zane://guide/1.2 |
-| 1.3 | ↳ 大模型调用步骤 core.llm | 1855 | zane://guide/1.3 |
+| 1.3 | ↳ 大模型调用步骤 core.llm | 1993 | zane://guide/1.3 |
 | 1.4 | ↳ 直连模型提供商（core.llm，1.5.40；x-direct-llm v3） | 4414 | zane://guide/1.4 |
 | 1.5 | ↳ MCP 服务与 core.mcp_tool（1.7.17） | 4290 | zane://guide/1.5 |
 | 1.6 | ↳ Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词 | 3182 | zane://guide/1.6 |
@@ -72,7 +72,7 @@ list_capabilities 默认 limit:50（最大100），目录按安装注册顺序�
 
 ### 大模型调用步骤 core.llm
 core.llm 始终通过「集成连接 → 直连模型提供商」注册表执行：不读取旧网关 Profile、网关地址或网关密钥。capabilityConfig.providerId 选择稳定提供商 ID，capabilityConfig.model 可选覆盖模型；省略 providerId 时使用保留的默认提供商（兼容旧单例或环境默认值），省略 model 时使用提供商列表的第一个，都没有则在请求前明确失败。
-capabilityConfig.systemPrompt 作为独立 system 消息；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本，把 SKILL.md 等技能正文原样作为系统指令，不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。image_list/video_list 输入作为多模态附件发送。outputMode=json（默认）严格按声明端口校验；outputMode=text 要求恰好一个 text 输出并原样返回模型回复。capabilityConfig.retries 是额外重试次数，整数 0–2、默认 0；只重试明确 HTTP 408/429/500/502/503/504/524，401/403、其他 4xx、网络故障、本地超时与输出解析失败不重试。524 是边缘节点等待源站超时，重发可能取回结果，也可能重复生成并重复计费。请求体在重试间逐字节相同，所有尝试共用本步骤超时预算；每次重试只记录状态码/次数/等待，不记录上游正文或密钥。模型补全非幂等，重试可能重复计费；契约 x-core-llm-retry v1。
+capabilityConfig.systemPrompt 作为独立 system 消息；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本，把 SKILL.md 等技能正文原样作为系统指令，不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。image_list/video_list 输入作为多模态附件发送。outputMode=json（默认）严格按声明端口校验；outputMode=text 要求恰好一个 text 输出并原样返回模型回复，但空白回复会在 trim 后判为失败，防止空 prompt 流入下游。capabilityConfig.retries 是额外重试次数，整数 0–2、默认 0；只重试明确 HTTP 408/429/500/502/503/504/524，以及 text 模式空白回复；401/403、其他 4xx、网络故障、本地超时与 JSON 输出解析失败不重试。524 是边缘节点等待源站超时，重发可能取回结果，也可能重复生成并重复计费。请求体在重试间逐字节相同，所有尝试共用本步骤超时预算；每次重试只记录状态码或空文本原因、次数与等待，不记录上游正文或密钥。模型补全非幂等，重试可能重复计费；契约 x-core-llm-retry v1。
 请求按提供商协议直接发出：openai-chat 为 POST <baseUrl>/chat/completions；anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。补全非幂等；仅按 retries 显式重试明确的临时 HTTP 失败，其他错误不重试。配置、预检与查询模型不调用模型，只有提交执行才可能计费。
 ### 直连模型提供商（core.llm，1.5.40；x-direct-llm v3）
 core.llm 的直连选择始终生效；旧快照中的 direct=false 只作为历史字段忽略，不会回退到其他网关。选中 providerId + 可选 model 后，worker 按该提供商的 protocol 直接请求。省略 providerId 时使用保留的默认提供商（providerId direct-llm-default，兼容旧单例或环境默认值），省略 model 时用提供商 models 列表的第一个；都没有则在发出任何请求之前明确失败，不会猜默认模型。

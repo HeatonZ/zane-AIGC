@@ -1,6 +1,6 @@
 # AI 基础能力
 
-由 npm run docs:ai 生成；契约 1.7.30。当前 163 个业务操作，功能与请求定义同源。
+由 npm run docs:ai 生成；契约 1.7.31。当前 163 个业务操作，功能与请求定义同源。
 
 ## 功能覆盖
 
@@ -176,7 +176,7 @@
 
 ### llm-step
 
-通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。capabilityConfig.retries 可选 0–2 的整数，默认 0；仅对明确的 HTTP 408/429/500/502/503/504 作额外请求，鉴权、其他 4xx、网络故障、超时和输出解析失败不重试。每次重试共用步骤超时预算并记录不含上游正文/密钥的警告；补全非幂等，重试可能重复计费。密钥明文存本机 SQLite、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-core-llm-retry v1、x-llm-step v1 与 x-direct-llm v3。
+通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复；trim 后空白视为失败）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。capabilityConfig.retries 可选 0–2 的整数，默认 0；仅对明确的 HTTP 408/429/500/502/503/504/524 和 text 模式空白回复作额外请求，鉴权、其他 4xx、网络故障、超时和输出解析失败不重试。每次重试共用步骤超时预算并记录不含上游正文/密钥的警告；补全非幂等，重试可能重复计费。密钥明文存本机 SQLite、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-core-llm-retry v1、x-llm-step v1 与 x-direct-llm v3。
 
 | 工具 | 副作用 |
 | --- | --- |

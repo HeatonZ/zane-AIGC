@@ -202,6 +202,79 @@ test("core.llm 省略系统指令时只发送一条 user 消息", async () => {
   assert.equal(messages[0]!.role, "user");
 });
 
+test("text 模式空回复在 retries=0 时立即失败", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    return Response.json({ choices: [{ message: { content: "" } }] });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(() => runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text" },
+    ), /大模型返回空文本/);
+    assert.equal(attempts, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("text 模式遇到空回复时按配置重试，最终成功则原样返回", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: string[] = [];
+  let attempts = 0;
+  const warnings: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    attempts += 1;
+    const content = attempts === 1 ? "" : attempts === 2 ? "  \n" : "  第一行提示词\n第二行提示词  ";
+    return Response.json({ choices: [{ message: { content } }] });
+  }) as typeof fetch;
+  try {
+    const result = await runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 2, warn: async message => { warnings.push(message); } },
+    );
+    assert.deepEqual(result, { text: "  第一行提示词\n第二行提示词  " });
+    assert.equal(attempts, 3);
+    assert.deepEqual(bodies, [bodies[0], bodies[0], bodies[0]]);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0]!, /空文本/);
+    assert.match(warnings[0]!, /再次调用模型/);
+    assert.doesNotMatch(warnings[0]!, /第一行提示词|fixture-key/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("text 模式空回复重试耗尽后失败，不使用空文本作为输出", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies: string[] = [];
+  let attempts = 0;
+  const warnings: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    attempts += 1;
+    return Response.json({ choices: [{ message: { content: attempts === 1 ? "" : " \n" } }] });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(() => runLlmStep(
+      step(), {}, new Map(), new Map(), settings,
+      undefined, undefined, undefined,
+      { direct: directTarget, outputMode: "text", retries: 2, warn: async message => { warnings.push(message); } },
+    ), /大模型返回空文本/);
+    assert.equal(attempts, 3);
+    assert.deepEqual(bodies, [bodies[0], bodies[0], bodies[0]]);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[1]!, /空文本/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("text 模式原样返回模型回复，不做 JSON 解析也不裁剪首尾空白", async () => {
   const raw = "  第一行提示词\n第二行提示词  ";
   const { result } = await captureBodies(raw, () => runLlmStep(

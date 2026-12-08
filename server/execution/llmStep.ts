@@ -8,6 +8,13 @@ import { DirectLlmHttpError, requestDirectLlmCompletion } from "./directLlmReque
 import { messageContent, type LlmMessage } from "./llmMessage.js";
 import { parseLlmJson, parseLlmOutput } from "./llmOutput.js";
 
+class EmptyTextOutputError extends Error {
+  constructor() {
+    super("大模型返回空文本");
+    this.name = "EmptyTextOutputError";
+  }
+}
+
 export interface LlmStepOptions {
   systemPrompt?: string;
   outputMode?: "json" | "text";
@@ -101,14 +108,18 @@ export async function runLlmStep(
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) throw new Error(`直连模型提供商请求超时（单步上限 ${workflowTimeoutLabel(timeoutMs / 60 / 1000)}）`);
       rawResponse = await requestDirectLlmCompletion(direct, messages, remainingMs, signal);
+      if (textMode && !rawResponse.trim()) throw new EmptyTextOutputError();
       break;
     } catch (error) {
       if (signal?.aborted) throw cancellationError();
-      if (!(error instanceof DirectLlmHttpError) || !error.retryable || attempt >= retries) throw error;
+      const emptyText = error instanceof EmptyTextOutputError;
+      const httpRetryable = error instanceof DirectLlmHttpError && error.retryable;
+      if ((!emptyText && !httpRetryable) || attempt >= retries) throw error;
       const delayMs = 250 * (2 ** attempt);
       const remainingMs = deadline - Date.now();
       if (remainingMs <= delayMs) throw error;
-      await options.warn?.(`${step.name} 第${attempt + 1}次请求失败（HTTP ${error.status}），${delayMs} 毫秒后重试第${attempt + 2}次`);
+      const reason = emptyText ? "大模型返回空文本" : `HTTP ${(error as DirectLlmHttpError).status}`;
+      await options.warn?.(`${step.name} 第${attempt + 1}次请求失败（${reason}），${delayMs} 毫秒后重试第${attempt + 2}次；将再次调用模型并可能再次计费`);
       await delayWithAbort(delayMs, signal);
     }
   }
