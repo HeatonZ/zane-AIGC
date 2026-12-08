@@ -259,16 +259,27 @@ test("增量 checkpoint 只重写变化步骤的 run_steps 行", (t) => {
 });
 
 test("逐项执行按最大并行数运行并保持结果顺序", async (t) => {
+  // 用屏障探测真实并发，不用短定时：Windows CI 的运行时落盘可能比 20ms 更慢，
+  // 会让两个执行器先后进入，把并发断言变成对机器速度的赌博。
   let active = 0;
   let peak = 0;
+  let release!: () => void;
+  const bothInFlight = new Promise<void>((resolve) => { release = resolve; });
   const { service, settings } = await harness(t, { executor: { kind: "fake", async execute({ inputValues }) {
     const item = inputValues["iteration.item"] as number;
     active += 1;
     peak = Math.max(peak, active);
+    if (active >= 2) release();
+    let timeout: NodeJS.Timeout | undefined;
     try {
-      await new Promise((resolve) => setTimeout(resolve, item % 2 ? 20 : 5));
+      await Promise.race([
+        bothInFlight,
+        new Promise((_resolve, reject) => { timeout = setTimeout(() => reject(new Error(`并发未达到 2：实际最多 ${peak}`)), 4000); }),
+      ]);
       return { value: item };
     } finally {
+      // 屏障先满足时也要清掉失败分支的定时器，否则 4s 句柄会把测试进程拖住。
+      if (timeout) clearTimeout(timeout);
       active -= 1;
     }
   } } });
@@ -276,12 +287,18 @@ test("逐项执行按最大并行数运行并保持结果顺序", async (t) => {
   const definition = workflow([{ id: "loop", name: "并行逐项", kind: "fake", execution: { mode: "for_each", sourceRef: "input.items", onError: "continue", maxConcurrency: 2 }, outputs: [{ key: "value", type: "json" }] }]);
   definition.inputs = [{ key: "items", type: "json", required: true }];
   definition.outputs[0].type = "json";
+  const timeoutBaseline = process.getActiveResourcesInfo().filter((resource) => resource === "Timeout").length;
   await service.submit(submission(id("iteration-parallel"), definition, { items: [1, 2, 3, 4] }));
   const result = await service.wait(settings.projectDirectory, id("iteration-parallel"));
   assert.equal(result.status, "completed");
   assert.equal(peak, 2);
   assert.deepEqual(result.steps[0].items?.map((item) => item.index), [0, 1, 2, 3]);
   assert.deepEqual(result.steps[0].outputs?.value, [1, 2, 3, 4]);
+  assert.equal(
+    process.getActiveResourcesInfo().filter((resource) => resource === "Timeout").length,
+    timeoutBaseline,
+    "并发屏障的失败超时必须随执行结束清理，不能留下 4s 定时器",
+  );
 });
 
 test("服务重启后逐项执行从断点继续，复用已完成项并重试中断项", async (t) => {

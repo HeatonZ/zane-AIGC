@@ -34,7 +34,10 @@ const FILM_ORDER_CODE = [
 ].join("\n");
 const temporary = path.resolve(await mkdtemp(path.join(parent, "zane-director-console-smoke-")));
 const data = path.join(temporary, "data"), project = path.join(temporary, "project");
-const directorWorkflow = path.resolve("D:/project/comfyui/new/ComfyUI/user/default/workflows/Zane/MiniMaxH3-极简导演台+.json");
+// 工作流用仓库内 fixture，不用本机 D: 盘绝对路径：Ubuntu CI 没有该文件，
+// /api/userdata/ 路由会先 writeHead(200) 再 readFile ENOENT，catch 二次写头触发
+// ERR_HTTP_HEADERS_SENT。fixture 与本机工作流同源，见 scripts/fixtures/。
+const directorWorkflow = path.resolve(root, "scripts/fixtures/director-console-workflow.json");
 const workflowFile = "Zane/MiniMaxH3-极简导演台+.json";
 const ffmpeg = process.env.FFMPEG_BIN || "ffmpeg", ffprobe = process.env.FFPROBE_BIN || "ffprobe";
 let child, exited, logs = "", writerCalls = 0, aixgCalls = 0;
@@ -451,8 +454,10 @@ const fixture = createServer(async (request, response) => {
       return json({ choices: [{ message: { content: JSON.stringify({ storyboard: "隔离测试：两镜制作分镜。", shots }) } }] });
     }
     if (url.pathname.startsWith("/api/userdata/") || url.pathname.startsWith("/userdata/")) {
+      // 先读文件再写响应头，读取失败交给 catch 统一回 500。
+      const workflow = await readFile(directorWorkflow);
       response.writeHead(200, { "Content-Type": "application/json" });
-      return response.end(await readFile(directorWorkflow));
+      return response.end(workflow);
     }
     if (url.pathname.startsWith("/object_info/")) {
       // Prefer the real instance; fall back to a faithful schema so the smoke also runs without ComfyUI.
@@ -494,7 +499,11 @@ const fixture = createServer(async (request, response) => {
       return response.end(await sharp({ create: { width: 64, height: 64, channels: 3, background: "#aaddcc" } }).png().toBuffer());
     }
     return json({ error: `unexpected fixture route ${url.pathname}` }, 404);
-  } catch (error) { return json({ error: error.message, stack: error.stack }, 500); }
+  } catch (error) {
+    // 响应头已发出时不能再写 JSON；断开连接让客户端看到失败，而不是二次写头崩溃。
+    if (response.headersSent) { response.destroy(error); return; }
+    return json({ error: error.message, stack: error.stack }, 500);
+  }
 });
 
 async function bounded(promise, milliseconds = 30000) {

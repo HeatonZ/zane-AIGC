@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
@@ -24,11 +24,14 @@ export function deferred<T>() {
   return { promise, resolve, reject };
 }
 export async function temporaryDirectory(t: TestContext, cleanup?: () => void | Promise<void>) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "zane-infra-test-"));
+  // Resolve the real path so Windows CI's 8.3 short TEMP names cannot make
+  // realpath-based archive checks look like symlink escapes.
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "zane-infra-test-")));
   t.after(async () => {
     await cleanup?.();
     const resolved = path.resolve(root);
-    assert.ok(resolved.startsWith(`${path.resolve(os.tmpdir())}${path.sep}zane-infra-test-`));
+    const systemTemp = await realpath(os.tmpdir()).catch(() => path.resolve(os.tmpdir()));
+    assert.ok(resolved.startsWith(`${systemTemp}${path.sep}zane-infra-test-`));
     await rm(resolved, { recursive: true, force: true });
   });
   return root;

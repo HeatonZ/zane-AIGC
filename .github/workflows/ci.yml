@@ -36,5 +36,9 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check --no-input numpy av
         if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
+      # 视频类 smoke 用 ffmpeg 生成测试片段；ubuntu runner 默认没有 ffmpeg。
+      - name: Install ffmpeg for media smoke suites
+        if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: ${{ matrix.script }}

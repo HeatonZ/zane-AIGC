@@ -97,7 +97,7 @@ test("drama_episode fake framework: 创建集、多段独立执行、继承、�
   assert.equal(doc?.value.unrelatedConcurrentWrite, true, "乐观锁冲突重试必须保留并发写入");
 });
 
-test("drama_episode 首次写入懒迁移旧段并限制 20 条 completed take、保留 running", async (t) => {
+test("drama_episode 首次写入懒迁移旧段并限制 20 条 completed take、保留 running", { skip: packageModule ? false : `未找到外部场景包 ${packageEntry}` }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "drama-episode-take-cap-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const oldFiles = [path.join(root, "old.mp4")];
@@ -133,7 +133,7 @@ test("drama_episode 首次写入懒迁移旧段并限制 20 条 completed take�
   assert.equal(record.takes.filter((t: any) => t.status === "completed").length, 19);
 });
 
-test("drama_episode 不把缺失视频输出记为成功", async (t) => {
+test("drama_episode 不把缺失视频输出记为成功", { skip: packageModule ? false : `未找到外部场景包 ${packageEntry}` }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "drama-episode-missing-output-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let doc: { value: Record<string, any>; revision: number } | undefined;
