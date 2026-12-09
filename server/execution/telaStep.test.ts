@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { runArtifactPaths } from "../artifacts/runArtifacts.js";
-import { HttpError } from "../errors.js";
 import { TelaService } from "../services/telaService.js";
 import { harness, id } from "../testing/testSupport.js";
 import { createRuntimeMediaValue, runtimeMediaItems } from "../runtimeValue.js";
@@ -11,6 +11,65 @@ import type { JsonValue, RunStep } from "../domain/types.js";
 import { executeTelaStep, validateTelaStep } from "./telaStep.js";
 import { TelaServeUnavailableError, type TelaServeRequest } from "./telaServe.js";
 import type { StepExecutionContext } from "./workflowExecutor.js";
+
+test("Tela renders storyboard shots via CLI and never reuses changed shots", async t => {
+  const h = await harness(t);
+  const modelsPath = path.join(h.root, "models");
+  const executablePath = path.join(h.root, "tela.exe");
+  await writeFile(executablePath, "fixture");
+  for (const directory of ["diffusion_models", "text_encoders", "vae", "loras/h3"]) {
+    await mkdir(path.join(modelsPath, directory), { recursive: true });
+    await writeFile(path.join(modelsPath, directory, "test.safetensors"), "fixture");
+  }
+  const calls: string[][] = [];
+  let storyboardContent: unknown;
+  const service = new TelaService(h.store, async (_file, args, options) => {
+    calls.push(args);
+    await options.onSpawn?.(1234);
+    const storyboardArg = args[args.indexOf("--shots") + 1];
+    if (storyboardArg) storyboardContent ??= JSON.parse(await readFile(storyboardArg.replace(/^@/, ""), "utf8"));
+    await writeFile(args[args.indexOf("-o") + 1]!, Buffer.from("000000186674797069736f6d", "hex"));
+    return { code: 0, stdout: "", stderr: "" };
+  });
+  service.update({ revision: 0, enabled: true, executablePath, modelsPath, checkpoints: { fl2va: "test.safetensors" }, textEncoder: "test.safetensors", videoVae: "test.safetensors", audioVae: "test.safetensors", serveEnabled: true });
+  const runId = id("tela-storyboard-fixture");
+  const artifacts = runArtifactPaths(h.settings.projectDirectory, runId);
+  await mkdir(artifacts.directory, { recursive: true });
+  const shots = [{ prompt: "镜头一", seconds: 15 }, { prompt: "镜头二", seconds: 18 }];
+  const context: StepExecutionContext = {
+    runId, artifacts, settings: h.settings, inputFields: [], inputValues: { shots }, runInputValues: {}, stepValues: new Map(), types: new Map(), signal: new AbortController().signal,
+    step: { id: "storyboard", name: "Tela", kind: "capability", capabilityId: "core.tela", capabilityConfig: { role: "fl2va", attnQuant: "fp4" }, inputs: [
+      { key: "shots", sourceRef: "input.shots" },
+    ], outputs: [{ key: "result", type: "video_list" }] },
+  };
+  const mustUseCli = { render: async () => { assert.fail("storyboards must bypass the warm renderer"); } };
+  await executeTelaStep(context, service, mustUseCli);
+  const args = calls[0]!;
+  assert.equal(args.includes("--prompt"), false);
+  assert.ok(args.includes("--shots"));
+  const storyboardArg = args[args.indexOf("--shots") + 1];
+  assert.ok(storyboardArg?.startsWith("@"));
+  assert.deepEqual(storyboardContent, { shots });
+  await assert.rejects(executeTelaStep({ ...context, inputValues: { shots: [{ prompt: "changed", seconds: 15 }] } }, service), { code: "TELA_OUTCOME_UNKNOWN" });
+  const sizedShots = [{ prompt: "尺寸受控的镜头", seconds: 5 }];
+  const sizedRunId = id("tela-storyboard-size");
+  const sizedArtifacts = runArtifactPaths(h.settings.projectDirectory, sizedRunId);
+  await mkdir(sizedArtifacts.directory, { recursive: true });
+  const sizedContext = { ...context, runId: sizedRunId, artifacts: sizedArtifacts, inputValues: { shots: sizedShots, size: "864x480" }, step: { ...context.step, inputs: [
+    { key: "shots", sourceRef: "input.shots" }, { key: "size", sourceRef: "input.size" },
+  ] } };
+  await executeTelaStep(sizedContext, service, mustUseCli);
+  assert.ok(calls[1]?.includes("--size"));
+  assert.equal(calls[1]?.[calls[1]?.indexOf("--size") + 1], "864x480");
+  for (const unsupported of [{ prompt_neg: "负面" }, { seed: 7 }, { frames: 30 }, { audio: "none" as const }]) {
+    const [key, value] = Object.entries(unsupported)[0]!;
+    const unsupportedContext = { ...context, inputValues: { shots, [key]: value }, step: { ...context.step, inputs: [
+      { key: "shots", sourceRef: "input.shots" }, { key, sourceRef: `input.${key}` },
+    ] } };
+    await assert.rejects(executeTelaStep(unsupportedContext, service), { code: "TELA_INVALID_INPUT" });
+  }
+  assert.equal(calls.length, 2);
+});
 
 test("Tela validates role and output before execution; recovery reuses the recorded output", async t => {
   const h = await harness(t);
@@ -49,8 +108,27 @@ test("Tela validates role and output before execution; recovery reuses the recor
   assert.equal(calls[0]?.[calls[0]?.indexOf("--knots") + 1], "1,0.972973,0.923077,0.8,0.571429,0.333333,0");
   assert.ok(calls[0]!.indexOf("--knots") > calls[0]!.indexOf("--steps"));
   assert.match(calls[0]?.[calls[0]?.indexOf("--prompt") + 1] ?? "", /^@.*prompt\.txt$/);
+  const digest = (fields: unknown[]) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+  const args = [service.read().revision, validateTelaStep(context.step), { prompt: "@prompt text", frames: 9 }];
+  const media = Array.from({ length: 6 }, () => []);
+  const [slot] = await readdir(path.join(artifacts.directory, "tela"));
+  const receiptPath = path.join(artifacts.directory, "tela", slot!, "receipt.json");
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+  assert.equal(receipt.request, digest([...args, media]));
   assert.deepEqual(await executeTelaStep(context, service), result);
+  await writeFile(receiptPath, JSON.stringify({ ...receipt, request: digest([...args, null, media]) }));
+  const nextId = id("tela-resume-compat"), next = runArtifactPaths(h.settings.projectDirectory, nextId);
+  await mkdir(next.directory, { recursive: true });
+  const recovered = await executeTelaStep({ ...context, runId: nextId, artifacts: next, resumeSourceDirectory: artifacts.directory }, service);
+  assert.ok(runtimeMediaItems(recovered.result, "video")[0]?.previewUrl?.includes(nextId));
   await assert.rejects(executeTelaStep({ ...context, inputValues: { ...context.inputValues, narration: "different" } }, service), { code: "TELA_OUTCOME_UNKNOWN" });
+  const output = path.join(artifacts.directory, "outputs", "media", `tela-${slot}.mp4`);
+  await writeFile(output, Buffer.from("000000186674797069736f32", "hex"));
+  await assert.rejects(executeTelaStep(context, service), { code: "TELA_OUTCOME_UNKNOWN" });
+  for (const marker of [{ version: 1, state: "submitting", request: receipt.request }, { version: 1, state: "running", request: receipt.request, pid: 1234 }]) {
+    await writeFile(receiptPath, JSON.stringify(marker));
+    await assert.rejects(executeTelaStep(context, service), { code: "TELA_OUTCOME_UNKNOWN" });
+  }
   assert.equal(calls.length, 1);
 });
 
@@ -354,8 +432,10 @@ test("Tela serve 启动失败回退 one-shot，发送后失败保持未知结果
     inputValues: { prompt: "failed", references: createRuntimeMediaValue("image", failedReference) },
   };
   await assert.rejects(
-    executeTelaStep(failedContext, service, { render: async () => { throw new HttpError(502, "render failed", "TELA_SERVE_FAILED"); } }),
-    { code: "TELA_SERVE_FAILED" },
+    executeTelaStep(failedContext, service, { render: async request => {
+      await request.onSpawn?.({ pid: 1234, port: 32123 });
+      throw new TelaServeUnavailableError("lost connection after submission");
+    } }), { code: "TELA_SERVE_UNAVAILABLE" },
   );
   assert.equal(calls.length, 1);
   await assert.rejects(executeTelaStep(failedContext, service), { code: "TELA_OUTCOME_UNKNOWN" });

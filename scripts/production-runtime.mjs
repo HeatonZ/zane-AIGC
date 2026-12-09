@@ -24,9 +24,10 @@ export async function productionSettings(environment = process.env) {
   const port = Number(resolved.API_PORT ?? 8799);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("API_PORT 无效；没有停止任何进程。");
   const dataDirectory = path.resolve(root, resolved.APP_DATA_DIR?.trim() || "data/production");
-  const host = resolved.API_HOST?.trim() || "0.0.0.0";
-  const probeHost = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
-  return { port, probeHost, dataDirectory, leaseFile: path.join(dataDirectory, "production-runtime.json") };
+  // An unspecified watchdog bind remains local-only; an explicit wildcard is not a probe target.
+  const restartHost = resolved.API_HOST?.trim() || "127.0.0.1";
+  const probeHost = restartHost === "0.0.0.0" ? "127.0.0.1" : restartHost === "::" ? "::1" : restartHost;
+  return { port, probeHost, restartHost, dataDirectory, leaseFile: path.join(dataDirectory, "production-runtime.json") };
 }
 export async function portIsOpen(port, host = "127.0.0.1") {
   return new Promise(resolve => {

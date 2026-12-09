@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { readFileSync, watch, type FSWatcher } from "node:fs";
 import { cp, lstat, mkdir, open, readFile, readdir, rename, rm, stat, symlink, unlink } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -158,8 +158,45 @@ export class ProductionUpdater {
     assertInside(this.directory,operation); assertInside(this.releaseDirectory,release);
     return {operation,release,snapshot:path.join(release,"snapshot"),previous:path.join(release,"previous"),next:path.join(release,"next")};
   }
-  async status(id: string) { return upgradeRecordSchema.parse(JSON.parse(await readFile(this.paths(id).operation,"utf8"))); }
+  async status(id: string) {
+    const record=upgradeRecordSchema.parse(JSON.parse(await readFile(this.paths(id).operation,"utf8")));
+    if (record.operationId !== id || record.releaseId !== id) throw new Error("升级记录身份不匹配；保留原操作，不推断切换结果");
+    return record;
+  }
+  /** Keep a separate pointer to the operation allowed to stop this install.
+   * Preparing another release only changes latest.json, never this hold. */
+  private async recordHandoff(id: string) {
+    const file = path.join(this.directory, "handoff.json");
+    if (await exists(file)) {
+      const mark = JSON.parse(await readFile(file, "utf8"));
+      if (!(mark?.schemaVersion === 1 && mark.kind === "no_handoff" && mark.operationId === undefined)) {
+        const prior = upgradeId.parse(mark?.operationId);
+        if (prior === id) return;
+        const record = await this.status(prior);
+        const resolved = (record.state === "completed" && record.servingConfirmed === true) ||
+          (record.state === "failed" && record.rollback === "code_restored" && record.servingConfirmed === true) ||
+          (record.state === "cancelled" && !record.shutdownConfirmed && !record.servingConfirmed) ||
+          (record.state === "failed" && !record.shutdownConfirmed && record.rollback === "not_needed");
+        if (!resolved) throw new Error("原切换尚未对账；不覆盖原操作的停机保护");
+      }
+    }
+    await atomicJson(file, {operationId:id});
+  }
+  private async preserveLegacyHandoff() {
+    const hold = path.join(this.directory, "handoff.json"), latest = path.join(this.directory, "latest.json");
+    if (await exists(hold)) return;
+    const files = async () => (await readdir(this.directory)).filter(name => name.endsWith(".json") && upgradeId.safeParse(name.slice(0,-5)).success);
+    if (await exists(latest)) {
+      const previous = await this.status(upgradeId.parse(JSON.parse(await readFile(latest, "utf8")).operationId));
+      if (previous.state === "completed" || previous.rollback === "manual_required" || previous.shutdownConfirmed || previous.servingConfirmed || ["stopping","switching","starting","needs_attention"].includes(previous.state)) {
+        await this.recordHandoff(previous.operationId); return;
+      }
+      if ((await files()).some(name => name !== previous.operationId + ".json")) throw new Error("旧升级历史未确认最近一次实际切换；先核对原操作");
+    } else if ((await files()).length) throw new Error("缺少历史升级指针；先核对原操作，不覆盖停机保护");
+    await atomicJson(hold, {schemaVersion:1,kind:"no_handoff"});
+  }
   private async save(patch: Partial<UpgradeRecord>) {
+    if (patch.state === "stopping" || patch.state === "switching") await this.recordHandoff(this.record.operationId);
     this.record = upgradeRecordSchema.parse({...this.record,...patch,revision:this.record.revision+1,updatedAt:timestamp()});
     await atomicJson(this.paths(this.record.operationId).operation,this.record);
     await atomicJson(path.join(this.directory,"latest.json"),{operationId:this.record.operationId});
@@ -184,10 +221,19 @@ export class ProductionUpdater {
     if (!["preparing","checking","ready","waiting"].includes(record.state)) throw new Error("停止旧服务后不允许取消；必须完成切换或对账恢复");
     await atomicJson(path.join(this.directory,id+".cancel.json"),{operationId:id,revision,createdAt:timestamp()});
   }
+  private hasCancelIntent(id: string) {
+    let raw: string;
+    try { raw=readFileSync(path.join(this.directory,id+".cancel.json"),"utf8"); }
+    catch (error) { if (absent(error)) return false; throw error; }
+    let receipt;
+    try { receipt=JSON.parse(raw); } catch { throw new Error("无法核验取消回执；旧工作台未停止"); }
+    // A valid intent can have been written during preparing, one revision before checking.
+    if (receipt?.operationId !== id || !Number.isSafeInteger(receipt.revision) || receipt.revision < 1 || receipt.revision > this.record.revision) throw new Error("取消回执身份或 revision 不匹配；旧工作台未停止");
+    return true;
+  }
   private async cancellation() {
-    const file = path.join(this.directory,this.record.operationId+".cancel.json");
-    if (await exists(file)) { await this.save({state:"cancelled",message:"升级已取消；旧工作台未停止",nextAction:"none"}); return true; }
-    return false;
+    if (!this.hasCancelIntent(this.record.operationId)) return false;
+    await this.save({state:"cancelled",message:"升级已取消；旧工作台未停止",nextAction:"none"}); return true;
   }
   /** Explicit recovery never replays a lost shutdown or launches a second candidate. */
   async recover(id: string) {
@@ -209,7 +255,7 @@ export class ProductionUpdater {
       if (["ready","waiting"].includes(this.record.state)) return this.record;
       // After stopping has begun, only reconcile exact original identities/receipts.
       const live = await this.inspect().catch(() => undefined);
-      if (live && live.info.upgradeOperationId === id && live.lease.pid === this.record.newPid && live.info.releaseId === id && live.info.serving === true) {
+      if (live && this.servingReceipt(live.info,this.record.newPid,this.record.newInstanceId,id,id)) {
         await this.save({state:"completed",servingConfirmed:true,newInstanceId:live.lease.instanceId,message:"按原升级 ID 确认新版本已服务；未重复启动",nextAction:"refresh_when_edits_saved"});
       } else {
         // switch-intent.json 存在说明目录替换在两段 rename 之间中断：产物可能是混合版本。
@@ -226,20 +272,31 @@ export class ProductionUpdater {
    * fs.watch: a pending timer-polling loop measurably stalls node:sqlite backup()
    * and other native work sharing the event loop. */
   private watchCheckCancellation(id: string, controller: AbortController) {
-    const cancelFile = path.join(this.directory,id+".cancel.json");
-    let directoryWatcher: FSWatcher | undefined;
-    const stop = () => { directoryWatcher?.close(); };
-    try { directoryWatcher = watch(this.directory, (_event, filename) => { if (filename === null || filename === id+".cancel.json") { if (existsSync(cancelFile)) { controller.abort(new Error("验收已取消；旧工作台未停止")); stop(); } } }); }
-    catch { /* Directory may vanish; cancellation() is still checked after the check completes. */ }
-    controller.signal.addEventListener("abort", stop, { once: true });
+    let watcher: FSWatcher | undefined;
+    const stop=()=>{ watcher?.close(); watcher=undefined; };
+    const reconcile=()=>{
+      if (controller.signal.aborted) return;
+      try { if (this.hasCancelIntent(id)) controller.abort(new Error("验收已取消；旧工作台未停止")); }
+      catch (error) { controller.abort(error); }
+    };
+    controller.signal.addEventListener("abort",stop,{once:true});
+    try {
+      watcher=watch(this.directory,(_event,filename)=>{ if (filename===null || filename===id+".cancel.json") reconcile(); });
+      watcher.once("error",error=>controller.abort(error));
+      // fs.watch only reports future writes. First subscribe, then reconcile a
+      // receipt already published against preparing/checking before this point.
+      reconcile();
+    } catch (error) { controller.abort(error); }
     return stop;
   }
   async prepare(id: string) {
     await this.lock(id);
+    let created = false;
     try {
       if (await exists(this.paths(id).operation)) throw new Error("升级 ID 已存在；按原 ID 读取，不能重建或覆盖");
+      await this.preserveLegacyHandoff();
       const now=timestamp(); this.record={schemaVersion:1,operationId:id,releaseId:id,revision:1,state:"preparing",createdAt:now,updatedAt:now,message:"建立隔离源码快照",checkPassed:false,nextAction:"wait_for_check"};
-      await atomicJson(this.paths(id).operation,this.record); await atomicJson(path.join(this.directory,"latest.json"),{operationId:id});
+      await atomicJson(this.paths(id).operation,this.record); created = true; await atomicJson(path.join(this.directory,"latest.json"),{operationId:id});
       const paths=this.paths(id); await mkdir(paths.snapshot,{recursive:true});
       const files=await sourceInventory(this.settings.root), before=await hashFiles(this.settings.root,files);
       for (const file of files) { const target=path.join(paths.snapshot,file); await mkdir(path.dirname(target),{recursive:true}); await cp(path.join(this.settings.root,file),target,{errorOnExist:true,force:false}); }
@@ -249,6 +306,7 @@ export class ProductionUpdater {
       const checkController = new AbortController();
       const stopWatcher = this.watchCheckCancellation(id, checkController);
       try {
+        checkController.signal.throwIfAborted();
         await (this.dependencies.runCheck ?? defaultCheck)(paths.snapshot,path.join(paths.release,"check.log"),id,checkController.signal);
       } finally { checkController.abort(); stopWatcher(); }
       if (await this.cancellation()) return this.record;
@@ -259,9 +317,10 @@ export class ProductionUpdater {
       await this.save({state:"ready",checkPassed:true,checkPassedAt:timestamp(),artifactHash:hash,message:"新版本验收通过；可等待空闲后切换",nextAction:"apply_same_operation_id"});
       return this.record;
     } catch (error) {
-      if (this.record?.operationId === id && !terminal.has(this.record.state)) {
+      if (created && this.record?.operationId === id && !terminal.has(this.record.state)) {
         // A cancel received during checking is an outcome, not a failure.
-        if (await this.cancellation()) return this.record;
+        try { if (await this.cancellation()) return this.record; }
+        catch (receiptError) { error=receiptError; }
         await this.save({state:"failed",message:String(error),nextAction:"inspect_check_log"});
       }
       throw error;
@@ -325,7 +384,7 @@ export class ProductionUpdater {
     const deadline=Date.now()+deadlineMs;
     while (Date.now()<deadline) {
       const live=await this.inspect().catch(()=>undefined);
-      if (live && live.lease.pid === pid && live.info.upgradeOperationId === operationId && live.info.releaseId === releaseId && live.info.metrics?.ready && live.info.serving === false) {
+      if (live && live.lease.pid === pid && live.info.upgradeOperationId === operationId && live.info.releaseId === releaseId && live.info.workerFenceVersion === 1 && live.info.metrics?.ready && live.info.serving === false) {
         if (this.dependencies.health) { if (await this.dependencies.health(this.settings)) return live; }
         else {
           const response=await fetch(`http://${this.settings.probeHost.includes(":") ? "["+this.settings.probeHost+"]" : this.settings.probeHost}:${this.settings.port}/api/ready`,{signal:AbortSignal.timeout(3000)}).catch(()=>undefined);
@@ -336,15 +395,24 @@ export class ProductionUpdater {
     }
     throw new Error("新版本未通过身份、就绪与启动隔离检查；尚未开放业务请求");
   }
+  private servingReceipt(info: Record<string,any>, pid: number|undefined, instanceId: string|undefined, operationId: string, releaseId: string) {
+    return Boolean(pid && instanceId && info.ok === true && info.serving === true && info.workerFenceVersion === 1 &&
+      info.pid === pid && info.instanceId === instanceId && info.upgradeOperationId === operationId && info.releaseId === releaseId);
+  }
   private async activate(live: Inspection, operationId: string) {
-    let result: any;
-    try { result=await this.dependencies.control(live.lease,"activate",operationId); }
-    catch { const reconciled=await this.inspect(); if (reconciled.lease.instanceId !== live.lease.instanceId || reconciled.info.serving !== true || reconciled.info.upgradeOperationId !== operationId) throw new Error("激活回执未知；不重放、不回滚已可能开放的实例"); return; }
-    if (!result.ok || result.instanceId !== live.lease.instanceId || result.serving !== true) throw new Error("新版本激活失败");
+    const matches = (info: Record<string,any>) => this.servingReceipt(info,live.lease.pid,live.lease.instanceId,operationId,live.info.releaseId);
+    let result: Record<string,any>;
+    try { result = await this.dependencies.control(live.lease, "activate", operationId); }
+    catch {
+      const checked = await this.inspect();
+      if (checked.lease.pid === live.lease.pid && checked.lease.instanceId === live.lease.instanceId && matches(checked.info)) return;
+      throw new Error("激活回执未知；不重放、不回滚已可能开放的实例");
+    }
+    if (!matches(result)) throw new Error("新版本激活回执不匹配");
   }
   private async restartRestored(error: unknown) {
     if (!this.record.oldActivationSupported || !this.record.oldReleaseId) {
-      await this.save({state:"needs_attention",rollback:"code_restored",message:"旧代码已恢复；旧版本不支持启动隔离，首次回退需正常启动。数据库未恢复："+String(error),nextAction:"start_restored_workbench"}); return;
+      await this.save({state:"needs_attention",rollback:"code_restored",message:"旧代码已恢复但未证明支持无副作用的候选启动，保持停机；先核对原产物、备份和数据库，再由运维决定是否正常启动。数据库未恢复："+String(error),nextAction:"inspect_original_receipts_and_process"}); return;
     }
     if (await portOpen(this.settings.port,this.settings.probeHost)) throw new Error("端口被占用；不启动第二个实例");
     const rollbackId=this.record.rollbackOperationId ?? randomUUID();
@@ -356,12 +424,18 @@ export class ProductionUpdater {
     await this.activate(restored,rollbackId);
     await this.save({state:"failed",servingConfirmed:true,rollback:"code_restored",message:"升级失败，已自动恢复并启动旧版本；未恢复数据库或重放任务："+String(error),nextAction:"inspect_upgrade_log_old_version_running"});
   }
+  private canBeginHandoff() {
+    const r=this.record;
+    return r.checkPassed && r.artifactHash && !r.shutdownConfirmed && !r.switched && !r.newPid && !r.newInstanceId && !r.servingConfirmed && !r.rollbackOperationId && (!r.rollback || r.rollback === "not_needed");
+  }
   /** Explicit offline install only: no saved PID is stopped and no queued/review work is replayed. */
   async install(id: string) {
     await this.lock(id);
+    let accepted = false;
     try {
       this.record=await this.status(id);
-      if (this.record.state !== "ready" || !this.record.checkPassed || !this.record.artifactHash) throw new Error("首次启动也必须先通过隔离验收");
+      if (this.record.state !== "ready" || !this.canBeginHandoff()) throw new Error("首次启动也必须先通过隔离验收");
+      accepted = true;
       const ensureOffline=async()=>{
         if (await portOpen(this.settings.port,this.settings.probeHost)) throw new Error("端口正在服务，必须使用apply安全升级");
         let lease:any;
@@ -399,7 +473,7 @@ export class ProductionUpdater {
       await this.save({state:"completed",servingConfirmed:true,message:"首次启动完成，未审批、续跑或调用模型",nextAction:"refresh_when_edits_saved"});
       await this.pruneReleases().catch(() => undefined);return this.record;
     } catch(error) {
-      if (this.record?.operationId===id) await this.save({state:this.record.shutdownConfirmed?"needs_attention":"failed",message:String(error),nextAction:this.record.shutdownConfirmed?"inspect_original_receipts_and_process":"inspect_check_log"});
+      if (accepted && this.record?.operationId===id) await this.save({state:this.record.shutdownConfirmed?"needs_attention":"failed",message:String(error),nextAction:this.record.shutdownConfirmed?"inspect_original_receipts_and_process":"inspect_check_log"});
       throw error;
     } finally {await this.unlock();}
   }
@@ -434,11 +508,12 @@ export class ProductionUpdater {
   }
   async apply(id: string, options: { pollMs?: number; waitTimeoutMs?: number; healthTimeoutMs?: number } = {}) {
     await this.lock(id);
-    let candidate: Inspection | undefined, candidateStarted=false;
+    let candidate: Inspection | undefined, accepted=false, candidateStarted=false, activationAttempted=false;
     try {
       this.record=await this.status(id);
-      if (this.record.state === "completed") return this.record;
-      if (!["ready","waiting"].includes(this.record.state) || !this.record.checkPassed || !this.record.artifactHash) throw new Error("仅已验收的 ready/waiting 升级可应用；切换中断用 recover 对账");
+      if (this.record.state === "completed" && this.record.servingConfirmed === true) return this.record;
+      if (!["ready","waiting"].includes(this.record.state) || !this.canBeginHandoff()) throw new Error("仅已验收的 ready/waiting 升级可应用；切换中断用 recover 对账");
+      accepted=true;
       const paths=this.paths(id);
       if (await artifactHash(paths.next) !== this.record.artifactHash) throw new Error("候选产物被修改；拒绝停止旧服务");
       const deadline=Date.now()+(options.waitTimeoutMs ?? 24*60*60*1000);
@@ -447,7 +522,8 @@ export class ProductionUpdater {
         if (await this.cancellation()) return this.record;
         const live=await this.inspect();
         if (this.record.oldInstanceId && live.lease.instanceId !== this.record.oldInstanceId) throw new Error("等待期间生产实例变化；停止升级，不接管另一个实例");
-        if (!this.record.oldInstanceId) await this.save({oldInstanceId:live.lease.instanceId,oldPid:live.lease.pid,oldReleaseId:live.info.releaseId,oldActivationSupported:typeof live.info.serving === "boolean" && typeof live.info.releaseId === "string"});
+        const safeRollback = live.info.workerFenceVersion === 1 && typeof live.info.releaseId === "string";
+        if (!this.record.oldInstanceId || this.record.oldActivationSupported !== safeRollback) await this.save({oldInstanceId:live.lease.instanceId,oldPid:live.lease.pid,oldReleaseId:live.info.releaseId,oldActivationSupported:safeRollback});
         if (this.busy(live.info)) {
           const blocked={metrics:live.info.metrics,unfinished:live.info.unfinished};
           if (this.record.state !== "waiting" || JSON.stringify(blocked)!==JSON.stringify(this.record.blocked)) await this.save({state:"waiting",blocked,message:"等待任务、排队或人工审核处理完毕；不会自动取消、审批或续跑",nextAction:"wait_for_idle_or_cancel"});
@@ -468,27 +544,32 @@ export class ProductionUpdater {
       await this.save({newPid:pid});
       candidate=await this.awaitCandidate(pid,id,id,options.healthTimeoutMs ?? 30000);
       await this.save({newInstanceId:candidate.lease.instanceId});
+      activationAttempted = true;
       await this.activate(candidate,id);
       await this.save({state:"completed",servingConfirmed:true,message:"升级完成；模型/ComfyUI 未重启，任务未自动续跑",nextAction:"refresh_when_edits_saved"});
       await this.pruneReleases().catch(() => undefined);
       return this.record;
     } catch (error) {
-      if (!this.record || this.record.operationId !== id) throw error;
+      // A rejected repeat command has no authority to restore, stop or rewrite
+      // the durable outcome of an earlier attempt. Only this invocation may unwind itself.
+      if (!accepted || !this.record || this.record.operationId !== id) throw error;
       if (this.record.state === "completed") throw error;
       // Never rollback after activation is known or ambiguous. Exact live ID wins over missing receipt.
       const live=await this.inspect().catch(()=>undefined);
-      if (live?.info.upgradeOperationId === id && live.info.releaseId === id && live.info.serving === true && live.lease.pid === this.record.newPid) {
+      if (live && this.servingReceipt(live.info,this.record.newPid,this.record.newInstanceId,id,id)) {
         await this.save({state:"completed",servingConfirmed:true,newInstanceId:live.lease.instanceId,message:"已按原 ID 对账确认新实例服务；不重复启动",nextAction:"refresh_when_edits_saved"}); return this.record;
       }
       try {
-      if (this.record.shutdownConfirmed && !candidateStarted) {
+      if (activationAttempted) {
+        await this.save({state:"needs_attention",rollback:"manual_required",message:"已发出激活，但无法确认同一实例已开放；不根据数据库未变推断没有外部副作用，不重放、不启动旧实例",nextAction:"inspect_original_receipts_and_process"});
+      } else if (this.record.shutdownConfirmed && !candidateStarted) {
         await this.restoreCode();
         await this.restartRestored(error);
       } else if (this.record.shutdownConfirmed && candidateStarted) {
         const backup=path.join(this.settings.dataDirectory,"backups","restart-"+id,"zane.db");
         const unchanged=await exists(backup) && databaseFingerprint(backup) === databaseFingerprint(path.join(this.settings.dataDirectory,"zane.db"));
         const rollbackId=this.record.rollbackOperationId ?? randomUUID();
-        if (unchanged && live && live.lease.pid === this.record.newPid && live.info.upgradeOperationId === id && live.info.serving === false && !this.busy(live.info)) {
+        if (unchanged && live && live.lease.pid === this.record.newPid && live.info.upgradeOperationId === id && live.info.releaseId === id && live.info.workerFenceVersion === 1 && (!this.record.newInstanceId || live.lease.instanceId === this.record.newInstanceId) && live.info.serving === false && !this.busy(live.info)) {
           await this.save({rollbackOperationId:rollbackId,message:"启动失败且数据库逻辑快照未变化；正常关闭隔离候选并恢复旧代码"});
           if (await this.shutdown(live,rollbackId)) {
             await this.restoreCode();

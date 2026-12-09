@@ -72,3 +72,24 @@ test("忙碌不是接受停机；原operationId在任务完成后可再次申请
   assert.equal((await candidate.request({...identity,action:"activate",operationId:bootId})).serving,true);
   candidate.middleware({path:"/api/v1/runs",method:"POST"} as never,response as never,()=>nexts++);assert.equal(nexts,2);
 });
+
+test("failed or closing activation stays fenced and is never retried under a lost receipt", async t => {
+  const h = await harness(t);
+  for (const fail of [true, false]) {
+    let count = 0, release!: () => void, entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const id = randomUUID();
+    const candidate = new ProductionLifecycle({ dataDirectory: h.directory, port: 0, store:h.store, metrics:() => h.metrics,
+      upgradeOperationId:id, shutdown:async()=>{}, activate:async()=>{ count++; entered(); await barrier; if (fail) throw Error("fixture unavailable"); } });
+    const identity = { pid:candidate.lease.pid, instanceId:candidate.lease.instanceId, key:candidate.lease.key };
+    const activate = { ...identity, action:"activate", operationId:id };
+    const first = candidate.request(activate); await started;
+    const duplicate = candidate.request(activate);
+    if (!fail) await candidate.close();
+    release();
+    assert.equal((await first).ok, false); assert.equal((await duplicate).ok, false);
+    assert.equal((await candidate.request(activate)).ok, false); assert.equal(count, 1);
+    assert.equal((await candidate.request({ ...identity, action:"inspect" })).serving, false);
+  }
+});
