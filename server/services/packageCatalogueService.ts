@@ -32,26 +32,22 @@ export class PackageCatalogueService {
     const offset = query.cursor ? Number(Buffer.from(query.cursor, "base64url").toString("utf8")) : 0;
     if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "分页游标无效", "INVALID_PACKAGE_CURSOR");
 
-    // 一次取满两个来源：目录是用户面首屏，条数由授权决定，通常只有个位数到十几个。
-    const [codeItems, configItems] = await Promise.all([this.codeEntries(identity), this.configEntries(identity)]);
-    const seen = new Set<string>();
-    const merged: Array<Record<string, unknown>> = [];
-    for (const item of codeItems) {
-      if (seen.has(String(item.packageId))) continue;
-      seen.add(String(item.packageId));
-      merged.push({ ...item, source: "code" as const });
-    }
-    for (const item of configItems) {
-      if (seen.has(String(item.packageId))) continue;
-      seen.add(String(item.packageId));
-      merged.push({ ...item, source: "config" as const });
-    }
-    const page = merged.slice(offset, offset + limit);
-    const hasMore = offset + page.length < merged.length;
+    // Each source is already ordered and unique by packageId. A global offset crosses
+    // into configuration only after all visible code entries, not after code's first page.
+    const code = this.code;
+    const codePage = await code?.listAvailable(identity, query);
+    const codeItems = codePage?.packages ?? [];
+    const codeTotal = codePage?.total ?? 0;
+    const space = limit - codeItems.length, configOffset = Math.max(0, offset - codeTotal);
+    const config = await this.config.listAvailable(identity, {
+      // A code-only page still needs the exact configuration total; read at most one extra card.
+      limit: Math.max(1, space),
+      ...(configOffset ? { cursor: Buffer.from(String(configOffset)).toString("base64url") } : {}),
+    }, code ? id => code.offers(id) : undefined);
+    const page = [...codeItems, ...config.packages.slice(0, space).map(item => ({ ...item, source: "config" as const }))];
+    const total = codeTotal + config.total, hasMore = offset + page.length < total;
     return {
-      packages: page,
-      total: merged.length,
-      hasMore,
+      packages: page, total, hasMore,
       ...(hasMore && page.length ? { nextCursor: Buffer.from(String(offset + page.length)).toString("base64url") } : {}),
       nextAction: "get_available_package" as const,
     };
@@ -144,15 +140,6 @@ export class PackageCatalogueService {
     const codeIds = await this.codePackageIds();
     const configIds = this.config.publishedIds(project).filter((id) => !codeIds.includes(id));
     return [...new Set([...codeIds, ...configIds])];
-  }
-
-  private async codeEntries(identity: Identity): Promise<Array<Record<string, unknown>>> {
-    if (!this.code) return [];
-    return (await this.code.listAvailable(identity, { limit: 200 })).packages as Array<Record<string, unknown>>;
-  }
-
-  private async configEntries(identity: Identity): Promise<Array<Record<string, unknown>>> {
-    return (await this.config.listAvailable(identity, { limit: 200 })).packages as Array<Record<string, unknown>>;
   }
 
   private async codePackageIds(): Promise<string[]> {
