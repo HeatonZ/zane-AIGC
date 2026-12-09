@@ -84,9 +84,9 @@ Set-ScheduledTask -TaskName 'Zane Watchdog' -Action $action -Settings $settings
 
 每次运行都会把最近一次结果写入 `APP_DATA_DIR/watchdog-status.json`（time/event/port），供监控面板或脚本轮询读取。行为语义：
 
-- 健康（/api/health 与 /api/ready 均通过）：直接退出 0，不做任何操作。
+- 健康（`/api/health` 与 `/api/ready` 均通过）：将最新状态更新为 `backend_healthy` 后退出 0，不重启，也不向 `watchdog.log` 追加例行健康记录。恢复后的探测会覆盖先前的 `backend_degraded`。
 - 端口有监听但不健康（`backend_degraded`）：记录后默认仍退出 0；调度方需要告警时加 `--fail-on-degraded` 让该次运行退出 1。不会自动重启——端口被占用说明进程还在，盲目重启解决不了僵死。
-- 端口空闲且无进行中升级、无遗留生产进程：按正常方式启动后台并轮询就绪；8 秒未确认记 `backend_start_unconfirmed` 并退出 1。
+- 端口空闲且无进行中升级、无遗留生产进程：按正常方式启动后台并轮询就绪；8 秒未确认记 `backend_start_unconfirmed` 并退出 1。 看门狗拉起的后台沿用显式配置的 `API_HOST`；未配置时仍只监听 `127.0.0.1`。配置 `0.0.0.0` 或 `::` 时，看门狗只向对应的环回地址探测，不用通配地址发请求。
 - 升级进行中（`upgrade_in_progress_skip`）或检测到 `dist-server` 生产进程遗留：不干预，交由升级流程处理。
 
 处置 `backend_degraded`：先用 `npm run update:prod:status` 排除升级中断，再用原服务管理方式查看后台日志、外部服务与 ComfyUI 状态；确认进程僵死需人工正常停止后由看门狗拉起，不要 taskkill 后立刻重启。
