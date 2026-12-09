@@ -39,8 +39,11 @@ function page<T>(items: T[], query: { limit: number; cursor?: string }, binding:
   return { selected, total: items.length, hasMore, ...(hasMore ? { nextCursor: Buffer.from(JSON.stringify({ format: "asset-page/v1", binding, revision, offset: nextOffset })).toString("base64url") } : {}) };
 }
 export function assetProjects(assets: AssetRecord[]): AssetProjectUsage[] {
+  return groupedAssetProjects(assets.map(asset => ({ project: asset.project, count: 1 })));
+}
+export function groupedAssetProjects(groups: Array<{ project?: string | null; count: number }>): AssetProjectUsage[] {
   const counts = new Map<string, number>();
-  for (const asset of assets) { const project = asset.project?.trim(); if (project) counts.set(project, (counts.get(project) ?? 0) + 1); }
+  for (const group of groups) { const project = group.project?.trim(); if (project) counts.set(project, (counts.get(project) ?? 0) + group.count); }
   // This API order must not change with the server's default ICU locale.
   return [...counts].map(([project, count]) => ({ project, count }))
     .sort((a, b) => b.count - a.count || (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));

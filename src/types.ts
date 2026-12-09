@@ -1,3 +1,8 @@
+import type { ComfyUIWorkflowNode } from "../server/domain/types.js";
+import type { DirectLlmProvider } from "../server/domain/directLlm.js";
+import type * as Registry from "../server/domain/mcpConnections.js";
+import type { LocalExportSettings as LocalExportView } from "../server/domain/localExport.js";
+import type { NotificationWebhookSettings as WebhookView } from "../server/domain/notificationWebhook.js";
 import type { WorkflowMediaRole } from "../server/domain/workflowMediaRoles.js";
 export type { WorkflowMediaRole };
 
@@ -444,18 +449,9 @@ export interface WorkflowRunRecord extends WorkflowRunResult {
   receipt?: import("../server/services/runDetailService.js").RunReceipt;
 }
 
-export interface ComfyUIWorkflowSummary {
-  filename: string;
-  size?: number;
-  modified?: number;
-}
+export type { ComfyUIWorkflowSummary } from "../server/domain/types.js";
 
-export interface ComfyUIWorkflowNode {
-  id: string;
-  type: string;
-  inputProperties: string[];
-  outputProperties: string[];
-}
+export type { ComfyUIWorkflowNode };
 
 export interface ComfyUIPropertyInfo {
   name: string;
@@ -482,117 +478,14 @@ export interface ComfyUIWorkflowDetail {
 export type { SystemLogPage, OpsLogPage, SystemLogEntry, SystemLogOpsLine, LogLevelName, LogOpsFile } from "../server/domain/systemLogContracts";
 
 /** Administrator-only, system-wide scheduler configuration; never cached in localStorage. */
-export interface TaskConcurrencySettings {
-  format: "zane-studio.task-concurrency/v2";
-  id: "task-concurrency";
-  revision: number;
-  /** GPU 步骤池同时执行上限（ComfyUI、Tela、Qwen3-TTS、视频后处理）；任务本身可同时推进。 */
-  maxActiveGpuSteps: number;
-  defaultMaxActiveGpuSteps: number;
-  /** 通用步骤池同时执行上限（提示词、远程 LLM、HTTP、代码等非 GPU 步骤）。 */
-  maxActiveGeneralSteps: number;
-  defaultMaxActiveGeneralSteps: number;
-  /** @deprecated 旧运行级别名，等同 maxActiveGpuSteps；现在表示步骤数，不是运行数。 */
-  maxActiveRuns: number;
-  /** @deprecated 旧运行级别名，等同 maxActiveGeneralSteps；现在表示步骤数，不是运行数。 */
-  generalMaxActiveRuns: number;
-  source: "environment" | "saved";
-  scope: "system";
-  applyPolicy: "immediate_without_interrupting_active_steps";
-  /** activeRuns/queuedRuns/preparingRuns 是运行生命周期；*Steps 是步骤资源计数。旧字段为兼容别名。 */
-  worker: {
-    activeRuns: number; queuedRuns: number; preparingRuns: number;
-    gpuActiveSteps: number; gpuQueuedSteps: number; generalActiveSteps: number; generalQueuedSteps: number;
-    /** @deprecated 等同 activeRuns。 */
-    active: number;
-    /** @deprecated 等同 queuedRuns。 */
-    queued: number;
-    /** @deprecated 等同 preparingRuns。 */
-    preparing: number;
-    /** @deprecated 等同 gpuActiveSteps（步骤数，不是运行数）。 */
-    comfyuiActive: number;
-    /** @deprecated 等同 gpuQueuedSteps（步骤数，不是运行数）。 */
-    comfyuiQueued: number;
-    /** @deprecated 等同 generalActiveSteps（步骤数，不是运行数）。 */
-    generalActive: number;
-    /** @deprecated 等同 generalQueuedSteps（步骤数，不是运行数）。 */
-    generalQueued: number;
-  };
-  nextAction: "update_with_revision";
-}
+export type { TaskConcurrencySettings } from "../server/domain/taskConcurrencyContracts.js";
 
 /** Administrator-only direct model-provider registry; never cached in localStorage.
  *  密钥：apiKey 是页面上直接填写的**明文**密钥，明文保存在本机 SQLite（用户明确选择）；
  *  读接口永不回显明文，只给 credential 掩码。apiKeyEnv 是兼容回退的环境变量**名**。 */
-export interface DirectLlmCredentialView {
-  configured: boolean;
-  source: "provider-apiKey" | "environment" | "unset";
-  apiKeyMasked: string;
-  lastFour: string;
-  plaintextAtRest: boolean;
-  notes: string;
-}
+export type { DirectLlmCredentialView, DirectLlmModelQuery, DirectLlmProviderList } from "../server/domain/directLlm.js";
 
-export interface DirectLlmProvider {
-  format: "zane-studio.direct-llm-provider/v1";
-  providerId: string;
-  name: string;
-  protocol: "openai-chat" | "anthropic";
-  baseUrl: string;
-  apiKeyEnv: string;
-  hasApiKey: boolean;
-  credential: DirectLlmCredentialView;
-  models: string[];
-  modelsFetchedAt: string | null;
-  enabled: boolean;
-  revision: number;
-  origin: "saved" | "legacy-singleton" | "environment";
-  reservedDefault: boolean;
-  configured: boolean;
-  hasModels: boolean;
-  secretStorage: "local_sqlite_plaintext";
-  apiKeyEnvPattern: string;
-  providerIdPattern: string;
-  scope: "system";
-  appliesTo: "core.llm";
-  request: {
-    method: "POST";
-    endpointSuffix: string;
-    modelsEndpointSuffix: "/models";
-    authentication: string;
-    retries: 0;
-    timeoutSource: "workflowTimeoutMinutes";
-  };
-  nextAction: "update_with_revision";
-}
-
-export interface DirectLlmProviderList {
-  format: "zane-studio.direct-llm-provider-list/v1";
-  revision: string;
-  total: number;
-  providers: DirectLlmProvider[];
-  hasMore: boolean;
-  nextCursor?: string;
-  protocols: Array<"openai-chat" | "anthropic">;
-  providerIdPattern: string;
-  apiKeyEnvPattern: string;
-  apiKeyMaxLength: number;
-  reservedDefaultProviderId: string;
-  secretStorage: "local_sqlite_plaintext";
-  secretStorageNotice: string;
-  nextAction: "create_or_update_provider_with_revision";
-}
-
-export interface DirectLlmModelQuery {
-  format: "zane-studio.direct-llm-models/v1";
-  providerId: string;
-  revision: number;
-  fetched: string[];
-  added: string[];
-  models: string[];
-  modelsFetchedAt: string;
-  nextAction: "use_model_ids_in_step_or_provider";
-}
+export type { DirectLlmProvider };
 
 export interface DirectLlmProviderDeletion {
   providerId: string;
@@ -602,53 +495,21 @@ export interface DirectLlmProviderDeletion {
 
 /** System MCP service registry (Streamable HTTP). 只保存 URL 与可选 tokenEnv 的**变量名**，
  *  令牌值永不返回；工具目录是最近一次成功发现的缓存。 */
-export interface McpTool {
-  name: string;
-  title?: string;
-  description?: string;
+export interface McpTool extends Omit<Registry.McpTool, "inputSchema"> {
+  // The editor also holds unvalidated JSON drafts; do not narrow them to the server's JSONType.
   inputSchema?: Record<string, unknown>;
-  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
 }
 
-export interface McpServer {
-  format: "zane-studio.mcp-server/v1";
-  serverId: string;
-  name: string;
-  url: string;
-  tokenEnv: string;
-  hasToken: boolean;
-  tokenAvailable: boolean;
-  enabled: boolean;
-  configured: boolean;
+export interface McpServer extends Omit<Registry.McpServerView, "tools"> {
   tools: McpTool[];
-  toolsFetchedAt: string | null;
-  revision: number;
-  transport: "streamable-http";
-  protocolVersion: string;
-  nextAction: "discover_tools_or_update_with_revision";
 }
 
-export interface McpServerList {
-  format: "zane-studio.mcp-server-list/v1";
-  revision: string;
-  total: number;
+export interface McpServerList extends Omit<Registry.McpServerList, "servers"> {
   servers: McpServer[];
-  hasMore: boolean;
-  nextCursor?: string;
-  transport: "streamable-http";
-  protocolVersion: string;
-  maxTools: number;
-  nextAction: "create_or_update_server_then_discover_tools";
 }
 
-export interface McpToolDiscovery {
-  format: "zane-studio.mcp-tool-discovery/v1";
-  serverId: string;
-  revision: number;
+export interface McpToolDiscovery extends Omit<Registry.McpToolDiscovery, "tools"> {
   tools: McpTool[];
-  toolsFetchedAt: string;
-  protocolVersion: string;
-  nextAction: "use_tool_name_in_step";
 }
 
 export interface McpServerDeletion {
@@ -680,60 +541,15 @@ export interface DirectLlmProviderInput {
 
 /** Administrator-only controlled local export root; never cached in localStorage.
  *  空 root 表示能力关闭。只有 core.code 步骤可选使用，且写盘由宿主在沙箱之外完成。 */
-export interface LocalExportSettings {
-  format: "zane-studio.local-export/v1";
-  id: "local-export";
-  revision: number;
-  root: string;
-  source: "environment" | "saved" | "unset";
-  configured: boolean;
-  enabled: boolean;
-  scope: "system";
-  appliesTo: "core.code.localExport";
+export interface LocalExportSettings extends Omit<LocalExportView, "conflictPolicies"> {
   conflictPolicies: string[];
-  limits: { files: number; fileBytes: number; totalBytes: number };
-  nextAction: "update_with_revision";
 }
 
 /** Administrator-only run-event notification webhook. The URL usually carries a platform
  *  token, so the server only ever returns `urlMasked`; never cached in localStorage. */
-export interface NotificationWebhookSettings {
-  format: "zane-studio.notification-webhook/v1";
-  id: "notification-webhook";
-  revision: number;
-  enabled: boolean;
-  configured: boolean;
-  hasUrl: boolean;
-  urlMasked: string;
-  webhookFormat: "discord" | "slack" | "feishu" | "generic";
+export interface NotificationWebhookSettings extends Omit<WebhookView, "events" | "supportedEvents"> {
   events: string[];
   supportedEvents: string[];
-  formats: Array<{ id: "discord" | "slack" | "feishu" | "generic"; label: string; maxChars: number }>;
-  aggregateSeconds: number;
-  scope: "system";
-  limits: { eventsPerMessage: number; minAggregateSeconds: number; maxAggregateSeconds: number; maxPendingEvents: number; messageChars: number };
-  delivery: {
-    pendingEvents: number;
-    deliveredMessages: number;
-    deliveredEvents: number;
-    failedMessages: number;
-    droppedEvents: number;
-    lastAttemptAt?: string;
-    lastSuccessAt?: string;
-    lastError?: string;
-  };
-  storageNotice: string;
-  nextAction: "update_with_revision" | "test_notification_webhook";
 }
 
-export interface NotificationWebhookTestResult {
-  format: "zane-studio.notification-webhook/v1";
-  id: "notification-webhook";
-  attempted: boolean;
-  sent: boolean;
-  status: number;
-  urlMasked: string;
-  attemptedAt: string;
-  error?: string;
-  nextAction: "update_with_revision" | "get_notification_webhook";
-}
+export type { NotificationWebhookTestResult } from "../server/domain/notificationWebhook.js";
