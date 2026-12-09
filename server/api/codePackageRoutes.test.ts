@@ -6,6 +6,7 @@ import test from "node:test";
 
 import express from "express";
 
+import { createPackageRouter } from "./packageRoutes.js";
 import { createCodePackageRouter } from "./codePackageRoutes.js";
 import { CodeScenePackageService } from "../services/codeScenePackageService.js";
 import { HttpError } from "../errors.js";
@@ -37,7 +38,7 @@ async function writePackage(root: string, packageId: string, manifest: Record<st
   return directory;
 }
 
-async function harness() {
+async function harness(standalone = false) {
   const directory = await mkdtemp(path.join(tmpdir(), "zane-code-pkg-routes-"));
   const store = new SqliteStore(path.join(directory, "meta.db"));
   const prepared: Array<{ sceneId: string; versionId: string; inputs: Record<string, unknown> }> = [];
@@ -72,7 +73,8 @@ async function harness() {
     else response.locals.authorizeAdmin = () => { throw new HttpError(401, "需要登录", "AUTH_REQUIRED"); };
     next();
   });
-  app.use(createCodePackageRouter(service));
+  const unused = async () => { throw new Error("Unexpected config-package lookup"); };
+  app.use(standalone ? createCodePackageRouter(service) : createPackageRouter({ getDraft: unused, listDrafts: unused }, service));
   app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
     response.status(error instanceof HttpError ? error.status : 500).json({ error: (error as Error).message, code: error instanceof HttpError ? error.code : "INTERNAL_ERROR", details: error instanceof HttpError ? error.details : undefined });
   });
@@ -98,6 +100,7 @@ test("提交运行走管理员路由：202 + packageRunId，运行记录可按�
 
   const accepted = await fetch(h.origin + "/api/v1/code-packages/demo/runs", { method: "POST", headers: admin, body: JSON.stringify({ inputs: { content: "剧情A" } }) });
   assert.equal(accepted.status, 202);
+  assert.equal(accepted.headers.get("cache-control"), null);
   const body = await accepted.json() as { packageRunId: string; status: string; executorSceneId: string; nextAction: string };
   assert.ok(body.packageRunId);
   assert.equal(body.status, "running");
@@ -111,6 +114,7 @@ test("提交运行走管理员路由：202 + packageRunId，运行记录可按�
   // 返回后立刻能查到这条记录（占位先于响应）。
   const detail = await fetch(h.origin + "/api/v1/code-packages/demo/runs/" + body.packageRunId, { headers: admin });
   assert.equal(detail.status, 200);
+  assert.equal(detail.headers.get("cache-control"), "no-store");
   const detailBody = await detail.json() as { packageRunId: string; packageId: string; status: string };
   assert.equal(detailBody.packageId, "demo");
   assert.ok(["running", "completed"].includes(detailBody.status));
@@ -183,6 +187,7 @@ test("运行记录分页与状态筛选参数被服务端校验", async (t) => {
 
   const badStatus = await fetch(h.origin + "/api/v1/code-packages/demo/runs?status=weird", { headers: admin });
   assert.equal(badStatus.status, 400);
+  assert.equal(badStatus.headers.get("cache-control"), "no-store");
   assert.equal((await badStatus.json() as { code: string }).code, "INVALID_PACKAGE_RUN_STATUS");
 
   const badLimit = await fetch(h.origin + "/api/v1/code-packages/demo/runs?limit=999", { headers: admin });
@@ -191,4 +196,12 @@ test("运行记录分页与状态筛选参数被服务端校验", async (t) => {
   const badCursor = await fetch(h.origin + "/api/v1/code-packages/demo/runs?cursor=nope", { headers: admin });
   assert.equal(badCursor.status, 400);
   assert.equal((await badCursor.json() as { code: string }).code, "INVALID_RUN_CURSOR");
+});
+
+test("独立挂载保留 scope 上的 no-store，包括未登录请求", async (t) => {
+  const h = await harness(true);
+  t.after(() => h.close());
+  const response = await fetch(h.origin + "/api/v1/code-packages");
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get("cache-control"), "no-store");
 });
