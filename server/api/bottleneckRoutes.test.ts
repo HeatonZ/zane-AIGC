@@ -11,6 +11,7 @@ import { BottleneckService } from "../services/bottleneckService.js";
 import { createBottleneckRouter } from "../api/bottleneckRoutes.js";
 import { HttpError } from "../errors.js";
 import { bottleneckReportSchema } from "../domain/bottleneckContracts.js";
+import { seedTimingBenchmark, assertTimingBenchmark } from "../testing/bottleneckStepFixtures.js";
 
 function errorHandler(error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) {
   res.status(error instanceof HttpError ? error.status : 500).json({ error: (error as Error).message, code: error instanceof HttpError ? error.code : "INTERNAL_ERROR", ...(error instanceof HttpError && error.details ? { details: error.details } : {}) });
@@ -63,6 +64,14 @@ test("真实HTTP router：管理员只读报告，401/403/400与fail-closed，�
   assert.equal(report.groups[0]?.provider, "direct:private-provider");
   const json = JSON.stringify(report);
   assert.doesNotMatch(json, /SECRET_PROMPT_VALUE|SECRET_API_KEY_VALUE|SECRET\/PROJECT\/PATH|workflow\.json/);
+
+  assert.equal(Object.hasOwn(report, "stepTimings"), false);
+  seedTimingBenchmark(h.store, h.settings.projectDirectory);
+  const measured = await get("?view=steps", admin.token);
+  assert.equal(measured.status, 200);
+  assertTimingBenchmark(bottleneckReportSchema.parse(measured.body));
+  assert.equal((await get("?view=steps", member.token)).status, 403);
+  assert.equal((await get("?view=unsupported", admin.token)).body.code, "INVALID_BOTTLENECK_QUERY");
 
   // Defense in depth: mounting the router without the shared identity middleware must fail closed.
   const bare = express();

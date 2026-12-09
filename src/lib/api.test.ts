@@ -1,3 +1,4 @@
+import { applyRunWire, diffRunWire } from "../../server/domain/runStreamDelta";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { loadWorkspaceStatus, ApiError, cancelWorkflowRun, loadWorkflowRun, loadWorkflowRuns, runWorkflow, subscribeWorkflowRun, previewWorkflowRerun, submitWorkflowRerun, waitForWorkflowRun } from "./api";
@@ -164,7 +165,7 @@ test("SSE 手动重连携带事件游标，忽略旧连接和倒序消息", asyn
   first.frame(record, 7);
   assert.equal(seen.at(-1), "running");
   t.mock.timers.tick(10000); await flushRequests(); const second = TestEventSource.instances[1];
-  assert.equal(second.url, "/api/v1/runs/" + runId + "/events?after=5");
+  assert.equal(second.url, "/api/v1/runs/" + runId + "/events?format=delta-v1&after=5");
   second.frame(record, 4); assert.equal(seen.at(-1), "running");
   second.frame(record, 6); assert.equal(seen.at(-1), "completed");
   assert.equal(first.closed, true); assert.equal(second.closed, true);
@@ -274,4 +275,33 @@ test("新版元数据直接读取；503不伪装成旧后台，损坏快照不�
   await assert.rejects(loadWorkspaceStatus(), error => error instanceof ApiError && error.status === 503);
   globalThis.fetch = (async input => String(input).endsWith("/status") ? legacy404() : json({ workspace: { scenes: [] } })) as typeof fetch;
   await assert.rejects(loadWorkspaceStatus(), /不会使用本机默认场景替代/);
+});
+
+test("delta-v1 reanchors per connection, applies contiguous diffs immutably and rejects a mismatched base", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] }); useTestEventSource();
+  const current = { ...record, status: "running" as const, steps: [{ stepId: "a", name: "A", status: "running" as const }] };
+  globalThis.fetch = (async () => json(current)) as typeof fetch;
+  const seen: WorkflowRunRecord[] = [], errors: string[] = []; const stop = subscribeWorkflowRun(runId, r => seen.push(r), e => errors.push(e.message)); t.after(stop);
+  const frame = (stream: TestEventSource, seq: number, body: object) => stream.onmessage?.(new MessageEvent("message", { lastEventId: String(seq), data: JSON.stringify({ format: "delta-v1", event: { runId, type: "run.snapshot" }, ...body }) }));
+  await flushRequests(); const one = TestEventSource.instances[0]; assert.match(one.url, /format=delta-v1/);
+  frame(one, 25, { run: current }); frame(one, 30, { base: 25, changes: [[["steps",0,"message"],"set","first"]] });
+  assert.equal(seen.at(-1)?.steps[0].message, "first"); assert.equal(seen.at(-2)?.steps[0].message, undefined);
+  const count = seen.length; frame(one, 30, { base: 25, changes: [] }); assert.equal(seen.length, count);
+  frame(one, 34, { base: 26, changes: [[["steps",0,"message"],"set","wrong"]] }); assert.equal(one.closed, true); assert.equal(seen.length, count); assert.equal(errors.length, 1);
+  t.mock.timers.tick(1000); await flushRequests(); const two = TestEventSource.instances[1]; assert.match(two.url, /after=30/);
+  // No SSE base on the new stream, regardless of whether the detail GET finished.
+  frame(two, 35, { base: 30, changes: [] }); assert.equal(two.closed, true);
+  t.mock.timers.tick(1000); await flushRequests(); const three = TestEventSource.instances[2];
+  frame(three, 2, { run: current }); frame(three, 5, { base: 2, changes: [[["steps",0,"message"],"set","fresh"]] });
+  assert.equal(seen.at(-1)?.steps[0].message, "fresh");
+  frame(one, 36, { run: record }); assert.equal(seen.at(-1)?.status, "running");
+  frame(three, 6, { run: record }); assert.equal(seen.at(-1)?.status, "completed"); assert.equal(three.closed, true);
+});
+test("run deltas handle deleted reviews, reordered steps and truncated items without creating array holes", () => {
+  const a = { runId, pendingReview: { id: "one" }, steps: [{ stepId: "a", items: [{ index: 1, status: "running" }, { index: 2, status: "running" }] }, { stepId: "b" }] };
+  const b = { runId, steps: [{ stepId: "a", items: [{ index: 1, status: "completed" }] }, { stepId: "c" }] };
+  assert.deepEqual(applyRunWire(a, diffRunWire(a, b)), b); assert.equal(a.steps[0].items?.length, 2); assert.ok(a.pendingReview);
+  assert.equal(applyRunWire(a, [[["steps",1000000000],"set",{ stepId: "hole" }]]), undefined);
+  assert.equal(applyRunWire(a, [[["runId"],"set","other"]]), undefined);
+  assert.equal(applyRunWire(a, [[["steps",0,"items"],"trim",40]]), undefined);
 });

@@ -291,8 +291,7 @@ export class SqliteStore {
   }
 
   saveWorkspace(snapshot: Record<string, unknown>): Record<string, unknown> & { revision: number } {
-    const previous = this.getWorkspace();
-    const revision = (previous?.revision ?? 0) + 1;
+    const revision = (this.getWorkspaceRevision() ?? 0) + 1;
     this.stmt("INSERT INTO workspace VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, snapshot_json=excluded.snapshot_json, updated_at=excluded.updated_at")
       .run(revision, JSON.stringify(snapshot), new Date().toISOString());
     return { ...snapshot, revision };

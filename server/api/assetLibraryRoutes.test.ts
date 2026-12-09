@@ -51,6 +51,12 @@ test("素材HTTP权限：管理员管理、身份归属、用户不能伪造/越
   assert.equal(h.assets.get(h.settings.projectDirectory, unprojected.asset.id)?.project, undefined);
   assert.deepEqual(await (await h.request("/api/v1/assets/projects", admin.token)).json(), { projects: [{ project: "Project X", count: 1 }, { project: "漫剧", count: 1 }] });
   assert.equal((await (await h.request("/api/v1/assets?project=%20%20%E6%BC%AB%E5%89%A7%20%20", admin.token)).json()).total, 1, "查询参数同样trim后精确匹配");
+  for (const project of ["alpha", "精选", "精选"]) {
+    await h.assets.save({ name: project, kind: "image", project }, { bytes: Buffer.from("p"), filename: "p.png" });
+  }
+  assert.deepEqual((await (await h.request("/api/v1/assets/projects", admin.token)).json()).projects, [
+    { project: "精选", count: 2 }, { project: "Project X", count: 1 }, { project: "alpha", count: 1 }, { project: "漫剧", count: 1 },
+  ], "按数量降序；同数项目按名称的 UTF-16 码元排序，与进程语言无关");
   assert.equal((await (await h.request("/api/v1/assets?project=Other", admin.token)).json()).total, 0);
   assert.equal((await (await h.request("/api/v1/assets?q=Project", admin.token)).json()).total, 2, "q检索命中project文本和group文本");
   for (const query of ["?limit=0", "?limit=101", "?archived=oops", "?kind=pdf", "?q=a&q=b"]) assert.equal((await h.request("/api/v1/assets" + query, admin.token)).status, 400);

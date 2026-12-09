@@ -14,6 +14,7 @@ import { createBottleneckRouter } from "../api/bottleneckRoutes.js";
 import { aiOperations } from "../ai/operations.js";
 import { HttpError } from "../errors.js";
 import { bottleneckReportSchema } from "../domain/bottleneckContracts.js";
+import { seedTimingBenchmark, assertTimingBenchmark } from "../testing/bottleneckStepFixtures.js";
 import type { ApiResult } from "./httpClient.js";
 
 /** Real stdio MCP closed loop: schema → tool registration → HTTP admin route → read-only service. */
@@ -63,6 +64,14 @@ test("真实stdio MCP闭环：get_bottleneck_report可见且只读取有界管�
   assert.equal(report.totals.runsObserved, 1);
   assert.equal(report.nextAction, "read_only");
   assert.doesNotMatch(JSON.stringify(report), /SECRET_PROMPT_VALUE|SECRET_API_KEY_VALUE|SECRET\/PROJECT\/PATH/);
+
+  assert.equal(Object.hasOwn(report, "stepTimings"), false);
+  seedTimingBenchmark(h.store, h.settings.projectDirectory);
+  const measured = await client.callTool({ name: "get_bottleneck_report", arguments: {view: "steps"} });
+  assert.equal(measured.isError, undefined);
+  const measuredPayload = measured.structuredContent as ApiResult;
+  assert.equal(measuredPayload.ok, true);
+  assertTimingBenchmark(bottleneckReportSchema.parse(measuredPayload.data));
 
   const invalid = await client.callTool({ name: "get_bottleneck_report", arguments: { windowHours: 169 } });
   assert.equal(invalid.isError, true);

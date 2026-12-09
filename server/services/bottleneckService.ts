@@ -4,6 +4,9 @@ import type { RunEvent, RunRecord } from "../domain/types.js";
 import type { SqliteStore } from "../storage/sqliteStore.js";
 import { BOTTLENECK_CONTRACT, type BottleneckReport, type BottleneckReportQuery } from "../domain/bottleneckContracts.js";
 
+import { StepTimingProjection } from "./bottleneckStepMetrics.js";
+import { STEP_EVENT_SCAN_LIMIT } from "../domain/bottleneckStepContracts.js";
+
 const MAX_RUNS_SCANNED = 1000;
 const MAX_EVENTS_PER_RUN = 1000;
 const UNATTRIBUTED = "unattributed";
@@ -118,6 +121,7 @@ export class BottleneckService {
     const projectDirectory = await this.deps.loadProject();
     const nowMs = this.now().getTime();
     const fromMs = nowMs - query.windowHours * 3600_000;
+    const stepProjection = query.view === "steps" ? new StepTimingProjection() : undefined;
     const groups = new Map<string, MutableGroup>();
     const runGroups = new Map<string, MutableGroup[]>();
     const counters = {
@@ -128,10 +132,9 @@ export class BottleneckService {
     let cursor: { createdAt: string; runId: string } | undefined;
 
     while (counters.runsScanned < MAX_RUNS_SCANNED) {
-      const page = this.deps.store.listRuns(projectDirectory, { limit: Math.min(200, MAX_RUNS_SCANNED + 1 - counters.runsScanned), ...(cursor ? { before: cursor } : {}) });
+      const page = this.deps.store.listRuns(projectDirectory, { limit: Math.min(200, MAX_RUNS_SCANNED - counters.runsScanned), ...(cursor ? { before: cursor } : {}) });
       if (!page.runs.length) break;
       for (const run of page.runs) {
-        if (counters.runsScanned >= MAX_RUNS_SCANNED) { counters.scanCapReached = true; break; }
         counters.runsScanned += 1;
         const created = finiteTime(run.createdAt);
         const finished = finiteTime(run.finishedAt);
@@ -151,7 +154,9 @@ export class BottleneckService {
         }
         runGroups.set(run.runId, assigned);
 
-        const events = this.deps.store.events(projectDirectory, run.runId, 0, MAX_EVENTS_PER_RUN);
+        const scanned = this.deps.store.events(projectDirectory, run.runId, 0, stepProjection ? STEP_EVENT_SCAN_LIMIT + 1 : MAX_EVENTS_PER_RUN);
+        const events = scanned.length > MAX_EVENTS_PER_RUN ? scanned.slice(0, MAX_EVENTS_PER_RUN) : scanned;
+        if (stepProjection) stepProjection.addRun(run, scanned.length > STEP_EVENT_SCAN_LIMIT ? scanned.slice(0, STEP_EVENT_SCAN_LIMIT) : scanned, scanned.length > STEP_EVENT_SCAN_LIMIT);
         const queueFrom = firstEventAt(events, ["run.queued", "run.recovered_queued"]);
         const startedFrom = firstEventAt(events, ["run.started"]);
         const finishedFrom = firstEventAt(events, ["run.completed", "run.failed", "run.cancelled", "run.stale"]);
@@ -201,8 +206,10 @@ export class BottleneckService {
         counters.invalidTimestamp += invalidEventTime ? 1 : 0;
       }
       cursor = page.nextCursor;
-      if (counters.scanCapReached || !cursor) break;
+      if (!cursor) break;
     }
+    // listRuns looks one row ahead: a full final page alone does not imply truncation.
+    counters.scanCapReached = counters.runsScanned === MAX_RUNS_SCANNED && cursor !== undefined;
 
     const logs = this.logSnapshot();
     const notification = { failedMessages: 0, failedEvents: 0, unattributedMessages: 0 };
@@ -229,6 +236,9 @@ export class BottleneckService {
     // Canonical step counters first; legacy pool aliases remain for injected read-only snapshots.
     const counter = (canonical: unknown, legacy: unknown) => Math.max(0, Number(canonical ?? legacy) || 0);
 
+    const stepReport = stepProjection?.finish(query);
+    let stepGroups = stepReport?.groups.length ?? 0;
+    const omittedSteps = () => stepReport ? stepReport.omittedGroups + stepReport.groups.length - stepGroups : 0;
     const build = (groupsToRender: readonly MutableGroup[], omittedGroups: number, bytes: number): BottleneckReport => ({
       schemaVersion: 1,
       generatedAt: new Date(nowMs).toISOString(),
@@ -271,10 +281,11 @@ export class BottleneckService {
         counts: group.counts,
         coverage: group.coverage,
       })),
+      ...(stepReport ? { stepTimings: { ...stepReport, groups: stepReport.groups.slice(0, stepGroups), omittedGroups: omittedSteps() } } : {}),
       omission: {
-        omitted: omittedGroups > 0,
-        omittedGroups,
-        reason: omittedGroups > 0 ? "Groups exceeded the explicit limit or byte budget; no group was silently truncated." : "none",
+        omitted: omittedGroups + omittedSteps() > 0,
+        omittedGroups: omittedGroups + omittedSteps(),
+        reason: omittedGroups + omittedSteps() > 0 ? "Groups exceeded the explicit limit or byte budget; no group was silently truncated." : "none",
         bytes,
       },
       nextAction: "read_only",
@@ -294,9 +305,9 @@ export class BottleneckService {
     let rendered = filtered;
     let omitted = totalGroups - rendered.length;
     let bytes = measure(rendered, omitted);
-    while (bytes > BOTTLENECK_CONTRACT.maximumBytes && rendered.length) {
-      rendered = rendered.slice(0, -1);
-      omitted += 1;
+    while (bytes > BOTTLENECK_CONTRACT.maximumBytes && (rendered.length || stepGroups)) {
+      if (stepGroups > 0 && stepGroups >= rendered.length) stepGroups--;
+      else { rendered = rendered.slice(0, -1); omitted++; }
       bytes = measure(rendered, omitted);
     }
     return build(rendered, omitted, bytes);

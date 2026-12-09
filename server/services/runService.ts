@@ -20,7 +20,7 @@ import { validateWorkflowInputs } from "../domain/inputValidation.js";
 import { normalizeRunWorkflow } from "../domain/workflowValues.js";
 import { prepareRun } from "./runPreparation.js";
 import { StepConcurrencyScheduler, StepSchedulerShutdownError } from "../execution/stepConcurrencyScheduler.js";
-import { classifyStepPool } from "../domain/runPool.js";
+import { measureStepAttempt, type StepAttemptTiming } from "./bottleneckStepMetrics.js";
 
 interface ServiceOptions {
   store: SqliteStore;
@@ -55,7 +55,7 @@ const finalizationCollection = "pendingSceneCreditFinalizations";
 class CreditFinalizationError extends HttpError {
   constructor() { super(503, "运行结果等待积分结算恢复，请勿重新提交生成任务", "RUN_CREDIT_FINALIZATION_PENDING"); }
 }
-interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean }
+interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean; stepTimings?: StepAttemptTiming[] }
 function key(projectDirectory: string, runId: string) { return `${projectDirectory}\n${runId}`; }
 
 export class RunService {
@@ -491,10 +491,12 @@ export class RunService {
       await this.persist(project, { ...record, status: "running", startedAt: new Date().toISOString() }, [{ type: "run.started" }]);
       const result = await (this.options.execute ?? executeWorkflow)({ ...prepared, localExportRoot: this.options.getLocalExportRoot?.(), localExportRunIds: this.lineageRunIds(project, prepared.runId) }, {
         controller,
-        executeStep: (context, onPermitAcquired) => this.stepScheduler.run(classifyStepPool(context.step), async () => {
-          await onPermitAcquired?.();
-          return this.options.executors.execute(context);
-        }, context.signal).catch((error: unknown) => {
+        executeStep: (context, onPermitAcquired) => measureStepAttempt({
+          step: context.step, itemIndex: context.itemIndex, attempt: context.attempt, onPermitAcquired,
+          schedule: (pool, task) => this.stepScheduler.run(pool, task, context.signal),
+          execute: () => this.options.executors.execute(context),
+          record: timing => { (job.stepTimings ??= []).push(timing); },
+        }).catch((error: unknown) => {
           // Shutdown stops admitting steps: the waiting run leaves the pool and is marked stale
           // (resumable) instead of starting new external work during the grace window.
           if (error instanceof StepSchedulerShutdownError && !controller.signal.aborted) {
@@ -612,6 +614,14 @@ export class RunService {
 
   private persist(projectDirectory: string, run: RunRecord, changes: RunChanges, submission?: PreparedRun, changedStepIds?: ReadonlySet<string>) {
     const runKey = key(projectDirectory, run.runId);
+    // Piggyback compact completed-attempt measurements on an existing checkpoint. This adds no
+    // events/sequences/SSE frames or extra DB writes, and never copies telemetry from source runs.
+    const pending = this.active.get(runKey)?.stepTimings;
+    const n = changes.length ? pending?.length ?? 0 : 0;
+    if (pending && n) {
+      const [first, ...rest] = changes;
+      changes = [{ ...first!, payload: { ...first!.payload, stepAttemptTimings: pending.slice(0, n) } }, ...rest];
+    }
     let snapshot: RunRecord, events: RunEvent[];
     if (run.credit?.plan && !run.credit.settlement && !isActiveRunStatus(run.status) && run.status !== "waiting") {
       ({ snapshot, events } = this.finalizePaidRun(projectDirectory, run, changes));
@@ -622,6 +632,8 @@ export class RunService {
         ? this.store.saveRunSubmission(projectDirectory, snapshot, submission, changes)
         : this.store.saveRun(projectDirectory, snapshot, changes, changedStepIds ? { changedStepIds } : undefined);
     }
+    // Only discard the buffer after SQLite (including the paid-run finalization intent) succeeds.
+    if (pending && n) pending.splice(0, n);
     // SQLite commits immediately. Runtime mirrors are serialized per run; intermediate
     // checkpoints coalesce so a long for_each persists the newest state instead of every delta.
     // Terminal states are never coalesced, so wait()/SSE completion still sees the final mirror.

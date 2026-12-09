@@ -241,7 +241,9 @@ export class WorkspaceService {
   /** Scene/preset operations share the same lock and SQLite transaction as UI merges.
    * 编辑方可返回 changed:false 表示未修改，跳过整库规范化与深比较；未声明时才回退到既有比较。 */
   async mutateScoped<T>(edit: (current: Record<string, unknown>) => { workspace?: Record<string, unknown>; result: T; changed?: boolean }, initializeIfMissing = false) {
-    await this.get();
+    // Only a missing row needs the legacy JSON import. Read the authoritative
+    // snapshot under the mutation lock/transaction, not twice for a warm workspace.
+    if (this.store.getWorkspaceRevision() === undefined) await this.get();
     return this.lock(async () => {
       let changed = false;
       const response = this.store.transaction(() => {

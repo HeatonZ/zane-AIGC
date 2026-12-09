@@ -7,6 +7,7 @@ import { createRunRouter } from "./runRoutes.js";
 import { harness, id, submission, deferred, until, workflow } from "../testing/testSupport.js";
 import type { RunService } from "../services/runService.js";
 import type { RunRecord, SavedSettings } from "../domain/types.js";
+import { applyRunWire } from "../domain/runStreamDelta.js";
 import { HttpError } from "../errors.js";
 
 interface SseLifecycleTrace {
@@ -16,12 +17,11 @@ interface SseLifecycleTrace {
   responseClosed: boolean;
   backpressured: boolean;
 }
-async function listen(t: TestContext, service: RunService, settings: SavedSettings, onSseTrace?: (trace: SseLifecycleTrace) => void, identity?: { id: string; username: string; displayName: string }, resolveSubmitter?: (userId: string) => { userId: string; username: string; displayName: string } | undefined) {
+async function listen(t: TestContext, service: RunService, settings: SavedSettings, onSseTrace?: (trace: SseLifecycleTrace, res: express.Response) => void, identity?: { id: string; username: string; displayName: string }, resolveSubmitter?: (userId: string) => { userId: string; username: string; displayName: string } | undefined) {
   const app = express();
   app.use((request, response, next) => {
     if (request.path.endsWith("/events") && onSseTrace) {
       const trace: SseLifecycleTrace = { requestAborted: false, requestClosed: false, responseFinished: false, responseClosed: false, backpressured: false };
-      onSseTrace(trace);
       request.once("aborted", () => { trace.requestAborted = true; });
       request.once("close", () => { trace.requestClosed = true; });
       response.once("finish", () => { trace.responseFinished = true; });
@@ -32,6 +32,7 @@ async function listen(t: TestContext, service: RunService, settings: SavedSettin
         if (!accepted) trace.backpressured = true;
         return accepted;
       }) as typeof response.write;
+      onSseTrace(trace, response);
     }
     next();
   });
@@ -47,7 +48,7 @@ async function listen(t: TestContext, service: RunService, settings: SavedSettin
   return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
 
-function frames(text: string): Array<{ id: number; data: { event: { type: string; sequence?: number }; run?: RunRecord } }> {
+function frames(text: string): Array<{ id: number; data: { event: { type: string; sequence?: number }; run?: RunRecord; format?: string; base?: number; changes?: unknown } }> {
   return text.split("\n\n").filter((part) => part.startsWith("id:")).map((part) => ({ id: Number(part.split("\n")[0].slice(4)), data: JSON.parse(part.split("\n").find((line) => line.startsWith("data:"))!.slice(6)) }));
 }
 
@@ -80,7 +81,7 @@ test("v1 异步提交返回 202；SSE 重连按 Last-Event-ID 回放且单调有
   await until(() => service.metrics().subscribers === 0);
 });
 
-test("人工确认后大运行快照不会因 SSE 写入背压主动断开", async (t) => {
+for (const compact of [false, true]) test("人工确认后大运行快照不会因 SSE 写入背压主动断开 " + (compact ? "delta" : "legacy"), async (t) => {
   const gate = deferred<void>(); let continuationStarted = false; let lifecycle: SseLifecycleTrace | undefined;
   const h = await harness(t, { executor: { kind: "fake", async execute(context) {
     if (context.step.id === "reviewed") return { value: "x".repeat(40 * 1024) };
@@ -94,14 +95,24 @@ test("人工确认后大运行快照不会因 SSE 写入背压主动断开", asy
   const accepted = await h.service.submit(submission(id("sse-review-large"), definition));
   const waiting = await h.service.wait(h.settings.projectDirectory, accepted.runId);
   assert.equal(waiting.status, "waiting"); assert.ok(waiting.pendingReview);
+  const streamUrl = base + "/api/v1/runs/" + accepted.runId + "/events" + (compact ? "?format=delta-v1" : "");
+  const beforeReview = frames(await (await fetch(streamUrl)).text());
+  assert.equal(beforeReview.at(-1)?.data.run?.status, "waiting");
   const reviewed = await fetch(`${base}/api/v1/runs/${accepted.runId}/review`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reviewId: waiting.pendingReview!.id, action: "approve" }) });
   assert.equal(reviewed.status, 202);
   await until(() => continuationStarted);
 
-  const controller = new AbortController(); const live = await fetch(`${base}/api/v1/runs/${accepted.runId}/events`, { signal: controller.signal });
+  const controller = new AbortController(); const live = await fetch(streamUrl, { signal: controller.signal, headers: { "Last-Event-ID": String(beforeReview.at(-1)!.id) } });
   const reader = live.body!.getReader();
   try {
     const first = await reader.read(); assert.ok(first.value);
+    if (compact) {
+      const decoder = new TextDecoder(); let frame = decoder.decode(first.value, { stream: true });
+      while (!frame.includes("\n\n")) { const chunk = await reader.read(); assert.ok(chunk.value); frame += decoder.decode(chunk.value, { stream: true }); }
+      const fresh = frames(frame.slice(0, frame.indexOf("\n\n") + 2))[0];
+      assert.equal(fresh.data.event.type, "run.snapshot"); assert.equal(fresh.data.run?.status, "running");
+      assert.equal(fresh.data.run.pendingReview, undefined); assert.ok(fresh.id > beforeReview.at(-1)!.id);
+    }
     let streamEnded = false;
     const drain = (async () => { while (true) { const next = await reader.read(); if (next.done) { streamEnded = true; return; } } })();
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -234,4 +245,76 @@ test("读取提交准备中的运行返回可重试状态，而不是错误地�
   await pending;
   assert.equal((await fetch(base + "/api/v1/runs/" + runId)).status, 200);
   assert.equal((await fetch(base + "/api/v1/runs/" + id("genuinely-missing"))).status, 404);
+});
+
+test("opt-in incremental SSE preserves every observed state on a 24-item serial run; old wire stays full", async t => {
+  const gate = deferred<void>(); let calls = 0;
+  const h = await harness(t, { executor: { kind: "fake", async execute({ inputValues }) {
+    calls++; if (calls === 1) await gate.promise;
+    return { value: inputValues["iteration.item"] };
+  } } });
+  await h.service.start(); const base = await listen(t, h.service, h.settings);
+  const definition = workflow([{ id: "loop", name: "逐项", kind: "fake",
+    execution: { mode: "for_each", sourceRef: "input.items", maxConcurrency: 1 }, outputs: [{ key: "value", type: "json" }] }]);
+  definition.inputs = [{ key: "items", type: "json", required: true }, { key: "seed", type: "text", required: true }];
+  definition.outputs[0].type = "json";
+  const items = Array.from({ length: 24 }, (_, i) => i + 1), seed = "fixed-text-" + "x".repeat(16 * 1024 - 11);
+  assert.equal(Buffer.byteLength(seed), 16 * 1024);
+  const runId = id("stream-wire-24");
+  const url = base + "/api/v1/runs/" + runId + "/events";
+  await h.service.submit(submission(runId, definition, { items, seed })); await until(() => calls === 1);
+  let oldBody!: string, newBody!: string;
+  try {
+    const [legacy, delta] = await Promise.all([fetch(url), fetch(url + "?format=delta-v1")]);
+    assert.equal(delta.status, 200); gate.resolve();
+    [oldBody, newBody] = await Promise.all([legacy.text(), delta.text()]);
+  } finally { gate.resolve(); }
+  const old = frames(oldBody), fresh = frames(newBody), bySeq = new Map(old.map(frame => [frame.id, frame.data.run]));
+  assert.ok(old.length >= 24); assert.equal(old.length, fresh.length);
+  assert.ok(old.every(frame => frame.data.run?.inputValues.seed === seed));
+  assert.equal(fresh.filter(frame => frame.data.run).length, 2);
+  assert.equal(fresh[0].data.run?.inputValues.seed, seed); assert.equal(fresh.at(-1)?.data.run?.inputValues.seed, seed);
+  let previous = -1, reconstructed: RunRecord | undefined;
+  for (const { id: seq, data } of fresh) {
+    assert.ok(seq > previous); assert.equal(data.format, "delta-v1");
+    if (data.run) reconstructed = data.run;
+    else {
+      assert.equal(data.base, previous); assert.ok(reconstructed); assert.ok(!JSON.stringify(data).includes(seed));
+      reconstructed = applyRunWire(reconstructed, data.changes);
+    }
+    assert.deepEqual(reconstructed, bySeq.get(seq), "frame " + seq + " diverged from the legacy sender");
+    previous = seq;
+  }
+  assert.equal(calls, 24); assert.equal(reconstructed?.status, "completed");
+  assert.deepEqual(reconstructed.steps[0].outputs?.value, items);
+  assert.ok(Buffer.byteLength(newBody) < Buffer.byteLength(oldBody) / 2);
+  t.diagnostic("SSE fixture, 24×serial, fixed 16384 bytes: legacy " + old.length + " full / " + Buffer.byteLength(oldBody)
+    + " bytes; delta " + fresh.length + " frames, 2 full / " + Buffer.byteLength(newBody) + " bytes");
+  // Cursors do not identify historical run state. Both old and impossible future cursors re-anchor without replaying stale patches.
+  for (const cursor of [fresh[0].id, previous + 10000]) {
+    const resumed = frames(await (await fetch(url + "?format=delta-v1", { headers: { "Last-Event-ID": String(cursor) } })).text());
+    assert.equal(resumed.length, 1); assert.equal(resumed[0].id, previous); assert.equal(resumed[0].data.event.type, "run.snapshot");
+    assert.deepEqual(resumed[0].data.run, reconstructed);
+  }
+});
+
+test("compact SSE bounds a stalled client; durable run remains readable on reconnect", async t => {
+  const gate = deferred<void>(); let started = false, stall = true;
+  const h = await harness(t, { executor: { kind: "fake", async execute() { started = true; await gate.promise; return { value: "Z".repeat(1100 * 1024) }; } } });
+  await h.service.start();
+  const url = await listen(t, h.service, h.settings, (_trace, res) => {
+    if (!stall) return;
+    const write = res.write.bind(res);
+    // First frame is tiny, so the real transport has no drain scheduled. Simulate its high-water return deterministically.
+    res.write = ((...args: Parameters<typeof res.write>) => { write(...args); return false; }) as typeof res.write;
+  }) + "/api/v1/runs/" + id("slow-compact") + "/events?format=delta-v1";
+  await h.service.submit(submission(id("slow-compact"))); await until(() => started);
+  const stalled = await fetch(url); gate.resolve(); const first = frames(await stalled.text());
+  assert.equal(first.length, 1); assert.equal(first[0].data.run?.status, "running");
+  assert.equal((await h.service.wait(h.settings.projectDirectory, id("slow-compact"))).status, "completed");
+  await until(() => h.service.metrics().subscribers === 0);
+  stall = false;
+  const resumed = frames(await (await fetch(url + "&after=" + first[0].id)).text());
+  assert.equal(resumed.length, 1); assert.equal(resumed[0].data.run?.status, "completed");
+  assert.equal((resumed[0].data.run.outputs[0].value as string).length, 1100 * 1024);
 });

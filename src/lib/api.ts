@@ -1,3 +1,4 @@
+import { applyRunWire } from "../../server/domain/runStreamDelta";
 import { sceneDiffPageSchema, sceneDiffValuePageSchema } from "../../server/ai/sceneDiffSchemas";
 import type { SceneDiffPage, SceneDiffValuePage } from "../../server/domain/sceneDiffContracts";
 import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "../../server/domain/telaContracts";
@@ -303,19 +304,35 @@ export function subscribeWorkflowRun(runId: string, onRun: (run: WorkflowRunReco
       attempts = 0; report(loaded.value);
       if (disposed) return;
       if (loaded.usedLegacyRoute) { retryLater(10000); return; }
-      const stream = new EventSource("/api/v1/runs/" + encodeURIComponent(runId) + "/events" + (lastSequence ? "?after=" + lastSequence : ""));
+      const stream = new EventSource("/api/v1/runs/" + encodeURIComponent(runId) + "/events?format=delta-v1" + (lastSequence ? "&after=" + lastSequence : ""));
+      // A detail GET (or previous connection) is not an SSE base. Only this stream's snapshot can anchor a patch.
+      let base: { sequence: number; run: WorkflowRunRecord } | undefined;
       source = stream;
       stream.onmessage = message => {
         if (disposed || source !== stream) return;
         try {
-          const body = JSON.parse(message.data) as { run?: WorkflowRunRecord };
+          const body = JSON.parse(message.data) as { format?: string; event?: { runId?: string; type?: string }; run?: WorkflowRunRecord; base?: number; changes?: unknown };
           const sequence = Number(message.lastEventId);
+          if (body.format === "delta-v1") {
+            if (!message.lastEventId || !Number.isSafeInteger(sequence) || sequence < 0 || body.event?.runId !== runId) throw Error();
+            if (base && sequence <= base.sequence) return;
+            if (!base && (!body.run || body.event.type !== "run.snapshot")) throw Error();
+            const current = body.run ?? (base && body.base === base.sequence ? applyRunWire(base.run, body.changes) : undefined);
+            if (!current || current.runId !== runId || !Array.isArray(current.steps) || !Array.isArray(current.outputs) ||
+                !["queued","running","cancelling","waiting","completed","cancelled","failed","stale"].includes(current.status) ||
+                (!body.run && !["queued","running","cancelling"].includes(current.status))) throw Error();
+            base = { sequence, run: current }; lastSequence = sequence; report(current); return;
+          }
+          if (body.format !== undefined || base || (body.run && body.run.runId !== runId)) throw Error();
+          // Older servers ignore format and send full snapshots; preserve their replay and cursor rules.
           if (message.lastEventId && Number.isSafeInteger(sequence) && sequence >= 0) {
             if (sequence < lastSequence) return;
             lastSequence = sequence;
           }
           if (body.run) report(body.run);
-        } catch { onError?.(new Error("运行进度事件格式无效"), false); }
+        } catch {
+          stream.close(); source = undefined; onError?.(new Error("进度记录与当前快照不一致，正在重新读取"), false); retryLater(1000);
+        }
       };
       stream.onopen = () => { if (disposed || source !== stream) return; if (timer) { clearTimeout(timer); timer = undefined; } };
       stream.onerror = () => {

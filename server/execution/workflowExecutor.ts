@@ -42,6 +42,8 @@ export interface StepExecutionContext {
   runInputValues: Readonly<Record<string, JsonValue>>;
   /** Immutable complete iteration source, for adapters that must reject invalid plans before generation. */
   iterationItems?: readonly JsonValue[];
+  /** 1-based local scheduler attempt; provider-internal retries do not reacquire a permit. */
+  attempt?: number;
   /** Stable step-level iteration index for local artifacts; absent for a single execution. */
   itemIndex?: number;
   workflowItemIndex?: number;
@@ -216,7 +218,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     return { inputs: { ...baseInputs, "iteration.item": mediaKind ? sourceItem : itemValue }, values };
   }
 
-  async function executeStep(step: RunStep, stepInputValues: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>, iterationItems?: readonly JsonValue[], itemIndex?: number, warningTarget?: Pick<RunStepRecord, "warnings" | "agentPrompt" | "agentResponse">, workflowItemIndex?: number, onPermitAcquired?: () => Promise<void>) {
+  async function executeStep(step: RunStep, stepInputValues: Record<string, JsonValue>, stepValues: Map<string, Record<string, JsonValue>>, types: Map<string, string>, iterationItems?: readonly JsonValue[], itemIndex?: number, warningTarget?: Pick<RunStepRecord, "warnings" | "agentPrompt" | "agentResponse">, workflowItemIndex?: number, onPermitAcquired?: () => Promise<void>, attempt = 1) {
     const resumeSourceDirectory = prepared.resumeSourceDirectory;
     return context.executeStep({ warn: warningTarget ? async message => {
       const warnings = warningTarget.warnings ?? (warningTarget.warnings = []);
@@ -227,7 +229,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
     } : undefined, captureAgentResponse: warningTarget ? async response => {
       warningTarget.agentResponse = response;
       await persistRuntime("running");
-    } : undefined, runId, artifacts, runInputValues: inputValues, iterationItems, itemIndex, workflowItemIndex, step, inputValues: stepInputValues, stepValues, types, settings, inputFields: executionWorkflow.inputs, localExportRoot: prepared.localExportRoot, localExportRunIds: prepared.localExportRunIds, resumeSourceDirectory, rerunFromRunId: prepared.rerunFromRunId, signal: runController.signal }, onPermitAcquired);
+    } : undefined, runId, artifacts, runInputValues: inputValues, iterationItems, itemIndex, workflowItemIndex, attempt, step, inputValues: stepInputValues, stepValues, types, settings, inputFields: executionWorkflow.inputs, localExportRoot: prepared.localExportRoot, localExportRunIds: prepared.localExportRunIds, resumeSourceDirectory, rerunFromRunId: prepared.rerunFromRunId, signal: runController.signal }, onPermitAcquired);
   }
 
   async function executeWorkflowItem(workflowItemIndex: number, itemInputValues: Record<string, JsonValue>, resumeState?: { steps: RunStepRecord[]; values: Map<string, Record<string, JsonValue>>; types: Map<string, string>; startIndex: number }): Promise<RunItemResult> {
@@ -516,7 +518,7 @@ export async function executeWorkflow(prepared: PreparedRun, context: ExecutionC
               await persistRuntime("running");
             } : undefined;
             try {
-              const outputs = await executeStep(itemStep, currentInputs, currentValues, currentTypes, sourceItems, itemIndex, itemRecord, workflowItemIndex, onPermitAcquired);
+              const outputs = await executeStep(itemStep, currentInputs, currentValues, currentTypes, sourceItems, itemIndex, itemRecord, workflowItemIndex, onPermitAcquired, attemptNo);
               itemRecord.outputs = outputs;
               if (carry) carryValue(outputs[carry.outputKey], carryType, "本项传递输出");
               itemRecord.status = "completed";

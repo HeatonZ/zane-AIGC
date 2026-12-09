@@ -11,6 +11,48 @@ const draft = (id: string, createdAt: string, isFavorite?: boolean) => ({ id, sc
 const snapshot = (drafts: unknown[]) => ({ format: "zane-studio.workspace/v1", scenes: [], workflows: {}, optionPresets: [], sceneVersions: {}, drafts });
 const conflict = (error: unknown) => error instanceof HttpError && error.status === 409 && error.code === "DRAFT_REVISION_CONFLICT";
 
+test("已初始化草稿收藏只读取一次完整快照；同值与旧版本均不写镜像", async t => {
+  const h = await harness(t);
+  const mirror = path.join(h.root, "workspace.json");
+  const workspace = new WorkspaceService(h.store, mirror);
+  const service = new TaskDraftService(workspace);
+  await workspace.initialize(snapshot([draft("one", "2026-10-01")]));
+  const reads = t.mock.method(h.store, "getWorkspace");
+  const saves = t.mock.method(h.store, "saveWorkspace");
+
+  const saved = await service.setFavorite("one", { revision: 1, isFavorite: true }, () => {});
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.draft.isFavorite, true);
+  assert.equal(reads.mock.callCount(), 1, "已初始化的收藏变更只应在事务内解析一次 SQLite 快照");
+  assert.equal(saves.mock.callCount(), 1);
+  assert.equal(JSON.parse(await readFile(mirror, "utf8")).revision, saved.revision);
+
+  // A distinct mirror makes an unwanted rewrite visible even on coarse-resolution filesystems.
+  const marker = "untouched export mirror";
+  await writeFile(mirror, marker);
+  const same = await service.setFavorite("one", { revision: 2, isFavorite: true }, () => {});
+  assert.equal(same.revision, 2);
+  assert.equal(await readFile(mirror, "utf8"), marker);
+  await assert.rejects(service.setFavorite("one", { revision: 1, isFavorite: true }, () => {}), conflict);
+  assert.equal(h.store.getWorkspaceRevision(), 2);
+  assert.equal(saves.mock.callCount(), 1);
+  assert.equal(await readFile(mirror, "utf8"), marker);
+});
+
+test("对旧 JSON 中的草稿直接收藏仍先迁移到 SQLite", async t => {
+  const h = await harness(t);
+  const mirror = path.join(h.root, "legacy-workspace.json");
+  const service = new TaskDraftService(new WorkspaceService(h.store, mirror));
+  const old = draft("legacy", "2026-10-01");
+  await writeFile(mirror, JSON.stringify(snapshot([old])));
+  assert.equal(h.store.getWorkspaceRevision(), undefined);
+  const saved = await service.setFavorite(old.id, { revision: 1, isFavorite: true }, () => {});
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.draft.isFavorite, true);
+  assert.deepEqual(h.store.getWorkspace()?.drafts, [{ ...old, isFavorite: true }]);
+  assert.equal(JSON.parse(await readFile(mirror, "utf8")).revision, 2);
+});
+
 test("任务草稿收藏使用原SQLite工作区，原内容/时间保留；丢失回执读原ID，取消收藏/同值/重启", async t => {
   const h = await harness(t); const mirror = path.join(h.root, "draft-workspace.json");
   const workspace = new WorkspaceService(h.store, mirror); const service = new TaskDraftService(workspace);
