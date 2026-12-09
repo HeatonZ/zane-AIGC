@@ -9,6 +9,7 @@ import { groupCreateFields, inheritedItems } from "../lib/multiTurnLayout";
 import { ServicePage, ServiceActionBar } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { validatePresentation } from "../../server/domain/packageContracts.js";
+import { postPackage, readPackageReceipt, type PackageIntent, type PackageReceipt } from "../lib/packageSubmission";
 
 /** 三栏骨架的渲染辅助：只关心「哪一栏出现了什么」，不关心具体字段控件。 */
 const renderWorkspace = (props: Partial<Parameters<typeof MultiTurnWorkspace>[0]> = {}) => renderToStaticMarkup(createElement(MultiTurnWorkspace, {
@@ -192,17 +193,44 @@ test("多轮工作台按 workspace.multiTurn 是否存在分流，按钮文案�
   assert.doesNotMatch(portal, /自动重拼|自动拼整集|生成分段/);
 });
 
-test("建集和分段都经 packageRun 路径受理；建集不再假装同步写入", async () => {
+test("建集和分段都经 packageRun 路径受理；建集不再假装同步写入", async t => {
   const portalPath = fileURLToPath(new URL("../features/UserPortal.tsx", import.meta.url));
   const portal = await readFile(portalPath, "utf8");
-  assert.match(portal, /packageRun: \{ packageRunId: string; status: string \}/);
+  // Exercise the same adapter as the workbench, not its inline TypeScript spelling.
+  // POST returns an envelope, while GET returns the bare, still-running service record.
+  let receipt: PackageReceipt;
+  const requests: Array<{ path: string; method: string; body?: unknown }> = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    requests.push({ path: String(input), method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+    return method === "POST" ? Response.json({ created: true, packageRun: receipt }, { status: 202 }) : Response.json(receipt);
+  });
+  for (const operation of ["create_episode", "run_segment"] as const) {
+    const intent: PackageIntent = { packageId: "fixture-drama", operation, runId: crypto.randomUUID() };
+    receipt = { packageRunId: intent.runId, packageId: intent.packageId, status: "running", title: "Fixture", createdAt: "2000-01-01T00:00:00Z" };
+    const body = operation === "create_episode" ? { action: operation, inputValues: { series: "fixture" } }
+      : { inputValues: { action: operation, segment: "test-segment" } };
+    const session = new AbortController().signal;
+    assert.deepEqual(await postPackage("fixture-actor", intent, body, session), receipt);
+    assert.deepEqual(await readPackageReceipt("fixture-actor", intent, session), receipt);
+    assert.deepEqual(requests.splice(0), [
+      { path: "/api/v1/self/packages/fixture-drama/runs", method: "POST", body: { ...body, packageRunId: intent.runId } },
+      { path: "/api/v1/self/package-runs/" + intent.runId, method: "GET" },
+    ]);
+  }
   assert.match(portal, /已受理但档案尚未回账/);
   assert.match(portal, /action: "run_segment"/);
   // 段提交只送身份 + 段级字段：集级设定/资产/画幅由包从本集档案继承，
   // 否则取消掉的建集草稿会覆盖这一集已存的设定。
   assert.match(portal, /\[\.\.\.multiTurn\.identityFields, \.\.\.multiTurn\.segmentFields\]/);
   assert.match(portal, /\.\.\.segmentOnly\b/);
-  assert.match(portal, /accepted \? "已提交成功，列表刷新失败/);
+  // The notice belongs after acceptance, not to the write-error path. The browser
+  // fixture also fails the first history read after a 202 and checks the actual UI.
+  const submit = portal.slice(portal.indexOf("async function submitPackage()"), portal.indexOf("async function confirmPackageItem("));
+  const accepted = submit.indexOf("setPackageRun(result)");
+  const refresh = submit.indexOf("await loadPackageRuns()", accepted);
+  const refreshNotice = submit.indexOf('setNotice("已提交成功，列表刷新失败', refresh);
+  assert.ok(accepted >= 0 && refresh > accepted && refreshNotice > refresh, "应先展示已受理的运行，再把列表刷新失败单独提示");
 });
 
 test("打开服务时工程账必须真的回填：异步守卫不能读闭包里的旧 activePackage", async () => {

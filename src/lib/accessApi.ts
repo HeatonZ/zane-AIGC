@@ -9,7 +9,7 @@ export async function accessApi<T>(path: string, options: RequestInit = {}, acto
   let response: Response;
   try { response = await fetch(path,{ ...options,headers,credentials:"same-origin" }); } catch { throw new AccessApiError("请求回执未取得。写入可能已完成，请按原ID读取对账，不要重复提交。",0,"RESPONSE_UNKNOWN"); }
   const data = await response.json().catch(() => undefined);
-  if (!response.ok) { if (response.status === 401) window.dispatchEvent(new Event("zane-auth-required")); const retry = Number(response.headers.get("Retry-After")); const requestId = response.headers.get("X-Request-ID") ?? data?.requestId; const message = (data?.error ?? `请求失败 ${response.status}`) + (response.status === 429 && retry > 0 && Number.isFinite(retry) ? `（请在${Math.ceil(retry)}秒后重试）` : "") + (response.status >= 500 && requestId ? `（请求ID：${requestId}）` : ""); throw new AccessApiError(message,response.status,data?.code,requestId,retry > 0 && Number.isFinite(retry) ? retry : undefined); }
+  if (!response.ok) { if (response.status === 401 && !options.signal?.aborted) window.dispatchEvent(new Event("zane-auth-required")); const retry = Number(response.headers.get("Retry-After")); const requestId = response.headers.get("X-Request-ID") ?? data?.requestId; const message = (data?.error ?? `请求失败 ${response.status}`) + (response.status === 429 && retry > 0 && Number.isFinite(retry) ? `（请在${Math.ceil(retry)}秒后重试）` : "") + (response.status >= 500 && requestId ? `（请求ID：${requestId}）` : ""); throw new AccessApiError(message,response.status,data?.code,requestId,retry > 0 && Number.isFinite(retry) ? retry : undefined); }
   if (data === undefined) throw new AccessApiError("成功响应无法读取。写入可能已完成，请按原ID对账，不要重复提交。",0,"RESPONSE_UNKNOWN");
   return data as T;
 }
