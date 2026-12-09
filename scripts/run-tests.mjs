@@ -17,6 +17,9 @@ const tests = (await Promise.all(["server", "src", "scripts"].map((directory) =>
 if (!tests.length) throw new Error("No tests found");
 // Bound process fan-out: several integration tests launch an HTTP server plus
 // stdio MCP/tsx children, whose startup budgets must not be consumed by CPU contention.
-const result = spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=4", ...tests], { cwd: root, stdio: "inherit" });
+const concurrency = Number(process.env.ZANE_TEST_CONCURRENCY ?? 4);
+if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw new Error("ZANE_TEST_CONCURRENCY must be an integer from 1 to 4");
+console.log(`Running ${tests.length} test files with concurrency ${concurrency}...`);
+const result = spawnSync(process.execPath, ["--import", "tsx", "--test", `--test-concurrency=${concurrency}`, ...tests], { cwd: root, stdio: "inherit" });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

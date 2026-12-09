@@ -164,26 +164,36 @@ test("验收：排队的逐项步骤在取得许可前不写开始记录，取�
   assert.equal((await h.service.wait(h.settings.projectDirectory, holder.runId)).status, "completed");
 });
 
-test("验收：逐项瞬时重试释放 GPU 许可，另一运行可先执行其 GPU 步骤", async t => {
+test("验收：逐项瞬时重试释放 GPU 许可，另一运行可先执行其 GPU 步骤", { timeout: 45_000 }, async t => {
   const calls: string[] = [];
-  const gateB = deferred<void>();
+  const firstEntered = deferred<void>(), failFirstAttempt = deferred<void>();
+  const generateEntered = deferred<void>(), gateB = deferred<void>();
   const h = await harness(t, { getConcurrencyLimits: () => ({ maxActiveGpuSteps: 1, maxActiveGeneralSteps: 1 }), executor: { kind: "fake", async execute({ step, inputValues, signal }) {
     if (step.id === "loop") {
       const item = inputValues["iteration.item"] as number;
-      if (item === 1 && !calls.includes("loop-1")) { calls.push("loop-1"); throw new LlmOutputParseError("stream truncated", true); }
+      if (item === 1 && !calls.includes("loop-1")) {
+        calls.push("loop-1"); firstEntered.resolve();
+        await waitForAbortable(failFirstAttempt.promise, signal);
+        throw new LlmOutputParseError("stream truncated", true);
+      }
       calls.push("loop-2"); return { value: item };
     }
-    calls.push("generate");
+    calls.push("generate"); generateEntered.resolve();
     await waitForAbortable(gateB.promise, signal);
     return { value: 1 };
   } } });
   await h.service.start();
-  const definition = workflow([{ id: "loop", name: "逐项", kind: "fake", execution: { mode: "for_each", sourceRef: "input.items", itemRetries: 1, itemRetryDelaySeconds: 1, onError: "stop" }, outputs: [{ key: "value", type: "json" }] }]);
+  const definition = workflow([{ id: "loop", name: "逐项", kind: "fake", comfyui: { workflowFile: "comfy.json" }, execution: { mode: "for_each", sourceRef: "input.items", itemRetries: 1, itemRetryDelaySeconds: 0, onError: "stop" }, outputs: [{ key: "value", type: "json" }] }]);
   definition.inputs = [{ key: "items", type: "json", required: true }];
   const loopId = (await h.service.submit(submission(id("retry-loop"), definition, { items: [1] }))).runId;
-  await until(() => calls.includes("loop-1"));
+  await firstEntered.promise;
   const generating = await h.service.submit(submission(id("retry-generate"), gpuDefinition()));
-  await until(() => calls.includes("generate"));
+  // Both operations must contend for the same GPU permit before the retry.
+  // The second run is already queued when the first yields, even with zero backoff.
+  await until(() => h.service.metrics().gpuQueuedSteps === 1, 15_000);
+  assert.deepEqual(calls, ["loop-1"]);
+  failFirstAttempt.resolve();
+  await generateEntered.promise;
   assert.deepEqual(calls, ["loop-1", "generate"]);
   gateB.resolve();
   assert.equal((await h.service.wait(h.settings.projectDirectory, generating.runId)).status, "completed");
