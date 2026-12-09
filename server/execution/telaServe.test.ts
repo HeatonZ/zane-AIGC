@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { HttpError } from "../errors.js";
-import { TelaServeManager, TelaServeUnavailableError, fetchTelaJson, type TelaServeProcess, type TelaServeRequest } from "./telaServe.js";
+import { TelaServeManager, TelaServeUnavailableError, fetchTelaBinary, fetchTelaJson, serveStartupArgs, type TelaServeProcess, type TelaServeRequest } from "./telaServe.js";
 
 type FakeServeOptions = { freeStatus?: number; renderDelayMs?: number; healthStatus?: number };
 type FakeLaunch = { calls: number; configs: { executable: string; modelsPath: string; device: number; startTimeoutMs: number; startupOptions: string[] }[] };
@@ -399,4 +402,278 @@ test("Tela JSON 客户端把无效 JSON 映射为 TELA_SERVE_INVALID_RESPONSE", 
     res.end("not-json");
   });
   await assert.rejects(fetchTelaJson(`${server.url}/render`, { method: "POST", body: {}, timeoutMs: 5000 }), { code: "TELA_SERVE_INVALID_RESPONSE" });
+});
+
+const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+const mp4 = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1]);
+const mediaRequest = (overrides: Partial<TelaServeRequest> = {}) => request({
+  startupOptions: ["checkpoint=fixture", "lora=fixture-adapter"], options: ["checkpoint=fixture", "lora=fixture-adapter", "steps=4"],
+  ...overrides,
+});
+
+async function mediaFixture(t: TestContext, handler: (req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>) => void) {
+  const calls: { method?: string; url?: string; body: Record<string, unknown> }[] = [];
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tela-media-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await jsonServer(t, (req, res) => {
+    void readBody(req).then(raw => {
+      const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+      calls.push({ method: req.method, url: req.url, body });
+      if (req.url === "/health") { res.end('{"ok":true,"ready":true}'); return; }
+      handler(req, res, body);
+    });
+  });
+  const child: TelaServeProcess = {
+    pid: 12345, port: server.port, closed: new Promise(() => {}), stop: async () => {},
+    logs: () => ({ stdout: "", stderr: "" }),
+  };
+  const manager = new TelaServeManager({ launch: async () => child, log: () => {} });
+  t.after(() => manager.stop());
+  return { calls, dir, out: path.join(dir, "out"), manager, child };
+}
+
+test("startup flags are loopback-only; profile changes wait for the preceding render before relaunch", async () => {
+  let notify!: () => void, resume!: () => void;
+  const entered = new Promise<void>(resolve => { notify = resolve; });
+  const release = new Promise<void>(resolve => { resume = resolve; });
+  const launches: string[][] = [];
+  const events: string[] = [];
+  let renders = 0;
+  const manager = new TelaServeManager({
+    log: () => {},
+    launch: async config => {
+      const index = launches.push([...config.startupOptions]);
+      events.push("launch" + index);
+      return { pid: 1000 + index, port: 3000 + index, closed: new Promise(() => {}),
+        stop: async () => { events.push("stop" + index); }, logs: () => ({ stdout: "", stderr: "" }) };
+    },
+    fetchJson: async url => {
+      if (url.endsWith("/render") && ++renders === 1) { notify(); await release; events.push("finished"); }
+      return { status: 200, body: { ok: true } };
+    },
+  });
+  try {
+    const first = manager.render(mediaRequest({ promptNeg: "first" }));
+    await entered;
+    const second = manager.render(mediaRequest({ promptNeg: "second", startupOptions: ["checkpoint=fixture", "lora=other"] }));
+    await Promise.resolve();
+    assert.equal(launches.length, 1);
+    resume();
+    await Promise.all([first, second]);
+    assert.deepEqual(events, ["launch1", "finished", "stop1", "launch2"]);
+    assert.deepEqual(launches[1], ["checkpoint=fixture", "lora=other"]);
+    const argv = serveStartupArgs({ modelsPath: "models", device: 0, port: 3000, startupOptions: ["lora=fixture=2"] });
+    assert.ok(argv.includes("--allow-local-paths") && argv.includes("--allow-legacy-render"));
+    assert.equal(argv[argv.indexOf("--listen") + 1], "127.0.0.1:3000");
+    assert.deepEqual(argv.slice(-2), ["--lora", "fixture=2"]);
+  } finally { resume(); await manager.stop(); }
+});
+
+test("v1 video submits once, honors accepted ID regardless of capabilities metadata, then polls/downloads/deletes", async t => {
+  let polls = 0;
+  const fixture = await mediaFixture(t, (req, res) => {
+    if (req.url === "/v1/videos") { res.writeHead(202).end('{"id":"job-1","supported_apis":false}'); return; }
+    if (req.method === "DELETE") { res.writeHead(204).end(); return; }
+    if (req.url?.endsWith("/content")) { res.end(mp4); return; }
+    res.end(JSON.stringify({ status: ++polls === 1 ? "queued" : "completed" }));
+  });
+  await fixture.manager.render(mediaRequest({ out: fixture.out, refs: ["ref.png"], firstFrame: "first.png",
+    lastFrame: "last.png", size: "640x360", frames: 24, cfg: 2, audio: "none", seed: 1 }));
+  assert.deepEqual(await readFile(fixture.out), mp4);
+  assert.deepEqual(fixture.calls[1].body, { prompt: "prompt", refs: ["ref.png"], first_frame: "first.png",
+    last_frame: "last.png", size: "640x360", frames: 24, cfg: 2, audio: "none", seed: 1, options: ["steps=4"] });
+  assert.deepEqual(fixture.calls.slice(1).map(c => [c.method,c.url]), [
+    ["POST","/v1/videos"],["GET","/v1/videos/job-1"],["GET","/v1/videos/job-1"],
+    ["GET","/v1/videos/job-1/content"],["DELETE","/v1/videos/job-1"],
+  ]);
+});
+
+test("image generation and edits require bounded canonical PNG data; output is atomically replaced", async t => {
+  let encoded = png.toString("base64");
+  const fixture = await mediaFixture(t, (_req, res) => res.end(JSON.stringify({ data: [{ b64_json: encoded }], output_format: "png" })));
+  for (const refs of [[], ["ref.png"]]) {
+    await fixture.manager.render(mediaRequest({ out: fixture.out, role: "image", refs, size: "64x64", seed: 0 }));
+    assert.deepEqual(await readFile(fixture.out), png);
+    const post = fixture.calls.at(-1)!;
+    assert.equal(post.url, refs.length ? "/v1/images/edits" : "/v1/images/generations");
+    assert.deepEqual(post.body, { prompt: "prompt", response_format: "b64_json", output_format: "png",
+      ...(refs.length ? { image: refs } : {}), size: "64x64", seed: 0, options: ["steps=4"] });
+  }
+  for (const bad of ["???=", Buffer.from("no image here").toString("base64")]) {
+    encoded = bad;
+    await assert.rejects(fixture.manager.render(mediaRequest({ out: fixture.out, role: "image" })), { code: "TELA_SERVE_INVALID_RESPONSE" });
+    assert.deepEqual(await readFile(fixture.out), png);
+  }
+  encoded = png.toString("base64");
+  const limited = new TelaServeManager({ launch: async () => fixture.child, log: () => {}, maxImageBytes: 5 });
+  await assert.rejects(limited.render(mediaRequest({ out: fixture.out, role: "image" })), { code: "TELA_SERVE_TOO_LARGE" });
+  await limited.stop();
+  assert.deepEqual(await readdir(fixture.dir), ["out"]);
+  assert.ok(fixture.calls.every(c => c.url !== "/render"));
+});
+
+test("unknown v1 mappings choose /render before submission without losing inputs", async t => {
+  const fixture = await mediaFixture(t, (_req, res) => res.end('{"ok":true}'));
+  for (const config of [
+    { promptNeg: "negative" }, { vramBudget: "4gb" }, { role: "image" as const, cfg: 2 },
+    { options: ["checkpoint=fixture", "quant=attn=fp4"] }, { options: ["lora=not-loaded"] },
+  ]) {
+    const input = mediaRequest({ ...config, out: fixture.out });
+    await fixture.manager.render(input);
+    const post = fixture.calls.at(-1)!;
+    assert.equal(post.url, "/render");
+    assert.deepEqual(post.body.options, input.options);
+    assert.equal(post.body.vram_budget, input.vramBudget);
+    assert.equal(post.body.cfg, input.cfg);
+    assert.equal(post.body.prompt_neg, input.promptNeg);
+  }
+  assert.ok(fixture.calls.every(c => c.url === "/health" || c.url === "/render"));
+});
+
+test("fallback only on a definitely missing submit route; never on uncertain submission or job failures", async t => {
+  for (const [status, body, legacy] of [
+    [404, "<html><body>Cannot POST /v1/videos</body></html>", true],
+    [405, JSON.stringify({ detail: "Method Not Allowed" }), true],
+    [404, JSON.stringify({ error: "model not found" }), false],
+    [404, JSON.stringify({ id: "maybe", error: "not found" }), false],
+    [202, JSON.stringify({ supported_apis: false }), false],
+    [500, JSON.stringify({ capabilities: [] }), false],
+  ] as const) {
+    const fixture = await mediaFixture(t, (req, res) => {
+      if (req.url === "/render") res.end('{"ok":true}');
+      else res.writeHead(status).end(body);
+    });
+    const render = fixture.manager.render(mediaRequest({ out: fixture.out }));
+    if (legacy) await render; else await assert.rejects(render);
+    assert.equal(fixture.calls.filter(c => c.url === "/v1/videos").length, 1);
+    assert.equal(fixture.calls.filter(c => c.url === "/render").length, legacy ? 1 : 0);
+  }
+  for (const failure of ["poll", "content", "failed"] as const) {
+    const fixture = await mediaFixture(t, (req, res) => {
+      if (req.method === "POST") res.writeHead(202).end('{"id":"job-2"}');
+      else if (req.method === "DELETE") res.writeHead(204).end();
+      else if (req.url?.endsWith("/content")) res.end("this is not MP4");
+      else res.writeHead(failure === "poll" ? 500 : 200).end(JSON.stringify({ status: failure === "failed" ? "failed" : "completed" }));
+    });
+    await writeFile(fixture.out, "existing");
+    await assert.rejects(fixture.manager.render(mediaRequest({ out: fixture.out })));
+    assert.equal(fixture.calls.filter(c => c.method === "DELETE").length, 1);
+    assert.equal(fixture.calls.filter(c => c.url === "/render").length, 0);
+    if (failure === "poll") assert.ok(!fixture.calls.some(c => c.url?.endsWith("/content")));
+    assert.equal(await readFile(fixture.out, "utf8"), "existing");
+  }
+});
+
+test("legacy fallback receives only the remaining request budget; declared and chunked responses are capped", async t => {
+  let initial = 0, legacy = 0;
+  const fixture = await mediaFixture(t, (_req, res) => res.end());
+  const manager = new TelaServeManager({
+    launch: async () => fixture.child, log: () => {},
+    fetchJson: async (url, init) => {
+      if (url.endsWith("/v1/videos")) { initial = init.timeoutMs; await new Promise(r => setTimeout(r, 45)); return { status: 404, body: {} }; }
+      if (url.endsWith("/render")) legacy = init.timeoutMs;
+      return { status: 200, body: { ok: true } };
+    },
+  });
+  try {
+    await manager.render(mediaRequest({ out: fixture.out, timeoutMs: 2000 }));
+    assert.ok(initial <= 2000 && legacy > 0 && legacy <= initial - 25);
+  } finally { await manager.stop(); }
+  for (const declared of [true, false]) {
+    const server = await jsonServer(t, (_req, res) => {
+      if (declared) res.setHeader("Content-Length", "16");
+      res.write("12345678"); res.end("12345678");
+    });
+    await assert.rejects(fetchTelaBinary(server.url, { timeoutMs: 2000, maxBytes: 5 }), { code: "TELA_SERVE_TOO_LARGE" });
+    await assert.rejects(fetchTelaJson(server.url, { method: "GET", timeoutMs: 2000, maxBytes: 5 }), { code: "TELA_SERVE_TOO_LARGE" });
+  }
+});
+
+test("health requires ready=true when present, accepts old missing-ready response and keeps the cold-start allowance", async () => {
+  const readiness: Array<Record<string, unknown>> = [{ ok: true, ready: "loading" }, { ok: true, ready: false }, { ok: true }];
+  let polls = 0, launches = 0;
+  const manager = new TelaServeManager({
+    log: () => {},
+    launch: async config => {
+      launches++;
+      assert.equal(config.startTimeoutMs, 240_000);
+      return { pid: 12345, port: 23456, closed: new Promise(() => {}), stop: async () => {}, logs: () => ({ stdout: "", stderr: "" }) };
+    },
+    fetchJson: async url => {
+      if (url.endsWith("/health")) return { status: 200, body: readiness[polls++] };
+      assert.equal(polls, 3);
+      return { status: 200, body: { ok: true } };
+    },
+  });
+  try { await manager.render(mediaRequest({ promptNeg: "preserve me", timeoutMs: 300_000 })); }
+  finally { await manager.stop(); }
+  assert.equal(launches, 1);
+});
+
+test("after acceptance cancellation and timeout both clean up once, without an aborted signal or a second submit", async () => {
+  for (const cancelled of [true, false]) {
+    const controller = new AbortController();
+    const calls: string[] = [];
+    let stopped = 0;
+    const manager = new TelaServeManager({
+      log: () => {},
+      launch: async () => ({ pid: 12345, port: 23456, closed: new Promise(() => {}),
+        stop: async () => { stopped++; }, logs: () => ({ stdout: "", stderr: "" }) }),
+      fetchJson: async (url, init) => {
+        const pathname = new URL(url).pathname;
+        calls.push(init.method + " " + pathname);
+        if (pathname === "/health") return { status: 200, body: { ok: true } };
+        if (pathname === "/v1/videos") return { status: 202, body: { id: "job-3" } };
+        if (init.method === "DELETE") {
+          assert.equal(init.signal?.aborted ?? false, false);
+          assert.ok(init.timeoutMs <= 5000);
+          return { status: 500, body: {} };
+        }
+        if (cancelled) controller.abort();
+        throw new HttpError(504, "timeout", "TELA_PROCESS_TIMEOUT");
+      },
+    });
+    try {
+      await assert.rejects(manager.render(mediaRequest({ signal: controller.signal })),
+        cancelled ? { name: "AbortError" } : { code: "TELA_PROCESS_TIMEOUT" });
+      assert.deepEqual(calls, ["GET /health", "POST /v1/videos", "GET /v1/videos/job-3", "DELETE /v1/videos/job-3"]);
+      assert.equal(stopped, 1);
+    } finally { await manager.stop(); }
+  }
+});
+
+test("queued deadlines reject before the active render ends and do not interrupt the active or next caller", async () => {
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(r => { entered = r; });
+  const held = new Promise<void>(r => { release = r; });
+  const submitted: unknown[] = [];
+  let stopped = 0;
+  const manager = new TelaServeManager({
+    log: () => {}, launch: async () => ({ pid: 12345, port: 23456, closed: new Promise(() => {}),
+      stop: async () => { stopped++; }, logs: () => ({ stdout: "", stderr: "" }) }),
+    fetchJson: async (url, init) => {
+      if (url.endsWith("/render")) {
+        const { prompt } = init.body as { prompt: string };
+        submitted.push(prompt);
+        if (prompt === "first") { entered(); await held; }
+      }
+      return { status: 200, body: { ok: true } };
+    },
+  });
+  // Prevent a failed implementation from hanging the test indefinitely.
+  let guardReleased = false;
+  const guard = setTimeout(() => { guardReleased = true; release(); }, 2000);
+  const first = manager.render(mediaRequest({ prompt: "first", promptNeg: "legacy", timeoutMs: 5000 }));
+  try {
+    await started;
+    const short = manager.render(mediaRequest({ prompt: "expired", promptNeg: "legacy", timeoutMs: 30 }));
+    const next = manager.render(mediaRequest({ prompt: "next", promptNeg: "legacy", timeoutMs: 5000 }));
+    await assert.rejects(short, { code: "TELA_PROCESS_TIMEOUT" });
+    assert.equal(guardReleased, false);
+    assert.deepEqual(submitted, ["first"]);
+    assert.equal(stopped, 0);
+    release();
+    await Promise.all([first, next]);
+    assert.deepEqual(submitted, ["first", "next"]);
+  } finally { clearTimeout(guard); release(); await first; await manager.stop(); }
 });
