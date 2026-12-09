@@ -87,9 +87,24 @@ export function retainWorkspaceReferences(previous: WorkspaceSnapshot, incoming:
     if (JSON.stringify(before) === JSON.stringify(after)) return before;
     if (Array.isArray(after)) {
       const old = Array.isArray(before) ? before : [];
+      // Small lists cost less to scan; index a large array only when a keyed child needs it.
+      const scan = Math.min(old.length, after.length) < 32;
+      let firstById: Map<unknown, unknown> | undefined;
+      const findId = (id: unknown) => {
+        if (scan) return old.find(value => value?.id === id);
+        if (!firstById) {
+          firstById = new Map();
+          for (const value of old) {
+            const key = value?.id;
+            if (!firstById.has(key)) firstById.set(key, value);
+          }
+        }
+        // Keep find's strict equality: NaN never matched, even another NaN.
+        return Number.isNaN(id) ? undefined : firstById.get(id);
+      };
       return after.map((item, index) => {
         const id = item && typeof item === "object" ? item.id : undefined;
-        const match = id === undefined ? old[index] : old.find(value => value?.id === id);
+        const match = id === undefined ? old[index] : findId(id);
         return share(match, item);
       });
     }
