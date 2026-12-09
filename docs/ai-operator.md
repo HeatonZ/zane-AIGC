@@ -2,7 +2,7 @@
 
 契约版本：1.7.31。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 93530 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 94181 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -40,7 +40,7 @@
 | 10.2.1 | ↳ 日志内容的可读性（1.7.9） | 2968 | zane://guide/10.2.1 |
 | 10.3 | 查看运行里的本机媒体（管理员，1.5.38） | 2061 | zane://guide/10.3 |
 | 10.4 | 运行事件通知 Webhook（管理员，1.7.25） | 1961 | zane://guide/10.4 |
-| 10.5 | 资源池与提供商瓶颈观测（管理员，1.7.22） | 1750 | zane://guide/10.5 |
+| 10.5 | 资源池与提供商瓶颈观测（管理员，1.7.22） | 2401 | zane://guide/10.5 |
 | 11 | 接管验收清单 | 1954 | zane://guide/11 |
 | 13 | 场景包（1.7.0） | 6266 | zane://guide/13 |
 | 12 | 积分与卡密（1.6.0） | 6546 | zane://guide/12 |
@@ -393,7 +393,8 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 2. 指标定义（本地观察）：排队耗时（queue）定义为 run.queued/recovered_queued 到 run.started；执行耗时（execution）定义为 run.started 到终态（completed/failed/cancelled/stale）。当事件缺失时回退到运行快照的 startedAt/finishedAt 并标记 snapshot 来源。所有耗时均为本地观测耗时，不代表上游模型/ComfyUI服务的实际延迟。
 3. 样本门槛与分位值：少于 2 个样本时显式返回 insufficient_data: true，绝不伪造百分位（p50/p95/max 为 null）；样本充足时按最近秩法计算 p50/p95/max。
 4. 归属与排除：提供商基于步骤 recorded settings 识别为 direct:<providerId>、mcp:<providerId> 或 comfyui；无法归属时计入 unattributed 并统计 missingProviderAttribution；时间戳缺失或无效时计入 missingQueueTimestamp/missingExecutionTimestamp/invalidTimestamp。通知投递失败统计进程内失败消息与事件数。
-5. 只读约束：本接口完全只读，不写数据库、不新增常驻采集守护进程、不访问提示词/输入/输出明细、不向外部提供商发送请求。
+5. 可选 view=steps：省略 view 或使用 view=runs 时仍按整次运行归属。stepTimings.groups 的每个样本是一次真实步骤调度或逐项重试；gpu/general 是实际步骤池，旧 pool 过滤 comfyui 在此映射为 gpu。queue 只量进入队列至取得许可，execution 只量调用执行器至返回或抛出，排队后被取消的实测等待另见 abandonedWait，不产生执行样本。跳过/复用项和循环父容器不多算；旧数据没有实测端点时只报缺失，不拿运行或步骤快照时长补值。事件/尝试达到扫描边界见 stepTimings.coverage，缺失和不足两样本时不会填零。
+6. 只读约束：本接口完全只读，不写数据库、不新增常驻采集守护进程、不访问提示词/输入/输出明细、不向外部提供商发送请求。
 
 ## 11. 接管验收清单
 

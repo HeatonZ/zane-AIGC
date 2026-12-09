@@ -1,4 +1,5 @@
 import * as z from "zod/v4";
+import { stepTimingReportSchema } from "./bottleneckStepContracts.js";
 
 /**
  * Admin-only read-only projection over already-recorded runs, their lifecycle events,
@@ -27,12 +28,13 @@ export const BOTTLENECK_CONTRACT = {
 const providerLabel = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9_.:@/-]*$/);
 
 export const bottleneckReportQuery = z.object({
+  view: z.enum(["runs", "steps"]).optional().describe("省略或 runs 保持原运行级 v1。steps 额外返回按真实步骤调度的尝试等待/执行分位值；同一 pool 过滤在步骤视图映射 comfyui=GPU；旧数据不推算"),
   windowHours: z.coerce.number().int().min(1).max(BOTTLENECK_CONTRACT.maximumWindowHours).default(BOTTLENECK_CONTRACT.defaultWindowHours)
     .describe("时间窗小时数，默认24，最大168（7天）；越界必须返回明确的 INVALID_BOTTLENECK_QUERY，不能静默收紧"),
   pool: z.enum(["comfyui", "general"]).optional().describe("可选资源池过滤；与现有流程运行分池判据一致"),
   provider: providerLabel.optional().describe("可选 provider 标签过滤；unattributed 表示记录中没有可归属的 provider"),
   limit: z.coerce.number().int().min(1).max(BOTTLENECK_CONTRACT.maximumGroups).default(20)
-    .describe("最多返回的 pool/provider 分组数，默认20，最大50；省略的分组通过 omission 明确声明"),
+    .describe("每个视图最多返回的 pool/provider 分组数，默认20，最大50；两者共用同一响应字节上限，省略分组通过 omission 明确声明"),
 }).strict();
 export type BottleneckReportQuery = z.infer<typeof bottleneckReportQuery>;
 
@@ -141,6 +143,7 @@ export const bottleneckReportSchema = z.object({
     localObservation: z.literal(BOTTLENECK_CONTRACT.metricDefinitions.localObservation),
   }).strict(),
   groups: z.array(bottleneckGroupSchema),
+  stepTimings: stepTimingReportSchema.optional().describe("仅 view=steps。按每次调度实际执行的步骤或逐项尝试和 gpu/general 资源池归属；不是上游延迟。"),
   omission: z.object({
     omitted: z.boolean(),
     omittedGroups: z.int().nonnegative(),

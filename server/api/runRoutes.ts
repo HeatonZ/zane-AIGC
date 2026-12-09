@@ -4,6 +4,7 @@ import type { Request, Response } from "express";
 import { isRunId } from "../artifacts/runArtifacts.js";
 import { isActiveRunStatus } from "../domain/types.js";
 import type { RunRecord, RunStatus, RunSubmitter, SavedSettings } from "../domain/types.js";
+import { diffRunWire } from "../domain/runStreamDelta.js";
 import { runSubmitter } from "../services/accessService.js";
 import { runReceipt } from "../services/runDetailService.js";
 import type { RunQualityService } from "../services/runQualityService.js";
@@ -122,6 +123,8 @@ export function createRunRouter(service: RunService, loadSettings: () => Promise
     if (!initial) throw new HttpError(404, "没有找到这条运行记录");
     const after = Number(request.get("Last-Event-ID") ?? request.query.after ?? 0);
     if (!Number.isSafeInteger(after) || after < 0) throw new HttpError(400, "事件序号无效");
+    const compact = request.query.format === "delta-v1";
+    let baseline: { sequence: number; run: RunResponse } | undefined;
     response.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
     response.flushHeaders();
     let stopped = false;
@@ -189,15 +192,26 @@ export function createRunRouter(service: RunService, loadSettings: () => Promise
       lastSent = sequence;
       return enqueue(`id: ${sequence}\ndata: ${JSON.stringify(data)}\n\n`);
     };
+    const publish = (sequence: number, event: { runId: string; type: string }, run: RunRecord) => {
+      const current = decorateRun(run, resolveSubmitter);
+      if (!compact) return write(sequence, { event, run: current });
+      const body = !baseline || !isActiveRunStatus(current.status)
+        ? { format: "delta-v1", event, run: current }
+        : { format: "delta-v1", event, base: baseline.sequence, changes: diffRunWire(baseline.run, current) };
+      if (!write(sequence, body)) return false;
+      baseline = { sequence, run: current }; return true;
+    };
     // All store reads here are synchronous; subscribe + replay cannot lose an intervening event.
     unsubscribe = service.subscribe(projectDirectory, id, (run, event) => {
       if (event.sequence <= lastSent) return;
-      write(event.sequence, { event, run: decorateRun(run, resolveSubmitter) });
+      publish(event.sequence, event, run);
       if (!isActiveRunStatus(run.status)) finish();
     });
     unsubscribeShutdown = service.onShutdown(close);
     request.once("close", close); response.once("close", close);
-    if (after > 0) {
+    // The durable history contains events, NOT the state that each event once represented.
+    // Opt-in reconnects always start from an authoritative current snapshot, even for future cursors.
+    if (!compact && after > 0) {
       let cursor = after;
       for (;;) {
         const events = service.store.events(projectDirectory, id, cursor);
@@ -207,7 +221,7 @@ export function createRunRouter(service: RunService, loadSettings: () => Promise
       }
     }
     const run = service.store.getRun(projectDirectory, id) ?? initial;
-    write(service.store.latestSequence(projectDirectory, id), { event: { type: "run.snapshot", runId: id }, run: decorateRun(run, resolveSubmitter) });
+    publish(service.store.latestSequence(projectDirectory, id), { type: "run.snapshot", runId: id }, run);
     if (!isActiveRunStatus(run.status)) finish();
     else if (!stopped) { heartbeat = setInterval(() => { try { response.locals.authorizeAdmin?.(); } catch { close(); return; } if (!blocked && !enqueue(": heartbeat\n\n")) close(); }, 15000); heartbeat.unref(); }
   });

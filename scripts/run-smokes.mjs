@@ -21,6 +21,7 @@ const SMOKES = [
   { name: "dual-video", file: "scripts/smoke-video-dual-sampling.mjs", npm: "test:dual-video:smoke", tsx: true },
   { name: "access", file: "scripts/smoke-access.mjs", npm: "test:access:smoke" },
   { name: "mcp-restart", file: "scripts/smoke-mcp-restart.mjs", npm: "test:mcp:restart:smoke" },
+  { name: "subscriptions", file: "scripts/smoke-run-subscriptions.mjs", npm: "test:subscriptions:smoke" },
   { name: "asset-execution", file: "scripts/smoke-asset-execution.mjs", npm: "test:asset:execution:smoke" },
   { name: "long-text-video", file: "scripts/smoke-long-text-video.mjs", npm: "test:long-video:smoke" },
   { name: "director-console", file: "scripts/smoke-long-text-director-console.mjs", npm: "test:director-console:smoke", tsx: true },

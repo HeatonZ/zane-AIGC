@@ -41,7 +41,9 @@ function page<T>(items: T[], query: { limit: number; cursor?: string }, binding:
 export function assetProjects(assets: AssetRecord[]): AssetProjectUsage[] {
   const counts = new Map<string, number>();
   for (const asset of assets) { const project = asset.project?.trim(); if (project) counts.set(project, (counts.get(project) ?? 0) + 1); }
-  return [...counts].map(([project, count]) => ({ project, count })).sort((a, b) => b.count - a.count || a.project.localeCompare(b.project));
+  // This API order must not change with the server's default ICU locale.
+  return [...counts].map(([project, count]) => ({ project, count }))
+    .sort((a, b) => b.count - a.count || (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
 }
 export function assetCatalog(assets: AssetRecord[], raw: unknown, project: string, actorId: string): AssetPage {
   const { limit, cursor, ...filters } = parseAssetInput(assetQuerySchema, raw);

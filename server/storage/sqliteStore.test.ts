@@ -135,6 +135,7 @@ test("订阅在事务内读取权威运行：调用方状态/快照被忽略，o
 });
 
 test("包订阅读取两个集合的权威状态并校验 owner，同状态不重发", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
   let store: SqliteStore | undefined;
   const root = await temporaryDirectory(t, () => store?.close());
   const project = path.join(root, "project");
@@ -147,6 +148,7 @@ test("包订阅读取两个集合的权威状态并校验 owner，同状态不�
   store.createRunSubscription(request);
   assert.deepEqual(store.listRunOutbox(request.id).map(item => [item.eventStatus, item.transitionIdentity]), [["waiting", "journal:2"]]);
   store.putDocument(project, "packageRuns", { id: "pkg-race", revision: 2, status: "waiting_confirm", ownerUserId: "owner-a" }, 2);
+  t.mock.timers.tick(1); // This case asserts chronological order between distinct instants.
   store.putDocument(project, "packageRuns", { id: "pkg-race", revision: 3, status: "completed", ownerUserId: "owner-a" }, 3);
   assert.deepEqual(store.listRunOutbox(request.id).map(item => [item.eventStatus, item.transitionIdentity]), [["waiting", "journal:2"], ["completed", "journal:3"]]);
   assert.ok(!JSON.stringify(store.listRunOutbox(request.id)).includes("pkg-secret"));
@@ -157,6 +159,31 @@ test("包订阅读取两个集合的权威状态并校验 owner，同状态不�
   assert.equal(store.listRunOutbox("sub-code")[0].transitionIdentity, "journal:4");
   store.putDocument(project, "codeScenePackageRuns", { id: "pkg-race", revision: 0, status: "running", ownerUserId: "owner-a" }, 0);
   assert.throws(() => store!.createRunSubscription({ ...request, id: "sub-ambiguous" }), /SUBSCRIPTION_RUN_AMBIGUOUS/);
+});
+
+test("同毫秒包运行唤醒不重复、不丢失；因果顺序来自权威 journal", t => {
+  const now = Date.UTC(2026, 0, 1);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const store = new SqliteStore(":memory:");
+  t.after(() => store.close());
+  const project = "same-ms-project", runId = "same-ms-run", ownerUserId = "owner-a";
+  const save = (revision: number, status: string) =>
+    store.putDocument(project, "packageRuns", { id: runId, revision, status, ownerUserId }, revision);
+  save(0, "running");
+  save(1, "waiting_confirm");
+  store.createRunSubscription({ id: "sub-pkg", ownerUserId, projectDirectory: project, runKind: "package_run", runId, statuses: ["waiting", "completed"] });
+  save(2, "waiting_confirm");
+  save(3, "completed");
+
+  const outbox = store.listRunOutbox("sub-pkg");
+  assert.equal(outbox.length, 2);
+  assert.equal(new Set(outbox.map(item => item.outboxId)).size, 2);
+  assert.deepEqual(new Set(outbox.map(item => item.createdAt)), new Set([new Date(now).toISOString()]));
+  // Two durable identities are required; relative arrival at the same instant is not promised.
+  assert.deepEqual(new Map(outbox.map(item => [item.transitionIdentity, item.eventStatus])),
+    new Map([["journal:2", "waiting"], ["journal:3", "completed"]]));
+  assert.deepEqual(store.listRunTransitions(project).filter(row => row.sourceId === runId).map(row => [row.journalId, row.status]),
+    [[1, "running"], [2, "waiting"], [3, "completed"]]);
 });
 
 test("两连接租约：未过期不重领，过期换令牌，旧令牌完成被拒，终态不可变", async t => {

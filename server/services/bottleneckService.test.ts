@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness, id } from "../testing/testSupport.js";
 import { BottleneckService } from "./bottleneckService.js";
+import { SqliteStore } from "../storage/sqliteStore.js";
 import { atOffset, comfyStep, directStep, lifecycle, logSnapshot, makeRun, mcpStep, seedRun, telaStep } from "../testing/bottleneckFixtures.js";
 import { BOTTLENECK_CONTRACT, bottleneckReportQuery, bottleneckReportSchema } from "../domain/bottleneckContracts.js";
 
@@ -100,4 +101,26 @@ test("未归属provider、无效时间、stale/uncertain/retry/notification失�
   assert.equal(unattributed.counts.stale, 1);
   assert.equal(report.coverage.excluded.missingProviderAttribution, 1);
   assert.deepEqual(report.notificationDelivery, { failedMessages: 2, failedEvents: 4, unattributedMessages: 1, processBufferDropped: 4 });
+});
+
+test("只有扫描到上限且还有下一页才标记截断（999/1000/1001）", async t => {
+  const store = new SqliteStore(":memory:");
+  t.after(() => store.close());
+  const project = "scan-cap-fixture";
+  const service = new BottleneckService({ store, loadProject: async () => project, now: () => new Date(atOffset(0)), metrics: () => ({}) });
+  const query = bottleneckReportQuery.parse({ windowHours: 24 });
+  const observations = [];
+  let inserted = 0;
+  for (const total of [999, 1000, 1001]) {
+    while (inserted < total) {
+      store.importRun(project, makeRun(id("scan-cap-" + ++inserted), { createdAt: atOffset(-1) }));
+    }
+    const { coverage, totals } = await service.report(query);
+    observations.push([total, coverage.runsScanned, totals.runsObserved, coverage.scanCapReached]);
+  }
+  assert.deepEqual(observations, [
+    [999, 999, 999, false],
+    [1000, 1000, 1000, false],
+    [1001, 1000, 1000, true],
+  ]);
 });

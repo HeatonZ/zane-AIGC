@@ -52,7 +52,7 @@ export class TaskDraftService {
       const draft = this.find(current, id);
       if (current.revision !== input.revision) throw new HttpError(409, "草稿版本冲突，请读取同一ID对账", "DRAFT_REVISION_CONFLICT", { currentRevision: current.revision });
       if ((draft.isFavorite === true) === input.isFavorite) return { result: undefined };
-      return { workspace: { ...current, drafts: this.records(current).map(item => item.id === id ? { ...item, isFavorite: input.isFavorite } : item).sort(compareDrafts) }, result: undefined };
+      return { workspace: { ...current, drafts: this.records(current).map(item => item.id === id ? { ...item, isFavorite: input.isFavorite } : item).sort(compareDrafts) }, result: undefined, changed: true };
     });
     const revision = Number(saved.workspace.revision);
     return { draft: this.view(this.find(saved.workspace, id), revision), revision, nextAction: "get_task_draft" as const };
