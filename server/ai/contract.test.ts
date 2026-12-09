@@ -18,18 +18,22 @@ import { aiHarness } from "../testing/aiSupport.js";
 import { harness } from "../testing/testSupport.js";
 import { publicRequestAllowed } from "../security/publicEntry.js";
 
+// 所有断言只读同一份管理员/用户契约；文件是否与实时导出一致由 docs:ai:check 检查。
+const adminContract = createAiOpenApi();
+const userContract = createAiOpenApi({ userOnly: true });
+
 const runtime: CapabilityRuntime = { async llm() { throw new Error("只读契约测试不调用大模型"); }, async comfyui() { throw new Error("只读契约测试不调用 ComfyUI"); }, async condition() { return { result: true }; } };
 
 test("Hermes 已从 AI 操作、OpenAPI 和活动手册中移除", () => {
   assert.equal(aiOperations.some((operation) => /hermes/i.test(operation.name + operation.path + operation.description)), false);
-  const api = createAiOpenApi() as Record<string, any>;
+  const api = adminContract as Record<string, any>;
   assert.equal(Object.keys(api.paths).some((path) => /hermes/i.test(path)), false);
   assert.equal(AI_OPERATOR_GUIDE.includes("Hermes"), false);
   assert.equal(AI_FOUNDATION_FEATURES.some((feature) => /hermes/i.test(feature.id + feature.description)), false);
 });
 
 test("AI机器契约：每个MCP工具对应OpenAPI，JSON递归引用全部可解析", () => {
-  const api = createAiOpenApi(); const names = new Set<string>();
+  const api = adminContract; const names = new Set<string>();
   for (const operation of aiOperations) {
     assert.ok(!names.has(operation.name)); names.add(operation.name);
     const spec = api.paths[operation.path][operation.method.toLowerCase()] as { operationId: string; responses: Record<string, unknown> };
@@ -58,7 +62,7 @@ test("AI机器契约：每个MCP工具对应OpenAPI，JSON递归引用全部可�
 });
 
 test("管理员运行响应契约声明提交人快照且普通用户响应不暴露归属", () => {
-  const api = createAiOpenApi(); const schemas = api.components.schemas as Record<string, any>;
+  const api = adminContract; const schemas = api.components.schemas as Record<string, any>;
   assert.deepEqual(schemas.RunSubmitter.required, ["userId", "username", "displayName"]);
   for (const field of ["ownerUserId", "submitter"]) assert.ok(field in schemas.RunSummary.properties);
   assert.equal(schemas.RunSummary.properties.submitter.$ref, "#/components/schemas/RunSubmitter");
@@ -73,12 +77,6 @@ test("管理员运行响应契约声明提交人快照且普通用户响应不�
   assert.equal(wait.$ref, "#/components/schemas/RunObservation");
   const ownRun = schemas.UserRun;
   assert.ok(!("ownerUserId" in ownRun.properties)); assert.ok(!("submitter" in ownRun.properties));
-});
-
-test("AI文档同源：操作手册及OpenAPI快照与运行时契约一致", async () => {
-  assert.equal((await readFile("docs/ai-operator.md", "utf8")).replace(/\r\n/g, "\n"), AI_OPERATOR_GUIDE);
-  assert.equal((await readFile("docs/ai-operator-changelog.md", "utf8")).replace(/\r\n/g, "\n"), AI_OPERATOR_CHANGELOG);
-  assert.deepEqual(JSON.parse(await readFile("docs/ai-openapi.json", "utf8")), createAiOpenApi());
 });
 
 test("能力散文只引用已注册能力：描述里出现的能力 ID 必须在目录中", async () => {
@@ -366,24 +364,19 @@ test("AI基础能力覆盖门禁：每个功能的工具存在，每个工具都
   }
   for (const operation of aiOperations) assert.ok(covered.has(operation.name), "新工具必须同步登记AI功能矩阵：" + operation.name);
   for (const name of ["create_scene", "get_scene_draft", "update_scene_draft", "validate_scene_draft", "publish_scene", "restore_scene_draft", "delete_scene", "list_option_presets", "save_option_preset", "delete_option_preset", "get_run_outputs", "get_step_result"]) assert.ok(operations.has(name));
-  const deletion = ((createAiOpenApi().components?.schemas as Record<string, any>).SceneDeletion);
+  const deletion = ((adminContract.components?.schemas as Record<string, any>).SceneDeletion);
   assert.deepEqual(deletion.required, ["sceneId", "deleted", "deletedVersionIds", "preservedRuns", "preservedAssets", "workspaceRevision", "nextAction"]);
   assert.equal(deletion.properties.deleted.const, true); assert.equal(deletion.properties.preservedRuns.const, true); assert.equal(deletion.properties.preservedAssets.const, true); assert.equal(deletion.properties.nextAction.const, "list_scenes");
 });
 
-test("AI基础能力文档由功能矩阵生成，不允许手册与实际工具漂移", async () => {
-  assert.equal((await readFile("docs/ai-foundation.md", "utf8")).replace(/\r\n/g, "\n"), AI_FOUNDATION_GUIDE);
-});
-
-
 test("发布OpenAPI同时声明首次201和重复回执200", () => {
-  const responses = (createAiOpenApi().paths["/api/v1/scenes/{sceneId}/publish"].post as { responses: Record<string, { content: unknown }> }).responses;
+  const responses = (adminContract.paths["/api/v1/scenes/{sceneId}/publish"].post as { responses: Record<string, { content: unknown }> }).responses;
   assert.ok(responses["201"]); assert.ok(responses["200"]); assert.deepEqual(responses["201"].content, responses["200"].content);
 });
 
 
 test("预设读写契约分离：读模型允许revision，写模型拒绝派生字段", () => {
-  const api = createAiOpenApi(); const preset = api.components.schemas.OptionPreset as { properties: Record<string, unknown> };
+  const api = adminContract; const preset = api.components.schemas.OptionPreset as { properties: Record<string, unknown> };
   assert.ok(!("revision" in preset.properties)); assert.ok(!("usedBySceneIds" in preset.properties));
   const save = aiOperations.find(operation => operation.name === "save_option_preset")!.schema;
   assert.equal(save.safeParse({ preset: { id: "p", name: "选项", options: ["a"], revision: "a".repeat(64) } }).success, false);
@@ -396,14 +389,14 @@ test("统一能力目录请求/响应契约包含revision分页与通用媒体�
   const operation = aiOperations.find((item) => item.name === "list_capabilities")!;
   assert.equal(operation.effect, "read"); assert.deepEqual(operation.schema.parse({}), { limit: 50 });
   assert.equal(operation.schema.safeParse({ limit: 1 }).success, true); assert.equal(operation.schema.safeParse({ tier: "basic" }).success, false); assert.equal(operation.schema.safeParse({ limit: 0 }).success, false);
-  const api = createAiOpenApi();
+  const api = adminContract;
   assert.ok(api.components.schemas.CapabilityCatalog); assert.ok(api.components.schemas.MediaReferenceGroups); assert.ok(api.components.schemas.ImageLayout);
   const response = (api.paths["/api/v1/capabilities"].get as { responses: Record<string, any> }).responses["200"].content["application/json"].schema;
   assert.equal(response.$ref, "#/components/schemas/CapabilityCatalog");
 });
 
 test("认证HTTP契约区分公共初始化/登录与需身份业务；不假装存在密码MCP工具", () => {
-  const api = createAiOpenApi();
+  const api = adminContract;
   for (const [path, method] of [["/api/auth/status", "get"], ["/api/auth/setup", "post"], ["/api/auth/login", "post"]]) {
     const operation = api.paths[path][method] as Record<string, unknown>;
     assert.deepEqual(operation.security, []);
@@ -426,7 +419,7 @@ test("素材AI契约：稳定新建/追加版本约束，新字段与分页响�
   assert.equal(upload.safeParse({ ...metadata, assetId: createId, revision: 1 }).success, true);
   for (const extra of [{ createId, assetId: createId, revision: 1 }, { assetId: createId }, { createId, revision: 1 }, { createId, ownerUserId: "spoof" }, { createId, description: "x".repeat(4001) }]) assert.equal(upload.safeParse({ ...metadata, ...extra }).success, false);
   const query = aiOperations.find(operation => operation.name === "list_assets")!.schema; const defaults = query.parse({}); assert.equal(defaults.limit, 24); assert.equal(defaults.archived, false);
-  const api = createAiOpenApi(); const uploadHttp = api.paths["/api/v1/assets/upload"].post as { parameters: Array<{ name: string }> };
+  const api = adminContract; const uploadHttp = api.paths["/api/v1/assets/upload"].post as { parameters: Array<{ name: string }> };
   for (const name of ["createId", "description", "group", "tags"]) assert.ok(uploadHttp.parameters.some(parameter => parameter.name === name));
   const responses = (api.paths["/api/v1/assets"].get as { responses: Record<string, { content: { "application/json": { schema: { $ref: string } } } }> }).responses;
   assert.equal(responses["200"].content["application/json"].schema.$ref, "#/components/schemas/AssetPage");
@@ -434,7 +427,7 @@ test("素材AI契约：稳定新建/追加版本约束，新字段与分页响�
 });
 
 test("流程diff工具与HTTP响应机器契约同源，只读且值读取要求差异revision", () => {
-  const api = createAiOpenApi();
+  const api = adminContract;
   for (const name of ["get_scene_draft_diff", "get_scene_draft_diff_value"]) {
     const op = aiOperations.find(operation => operation.name === name)!;
     assert.equal(op.effect, "read"); assert.equal(op.access ?? "admin", "admin");
@@ -457,7 +450,7 @@ test("收藏机器契约是显式布尔目标值且必须带revision，拒绝伪
     assert.equal(operation.schema.safeParse({ draftId: "stable-id", revision: 1, isFavorite: true }).success, true);
     for (const args of [{ draftId: "stable-id", revision: 1 }, { draftId: "stable-id", isFavorite: true }, { draftId: "stable-id", revision: 0, isFavorite: true }, { draftId: "stable-id", revision: 1, isFavorite: "true" }, { draftId: "stable-id", revision: 1, isFavorite: false, userId: "forged" }]) assert.equal(operation.schema.safeParse(args).success, false, JSON.stringify(args));
   }
-  const api = createAiOpenApi();
+  const api = adminContract;
   for (const name of ["TaskDraft", "UserDraft"]) assert.ok((api.components.schemas[name] as {properties:Record<string,unknown>}).properties.isFavorite);
   assert.equal(aiOperations.find(item => item.name === "set_own_draft_favorite")!.access, "authenticated");
 });
@@ -474,7 +467,7 @@ test("系统反馈机器契约与普通审核边界：唯一原子工具、默�
   const ownReview = aiOperations.find(operation => operation.name === "review_own_run")!.schema;
   assert.equal(ownReview.safeParse({ runId: input.feedbackId, reviewId: "review", action: "redo" }).success, true);
   assert.equal(ownReview.safeParse({ runId: input.feedbackId, reviewId: "review", action: "redo", feedback: "不允许直接进入Agent" }).success, false);
-  const api = createAiOpenApi();
+  const api = adminContract;
   assert.equal(((api.paths[submit.path].post as any).responses["201"].content["application/json"].schema).$ref, "#/components/schemas/SystemFeedbackEnvelope");
   assert.ok(api.components.schemas.SystemFeedbackPage); assert.ok(api.components.schemas.SystemFeedbackEnvelope);
 });
@@ -503,7 +496,7 @@ test("AI机器契约：通用开始条件进入步骤schema，拒绝无效规则
     assert.equal(operation.schema.safeParse({ ...base, workflow }).success, true, "结构层只校验形状");
     assert.throws(() => validateWorkflowShape(workflow), /旧模型步骤已移除/);
   }
-  assert.ok(JSON.stringify(createAiOpenApi()).includes("startCondition"), "OpenAPI 必须包含开始条件");
+  assert.ok(JSON.stringify(adminContract).includes("startCondition"), "OpenAPI 必须包含开始条件");
   // 开始条件的行为契约写在手册正文与 schema 里；changelog 是滚动窗口，不保证该历史条目仍在。
   assert.match(AI_OPERATOR_GUIDE, /startCondition/);
 });
@@ -519,7 +512,7 @@ test("AI草稿媒体引用类型字段显式可操作，拒绝未声明类型与
 });
 
 test("AI机器契约公开静态开关、命名动态标量与连续序号配置", () => {
-  const api = createAiOpenApi() as Record<string, any>;
+  const api = adminContract as Record<string, any>;
   assert.equal(api["x-comfy-static-switch"].version, 1);
   assert.equal(api["x-comfy-static-switch"].nodeType, "ComfySwitchNode");
   assert.match(api["x-comfy-static-switch"].emptyOptionalVideo, /clears/);
@@ -533,7 +526,7 @@ test("AI机器契约公开静态开关、命名动态标量与连续序号配置
 
 
 test("固定音色上传契约经既有HTTP/MCP入口发现，预检无生成", () => {
-  const api = createAiOpenApi();
+  const api = adminContract;
   const audio = api["x-asset-media-execution"].audioConsumers;
   assert.equal(audio.uploadLimitBytes, 100_000_000);
   assert.equal(audio.previewFallback, false);
@@ -547,7 +540,7 @@ test("固定音色上传契约经既有HTTP/MCP入口发现，预检无生成", 
 });
 
 test("日志查看机器契约：两个只读工具、具名响应schema、越界文件名与无效参数被拒", () => {
-  const api = createAiOpenApi() as Record<string, any>;
+  const api = adminContract as Record<string, any>;
   for (const name of ["get_system_logs", "get_ops_log"]) {
     const operation = aiOperations.find(item => item.name === name)!;
     assert.equal(operation.effect, "read", name + " 必须是只读操作");
@@ -593,12 +586,12 @@ test("日志查看已登记功能矩阵与手册，普通用户入口不暴露",
   assert.match(AI_OPERATOR_GUIDE, /## 10\.2 日志查看/);
   // 行为契约以手册正文为准；changelog 是滚动窗口，不保证 1.5.37 条目仍在窗口内。
   // Admin surface only: a user-only OpenAPI document must not advertise either tool.
-  const userDoc = createAiOpenApi({ userOnly: true });
+  const userDoc = userContract;
   assert.ok(!userDoc.paths["/api/v1/maintenance/logs"]);
   assert.ok(!userDoc.paths["/api/v1/maintenance/logs/ops"]);
   // Both are real MCP tools on the full management contract.
-  assert.equal((createAiOpenApi().paths["/api/v1/maintenance/logs"] as any).get["x-mcp-tool"], "get_system_logs");
-  assert.equal((createAiOpenApi().paths["/api/v1/maintenance/logs/ops"] as any).get["x-mcp-tool"], "get_ops_log");
+  assert.equal((adminContract.paths["/api/v1/maintenance/logs"] as any).get["x-mcp-tool"], "get_system_logs");
+  assert.equal((adminContract.paths["/api/v1/maintenance/logs/ops"] as any).get["x-mcp-tool"], "get_ops_log");
 });
 
 test("本机媒体查看已登记功能矩阵与手册，不在用户入口暴露且不接受路径", () => {
@@ -613,7 +606,7 @@ test("本机媒体查看已登记功能矩阵与手册，不在用户入口暴�
   assert.match(AI_OPERATOR_GUIDE, /## 10\.3 查看运行里的本机媒体/);
 
   // 机器契约与 OpenAPI 媒体路径同源：GET/HEAD 都在，参数只含坐标与缩放宽度。
-  const api = createAiOpenApi();
+  const api = adminContract;
   assert.equal(api["x-local-media"].access.role, "admin");
   assert.equal(api["x-local-media"].route.path, "/api/v1/runs/{runId}/local-media");
   const document = api.paths["/api/v1/runs/{runId}/local-media"] as { get: { operationId: string; parameters: Array<{ name: string; in: string; required?: boolean }> }; head: { operationId: string } };
@@ -629,7 +622,7 @@ test("本机媒体查看已登记功能矩阵与手册，不在用户入口暴�
   for (const name of ["path", "file", "filename", "url", "absolutePath"]) assert.ok(!names.includes(name), name);
 
   // 仅管理员：用户专用入口文档不得出现该路径，公开入口也不允许它。
-  const userDoc = createAiOpenApi({ userOnly: true });
+  const userDoc = userContract;
   assert.ok(!userDoc.paths["/api/v1/runs/{runId}/local-media"], "本机媒体查看是管理员能力，不得出现在用户入口契约里");
   for (const method of ["GET", "HEAD"]) assert.equal(publicRequestAllowed(method, "/api/v1/runs/1/local-media"), false, method);
   assert.equal(publicRequestAllowed("POST", "/api/v1/runs/1/local-media"), false);
@@ -648,7 +641,7 @@ test("直连模型提供商机器契约：密钥明文入库但永不回显、�
   }
   assert.match(AI_OPERATOR_GUIDE, /### 直连模型提供商（core\.llm，1\.5\.40；x-direct-llm v3）/);
 
-  const api = createAiOpenApi();
+  const api = adminContract;
   const directLlm = api["x-direct-llm"];
   assert.equal(directLlm.version, "3");
   assert.equal(directLlm.capabilityId, "core.llm");
@@ -724,7 +717,7 @@ test("直连模型提供商机器契约：密钥明文入库但永不回显、�
   ]) assert.equal(update.schema.safeParse(invalid).success, false, JSON.stringify(invalid));
 
   // 仅管理员：用户专用入口文档不得出现这些路径，公开入口也不允许它们。
-  const userDoc = createAiOpenApi({ userOnly: true });
+  const userDoc = userContract;
   for (const route of ["/api/v1/settings/direct-llm", "/api/v1/settings/direct-llm/providers", "/api/v1/settings/direct-llm/providers/{providerId}", "/api/v1/settings/direct-llm/providers/{providerId}/models"]) {
     assert.ok(!userDoc.paths[route], "直连配置是管理员能力：" + route);
   }
@@ -739,7 +732,7 @@ test("直连模型提供商机器契约：密钥明文入库但永不回显、�
 });
 
 test("core.llm 重试机器契约：0–2 次、仅明确临时 HTTP 失败、共享超时且不隐藏计费风险", () => {
-  const api = createAiOpenApi();
+  const api = adminContract;
   const retry = api["x-core-llm-retry"];
   assert.equal(retry.version, "1");
   assert.equal(retry.capabilityId, "core.llm");
@@ -790,7 +783,7 @@ test("core.llm 技能文本引用进入机器契约：能力目录、手册与�
 });
 
 test("SystemMetrics 契约：发布 schema 与真实运行指标使用同一组步骤级字段", async (t) => {
-  const api = createAiOpenApi() as Record<string, any>;
+  const api = adminContract as Record<string, any>;
   const runs = api.components.schemas.SystemMetrics.properties.runs as { required: string[]; properties: Record<string, { description?: string }> };
   const h = await harness(t);
   const payload = { ...h.service.metrics(), unfinished: {} };
