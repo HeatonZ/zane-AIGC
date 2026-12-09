@@ -58,6 +58,7 @@ const receivers = [];
 let workbench;
 let workbenchExit;
 let workbenchLogs = "";
+let shutdownRejection;
 let base = "";
 const observed = { phases: [], raceTransitionKinds: [] };
 const defects = [];
@@ -165,6 +166,19 @@ async function startWorkbench(port, label) {
   }
 }
 
+// The smoke runner retains a bounded tail. Emit only known reason codes and
+// scalar counters, never the lease, response message, request, or receiver data.
+function shutdownDiagnostic(receipt) {
+  const codes = ["WORKBENCH_BUSY", "BACKUP_FAILED", "UPGRADE_ALREADY_PENDING", "PROCESS_IDENTITY_CHANGED", "INVALID_CONTROL_REQUEST", "UPGRADE_FAILED"];
+  const details = { code: codes.includes(receipt?.code) ? receipt.code : "UNKNOWN" };
+  if (typeof receipt?.metrics?.ready === "boolean") details.ready = receipt.metrics.ready;
+  const add = (key, value) => { if (Number.isSafeInteger(value) && value >= 0) details[key] = value; };
+  add("activeRequests", receipt?.activeRequests);
+  for (const key of ["preparing", "queued", "active"]) add("worker_" + key, receipt?.metrics?.[key]);
+  for (const key of ["queued", "running", "cancelling", "waiting"]) add("unfinished_" + key, receipt?.unfinished?.[key]);
+  return details;
+}
+
 async function stopWorkbench(label) {
   const child = workbench;
   if (!child) return;
@@ -173,7 +187,8 @@ async function stopWorkbench(label) {
   const lease = JSON.parse(await readFile(path.join(dataDirectory, "production-runtime.json"), "utf8"));
   const operationId = randomUUID();
   const receipt = await bounded(controlRequest(lease, "shutdown", operationId), 20_000, label + " control shutdown");
-  assert.equal(receipt.ok, true, label + " shutdown rejected: " + redact(JSON.stringify(receipt)));
+  if (receipt?.ok !== true) shutdownRejection = shutdownDiagnostic(receipt);
+  assert.ok(receipt?.ok === true, label + " shutdown rejected");
   const result = await bounded(workbenchExit, 20_000, label + " shutdown");
   assert.equal(result.code, 0, label + " must shut down gracefully; got " + JSON.stringify(result) + "\n" + redact(workbenchLogs.slice(-4000)));
   workbench = undefined;
@@ -786,6 +801,7 @@ try {
 } catch (error) {
   console.error("\n[subscriptions] FAILED: " + redact(error instanceof Error ? error.stack ?? error.message : String(error)));
   if (workbenchLogs) console.error(redact(workbenchLogs.slice(-8000)));
+  if (shutdownRejection) console.error("[subscriptions] shutdown rejection: " + JSON.stringify(shutdownRejection));
   process.exitCode = 1;
 } finally {
   for (const client of clients) await closeClient(client);

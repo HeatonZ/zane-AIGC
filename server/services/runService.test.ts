@@ -525,14 +525,14 @@ test("替换单项本地图片会归档到新版本并重建聚合，源文件�
 });
 
 test("非阻断警告先持久化并去重；单步成功复用及上游失败均保留警告", async t => {
-  const gate = deferred<void>();
-  let warned = false;
-  let firstCalls = 0;
+  const warningRunId = id("warning-failed");
+  const duringFirst: ReturnType<SqliteStore["getRun"]>[] = [];
   let fail = true;
   const { service, settings, store } = await harness(t, { executor: { kind: "fake", async execute({ step, warn }) {
     await warn?.(`${step.id} 格式建议`);
     await warn?.(`${step.id} 格式建议`);
-    if (step.id === "first") { firstCalls++; warned = true; await gate.promise; }
+    // Read the durable row before the fake executor returns, not on a wall-clock poll.
+    if (step.id === "first") duringFirst.push(store.getRun(settings.projectDirectory, warningRunId));
     if (step.id === "second" && fail) throw new Error("上游不可用，与提示词格式无关");
     return { value: "ok" };
   } } });
@@ -541,14 +541,10 @@ test("非阻断警告先持久化并去重；单步成功复用及上游失败�
     { id: "first", name: "第一步", kind: "fake", outputs: [{ key: "value", type: "text" }] },
     { id: "second", name: "第二步", kind: "fake", outputs: [{ key: "value", type: "text" }] },
   ]);
-  const initial = await service.submit(submission(id("warning-failed"), definition));
-  t.after(() => gate.resolve());
-  await until(() => warned);
-  const checkpoint = await service.getRun(settings.projectDirectory, initial.runId);
-  assert.equal(checkpoint?.status, "running");
-  assert.deepEqual(checkpoint?.steps[0].warnings, ["first 格式建议"]);
-  gate.resolve();
+  const initial = await service.submit(submission(warningRunId, definition));
   const failed = await service.wait(settings.projectDirectory, initial.runId);
+  assert.equal(duringFirst[0]?.status, "running");
+  assert.deepEqual(duringFirst[0]?.steps[0].warnings, ["first 格式建议"]);
   assert.equal(failed.status, "failed");
   assert.deepEqual(failed.steps.map(step => step.warnings), [["first 格式建议"], ["second 格式建议"]]);
   assert.match(failed.error!, /上游不可用/);
@@ -558,7 +554,7 @@ test("非阻断警告先持久化并去重；单步成功复用及上游失败�
   const resumed = await service.submit({ ...submission(id("warning-resumed"), definition), resumeFromRunId: initial.runId });
   const done = await service.wait(settings.projectDirectory, resumed.runId);
   assert.equal(done.status, "completed");
-  assert.equal(firstCalls, 1);
+  assert.equal(duringFirst.length, 1);
   assert.deepEqual(done.steps.map(step => step.warnings), [["first 格式建议"], ["second 格式建议"]]);
   assert.deepEqual(store.getRun(settings.projectDirectory, done.runId)?.steps[0].warnings, ["first 格式建议"]);
 });
