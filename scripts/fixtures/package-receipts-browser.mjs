@@ -16,7 +16,7 @@ const slots = () => Object.entries(localStorage).filter(([key]) => key.startsWit
 const reply = (data, status = 200) => Response.json(data, { status });
 let actor = "fixture-a", post = "lost", lookup = "missing", gotRead, gotPost;
 let selectedActor = actor;
-let delayedContext;
+let delayedContext, failHistoryReadFor;
 function delayContext401(who, route) {
   const started = Promise.withResolvers(), release = Promise.withResolvers();
   delayedContext = { who, route, started, release };
@@ -39,6 +39,10 @@ window.mockApi = async (path, init = {}) => {
   if (p === "/api/v1/self/runtime-release") return reply({ releaseId: "fixture" });
   if (p === "/api/v1/self/credits") return reply({ balance: 10, reserved: 0, available: 10 });
   if (p === "/api/v1/self/packages") return reply({ packages: products });
+  if (p === "/api/v1/self/package-runs" && failHistoryReadFor && who === failHistoryReadFor) {
+    failHistoryReadFor = undefined;
+    return reply({ error: "fixture history unavailable" }, 503);
+  }
   if (p === "/api/v1/self/runs" || p === "/api/v1/self/package-runs") return reply({ items: [], hasMore: false });
   const pkg = /^\/api\/v1\/self\/packages\/([^/]+)(?:\/(runs|state|prepare))?$/.exec(p);
   if (pkg) {
@@ -63,6 +67,15 @@ window.mockApi = async (path, init = {}) => {
     if (post === "mismatch") return reply({ created: false, packageRun: { ...r, packageRunId: "different" } }, 202);
     if (post === "deferred") await new Promise(resolve => { gotPost = resolve; });
     return reply({ created: true, packageRun: r }, 202);
+  }
+  // Only the history listing fails: the accepted result can still read its own input snapshot.
+  const inputs = /^\/api\/v1\/self\/package-runs\/([^/]+)\/inputs$/.exec(p);
+  if (inputs) {
+    check(!init.method || init.method === "GET", "Input snapshot read used a write");
+    const row = rows.get(who + "/" + inputs[1]);
+    if (!row) return reply({ code: "OBJECT_NOT_FOUND" }, 404);
+    return reply({ packageRunId: row.packageRunId, packageId: row.packageId, versionId: "published-test-version",
+      runId: row.packageRunId, revision: "fixture-inputs-1", total: 0, inputs: [], hasMore: false });
   }
   const detail = /^\/api\/v1\/self\/package-runs\/([^/]+)$/.exec(p);
   if (detail) {
@@ -126,8 +139,14 @@ try {
   check(!slots().length && posts[2].body.versionId === "published-test-version", "Legacy rejection did not release slot");
   post = "deferred"; await confirm(); await wait(() => gotPost, "Expected deferred POST");
   const fourth = posts[3]; check(fourth.id !== posts[2].id && slots()[0][1] === fourth.id, "Fresh confirmed intent did not get new ID");
-  gotPost(); await wait(() => !slots().length && text().includes("我的作品"), "Legacy acceptance was not shown");
-  pass("legacy product: definite rejection, deferred acceptance, preserved published version");
+  failHistoryReadFor = actor; gotPost();
+  await wait(() => !slots().length && text().includes("我的作品") && text().includes("已提交成功，列表刷新失败"), "Accepted result confused with failed history refresh");
+  // The input component renders inside a collapsed details section; innerText omits its contents.
+  await wait(() => doc().querySelector('.business-inputs .run-empty-state')?.textContent.includes("这个服务没有输入字段"), "Accepted run input snapshot did not load");
+  check(posts.length === 4, "History refresh sent another POST: " + posts.length);
+  const alertsAfterAcceptance = [...doc().querySelectorAll('[role="alert"]')].map(el => el.textContent.trim());
+  check(!alertsAfterAcceptance.length, "History failure appeared as rejection: " + alertsAfterAcceptance.join(" | "));
+  pass("legacy product: rejection, published version and accepted receipt despite subsequent history failure");
 
   await open(selectedActor);
   const proto = frame.contentWindow.Storage.prototype, original = proto.setItem;
