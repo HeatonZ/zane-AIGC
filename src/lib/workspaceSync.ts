@@ -1,6 +1,6 @@
 import type { WorkspaceSnapshot } from "../types";
 import type { RetainedSaveQueue } from "./retainedSaveQueue";
-import type { WorkspaceStatus } from "../../server/domain/workspaceContracts";
+import { exceedsWorkspaceCollectionLimits, type WorkspaceStatus } from "../../server/domain/workspaceContracts";
 
 /** A server read is never merged with browser defaults, migrated or republished. */
 export function readAuthoritativeWorkspace(value: unknown): WorkspaceSnapshot {
@@ -39,71 +39,40 @@ function sameValue(left: unknown, right: unknown): boolean {
  * 但其余场景/草稿/版本仍是原引用或深相等，不会白白上传。
  */
 export function diffWorkspaceForMerge(base: WorkspaceSnapshot, desired: WorkspaceSnapshot): { base: WorkspaceSnapshot; workspace: WorkspaceSnapshot } {
-  const keepScenes = (before: WorkspaceSnapshot, after: WorkspaceSnapshot) => {
-    const beforeById = new Map(before.scenes.map(scene => [scene.id, scene]));
-    // 注意取 after 里的对象（改动后的值）；base 侧必须另外用 before 里的原值，
-    // 否则服务端会看到两侧相同而判定为"未修改"。
-    const scenes = after.scenes.filter(scene => !sameValue(beforeById.get(scene.id), scene));
-    // 顺序变化也是改动：服务端要靠完整序列判断是否重排。
-    const reordered = before.scenes.length !== after.scenes.length
-      || after.scenes.some((scene, index) => before.scenes[index]?.id !== scene.id);
-    return reordered ? after.scenes : scenes;
+  // 压缩不能遮住原快照的容量错误；保留原始请求，让权威服务给出同一回执。
+  if (exceedsWorkspaceCollectionLimits(base) || exceedsWorkspaceCollectionLimits(desired)) return { base, workspace: desired };
+  // 旧侧只放原来存在的记录，新侧只放现在存在的记录，新增和删除才能与未改动区分。
+  const byId = <T extends { id: string }>(before: T[], after: T[]): [T[], T[]] => {
+    const key = (item: T) => typeof item?.id === "string" && item.id ? item.id : undefined;
+    const old = new Map(Array.from(before, item => [key(item), item] as const));
+    // 歧义记录不能压缩为单项或忽略，保留原始数组让服务端照常拒绝。
+    if (old.size !== before.length || old.has(undefined)) return [before, after];
+    if (before === after) return [[], []];
+    const ids = new Set(after.map(key));
+    if (ids.size !== after.length || ids.has(undefined)) return [before, after];
+    const written = after.filter(item => !sameValue(old.get(item.id), item));
+    const changed = new Set(written.map(item => item.id));
+    return [before.filter(item => !ids.has(item.id) || changed.has(item.id)), written];
   };
-  const keepDrafts = (before: WorkspaceSnapshot, after: WorkspaceSnapshot) => {
-    const beforeById = new Map(before.drafts.map(draft => [draft.id, draft]));
-    return after.drafts.filter(draft => !sameValue(beforeById.get(draft.id), draft));
+  const byKey = <T>(before: Record<string, T>, after: Record<string, T>): [Record<string, T>, Record<string, T>] => {
+    if (before === after) return [{}, {}];
+    const written = Object.entries(after).filter(([key, value]) => !Object.hasOwn(before, key) || !sameValue(before[key], value));
+    const changed = new Set(written.map(([key]) => key));
+    return [Object.fromEntries(Object.entries(before).filter(([key]) => !Object.hasOwn(after, key) || changed.has(key))), Object.fromEntries(written)];
   };
-  const keepPresets = (before: WorkspaceSnapshot, after: WorkspaceSnapshot) => {
-    const beforeById = new Map(before.optionPresets.map(preset => [preset.id, preset]));
-    return after.optionPresets.filter(preset => !sameValue(beforeById.get(preset.id), preset));
-  };
-  const keepWorkflows = (before: WorkspaceSnapshot, after: WorkspaceSnapshot) => Object.fromEntries(
-    Object.entries(after.workflows).filter(([id, workflow]) => !sameValue(before.workflows[id], workflow)),
-  );
-  const keepVersions = (before: WorkspaceSnapshot, after: WorkspaceSnapshot) => Object.fromEntries(
-    Object.entries(after.sceneVersions).filter(([id, record]) => !sameValue(before.sceneVersions[id], record)),
-  );
 
-  const scenes = keepScenes(base, desired);
-  const drafts = keepDrafts(base, desired);
-  const optionPresets = keepPresets(base, desired);
-  const workflows = keepWorkflows(base, desired);
-  const sceneVersions = keepVersions(base, desired);
-  // 删除也必须是改动：desired 里少了谁，就要让服务端看到"少了"。
-  const removedScenes = base.scenes.filter(scene => !desired.scenes.some(current => current.id === scene.id));
-  const removedDrafts = base.drafts.filter(draft => !desired.drafts.some(current => current.id === draft.id));
-  const removedPresets = base.optionPresets.filter(preset => !desired.optionPresets.some(current => current.id === preset.id));
-  const removedWorkflows = Object.keys(base.workflows).filter(id => !(id in desired.workflows));
-  const removedVersions = Object.keys(base.sceneVersions).filter(id => !(id in desired.sceneVersions));
-
-  const trimmed = (snapshot: WorkspaceSnapshot, keep: { scenes: WorkspaceSnapshot["scenes"]; drafts: WorkspaceSnapshot["drafts"]; optionPresets: WorkspaceSnapshot["optionPresets"]; workflows: WorkspaceSnapshot["workflows"]; sceneVersions: WorkspaceSnapshot["sceneVersions"] }) => ({
-    ...snapshot,
-    scenes: keep.scenes,
-    drafts: keep.drafts,
-    optionPresets: keep.optionPresets,
-    workflows: keep.workflows,
-    sceneVersions: keep.sceneVersions,
+  // 服务端独立合并场景顺序：结构变化时两边都必须带各自的真实顺序。
+  const reordered = base.scenes.length !== desired.scenes.length
+    || (base.scenes !== desired.scenes && base.scenes.some((scene, i) => scene?.id !== desired.scenes[i]?.id));
+  const scenes = reordered ? [base.scenes, desired.scenes] : byId(base.scenes, desired.scenes);
+  const drafts = byId(base.drafts, desired.drafts);
+  const presets = byId(base.optionPresets, desired.optionPresets);
+  const workflows = byKey(base.workflows, desired.workflows);
+  const versions = byKey(base.sceneVersions, desired.sceneVersions);
+  const side = (snapshot: WorkspaceSnapshot, i: 0 | 1) => ({
+    ...snapshot, scenes: scenes[i], drafts: drafts[i], optionPresets: presets[i], workflows: workflows[i], sceneVersions: versions[i],
   });
-
-  // base 侧必须放「改动前的原值」，服务端才能算出改动；放改后的值会被判成"未修改"。
-  // 同时要带上被删除项，服务端才能识别"从有到无"。
-  const baseById = <T extends { id: string }>(items: T[]) => new Map(items.map(item => [item.id, item]));
-  const baseScenes = scenes.map(scene => baseById(base.scenes).get(scene.id) ?? scene);
-  const baseDrafts = drafts.map(draft => baseById(base.drafts).get(draft.id) ?? draft);
-  const basePresets = optionPresets.map(preset => baseById(base.optionPresets).get(preset.id) ?? preset);
-  const baseWorkflows = Object.fromEntries(Object.keys(workflows).map(id => [id, base.workflows[id]]));
-  const baseVersions = Object.fromEntries(Object.keys(sceneVersions).map(id => [id, base.sceneVersions[id]]));
-
-  return {
-    base: trimmed(base, {
-      scenes: [...baseScenes, ...removedScenes],
-      drafts: [...baseDrafts, ...removedDrafts],
-      optionPresets: [...basePresets, ...removedPresets],
-      workflows: { ...baseWorkflows, ...Object.fromEntries(removedWorkflows.map(id => [id, base.workflows[id]])) },
-      sceneVersions: { ...baseVersions, ...Object.fromEntries(removedVersions.map(id => [id, base.sceneVersions[id]])) },
-    }),
-    workspace: trimmed(desired, { scenes, drafts, optionPresets, workflows, sceneVersions }),
-  };
+  return { base: side(base, 0), workspace: side(desired, 1) };
 }
 
 /** Preserve unchanged object identity so unrelated AI edits do not reset UI forms.
@@ -118,9 +87,24 @@ export function retainWorkspaceReferences(previous: WorkspaceSnapshot, incoming:
     if (JSON.stringify(before) === JSON.stringify(after)) return before;
     if (Array.isArray(after)) {
       const old = Array.isArray(before) ? before : [];
+      // Small lists cost less to scan; index a large array only when a keyed child needs it.
+      const scan = Math.min(old.length, after.length) < 32;
+      let firstById: Map<unknown, unknown> | undefined;
+      const findId = (id: unknown) => {
+        if (scan) return old.find(value => value?.id === id);
+        if (!firstById) {
+          firstById = new Map();
+          for (const value of old) {
+            const key = value?.id;
+            if (!firstById.has(key)) firstById.set(key, value);
+          }
+        }
+        // Keep find's strict equality: NaN never matched, even another NaN.
+        return Number.isNaN(id) ? undefined : firstById.get(id);
+      };
       return after.map((item, index) => {
         const id = item && typeof item === "object" ? item.id : undefined;
-        const match = id === undefined ? old[index] : old.find(value => value?.id === id);
+        const match = id === undefined ? old[index] : findId(id);
         return share(match, item);
       });
     }

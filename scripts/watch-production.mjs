@@ -1,9 +1,10 @@
-import { appendFile, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { productionSettings, portIsOpen } from "./production-runtime.mjs";
+import { watchdogUpgradeHold } from "./watch-upgrade-hold.mjs";
 
 const exec = promisify(execFile);
 const settings = await productionSettings();
@@ -13,15 +14,19 @@ const statusFile = path.join(dataDirectory, "watchdog-status.json");
 const failOnDegraded = process.argv.includes("--fail-on-degraded");
 const lockFile = path.join(dataDirectory, "watchdog.lock");
 const serverLogFile = path.join(dataDirectory, "watchdog-server.log");
-const latestUpgradeFile = path.join(dataDirectory, "maintenance", "upgrades", "latest.json");
-const activeUpgradeStates = new Set(["preparing", "checking", "ready", "waiting", "stopping", "switching", "starting"]);
+const upgradeDirectory = path.join(dataDirectory, "maintenance", "upgrades");
 
 await mkdir(dataDirectory, { recursive: true });
 
-async function writeLog(event, details = {}) {
-  await appendFile(logFile, `${JSON.stringify({ time: new Date().toISOString(), event, ...details })}\n`, "utf8");
-  // Latest outcome for schedulers and dashboards; written best-effort, never blocks the run.
-  await writeFile(statusFile, `${JSON.stringify({ time: new Date().toISOString(), event, ...details }, null, 2)}\n`, "utf8").catch(() => undefined);
+async function recordOutcome(event, details = {}, { history = true } = {}) {
+  const outcome = { time: new Date().toISOString(), event, ...details };
+  if (history) await appendFile(logFile, JSON.stringify(outcome) + "\n", "utf8");
+  // A dashboard must see either the preceding outcome or this one, never a partial heartbeat.
+  const temp = statusFile + "." + process.pid + ".tmp";
+  try {
+    await writeFile(temp, JSON.stringify(outcome, null, 2) + "\n", "utf8");
+    await rename(temp, statusFile);
+  } catch { await unlink(temp).catch(() => undefined); } // Status remains best-effort.
 }
 
 async function acquireLock() {
@@ -50,15 +55,6 @@ async function acquireLock() {
   return claim();
 }
 
-async function readUpgradeState() {
-  try {
-    const record = JSON.parse(await readFile(latestUpgradeFile, "utf8"));
-    return typeof record?.state === "string" ? record.state : undefined;
-  } catch (error) {
-    if (error?.code === "ENOENT" || error instanceof SyntaxError) return undefined;
-    throw error;
-  }
-}
 
 async function processInfo(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
@@ -84,7 +80,7 @@ async function orphanProductionProcess() {
     const lease = JSON.parse(await readFile(path.join(dataDirectory, "production-runtime.json"), "utf8"));
     const info = await processInfo(Number(lease?.pid));
     if (!info || !/dist-server[\\/]index\.js/.test(String(info.CommandLine ?? "")) || !/(^|\s)--production(\s|$)/.test(String(info.CommandLine ?? ""))) return false;
-    await writeLog("orphan_process_detected", { pid: info.ProcessId });
+    await recordOutcome("orphan_process_detected", { pid: info.ProcessId });
     return true;
   } catch (error) {
     if (error?.code === "ENOENT" || error instanceof SyntaxError) return false;
@@ -112,12 +108,12 @@ async function startBackend() {
       detached: true,
       windowsHide: true,
       stdio: ["ignore", output.fd, output.fd],
-      env: { ...process.env, APP_DATA_DIR: dataDirectory, API_HOST: settings.probeHost, API_PORT: String(settings.port) },
+      env: { ...process.env, APP_DATA_DIR: dataDirectory, API_HOST: settings.restartHost, API_PORT: String(settings.port) },
     });
     await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
     const pid = child.pid;
     child.unref();
-    await writeLog("backend_started", { pid, port: settings.port });
+    await recordOutcome("backend_started", { pid, port: settings.port });
     return pid;
   } finally {
     await output.close();
@@ -129,19 +125,22 @@ async function main() {
   if (!lock) return 0;
   try {
     const healthy = await probe("/api/health") && await probe("/api/ready");
-    if (healthy) return 0;
+    if (healthy) {
+      await recordOutcome("backend_healthy", { port: settings.port, health: true }, { history: false });
+      return 0;
+    }
 
     const listening = await portIsOpen(settings.port, settings.probeHost);
     if (listening) {
-      await writeLog("backend_degraded", { port: settings.port, health: false });
+      await recordOutcome("backend_degraded", { port: settings.port, health: false });
       // Port is answering but the workbench is not healthy: not something a restart
       // should blindly fix. Opt in to a failing exit code via --fail-on-degraded.
       return failOnDegraded ? 1 : 0;
     }
 
-    const upgradeState = await readUpgradeState();
-    if (upgradeState && activeUpgradeStates.has(upgradeState)) {
-      await writeLog("upgrade_in_progress_skip", { state: upgradeState });
+    const upgradeState = await watchdogUpgradeHold(upgradeDirectory);
+    if (upgradeState) {
+      await recordOutcome("upgrade_in_progress_skip", { state: upgradeState });
       return 0;
     }
     if (await orphanProductionProcess()) return 0;
@@ -150,14 +149,14 @@ async function main() {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 1000));
       if (await probe("/api/health") && await probe("/api/ready")) {
-        await writeLog("backend_ready", { pid, port: settings.port });
+        await recordOutcome("backend_ready", { pid, port: settings.port });
         return 0;
       }
     }
-    await writeLog("backend_start_unconfirmed", { pid, port: settings.port });
+    await recordOutcome("backend_start_unconfirmed", { pid, port: settings.port });
     return 1;
   } catch (error) {
-    await writeLog("watchdog_error", { error: String(error) });
+    await recordOutcome("watchdog_error", { error: String(error) });
     return 1;
   } finally {
     await lock.close().catch(() => undefined);

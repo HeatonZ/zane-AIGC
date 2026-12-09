@@ -1,5 +1,10 @@
 import { AccessApiError } from "./accessApi";
 
+export interface ServiceDirectoryPage<T> { packages: T[]; hasMore?: boolean; nextCursor?: string; total?: number }
+export function singleDirectoryService<T>(page: ServiceDirectoryPage<T>): T | undefined {
+  return !page.hasMore && !page.nextCursor && (page.total ?? 1) === 1 && page.packages.length === 1 ? page.packages[0] : undefined;
+}
+
 export interface ResultOutput {
   key: string;
   label: string;
