@@ -6,6 +6,7 @@ import type { RunArtifactPaths, RunEvent, RunRecord, RunStatus, RunSubmitter } f
 import type { CreditAccountRow, CreditEntry, CreditEntryKind, RedeemBatch, RedeemCode } from "../domain/creditContracts.js";
 import { fromUnits, toUnits, formatPoints } from "../domain/creditUnits.js";
 import { packageHistoryIndexes, readPackageHistory, type PackageHistoryQuery } from "./packageRunHistory.js";
+import { runSummaryRead, runSummarySchema } from "./runSummaryCache.js";
 
 export interface RunListQuery { ownerUserId?: string; limit?: number; before?: { createdAt: string; runId: string }; status?: RunStatus; sceneId?: string; q?: string }
 
@@ -226,6 +227,11 @@ export class SqliteStore {
     });
     this.database.exec("CREATE INDEX IF NOT EXISTS access_credentials_hash ON production_documents(project_directory, json_extract(snapshot_json, '$.hash')) WHERE collection='credentials'; CREATE INDEX IF NOT EXISTS runs_owner_recent ON runs(project_directory, json_extract(snapshot_json, '$.ownerUserId'), created_at DESC, run_id DESC);");
     this.database.exec(packageHistoryIndexes);
+    this.database.exec(runSummarySchema);
+    this.database.exec(`
+      CREATE INDEX IF NOT EXISTS assets_owner_recent ON production_documents(project_directory, json_extract(snapshot_json,'$.ownerUserId'), updated_at DESC, id DESC) WHERE collection='assets';
+      CREATE INDEX IF NOT EXISTS assets_project_usage ON production_documents(project_directory, json_extract(snapshot_json,'$.project')) WHERE collection='assets';
+    `);
     // 卡密可绑定一个具体服务：用卡登录后直接进入该服务，不再让用户挑。
     const batchColumns = this.database.prepare("PRAGMA table_info(redeem_batches)").all() as unknown as Array<{ name: string }>;
     if (!batchColumns.some(column => column.name === "package_id")) this.database.exec("ALTER TABLE redeem_batches ADD COLUMN package_id TEXT");
@@ -415,19 +421,7 @@ export class SqliteStore {
     if (query.before) { where += " AND (created_at < ? OR (created_at = ? AND run_id < ?))"; params.push(query.before.createdAt, query.before.createdAt, query.before.runId); }
     const limit = Math.max(1, Math.min(200, query.limit ?? 50));
     params.push(limit + 1);
-    const rows = this.database.prepare(`SELECT run_id, scene_id, status, created_at,
-        json_extract(snapshot_json,'$.ownerUserId') AS owner_user_id,
-        json_extract(snapshot_json,'$.submitter') AS submitter_json,
-        json_extract(snapshot_json,'$.workflowName') AS workflow_name,
-        json_extract(snapshot_json,'$.runTitle') AS run_title,
-        json_extract(snapshot_json,'$.startedAt') AS started_at,
-        json_extract(snapshot_json,'$.finishedAt') AS finished_at,
-        json_extract(snapshot_json,'$.durationMs') AS duration_ms,
-        json_extract(snapshot_json,'$.error') AS error,
-        json_extract(snapshot_json,'$.artifacts') AS artifacts_json,
-        COALESCE(json_array_length(snapshot_json,'$.steps'),0) AS step_count,
-        COALESCE(json_array_length(snapshot_json,'$.outputs'),0) AS output_count
-      FROM runs WHERE ${where} ORDER BY created_at DESC, run_id DESC LIMIT ?`).all(...params) as unknown as RunSummaryDbRow[];
+    const rows = this.stmt(`${runSummaryRead} WHERE ${where} ORDER BY created_at DESC, run_id DESC LIMIT ?`).all(...params) as unknown as RunSummaryDbRow[];
     const more = rows.length > limit;
     const text = (value: string | null | undefined) => value === null || value === undefined ? undefined : value;
     const runs = rows.slice(0, limit).map((row): RunSummaryRow => ({
@@ -745,6 +739,20 @@ export class SqliteStore {
   getDocument<T>(project: string, collection: string, id: string): T | undefined {
     const row = this.stmt("SELECT snapshot_json FROM production_documents WHERE project_directory=? AND collection=? AND id=?").get(project, collection, id) as { snapshot_json: string } | undefined;
     return row ? JSON.parse(row.snapshot_json) as T : undefined;
+  }
+  listOwnedAssets<T>(project: string, owner: string): T[] {
+    if (!owner) return [];
+    return this.stmt(`SELECT snapshot_json FROM production_documents WHERE project_directory=? AND collection='assets'
+      AND json_extract(snapshot_json,'$.ownerUserId')=? ORDER BY updated_at DESC, id DESC`).all(project, owner)
+      .map(row => JSON.parse(row.snapshot_json as string) as T);
+  }
+  assetProjectGroups(project: string, owner?: string): Array<{ project: string | null; count: number }> {
+    if (owner === "") return [];
+    const scope = owner === undefined ? "" : ` AND json_extract(snapshot_json,'$.ownerUserId')=? AND json_type(snapshot_json,'$.ownerUserId')='text'
+      AND COALESCE(json_extract(snapshot_json,'$.archivedAt'),'') IN ('',0)`;
+    return this.stmt(`SELECT json_extract(snapshot_json,'$.project') AS project, COUNT(*) AS count FROM production_documents
+      WHERE project_directory=? AND collection='assets'` + scope + ` GROUP BY json_extract(snapshot_json,'$.project')`)
+      .all(...(owner === undefined ? [project] : [project, owner])) as Array<{ project: string | null; count: number }>;
   }
   listDocuments<T>(project: string, collection: string): T[] {
     return (this.stmt("SELECT snapshot_json FROM production_documents WHERE project_directory=? AND collection=? ORDER BY updated_at DESC, id DESC").all(project, collection) as Array<{ snapshot_json: string }>).map(row => JSON.parse(row.snapshot_json) as T);
