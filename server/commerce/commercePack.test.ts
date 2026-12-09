@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
@@ -127,9 +128,12 @@ test("非法脚本不能静默漏图，取消不会再写成图", async (t) => {
 });
 
 test("ZIP STORE头、UTF8文件名、CRC和中央目录正确，拒绝路径穿越", async () => {
-  assert.equal(crc32(Buffer.from("123456789")), 0xcbf43926);
+  const vector = Buffer.from("#123456789!").subarray(1, -1);
+  for (const bytes of [vector, new Uint8Array(vector.buffer, vector.byteOffset, vector.length), Array.from(vector)]) assert.equal(crc32(bytes), 0xcbf43926);
+  assert.equal(crc32([]), 0);
   const chunks = []; for await (const chunk of commerceZip([{ name: "taobao/01-hero.jpg", data: Buffer.from("jpeg") }, { name: "manifest.json", data: Buffer.from("中文说明") }])) chunks.push(chunk);
   const zip = Buffer.concat(chunks); assert.equal(zip.readUInt32LE(0), 0x04034b50);
+  assert.equal(createHash("sha256").update(zip).digest("hex"), "8ed83e9ddaa730314fa4e4cf605f648291a702ce02094581c3f9d839bbf0b7e3", "保留原有 STORE 归档的每个字节");
   const nameLength = zip.readUInt16LE(26); assert.equal(zip.subarray(30, 30 + nameLength).toString(), "taobao/01-hero.jpg");
   assert.equal(zip.readUInt32LE(14), crc32(Buffer.from("jpeg")));
   assert.equal(zip.readUInt32LE(zip.length - 22), 0x06054b50); assert.equal(zip.readUInt16LE(zip.length - 12), 2);

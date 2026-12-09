@@ -9,7 +9,7 @@ import {
   AccessApiError, accessApi, jsonBody, type Account, type AccessPage,
   type OwnRun,
 } from "../lib/accessApi";
-import { isDefiniteRunRejection, mediaKindByType, mediaKindLabel, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
+import { isDefiniteRunRejection, mediaKindByType, mediaKindLabel, singleDirectoryService, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
 import UserRunDetail from "../components/UserRunDetail";
 import PackageRunInputs from "../components/PackageRunInputs";
 import type { ReusableInputs } from "../lib/packageRunInputs";
@@ -96,6 +96,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [, setRunCursor] = useState<string>();
   const [run, setRun] = useState<OwnRun>();
   const [packages, setPackages] = useState<ServicePackage[]>([]);
+  const [packageCursor, setPackageCursor] = useState<string>();
+  const [loadingPackages, setLoadingPackages] = useState(true);
+  const catalogueRead = useRef<{ controller: AbortController; reading: boolean; cursor?: string } | null>(null);
   const [activePackage, setActivePackage] = useState<ActivePackage>();
   /** 包的只读工程账（「这一集已出了哪几段」这类）——包自己写的，宿主原样投影。 */
   const [packageState, setPackageState] = useState<{ key: string; value: unknown; revision: number } | null>(null);
@@ -174,15 +177,29 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setRuns(current => cursor ? [...current, ...data.items] : data.items);
     setRunCursor(data.nextCursor);
   }
-  async function loadPackages() {
-    const data = await api<{ packages: ServicePackage[] }>("/api/v1/self/packages");
-    setPackages(data.packages);
-    return data.packages;
+  async function loadPackages(cursor?: string) {
+    const scope = catalogueRead.current;
+    if (!scope || scope.reading || (cursor && cursor !== scope.cursor)) return;
+    scope.reading = true; setLoadingPackages(true);
+    const { signal } = scope.controller;
+    try {
+      const data = await api<ServiceDirectoryPage<ServicePackage>>(
+        "/api/v1/self/packages" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { signal });
+      if (signal.aborted) return;
+      // Offset pages can overlap after a catalogue edit. Keep server order and one card per ID.
+      setPackages(current => cursor
+        ? [...new Map([...current, ...data.packages].map(item => [item.packageId, item])).values()]
+        : data.packages);
+      scope.cursor = data.hasMore ? data.nextCursor : undefined;
+      setPackageCursor(scope.cursor);
+      return data;
+    } catch (error) { if (!signal.aborted) throw error; }
+    finally { scope.reading = false; if (!signal.aborted) setLoadingPackages(false); }
   }
-  async function openPackage(packageId: string, options: { silentMissing?: boolean; carried?: typeof prefill } = {}) {
-    const detail = await api<ActivePackage>("/api/v1/self/packages/" + encodeURIComponent(packageId))
+  async function openPackage(packageId: string, options: { silentMissing?: boolean; carried?: typeof prefill; signal?: AbortSignal } = {}) {
+    const detail = await api<ActivePackage>("/api/v1/self/packages/" + encodeURIComponent(packageId), { signal: options.signal })
       .catch(error => { if (options.silentMissing) return undefined; throw error; });
-    if (!detail) return;
+    if (!detail || options.signal?.aborted) return;
     // 预填值显式传入，不读 state：调用方刚 setPrefill 就打开服务时，闭包里还是上一次的渲染值。
     const carried = options.carried?.packageId === packageId ? options.carried : undefined;
     const values = { ...detail.inputDefaults, ...carried?.values };
@@ -569,33 +586,38 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     try { await action(); } catch (e) { setError((e as Error).message); }
   }
 
-  useEffect(() => { void attempt(() => loadPackages()); }, []);
   // 卡密绑定了服务：登录后直接进那个服务，用户不需要在目录里挑。
   useEffect(() => {
     const bound = entryPackageId ?? (/(?:^#|&)service=([^&]+)/.exec(window.location.hash)?.[1]
       ? decodeURIComponent(/(?:^#|&)service=([^&]+)/.exec(window.location.hash)![1]) : undefined);
     if (!bound) return;
+    const controller = new AbortController();
     void attempt(async () => {
-      await openPackage(bound, { silentMissing: true });
-      setPage("services");
+      await openPackage(bound, { silentMissing: true, signal: controller.signal });
+      if (!controller.signal.aborted) setPage("services");
     });
+    return () => controller.abort();
   }, [entryPackageId]);
   useEffect(() => { void attempt(async () => { await loadCredits(); }); }, []);
   useEffect(() => {
     if (page === "results") void attempt(() => loadRuns());
     if (page === "account") void attempt(async () => { await loadCredits(); await loadLedger(); });
-    if (page === "services") void attempt(async () => {
-      const list = await loadPackages();
+    if (page !== "services") return;
+    const controller = new AbortController();
+    catalogueRead.current = { controller, reading: false };
+    void attempt(async () => {
+      const data = await loadPackages();
+      if (!data) return;
       await loadPackageRuns(); await loadCredits(); await loadRuns();
-      // 只被授权一个服务时直接进那个服务：客户不需要先看一屏只有一张卡的目录。
-      // 点顶部「服务」仍可回到目录（那时 activePackage 已被清掉，但 users.length 仍是 1，
-      // 所以用 autoOpenedOnce 保证只自动进一次，不让用户退不出来）。
-      if (!activePackage && list.length === 1 && !autoOpenedOnce.current) {
+      // Only a complete singleton auto-opens, once. Back must still reach its directory.
+      const single = singleDirectoryService(data);
+      if (single && !controller.signal.aborted && !packageView.current.id && !autoOpenedOnce.current) {
         autoOpenedOnce.current = true;
-        await openPackage(list[0].packageId, { silentMissing: true });
+        await openPackage(single.packageId, { silentMissing: true, signal: controller.signal });
       }
     });
-  }, [page]);
+    return () => { controller.abort(); catalogueRead.current = null; };
+  }, [page, user.id]);
   /**
    * 选中一段就把该段自己的那次运行读进来：产出属于具体分段，用户不该为了看见本段
    * 已经出过的片再点一次「查看本段结果」。只在确实有运行ID、且当前持有的不是它时才发。
@@ -908,7 +930,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                   </div>
                 </section>}
 
-                <div className="zclient-services">
+                <div className="zclient-services" aria-busy={loadingPackages}>
                   {packages.map(item => <ServiceCard key={item.packageId}
                     title={item.headline ?? item.title}
                     summary={item.summary}
@@ -918,7 +940,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                     disabled={busy}
                     onOpen={() => void attempt(() => openPackage(item.packageId))} />)}
                 </div>
-                {!packages.length && <div className="zclient-card zclient-empty"><div>暂无可用的服务</div><div>请联系管理员开通并发布。</div></div>}
+                {packageCursor && <button type="button" className="zclient-btn" disabled={busy || loadingPackages}
+                  onClick={() => void attempt(() => loadPackages(packageCursor))}>加载更多服务</button>}
+                {!packages.length && (loadingPackages ? <p role="status">正在加载服务…</p>
+                  : <div className="zclient-card zclient-empty"><div>暂无可用的服务</div><div>请联系管理员开通并发布。</div></div>)}
               </>}
 
               {page === "results" && <>
