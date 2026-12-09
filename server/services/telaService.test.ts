@@ -25,6 +25,7 @@ test("Tela settings, inventory and readiness use one revisioned system configura
   assert.equal(service.read().revision, 0);
   assert.equal(service.read().serveEnabled, false);
   assert.equal(service.read().serveIdleFreeSeconds, 180);
+  assert.equal(service.read().timeoutMinutes, 120);
   const update = { revision: 0, enabled: true, executablePath: exe, modelsPath: models, checkpoints: { fl2va: "a.safetensors" }, textEncoder: "text.safetensors", videoVae: "video.safetensors", audioVae: "audio.safetensors", loras: { fl2va: { file: "h3/a.safetensors" } } };
   assert.throws(() => service.update({ ...update, textEncoder: "../text.safetensors" }), { code: "TELA_INVALID_SETTINGS" });
   assert.throws(() => service.update({ ...update, loras: { fl2va: { file: "h3/../a.safetensors" } } }), { code: "TELA_INVALID_SETTINGS" });

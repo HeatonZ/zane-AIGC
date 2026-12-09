@@ -9,7 +9,7 @@ const defaultSettings = {
   revision: 0, enabled: false, executablePath: "D:\\soft\\tela\\tela.exe", modelsPath: "D:\\project\\comfyui\\models",
   checkpoints: {}, textEncoder: "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
   videoVae: "minimax_h3_video_vae_fp16.safetensors", audioVae: "minimax_h3_audio_vae_fp32.safetensors",
-  device: 0, vramBudget: "auto", timeoutMinutes: 30, serveEnabled: false, serveIdleFreeSeconds: 180,
+  device: 0, vramBudget: "auto", timeoutMinutes: 120, serveEnabled: false, serveIdleFreeSeconds: 180,
 } as const;
 const system = "@zane-system";
 const collection = "settings";

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { backup, DatabaseSync } from "node:sqlite";
-import { cp, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createServer } from "node:net";
 import { ProductionUpdater, databaseFingerprint, type UpgradeDependencies, type UpgradeSettings } from "./productionUpdater.js";
@@ -38,7 +39,7 @@ async function fixture(t: test.TestContext) {
     verifyProcess:async lease=>{assert.equal(lease.instanceId,current.instanceId);},
     control:async(lease,action,operationId)=>{
       assert.equal(lease.instanceId,current.instanceId);calls.push({action,operationId});
-      if (action === "inspect") return {ok:true,...current,metrics:{...metrics},unfinished:{...unfinished},serving,releaseId,upgradeOperationId:bootId};
+      if (action === "inspect") return {ok:true,...current,workerFenceVersion:1,metrics:{...metrics},unfinished:{...unfinished},serving,releaseId,upgradeOperationId:bootId};
       if (action === "shutdown") {
         if (busyRace) {busyRace=false;return {ok:false,code:"WORKBENCH_BUSY"};}
         const directory=path.join(dataDirectory,"backups","restart-"+operationId);await mkdir(directory,{recursive:true});
@@ -51,7 +52,7 @@ async function fixture(t: test.TestContext) {
       if (action === "activate") {
         assert.equal(operationId,bootId);serving=true;
         if (lostActivation) {lostActivation=false;throw new Error("activation reply lost");}
-        return {ok:true,instanceId:current.instanceId,serving};
+        return {ok:true,pid:current.pid,instanceId:current.instanceId,releaseId,upgradeOperationId:bootId,workerFenceVersion:1,serving};
       }
       throw new Error("unknown action");
     },
@@ -100,7 +101,9 @@ test("已确认busy竞争可用同一ID等待；产物修改、非法ID、旧rev
 });
 
 test("取消仅关停前有效；读取不重放，验收失败和并发升级均不影响旧工作台",async t=>{
-  const h=await fixture(t), updater=h.updater(), id=randomUUID();const ready=await updater.prepare(id);await updater.cancel(id,ready.revision);
+  const h=await fixture(t), updater=h.updater(), id=randomUUID();const ready=await updater.prepare(id);
+  await assert.rejects(updater.prepare(id),/已存在/); assert.deepEqual(await updater.status(id),ready);
+  await updater.cancel(id,ready.revision);
   assert.equal((await updater.apply(id)).state,"cancelled");assert.equal(h.calls.length,0);
   await assert.rejects(updater.cancel(id,(await updater.status(id)).revision),/不允许取消/);
   const other=await fixture(t), gate=deferred<void>();
@@ -120,6 +123,83 @@ test("新版本健康失败且数据未变时正常关停隔离候选，自动�
   await assert.rejects(update.apply(nextId,{healthTimeoutMs:15}));const attention=await update.status(nextId);
   assert.equal(attention.state,"needs_attention");assert.equal(attention.rollback,"manual_required");assert.equal(other.starts.length,1);
   assert.equal(other.calls.filter(call=>call.action==="shutdown").length,1);assert.notEqual(databaseFingerprint(other.database),before);
+});
+
+
+test("an unidentified legacy candidate gets neither activate nor its unsafe shutdown hook", async t => {
+  const h = await fixture(t), updater = h.updater(), id = randomUUID(), control = h.dependencies.control;
+  h.dependencies.control = async (lease, action, operationId) => {
+    const result = await control(lease, action, operationId);
+    if (action === "inspect" && result.releaseId === id) delete result.workerFenceVersion;
+    return result;
+  };
+  await updater.prepare(id);
+  await assert.rejects(updater.apply(id, { healthTimeoutMs:15 }));
+  assert.equal((await updater.status(id)).state, "needs_attention");
+  assert.equal(h.calls.filter(x => x.action === "activate").length, 0);
+  assert.equal(h.calls.filter(x => x.action === "shutdown").length, 1);
+  assert.equal(h.starts.length, 1);
+});
+
+test("legacy serving boolean is not proof of dormant rollback; restored code stays stopped", async t => {
+  const h = await fixture(t), updater = h.updater(), id = randomUUID(), before = databaseFingerprint(h.database);
+  const control = h.dependencies.control;
+  h.dependencies.control = async (lease, action, operationId) => {
+    const result = await control(lease, action, operationId);
+    if (action === "inspect" && result.releaseId === "old-release") delete result.workerFenceVersion;
+    return result;
+  };
+  await updater.prepare(id); h.failHealth();
+  await assert.rejects(updater.apply(id, { healthTimeoutMs: 15 }));
+  const record = await updater.status(id);
+  assert.equal(record.state, "needs_attention"); assert.equal(record.rollback, "code_restored");
+  const protectedId = () => readFile(path.join(h.dataDirectory,"maintenance","upgrades","handoff.json"),"utf8").then(raw => JSON.parse(raw).operationId);
+  assert.equal(await protectedId(),id);
+  h.dependencies.runCheck = async () => { throw Error("unrelated new prepare"); };
+  await assert.rejects(updater.prepare(randomUUID()),/unrelated/);
+  assert.equal(await protectedId(),id);
+  assert.equal(h.starts.length, 1); assert.equal(databaseFingerprint(h.database), before);
+});
+
+test("uncertain activation never replays or accepts a different instance, even with an unchanged database", async t => {
+  for (const replace of [false, true]) {
+    const h = await fixture(t), updater = h.updater(), id = randomUUID(), before = databaseFingerprint(h.database);
+    const control = h.dependencies.control;
+    let attempts = 0;
+    h.dependencies.control = async (lease, action, operationId) => {
+      if (action === "activate") {
+        attempts++;
+        if (replace) { await control(lease, action, operationId); await h.replaceInstance(); }
+        throw Error("fixture activation receipt lost");
+      }
+      return control(lease, action, operationId);
+    };
+    await updater.prepare(id); await assert.rejects(updater.apply(id));
+    const held = await updater.status(id), code = await readFile(path.join(h.root,"dist-server/index.js"));
+    assert.equal(held.state, "needs_attention");
+    // New CLI invocations with the same ID must not reinterpret a durable hold
+    // as a new local failure and start their rollback handler.
+    await assert.rejects(h.updater().apply(id),/ready\/waiting/);
+    await assert.rejects(h.updater().install(id),/必须先通过隔离验收/);
+    assert.deepEqual(await updater.status(id),held); assert.deepEqual(await readFile(path.join(h.root,"dist-server/index.js")),code);
+    assert.equal(attempts, 1); assert.equal(h.starts.length, 1);
+    assert.equal(h.calls.filter(call => call.action === "shutdown").length, 1); assert.equal(databaseFingerprint(h.database), before);
+  }
+});
+
+test("mixed direct or reconciled activation identities never count as service confirmation", async t => {
+  for (const [field, wrong, lost] of [["pid",0,false],["releaseId","other",true],["workerFenceVersion",0,true]] as const) {
+    const h = await fixture(t), updater = h.updater(), id = randomUUID(), control = h.dependencies.control;
+    let attempted = false;
+    h.dependencies.control = async (lease, action, operationId) => {
+      const result = await control(lease,action,operationId);
+      if (action === "activate") { attempted = true; if (lost) throw Error("fixture lost receipt"); }
+      if (attempted) return { ...result, [field]:wrong };
+      return result;
+    };
+    await updater.prepare(id); await assert.rejects(updater.apply(id));
+    assert.equal((await updater.status(id)).state, "needs_attention"); assert.equal(h.starts.length, 1);
+  }
 });
 
 test("停机回执未知不重复停机、不换ID、不启动；recover不接管仍存在的进程",async t=>{
@@ -160,27 +240,41 @@ test("首次启动先离线备份，不停止已存在PID或重放未完成任�
   await assert.rejects(next.install(nextId),/未完成任务或审核/);assert.equal(other.starts.length,0);
 });
 
-test("验收期间收到取消立即中止检查并记为cancelled，不算失败",async t=>{
-  const h=await fixture(t), updater=h.updater(), id=randomUUID();
-  let aborted=false;
-  h.dependencies.runCheck=async(_snapshot,_log,_release,signal)=>{
-    await new Promise<void>((_resolve,reject)=>{
-      if (signal?.aborted) {aborted=true;return reject(new Error("验收已取消；旧工作台未停止"));}
-      signal?.addEventListener("abort",()=>{aborted=true;reject(new Error("验收已取消；旧工作台未停止"));},{once:true});
-    });
-  };
-  const preparing=updater.prepare(id);
-  let state="";
-  for (let poll=0;poll<200;poll+=1) {
-    try { state=(await updater.status(id)).state; } catch { state=""; }
-    if (state==="checking") break;
-    await new Promise((resolve)=>setTimeout(resolve,10));
+test("原 revision 的取消在监听前后都生效；未知回执不伪装取消，不停止原工作台",async t=>{
+  for (const phase of ["preparing","checking","watching","wrong-id","future-revision"] as const) {
+    const h=await fixture(t), updater=h.updater(), id=randomUUID();
+    const visible=deferred<void>(), resume=deferred<void>(); t.after(()=>resume.resolve());
+    const invalid=phase==="wrong-id" || phase==="future-revision";
+    const seam=updater as unknown as {save(patch:Partial<UpgradeRecord>):Promise<void>};
+    const save=seam.save.bind(updater);
+    seam.save=async patch=>{
+      if (patch.state==="checking" && phase==="preparing") { visible.resolve(); await resume.promise; }
+      await save(patch);
+      if (patch.state==="checking" && (phase==="checking" || invalid)) { visible.resolve(); await resume.promise; }
+    };
+    let checks=0, aborted=0;
+    h.dependencies.runCheck=async(_snapshot,_log,_release,signal)=>{
+      checks++;
+      if (phase!=="watching") return; // Existing intent must prevent starting even a fake check.
+      visible.resolve();
+      if (!signal?.aborted) await once(signal!,"abort",{signal:AbortSignal.timeout(5000)});
+      aborted++;
+      throw new Error("验收已取消");
+    };
+    const preparing=updater.prepare(id);
+    await Promise.race([visible.promise,preparing.then(()=>{throw new Error("验收未进入约定的测试阶段");})]);
+    try {
+      const record=await updater.status(id);
+      if (invalid) await atomicJson(path.join(h.dataDirectory,"maintenance","upgrades",id+".cancel.json"),{operationId:phase==="wrong-id"?randomUUID():id,revision:phase==="future-revision"?record.revision+1:record.revision});
+      else await updater.cancel(id,record.revision);
+    } finally { resume.resolve(); }
+    if (invalid) {
+      await assert.rejects(preparing,/取消回执/); assert.equal((await updater.status(id)).state,"failed");
+    } else { assert.equal((await preparing).state,"cancelled"); }
+    assert.equal(checks,phase==="watching"?1:0);
+    assert.equal(aborted,phase==="watching"?1:0);
+    assert.equal(h.calls.some(call=>call.action==="shutdown"),false); assert.equal(h.starts.length,0);
   }
-  assert.equal(state,"checking");
-  await updater.cancel(id,(await updater.status(id)).revision);
-  const record=await preparing;
-  assert.equal(record.state,"cancelled");assert.equal(aborted,true);
-  assert.equal(h.calls.filter(call=>call.action==="shutdown").length,0);
 });
 
 test("升级完成后修剪超出的终态发布目录；needs_attention、进行中与当前操作保留，小票不删除",async t=>{
@@ -218,4 +312,28 @@ test("修剪容忍损坏记录与缺失发布目录；发布目录缺失时不�
   await writeFile(path.join(records,missing.operationId+".json"),JSON.stringify(missing));
   await updater.pruneReleases(0);
   assert.ok(await readFile(path.join(records,broken.operationId+".json"),"utf8"));
+});
+
+test("first upgraded prepare retains the authoritative legacy handoff, not unrelated historical state", async t => {
+  for (const mode of ["completed","manual","wrongOperation","wrongRelease"]) {
+    const h=await fixture(t), updater=h.updater(), legacy=randomUUID(), next=randomUUID();
+    const r=await updater.prepare(legacy), dir=path.join(h.dataDirectory,"maintenance","upgrades");
+    await unlink(path.join(dir,"handoff.json")); // old installs have only latest.json and immutable operation IDs
+    if (mode === "completed") {
+      const older=randomUUID();
+      await atomicJson(path.join(dir,older+".json"),{...r,operationId:older,releaseId:older,state:"needs_attention",rollback:"not_needed"});
+    }
+    await atomicJson(path.join(dir,legacy+".json"), mode === "manual" ?
+      {...r,state:"failed",rollback:"manual_required"} :
+      {...r,state:"completed",shutdownConfirmed:true,servingConfirmed:true,operationId:mode==="wrongOperation"?randomUUID():legacy,releaseId:mode==="wrongRelease"?randomUUID():legacy});
+    if (mode.startsWith("wrong")) {
+      await assert.rejects(updater.prepare(next),/记录身份不匹配/);
+      assert.deepEqual(JSON.parse(await readFile(path.join(dir,"latest.json"),"utf8")),{operationId:legacy});
+      await assert.rejects(readFile(path.join(dir,"handoff.json")),{code:"ENOENT"});
+      continue;
+    }
+    await updater.prepare(next);
+    assert.deepEqual(JSON.parse(await readFile(path.join(dir,"handoff.json"),"utf8")),{operationId:legacy});
+    assert.equal(h.calls.some(call=>call.action==="shutdown"),false);
+  }
 });
