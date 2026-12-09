@@ -2,43 +2,59 @@ name: Infrastructure checks
 on:
   push:
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   check:
+    name: Windows / Node ${{ matrix.node }}
+    runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Full check (build + isolated smoke suite) once, on the primary runtime.
-          - os: ubuntu-latest
-            node: 24
-            script: npm run check
-          # Windows build path (vite/esbuild/tsc emit) plus unit tests.
-          - os: windows-latest
-            node: 24
-            script: npm run typecheck && npm test && npm run build
-          # Newer Node compatibility: type check plus unit tests.
-          - os: ubuntu-latest
-            node: 26
-            script: npm run typecheck && npm test
-          - os: windows-latest
-            node: 26
-            script: npm run typecheck
-    runs-on: ${{ matrix.os }}
+        node: [24, 26]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - uses: actions/setup-python@v5
-        if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
+      - name: Set up Python for acceptance
+        if: matrix.node == 24
+        id: python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install --disable-pip-version-check --no-input numpy av
-        if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
-      # 视频类 smoke 用 ffmpeg 生成测试片段；ubuntu runner 默认没有 ffmpeg。
-      - name: Install ffmpeg for media smoke suites
-        if: matrix.os == 'ubuntu-latest' && matrix.script == 'npm run check'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Python media test dependencies
+        if: matrix.node == 24
+        run: 'python -m pip install --disable-pip-version-check --no-input --only-binary=:all: numpy av'
+      - name: Ensure FFmpeg and ffprobe are available
+        if: matrix.node == 24
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue) -or
+              -not (Get-Command ffprobe.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "FFmpeg installation failed ($LASTEXITCODE)" }
+          }
+          foreach ($tool in 'ffmpeg.exe', 'ffprobe.exe') {
+            $exe = (Get-Command $tool -CommandType Application -ErrorAction Stop).Source
+            & $exe -version
+            if ($LASTEXITCODE -ne 0) { throw "$tool -version failed ($LASTEXITCODE)" }
+          }
       - run: npm ci
-      - run: ${{ matrix.script }}
+      - name: Full acceptance (static checks, unit tests, build and isolated smokes)
+        if: matrix.node == 24
+        env:
+          # The test launcher otherwise falls back to a developer's local Windows venv.
+          ZANE_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: npm run check
+      - name: Type check on the newer runtime
+        if: matrix.node == 26
+        run: npm run typecheck
+      - name: Run unit tests on the newer runtime
+        if: matrix.node == 26
+        run: npm test
