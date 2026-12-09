@@ -256,9 +256,19 @@ export class SqliteStore {
   async backupTo(filename: string): Promise<void> { await backup(this.database, filename); }
 
   transaction<T>(operation: () => T): T {
-    this.database.exec("BEGIN IMMEDIATE");
-    try { const result = operation(); this.database.exec("COMMIT"); return result; }
-    catch (error) { this.database.exec("ROLLBACK"); throw error; }
+    // Synchronous only. An inner write can roll back independently, but its RELEASE
+    // never commits the enclosing business transaction (run + credit ledger).
+    const nested = this.database.isTransaction;
+    this.database.exec(nested ? "SAVEPOINT store_write" : "BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.database.exec(nested ? "RELEASE store_write" : "COMMIT");
+      return result;
+    } catch (error) {
+      if (this.database.isTransaction) this.database.exec(nested ? "ROLLBACK TO store_write; RELEASE store_write" : "ROLLBACK");
+      this.writes++; // Invalidate any cached run read inside a rolled-back write.
+      throw error;
+    }
   }
 
   getWorkspace(): (Record<string, unknown> & { revision: number }) | undefined {

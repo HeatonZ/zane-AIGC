@@ -20,8 +20,8 @@ export async function productionHarness(t: TestContext, executor?: StepExecutor,
   // 积分钩子延迟绑定：useCredits 可在 open() 之后调用，RunService 在提交/结算时读取。
   let credits: RunCreditHooks | undefined;
   const creditHooks: RunCreditHooks = {
+    get store() { return credits?.store ?? store; },
     reserve: (...args) => { if (!credits) throw new Error("积分钩子未接线"); return credits.reserve(...args); },
-    release: (...args) => { if (!credits) throw new Error("积分钩子未接线"); return credits.release(...args); },
     settle: (...args) => credits ? credits.settle(...args) : undefined,
   };
   function open() { store = new SqliteStore(path.join(root,"metadata.db")); assets = new AssetService(store,async()=>settings,(project,id)=>service.getRun(project,id),workbenchBaseUrl); service = new RunService({ store,executors,loadSettings:async()=>settings,maxActiveRuns:1,getStepConcurrencyLimits:()=>({maxActiveGpuSteps:32,maxActiveGeneralSteps:32}),getLocalExportRoot,resolveAssets:(project,workflow,values)=>assets.resolveInputs(project,workflow,values),credits:creditHooks }); clips = new ClipSelectionService(assets,service); }
