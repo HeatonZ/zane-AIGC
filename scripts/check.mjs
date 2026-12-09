@@ -1,23 +1,8 @@
-// Acceptance pipeline for `npm run check`, with the same gates and the same
-// guarantees as the former serial chain, but without paying for the three fast
-// static gates one after another.
-//
-// Former chain (serial):  typecheck && lint && docs:ai:check && test && build && test:smokes
-//
-// Dependencies that constrain the schedule:
-//   - typecheck and build both invoke `tsc -b`, which writes the same
-//     *.tsbuildinfo files, so they must not run concurrently.
-//   - test:smokes loads dist-server, so it must run after build.
-//   - test is source-only under tsx and does not read dist-server, but it does
-//     launch HTTP servers plus stdio MCP/tsx children; the project deliberately
-//     bounds its fan-out to keep startup budgets from CPU contention, so it is
-//     kept serial with test:smokes rather than overlapped.
-//
-// Schedule: [typecheck | lint | docs:ai:check | test:python] -> test -> build -> test:smokes
-//
-// --fast stops after the static gates. That is the inner loop for editing
-// (about 2s); it is a pre-flight check, NOT the acceptance gate. Only the full
-// run satisfies the "npm run check passes" completion condition.
+// Full acceptance needs the build artifacts for smoke tests. The production build
+// already runs both TypeScript projects (tsc -b and tsc -p tsconfig.server.json),
+// so use it as the full run's type gate instead of checking both projects twice.
+// --fast uses the no-emit typecheck and does not build or run integration tests.
+// Keep source tests and smokes sequential: both spawn local HTTP/MCP processes.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,19 +70,19 @@ function runParallel(gates) {
 }
 
 const started = Date.now();
-console.log(fast
-  ? "Running static gates (typecheck | lint | docs:ai:check). This is a pre-flight check, not the acceptance gate.\n"
-  : "Running acceptance pipeline: [typecheck | lint | docs:ai:check] -> test -> build -> test:smokes\n");
+const typeGate = fast ? "typecheck" : "build";
+console.log(`Running [${typeGate} | lint | docs:ai:check | test:python]` +
+  (fast ? " (pre-flight only).\n" : " -> test -> test:smokes\n"));
 
 const staticGates = await runParallel([
-  { label: "typecheck", script: "typecheck" },
+  { label: typeGate, script: typeGate },
   { label: "lint", script: "lint" },
   { label: "docs:ai:check", script: "docs:ai:check" },
   { label: "test:python", script: "test:python" },
 ]);
 const failedStatic = staticGates.filter((gate) => gate.code !== 0);
 if (failedStatic.length) {
-  console.error(`\nStatic gates failed: ${failedStatic.map((gate) => gate.label).join(", ")}`);
+  console.error(`\nPre-test gates failed: ${failedStatic.map((gate) => gate.label).join(", ")}`);
   console.error(`Total ${((Date.now() - started) / 1000).toFixed(1)}s`);
   process.exit(1);
 }
@@ -107,8 +92,8 @@ if (fast) {
   process.exit(0);
 }
 
-for (const [label, script] of [["test", "test"], ["build", "build"], ["test:smokes", "test:smokes"]]) {
-  const code = await run(label, script);
+for (const label of ["test", "test:smokes"]) {
+  const code = await run(label, label);
   if (code !== 0) {
     console.error(`\n${label} failed; stopping. Later gates were not run.`);
     console.error(`Total ${((Date.now() - started) / 1000).toFixed(1)}s`);

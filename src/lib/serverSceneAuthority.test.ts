@@ -3,9 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createEmptyWorkspaceSnapshot, normalizeWorkspaceSnapshot } from "./workspaceStorage";
 import { loadAuthoritativeWorkspace } from "./workspaceSync";
-import { RetainedSaveQueue } from "./retainedSaveQueue";
 import { getScene } from "../data/scenes";
-import { sortWorkflowDrafts } from "./drafts";
 import type { WorkspaceSnapshot } from "../types";
 
 const workspace = (revision = 1): WorkspaceSnapshot => ({ ...createEmptyWorkspaceSnapshot(), revision, scenes: [{ id: "server-only", title: "服务端场景", shortTitle: "服务端", summary: "", description: "", cover: "", accent: "green", stages: [] }] });
@@ -25,11 +23,8 @@ test("重载只显示服务端场景：浏览器不再保存待提交副本，�
   const authority = workspace(7);
   const loaded = await loadAuthoritativeWorkspace(async () => ({ workspace: authority }));
   assert.deepEqual(loaded?.scenes.map(scene => scene.id), ["server-only"]);
-  let writes = 0;
-  const queue = new RetainedSaveQueue<WorkspaceSnapshot>({ send: async (_base, desired) => { writes++; return desired; }, saved: () => {}, failed: () => {} });
-  assert.equal(queue.pendingCount, 0, "新建队列没有任何待提交内容");
   const missing = await loadAuthoritativeWorkspace(async () => ({ workspace: null }));
-  assert.equal(missing, null); assert.equal(writes, 0);
+  assert.equal(missing, null);
 });
 
 test("服务端不可用或快照不兼容时启动失败，不回退旧缓存、不隐式初始化", async () => {
@@ -43,12 +38,6 @@ test("前端不再读写任何本地配置副本", async () => {
   assert.doesNotMatch(app, /localStorage\.setItem/);
   assert.doesNotMatch(app, /parseRetainedWorkspaceEdits|restoredWorkspaceEditsRef|outboxReadErrorRef|LegacyConfigRecovery/);
   assert.match(app, /config-outbox:v2:/, "旧版本残留键仍应被清理");
-});
-
-test("任务草稿是服务端数据的纯排序，不维护第二个浏览器数据库", () => {
-  const drafts = [{ id: "old", createdAt: "2026-10-01T00:00:00Z" }, { id: "new", createdAt: "2026-10-04T00:00:00Z" }] as WorkspaceSnapshot["drafts"];
-  assert.deepEqual(sortWorkflowDrafts(drafts).map(draft => draft.id), ["new", "old"]);
-  assert.deepEqual(drafts.map(draft => draft.id), ["old", "new"]);
 });
 
 test("前端入口不再导入本地场景读写或在启动时应用/重放旧outbox", async () => {

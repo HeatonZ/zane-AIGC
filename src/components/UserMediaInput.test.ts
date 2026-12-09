@@ -49,6 +49,7 @@ test("参考图输入支持四张缩略卡、删除入口和上传中禁用状�
   assert.equal((html.match(/class="user-media-remove"/g) ?? []).length, 4);
   assert.match(html, /上传文件/);
   assert.match(html, /已添加 4 个图片/);
+  assert.match(html, /清除全部/);
 
   const uploading = renderToStaticMarkup(createElement(UserMediaInput, {
     ...common,
@@ -61,7 +62,7 @@ test("参考图输入支持四张缩略卡、删除入口和上传中禁用状�
   assert.match(uploading, /disabled=""/);
 });
 
-test("参考图输入在空态、单选和四张状态都保留删除或排序入口", () => {
+test("参考图输入的空态与单选状态提供正确操作", () => {
   const reference = (index: number) => ({
     assetId: `asset-${index}`,
     assetVersion: 1,
@@ -92,9 +93,4 @@ test("参考图输入在空态、单选和四张状态都保留删除或排序�
   assert.equal((one.match(/aria-label="上移参考图 1\.png"/g) ?? []).length, 1);
   assert.equal((one.match(/aria-label="下移参考图 1\.png"/g) ?? []).length, 1);
   assert.doesNotMatch(one, /清除全部/);
-
-  const four = render([1, 2, 3, 4].map(reference));
-  assert.equal((four.match(/class="user-media-card"/g) ?? []).length, 4);
-  assert.equal((four.match(/class="user-media-remove"/g) ?? []).length, 4);
-  assert.match(four, /清除全部/);
 });

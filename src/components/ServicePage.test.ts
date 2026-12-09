@@ -173,9 +173,12 @@ test("非 multiTurn 包仍按原有普通工作区渲染", () => {
   const html = renderToStaticMarkup(createElement(ServiceWorkspace, {
     presentation: validatePresentation({ layout: "workspace", workspace: { title: "普通工具" } }),
     title: "普通工具", form: createElement("div", null, "ORDINARY_FIELDS"), result: createElement("div", null, "ORDINARY_RESULT"), onSubmit: () => {},
+    history: createElement("div", null, "DEFAULT_HISTORY"),
   }));
   assert.match(html, /ORDINARY_FIELDS/);
   assert.match(html, /ORDINARY_RESULT/);
+  assert.match(html, /sws-history/);
+  assert.match(html, /DEFAULT_HISTORY/);
   assert.doesNotMatch(html, /新建剧集|本集分段|data-mtw=/);
 });
 
@@ -355,16 +358,6 @@ test("服务页底部操作栏不再重复显示余额，只在余额不足时�
     cost: 0.1, available: 0.05, busy: false, onSubmit: () => {},
   }));
   assert.match(poor, /余额不足/);
-});
-
-test("工作台默认显示历史条；配置隐藏时才不渲染", () => {
-  const shown = renderToStaticMarkup(createElement(ServiceWorkspace, {
-    presentation: validatePresentation({ layout: "workspace", workspace: { title: "生图" } }),
-    title: "生图", form: createElement("div"), result: createElement("div"), history: createElement("div", null, "HISTORY"),
-    onSubmit: () => {},
-  }));
-  assert.match(shown, /HISTORY/);
-  assert.match(shown, /sws-history/);
 });
 
 test("历史侧栏工作台：深色主题与 rail 骨架只在配置开启时出现", () => {

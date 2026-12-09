@@ -240,7 +240,8 @@ test("日志展示：事件名有中文标签与分类，未登记事件原样�
   assert.equal(eventCategory("http.request").id, "http");
   assert.equal(eventCategory("direct_llm.request_failed").id, "direct");
   assert.equal(eventCategory("comfy.binding_remapped").id, "comfy");
-  assert.equal(eventCategory("direct_llm.request_failed").id, "direct");
+  assert.equal(eventCategory("package.item_submit_failed").id, "package");
+  for (const event of ["http.request", "comfy.binding_remapped", "package.item_submit_failed"]) assert.notEqual(eventLabel(event), event);
   assert.equal(eventCategory("backend_ready").id, "watchdog");
   assert.equal(eventCategory("mcp.worker_lost").id, "mcp");
   assert.equal(eventCategory("unknown.event").id, "other");
@@ -268,6 +269,8 @@ test("日志展示：摘要优先给出排障所需的事实（请求行、错�
   assert.equal(describeEvent("server.mcp_reload_published", { contractVersion: "1.7.9" }), "契约版本 1.7.9");
   assert.equal(describeEvent("comfy.binding_remapped", { step: "出图", bindingKey: "positive", from: "196", to: "201" }), "步骤 出图 · positive · 196 → 201");
   assert.equal(describeEvent("direct_llm.provider_saved", { providerId: "p1", protocol: "openai-chat", enabled: true, credentialSource: "provider-apiKey" }), "p1 · openai-chat · 已启用 · provider-apiKey");
+  assert.match(describeEvent("direct_llm.request_failed", { providerId: "writer", protocol: "openai-chat", errorMessage: "ECONNREFUSED" }), /writer · openai-chat · ECONNREFUSED/);
+  assert.match(describeEvent("package.item_submit_failed", { packageRunId: "11111111-2222-4333-8444-555555555555", itemId: "shot-1", error: "upstream 500" }), /场景包 11111111 · 项 shot-1 · upstream 500/);
   assert.equal(describeEvent("local.export", { runId: "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b", written: 3, skipped: 1 }), "运行 0b2ddab7 · 写入 3 · 跳过 1");
   assert.equal(describeEvent("mcp.worker_lost", { workerPid: 4242 }), "工作进程 4242");
   assert.equal(describeEvent("backend_degraded", { port: 8799 }), "端口 8799 · 健康检查失败");

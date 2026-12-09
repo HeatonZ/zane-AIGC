@@ -1,4 +1,4 @@
-/** 「二次元抱枕生图（单角色·大模型版）」的运行级核验（真实 stdio MCP 闭环，不调用真实模型、不生成媒体）。
+/** 「二次元抱枕生图（单角色·大模型版）」的运行级核验：主流程经真实 stdio MCP，业务分支经同一后台 HTTP API。
  *
  *  用真实执行器 + 真实 core.code 沙箱跑完整场景图，把 大模型与 ComfyUI 换成假运行时：
  *  假模型 记录 core.llm 实际收到的系统指令/输出模式/动作/提示词正文/图片附件数，
@@ -18,24 +18,36 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { aiHarness } from "../testing/aiSupport.js";
 import { temporaryDirectory } from "../testing/testSupport.js";
-import type { ApiResult } from "./httpClient.js";
+import { WorkbenchHttpClient, type ApiResult } from "./httpClient.js";
+import { aiOperations } from "../ai/operations.js";
 import { resolveStepInputs } from "../domain/workflowValues.js";
 import { createRuntimeMediaValue, isRuntimeMediaValue } from "../runtimeValue.js";
 import { llmSceneWorkflow } from "./llmScene.fixture.js";
 import type { JsonValue, RunStep } from "../domain/types.js";
 
-async function connect(t: Parameters<typeof aiHarness>[0], base: string) {
+type Call = (name: string, args?: Record<string, unknown>) => Promise<ApiResult>;
+
+async function stdioCall(t: Parameters<typeof aiHarness>[0], base: string): Promise<Call> {
   const transport = new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", path.resolve("server/mcp/index.ts")], cwd: process.cwd(), env: { ...Object.fromEntries(Object.entries(process.env).filter((item): item is [string, string] => typeof item[1] === "string")), ZANE_BASE_URL: base }, stderr: "pipe" });
   let errors = ""; transport.stderr?.on("data", chunk => { errors += chunk; });
   const client = new Client({ name: "isolated-llm-scene", version: "1.0.0" });
   t.after(() => client.close());
   try { await client.connect(transport); } catch (error) { throw new Error(String(error) + "\n" + errors); }
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
+  return async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args });
     assert.ok("content" in result);
-    return { result, payload: result.structuredContent as ApiResult };
+    return result.structuredContent as ApiResult;
   };
-  return { client, call };
+}
+
+// 跳过/报错是执行器分支，并非协议错误；仍经真实路由、队列与沙箱，而不重复启动 stdio 子进程。
+function httpCall(base: string): Call {
+  const client = new WorkbenchHttpClient(base, undefined, "isolated-test");
+  return (name, args = {}) => {
+    const operation = aiOperations.find(item => item.name === name);
+    assert.ok(operation, name);
+    return client.call(operation, args);
+  };
 }
 
 /** 媒体附件数量：参考图以运行时媒体值传递，不是普通数组。 */
@@ -99,29 +111,29 @@ function seedBatch(batch: string, options: { action1?: string; action2?: string 
   if (options.action2 !== undefined) writeFileSync(path.join(batch, "动作2.txt"), options.action2, "utf8");
 }
 
-/** 经 MCP 建场景 → 校验 → 发布 → 提交 → 等到终态。 */
-async function runScene(batchName: string, character: string, call: Awaited<ReturnType<typeof connect>>["call"], sceneId: string) {
-  const created = (await call("create_scene", { scene: { id: sceneId, title: "大模型版" }, workflow: { ...llmSceneWorkflow, sceneId } })).payload;
+/** 建场景 → 校验 → 发布 → 提交 → 等到终态。 */
+async function runScene(batchName: string, character: string, call: Call, sceneId: string) {
+  const created = await call("create_scene", { scene: { id: sceneId, title: "大模型版" }, workflow: { ...llmSceneWorkflow, sceneId } });
   assert.equal(created.ok, true, "create_scene 失败：" + JSON.stringify(created));
-  const draft = (await call("get_scene_draft", { sceneId })).payload.data as { revision: string };
-  const validated = (await call("validate_scene_draft", { sceneId, revision: draft.revision })).payload;
+  const draft = (await call("get_scene_draft", { sceneId })).data as { revision: string };
+  const validated = await call("validate_scene_draft", { sceneId, revision: draft.revision });
   assert.equal(validated.ok, true, "validate 失败：" + JSON.stringify(validated));
   const publicationId = randomUUID();
-  const published = (await call("publish_scene", { sceneId, revision: draft.revision, publicationId })).payload;
+  const published = await call("publish_scene", { sceneId, revision: draft.revision, publicationId });
   assert.equal(published.ok, true, "publish 失败：" + JSON.stringify(published));
   const runId = randomUUID();
-  const submitted = (await call("submit_scene", { sceneId, versionId: publicationId, runId, inputValues: { batch: batchName, character } })).payload;
+  const submitted = await call("submit_scene", { sceneId, versionId: publicationId, runId, inputValues: { batch: batchName, character } });
   assert.equal(submitted.ok, true, "submit 失败：" + JSON.stringify(submitted));
   for (let i = 0; i < 120; i += 1) {
-    const run = (await call("get_run", { runId })).payload.data as { status: string };
+    const run = (await call("get_run", { runId })).data as { status: string };
     if (["completed", "failed", "cancelled", "waiting"].includes(run.status)) break;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  const run = (await call("get_run", { runId })).payload.data as { status: string; steps: Array<{ stepId: string; status: string; message?: string }> };
+  const run = (await call("get_run", { runId })).data as { status: string; steps: Array<{ stepId: string; status: string; message?: string }> };
   return { runId, run };
 }
 
-test("真实stdio MCP隔离闭环：大模型版单角色场景把系统指令与两张图交给 core.llm，终稿直接写进采样器", async t => {
+test("真实stdio MCP：单角色场景的系统指令与两图入模，两种模型回执解包后进采样器并落盘", async t => {
   const root = await temporaryDirectory(t);
   const library = path.join(root, "library");
   seedBatch(path.join(library, "77"), { action1: "动作1-甲\n动作1-乙\n", action2: "动作2-甲\n动作2-乙\n" });
@@ -131,10 +143,13 @@ test("真实stdio MCP隔离闭环：大模型版单角色场景把系统指令�
   const h = await aiHarness(t, {
     emptyWorkspace: true,
     getLocalExportRoot: () => library,
-    llm: fakeLlm(llmCalls) as never,
+    // 在同一次真实流程的两轮中覆盖线上出现过的两种 JSON 包装。
+    llm: fakeLlm(llmCalls, (stepId, body) => JSON.stringify(stepId === "enhance1"
+      ? { rewritten_prompt: body, wh_ratio: 0.33, ratio_follow: true }
+      : { answer: body })) as never,
     comfyui: fakeComfyui(comfyCalls) as never,
   });
-  const { call } = await connect(t, h.base);
+  const call = await stdioCall(t, h.base);
 
   const { run } = await runScene("77", "角色甲", call, "mcp-llm-scene");
   assert.equal(run.status, "completed", "运行未完成：" + JSON.stringify(run.steps));
@@ -160,11 +175,6 @@ test("真实stdio MCP隔离闭环：大模型版单角色场景把系统指令�
 
   // 3) 终稿直接进采样器，且不带任何 JSON 壳（原 PE 节点的问题）
   assert.equal(comfyCalls.length, 2);
-  for (const record of comfyCalls) {
-    const text = String(record.prompt);
-    assert.match(text, /^【终稿】/, "采样器必须收到大模型产出的正文");
-    assert.doesNotMatch(text, /"rewritten_prompt"|"wh_ratio"|"ratio_follow"|^\s*\{/, "不得把 JSON 壳喂给采样器");
-  }
   assert.equal(comfyCalls.find(record => record.stepId === "swap_round1")?.prompt, "【终稿】第一轮提示词正文 || 动作：" + String(round1?.action));
   assert.equal(comfyCalls.find(record => record.stepId === "swap_round2")?.prompt, "【终稿】第二轮提示词正文 || 动作：" + String(round2?.action));
 
@@ -178,7 +188,7 @@ test("真实stdio MCP隔离闭环：大模型版单角色场景把系统指令�
   assert.equal(readFileSync(path.join(library, "77", "1.jpg"), "utf8"), "ref-one");
 });
 
-test("真实stdio MCP隔离闭环：动作文件为空的那一轮整轮跳过，连大模型都不调用", async t => {
+test("HTTP 隔离运行：动作文件为空的那一轮整轮跳过，连大模型都不调用", async t => {
   const root = await temporaryDirectory(t);
   const library = path.join(root, "library");
   // 第一轮有动作，第二轮动作文件为空。
@@ -192,7 +202,7 @@ test("真实stdio MCP隔离闭环：动作文件为空的那一轮整轮跳过�
     llm: fakeLlm(llmCalls) as never,
     comfyui: fakeComfyui(comfyCalls) as never,
   });
-  const { call } = await connect(t, h.base);
+  const call = httpCall(h.base);
 
   const { run } = await runScene("88", "角色乙", call, "mcp-llm-skip");
   assert.equal(run.status, "completed", "运行未完成：" + JSON.stringify(run.steps));
@@ -200,6 +210,7 @@ test("真实stdio MCP隔离闭环：动作文件为空的那一轮整轮跳过�
   // 只有第一轮发生了大模型调用与生成；第二轮被开始条件跳过。
   assert.deepEqual(llmCalls.map(record => record.stepId), ["enhance1"], "第二轮动作文件为空，不应调用大模型");
   assert.deepEqual(comfyCalls.map(record => record.stepId), ["swap_round1"], "第二轮不应调用 ComfyUI");
+  assert.equal(comfyCalls[0]?.prompt, "【终稿】第一轮提示词正文 || 动作：唯一的动作", "模型直接返回的正文也必须原样进采样器");
   const skipped = run.steps.filter(step => step.status === "skipped").map(step => step.stepId).sort();
   assert.deepEqual(skipped, ["enhance2", "swap_round2"], "第二轮两步都应记为跳过：" + JSON.stringify(run.steps));
 
@@ -209,46 +220,7 @@ test("真实stdio MCP隔离闭环：动作文件为空的那一轮整轮跳过�
   assert.equal(existsSync(path.join(library, "88", "结果2")), false, "第二轮被跳过时不应创建结果目录");
 });
 
-
-test("真实stdio MCP隔离闭环：模型自作主张包 JSON 时，净化守卫剥壳后才进采样器", async t => {
-  const root = await temporaryDirectory(t);
-  const library = path.join(root, "library");
-  seedBatch(path.join(library, "99"), { action1: "动作甲\n", action2: "动作乙\n" });
-
-  const llmCalls: LlmCall[] = [];
-  const comfyCalls: ComfyCall[] = [];
-  // 复现线上真实观测到的两种「包壳」：键名不固定的 JSON，以及模型报错回执。
-  const wrappers: Record<string, (body: string) => string> = {
-    enhance1: body => JSON.stringify({ rewritten_prompt: body, wh_ratio: 0.33, ratio_follow: true }),
-    enhance2: body => JSON.stringify({ answer: body }),
-  };
-  const h = await aiHarness(t, {
-    emptyWorkspace: true,
-    getLocalExportRoot: () => library,
-    llm: fakeLlm(llmCalls, (stepId, body) => wrappers[stepId]?.(body)) as never,
-    comfyui: fakeComfyui(comfyCalls) as never,
-  });
-  const { call } = await connect(t, h.base);
-
-  const { run } = await runScene("99", "角色甲", call, "mcp-llm-unwrap");
-  assert.equal(run.status, "completed", "运行未完成：" + JSON.stringify(run.steps));
-
-  // 大模型确实返回了 JSON 壳……
-  assert.equal(llmCalls.length, 2);
-  // ……但采样器拿到的必须是剥壳后的纯正文，不能有 JSON 键名或花括号。
-  assert.equal(comfyCalls.length, 2, "两轮都应照常生成");
-  for (const record of comfyCalls) {
-    const text = String(record.prompt);
-    assert.doesNotMatch(text, /"rewritten_prompt"|"answer"|"wh_ratio"|"ratio_follow"|^s*{/, "采样器不得收到 JSON 壳：" + text.slice(0, 80));
-    assert.match(text, /^【终稿】/, "采样器应收到剥壳后的正文");
-  }
-  assert.equal(comfyCalls.find(record => record.stepId === "swap_round1")?.prompt, "【终稿】第一轮提示词正文 || 动作：动作甲");
-  assert.equal(comfyCalls.find(record => record.stepId === "swap_round2")?.prompt, "【终稿】第二轮提示词正文 || 动作：动作乙");
-  // 落盘的也是干净正文
-  assert.match(readFileSync(path.join(library, "99", "结果1", "角色甲.png"), "utf8"), /^pixels:【终稿】第一轮提示词正文/);
-});
-
-test("真实stdio MCP隔离闭环：模型返回错误回执时整轮失败，绝不把错误信息当提示词生成", async t => {
+test("HTTP 隔离运行：模型返回错误回执时整轮失败，绝不把错误信息当提示词生成", async t => {
   const root = await temporaryDirectory(t);
   const library = path.join(root, "library");
   seedBatch(path.join(library, "100"), { action1: "动作甲\n", action2: "动作乙\n" });
@@ -263,7 +235,7 @@ test("真实stdio MCP隔离闭环：模型返回错误回执时整轮失败，�
       : body)) as never,
     comfyui: fakeComfyui(comfyCalls) as never,
   });
-  const { call } = await connect(t, h.base);
+  const call = httpCall(h.base);
 
   const { run } = await runScene("100", "角色甲", call, "mcp-llm-error-receipt");
   // 净化步骤明确失败，运行随之失败；关键是不能把错误信息送去生成。
