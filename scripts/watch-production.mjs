@@ -4,6 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { productionSettings, portIsOpen } from "./production-runtime.mjs";
+import { watchdogUpgradeHold } from "./watch-upgrade-hold.mjs";
 
 const exec = promisify(execFile);
 const settings = await productionSettings();
@@ -13,8 +14,7 @@ const statusFile = path.join(dataDirectory, "watchdog-status.json");
 const failOnDegraded = process.argv.includes("--fail-on-degraded");
 const lockFile = path.join(dataDirectory, "watchdog.lock");
 const serverLogFile = path.join(dataDirectory, "watchdog-server.log");
-const latestUpgradeFile = path.join(dataDirectory, "maintenance", "upgrades", "latest.json");
-const activeUpgradeStates = new Set(["preparing", "checking", "ready", "waiting", "stopping", "switching", "starting"]);
+const upgradeDirectory = path.join(dataDirectory, "maintenance", "upgrades");
 
 await mkdir(dataDirectory, { recursive: true });
 
@@ -55,15 +55,6 @@ async function acquireLock() {
   return claim();
 }
 
-async function readUpgradeState() {
-  try {
-    const record = JSON.parse(await readFile(latestUpgradeFile, "utf8"));
-    return typeof record?.state === "string" ? record.state : undefined;
-  } catch (error) {
-    if (error?.code === "ENOENT" || error instanceof SyntaxError) return undefined;
-    throw error;
-  }
-}
 
 async function processInfo(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
@@ -147,8 +138,8 @@ async function main() {
       return failOnDegraded ? 1 : 0;
     }
 
-    const upgradeState = await readUpgradeState();
-    if (upgradeState && activeUpgradeStates.has(upgradeState)) {
+    const upgradeState = await watchdogUpgradeHold(upgradeDirectory);
+    if (upgradeState) {
       await recordOutcome("upgrade_in_progress_skip", { state: upgradeState });
       return 0;
     }

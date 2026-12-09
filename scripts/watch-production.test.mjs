@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -14,7 +15,7 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const scripts = path.join(root, "scripts");
   await mkdir(scripts);
-  for (const name of ["watch-production.mjs", "production-runtime.mjs"]) {
+  for (const name of ["watch-production.mjs", "production-runtime.mjs", "watch-upgrade-hold.mjs"]) {
     await copyFile(new URL(name, import.meta.url), path.join(scripts, name));
   }
   const data = path.join(root, "data");
@@ -62,9 +63,23 @@ test("watchdog probes locally but passes an explicit bind to the backend; defaul
     [undefined, "::", "::", "[::1]"],
     ["127.0.0.42", "", "127.0.0.42", "127.0.0.42"],
   ]) {
-    const { root, run } = await fixture(t);
+    const { root, data, run } = await fixture(t);
     if (fileHost) await writeFile(path.join(root, ".env.production.local"), "API_HOST=" + fileHost + "\n");
-    const { stdout } = await run([], host, 43111, ["--import", "data:text/javascript;base64," + Buffer.from(preload).toString("base64")]);
+    const invoke = () => run([], host, 43111, ["--import", "data:text/javascript;base64," + Buffer.from(preload).toString("base64")]);
+    if (host === "0.0.0.0") {
+      const id = randomUUID(), dir = path.join(data, "maintenance", "upgrades");
+      const receipt = { schemaVersion:1, revision:1, operationId:id, releaseId:id, shutdownConfirmed:true };
+      await mkdir(dir, {recursive:true});
+      await writeFile(path.join(dir,"latest.json"), JSON.stringify({operationId:id}));
+      await writeFile(path.join(dir,"handoff.json"), JSON.stringify({operationId:id}));
+      await writeFile(path.join(dir,id+".json"), JSON.stringify({...receipt,state:"needs_attention"}));
+      const held = await invoke();
+      assert.equal(held.stdout.trim(), "probe http://127.0.0.1:43111/api/health"); // no spawn while release is unresolved
+      const status = JSON.parse(await readFile(path.join(data,"watchdog-status.json"),"utf8"));
+      assert.equal(status.event,"upgrade_in_progress_skip"); assert.equal(status.state,"needs_attention");
+      await writeFile(path.join(dir,id+".json"), JSON.stringify({...receipt,revision:2,state:"completed",servingConfirmed:true}));
+    }
+    const { stdout } = await invoke();
     const lines = stdout.trim().split(/\r?\n/);
     assert.deepEqual(lines, [`probe http://${probe}:43111/api/health`, "bind " + bind,
       `probe http://${probe}:43111/api/health`, `probe http://${probe}:43111/api/ready`]);
