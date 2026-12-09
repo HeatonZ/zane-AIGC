@@ -16,7 +16,7 @@ const slots = () => Object.entries(localStorage).filter(([key]) => key.startsWit
 const reply = (data, status = 200) => Response.json(data, { status });
 let actor = "fixture-a", post = "lost", lookup = "missing", gotRead, gotPost;
 let selectedActor = actor;
-let delayedContext, failHistoryReadFor;
+let delayedContext, failHistoryReadFor, catalogue, catalogueDetail;
 function delayContext401(who, route) {
   const started = Promise.withResolvers(), release = Promise.withResolvers();
   delayedContext = { who, route, started, release };
@@ -38,7 +38,7 @@ window.mockApi = async (path, init = {}) => {
   if (p === "/api/v1/self/account" || p === "/api/auth/login") return reply({ user: { id: actor, role: "user", displayName: "Fixture" } });
   if (p === "/api/v1/self/runtime-release") return reply({ releaseId: "fixture" });
   if (p === "/api/v1/self/credits") return reply({ balance: 10, reserved: 0, available: 10 });
-  if (p === "/api/v1/self/packages") return reply({ packages: products });
+  if (p === "/api/v1/self/packages") return catalogue ? catalogue(who, url.searchParams.get("cursor"), init.signal) : reply({ packages: products });
   if (p === "/api/v1/self/package-runs" && failHistoryReadFor && who === failHistoryReadFor) {
     failHistoryReadFor = undefined;
     return reply({ error: "fixture history unavailable" }, 503);
@@ -47,7 +47,7 @@ window.mockApi = async (path, init = {}) => {
   const pkg = /^\/api\/v1\/self\/packages\/([^/]+)(?:\/(runs|state|prepare))?$/.exec(p);
   if (pkg) {
     const item = products.find(item => item.packageId === pkg[1]);
-    if (!pkg[2]) return reply(item);
+    if (!pkg[2]) return catalogueDetail ? catalogueDetail(init.signal) : reply(item);
     if (delayedContext?.who === who && delayedContext.route === pkg[2]) {
       const gate = delayedContext; delayedContext = undefined;
       gate.started.resolve(); await gate.release.promise;
@@ -237,6 +237,57 @@ try {
   await wait(() => text().includes("Web Locks") && text().includes("本次没有发送"), "No explicit fallback");
   check(posts.length === before, "Submitted without shared locks");
   pass("unsupported shared locking stops before any POST");
+
+  // Real directory: an opaque cursor may overlap the last visible row when the catalogue changes.
+  const cards = () => [...doc().querySelectorAll("button.scard")];
+  const firstPage = Array.from({ length: 50 }, (_, i) => ({ ...products[0], packageId: "row-" + i, title: "Row " + i }));
+  const cursors = [], more = Promise.withResolvers();
+  catalogue = (who, cursor) => {
+    cursors.push(cursor);
+    if (!cursor) return reply({ packages: firstPage, total: 51, nextCursor: "next+/=", hasMore: true });
+    check(cursor === "next+/=", "Opaque catalogue cursor changed");
+    if (cursors.length === 2) return reply({ error: "fixture retry" }, 503);
+    return more.promise;
+  };
+  actor = "directory-wide"; frame.src = "/app?directory=wide";
+  await wait(() => cards().length === 50, "First catalogue page missing");
+  check(cursors.length === 1, "Duplicate or eager first catalogue fetch");
+  await click("加载更多服务"); await wait(() => text().includes("fixture retry"), "Next-page failure hidden");
+  check(cards().length === 50, "Failed page cleared the directory");
+  const loadMore = btn("加载更多服务"); loadMore.click(); loadMore.click();
+  await wait(() => cursors.length === 3, "Retry did not read exactly one page");
+  more.resolve(reply({ packages: [firstPage.at(-1), products[1]], total: 51, hasMore: false }));
+  await wait(() => cards().length === 51, "The 51st distinct service did not appear");
+  check(cursors.length === 3 && !btn("加载更多服务") && cards().at(-1).textContent.includes(products[1].title), "Order, deduplication or terminal cursor lost");
+  cards().at(-1).click(); await wait(() => !cards().length && text().includes(products[1].title), "Cannot open service 51");
+  pass("51st authorized service, bounded first request, retry, in-flight click and overlapping page");
+
+  // A stale 401 must not sign out the next account. A real singleton still auto-enters only once.
+  const stale = Promise.withResolvers(); let oldSignal;
+  catalogue = (who, cursor, signal) => {
+    if (who === "directory-wide") { oldSignal = signal; return stale.promise; }
+    return reply({ packages: [products[0]], total: 1, hasMore: false });
+  };
+  await click("作品"); await wait(() => text().includes("我的作品"), "Did not leave the directory");
+  await click("服务"); await wait(() => oldSignal, "Directory request is not cancellable");
+  await switchAccount("directory-solo"); await wait(() => btn("开始生成"), "Singleton not opened");
+  stale.resolve(reply({}, 401)); await sleep(100);
+  check(oldSignal.aborted && btn("开始生成"), "Old directory response signed out the new account");
+  await click("服务"); await wait(() => cards().length === 1, "Cannot return to a single-service directory");
+  check(!btn("加载更多服务") && !btn("登录"), "Singleton directory incorrectly paginated or signed out");
+  pass("aborted old account read and single-service auto-entry/back");
+  catalogue = () => reply({ packages: [products[1]], total: 2, hasMore: true, nextCursor: "partial" });
+  await switchAccount("directory-partial"); await wait(() => btn("加载更多服务"), "Partial singleton page not accessible");
+  await sleep(80); check(cards().length === 1 && btn("加载更多服务"), "Nonterminal singleton auto-opened");
+
+  const lateDetail = Promise.withResolvers(); let detailSignal;
+  catalogue = () => reply({ packages: [products[0]], total: 1, hasMore: false });
+  catalogueDetail = signal => { detailSignal = signal; return lateDetail.promise; };
+  await switchAccount("directory-auto-nav"); await wait(() => detailSignal, "Auto-entry is not cancellable");
+  await click("作品"); await wait(() => text().includes("我的作品"), "Results navigation lost");
+  lateDetail.resolve(reply(products[0])); await sleep(100);
+  check(detailSignal.aborted && text().includes("我的作品"), "Late auto-entry reopened a service after leaving");
+  pass("partial singleton stays navigable; late automatic detail cannot override navigation");
   await fetch("/report", { method: "POST", body: JSON.stringify({ ok: true, passed }) });
 } catch (error) {
   await fetch("/report", { method: "POST", body: JSON.stringify({ ok: false, error: passed.join("; ") + "\n" + error.stack }) });
