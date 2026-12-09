@@ -181,62 +181,89 @@ test("同revision的无关服务端快照仍按节点保留identity，不重置�
   assert.equal(retainWorkspaceReferences(base, changed).workflows.a.name, "改名");
 });
 
-test("增量上传与服务端全量合并结果等价：编辑/新增/删除都成立", async t => {
-  const h = await productionHarness(t);
-  const workspace = new WorkspaceService(h.store, path.join(h.root, "workspace.json"));
-  t.after(() => workspace.shutdown());
+test("增量上传保留新增、删除、场景顺序，与全量三方合并及冲突回执一致", async t => {
   const scene = (id: string, title: string) => ({ id, title, shortTitle: title, summary: "", description: "", cover: "", accent: "green" as const, stages: [] });
   const draft = (id: string, summary: string) => ({ id, sceneId: "one", title: id, summary, inputValues: {}, createdAt: "2026-01-01T00:00:00.000Z", status: "draft" as const });
   const flow = (name: string) => ({ sceneId: "one", name, inputs: [{ key: "prompt", label: "提示词", type: "text" as const, required: true }], steps: [], outputs: [] });
-  await workspace.initialize({
-    format: "zane-studio.workspace/v1",
-    scenes: [scene("one", "一"), scene("two", "二")],
-    workflows: { one: flow("流程一"), two: flow("流程二") },
-    optionPresets: [],
-    drafts: [draft("d1", "原样"), draft("d2", "原样")],
-    sceneVersions: {},
-  });
-  const base = readAuthoritativeWorkspace(await workspace.get());
-
-  // 三种改动：改一个草稿、删一个草稿、改一个场景标题（另有一个场景完全没动）
-  const desired: WorkspaceSnapshot = {
-    ...base,
-    scenes: base.scenes.map(item => item.id === "one" ? { ...item, title: "改名后" } : item),
-    drafts: base.drafts.filter(item => item.id !== "d2").map(item => item.id === "d1" ? { ...item, summary: "改过了" } : item),
-    workflows: { ...base.workflows, one: flow("流程一改名") },
+  const seed = { format: "zane-studio.workspace/v1", scenes: [scene("one", "一"), scene("two", "二")],
+    workflows: { one: flow("流程一"), two: flow("流程二") }, optionPresets: [], drafts: [draft("d1", "原样"), draft("d2", "原样")], sceneVersions: {} };
+  const open = async () => {
+    const h = await productionHarness(t);
+    const service = new WorkspaceService(h.store, path.join(h.root, "workspace.json"));
+    t.after(() => service.shutdown());
+    await service.initialize(seed);
+    return service;
   };
+  const [slim, full] = await Promise.all([open(), open()]);
+  const base = readAuthoritativeWorkspace(await slim.get());
+  const edited = { ...base, scenes: [{ ...base.scenes[0], title: "改名后" }, base.scenes[1]],
+    drafts: [draft("d1", "改过了")], workflows: { ...base.workflows, one: flow("流程一改名") } };
+  const sparse = diffWorkspaceForMerge(base, edited);
+  assert.deepEqual(sparse.workspace.scenes.map(s => s.id), ["one"]);
+  assert.deepEqual(sparse.workspace.drafts.map(d => d.id), ["d1"]);
+  assert.deepEqual(sparse.base.drafts.map(d => d.id), ["d1", "d2"]);
+  assert.deepEqual(Object.keys(sparse.workspace.workflows), ["one"]);
+  assert.ok(JSON.stringify(sparse).length <= JSON.stringify({ base, workspace: edited }).length);
 
-  const patch = diffWorkspaceForMerge(base, desired);
-  // 未改动的内容不应出现在上传体里
-  assert.equal(patch.workspace.scenes.length, 1, "只有改名的场景需要上传");
-  assert.equal(patch.workspace.drafts.length, 1, "只有改过的草稿需要上传");
-  assert.deepEqual(Object.keys(patch.workspace.workflows), ["one"]);
-  // 删除项必须让服务端看见"从有到无"
-  assert.equal(patch.base.drafts.length, 2, "base 侧要带上被删草稿");
-  assert.ok(patch.base.drafts.some(item => item.id === "d2"));
-  const raw = JSON.stringify({ base, workspace: desired }).length;
-  const slim = JSON.stringify(patch).length;
-  // 这个小样本的固定开销（format/revision 等）占比很高，只断言"没有变大"。
-  assert.ok(slim <= raw, `增量上传不应比全量更大：${slim} vs ${raw}`);
-
-  const merged = readAuthoritativeWorkspace(await workspace.merge(patch.base, patch.workspace));
-  assert.deepEqual(merged.scenes.map(item => item.title), ["改名后", "二"]);
-  assert.deepEqual(merged.drafts.map(item => item.id), ["d1"]);
-  assert.equal(merged.drafts[0].summary, "改过了");
+  const desired = { ...edited, scenes: [scene("new", "新增"), edited.scenes[1], edited.scenes[0]],
+    drafts: [...edited.drafts, draft("d3", "新增草稿")], optionPresets: [{ id: "p", name: "新增选项", options: ["一"] }],
+    workflows: { ...edited.workflows, new: { ...flow("新流程"), sceneId: "new" } },
+    sceneVersions: { ...base.sceneVersions, new: { publishedVersionId: null, versions: [] } } };
+  // 两个真实库先收到无关编辑，再分别处理同一个过期客户端的紧凑/全量 JSON 请求。
+  const remote = { ...base, scenes: [base.scenes[0], { ...base.scenes[1], title: "远端改名" }] };
+  for (const svc of [slim, full]) await svc.merge(base, remote);
+  const wire = JSON.parse(JSON.stringify(diffWorkspaceForMerge(base, desired)));
+  const merged = readAuthoritativeWorkspace(await slim.merge(wire.base, wire.workspace));
+  const reference = readAuthoritativeWorkspace(await full.merge(base, desired));
+  for (const k of ["revision", "scenes", "workflows", "optionPresets", "drafts", "sceneVersions"] as const) assert.deepEqual(merged[k], reference[k], k);
+  assert.deepEqual(merged.scenes.map(s => s.title), ["新增", "远端改名", "改名后"]);
+  assert.deepEqual(merged.drafts.map(d => [d.id, d.summary]).sort(), [["d1", "改过了"], ["d3", "新增草稿"]]);
+  assert.deepEqual(merged.optionPresets, desired.optionPresets);
   assert.equal(merged.workflows.one.name, "流程一改名");
-  assert.equal(merged.workflows.two.name, "流程二", "未上传的流程必须保持原值");
+  assert.equal(merged.workflows.two.name, "流程二");
+  assert.equal(merged.workflows.new.name, "新流程");
+  assert.deepEqual(merged.sceneVersions.new, desired.sceneVersions.new);
 
-  // 与全量合并的结果一致：换一个干净的工作区，避免上一步的合并污染基线。
-  const h2 = await productionHarness(t);
-  const workspace2 = new WorkspaceService(h2.store, path.join(h2.root, "workspace.json"));
-  t.after(() => workspace2.shutdown());
-  await workspace2.initialize(JSON.parse(JSON.stringify({ ...base, revision: undefined })));
-  const base2 = readAuthoritativeWorkspace(await workspace2.get());
-  const full = readAuthoritativeWorkspace(await workspace2.merge(base2, { ...desired, revision: undefined }));
-  assert.deepEqual(
-    { scenes: full.scenes.map(item => item.title), drafts: full.drafts.map(item => [item.id, item.summary]), workflows: Object.fromEntries(Object.entries(full.workflows).map(([id, w]) => [id, w.name])) },
-    { scenes: merged.scenes.map(item => item.title), drafts: merged.drafts.map(item => [item.id, item.summary]), workflows: Object.fromEntries(Object.entries(merged.workflows).map(([id, w]) => [id, w.name])) },
-  );
+  // 同一个新 ID 已被另一端以不同内容保存：两种请求都必须拒绝，且权威状态不变。
+  const conflicting = { ...base, drafts: [...base.drafts, draft("d3", "另一份内容")] };
+  const patch = diffWorkspaceForMerge(base, conflicting);
+  for (const [svc, old, next] of [[slim, patch.base, patch.workspace], [full, base, conflicting]] as const) {
+    const before = await svc.get();
+    await assert.rejects(svc.merge(old, next), (err: unknown) => err instanceof HttpError && err.status === 409 && err.code === "WORKSPACE_CONFLICT");
+    assert.deepEqual(await svc.get(), before);
+  }
+
+  // 歧义记录（相同或只有其中一份被改）必须保留，由同一个服务端校验拒绝。
+  const preset = merged.optionPresets[0], row = merged.drafts[0];
+  const sparsePresets = [preset]; sparsePresets.length = 2; // JSON 把空槽编码为 null。
+  for (const invalid of [
+    { ...merged, drafts: [row, row] },
+    { ...merged, optionPresets: [preset, { ...preset, name: "重复 ID，内容不同" }] },
+    { ...merged, optionPresets: sparsePresets },
+  ]) {
+    for (const from of [merged, invalid]) {
+      const delta = diffWorkspaceForMerge(from, invalid);
+      const before = await slim.get();
+      for (const request of [delta, { base: from, workspace: invalid }]) {
+        const body = JSON.parse(JSON.stringify(request));
+        await assert.rejects(slim.merge(body.base, body.workspace), (err: unknown) => err instanceof HttpError && err.status === 400);
+      }
+      assert.deepEqual(await slim.get(), before);
+    }
+  }
+
+  const atLimit = { ...merged, optionPresets: Array.from({ length: 500 }, (_, i) => ({ ...preset, id: "p" + i })) };
+  const reduced = { ...atLimit, optionPresets: atLimit.optionPresets.slice(1) };
+  await slim.merge(merged, atLimit);
+  const current = await slim.merge(atLimit, reduced); // 另一端移除一项，并不改变原始请求的容量限制。
+  const over = { ...atLimit, optionPresets: [...atLimit.optionPresets, preset] };
+  for (const body of [diffWorkspaceForMerge(atLimit, over), { base: atLimit, workspace: over }]) {
+    await assert.rejects(slim.merge(body.base, body.workspace), (err: unknown) => err instanceof HttpError && err.status === 400);
+  }
+  assert.deepEqual(await slim.get(), current);
+  const allowed = diffWorkspaceForMerge(reduced, { ...reduced, optionPresets: [...reduced.optionPresets, preset] });
+  assert.equal(allowed.workspace.optionPresets.length, 1, "容量内新增仍应稀疏");
+  assert.equal(readAuthoritativeWorkspace(await slim.merge(allowed.base, allowed.workspace)).optionPresets.length, 500);
 });
 
 test("接近真实体量时增量上传把请求体从 MB 级降到 KB 级", () => {
