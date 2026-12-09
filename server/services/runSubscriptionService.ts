@@ -12,6 +12,10 @@ export interface RunSubscriptionStore {
   recordRunOutboxAttempt(id: string, claimToken: string, result: { outcome: "retry"; error: string; nextAt: string } | { outcome: "accepted" } | { outcome: "failed"; error: string }, now?: string): RunOutboxItem;
 }
 
+// These receipt rejections mean this worker no longer owns the row. A missing row,
+// missing token, invalid timestamp or SQLite failure is not claim contention.
+const staleReceiptErrors = new Set(["OUTBOX_CANCELLED", "OUTBOX_LEASE_EXPIRED", "OUTBOX_LEASE_LOST", "OUTBOX_NOT_CLAIMED", "OUTBOX_TERMINAL"]);
+
 /** Route configuration is supplied by trusted server composition, indexed only by verified identity. */
 export interface RunSubscriptionRoute {
   url: string;
@@ -121,28 +125,13 @@ export class RunSubscriptionService {
       const subscription = ownerUserId ? this.options.store.getRunSubscription(item.subscriptionId, ownerUserId) : undefined;
       if (!subscription || subscription.status !== "active") {
         // Cancellation normally atomically clears claims; an absent/ambiguous owner is never dispatched.
-        if (item.attempts >= this.maxAttempts) {
-          try { await this.recordFailure(item, "identity_unavailable", true); counts.failed += 1; }
-          catch { counts.stale += 1; }
-        } else {
-          try {
-            const now = this.now();
-            this.options.store.recordRunOutboxAttempt(item.outboxId, requiredToken(item), { outcome: "retry", error: "identity_unavailable", nextAt: new Date(now.getTime() + Math.min(this.maxRetryMs, this.baseRetryMs * 2 ** Math.min(item.attempts - 1, 20))).toISOString() }, now.toISOString());
-            counts.retried += 1;
-          } catch { counts.stale += 1; }
-        }
+        counts[this.recordReceipt(item, "identity_unavailable")] += 1;
         return;
       }
       let route: RunSubscriptionRoute;
       try { route = this.routeFor(subscription.ownerUserId); }
       catch {
-        if (item.attempts >= this.maxAttempts) await this.recordFailure(item, "route_unavailable", true);
-        else {
-          const now = this.now();
-          this.options.store.recordRunOutboxAttempt(item.outboxId, requiredToken(item), { outcome: "retry", error: "route_unavailable", nextAt: new Date(now.getTime() + Math.min(this.maxRetryMs, this.baseRetryMs * 2 ** Math.min(item.attempts - 1, 20))).toISOString() }, now.toISOString());
-        }
-        counts.failed += item.attempts >= this.maxAttempts ? 1 : 0;
-        counts.retried += item.attempts >= this.maxAttempts ? 0 : 1;
+        counts[this.recordReceipt(item, "route_unavailable")] += 1;
         return;
       }
       const payload = {
@@ -164,19 +153,10 @@ export class RunSubscriptionService {
       } catch {
         result = { outcome: "retry", reason: "network" };
       }
-      const now = this.now();
-      if (result.outcome === "accepted") {
-        this.options.store.recordRunOutboxAttempt(item.outboxId, requiredToken(item), { outcome: "accepted" }, now.toISOString());
-        counts.accepted += 1;
-      } else if (item.attempts >= this.maxAttempts) {
-        await this.recordFailure(item, `delivery_${result.reason}`, true, now);
-        counts.failed += 1;
-      } else {
-        const delay = Math.min(this.maxRetryMs, this.baseRetryMs * 2 ** Math.min(item.attempts - 1, 20));
-        const error = safeDeliveryError(result);
-        this.options.store.recordRunOutboxAttempt(item.outboxId, requiredToken(item), { outcome: "retry", error, nextAt: new Date(now.getTime() + delay).toISOString() }, now.toISOString());
-        counts.retried += 1;
-      }
+      const outcome = result.outcome === "accepted"
+        ? this.recordReceipt(item)
+        : this.recordReceipt(item, `delivery_${result.reason}`, safeDeliveryError(result));
+      counts[outcome] += 1;
     }));
     return counts;
   }
@@ -197,10 +177,20 @@ export class RunSubscriptionService {
     return route;
   }
 
-  private async recordFailure(item: RunOutboxItem, error: string, terminal: boolean, now = this.now()) {
-    this.options.store.recordRunOutboxAttempt(item.outboxId, requiredToken(item), terminal
-      ? { outcome: "failed", error }
-      : { outcome: "retry", error, nextAt: now.toISOString() }, now.toISOString());
+  private recordReceipt(item: RunOutboxItem, failure?: string, retryError = failure): "accepted" | "retried" | "failed" | "stale" {
+    const now = this.now(), token = requiredToken(item);
+    const attempt: Parameters<RunSubscriptionStore["recordRunOutboxAttempt"]>[2] = failure === undefined
+      ? { outcome: "accepted" }
+      : item.attempts >= this.maxAttempts ? { outcome: "failed", error: failure }
+        : { outcome: "retry", error: retryError ?? failure, nextAt: new Date(now.getTime() + Math.min(this.maxRetryMs, this.baseRetryMs * 2 ** Math.min(item.attempts - 1, 20))).toISOString() };
+    try {
+      const row = this.options.store.recordRunOutboxAttempt(item.outboxId, token, attempt, now.toISOString());
+      if (row.status === "cancelled") return "stale";
+      return attempt.outcome === "retry" ? "retried" : attempt.outcome;
+    } catch (error) {
+      if (error instanceof Error && staleReceiptErrors.has(error.message)) return "stale";
+      throw error;
+    }
   }
 }
 

@@ -155,3 +155,74 @@ test("listForRun returns the run's subscriptions with delivery summaries and enf
   assert.deepEqual(svc.listForRun({ authenticated: true, userId: "user-b" }, "run-1").subscriptions, []);
   assert.deepEqual(svc.listForRun(identity, "run-unknown").subscriptions, []);
 });
+
+// Gate mock delivery on a promise, never on timing or a live webhook.
+function signal() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+for (const kind of ["accepted", "retry", "last-attempt"] as const) {
+  test(`cancellation during ${kind} delivery keeps the other claim and the cancelled receipt intact`, async t => {
+    const { store, request } = await fixture(t);
+    store.createRunSubscription({ ...request, id: "sub-2" });
+    const cancelledId = store.listRunOutbox(request.id)[0]!.outboxId;
+    const entered = signal(), resume = signal();
+    const svc = new RunSubscriptionService({
+      store, routes: { "user-a": route }, now: () => new Date(dueTime), maxAttempts: kind === "last-attempt" ? 1 : 3,
+      send: async options => {
+        if (options.eventId === cancelledId) {
+          entered.release();
+          await resume.promise;
+          if (kind !== "accepted") return { outcome: "retry", reason: "network" };
+        }
+        return { outcome: "accepted", status: 202, deliveryId: options.eventId };
+      },
+    });
+    const batch = svc.dispatch();
+    await entered.promise;
+    try { assert.equal(svc.cancel(identity, request.id, 1).status, "cancelled"); }
+    finally { resume.release(); }
+    assert.deepEqual(await batch, { claimed: 2, accepted: 1, retried: 0, failed: 0, stale: 1 });
+    assert.equal(store.listRunOutbox(request.id)[0]!.status, "cancelled");
+    assert.equal(store.listRunOutbox("sub-2")[0]!.status, "accepted");
+    assert.equal((await svc.dispatch()).claimed, 0);
+  });
+}
+
+for (const newer of ["expired", "claimed", "retry", "accepted"] as const) {
+  test(`a late webhook receipt cannot overwrite the current state (${newer})`, async t => {
+    const { store } = await fixture(t);
+    const entered = signal(), resume = signal();
+    let now = new Date(dueTime);
+    const svc = service(store, async options => {
+      entered.release(); await resume.promise;
+      return { outcome: "accepted", status: 202, deliveryId: options.eventId };
+    }, () => now);
+    const batch = svc.dispatch();
+    await entered.promise;
+    try {
+      now = new Date(now.getTime() + 61_000);
+      if (newer !== "expired") {
+        const next = store.claimRunOutbox(1, now.toISOString())[0]!;
+        if (newer === "accepted") store.recordRunOutboxAttempt(next.outboxId, next.claimToken!, { outcome: "accepted" }, now.toISOString());
+        if (newer === "retry") store.recordRunOutboxAttempt(next.outboxId, next.claimToken!, { outcome: "retry", error: "new owner", nextAt: now.toISOString() }, now.toISOString());
+      }
+    } finally { resume.release(); }
+    assert.deepEqual(await batch, { claimed: 1, accepted: 0, retried: 0, failed: 0, stale: 1 });
+    const row = store.listRunOutbox("sub-1")[0]!;
+    assert.equal(row.status, newer === "retry" ? "pending" : newer === "accepted" ? "accepted" : "claimed");
+    assert.equal(row.attempts, newer === "expired" ? 1 : 2);
+  });
+}
+
+test("receipt persistence faults stay observable, including an unavailable route owner", async t => {
+  const failure = new Error("simulated storage I/O error");
+  for (const routes of [{ "user-a": route }, {}]) {
+    const { store } = await fixture(t);
+    t.mock.method(store, "recordRunOutboxAttempt", () => { throw failure; });
+    const svc = service(store, async options => ({ outcome: "accepted", status: 202, deliveryId: options.eventId }), () => new Date(dueTime), routes);
+    await assert.rejects(svc.dispatch(), error => error === failure);
+  }
+});
