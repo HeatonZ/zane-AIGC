@@ -1,15 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { crc32 as nativeCrc32 } from "node:zlib";
 
 export interface ZipEntry { name: string; file?: string; data?: Buffer }
-const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
-  let crc = value;
-  for (let index = 0; index < 8; index++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
-  return crc >>> 0;
-});
-export function crc32(data: Buffer) {
-  let crc = 0xffffffff;
-  for (const value of data) crc = crcTable[(crc ^ value) & 255] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
+export function crc32(data: Uint8Array | readonly number[]) {
+  return nativeCrc32(data instanceof Uint8Array ? data : Uint8Array.from(data));
 }
 /** Stream a standards-compliant STORE ZIP (JPEG is already compressed). Buffers one image at a time. */
 export async function* storeZip(entries: ZipEntry[], signal?: AbortSignal) {

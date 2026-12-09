@@ -1,4 +1,5 @@
 import { compareDrafts } from "../domain/draftFavorites.js";
+import { exceedsWorkspaceCollectionLimits } from "../domain/workspaceContracts.js";
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { asRecord } from "../domain/workflowValues.js";
@@ -27,8 +28,7 @@ export function normalizeWorkspacePayload(value: unknown) {
   // 已规范化的快照按 revision 复用：写入路径与深比较路径会多次调用同一份内容。
   const revision = typeof body.revision === "number" ? body.revision : undefined;
   if (revision !== undefined && normalizedCache?.revision === revision && normalizedCache.source === value) return normalizedCache.value;
-  if (body.scenes.length > 500 || Object.keys(workflows).length > 500 || body.optionPresets.length > 500 || body.drafts.length > 5000
-    || (sceneVersions && Object.keys(sceneVersions).length > 500)) {
+  if (exceedsWorkspaceCollectionLimits({ scenes: body.scenes, workflows, optionPresets: body.optionPresets, drafts: body.drafts, sceneVersions })) {
     throw new HttpError(400, "工作区数据规模超出限制");
   }
   if (sceneVersions && Object.values(sceneVersions).some((record) => {

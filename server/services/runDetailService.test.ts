@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import type { RunRecord } from "../domain/types.js";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import sharp from "sharp";
+import { runArtifactPaths } from "../artifacts/runArtifacts.js";
+import { harness } from "../testing/testSupport.js";
+import { RunMediaExportService } from "./runMediaExportService.js";
+import type { JsonValue, RunRecord } from "../domain/types.js";
 import { businessRun, businessRunInputs, runReceipt, withRunReceipt } from "./runDetailService.js";
 import { runInputQuery } from "../ai/accessSchemas.js";
 function fixture(): RunRecord {
@@ -96,4 +102,74 @@ test("旧运行与缺失快照明确unknown、不读取当前场景或祖先；�
   const unknown=runReceipt(record,"owner");assert.deepEqual(unknown.fixedAssets.unknownFields,[{fieldKey:"oldMedia",reason:"legacy_or_runtime_locator_omitted"}]);
   assert.deepEqual(unknown.fixedAssets.references,[]);
   record.status="waiting";assert.equal(runReceipt(record,"owner").nextAction,"review");
+});
+
+test("权威回执只列出终态可读取的步骤图片，并保留逐项来源与媒体 revision", async t => {
+  const { settings, store } = await harness(t);
+  const run = fixture(), project = settings.projectDirectory;
+  run.status = "failed"; run.ownerUserId = "fixture-owner"; delete run.pendingReview;
+  const directory = path.join(runArtifactPaths(project, run.runId).directory, "outputs", "media");
+  await mkdir(directory, { recursive: true });
+  const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: "#623" } }).png().toBuffer();
+  await writeFile(path.join(directory, "fixture-private-image.png"), png);
+  const url = `/api/v1/runs/${run.runId}/media/fixture-private-image.png`, picture = [url];
+  const wrapped = (items: JsonValue[]): JsonValue => ({ kind: "media", __zaneRuntime: "media", mediaKind: "image", items });
+  const rejected: Record<string, JsonValue> = {
+    empty: [], nested: [[]], emptyWrapped: wrapped([]), malformed: { note: "PRIVATE_INTERNAL" }, numeric: 3,
+    remote: ["https://example.invalid/unused.png"], foreign: [url.replace(run.runId, randomUUID())],
+    mixed: [url, { url: "https://example.invalid/unused.png" }], tooMany: Array(145).fill(url),
+  };
+  run.outputs = [{ key: "summary", type: "text", label: "Summary", value: "PRIVATE_TEXT" }];
+  run.steps = [
+    { stepId: "render", name: "Render", status: "completed",
+      outputTypes: { picture: "image_list", audio: "audio", untyped: "IMAGE", ...Object.fromEntries(Object.keys(rejected).map(key => [key, "image_list"])) },
+      outputs: { picture, audio: "PRIVATE_AUDIO", untyped: picture, ...rejected } },
+    { stepId: "batch", name: "Batch", status: "failed", outputTypes: { picture: "image_list" }, items: [
+      { index: 2, status: "completed", value: null, outputs: { picture: wrapped([{ id: "fixture", kind: "image", locator: { type: "url", value: url } }]) } },
+      { index: 7, status: "failed", value: null, outputs: { picture }, error: "PRIVATE_ERROR" },
+    ] },
+    { stepId: "unused", name: "Unused", status: "failed", outputTypes: { picture: "image_list" }, outputs: { picture } },
+  ];
+  store.importRun(project, run);
+  const saved = store.getRun(project, run.runId)!;
+  const media = new RunMediaExportService(async () => settings, async (root, id) => store.getRun(root, id));
+  const expected = [{ stepId: "render", outputKey: "picture" }, { stepId: "batch", itemIndex: 2, outputKey: "picture" }];
+  for (const owner of [true, false]) {
+    const receipt = owner ? businessRun(saved).receipt : withRunReceipt(saved, "operator").receipt;
+    const preview = receipt.artifacts.imagePreview;
+    assert.equal(preview.available, true); assert.deepEqual(preview.selector.candidates, expected);
+    assert.equal(preview.selector.tool, owner ? "get_own_run_image" : "get_run_image");
+    assert.equal(preview.selector.requiresRevisionFrom, owner ? "get_own_run_media_export" : "get_run_media_export");
+    assert.doesNotMatch(JSON.stringify(receipt), /fixture-private-image\.png|PRIVATE_|data:image/);
+    const own = (selected: RunRecord) => { assert.equal(selected.runId, saved.runId); if (owner) assert.equal(selected.ownerUserId, "fixture-owner"); };
+    for (const selection of preview.selector.candidates) {
+      const manifest = await media.prepare(saved.runId, selection, own, owner);
+      const query = { ...selection, mediaIndex: 0, revision: manifest.data.revision };
+      assert.deepEqual((await media.prepareImage(saved.runId, query, own, owner)).bytes, png);
+      await assert.rejects(media.prepareImage(saved.runId, { ...query, revision: "0".repeat(64) }, own, owner), { code: "MEDIA_EXPORT_CHANGED" });
+      await assert.rejects(media.prepareImage(saved.runId, query, () => { throw new Error("fixture access revoked"); }, owner), /fixture access revoked/);
+    }
+  }
+  for (const key of ["empty", "nested", "emptyWrapped"]) await assert.rejects(media.prepare(saved.runId, { stepId: "render", outputKey: key }), { code: "OUTPUT_NOT_AVAILABLE" });
+  for (const key of ["malformed", "numeric", "remote", "foreign", "mixed"]) await assert.rejects(media.prepare(saved.runId, { stepId: "render", outputKey: key }), { code: "INVALID_MEDIA_EXPORT_SOURCE" });
+  await assert.rejects(media.prepare(saved.runId, { stepId: "render", outputKey: "untyped" }), { code: "INVALID_MEDIA_EXPORT" });
+  await assert.rejects(media.prepare(saved.runId, { stepId: "batch", itemIndex: 7, outputKey: "picture" }), { code: "OUTPUT_NOT_AVAILABLE" });
+  const other = new RunMediaExportService(async () => ({ ...settings, projectDirectory: path.join(project, "other") }), async (root, id) => store.getRun(root, id));
+  await assert.rejects(other.prepare(saved.runId, expected[0]!), { code: "OBJECT_NOT_FOUND" });
+  // Legacy JSON can lack required indexes; never turn an item into an aggregate or a step into a final selector.
+  const legacy = JSON.parse(JSON.stringify({ ...saved, steps: [
+    { ...saved.steps[0], stepId: undefined },
+    { ...saved.steps[1], items: [null, undefined, "2", -1, 0.5].map(index => ({ ...saved.steps[1]!.items![0], index })) },
+    { ...saved.steps[0], stepId: "duplicate", outputs: {} }, { ...saved.steps[0], stepId: "duplicate" },
+    { ...saved.steps[1], stepId: "duplicateItem", items: [{ ...saved.steps[1]!.items![0], outputs: {} }, saved.steps[1]!.items![0]] },
+  ] })) as RunRecord;
+  for (const view of ["owner", "operator"] as const) assert.deepEqual(runReceipt(legacy, view).artifacts.imagePreview.selector.candidates, []);
+  await assert.rejects(media.prepare(saved.runId, { stepId: "render", outputKey: "tooMany" }), { code: "MEDIA_EXPORT_TOO_LARGE" });
+  const waiting = runReceipt({ ...saved, status: "waiting" });
+  assert.equal(waiting.artifacts.imagePreview.available, false); assert.deepEqual(waiting.artifacts.imagePreview.selector.candidates, []);
+  const final = { key: "first", type: "image_list", label: "Final", value: picture };
+  assert.deepEqual(runReceipt({ ...saved, outputs: [final] }).artifacts.imagePreview.selector.candidates, [{ outputKey: "first" }, ...expected]);
+  const many = Array.from({ length: 52 }, (_, index) => ({ ...final, key: "final" + index }));
+  assert.deepEqual(runReceipt({ ...saved, outputs: many }).artifacts.imagePreview.selector.candidates,
+    many.slice(0, 50).map(output => ({ outputKey: output.key })));
 });
