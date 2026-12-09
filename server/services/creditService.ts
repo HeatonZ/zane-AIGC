@@ -7,7 +7,6 @@ import type { RunCreditPlan, RunCreditRecord } from "../domain/scenePricing.js";
 import { settleCreditPlan } from "../domain/scenePricing.js";
 import { formatPoints, fromUnits, normalizePoints, toUnits } from "../domain/creditUnits.js";
 import type { RunRecord } from "../domain/types.js";
-import { log } from "../observability/logger.js";
 
 /** 兑换码空间：20 字符 Crockford base32 ≈ 100 bit，无需额外盐即可安全哈希。 */
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -113,11 +112,10 @@ export class CreditService {
     if (!credit?.plan || !run.ownerUserId) return undefined;
     if (credit.settlement) return undefined;
     const settlement = settleCreditPlan(run, credit.plan);
-    try {
-      this.store.applyCreditDelta({ userId: run.ownerUserId, delta: settlement.refunded, kind: "run_settle", idempotencyKey: "run_settle:" + run.runId, refType: "run", refId: run.runId, note: "结算：实扣 " + formatPoints(settlement.charged) + "，退还 " + formatPoints(settlement.refunded) });
-    } catch (error) {
-      log("error", "credit.settle_failed", { runId: run.runId, userId: run.ownerUserId, error: String(error) });
-      return undefined;
+    // Propagate storage failures: the owning transaction must not publish an unsettled terminal run.
+    const result = this.store.applyCreditDelta({ userId: run.ownerUserId, delta: settlement.refunded, kind: "run_settle", idempotencyKey: "run_settle:" + run.runId, refType: "run", refId: run.runId, note: "结算：实扣 " + formatPoints(settlement.charged) + "，退还 " + formatPoints(settlement.refunded) });
+    if (!result.entry || result.entry.kind !== "run_settle" || result.entry.refId !== run.runId || result.entry.userId !== run.ownerUserId || result.entry.delta !== settlement.refunded) {
+      throw new Error("已有积分流水与本次运行结算不符，请先核对账本");
     }
     return settlement;
   }

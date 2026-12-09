@@ -43,11 +43,17 @@ interface ServiceOptions {
   /** 可选：运行事件旁路（通知 Webhook 等）。必须同步、无 I/O，抛错也不影响运行。 */
   observeEvents?(run: RunRecord, events: RunEvent[]): void;
 }
-/** 预扣、退还与结算的窄接口；由 CreditService 实现，避免执行层依赖账本细节。 */
+/** Both hooks are synchronous and must write through the run store's own connection. */
 export interface RunCreditHooks {
+  readonly store: SqliteStore;
   reserve(userId: string, runId: string, plan: import("../domain/scenePricing.js").RunCreditPlan): unknown;
-  release(userId: string, runId: string, reason: string): unknown;
   settle(run: RunRecord): import("../domain/scenePricing.js").RunCreditSettlement | undefined;
+}
+type RunChanges = Array<{ type: string; stepId?: string; payload?: Record<string, unknown> }>;
+interface CreditFinalization { id: string; revision: number; project: string; run: RunRecord; changes: RunChanges }
+const finalizationCollection = "pendingSceneCreditFinalizations";
+class CreditFinalizationError extends HttpError {
+  constructor() { super(503, "运行结果等待积分结算恢复，请勿重新提交生成任务", "RUN_CREDIT_FINALIZATION_PENDING"); }
 }
 interface ActiveJob { prepared: PreparedRun; controller: AbortController; done: Promise<void>; shutdown: boolean }
 function key(projectDirectory: string, runId: string) { return `${projectDirectory}\n${runId}`; }
@@ -56,6 +62,10 @@ export class RunService {
   private readonly events = new EventEmitter();
   private readonly active = new Map<string, ActiveJob>();
   private readonly preparing = new Set<string>();
+  private readonly pendingCredit = new Set<string>();
+  // Only intents that could not yet be written to SQLite need a full in-memory copy.
+  private readonly unstagedCredit = new Map<string, CreditFinalization>();
+  private readonly creditFailures = new EventEmitter().setMaxListeners(0);
   private readonly preparingOwners = new Map<string,string>();
   private readonly importing = new Map<string, Promise<void>>();
   private readonly queue: PreparedRun[] = [];
@@ -77,6 +87,11 @@ export class RunService {
     return { maxActiveGpuSteps: legacy, maxActiveGeneralSteps: legacy };
   }
   get store() { return this.options.store; }
+  private creditHooks() {
+    const hooks = this.options.credits;
+    if (!hooks || hooks.store !== this.store) throw new Error("积分服务必须与运行共用同一个 SQLite 连接");
+    return hooks;
+  }
   private get metricsTracker() { return this.options.metricsTracker; }
   isPreparing(projectDirectory: string, runId: string) { return this.preparing.has(key(projectDirectory, runId)); }
   isPreparingFor(project: string, runId: string, userId: string) { return this.preparingOwners.get(key(project,runId)) === userId; }
@@ -116,8 +131,16 @@ export class RunService {
   }
 
   private async recover() {
+    // An interrupted accounting commit has the executor's exact result. Replay only SQLite
+    // writes, before the ordinary queued/stale recovery can start work or recalculate charges.
+    for (const intent of this.store.listDocumentsAcrossProjects<CreditFinalization>(finalizationCollection)) {
+      if (this.closed) return;
+      try { await this.persist(intent.project, intent.run, intent.changes); }
+      catch (error) { log("error", "run.credit_recovery_failed", { runId: intent.id, error: String(error) }); }
+    }
     for (const entry of this.store.unfinishedRuns()) {
       if (this.closed) return;
+      if (this.pendingCredit.has(key(entry.projectDirectory, entry.run.runId))) continue;
       const submission = entry.submission as PreparedRun | undefined;
       if (entry.run.status === "queued" && submission?.runId === entry.run.runId && submission?.settings?.projectDirectory === entry.projectDirectory) {
         try {
@@ -135,13 +158,13 @@ export class RunService {
           if (this.closed) return;
           if (this.store.getRun(entry.projectDirectory, entry.run.runId)?.status !== "queued") continue;
           const message = "恢复输入归档失败，请检查素材或从备份恢复：" + (error instanceof Error ? error.message : String(error));
-          await this.persist(entry.projectDirectory, { ...entry.run, status: "stale", finishedAt: new Date().toISOString(), error: message }, [{ type: "run.stale", payload: { error: message } }]);
+          await this.recoverInterrupted(entry.projectDirectory, { ...entry.run, status: "stale", finishedAt: new Date().toISOString(), error: message }, [{ type: "run.stale", payload: { error: message } }]);
           log("warn", "run.queued_recovery_failed", { runId: entry.run.runId, error: message });
         }
       } else {
         const cancelled = entry.run.status === "cancelling";
         const updated: RunRecord = { ...entry.run, status: cancelled ? "cancelled" : "stale", finishedAt: new Date().toISOString(), error: cancelled ? "服务重启前已请求取消" : "服务已重启；已执行任务不会自动重复提交，请从断点继续" };
-        await this.persist(entry.projectDirectory, updated, [{ type: cancelled ? "run.cancelled" : "run.stale" }]);
+        await this.recoverInterrupted(entry.projectDirectory, updated, [{ type: cancelled ? "run.cancelled" : "run.stale" }]);
       }
     }
     if (this.closed) return;
@@ -151,6 +174,14 @@ export class RunService {
 
   private ensureOpen() {
     if (this.closed) throw new HttpError(503, "运行服务已关闭");
+  }
+
+  private async recoverInterrupted(project: string, run: RunRecord, changes: RunChanges) {
+    try { await this.persist(project, run, changes); }
+    catch (error) {
+      // A fenced paid run remains recoverable; do not stop unrelated queued runs from starting.
+      if (!(error instanceof CreditFinalizationError)) throw error;
+    }
   }
 
   async submit(body: unknown, access?: { ownerUserId: string; submitter?: RunSubmitter; authorize(): void; credit?: { userId: string; plan: import("../domain/scenePricing.js").RunCreditPlan; pricing?: import("../domain/scenePricing.js").ScenePricing } }): Promise<RunRecord> {
@@ -182,15 +213,10 @@ export class RunService {
       if (!this.accepting) throw new HttpError(503, "服务正在关闭；本次提交未进入队列");
       const workflow = prepared.executionWorkflow;
       access?.authorize();
-      // 积分闸门：预扣上限价。任何后续失败都在 catch 里全额归还，不留下悬空预扣。
-      let credit: import("../domain/scenePricing.js").RunCreditRecord | undefined;
-      if (access?.credit && this.options.credits && access.credit.plan.total > 0) {
-        this.options.credits.reserve(access.credit.userId, runId, access.credit.plan);
-        credit = { plan: access.credit.plan, ...(access.credit.pricing ? { pricing: access.credit.pricing } : {}) };
-      }
+      const charge = access?.credit && access.credit.plan.total > 0 ? access.credit : undefined;
       const record: RunRecord = {
         ...(access ? { ownerUserId: access.ownerUserId, ...(access.submitter ? { submitter: access.submitter } : {}) } : {}),
-        ...(credit ? { credit } : {}),
+        ...(charge ? { credit: { plan: charge.plan, ...(charge.pricing ? { pricing: charge.pricing } : {}) } } : {}),
         runId, sceneId: workflow.sceneId ?? "comic", workflowName: workflow.name ?? "未命名工作流", status: "queued",
         createdAt: prepared.createdAt, startedAt: prepared.createdAt, steps: [], outputs: [],
         inputValues: externalizeRuntimeValue(prepared.inputValues) as RunRecord["inputValues"], workflow,
@@ -199,7 +225,12 @@ export class RunService {
         ...(prepared.resumedFromRunId ? { resumedFromRunId: prepared.resumedFromRunId } : {}),
         ...(prepared.rerunFromRunId ? { rerunFromRunId: prepared.rerunFromRunId, rerunPlan: prepared.rerun!.plan, rerunRequest: prepared.rerun!.request } : {}),
       };
-      const events = this.store.createRun(settings.projectDirectory, record, prepared);
+      const events = charge ? this.store.transaction(() => {
+        if (charge.userId !== record.ownerUserId) throw new Error("积分账户与运行归属不一致");
+        if (this.store.creditEntryByKey("run_reserve:" + runId)) throw new HttpError(409, "运行编号已有预扣记录，请先核对原任务", "RUN_ALREADY_EXISTS");
+        this.creditHooks().reserve(charge.userId, runId, charge.plan);
+        return this.store.createRun(settings.projectDirectory, record, prepared);
+      }) : this.store.createRun(settings.projectDirectory, record, prepared);
       accepted = true;
       this.publish(settings.projectDirectory, record, events);
       this.queue.push(prepared);
@@ -209,7 +240,6 @@ export class RunService {
     } catch (error) {
       // Only remove the directory owned by this uncommitted preparation, never an accepted run.
       if (prepared && !accepted) await discardRunArtifacts(settings.projectDirectory, runId).catch(failure => log("warn", "run.preparation_cleanup_failed", { runId, error: String(failure) }));
-      if (access?.credit && this.options.credits && !accepted) this.options.credits.release(access.credit.userId, runId, error instanceof Error ? error.message : String(error));
       throw error;
     } finally { this.preparing.delete(runKey); this.preparingOwners.delete(runKey); if (sourceKey) this.preparing.delete(sourceKey); }
   }
@@ -217,6 +247,7 @@ export class RunService {
   async review(project: string, runId: string, raw: unknown, authorize?: () => void, actorId?: string): Promise<RunRecord> {
     if (!this.accepting) throw new HttpError(503, "服务正在关闭");
     const runKey = key(project, runId);
+    if (this.pendingCredit.has(runKey)) throw new CreditFinalizationError();
     if (this.preparing.has(runKey)) throw new HttpError(409, "此运行的确认正在提交中");
     this.preparing.add(runKey);
     try {
@@ -382,6 +413,7 @@ export class RunService {
   async cancel(projectDirectory: string, runId: string) {
     await this.getRun(projectDirectory, runId);
     this.ensureOpen();
+    if (this.pendingCredit.has(key(projectDirectory, runId))) throw new CreditFinalizationError();
     // getRun may yield while a queued job is claimed; transition the latest state, not the old snapshot.
     const run = this.store.getRun(projectDirectory, runId);
     if (!run) throw new HttpError(404, "没有找到这条运行记录");
@@ -416,15 +448,19 @@ export class RunService {
     if (signal?.aborted) throw signal.reason;
     const run = await this.getRun(projectDirectory, runId);
     if (!run) throw new HttpError(404, "没有找到这条运行记录");
+    const runKey = key(projectDirectory, runId);
+    if (this.pendingCredit.has(runKey)) throw new CreditFinalizationError();
     if (!isActiveRunStatus(run.status)) { await this.mirrors.get(key(projectDirectory, runId)); return run; }
     if (!this.accepting) throw new HttpError(503, "服务正在关闭；后台任务状态已保存");
     return new Promise((resolve, reject) => {
       let settled = false;
-      const cleanup = () => { unsubscribe(); unsubscribeShutdown(); signal?.removeEventListener("abort", abort); };
+      const cleanup = () => { unsubscribe(); unsubscribeShutdown(); this.creditFailures.off(runKey, creditFailed); signal?.removeEventListener("abort", abort); };
       const finish = (record: RunRecord) => { if (settled) return; settled = true; cleanup(); resolve(record); };
       const fail = (reason: unknown) => { if (settled) return; settled = true; cleanup(); reject(reason); };
       const unsubscribe = this.subscribe(projectDirectory, runId, (record) => { if (!isActiveRunStatus(record.status)) finish(record); });
       const unsubscribeShutdown = this.onShutdown(() => fail(new HttpError(503, "服务正在关闭；请重新连接读取运行结果")));
+      const creditFailed = () => fail(new CreditFinalizationError());
+      if (run.credit?.plan) this.creditFailures.once(runKey, creditFailed);
       const abort = () => fail(signal?.reason);
       signal?.addEventListener("abort", abort, { once: true });
       const latest = this.store.getRun(projectDirectory, runId);
@@ -438,6 +474,7 @@ export class RunService {
     while (this.queue.length) {
       const prepared = this.queue.shift()!;
       const project = prepared.settings.projectDirectory;
+      if (this.pendingCredit.has(key(project, prepared.runId))) continue;
       if (this.store.getRun(project, prepared.runId)?.status !== "queued") continue;
       const controller = new AbortController();
       const job: ActiveJob = { prepared, controller, done: Promise.resolve(), shutdown: false };
@@ -527,6 +564,9 @@ export class RunService {
       if (status !== "waiting") this.metricsTracker?.record({ at: finishedAt, status: status as "completed" | "failed" | "cancelled" | "stale", durationMs: result.durationMs, sceneId: record.sceneId });
     } catch (error) {
       if (this.closed) return;
+      // A billing/storage error is not a failed execution. Keep its intended result
+      // for recovery instead of replacing a successful paid step with a refund.
+      if (error instanceof CreditFinalizationError) return;
       const current = this.store.getRun(project, prepared.runId)!;
       const status = job.shutdown ? "stale" as const : controller.signal.aborted ? "cancelled" as const : "failed" as const;
       const message = error instanceof Error ? error.message : String(error);
@@ -536,18 +576,52 @@ export class RunService {
     }
   }
 
-  private persist(projectDirectory: string, run: RunRecord, changes: Array<{ type: string; stepId?: string; payload?: Record<string, unknown> }>, submission?: PreparedRun, changedStepIds?: ReadonlySet<string>) {
-    // 终态即结算：金额与运行终态在同一次写入里落定；账本幂等键保证进程重启后不会重复结算。
-    let settled = run;
-    if (this.options.credits && run.credit?.plan && !run.credit.settlement && !isActiveRunStatus(run.status) && run.status !== "waiting") {
-      const settlement = this.options.credits.settle(run);
-      if (settlement) settled = { ...run, credit: { ...run.credit, settlement } };
+  private finalizePaidRun(project: string, run: RunRecord, changes: RunChanges) {
+    const runKey = key(project, run.runId);
+    this.pendingCredit.add(runKey);
+    try {
+      // The first durable intent wins. It is not a public terminal state: no
+      // terminal event, notification or refund is visible until the second commit.
+      const original = this.unstagedCredit.get(runKey) ?? structuredClone({ id: run.runId, revision: 0, project, run, changes });
+      this.unstagedCredit.set(runKey, original);
+      const stage = () => this.store.getDocument<CreditFinalization>(project, finalizationCollection, run.runId)
+        ?? this.store.putDocument(project, finalizationCollection, original, 0);
+      let intent: CreditFinalization;
+      try { intent = stage(); } catch { intent = stage(); } // One DB-only retry, also handles lost write acknowledgement.
+      this.unstagedCredit.delete(runKey);
+      const result = this.store.transaction(() => {
+        const final = intent.run;
+        if (!final.ownerUserId || !final.credit || this.store.reservedForRef(final.ownerUserId, final.runId) !== final.credit.plan.total) {
+          throw new Error("运行预扣与固化的积分计划不符，请核对账本");
+        }
+        const settlement = this.creditHooks().settle(final);
+        if (!settlement) throw new Error("未写入运行结算");
+        const snapshot = structuredClone({ ...final, credit: { ...final.credit, settlement } });
+        const events = this.store.saveRun(project, snapshot, intent.changes);
+        if (!this.store.deleteDocument(project, finalizationCollection, final.runId)) throw new Error("待结算记录已变化");
+        return { snapshot, events };
+      });
+      this.pendingCredit.delete(runKey);
+      return result;
+    } catch (error) {
+      log("error", "run.credit_finalization_pending", { runId: run.runId, error: String(error) });
+      this.creditFailures.emit(runKey);
+      throw new CreditFinalizationError();
     }
-    const snapshot = structuredClone(settled);
-    const events = submission
-      ? this.store.saveRunSubmission(projectDirectory, snapshot, submission, changes)
-      : this.store.saveRun(projectDirectory, snapshot, changes, changedStepIds ? { changedStepIds } : undefined);
+  }
+
+  private persist(projectDirectory: string, run: RunRecord, changes: RunChanges, submission?: PreparedRun, changedStepIds?: ReadonlySet<string>) {
     const runKey = key(projectDirectory, run.runId);
+    let snapshot: RunRecord, events: RunEvent[];
+    if (run.credit?.plan && !run.credit.settlement && !isActiveRunStatus(run.status) && run.status !== "waiting") {
+      ({ snapshot, events } = this.finalizePaidRun(projectDirectory, run, changes));
+    } else {
+      if (this.pendingCredit.has(runKey)) throw new CreditFinalizationError();
+      snapshot = structuredClone(run);
+      events = submission
+        ? this.store.saveRunSubmission(projectDirectory, snapshot, submission, changes)
+        : this.store.saveRun(projectDirectory, snapshot, changes, changedStepIds ? { changedStepIds } : undefined);
+    }
     // SQLite commits immediately. Runtime mirrors are serialized per run; intermediate
     // checkpoints coalesce so a long for_each persists the newest state instead of every delta.
     // Terminal states are never coalesced, so wait()/SSE completion still sees the final mirror.
@@ -614,6 +688,12 @@ export class RunService {
       if (!isActiveRunStatus(run.status)) continue;
       const status = job.shutdown ? "stale" as const : "cancelled" as const;
       await this.persist(project, { ...run, status, finishedAt: new Date().toISOString(), error: "服务关闭等待超时，请从断点继续" }, [{ type: `run.${status}` }]);
+    }
+    // If the first durable intent could not be written, give the exact in-memory
+    // outcome one last chance on graceful shutdown. Never invoke the executor here.
+    for (const intent of [...this.unstagedCredit.values()]) {
+      try { await this.persist(intent.project, intent.run, intent.changes); }
+      catch (error) { log("error", "run.credit_shutdown_pending", { runId: intent.id, error: String(error) }); }
     }
     await Promise.allSettled(this.mirrors.values());
     this.events.removeAllListeners();
