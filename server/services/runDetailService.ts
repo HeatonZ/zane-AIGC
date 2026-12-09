@@ -5,6 +5,9 @@ import type { RunInputQuery } from "../ai/accessSchemas.js";
 import { resultPage } from "./runResultService.js";
 import { HttpError } from "../errors.js";
 import { projectRunQuality, type RunQualityProjection } from "../domain/runQualityProjection.js";
+import { isRunId } from "../artifacts/runArtifacts.js";
+import { runMediaExportQuery } from "../domain/runMediaExportContracts.js";
+import { isRuntimeMediaValue, mediaKindFromWorkflowType, runtimeMediaItemValue } from "../runtimeValue.js";
 
 /** Business values may contain legitimate keys such as workflow/parameters. Redact
  * locators, not arbitrary business keys; never project executor configuration. */
@@ -38,6 +41,30 @@ const receiptLabel = (value: unknown, fallback: string) => {
   const text = String(scrubBusinessValue(typeof value === "string" && value ? value : fallback));
   return text.length > 160 ? text.slice(0, 160) + "…" : text;
 };
+// A receipt only indexes the snapshot. Files, ancestry, authorization and revision stay with media-export.
+function hasOwnArchivedImages(value: unknown, runId: string) {
+  let nodes = 0, files = 0;
+  const maxFiles = 144; // Same bound as one media-export manifest.
+  const visit = (node: unknown, depth: number): boolean => {
+    if (++nodes > RECEIPT_SCAN_NODE_LIMIT || depth > RECEIPT_SCAN_DEPTH_LIMIT) return false;
+    if (node === null || node === undefined || node === "") return true;
+    if (Array.isArray(node)) return node.length <= maxFiles && node.every(item => visit(item, depth + 1));
+    if (isRuntimeMediaValue(node)) return node.mediaKind === "image" && node.items.length <= maxFiles && node.items.every(item =>
+      item?.kind === "image" && typeof item.id === "string" && !!item.id && (item.locator?.type === "url" || item.locator?.type === "path")
+      && typeof item.locator.value === "string" && visit(runtimeMediaItemValue(item), depth + 1));
+    const record = asRecord(node);
+    if (record?.kind === "media" || record?.__zaneRuntime === "media") return false;
+    const url = typeof node === "string" ? node : record?.url;
+    if (typeof url !== "string" || url.length > 4096 || ++files > maxFiles) return false;
+    const match = /^\/api\/(?:v1|workflows)\/runs\/([a-f0-9-]{36})\/media\/([^/?#]+)$/i.exec(url);
+    if (!match || match[1] !== runId) return false;
+    try {
+      const name = decodeURIComponent(match[2]!);
+      return !/[\\/:*?"<>|]/.test(name) && !name.includes("\0") && name.lastIndexOf(".") > 0 && /\.[a-z0-9]{1,8}$/i.test(name);
+    } catch { return false; }
+  };
+  return isRunId(runId) && visit(value, 0) && files > 0;
+}
 function runNextAction(run: RunRecord) {
   return run.status === "waiting" ? "review" : ["running", "queued", "cancelling"].includes(run.status) ? "wait" : ["failed", "stale", "cancelled"].includes(run.status) ? "inspect_before_resume" : "read_outputs";
 }
@@ -120,14 +147,35 @@ export function runReceipt(run: RunRecord, view: RunReceiptView = "operator", ex
       ...(keys.some(key => isMediaOutputType(step.outputTypes?.[key] ?? "")) ? { hasMediaOutput: true } : {}),
       ...(items.some(item => Object.keys(item.outputs ?? {}).some(key => isMediaOutputType(step.outputTypes?.[key] ?? ""))) ? { hasItemMediaOutput: true } : {}) };
   });
-  const mediaCandidates: Array<{ outputKey: string; stepId?: string; itemIndex?: number }> = (run.outputs ?? []).filter(output => isMediaOutputType(output.type)).map(output => ({ outputKey: output.key }));
+  type Selector = { outputKey: string; stepId?: string; itemIndex?: number };
+  let mediaCount = 0;
+  const mediaSelected: Selector[] = [];
+  for (const output of run.outputs ?? []) if (isMediaOutputType(output.type) && ++mediaCount <= RECEIPT_KEY_LIMIT) mediaSelected.push({ outputKey: output.key });
+  const imageCandidates: Selector[] = finalOutputs.filter(output => isImageOutputType(output.type)).map(output => ({ outputKey: output.key }));
+  // The manifest reads the first matching step and the first completed item with that index.
+  const firstId = <T>(seen: Set<T>, id: T) => {
+    if (seen.size >= RECEIPT_SCAN_NODE_LIMIT || seen.has(id)) return false;
+    seen.add(id); return true;
+  };
+  const stepIds = new Set<string>(), itemIndices = new Set<number>();
   for (const step of run.steps ?? []) {
-    for (const key of Object.keys(step.outputs ?? {})) if (isMediaOutputType(step.outputTypes?.[key] ?? "")) mediaCandidates.push({ stepId: step.stepId, outputKey: key });
-    for (const item of step.items ?? []) for (const key of Object.keys(item.outputs ?? {})) if (isMediaOutputType(step.outputTypes?.[key] ?? "")) mediaCandidates.push({ stepId: step.stepId, itemIndex: item.index, outputKey: key });
-    if (mediaCandidates.length > RECEIPT_KEY_LIMIT) break;
+    const exactStep = terminal && imageCandidates.length < RECEIPT_KEY_LIMIT && typeof step.stepId === "string" && !!step.stepId && firstId(stepIds, step.stepId);
+    itemIndices.clear();
+    const collect = (outputs: RunStepRecord["outputs"], readable: boolean, itemIndex?: number) => {
+      for (const outputKey of Object.keys(outputs ?? {})) {
+        const type = step.outputTypes?.[outputKey] ?? "";
+        if (!isMediaOutputType(type) || ++mediaCount > RECEIPT_KEY_LIMIT) continue;
+        const selector = { stepId: step.stepId, ...(itemIndex === undefined ? {} : { itemIndex }), outputKey };
+        mediaSelected.push(selector);
+        if (readable && imageCandidates.length < RECEIPT_KEY_LIMIT && mediaKindFromWorkflowType(type) === "image"
+          && runMediaExportQuery.safeParse(selector).success && hasOwnArchivedImages(outputs![outputKey], run.runId)) imageCandidates.push(selector);
+      }
+    };
+    collect(step.outputs, exactStep && !step.items && (step.status === "completed" || step.status === "completed_with_errors"));
+    for (const item of step.items ?? []) collect(item.outputs, exactStep && item.status === "completed"
+      && Number.isSafeInteger(item.index) && item.index >= 0 && firstId(itemIndices, item.index), item.index);
+    if (mediaCount > RECEIPT_KEY_LIMIT) break;
   }
-  const mediaSelected = mediaCandidates.slice(0, RECEIPT_KEY_LIMIT);
-  const imageCandidates = finalOutputs.filter(output => isImageOutputType(output.type)).map(output => ({ outputKey: output.key }));
   const reuseSources: Array<{ kind: "resume" | "rerun" | "step_reuse" | "item_reuse"; runId: string; evidence: string; stepId?: string; itemIndex?: number }> = [];
   if (run.resumedFromRunId) reuseSources.push({ kind: "resume", runId: run.resumedFromRunId, evidence: "run.resumedFromRunId" });
   if (run.rerunFromRunId) reuseSources.push({ kind: "rerun", runId: run.rerunFromRunId, evidence: "run.rerunFromRunId" });
@@ -176,7 +224,7 @@ export function runReceipt(run: RunRecord, view: RunReceiptView = "operator", ex
       mediaExport: {
         available: terminal && mediaSelected.length > 0,
         state: !terminal ? "run_not_terminal" : mediaSelected.length ? "archived_candidate" : "no_recorded_media_output",
-        selector: { tool: view === "owner" ? "get_own_run_media_export" : "get_run_media_export", candidates: mediaSelected, omitted: Math.max(0, mediaCandidates.length - mediaSelected.length) },
+        selector: { tool: view === "owner" ? "get_own_run_media_export" : "get_run_media_export", candidates: mediaSelected, omitted: Math.max(0, mediaCount - mediaSelected.length) },
         revision: { source: "media_export", semantics: "先读取导出信息取得 revision；下载/media-image 必须携带该 revision，归档或状态变化返回 409 MEDIA_EXPORT_CHANGED，按原 runId 重读，不重新生成。" },
       },
       imagePreview: {
