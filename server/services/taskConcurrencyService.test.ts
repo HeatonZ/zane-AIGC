@@ -200,12 +200,17 @@ test("取消排队步骤可中断等待且不写 started；取消执行中的步
   gate(first.runId + ":generate").resolve();
 });
 
-test("重启恢复排队任务：运行随步骤调度器重新排队，步骤计数从零开始", async t => {
+test("重启恢复排队任务：运行随步骤调度器重新排队，步骤计数从零开始", { timeout: 45_000 }, async t => {
   const limits: StepConcurrencyLimits = { maxActiveGpuSteps: 1, maxActiveGeneralSteps: 1 };
   const entered: string[] = [];
+  const firstEntered = deferred<string>(), nextEntered = deferred<string>();
   const gates = new Map<string, ReturnType<typeof deferred<void>>>();
   const gate = (runId: string) => { let pending = gates.get(runId); if (!pending) { pending = deferred<void>(); gates.set(runId, pending); } return pending; };
-  const h = await harness(t, { getConcurrencyLimits: () => limits, executor: { kind: "fake", async execute({ runId, signal }) { entered.push(runId); await waitForAbortable(gate(runId).promise, signal); return { value: runId }; } } });
+  const h = await harness(t, { getConcurrencyLimits: () => limits, executor: { kind: "fake", async execute({ runId, signal }) {
+    entered.push(runId); (entered.length === 1 ? firstEntered : nextEntered).resolve(runId);
+    await waitForAbortable(gate(runId).promise, signal);
+    return { value: runId };
+  } } });
   const firstId = id("recover-first"), secondId = id("recover-second");
   await h.service.submit(submission(firstId, gpuDefinition()));
   await h.service.submit(submission(secondId, gpuDefinition()));
@@ -215,14 +220,14 @@ test("重启恢复排队任务：运行随步骤调度器重新排队，步骤�
   t.after(close);
   try {
     await recovered.start();
-    await until(() => entered.length === 1);
-    const activeId = entered[0], waitingId = activeId === firstId ? secondId : firstId;
+    const activeId = await firstEntered.promise, waitingId = activeId === firstId ? secondId : firstId;
+    await until(() => recovered.metrics().gpuQueuedSteps === 1, 15_000);
     assert.equal(recovered.metrics().activeRuns, 2); assert.equal(recovered.metrics().queuedRuns, 0);
     assert.equal(recovered.metrics().gpuActiveSteps, 1); assert.equal(recovered.metrics().gpuQueuedSteps, 1);
     assert.deepEqual(entered, [activeId]);
     gate(activeId).resolve();
     assert.equal((await recovered.wait(h.settings.projectDirectory, activeId)).status, "completed");
-    await until(() => entered.includes(waitingId));
+    assert.equal(await nextEntered.promise, waitingId);
     assert.equal(recovered.metrics().gpuActiveSteps, 1); assert.equal(recovered.metrics().gpuQueuedSteps, 0);
     gate(waitingId).resolve();
     assert.equal((await recovered.wait(h.settings.projectDirectory, waitingId)).status, "completed");

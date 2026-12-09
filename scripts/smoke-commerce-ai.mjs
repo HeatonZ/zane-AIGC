@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { createCommerceTemp } from "./fixtures/commerce-temp.mjs";
 
 // Real compiled server + stdio MCP, temporary project/SQLite, loopback fake models only.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const temporary = await mkdtemp(path.join(os.tmpdir(), "zane-commerce-ai-"));
+const { directory: temporary, cleanup } = await createCommerceTemp();
 const project = path.join(temporary, "project"); await mkdir(project);
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const fixtures = await Promise.all(["#bc3344", "#4455bb", "#44bb66"].map(background => sharp({ create: { width: 32, height: 32, channels: 3, background } }).png().toBuffer()));
@@ -29,7 +29,8 @@ const json = (response, value, status = 200) => { response.writeHead(status, { "
 const textOf = content => typeof content === "string" ? content : content.filter(part => part.type === "text").map(part => part.text).join("\n");
 const makeCards = (count, testcase) => Array.from({ length: count }, (_, index) => ({
   id: "card_" + (index + 1), role: index === 0 ? "hero" : "selling_point", goal: "表达已确认的卖点" + index,
-  brief: "完整电商设计稿" + (index + 1) + "，黑绿视觉、非对称构图与图形设计，图中直接生成标题“测试商品”，保持商品外观。" + testcase,}));
+  brief: "完整电商设计稿" + (index + 1) + "，黑绿视觉、非对称构图与图形设计，图中直接生成标题“测试商品”，保持商品外观。" + testcase,
+}));
 const directLlm = createServer(async (request, response) => {
   try {
     assert.equal(request.headers.authorization, "Bearer isolated-smoke-model-key");
@@ -162,7 +163,5 @@ try {
   await client.close().catch(() => {});
   if (child && child.exitCode === null) { child.kill("SIGTERM"); await bounded(exited, 12000).catch(() => { if (child.exitCode === null) child.kill("SIGKILL"); }); }
   await Promise.all([comfy, directLlm].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
-  const target = path.resolve(temporary), boundary = path.resolve(os.tmpdir()) + path.sep;
-  if (!target.startsWith(boundary) || !path.basename(target).startsWith("zane-commerce-ai-")) throw new Error("Unsafe temporary cleanup target");
-  await rm(target, { recursive: true, force: true });
+  await cleanup();
 }
