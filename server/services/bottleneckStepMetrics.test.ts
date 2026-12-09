@@ -136,27 +136,31 @@ test("persisted history survives store reopen, default v1 shape is exact, and op
   const h=await harness(t);
   seedTimingBenchmark(h.store,h.settings.projectDirectory);
   const reader=new SqliteStore(path.join(h.root,"metadata.db"));
-  t.after(()=>reader.close());
-  const service=new BottleneckService({store:reader,loadProject:async()=>h.settings.projectDirectory,metrics:()=>({}),now:()=>new Date(atOffset(0))});
-  const v1=await service.report(bottleneckReportQuery.parse({}));
-  assert.deepEqual(Object.keys(v1).sort(),["schemaVersion","generatedAt","window","filters","totals","currentQueue","notificationDelivery","coverage","limits","metrics","groups","omission","nextAction"].sort());
-  assert.deepEqual(await service.report(bottleneckReportQuery.parse({view:"runs"})),v1);
-  assertTimingBenchmark(await service.report(bottleneckReportQuery.parse({view:"steps"})));
-  const filtered=await service.report(bottleneckReportQuery.parse({view:"steps",pool:"comfyui",provider:"tela"}));
-  assert.deepEqual(filtered.stepTimings!.groups.map(x=>[x.pool,x.provider]),[["gpu","tela"]]);
-  const repeated="x".repeat(97);
-  for (let i=0;i<80;i++) {
-    const provider="bench-"+i+"-"+repeated;
-    const step=directStep(provider,"PRIVATE_STEP_ID");
-    seedRun(h.store,h.settings.projectDirectory,makeRun(id("private-bench-"+i),{workflowSteps:[step],createdAt:atOffset(-21),finishedAt:atOffset(-10)}),
-      [{type:"run.completed",at:atOffset(-10),payload:{stepAttemptTimings:[{stepId:step.id,attempt:1,pool:"general",provider:"direct:"+provider,
-        phase:"returned",queueMs:1,executionMs:2,abandonedWaitMs:null,unsafeValue:"PRIVATE_PAYLOAD",cost:"SECRET_COST"}]}}]);
+  // Close the independent reader before the harness removes its temporary directory on Windows.
+  try {
+    const service=new BottleneckService({store:reader,loadProject:async()=>h.settings.projectDirectory,metrics:()=>({}),now:()=>new Date(atOffset(0))});
+    const v1=await service.report(bottleneckReportQuery.parse({}));
+    assert.deepEqual(Object.keys(v1).sort(),["schemaVersion","generatedAt","window","filters","totals","currentQueue","notificationDelivery","coverage","limits","metrics","groups","omission","nextAction"].sort());
+    assert.deepEqual(await service.report(bottleneckReportQuery.parse({view:"runs"})),v1);
+    assertTimingBenchmark(await service.report(bottleneckReportQuery.parse({view:"steps"})));
+    const filtered=await service.report(bottleneckReportQuery.parse({view:"steps",pool:"comfyui",provider:"tela"}));
+    assert.deepEqual(filtered.stepTimings!.groups.map(x=>[x.pool,x.provider]),[["gpu","tela"]]);
+    const repeated="x".repeat(97);
+    for (let i=0;i<80;i++) {
+      const provider="bench-"+i+"-"+repeated;
+      const step=directStep(provider,"PRIVATE_STEP_ID");
+      seedRun(h.store,h.settings.projectDirectory,makeRun(id("private-bench-"+i),{workflowSteps:[step],createdAt:atOffset(-21),finishedAt:atOffset(-10)}),
+        [{type:"run.completed",at:atOffset(-10),payload:{stepAttemptTimings:[{stepId:step.id,attempt:1,pool:"general",provider:"direct:"+provider,
+          phase:"returned",queueMs:1,executionMs:2,abandonedWaitMs:null,unsafeValue:"PRIVATE_PAYLOAD",cost:"SECRET_COST"}]}}]);
+    }
+    const report=await service.report(bottleneckReportQuery.parse({view:"steps",limit:50}));
+    assert.ok(report.omission.omitted); assert.ok(report.stepTimings!.omittedGroups>0);
+    assert.ok(report.stepTimings!.groups.length<=50); assert.ok(report.groups.length<=50);
+    assert.equal(report.omission.bytes,Buffer.byteLength(JSON.stringify(report))); assert.ok(report.omission.bytes<=64*1024);
+    assert.doesNotMatch(JSON.stringify(report),/PRIVATE_|SECRET_|stepId|itemIndex|workflow\.json/);
+  } finally {
+    reader.close();
   }
-  const report=await service.report(bottleneckReportQuery.parse({view:"steps",limit:50}));
-  assert.ok(report.omission.omitted); assert.ok(report.stepTimings!.omittedGroups>0);
-  assert.ok(report.stepTimings!.groups.length<=50); assert.ok(report.groups.length<=50);
-  assert.equal(report.omission.bytes,Buffer.byteLength(JSON.stringify(report))); assert.ok(report.omission.bytes<=64*1024);
-  assert.doesNotMatch(JSON.stringify(report),/PRIVATE_|SECRET_|stepId|itemIndex|workflow\.json/);
 });
 
 test("clipped and malformed timing history is explicit, and bounded attempts never become fabricated samples", () => {
