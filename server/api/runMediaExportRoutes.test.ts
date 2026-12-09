@@ -148,6 +148,41 @@ test("media-file returns exact image or audio bytes with a saveable attachment n
   assert.equal((await fetch(h.base + `/api/v1/runs/${h.runId}/media-file?outputKey=narration&mediaIndex=0&revision=${"0".repeat(64)}`)).status, 409);
 });
 
+test("AAC exports preserve ADTS bytes through admin/self download and local landing", async t => {
+  const h = await fixture(t);
+  // Two AAC-LC silence frames muxed by FFmpeg (-bitexact -f adts), not a fabricated sync word.
+  const adts = Buffer.from("fff15040017ffc01182007fff15040017ffc01182007", "hex");
+  const media = await h.image(h.runId, "sound.aac");
+  await writeFile(media.file, adts); h.output([media.value], "voice", "audio_list");
+  const { revision } = (await h.service.prepare(h.runId, { outputKey: "voice" })).data;
+  for (const scope of ["", "self/"]) {
+    const result = await fetch(h.base + `/api/v1/${scope}runs/${h.runId}/media-file?outputKey=voice&revision=${revision}`);
+    assert.equal(result.status, 200); assert.equal(result.headers.get("content-type"), "audio/aac");
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), adts);
+  }
+  const landed = await fetch(h.base + `/api/v1/runs/${h.runId}/media-landing`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ outputKey: "voice", revision, mediaIndex: 0, target: "voice.aac", onConflict: "fail" }) });
+  assert.equal(landed.status, 200);
+  assert.deepEqual(await readFile(path.join(h.exportRoot, "voice.aac")), adts);
+
+  const check = async (file: string, bytes: Buffer) => {
+    const sample = await h.image(h.runId, file); await writeFile(sample.file, bytes); h.output([sample.value], "voice", "audio_list");
+    const current = (await h.service.prepare(h.runId, { outputKey: "voice" })).data.revision;
+    return fetch(h.base + `/api/v1/runs/${h.runId}/media-file?outputKey=voice&revision=${current}`);
+  };
+  for (const invalid of [adts.subarray(0, 6), adts.subarray(0, -1), Buffer.from("fff1504000fffc", "hex"), Buffer.from("fff17c40017ffc01182007", "hex"), Buffer.from("ID3 not AAC")]) {
+    const result = await check("bad.aac", invalid);
+    assert.equal(result.status, 415); assert.equal((await result.json() as { code: string }).code, "INVALID_AUDIO_CONTENT");
+  }
+  assert.equal((await check("wrong.m4a", adts)).status, 415);
+  const ftyp = Buffer.from("00000014667479704d344120000000004d344120", "hex");
+  for (const [file, mime] of [["container.m4a", "audio/mp4"], ["legacy.aac", "audio/aac"]]) {
+    const previous = await check(file, ftyp);
+    assert.equal(previous.status, 200); assert.equal(previous.headers.get("content-type"), mime);
+    assert.deepEqual(Buffer.from(await previous.arrayBuffer()), ftyp);
+  }
+});
+
 test("media-landing writes one file under the root and is idempotent", async t => {
   const h = await fixture(t);
   const png = await sharp({ create: { width: 6, height: 4, channels: 3, background: "green" } }).png().toBuffer();

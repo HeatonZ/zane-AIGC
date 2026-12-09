@@ -12,6 +12,7 @@ test("失败的保存保留在队列中，后续编辑不能越过失败基线",
   });
   queue.enqueue(0, 1); await new Promise((resolve) => setImmediate(resolve));
   queue.enqueue(1, 2);
+  await new Promise(resolve => setImmediate(resolve)); // paused edits must not send on the next turn
   assert.deepEqual(calls, [[0, 1]]);
   assert.equal(queue.pendingCount, 1);
   assert.equal(queue.latest, 2, "未发送的编辑合并到同一条待提交记录");
@@ -42,43 +43,20 @@ test("放弃待提交内容不会影响在途请求，清空后可继续提交�
   const queue = new RetainedSaveQueue<number>({ send: async (base, desired) => { calls.push([base, desired]); return calls.length === 1 ? inFlight.promise : desired; }, saved: () => {}, failed: () => {} });
   queue.enqueue(0, 1);
   await new Promise((resolve) => setImmediate(resolve));
+  queue.enqueue(1, 2);
   assert.equal(queue.discard(), false, "在途请求存在时不能放弃");
   inFlight.resolve(1);
   await queue.waitForSaved();
   // 队列已空：放弃是幂等的
   assert.equal(queue.discard(), true);
   assert.equal(queue.pendingCount, 0);
-  queue.enqueue(1, 2);
+  queue.enqueue(2, 3);
   await queue.waitForSaved();
-  assert.deepEqual(calls, [[0, 1], [1, 2]]);
+  assert.deepEqual(calls, [[0, 1], [1, 2], [2, 3]]);
 });
 
-test("放弃会丢掉尚未发送的排队编辑，但不影响已在途的那一条", async () => {
-  const inFlight = gate<number>(); const calls: Array<[number, number]> = [];
-  const queue = new RetainedSaveQueue<number>({ send: async (base, desired) => { calls.push([base, desired]); return calls.length === 1 ? inFlight.promise : desired; }, saved: () => {}, failed: () => {} });
-  queue.enqueue(0, 1);
-  await new Promise((resolve) => setImmediate(resolve));
-  queue.enqueue(1, 2);
-  assert.equal(queue.pendingCount, 2);
-  inFlight.resolve(1);
-  await queue.waitForSaved();
-  assert.deepEqual(calls, [[0, 1], [1, 2]], "第二条在第一条完成后随即发送，无待放弃内容");
-});
-
-test("保存失败后暂停，不越过失败基线；只有显式重试才继续", async () => {
-  const calls: Array<[number, number]> = [];
-  const queue = new RetainedSaveQueue<number>({ send: async (base, desired) => { calls.push([base, desired]); if (calls.length === 1) throw new Error("offline"); return desired; }, saved: () => {}, failed: () => {} });
-  queue.enqueue(0, 1);
-  await new Promise((resolve) => setImmediate(resolve));
-  queue.enqueue(1, 2);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, [[0, 1]], "暂停期间不再自动发送");
-  await queue.retry();
-  assert.deepEqual(calls, [[0, 1], [0, 2]]);
-  assert.equal(queue.pendingCount, 0);
-});
-
-test("在途请求卡死时看门狗转成明确失败，界面拿到可重试出口", async () => {
+test("在途请求卡死时看门狗转成明确失败，界面拿到可重试出口", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const never = new Promise<number>(() => {});
   const errors: string[] = [];
   const queue = new RetainedSaveQueue<number>({
@@ -87,13 +65,17 @@ test("在途请求卡死时看门狗转成明确失败，界面拿到可重试�
     saved: () => {}, failed: (error) => errors.push(error.message),
   });
   queue.enqueue(0, 1);
-  await new Promise(resolve => setTimeout(resolve, 120));
+  t.mock.timers.tick(39);
+  assert.deepEqual(errors, []);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(errors.length, 1, "卡死必须转成一次明确失败");
   assert.match(errors[0], /仍未取得回执/);
   assert.equal(queue.pendingCount, 1, "编辑仍保留，可重试");
 });
 
-test("看门狗触发时中断在途请求，重试能真正重发而不是复用挂起的 Promise", async () => {
+test("看门狗触发时中断在途请求，重试能真正重发而不是复用挂起的 Promise", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   // 真实故障：请求挂起后 retry() 返回同一个永不完成的 Promise，
   // 「配置待同步 · 重试」点了毫无反应，界面永久停在待同步。
   const calls: Array<[number, number]> = []; let aborted = 0;
@@ -109,7 +91,8 @@ test("看门狗触发时中断在途请求，重试能真正重发而不是复�
     saved: () => {}, failed: () => {},
   });
   queue.enqueue(0, 1);
-  await new Promise(resolve => setTimeout(resolve, 120));
+  t.mock.timers.tick(40);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(aborted, 1, "看门狗必须中断在途上传");
   const retried = queue.retry();
   await new Promise(resolve => setImmediate(resolve));
@@ -119,7 +102,8 @@ test("看门狗触发时中断在途请求，重试能真正重发而不是复�
   assert.equal(queue.pendingCount, 0);
 });
 
-test("正常完成的请求不会被看门狗误判为失败", async () => {
+test("正常完成的请求不会被看门狗误判为失败", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const errors: string[] = [];
   const queue = new RetainedSaveQueue<number>({
     send: async (_base, desired) => { await new Promise(resolve => setTimeout(resolve, 20)); return desired; },
@@ -127,8 +111,10 @@ test("正常完成的请求不会被看门狗误判为失败", async () => {
     saved: () => {}, failed: (error) => errors.push(error.message),
   });
   queue.enqueue(0, 1);
+  t.mock.timers.tick(20);
   await queue.waitForSaved();
-  await new Promise(resolve => setTimeout(resolve, 120));
+  t.mock.timers.tick(120);
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(errors, [], "慢但成功的保存不能被判失败");
   assert.equal(queue.pendingCount, 0);
 });
