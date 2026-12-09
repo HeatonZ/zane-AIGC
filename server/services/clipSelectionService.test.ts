@@ -5,7 +5,8 @@ import path from "node:path";
 import { productionHarness } from "../testing/productionSupport.js";
 import { id, submission } from "../testing/testSupport.js";
 import { HttpError } from "../errors.js";
-import type { RunWorkflowDefinition } from "../domain/types.js";
+import { runArtifactPaths } from "../artifacts/runArtifacts.js";
+import type { RunRecord, RunWorkflowDefinition } from "../domain/types.js";
 function definition(): RunWorkflowDefinition { return {sceneId:"test-scene",name:"两镜视频",inputs:[{key:"shots",type:"json",required:true}],steps:[{id:"generate",name:"逐镜生成",kind:"fake",promptTemplate:"v1",execution:{mode:"for_each",sourceRef:"input.shots"},outputs:[{key:"clips",type:"video_list"}]}],outputs:[{key:"clips",type:"video_list",sourceRef:"step.generate.outputs.clips"}]}; }
 const shots=[{index:1,action:"第一镜"},{index:2,action:"第二镜"}];
 
@@ -45,4 +46,31 @@ test("选片合成按清单顺序产出固定素材版本，原文件移除仍�
   assert.equal(manifest.count,2);assert.deepEqual(manifest.shots.map(row=>row.index),[1,2]);
   assert.deepEqual(manifest.shots.map(row=>[row.assetId,row.assetVersion]),selection.shots.map(shot=>[shot.choice!.assetId,shot.choice!.assetVersion]));
   for(const shot of selection.shots)assert.equal((await readFile(h.assets.file(h.settings.projectDirectory,shot.choice!.assetId!,shot.choice!.assetVersion!))).toString(),"fixture video");
+});
+
+test("选片清单沿权威重跑/续跑链显示，且不跨项目或把旧损坏链合并", async t => {
+  const h = await productionHarness(t), project = h.settings.projectDirectory;
+  const now = "2026-01-01T00:00:00Z", workflow = definition();
+  const [root, rerun, resume, other, missing, orphan, cycleA, cycleB] =
+    ["root", "rerun", "resume", "other", "missing", "orphan", "cycle-a", "cycle-b"].map(id);
+  function seed(runId: string, links: Pick<RunRecord, "rerunFromRunId" | "resumedFromRunId"> = {}, scope = project) {
+    h.store.importRun(scope, { runId, sceneId: "test-scene", workflowName: "选片", status: "completed",
+      createdAt: now, startedAt: now, steps: [], outputs: [], inputValues: {}, workflow,
+      artifacts: runArtifactPaths(scope, runId), ...links });
+  }
+  seed(root); seed(other);
+  seed(rerun, { rerunFromRunId: root, resumedFromRunId: other }); // rerun takes precedence
+  seed(resume, { resumedFromRunId: rerun });
+  seed(orphan, { resumedFromRunId: missing });
+  seed(missing, { rerunFromRunId: root }, path.join(h.root, "other-project"));
+  seed(cycleA, { rerunFromRunId: cycleB }); seed(cycleB, { resumedFromRunId: cycleA });
+  for (const [selectionId, sourceRunId] of [["root-list", root], ["orphan-list", missing], ["cycle-list", cycleA]]) {
+    h.clips.put(project, { id: selectionId, sourceRunId, revision: 0, name: selectionId, sceneId: "test-scene",
+      generationStepId: "generate", outputKey: "clips", createdAt: now, updatedAt: now, shots: [] }, 0);
+  }
+  await h.restart(false);
+  for (const [runId, expected] of [[root, ["root-list"]], [rerun, ["root-list"]], [resume, ["root-list"]],
+    [other, []], [orphan, ["orphan-list"]], [cycleA, ["cycle-list"]], [cycleB, []]] as const) {
+    assert.deepEqual((await h.clips.list(project, runId)).map(list => list.id), expected, runId);
+  }
 });

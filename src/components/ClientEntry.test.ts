@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { singleDirectoryService } from "../lib/userPortal";
 
 /**
  * 客户端不设独立首页：打开就落在服务页。
@@ -22,7 +23,7 @@ test("客户端没有独立首页：默认页面就是服务页，导航只有�
 test("进服务页时仍加载服务目录、进行中任务与积分", async () => {
   const portal = await readFile("src/features/UserPortal.tsx", "utf8");
   // 去掉首页后，这些数据必须仍在服务页加载，否则「进行中」和余额会空着。
-  const effect = portal.slice(portal.indexOf('if (page === "services") void attempt'));
+  const effect = portal.slice(portal.indexOf('if (page !== "services") return;'), portal.indexOf('}, [page, user.id]);'));
   assert.match(effect, /await loadPackages\(\)/);
   assert.match(effect, /await loadPackageRuns\(\)/);
   assert.match(effect, /await loadCredits\(\)/);
@@ -31,11 +32,10 @@ test("进服务页时仍加载服务目录、进行中任务与积分", async ()
   assert.match(portal, /\{activeRuns\.length > 0 && <section className="zclient-section">/);
 });
 
-test("只授权一个服务时直接进服务页，但仍能退回目录", async () => {
-  const portal = await readFile("src/features/UserPortal.tsx", "utf8");
-  // 自动进入只在列表恰好一条时发生，并且只自动发生一次。
-  assert.match(portal, /list\.length === 1 && !autoOpenedOnce\.current/);
-  assert.match(portal, /autoOpenedOnce\.current = true/);
-  // 点顶部「服务」必须回到目录，否则用户被锁在服务页里出不来。
-  assert.match(portal, /if \(nextPage === "services"\) setActivePackage\(undefined\)/);
+test("只有完整的单项目录可以自动进入，不会把分页或空结果误认成单项", () => {
+  const one = { packages: ["only"] };
+  assert.equal(singleDirectoryService(one), "only"); // compatible with an older unpaginated response
+  assert.equal(singleDirectoryService({ ...one, total: 1, hasMore: false }), "only");
+  for (const page of [{ packages: [] }, { packages: ["a", "b"] }, { ...one, total: 2 }, { ...one, hasMore: true }, { ...one, nextCursor: "next" }])
+    assert.equal(singleDirectoryService(page), undefined);
 });

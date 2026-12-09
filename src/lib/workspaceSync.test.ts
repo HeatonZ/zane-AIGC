@@ -118,6 +118,20 @@ test("同一revision的本机编辑不被回退：能力JSON配置改动必须�
   const identical = retainWorkspaceReferences(base, structuredClone(base));
   assert.equal(identical.workflows.one, base.workflows.one);
   assert.equal(identical.scenes[0], base.scenes[0]);
+  // JSON templates may mix repeated IDs with positional records. Reordering must not replace unchanged references.
+  for (const size of [6, 64]) {
+    const rows: JsonValue[] = Array.from({ length: size }, (_, i) => ({ id: String(i) }));
+    rows[0] = { id: "repeat" }; rows[2] = { id: "repeat" };
+    rows[1] = { label: "pos" }; rows[3] = { label: "pos" };
+    const next = structuredClone(rows);
+    [next[0], next[size - 1]] = [next[size - 1], next[0]];
+    const result = retainWorkspaceReferences(withTemplate(rows), withTemplate(next));
+    const body = result.workflows.one.steps[0].capabilityConfig?.bodyTemplate;
+    assert.ok(Array.isArray(body)); assert.deepEqual(body, next);
+    assert.equal(body[0], rows[size - 1]);
+    assert.equal(body[2], rows[0]); assert.equal(body[size - 1], rows[0]);
+    assert.equal(body[1], rows[1]); assert.equal(body[3], rows[3]);
+  }
 });
 
 test("UI与AI按相同canonical内容比较草稿发布差异，字段键顺序不误报，能力固定保留源草稿标记", () => {
