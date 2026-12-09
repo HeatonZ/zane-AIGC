@@ -329,6 +329,31 @@ function isComfyInputImageAttachment(value: unknown) {
     && typeof attachment.url === "string";
 }
 
+
+async function postComfyInput(bytes: Buffer, contentType: string, filename: string, baseUrl: string, label: string, signal?: AbortSignal) {
+  // Blob snapshots bytes itself; only a SharedArrayBuffer needs a separate safe copy.
+  const view = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Uint8Array.from(bytes);
+  const form = new FormData();
+  form.set("image", new Blob([view], { type: contentType }), filename);
+  form.set("type", "input"); form.set("subfolder", "zane-studio"); form.set("overwrite", "false");
+  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 120000);
+  const stop = () => controller.abort();
+  if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const response = await fetch(baseUrl + "/upload/image", { method: "POST", body: form, signal: controller.signal });
+    const uploaded = asRecord(await response.json().catch(() => null));
+    if (!response.ok || typeof uploaded?.name !== "string")
+      throw new Error(label + "：" + (typeof uploaded?.error === "string" ? uploaded.error : "ComfyUI 返回 " + response.status));
+    const subfolder = typeof uploaded.subfolder === "string" ? uploaded.subfolder : "";
+    return { id: randomUUID(), filename: uploaded.name, subfolder, type: "input",
+      url: "/api/comfyui/view?" + new URLSearchParams({ filename: uploaded.name, subfolder, type: "input" }) };
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw cancellationError();
+    throw error;
+  } finally { clearTimeout(timeout); signal?.removeEventListener("abort", stop); }
+}
+
 async function uploadComfyImageSource(value: unknown, baseUrl: string, stepName: string, signal?: AbortSignal) {
   if (isComfyInputImageAttachment(value)) return value;
   let filename = "input.png";
@@ -373,41 +398,7 @@ async function uploadComfyImageSource(value: unknown, baseUrl: string, stepName:
   } else {
     throw new Error(`${stepName} 的图片输入缺少可读取的路径、URL 或 ComfyUI 附件`);
   }
-  const form = new FormData();
-  form.set("image", new Blob([new Uint8Array(bytes)], { type: contentType }), filename);
-  form.set("type", "input");
-  form.set("subfolder", "zane-studio");
-  form.set("overwrite", "false");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 120000);
-  const abortFromParent = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", abortFromParent, { once: true });
-  }
-  try {
-    const response = await fetch(`${baseUrl}/upload/image`, { method: "POST", body: form, signal: controller.signal });
-    const payload = await response.json().catch(() => null) as unknown;
-    const uploaded = asRecord(payload);
-    if (!response.ok || typeof uploaded?.name !== "string") {
-      const detail = typeof uploaded?.error === "string" ? uploaded.error : `ComfyUI 返回 ${response.status}`;
-      throw new Error(`上传到 ComfyUI 失败：${detail}`);
-    }
-    const subfolder = typeof uploaded.subfolder === "string" ? uploaded.subfolder : "";
-    return {
-      id: randomUUID(),
-      filename: uploaded.name,
-      subfolder,
-      type: "input",
-      url: `/api/comfyui/view?${new URLSearchParams({ filename: uploaded.name, subfolder, type: "input" })}`,
-    };
-  } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw cancellationError();
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener("abort", abortFromParent);
-  }
+  return postComfyInput(bytes, contentType, filename, baseUrl, "上传到 ComfyUI 失败", signal);
 }
 
 function isComfyInputVideoAttachment(value: unknown) {
@@ -483,41 +474,7 @@ async function uploadComfyVideoSource(value: unknown, baseUrl: string, stepName:
     throw new Error(`${stepName} 的视频输入缺少可读取的路径、URL 或 ComfyUI 附件`);
   }
 
-  const form = new FormData();
-  form.set("image", new Blob([new Uint8Array(bytes)], { type: contentType }), filename);
-  form.set("type", "input");
-  form.set("subfolder", "zane-studio");
-  form.set("overwrite", "false");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 120000);
-  const abortFromParent = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", abortFromParent, { once: true });
-  }
-  try {
-    const response = await fetch(`${baseUrl}/upload/image`, { method: "POST", body: form, signal: controller.signal });
-    const payload = await response.json().catch(() => null) as unknown;
-    const uploaded = asRecord(payload);
-    if (!response.ok || typeof uploaded?.name !== "string") {
-      const detail = typeof uploaded?.error === "string" ? uploaded.error : `ComfyUI 返回 ${response.status}`;
-      throw new Error(`上传视频到 ComfyUI 失败：${detail}`);
-    }
-    const subfolder = typeof uploaded.subfolder === "string" ? uploaded.subfolder : "";
-    return {
-      id: randomUUID(),
-      filename: uploaded.name,
-      subfolder,
-      type: "input",
-      url: `/api/comfyui/view?${new URLSearchParams({ filename: uploaded.name, subfolder, type: "input" })}`,
-    };
-  } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw cancellationError();
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener("abort", abortFromParent);
-  }
+  return postComfyInput(bytes, contentType, filename, baseUrl, "上传视频到 ComfyUI 失败", signal);
 }
 
 function isComfyInputAudioAttachment(value: unknown) {
@@ -554,29 +511,7 @@ async function uploadComfyAudioSource(value: unknown, baseUrl: string, stepName:
     })}`, signal, maxBytes, `${stepName} 的音频超过 100 MB 限制`),
   });
   if (source.kind === "attachment") return source.value;
-  const form = new FormData();
-  form.set("image", new Blob([new Uint8Array(source.bytes)], { type: source.contentType }), source.filename);
-  form.set("type", "input"); form.set("subfolder", "zane-studio"); form.set("overwrite", "false");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 120000);
-  const abortFromParent = () => controller.abort();
-  if (signal?.aborted) controller.abort();
-  else signal?.addEventListener("abort", abortFromParent, { once: true });
-  try {
-    const response = await fetch(`${baseUrl}/upload/image`, { method: "POST", body: form, signal: controller.signal });
-    const uploaded = asRecord(await response.json().catch(() => null));
-    if (!response.ok || typeof uploaded?.name !== "string") {
-      throw new Error(`上传音频到 ComfyUI 失败：${typeof uploaded?.error === "string" ? uploaded.error : `ComfyUI 返回 ${response.status}`}`);
-    }
-    const subfolder = typeof uploaded.subfolder === "string" ? uploaded.subfolder : "";
-    return { id: randomUUID(), filename: uploaded.name, subfolder, type: "input",
-      url: `/api/comfyui/view?${new URLSearchParams({ filename: uploaded.name, subfolder, type: "input" })}` };
-  } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw cancellationError();
-    throw error;
-  } finally {
-    clearTimeout(timeout); signal?.removeEventListener("abort", abortFromParent);
-  }
+  return postComfyInput(source.bytes, source.contentType, source.filename, baseUrl, "上传音频到 ComfyUI 失败", signal);
 }
 
 function nextComfyGraphNodeId(graph: Record<string, Record<string, unknown>>) {

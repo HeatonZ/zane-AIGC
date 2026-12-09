@@ -23,7 +23,7 @@ test("场景图片可直接绑定LoadImage.image，并覆盖其保存的默认�
   const source = await sharp({ create: { width: 24, height: 32, channels: 3, background: "#cc3344" } }).png().toBuffer();
   const generated = await sharp({ create: { width: 40, height: 56, channels: 3, background: "#33cc55" } }).png().toBuffer();
 
-  const uploads: string[] = [];
+  const uploads: Array<{ bytes: Buffer; contentType: string }> = [];
   let submitted: Record<string, unknown> | undefined;
   const comfy = createServer((request, response) => {
     const url = request.url ?? "";
@@ -31,7 +31,7 @@ test("场景图片可直接绑定LoadImage.image，并覆盖其保存的默认�
       const chunks: Buffer[] = [];
       request.on("data", chunk => chunks.push(chunk as Buffer));
       request.on("end", () => {
-        uploads.push(Buffer.concat(chunks).toString("latin1"));
+        uploads.push({ bytes: Buffer.concat(chunks), contentType: request.headers["content-type"] ?? "" });
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ name: "scene-character.png", subfolder: "zane-studio", type: "input" }));
       });
@@ -111,6 +111,15 @@ test("场景图片可直接绑定LoadImage.image，并覆盖其保存的默认�
   assert.equal(run.status, "completed", run.error);
   // The image was uploaded and assigned to the existing LoadImage widget.
   assert.equal(uploads.length, 1, "角色图应上传到 ComfyUI");
+  const upload = uploads[0];
+  const form = await new Response(Uint8Array.from(upload.bytes), { headers: { "Content-Type": upload.contentType } }).formData();
+  assert.deepEqual([...form.keys()], ["image", "type", "subfolder", "overwrite"]);
+  const file = form.get("image");
+  assert.ok(file instanceof File);
+  assert.match(file.name, /^character-[0-9a-f]{8}\.png$/); // archived input includes its short hash
+  assert.deepEqual([file.type, form.get("type"), form.get("subfolder"), form.get("overwrite")],
+    ["image/png", "input", "zane-studio", "false"]);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), source);
   const graph = (submitted as { prompt: Record<string, Record<string, unknown>> }).prompt;
   const entry = graph["482"] as { class_type: string; inputs: Record<string, unknown> };
   assert.equal(entry.class_type, "LoadImage");
