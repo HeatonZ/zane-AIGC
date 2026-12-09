@@ -15,6 +15,22 @@ import { HttpError } from "../errors.js";
 const IMAGE_MIME: Record<string, string> = { jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" };
 const AUDIO_MIME: Record<string, string> = { ".mp3": "audio/mpeg", ".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".opus": "audio/opus" };
 
+// ADTS frames carry their own byte lengths. A sync word alone also occurs in other audio formats.
+function hasCompleteAdtsFrames(bytes: Buffer): boolean {
+  if (!bytes.length) return false;
+  for (let offset = 0; offset < bytes.length;) {
+    const remaining = bytes.length - offset;
+    if (remaining < 7 || bytes[offset] !== 0xff || (bytes[offset + 1] & 0xf6) !== 0xf0) return false;
+    const frequencyIndex = (bytes[offset + 2] >> 2) & 0x0f;
+    if (frequencyIndex > 12) return false;
+    const frameBytes = ((bytes[offset + 3] & 3) << 11) | (bytes[offset + 4] << 3) | (bytes[offset + 5] >> 5);
+    const headerBytes = bytes[offset + 1] & 1 ? 7 : 9 + 2 * (bytes[offset + 6] & 3);
+    if (frameBytes <= headerBytes || frameBytes > remaining) return false;
+    offset += frameBytes;
+  }
+  return true;
+}
+
 /** Controlled access to already archived run media. Does not fetch remote media or invoke models. */
 export class RunMediaExportService {
   constructor(private readonly settings: () => Promise<SavedSettings>, private readonly getRun: (project: string, id: string) => Promise<RunRecord | undefined>, private readonly localExport?: { root(): string }) {}
@@ -113,7 +129,7 @@ export class RunMediaExportService {
       : ext === ".flac" ? bytes.subarray(0, 4).toString("latin1") === "fLaC"
       : ext === ".ogg" || ext === ".opus" ? bytes.subarray(0, 4).toString("latin1") === "OggS"
       : ext === ".mp3" ? (bytes.subarray(0, 3).toString("latin1") === "ID3" || (bytes.length > 1 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))
-      : bytes.length > 8 && bytes.subarray(4, 8).toString("latin1") === "ftyp";
+      : (bytes.length > 8 && bytes.subarray(4, 8).toString("latin1") === "ftyp") || (ext === ".aac" && hasCompleteAdtsFrames(bytes));
     if (!ok) throw new HttpError(415, "归档文件不是有效的音频内容", "INVALID_AUDIO_CONTENT");
     return mime;
   }
