@@ -128,6 +128,27 @@ test("场景图片可直接绑定LoadImage.image，并覆盖其保存的默认�
   assert.deepEqual((graph["461"] as { inputs: Record<string, unknown> }).inputs.images, ["475", 0]);
   // No extra LoadImage node was inserted to shadow the entry.
   assert.equal(Object.values(graph).filter(node => (node as { class_type?: string }).class_type === "LoadImage").length, 1);
+
+  // Cancellation after the source body is read must not hand an already-aborted multipart body to native fetch.
+  const controller = new AbortController(), nativeFetch = globalThis.fetch, forwarded: string[] = [];
+  const mediaUrl = h.settings.comfyuiBaseUrl + "/view?filename=cancel-boundary.png";
+  const hook = t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+    const url = String(args[0]);
+    if (url.endsWith("/upload/image") || url.endsWith("/prompt")) {
+      forwarded.push(url); throw new Error("Cancelled work reached the provider transport");
+    }
+    const response = await nativeFetch(...args);
+    if (url === mediaUrl) {
+      const read = response.arrayBuffer.bind(response);
+      response.arrayBuffer = async () => { const bytes = await read(); controller.abort(); return bytes; };
+    }
+    return response;
+  });
+  try {
+    await assert.rejects(runComfyUIStep(workflow.steps[0], { character: [mediaUrl] }, new Map(),
+      h.settings.comfyuiBaseUrl, controller.signal, workflow.inputs), { name: "AbortError", message: "运行已取消" });
+    assert.ok(controller.signal.aborted); assert.deepEqual(forwarded, []);
+  } finally { hook.mock.restore(); }
 });
 
 function workflowPayload() {

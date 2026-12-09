@@ -331,6 +331,7 @@ function isComfyInputImageAttachment(value: unknown) {
 
 
 async function postComfyInput(bytes: Buffer, contentType: string, filename: string, baseUrl: string, label: string, signal?: AbortSignal) {
+  throwIfAborted(signal);
   // Blob snapshots bytes itself; only a SharedArrayBuffer needs a separate safe copy.
   const view = bytes.buffer instanceof ArrayBuffer
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Uint8Array.from(bytes);
