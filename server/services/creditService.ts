@@ -107,7 +107,7 @@ export class CreditService {
   }
 
   /** 终态结算：按步骤与逐项成功状态计费，退还未消耗部分。幂等键保证重复调用不重复结算。 */
-  settle(run: RunRecord) {
+  settle(run: RunRecord, onNewEntry?: (entryId: string) => void) {
     const credit = run.credit;
     if (!credit?.plan || !run.ownerUserId) return undefined;
     if (credit.settlement) return undefined;
@@ -117,6 +117,7 @@ export class CreditService {
     if (!result.entry || result.entry.kind !== "run_settle" || result.entry.refId !== run.runId || result.entry.userId !== run.ownerUserId || result.entry.delta !== settlement.refunded) {
       throw new Error("已有积分流水与本次运行结算不符，请先核对账本");
     }
+    if (result.applied) onNewEntry?.(result.entry.entryId); // An existing idempotent row does not identify this transaction.
     return settlement;
   }
 
