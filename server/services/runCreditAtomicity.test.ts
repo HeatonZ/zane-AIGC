@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { CreditService } from "./creditService.js";
@@ -182,4 +185,76 @@ test("abrupt process exit after paid writes but before admission commit leaves n
   assert.deepEqual(ledger(h.store, runId), []);
   assert.equal(h.store.creditAccount(owner)?.balance, 20);
   assert.equal(h.store.reservedCredits(owner).total, 0);
+});
+
+test("paid cancellation distinguishes a committed lost reply from rollback or unverified storage", async t => {
+  for (const fault of ["after", "before", "unreadable", "foreign-entry", "preexisting", "extra-ref-kind", "conflicting-terminal", "event-clock"] as const) await t.test(fault, async t => {
+    let executions = 0, settles = 0;
+    const h = await productionHarness(t, { kind: "fake", async execute() { executions++; return {}; } });
+    const project = h.settings.projectDirectory, runId = id("cancel-receipt-" + fault), filename = h.store.filename;
+    const missing = path.join(h.root, "no-such-receipt.sqlite");
+    const credits = new CreditService(h.store), settle = credits.settle.bind(credits);
+    credits.settle = (run, onNewEntry) => {
+      if (run.runId === runId) settles++;
+      // Model an otherwise indistinguishable foreign commit by giving this call a different attempted entry ID.
+      return settle(run, entryId => onNewEntry?.(fault === "foreign-entry" ? id("other-writer-receipt") : entryId));
+    };
+    h.useCredits(credits); fund(h.store);
+    await h.service.submit(submission(runId), access);
+    if (fault === "preexisting") h.store.applyCreditDelta({
+      userId: owner, delta: 7, kind: "run_settle", idempotencyKey: "run_settle:" + runId, refType: "run", refId: runId,
+    });
+    if (fault === "extra-ref-kind") h.store.applyCreditDelta({
+      userId: owner, delta: 0, kind: "admin_grant", idempotencyKey: "fixture-extra-ref", refType: "run", refId: runId,
+    });
+    if (fault === "conflicting-terminal") h.store.saveRun(project, h.store.getRun(project, runId)!, [{ type: "run.failed" }]);
+    const tx = h.store.transaction.bind(h.store);
+    h.store.transaction = <T>(operation: () => T): T => {
+      let terminal = false;
+      const result = tx(() => {
+        const value = operation();
+        terminal = (value as { snapshot?: { runId?: string } } | undefined)?.snapshot?.runId === runId;
+        if (terminal && fault === "before") throw new Error("fixture: roll back before COMMIT");
+        return value;
+      });
+      if (terminal) {
+        if (fault === "event-clock") {
+          const fixture = new DatabaseSync(filename);
+          try { fixture.prepare("UPDATE run_events SET created_at=? WHERE project_directory=? AND run_id=? AND type='run.cancelled'").run("2000-01-01T00:00:00.000Z", project, runId); }
+          finally { fixture.close(); }
+        }
+        if (fault === "unreadable") Object.defineProperty(h.store, "filename", { value: missing, configurable: true });
+        throw new Error("fixture: lost return after COMMIT");
+      }
+      return result;
+    };
+    try {
+      if (fault === "after") {
+        assert.equal((await h.service.cancel(project, runId)).status, "cancelled");
+        const done = await h.service.wait(project, runId);
+        assert.equal(done.credit?.settlement?.refunded, 7);
+        for (const file of [done.artifacts.runtime, done.artifacts.output]) {
+          assert.equal(JSON.parse(await readFile(file, "utf8")).status, "cancelled");
+        }
+      } else {
+        const pending = (error: unknown) => (error as { code?: string })?.code === "RUN_CREDIT_FINALIZATION_PENDING";
+        await assert.rejects(h.service.cancel(project, runId), pending);
+        await assert.rejects(h.service.wait(project, runId), pending);
+      }
+    } finally { Object.defineProperty(h.store, "filename", { value: filename, configurable: true }); }
+    assert.equal(existsSync(missing), false, "readback must not create a second database");
+    const rolledBack = fault === "before";
+    assert.equal(h.store.getRun(project, runId)?.status, rolledBack ? "queued" : "cancelled");
+    assert.equal(!!h.store.getDocument(project, "pendingSceneCreditFinalizations", runId), rolledBack);
+    assert.equal(h.store.creditAccount(owner)?.balance, rolledBack ? 13 : 20);
+    assert.equal(ledger(h.store, runId).length, rolledBack ? 1 : fault === "extra-ref-kind" ? 3 : 2);
+    assert.equal(h.store.events(project, runId).filter(e => e.type === "run.cancelled").length, rolledBack ? 0 : 1);
+    assert.equal(settles, 1, "no second settlement"); assert.equal(executions, 0);
+    if (rolledBack) {
+      const other = id("independent-zero-price");
+      await h.service.submit(submission(other), { ...access, credit: { userId: owner, plan: { ...plan, total: 0 } } });
+      assert.equal((await h.service.cancel(project, other)).status, "cancelled");
+      assert.deepEqual(ledger(h.store, other), []);
+    }
+  });
 });

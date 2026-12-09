@@ -87,6 +87,9 @@ interface RunSummaryDbRow {
   artifacts_json: string; step_count: number; output_count: number;
 }
 
+export const finalizationCollection = "pendingSceneCreditFinalizations";
+export interface PaidFinalizationReceipt { snapshot: RunRecord; events: RunEvent[]; settlementEntryId: string }
+
 /** One local transactional metadata store; media and export artifacts stay on disk. */
 const unfinishedRunCountsSql = "SELECT status, COUNT(*) AS count FROM runs WHERE status IN ('queued','running','cancelling','waiting') GROUP BY status";
 
@@ -487,6 +490,40 @@ export class SqliteStore {
     const row = this.stmt("SELECT user_id, balance, revision, updated_at FROM credit_accounts WHERE user_id=?").get(userId) as { user_id: string; balance: number; revision: number; updated_at: string } | undefined;
     return row ? { userId: row.user_id, balance: fromUnits(Number(row.balance)), revision: Number(row.revision), updatedAt: row.updated_at } : undefined;
   }
+  /** Only for a lost return from this call's own terminal transaction, never for replay or startup repair. */
+  committedPaidReceipt(project: string, { snapshot, events, settlementEntryId }: PaidFinalizationReceipt): boolean {
+    const { runId, ownerUserId: owner, credit, status } = snapshot;
+    if (!this.filename || this.filename === ":memory:" || !owner || !credit?.settlement || !["completed", "failed", "cancelled", "stale"].includes(status) ||
+        !settlementEntryId || events.length !== 1 || events[0]!.type !== "run." + status || events[0]!.runId !== runId) return false;
+    // Bound the rare synchronous history proof; ordinary commits never use this path.
+    const event = events[0]!;
+    if (!Number.isSafeInteger(event.sequence) || event.sequence < 1 || event.sequence > 10_000) return false;
+    try {
+      if (this.database.isTransaction) return false; // Never accept an intermediate or still-open writer transaction.
+      const db = new DatabaseSync(this.filename, { readOnly: true });
+      try {
+        // One independent SQLite read snapshot: no schema initialization, cached pre-commit state, or writes.
+        db.exec("BEGIN");
+        const total = toUnits(credit.plan.total), refund = toUnits(credit.settlement.refunded), charged = toUnits(credit.settlement.charged);
+        if (![total, refund, charged].every(Number.isSafeInteger) || total <= 0 || refund < 0 || charged < 0 || charged + refund !== total ||
+            !db.prepare("SELECT 1 FROM runs WHERE project_directory=? AND run_id=? AND status=? AND snapshot_json=?")
+              .get(project, runId, status, JSON.stringify(snapshot)) ||
+            db.prepare("SELECT 1 FROM production_documents WHERE project_directory=? AND collection=? AND id=?")
+              .get(project, finalizationCollection, runId)) return false;
+
+        // The existing (ref_type, ref_id) index bounds the lookup. Any extra billing row makes the receipt ambiguous.
+        const rows = db.prepare("SELECT entry_id,user_id,kind,delta,idempotency_key FROM credit_entries WHERE ref_type='run' AND ref_id=? LIMIT 3").all(runId);
+        const matches = (kind: string, delta: number, entryId?: string) => rows.some(r => r.user_id === owner && r.kind === kind &&
+          r.idempotency_key === kind + ":" + runId && r.delta === delta && (entryId === undefined || r.entry_id === entryId));
+        if (rows.length !== 2 || !matches("run_reserve", -total) || !matches("run_settle", refund, settlementEntryId)) return false;
+        const last = db.prepare("SELECT sequence,type,created_at,payload_json FROM run_events WHERE project_directory=? AND run_id=? ORDER BY sequence DESC LIMIT 1").get(project, runId);
+        if (last?.sequence !== event.sequence || last.type !== event.type || last.created_at !== event.at || last.payload_json !== JSON.stringify(event)) return false;
+        return !db.prepare("SELECT 1 FROM run_events WHERE project_directory=? AND run_id=? AND sequence<? AND (typeof(sequence)!='integer' OR sequence<1 OR type IN ('run.completed','run.failed','run.cancelled','run.stale')) LIMIT 1")
+          .get(project, runId, event.sequence);
+      } finally { try { if (db.isTransaction) db.exec("ROLLBACK"); } finally { db.close(); } }
+    } catch { return false; } // Unreadable, missing, or inconsistent evidence never changes the original failure.
+  }
+
   creditEntryByKey(idempotencyKey: string): CreditEntry | undefined {
     const row = this.stmt("SELECT entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note, created_at FROM credit_entries WHERE idempotency_key=?").get(idempotencyKey) as Record<string, unknown> | undefined;
     return row ? this.mapCreditEntry(row) : undefined;

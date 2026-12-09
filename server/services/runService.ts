@@ -13,7 +13,7 @@ import { executeWorkflow, type ExecutionContext, type ExecutionResult, type Prep
 import { HttpError } from "../errors.js";
 import { log } from "../observability/logger.js";
 import { writeJsonFile } from "../storage/jsonFileStore.js";
-import { SqliteStore, type RunListQuery } from "../storage/sqliteStore.js";
+import { SqliteStore, finalizationCollection, type PaidFinalizationReceipt, type RunListQuery } from "../storage/sqliteStore.js";
 import { planRerun } from "./rerunPlanner.js";
 import { validateWorkflowShape, validateCarryReferences, validateStartConditionReferences } from "../domain/workflowValidation.js";
 import { validateWorkflowInputs } from "../domain/inputValidation.js";
@@ -47,11 +47,10 @@ interface ServiceOptions {
 export interface RunCreditHooks {
   readonly store: SqliteStore;
   reserve(userId: string, runId: string, plan: import("../domain/scenePricing.js").RunCreditPlan): unknown;
-  settle(run: RunRecord): import("../domain/scenePricing.js").RunCreditSettlement | undefined;
+  settle(run: RunRecord, onNewEntry?: (entryId: string) => void): import("../domain/scenePricing.js").RunCreditSettlement | undefined;
 }
 type RunChanges = Array<{ type: string; stepId?: string; payload?: Record<string, unknown> }>;
 interface CreditFinalization { id: string; revision: number; project: string; run: RunRecord; changes: RunChanges }
-const finalizationCollection = "pendingSceneCreditFinalizations";
 class CreditFinalizationError extends HttpError {
   constructor() { super(503, "运行结果等待积分结算恢复，请勿重新提交生成任务", "RUN_CREDIT_FINALIZATION_PENDING"); }
 }
@@ -581,6 +580,7 @@ export class RunService {
   private finalizePaidRun(project: string, run: RunRecord, changes: RunChanges) {
     const runKey = key(project, run.runId);
     this.pendingCredit.add(runKey);
+    let attempted: PaidFinalizationReceipt | undefined;
     try {
       // The first durable intent wins. It is not a public terminal state: no
       // terminal event, notification or refund is visible until the second commit.
@@ -596,16 +596,25 @@ export class RunService {
         if (!final.ownerUserId || !final.credit || this.store.reservedForRef(final.ownerUserId, final.runId) !== final.credit.plan.total) {
           throw new Error("运行预扣与固化的积分计划不符，请核对账本");
         }
-        const settlement = this.creditHooks().settle(final);
+        let settlementEntryId: string | undefined;
+        const settlement = this.creditHooks().settle(final, id => { settlementEntryId = id; });
         if (!settlement) throw new Error("未写入运行结算");
         const snapshot = structuredClone({ ...final, credit: { ...final.credit, settlement } });
         const events = this.store.saveRun(project, snapshot, intent.changes);
         if (!this.store.deleteDocument(project, finalizationCollection, final.runId)) throw new Error("待结算记录已变化");
-        return { snapshot, events };
+        const receipt = { snapshot, events };
+        if (settlementEntryId && intent.project === project && intent.id === run.runId && final.runId === run.runId && final.ownerUserId === run.ownerUserId &&
+            final.artifacts.runtime === run.artifacts.runtime && final.artifacts.output === run.artifacts.output) attempted = { ...receipt, settlementEntryId };
+        return receipt;
       });
       this.pendingCredit.delete(runKey);
       return result;
     } catch (error) {
+      // A failed return is not proof of rollback. Never run the transaction or settlement a second time.
+      if (attempted && this.store.committedPaidReceipt(project, attempted)) {
+        this.pendingCredit.delete(runKey);
+        return { snapshot: attempted.snapshot, events: attempted.events }; // The entry ID is private to this call.
+      }
       log("error", "run.credit_finalization_pending", { runId: run.runId, error: String(error) });
       this.creditFailures.emit(runKey);
       throw new CreditFinalizationError();
