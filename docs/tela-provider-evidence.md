@@ -4,6 +4,13 @@
 
 **Scope:** Desktop/local assessment of `sfumato-ai/tela` as a MiniMax H3 execution provider, including source review, a Windows CLI readiness check, and one minimal end-to-end render. Performance validation on production workloads is pending.
 
+## Native Tela features and workbench compatibility (2026-12-09)
+
+- **Storyboard input.** The [Tela v0.5.8 CLI](https://github.com/sfumato-ai/tela/blob/v0.5.8/docs/cli.md#L491-L504) and [v0.5.18 CLI](https://github.com/sfumato-ai/tela/blob/v0.5.18/docs/cli.md#L491-L504) support `--shots @storyboard.json`: one invocation renders the shots in order into one video. In [workbench revision `7f55218`](https://github.com/HeatonZ/zane-AIGC/blob/7f552185afc6888718b15313002b03f22553b553/server/execution/telaStep.ts#L183-L190), the `core.tela` CLI adapter passes a prompt file with `--prompt`, not a native storyboard.
+- **Video server API.** [Tela v0.5.18](https://github.com/sfumato-ai/tela/blob/v0.5.18/docs/cli.md#L609-L623) provides asynchronous video jobs: submit with `POST /v1/videos`, poll by job ID, then download the result. The [workbench serve adapter at `7f55218`](https://github.com/HeatonZ/zane-AIGC/blob/7f552185afc6888718b15313002b03f22553b553/server/execution/telaServe.ts#L404-L426) sends `POST /render` and expects a synchronous result. Upgrading Tela alone does not switch the adapter to the new API.
+
+This source comparison does not verify an installed Tela release, a three-minute 1080p render, output quality, or GPU performance.
+
 ## Assessment
 
 Tela is a plausible local inference backend for a narrowly scoped H3 provider experiment, particularly where the deployment target is a supported NVIDIA GPU and the user explicitly accepts the model and software licenses. It should not yet be treated as a validated production provider on the strength of its README benchmark tables alone.
