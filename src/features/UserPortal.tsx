@@ -1,6 +1,8 @@
 import SystemFeedback from "./SystemFeedback";
 import { useConfirmDialog } from "../components/ConfirmDialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { usePackageReceipts } from "../hooks/usePackageReceipts";
+import { operationLabels, packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
 import { LogOut, MessageCircle, Settings2 } from "lucide-react";
 import UserMediaInput, { type UserMediaKind } from "../components/UserMediaInput";
 import {
@@ -142,6 +144,31 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 当前服务是否还有进行中的任务：侧栏历史要跟着刷新，哪怕当前选中的已经完成。 */
   const hasActiveRailRuns = packageRuns.some(item => item.packageId === activePackage?.packageId && ["queued", "running", "waiting_confirm"].includes(item.status));
 
+  const receiptStore = useMemo(() => packageReceiptStore(user.id, () => window.localStorage), [user.id]);
+  const receipts = usePackageReceipts<ServiceRunDetail>(receiptStore);
+  // A late prepare/state response belongs to the account that opened or submitted this service.
+  // Only these read-only package-context calls share the receipt session's cancellation.
+  async function readPackageContext<T>(path: string, options?: RequestInit) {
+    return api<T>(path, { ...options, signal: receipts.accountSignal() });
+  }
+  const packageActionLock = useRef(false);
+  const packageView = useRef({ page, id: activePackage?.packageId, selectedEpisode, selectedSegment });
+  packageView.current = { page, id: activePackage?.packageId, selectedEpisode, selectedSegment };
+  function beginPackageAction() {
+    if (busy || packageActionLock.current || !activePackage) return;
+    packageActionLock.current = true;
+    setBusy(true); setError(""); setNotice("");
+    const opened = openSequence.current;
+    const start = packageView.current;
+    const sameService = () => receipts.isActive() && openSequence.current === opened &&
+      packageView.current.page === "services" && packageView.current.id === start.id;
+    return {
+      sameService,
+      current: () => sameService() && packageView.current.selectedEpisode === start.selectedEpisode && packageView.current.selectedSegment === start.selectedSegment,
+      end: () => { packageActionLock.current = false; if (receipts.isActive()) setBusy(false); },
+    };
+  }
+
   async function loadRuns(cursor?: string) {
     const data = await api<AccessPage<OwnRun>>("/api/v1/self/runs" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
     setRuns(current => cursor ? [...current, ...data.items] : data.items);
@@ -178,14 +205,14 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setSelectedSegment("");
     setSelectedSegmentRunId("");
     setEpisodeFormOpen(false);
-    void api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
+    void readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
       .then(state => { if (openToken === openSequence.current) setPackageState({ key: state.key, value: state.value, revision: state.revision }); })
       .catch(() => { if (openToken === openSequence.current) setPackageState(null); });
     if (carried) setNotice(carried.notice.notice);
     else setPrefill(undefined);
     // 预检只读、不计费：打开服务就先算一次上限价，用户填表时能看到「这次要花多少」。
     try {
-      const prepared = await api<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/prepare", jsonBody({ versionId: detail.versionId, inputValues: values }));
+      const prepared = await readPackageContext<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/prepare", jsonBody({ versionId: detail.versionId, inputValues: values }));
       setEstimatedCost(prepared.costPlan?.total ?? 0);
       if (prepared.credits) setCredits(prepared.credits);
     } catch { /* 预检失败不阻断打开服务；提交时仍会再算一次 */ }
@@ -202,7 +229,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   async function refreshEstimate(nextValues: Record<string, unknown>) {
     if (!activePackage) return;
     try {
-      const prepared = await api<{ costPlan: { total: number } }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody({ versionId: activePackage.versionId, inputValues: nextValues }));
+      const prepared = await readPackageContext<{ costPlan: { total: number } }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody({ versionId: activePackage.versionId, inputValues: nextValues }));
       setEstimatedCost(prepared.costPlan?.total ?? 0);
     } catch { /* 输入还不完整时预检会失败，保持上一次的估算 */ }
   }
@@ -237,27 +264,32 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     if (!activePackage) return;
     const multiTurn = activePackage.presentation?.workspace?.multiTurn;
     if (!multiTurn) return;
-    setBusy(true); setError(""); setNotice("");
+    const work = beginPackageAction();
+    if (!work) return;
     try {
       const inputs = Object.fromEntries([...new Set([...multiTurn.identityFields, ...multiTurn.createFields])]
         .map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
-      const accepted = await api<{ packageRun: { packageRunId: string; status: string } }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/runs`, jsonBody({ action: "create_episode", inputValues: inputs, packageRunId: crypto.randomUUID() }));
+      const accepted = await receipts.submit(activePackage.packageId, "create_episode", { action: "create_episode", inputValues: inputs });
+      if (!accepted || !work.current()) return;
       const episodeKey = `${String(inputs.series).trim()} #${String(inputs.episode_no).trim()}`;
       setNotice("剧集创建任务已受理；正在等待档案写入工程账。");
       let createdState: { key: string; value: unknown; revision: number } | undefined;
       for (let attempt = 0; attempt < 40; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1500));
+        if (!work.current()) return;
         try {
-          const state = await api<{ key: string; value: unknown; revision: number }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
+          const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
           const episodes = state.value && typeof state.value === "object" ? (state.value as { episodes?: Record<string, unknown> }).episodes : undefined;
           if (episodes?.[episodeKey]) { createdState = state; break; }
-          const run = await api<{ packageRun: { status: string; error?: string } }>(`/api/v1/self/package-runs/${encodeURIComponent(accepted.packageRun.packageRunId)}`);
-          if (["failed", "cancelled"].includes(run.packageRun.status)) throw new Error(run.packageRun.error ?? "剧集创建运行失败；可查看该运行日志后重试。");
-        } catch (error) {
-          if ((error as Error).message.includes("创建运行失败")) throw error;
+        } catch { /* The project state may not have caught up yet. */ }
+        if (!work.current()) return;
+        const detail = await receipts.readKnown(activePackage.packageId, accepted.packageRunId).catch(() => undefined);
+        if (detail?.packageId === activePackage.packageId && detail.packageRunId === accepted.packageRunId && ["failed", "cancelled"].includes(detail.status)) {
+          throw new Error("建集任务已受理，但" + receiptStatus(detail) + "。请按原编号查看：" + accepted.packageRunId);
         }
       }
-      if (!createdState) throw new Error(`剧集创建运行 ${accepted.packageRun.packageRunId} 已受理但档案尚未回账；请按此 runId 查询，不要重复提交。`);
+      if (!work.current()) return;
+      if (!createdState) throw new Error(`剧集创建运行 ${accepted.packageRunId} 已受理但档案尚未回账；请按此 runId 查询，不要重复提交。`);
       setPackageState(createdState);
       setSelectedEpisode(episodeKey);
       setSelectedSegment("");
@@ -265,8 +297,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       setEpisodeFormOpen(false);
       setPackageValues({ ...activePackage.inputDefaults });
       setNotice("剧集档案已保存。现在可以选择本集，逐段提交。");
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    } catch (e) { if (work.current()) setError((e as Error).message); }
+    finally { work.end(); }
   }
   function multiTurnEpisodes() {
     const value = packageState?.value;
@@ -389,32 +421,36 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     const inputs = { ...Object.fromEntries(multiTurn?.identityFields.map(key => [key, episode?.[key]]) ?? []), action: "select_take", segment: selectedSegment, take_id: takeId };
     if (!setCurrent) { setSelectedTakeId(takeId); setPackageRun(undefined); return; }
     const runPlan = { versionId: activePackage.versionId, inputValues: inputs };
-    setBusy(true); setError("");
+    const work = beginPackageAction();
+    if (!work) return;
     try {
-      const submitted = await api<{ packageRun: ServiceRunDetail }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/runs", jsonBody({ ...runPlan, packageRunId: crypto.randomUUID() }));
-      setPackageRun(submitted.packageRun);
-      let settled = submitted.packageRun;
-      for (let attempt = 0; attempt < 120 && settled.stage !== "completed" && settled.stage !== "failed"; attempt++) {
+      const submitted = await receipts.submit(activePackage.packageId, "select_take", runPlan);
+      if (!submitted || !work.current()) return;
+      setPackageRun(submitted);
+      let settled = submitted;
+      for (let attempt = 0; attempt < 120 && ["queued", "running"].includes(settled.status); attempt++) {
         await new Promise(resolve => setTimeout(resolve, 250));
-        settled = await api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(submitted.packageRun.packageRunId));
+        if (!work.current()) return;
+        settled = await receipts.readKnown(activePackage.packageId, submitted.packageRunId);
       }
-      if (settled.stage !== "completed") throw new Error("切换历史版本未完成，请稍后按运行记录核对：" + serviceStageLabel(settled.stage));
+      if (!work.current()) return;
+      if (settled.status !== "completed") throw new Error("切换版本任务已受理，当前状态：" + receiptStatus(settled) + "。请按原编号核对：" + submitted.packageRunId);
       setPackageRun(settled);
-      const state = await api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
+      const state = await readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
+      if (!work.current()) return;
       setPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
+    } catch (cause) { if (work.current()) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { work.end(); }
   }
   async function submitPackage() {
     if (!activePackage) return;
     const multiTurn = activePackage.presentation?.workspace?.multiTurn;
     const inWorkspace = activePackage.presentation?.layout === "workspace";
-    setBusy(true); setError(""); setNotice("");
-    // 提交与「提交后的刷新」必须分开：刷新失败不等于提交失败。
-    // 之前两者共用一个 try，刷新一抛错就走 catch 显示「提交失败」，
-    // 用户以为没提交上又点一次，服务端两次都受理，积分就被扣了两份。
-    let accepted = false;
+    const work = beginPackageAction();
+    if (!work) return;
+    const operation = multiTurn ? "run_segment" : "submit";
     try {
+      receipts.check(activePackage.packageId, operation);
       const episode = multiTurn && packageState?.value && typeof packageState.value === "object" ? ((packageState.value as { episodes?: Record<string, { series?: string; episode_no?: string | number }> }).episodes?.[selectedEpisode]) : undefined;
       // 段提交只带「身份 + 段级字段」：集级设定/资产/画幅由包从本集档案里继承，
       // 不从表单再送一遍——否则取消掉的建集草稿会覆盖这一集已存的设定。
@@ -425,51 +461,46 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         : packageValues;
       const runInputs = multiTurn ? { ...Object.fromEntries(multiTurn.identityFields.map(key => [key, episode?.[key as "series" | "episode_no"]]).filter(([, value]) => value !== undefined)), action: "run_segment", ...segmentOnly } : packageValues;
       const runPlan = { versionId: activePackage.versionId, inputValues: runInputs };
-      const prepared = await api<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody(runPlan));
+      const prepared = await readPackageContext<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody(runPlan));
+      if (!work.current()) return;
       if (prepared.credits) setCredits(prepared.credits);
       const total = prepared.costPlan?.total ?? 0;
       if (!(await confirm({ message: total > 0 ? "本次最多消耗 " + formatPoints(total) + " 积分，跑完按成功项结算并退还差额。确认提交？" : "确认提交这个服务？", confirmLabel: "确认提交" }))) return;
-      const result = await api<{ packageRun: ServiceRunDetail }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/runs", jsonBody({ ...runPlan, packageRunId: crypto.randomUUID() }));
-      setPackageRun(result.packageRun);
-      accepted = true;
+      if (!work.current()) return;
+      const result = await receipts.submit(activePackage.packageId, operation, runPlan);
+      if (!result || !work.current()) return;
+      setPackageRun(result);
       if (multiTurn) {
         const keyField = multiTurn.results?.keyField ?? "segment";
         const segmentKey = String(runInputs[keyField] ?? "").trim();
         if (!segmentKey) throw new Error("运行已提交，但缺少段号；请到作品记录核对本次运行。");
         setSelectedSegment(segmentKey);
-        setSelectedSegmentRunId(result.packageRun.packageRunId);
+        setSelectedSegmentRunId(result.packageRunId);
         setNotice(`第 ${segmentKey} 段已提交；状态与产物正在同步回工程账。`);
-      let packageStateUnavailable = false;
-      const stateRefreshStartedAt = Date.now();
-      const refresh = async () => {
-        if (!packageStateUnavailable) {
+        let packageStateUnavailable = false;
+        const stateRefreshStartedAt = Date.now();
+        const refresh = async () => {
+          if (!work.sameService() || packageStateUnavailable) return;
           try {
-            const state = await api<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
+            const state = await readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
+            if (!work.sameService()) return;
             setPackageState({ key: state.key, value: state.value, revision: state.revision });
           } catch { packageStateUnavailable = true; }
-        }
-        if (Date.now() - stateRefreshStartedAt > 20 * 60 * 1000) return;
-        setTimeout(() => void refresh(), 2000);
-      };
-      void refresh();
+          if (Date.now() - stateRefreshStartedAt > 20 * 60 * 1000) return;
+          if (!packageStateUnavailable && work.sameService()) setTimeout(() => void refresh(), 2000);
+        };
+        void refresh();
       }
       if (!inWorkspace) {
         setActivePackage(undefined);
         setPage("results");
         setPageAction(undefined);
       }
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-      return;
-    }
-    // 已受理之后的刷新都是尽力而为：失败只提示刷新，不冒充提交失败。
-    try {
-      await loadPackageRuns();
-      await loadCredits();
-    } catch {
-      setNotice(accepted ? "已提交成功，列表刷新失败，可稍后手动刷新查看进度。" : "");
-    } finally { setBusy(false); }
+      // List/credit refresh is best effort, never a rejection of an accepted run.
+      try { await loadPackageRuns(); if (receipts.isActive()) await loadCredits(); }
+      catch { if (receipts.isActive()) setNotice("已提交成功，列表刷新失败，可稍后手动刷新查看进度。"); }
+    } catch (e) { if (work.current()) setError((e as Error).message); }
+    finally { work.end(); }
   }
   async function confirmPackageItem(itemId: string, action: "approve" | "redo" | "retry") {
     if (!packageRun) return;
@@ -731,6 +762,22 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     </header>
 
     <main className="zclient-main">
+      {(receipts.pending.length > 0 || receipts.recovered.length > 0 || receipts.storageWarning) && <section className="zclient-card" aria-label="服务提交回执" aria-live="polite">
+        {receipts.storageWarning && <p role="alert">{receipts.storageWarning}</p>}
+        {receipts.pending.map(intent => <div key={intent.runId} className="zclient-row">
+          <span>「{operationLabels[intent.operation]}」回执待确认。此服务的同类操作须先查询原编号；其他服务或操作仍可用。</span>
+          <CopyableId id={intent.runId} label="提交编号" compact />
+          <button type="button" className="zclient-btn zclient-btn-ghost" disabled={receipts.checking.includes(intent.runId)}
+            onClick={() => void receipts.reconcile(intent)}>{receipts.checking.includes(intent.runId) ? "查询中…" : "查询原提交"}</button>
+        </div>)}
+        {receipts.recovered.map(item => <div key={item.packageRunId} className="zclient-row"><span>原提交已核对：{item.title} · {receiptStatus(item)}</span>
+          <CopyableId id={item.packageRunId} label="编号" compact />
+          <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => {
+            setPackageRun(item); setPage("results"); setPageAction(undefined); receipts.dismiss(item.packageRunId);
+          }}>查看这次运行</button>
+          <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => receipts.dismiss(item.packageRunId)}>关闭提示</button>
+        </div>)}
+      </section>}
       {page === "services" && activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.reviewWorkbench
         ? <div style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
@@ -887,7 +934,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                   <div className="zclient-row" style={{ justifyContent: "space-between" }}>
                     <h2 style={{ margin: 0 }}>{packageRun.title}</h2>
                     <div className="zclient-row">
-                      <span className="zclient-pill" data-tone={serviceStageTone(packageRun.stage)}>{serviceStageLabel(packageRun.stage)}</span>
+                      <span className="zclient-pill" data-tone={packageRun.status === "completed_with_errors" ? "warn" : serviceStageTone(packageRun.stage)}>{receiptStatus(packageRun)}</span>
                       <button className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(async () => { const latest = await api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(packageRun.packageRunId)); setPackageRun(latest); })}>刷新</button>
                     </div>
                   </div>
