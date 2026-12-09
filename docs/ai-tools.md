@@ -1056,7 +1056,7 @@ POST /api/v1/scenes/{sceneId}/prepare
 
 副作用：read
 
-无生成副作用预检：固定已发布版本、填默认值、允许额外输入键透传并保存在运行输入中；额外键不作为场景字段参与字段级校验，已声明字段仍校验类型/选项、必填、素材版本/文件与能力配置。返回执行/审核边界：reviewSteps 列出步骤边界审核与循环内确认点（batch_checkpoint 带 afterItems），外部步骤标注 mayCostMoney。并发引用在此按输入解析，0/负数/小数/超32 返回 400 INVALID_ITERATION_CONCURRENCY，留空=不限制。不是外部服务健康或计费承诺，提交时仍重新校验。媒体首选 assetId+assetVersion 固定引用，返回媒体执行契约（含 audioConsumers）。
+无生成副作用预检：固定已发布版本、填默认值、允许额外输入键透传并保存在运行输入中；额外键不作为场景字段参与字段级校验，已声明字段仍校验类型/选项、必填、素材版本/文件与能力配置。返回执行/审核边界：reviewSteps 列出步骤边界审核与循环内确认点（batch_checkpoint 带 afterItems），外部步骤标注 mayCostMoney。并发引用在此按输入解析，0/负数/小数/超32 返回 400 INVALID_ITERATION_CONCURRENCY，留空=不限制。不是外部服务健康或计费承诺，提交时仍重新校验。媒体首选 assetId+assetVersion 固定引用，返回媒体执行契约（含 audioConsumers）。`core.tela` 分镜须绑定步骤输入 shots，并在 inputValues.shots 传入 prompt/seconds 数组。
 
 ## submit_scene
 
