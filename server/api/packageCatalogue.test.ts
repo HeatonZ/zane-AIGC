@@ -146,6 +146,41 @@ test("用户面目录：代码子工程与配置型包合并，同一 packageId 
   assert.ok(!("executorSceneId" in detail.data));
 });
 
+
+test("目录跨越第201个代码包和配置包：代码优先、完整分页且只给授权用户", async t => {
+  const h = await harness(t), { user, token } = await h.createUser("catalogue-page");
+  const ids = (prefix: string) => Array.from({ length: 201 }, (_, i) => prefix + String(i).padStart(3, "0"));
+  const code = ids("code-"), config = ids("legacy-"), overlap = code.at(-1)!;
+  for (const id of code) {
+    await writePackage(h.settings.projectDirectory, id, { title: id, version: "1", executor: { sceneId: "demo", versionId: "version-a" } }, SUCCESS_CODE);
+  }
+  assert.equal((await h.code.loadAll()).loaded, code.length);
+  for (const [i, packageId] of [...config, overlap].entries()) {
+    const versionId = "v-" + packageId;
+    h.store.putDocument(h.settings.projectDirectory, "packageVersions", { id: versionId, revision: 0, versionId, packageId,
+      title: "legacy " + packageId, version: "1", publishedAt: new Date(i * 1000).toISOString(), inputs: [],
+      items: [{ id: "only", name: "only", sceneId: "demo", versionId: "version-a" }] }, 0);
+  }
+  const grants = [...code, ...config], known = new Set(grants);
+  const grant = (packageIds: string[]) => h.access.setPackages({ userId: user.id, revision: h.access.get(user.id)!.revision, packageIds }, known);
+  await grant(grants);
+  const visible: string[] = [];
+  let cursor: string | undefined;
+  for (const length of [200, 200, 2]) {
+    const page = await h.api("/api/v1/self/packages?limit=200" + (cursor ? "&cursor=" + cursor : ""), token);
+    assert.equal(page.response.status, 200); assert.equal(page.data.total, 402); assert.equal(page.data.packages.length, length);
+    visible.push(...page.data.packages.map((entry: { packageId: string; source: string }) => entry.source + ":" + entry.packageId));
+    cursor = page.data.nextCursor;
+    assert.equal(page.data.hasMore, visible.length < 402);
+    assert.equal(cursor, visible.length < 402 ? Buffer.from(String(visible.length)).toString("base64url") : undefined);
+  }
+  assert.deepEqual(visible, [...code.map(id => "code:" + id), ...config.reverse().map(id => "config:" + id)]);
+  await grant([overlap]);
+  const narrow = await h.api("/api/v1/self/packages", token);
+  assert.deepEqual(narrow.data.packages.map((entry: { packageId: string; source: string }) => [entry.packageId, entry.source]), [[overlap, "code"]]);
+  assert.equal(narrow.data.total, 1); assert.equal(narrow.data.hasMore, false);
+});
+
 test("代码包没有发布时回退到配置型包，不制造功能空洞", async (t) => {
   const h = await harness(t);
   const user = await h.createUser("buyer2");
