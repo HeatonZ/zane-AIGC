@@ -37,7 +37,13 @@ try {
   const draft=await call("create_scene",{scene:{id:sceneId,title:"安全升级隔离验收"},workflow});
   const publication=await call("publish_scene",{sceneId,revision:draft.revision,publicationId:randomUUID()});
   const runId=randomUUID();await call("submit_scene",{sceneId,versionId:publication.versionId,runId,inputValues:{}});
-  const waiting=await call("wait_run",{runId,timeoutSeconds:2});assert.equal(waiting.status,"waiting");
+  let waiting;
+  await eventually(async()=>{
+    const state=await call("wait_run",{runId,timeoutSeconds:2});
+    if(state.status==="waiting"){assert.ok(state.pendingReview?.id,"manual review must be present");waiting=state;return true;}
+    assert.ok(["queued","running"].includes(state.status),"run ended before manual review: "+state.status);
+    return false;
+  });
   let bootFenceObserved=false;
   const control=async(lease,action,operationId)=>{
     if(action==="activate") {

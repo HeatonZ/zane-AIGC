@@ -10,6 +10,10 @@ jobs:
   check:
     name: Windows / Node ${{ matrix.node }}
     runs-on: windows-2025
+    env:
+      # Each suite can spawn its own HTTP/MCP processes. Limit CPU contention, not coverage.
+      ZANE_TEST_CONCURRENCY: '2'
+      SMOKE_CONCURRENCY: '2'
     strategy:
       fail-fast: false
       matrix:
