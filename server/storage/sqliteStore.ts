@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -88,6 +88,32 @@ interface RunSummaryDbRow {
 }
 
 /** One local transactional metadata store; media and export artifacts stay on disk. */
+const unfinishedRunCountsSql = "SELECT status, COUNT(*) AS count FROM runs WHERE status IN ('queued','running','cancelling','waiting') GROUP BY status";
+
+/** Candidate probes must not create, migrate or repair the production database. */
+export function readOnlyUpgradeStore(file: string): Pick<SqliteStore, "unfinishedRunCounts" | "backupTo"> {
+  const open = () => statSync(file, { throwIfNoEntry: false }) ? new DatabaseSync(file, { readOnly: true }) : undefined;
+  return {
+    unfinishedRunCounts() {
+      const db = open(); if (!db) return {};
+      try {
+        if (!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='runs'").get()) return {};
+        const rows = db.prepare(unfinishedRunCountsSql).all();
+        return Object.fromEntries(rows.map(row => [String(row.status), Number(row.count)]));
+      } finally { db.close(); }
+    },
+    async backupTo(target) {
+      // A verified shutdown of a never-activated first install backs up an empty
+      // database without creating the source. Existing files are always read-only.
+      const db = open() ?? new DatabaseSync(":memory:");
+      // With no live workers an idle Windows process may not observe native SQLite
+      // completion until its next event. Wake only during the real online backup.
+      const wake = setInterval(() => {}, 100).unref();
+      try { await backup(db, target); } finally { clearInterval(wake); db.close(); }
+    },
+  };
+}
+
 export class SqliteStore {
   private readonly database: DatabaseSync;
   private readonly statements = new Map<string, import("node:sqlite").StatementSync>();
@@ -253,7 +279,7 @@ export class SqliteStore {
 
   /** Maintenance only: include waiting reviews, not just the in-memory worker queue. */
   unfinishedRunCounts(): Record<string, number> {
-    const rows = this.stmt("SELECT status, COUNT(*) AS count FROM runs WHERE status IN ('queued','running','cancelling','waiting') GROUP BY status").all() as Array<{status: string; count: number}>;
+    const rows = this.stmt(unfinishedRunCountsSql).all() as Array<{status: string; count: number}>;
     return Object.fromEntries(rows.map(row => [row.status, Number(row.count)]));
   }
   /** 租户级在跑数：排队、执行、取消收尾与等待审核都算占用（审核会继续生成）。 */

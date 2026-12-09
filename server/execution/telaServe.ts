@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import type { TelaRole } from "../domain/telaContracts.js";
 import { HttpError } from "../errors.js";
 import { log, type LogLevel } from "../observability/logger.js";
-import { cancellationError, delayWithAbort, throwIfAborted, waitForAbortable } from "./cancellation.js";
+import { cancellationError, delayWithAbort, throwIfAborted } from "./cancellation.js";
 import { SerialTaskQueue } from "./resourceQueue.js";
 
 export type TelaServeLog = (level: LogLevel, event: string, fields?: Record<string, unknown>) => void;
@@ -30,7 +31,8 @@ export type TelaServeLauncher = (config: {
 }) => Promise<TelaServeProcess>;
 
 export type TelaFetchJson = (url: string, init: {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "DELETE";
+  maxBytes?: number;
   body?: unknown;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -66,6 +68,8 @@ export type TelaServeManagerOptions = {
   launch?: TelaServeLauncher;
   fetchJson?: TelaFetchJson;
   startTimeoutMs?: number;
+  maxImageBytes?: number;
+  maxVideoBytes?: number;
   markerFile?: string;
   log?: TelaServeLog;
   /** True while any workflow run is active or queued; gates the idle VRAM release timer. */
@@ -82,12 +86,23 @@ export class TelaServeUnavailableError extends HttpError {
 
 type ServeState = "stopped" | "starting" | "ready" | "busy" | "parked";
 
-const defaultStartTimeoutMs = 120_000;
+const defaultStartTimeoutMs = 240_000;
+const controlBytes = 256 * 1024;
+const imageLimit = 64 * 1024 * 1024;
+const videoLimit = 512 * 1024 * 1024;
+const cleanupMs = 5000;
 const freeTimeoutMs = 30_000;
 const allowedEnv = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG", "LC_ALL"]);
 
-function baseSignature(executable: string, modelsPath: string, device: number) {
-  return JSON.stringify([executable, modelsPath, device]);
+function baseSignature(request: TelaServeRequest) {
+  // Only startup arguments can select these models on the v1 media routes.
+  return JSON.stringify([request.executable, request.modelsPath, request.device, request.startupOptions]);
+}
+
+function remaining(deadline: number) {
+  const ms = Math.ceil(deadline - performance.now());
+  if (ms <= 0) throw new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT");
+  return ms;
 }
 
 function messageOf(error: unknown) {
@@ -120,6 +135,17 @@ function renderFailureFields(serve: TelaServeProcess, request: TelaServeRequest,
   };
 }
 
+export function serveStartupArgs(config: { modelsPath: string; device: number; port: number; startupOptions: string[] }) {
+  return [
+    "serve", "--models", config.modelsPath, "--device", String(config.device),
+    "--allow-local-paths", "--allow-legacy-render", "--listen", `127.0.0.1:${config.port}`, "--preview", "off",
+    ...config.startupOptions.flatMap(option => {
+      const separator = option.indexOf("=");
+      return separator < 0 ? [`--${option}`] : [`--${option.slice(0, separator)}`, option.slice(separator + 1)];
+    }),
+  ];
+}
+
 /** Starts one long-lived `tela serve` child on an ephemeral loopback port. */
 export const launchTelaServe: TelaServeLauncher = async config => {
   const reserved = createServer();
@@ -128,14 +154,7 @@ export const launchTelaServe: TelaServeLauncher = async config => {
   await new Promise<void>((resolve, reject) => reserved.close(error => error ? reject(error) : resolve()));
 
   const env = Object.fromEntries(Object.entries(globalThis.process.env).filter(([key]) => allowedEnv.has(key.toUpperCase())));
-  const child = spawn(config.executable, [
-    "serve", "--models", config.modelsPath, "--device", String(config.device),
-    "--listen", `127.0.0.1:${port}`, "--preview", "off",
-    ...config.startupOptions.flatMap(option => {
-      const separator = option.indexOf("=");
-      return [`--${option.slice(0, separator)}`, option.slice(separator + 1)];
-    }),
-  ], {
+  const child = spawn(config.executable, serveStartupArgs({ ...config, port }), {
     cwd: path.dirname(config.executable), windowsHide: true, shell: false,
     env: { ...env, TELA_MODELS: config.modelsPath }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -173,60 +192,82 @@ export const launchTelaServe: TelaServeLauncher = async config => {
  * headersTimeout/bodyTimeout defaults (300s), which abort long renders that
  * send no response headers until they finish; here only init.timeoutMs applies.
  */
-export const fetchTelaJson: TelaFetchJson = async (url, init) => {
+function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBytes: number) {
   throwIfAborted(init.signal);
   const payload = init.body === undefined ? undefined : JSON.stringify(init.body);
-  return await new Promise((resolve, reject) => {
+  return new Promise<{ status: number; bytes: Buffer }>((resolve, reject) => {
+    const req = httpRequest(url, {
+      method: init.method,
+      headers: payload === undefined ? undefined : {
+        "content-type": "application/json", "content-length": Buffer.byteLength(payload),
+      },
+    });
     let settled = false;
-    let req: ReturnType<typeof httpRequest> | undefined;
-    const finish = (action: () => void) => {
-      if (settled) return;
+    const finish = () => {
+      if (settled) return false;
       settled = true;
       clearTimeout(timer);
-      init.signal?.removeEventListener("abort", onAbort);
-      action();
+      init.signal?.removeEventListener("abort", abort);
+      return true;
     };
-    const fail = (error: unknown) => finish(() => reject(error));
-    const onAbort = () => {
-      req?.destroy();
-      fail(cancellationError());
-    };
-    const timer = setTimeout(() => {
-      req?.destroy();
-      fail(new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT"));
-    }, init.timeoutMs);
-    try {
-      req = httpRequest(url, {
-        method: init.method,
-        headers: payload === undefined ? undefined : {
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(payload),
-        },
-      }, response => {
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        response.on("error", () => fail(new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED")));
-        response.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf8");
-          let body: Record<string, unknown>;
-          try { body = text ? JSON.parse(text) as Record<string, unknown> : {}; }
-          catch { fail(new HttpError(502, "Tela serve 返回无效 JSON", "TELA_SERVE_INVALID_RESPONSE")); return; }
-          finish(() => resolve({ status: response.statusCode ?? 0, body }));
-        });
+    const fail = (error: unknown) => { if (finish()) { reject(error); req.destroy(); } };
+    const abort = () => fail(cancellationError());
+    const timer = setTimeout(() => fail(new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT")), init.timeoutMs);
+    const disconnected = () => fail(new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED"));
+    req.once("error", disconnected);
+    req.once("response", response => {
+      const status = response.statusCode ?? 0;
+      const cap = status >= 400 ? Math.min(maxBytes, controlBytes) : maxBytes;
+      const large = () => fail(new HttpError(413, "Tela serve 响应超过大小上限", "TELA_SERVE_TOO_LARGE"));
+      response.on("error", disconnected);
+      response.once("aborted", disconnected);
+      if (Number(response.headers["content-length"]) > cap) { large(); return; }
+      let size = 0;
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        size += chunk.length;
+        if (size > cap) { large(); return; }
+        chunks.push(chunk);
       });
-    } catch {
-      fail(new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED"));
-      return;
-    }
-    req.on("error", () => {
-      if (settled) return;
-      fail(init.signal?.aborted ? cancellationError() : new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED"));
+      response.once("end", () => { if (finish()) resolve({ status, bytes: Buffer.concat(chunks, size) }); });
     });
-    init.signal?.addEventListener("abort", onAbort, { once: true });
-    if (init.signal?.aborted) { onAbort(); return; }
+    init.signal?.addEventListener("abort", abort, { once: true });
+    if (init.signal?.aborted) { abort(); return; }
     req.end(payload);
   });
+}
+
+export const fetchTelaJson: TelaFetchJson = async (url, init) => {
+  const { status, bytes } = await requestTelaBytes(url, init, init.maxBytes ?? controlBytes);
+  const text = bytes.toString("utf8");
+  try {
+    const value: unknown = text ? JSON.parse(text) : {};
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    return { status, body: value as Record<string, unknown> };
+  } catch {
+    // Old routers may return plain text or HTML instead of JSON for missing routes.
+    if (status === 404 || status === 405) return { status, body: { message: text.slice(0, 2048) } };
+    throw new HttpError(502, "Tela serve 返回无效 JSON", "TELA_SERVE_INVALID_RESPONSE");
+  }
 };
+
+export class TelaServeStatusError extends HttpError {
+  constructor(public readonly body: unknown, status: number) {
+    super(status >= 400 && status <= 599 ? status : 502, `Tela serve 返回 HTTP ${status}`, "TELA_SERVE_STATUS");
+  }
+}
+
+export async function fetchTelaBinary(url: string, init: { timeoutMs: number; maxBytes?: number; signal?: AbortSignal }) {
+  const { status, bytes } = await requestTelaBytes(url, { ...init, method: "GET" }, init.maxBytes ?? videoLimit);
+  if (status !== 200) {
+    const text = bytes.subarray(0, controlBytes).toString("utf8");
+    let body: unknown = text;
+    try { body = JSON.parse(text); } catch { /* non-JSON errors keep their bounded text */ }
+    throw new TelaServeStatusError(body, status);
+  }
+  return bytes;
+}
 
 /**
  * Owns the one warm serve process. Tela runs are already serialized by TelaGpuQueue;
@@ -236,6 +277,8 @@ export class TelaServeManager {
   private readonly launch: TelaServeLauncher;
   private readonly fetchJson: TelaFetchJson;
   private readonly startTimeoutMs: number;
+  private readonly maxImageBytes: number;
+  private readonly maxVideoBytes: number;
   private readonly markerFile?: string;
   private readonly log: TelaServeLog;
   private readonly isRunActive?: () => boolean;
@@ -246,7 +289,6 @@ export class TelaServeManager {
   private state: ServeState = "stopped";
   private activeRender = 0;
   private idleTimer?: NodeJS.Timeout;
-  private startPromise?: Promise<void>;
   private generation = 0;
   private stopRequested = false;
 
@@ -254,6 +296,8 @@ export class TelaServeManager {
     this.launch = options.launch ?? launchTelaServe;
     this.fetchJson = options.fetchJson ?? fetchTelaJson;
     this.startTimeoutMs = options.startTimeoutMs ?? defaultStartTimeoutMs;
+    this.maxImageBytes = options.maxImageBytes ?? imageLimit;
+    this.maxVideoBytes = options.maxVideoBytes ?? videoLimit;
     this.markerFile = options.markerFile;
     this.log = options.log ?? log;
     this.isRunActive = options.isRunActive;
@@ -262,11 +306,26 @@ export class TelaServeManager {
   async render(request: TelaServeRequest): Promise<void> {
     throwIfAborted(request.signal);
     if (this.stopRequested) throw new TelaServeUnavailableError("Tela serve 正在停止");
-    await this.ensureStarted(request);
-    await this.queue.run(async () => {
-      if (this.stopRequested) throw new TelaServeUnavailableError("Tela serve 正在停止");
-      return this.renderLocked(request);
-    }, request.signal);
+    const deadline = performance.now() + request.timeoutMs;
+    const waiting = new AbortController();
+    const queueSignal = request.signal ? AbortSignal.any([request.signal, waiting.signal]) : waiting.signal;
+    const timer = setTimeout(() => waiting.abort(), request.timeoutMs);
+    try {
+      await this.queue.run(async () => {
+        // Stop this waiter's timer at acquisition. It must never interrupt
+        // another render or its post-accept cleanup.
+        clearTimeout(timer);
+        if (this.stopRequested) throw new TelaServeUnavailableError("Tela serve 正在停止");
+        remaining(deadline);
+        if (!this.serve || this.state === "stopped" || this.baseSignature !== baseSignature(request)) {
+          await this.start(request, deadline);
+        }
+        await this.renderLocked(request, deadline);
+      }, queueSignal);
+    } catch (error) {
+      if (waiting.signal.aborted && !request.signal?.aborted) throw new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT");
+      throw error;
+    } finally { clearTimeout(timer); }
   }
 
   /** Stops immediately when idle; with a render in flight, lets it finish and blocks new serve renders. */
@@ -314,32 +373,16 @@ export class TelaServeManager {
     await this.deleteMarker();
   }
 
-  private async ensureStarted(request: TelaServeRequest): Promise<void> {
-    if (this.stopRequested) throw new TelaServeUnavailableError("Tela serve 正在停止");
-    const signature = baseSignature(request.executable, request.modelsPath, request.device);
-    for (;;) {
-      if (this.serve && this.baseSignature === signature && this.state !== "stopped") return;
-      if (this.startPromise) {
-        await waitForAbortable(this.startPromise, request.signal);
-        continue;
-      }
-      const starting = this.start(request);
-      this.startPromise = starting;
-      try { await waitForAbortable(starting, request.signal); }
-      finally { if (this.startPromise === starting) this.startPromise = undefined; }
-      return;
-    }
-  }
-
-  private async start(request: TelaServeRequest): Promise<void> {
+  private async start(request: TelaServeRequest, deadline: number): Promise<void> {
     if (this.serve) await this.stop();
     await this.cleanupStale();
     const generation = ++this.generation;
     let serve: TelaServeProcess;
+    const startTimeoutMs = Math.min(this.startTimeoutMs, remaining(deadline));
     try {
       serve = await this.launch({
         executable: request.executable, modelsPath: request.modelsPath,
-        device: request.device, startupOptions: request.startupOptions, startTimeoutMs: this.startTimeoutMs,
+        device: request.device, startupOptions: request.startupOptions, startTimeoutMs,
       });
     } catch (error) {
       throw error instanceof TelaServeUnavailableError ? error : new TelaServeUnavailableError(`Tela serve 启动失败：${messageOf(error)}`);
@@ -350,7 +393,7 @@ export class TelaServeManager {
       throw new TelaServeUnavailableError("Tela serve 启动已取消");
     }
     this.serve = serve;
-    this.baseSignature = baseSignature(request.executable, request.modelsPath, request.device);
+    this.baseSignature = baseSignature(request);
     this.state = "starting";
     void serve.closed.then(() => {
       if (this.serve !== serve) return;
@@ -362,7 +405,7 @@ export class TelaServeManager {
       this.log("warn", "tela.serve.exited", { pid: serve.pid, port: serve.port });
     }).catch(() => undefined);
     try {
-      await this.waitForHealth(serve, request.signal);
+      await this.waitForHealth(serve, deadline, request.signal);
       if (generation !== this.generation) throw new TelaServeUnavailableError("Tela serve 启动已取消");
       this.state = "ready";
       await this.writeMarker(serve);
@@ -372,31 +415,36 @@ export class TelaServeManager {
     }
   }
 
-  private async waitForHealth(serve: TelaServeProcess, signal?: AbortSignal): Promise<void> {
-    const deadline = Date.now() + this.startTimeoutMs;
-    while (Date.now() < deadline) {
+  private async waitForHealth(serve: TelaServeProcess, deadline: number, signal?: AbortSignal): Promise<void> {
+    const healthDeadline = Math.min(performance.now() + this.startTimeoutMs, deadline);
+    while (performance.now() < healthDeadline) {
       throwIfAborted(signal);
       try {
         const response = await this.fetchJson(`http://127.0.0.1:${serve.port}/health`, {
-          method: "GET", timeoutMs: Math.max(1, Math.min(2000, deadline - Date.now())), signal,
+          method: "GET", timeoutMs: Math.min(2000, remaining(healthDeadline)), signal,
         });
-        if (response.status === 200 && response.body.ok === true) return;
+        if (response.status === 200 && response.body.ok === true && (response.body.ready === undefined || response.body.ready === true)) return;
       } catch (error) {
         if (signal?.aborted) throw error;
       }
-      await delayWithAbort(100, signal);
+      await delayWithAbort(Math.min(100, Math.max(0, healthDeadline - performance.now())), signal);
     }
+    remaining(deadline);
     throw new TelaServeUnavailableError("Tela serve 启动超时");
   }
 
-  private async renderLocked(request: TelaServeRequest): Promise<void> {
+  private async renderLocked(request: TelaServeRequest, deadline: number): Promise<void> {
     throwIfAborted(request.signal);
     this.cancelIdle();
     const serve = this.serve;
     if (!serve) throw new TelaServeUnavailableError("Tela serve 未启动");
     if (this.lastSignature !== undefined && this.lastSignature !== request.modelSignature) {
-      try { await this.free(serve); }
-      catch { await this.stopInternal(); throw new HttpError(502, "Tela serve 释放显存失败", "TELA_SERVE_FREE_FAILED"); }
+      try { await this.free(serve, Math.min(freeTimeoutMs, remaining(deadline)), request.signal); }
+      catch (error) {
+        await this.stopInternal();
+        if (request.signal?.aborted || error instanceof HttpError && error.code === "TELA_PROCESS_TIMEOUT") throw error;
+        throw new HttpError(502, "Tela serve 释放显存失败", "TELA_SERVE_FREE_FAILED");
+      }
     }
     try { await request.onSpawn?.({ pid: serve.pid, port: serve.port }); }
     catch (error) { await this.stopInternal(); throw error; }
@@ -404,28 +452,21 @@ export class TelaServeManager {
     this.activeRender += 1;
     this.state = "busy";
     try {
-      let response: { status: number; body: Record<string, unknown> };
-      try {
-        response = await this.fetchJson(`http://127.0.0.1:${serve.port}/render`, {
-          method: "POST", body: renderBody(request), timeoutMs: request.timeoutMs, signal: request.signal,
+      const base = `http://127.0.0.1:${serve.port}`;
+      const payload = mediaRequest(request);
+      if (!payload || !await this.renderMedia(base, request, payload, deadline)) {
+        const reply = await this.fetchJson(`${base}/render`, {
+          method: "POST", body: renderBody(request), timeoutMs: remaining(deadline), signal: request.signal,
         });
-      } catch (error) {
-        if (request.signal?.aborted) { await this.stopInternal(); throw cancellationError(); }
-        if (error instanceof HttpError && error.code === "TELA_PROCESS_TIMEOUT") {
-          this.log("warn", "tela.serve.render_timeout", renderFailureFields(serve, request, error));
-          await this.stopInternal();
-          throw error;
-        }
-        this.log("warn", "tela.serve.render_failed", renderFailureFields(serve, request, error));
-        await this.stopInternal();
-        throw error instanceof HttpError ? error : new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED");
+        if (reply.status !== 200 || reply.body.ok !== true) throw new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED", { status: reply.status });
       }
-      if (response.status !== 200 || response.body.ok !== true) {
-        const error = new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED", { status: response.status, body: response.body });
-        this.log("warn", "tela.serve.render_failed", renderFailureFields(serve, request, error));
-        throw error;
-      }
-      this.lastSignature = request.modelSignature;
+      if (this.serve === serve) this.lastSignature = request.modelSignature;
+    } catch (error) {
+      const timedOut = error instanceof HttpError && error.code === "TELA_PROCESS_TIMEOUT";
+      if (!request.signal?.aborted) this.log("warn", timedOut ? "tela.serve.render_timeout" : "tela.serve.render_failed", renderFailureFields(serve, request, error));
+      await this.stopInternal();
+      if (request.signal?.aborted) throw cancellationError();
+      throw error instanceof HttpError && !(error instanceof TelaServeUnavailableError) ? error : new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED");
     } finally {
       this.activeRender -= 1;
       if (this.stopRequested) await this.stopInternal();
@@ -436,8 +477,55 @@ export class TelaServeManager {
     }
   }
 
-  private async free(serve: TelaServeProcess): Promise<void> {
-    const response = await this.fetchJson(`http://127.0.0.1:${serve.port}/free`, { method: "POST", timeoutMs: freeTimeoutMs });
+  /** False means the initial endpoint was definitively absent before acceptance. */
+  private async renderMedia(base: string, request: TelaServeRequest, payload: MediaRequest, deadline: number): Promise<boolean> {
+    const endpoint = base + payload.path;
+    const video = payload.path === "/v1/videos";
+    const signal = request.signal;
+    const submit = await this.fetchJson(endpoint, {
+      method: "POST", body: payload.body, timeoutMs: remaining(deadline), signal,
+      maxBytes: video ? controlBytes : Math.ceil(this.maxImageBytes / 3) * 4 + controlBytes,
+    });
+    if (missingSubmitRoute(submit.status, submit.body)) return false;
+    if (submit.status !== (video ? 202 : 200)) throw new TelaServeStatusError(submit.body, submit.status);
+    if (!video) {
+      const bytes = imageBytes(submit.body, this.maxImageBytes);
+      remaining(deadline);
+      await publishOutput(request.out, bytes, signal, deadline);
+      return true;
+    }
+    const id = submit.body.id;
+    if (typeof id !== "string" || !id.trim() || id.length > 512 || id === "." || id === "..") throw invalidResponse();
+    const url = endpoint + "/" + encodeURIComponent(id);
+    try {
+      for (let waitMs = 100;; waitMs = Math.min(1000, waitMs * 2)) {
+        throwIfAborted(signal);
+        const poll = await this.fetchJson(url, { method: "GET", timeoutMs: remaining(deadline), signal });
+        if (poll.status !== 200) throw new TelaServeStatusError(poll.body, poll.status);
+        if (poll.body.status === "completed") break;
+        if (poll.body.status === "failed") throw new HttpError(502, "Tela 视频任务失败", "TELA_SERVE_FAILED");
+        if (poll.body.status !== "queued" && poll.body.status !== "in_progress") throw invalidResponse();
+        await delayWithAbort(Math.min(waitMs, remaining(deadline)), signal);
+      }
+      const bytes = await fetchTelaBinary(url + "/content", { timeoutMs: remaining(deadline), maxBytes: this.maxVideoBytes, signal });
+      if (bytes.length < 12 || bytes.toString("ascii", 4, 8) !== "ftyp") throw invalidResponse();
+      await publishOutput(request.out, bytes, signal, deadline);
+      return true;
+    } finally {
+      // An accepted job is never resubmitted, even if polling/download/cleanup fails.
+      // Cleanup has its own small budget and must still run after caller cancellation.
+      try {
+        const cleanup = await this.fetchJson(url, { method: "DELETE", timeoutMs: cleanupMs });
+        if (cleanup.status < 200 || cleanup.status >= 300) throw new TelaServeStatusError(cleanup.body, cleanup.status);
+      } catch {
+        this.log("warn", "tela.serve.video_cleanup_failed", {});
+        await this.stopInternal();
+      }
+    }
+  }
+
+  private async free(serve: TelaServeProcess, timeoutMs = freeTimeoutMs, signal?: AbortSignal): Promise<void> {
+    const response = await this.fetchJson(`http://127.0.0.1:${serve.port}/free`, { method: "POST", timeoutMs, signal });
     if (response.status !== 200 || response.body.ok !== true) throw new Error("Tela serve /free 失败");
     this.state = "parked";
     this.log("info", "tela.serve.freed", { pid: serve.pid, port: serve.port, vramFreeMb: response.body.vram_free_mb });
@@ -505,6 +593,85 @@ export class TelaServeManager {
       await rm(this.markerFile, { force: true }).catch(() => undefined);
     }
   }
+}
+
+type MediaRequest = { path: string; body: Record<string, unknown> };
+const startupOnly = new Set([
+  "reset", "preset", "models", "checkpoint", "text-encoder", "tokenizer", "act-scales", "hessians",
+  "capture-hessians", "lora", "format", "hadamard", "device", "encode-cache", "preload-codecs",
+  "one-shot", "oneshot", "vram-budget", "refmod", "quant",
+]);
+function normalizedOption(option: string) {
+  const i = option.indexOf("=");
+  const key = (i < 0 ? option : option.slice(0, i)).toLowerCase().replaceAll("_", "-");
+  return { key, value: key + (i < 0 ? "" : option.slice(i)) };
+}
+
+function mediaRequest(request: TelaServeRequest): MediaRequest | undefined {
+  const image = request.role === "image";
+  // Do not silently drop settings with no verified v1 representation. Choose
+  // the full /render payload *before* making any request to the media endpoint.
+  if (request.promptNeg || request.vramBudget !== "auto" ||
+      image && (request.cfg !== undefined || request.frames !== undefined && request.frames !== 1 ||
+        request.audio !== undefined && request.audio !== "none" || request.firstFrame || request.lastFrame)) return;
+  const startup = request.startupOptions.map(normalizedOption);
+  const startupKeys = new Set(startup.map(x => x.key));
+  const options: string[] = [];
+  for (const option of request.options) {
+    const { key, value } = normalizedOption(option);
+    if (!startupKeys.has(key) && !startupOnly.has(key)) { options.push(option); continue; }
+    const loaded = startup.findIndex(x => x.value === value);
+    if (loaded === -1) return;
+    startup.splice(loaded, 1);
+  }
+  const body: Record<string, unknown> = { prompt: request.prompt };
+  if (request.size !== undefined) body.size = request.size;
+  if (request.seed !== undefined) body.seed = request.seed;
+  if (options.length) body.options = options;
+  if (image) {
+    Object.assign(body, { response_format: "b64_json", output_format: "png" });
+    if (request.refs.length) body.image = request.refs;
+    return { path: request.refs.length ? "/v1/images/edits" : "/v1/images/generations", body };
+  }
+  Object.assign(body, { refs: request.refs, first_frame: request.firstFrame, last_frame: request.lastFrame,
+    frames: request.frames, cfg: request.cfg, audio: request.audio });
+  return { path: "/v1/videos", body };
+}
+
+function missingSubmitRoute(status: number, body: Record<string, unknown>) {
+  if (status !== 404 && status !== 405) return false;
+  if (body.id !== undefined || body.job_id !== undefined || body.status !== undefined) return false;
+  if (Object.keys(body).length === 0) return true;
+  const detail = body.message ?? body.error ?? body.detail;
+  if (typeof detail !== "string") return false;
+  // A resource-specific "model/file not found" is not an unsupported route.
+  const text = detail.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return /^(?:(?:404|405)\s*[:-]?\s*)?(?:not found|method not allowed|page not found|unsupported|route not found|unsupported route)[.!]?$/i.test(text) ||
+    /^(?:error\s+)?cannot post \/v1\/(?:videos|images\/(?:edits|generations))[.!]?$/i.test(text);
+}
+
+function invalidResponse() { return new HttpError(502, "Tela serve 返回无效的媒体响应", "TELA_SERVE_INVALID_RESPONSE"); }
+function imageBytes(body: Record<string, unknown>, limit: number) {
+  if (!Array.isArray(body.data) || body.output_format !== undefined && body.output_format !== "png") throw invalidResponse();
+  const value: unknown = body.data[0]?.b64_json;
+  if (typeof value !== "string" || !value || value.length % 4) throw invalidResponse();
+  const decodedLength = value.length / 4 * 3 - (value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0);
+  if (decodedLength > limit) throw new HttpError(413, "Tela 图片响应超过大小上限", "TELA_SERVE_TOO_LARGE");
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.length !== decodedLength || bytes.toString("base64") !== value ||
+      !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw invalidResponse();
+  return bytes;
+}
+
+async function publishOutput(out: string, bytes: Buffer, signal: AbortSignal | undefined, deadline: number) {
+  throwIfAborted(signal);
+  const part = `${out}.${randomUUID()}.part`;
+  try {
+    await writeFile(part, bytes, { flag: "wx", signal });
+    throwIfAborted(signal);
+    remaining(deadline);
+    await rename(part, out);
+  } finally { await rm(part, { force: true }).catch(() => undefined); }
 }
 
 function renderBody(request: TelaServeRequest) {

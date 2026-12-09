@@ -9,9 +9,11 @@ import { atomicJson, repositoryRoot } from "./mcpReload.js";
 
 export interface ProductionLease { schemaVersion: 1; pid: number; instanceId: string; key: string; port: number; root: string; entry: string; socket: string; startedAt: string }
 export interface LifecycleOptions {
-  dataDirectory: string; port: number; store: SqliteStore;
+  dataDirectory: string; port: number; store: Pick<SqliteStore, "unfinishedRunCounts" | "backupTo">;
   metrics(): { queued: number; active: number; preparing: number; ready: boolean };
   shutdown(): Promise<void>; entry?: string; releaseId?: string; upgradeOperationId?: string;
+  activate?(): Promise<void>;
+  commitActivation?(): void;
 }
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
@@ -26,6 +28,8 @@ export class ProductionLifecycle {
   private sockets = new Set<net.Socket>();
   private accepted = new Map<string, Promise<Record<string, unknown>>>();
   private receipt?: Record<string, unknown>;
+  private activationFailed = false;
+  private activation?: Promise<Record<string, unknown>>;
   readonly lease: ProductionLease;
   readonly leaseFile: string;
   constructor(private readonly options: LifecycleOptions) {
@@ -71,14 +75,27 @@ export class ProductionLifecycle {
   }
   async request(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (input.instanceId !== this.lease.instanceId || input.key !== this.lease.key || input.pid !== this.lease.pid) return {ok:false,code:"PROCESS_IDENTITY_CHANGED"};
-    if (input.action === "inspect") return { ok: true, pid: process.pid, instanceId: this.lease.instanceId, root: this.lease.root, entry: this.lease.entry, port: this.lease.port, metrics: this.options.metrics(), unfinished: this.options.store.unfinishedRunCounts(), releaseId: this.options.releaseId ?? "unversioned", upgradeOperationId: this.options.upgradeOperationId, serving: !this.gate && !this.bootFenced };
+    if (input.action === "inspect") return { ok: true, pid: process.pid, instanceId: this.lease.instanceId, root: this.lease.root, entry: this.lease.entry, port: this.lease.port, metrics: this.options.metrics(), unfinished: this.options.store.unfinishedRunCounts(), workerFenceVersion: 1, releaseId: this.options.releaseId ?? "unversioned", upgradeOperationId: this.options.upgradeOperationId, serving: !this.gate && !this.bootFenced };
     if (input.action === "activate") {
       if (!uuid(input.operationId) || input.operationId !== this.options.upgradeOperationId) return {ok:false,code:"INVALID_ACTIVATION"};
-      if (this.gate || this.busy().blocked) return {ok:false,code:"WORKBENCH_BUSY"};
-      this.bootFenced = false;
-      return {ok:true,pid:process.pid,instanceId:this.lease.instanceId,releaseId:this.options.releaseId ?? "unversioned",serving:true};
+      if (this.gate) return {ok:false,code:"WORKBENCH_BUSY"};
+      if (!this.activation) {
+        if (this.busy().blocked) return {ok:false,code:"WORKBENCH_BUSY"};
+        // Store the promise before invoking initialization. Half-started business
+        // code is never replayed after a failure or a lost receipt.
+        this.activation = Promise.resolve().then(async () => {
+          if (this.gate) return {ok:false,code:"WORKBENCH_BUSY"};
+          await this.options.activate?.();
+          if (this.gate) return {ok:false,code:"WORKBENCH_BUSY"};
+          this.options.commitActivation?.();
+          this.bootFenced = false;
+          return {ok:true,pid:process.pid,instanceId:this.lease.instanceId,workerFenceVersion:1,upgradeOperationId:input.operationId,releaseId:this.options.releaseId ?? "unversioned",serving:true};
+        }).catch(() => { this.activationFailed = true; return {ok:false,code:"ACTIVATION_FAILED"}; });
+      }
+      return this.activation;
     }
     if (input.action !== "shutdown" || !uuid(input.operationId)) return {ok:false,code:"INVALID_CONTROL_REQUEST"};
+    if (this.bootFenced && this.activation && !this.activationFailed) return {ok:false,code:"WORKBENCH_BUSY"};
     const id = input.operationId;
     let operation = this.accepted.get(id);
     if (!operation) { operation = this.prepare(id); this.accepted.set(id, operation); }
@@ -88,7 +105,7 @@ export class ProductionLifecycle {
   }
   private busy() {
     const metrics = this.options.metrics(); const unfinished = this.options.store.unfinishedRunCounts();
-    return { metrics, unfinished, blocked: !metrics.ready || metrics.preparing > 0 || metrics.queued > 0 || metrics.active > 0 || Object.values(unfinished).some(count => count > 0) };
+    return { metrics, unfinished, blocked: (!metrics.ready && !this.activationFailed) || metrics.preparing > 0 || metrics.queued > 0 || metrics.active > 0 || Object.values(unfinished).some(count => count > 0) };
   }
   private async prepare(operationId: string): Promise<Record<string, unknown>> {
     if (this.gate) return {ok:false,code:"UPGRADE_ALREADY_PENDING"};

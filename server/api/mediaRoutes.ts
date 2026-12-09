@@ -60,9 +60,16 @@ export function createMediaRouter(loadSettings: () => Promise<SavedSettings>, ti
     const timeout = setTimeout(() => controller.abort("媒体读取超时"), timeoutMs);
     try {
       const headers: Record<string, string> = { "Accept-Encoding": "identity" };
-      for (const name of ["Range", "If-Range"]) { const value = request.get(name); if (value) headers[name] = value; }
-      const upstream = await fetch(`${settings.comfyuiBaseUrl}/view?${query}`, { headers, signal: controller.signal });
-      if (!upstream.ok) {
+      for (const name of ["Range", "If-Range", "If-None-Match", "If-Modified-Since"]) { const value = request.get(name); if (value) headers[name] = value; }
+      const head = request.method === "HEAD";
+      const read = (method: "HEAD" | "GET") => fetch(`${settings.comfyuiBaseUrl}/view?${query}`, { method, headers, signal: controller.signal });
+      let upstream = await read(head ? "HEAD" : "GET");
+      // Older media servers may implement only GET. Read their headers, never drain the media.
+      if (head && (upstream.status === 405 || upstream.status === 501)) {
+        await upstream.body?.cancel();
+        upstream = await read("GET");
+      }
+      if (!upstream.ok && upstream.status !== 304) {
         const range = upstream.headers.get("content-range"); if (range) response.set("Content-Range", range);
         response.status(upstream.status).json({ error: "无法读取 ComfyUI 输出媒体" });
         await upstream.body?.cancel();
@@ -73,7 +80,7 @@ export function createMediaRouter(loadSettings: () => Promise<SavedSettings>, ti
         const value = upstream.headers.get(name); if (value) response.set(name, value); }
       const length = upstream.headers.get("content-length");
       if (length && !upstream.headers.get("content-encoding")) response.set("Content-Length", length);
-      if (!upstream.body) { response.end(); return; }
+      if (head || !upstream.body) { await upstream.body?.cancel(); response.end(); return; }
       await pipeline(Readable.fromWeb(upstream.body as unknown as NodeReadableStream<Uint8Array>), response, { signal: controller.signal });
     } catch (error) {
       if (!response.destroyed) {
