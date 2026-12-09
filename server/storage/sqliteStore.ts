@@ -5,6 +5,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import type { RunArtifactPaths, RunEvent, RunRecord, RunStatus, RunSubmitter } from "../domain/types.js";
 import type { CreditAccountRow, CreditEntry, CreditEntryKind, RedeemBatch, RedeemCode } from "../domain/creditContracts.js";
 import { fromUnits, toUnits, formatPoints } from "../domain/creditUnits.js";
+import { packageHistoryIndexes, readPackageHistory, type PackageHistoryQuery } from "./packageRunHistory.js";
 
 export interface RunListQuery { ownerUserId?: string; limit?: number; before?: { createdAt: string; runId: string }; status?: RunStatus; sceneId?: string; q?: string }
 
@@ -224,6 +225,7 @@ export class SqliteStore {
       this.database.exec("PRAGMA user_version = 6;");
     });
     this.database.exec("CREATE INDEX IF NOT EXISTS access_credentials_hash ON production_documents(project_directory, json_extract(snapshot_json, '$.hash')) WHERE collection='credentials'; CREATE INDEX IF NOT EXISTS runs_owner_recent ON runs(project_directory, json_extract(snapshot_json, '$.ownerUserId'), created_at DESC, run_id DESC);");
+    this.database.exec(packageHistoryIndexes);
     // 卡密可绑定一个具体服务：用卡登录后直接进入该服务，不再让用户挑。
     const batchColumns = this.database.prepare("PRAGMA table_info(redeem_batches)").all() as unknown as Array<{ name: string }>;
     if (!batchColumns.some(column => column.name === "package_id")) this.database.exec("ALTER TABLE redeem_batches ADD COLUMN package_id TEXT");
@@ -728,6 +730,9 @@ export class SqliteStore {
     });
   }
 
+  packageRunHistory(query: PackageHistoryQuery) {
+    return readPackageHistory(sql => this.stmt(sql), query);
+  }
   getDocument<T>(project: string, collection: string, id: string): T | undefined {
     const row = this.stmt("SELECT snapshot_json FROM production_documents WHERE project_directory=? AND collection=? AND id=?").get(project, collection, id) as { snapshot_json: string } | undefined;
     return row ? JSON.parse(row.snapshot_json) as T : undefined;
