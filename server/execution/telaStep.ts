@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile
 import path from "node:path";
 import * as z from "zod/v4";
 import { normalizeWorkflowTimeoutMinutes } from "../config.js";
-import { telaStepConfig, type TelaStepConfig } from "../domain/telaContracts.js";
+import { telaStepConfig, normalizeTelaStoryboard, type TelaStepConfig } from "../domain/telaContracts.js";
 import type { JsonValue, RunStep } from "../domain/types.js";
 import { resolveStepInputs } from "../domain/workflowValues.js";
 import { HttpError } from "../errors.js";
@@ -17,7 +17,7 @@ import type { StepExecutionContext } from "./workflowExecutor.js";
 
 const mediaPorts = { references: "image", guide: "video", audio_input: "audio", audio_reference: "audio", first_frame: "image", last_frame: "image" } as const;
 const scalarInput = z.object({
-  prompt: z.string().min(1).max(16000).refine(value => Boolean(value.trim()) && !value.includes("\0")),
+  prompt: z.string().min(1).max(16000).refine(value => Boolean(value.trim()) && !value.includes("\0")).optional(),
   prompt_neg: z.string().max(16000).refine(value => !value.includes("\0")).optional(),
   seed: z.int().min(-1).optional(), size: z.string().max(32).regex(/^(?:[1-9]\d{0,3}x[1-9]\d{0,3}|(?=[\d.]*[1-9])\d+(?:\.\d+)?mp)$/i).optional(),
   frames: z.int().min(1).max(10000).optional(), audio: z.enum(["generate", "forced", "none"]).optional(),
@@ -123,6 +123,9 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
   const inputs = scalarInput.safeParse(Object.fromEntries(Object.entries(resolved).map(([key, value]) => [key, value ?? undefined])));
   if (!inputs.success) throw inputError(`Tela 输入无效：${inputs.error.issues[0]?.path.join(".") ?? "prompt"}`);
   const { prompt, prompt_neg, seed, size, frames, audio } = inputs.data;
+  const storyboard = normalizeTelaStoryboard(resolved.shots);
+  if (Boolean(prompt) === Boolean(storyboard)) throw inputError("Tela 需要 prompt 或 shots 且不能同时提供");
+  const useStoryboard = storyboard !== undefined;
   const kind = config.role === "image" ? "image" : "video";
   const root = await realpath(context.artifacts.directory);
   const media = Object.fromEntries(await Promise.all(Object.entries(mediaPorts).map(async ([key, value]) => [key, await mediaPaths(context.runId, root, key as keyof typeof mediaPorts, value, resolved[key])]))) as Record<keyof typeof mediaPorts, string[]>;
@@ -132,6 +135,7 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
       (config.role === "fl2va" && (references.length || guide.length || audioReference.length)) || (config.role === "ref2va" && (first.length || last.length)) ||
       (audio === "forced" && !guide.length && !sound.length) || (sound.length && audio !== "forced") ||
       (audioReference.length && audio !== undefined && audio !== "generate")) throw inputError("Tela 的帧数或媒体组合与所选角色不匹配");
+  if (storyboard && (config.role === "image" || prompt_neg !== undefined || seed !== undefined || frames !== undefined || audio !== undefined || Object.values(media).some(files => files.length > 0))) throw inputError("Tela shots 仅支持视频角色、全局尺寸和无额外媒体输入");
 
   const slot = createHash("sha256").update(JSON.stringify([context.step.id, context.workflowItemIndex, context.itemIndex])).digest("hex").slice(0, 32);
   const filename = `tela-${slot}.${kind === "image" ? "png" : "mp4"}`;
@@ -143,7 +147,11 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
   const settings = service.read();
   if (!settings.enabled) throw new HttpError(409, "Tela 未启用", "TELA_DISABLED");
   const mediaFingerprints = await Promise.all(Object.values(media).map(files => Promise.all(files.map(file => fileFingerprint(file)))));
-  const request = createHash("sha256").update(JSON.stringify([settings.revision, config, inputs.data, mediaFingerprints])).digest("hex");
+  const fields = [settings.revision, config, inputs.data];
+  const fingerprintOf = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  // Keep new prompt-only receipts readable by earlier workbenches. A transitional writer
+  // inserted a null storyboard field; accept that encoding only for the same prompt inputs.
+  const request = fingerprintOf(storyboard ? [...fields, storyboard, mediaFingerprints] : [...fields, mediaFingerprints]);
   const privateRoot = path.join(root, "tela");
   await mkdir(privateRoot, { recursive: true });
   if (!(insideTelaRoot(root, await realpath(privateRoot)))) throw unknownOutcome();
@@ -159,7 +167,7 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
       await claim();
       await putMarker(directory, { version: 1, state: "submitting", request });
     }
-    if (marker.state !== "completed" || marker.request !== request) throw unknownOutcome();
+    if (marker.state !== "completed" || (marker.request !== request && (storyboard || marker.request !== fingerprintOf([...fields, null, mediaFingerprints])))) throw unknownOutcome();
     const priorFile = sourceMarker ? path.join(previousRun!, "outputs", "media", filename) : outputFile;
     const fingerprint = await fileFingerprint(priorFile, kind).catch(() => undefined);
     if (fingerprint?.size !== marker.size || fingerprint.sha256 !== marker.sha256) throw unknownOutcome();
@@ -181,12 +189,14 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
   throwIfAborted(context.signal);
   await claim();
   const promptFile = path.join(directory, "prompt.txt");
+  const storyboardFile = path.join(directory, "storyboard.json");
   const negativeFile = path.join(directory, "negative.txt");
   const temporary = path.join(directory, filename);
-  await writeFile(promptFile, prompt, { flag: "wx" });
+  if (prompt) await writeFile(promptFile, prompt, { flag: "wx" });
+  if (storyboard) await writeFile(storyboardFile, JSON.stringify({ shots: storyboard }), { flag: "wx" });
   if (prompt_neg) await writeFile(negativeFile, prompt_neg, { flag: "wx" });
   const args = ["render", "--models", settings.modelsPath, ...models, "--device", String(settings.device), "--vram-budget", config.vramBudget ?? settings.vramBudget,
-    "--preview", "off", "--prompt", `@${promptFile}`, "-o", temporary];
+    "--preview", "off", ...(useStoryboard ? ["--shots", `@${storyboardFile}`] : ["--prompt", `@${promptFile}`]), "-o", temporary];
   if (prompt_neg) args.push("--prompt-neg", `@${negativeFile}`);
   if (seed !== undefined) args.push("--seed", String(seed));
   if (size) args.push("--size", size);
@@ -203,9 +213,11 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
   const modelOptions = telaModelOptions(models);
   const serveOptions = [...modelOptions, ...stepOptionPairs(config).filter(([key]) => key !== "cfg").map(([key, value]) => `${key}=${value}`)];
   const timeoutMs = Math.min(settings.timeoutMinutes, normalizeWorkflowTimeoutMinutes(context.settings.workflowTimeoutMinutes)) * 60000;
+  const deadline = Date.now() + timeoutMs;
+  let acknowledgedServe = false;
   const serveRequest: TelaServeRequest = {
     role: config.role, executable, modelsPath: settings.modelsPath, device: settings.device,
-    prompt, promptNeg: prompt_neg, out: temporary,
+    prompt: prompt ?? "", promptNeg: prompt_neg, out: temporary,
     refs: [...references.map(reference => reference + referenceSize), ...guide, ...sound, ...audioReference],
     firstFrame: first[0], lastFrame: last[0], size,
     frames: frames !== undefined || kind === "image" ? (frames ?? 1) : undefined,
@@ -217,27 +229,34 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
     modelSignature: JSON.stringify([config.role, serveOptions, config.vramBudget ?? settings.vramBudget, audio ?? null, first[0] ?? null, last[0] ?? null, size ?? null]),
     vramBudget: config.vramBudget ?? settings.vramBudget,
     timeoutMs, idleFreeSeconds: settings.serveIdleFreeSeconds, signal: context.signal,
-    onSpawn: receipt => putMarker(directory, { version: 1, state: "running", request, pid: receipt.pid, port: receipt.port }),
+    onSpawn: async receipt => {
+      acknowledgedServe = true;
+      await putMarker(directory, { version: 1, state: "running", request, pid: receipt.pid, port: receipt.port });
+    },
   };
   await putMarker(directory, { version: 1, state: "submitting", request });
   try {
     let served = false;
-    if (settings.serveEnabled) {
+    if (settings.serveEnabled && !useStoryboard) {
       if (serve) {
         try {
           await serve.render(serveRequest);
           served = true;
         } catch (error) {
-          if (!(error instanceof TelaServeUnavailableError)) throw error;
+          if (!(error instanceof TelaServeUnavailableError) || acknowledgedServe) throw error;
           log("warn", "tela.serve_fallback", { error: error.message });
         }
       } else {
         log("warn", "tela.serve_unavailable", { reason: "manager missing" });
       }
+    } else if (useStoryboard) {
+      log("info", "tela.storyboard_cli_fallback", { runId: context.runId, stepId: context.step.id });
     }
     if (!served) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new HttpError(504, "Tela 请求超时", "TELA_PROCESS_TIMEOUT");
       const response = await service.command(executable, args, {
-        modelsPath: settings.modelsPath, signal: context.signal, timeoutMs,
+        modelsPath: settings.modelsPath, signal: context.signal, timeoutMs: remaining,
         onSpawn: pid => putMarker(directory, { version: 1, state: "running", request, pid }),
       });
       throwIfAborted(context.signal);
@@ -250,6 +269,6 @@ export async function executeTelaStep(context: StepExecutionContext, service: Te
     await putMarker(directory, { version: 1, state: "completed", request, ...fingerprint });
     return result;
   } finally {
-    await Promise.all([temporary, promptFile, negativeFile].map(file => rm(file, { force: true }).catch(() => undefined)));
+    await Promise.all([temporary, promptFile, storyboardFile, negativeFile].map(file => rm(file, { force: true }).catch(() => undefined)));
   }
 }

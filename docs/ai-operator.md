@@ -2,7 +2,7 @@
 
 契约版本：1.7.31。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 94181 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 94754 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -44,7 +44,7 @@
 | 11 | 接管验收清单 | 1954 | zane://guide/11 |
 | 13 | 场景包（1.7.0） | 6266 | zane://guide/13 |
 | 12 | 积分与卡密（1.6.0） | 6546 | zane://guide/12 |
-| 14 | Tela CLI 本地生成 | 3882 | zane://guide/14 |
+| 14 | Tela CLI 本地生成 | 4455 | zane://guide/14 |
 
 机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md；契约导航 zane://openapi/index（完整文档约0.6MB，按需读取）。本目录与 docs/ai-operator.md（目录 + 全部正文）同源，生成 npm run docs:ai，校验 npm run docs:ai:check。
 
@@ -474,7 +474,7 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 ## 14. Tela CLI 本地生成
 
 管理员先用 get_tela_settings 读取系统单例。Windows 默认 CLI 位于 `D:\soft\tela\tela.exe`，模型根目录为 `D:\project\comfyui\models`。list_tela_models 按 diffusion_models、text_encoders、vae 或 loras 分页返回候选文件元数据。update_tela_settings 使用当前 revision 完整保存，409 或响应丢失先读取同一单例对账。check_tela 运行版本检查与 doctor，检查 CUDA、FFmpeg 与模型文件。它不会生成媒体。serveEnabled 开启工作台托管的常驻 tela serve，默认关闭；serveIdleFreeSeconds 控制 Tela 空闲后释放显存的秒数，默认 180，0 表示只由其他 GPU 步骤开始前显式释放。LoRA 以模型根目录内的绝对路径传给 Tela CLI/serve。工作台仍有排队或运行任务时，自动释放会继续延后；ComfyUI、Qwen TTS 和视频后处理开始前仍会显式 `/free`。远程提示词或 GPT 生图不触发让渡，本地 Tela 生图也不会在开始前释放自己的 serve。serve 只监听 127.0.0.1，只由工作台管理，不要手动启动或接管实例。
-选择 core.tela v1，令 capabilityConfig.role 为 fl2va、ref2va 或 image。result 必须为单件 PNG 的 image_list 或单件 MP4 的 video_list。必填 prompt，媒体绑定使用 referenceType，素材须已在本次运行归档。fl2va 支持首尾帧，ref2va 支持最多九张参考图、一段引导视频和一段参考音频，image 支持参考图。音频可用 generate、forced、none，forced 要求已归档引导视频或输入音频。referenceMegapixels（0.05–4）为每张参考图设置像素上限，默认 1 MP；Tela 按原比例缩小、不放大，引导视频和参考音频不加该限制。采样字段见能力目录与 OpenAPI TelaStepConfig。
+选择 core.tela v1，令 capabilityConfig.role 为 fl2va、ref2va 或 image。result 必须为单件 PNG 的 image_list 或单件 MP4 的 video_list。在步骤 inputs 中显式绑定 `prompt` 或 `shots`，二选一且不可同时提供；仅在 inputValues 中附加未绑定的 shots 不会驱动分镜。`shots` 是可选 storyboard JSON 数组，每项包含 `prompt`（1–16000 字符）和 `seconds`（1–30）；最多 60 镜、总时长最多 300 秒。shots 仅支持视频角色，不支持 image、全局帧数、音频或媒体输入；工作台写入本次运行 storyboard 文件并通过 CLI `--shots @storyboard.json` 生成单个 MP4，即使 serveEnabled 开启也走 CLI。未传 shots 的短片仍使用 `--prompt`。媒体绑定使用 referenceType，素材须已在本次运行归档。fl2va 支持首尾帧，ref2va 支持最多九张参考图、一段引导视频和一段参考音频，image 支持参考图。音频可用 generate、forced、none，forced 要求已归档引导视频或输入音频。referenceMegapixels（0.05–4）为每张参考图设置像素上限，默认 1 MP；Tela 按原比例缩小、不放大，引导视频和参考音频不加该限制。采样字段见能力目录与 OpenAPI TelaStepConfig。
 可选 refCache=off/auto/dna 仅用于 Ref2VA，映射 --ref-cache；auto 由 Tela 决定是否启用 DnA 参考 KV 缓存。视频可选 attnQuant=fp8/fp4，映射 --quant attn=...；fp4 需要 Tela >=0.4.11 与 RTX 50 系 Blackwell（sm_120+），属于精度取舍而非无损承诺。两个字段省略时不发送对应参数，不改变旧场景；不开启其它量化，不替换底座、LoRA 或六步采样。refCache 需要 Tela >=0.4.9。新字段先保存并校验草稿，再显式发布；更新程序本身不自动切换场景发布版。
 系统设置 loras 可为每个已配置角色选择一份 LoRA，用 {file, strength} 指定；file 是 loras 内的相对文件名，例如 h3/model.safetensors，strength 为 0–2，默认 1。候选清单包含 loras 子目录。步骤可以通过 knots 设置从 1 严格递减到 0 的 sigma 数组；如填写 steps，步数须与 knots 的区间数一致。
 参考音频声线和外部强制音轨的语义不同：audio_reference 作为 --ref 传入，最多一段，提示词用 <Audio 1> 引用；audio_input 是强制音轨，作为 --audio 传入并配合 forced 使用。Tela 单次最多一段参考视频和一段参考音频；需要 <Audio 2> 及以上多段参考音频的场景必须复用 core.comfyui 的 ref_audios 多路绑定。可用 core.code 统计参考音频数量，按数量以开始条件分流 Tela 与 ComfyUI。秒数、画幅和像素到 frames/size 的转换可用 core.code。

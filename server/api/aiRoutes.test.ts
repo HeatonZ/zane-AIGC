@@ -9,6 +9,33 @@ import type { RunRecord } from "../domain/types.js";
 
 const post = (base: string, route: string, body: unknown) => fetch(base + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+test("scene prepare accepts Tela shots without prompt binding", async t => {
+  const h = await aiHarness(t);
+  const base = await h.workspace.get();
+  const desired = aiWorkspace();
+  const version = desired.sceneVersions.demo.versions[0];
+  version.workflow.inputs.push({ key: "shots", type: "json" } as typeof version.workflow.inputs[number]);
+  version.workflow.steps[0] = {
+    ...version.workflow.steps[0], kind: "capability", capabilityId: "core.tela", capabilityVersion: "1",
+    capabilityConfig: { role: "fl2va" },
+    inputs: [{ key: "shots", sourceRef: "input.shots" }],
+    outputs: [{ key: "result", type: "video_list" }],
+  } as typeof version.workflow.steps[number];
+  version.workflow.outputs = [{ key: "result", type: "video_list", sourceRef: "step.first.outputs.result" }];
+  await h.workspace.merge(base, desired);
+
+  const shots = [{ prompt: "镜头一", seconds: 15 }, { prompt: "镜头二", seconds: 18 }];
+  const preparedResponse = await post(h.base, "/api/v1/scenes/demo/prepare", { versionId: "version-a", inputValues: { shots } });
+  assert.equal(preparedResponse.status, 200);
+  const prepared = await preparedResponse.json() as { valid: boolean; inputValues: { shots: unknown } };
+  assert.equal(prepared.valid, true);
+  assert.deepEqual(prepared.inputValues.shots, shots);
+  const withoutShots = await post(h.base, "/api/v1/scenes/demo/prepare", { versionId: "version-a", inputValues: { flag: false, style: "已发布值" } });
+  assert.equal(withoutShots.status, 200);
+  const withoutShotsResult = await withoutShots.json() as { inputValues: { shots?: unknown } };
+  assert.equal(withoutShotsResult.inputValues.shots, undefined);
+});
+
 test("AI发布场景：发现、固定选项/默认值、纯预检、拒绝草稿并透传额外输入", async t => {
   const h = await aiHarness(t);
   const manifest = await (await fetch(h.base + "/api/v1/ai")).json() as { contractVersion: string; worker: { ready: boolean }; operations: unknown[] };
