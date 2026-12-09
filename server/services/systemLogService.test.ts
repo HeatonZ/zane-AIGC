@@ -7,7 +7,7 @@ import { HttpError } from "../errors.js";
 import { LogBuffer } from "../observability/logger.js";
 import { redactLogFields, redactLogText } from "../observability/logRedaction.js";
 import { SystemLogService } from "../services/systemLogService.js";
-import { opsLogQuery, systemLogQuery } from "../domain/systemLogContracts.js";
+import { opsLogPageSchema, opsLogQuery, systemLogQuery } from "../domain/systemLogContracts.js";
 
 const runId = "0b2ddab7-5c7c-4c66-9e62-56bf6d083f3b";
 
@@ -334,6 +334,33 @@ test("运维日志：超长行裁剪并标记；字节窗口只扫描尾部时�
   await writeFile(path.join(directory, "server.stderr.log"), "token=supersecretvalue", "utf8");
   const redacted = await service.readOpsFile(opsLogQuery.parse({ file: "server.stderr.log" }));
   assert.doesNotMatch(redacted.lines[0]!.text, /supersecretvalue/);
+});
+
+test("运维日志：从完整行边界保留首行，截断和过滤后仍用窗口内1基行号", async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "zane-logs-boundary-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const service = new SystemLogService(new LogBuffer(2), directory);
+  const cap = 4 * 1024 * 1024, utf8 = Buffer.from("界");
+  const first = JSON.stringify({ level: "error", event: "tail-proof-first", apiKey: "fixture-private" });
+  const last = JSON.stringify({ level: "error", event: "tail-proof-last" });
+  const ordinary = Buffer.from(".".repeat(1023) + "\n");
+  const fields = Buffer.from(first + "\nnot a matching line\n" + last + "\n");
+  const cases = [
+    ["whole exact cap", Buffer.alloc(0), Buffer.alloc(0)], ["after LF", Buffer.from("prior\n"), Buffer.alloc(0)],
+    ["after CRLF", Buffer.from("prior\r\n"), Buffer.alloc(0)], ["at CR", Buffer.from("prior"), Buffer.from("\r\n")],
+    ["at LF", Buffer.from("prior\r"), Buffer.from("\n")], ["inside text", Buffer.from("previous"), Buffer.from(" suffix\n")],
+    ["inside UTF-8", utf8.subarray(0, 1), Buffer.concat([utf8.subarray(1), Buffer.from(" suffix\r\n")])],
+  ] as const;
+  for (const [label, prefix, fragment] of cases) {
+    const tail = Buffer.alloc(cap);
+    tail.fill(ordinary, fragment.length + fields.length); fragment.copy(tail); fields.copy(tail, fragment.length);
+    await writeFile(path.join(directory, "watchdog.log"), Buffer.concat([prefix, tail]));
+    const page = await service.readOpsFile(opsLogQuery.parse({ file: "watchdog.log", level: "error", q: "tail-proof", tailLines: 2 }));
+    assert.deepEqual(page.lines.map(line => [line.lineNumber, JSON.parse(line.text).event]), [[1, "tail-proof-first"], [3, "tail-proof-last"]], label);
+    assert.equal(page.totalLines, 2, label); assert.equal(page.scannedBytes, cap, label); assert.equal(page.scannedWholeFile, prefix.length === 0, label);
+    assert.equal(JSON.parse(page.lines[0]!.text).apiKey, "[REDACTED]", label); assert.doesNotMatch(JSON.stringify(page), /fixture-private|\uFFFD/);
+    assert.equal(opsLogPageSchema.safeParse(page).success, true, label);
+  }
 });
 
 test("运维日志：UTF-8 BOM 被剥离，首行仍是可解析JSON", async t => {
