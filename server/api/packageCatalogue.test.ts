@@ -5,6 +5,9 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import express from "express";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { packageRunHistory } from "../services/packageRunHistory.js";
 
 import { aiHarness } from "../testing/aiSupport.js";
 import { AccessService } from "../services/accessService.js";
@@ -440,4 +443,107 @@ test("多轮建集经正式包运行入口落到账本；packageRunId 可查且�
   assert.equal(record.data.status, "completed");
   const storedRun = h.store.getDocument<{ runIds: string[] }>(h.settings.projectDirectory, "codeScenePackageRuns", packageRunId)!;
   assert.deepEqual(storedRun.runIds, [], "建集不运行场景、不触发场景额外计费");
+});
+
+type HistoryHarness = Awaited<ReturnType<typeof harness>>;
+function historyId(n: number) { return "00000000-0000-4000-8000-" + String(n).padStart(12, "0"); }
+const historyTime = "2026-01-01T00:00:00.000Z";
+function seedHistory(h: HistoryHarness, ownerUserId: string, source: "code" | "config", n: number, createdAt = historyTime, project = h.settings.projectDirectory) {
+  const id = historyId(n);
+  const shared = { id, revision: 0, packageId: "history", ownerUserId, status: "completed", createdAt, updatedAt: createdAt, inputValues: { secret: "never-show-raw-input" } };
+  if (source === "code") h.store.putDocument(project, "codeScenePackageRuns", { ...shared, kind: "code-scene-package", packageRunId: id, packageTitle: "code-title", executorSceneId: "internal-scene", executorVersionId: "hidden", runIds: [], result: "private-code-result" }, 0);
+  else h.store.putDocument(project, "packageRuns", { ...shared, title: "config-title", versionId: "v1", items: [{ itemId: "i", name: "private-component", status: "completed", runId: "private-child" }] }, 0);
+}
+type HistoryItem = { source: string; packageRunId: string };
+type HistoryResponse = { items: HistoryItem[]; total: number; hasMore: boolean; nextCursor?: string; nextAction: string };
+const historyKey = (item: HistoryItem) => item.source + "/" + item.packageRunId;
+const historyRoute = (limit: number, cursor?: string) => "/api/v1/self/package-runs?" + new URLSearchParams({ limit: String(limit), ...(cursor === undefined ? {} : { cursor }) });
+
+test("服务历史分页：两来源均超过200；同时间同ID、可见总数、旧游标和 HTTP/MCP 暴露边界", async t => {
+  const h = await harness(t), owner = await h.createUser("history-owner"), other = await h.createUser("history-other"), admin = await h.createUser("history-admin", "admin");
+  for (let i = 0; i < 225; i++) for (const source of ["code", "config"] as const) seedHistory(h, owner.user.id, source, i);
+  seedHistory(h, other.user.id, "config", 800);
+  seedHistory(h, owner.user.id, "code", 999, historyTime, h.settings.projectDirectory + "-different-project");
+  const expected = Array.from({ length: 225 }, (_, i) => 224 - i).flatMap(i => ["code/", "config/"].map(prefix => prefix + historyId(i)));
+  // A regression must not fall back to materializing either collection before pagination.
+  const list = h.store.listDocuments.bind(h.store);
+  t.mock.method(h.store, "listDocuments", (project: string, collection: string) => {
+    assert.ok(collection !== "packageRuns" && collection !== "codeScenePackageRuns", "不应全表取运行文档"); return list(project, collection);
+  });
+  const first = await h.api(historyRoute(37), owner.token);
+  assert.equal(first.response.status, 200); assert.equal(first.data.total, 450); assert.equal(first.data.hasMore, true);
+  assert.equal(first.data.nextAction, "get_own_package_run");
+  assert.deepEqual(first.data.items.map(historyKey), expected.slice(0, 37));
+  assert.doesNotMatch(JSON.stringify(first.data.items), /private-component|private-child|private-code-result|never-show-raw-input|internal-scene/);
+  assert.deepEqual(first.data.items[0].progress, { total: 1, completed: 1, current: 1 });
+  assert.deepEqual(first.data.items[1].progress, { total: 1, completed: 1, current: 1 });
+
+  // A real stdio MCP worker, fixed to the isolated HTTP fixture and this member only.
+  const mcp = new Client({ name: "package-history-fixture", version: "1" });
+  const transport = new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", path.resolve("server/mcp/worker.ts")],
+    cwd: process.cwd(), env: { ZANE_BASE_URL: h.base, ZANE_API_TOKEN: owner.token }, stderr: "pipe" });
+  t.after(async () => { await mcp.close(); });
+  await mcp.connect(transport);
+  // Package-only operations exist in HTTP/OpenAPI but are intentionally absent from MCP.
+  let toolsCursor: string | undefined;
+  do {
+    const tools = await mcp.listTools(toolsCursor ? { cursor: toolsCursor } : {});
+    assert.ok(!tools.tools.some(tool => tool.name === "list_own_package_runs"));
+    toolsCursor = tools.nextCursor;
+  } while (toolsCursor);
+  await assert.rejects(mcp.callTool({ name: "list_own_package_runs", arguments: { limit: 37 } }), /tool .*not found/i);
+  const seen = first.data.items.map(historyKey) as string[];
+  let cursor: string | undefined = first.data.nextCursor;
+  while (cursor) {
+    const http = await h.api(historyRoute(37, cursor), owner.token);
+    assert.equal(http.response.status, 200); assert.equal(http.data.total, 450);
+    const page = http.data as HistoryResponse;
+    seen.push(...page.items.map(historyKey)); assert.equal(page.hasMore, !!page.nextCursor);
+    cursor = page.nextCursor;
+    assert.ok(seen.length <= 450);
+  }
+  assert.deepEqual(seen, expected);
+  const oldOffset = Buffer.from("410").toString("base64");
+  const legacy = await h.api(historyRoute(5, oldOffset), owner.token);
+  assert.deepEqual(legacy.data.items.map(historyKey), expected.slice(410, 415));
+  assert.deepEqual((await h.api(historyRoute(5, legacy.data.nextCursor), owner.token)).data.items.map(historyKey), expected.slice(415, 420));
+  const end = await h.api(historyRoute(2, Buffer.from("1000").toString("base64url")), owner.token);
+  assert.deepEqual(end.data, { items: [], total: 450, hasMore: false, nextAction: "get_own_package_run" });
+  const otherPage = await h.api(historyRoute(3), other.token); assert.equal(otherPage.data.total, 1);
+  const adminPage = await h.api(historyRoute(3), admin.token); assert.equal(adminPage.data.total, 451);
+  assert.equal(adminPage.data.items[0].items[0].name, "private-component"); assert.equal(adminPage.data.items[1].items, undefined);
+  for (const token of [other.token, admin.token]) {
+    const wrong = await h.api(historyRoute(3, first.data.nextCursor), token);
+    assert.equal(wrong.response.status, 400); assert.equal(wrong.data.code, "INVALID_PACKAGE_CURSOR");
+  }
+  for (const cursor of ["!!!", Buffer.from("-1").toString("base64url"), Buffer.from("9007199254740992").toString("base64url"),
+    Buffer.from("[]").toString("base64url"), first.data.nextCursor + "!"]) {
+    const invalid = await h.api(historyRoute(3, cursor), owner.token);
+    assert.equal(invalid.response.status, 400); assert.equal(invalid.data.code, "INVALID_PACKAGE_CURSOR");
+  }
+  const standalone = new PackageCatalogueService(h.config);
+  await assert.rejects(standalone.listRuns(owner.identity, { cursor: first.data.nextCursor }), { code: "INVALID_PACKAGE_CURSOR" });
+  assert.equal((await standalone.listRuns(owner.identity, {})).total, 225);
+  for (const own of [await h.config.listRuns(owner.identity, { limit: 2 }), await h.code.listOwnRuns(owner.identity, { limit: 2 })]) {
+    assert.equal(own.total, 225); assert.ok(!("source" in own.items[0]!));
+  }
+});
+
+test("服务历史游标不依赖边界行仍存在；新记录在刷新首页出现，后页不移位", async t => {
+  const h = await harness(t), owner = await h.createUser("history-inserts");
+  seedHistory(h, owner.user.id, "code", 5);
+  seedHistory(h, owner.user.id, "config", 5);
+  seedHistory(h, owner.user.id, "config", 4);
+  const first = await h.api(historyRoute(1), owner.token), cursor = first.data.nextCursor as string;
+  assert.equal(first.data.items[0].source, "code");
+  // The first record is deleted and a newer one arrives. Neither event should skip
+  // the other source's tied record or duplicate a page-1 entry.
+  h.store.deleteDocument(h.settings.projectDirectory, "codeScenePackageRuns", historyId(5));
+  seedHistory(h, owner.user.id, "code", 10, "2027-01-01T00:00:00.000Z");
+  const next = await h.api(historyRoute(3, cursor), owner.token);
+  assert.deepEqual(next.data.items.map(historyKey), ["config/" + historyId(5), "config/" + historyId(4)]);
+  assert.equal(next.data.total, 3); assert.equal(next.data.nextCursor, undefined);
+  assert.equal((await h.api(historyRoute(1), owner.token)).data.items[0].packageRunId, historyId(10));
+  assert.deepEqual((await h.api(historyRoute(3, cursor), owner.token)).data, next.data);
+  assert.throws(() => packageRunHistory(h.store, h.settings.projectDirectory + "-different", owner.identity, { cursor }, { code: r => r.id, config: r => r.id }), { code: "INVALID_PACKAGE_CURSOR" });
 });

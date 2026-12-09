@@ -17,6 +17,7 @@ import type { CreditService } from "./creditService.js";
 import type { RunService } from "./runService.js";
 import type { SqliteStore } from "../storage/sqliteStore.js";
 import type { AccessService, Identity } from "./accessService.js";
+import { packageRunHistory, type HistoryPageInput, type PackageHistoryViews } from "./packageRunHistory.js";
 
 const DRAFTS = "packages";
 const VERSIONS = "packageVersions";
@@ -667,7 +668,7 @@ export class PackageService {
   }
 
   /** 按身份选择视图：管理员看完整协调器状态，用户只看服务级进度与结果。 */
-  private runView(identity: Identity, record: PackageRun) {
+  runView(identity: Identity, record: PackageRun) {
     return identity.role === "admin" ? this.viewRun(record) : this.viewServiceRun(record);
   }
 
@@ -697,16 +698,12 @@ export class PackageService {
       ?? Object.keys(record.inputValues).map(key => ({ key, type: typeof record.inputValues[key] === "number" ? "number" : typeof record.inputValues[key] === "boolean" ? "boolean" : "text" }));
     return { ...packageRunInputs({ id: record.id, versionId: record.versionId, inputValues: record.inputValues, fields }, query), packageRunId: record.id, packageId: record.packageId, versionId: record.versionId, nextAction: "prepare_own_package" as const };
   }
-  async listRuns(identity: Identity, query: { limit?: number; cursor?: string }) {
-    const project = this.requireProject(await this.project());
-    const all = this.store.listDocuments<PackageRun>(project, RUNS)
-      .filter(record => record.ownerUserId === identity.id || identity.role === "admin")
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    const limit = Math.min(200, Math.max(1, query.limit ?? 50));
-    const offset = query.cursor ? Number(Buffer.from(query.cursor, "base64url").toString("utf8")) : 0;
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "分页游标无效", "INVALID_PACKAGE_CURSOR");
-    const page = all.slice(offset, offset + limit);
-    return { items: page.map(record => this.runView(identity, record)), total: all.length, hasMore: offset + page.length < all.length, ...(offset + page.length < all.length ? { nextCursor: Buffer.from(String(offset + page.length)).toString("base64url") } : {}), nextAction: "get_own_package_run" as const };
+  /** Shared store/project for the public feed. Readers supply only the source views they support. */
+  async readRunHistory<T>(identity: Identity, query: HistoryPageInput, views: PackageHistoryViews<T>) {
+    return packageRunHistory(this.store, this.requireProject(await this.project()), identity, query, views);
+  }
+  async listRuns(identity: Identity, query: HistoryPageInput) {
+    return this.readRunHistory(identity, query, { config: record => this.runView(identity, record) });
   }
   async cancel(identity: Identity, packageRunId: string) {
     const project = this.requireProject(await this.project());

@@ -23,6 +23,7 @@ import { validatePresentation, type PackagePresentation } from "../domain/packag
 import type { RunCreditPlan } from "../domain/scenePricing.js";
 import type { RunService } from "./runService.js";
 import type { SqliteStore } from "../storage/sqliteStore.js";
+import { packageRunHistory, type HistoryPageInput } from "./packageRunHistory.js";
 
 export const PACKAGE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 /** 场景包唯一计费判定：只认服务端会话角色，客户端传入的 admin/isAdmin 字段不参与。 */
@@ -1709,23 +1710,10 @@ export class CodeScenePackageService {
   }
 
   /** 本人的服务运行列表（新的在前）。 */
-  async listOwnRuns(identity: Identity, query: { limit?: number; cursor?: string }) {
+  async listOwnRuns(identity: Identity, query: HistoryPageInput) {
     const project = await this.projectDirectory();
     if (!project) throw new HttpError(409, "请先配置项目目录", "PROJECT_NOT_CONFIGURED");
-    const all = this.deps.store.listDocuments<CodeScenePackageRun>(project, PACKAGE_RUNS_COLLECTION)
-      .filter((run) => run.ownerUserId === identity.id || identity.role === "admin")
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id));
-    const limit = Math.min(200, Math.max(1, query.limit ?? 50));
-    const offset = query.cursor ? Number(Buffer.from(query.cursor, "base64url").toString("utf8")) : 0;
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "分页游标无效", "INVALID_PACKAGE_CURSOR");
-    const page = all.slice(offset, offset + limit);
-    return {
-      items: page.map((run) => this.viewUserRun(run)),
-      total: all.length,
-      hasMore: offset + page.length < all.length,
-      ...(offset + page.length < all.length ? { nextCursor: Buffer.from(String(offset + page.length)).toString("base64url") } : {}),
-      nextAction: "get_own_package_run" as const,
-    };
+    return packageRunHistory(this.deps.store, project, identity, query, { code: record => this.viewUserRun(record) });
   }
 
   /** 本人的单条服务运行；他人一律 404（不区分「不存在」与「不是你的」）。 */

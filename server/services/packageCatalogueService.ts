@@ -83,26 +83,10 @@ export class PackageCatalogueService {
 
   /** 本人服务运行：两个来源合并，按创建时间倒序统一分页。 */
   async listRuns(identity: Identity, query: { limit?: number; cursor?: string }) {
-    const limit = Math.min(200, Math.max(1, query.limit ?? 50));
-    const offset = query.cursor ? Number(Buffer.from(query.cursor, "base64url").toString("utf8")) : 0;
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "分页游标无效", "INVALID_PACKAGE_CURSOR");
-    const [codePage, configPage] = await Promise.all([
-      this.code ? this.code.listOwnRuns(identity, { limit: 200 }) : Promise.resolve({ items: [] as Array<Record<string, unknown>> }),
-      this.config.listRuns(identity, { limit: 200 }),
-    ]);
-    const merged: Array<Record<string, unknown>> = [];
-    for (const item of codePage.items as Array<Record<string, unknown>>) merged.push({ ...item, source: "code" as const });
-    for (const item of configPage.items as Array<Record<string, unknown>>) merged.push({ ...item, source: "config" as const });
-    merged.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || String(right.packageRunId).localeCompare(String(left.packageRunId)));
-    const page = merged.slice(offset, offset + limit);
-    const hasMore = offset + page.length < merged.length;
-    return {
-      items: page,
-      total: merged.length,
-      hasMore,
-      ...(hasMore && page.length ? { nextCursor: Buffer.from(String(offset + page.length)).toString("base64url") } : {}),
-      nextAction: "get_own_package_run" as const,
-    };
+    return this.config.readRunHistory<Record<string, unknown>>(identity, query, {
+      ...(this.code ? { code: record => ({ ...this.code!.viewUserRun(record), source: "code" as const }) } : {}),
+      config: record => ({ ...this.config.runView(identity, record), source: "config" as const }),
+    });
   }
 
   async getRun(identity: Identity, packageRunId: string) {
