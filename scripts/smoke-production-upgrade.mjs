@@ -8,6 +8,7 @@ import os from "node:os";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { ProductionUpdater, portOpen } from "../server/runtime/productionUpdater.ts";
+import { readMcpGeneration } from "../server/runtime/mcpReload.ts";
 import { controlRequest, verifyProcess, root } from "./production-runtime.mjs";
 
 const temporary=await mkdtemp(path.join(os.tmpdir(),"zane-safe-upgrade-smoke-"));
@@ -20,11 +21,16 @@ let logs="",mcpLogs="",base,supervisorPid,transport,updater,applying;
 const client=new Client({name:"safe-upgrade-proof",version:"1.0"});
 const bounded=async(promise,ms=90000)=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("upgrade smoke timeout\n"+logs.slice(-2000)+mcpLogs.slice(-1000))),ms);})]);}finally{clearTimeout(timer);}};
 const eventually=async predicate=>{const until=Date.now()+60000;while(Date.now()<until){if(await predicate())return;await new Promise(resolve=>setTimeout(resolve,50));}throw new Error("upgrade smoke state timeout\n"+logs.slice(-1500)+mcpLogs.slice(-1000));};
+const hasRestartReceipt=(stderr,generation)=>stderr.split("\n").some(line=>{
+  try {const e=JSON.parse(line);return e?.component==="zane-mcp-supervisor" && e.event==="restarted" && e.generation===generation;}
+  catch {return false;} // stderr also contains plain text and may end mid-event.
+});
 const child=spawn(process.execPath,[path.join(fixture,"dist-server/index.js"),"--production"],{cwd:fixture,env,windowsHide:true,stdio:["ignore","pipe","pipe"]});
 const exited=new Promise(resolve=>child.once("exit",resolve));
 try {
   base=await bounded(new Promise((resolve,reject)=>{child.once("error",reject);child.once("exit",code=>reject(new Error("old fixture exited "+code+"\n"+logs)));const observe=chunk=>{logs+=chunk;const match=/server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(logs);if(match)resolve(match[1]);};child.stdout.on("data",observe);child.stderr.on("data",observe);}));
   await eventually(()=>logs.includes('"event":"server.mcp_reload_published"'));
+  const originalGeneration=await readMcpGeneration(marker,base);assert.equal(originalGeneration?.pid,child.pid);
   const port=Number(new URL(base).port),leaseFile=path.join(dataDirectory,"production-runtime.json");
   transport=new StdioClientTransport({command:process.execPath,args:[path.join(root,"dist-server/mcp/index.js")],cwd:root,env:{...env,ZANE_BASE_URL:base},stderr:"pipe"});transport.stderr?.on("data",chunk=>mcpLogs+=chunk);
   await bounded(client.connect(transport));supervisorPid=transport.pid;
@@ -68,7 +74,11 @@ try {
   const completed=await bounded(applying);assert.equal(completed.state,"completed");assert.equal(bootFenceObserved,true);assert.equal(await bounded(exited),0);
   assert.notEqual(completed.oldInstanceId,completed.newInstanceId);assert.equal(completed.oldPid,child.pid);
   const receipt=JSON.parse(await readFile(path.join(dataDirectory,"backups","restart-"+operationId,"receipt.json"),"utf8"));assert.ok(receipt.closedAt);
-  await eventually(async()=>{try{return (await call("get_runtime_release")).releaseId===operationId;}catch{return false;}});
+  const nextGeneration=await readMcpGeneration(marker,base);assert.equal(nextGeneration?.pid,completed.newPid);
+  assert.notEqual(nextGeneration.generation,originalGeneration.generation);
+  // The old adapter can already read the new backend release before the stdio supervisor switches.
+  await eventually(()=>hasRestartReceipt(mcpLogs,nextGeneration.generation));
+  assert.equal((await call("get_runtime_release")).releaseId,operationId);
   assert.equal(transport.pid,supervisorPid,"same stdio MCP supervisor remains connected");
   assert.equal((await call("get_workbench_upgrade",{operationId})).operation.state,"completed");
   assert.equal((await call("get_run",{runId})).status,"completed");assert.equal((await call("get_run_outputs",{runId})).outputs[0].value,true);

@@ -217,11 +217,12 @@ export class PackageService {
   }
 
   /** 已发布包目录（用户面）：只返回授权且已发布的包，不含组件快照。 */
-  async listAvailable(identity: Identity, query: { limit?: number; cursor?: string }) {
+  async listAvailable(identity: Identity, query: { limit?: number; cursor?: string }, shadowed?: (packageId: string) => boolean) {
     const current = this.access.refresh(identity);
     const project = this.requireProject(await this.project());
     const versions = this.latestVersions(project);
-    const allowed = versions.filter(version => current.role === "admin" || (current.packageIds ?? []).includes(version.packageId));
+    const grants = current.role === "admin" ? undefined : new Set(current.packageIds ?? []);
+    const allowed = versions.filter(({ packageId }) => (!grants || grants.has(packageId)) && !shadowed?.(packageId));
     const limit = Math.min(200, Math.max(1, query.limit ?? 50));
     const offset = query.cursor ? Number(Buffer.from(query.cursor, "base64url").toString("utf8")) : 0;
     if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "分页游标无效", "INVALID_PACKAGE_CURSOR");

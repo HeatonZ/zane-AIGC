@@ -1,4 +1,16 @@
 import * as z from "zod/v4";
+import { HttpError } from "../errors.js";
+
+const promptText = z.string().min(1).max(16000).refine(value => Boolean(value.trim()) && !value.includes("\0"));
+export const telaShot = z.strictObject({ prompt: promptText, seconds: z.number().finite().min(1).max(30) });
+export const telaStoryboard = z.array(telaShot).min(1).max(60).refine(shots => shots.reduce((sum, shot) => sum + shot.seconds, 0) <= 300);
+export function normalizeTelaStoryboard(value: unknown) {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (Array.isArray(value) && value.length === 0) return undefined;
+  const parsed = telaStoryboard.safeParse(value);
+  if (!parsed.success) throw new HttpError(400, "Tela shots 输入无效", "TELA_INVALID_INPUT");
+  return parsed.data;
+}
 
 export const telaRole = z.enum(["fl2va", "ref2va", "image"]);
 export type TelaRole = z.infer<typeof telaRole>;
@@ -25,7 +37,7 @@ export const telaConfig = z.strictObject({
   imageVae: modelName.optional(),
   device: z.int().min(0).max(15).default(0),
   vramBudget: telaVramBudget.default("auto"),
-  timeoutMinutes: z.int().min(1).max(120).default(30),
+  timeoutMinutes: z.int().min(1).max(24 * 60).default(120),
   serveEnabled: z.boolean().default(false).describe("是否由工作台托管常驻 tela serve；关闭时每次运行启动独立 CLI。"),
   serveIdleFreeSeconds: z.int().min(0).max(3600).default(180).describe("Tela 空闲后释放显存的秒数；默认 180，0 表示只由其他 GPU 步骤显式触发。"),
 });
