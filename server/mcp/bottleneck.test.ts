@@ -11,6 +11,7 @@ import { WorkspaceService } from "../services/workspaceService.js";
 import { AccessService } from "../services/accessService.js";
 import { BottleneckService } from "../services/bottleneckService.js";
 import { createBottleneckRouter } from "../api/bottleneckRoutes.js";
+import { handleBottleneckReport } from "../api/bottleneckReportHandler.js";
 import { aiOperations } from "../ai/operations.js";
 import { HttpError } from "../errors.js";
 import { bottleneckReportSchema } from "../domain/bottleneckContracts.js";
@@ -33,7 +34,7 @@ test("真实stdio MCP闭环：get_bottleneck_report可见且只读取有界管�
   const app = express();
   app.use(express.json());
   app.use(access.middleware(async () => h.settings.projectDirectory));
-  app.use(createBottleneckRouter(service));
+  app.use(createBottleneckRouter(service, () => handleBottleneckReport));
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(error instanceof HttpError ? error.status : 500).json({ error: (error as Error).message, code: error instanceof HttpError ? error.code : "INTERNAL_ERROR" });
   });

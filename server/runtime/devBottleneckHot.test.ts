@@ -36,7 +36,7 @@ test("real saves: pin old requests; bad/obsolete/deleted snapshots cannot replac
   const missing = watchBottleneckHandler(pathToFileURL(join(dir, "missing", "leaf.ts")), message => warnings.push(message));
   assert.equal(await missing.current()(query, async () => fake), fake);
   missing.close(); assert.ok(warnings.some(w => w.includes("file watch failed")));
-  await save(source("v1"));
+  await save(source("cold-unsupported").replace("abiVersion = 1", "abiVersion = 2"));
   const slot = watchBottleneckHandler(pathToFileURL(file), message => warnings.push(message));
   const gate = deferred<void>();
   const hook = Symbol.for(randomUUID());
@@ -45,6 +45,10 @@ test("real saves: pin old requests; bad/obsolete/deleted snapshots cannot replac
   hooks[hook] = () => { entered.resolve(); return gate.promise; };
   const current = async () => (await slot.current()(query, async () => fake)).generatedAt;
   try {
+    assert.equal(await current(), "base");
+    await until(() => warnings.some(w => w.includes("rejected bottleneck handler")));
+    assert.equal(await current(), "base");
+    await save(source("v1"));
     await until(async () => await current() === "v1");
     const old = deferred<BottleneckReport>();
     const inFlight = slot.current()(query, () => old.promise);

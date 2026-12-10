@@ -16,6 +16,11 @@ const at = name => path.join(temp, name);
 const win = process.platform === "win32";
 const openPipe = process.argv.includes("--open-stdin");
 let child, log = "";
+let ports = [];
+const portsFree = async () => (await Promise.all(ports.map(port => new Promise(resolve => {
+  const probe = createServer().once("error", () => resolve(false));
+  probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
+})))).every(Boolean);
 async function stop() {
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   const proc = child;
@@ -60,7 +65,9 @@ try {
   await cp(path.join(root, "node_modules"), at("node_modules"), { recursive: true,
     filter: file => ![".cache", ".vite", ".vite-temp"].includes(path.basename(file)) });
   await mkdir(at("project"));
-  const mark = (name, extra) => `import { appendFileSync as mark } from "node:fs";
+  const mark = (name, extra) => `import { appendFileSync as mark, existsSync as stopping } from "node:fs";
+const stopGuard = setInterval(() => { if (stopping(${JSON.stringify(at("stop-fixture"))})) process.exit(90); }, 100); stopGuard.unref();
+setTimeout(() => process.exit(91), 120000).unref();
 mark(${JSON.stringify(at(name))}, JSON.stringify({pid:process.pid,exe:process.execPath,bun:process.versions.bun??null,${extra}})+"\\n");\n`;
   await edit("server/index.ts", "const operationId =", mark("node-marks", 'sqlite:typeof (await import("node:sqlite")).DatabaseSync') + "const operationId =");
   await edit("vite.config.ts", "const projectTemp =", mark("bun-marks", "") + "const projectTemp =");
@@ -79,8 +86,9 @@ mark(${JSON.stringify(at(name))}, JSON.stringify({pid:process.pid,exe:process.ex
   const version = n => original.replace("export function handle", "export async function handle")
     .replace("return read(query);", 'return { ...await read(query), generatedAt: "2000-01-01T00:00:0' + n + '.000Z" };');
   const save = async code => { await writeFile(leaf + ".new", code); await rename(leaf + ".new", leaf); };
-  await save(version(1));
+  await save(openPipe ? version(8).replace("abiVersion = 1", "abiVersion = 2") : "export const =");
   const api = await freePort(); let web = await freePort(); while (web === api) web = await freePort();
+  ports = [api, web];
   const apiBase = "http://127.0.0.1:" + api, webBase = "http://127.0.0.1:" + web;
   const token = randomBytes(32).toString("hex");
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|pathext|systemroot|windir|comspec|home|userprofile|appdata|localappdata|temp|tmp|lang)$/i.test(key)));
@@ -98,6 +106,12 @@ mark(${JSON.stringify(at(name))}, JSON.stringify({pid:process.pid,exe:process.ex
   const report = (params = "", auth = true) => fetch(apiBase + "/api/v1/maintenance/bottleneck-report" + params,
     { headers: auth ? { Authorization: "Bearer " + token } : {}, signal: AbortSignal.timeout(35000) });
   const isVersion = async n => { const r = await report(); return r.ok && (await r.json()).generatedAt === "2000-01-01T00:00:0" + n + ".000Z"; };
+  await waitFor("cold rejected leaf serves original authorized report, never unvalidated code", async () => {
+    if (!log.includes("rejected bottleneck handler")) return false;
+    const r = await report(); if (!r.ok) return false;
+    const body = await r.json(); return body.window && !body.generatedAt.startsWith("2000-01-01T00:00:");
+  });
+  await save(version(1));
   await waitFor("report v1", () => isVersion(1));
   const [node] = await readMarks("node-marks"), [bun] = await waitFor("Vite started", () => readMarks("bun-marks"));
   assert.match(path.basename(node.exe), /^node(?:\.exe)?$/i); assert.equal(node.bun, null); assert.equal(node.sqlite, "function");
@@ -146,13 +160,28 @@ mark(${JSON.stringify(at(name))}, JSON.stringify({pid:process.pid,exe:process.ex
     const exit = await Promise.race([new Promise(resolve => child.once("exit", code => resolve({ code }))), delay(25000, null, { ref: false })]);
     assert.ok(exit && exit.code !== 0 && log.includes("fixture: Vite failed after API listened"), "expected child failure must stop its sibling");
     child = undefined;
-    await waitFor("failed launch releases both ports", async () => (await Promise.all([api, web].map(port => new Promise(resolve => {
-      const server = createServer().once("error", () => resolve(false));
-      server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
-    })))).every(Boolean));
+    await waitFor("failed launch releases both ports", portsFree);
+    // Exercise the TTY decision without claiming a real terminal: observe the locked supervisor's actual spawn stdio.
+    const records = at("stdio.jsonl"), hook = at("probe-stdio.cjs");
+    await writeFile(hook, `const cp=require("node:child_process"), fs=require("node:fs"), real=cp.spawn;
+      Object.defineProperty(process.stdin,"isTTY",{value:true});
+      const record=(s)=>fs.appendFileSync(${JSON.stringify(records)},s+"\\n");
+      cp.spawn=(bin,args,options)=>{
+        const cmd=args.join(" "), name=cmd.includes("tsx watch")?"api":cmd.includes("vite/bin/vite.js")?"web":"";
+        if(!name)return real(bin,args,options); record(name+":"+options.stdio[0]);
+        const p=real(process.execPath,["-e","setTimeout(()=>{},150)"],{...options,windowsVerbatimArguments:false});
+        if(p.stdin){const end=p.stdin.end.bind(p.stdin);p.stdin.end=(...a)=>{record(name+":end");return end(...a);};}
+        return p;
+      };`);
+    const modeled = spawnSync(process.execPath, ["--require", hook, "scripts/dev-bun.mjs"], { cwd: temp, env, timeout: 8000, windowsHide: true });
+    assert.ifError(modeled.error);
+    assert.deepEqual([...new Set((await readFile(records, "utf8")).trim().split("\n"))].sort(), ["api:end", "api:pipe", "web:inherit"]);
   }
   console.log(`dev:bun OK: Bun ${bun.bun} Vite; Node+SQLite PID ${node.pid} stayed through v1/v2/rejections/v3 on ${api}, ordinary edit restarted as ${now.pid}.`);
 } finally {
+  await writeFile(at("stop-fixture"), "1");
   await stop();
+  child = undefined;
+  await waitFor("fixture-owned children released their loopback ports", portsFree);
   await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }

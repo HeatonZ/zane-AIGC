@@ -3,7 +3,7 @@ import * as z from "zod/v4";
 import { bottleneckReportQuery, INVALID_BOTTLENECK_QUERY } from "../domain/bottleneckContracts.js";
 import { HttpError } from "../errors.js";
 import type { BottleneckService } from "../services/bottleneckService.js";
-import { handleBottleneckReport, type ReadBottleneckReport } from "./bottleneckReportHandler.js";
+import type { handleBottleneckReport, ReadBottleneckReport } from "./bottleneckReportHandler.js";
 
 function parsed<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
   const result = schema.safeParse(value);
@@ -13,7 +13,7 @@ function parsed<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
 
 /** Mounted under /api/v1/maintenance/*, which is admin-only in the shared identity middleware.
  * The explicit authorizeAdmin call fails closed if that middleware is missing. */
-export function createBottleneckRouter(service: BottleneckService, current = () => handleBottleneckReport) {
+export function createBottleneckRouter(service: BottleneckService, current: () => typeof handleBottleneckReport) {
   const router = Router();
   const read: ReadBottleneckReport = query => service.report(query);
   router.get("/api/v1/maintenance/bottleneck-report", async (req, res) => {

@@ -9,6 +9,7 @@ import { WorkspaceService } from "../services/workspaceService.js";
 import { AccessService } from "../services/accessService.js";
 import { BottleneckService } from "../services/bottleneckService.js";
 import { createBottleneckRouter } from "../api/bottleneckRoutes.js";
+import { handleBottleneckReport } from "../api/bottleneckReportHandler.js";
 import { HttpError } from "../errors.js";
 import { bottleneckReportSchema } from "../domain/bottleneckContracts.js";
 import { seedTimingBenchmark, assertTimingBenchmark } from "../testing/bottleneckStepFixtures.js";
@@ -35,7 +36,7 @@ test("真实HTTP router：管理员只读报告，401/403/400与fail-closed，�
   const app = express();
   app.use(express.json());
   app.use(access.middleware(async () => h.settings.projectDirectory));
-  app.use(createBottleneckRouter(service));
+  app.use(createBottleneckRouter(service, () => handleBottleneckReport));
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>(resolve => server.once("listening", resolve));
@@ -76,7 +77,7 @@ test("真实HTTP router：管理员只读报告，401/403/400与fail-closed，�
   // Defense in depth: mounting the router without the shared identity middleware must fail closed.
   const bare = express();
   bare.use(express.json());
-  bare.use(createBottleneckRouter(service));
+  bare.use(createBottleneckRouter(service, () => handleBottleneckReport));
   bare.use(errorHandler);
   const bareServer = bare.listen(0, "127.0.0.1");
   await new Promise<void>(resolve => bareServer.once("listening", resolve));

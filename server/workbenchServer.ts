@@ -283,7 +283,8 @@ app.use(createMetricsRouter(runService, metadataStore, runMetricsTracker));
 app.use(createSystemLogRouter(new SystemLogService(systemLogBuffer, localDirectory)));
 const devReport = runtimeEnvironment === "development" && !handoff && process.argv.includes("--dev-hot-bottleneck") && import.meta.url.endsWith(".ts")
   ? (await import("./runtime/devBottleneckHot.js")).watchBottleneckHandler() : undefined;
-app.use(createBottleneckRouter(new BottleneckService({ store: metadataStore, loadProject: async () => (await readSettings()).projectDirectory, metrics: () => runService.metrics(), logSnapshot: () => systemLogBuffer.snapshot() }), devReport?.current));
+const currentReport = devReport?.current ?? await import("./api/bottleneckReportHandler.js").then(module => () => module.handleBottleneckReport);
+app.use(createBottleneckRouter(new BottleneckService({ store: metadataStore, loadProject: async () => (await readSettings()).projectDirectory, metrics: () => runService.metrics(), logSnapshot: () => systemLogBuffer.snapshot() }), currentReport));
 // 任务质检路由：同一个 RunQualityService 实例（上面已创建），不另起一套。
 app.use(createQualityRouter(runQualityService));
 app.use(createAccessRouter(accessService, portalService, creditService, packageCatalogue, runSubscriptions, packageReviewWorkbench));

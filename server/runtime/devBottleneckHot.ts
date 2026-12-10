@@ -3,16 +3,19 @@ import { createReadStream, watch, type FSWatcher } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { abiVersion, handleBottleneckReport } from "../api/bottleneckReportHandler.js";
+import type { handleBottleneckReport } from "../api/bottleneckReportHandler.js";
 
 const leaf = new URL("../api/bottleneckReportHandler.ts", import.meta.url);
 const MAX_GENERATIONS = 64;
 const MAX_BYTES = 64 * 1024;
+const HOST_ABI = 1;
 
 /** Trusted development source only. Never accept a module path or source from a request. */
 export function watchBottleneckHandler(file = leaf, warn = (message: string) => console.warn(message)) {
   const path = fileURLToPath(file);
-  let current = handleBottleneckReport, acceptedHash = "";
+  // Before the first accepted snapshot, including a bad cold-start edit, serve the real unmodified report.
+  let current: typeof handleBottleneckReport = (query, read) => read(query);
+  let acceptedHash = "";
   let epoch = 0, closed = false, budgetWarning = false;
   const seen = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -39,7 +42,7 @@ export function watchBottleneckHandler(file = leaf, warn = (message: string) => 
       const js = stripTypeScriptTypes(bytes.toString("utf8"));
       const candidate = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
       if (closed || version !== epoch) return;
-      if (candidate.abiVersion !== abiVersion || typeof candidate.handleBottleneckReport !== "function") throw new Error("invalid handler ABI");
+      if (candidate.abiVersion !== HOST_ABI || typeof candidate.handleBottleneckReport !== "function") throw new Error("invalid handler ABI");
       current = candidate.handleBottleneckReport;
       acceptedHash = key;
     } catch (error) {
