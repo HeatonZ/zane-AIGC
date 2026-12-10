@@ -1,8 +1,8 @@
 # 源码架构、迁移边界与验收设计
 
-本文档对照基准提交 `2ab88ea`（`origin/main`）编写，记录当前现役架构与“源码直启”分阶段重构架构之间的职责边界、数据所有权、未接线模块与可复核验收条件。
+本文档对照基准提交 `ab9cf58`（`origin/main`）编写，记录当前现役架构与“源码直启”分阶段重构试点之间的职责边界、数据所有权、未接线模块与可复核验收条件。
 
-> **现状声明：** 当前现役工作台与生产默认入口仍由 **Node + SQLite** 独占全部业务状态、任务队列与积分账本。本文描述的 Python / Bun / PostgreSQL 路径仅处于**隔离试点阶段**；不存在 SQLite 与 PostgreSQL 双写，本文不代表线上已切换或已具备完整业务能力。
+> **现状声明：** 当前现役工作台与生产默认入口仍由 **Node + SQLite** 独占全部业务状态、任务队列与积分账本。本文描述的 Python / Bun / PostgreSQL 路径仅处于**隔离试点阶段**；不存在 SQLite 与 PostgreSQL 双写，本文不代表线上已切换或已具备完整业务能力。关于后续将全量后端统一重构为 `FastAPI + Uvicorn + Pydantic v2 + psycopg v3 + 规范化 PostgreSQL` 的目标设计，见 [backend-redesign.md](./backend-redesign.md)。
 
 ---
 
@@ -26,15 +26,13 @@ flowchart LR
 
   subgraph Pilot["源码直启隔离试点路径：Python + Bun + PostgreSQL（未接线上）"]
     direction TB
-    P_Shell["Shell 启动方式：python -B scripts/start-source.py --private-source-pilot"] --> P_Py["Python 入口与回环网关（qwen_reader）"]
+    P_Shell["Shell 启动方式：scripts/start-source.py（--private-source-pilot / --private-source-admin）"] --> P_Py["Python 入口与回环网关（qwen_reader + 私有管理切片）"]
     P_Py -->|"仅暴露白名单静态资源 / 内存转译 JS+CSS"| P_Bun["Bun 前端进程 frontend/source.mjs（无 Cookie / Auth / DB 环境）"]
-    P_Py -->|"仅 GET/HEAD /api/v1/settings/qwen-tts（只读事务）"| P_Pg["一次性隔离 PostgreSQL（zane_pilot.production_documents）"]
+    P_Py -->|"仅 Qwen 设置切片（pilot 只读 / admin 认证+读写）"| P_Pg["一次性隔离 PostgreSQL（zane_pilot.production_documents / python_auth）"]
   end
 
-  subgraph Unwired["已合入 origin/main 但未接入 start-source.py / 默认入口的隔离模块"]
+  subgraph Unwired["已合入 origin/main 但未接入默认入口或启动器的隔离模块"]
     direction LR
-    U_Auth["python_auth（私有 PG 会话与 require_admin_in_tx）"]
-    U_Patch["qwen_reader/private_patch.py & write_repository.py"]
     U_Queue["run_queue_pilot（PG 队列领取与过期租约恢复）"]
   end
 ```
@@ -43,10 +41,10 @@ flowchart LR
 
 | 组件 / 入口 | 当前状态 | 现役职责（Node + SQLite） | 目标 / 试点边界（Python + Bun + PG） | 明确不承担 |
 | --- | --- | --- | --- | --- |
-| **Shell 启动命令** | 仅试点 | 开发：`npm run dev`；生产：`npm run start`（依赖 `npm run build`）或 `watch:prod` / `update:prod` | 作为进程启动方式：`python -B scripts/start-source.py --private-source-pilot`，直接从干净源码树拉起监听（不写入 `.pyc` 与构建产物） | 不是额外服务、代理层或依赖安装器 |
+| **Shell 启动命令** | 仅试点 | 开发：`npm run dev`；生产：`npm run start`（依赖 `npm run build`）或 `watch:prod` / `update:prod` | 作为进程启动方式：`python -B scripts/start-source.py --private-source-pilot`（只读）或 `--private-source-admin`（私有 `/admin`），直接从干净源码树拉起监听（不写入 `.pyc` 与构建产物） | 不是额外服务、代理层或依赖安装器 |
 | **Node (`server/workbenchServer.ts`)** | **现役主后端** | 承载全部 HTTP API、公共用户入口、Streamable HTTP MCP、认证、调度、SQLite 读写、升级守护（`scripts/update-production.mjs` / `watch-production.mjs`） | 仅在切换完成前作为对照基准与唯一现役服务；不参与源码直启试点链路 | 不在源码试点中充当隐藏业务代理或认证背书 |
-| **Python (`qwen_reader` 等)** | **局部试点** | 仅作为有界 stdio 子进程被 Node 调用（`server/execution/pythonJsonProcess.ts` 监督 `scripts/qwen3_tts_runner.py` 与 `scripts/video_postproc_runner.py`） | 目标主后端：HTTP/API、身份权限、队列调度、取消恢复与 PG 持久化；当前 `start-source.py` 仅接线 `GET/HEAD /api/v1/settings/qwen-tts`，其余 API 返回 404 | 不启动第二套线上队列；媒体/模型 runner 不直写业务库 |
-| **Bun (`frontend/source.mjs`)** | **试点已通纯静态壳** | 未使用（现役由 Vite 构建 `dist/` 或 `npm run dev:web` 热更） | 目标只负责前端：从 `src/main.tsx` 与锁定的 `package-lock.json` 在内存编译打包并仅提供 `/`、`/app`、`/frontend/ready`、固定 SVG 与 `/assets/*`；生产模式禁用 source map、HMR 与磁盘回退 | **绝不**承载业务 API、鉴权、调度或 DB 连接；不接收 `PG*`、代理或 `ZANE_*` 后端凭据 |
+| **Python (`qwen_reader` / `python_auth`)** | **局部试点** | 仅作为有界 stdio 子进程被 Node 调用（`server/execution/pythonJsonProcess.ts` 监督 `scripts/qwen3_tts_runner.py` 与 `scripts/video_postproc_runner.py`） | 目标主后端：HTTP/API、身份权限、队列调度、取消恢复与 PG 持久化；当前 `start-source.py` 仅接线 Qwen 设置只读切片及私有 `/admin`（认证 4 路由 + Qwen 读写），其余 API 返回 404 | 不启动第二套线上队列；媒体/模型 runner 不直写业务库 |
+| **Bun (`frontend/source.mjs`)** | **试点已通静态/管理壳** | 未使用（现役由 Vite 构建 `dist/` 或 `npm run dev:web` 热更） | 目标只负责前端：从 `src/main.tsx`（或 `--private-source-admin` 下 `src/private-source-admin.tsx`）与锁定的 `package-lock.json` 在内存编译打包并仅提供登记页（`/`、`/app` 或 `/admin`）、`/frontend/ready`、固定 SVG 与 `/assets/*`；生产模式禁用 source map、HMR 与磁盘回退 | **绝不**承载业务 API、鉴权、调度或 DB 连接；不接收 `PG*`、代理或 `ZANE_*` 后端凭据 |
 | **SQLite (`server/storage/sqliteStore.ts`)** | **现役唯一业务库** | 独占 `workspace`、`runs`、`run_steps`、`run_events`、`production_documents`、`credit_*`、`redeem_*`、`run_subscriptions` 等全部业务状态 | 仅保留至阶段 4 切换前；切换时暂停并排空写入后移交 | **严禁与 PostgreSQL 双写** |
 | **PostgreSQL** | **隔离试验库** | 未使用 | 目标唯一业务库：当前仅用于一次性隔离测试库（`zane_source_smoke_*`、`zane_auth_test_*`、`run_queue_pilot` 等）；在同一事务内提交终态、回执与账本变化 | 现阶段不接入现役业务数据，不开放公开连接串 |
 | **MCP (`server/mcp/`)** | **仅在 Node 现役** | stdio（`server/mcp/index.ts`）与 HTTP（`server/mcp/http.ts`）均经 `WorkbenchHttpClient` 调 Node HTTP API（由 `scripts/architecture-boundaries.mjs` 静态守卫） | 阶段 2 要求与 Python HTTP 共用同一业务服务并重放 `get_qwen_tts_settings` 对照；目前 Python 侧尚未接线 MCP | 不绕过 HTTP 边界直连数据库或服务内部类 |
@@ -62,8 +60,8 @@ flowchart LR
 | **场景与包（草稿 / 配置包 / 代码包）** | Node | SQLite `production_documents`、`server/services/sceneDraftService.ts` / `packageService.ts` / `codeScenePackageService.ts` | Python → PG | Python 试点未迁移任何场景、草稿或包接口；旧流程与包历史展示完全留在 Node。 |
 | **资产（Assets）** | Node | SQLite `production_documents`（`collection='assets'`）、`server/services/assetService.ts` | Python → PG | Python 试点不访问资产文档或媒体索引。 |
 | **运行与队列（Runs & Queue）** | Node | SQLite `runs`、`run_steps`、`run_events`、`run_transition_journal`、`run_subscriptions`、`run_wake_outbox`；`server/services/runService.ts` | Python → PG | `origin/main` 已合入隔离原型 `run_queue_pilot/`（`run_queue_pilot.jobs` 表、按项目 advisory lock 串行领取、租约到期仅转 `stale` 不自动重跑），但**未接入** `start-source.py` 或任何运行执行器；现役队列仍在 Node。 |
-| **身份与鉴权（Auth & RBAC）** | Node | SQLite `production_documents`（`collection='credentials'` 等）、`server/services/accessService.ts` | Python → PG | `origin/main` 已合入隔离模块 `python_auth/`（`create_private_auth_app` + `require_admin_in_tx`），但**未接入** `start-source.py`；`start-source.py --private-source-pilot` 目前仅通过环境变量 `ZANE_QWEN_PILOT_AUTHORIZER` 调用宿主授权函数，且与旧站使用不同 cookie 名，不认旧会话。 |
-| **系统设置（含 Qwen TTS）** | Node | SQLite `production_documents`、`server/api/qwenTtsRoutes.ts`、`server/services/qwenTtsService.ts` | Python → PG | `start-source.py` 仅开放 `GET/HEAD /api/v1/settings/qwen-tts` 只读切片（`qwen_reader/`）；支持乐观锁与事务内鉴权的 `qwen_reader/write_repository.py` 与 `qwen_reader/private_patch.py` 已在仓库但**未接入**启动器；现役写入仍由 Node 独占。 |
+| **身份与鉴权（Auth & RBAC）** | Node | SQLite `production_documents`（`collection='credentials'` 等）、`server/services/accessService.ts` | Python → PG | `python_auth/` 已通过 `start-source.py --private-source-admin` 接入私有 `/admin` 切片；默认 `--private-source-pilot` 仍仅通过环境变量 `ZANE_QWEN_PILOT_AUTHORIZER` 调用宿主授权函数。两者均与旧站使用不同 cookie 名，不认旧会话。 |
+| **系统设置（含 Qwen TTS）** | Node | SQLite `production_documents`、`server/api/qwenTtsRoutes.ts`、`server/services/qwenTtsService.ts` | Python → PG | `start-source.py --private-source-pilot` 仅开放 `GET/HEAD /api/v1/settings/qwen-tts` 只读切片（`qwen_reader/`）；`--private-source-admin` 已接通 `qwen_reader/private_patch.py` 与 `write_repository.py` 的私有 GET/HEAD/PATCH；现役默认写入仍由 Node 独占。 |
 | **积分与回执账本（Credits & Receipts）** | Node | SQLite `credit_accounts`、`credit_entries`、`redeem_batches`、`redeem_codes`、`server/services/creditService.ts` | Python → PG | 尚无已合入 `origin/main` 的 Python 账本/付费回执实现；禁止任何试点代码写入现役账本。 |
 | **供应商与模型执行（Providers）** | Node | Tela（`telaService.ts` / `telaServe.ts` / `telaGpuQueue.ts` / `telaStep.ts`）、ComfyUI（`comfyStep.ts`）、Direct LLM（`directLlmService.ts`）、Qwen3-TTS（`qwenTtsProcess.ts`）、视频后处理（`videoPostprocProcess.ts`） | Python 调度 + 有界 stdio 子进程 / HTTP | `qwenTtsProcess.ts` 与 `videoPostprocProcess.ts` 已在 Node 侧共用 `server/execution/pythonJsonProcess.ts`；试点路径严禁调用 `/check`、启动本地模型或访问真实供应商。 |
 | **媒体文件与运行产物（Media & Artifacts）** | Node + 本地文件系统 | `.zane/runs/<runId>/`（`server/artifacts/runArtifacts.ts`）、`mediaRoutes.ts` / `localExportRoutes.ts` / `runMediaExportRoutes.ts` | Python 管元数据 + 独立运行数据目录 | 源码直启要求**代码根目录保持只读干净**，运行数据、日志与临时文件必须放到源码树之外的独立目录；媒体 runner 仅通过受控输出与路径契约回传，不直写业务数据库。 |
@@ -72,19 +70,18 @@ flowchart LR
 
 ## 三、未接线项目、热更新边界与可选 Rust
 
-### 1. 已入库但未接线到 `start-source.py` / 默认入口的模块
+### 1. 已入库模块化试点与待落地项
 
-对照 `origin/main`（`2ab88ea`），以下模块已完成代码与隔离测试，但尚未挂载到默认服务或 `scripts/start-source.py`：
+对照 `origin/main`（`ab9cf58`），隔离试点模块的接线情况如下：
 
-- `python_auth/`（PR #45）：私有 PostgreSQL 登录、退出、账号查询与事务内管理员锁校验（`require_admin_in_tx`）。
-- `qwen_reader/write_repository.py` 与 `qwen_reader/private_patch.py`（PR #42 / #47）：带 `revision` CAS 校验与事务绑定权限的私有 Qwen 设置读写路由（`create_private_read`、`create_private_patch`）。
-- `run_queue_pilot/`（PR #44）：单一有界整数无副作用任务的 PG 队列入队、租约领取、完成与过期置 `stale`。
+- `python_auth/`（PR #45）与 `qwen_reader/private_patch.py`、`write_repository.py`（PR #42 / #47）：已通过 PR #46 接入 `scripts/start-source.py --private-source-admin` 与 `src/private-source-admin.tsx`（仅私有回环 `/admin` 切片，未接入默认生产服务）。
+- `run_queue_pilot/`（PR #44）：单一有界整数无副作用任务的 PG 队列入队、租约领取、完成与过期置 `stale`（**尚未接入** `start-source.py` 或任何执行器）。
 
-**尚未在 `origin/main` 落地的重构能力：**
-- 私有源码模式 `/admin` 前端登录态串联与完整管理界面（`start-source.py` 当前只提供只读登录壳，`/api/auth/status` 未挂载）；
-- 付费运行回执与账本单事务幂等原型；
+**尚未落地的重构能力（详见 [backend-redesign.md](./backend-redesign.md) 总体架构与 M0–M6 路线）：**
+- 统一 `backend/` ASGI 底座（FastAPI + `psycopg_pool` + Pydantic 单源契约）与规范化 PostgreSQL 数据模型；
+- 付费运行回执与账本单事务幂等模型；
 - MCP 工具（如 `get_qwen_tts_settings`）在 Python 服务上的同源重放对照；
-- 工作区、场景、资产、运行状态机及 Tela / ComfyUI / Direct LLM 的 Python 主后端实现。
+- 工作区拆分、场景、资产、运行状态机、受限 Bun JS Worker 及 Tela / ComfyUI / Direct LLM 的 Python 主后端实现。
 
 ### 2. Bun 生产前端与静态安全边界
 
@@ -113,10 +110,10 @@ flowchart LR
 
 ### 分阶段迁移状态与门禁
 
-| 阶段 | 目标内容 | 当前进度（基线 `2ab88ea`） | 进入下一阶段的门禁条件 |
+| 阶段 | 目标内容 | 当前进度（基线 `ab9cf58`） | 进入下一阶段的门禁条件 |
 | --- | --- | --- | --- |
 | **阶段 1：最小只读纵切与源码直启壳** | `GET /api/v1/settings/qwen-tts` Python/PG 只读纵切 + Bun 内存前端启动器 | **已落地核心试点**（`qwen_reader`、`frontend/source.mjs`、`scripts/start-source.py`） | 19 个 Node 读取金样在回环双端（Node/SQLite vs Python/PG）全部一致；权限检查先于参数校验；源码树启动前后零新建/修改文件。 |
-| **阶段 2：同源 MCP 与私有管理读写闭环** | 抽取 `get_qwen_tts_settings` 等 MCP 用例双端重放；接通私有 PG 身份与带锁读写闭环 | **局部模块已入库，尚未在入口串联**（`python_auth`、`private_patch.py` 已合并；源码 `/admin` 接入与 MCP Python 对照待完成） | 真实一次性 PG + 真实浏览器确认登录、revision 冲突（409）、撤权/写锁先后顺序；MCP 协议、权限与 JSON 返回与 Node 一致。 |
+| **阶段 2：同源 MCP 与私有管理读写闭环** | 抽取 `get_qwen_tts_settings` 等 MCP 用例双端重放；接通私有 PG 身份与带锁读写闭环 | **源码 `/admin` 切片已合入（PR #46），MCP Python 对照待完成** | 真实一次性 PG + 真实浏览器确认登录、revision 冲突（409）、撤权/写锁先后顺序；MCP 协议、权限与 JSON 返回与 Node 一致。 |
 | **阶段 3：完整隔离写闭环与热更新** | Python API + 确定性 worker + PG 队列领取 + 同事务回执/账本 + 后端热更新 + Bun 完整前端加载门禁 | **仅完成队列领取试点**（`run_queue_pilot`）；回执/账本、worker 串联与热更新未完成 | 并发同键同输入单回执、同键异输入拒绝、断连只查证不重跑、取消/挂起/恢复/租约过期、热更新保活实测通过；浏览器无构建产物加载全站 JS/CSS/资源通过。 |
 | **阶段 4：切换申请与生产切换** | 全量业务（工作区、场景、资产、Tela/ComfyUI、计费、历史回执）迁移并恢复演练后切流 | **未开始** | 合成备份恢复对账通过；先暂停并排空旧 Node 写入者，再移交唯一写权限给 Python + PG；旧版本兼容边界核验通过。 |
 
@@ -131,12 +128,16 @@ flowchart LR
 
 ## 五、本地合成验证证据 vs 现役线上事实（严格区分）
 
-以下记录基于 `origin/main`（`2ab88ea`）及其对应试点文档/代码声明，**本地合成证据不代表线上已切换或已具备全量功能**：
+以下记录基于 `origin/main`（`ab9cf58`）及其对应试点文档/代码声明，**本地合成证据不代表线上已切换或已具备全量功能**：
 
 | 维度 | 本地合成验证证据（受控临时环境 / 夹具） | 现役线上 / 默认入口事实 |
 | --- | --- | --- |
 | **常规仓库检查** | `npm run ci:local`（依次执行 `npm run lint`、`npm test`、`npm run test:python`）用于本地回归门禁；`npm run check` 用于含构建的完整回归。 | 生产部署仍通过 `npm run build` 生成 `dist/` 与 `dist-server/`，由 `scripts/update-production.mjs` / `watch-production.mjs` 守护运行。 |
-| **Node 子进程监督重构** | `server/execution/pythonJsonProcess.ts` 已在 Node 侧统一 Qwen TTS 与视频后处理子进程监督，相关边界测试（`server/execution/qwenTtsProcess.test.ts` 与 `server/execution/videoPostprocProcess.test.ts`）已合入 `2ab88ea`（PR #38）。 | 现役工作台调用本地 Python runner 仍走这套 Node 监督器。 |
-| **Qwen 只读与源码启动** | `test_qwen_settings_read.py`、`test_source_launcher.py` 为默认免数据库单测；手工 `smoke-source-read.py --disposable-pg` 仅面向临时 `zane_source_smoke_*` 库与合成设置验证只读切片。 | 默认生产端口与日常工作台入口**不启动** `start-source.py` 或 `qwen_reader`。 |
-| **私有 PG 身份与带锁 PATCH** | `python_auth`（25+1 项 PG19 合同）与 `qwen_reader/private_patch.py`（隔离 PG19 锁序与浏览器合成对照）已分别在一次性回环 PG19 上完成合成验证（见 `python_auth/README.md` 与 `docs/plans/python-qwen-settings-private-patch.md`）。 | 现役账号、会话与 Qwen 设置写入**仍完全由 Node + SQLite 独占**，尚未将 `python_auth` 或 `private_patch` 接入默认服务。 |
+| **Node 子进程监督重构** | `server/execution/pythonJsonProcess.ts` 已在 Node 侧统一 Qwen TTS 与视频后处理子进程监督，相关边界测试（`server/execution/qwenTtsProcess.test.ts` 与 `server/execution/videoPostprocProcess.test.ts`）已合入 `ab9cf58`（PR #38）。 | 现役工作台调用本地 Python runner 仍走这套 Node 监督器。 |
+| **Qwen 只读与源码启动** | `test_qwen_settings_read.py`、`test_source_launcher.py`、`PrivateSourceAdmin.test.ts` 为默认免数据库单测；手工 `smoke-source-read.py --disposable-pg` 仅面向临时 `zane_source_smoke_*` 库与合成设置验证只读切片。 | 默认生产端口与日常工作台入口**不启动** `start-source.py` 或 `qwen_reader`。 |
+| **私有 PG 身份与带锁 PATCH** | `python_auth`（25+1 项 PG19 合同）与 `qwen_reader/private_patch.py`（隔离 PG19 锁序与浏览器合成对照）已分别在一次性回环 PG19 上完成合成验证（见 `python_auth/README.md` 与 `docs/plans/python-qwen-settings-private-patch.md`）；`--private-source-admin` 合入时通过 `ci:local`、`typecheck` 与 Bun 内存编译（未连真库与真浏览器）。 | 现役账号、会话与 Qwen 设置写入**仍完全由 Node + SQLite 独占**，尚未将 `python_auth` 或 `private_patch` 接入默认服务。 |
 | **队列领取试点** | `run_queue_pilot` 已通过 `test_run_queue_claim.py` 及一次性 PG19 租约/恢复试验。 | 现役所有 AIGC 运行队列与状态机仍在 `server/services/runService.ts` + SQLite。 |
+
+---
+
+> **演进蓝图：** 关于整合上述试点、重构全量工作台后端为 `FastAPI + Uvicorn + Pydantic v2 + psycopg v3 + 规范化 PostgreSQL` 并淘汰试点样板外壳的完整架构设计，请参阅 [docs/backend-redesign.md](./backend-redesign.md)。
