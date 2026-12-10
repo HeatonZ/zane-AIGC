@@ -105,6 +105,7 @@ def _error_response(
     return JSONResponse(
         status_code=status_code,
         content=error_payload(code, message, request_id, details=details, redact=redact),
+        media_type="application/json; charset=utf-8",
         headers=headers,
     )
 

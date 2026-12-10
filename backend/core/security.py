@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+import hashlib
+import hmac
 from ipaddress import ip_address
 from pathlib import Path
+import re
+import secrets
 import socket
 import threading
 import time
@@ -34,6 +39,54 @@ class RequestContext:
     actor_header: str | None = None
     principal: Principal | None = None
     client_ip: str | None = None
+    method: str = "GET"
+    auth_source: Literal["none", "bearer", "cookie"] = "none"
+    path_params: Mapping[str, str] = field(default_factory=dict)
+    query_params: tuple[tuple[str, str], ...] = ()
+    origin: str | None = None
+    host: str | None = None
+    sec_fetch_site: str | None = None
+    if_none_match: str | None = None
+    cache_control: str | None = None
+    raw_token: str | None = None
+
+
+_SCRYPT_VERIFIER_RE = re.compile(r"^scrypt-v1:([0-9a-f]{32}):([0-9a-f]{64})$")
+_SCRYPT_N = 16384
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+
+
+def hash_password_scrypt(password: str) -> str:
+    """Hash a password with fixed-parameter scrypt matching the 0001_foundation.sql CHECK constraint."""
+    if not isinstance(password, str) or not password or "\0" in password:
+        raise ValueError("password must be a non-empty string without NUL")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    return f"scrypt-v1:{salt.hex()}:{dk.hex()}"
+
+
+def verify_password_scrypt(password: str, verifier: str) -> bool:
+    """Constant-time verification of a password against a scrypt-v1 verifier."""
+    if not isinstance(password, str) or not isinstance(verifier, str):
+        return False
+    match = _SCRYPT_VERIFIER_RE.fullmatch(verifier)
+    if not match:
+        return False
+    salt = bytes.fromhex(match.group(1))
+    expected = bytes.fromhex(match.group(2))
+    actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    return hmac.compare_digest(actual, expected)
+
+
+def new_opaque_token() -> str:
+    """Generate a high-entropy URL-safe opaque session or API token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_token(raw_token: str) -> bytes:
+    """Derive the 32-byte SHA-256 digest stored in credentials.token_hash."""
+    return hashlib.sha256(raw_token.encode("utf-8")).digest()
 
 
 def validate_same_origin(
@@ -56,7 +109,7 @@ def validate_same_origin(
 def validate_actor_header(actor_header: str | None, principal: Principal | None) -> None:
     """Reject stale browser tabs whose X-Zane-Actor disagrees with the active session principal."""
     if actor_header is not None and principal is not None and actor_header != principal.user_id:
-        raise ApiError(409, "IDENTITY_CHANGED", "登录身份已变化，请刷新页面后重试")
+        raise ApiError(409, "IDENTITY_CHANGED", "登录身份已变化，请重新加载页面")
 
 
 class LoginLimiter:

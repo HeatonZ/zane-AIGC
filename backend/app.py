@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Literal
 import uuid
 
 from fastapi import FastAPI, Request, Response
@@ -18,6 +18,11 @@ from backend.core.db import Database
 from backend.core.errors import ApiError, install_error_handlers, request_id_from
 from backend.core.security import Principal, RequestContext
 from backend.domains.ops.routes import register_ops_routes
+
+if TYPE_CHECKING:
+    from backend.domains.auth.service import AuthService
+    from backend.domains.credits.service import CreditService
+    from backend.domains.settings.service import QwenTtsSettingsService
 
 AuthResolver = Callable[[Request], Awaitable[Principal | None]]
 StaticProxyFn = Callable[[str, str], Awaitable["ProxiedAsset | None"]]
@@ -54,14 +59,34 @@ def create_app(
     *,
     db: Database | None = None,
     auth_resolver: AuthResolver | None = None,
+    auth_service: AuthService | None = None,
+    credit_service: CreditService | None = None,
+    settings_service: QwenTtsSettingsService | None = None,
+    trusted_origin: str | None = None,
+    secure_cookies: bool = False,
     public_user_only: bool = False,
     frontend_ready: bool = False,
     static_proxy: StaticProxyFn | None = None,
 ) -> FastAPI:
     """Assemble an ASGI FastAPI instance for either the admin or public user listener."""
-    resolver = auth_resolver or _default_auth_resolver
+    if auth_service is not None and credit_service is not None:
+        auth_service.bind_credits(credit_service)
+        credit_service.bind_identity(auth_service)
+
     registry = OperationRegistry()
     register_ops_routes(registry, settings, db=db, frontend_ready=frontend_ready)
+    if auth_service is not None:
+        from backend.domains.auth.routes import register_auth_routes
+
+        register_auth_routes(registry, auth_service, secure_cookies=secure_cookies)
+    if credit_service is not None:
+        from backend.domains.credits.routes import register_credit_routes
+
+        register_credit_routes(registry, credit_service)
+    if settings_service is not None:
+        from backend.domains.settings.routes import register_settings_routes
+
+        register_settings_routes(registry, settings_service)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -99,27 +124,53 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    custom_resolver = auth_resolver or (_default_auth_resolver if auth_service is None else None)
+
     async def resolve_context(request: Request) -> RequestContext:
         rid = request_id_from(request)
-        principal = await resolver(request)
-        actor = request.headers.get("x-zane-actor")
-        client_ip = request.client.host if request.client else None
+        raw_token: str | None = None
+        auth_source: Literal["none", "bearer", "cookie"] = "none"
+        if custom_resolver is not None:
+            principal = await custom_resolver(request)
+            if principal is not None:
+                if "authorization" in request.headers:
+                    auth_source = "bearer"
+                elif request.cookies:
+                    auth_source = "cookie"
+        else:
+            assert auth_service is not None
+            principal, auth_source, raw_token = await auth_service.resolve_request_credentials(request)
+
         return RequestContext(
             request_id=rid,
             public_user_only=public_user_only,
-            actor_header=actor,
+            actor_header=request.headers.get("x-zane-actor"),
             principal=principal,
-            client_ip=client_ip,
+            client_ip=request.client.host if request.client else None,
+            method=request.method,
+            auth_source=auth_source,
+            path_params=dict(request.path_params),
+            query_params=tuple(request.query_params.multi_items()),
+            origin=request.headers.get("origin"),
+            host=request.headers.get("host"),
+            sec_fetch_site=request.headers.get("sec-fetch-site"),
+            if_none_match=request.headers.get("if-none-match"),
+            cache_control=request.headers.get("cache-control"),
+            raw_token=raw_token,
         )
 
-    registry.mount_fastapi(app, resolve_context)
+    registry.mount_fastapi(app, resolve_context, trusted_origin=trusted_origin)
     app.include_router(create_mcp_router(registry, resolve_context, release_id=settings.release_id))
 
     @app.get("/api/v1/openapi.json", include_in_schema=False)
     async def get_openapi_schema(request: Request) -> JSONResponse:
         rid = request_id_from(request)
         if public_user_only:
-            principal = await resolver(request)
+            if custom_resolver is not None:
+                principal = await custom_resolver(request)
+            else:
+                assert auth_service is not None
+                principal, _, _ = await auth_service.resolve_request_credentials(request)
             if principal is not None and principal.role == "admin":
                 raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
         audience = "user-only" if public_user_only else "admin"
