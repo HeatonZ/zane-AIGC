@@ -41,6 +41,7 @@ class OperationResult:
     headers: Mapping[str, str] | None = None
     cookies: tuple[CookieDirective, ...] = ()
     raw_body: bytes | None = None
+    media_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,8 @@ class OperationSpec:
     allow_head: bool = False
     allow_trailing_slash: bool = False
     enforce_cookie_csrf: bool = True
+    accept_raw_body: bool = False
+    max_body_bytes: int = 250 * 1024 * 1024
 
 
 def path_parameter_names(path: str) -> tuple[str, ...]:
@@ -123,18 +126,22 @@ def _apply_cookies(response: Response, cookies: tuple[CookieDirective, ...]) -> 
             )
 
 
-def _to_http_response(op: OperationSpec, result: Any, request_id: str) -> Any:
+def _to_http_response(op: OperationSpec, result: Any, request_id: str, *, method: str = "GET") -> Any:
     if not isinstance(result, OperationResult):
         return result
     headers = {"X-Request-ID": request_id, "Cache-Control": "no-store"}
     if result.headers:
         headers.update(result.headers)
     if result.raw_body is not None:
-        resp = Response(content=result.raw_body, status_code=result.status_code, headers=headers)
+        mtype = result.media_type or "application/octet-stream"
+        body_bytes = b"" if method == "HEAD" else result.raw_body
+        if method == "HEAD" and not any(k.lower() == "content-length" for k in headers):
+            headers["Content-Length"] = str(len(result.raw_body))
+        resp = Response(content=body_bytes, status_code=result.status_code, headers=headers, media_type=mtype)
         _apply_cookies(resp, result.cookies)
         return resp
-    if result.status_code in (204, 304):
-        resp = Response(status_code=result.status_code, headers=headers)
+    if result.status_code in (204, 304) or method == "HEAD":
+        resp = Response(status_code=result.status_code, headers=headers, media_type=result.media_type)
         _apply_cookies(resp, result.cookies)
         return resp
     validated = (
@@ -187,9 +194,15 @@ class OperationRegistry:
         allow_head: bool = False,
         allow_trailing_slash: bool = False,
         enforce_cookie_csrf: bool = True,
+        accept_raw_body: bool = False,
+        max_body_bytes: int = 250 * 1024 * 1024,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
         """Register an async operation handler as the single source of HTTP + OpenAPI + MCP."""
         normalized_method = method.upper()
+        if accept_raw_body and request_model is not None:
+            raise ValueError(f"Operation {op_id} cannot combine accept_raw_body with request_model")
+        if accept_raw_body and mcp_tool is not None:
+            raise ValueError(f"Operation {op_id} with accept_raw_body cannot expose mcp_tool")
         if not path.startswith("/"):
             raise ValueError(f"Operation path must start with '/': {path}")
         if op_id in self._by_id:
@@ -218,6 +231,8 @@ class OperationRegistry:
                 allow_head=allow_head,
                 allow_trailing_slash=allow_trailing_slash,
                 enforce_cookie_csrf=enforce_cookie_csrf,
+                accept_raw_body=accept_raw_body,
+                max_body_bytes=max_body_bytes,
             )
             self._ops.append(spec)
             self._by_id[op_id] = spec
@@ -324,7 +339,30 @@ class OperationRegistry:
                 ctx = replace(ctx, query_params=tuple(request.query_params.multi_items()))
             if ctx.method != request.method:
                 ctx = replace(ctx, method=request.method)
+            if (
+                ctx.range_header is None
+                and ctx.file_name_header is None
+                and ctx.content_type is None
+            ):
+                ctx = replace(
+                    ctx,
+                    range_header=request.headers.get("range"),
+                    file_name_header=request.headers.get("x-file-name"),
+                    content_type=request.headers.get("content-type"),
+                )
             await enforce_access(op, ctx, trusted_origin=trusted_origin)
+            if op.accept_raw_body:
+                cl_raw = request.headers.get("content-length")
+                if cl_raw is not None:
+                    try:
+                        if int(cl_raw) > op.max_body_bytes:
+                            raise ApiError(413, "PAYLOAD_TOO_LARGE", "上传体大小超出限制")
+                    except ValueError:
+                        pass
+                raw_bytes = await request.body()
+                if len(raw_bytes) > op.max_body_bytes:
+                    raise ApiError(413, "PAYLOAD_TOO_LARGE", "上传体大小超出限制")
+                ctx = replace(ctx, raw_body=raw_bytes)
             return ctx
 
         if op.request_model is not None:
@@ -335,7 +373,7 @@ class OperationRegistry:
                 ctx: RequestContext = Depends(_context_dep),
             ):
                 result = await op.handler(ctx, body)
-                return _to_http_response(op, result, ctx.request_id)
+                return _to_http_response(op, result, ctx.request_id, method=ctx.method)
 
             endpoint_with_body.__annotations__ = {
                 "body": req_model,
@@ -349,7 +387,7 @@ class OperationRegistry:
                 ctx: RequestContext = Depends(_context_dep),
             ):
                 result = await op.handler(ctx)
-                return _to_http_response(op, result, ctx.request_id)
+                return _to_http_response(op, result, ctx.request_id, method=ctx.method)
 
             endpoint_no_body.__annotations__ = {
                 "ctx": RequestContext,

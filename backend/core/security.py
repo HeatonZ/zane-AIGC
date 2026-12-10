@@ -7,13 +7,14 @@ from dataclasses import dataclass, field
 import hashlib
 import hmac
 from ipaddress import ip_address
+import json
 from pathlib import Path
 import re
 import secrets
 import socket
 import threading
 import time
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
 
 from .errors import ApiError
@@ -28,6 +29,8 @@ class Principal:
     role: Literal["admin", "user"]
     enabled: bool
     auth_version: int = 1
+    scene_ids: tuple[str, ...] = ()
+    package_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +52,10 @@ class RequestContext:
     if_none_match: str | None = None
     cache_control: str | None = None
     raw_token: str | None = None
+    range_header: str | None = None
+    file_name_header: str | None = None
+    content_type: str | None = None
+    raw_body: bytes | None = None
 
 
 _SCRYPT_VERIFIER_RE = re.compile(r"^scrypt-v1:([0-9a-f]{32}):([0-9a-f]{64})$")
@@ -204,3 +211,61 @@ def resolve_contained_path(root: Path, relative: str) -> Path:
     if target_real != root_real and not target_real.is_relative_to(root_real):
         raise ApiError(403, "PATH_OUTSIDE_ROOT", "文件路径超出允许的根目录范围")
     return target_real
+
+
+class UploadQuotaLimiter:
+    """Per-user sliding-window upload count and byte-volume limiter."""
+
+    def __init__(
+        self,
+        *,
+        window_seconds: float = 60.0,
+        max_uploads: int = 30,
+        max_bytes: int = 250 * 1024 * 1024,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._window = window_seconds
+        self._max_uploads = max_uploads
+        self._max_bytes = max_bytes
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[str, deque[tuple[float, int]]] = {}
+
+    def consume(self, user_id: str, size_bytes: int) -> None:
+        """Reserve upload count/byte quota or raise 413/429 before writing disk blobs."""
+        if size_bytes < 0:
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "上传大小无效")
+        if size_bytes > self._max_bytes:
+            raise ApiError(413, "PAYLOAD_TOO_LARGE", "单个上传文件超出最大字节限制")
+        now = self._clock()
+        with self._lock:
+            bucket = self._entries.setdefault(user_id, deque())
+            cutoff = now - self._window
+            while bucket and bucket[0][0] <= cutoff:
+                bucket.popleft()
+            used_bytes = sum(item[1] for item in bucket)
+            if len(bucket) >= self._max_uploads or used_bytes + size_bytes > self._max_bytes:
+                oldest = bucket[0][0] if bucket else now
+                retry_after = max(1, int(oldest + self._window - now) + 1)
+                raise ApiError(
+                    429,
+                    "UPLOAD_QUOTA_EXCEEDED",
+                    "上传次数或总字节数超出窗口配额，请稍后重试",
+                    retry_after=retry_after,
+                )
+            bucket.append((now, size_bytes))
+
+
+def canonical_json(value: Any) -> str:
+    """Serialize JSON deterministically with lexicographically sorted keys and no extra whitespace."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def canonical_sha256(value: Any) -> str:
+    """Compute a 64-char SHA-256 hex digest over canonical JSON."""
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def scene_short_hash(value: Any) -> str:
+    """Compute the UI-compatible 8-char MD5 hex prefix over canonical JSON."""
+    return hashlib.md5(canonical_json(value).encode("utf-8"), usedforsecurity=False).hexdigest()[:8]

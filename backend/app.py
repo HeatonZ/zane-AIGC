@@ -20,8 +20,10 @@ from backend.core.security import Principal, RequestContext
 from backend.domains.ops.routes import register_ops_routes
 
 if TYPE_CHECKING:
+    from backend.domains.assets.service import AssetService
     from backend.domains.auth.service import AuthService
     from backend.domains.credits.service import CreditService
+    from backend.domains.scenes.service import SceneService
     from backend.domains.settings.service import QwenTtsSettingsService
 
 AuthResolver = Callable[[Request], Awaitable[Principal | None]]
@@ -62,6 +64,8 @@ def create_app(
     auth_service: AuthService | None = None,
     credit_service: CreditService | None = None,
     settings_service: QwenTtsSettingsService | None = None,
+    scene_service: SceneService | None = None,
+    asset_service: AssetService | None = None,
     trusted_origin: str | None = None,
     secure_cookies: bool = False,
     public_user_only: bool = False,
@@ -87,6 +91,14 @@ def create_app(
         from backend.domains.settings.routes import register_settings_routes
 
         register_settings_routes(registry, settings_service)
+    if scene_service is not None:
+        from backend.domains.scenes.routes import register_scene_routes
+
+        register_scene_routes(registry, scene_service)
+    if asset_service is not None:
+        from backend.domains.assets.routes import register_asset_routes
+
+        register_asset_routes(registry, asset_service)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -157,6 +169,9 @@ def create_app(
             if_none_match=request.headers.get("if-none-match"),
             cache_control=request.headers.get("cache-control"),
             raw_token=raw_token,
+            range_header=request.headers.get("range"),
+            file_name_header=request.headers.get("x-file-name"),
+            content_type=request.headers.get("content-type"),
         )
 
     registry.mount_fastapi(app, resolve_context, trusted_origin=trusted_origin)

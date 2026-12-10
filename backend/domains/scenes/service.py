@@ -1,0 +1,549 @@
+"""Scene draft, immutable publication, diff, option preset, and draft services."""
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+from backend.core.errors import ApiError
+from backend.core.pagination import decode_cursor, encode_cursor
+from backend.core.security import Principal, canonical_sha256
+
+from .models import (
+    AvailableSceneDetailResponse,
+    AvailableSceneListResponse,
+    AvailableSceneSummary,
+    CreateOptionPresetRequest,
+    CreateSceneRequest,
+    DeleteDraftResponse,
+    DeleteOptionPresetResponse,
+    DeleteSceneResponse,
+    DiffChange,
+    DraftFavoriteRequest,
+    OptionPresetListResponse,
+    OptionPresetResponse,
+    PublishSceneRequest,
+    PublishSceneResponse,
+    SaveTaskDraftRequest,
+    SaveUserDraftRequest,
+    SceneDetailResponse,
+    SceneDiffResponse,
+    SceneListResponse,
+    SceneSummary,
+    SceneVersionDetailResponse,
+    SceneVersionListResponse,
+    SceneVersionSummary,
+    TaskDraftItem,
+    TaskDraftListResponse,
+    UpdateOptionPresetRequest,
+    UpdateSceneRequest,
+    UserDraftItem,
+    UserDraftListResponse,
+)
+from .repo import (
+    SceneRepository,
+    StoredOptionPreset,
+    StoredScene,
+    StoredSceneVersion,
+    StoredTaskDraft,
+    StoredUserDraft,
+    referenced_preset_ids_from_draft,
+)
+
+
+def validate_and_normalize_workflow(scene_id: str, workflow: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Validate workflow structure and bounds without mutating caller inputs."""
+    if workflow is None:
+        return None
+    if not isinstance(workflow, dict):
+        raise ApiError(400, "INVALID_SCENE_DRAFT", "workflow 必须为对象")
+    if "publishedScene" in workflow and workflow["publishedScene"] is not None:
+        raise ApiError(400, "INVALID_SCENE_DRAFT", "草稿不能自行设置 publishedScene 来源标记")
+    if workflow.get("sceneId") is not None and workflow.get("sceneId") != scene_id:
+        raise ApiError(400, "SCENE_ID_MISMATCH", "workflow.sceneId 必须与目标场景一致")
+
+    steps = workflow.get("steps", [])
+    inputs = workflow.get("inputs", [])
+    outputs = workflow.get("outputs", [])
+    if not isinstance(steps, list) or not isinstance(inputs, list) or not isinstance(outputs, list):
+        raise ApiError(400, "INVALID_WORKFLOW", "workflow.steps / inputs / outputs 必须为数组")
+    if len(steps) > 100 or len(inputs) > 200:
+        raise ApiError(400, "INVALID_WORKFLOW", "工作流规模超出限制（最多 100 步 / 200 输入）")
+
+    seen_step_ids: set[str] = set()
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ApiError(400, "INVALID_WORKFLOW", "工作流步骤必须为对象")
+        sid = step.get("id")
+        sname = step.get("name")
+        skind = step.get("kind")
+        if not isinstance(sid, str) or not sid or not isinstance(sname, str) or not sname or not isinstance(skind, str) or not skind:
+            raise ApiError(400, "INVALID_WORKFLOW", "步骤必须包含非空 id、name 与 kind")
+        if sid in seen_step_ids:
+            raise ApiError(400, "INVALID_WORKFLOW", f"工作流步骤 id 重复: {sid}")
+        seen_step_ids.add(sid)
+
+    normalized = deepcopy(workflow)
+    normalized["sceneId"] = scene_id
+    return normalized
+
+
+def _normalize_draft_doc(scene_id: str, scene_meta: dict[str, Any], workflow: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "scene": deepcopy(scene_meta),
+        "workflow": validate_and_normalize_workflow(scene_id, workflow),
+    }
+
+
+def _diff_values(prefix: str, before: Any, after: Any, out: list[DiffChange]) -> None:
+    if before == after:
+        return
+    if isinstance(before, dict) and isinstance(after, dict):
+        all_keys = sorted(set(before.keys()) | set(after.keys()))
+        for key in all_keys:
+            child_path = f"{prefix}.{key}" if prefix else key
+            if key not in before:
+                out.append(DiffChange(path=child_path, kind="added", after=after[key]))
+            elif key not in after:
+                out.append(DiffChange(path=child_path, kind="removed", before=before[key]))
+            else:
+                _diff_values(child_path, before[key], after[key], out)
+        return
+    out.append(DiffChange(path=prefix or "$", kind="changed", before=before, after=after))
+
+
+def _to_version_summary(v: StoredSceneVersion) -> SceneVersionSummary:
+    return SceneVersionSummary(
+        sceneId=v.scene_id,
+        version=v.version,
+        publicationId=v.publication_id,
+        contentHash=v.content_hash,
+        publishedBy=v.published_by,
+        publishedAt=v.published_at,
+    )
+
+
+def _to_version_detail(v: StoredSceneVersion) -> SceneVersionDetailResponse:
+    return SceneVersionDetailResponse(
+        sceneId=v.scene_id,
+        version=v.version,
+        publicationId=v.publication_id,
+        contentHash=v.content_hash,
+        publishedBy=v.published_by,
+        publishedAt=v.published_at,
+        snapshot=deepcopy(v.snapshot),
+    )
+
+
+def _to_preset_response(p: StoredOptionPreset) -> OptionPresetResponse:
+    return OptionPresetResponse(
+        presetId=p.preset_id,
+        name=p.name,
+        revision=p.revision,
+        contentHash=p.content_hash,
+        payload=deepcopy(p.payload),
+        updatedAt=p.updated_at,
+    )
+
+
+def _to_user_draft(d: StoredUserDraft) -> UserDraftItem:
+    return UserDraftItem(
+        draftId=d.draft_id,
+        sceneId=d.scene_id,
+        revision=d.revision,
+        title=str(d.payload.get("title") or ""),
+        inputValues=deepcopy(d.payload.get("inputValues")) if isinstance(d.payload.get("inputValues"), dict) else {},
+        isFavorite=bool(d.payload.get("isFavorite")),
+        updatedAt=d.updated_at,
+    )
+
+
+def _to_task_draft(d: StoredTaskDraft, *, include_values: bool) -> TaskDraftItem:
+    raw_status = d.payload.get("status")
+    status = raw_status if raw_status in ("draft", "completed", "failed") else "draft"
+    raw_inputs = d.payload.get("inputValues")
+    return TaskDraftItem(
+        draftId=d.draft_id,
+        sceneId=str(d.payload.get("sceneId") or ""),
+        revision=d.revision,
+        title=str(d.payload.get("title") or ""),
+        summary=str(d.payload.get("summary") or "") if include_values else "",
+        status=status,
+        isFavorite=bool(d.payload.get("isFavorite")),
+        inputValues=deepcopy(raw_inputs) if include_values and isinstance(raw_inputs, dict) else None,
+        updatedAt=d.updated_at,
+    )
+
+
+class SceneService:
+    """Business service for normalized scenes, immutable versions, option presets, and drafts."""
+
+    def __init__(self, repo: SceneRepository) -> None:
+        self._repo = repo
+
+    @staticmethod
+    def _parse_limit(limit: int, *, default: int = 20, max_val: int = 100) -> int:
+        if limit < 1 or limit > max_val:
+            raise ApiError(400, "INVALID_REQUEST", f"limit 必须位于 1 到 {max_val} 之间")
+        return limit
+
+    async def list_scenes(self, *, limit: int = 20, cursor: str | None = None) -> SceneListResponse:
+        lim = self._parse_limit(limit)
+        after_sort: int | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash="scenes")
+            after_sort, after_id = int(cur["s"]), str(cur["id"])
+        rows = await self._repo.list_scenes(limit=lim, after_sort_order=after_sort, after_scene_id=after_id)
+        has_more = len(rows) > lim
+        page = rows[:lim]
+        latest = await self._repo.list_latest_versions([r.scene_id for r in page]) if page else {}
+        next_cur = (
+            encode_cursor({"s": page[-1].sort_order, "id": page[-1].scene_id}, filter_hash="scenes")
+            if has_more and page
+            else None
+        )
+        return SceneListResponse(
+            items=[
+                SceneSummary(
+                    sceneId=r.scene_id,
+                    name=r.name,
+                    sortOrder=r.sort_order,
+                    revision=r.revision,
+                    contentHash=r.content_hash,
+                    publishedVersion=latest[r.scene_id].version if r.scene_id in latest else None,
+                    updatedAt=r.updated_at,
+                )
+                for r in page
+            ],
+            nextCursor=next_cur,
+            hasMore=has_more,
+        )
+
+    async def _build_draft_snapshot_view(self, scene_row: StoredScene) -> tuple[dict[str, Any], list[str], list[str]]:
+        ref_ids = referenced_preset_ids_from_draft(scene_row.draft)
+        presets = await self._repo.get_presets_by_ids(ref_ids)
+        found_map = {p.preset_id: p for p in presets}
+        missing = [pid for pid in ref_ids if pid not in found_map]
+        preset_payloads = [
+            {
+                "presetId": found_map[pid].preset_id,
+                "name": found_map[pid].name,
+                "revision": found_map[pid].revision,
+                "payload": deepcopy(found_map[pid].payload),
+            }
+            for pid in ref_ids
+            if pid in found_map
+        ]
+        snap = {
+            "scene": deepcopy(scene_row.draft.get("scene") if isinstance(scene_row.draft.get("scene"), dict) else {}),
+            "workflow": deepcopy(scene_row.draft.get("workflow")),
+            "optionPresets": preset_payloads,
+            "draftContentHash": scene_row.content_hash,
+        }
+        return snap, ref_ids, missing
+
+    async def get_scene(self, scene_id: str) -> SceneDetailResponse:
+        row = await self._repo.get_scene(scene_id)
+        if row is None:
+            raise ApiError(404, "SCENE_NOT_FOUND", "没有找到此场景")
+        vers = await self._repo.list_versions(scene_id, limit=50, after_version=None)
+        latest = vers[0] if vers else None
+        draft_snap, ref_ids, missing = await self._build_draft_snapshot_view(row)
+        matches_pub = bool(latest is not None and canonical_sha256(draft_snap) == latest.content_hash)
+        return SceneDetailResponse(
+            sceneId=row.scene_id,
+            name=row.name,
+            sortOrder=row.sort_order,
+            revision=row.revision,
+            contentHash=row.content_hash,
+            publishedVersion=latest.version if latest else None,
+            updatedAt=row.updated_at,
+            draft=deepcopy(row.draft),
+            referencedPresetIds=ref_ids,
+            missingPresetIds=missing,
+            draftMatchesPublished=matches_pub,
+            versions=[_to_version_summary(v) for v in vers],
+        )
+
+    async def create_scene(self, req: CreateSceneRequest) -> SceneDetailResponse:
+        draft_doc = _normalize_draft_doc(req.sceneId, req.scene, req.workflow)
+        await self._repo.create_scene(req.sceneId, req.name.strip(), req.sortOrder, draft_doc)
+        return await self.get_scene(req.sceneId)
+
+    async def update_scene(self, scene_id: str, req: UpdateSceneRequest) -> SceneDetailResponse:
+        existing = await self._repo.get_scene(scene_id)
+        if existing is None:
+            raise ApiError(404, "SCENE_NOT_FOUND", "没有找到此场景")
+        next_draft: dict[str, Any] | None = None
+        if req.scene is not None or req.workflow is not None:
+            scene_meta = req.scene if req.scene is not None else (existing.draft.get("scene") if isinstance(existing.draft.get("scene"), dict) else {})
+            wf = req.workflow if req.workflow is not None else existing.draft.get("workflow")
+            next_draft = _normalize_draft_doc(scene_id, scene_meta, wf)
+        await self._repo.update_scene(
+            scene_id,
+            expected_revision=req.revision,
+            name=req.name.strip() if req.name is not None else None,
+            sort_order=req.sortOrder,
+            draft=next_draft,
+        )
+        return await self.get_scene(scene_id)
+
+    async def delete_scene(self, scene_id: str, *, revision: int) -> DeleteSceneResponse:
+        if revision < 1:
+            raise ApiError(400, "INVALID_REQUEST", "revision 必须为正整数")
+        await self._repo.delete_scene(scene_id, expected_revision=revision)
+        return DeleteSceneResponse(sceneId=scene_id, deleted=True)
+
+    async def publish_scene(self, scene_id: str, req: PublishSceneRequest, *, actor_id: str | None) -> PublishSceneResponse:
+        created, ver = await self._repo.publish_scene(
+            scene_id,
+            expected_revision=req.revision,
+            publication_id=req.publicationId.strip(),
+            published_by=actor_id,
+        )
+        return PublishSceneResponse(created=created, version=_to_version_detail(ver))
+
+    async def list_versions(self, scene_id: str, *, limit: int = 20, cursor: str | None = None) -> SceneVersionListResponse:
+        if await self._repo.get_scene(scene_id) is None:
+            raise ApiError(404, "SCENE_NOT_FOUND", "没有找到此场景")
+        lim = self._parse_limit(limit)
+        after_ver: int | None = None
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash=f"vers:{scene_id}")
+            after_ver = int(cur["v"])
+        rows = await self._repo.list_versions(scene_id, limit=lim, after_version=after_ver)
+        has_more = len(rows) > lim
+        page = rows[:lim]
+        next_cur = encode_cursor({"v": page[-1].version}, filter_hash=f"vers:{scene_id}") if has_more and page else None
+        return SceneVersionListResponse(items=[_to_version_summary(v) for v in page], nextCursor=next_cur, hasMore=has_more)
+
+    async def get_version(self, scene_id: str, version: int) -> SceneVersionDetailResponse:
+        if version < 1:
+            raise ApiError(400, "INVALID_REQUEST", "版本号无效")
+        ver = await self._repo.get_version(scene_id, version)
+        if ver is None:
+            raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "没有找到指定场景版本")
+        return _to_version_detail(ver)
+
+    async def diff_scene(self, scene_id: str, *, target_version: int | None = None) -> SceneDiffResponse:
+        scene_row = await self._repo.get_scene(scene_id)
+        if scene_row is None:
+            raise ApiError(404, "SCENE_NOT_FOUND", "没有找到此场景")
+        ver = (
+            await self._repo.get_version(scene_id, target_version)
+            if target_version is not None
+            else await self._repo.get_latest_version(scene_id)
+        )
+        if ver is None:
+            raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "场景尚未发布或目标版本不存在")
+        draft_snap, _, _ = await self._build_draft_snapshot_view(scene_row)
+        draft_cmp = {k: draft_snap[k] for k in ("scene", "workflow", "optionPresets")}
+        target_cmp = {k: ver.snapshot.get(k) for k in ("scene", "workflow", "optionPresets")}
+        changes: list[DiffChange] = []
+        _diff_values("", target_cmp, draft_cmp, changes)
+        return SceneDiffResponse(
+            sceneId=scene_id,
+            draftRevision=scene_row.revision,
+            draftContentHash=canonical_sha256(draft_snap),
+            targetVersion=ver.version,
+            targetContentHash=ver.content_hash,
+            equal=len(changes) == 0,
+            changes=changes,
+        )
+
+    async def list_presets(self) -> OptionPresetListResponse:
+        return OptionPresetListResponse(items=[_to_preset_response(p) for p in await self._repo.list_presets()])
+
+    async def get_preset(self, preset_id: str) -> OptionPresetResponse:
+        row = await self._repo.get_preset(preset_id)
+        if row is None:
+            raise ApiError(404, "OPTION_PRESET_NOT_FOUND", "没有找到此选项预设")
+        return _to_preset_response(row)
+
+    async def create_preset(self, req: CreateOptionPresetRequest) -> OptionPresetResponse:
+        row = await self._repo.create_preset(req.presetId, req.name.strip(), req.payload)
+        return _to_preset_response(row)
+
+    async def update_preset(self, preset_id: str, req: UpdateOptionPresetRequest) -> OptionPresetResponse:
+        row = await self._repo.update_preset(
+            preset_id,
+            expected_revision=req.revision,
+            name=req.name.strip() if req.name is not None else None,
+            payload=req.payload,
+        )
+        return _to_preset_response(row)
+
+    async def delete_preset(self, preset_id: str, *, revision: int) -> DeleteOptionPresetResponse:
+        if revision < 1:
+            raise ApiError(400, "INVALID_REQUEST", "revision 必须为正整数")
+        await self._repo.delete_preset(preset_id, expected_revision=revision)
+        return DeleteOptionPresetResponse(presetId=preset_id, deleted=True, preservedPublishedSnapshots=True)
+
+    @staticmethod
+    def authorize_scene(principal: Principal, scene_id: str) -> None:
+        if principal.role != "admin" and scene_id not in principal.scene_ids:
+            raise ApiError(403, "SCENE_ACCESS_DENIED", "当前账号未被授权使用该场景")
+
+    async def list_available_scenes(
+        self, principal: Principal, *, limit: int = 20, cursor: str | None = None
+    ) -> AvailableSceneListResponse:
+        lim = self._parse_limit(limit)
+        after_sort: int | None = None
+        after_id: str | None = None
+        fhash = f"avail:{principal.user_id}:{canonical_sha256(list(principal.scene_ids))}"
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash=fhash)
+            after_sort, after_id = int(cur["s"]), str(cur["id"])
+        all_scenes = await self._repo.list_scenes(limit=1000, after_sort_order=after_sort, after_scene_id=after_id)
+        allowed = [
+            s
+            for s in all_scenes
+            if principal.role == "admin" or s.scene_id in principal.scene_ids
+        ]
+        latest = await self._repo.list_latest_versions([s.scene_id for s in allowed]) if allowed else {}
+        published: list[tuple[StoredScene, StoredSceneVersion]] = [
+            (s, latest[s.scene_id]) for s in allowed if s.scene_id in latest
+        ]
+        has_more = len(published) > lim
+        page = published[:lim]
+        next_cur = (
+            encode_cursor({"s": page[-1][0].sort_order, "id": page[-1][0].scene_id}, filter_hash=fhash)
+            if has_more and page
+            else None
+        )
+        items: list[AvailableSceneSummary] = []
+        for s, ver in page:
+            meta = ver.snapshot.get("scene") if isinstance(ver.snapshot.get("scene"), dict) else {}
+            items.append(
+                AvailableSceneSummary(
+                    sceneId=s.scene_id,
+                    name=s.name,
+                    title=str(meta.get("title") or s.name),
+                    summary=str(meta.get("summary") or ""),
+                    version=ver.version,
+                    publicationId=ver.publication_id,
+                    contentHash=ver.content_hash,
+                    publishedAt=ver.published_at,
+                )
+            )
+        return AvailableSceneListResponse(items=items, nextCursor=next_cur, hasMore=has_more)
+
+    async def get_available_scene(self, principal: Principal, scene_id: str) -> AvailableSceneDetailResponse:
+        self.authorize_scene(principal, scene_id)
+        scene_row = await self._repo.get_scene(scene_id)
+        ver = await self._repo.get_latest_version(scene_id)
+        if scene_row is None or ver is None:
+            raise ApiError(404, "SCENE_NOT_FOUND", "该场景尚未发布或不存在")
+        meta = ver.snapshot.get("scene") if isinstance(ver.snapshot.get("scene"), dict) else {}
+        wf = ver.snapshot.get("workflow") if isinstance(ver.snapshot.get("workflow"), dict) else {}
+        presets = ver.snapshot.get("optionPresets") if isinstance(ver.snapshot.get("optionPresets"), list) else []
+        return AvailableSceneDetailResponse(
+            sceneId=scene_row.scene_id,
+            name=scene_row.name,
+            title=str(meta.get("title") or scene_row.name),
+            summary=str(meta.get("summary") or ""),
+            version=ver.version,
+            publicationId=ver.publication_id,
+            contentHash=ver.content_hash,
+            publishedAt=ver.published_at,
+            workflow=deepcopy(wf),
+            optionPresets=deepcopy(presets),
+        )
+
+    async def list_user_drafts(
+        self, principal: Principal, *, limit: int = 20, cursor: str | None = None
+    ) -> UserDraftListResponse:
+        lim = self._parse_limit(limit)
+        after_fav: bool | None = None
+        after_at: str | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash=f"udrafts:{principal.user_id}")
+            after_fav, after_at, after_id = bool(cur["f"]), str(cur["at"]), str(cur["id"])
+        rows = await self._repo.list_user_drafts(
+            principal.user_id, limit=lim, after_fav=after_fav, after_updated_at=after_at, after_draft_id=after_id
+        )
+        has_more = len(rows) > lim
+        page = rows[:lim]
+        next_cur = (
+            encode_cursor(
+                {"f": bool(page[-1].payload.get("isFavorite")), "at": page[-1].updated_at, "id": page[-1].draft_id},
+                filter_hash=f"udrafts:{principal.user_id}",
+            )
+            if has_more and page
+            else None
+        )
+        return UserDraftListResponse(items=[_to_user_draft(d) for d in page], nextCursor=next_cur, hasMore=has_more)
+
+    async def get_user_draft(self, principal: Principal, draft_id: str) -> UserDraftItem:
+        row = await self._repo.get_user_draft(principal.user_id, draft_id)
+        if row is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "用户草稿不存在")
+        return _to_user_draft(row)
+
+    async def save_user_draft(self, principal: Principal, req: SaveUserDraftRequest) -> UserDraftItem:
+        self.authorize_scene(principal, req.sceneId)
+        payload = {
+            "title": req.title.strip(),
+            "inputValues": deepcopy(req.inputValues),
+            "isFavorite": req.isFavorite,
+        }
+        row = await self._repo.save_user_draft(
+            principal.user_id, req.draftId, scene_id=req.sceneId, expected_revision=req.revision, payload=payload
+        )
+        return _to_user_draft(row)
+
+    async def set_user_draft_favorite(self, principal: Principal, draft_id: str, req: DraftFavoriteRequest) -> UserDraftItem:
+        row = await self._repo.set_user_draft_favorite(
+            principal.user_id, draft_id, expected_revision=req.revision, is_favorite=req.isFavorite
+        )
+        return _to_user_draft(row)
+
+    async def delete_user_draft(self, principal: Principal, draft_id: str, *, revision: int) -> DeleteDraftResponse:
+        if revision < 1:
+            raise ApiError(400, "INVALID_REQUEST", "revision 必须为正整数")
+        await self._repo.delete_user_draft(principal.user_id, draft_id, expected_revision=revision)
+        return DeleteDraftResponse(draftId=draft_id, deleted=True)
+
+    async def list_task_drafts(self, *, limit: int = 20, cursor: str | None = None) -> TaskDraftListResponse:
+        lim = self._parse_limit(limit)
+        after_fav: bool | None = None
+        after_at: str | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash="tdrafts")
+            after_fav, after_at, after_id = bool(cur["f"]), str(cur["at"]), str(cur["id"])
+        rows = await self._repo.list_task_drafts(limit=lim, after_fav=after_fav, after_updated_at=after_at, after_draft_id=after_id)
+        has_more = len(rows) > lim
+        page = rows[:lim]
+        next_cur = (
+            encode_cursor(
+                {"f": bool(page[-1].payload.get("isFavorite")), "at": page[-1].updated_at, "id": page[-1].draft_id},
+                filter_hash="tdrafts",
+            )
+            if has_more and page
+            else None
+        )
+        return TaskDraftListResponse(items=[_to_task_draft(d, include_values=False) for d in page], nextCursor=next_cur, hasMore=has_more)
+
+    async def get_task_draft(self, draft_id: str) -> TaskDraftItem:
+        row = await self._repo.get_task_draft(draft_id)
+        if row is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "任务草稿不存在")
+        return _to_task_draft(row, include_values=True)
+
+    async def save_task_draft(self, req: SaveTaskDraftRequest) -> TaskDraftItem:
+        payload = {
+            "sceneId": req.sceneId,
+            "title": req.title.strip(),
+            "summary": req.summary,
+            "status": req.status,
+            "isFavorite": req.isFavorite,
+            "inputValues": deepcopy(req.inputValues),
+        }
+        row = await self._repo.save_task_draft(req.draftId, expected_revision=req.revision, payload=payload)
+        return _to_task_draft(row, include_values=True)
+
+    async def set_task_draft_favorite(self, draft_id: str, req: DraftFavoriteRequest) -> TaskDraftItem:
+        row = await self._repo.set_task_draft_favorite(draft_id, expected_revision=req.revision, is_favorite=req.isFavorite)
+        return _to_task_draft(row, include_values=True)
