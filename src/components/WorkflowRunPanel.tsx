@@ -11,7 +11,7 @@ import SaveAssetButton from "./SaveAssetButton";
 import MediaDownloadButton from "./MediaDownloadButton";
 import RunValueView from "./RunValueView";
 import { isProtectedMediaUrl, ProtectedMediaPreview, type UserMediaKind } from "./UserMediaInput";
-import type { AssetSource } from "../../server/domain/productionContracts";
+import type { AssetSource } from "../lib/contracts/domainTypes";
 import { runOutputMediaItems } from "../lib/runMedia";
 import { useCapabilities } from "../hooks/useCapabilities";
 import type { JsonValue, WorkflowRunOutput, WorkflowRunResult } from "../types";

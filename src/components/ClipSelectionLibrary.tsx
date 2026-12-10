@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ClipSelection } from "../../server/domain/productionContracts";
+import type { ClipSelection } from "../lib/contracts/domainTypes";
 import { listClipSelections } from "../lib/api";
 import ClipSelectionDialog from "./ClipSelectionDialog";
 export default function ClipSelectionLibrary({ onOpenRun }: { onOpenRun(runId:string):void }) {

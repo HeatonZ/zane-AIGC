@@ -4,7 +4,7 @@ import ModalPortal from "./ModalPortal";
 import { useModalFocus } from "../hooks/useModalFocus";
 import { ApiError, loadSceneDraftDiff, loadSceneDraftDiffValue } from "../lib/api";
 import { savePhase, saveWaitMessage, saveWaitTimeoutMs, type SaveStatus } from "../lib/saveGate";
-import type { SceneDiffChange, SceneDiffPage, SceneDiffSection, SceneDiffValue } from "../../server/domain/sceneDiffContracts";
+import type { SceneDiffChange, SceneDiffPage, SceneDiffSection, SceneDiffValue } from "../lib/contracts/sceneDiff";
 
 const sectionLabels: Record<SceneDiffSection, string> = { scene: "场景信息", workflow: "流程设置", inputs: "场景输入", steps: "处理步骤", outputs: "最终输出", optionPresets: "选项预设" };
 const kindLabels = { added: "新增", removed: "删除", changed: "修改", reordered: "顺序调整" };

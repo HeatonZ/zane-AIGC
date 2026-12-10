@@ -1,6 +1,6 @@
 import { RefreshCw, Save } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { telaRole, telaVramBudget, type TelaDirectory, type TelaReadiness, type TelaSettings } from "../../server/domain/telaContracts";
+import { telaRole, telaVramBudget, type TelaDirectory, type TelaReadiness, type TelaSettings } from "../lib/contracts/tela";
 import { checkTela, loadTelaModels, loadTelaSettings, saveTelaSettings, type TelaSettingsUpdate } from "../lib/api";
 
 const modelDirectories = ["diffusion_models", "text_encoders", "vae", "loras"] as const;

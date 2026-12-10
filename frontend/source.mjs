@@ -66,7 +66,7 @@ export async function compileFrontend(root, release, privateAdmin=false) {
   expect(original.split(marker).length===2 && original.split("</head>").length===2,"Unknown source HTML shell");
   const html=original.replace(marker,'<script type="module" src="'+location(js)+'"></script>')
     .replace("</head>",'<link rel="stylesheet" href="'+location(info.cssBundle)+'"></head>');
-  for(const route of privateAdmin?["/admin"]:["/","/app"]) newFile(route,new Blob([html]),"text/html; charset=utf-8",digest(html));
+  for(const route of privateAdmin?["/admin"]:["/","/app","/admin"]) newFile(route,new Blob([html]),"text/html; charset=utf-8",digest(html));
   for(const name of fixed) {
     const bytes=new Uint8Array(await Bun.file(join(root,"public",name)).arrayBuffer());
     expect(bytes.length,"Missing fixed public asset"); newFile("/"+name,new Blob([bytes]),mime.svg,digest(bytes));

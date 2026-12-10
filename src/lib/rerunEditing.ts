@@ -1,4 +1,4 @@
-import type { RerunRequest, StepEdit } from "../../server/domain/rerunContracts.js";
+import type { RerunRequest, StepEdit } from "./contracts/domainTypes";
 import type { JsonValue, WorkflowRunRecord, WorkflowStepDefinition } from "../types";
 export type RerunMode = "rerun" | "replace";
 export function editableStep(run: WorkflowRunRecord, stepId: string, itemIndex?: number) {

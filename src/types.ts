@@ -1,9 +1,33 @@
-import type { ComfyUIWorkflowNode } from "../server/domain/types.js";
-import type { DirectLlmProvider } from "../server/domain/directLlm.js";
-import type * as Registry from "../server/domain/mcpConnections.js";
-import type { LocalExportSettings as LocalExportView } from "../server/domain/localExport.js";
-import type { NotificationWebhookSettings as WebhookView } from "../server/domain/notificationWebhook.js";
-import type { WorkflowMediaRole } from "../server/domain/workflowMediaRoles.js";
+import type { StepFallback } from "./lib/contracts/stepFallback";
+import type {
+  ComfyUIWorkflowNode,
+  ComfyUIWorkflowSummary,
+  DirectLlmCredentialView,
+  DirectLlmModelQuery,
+  DirectLlmProvider,
+  DirectLlmProviderList,
+  LocalExportSettings,
+  LogLevelName,
+  LogOpsFile,
+  McpServer,
+  McpServerList,
+  McpTool,
+  McpToolDiscovery,
+  NotificationWebhookSettings,
+  NotificationWebhookTestResult,
+  OpsLogPage,
+  PendingReview,
+  RerunPlan,
+  RerunRequest,
+  ReviewDecision,
+  RunReceipt,
+  StepFeedbackRecord,
+  SystemLogEntry,
+  SystemLogOpsLine,
+  SystemLogPage,
+  TaskConcurrencySettings,
+} from "./lib/contracts/domainTypes";
+import type { WorkflowMediaRole } from "./lib/contracts/workflowMediaRoles";
 export type { WorkflowMediaRole };
 
 export type SceneId = string;
@@ -241,7 +265,7 @@ export interface WorkflowStepDefinition {
   review?: { enabled: boolean; instruction?: string };
 /** Runs only when the rules hold; a skipped step contributes null outputs downstream. */
   startCondition?: WorkflowStartCondition;
-  fallback?: import("../server/domain/stepFallback.js").StepFallback;
+  fallback?: StepFallback;
   runCondition?: WorkflowRunCondition;
 }
 
@@ -396,13 +420,13 @@ export interface WorkflowRunResult {
   finishedAt?: string;
   durationMs?: number;
   archiveWarnings?: string[];
-  pendingReview?: import("../server/domain/productionContracts").PendingReview;
-  reviewHistory?: import("../server/domain/productionContracts").ReviewDecision[];
-  feedbackHistory?: import("../server/domain/feedbackContracts.js").StepFeedbackRecord[];
+  pendingReview?: PendingReview;
+  reviewHistory?: ReviewDecision[];
+  feedbackHistory?: StepFeedbackRecord[];
   resumedFromRunId?: string;
   rerunFromRunId?: string;
-  rerunPlan?: import("../server/domain/rerunContracts.js").RerunPlan;
-  rerunRequest?: import("../server/domain/rerunContracts.js").RerunRequest;
+  rerunPlan?: RerunPlan;
+  rerunRequest?: RerunRequest;
   artifacts?: WorkflowRunArtifacts;
 }
 
@@ -446,10 +470,10 @@ export interface WorkflowRunRecord extends WorkflowRunResult {
   runTitle?: string;
   inputValues: Record<string, JsonValue>;
   workflow?: WorkflowDefinition;
-  receipt?: import("../server/services/runDetailService.js").RunReceipt;
+  receipt?: RunReceipt;
 }
 
-export type { ComfyUIWorkflowSummary } from "../server/domain/types.js";
+export type { ComfyUIWorkflowSummary };
 
 export type { ComfyUIWorkflowNode };
 
@@ -475,15 +499,15 @@ export interface ComfyUIWorkflowDetail {
 
 /** Administrator-only structured log window and ops-log tail; never cached in localStorage.
  *  进程内窗口重启即清零，运维日志来自数据目录白名单文件；两者都只读。 */
-export type { SystemLogPage, OpsLogPage, SystemLogEntry, SystemLogOpsLine, LogLevelName, LogOpsFile } from "../server/domain/systemLogContracts";
+export type { SystemLogPage, OpsLogPage, SystemLogEntry, SystemLogOpsLine, LogLevelName, LogOpsFile };
 
 /** Administrator-only, system-wide scheduler configuration; never cached in localStorage. */
-export type { TaskConcurrencySettings } from "../server/domain/taskConcurrencyContracts.js";
+export type { TaskConcurrencySettings };
 
 /** Administrator-only direct model-provider registry; never cached in localStorage.
  *  密钥：apiKey 是页面上直接填写的**明文**密钥，明文保存在本机 SQLite（用户明确选择）；
  *  读接口永不回显明文，只给 credential 掩码。apiKeyEnv 是兼容回退的环境变量**名**。 */
-export type { DirectLlmCredentialView, DirectLlmModelQuery, DirectLlmProviderList } from "../server/domain/directLlm.js";
+export type { DirectLlmCredentialView, DirectLlmModelQuery, DirectLlmProviderList };
 
 export type { DirectLlmProvider };
 
@@ -493,24 +517,8 @@ export interface DirectLlmProviderDeletion {
   nextAction: "list_direct_llm_providers";
 }
 
-/** System MCP service registry (Streamable HTTP). 只保存 URL 与可选 tokenEnv 的**变量名**，
- *  令牌值永不返回；工具目录是最近一次成功发现的缓存。 */
-export interface McpTool extends Omit<Registry.McpTool, "inputSchema"> {
-  // The editor also holds unvalidated JSON drafts; do not narrow them to the server's JSONType.
-  inputSchema?: Record<string, unknown>;
-}
-
-export interface McpServer extends Omit<Registry.McpServerView, "tools"> {
-  tools: McpTool[];
-}
-
-export interface McpServerList extends Omit<Registry.McpServerList, "servers"> {
-  servers: McpServer[];
-}
-
-export interface McpToolDiscovery extends Omit<Registry.McpToolDiscovery, "tools"> {
-  tools: McpTool[];
-}
+/** System MCP service registry (Streamable HTTP). */
+export type { McpTool, McpServer, McpServerList, McpToolDiscovery };
 
 export interface McpServerDeletion {
   serverId: string;
@@ -541,15 +549,4 @@ export interface DirectLlmProviderInput {
 
 /** Administrator-only controlled local export root; never cached in localStorage.
  *  空 root 表示能力关闭。只有 core.code 步骤可选使用，且写盘由宿主在沙箱之外完成。 */
-export interface LocalExportSettings extends Omit<LocalExportView, "conflictPolicies"> {
-  conflictPolicies: string[];
-}
-
-/** Administrator-only run-event notification webhook. The URL usually carries a platform
- *  token, so the server only ever returns `urlMasked`; never cached in localStorage. */
-export interface NotificationWebhookSettings extends Omit<WebhookView, "events" | "supportedEvents"> {
-  events: string[];
-  supportedEvents: string[];
-}
-
-export type { NotificationWebhookTestResult } from "../server/domain/notificationWebhook.js";
+export type { LocalExportSettings, NotificationWebhookSettings, NotificationWebhookTestResult };

@@ -18,6 +18,7 @@ from .models import (
     LogoutResponse,
     PublicUserProjection,
     SessionUserResponse,
+    SetupAdminRequest,
     UpdateUserRequest,
     UserListResponse,
 )
@@ -38,6 +39,35 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
     )
     async def get_auth_status(_ctx: RequestContext) -> AuthStatusResponse:
         return await service.status()
+
+    @registry.operation(
+        op_id="setup_initial_admin",
+        method="POST",
+        path="/api/auth/setup",
+        access="public",
+        enforce_cookie_csrf=False,
+        summary="在未初始化本机管理员时创建首个管理员并签发会话 Cookie",
+        request_model=SetupAdminRequest,
+        response_model=SessionUserResponse,
+        tags=("auth",),
+    )
+    async def setup_initial_admin(ctx: RequestContext, body: SetupAdminRequest) -> OperationResult:
+        if ctx.public_user_only:
+            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "公共入口不提供管理员初始化")
+        user, raw_token = await service.setup_admin(body)
+        return OperationResult(
+            data=SessionUserResponse(user=user),
+            cookies=(
+                CookieDirective(
+                    name=service.session_cookie_name,
+                    value=raw_token,
+                    max_age=24 * 3600,
+                    httponly=True,
+                    samesite="strict",
+                    secure=secure_cookies,
+                ),
+            ),
+        )
 
     @registry.operation(
         op_id="login_password",

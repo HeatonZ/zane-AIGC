@@ -1,8 +1,8 @@
 import { createScene } from "./sceneStorage";
 import { createId } from "./ids";
 import { canonicalWorkflowType, migrateLegacyComfyInputFormats, normalizeWorkflowMediaTypes } from "./workflowMigration";
-import { validWorkflowMediaRole } from "../../server/domain/workflowMediaRoles.js";
-import { stepFallbackSchema } from "../../server/domain/stepFallback.js";
+import { validWorkflowMediaRole } from "./contracts/workflowMediaRoles";
+import { stepFallbackSchema } from "./contracts/stepFallback";
 import type {
   JsonValue,
   SceneModule,

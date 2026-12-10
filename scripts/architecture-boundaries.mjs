@@ -26,6 +26,20 @@ function isTypeOnly(node) {
     && clause.elements.every(element => element.isTypeOnly));
 }
 
+function anyModuleSpecifier(node) {
+  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+    return node.moduleSpecifier;
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+    return node.moduleReference.expression;
+  }
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteralLike(node.argument.literal)) {
+    return node.argument.literal;
+  }
+  if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+    || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) return node.arguments[0];
+}
+
 function runtimeImport(node) {
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
     return isTypeOnly(node) ? undefined : node.moduleSpecifier;
@@ -49,6 +63,13 @@ export function architectureViolations(file, text) {
   }
   function visit(node) {
     if (browser) {
+      const anySpec = anyModuleSpecifier(node);
+      if (anySpec && ts.isStringLiteralLike(anySpec) && anySpec.text.startsWith(".")) {
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), anySpec.text));
+        if (target === "server" || target.startsWith("server/")) {
+          report(anySpec, "Browser source files must not import from server/; use src/lib/contracts/");
+        }
+      }
       const storage = ts.isIdentifier(node) ? node.text :
         ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
       if (browserStorage.has(storage) && (storage !== "localStorage" || !localStorageEntryPoints.has(file))) {

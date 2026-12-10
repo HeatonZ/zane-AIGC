@@ -232,14 +232,28 @@ class RunService:
         actor_id: str | None,
         owner_scope: str | None = None,
     ) -> RunDetailResponse:
+        decision: Literal["approve", "reject"]
+        if req.decision is not None:
+            decision = req.decision
+        elif req.action == "approve":
+            decision = "approve"
+        elif req.action == "redo":
+            decision = "reject"
+        else:
+            raise ApiError(400, "INVALID_REQUEST", "审核请求必须提供 decision 或 action")
+        merged_overrides = deepcopy(req.overrides)
+        if req.outputs is not None:
+            merged_overrides["outputs"] = deepcopy(req.outputs)
+        if req.stepChanges is not None:
+            merged_overrides["stepChanges"] = deepcopy(req.stepChanges)
         existing = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         updated = await self._store.resolve_review(
             existing.run_id,
             review_id=req.reviewId.strip(),
-            decision=req.decision,
+            decision=decision,
             actor_user_id=actor_id,
             note=req.note,
-            overrides=req.overrides,
+            overrides=merged_overrides,
         )
         return _to_run_response(updated)
 

@@ -1,8 +1,7 @@
 import ModalPortal from "./ModalPortal";
 import { useEffect, useState } from "react";
 import { Save, X } from "lucide-react";
-import type { AssetKind, AssetSource } from "../../server/domain/productionContracts";
-import type { AssetSummary } from "../../server/domain/assetLibraryContracts";
+import type { AssetKind, AssetSource, AssetSummary } from "../lib/contracts/domainTypes";
 import { listAssets, saveAsset } from "../lib/api";
 import { useModalFocus } from "../hooks/useModalFocus";
 import AssetMetadataFields, { splitAssetTags, type AssetMetadataForm } from "./AssetMetadataFields";

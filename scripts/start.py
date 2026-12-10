@@ -1,4 +1,4 @@
-"""Unified source-only shell launcher for the Python ASGI backend and isolated Bun frontend (M0)."""
+"""Unified source-only shell launcher for the Python ASGI backend and isolated Bun frontend (M0/M5)."""
 from __future__ import annotations
 
 import sys
@@ -164,15 +164,77 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--backend-v2-preview",
         action="store_true",
-        help="explicitly opt in to starting the M0 backend preview listener",
+        help="explicitly opt in to starting the backend listener directly from source",
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--database-dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
     parser.add_argument("--release-id", default=os.environ.get("ZANE_RELEASE_ID", "dev-source"))
     parser.add_argument("--data-dir", default="")
     parser.add_argument("--with-frontend", action="store_true", help="also start isolated Bun frontend/source.mjs")
     parser.add_argument("--control-stdin", action="store_true", help="stop on stdin EOF or 'stop' line")
     return parser
+
+
+def _build_services(settings, db):
+    from backend.domains.assets.repo import MemoryAssetRepo, PostgresAssetRepo
+    from backend.domains.assets.service import AssetService
+    from backend.domains.auth.repo import MemoryAuthRepo, PostgresAuthRepo
+    from backend.domains.auth.service import AuthService
+    from backend.domains.credits.repo import MemoryCreditRepo, PostgresCreditRepo
+    from backend.domains.credits.service import CreditService
+    from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
+    from backend.domains.packages.service import CodePackageService
+    from backend.domains.runs.service import RunService
+    from backend.domains.scenes.repo import MemorySceneRepo, PostgresSceneRepo
+    from backend.domains.scenes.service import SceneService
+    from backend.domains.settings.repo import MemorySettingsRepo, PostgresSettingsRepo
+    from backend.domains.settings.service import QwenTtsSettingsService
+    from backend.engine.executor import WorkflowExecutor
+    from backend.engine.providers.core import build_default_provider_registry
+    from backend.engine.queue import MemoryRunStore, PostgresRunStore
+    from backend.engine.scheduler import ResourceScheduler
+    from backend.js_worker.client import BunJsWorkerClient
+
+    if db is not None:
+        auth_repo = PostgresAuthRepo(db)
+        credit_repo = PostgresCreditRepo(db)
+        settings_repo = PostgresSettingsRepo(db)
+        scene_repo = PostgresSceneRepo(db)
+        asset_repo = PostgresAssetRepo(db)
+        run_store = PostgresRunStore(db)
+        pkg_repo = PostgresPackageRepo(db)
+    else:
+        auth_repo = MemoryAuthRepo()
+        credit_repo = MemoryCreditRepo()
+        settings_repo = MemorySettingsRepo()
+        scene_repo = MemorySceneRepo()
+        asset_repo = MemoryAssetRepo()
+        run_store = MemoryRunStore(credit_repo=credit_repo)
+        pkg_repo = MemoryPackageRepo(credit_repo=credit_repo)
+
+    auth_svc = AuthService(auth_repo)
+    credit_svc = CreditService(credit_repo)
+    auth_svc.bind_credits(credit_svc)
+    credit_svc.bind_identity(auth_svc)
+    settings_svc = QwenTtsSettingsService(settings_repo)
+    scene_svc = SceneService(scene_repo)
+    asset_svc = AssetService(asset_repo, blob_root=settings.data_dir / "assets")
+    js_worker = BunJsWorkerClient(bun_executable=settings.bun_executable)
+    providers = build_default_provider_registry(js_worker=js_worker)
+    executor = WorkflowExecutor(run_store, providers, ResourceScheduler())
+    run_svc = RunService(run_store, executor=executor)
+    pkg_svc = CodePackageService(pkg_repo, packages_root=HERE / "scene-packages", js_worker=js_worker)
+    return {
+        "auth_service": auth_svc,
+        "credit_service": credit_svc,
+        "settings_service": settings_svc,
+        "scene_service": scene_svc,
+        "asset_service": asset_svc,
+        "run_service": run_svc,
+        "run_executor": executor,
+        "package_service": pkg_svc,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -183,7 +245,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from backend.app import create_app
     from backend.core.config import BackendSettings
+    from backend.core.db import Database
     import uvicorn
+
+    dsn = args.database_dsn.strip() or None
 
     with ExitStack() as stack:
         data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))
@@ -191,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
             settings = BackendSettings(
                 host=args.host,
                 port=args.port,
+                database_dsn=dsn,
                 source_root=HERE,
                 data_dir=data_dir,
                 release_id=args.release_id,
@@ -201,10 +267,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"backend-v2: invalid configuration: {exc}", file=sys.stderr)
             return 2
 
+        db = Database(dsn) if dsn else None
+
         def _serve(frontend_port: int | None) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
-            app = create_app(settings, frontend_ready=frontend_port is not None, static_proxy=proxy)
-            config = uvicorn.Config(app, host=settings.host, port=settings.port, lifespan="on", log_level="warning")
+            services = _build_services(settings, db)
+            app = create_app(
+                settings,
+                db=db,
+                frontend_ready=frontend_port is not None,
+                static_proxy=proxy,
+                **services,
+            )
+            config = uvicorn.Config(app, host=settings.host, port=settings.port, lifespan="on", log_level="warning", timeout_graceful_shutdown=2)
             server = uvicorn.Server(config)
 
             def _request_stop(*_unused) -> None:
@@ -237,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
                         "host": settings.host,
                         "port": bound_port,
                         "release": settings.release_id,
-                        "dbVerified": False,
+                        "dbVerified": bool(db is not None and db.is_open),
                         "frontendReady": frontend_port is not None,
                     },
                     separators=(",", ":"),

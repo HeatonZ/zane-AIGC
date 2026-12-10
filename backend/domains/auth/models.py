@@ -12,6 +12,15 @@ class AuthStatusResponse(BaseModel):
     selfSignup: bool = False
 
 
+class SetupAdminRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    userId: str | None = Field(default=None, min_length=1, max_length=64)
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[a-z0-9_.-]{3,64}$")
+    displayName: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=10, max_length=256)
+    role: Literal["admin"] = "admin"
+
+
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: str = Field(min_length=1, max_length=64)
@@ -104,3 +113,4 @@ class CdkLoginResponse(BaseModel):
     faceValue: float
     notice: str
     packageId: str | None = None
+    user: PublicUserProjection | None = None

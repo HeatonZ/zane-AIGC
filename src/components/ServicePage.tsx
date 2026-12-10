@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useProtectedMedia } from "../lib/mediaPreview";
-import { formatPoints } from "../../server/domain/creditUnits.js";
-import type { PackagePageBlock, PackagePresentation } from "../../server/domain/packageContracts.js";
+import { formatPoints } from "../lib/contracts/creditUnits";
+import type { PackagePageBlock, PackagePresentation } from "../lib/contracts/domainTypes";
 
 /** 发布快照里的呈现层就是页面定义：前端只认这一份形状，不在组件里另建一套。 */
 export type ServicePresentation = PackagePresentation;

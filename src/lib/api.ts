@@ -1,9 +1,8 @@
-import { applyRunWire } from "../../server/domain/runStreamDelta";
-import { sceneDiffPageSchema, sceneDiffValuePageSchema } from "../../server/ai/sceneDiffSchemas";
-import type { SceneDiffPage, SceneDiffValuePage } from "../../server/domain/sceneDiffContracts";
-import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "../../server/domain/telaContracts";
-import { qwenTtsReadinessSchema, qwenTtsSettingsSchema, type QwenTtsSettings } from "../../server/domain/qwenTtsContracts";
-import { currentActorId } from "./accessApi";
+import { applyRunWire } from "./contracts/runStreamDelta";
+import { sceneDiffPageSchema, sceneDiffValuePageSchema, type SceneDiffPage, type SceneDiffValuePage } from "./contracts/sceneDiff";
+import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "./contracts/tela";
+import { qwenTtsReadinessSchema, qwenTtsSettingsSchema, type QwenTtsSettings } from "./contracts/qwenTts";
+import { ApiError, requestJson } from "./httpClient";
 import type {
   ComfyUIWorkflowDetail,
   ComfyAudioAttachment,
@@ -20,74 +19,42 @@ import type {
   WorkspaceSnapshot,
 } from "../types";
 
-import type { AssetSource, AssetKind, ClipSelection, ClipCandidate } from "../../server/domain/productionContracts";
-
-import type { AssetPage, AssetEnvelope, AssetSummary, AssetVersionPage, AssetVersionEnvelope } from "../../server/domain/assetLibraryContracts";
+import type {
+  AssetEnvelope,
+  AssetKind,
+  AssetPage,
+  AssetSource,
+  AssetSummary,
+  AssetVersionEnvelope,
+  AssetVersionPage,
+  ClipCandidate,
+  ClipSelection,
+  RerunPlan,
+  RerunRequest,
+} from "./contracts/domainTypes";
+import type { WorkspaceStatus } from "./contracts/workspace";
 import { readAssetPage, readAssetEnvelope, readAssetMutation, readAssetVersionPage, readAssetVersion } from "./assetLibraryResponse";
 import { beginAssetWrite, clearAssetWrite } from "./assetWriteRecovery";
 import { readAuthoritativeWorkspace, type WorkspaceClientStatus } from "./workspaceSync";
 
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    public readonly status: number,
-    public readonly code?: string,
-    public readonly routeUnavailable = false,
-  ) { super(message); }
-}
+export { ApiError };
 
 /** 普通请求超时；SSE/长轮询走各自的 AbortSignal，不受此值约束。 */
 const requestTimeoutMs = 30_000;
 
 /**
  * 工作区写入的超时。
- *
- * 整份工作区约 3MB，一条待提交记录同时带 base 与 desired，请求体约 6MB。
- * 30 秒对普通接口够用，但对这个体量的上传不够：慢网或本机忙（ComfyUI 在跑）时
- * 请求会被客户端自己中断，服务端只看到 "request aborted"，界面永远停在待同步。
- * 写入是幂等的（同一 base 重放等价），所以宁可等久一点，也不要中途掐断。
  */
 const workspaceWriteTimeoutMs = 180_000;
 
 async function request<T>(path: string, init?: RequestInit, timeoutMs = requestTimeoutMs): Promise<T> {
-  const method = (init?.method ?? "GET").toUpperCase();
-  const bodyless = method === "GET" || method === "HEAD";
-  const signal = init?.signal ?? (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(timeoutMs) : undefined);
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      ...init,
-      signal,
-      // GET/HEAD 不带请求体，也不应声明 Content-Type（部分代理会据此拒绝请求）。
-      headers: { ...(bodyless ? {} : { "Content-Type": "application/json" }), ...(currentActorId ? { "X-Zane-Actor": currentActorId } : {}), ...init?.headers },
-    });
-  } catch (error) {
-    if (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError") && !init?.signal) {
-      throw new ApiError(`请求超时（${Math.round(timeoutMs / 1000)} 秒）；服务可能仍在处理，请刷新后核对再重试`, 0, "REQUEST_TIMEOUT");
-    }
-    throw error;
-  }
-
-  if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("zane-auth-required"));
-    const contentType = response.headers.get("content-type") ?? "";
-    let body: { error?: string; code?: string } | null = null;
-    if (contentType.includes("application/json")) body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
-    else await response.text().catch(() => "");
-    throw new ApiError(
-      body?.error ?? `请求失败（${response.status}）`,
-      response.status,
-      body?.code,
-      response.status === 404 && !contentType.includes("application/json"),
-    );
-  }
-
-  // 204/205 与空正文没有 JSON；直接解析会抛 SyntaxError。
-  if (response.status === 204 || response.status === 205) return undefined as T;
-  const text = await response.text();
-  if (!text.trim()) return undefined as T;
-  try { return JSON.parse(text) as T; }
-  catch { throw new ApiError("服务返回了无法解析的响应；请确认后台版本与地址", response.status, "INVALID_API_RESPONSE"); }
+  return requestJson<T>(path, {
+    ...init,
+    timeoutMs,
+    transportErrorMode: "rethrow",
+    emptyBodyMode: "allow-empty",
+    fallbackErrorFormat: "admin",
+  });
 }
 
 async function requestWithLegacyRoute<T>(path: string, legacyPath: string, init?: RequestInit) {
@@ -139,11 +106,11 @@ async function requestRerun<T>(path: string, init: RequestInit): Promise<T> {
   }
 }
 
-export function previewWorkflowRerun(sourceRunId: string, changes: import("../../server/domain/rerunContracts.js").RerunRequest, signal?: AbortSignal) {
-  return requestRerun<import("../../server/domain/rerunContracts.js").RerunPlan>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun/preview", { method: "POST", signal, body: JSON.stringify({ changes }) });
+export function previewWorkflowRerun(sourceRunId: string, changes: RerunRequest, signal?: AbortSignal) {
+  return requestRerun<RerunPlan>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun/preview", { method: "POST", signal, body: JSON.stringify({ changes }) });
 }
-export function submitWorkflowRerun(sourceRunId: string, changes: import("../../server/domain/rerunContracts.js").RerunRequest, runId?: string, runTitle?: string) {
-  return requestRerun<{ runId: string; status: "queued"; rerunPlan: import("../../server/domain/rerunContracts.js").RerunPlan }>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun", { method: "POST", body: JSON.stringify({ changes, ...(runId ? { runId } : {}), ...(runTitle ? { runTitle } : {}) }) });
+export function submitWorkflowRerun(sourceRunId: string, changes: RerunRequest, runId?: string, runTitle?: string) {
+  return requestRerun<{ runId: string; status: "queued"; rerunPlan: RerunPlan }>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun", { method: "POST", body: JSON.stringify({ changes, ...(runId ? { runId } : {}), ...(runTitle ? { runTitle } : {}) }) });
 }
 
 export async function loadSceneDraftDiff(sceneId: string, query: { contentHash?: string; revision?: string; cursor?: string; limit?: number; valueLimit?: number } = {}, signal?: AbortSignal): Promise<SceneDiffPage> {
@@ -407,7 +374,7 @@ export function uploadAsset(file: File, metadata: { name: string; kind: AssetKin
 
 export async function loadWorkspaceStatus(): Promise<WorkspaceClientStatus> {
   try {
-    const status = await request<import("../../server/domain/workspaceContracts").WorkspaceStatus>("/api/workspace/status", { cache: "no-store" });
+    const status = await request<WorkspaceStatus>("/api/workspace/status", { cache: "no-store" });
     return { ...status, readMode: "metadata" };
   } catch (error) {
     // Only a missing status route on an older server may use its existing authority
@@ -462,7 +429,7 @@ export async function mergeWorkspace(base: WorkspaceSnapshot, workspace: Workspa
 }
 
 export async function uploadComfyUIImage(file: File): Promise<ComfyImageAttachment> {
-  const response = await fetch("/api/comfyui/upload-image", {
+  const body = await request<ComfyImageAttachment | { error?: string }>("/api/comfyui/upload-image", {
     method: "POST",
     headers: {
       "Content-Type": "application/octet-stream",
@@ -471,15 +438,14 @@ export async function uploadComfyUIImage(file: File): Promise<ComfyImageAttachme
     },
     body: await file.arrayBuffer(),
   });
-  const body = await response.json().catch(() => null) as (ComfyImageAttachment | { error?: string } | null);
-  if (!response.ok || !body || !("filename" in body)) {
-    throw new Error(body && "error" in body ? body.error ?? "上传图片失败" : `上传图片失败（${response.status}）`);
+  if (!body || !("filename" in body)) {
+    throw new Error(body && "error" in body ? body.error ?? "上传图片失败" : "上传图片失败");
   }
   return body;
 }
 
 export async function uploadComfyUIAudio(file: File): Promise<ComfyAudioAttachment> {
-  const response = await fetch("/api/comfyui/upload-audio", {
+  const body = await request<ComfyAudioAttachment | { error?: string }>("/api/comfyui/upload-audio", {
     method: "POST",
     headers: {
       "Content-Type": "application/octet-stream",
@@ -488,9 +454,8 @@ export async function uploadComfyUIAudio(file: File): Promise<ComfyAudioAttachme
     },
     body: await file.arrayBuffer(),
   });
-  const body = await response.json().catch(() => null) as (ComfyAudioAttachment | { error?: string } | null);
-  if (!response.ok || !body || !("filename" in body)) {
-    throw new Error(body && "error" in body ? body.error ?? "上传音频失败" : `上传音频失败（${response.status}）`);
+  if (!body || !("filename" in body)) {
+    throw new Error(body && "error" in body ? body.error ?? "上传音频失败" : "上传音频失败");
   }
   return body;
 }

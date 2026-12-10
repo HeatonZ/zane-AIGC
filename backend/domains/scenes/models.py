@@ -220,3 +220,16 @@ class AvailableSceneListResponse(BaseModel):
 class AvailableSceneDetailResponse(AvailableSceneSummary):
     workflow: dict[str, Any]
     optionPresets: list[dict[str, Any]]
+
+
+class WorkspaceStatusResponse(BaseModel):
+    authority: Literal["postgresql"] = "postgresql"
+    initialized: bool
+    workspaceRevision: int | None = None
+    catalogView: Literal["draft"] = "draft"
+    executionView: Literal["published"] = "published"
+
+
+class WorkspaceEnvelopeResponse(BaseModel):
+    workspace: dict[str, Any] | None = None
+

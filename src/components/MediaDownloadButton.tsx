@@ -1,5 +1,6 @@
 import { Download } from "lucide-react";
 import { useState } from "react";
+import { requestRaw } from "../lib/httpClient";
 import { mediaDownloadName, mediaExtensionForMime } from "../lib/runMedia";
 
 function sameOrigin(url: string) {
@@ -31,7 +32,7 @@ export default function MediaDownloadButton({ url, filename, kind, fallback, ind
     event.preventDefault();
     setBusy(true); setError("");
     try {
-      const response = await fetch(url, { method: "HEAD", credentials: "same-origin" });
+      const response = await requestRaw(url, { method: "HEAD" });
       if (!response.ok) throw new Error(`读取文件类型失败（${response.status}）`);
       const name = resolved.name + mediaExtensionForMime(response.headers.get("Content-Type") ?? "", kind);
       const anchor = document.createElement("a");

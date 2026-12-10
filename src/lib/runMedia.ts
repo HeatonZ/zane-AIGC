@@ -1,7 +1,7 @@
 import type { JsonValue } from "../types";
-import type { AssetSource } from "../../server/domain/productionContracts";
+import type { AssetSource } from "./contracts/domainTypes";
 import { assetPreview } from "./production";
-import { collectLocalMediaPaths } from "../../server/domain/localMediaPaths";
+import { collectLocalMediaPaths } from "./contracts/localMediaPaths";
 
 /** Translate durable local run archive paths and the old admin alias to user-readable routes. */
 export function runMediaUrl(value: string): string | undefined {

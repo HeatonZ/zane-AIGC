@@ -10,7 +10,7 @@ import { canonicalWorkflowMediaType } from "../lib/workflowMigration";
 import { parseObjectArrayFormValue } from "../lib/objectArrayInput";
 import { visibleInputFields } from "../lib/workflowInputVisibility";
 import { appendMediaInputValue, mediaInputLabel, mediaInputPreviewUrl, mediaListValues, moveMediaInputValue, removeMediaInputValue } from "../lib/mediaInput";
-import type { RerunRequest } from "../../server/domain/rerunContracts";
+import type { RerunRequest } from "../lib/contracts/domainTypes";
 import type { JsonValue, PageId, SceneId, SceneModule, WorkflowDefinition, WorkflowDraft, WorkflowInputField, WorkflowRunRecord, WorkflowRunResult } from "../types";
 
 interface StudioProps {

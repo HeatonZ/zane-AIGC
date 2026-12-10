@@ -1,7 +1,7 @@
 import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { accessApi } from "../lib/accessApi";
-import type { RunMediaExport } from "../../server/domain/runMediaExportContracts";
+import type { RunMediaExport } from "../lib/contracts/domainTypes";
 
 /** Generic media export; no scene-name switch or local business state. */
 export default function RunMediaDownloadButton({ runId, outputKey, stepId, own = false, userId }: { runId: string; outputKey: string; stepId?: string; own?: boolean; userId?: string }) {

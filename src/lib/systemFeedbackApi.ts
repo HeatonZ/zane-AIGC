@@ -1,8 +1,6 @@
 import { accessApi, AccessApiError, jsonBody } from "./accessApi";
-import { systemFeedbackEnvelope, systemFeedbackPage } from "../../server/domain/systemFeedbackContracts";
-import type * as z from "zod/v4";
-export type FeedbackEnvelope = z.infer<typeof systemFeedbackEnvelope>;
-export type FeedbackPage = z.infer<typeof systemFeedbackPage>;
+import { systemFeedbackEnvelope, systemFeedbackPage, type FeedbackEnvelope, type FeedbackPage } from "./contracts/systemFeedback";
+export type { FeedbackEnvelope, FeedbackPage };
 export function feedbackPath(admin: boolean, id?: string) {
   return (admin ? "/api/v1/system-feedback" : "/api/v1/self/system-feedback") + (id ? "/" + encodeURIComponent(id) : "");
 }

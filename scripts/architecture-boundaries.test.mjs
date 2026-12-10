@@ -34,3 +34,24 @@ test("MCP transport may import service types but cannot call the service directl
     `import { type RunStep, run } from "../execution/workflowExecutor.js";`,
   ]) assert.equal(architectureViolations("server/mcp/newTransport.ts", source).length, 1);
 });
+
+test("non-test src modules cannot import from server/, while src test modules are exempt", () => {
+  for (const source of [
+    `import { CREDIT_SCALE } from "../../server/domain/creditUnits.js";`,
+    `import type { AccessUserAccount } from "../../server/services/accessService.js";`,
+    `export * from "../../server/domain/workspace.js";`,
+    `const api = await import("../../server/api/runRoutes.js");`,
+    `type ServiceType = import("../../server/services/runService.js").RunService;`,
+  ]) {
+    assert.equal(architectureViolations("src/features/AnyPage.tsx", source).length, 1, source);
+    assert.deepEqual(architectureViolations("src/features/AnyPage.test.ts", source), [], source);
+  }
+  assert.equal(
+    architectureViolations("src/App.tsx", `import type { AccessUserAccount } from "../server/services/accessService.js";`).length,
+    1,
+  );
+  assert.deepEqual(
+    architectureViolations("src/lib/api.ts", `import { HttpClientError } from "./httpClient.js";`),
+    [],
+  );
+});

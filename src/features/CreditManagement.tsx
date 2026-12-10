@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { accessApi, jsonBody } from "../lib/accessApi";
 import { useConfirmDialog } from "../components/ConfirmDialog";
-import { formatPoints } from "../../server/domain/creditUnits.js";
+import { formatPoints } from "../lib/contracts/creditUnits";
 
 interface Batch { batchId: string; name: string; faceValue: number; codeCount: number; createdAt: string; unused: number; redeemed: number; voided: number; packageId?: string; expiresAt?: string; note?: string }
 interface RedeemCode { codeId: string; codeHint: string; status: "unused" | "redeemed" | "void"; faceValue: number; code?: string; recoverable: boolean; redeemedBy?: string; redeemedAt?: string; voidedAt?: string; voidedBy?: string; reclaimedFaceValue?: number; expiresAt?: string; createdAt: string }

@@ -13,7 +13,7 @@ import RunInputSnapshot from "./RunInputSnapshot";
 import MediaDownloadButton from "./MediaDownloadButton";
 import { isProtectedMediaUrl, ProtectedMediaPreview } from "./UserMediaInput";
 
-type InputPage = ReturnType<typeof import("../../server/services/runDetailService").businessRunInputs>;
+type InputPage = import("../lib/contracts/domainTypes").BusinessInputPage;
 type InputValue = InputPage["inputs"][number];
 interface RunActivity { sequence: number; type: string; at: string; stepId?: string; stepName?: string; itemIndex?: number }
 interface ActivityPage { runId: string; events: RunActivity[]; nextSequence: number; hasMore: boolean }

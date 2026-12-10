@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { formatPoints } from "../../server/domain/creditUnits.js";
+import { formatPoints } from "../lib/contracts/creditUnits";
 import type { ServicePresentation } from "./ServicePage";
 
 /**

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { accessApi, jsonBody } from "../lib/accessApi";
 import type { SceneModule } from "../types";
 import type { SceneVersionRecord } from "../types";
-import type { PackagePresentation } from "../../server/domain/packageContracts.js";
+import type { PackagePresentation } from "../lib/contracts/domainTypes";
 import { describeCodePackageStatus, inputContractRows, inputOverridePayload, mergePackageCatalog } from "../lib/packageCatalog";
 
 interface PackagePricingDraft { version: 1; base: number; items: Record<string, { unit: "per_call" | "per_item"; credits: number }> }
