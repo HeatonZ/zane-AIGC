@@ -1,0 +1,228 @@
+"""In-process Streamable HTTP /mcp router calling OperationRegistry handlers directly."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from backend.core.errors import ApiError, redact_error_text, request_id_from
+from backend.core.security import RequestContext
+
+from .registry import OperationRegistry, enforce_access
+
+PROTOCOL_VERSION = "2025-03-26"
+
+
+def _guide_directory() -> Path:
+    return Path(__file__).resolve().parent / "guide"
+
+
+def list_guide_resources() -> list[dict[str, str]]:
+    """List static Markdown guide documents without importing code-embedded strings."""
+    guide_dir = _guide_directory()
+    if not guide_dir.is_dir():
+        return []
+    resources: list[dict[str, str]] = []
+    for file in sorted(guide_dir.glob("*.md"), key=lambda p: p.name):
+        resources.append(
+            {
+                "uri": f"zane://guide/{file.stem}",
+                "name": file.stem,
+                "mimeType": "text/markdown",
+            }
+        )
+    return resources
+
+
+def read_guide_resource(uri: str) -> str:
+    """Read a whitelisted guide markdown document by URI."""
+    prefix = "zane://guide/"
+    if not uri.startswith(prefix):
+        raise ApiError(404, "OBJECT_NOT_FOUND", "请求的指南资源不存在")
+    stem = uri[len(prefix) :]
+    if not stem or not all(ch.isalnum() or ch in ("-", "_") for ch in stem):
+        raise ApiError(400, "INVALID_REQUEST", "指南资源标识符无效")
+    target = (_guide_directory() / f"{stem}.md").resolve()
+    if target.parent != _guide_directory().resolve() or not target.is_file():
+        raise ApiError(404, "OBJECT_NOT_FOUND", "请求的指南资源不存在")
+    return target.read_text(encoding="utf-8")
+
+
+def _tool_text_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "structuredContent": payload,
+        "isError": is_error,
+    }
+
+
+def _jsonrpc_ok(rpc_id: Any, result: Any, request_id: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=200,
+        content={"jsonrpc": "2.0", "id": rpc_id, "result": result},
+        headers={"X-Request-ID": request_id, "Cache-Control": "no-store"},
+    )
+
+
+def _jsonrpc_err(rpc_id: Any, code: int, message: str, request_id: str, *, http_status: int = 200) -> JSONResponse:
+    return JSONResponse(
+        status_code=http_status,
+        content={"jsonrpc": "2.0", "id": rpc_id, "error": {"code": code, "message": message}},
+        headers={"X-Request-ID": request_id, "Cache-Control": "no-store"},
+    )
+
+
+def create_mcp_router(
+    registry: OperationRegistry,
+    resolve_context: Callable[[Request], Awaitable[RequestContext]],
+    *,
+    release_id: str,
+) -> APIRouter:
+    """Create stateless Streamable HTTP /mcp router wired directly to in-process operations."""
+    router = APIRouter()
+
+    @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
+    async def mcp_method_not_allowed(request: Request) -> JSONResponse:
+        rid = request_id_from(request)
+        return JSONResponse(
+            status_code=405,
+            content={"error": "Streamable HTTP /mcp 仅支持 POST", "code": "METHOD_NOT_ALLOWED", "requestId": rid},
+            headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
+        )
+
+    @router.post("/mcp", include_in_schema=False)
+    async def mcp_post(request: Request) -> JSONResponse:
+        rid = request_id_from(request)
+        ctx = await resolve_context(request)
+
+        if ctx.principal is None:
+            raise ApiError(401, "AUTH_REQUIRED", "访问 /mcp 需要有效凭证")
+        if not ctx.principal.enabled:
+            raise ApiError(401, "ACCOUNT_DISABLED", "账号已停用")
+        if ctx.public_user_only and ctx.principal.role == "admin":
+            raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
+
+        try:
+            msg = await request.json()
+        except Exception as exc:
+            raise ApiError(400, "INVALID_JSON", "MCP 请求体必须为合法 JSON") from exc
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+            return _jsonrpc_err(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid JSON-RPC 2.0 request", rid)
+
+        rpc_id = msg.get("id")
+        method = msg["method"]
+        params = msg.get("params") or {}
+        if not isinstance(params, dict):
+            return _jsonrpc_err(rpc_id, -32602, "params must be an object", rid)
+
+        if method == "initialize":
+            return _jsonrpc_ok(
+                rpc_id,
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": "zane-aigc-backend", "version": release_id},
+                },
+                rid,
+            )
+
+        if method == "tools/list":
+            tools = registry.mcp_tool_definitions(public_user_only=ctx.public_user_only)
+            return _jsonrpc_ok(rpc_id, {"tools": tools}, rid)
+
+        if method == "resources/list":
+            return _jsonrpc_ok(rpc_id, {"resources": list_guide_resources()}, rid)
+
+        if method == "resources/read":
+            uri = params.get("uri")
+            if not isinstance(uri, str):
+                return _jsonrpc_err(rpc_id, -32602, "uri must be a string", rid)
+            try:
+                text = read_guide_resource(uri)
+            except ApiError as err:
+                return _jsonrpc_err(rpc_id, -32004, err.message, rid)
+            return _jsonrpc_ok(rpc_id, {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]}, rid)
+
+        if method == "tools/call":
+            tool_name = params.get("name")
+            arguments = params.get("arguments") or {}
+            if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+                return _jsonrpc_err(rpc_id, -32602, "tools/call requires name and object arguments", rid)
+            op = registry.get_by_mcp(tool_name)
+            if op is None or (ctx.public_user_only and op.access == "admin"):
+                return _jsonrpc_ok(
+                    rpc_id,
+                    _tool_text_result(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "TOOL_UNAVAILABLE",
+                                "message": f"未开放或不存在的工具: {tool_name}",
+                                "outcome": "not_executed",
+                                "recovery": "check_tool_catalog",
+                            },
+                            "requestId": rid,
+                        },
+                        is_error=True,
+                    ),
+                    rid,
+                )
+            try:
+                await enforce_access(op, ctx)
+                if op.request_model is not None:
+                    validated_body = op.request_model.model_validate(arguments)
+                    raw_result = await op.handler(ctx, validated_body)
+                else:
+                    raw_result = await op.handler(ctx)
+                data = (
+                    op.response_model.model_validate(raw_result).model_dump(mode="json")
+                    if not isinstance(raw_result, op.response_model)
+                    else raw_result.model_dump(mode="json")
+                )
+                return _jsonrpc_ok(rpc_id, _tool_text_result({"ok": True, "data": data, "requestId": rid}), rid)
+            except ApiError as err:
+                msg_text = redact_error_text(err.message) if ctx.public_user_only else err.message
+                return _jsonrpc_ok(
+                    rpc_id,
+                    _tool_text_result(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": err.code,
+                                "message": msg_text,
+                                "outcome": err.outcome or "rejected",
+                                "recovery": err.recovery or "fix_and_retry",
+                            },
+                            "requestId": rid,
+                        },
+                        is_error=True,
+                    ),
+                    rid,
+                )
+            except ValidationError:
+                return _jsonrpc_ok(
+                    rpc_id,
+                    _tool_text_result(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "工具参数校验失败",
+                                "outcome": "not_executed",
+                                "recovery": "fix_arguments",
+                            },
+                            "requestId": rid,
+                        },
+                        is_error=True,
+                    ),
+                    rid,
+                )
+
+        return _jsonrpc_err(rpc_id, -32601, f"Method not found: {method}", rid)
+
+    return router
