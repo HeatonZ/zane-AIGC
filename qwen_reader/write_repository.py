@@ -51,15 +51,20 @@ def _allow(request):
 
 
 def _prepare(request):
-    invalid = ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS 配置无效")
     if not callable(request.validated_settings):
-        raise invalid
+        raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS 配置无效")
     try:
         value = request.validated_settings()
     except ApiError:
         raise
     except Exception:
         raise RuntimeError("Qwen settings validation unavailable") from None
+    return checked_settings(value)
+
+
+def checked_settings(value) -> ValidatedSettings:
+    """Check a normalized full DTO without invoking an authority callback or opening a database."""
+    invalid = ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS 配置无效")
     if not isinstance(value, ValidatedSettings):
         raise invalid
     def path_ok(path):
