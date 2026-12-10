@@ -22,6 +22,13 @@ class BoundWrite:
     commit: Callable[[ValidatedSettings], dict]
 
 
+@dataclass(frozen=True, slots=True)
+class _Credential:
+    """A has parsed the original credential without I/O, but has not yet verified its authority."""
+    bearer: bool
+    authorize: Callable[[], BoundWrite]
+
+
 def _private_origin(origin):
     """Only this source pilot's explicitly pinned numeric-loopback origin, never a client Host."""
     if not isinstance(origin, str) or any(ord(c) < 33 or ord(c) == 127 for c in origin):
@@ -35,9 +42,9 @@ def _private_origin(origin):
         return False
 
 
-def _create_patch_transport(begin: Callable[[dict], BoundWrite], *, trusted_origin: str, public_entry=False):
+def _create_patch_transport(select: Callable[[dict], _Credential], *, trusted_origin: str, public_entry=False):
     """Mount ONLY on private PATCH+PATH. This module doesn't start a listener or provide identity."""
-    if not callable(begin) or not _private_origin(trusted_origin):
+    if not callable(select) or not _private_origin(trusted_origin):
         raise ValueError("private PATCH requires a trusted authorizer and an explicit numeric-loopback origin with port")
     trusted_host = urlsplit(trusted_origin).netloc.lower()
     def wsgi(env, start_response):
@@ -47,17 +54,18 @@ def _create_patch_transport(begin: Callable[[dict], BoundWrite], *, trusted_orig
                 raise ApiError(404, "PILOT_ROUTE_UNAVAILABLE", "此试点不提供该功能")
             if public_entry:
                 raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "此入口不提供该功能")
-            if env.get("HTTP_HOST", "").lower() != trusted_host:
+            origin = env.get("HTTP_ORIGIN")
+            if (env.get("HTTP_HOST", "").lower() != trusted_host or env.get("HTTP_SEC_FETCH_SITE") == "cross-site"
+                    or (origin is not None and origin != trusted_origin)):
                 raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求来源无效")
-            bound = begin(env)
+            source = select(env)  # Actual A parser chooses Bearer or private Cookie; zero DB and no body read.
+            if not isinstance(source, _Credential) or type(source.bearer) is not bool or not callable(source.authorize):
+                raise ApiError(503, "QWEN_TTS_AUTH_UNAVAILABLE", "无法核验当前管理员权限")
+            if not source.bearer and not cookie_origin_allowed(env, trusted_origin):
+                raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求来源无效")
+            bound = source.authorize()
             if not isinstance(bound, BoundWrite) or not callable(bound.commit):
                 raise ApiError(503, "QWEN_TTS_AUTH_UNAVAILABLE", "无法核验当前管理员权限")
-            # A private cookie is not a bearer token. Origin is pinned by the listener host, not supplied by Host.
-            sent_origin = env.get("HTTP_ORIGIN")
-            if (env.get("HTTP_SEC_FETCH_SITE") == "cross-site"
-                    or (sent_origin is not None and sent_origin != trusted_origin)
-                    or ("HTTP_AUTHORIZATION" not in env and not cookie_origin_allowed(env, trusted_origin))):
-                raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求来源无效")
             if has_query(env.get("QUERY_STRING", "")):
                 raise ApiError(400, "QWEN_TTS_INVALID_SETTINGS", "Qwen3-TTS 设置不接受查询参数")
             value = prepare_update(read_json(env))
@@ -116,9 +124,13 @@ def _private_authority(connect, origin):
             raise ApiError(409, "IDENTITY_CHANGED", "登录身份已变化，请重新加载页面")
         return subject
 
+    def select(env):
+        evidence = auth_call(request_evidence, env)
+        # Only after A accepts the raw credential. Blank/malformed Authorization never falls back.
+        return evidence, env.get("HTTP_AUTHORIZATION") is not None
+
     @contextmanager
-    def request_transaction(env):
-        evidence = auth_call(request_evidence, env)  # never retain raw credentials in the capability
+    def request_transaction(evidence):
         conn = connect()
         try:
             if conn.info.transaction_status.name != "IDLE":
@@ -129,21 +141,24 @@ def _private_authority(connect, origin):
                 yield cur, subject, replace(evidence, expected_actor=subject.id)
         finally:
             conn.close()
-    return request_transaction, pin
+    return select, request_transaction, pin
 
 
 def create_private_patch(connect, *, trusted_origin: str):
     """Unmounted private PATCH using fixed settings CRUD + auth pin_admin, never a general auth role."""
-    transaction, pin = _private_authority(connect, trusted_origin)
+    source, transaction, pin = _private_authority(connect, trusted_origin)
     writer = make_writer(connect)
-    def begin(env):
-        with transaction(env) as (_, subject, bound):
-            pass  # Release preflight locks BEFORE trying to acquire the Qwen key/row.
-        def commit(value):
-            return writer(TrustedWrite(lambda: subject.role == "admin", lambda: value,
-                                       lambda cur: pin(cur, bound) == subject))
-        return BoundWrite(commit)
-    return _create_patch_transport(begin, trusted_origin=trusted_origin)
+    def select(env):
+        evidence, bearer = source(env)
+        def authorize():
+            with transaction(evidence) as (_, subject, bound):
+                pass  # Release admission locks BEFORE trying to acquire the Qwen key/row.
+            def commit(value):
+                return writer(TrustedWrite(lambda: subject.role == "admin", lambda: value,
+                                           lambda cur: pin(cur, bound) == subject))
+            return BoundWrite(commit)
+        return _Credential(bearer, authorize)
+    return _create_patch_transport(select, trusted_origin=trusted_origin)
 
 
 def create_private_read(connect, *, trusted_origin: str):
@@ -152,13 +167,14 @@ def create_private_read(connect, *, trusted_origin: str):
     PostgreSQL READ ONLY cannot take identity share locks; use READ COMMITTED but grant the
     role NO document writes, identity table access or other identity procedures.
     """
-    transaction, _ = _private_authority(connect, trusted_origin)
+    source, transaction, _ = _private_authority(connect, trusted_origin)
     host = urlsplit(trusted_origin).netloc.lower()
     @contextmanager
     def authorized_reader(env):
         if (env.get("HTTP_HOST", "").lower() != host or env.get("HTTP_SEC_FETCH_SITE") == "cross-site"
                 or env.get("HTTP_ORIGIN") not in (None, trusted_origin)):
             raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求来源无效")
-        with transaction(env) as (cur, _, _evidence):
+        evidence, _bearer = source(env)
+        with transaction(evidence) as (cur, _, _evidence):
             yield partial(read_on_cursor, cur)  # pin and SELECT share this cursor until the read returns
     return _scoped_read_app(authorized_reader)

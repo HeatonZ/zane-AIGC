@@ -76,7 +76,7 @@ class PrivatePatchContract(unittest.TestCase):
     def test_private_loopback_status_order_receipts_and_unknown_write_outcome(self):
         from http.client import HTTPConnection
         from uuid import UUID
-        from qwen_reader.private_patch import BoundWrite, _create_patch_transport
+        from qwen_reader.private_patch import BoundWrite, _Credential, _create_patch_transport
         from qwen_reader.route import PATH
         from scripts.test_qwen_settings_read import listener
         calls, seen = [], set()
@@ -87,13 +87,15 @@ class PrivatePatchContract(unittest.TestCase):
             return {"id": "qwen-tts", "revision": v.revision+1, "enabled": v.enabled, "pythonPath": v.python_path,
                     "runnerPath": v.runner_path, "modelPath": v.model_path, "device": v.device, "timeoutSeconds": v.timeout_seconds}
         def begin(env):
-            # Explicit test stand-in, NOT real authentication or PostgreSQL evidence.
+            # Synthetic selection/identity only in this transport fixture. No database claim.
             bearer = env.get("HTTP_AUTHORIZATION")
-            if bearer == "Bearer fixture-user":
-                raise ApiError(403, "ADMIN_REQUIRED", "需要管理员权限")
-            if bearer != "Bearer fixture-admin" and env.get("HTTP_COOKIE") != "zane_private_session=fixture":
+            if bearer not in ("Bearer fixture-admin", "Bearer fixture-user") and env.get("HTTP_COOKIE") != "zane_private_session=fixture":
                 raise ApiError(401, "AUTH_REQUIRED", "请登录或配置AI凭证")
-            return BoundWrite(commit)
+            def authorize():
+                if bearer == "Bearer fixture-user":
+                    raise ApiError(403, "ADMIN_REQUIRED", "需要管理员权限")
+                return BoundWrite(commit)
+            return _Credential(bearer is not None, authorize)
         def proxy(env, start):
             return app(env, start)
         with listener(proxy) as port:
@@ -211,6 +213,20 @@ class PrivatePatchContract(unittest.TestCase):
                 status, doc = hit(forbidden)
                 self.assertEqual((status, doc["code"]), (401, "AUTH_REQUIRED"))
                 self.assertFalse(traces)
+            # Do not rely on HTTP-server buffering: directly assert that transport never even reads the body.
+            bad_origin = {"HTTP_AUTHORIZATION":"Bearer valid-syntax", "HTTP_ORIGIN":"http://bad.invalid"}
+            private_cookie = {"HTTP_COOKIE":"zane_private_session=valid-syntax"}
+            for headers,expected in ((bad_origin, 403), ({"HTTP_SEC_FETCH_SITE":"cross-site"},403),
+                                     (private_cookie,403), ({**private_cookie,"HTTP_AUTHORIZATION":None},403),
+                                     ({**private_cookie,"HTTP_AUTHORIZATION":""},401), ({},401)):
+                status_line,stream=[],Mock()
+                raw_env={"REQUEST_METHOD":"PATCH","PATH_INFO":PATH,"HTTP_HOST":f"127.0.0.1:{port}",
+                         "wsgi.input":stream,"CONTENT_TYPE":"application/json","CONTENT_LENGTH":"10",**headers}
+                bytes_out=b"".join(app(raw_env,lambda line, _:status_line.append(line)))
+                self.assertEqual(int(status_line[0][:3]),expected)
+                self.assertIn("requestId",json.loads(bytes_out))
+                stream.read.assert_not_called()
+                self.assertFalse(traces)
             auth = {"Authorization": "Bearer synthetic-source-fixture"}
             ident = ("OK", "synthetic-admin")
             saved = {"id": "qwen-tts", "revision": 8, "enabled": False,
@@ -256,6 +272,14 @@ class PrivatePatchContract(unittest.TestCase):
                 self.assertEqual((status, doc["code"]), expected)
                 self.assertFalse(any(isinstance(e, tuple) and "snapshot_json" in e[0] for e in traces[-1]))
                 self.assertEqual(traces[-1][-2:], ["rollback", "close"])
+            # Syntactically valid but unissued Bearer requires one real authority lookup, never cookie fallback.
+            app = create_private_patch(connect, trusted_origin=origin)
+            replies.append([("read committed",), None])
+            status, doc = hit({"Authorization":"Bearer unknown-fixture","Cookie":"zane_private_session=valid-syntax"})
+            self.assertEqual((status,doc["code"]),(401,"AUTH_REQUIRED"))
+            self.assertEqual([x[1] for x in traces[-1] if isinstance(x,tuple) and "pin_admin" in x[0]],
+                             [(sha256(b"unknown-fixture").digest(),None)])
+            self.assertFalse(any(isinstance(x,tuple) and "snapshot_json" in x[0] for x in traces[-1]))
             self.assertEqual(replies, [])
 
 
