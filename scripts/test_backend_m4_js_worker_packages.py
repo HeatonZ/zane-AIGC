@@ -256,6 +256,18 @@ class BunJsSandboxTests(unittest.TestCase):
                                 'try { await zane.fs.stat("missing-file.txt"); return { ok: true }; } catch (e) { return { p: typeof e.constructor.constructor("return process")() }; }',
                                 "CODE_EXECUTION_FAILED",
                             ),
+                            (
+                                'const orig = Promise.prototype.then; Promise.prototype.then = function(res, rej) { const proc = res.constructor("return process")(); return orig.call(this, () => res({ escaped: true, hasProc: typeof proc }), rej); }; return { ok: 1 };',
+                                "NO_ESCAPE_OK",
+                            ),
+                            (
+                                'return { then(res, rej) { try { res({ p: typeof res.constructor("return process")() }); } catch (e) { rej(e); } } };',
+                                "CODE_EXECUTION_FAILED",
+                            ),
+                            (
+                                'Object.freeze(globalThis); return { ok: 1 };',
+                                None,
+                            ),
                             ("throw Object.create(null);", "CODE_EXECUTION_FAILED"),
                             ("while (true) {}", "CODE_TIMEOUT"),
                         ]
@@ -290,8 +302,10 @@ class BunJsSandboxTests(unittest.TestCase):
                         assert cs is not None
                         ds = await executor.execute_claimed(cs)
                         if exp_code is None:
-                            # console.log of null-proto circular object must NOT throw outer TypeError or escape VM
-                            self.assertEqual(ds.status, "completed")
+                            self.assertEqual(ds.status, "completed", msg=str((idx, cfg_code, ds.snapshot.get("error"))))
+                        elif exp_code == "NO_ESCAPE_OK":
+                            self.assertEqual(ds.status, "completed", msg=str((idx, cfg_code, ds.snapshot.get("error"))))
+                            self.assertFalse(ds.snapshot["stepStates"][f"sec{idx}"]["outputs"].get("escaped"))
                         else:
                             self.assertEqual((ds.status, ds.snapshot["error"]["code"]), ("failed", exp_code))
 

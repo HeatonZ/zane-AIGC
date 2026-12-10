@@ -91,10 +91,11 @@ async function evalCode(params) {
 (function() {
   const env = globalThis.__zane_env;
   delete globalThis.__zane_env;
-  const { inputs, console, zane } = env;
-  return (async function(inputs, console, zane) {
+  const { inputs, console, zane, __done } = env;
+  const __p = (async function(inputs, console, zane) {
 ${code}
   })(inputs, console, zane);
+  __done(__p);
 })()`;
 
   let userScript;
@@ -111,15 +112,18 @@ ${code}
   const bootstrapSource = `"use strict";
 try { delete globalThis.WebAssembly; } catch {}
 try { delete globalThis.ShadowRealm; } catch {}
-(function(__rawInputsJson, __fsStart) {
+(function(__rawInputsJson, __fsStart, __onSettled) {
   const _JSON_parse = JSON.parse;
   const _JSON_stringify = JSON.stringify;
   const _String = String;
   const _Error = Error;
   const _Promise = Promise;
+  const _Promise_then = _Promise.prototype.then;
+  const _Reflect_apply = Reflect.apply;
   const _Array_isArray = Array.isArray;
   const _Object_create = Object.create;
   const _Object_freeze = Object.freeze;
+  const _Object_defineProperty = Object.defineProperty;
 
   const inputs = _JSON_parse(__rawInputsJson);
   const logs = [];
@@ -196,26 +200,66 @@ try { delete globalThis.ShadowRealm; } catch {}
         }),
       })
     : _Object_freeze({ __proto__: null });
-  globalThis.__zane_env = { inputs, console, zane };
+  let settledVal = undefined;
+  let hasSettled = false;
+  const onOk = (val) => {
+    settledVal = val;
+    hasSettled = true;
+    __onSettled(true, "", "");
+  };
+  const onErr = (err) => {
+    let errCode = "CODE_EXECUTION_FAILED";
+    let errMsg = "代码执行失败";
+    try {
+      if (typeof err === "object" && err !== null) {
+        if (typeof err.code === "string" && err.code) errCode = err.code;
+        if (typeof err.message === "string" && err.message) errMsg = err.message;
+      } else if (typeof err === "string" && err) {
+        errMsg = err;
+      }
+    } catch {
+      /* ignore adversarial errors */
+    }
+    __onSettled(false, _String(errCode), _String(errMsg));
+  };
+  const __done = (p) => {
+    // Use captured intrinsic Promise.prototype.then via Reflect.apply so user mutations cannot intercept settlement.
+    try {
+      _Reflect_apply(_Promise_then, p, [onOk, onErr]);
+    } catch (err) {
+      onErr(err);
+    }
+  };
+  const serializeSettled = () => {
+    if (!hasSettled) {
+      return _JSON_stringify({ ok: false, code: "INVALID_CODE_OUTPUT", message: "core.code 尚未产生有效输出" });
+    }
+    const v = settledVal;
+    if (v === null || typeof v !== "object" || _Array_isArray(v)) {
+      return _JSON_stringify({ ok: false, code: "INVALID_CODE_OUTPUT", message: "core.code 必须返回普通 JSON 对象" });
+    }
+    let s;
+    try {
+      s = _JSON_stringify(v);
+    } catch {
+      return _JSON_stringify({ ok: false, code: "CODE_OUTPUT_NOT_SERIALIZABLE", message: "输出无法序列化为 JSON" });
+    }
+    if (typeof s !== "string") {
+      return _JSON_stringify({ ok: false, code: "CODE_OUTPUT_NOT_SERIALIZABLE", message: "输出必须可序列化为 JSON" });
+    }
+    return _JSON_stringify({ ok: true, json: s });
+  };
+  _Object_defineProperty(globalThis, "__zane_ser", {
+    value: serializeSettled,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  globalThis.__zane_env = { inputs, console, zane, __done };
   return {
     resolveFs,
     rejectFs,
     readLogsJson: () => _JSON_stringify(logs),
-    serializeResult: (v) => {
-      if (v === null || typeof v !== "object" || _Array_isArray(v)) {
-        return _JSON_stringify({ ok: false, code: "INVALID_CODE_OUTPUT", message: "core.code 必须返回普通 JSON 对象" });
-      }
-      let s;
-      try {
-        s = _JSON_stringify(v);
-      } catch {
-        return _JSON_stringify({ ok: false, code: "CODE_OUTPUT_NOT_SERIALIZABLE", message: "输出无法序列化为 JSON" });
-      }
-      if (typeof s !== "string") {
-        return _JSON_stringify({ ok: false, code: "CODE_OUTPUT_NOT_SERIALIZABLE", message: "输出必须可序列化为 JSON" });
-      }
-      return _JSON_stringify({ ok: true, json: s });
-    },
   };
 })`;
 
@@ -241,8 +285,23 @@ try { delete globalThis.ShadowRealm; } catch {}
     Object.setPrototypeOf(fsStart, null);
   }
 
+  let settledResolve;
+  let settledReject;
+  const donePromise = new Promise((resolve, reject) => {
+    settledResolve = resolve;
+    settledReject = reject;
+  });
+  const onSettled = (ok, errCode, errMsg) => {
+    if (ok) {
+      settledResolve();
+    } else {
+      settledReject(makeError(String(errCode || "CODE_EXECUTION_FAILED"), String(errMsg || "代码执行失败")));
+    }
+  };
+  Object.setPrototypeOf(onSettled, null);
+
   const bootstrapFactory = new vm.Script(bootstrapSource, { filename: "bootstrap.js" }).runInContext(ctx, { timeout: 1000 });
-  vmBridge = bootstrapFactory(rawInputsJson, fsStart);
+  vmBridge = bootstrapFactory(rawInputsJson, fsStart, onSettled);
 
   const readVmLogs = () => {
     try {
@@ -264,15 +323,15 @@ try { delete globalThis.ShadowRealm; } catch {}
     }
   };
 
-  let result;
   let timer;
   try {
-    // Invoking user async function inside runInContext enforces timeoutMs on sync loops too.
-    const execPromise = Promise.resolve(userScript.runInContext(ctx, { timeout: timeoutMs }));
+    // Invoking user async function inside runInContext enforces timeoutMs on sync loops too,
+    // and never passes a VM-realm Promise across the realm boundary (blocking Promise.prototype.then escapes).
+    userScript.runInContext(ctx, { timeout: timeoutMs });
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => reject(makeError("CODE_TIMEOUT", "代码异步执行超时")), timeoutMs);
     });
-    result = await Promise.race([execPromise, timeoutPromise]);
+    await Promise.race([donePromise, timeoutPromise]);
   } catch (err) {
     let errText = "";
     try {
@@ -296,17 +355,8 @@ try { delete globalThis.ShadowRealm; } catch {}
     if (timer) clearTimeout(timer);
   }
 
-  // Serialize output via captured VM intrinsics with bounded timeout so prototype tampering or getter loops cannot trap host.
-  ctx.__zane_ser = vmBridge.serializeResult;
-  ctx.__zane_ret = result;
-  const serScript = new vm.Script(`"use strict";
-(() => {
-  const serFn = globalThis.__zane_ser;
-  const val = globalThis.__zane_ret;
-  delete globalThis.__zane_ser;
-  delete globalThis.__zane_ret;
-  return serFn(val);
-})()`, { filename: "serialize-output.js" });
+  // Serialize output via captured VM intrinsics with bounded timeout even if globalThis was frozen by user code.
+  const serScript = new vm.Script(`"use strict"; __zane_ser();`, { filename: "serialize-output.js" });
 
   let serEnvelope;
   try {
