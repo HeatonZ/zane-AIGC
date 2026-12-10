@@ -10,9 +10,10 @@ from pathlib import Path
 import re
 from typing import Any
 
-from backend.core.errors import ApiError
+from backend.core.errors import ApiError, redact_error_text
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
+from backend.domains.credits.units import to_units
 from backend.js_worker.client import BunJsWorkerClient, JsWorkerError, WorkerCallbacks
 
 from .models import (
@@ -56,6 +57,50 @@ class LoadedPackageManifest:
 
 SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], str | None, bool], Awaitable[dict[str, Any]]]
 AssetSaveBridgeFn = Callable[[Any, Any, str | None], Awaitable[dict[str, Any]]]
+
+
+def _is_private_workbench(presentation: dict[str, Any]) -> bool:
+    ws = presentation.get("workspace")
+    if not isinstance(ws, dict):
+        return False
+    rw = ws.get("reviewWorkbench")
+    return isinstance(rw, dict) and rw.get("private") is True
+
+
+def _resolve_store_key(*, is_private: bool, owner_user_id: str | None, key: str) -> str:
+    if not _KV_KEY_RE.fullmatch(key):
+        raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
+    if not is_private:
+        return key
+    if not owner_user_id:
+        raise ApiError(403, "PACKAGE_ACCESS_DENIED", "私有场景包存储需要有效用户身份")
+    return f"{owner_user_id}/{key}"
+
+
+def _planned_pricing_units(pricing: dict[str, Any]) -> int:
+    if not isinstance(pricing, dict) or not pricing:
+        return 0
+    total = 0
+    raw_base = pricing.get("base")
+    if isinstance(raw_base, (int, float)) and not isinstance(raw_base, bool) and raw_base > 0:
+        total += to_units(raw_base)
+    items = pricing.get("items")
+    if isinstance(items, dict):
+        for entry in items.values():
+            if isinstance(entry, dict):
+                raw_cr = entry.get("credits")
+                if isinstance(raw_cr, (int, float)) and not isinstance(raw_cr, bool) and raw_cr > 0:
+                    total += to_units(raw_cr)
+    return max(0, total)
+
+
+def _extract_cursor_pair(cursor: str, *, expected_filter_hash: str) -> tuple[str, str]:
+    cur = decode_cursor(cursor, expected_filter_hash=expected_filter_hash)
+    at = cur.get("at")
+    cid = cur.get("id")
+    if not isinstance(at, str) or not at or not isinstance(cid, str) or not cid:
+        raise ApiError(400, "INVALID_CURSOR", "分页游标缺少必要定位字段")
+    return at, cid
 
 
 def _to_run_response(r: StoredPackageRun, *, billable: bool) -> CodePackageRunResponse:
@@ -239,7 +284,10 @@ class CodePackageService:
 
     async def update_config(self, package_id: str, req: UpdatePackageConfigRequest) -> CodePackageSummary:
         man = self._require_manifest(package_id)
-        cfg_payload: dict[str, Any] = {"enabled": req.enabled}
+        existing = await self._repo.get_config(package_id)
+        prev = existing.config if existing is not None else {}
+        cfg_payload: dict[str, Any] = deepcopy(prev)
+        cfg_payload["enabled"] = req.enabled
         if req.executors is not None:
             cfg_payload["executors"] = [e.model_dump(mode="json") for e in req.executors]
         if req.pricing is not None:
@@ -263,6 +311,7 @@ class CodePackageService:
         package_id: str,
         executors: list[dict[str, str]],
         owner_user_id: str | None,
+        is_private_workbench: bool,
         billable: bool,
         logs: list[dict[str, Any]],
         charged_acc: list[int],
@@ -292,21 +341,27 @@ class CodePackageService:
             return {"saved": True, "ownerUserId": owner_user_id}
 
         async def store_get(key: str) -> dict[str, Any] | None:
-            if not _KV_KEY_RE.fullmatch(key):
-                raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
-            row = await self._repo.kv_get(package_id, key)
+            storage_key = _resolve_store_key(
+                is_private=is_private_workbench,
+                owner_user_id=owner_user_id,
+                key=key,
+            )
+            row = await self._repo.kv_get(package_id, storage_key)
             return {"value": row.value, "revision": row.revision} if row else None
 
         async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
-            if not _KV_KEY_RE.fullmatch(key):
-                raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
+            storage_key = _resolve_store_key(
+                is_private=is_private_workbench,
+                owner_user_id=owner_user_id,
+                key=key,
+            )
             serialized = json.dumps(value, ensure_ascii=False)
             if len(serialized.encode("utf-8")) > MAX_STORE_VALUE_BYTES:
                 raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 1 MiB 限制")
             exp = opts.get("expectedRevision")
             saved = await self._repo.kv_set(
                 package_id,
-                key,
+                storage_key,
                 value=value,
                 expected_revision=int(exp) if exp is not None else None,
             )
@@ -343,6 +398,9 @@ class CodePackageService:
         # Billing rule derives strictly from verified server role, never client payload!
         billable = bool(principal is not None and principal.role != "admin")
         owner_id = principal.user_id if principal is not None else None
+        is_private = _is_private_workbench(summ.presentation)
+        planned_units = _planned_pricing_units(summ.pricing)
+        reserved_units = max(req.maxReservedCreditsUnits, planned_units) if billable else 0
         executors = [e.model_dump(mode="json") for e in summ.executors]
 
         await self._repo.create_package_run(
@@ -350,7 +408,7 @@ class CodePackageService:
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
-            max_reserved_credits=req.maxReservedCreditsUnits,
+            max_reserved_credits=reserved_units,
             snapshot={"inputs": deepcopy(req.inputs), "logs": []},
         )
 
@@ -360,6 +418,7 @@ class CodePackageService:
             package_id=package_id,
             executors=executors,
             owner_user_id=owner_id,
+            is_private_workbench=is_private,
             billable=billable,
             logs=logs,
             charged_acc=charged_acc,
@@ -393,7 +452,10 @@ class CodePackageService:
                 actual_charged_credits=charged_acc[0],
                 snapshot={
                     "inputs": deepcopy(req.inputs),
-                    "error": {"code": getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"), "message": str(exc)[:500]},
+                    "error": {
+                        "code": getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
+                        "message": redact_error_text(str(exc)[:500]),
+                    },
                     "logs": logs,
                 },
             )
@@ -405,6 +467,9 @@ class CodePackageService:
             raise ApiError(400, "INVALID_REQUEST", "任务钩子必须为 start / pause / tick / dispose")
         cfg = await self._repo.get_config(package_id)
         summ = self._effective_summary(man, cfg)
+        if not summ.enabled:
+            raise ApiError(409, "PACKAGE_DISABLED", "该场景包已禁用")
+        is_private = _is_private_workbench(summ.presentation)
         executors = [e.model_dump(mode="json") for e in summ.executors]
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
@@ -412,6 +477,7 @@ class CodePackageService:
             package_id=package_id,
             executors=executors,
             owner_user_id=None,
+            is_private_workbench=is_private,
             billable=False,
             logs=logs,
             charged_acc=charged_acc,
@@ -458,8 +524,7 @@ class CodePackageService:
         after_at: str | None = None
         after_id: str | None = None
         if cursor is not None:
-            cur = decode_cursor(cursor, expected_filter_hash=fhash)
-            after_at, after_id = str(cur["at"]), str(cur["id"])
+            after_at, after_id = _extract_cursor_pair(cursor, expected_filter_hash=fhash)
         rows = await self._repo.list_package_runs(
             package_id=package_id,
             owner_user_id=owner_scope,
@@ -493,10 +558,15 @@ class CodePackageService:
 
     async def read_self_store(self, principal: Principal, package_id: str, kv_key: str) -> PackageKvReadResponse:
         self._authorize_package(principal, package_id)
-        self._require_manifest(package_id)
-        if not _KV_KEY_RE.fullmatch(kv_key):
-            raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
-        row = await self._repo.kv_get(package_id, kv_key)
+        man = self._require_manifest(package_id)
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        storage_key = _resolve_store_key(
+            is_private=_is_private_workbench(summ.presentation),
+            owner_user_id=principal.user_id,
+            key=kv_key,
+        )
+        row = await self._repo.kv_get(package_id, storage_key)
         if row is None:
             raise ApiError(404, "OBJECT_NOT_FOUND", "存储键不存在")
         raw = json.dumps(row.value, ensure_ascii=False)
@@ -504,7 +574,7 @@ class CodePackageService:
             raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 1 MiB 限制")
         return PackageKvReadResponse(
             packageId=row.package_id,
-            key=row.kv_key,
+            key=kv_key,
             revision=row.revision,
             value=row.value,
             updatedAt=row.updated_at,
@@ -521,8 +591,7 @@ class CodePackageService:
         after_at: str | None = None
         after_id: str | None = None
         if cursor is not None:
-            cur = decode_cursor(cursor, expected_filter_hash=fhash)
-            after_at, after_id = str(cur["at"]), str(cur["id"])
+            after_at, after_id = _extract_cursor_pair(cursor, expected_filter_hash=fhash)
         rows = await self._repo.list_archive(
             kind=kind,
             owner_user_id=owner_scope,

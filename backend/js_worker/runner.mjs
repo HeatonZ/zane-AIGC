@@ -7,6 +7,18 @@ const MAX_OUTPUT_BYTES = 1048576;
 const MAX_LOG_LINES = 200;
 const MAX_LOG_BYTES = 32 * 1024;
 
+// Reserve stdout strictly for JSON-RPC frames; redirect package console.* to stderr.
+const writeStdout = process.stdout.write.bind(process.stdout);
+for (const m of ["log", "info", "warn", "error", "debug"]) {
+  console[m] = (...args) => {
+    try {
+      process.stderr.write(args.map((a) => (typeof a === "string" ? a : String(a))).join(" ") + "\n");
+    } catch {
+      /* ignore */
+    }
+  };
+}
+
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const lineQueue = [];
 let nextWaiter = null;
@@ -45,7 +57,7 @@ let rpcSeq = 0;
 const pendingReplies = new Map();
 
 function writeMessage(obj) {
-  process.stdout.write(JSON.stringify(obj) + "\n");
+  writeStdout(JSON.stringify(obj) + "\n");
 }
 
 function makeError(code, message) {
@@ -71,124 +83,255 @@ async function evalCode(params) {
   }
   const rawTimeout = Number(params.timeoutMs ?? 5000);
   const timeoutMs = Math.max(200, Math.min(60000, Number.isFinite(rawTimeout) ? rawTimeout : 5000));
-  const logs = [];
   const rawInputsJson = JSON.stringify(params.inputs ?? {});
 
-  let totalLogBytes = 0;
-  const emitLog = (level, args) => {
-    if (logs.length >= MAX_LOG_LINES) return;
-    const text = Array.from(args)
-      .map((a) => {
-        if (typeof a === "string") return a;
-        try {
-          return JSON.stringify(a);
-        } catch {
-          return String(a);
-        }
-      })
-      .join(" ");
-    const entry = { level, message: text.slice(0, 2048) };
-    const sz = Buffer.byteLength(entry.message, "utf8");
-    if (totalLogBytes + sz > MAX_LOG_BYTES) return;
-    totalLogBytes += sz;
-    logs.push(entry);
-  };
-  Object.setPrototypeOf(emitLog, null);
-
-  let fsBridge = null;
-  if (params.fileAccessEnabled) {
-    fsBridge = (op, p) => hostCall(`host.fs.${op}`, { path: String(p) });
-    Object.setPrototypeOf(fsBridge, null);
-  }
-
-  const contextObj = Object.create(null);
-  let ctx;
-  try {
-    ctx = vm.createContext(contextObj, { codeGeneration: { strings: false, wasm: false } });
-  } catch {
-    ctx = vm.createContext(contextObj);
-  }
-
-  // Construct inputs, console, zane strictly inside the node:vm realm so NO outer-realm Function prototype leaks.
-  const wrapped = `"use strict";
-(function(__rawInputsJson, __emitLog, __fsBridge) {
-  const inputs = JSON.parse(__rawInputsJson);
-  const console = Object.freeze({
-    __proto__: null,
-    log: (...a) => __emitLog("info", a),
-    info: (...a) => __emitLog("info", a),
-    warn: (...a) => __emitLog("warn", a),
-    error: (...a) => __emitLog("error", a),
-  });
-  const zane = __fsBridge
-    ? Object.freeze({
-        __proto__: null,
-        fs: Object.freeze({
-          __proto__: null,
-          list: (relPath = ".") => __fsBridge("list", String(relPath)),
-          stat: (relPath) => __fsBridge("stat", String(relPath)),
-          readText: (relPath) => __fsBridge("readText", String(relPath)),
-        }),
-      })
-    : Object.freeze({ __proto__: null });
-  return async function() {
+  // Compile user script first to catch syntax errors cleanly before touching context state.
+  // Keep user code in a separate Script with zero closure over host bridges/bootstrap params.
+  const userWrapped = `"use strict";
+(function() {
+  const env = globalThis.__zane_env;
+  delete globalThis.__zane_env;
+  const { inputs, console, zane } = env;
+  return (async function(inputs, console, zane) {
 ${code}
-  };
-})`;
+  })(inputs, console, zane);
+})()`;
 
-  let script;
+  let userScript;
   try {
-    script = new vm.Script(wrapped, { filename: "core-code-step.js" });
+    userScript = new vm.Script(userWrapped, { filename: "core-code-step.js" });
   } catch (err) {
     throw makeError("CODE_SYNTAX_ERROR", err instanceof Error ? err.message : String(err));
   }
 
-  let fn;
-  try {
-    const factory = script.runInContext(ctx, { timeout: timeoutMs });
-    fn = factory(rawInputsJson, emitLog, fsBridge);
-  } catch (err) {
-    if (err && (err.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(String(err)))) {
-      throw makeError("CODE_TIMEOUT", "代码执行超时");
+  // Fail closed if codeGeneration disabling is unavailable in runtime.
+  const contextObj = Object.create(null);
+  const ctx = vm.createContext(contextObj, { codeGeneration: { strings: false, wasm: false } });
+
+  const bootstrapSource = `"use strict";
+try { delete globalThis.WebAssembly; } catch {}
+try { delete globalThis.ShadowRealm; } catch {}
+(function(__rawInputsJson, __fsStart) {
+  const _JSON_parse = JSON.parse;
+  const _JSON_stringify = JSON.stringify;
+  const _String = String;
+  const _Error = Error;
+  const _Promise = Promise;
+  const _Array_isArray = Array.isArray;
+  const _Object_create = Object.create;
+  const _Object_freeze = Object.freeze;
+
+  const inputs = _JSON_parse(__rawInputsJson);
+  const logs = [];
+  let totalLogChars = 0;
+  const formatArg = (a) => {
+    if (typeof a === "string") return a;
+    try {
+      const s = _JSON_stringify(a);
+      if (typeof s === "string") return s;
+    } catch {
+      /* fallback */
     }
-    throw makeError("CODE_EXECUTION_FAILED", err instanceof Error ? err.message : String(err));
+    try {
+      return _String(a);
+    } catch {
+      return "[unprintable]";
+    }
+  };
+  const emit = (level, args) => {
+    if (logs.length >= ${MAX_LOG_LINES}) return;
+    let msg = "";
+    for (let i = 0; i < args.length; i += 1) {
+      if (i > 0) msg += " ";
+      msg += formatArg(args[i]);
+    }
+    msg = msg.slice(0, 2048);
+    if (totalLogChars + msg.length > ${MAX_LOG_BYTES}) return;
+    totalLogChars += msg.length;
+    logs[logs.length] = { level, message: msg };
+  };
+  const console = _Object_freeze({
+    __proto__: null,
+    log: (...a) => emit("info", a),
+    info: (...a) => emit("info", a),
+    warn: (...a) => emit("warn", a),
+    error: (...a) => emit("error", a),
+  });
+  let fsSeq = 0;
+  const fsPending = _Object_create(null);
+  const makeFsCall = (op, relPath) => new _Promise((resolve, reject) => {
+    const id = _String(++fsSeq);
+    const p = _String(relPath);
+    fsPending[id] = { resolve, reject };
+    __fsStart(id, _String(op), p);
+  });
+  const resolveFs = (id, resJson) => {
+    const waiter = fsPending[id];
+    if (!waiter) return;
+    delete fsPending[id];
+    try {
+      waiter.resolve(_JSON_parse(resJson));
+    } catch {
+      const e = new _Error("宿主文件响应解析失败");
+      e.code = "HOST_ERROR";
+      waiter.reject(e);
+    }
+  };
+  const rejectFs = (id, codeStr, msgStr) => {
+    const waiter = fsPending[id];
+    if (!waiter) return;
+    delete fsPending[id];
+    const e = new _Error(_String(msgStr));
+    e.code = _String(codeStr);
+    waiter.reject(e);
+  };
+  const zane = __fsStart
+    ? _Object_freeze({
+        __proto__: null,
+        fs: _Object_freeze({
+          __proto__: null,
+          list: (relPath = ".") => makeFsCall("list", relPath),
+          stat: (relPath) => makeFsCall("stat", relPath),
+          readText: (relPath) => makeFsCall("readText", relPath),
+        }),
+      })
+    : _Object_freeze({ __proto__: null });
+  globalThis.__zane_env = { inputs, console, zane };
+  return {
+    resolveFs,
+    rejectFs,
+    readLogsJson: () => _JSON_stringify(logs),
+    serializeResult: (v) => {
+      if (v === null || typeof v !== "object" || _Array_isArray(v)) {
+        return _JSON_stringify({ ok: false, code: "INVALID_CODE_OUTPUT", message: "core.code 必须返回普通 JSON 对象" });
+      }
+      let s;
+      try {
+        s = _JSON_stringify(v);
+      } catch {
+        return _JSON_stringify({ ok: false, code: "CODE_OUTPUT_NOT_SERIALIZABLE", message: "输出无法序列化为 JSON" });
+      }
+      if (typeof s !== "string") {
+        return _JSON_stringify({ ok: false, code: "CODE_OUTPUT_NOT_SERIALIZABLE", message: "输出必须可序列化为 JSON" });
+      }
+      return _JSON_stringify({ ok: true, json: s });
+    },
+  };
+})`;
+
+  let vmBridge;
+  let fsStart = null;
+  if (params.fileAccessEnabled) {
+    fsStart = (id, op, pathStr) => {
+      try {
+        hostCall(`host.fs.${String(op)}`, { path: String(pathStr) }).then(
+          (res) => {
+            vmBridge.resolveFs(String(id), JSON.stringify(res));
+          },
+          (err) => {
+            const c = (err && err.code) || "HOST_ERROR";
+            const m = err instanceof Error ? err.message : String(err);
+            vmBridge.rejectFs(String(id), String(c), m);
+          },
+        );
+      } catch (err) {
+        vmBridge.rejectFs(String(id), "HOST_ERROR", err instanceof Error ? err.message : String(err));
+      }
+    };
+    Object.setPrototypeOf(fsStart, null);
   }
+
+  const bootstrapFactory = new vm.Script(bootstrapSource, { filename: "bootstrap.js" }).runInContext(ctx, { timeout: 1000 });
+  vmBridge = bootstrapFactory(rawInputsJson, fsStart);
+
+  const readVmLogs = () => {
+    try {
+      const parsed = JSON.parse(vmBridge.readLogsJson());
+      if (!Array.isArray(parsed)) return [];
+      const out = [];
+      let totalBytes = 0;
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const entry = { level: String(item.level || "info"), message: String(item.message || "").slice(0, 2048) };
+        const sz = Buffer.byteLength(entry.message, "utf8");
+        if (totalBytes + sz > MAX_LOG_BYTES || out.length >= MAX_LOG_LINES) break;
+        totalBytes += sz;
+        out.push(entry);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
 
   let result;
   let timer;
   try {
-    const execPromise = Promise.resolve(fn());
+    // Invoking user async function inside runInContext enforces timeoutMs on sync loops too.
+    const execPromise = Promise.resolve(userScript.runInContext(ctx, { timeout: timeoutMs }));
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => reject(makeError("CODE_TIMEOUT", "代码异步执行超时")), timeoutMs);
     });
     result = await Promise.race([execPromise, timeoutPromise]);
   } catch (err) {
-    if (err && err.code) throw err;
-    if (err && (err.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(String(err)))) {
+    let errText = "";
+    try {
+      errText = typeof err === "string" ? err : err instanceof Error ? err.message : "";
+    } catch {
+      errText = "";
+    }
+    const errCodeRaw = typeof err === "object" && err !== null ? err.code : undefined;
+    if (errCodeRaw === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(errText)) {
       throw makeError("CODE_TIMEOUT", "代码执行超时");
     }
-    throw makeError("CODE_EXECUTION_FAILED", err instanceof Error ? err.message : String(err));
+    const errCode = typeof errCodeRaw === "string" && errCodeRaw ? errCodeRaw : "CODE_EXECUTION_FAILED";
+    let errMsg = "代码执行失败";
+    if (typeof err === "object" && err !== null && typeof err.message === "string") {
+      errMsg = err.message;
+    } else if (typeof err === "string" && err) {
+      errMsg = err;
+    }
+    throw makeError(errCode, errMsg);
   } finally {
     if (timer) clearTimeout(timer);
   }
 
-  if (result === null || typeof result !== "object" || Array.isArray(result)) {
-    throw makeError("INVALID_CODE_OUTPUT", "core.code 必须返回普通 JSON 对象");
-  }
-  let serialized;
+  // Serialize output via captured VM intrinsics with bounded timeout so prototype tampering or getter loops cannot trap host.
+  ctx.__zane_ser = vmBridge.serializeResult;
+  ctx.__zane_ret = result;
+  const serScript = new vm.Script(`"use strict";
+(() => {
+  const serFn = globalThis.__zane_ser;
+  const val = globalThis.__zane_ret;
+  delete globalThis.__zane_ser;
+  delete globalThis.__zane_ret;
+  return serFn(val);
+})()`, { filename: "serialize-output.js" });
+
+  let serEnvelope;
   try {
-    serialized = JSON.stringify(result);
-  } catch {
+    serEnvelope = JSON.parse(serScript.runInContext(ctx, { timeout: 1000 }));
+  } catch (err) {
+    let isTimeout = false;
+    try {
+      isTimeout = Boolean(err && (err.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(String(err))));
+    } catch {
+      isTimeout = false;
+    }
+    if (isTimeout) {
+      throw makeError("CODE_TIMEOUT", "输出序列化超时");
+    }
     throw makeError("CODE_OUTPUT_NOT_SERIALIZABLE", "输出无法序列化为 JSON");
   }
-  if (typeof serialized !== "string") {
-    throw makeError("CODE_OUTPUT_NOT_SERIALIZABLE", "输出必须可序列化为 JSON");
+  if (!serEnvelope || !serEnvelope.ok) {
+    throw makeError((serEnvelope && serEnvelope.code) || "INVALID_CODE_OUTPUT", (serEnvelope && serEnvelope.message) || "输出无效");
   }
-  if (Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
+  if (Buffer.byteLength(serEnvelope.json, "utf8") > MAX_OUTPUT_BYTES) {
     throw makeError("CODE_OUTPUT_TOO_LARGE", "代码输出体积超出 1 MiB 限制");
   }
 
-  const parsedOut = JSON.parse(serialized);
+  const parsedOut = JSON.parse(serEnvelope.json);
+  const logs = readVmLogs();
   let exportReceipt = null;
   if (params.localExportEnabled) {
     const planKey = typeof params.localExportPlanKey === "string" ? params.localExportPlanKey : "exportPlan";
@@ -272,7 +415,11 @@ async function runPackage(params) {
       }, timeoutMs);
     });
     const out = await Promise.race([p, t]);
-    return { result: JSON.parse(JSON.stringify(out ?? {})) };
+    const serialized = JSON.stringify(out ?? {});
+    if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
+      throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包输出体积超出 1 MiB 限制");
+    }
+    return { result: serialized ? JSON.parse(serialized) : {} };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -283,7 +430,7 @@ async function runPackageHook(params) {
   const hookName = String(params.hook || "");
   const { framework, logFn } = buildFramework(params);
   const instance = await loadPackage(entryPath, framework);
-  const hook = instance.taskHooks && instance.taskHooks[hookName];
+  const hook = (instance.taskHooks && instance.taskHooks[hookName]) || (instance.task && instance.task[hookName]);
   if (typeof hook !== "function") {
     return { skipped: true, reason: `hook_not_defined:${hookName}`, result: null };
   }
@@ -295,7 +442,11 @@ async function runPackageHook(params) {
     signal: controller.signal,
     log: logFn,
   });
-  return { skipped: false, result: JSON.parse(JSON.stringify(out ?? {})) };
+  const serialized = JSON.stringify(out ?? {});
+  if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
+    throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包钩子输出体积超出 1 MiB 限制");
+  }
+  return { skipped: false, result: serialized ? JSON.parse(serialized) : {} };
 }
 
 async function main() {

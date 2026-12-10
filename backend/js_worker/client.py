@@ -127,7 +127,10 @@ class BunJsWorkerClient:
             size = target.stat().st_size
             if size > _MAX_READ_TEXT_BYTES:
                 raise JsWorkerError("FILE_TOO_LARGE", "文件超过 1 MiB 只读上限")
-            return target.read_text(encoding="utf-8")
+            try:
+                return target.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise JsWorkerError("INVALID_FILE_ENCODING", "文件不是有效的 UTF-8 文本") from exc
 
         if method == "host.localExport.writePlan":
             if self._local_export_root is None:
@@ -212,6 +215,7 @@ class BunJsWorkerClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
+                limit=4 * 1024 * 1024,
             )
 
             async def _communicate() -> dict[str, Any]:
@@ -221,13 +225,19 @@ class BunJsWorkerClient:
                 await proc.stdin.drain()
 
                 while True:
-                    line_bytes = await proc.stdout.readline()
+                    try:
+                        line_bytes = await proc.stdout.readline()
+                    except ValueError as exc:
+                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限") from exc
                     if not line_bytes:
                         stderr_txt = ""
                         if proc.stderr is not None:
                             stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
                         raise JsWorkerError("WORKER_EXITED", f"JS Worker 意外退出: {stderr_txt or 'EOF'}")
-                    msg = json.loads(line_bytes.decode("utf-8"))
+                    try:
+                        msg = json.loads(line_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 返回了无效的 JSON-RPC 帧") from exc
                     if msg.get("id") == "main" and ("result" in msg or "error" in msg):
                         if "error" in msg:
                             err = msg["error"]

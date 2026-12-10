@@ -188,11 +188,75 @@ class BunJsSandboxTests(unittest.TestCase):
                     self.assertEqual(done2.status, "failed")
                     self.assertIn("outside", done2.snapshot["error"]["message"].lower() + done2.snapshot["error"]["code"].lower())
 
-                    # 3) Infinite loop & eval escape blocked with timeout / execution failure
+                    # 3) Infinite loop, eval/console/zane.fs VM escapes, WebAssembly/ShadowRealm removal, null-proto throw, and >64 KiB IPC payloads
+                    big_txt = "Z" * 200_000
+                    (fs_root / "big.txt").write_text(big_txt, encoding="utf-8")
+
+                    rid_big = uuid4()
+                    await store.submit_run(
+                        run_id=rid_big,
+                        project_key="m4",
+                        scene_id="sc",
+                        scene_version=1,
+                        owner_user_id=None,
+                        package_run_id=None,
+                        resumed_from_run_id=None,
+                        rerun_from_run_id=None,
+                        step_count=1,
+                        max_reserved_credits=0,
+                        submission={},
+                        snapshot={
+                            "workflow": {
+                                "steps": [
+                                    {
+                                        "id": "big1",
+                                        "capability": "core.code",
+                                        "config": {
+                                            "fileAccess": {"enabled": True},
+                                            "code": """
+                                              const txt = await zane.fs.readText("big.txt");
+                                              return {
+                                                len: txt.length,
+                                                echo: txt,
+                                                wasm: typeof WebAssembly,
+                                                shadow: typeof ShadowRealm,
+                                              };
+                                            """,
+                                        },
+                                    }
+                                ]
+                            },
+                            "stepStates": {},
+                        },
+                    )
+                    c_big = await store.claim_next("m4", uuid4(), 30)
+                    assert c_big is not None
+                    done_big = await executor.execute_claimed(c_big)
+                    self.assertEqual(done_big.status, "completed")
+                    outs_big = done_big.snapshot["stepStates"]["big1"]["outputs"]
+                    self.assertEqual((outs_big["len"], outs_big["wasm"], outs_big["shadow"]), (200_000, "undefined", "undefined"))
+
                     for idx, (cfg_code, exp_code) in enumerate(
                         [
                             ('return { v: eval("1+1") };', "CODE_EXECUTION_FAILED"),
                             ('return { v: inputs.constructor.constructor("return 1")() };', "CODE_EXECUTION_FAILED"),
+                            (
+                                'try { const x = { __proto__: null }; x.self = x; console.log(x); return { ok: true }; } catch (e) { return { p: typeof e.constructor.constructor("return process")() }; }',
+                                None,
+                            ),
+                            (
+                                'return { p: typeof zane.fs.list(".").constructor.constructor("return process")() };',
+                                "CODE_EXECUTION_FAILED",
+                            ),
+                            (
+                                'const items = await zane.fs.list("."); return { p: typeof items.constructor.constructor("return process")() };',
+                                "CODE_EXECUTION_FAILED",
+                            ),
+                            (
+                                'try { await zane.fs.stat("missing-file.txt"); return { ok: true }; } catch (e) { return { p: typeof e.constructor.constructor("return process")() }; }',
+                                "CODE_EXECUTION_FAILED",
+                            ),
+                            ("throw Object.create(null);", "CODE_EXECUTION_FAILED"),
                             ("while (true) {}", "CODE_TIMEOUT"),
                         ]
                     ):
@@ -211,7 +275,13 @@ class BunJsSandboxTests(unittest.TestCase):
                             submission={},
                             snapshot={
                                 "workflow": {
-                                    "steps": [{"id": f"sec{idx}", "capability": "core.code", "config": {"timeoutMs": 300, "code": cfg_code}}]
+                                    "steps": [
+                                        {
+                                            "id": f"sec{idx}",
+                                            "capability": "core.code",
+                                            "config": {"timeoutMs": 300, "fileAccess": {"enabled": True}, "code": cfg_code},
+                                        }
+                                    ]
                                 },
                                 "stepStates": {},
                             },
@@ -219,7 +289,11 @@ class BunJsSandboxTests(unittest.TestCase):
                         cs = await store.claim_next("m4", uuid4(), 30)
                         assert cs is not None
                         ds = await executor.execute_claimed(cs)
-                        self.assertEqual((ds.status, ds.snapshot["error"]["code"]), ("failed", exp_code))
+                        if exp_code is None:
+                            # console.log of null-proto circular object must NOT throw outer TypeError or escape VM
+                            self.assertEqual(ds.status, "completed")
+                        else:
+                            self.assertEqual((ds.status, ds.snapshot["error"]["code"]), ("failed", exp_code))
 
                 asyncio.run(run())
             finally:
@@ -444,6 +518,124 @@ class CodePackagesDomainAndArchiveTests(unittest.TestCase):
                     ).json()["result"]
                     self.assertFalse(mcp_res["isError"])
                     self.assertEqual(mcp_res["structuredContent"]["data"]["value"]["step"], "done")
+
+            asyncio.run(run())
+
+    def test_private_workbench_kv_isolation_pricing_floor_and_idempotent_finalize(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pkg_root = base / "scene-packages"
+            pkg_dir = pkg_root / "private_wb"
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "package.json").write_text(
+                json.dumps(
+                    {
+                        "name": "private_wb",
+                        "zaneScenePackage": {
+                            "title": "私有审核包",
+                            "version": "1.0.0",
+                            "entry": "index.mjs",
+                            "executors": [{"key": "default", "sceneId": "s1", "versionId": "v1"}],
+                            "pricing": {"base": 2.0},
+                            "presentation": {"workspace": {"reviewWorkbench": {"private": True}}},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (pkg_dir / "index.mjs").write_text(
+                """
+export default async function createPackage(framework) {
+  return {
+    async run(input) {
+      const existing = await framework.store.get("draft");
+      await framework.store.set("draft", { tag: String(input.tag || ""), prev: existing ? existing.value : null });
+      return { sawPrev: existing ? existing.value : null };
+    },
+  };
+}
+""",
+                encoding="utf-8",
+            )
+
+            src_dir = base / "src"
+            src_dir.mkdir()
+            now = [datetime(2026, 12, 10, 13, 0, 0, tzinfo=timezone.utc)]
+            auth_repo = MemoryAuthRepo(clock=lambda: now[0])
+            credit_repo = MemoryCreditRepo(clock=lambda: now[0])
+            pkg_repo = MemoryPackageRepo(credit_repo=credit_repo, clock=lambda: now[0])
+            auth_svc = AuthService(auth_repo, login_limiter=LoginLimiter(max_attempts=10), clock=lambda: now[0])
+            credit_svc = CreditService(credit_repo, clock=lambda: now[0])
+            pkg_svc = CodePackageService(pkg_repo, packages_root=pkg_root, js_worker=BunJsWorkerClient(), clock=lambda: now[0])
+
+            settings = BackendSettings(source_root=src_dir, data_dir=base / "data", release_id="m4-priv")
+            pub_app = create_app(
+                settings,
+                auth_service=auth_svc,
+                credit_service=credit_svc,
+                package_service=pkg_svc,
+                trusted_origin="http://pub.local",
+                public_user_only=True,
+            )
+
+            async def run() -> None:
+                adm = await auth_svc.create_user(
+                    CreateUserRequest(username="padm", displayName="Adm", password="AdminPassword1!", role="admin"),
+                    actor_id=None,
+                )
+                ua = await auth_svc.create_user(
+                    CreateUserRequest(username="usera", displayName="UA", password="User-pass-1!", role="user", packageIds=["private_wb"]),
+                    actor_id=adm.id,
+                )
+                ub = await auth_svc.create_user(
+                    CreateUserRequest(username="userb", displayName="UB", password="User-pass-1!", role="user", packageIds=["private_wb"]),
+                    actor_id=adm.id,
+                )
+                uc = await auth_svc.create_user(
+                    CreateUserRequest(username="userc", displayName="UC", password="User-pass-1!", role="user", packageIds=["private_wb"]),
+                    actor_id=adm.id,
+                )
+                await credit_repo.apply_delta(user_id=ua.id, delta_units=500, kind="adjust", ref_type="user", ref_id=ua.id, idempotency_key="p-ua", actor_user_id=adm.id, note="seed")
+                await credit_repo.apply_delta(user_id=ub.id, delta_units=500, kind="adjust", ref_type="user", ref_id=ub.id, idempotency_key="p-ub", actor_user_id=adm.id, note="seed")
+                await credit_repo.apply_delta(user_id=uc.id, delta_units=100, kind="adjust", ref_type="user", ref_id=uc.id, idempotency_key="p-uc", actor_user_id=adm.id, note="seed")
+
+                ta = (await auth_svc.create_api_token(ua.id, "ua")).token
+                tb = (await auth_svc.create_api_token(ub.id, "ub")).token
+                tc = (await auth_svc.create_api_token(uc.id, "uc")).token
+                ha = {"Authorization": f"Bearer {ta}"}
+                hb = {"Authorization": f"Bearer {tb}"}
+                hc = {"Authorization": f"Bearer {tc}"}
+
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=pub_app), base_url="http://pub.local") as pc:
+                    # 1) Server pricing floor rejects uc (1.0 < 2.0) even when client sends maxReservedCreditsUnits=0
+                    r_floor = await pc.post(
+                        "/api/v1/self/packages/private_wb/runs",
+                        headers=hc,
+                        json={"packageRunId": "priv-c-1", "maxReservedCreditsUnits": 0, "inputs": {"tag": "c"}},
+                    )
+                    self.assertEqual((r_floor.status_code, r_floor.json()["code"]), (402, "CREDIT_INSUFFICIENT"))
+
+                    # 2) ua & ub write same key "draft" under private workbench -> strictly partitioned per user!
+                    ra = await pc.post("/api/v1/self/packages/private_wb/runs", headers=ha, json={"packageRunId": "priv-a-1", "inputs": {"tag": "from-a"}})
+                    rb = await pc.post("/api/v1/self/packages/private_wb/runs", headers=hb, json={"packageRunId": "priv-b-1", "inputs": {"tag": "from-b"}})
+                    self.assertEqual(ra.json()["snapshot"]["result"]["sawPrev"], None)
+                    self.assertEqual(rb.json()["snapshot"]["result"]["sawPrev"], None)
+
+                    ka = await pc.get("/api/v1/self/packages/private_wb/store/draft", headers=ha)
+                    kb = await pc.get("/api/v1/self/packages/private_wb/store/draft", headers=hb)
+                    self.assertEqual((ka.status_code, ka.json()["key"], ka.json()["value"]["tag"]), (200, "draft", "from-a"))
+                    self.assertEqual((kb.status_code, kb.json()["key"], kb.json()["value"]["tag"]), (200, "draft", "from-b"))
+
+                    # 3) Duplicate finalize_package_run is idempotent and never overwrites finalized status/revision
+                    fin_dup = await pkg_repo.finalize_package_run(
+                        "priv-a-1",
+                        status="failed",
+                        billable=True,
+                        actual_charged_credits=200,
+                        snapshot={"overwritten": True},
+                    )
+                    self.assertEqual((fin_dup.status, fin_dup.settled_credits, fin_dup.revision), ("completed", 0, 2))
 
             asyncio.run(run())
 

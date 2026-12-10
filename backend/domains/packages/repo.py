@@ -243,6 +243,8 @@ class MemoryPackageRepo:
             cur = self._runs.get(package_run_id)
             if cur is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+            if cur.status != "running":
+                return deepcopy(cur)
             charged = min(max(0, actual_charged_credits), cur.max_reserved_credits) if (billable and cur.max_reserved_credits > 0) else 0
             if billable and cur.max_reserved_credits > 0 and cur.owner_user_id is not None and self._credit_repo is not None:
                 refund = cur.max_reserved_credits - charged
@@ -291,9 +293,10 @@ class MemoryPackageRepo:
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
     ) -> StoredLegacyArchive:
-        row = StoredLegacyArchive(kind, archive_id, owner_user_id, created_at, deepcopy(snapshot))
-        self._archive[(kind, archive_id)] = row
-        return deepcopy(row)
+        async with self._lock:
+            row = StoredLegacyArchive(kind, archive_id, owner_user_id, created_at, deepcopy(snapshot))
+            self._archive[(kind, archive_id)] = row
+            return deepcopy(row)
 
     async def list_archive(
         self, *, kind: str | None, owner_user_id: str | None, limit: int, after_created_at: str | None, after_archive_id: str | None
@@ -387,8 +390,21 @@ class PostgresPackageRepo:
     ) -> StoredPackageRun:
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
-            await cur.execute("SELECT 1 FROM code_package_runs WHERE package_run_id = %s", (package_run_id,))
-            if await cur.fetchone() is not None:
+            # Insert code_package_runs first with ON CONFLICT DO NOTHING so concurrent duplicates
+            # serialize on the package_run_id PK lock before touching credit_accounts/credit_entries.
+            await cur.execute(
+                """
+                INSERT INTO code_package_runs (
+                    package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb
+                )
+                VALUES (%s, %s, %s, 'running', %s, 0, 1, %s::jsonb)
+                ON CONFLICT (package_run_id) DO NOTHING
+                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                """,
+                (package_run_id, package_id, owner_user_id, reserved, json.dumps(snapshot, ensure_ascii=False)),
+            )
+            out = await cur.fetchone()
+            if out is None:
                 raise ApiError(409, "PACKAGE_RUN_ALREADY_EXISTS", "场景包运行 ID 已存在，请直接查询结果")
             if billable and reserved > 0 and owner_user_id is not None:
                 await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (owner_user_id,))
@@ -407,23 +423,10 @@ class PostgresPackageRepo:
                     """
                     INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
                     VALUES (%s, %s, %s, %s, 'reserve', 'package_run', %s, %s, %s, %s)
+                    ON CONFLICT (idempotency_key) DO NOTHING
                     """,
                     (str(uuid4()), owner_user_id, -reserved, next_bal, package_run_id, f"pkg_reserve:{package_run_id}", owner_user_id, f"预扣场景包 {package_id}:{package_run_id}"),
                 )
-            await cur.execute(
-                """
-                INSERT INTO code_package_runs (
-                    package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb
-                )
-                VALUES (%s, %s, %s, 'running', %s, 0, 1, %s::jsonb)
-                ON CONFLICT (package_run_id) DO NOTHING
-                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
-                """,
-                (package_run_id, package_id, owner_user_id, reserved, json.dumps(snapshot, ensure_ascii=False)),
-            )
-            out = await cur.fetchone()
-            if out is None:
-                raise ApiError(409, "PACKAGE_RUN_ALREADY_EXISTS", "场景包运行 ID 已存在，请直接查询结果")
             return self._run(out)
 
     async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None:
@@ -486,6 +489,8 @@ class PostgresPackageRepo:
             if r is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
             cur_row = self._run(r)
+            if cur_row.status != "running":
+                return cur_row
             charged = min(max(0, actual_charged_credits), cur_row.max_reserved_credits) if (billable and cur_row.max_reserved_credits > 0) else 0
             if billable and cur_row.max_reserved_credits > 0 and cur_row.owner_user_id is not None:
                 idemp = f"pkg_settle:{package_run_id}"
