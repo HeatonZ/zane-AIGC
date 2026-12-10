@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -79,6 +80,16 @@ def not_modified(environ, tag):
 
 def create_app(read_document: DocumentReader, authorize_admin: Callable[[dict], bool] | None = None, *, public_entry=False):
     """A trusted host callback must explicitly grant (True). No HTTP header grants a role here."""
+    @contextmanager
+    def allowed(env):
+        if authorize_admin is None or authorize_admin(env) is not True:
+            raise ApiError(403, "ADMIN_REQUIRED", "需要管理员权限")
+        yield read_document
+    return _scoped_read_app(allowed, public_entry=public_entry)
+
+
+def _scoped_read_app(authorized_reader, *, public_entry=False):
+    """Shared HTTP contract; the trusted context may hold an identity lock through the document read."""
     def application(env, start_response):
         request_id = str(uuid4())
         method = env["REQUEST_METHOD"]
@@ -91,11 +102,10 @@ def create_app(read_document: DocumentReader, authorize_admin: Callable[[dict], 
             if method not in ("GET", "HEAD"):
                 headers.append(("Allow", "GET, HEAD"))
                 raise ApiError(405, "PILOT_METHOD_UNAVAILABLE", "此试点仅提供只读请求")
-            if authorize_admin is None or authorize_admin(env) is not True:
-                raise ApiError(403, "ADMIN_REQUIRED", "需要管理员权限")
-            if has_query(env.get("QUERY_STRING", "")):
-                raise ApiError(400, "QWEN_TTS_INVALID_SETTINGS", "Qwen3-TTS 设置不接受查询参数")
-            body = read_settings(read_document)
+            with authorized_reader(env) as read_document:
+                if has_query(env.get("QUERY_STRING", "")):
+                    raise ApiError(400, "QWEN_TTS_INVALID_SETTINGS", "Qwen3-TTS 设置不接受查询参数")
+                body = read_settings(read_document)
             status = 200
         except ApiError as exc:
             status = exc.status
