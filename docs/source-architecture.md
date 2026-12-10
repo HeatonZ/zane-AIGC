@@ -46,7 +46,7 @@ flowchart LR
 | **Shell 启动命令** | 仅试点 | 开发：`npm run dev`；生产：`npm run start`（依赖 `npm run build`）或 `watch:prod` / `update:prod` | 作为进程启动方式：`python -B scripts/start-source.py --private-source-pilot`，直接从干净源码树拉起监听（不写入 `.pyc` 与构建产物） | 不是额外服务、代理层或依赖安装器 |
 | **Node (`server/workbenchServer.ts`)** | **现役主后端** | 承载全部 HTTP API、公共用户入口、Streamable HTTP MCP、认证、调度、SQLite 读写、升级守护（`scripts/update-production.mjs` / `watch-production.mjs`） | 仅在切换完成前作为对照基准与唯一现役服务；不参与源码直启试点链路 | 不在源码试点中充当隐藏业务代理或认证背书 |
 | **Python (`qwen_reader` 等)** | **局部试点** | 仅作为有界 stdio 子进程被 Node 调用（`server/execution/pythonJsonProcess.ts` 监督 `scripts/qwen3_tts_runner.py` 与 `scripts/video_postproc_runner.py`） | 目标主后端：HTTP/API、身份权限、队列调度、取消恢复与 PG 持久化；当前 `start-source.py` 仅接线 `GET/HEAD /api/v1/settings/qwen-tts`，其余 API 返回 404 | 不启动第二套线上队列；媒体/模型 runner 不直写业务库 |
-| **Bun (`frontend/source.mjs`)** | **试点已通纯静态壳** | 未使用（现役由 Vite 构建 `dist/` 或 `npm run dev:web` 热更） | 目标只负责前端：从 `src/main.tsx` 与锁定的 `package-lock.json` 在内存编译打包并仅提供 `/`、`/app`、固定 SVG 与 `/assets/*`；生产模式禁用 source map、HMR 与磁盘回退 | **绝不**承载业务 API、鉴权、调度或 DB 连接；不接收 `PG*`、代理或 `ZANE_*` 后端凭据 |
+| **Bun (`frontend/source.mjs`)** | **试点已通纯静态壳** | 未使用（现役由 Vite 构建 `dist/` 或 `npm run dev:web` 热更） | 目标只负责前端：从 `src/main.tsx` 与锁定的 `package-lock.json` 在内存编译打包并仅提供 `/`、`/app`、`/frontend/ready`、固定 SVG 与 `/assets/*`；生产模式禁用 source map、HMR 与磁盘回退 | **绝不**承载业务 API、鉴权、调度或 DB 连接；不接收 `PG*`、代理或 `ZANE_*` 后端凭据 |
 | **SQLite (`server/storage/sqliteStore.ts`)** | **现役唯一业务库** | 独占 `workspace`、`runs`、`run_steps`、`run_events`、`production_documents`、`credit_*`、`redeem_*`、`run_subscriptions` 等全部业务状态 | 仅保留至阶段 4 切换前；切换时暂停并排空写入后移交 | **严禁与 PostgreSQL 双写** |
 | **PostgreSQL** | **隔离试验库** | 未使用 | 目标唯一业务库：当前仅用于一次性隔离测试库（`zane_source_smoke_*`、`zane_auth_test_*`、`run_queue_pilot` 等）；在同一事务内提交终态、回执与账本变化 | 现阶段不接入现役业务数据，不开放公开连接串 |
 | **MCP (`server/mcp/`)** | **仅在 Node 现役** | stdio（`server/mcp/index.ts`）与 HTTP（`server/mcp/http.ts`）均经 `WorkbenchHttpClient` 调 Node HTTP API（由 `scripts/architecture-boundaries.mjs` 静态守卫） | 阶段 2 要求与 Python HTTP 共用同一业务服务并重放 `get_qwen_tts_settings` 对照；目前 Python 侧尚未接线 MCP | 不绕过 HTTP 边界直连数据库或服务内部类 |
@@ -89,7 +89,7 @@ flowchart LR
 ### 2. Bun 生产前端与静态安全边界
 
 依据 `frontend/source.mjs` 与 `scripts/start-source.py` 的现有实现，后续扩展到完整前端时仍须守住以下边界：
-- **白名单路由**：只响应显式登记的 HTML 入口（当前为 `/`、`/app`）、固定 `public/` SVG 与带内容哈希的 `/assets/<name>-<hash>.<ext>`；其余路径统一 `404`。
+- **白名单路由**：只响应显式登记的 HTML 入口（当前为 `/`、`/app`）、`/frontend/ready` 就绪探针、固定 `public/` SVG 与带内容哈希的 `/assets/<name>-<hash>.<ext>`；其余路径统一 `404`。
 - **禁止泄漏开发态内容**：`Bun.build` 显式关闭 `sourcemap`，且产物经 `Bun.Transpiler` 扫描，禁止出现 `sourceMappingURL`、`/@vite/client`、`/@react-refresh` 或未映射的外部导入；公网入口禁止回退到 `vite` 开发服务器或暴露 HMR WebSocket。
 - **零后端上下文**：启动 Bun 前会显式拦截含 `PG*`、`ZANE_QWEN_*`、`ZANE_SOURCE_SMOKE_*`、`ZANE_ADMIN_*`、`PYTHONPATH` 与代理变量的进程环境，请求头（`Cookie`、`Authorization`）亦由 Python 网关截留而不透传给 Bun。
 
@@ -136,7 +136,7 @@ flowchart LR
 | 维度 | 本地合成验证证据（受控临时环境 / 夹具） | 现役线上 / 默认入口事实 |
 | --- | --- | --- |
 | **常规仓库检查** | `npm run ci:local`（依次执行 `npm run lint`、`npm test`、`npm run test:python`）用于本地回归门禁；`npm run check` 用于含构建的完整回归。 | 生产部署仍通过 `npm run build` 生成 `dist/` 与 `dist-server/`，由 `scripts/update-production.mjs` / `watch-production.mjs` 守护运行。 |
-| **Node 子进程监督重构** | `server/execution/pythonJsonProcess.ts` 已在 Node 侧统一 Qwen TTS 与视频后处理子进程监督，原边界测试与 40 组行为对照通过（PR #38）。 | 现役工作台调用本地 Python runner 仍走这套 Node 监督器。 |
+| **Node 子进程监督重构** | `server/execution/pythonJsonProcess.ts` 已在 Node 侧统一 Qwen TTS 与视频后处理子进程监督，相关边界测试（`server/execution/qwenTtsProcess.test.ts` 与 `server/execution/videoPostprocProcess.test.ts`）已合入 `2ab88ea`（PR #38）。 | 现役工作台调用本地 Python runner 仍走这套 Node 监督器。 |
 | **Qwen 只读与源码启动** | `test_qwen_settings_read.py`、`test_source_launcher.py` 为默认免数据库单测；手工 `smoke-source-read.py --disposable-pg` 仅面向临时 `zane_source_smoke_*` 库与合成设置验证只读切片。 | 默认生产端口与日常工作台入口**不启动** `start-source.py` 或 `qwen_reader`。 |
 | **私有 PG 身份与带锁 PATCH** | `python_auth`（25+1 项 PG19 合同）与 `qwen_reader/private_patch.py`（隔离 PG19 锁序与浏览器合成对照）已分别在一次性回环 PG19 上完成合成验证（见 `python_auth/README.md` 与 `docs/plans/python-qwen-settings-private-patch.md`）。 | 现役账号、会话与 Qwen 设置写入**仍完全由 Node + SQLite 独占**，尚未将 `python_auth` 或 `private_patch` 接入默认服务。 |
 | **队列领取试点** | `run_queue_pilot` 已通过 `test_run_queue_claim.py` 及一次性 PG19 租约/恢复试验。 | 现役所有 AIGC 运行队列与状态机仍在 `server/services/runService.ts` + SQLite。 |
