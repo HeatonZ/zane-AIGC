@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { HttpError } from "../errors.js";
 import { cancellationError, throwIfAborted } from "./cancellation.js";
+import { appendTail, runPythonJsonProcess } from "./pythonJsonProcess.js";
 
 export interface VideoPostprocRunnerInput {
   schemaVersion: 2;
@@ -47,13 +48,8 @@ export interface VideoProbeResult {
 }
 export type VideoProbe = (ffprobePath: string, filePath: string, options?: { signal?: AbortSignal }) => Promise<VideoProbeResult>;
 
-const MAX_STDOUT_BYTES = 256 * 1024;
 const MAX_STDERR_BYTES = 16 * 1024;
 const MAX_PROBE_STDOUT_BYTES = 1024 * 1024;
-
-function boundedAppend(current: Buffer, chunk: Buffer, limit: number) {
-  return Buffer.concat([current, chunk]).subarray(-limit);
-}
 
 function killProcessTree(child: ReturnType<typeof spawn>): Promise<void> {
   if (!child.pid) return Promise.resolve();
@@ -69,60 +65,13 @@ function killProcessTree(child: ReturnType<typeof spawn>): Promise<void> {
   });
 }
 
-export const runVideoPostprocCommand: VideoPostprocCommand = async (pythonPath, runnerPath, input, options) => {
-  throwIfAborted(options.signal);
-  const allowed = new Set([
-    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME",
-    "LANG", "LC_ALL", "CUDA_VISIBLE_DEVICES", "CUDA_PATH", "CUDA_HOME", "NVIDIA_VISIBLE_DEVICES",
-    "LD_LIBRARY_PATH",
-  ]);
-  const forced = { PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" };
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toUpperCase())));
-  Object.assign(env, forced);
-  const child = spawn(pythonPath, [runnerPath], {
-    cwd: input.workDirectory,
-    windowsHide: true,
-    detached: process.platform !== "win32",
-    shell: false,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
+export const runVideoPostprocCommand: VideoPostprocCommand = (python, runner, input, options) =>
+  runPythonJsonProcess(python, runner, input, options, {
+    label: "视频后处理 runner", code: "VIDEO_POSTPROC", launchError: "无法启动视频后处理 runner",
+    cwd: () => input.workDirectory, extraEnv: ["CUDA_PATH", "CUDA_HOME", "NVIDIA_VISIBLE_DEVICES", "LD_LIBRARY_PATH"],
+    stdoutBytes: 256 * 1024, stderrBytes: MAX_STDERR_BYTES, stopTree: killProcessTree,
+    onOverflow: () => new HttpError(502, "视频后处理 runner 回执过大", "VIDEO_POSTPROC_OUTPUT_INVALID"),
   });
-  let stdout = Buffer.alloc(0);
-  let stderr = Buffer.alloc(0);
-  let failure: Error | undefined;
-  let stopping: Promise<void> | undefined;
-  const stop = (error: Error) => {
-    failure ??= error;
-    stopping ??= killProcessTree(child);
-  };
-  const fail = (error: Error) => { failure ??= error; };
-  child.stdout.on("data", (chunk: Buffer) => {
-    if (stdout.length + chunk.length > MAX_STDOUT_BYTES) stop(new HttpError(502, "视频后处理 runner 回执过大", "VIDEO_POSTPROC_OUTPUT_INVALID"));
-    else stdout = Buffer.concat([stdout, chunk]);
-  });
-  child.stderr.on("data", (chunk: Buffer) => { stderr = boundedAppend(stderr, chunk, MAX_STDERR_BYTES); });
-  child.stdin.on("error", () => fail(new HttpError(503, "视频后处理 runner 未能接收输入（进程可能已退出）", "VIDEO_POSTPROC_PROCESS_FAILED")));
-  child.once("error", () => fail(new HttpError(503, "无法启动视频后处理 runner", "VIDEO_POSTPROC_PROCESS_FAILED")));
-  const exited = new Promise<number | null>((resolve) => child.once("close", resolve));
-  const abort = () => stop(cancellationError());
-  const timer = setTimeout(() => stop(new HttpError(504, "视频后处理 runner 执行超时", "VIDEO_POSTPROC_PROCESS_TIMEOUT")), options.timeoutMs);
-  options.signal?.addEventListener("abort", abort, { once: true });
-  if (options.signal?.aborted) abort();
-  try {
-    try {
-      if (!child.stdin.destroyed) child.stdin.end(JSON.stringify(input));
-    } catch {
-      fail(new HttpError(503, "视频后处理 runner 未能接收输入（进程可能已退出）", "VIDEO_POSTPROC_PROCESS_FAILED"));
-    }
-    const code = await exited;
-    await stopping;
-    if (failure) throw failure;
-    return { code, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8") };
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", abort);
-  }
-};
 
 function runProbe(ffprobePath: string, filePath: string, signal?: AbortSignal) {
   return new Promise<string>((resolve, reject) => {
@@ -142,8 +91,8 @@ function runProbe(ffprobePath: string, filePath: string, signal?: AbortSignal) {
       reject(cancellationError());
     };
     signal?.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (chunk: Buffer) => { stdout = boundedAppend(stdout, chunk, MAX_PROBE_STDOUT_BYTES); });
-    child.stderr.on("data", (chunk: Buffer) => { stderr = boundedAppend(stderr, chunk, MAX_STDERR_BYTES); });
+    child.stdout.on("data", (chunk: Buffer) => { stdout = appendTail(stdout, chunk, MAX_PROBE_STDOUT_BYTES); });
+    child.stderr.on("data", (chunk: Buffer) => { stderr = appendTail(stderr, chunk, MAX_STDERR_BYTES); });
     child.once("error", () => reject(new HttpError(503, "无法启动 ffprobe", "VIDEO_POSTPROC_PROBE_FAILED")));
     child.once("close", (code) => {
       signal?.removeEventListener("abort", abort);
