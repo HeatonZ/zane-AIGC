@@ -1,0 +1,548 @@
+"""Code scene package discovery, single-tx credit runs, Bun worker mediation, and archive read service."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+from backend.core.errors import ApiError
+from backend.core.pagination import decode_cursor, encode_cursor
+from backend.core.security import Principal, resolve_contained_path
+from backend.js_worker.client import BunJsWorkerClient, JsWorkerError, WorkerCallbacks
+
+from .models import (
+    ArchiveKind,
+    CodePackageListResponse,
+    CodePackageRunListResponse,
+    CodePackageRunResponse,
+    CodePackageSummary,
+    ExecutorEntryModel,
+    LegacyArchiveItem,
+    LegacyArchiveListResponse,
+    PackageKvReadResponse,
+    RunTaskHookRequest,
+    RunTaskHookResponse,
+    StartPackageRunRequest,
+    UpdatePackageConfigRequest,
+)
+from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageRun
+
+_PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+_VALID_ARCHIVE_KINDS: frozenset[str] = frozenset({"package", "package_version", "package_run", "legacy_run"})
+MAX_STORE_VALUE_BYTES = 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedPackageManifest:
+    package_id: str
+    title: str
+    version: str
+    summary: str
+    description: str
+    entry_path: Path
+    executors: list[dict[str, str]]
+    inputs: list[dict[str, Any]]
+    pricing: dict[str, Any]
+    presentation: dict[str, Any]
+    has_task_hooks: bool
+    loaded_at: str
+
+
+SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], str | None, bool], Awaitable[dict[str, Any]]]
+AssetSaveBridgeFn = Callable[[Any, Any, str | None], Awaitable[dict[str, Any]]]
+
+
+def _to_run_response(r: StoredPackageRun, *, billable: bool) -> CodePackageRunResponse:
+    return CodePackageRunResponse(
+        packageRunId=r.package_run_id,
+        packageId=r.package_id,
+        ownerUserId=r.owner_user_id,
+        status=r.status,
+        billable=billable,
+        maxReservedCreditsUnits=r.max_reserved_credits,
+        settledCreditsUnits=r.settled_credits,
+        revision=r.revision,
+        snapshot=deepcopy(r.snapshot),
+        createdAt=r.created_at,
+        updatedAt=r.updated_at,
+    )
+
+
+def _to_archive_item(r: StoredLegacyArchive) -> LegacyArchiveItem:
+    kind: ArchiveKind = r.kind if r.kind in _VALID_ARCHIVE_KINDS else "legacy_run"  # type: ignore[assignment]
+    return LegacyArchiveItem(
+        kind=kind,
+        archiveId=r.archive_id,
+        ownerUserId=r.owner_user_id,
+        createdAt=r.created_at,
+        snapshot=deepcopy(r.snapshot),
+    )
+
+
+class CodePackageService:
+    """Manages disk code scene packages executed in isolated Bun JS Workers."""
+
+    def __init__(
+        self,
+        repo: PackageRepository,
+        *,
+        packages_root: Path | None = None,
+        js_worker: BunJsWorkerClient | None = None,
+        scene_runner: SceneRunBridgeFn | None = None,
+        asset_saver: AssetSaveBridgeFn | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._repo = repo
+        self._packages_root = packages_root.resolve() if packages_root is not None else None
+        self._worker = js_worker or BunJsWorkerClient()
+        self._scene_runner = scene_runner
+        self._asset_saver = asset_saver
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._manifests: dict[str, LoadedPackageManifest] = {}
+        if self._packages_root is not None:
+            self.reload_all()
+
+    def _now_iso(self) -> str:
+        return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def _load_one_manifest(self, pkg_id: str) -> LoadedPackageManifest | None:
+        if self._packages_root is None or not self._packages_root.is_dir():
+            return None
+        if not _PKG_ID_RE.fullmatch(pkg_id):
+            raise ApiError(400, "INVALID_PACKAGE_ID", "场景包 ID 格式无效")
+        pkg_dir = resolve_contained_path(self._packages_root, pkg_id)
+        pkg_json_path = pkg_dir / "package.json"
+        if not pkg_json_path.is_file():
+            return None
+        raw_doc = json.loads(pkg_json_path.read_text(encoding="utf-8"))
+        spec = raw_doc.get("zaneScenePackage") if isinstance(raw_doc, dict) else None
+        if not isinstance(spec, dict):
+            return None
+        title = str(spec.get("title") or pkg_id).strip()
+        version = str(spec.get("version") or "0.0.0").strip()
+        entry_rel = str(spec.get("entry") or "index.mjs").strip()
+        entry_path = resolve_contained_path(pkg_dir, entry_rel)
+        if not entry_path.is_file():
+            raise ApiError(500, "PACKAGE_ENTRY_MISSING", f"场景包入口文件不存在: {entry_rel}")
+
+        executors: list[dict[str, str]] = []
+        raw_execs = spec.get("executors")
+        if isinstance(raw_execs, list):
+            for idx, item in enumerate(raw_execs):
+                if isinstance(item, dict) and item.get("sceneId") and item.get("versionId"):
+                    executors.append(
+                        {
+                            "key": str(item.get("key") or f"scene_{idx}"),
+                            "sceneId": str(item["sceneId"]),
+                            "versionId": str(item["versionId"]),
+                        }
+                    )
+        elif isinstance(spec.get("executor"), dict):
+            ex = spec["executor"]
+            if ex.get("sceneId") and ex.get("versionId"):
+                executors.append({"key": "default", "sceneId": str(ex["sceneId"]), "versionId": str(ex["versionId"])})
+
+        inputs = [deepcopy(i) for i in (spec.get("inputs") or []) if isinstance(i, dict)]
+        pricing = deepcopy(spec.get("pricing")) if isinstance(spec.get("pricing"), dict) else {}
+        presentation = deepcopy(spec.get("presentation")) if isinstance(spec.get("presentation"), dict) else {}
+        return LoadedPackageManifest(
+            package_id=pkg_id,
+            title=title,
+            version=version,
+            summary=str(spec.get("summary") or "")[:200],
+            description=str(spec.get("description") or "")[:4000],
+            entry_path=entry_path,
+            executors=executors,
+            inputs=inputs,
+            pricing=pricing,
+            presentation=presentation,
+            has_task_hooks=bool(spec.get("executionPolicy")),
+            loaded_at=self._now_iso(),
+        )
+
+    def reload_all(self) -> list[LoadedPackageManifest]:
+        if self._packages_root is None or not self._packages_root.is_dir():
+            self._manifests.clear()
+            return []
+        loaded: dict[str, LoadedPackageManifest] = {}
+        for child in sorted(self._packages_root.iterdir(), key=lambda p: p.name):
+            if not child.is_dir() or not _PKG_ID_RE.fullmatch(child.name):
+                continue
+            man = self._load_one_manifest(child.name)
+            if man is not None:
+                loaded[child.name] = man
+        self._manifests = loaded
+        return list(loaded.values())
+
+    def _effective_summary(self, man: LoadedPackageManifest, cfg: StoredPackageConfig | None) -> CodePackageSummary:
+        ov = cfg.config if cfg is not None else {}
+        enabled = bool(ov.get("enabled", True))
+        raw_execs = ov.get("executors") if isinstance(ov.get("executors"), list) else man.executors
+        execs = [ExecutorEntryModel.model_validate(e) for e in raw_execs]
+        pricing = deepcopy(ov["pricing"]) if isinstance(ov.get("pricing"), dict) else deepcopy(man.pricing)
+        pres = deepcopy(ov["presentation"]) if isinstance(ov.get("presentation"), dict) else deepcopy(man.presentation)
+        return CodePackageSummary(
+            packageId=man.package_id,
+            title=man.title,
+            version=man.version,
+            summary=man.summary,
+            description=man.description,
+            enabled=enabled,
+            revision=cfg.revision if cfg is not None else 0,
+            executors=execs,
+            inputs=deepcopy(man.inputs),
+            pricing=pricing,
+            presentation=pres,
+            hasTaskHooks=man.has_task_hooks,
+            loadedAt=man.loaded_at,
+        )
+
+    def _require_manifest(self, package_id: str) -> LoadedPackageManifest:
+        man = self._manifests.get(package_id)
+        if man is None:
+            man = self._load_one_manifest(package_id)
+            if man is not None:
+                self._manifests[package_id] = man
+        if man is None:
+            raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包不存在: {package_id}")
+        return man
+
+    @staticmethod
+    def _authorize_package(principal: Principal | None, package_id: str) -> None:
+        if principal is not None and principal.role != "admin" and package_id not in principal.package_ids:
+            raise ApiError(403, "PACKAGE_ACCESS_DENIED", "当前账号未被授权使用该场景包")
+
+    async def list_admin_packages(self) -> CodePackageListResponse:
+        configs = await self._repo.list_configs()
+        items = [
+            self._effective_summary(man, configs.get(pid))
+            for pid, man in sorted(self._manifests.items())
+        ]
+        return CodePackageListResponse(packages=items)
+
+    async def list_self_packages(self, principal: Principal) -> CodePackageListResponse:
+        configs = await self._repo.list_configs()
+        items: list[CodePackageSummary] = []
+        for pid, man in sorted(self._manifests.items()):
+            if principal.role != "admin" and pid not in principal.package_ids:
+                continue
+            summ = self._effective_summary(man, configs.get(pid))
+            if summ.enabled:
+                items.append(summ)
+        return CodePackageListResponse(packages=items)
+
+    async def update_config(self, package_id: str, req: UpdatePackageConfigRequest) -> CodePackageSummary:
+        man = self._require_manifest(package_id)
+        cfg_payload: dict[str, Any] = {"enabled": req.enabled}
+        if req.executors is not None:
+            cfg_payload["executors"] = [e.model_dump(mode="json") for e in req.executors]
+        if req.pricing is not None:
+            cfg_payload["pricing"] = deepcopy(req.pricing)
+        if req.presentation is not None:
+            cfg_payload["presentation"] = deepcopy(req.presentation)
+        saved = await self._repo.upsert_config(package_id, expected_revision=req.revision, config=cfg_payload)
+        return self._effective_summary(man, saved)
+
+    async def reload_package(self, package_id: str) -> CodePackageSummary:
+        man = self._load_one_manifest(package_id)
+        if man is None:
+            raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包不存在: {package_id}")
+        self._manifests[package_id] = man
+        cfg = await self._repo.get_config(package_id)
+        return self._effective_summary(man, cfg)
+
+    def _build_worker_callbacks(
+        self,
+        *,
+        package_id: str,
+        executors: list[dict[str, str]],
+        owner_user_id: str | None,
+        billable: bool,
+        logs: list[dict[str, Any]],
+        charged_acc: list[int],
+    ) -> WorkerCallbacks:
+        exec_by_key = {e["key"]: e for e in executors}
+
+        async def scene_run(payload: dict[str, Any]) -> dict[str, Any]:
+            key = str(payload.get("scene") or (executors[0]["key"] if executors else ""))
+            entry = exec_by_key.get(key)
+            if entry is None:
+                raise ApiError(400, "PACKAGE_SCENE_NOT_DECLARED", f"场景键未在包中声明: {key}")
+            if self._scene_runner is not None:
+                res = await self._scene_runner(entry, payload, owner_user_id, billable)
+            else:
+                res = {
+                    "sceneId": entry["sceneId"],
+                    "versionId": entry["versionId"],
+                    "outputs": {"ok": True, "scene": key},
+                    "chargedCreditsUnits": int(payload.get("creditCostUnits") or 0),
+                }
+            charged_acc[0] += max(0, int(res.get("chargedCreditsUnits") or 0))
+            return res
+
+        async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:
+            if self._asset_saver is not None:
+                return await self._asset_saver(name_or_input, media_val, owner_user_id)
+            return {"saved": True, "ownerUserId": owner_user_id}
+
+        async def store_get(key: str) -> dict[str, Any] | None:
+            if not _KV_KEY_RE.fullmatch(key):
+                raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
+            row = await self._repo.kv_get(package_id, key)
+            return {"value": row.value, "revision": row.revision} if row else None
+
+        async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
+            if not _KV_KEY_RE.fullmatch(key):
+                raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
+            serialized = json.dumps(value, ensure_ascii=False)
+            if len(serialized.encode("utf-8")) > MAX_STORE_VALUE_BYTES:
+                raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 1 MiB 限制")
+            exp = opts.get("expectedRevision")
+            saved = await self._repo.kv_set(
+                package_id,
+                key,
+                value=value,
+                expected_revision=int(exp) if exp is not None else None,
+            )
+            return {"revision": saved.revision}
+
+        async def on_log(level: str, message: str, fields: dict[str, Any]) -> None:
+            if len(logs) < 200:
+                logs.append({"level": level, "message": message[:2048], "fields": deepcopy(fields)})
+
+        return WorkerCallbacks(
+            scene_run=scene_run,
+            asset_save=asset_save,
+            store_get=store_get,
+            store_set=store_set,
+            log=on_log,
+        )
+
+    async def start_run(
+        self,
+        package_id: str,
+        req: StartPackageRunRequest,
+        *,
+        principal: Principal | None,
+        enforce_package_acl: bool,
+    ) -> CodePackageRunResponse:
+        man = self._require_manifest(package_id)
+        if enforce_package_acl:
+            self._authorize_package(principal, package_id)
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        if not summ.enabled:
+            raise ApiError(409, "PACKAGE_DISABLED", "该场景包已禁用")
+
+        # Billing rule derives strictly from verified server role, never client payload!
+        billable = bool(principal is not None and principal.role != "admin")
+        owner_id = principal.user_id if principal is not None else None
+        executors = [e.model_dump(mode="json") for e in summ.executors]
+
+        await self._repo.create_package_run(
+            package_run_id=req.packageRunId,
+            package_id=package_id,
+            owner_user_id=owner_id,
+            billable=billable,
+            max_reserved_credits=req.maxReservedCreditsUnits,
+            snapshot={"inputs": deepcopy(req.inputs), "logs": []},
+        )
+
+        logs: list[dict[str, Any]] = []
+        charged_acc = [0]
+        cb = self._build_worker_callbacks(
+            package_id=package_id,
+            executors=executors,
+            owner_user_id=owner_id,
+            billable=billable,
+            logs=logs,
+            charged_acc=charged_acc,
+        )
+        try:
+            out = await self._worker.invoke(
+                "run_package",
+                {
+                    "packageId": package_id,
+                    "packageRunId": req.packageRunId,
+                    "entryPath": str(man.entry_path),
+                    "executors": executors,
+                    "inputs": deepcopy(req.inputs),
+                },
+                timeout_seconds=60.0,
+                callbacks=cb,
+            )
+            fin = await self._repo.finalize_package_run(
+                req.packageRunId,
+                status="completed",
+                billable=billable,
+                actual_charged_credits=charged_acc[0],
+                snapshot={"inputs": deepcopy(req.inputs), "result": out.get("result"), "logs": logs},
+            )
+            return _to_run_response(fin, billable=billable)
+        except (JsWorkerError, ApiError, Exception) as exc:
+            fin = await self._repo.finalize_package_run(
+                req.packageRunId,
+                status="failed",
+                billable=billable,
+                actual_charged_credits=charged_acc[0],
+                snapshot={
+                    "inputs": deepcopy(req.inputs),
+                    "error": {"code": getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"), "message": str(exc)[:500]},
+                    "logs": logs,
+                },
+            )
+            return _to_run_response(fin, billable=billable)
+
+    async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
+        man = self._require_manifest(package_id)
+        if hook not in ("start", "pause", "tick", "dispose"):
+            raise ApiError(400, "INVALID_REQUEST", "任务钩子必须为 start / pause / tick / dispose")
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        executors = [e.model_dump(mode="json") for e in summ.executors]
+        logs: list[dict[str, Any]] = []
+        charged_acc = [0]
+        cb = self._build_worker_callbacks(
+            package_id=package_id,
+            executors=executors,
+            owner_user_id=None,
+            billable=False,
+            logs=logs,
+            charged_acc=charged_acc,
+        )
+        res = await self._worker.invoke(
+            "run_package_hook",
+            {
+                "packageId": package_id,
+                "hook": hook,
+                "runId": req.runId,
+                "entryPath": str(man.entry_path),
+                "executors": executors,
+                "inputs": deepcopy(req.inputs),
+            },
+            timeout_seconds=30.0,
+            callbacks=cb,
+        )
+        return RunTaskHookResponse(
+            packageId=package_id,
+            hook=hook,  # type: ignore[arg-type]
+            skipped=bool(res.get("skipped")),
+            reason=res.get("reason"),
+            result=res.get("result") if isinstance(res.get("result"), dict) else None,
+        )
+
+    async def list_runs(
+        self,
+        package_id: str,
+        *,
+        principal: Principal | None,
+        owner_scope: str | None,
+        status: str | None = None,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> CodePackageRunListResponse:
+        self._require_manifest(package_id)
+        if owner_scope is not None:
+            self._authorize_package(principal, package_id)
+        if status is not None and status not in ("running", "completed", "failed"):
+            raise ApiError(400, "INVALID_PACKAGE_RUN_STATUS", "运行状态筛选无效")
+        if limit < 1 or limit > 100:
+            raise ApiError(400, "INVALID_REQUEST", "limit 必须位于 1 到 100 之间")
+        fhash = f"pkgruns:{package_id}:{owner_scope or ''}:{status or ''}"
+        after_at: str | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash=fhash)
+            after_at, after_id = str(cur["at"]), str(cur["id"])
+        rows = await self._repo.list_package_runs(
+            package_id=package_id,
+            owner_user_id=owner_scope,
+            status=status,
+            limit=limit,
+            after_created_at=after_at,
+            after_run_id=after_id,
+        )
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cur = (
+            encode_cursor({"at": page[-1].created_at, "id": page[-1].package_run_id}, filter_hash=fhash)
+            if has_more and page
+            else None
+        )
+        return CodePackageRunListResponse(
+            items=[_to_run_response(r, billable=r.max_reserved_credits > 0) for r in page],
+            nextCursor=next_cur,
+            hasMore=has_more,
+        )
+
+    async def get_run(
+        self, package_id: str, package_run_id: str, *, principal: Principal | None, owner_scope: str | None
+    ) -> CodePackageRunResponse:
+        if owner_scope is not None:
+            self._authorize_package(principal, package_id)
+        row = await self._repo.get_package_run(package_run_id)
+        if row is None or row.package_id != package_id or (owner_scope is not None and row.owner_user_id != owner_scope):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+        return _to_run_response(row, billable=row.max_reserved_credits > 0)
+
+    async def read_self_store(self, principal: Principal, package_id: str, kv_key: str) -> PackageKvReadResponse:
+        self._authorize_package(principal, package_id)
+        self._require_manifest(package_id)
+        if not _KV_KEY_RE.fullmatch(kv_key):
+            raise ApiError(400, "INVALID_STORE_KEY", "存储键格式无效")
+        row = await self._repo.kv_get(package_id, kv_key)
+        if row is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "存储键不存在")
+        raw = json.dumps(row.value, ensure_ascii=False)
+        if len(raw.encode("utf-8")) > MAX_STORE_VALUE_BYTES:
+            raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 1 MiB 限制")
+        return PackageKvReadResponse(
+            packageId=row.package_id,
+            key=row.kv_key,
+            revision=row.revision,
+            value=row.value,
+            updatedAt=row.updated_at,
+        )
+
+    async def list_archive(
+        self, *, kind: str | None = None, owner_scope: str | None = None, limit: int = 20, cursor: str | None = None
+    ) -> LegacyArchiveListResponse:
+        if kind is not None and kind not in _VALID_ARCHIVE_KINDS:
+            raise ApiError(400, "INVALID_REQUEST", "归档类型无效")
+        if limit < 1 or limit > 100:
+            raise ApiError(400, "INVALID_REQUEST", "limit 必须位于 1 到 100 之间")
+        fhash = f"archive:{kind or ''}:{owner_scope or ''}"
+        after_at: str | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash=fhash)
+            after_at, after_id = str(cur["at"]), str(cur["id"])
+        rows = await self._repo.list_archive(
+            kind=kind,
+            owner_user_id=owner_scope,
+            limit=limit,
+            after_created_at=after_at,
+            after_archive_id=after_id,
+        )
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cur = (
+            encode_cursor({"at": page[-1].created_at, "id": page[-1].archive_id}, filter_hash=fhash)
+            if has_more and page
+            else None
+        )
+        return LegacyArchiveListResponse(items=[_to_archive_item(r) for r in page], nextCursor=next_cur, hasMore=has_more)
+
+    async def get_archive(self, kind: str, archive_id: str, *, owner_scope: str | None = None) -> LegacyArchiveItem:
+        if kind not in _VALID_ARCHIVE_KINDS:
+            raise ApiError(400, "INVALID_REQUEST", "归档类型无效")
+        row = await self._repo.get_archive(kind, archive_id)
+        if row is None or (owner_scope is not None and row.owner_user_id != owner_scope):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "历史归档记录不存在")
+        return _to_archive_item(row)

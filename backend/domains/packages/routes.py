@@ -1,0 +1,387 @@
+"""Single-source HTTP + MCP routes for code scene packages, retired config guard (410), and legacy archive."""
+from __future__ import annotations
+
+from backend.contracts.registry import OperationRegistry
+from backend.core.errors import ApiError
+from backend.core.security import RequestContext
+
+from .models import (
+    CodePackageListResponse,
+    CodePackageRunListResponse,
+    CodePackageRunResponse,
+    CodePackageSummary,
+    LegacyArchiveItem,
+    LegacyArchiveListResponse,
+    PackageKvReadResponse,
+    RetiredConfigPackageRequest,
+    RetiredConfigPackageResponse,
+    RunTaskHookRequest,
+    RunTaskHookResponse,
+    SceneReviewAccessResponse,
+    StartPackageRunRequest,
+    UpdatePackageConfigRequest,
+)
+from .service import CodePackageService
+
+
+def _parse_int(q: dict[str, str], name: str, *, default: int) -> int:
+    raw = q.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_REQUEST", f"{name} 必须为整数") from exc
+
+
+def register_package_routes(registry: OperationRegistry, service: CodePackageService) -> None:
+    """Register admin + user-portal code-package routes and retired 410 config-package guards."""
+
+    # ---- Admin code-package routes ----
+    @registry.operation(
+        op_id="list_code_packages",
+        method="GET",
+        path="/api/v1/code-packages",
+        access="admin",
+        mcp_tool="list_code_packages",
+        summary="列出已加载的磁盘代码场景包与配置覆盖",
+        response_model=CodePackageListResponse,
+        tags=("packages",),
+    )
+    async def list_code_packages(_ctx: RequestContext) -> CodePackageListResponse:
+        return await service.list_admin_packages()
+
+    @registry.operation(
+        op_id="update_code_package_config",
+        method="PATCH",
+        path="/api/v1/code-packages/{package_id}",
+        access="admin",
+        mcp_tool="update_code_package_config",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁更新代码场景包配置覆盖",
+        request_model=UpdatePackageConfigRequest,
+        response_model=CodePackageSummary,
+        tags=("packages",),
+    )
+    async def update_code_package_config(ctx: RequestContext, body: UpdatePackageConfigRequest) -> CodePackageSummary:
+        return await service.update_config(ctx.path_params["package_id"], body)
+
+    @registry.operation(
+        op_id="reload_code_package",
+        method="POST",
+        path="/api/v1/code-packages/{package_id}/reload",
+        access="admin",
+        mcp_tool="reload_code_package",
+        summary="重新扫描并校验磁盘代码场景包入口",
+        response_model=CodePackageSummary,
+        tags=("packages",),
+    )
+    async def reload_code_package(ctx: RequestContext) -> CodePackageSummary:
+        return await service.reload_package(ctx.path_params["package_id"])
+
+    @registry.operation(
+        op_id="start_code_package_run",
+        method="POST",
+        path="/api/v1/code-packages/{package_id}/runs",
+        access="admin",
+        mcp_tool="start_code_package_run",
+        idempotency="client_id",
+        summary="管理端启动代码场景包运行（受限 Bun Worker 隔离执行，不扣积分）",
+        request_model=StartPackageRunRequest,
+        response_model=CodePackageRunResponse,
+        tags=("packages",),
+    )
+    async def start_code_package_run(ctx: RequestContext, body: StartPackageRunRequest) -> CodePackageRunResponse:
+        return await service.start_run(
+            ctx.path_params["package_id"],
+            body,
+            principal=ctx.principal,
+            enforce_package_acl=False,
+        )
+
+    @registry.operation(
+        op_id="list_code_package_runs",
+        method="GET",
+        path="/api/v1/code-packages/{package_id}/runs",
+        access="admin",
+        mcp_tool="list_code_package_runs",
+        summary="分页列出管理端代码场景包运行记录",
+        response_model=CodePackageRunListResponse,
+        tags=("packages",),
+    )
+    async def list_code_package_runs(ctx: RequestContext) -> CodePackageRunListResponse:
+        q = dict(ctx.query_params)
+        return await service.list_runs(
+            ctx.path_params["package_id"],
+            principal=ctx.principal,
+            owner_scope=None,
+            status=q.get("status"),
+            limit=_parse_int(q, "limit", default=20),
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_code_package_run",
+        method="GET",
+        path="/api/v1/code-packages/{package_id}/runs/{package_run_id}",
+        access="admin",
+        mcp_tool="get_code_package_run",
+        summary="读取管理端代码场景包运行详情",
+        response_model=CodePackageRunResponse,
+        tags=("packages",),
+    )
+    async def get_code_package_run(ctx: RequestContext) -> CodePackageRunResponse:
+        return await service.get_run(
+            ctx.path_params["package_id"],
+            ctx.path_params["package_run_id"],
+            principal=ctx.principal,
+            owner_scope=None,
+        )
+
+    @registry.operation(
+        op_id="run_code_package_task_hook",
+        method="POST",
+        path="/api/v1/code-packages/{package_id}/tasks/{hook}",
+        access="admin",
+        mcp_tool="run_code_package_task_hook",
+        summary="触发代码场景包周期/审阅任务钩子（start/pause/tick/dispose）",
+        request_model=RunTaskHookRequest,
+        response_model=RunTaskHookResponse,
+        tags=("packages",),
+    )
+    async def run_code_package_task_hook(ctx: RequestContext, body: RunTaskHookRequest) -> RunTaskHookResponse:
+        return await service.run_task_hook(ctx.path_params["package_id"], ctx.path_params["hook"], body)
+
+    # ---- Admin scene review workbench access ----
+    @registry.operation(
+        op_id="get_scene_review_access",
+        method="GET",
+        path="/api/v1/admin/scene-review/access",
+        access="admin",
+        mcp_tool="get_scene_review_access",
+        summary="管理面板场景包审核台只读会话核验（仅认服务端 role=admin）",
+        response_model=SceneReviewAccessResponse,
+        tags=("packages",),
+    )
+    async def get_scene_review_access(ctx: RequestContext) -> SceneReviewAccessResponse:
+        assert ctx.principal is not None
+        return SceneReviewAccessResponse(allowed=True, userId=ctx.principal.user_id, role=ctx.principal.role)
+
+    @registry.operation(
+        op_id="post_scene_review_access",
+        method="POST",
+        path="/api/v1/admin/scene-review/access",
+        access="admin",
+        summary="管理面板场景包审核台 POST 会话核验",
+        response_model=SceneReviewAccessResponse,
+        tags=("packages",),
+    )
+    async def post_scene_review_access(ctx: RequestContext) -> SceneReviewAccessResponse:
+        assert ctx.principal is not None
+        return SceneReviewAccessResponse(allowed=True, userId=ctx.principal.user_id, role=ctx.principal.role)
+
+    # ---- Retired config-package write rejection (410 CONFIG_PACKAGE_RETIRED) ----
+    def _retired() -> None:
+        raise ApiError(410, "CONFIG_PACKAGE_RETIRED", "配置型场景包已下线：请改用磁盘上的代码子工程（scene-packages/<包ID>/）")
+
+    @registry.operation(
+        op_id="retired_create_config_package",
+        method="POST",
+        path="/api/v1/packages",
+        access="admin",
+        summary="已下线配置型包写入入口（固定返回 410 CONFIG_PACKAGE_RETIRED）",
+        request_model=RetiredConfigPackageRequest,
+        response_model=RetiredConfigPackageResponse,
+        tags=("packages",),
+    )
+    async def retired_create_config_package(_ctx: RequestContext, _body: RetiredConfigPackageRequest) -> RetiredConfigPackageResponse:
+        _retired()
+        return RetiredConfigPackageResponse()
+
+    @registry.operation(
+        op_id="retired_patch_config_package",
+        method="PATCH",
+        path="/api/v1/packages/{package_id}",
+        access="admin",
+        summary="已下线配置型包编辑入口（固定返回 410 CONFIG_PACKAGE_RETIRED）",
+        request_model=RetiredConfigPackageRequest,
+        response_model=RetiredConfigPackageResponse,
+        tags=("packages",),
+    )
+    async def retired_patch_config_package(_ctx: RequestContext, _body: RetiredConfigPackageRequest) -> RetiredConfigPackageResponse:
+        _retired()
+        return RetiredConfigPackageResponse()
+
+    @registry.operation(
+        op_id="retired_publish_config_package",
+        method="POST",
+        path="/api/v1/packages/{package_id}/publish",
+        access="admin",
+        summary="已下线配置型包发布入口（固定返回 410 CONFIG_PACKAGE_RETIRED）",
+        request_model=RetiredConfigPackageRequest,
+        response_model=RetiredConfigPackageResponse,
+        tags=("packages",),
+    )
+    async def retired_publish_config_package(_ctx: RequestContext, _body: RetiredConfigPackageRequest) -> RetiredConfigPackageResponse:
+        _retired()
+        return RetiredConfigPackageResponse()
+
+    # ---- Legacy read-only archive (admin) ----
+    @registry.operation(
+        op_id="list_legacy_archive",
+        method="GET",
+        path="/api/v1/legacy-archive",
+        access="admin",
+        mcp_tool="list_legacy_archive",
+        summary="只读分页查询历史退役配置包与兼容运行归档",
+        response_model=LegacyArchiveListResponse,
+        tags=("packages",),
+    )
+    async def list_legacy_archive(ctx: RequestContext) -> LegacyArchiveListResponse:
+        q = dict(ctx.query_params)
+        return await service.list_archive(
+            kind=q.get("kind"),
+            owner_scope=None,
+            limit=_parse_int(q, "limit", default=20),
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_legacy_archive_item",
+        method="GET",
+        path="/api/v1/legacy-archive/{kind}/{archive_id}",
+        access="admin",
+        mcp_tool="get_legacy_archive_item",
+        summary="只读读取单条历史归档快照",
+        response_model=LegacyArchiveItem,
+        tags=("packages",),
+    )
+    async def get_legacy_archive_item(ctx: RequestContext) -> LegacyArchiveItem:
+        return await service.get_archive(ctx.path_params["kind"], ctx.path_params["archive_id"], owner_scope=None)
+
+    # ---- Authenticated user-portal package & archive routes ----
+    @registry.operation(
+        op_id="list_own_packages",
+        method="GET",
+        path="/api/v1/self/packages",
+        access="authenticated",
+        mcp_tool="list_own_packages",
+        summary="列出当前用户已获授权且启用的代码场景包",
+        response_model=CodePackageListResponse,
+        tags=("packages",),
+    )
+    async def list_own_packages(ctx: RequestContext) -> CodePackageListResponse:
+        assert ctx.principal is not None
+        return await service.list_self_packages(ctx.principal)
+
+    @registry.operation(
+        op_id="start_own_package_run",
+        method="POST",
+        path="/api/v1/self/packages/{package_id}/runs",
+        access="authenticated",
+        mcp_tool="start_own_package_run",
+        idempotency="client_id",
+        summary="用户门户启动授权代码场景包运行（单事务积分预扣与只退不补结算）",
+        request_model=StartPackageRunRequest,
+        response_model=CodePackageRunResponse,
+        tags=("packages",),
+    )
+    async def start_own_package_run(ctx: RequestContext, body: StartPackageRunRequest) -> CodePackageRunResponse:
+        assert ctx.principal is not None
+        return await service.start_run(
+            ctx.path_params["package_id"],
+            body,
+            principal=ctx.principal,
+            enforce_package_acl=True,
+        )
+
+    @registry.operation(
+        op_id="list_own_package_runs",
+        method="GET",
+        path="/api/v1/self/packages/{package_id}/runs",
+        access="authenticated",
+        mcp_tool="list_own_package_runs",
+        summary="分页列出当前用户在指定代码场景包的运行记录",
+        response_model=CodePackageRunListResponse,
+        tags=("packages",),
+    )
+    async def list_own_package_runs(ctx: RequestContext) -> CodePackageRunListResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        return await service.list_runs(
+            ctx.path_params["package_id"],
+            principal=ctx.principal,
+            owner_scope=ctx.principal.user_id,
+            status=q.get("status"),
+            limit=_parse_int(q, "limit", default=20),
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_own_package_run",
+        method="GET",
+        path="/api/v1/self/packages/{package_id}/runs/{package_run_id}",
+        access="authenticated",
+        mcp_tool="get_own_package_run",
+        summary="读取当前用户自己的代码场景包运行详情",
+        response_model=CodePackageRunResponse,
+        tags=("packages",),
+    )
+    async def get_own_package_run(ctx: RequestContext) -> CodePackageRunResponse:
+        assert ctx.principal is not None
+        return await service.get_run(
+            ctx.path_params["package_id"],
+            ctx.path_params["package_run_id"],
+            principal=ctx.principal,
+            owner_scope=ctx.principal.user_id,
+        )
+
+    @registry.operation(
+        op_id="read_own_package_store",
+        method="GET",
+        path="/api/v1/self/packages/{package_id}/store/{kv_key}",
+        access="authenticated",
+        mcp_tool="read_own_package_store",
+        summary="只读读取授权代码场景包写入的工程状态键",
+        response_model=PackageKvReadResponse,
+        tags=("packages",),
+    )
+    async def read_own_package_store(ctx: RequestContext) -> PackageKvReadResponse:
+        assert ctx.principal is not None
+        return await service.read_self_store(ctx.principal, ctx.path_params["package_id"], ctx.path_params["kv_key"])
+
+    @registry.operation(
+        op_id="list_own_legacy_archive",
+        method="GET",
+        path="/api/v1/self/legacy-archive",
+        access="authenticated",
+        mcp_tool="list_own_legacy_archive",
+        summary="只读分页查询属于当前用户自己的历史归档记录",
+        response_model=LegacyArchiveListResponse,
+        tags=("packages",),
+    )
+    async def list_own_legacy_archive(ctx: RequestContext) -> LegacyArchiveListResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        return await service.list_archive(
+            kind=q.get("kind"),
+            owner_scope=ctx.principal.user_id,
+            limit=_parse_int(q, "limit", default=20),
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_own_legacy_archive_item",
+        method="GET",
+        path="/api/v1/self/legacy-archive/{kind}/{archive_id}",
+        access="authenticated",
+        mcp_tool="get_own_legacy_archive_item",
+        summary="只读读取属于当前用户自己的历史归档详情",
+        response_model=LegacyArchiveItem,
+        tags=("packages",),
+    )
+    async def get_own_legacy_archive_item(ctx: RequestContext) -> LegacyArchiveItem:
+        assert ctx.principal is not None
+        return await service.get_archive(
+            ctx.path_params["kind"], ctx.path_params["archive_id"], owner_scope=ctx.principal.user_id
+        )
