@@ -1,0 +1,596 @@
+"""Workflow execution orchestrator, delta-v1 wire diffing, external receipt guard, and review/cancel flow."""
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from typing import Any
+from uuid import UUID, uuid4
+
+from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, normalize_capability_id
+from .queue import RunStore, StoredRun
+from .scheduler import ResourceScheduler
+
+
+def diff_run_wire(before: dict[str, Any], after: dict[str, Any]) -> list[list[Any]]:
+    """Produce delta-v1 JSON wire ops matching server/domain/runStreamDelta.ts."""
+    if before.get("runId") != after.get("runId"):
+        raise ValueError("Run identity changed during delta diff")
+    changes: list[list[Any]] = []
+
+    def diff_fields(path: list[Any], prev: dict[str, Any], nxt: dict[str, Any], exclude: set[str]) -> None:
+        for key in sorted(set(prev.keys()) | set(nxt.keys())):
+            if key in exclude:
+                continue
+            p_val = prev.get(key)
+            n_val = nxt.get(key)
+            if key in prev and key not in nxt:
+                changes.append([[*path, key], "drop"])
+            elif key not in prev or p_val != n_val:
+                changes.append([[*path, key], "set", deepcopy(n_val)])
+
+    def diff_array(
+        path: list[Any],
+        prev: list[dict[str, Any]],
+        nxt: list[dict[str, Any]],
+        id_key: str,
+        on_match: Any,
+    ) -> None:
+        for idx, n_item in enumerate(nxt):
+            p = [*path, idx]
+            if idx >= len(prev) or prev[idx].get(id_key) != n_item.get(id_key):
+                changes.append([p, "set", deepcopy(n_item)])
+            else:
+                on_match(p, prev[idx], n_item)
+        if len(nxt) < len(prev):
+            changes.append([path, "trim", len(nxt)])
+
+    diff_fields([], before, after, {"steps", "runId"})
+    b_steps = before.get("steps") if isinstance(before.get("steps"), list) else []
+    a_steps = after.get("steps") if isinstance(after.get("steps"), list) else []
+
+    def on_step(p: list[Any], ps: dict[str, Any], ns: dict[str, Any]) -> None:
+        both_items = isinstance(ps.get("items"), list) and isinstance(ns.get("items"), list)
+        excl = {"stepId", "items"} if both_items else {"stepId"}
+        diff_fields(p, ps, ns, excl)
+        if both_items:
+            diff_array(
+                [*p, "items"],
+                ps["items"],
+                ns["items"],
+                "index",
+                lambda ip, pi, ni: diff_fields(ip, pi, ni, {"index"}),
+            )
+
+    diff_array(["steps"], b_steps, a_steps, "stepId", on_step)
+    return changes
+
+
+def _resolve_ref(expr: Any, inputs_map: dict[str, Any], step_outputs: dict[str, dict[str, Any]], carry: Any, item_val: Any) -> Any:
+    if not isinstance(expr, str):
+        return expr
+    text = expr.strip()
+    if text == "item":
+        return deepcopy(item_val)
+    if text == "carry":
+        return deepcopy(carry)
+    if text.startswith("input."):
+        return deepcopy(inputs_map.get(text[6:]))
+    if text.startswith("step."):
+        parts = text.split(".")
+        # step.<step_id>.outputs.<key> or step.<step_id>.<key>
+        sid = parts[1] if len(parts) > 1 else ""
+        outs = step_outputs.get(sid) or {}
+        if len(parts) >= 4 and parts[2] == "outputs":
+            return deepcopy(outs.get(parts[3]))
+        if len(parts) >= 3:
+            return deepcopy(outs.get(parts[2]))
+    return expr
+
+
+def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any], step_outputs: dict[str, dict[str, Any]], carry: Any, item_val: Any) -> bool:
+    if not isinstance(cond, dict):
+        return True
+    rules = cond.get("rules")
+    if not isinstance(rules, list) or not rules:
+        return True
+    mode = cond.get("mode", "all")
+    outcomes: list[bool] = []
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        left = _resolve_ref(rule.get("leftRef"), inputs_map, step_outputs, carry, item_val)
+        op = rule.get("operator", "eq")
+        right = (
+            _resolve_ref(rule.get("rightRef"), inputs_map, step_outputs, carry, item_val)
+            if rule.get("valueSource") == "reference"
+            else rule.get("rightValue")
+        )
+        if op == "eq":
+            res = left == right
+        elif op == "neq":
+            res = left != right
+        elif op == "truthy":
+            res = bool(left)
+        elif op == "not_empty":
+            res = left is not None and left != "" and left != []
+        else:
+            res = left == right
+        outcomes.append(res)
+    if not outcomes:
+        return True
+    return any(outcomes) if mode == "any" else all(outcomes)
+
+
+class WorkflowExecutor:
+    """Executes one claimed workflow run with external receipt guards, review pauses, carry, and GPU scheduling."""
+
+    def __init__(
+        self,
+        store: RunStore,
+        providers: ProviderRegistry,
+        scheduler: ResourceScheduler,
+    ) -> None:
+        self._store = store
+        self._providers = providers
+        self._scheduler = scheduler
+        self._active_cancels: dict[UUID, asyncio.Event] = {}
+
+    def signal_cancel(self, run_id: UUID) -> None:
+        evt = self._active_cancels.get(run_id)
+        if evt is not None:
+            evt.set()
+
+    async def _is_cancelled(self, run_id: UUID, cancel_event: asyncio.Event) -> bool:
+        if cancel_event.is_set():
+            return True
+        latest = await self._store.get_run(run_id)
+        if latest is not None and latest.status in ("cancelling", "cancelled"):
+            cancel_event.set()
+            return True
+        return False
+
+    async def _invoke_step_item(
+        self,
+        *,
+        run: StoredRun,
+        step: dict[str, Any],
+        item_key: str,
+        resolved_inputs: dict[str, Any],
+        cancel_event: asyncio.Event,
+    ) -> ProviderOutcome:
+        raw_cap = str(step.get("capability") or step.get("kind") or "")
+        cap_id = normalize_capability_id(raw_cap)
+        provider = self._providers.get(cap_id)
+        config = deepcopy(step.get("config") or step.get("capabilityConfig") or {})
+        await provider.validate_config(config)
+
+        async def call_once(attempt_idx: int) -> ProviderOutcome:
+            attempt_item_key = item_key if attempt_idx == 0 else f"{item_key}:retry:{attempt_idx}"
+
+            async def run_under_pool(existing_rec=None) -> ProviderOutcome:
+                pctx = ProviderContext(
+                    run_id=run.run_id,
+                    step_id=str(step["id"]),
+                    item_key=attempt_item_key,
+                    inputs=resolved_inputs,
+                    config=config,
+                    cancel_event=cancel_event,
+                    existing_receipt=existing_rec,
+                )
+                base_url = config.get("baseUrl") if isinstance(config.get("baseUrl"), str) else None
+                if provider.gpu_mode == "none":
+                    async with self._scheduler.acquire_general():
+                        return await provider.execute(pctx)
+                async with self._scheduler.acquire_gpu(provider.gpu_mode, base_url=base_url):
+                    return await provider.execute(pctx)
+
+            if not getattr(provider, "external_receipt_required", True):
+                return await run_under_pool()
+
+            won, receipt = await self._store.begin_external_submit(
+                run.run_id,
+                str(step["id"]),
+                attempt_item_key,
+                provider=cap_id,
+                payload={"inputsHash": len(str(resolved_inputs))},
+            )
+            if not won:
+                if receipt.state == ExternalReceiptState.COMPLETED:
+                    return ProviderOutcome(
+                        status="completed",
+                        outputs=deepcopy(receipt.payload.get("outputs") or {}),
+                        external_id=receipt.external_id,
+                        receipt_state=ExternalReceiptState.COMPLETED,
+                    )
+                if receipt.state == ExternalReceiptState.FAILED:
+                    return ProviderOutcome(
+                        status="failed",
+                        external_id=receipt.external_id,
+                        outcome_unknown=bool(receipt.payload.get("outcomeUnknown")),
+                        error_code=str(receipt.payload.get("errorCode") or "EXTERNAL_FAILED"),
+                        error_message=str(receipt.payload.get("errorMessage") or "外部任务失败"),
+                        receipt_state=ExternalReceiptState.FAILED,
+                    )
+                # SUBMITTED / UNKNOWN / SUBMITTING -> poll read-only via existing_receipt, NEVER re-submit blindly
+                polled = await run_under_pool(receipt)
+                polled_state = (
+                    ExternalReceiptState.COMPLETED
+                    if polled.status == "completed"
+                    else (
+                        ExternalReceiptState.UNKNOWN
+                        if polled.outcome_unknown
+                        else (ExternalReceiptState.SUBMITTED if polled.status == "submitted" else ExternalReceiptState.FAILED)
+                    )
+                )
+                await self._store.update_external_receipt(
+                    run.run_id,
+                    str(step["id"]),
+                    attempt_item_key,
+                    state=polled_state,
+                    external_id=polled.external_id,
+                    payload={"outputs": polled.outputs, "outcomeUnknown": polled.outcome_unknown, "errorCode": polled.error_code},
+                )
+                return polled
+
+            # Winner of begin_external_submit
+            outcome = await run_under_pool()
+            next_state = (
+                ExternalReceiptState.COMPLETED
+                if outcome.status == "completed"
+                else (
+                    ExternalReceiptState.UNKNOWN
+                    if outcome.outcome_unknown
+                    else (ExternalReceiptState.SUBMITTED if outcome.status == "submitted" else ExternalReceiptState.FAILED)
+                )
+            )
+            await self._store.update_external_receipt(
+                run.run_id,
+                str(step["id"]),
+                attempt_item_key,
+                state=next_state,
+                external_id=outcome.external_id,
+                payload={
+                    "outputs": outcome.outputs,
+                    "outcomeUnknown": outcome.outcome_unknown,
+                    "errorCode": outcome.error_code,
+                    "errorMessage": outcome.error_message,
+                },
+            )
+            return outcome
+
+        retries = max(0, int(((step.get("execution") or {}).get("itemRetries") or 0)))
+        attempt = 0
+        while True:
+            outcome = await call_once(attempt)
+            if outcome.status == "completed":
+                return outcome
+            # CRITICAL INVARIANT: outcome_unknown or already-submitted MUST block BOTH retries AND fallback!
+            if outcome.outcome_unknown or outcome.status == "submitted":
+                return outcome
+            if attempt < retries and not cancel_event.is_set():
+                attempt += 1
+                await asyncio.sleep(0.01 * attempt)
+                continue
+            break
+
+        # Unambiguous failure -> consider optional fallback step (never allowed on outcome_unknown)
+        fallback = step.get("fallback") if isinstance(step.get("fallback"), dict) else None
+        if fallback and fallback.get("capability"):
+            fb_cond = fallback.get("condition") if isinstance(fallback.get("condition"), dict) else None
+            if fb_cond is None or _evaluate_condition(fb_cond, resolved_inputs, {}, None, None):
+                fb_step = {
+                    **step,
+                    "id": f"{step['id']}__fallback",
+                    "capability": fallback["capability"],
+                    "config": fallback.get("config") or config,
+                    "execution": {},
+                    "fallback": None,
+                }
+                return await self._invoke_step_item(
+                    run=run,
+                    step=fb_step,
+                    item_key=f"{item_key}:fallback",
+                    resolved_inputs=resolved_inputs,
+                    cancel_event=cancel_event,
+                )
+        return outcome
+
+    async def execute_claimed(self, claimed_run: StoredRun) -> StoredRun:
+        """Execute a claimed run until completion, waiting review pause, cancellation, or failure."""
+        assert claimed_run.claim_token is not None
+        claim_token = claimed_run.claim_token
+        cancel_event = asyncio.Event()
+        self._active_cancels[claimed_run.run_id] = cancel_event
+
+        snapshot = deepcopy(claimed_run.snapshot)
+        workflow = snapshot.get("workflow") if isinstance(snapshot.get("workflow"), dict) else {}
+        steps = workflow.get("steps") if isinstance(workflow.get("steps"), list) else []
+        inputs_map = dict((claimed_run.submission.get("inputValues") or {}))
+        step_states: dict[str, dict[str, Any]] = dict(snapshot.get("stepStates") or {})
+        reused_step_ids = set(str(x) for x in (snapshot.get("reusedStepIds") or []))
+        resolved_reviews = dict(snapshot.get("resolvedReviews") or {})
+
+        step_outputs: dict[str, dict[str, Any]] = {
+            sid: dict(st.get("outputs") or {}) for sid, st in step_states.items() if st.get("status") == "completed"
+        }
+        charged_units = int(snapshot.get("chargedUnits") or 0)
+        total_output_count = 0
+
+        try:
+            for idx, step in enumerate(steps):
+                if not isinstance(step, dict) or not step.get("id"):
+                    continue
+                sid = str(step["id"])
+
+                if await self._is_cancelled(claimed_run.run_id, cancel_event):
+                    snapshot["stepStates"] = step_states
+                    snapshot["chargedUnits"] = charged_units
+                    return await self._store.finalize_run(
+                        claimed_run.run_id,
+                        claim_token,
+                        status="cancelled",
+                        actual_charged_credits=charged_units,
+                        output_count=total_output_count,
+                        run_snapshot=snapshot,
+                    )
+
+                existing_state = step_states.get(sid) or {}
+                if existing_state.get("status") == "completed":
+                    step_outputs[sid] = dict(existing_state.get("outputs") or {})
+                    total_output_count += len(step_outputs[sid])
+                    continue
+
+                if sid in reused_step_ids and existing_state.get("outputs") is not None:
+                    # Reused step from rerunPlanner — billable=False (never re-charged)
+                    step_outputs[sid] = dict(existing_state.get("outputs") or {})
+                    step_states[sid] = {**existing_state, "status": "completed", "reused": True}
+                    total_output_count += len(step_outputs[sid])
+                    continue
+
+                # Human-in-the-loop review pause step
+                if step.get("kind") == "review" or step.get("review") is True:
+                    rev_id = str(step.get("reviewId") or f"rev:{sid}")
+                    approval = resolved_reviews.get(rev_id)
+                    if approval and approval.get("decision") == "approve":
+                        approved_outs = dict(approval.get("overrides") or {"approved": True})
+                        step_outputs[sid] = approved_outs
+                        step_states[sid] = {"stepId": sid, "status": "completed", "outputs": approved_outs}
+                        snapshot["stepStates"] = step_states
+                        await self._store.save_progress(
+                            claimed_run.run_id,
+                            claim_token,
+                            step_id=sid,
+                            step_index=idx,
+                            step_status="completed",
+                            step_snapshot=step_states[sid],
+                            run_snapshot=snapshot,
+                            event_type="step.completed",
+                            event_payload={"stepId": sid, "outputs": approved_outs},
+                        )
+                        continue
+                    step_states[sid] = {"stepId": sid, "status": "waiting", "reviewId": rev_id}
+                    snapshot["stepStates"] = step_states
+                    snapshot["chargedUnits"] = charged_units
+                    return await self._store.enter_waiting(
+                        claimed_run.run_id,
+                        claim_token,
+                        review_id=rev_id,
+                        step_id=sid,
+                        step_index=idx,
+                        step_snapshot=step_states[sid],
+                        run_snapshot=snapshot,
+                    )
+
+                if not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
+                    step_states[sid] = {"stepId": sid, "status": "skipped", "outputs": {}}
+                    step_outputs[sid] = {}
+                    snapshot["stepStates"] = step_states
+                    await self._store.save_progress(
+                        claimed_run.run_id,
+                        claim_token,
+                        step_id=sid,
+                        step_index=idx,
+                        step_status="skipped",
+                        step_snapshot=step_states[sid],
+                        run_snapshot=snapshot,
+                        event_type="step.skipped",
+                        event_payload={"stepId": sid},
+                    )
+                    continue
+
+                exec_cfg = step.get("execution") if isinstance(step.get("execution"), dict) else {}
+                unit_cost = max(0, int(step.get("unitCredits") or 0))
+                if exec_cfg.get("mode") == "for_each":
+                    raw_items = _resolve_ref(exec_cfg.get("sourceRef"), inputs_map, step_outputs, None, None)
+                    items_list = list(raw_items) if isinstance(raw_items, list) else []
+                    carry_cfg = exec_cfg.get("carry") if isinstance(exec_cfg.get("carry"), dict) else None
+                    carry_val = (
+                        _resolve_ref(carry_cfg.get("initialSourceRef"), inputs_map, step_outputs, None, None)
+                        if carry_cfg
+                        else None
+                    )
+                    prior_items = list(existing_state.get("items") or [])
+                    prior_by_idx = {int(it["index"]): it for it in prior_items if isinstance(it, dict) and "index" in it}
+                    item_results: list[dict[str, Any]] = []
+                    concurrency = max(1, int(exec_cfg.get("itemConcurrency") or 1))
+                    if carry_cfg is not None:
+                        concurrency = 1  # Sequential carry propagation preserves deterministic ordering
+
+                    async def run_one(item_idx: int, item_val: Any, cur_carry: Any) -> dict[str, Any]:
+                        prev_item = prior_by_idx.get(item_idx)
+                        if prev_item and prev_item.get("status") == "completed":
+                            return deepcopy(prev_item)
+                        if await self._is_cancelled(claimed_run.run_id, cancel_event):
+                            return {"index": item_idx, "status": "cancelled", "outputs": {}}
+                        r_in = {
+                            inp["key"]: _resolve_ref(
+                                inp.get("sourceRef", inp.get("literalValue")), inputs_map, step_outputs, cur_carry, item_val
+                            )
+                            for inp in (step.get("inputs") or [])
+                            if isinstance(inp, dict) and inp.get("key")
+                        }
+                        r_in.setdefault("item", deepcopy(item_val))
+                        if cur_carry is not None:
+                            r_in.setdefault("carry", deepcopy(cur_carry))
+                        out = await self._invoke_step_item(
+                            run=claimed_run,
+                            step=step,
+                            item_key=f"item:{item_idx}",
+                            resolved_inputs=r_in,
+                            cancel_event=cancel_event,
+                        )
+                        if out.status != "completed":
+                            return {
+                                "index": item_idx,
+                                "status": "failed",
+                                "errorCode": out.error_code,
+                                "errorMessage": out.error_message,
+                                "outcomeUnknown": out.outcome_unknown,
+                            }
+                        return {
+                            "index": item_idx,
+                            "status": "completed",
+                            "outputs": out.outputs,
+                            "charged": True,
+                        }
+
+                    if concurrency == 1:
+                        for item_idx, item_val in enumerate(items_list):
+                            res_it = await run_one(item_idx, item_val, carry_val)
+                            item_results.append(res_it)
+                            if res_it["status"] != "completed":
+                                break
+                            if res_it.get("charged"):
+                                charged_units += unit_cost
+                            if carry_cfg is not None:
+                                carry_key = str(carry_cfg.get("outputKey") or "carry")
+                                carry_val = (res_it.get("outputs") or {}).get(carry_key, res_it.get("outputs"))
+                    else:
+                        sem = asyncio.Semaphore(concurrency)
+
+                        async def bounded(i: int, v: Any) -> dict[str, Any]:
+                            async with sem:
+                                return await run_one(i, v, None)
+
+                        item_results = list(await asyncio.gather(*(bounded(i, v) for i, v in enumerate(items_list))))
+                        item_results.sort(key=lambda r: int(r["index"]))
+                        for r_it in item_results:
+                            if r_it.get("status") == "completed" and r_it.get("charged"):
+                                charged_units += unit_cost
+
+                    failed_it = next((r for r in item_results if r["status"] != "completed"), None)
+                    if failed_it is not None:
+                        step_states[sid] = {"stepId": sid, "status": failed_it["status"], "items": item_results}
+                        snapshot["stepStates"] = step_states
+                        snapshot["chargedUnits"] = charged_units
+                        term_status: Any = "cancelled" if (failed_it["status"] == "cancelled" or cancel_event.is_set()) else "failed"
+                        return await self._store.finalize_run(
+                            claimed_run.run_id,
+                            claim_token,
+                            status=term_status,
+                            actual_charged_credits=charged_units,
+                            output_count=total_output_count,
+                            run_snapshot=snapshot,
+                            error_payload={
+                                "stepId": sid,
+                                "code": failed_it.get("errorCode") or "STEP_FAILED",
+                                "message": failed_it.get("errorMessage") or "步骤子项执行失败",
+                                "outcomeUnknown": bool(failed_it.get("outcomeUnknown")),
+                            },
+                        )
+
+                    agg_outs = {"items": [it.get("outputs") or {} for it in item_results]}
+                    step_outputs[sid] = agg_outs
+                    step_states[sid] = {"stepId": sid, "status": "completed", "outputs": agg_outs, "items": item_results}
+                else:
+                    r_in = {
+                        inp["key"]: _resolve_ref(
+                            inp.get("sourceRef", inp.get("literalValue")), inputs_map, step_outputs, None, None
+                        )
+                        for inp in (step.get("inputs") or [])
+                        if isinstance(inp, dict) and inp.get("key")
+                    }
+                    out = await self._invoke_step_item(
+                        run=claimed_run,
+                        step=step,
+                        item_key="single",
+                        resolved_inputs=r_in,
+                        cancel_event=cancel_event,
+                    )
+                    if out.status != "completed":
+                        step_states[sid] = {"stepId": sid, "status": "failed", "outcomeUnknown": out.outcome_unknown}
+                        snapshot["stepStates"] = step_states
+                        snapshot["chargedUnits"] = charged_units
+                        term = "cancelled" if cancel_event.is_set() else "failed"
+                        return await self._store.finalize_run(
+                            claimed_run.run_id,
+                            claim_token,
+                            status=term,  # type: ignore[arg-type]
+                            actual_charged_credits=charged_units,
+                            output_count=total_output_count,
+                            run_snapshot=snapshot,
+                            error_payload={
+                                "stepId": sid,
+                                "code": out.error_code or "STEP_FAILED",
+                                "message": out.error_message or "步骤执行失败",
+                                "outcomeUnknown": out.outcome_unknown,
+                            },
+                        )
+                    charged_units += unit_cost
+                    step_outputs[sid] = deepcopy(out.outputs)
+                    step_states[sid] = {"stepId": sid, "status": "completed", "outputs": deepcopy(out.outputs)}
+
+                total_output_count += len(step_outputs[sid])
+                snapshot["stepStates"] = step_states
+                snapshot["chargedUnits"] = charged_units
+                await self._store.save_progress(
+                    claimed_run.run_id,
+                    claim_token,
+                    step_id=sid,
+                    step_index=idx,
+                    step_status="completed",
+                    step_snapshot=step_states[sid],
+                    run_snapshot=snapshot,
+                    event_type="step.completed",
+                    event_payload={"stepId": sid, "outputs": step_outputs[sid]},
+                )
+
+            snapshot["outputs"] = deepcopy(step_outputs)
+            snapshot["chargedUnits"] = charged_units
+            return await self._store.finalize_run(
+                claimed_run.run_id,
+                claim_token,
+                status="completed",
+                actual_charged_credits=charged_units,
+                output_count=total_output_count,
+                run_snapshot=snapshot,
+            )
+        except asyncio.CancelledError:
+            snapshot["stepStates"] = step_states
+            snapshot["chargedUnits"] = charged_units
+            return await self._store.finalize_run(
+                claimed_run.run_id,
+                claim_token,
+                status="cancelled",
+                actual_charged_credits=charged_units,
+                output_count=total_output_count,
+                run_snapshot=snapshot,
+                error_payload={"code": "RUN_CANCELLED", "message": "运行已取消"},
+            )
+        except Exception as exc:
+            snapshot["stepStates"] = step_states
+            snapshot["chargedUnits"] = charged_units
+            try:
+                return await self._store.finalize_run(
+                    claimed_run.run_id,
+                    claim_token,
+                    status="failed",
+                    actual_charged_credits=charged_units,
+                    output_count=total_output_count,
+                    run_snapshot=snapshot,
+                    error_payload={"code": str(getattr(exc, "code", "EXECUTOR_ERROR")), "message": str(exc)},
+                )
+            except Exception:
+                raise exc
+        finally:
+            self._active_cancels.pop(claimed_run.run_id, None)
