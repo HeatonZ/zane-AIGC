@@ -4,7 +4,7 @@ import { getScene } from "../data/scenes";
 import { loadWorkflowRuns, loadWorkflowRun, subscribeWorkflowRun } from "../lib/api";
 import RerunDialog, { type RerunTarget } from "../components/RerunDialog";
 import RunComparisonDialog from "../components/RunComparisonDialog";
-import type { RerunRequest } from "../../server/domain/rerunContracts.js";
+import type { RerunRequest } from "../lib/contracts/domainTypes";
 import WorkflowRunPanel from "../components/WorkflowRunPanel";
 import { runHistorySummary, runQualityLine } from "../lib/runDetails";
 import type { PageId, SceneModule, WorkflowRunHistoryItem, WorkflowRunRecord, WorkflowRunSubmitter } from "../types";

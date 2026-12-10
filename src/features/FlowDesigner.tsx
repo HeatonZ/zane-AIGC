@@ -55,7 +55,7 @@ import type {
   WorkflowVariableType,
   WorkflowMediaSelection,
 } from "../types";
-import { validWorkflowMediaRole } from "../../server/domain/workflowMediaRoles.js";
+import { validWorkflowMediaRole } from "../lib/contracts/workflowMediaRoles";
 import SceneVersionsDialog from "./SceneVersionsDialog";
 import SceneDiffDialog from "../components/SceneDiffDialog";
 import StepCapabilityPicker from "../components/StepCapabilityPicker";
@@ -63,10 +63,10 @@ import CapabilityConfigEditor from "../components/CapabilityConfigEditor";
 import McpToolStepConfig from "../components/McpToolStepConfig";
 import { useCapabilities } from "../hooks/useCapabilities";
 import { applyCapabilityToStep, capabilityForStep, capabilityConfigErrors, type CapabilityDefinition } from "../lib/capabilities";
-import { builtinCapabilities } from "../../server/capabilities/definitions.js";
+import { builtinCapabilities } from "../lib/contracts/capabilities";
 import { publishedSceneVersion, sceneDraftMatchesVersion, sceneVersionHash } from "../lib/sceneVersions";
 import { canonicalWorkflowMediaType, canonicalWorkflowType } from "../lib/workflowMigration";
-import { isEmptyWorkflowInput } from "../../server/domain/inputValidation.js";
+import { isEmptyWorkflowInput } from "../lib/contracts/inputValidation";
 
 interface FlowDesignerProps {
   sceneId: SceneId;

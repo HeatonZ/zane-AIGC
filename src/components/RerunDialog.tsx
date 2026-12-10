@@ -1,7 +1,7 @@
 import ModalPortal from "./ModalPortal";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, X } from "lucide-react";
-import type { RerunPlan, RerunRequest } from "../../server/domain/rerunContracts.js";
+import type { RerunPlan, RerunRequest } from "../lib/contracts/domainTypes";
 import type { WorkflowRunRecord, WorkflowStepDefinition } from "../types";
 import { previewWorkflowRerun, pickLocalMediaFile } from "../lib/api";
 import { buildRerunChanges, editableOutputs, editableStep, outputDraft, type RerunMode } from "../lib/rerunEditing";

@@ -23,7 +23,7 @@ import { groupCreateFields, inheritedItems } from "../lib/multiTurnLayout";
 import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceCard, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, useScrolled, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
-import { formatPoints } from "../../server/domain/creditUnits.js";
+import { formatPoints } from "../lib/contracts/creditUnits";
 import "../styles/client.css";
 import "../styles/service-page.css";
 
@@ -1299,9 +1299,9 @@ function HistoryThumb({ packageRunId, label }: { packageRunId: string; label: st
     let stopped = false;
     void (async () => {
       try {
-        const response = await fetch("/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs", { credentials: "same-origin" });
-        if (!response.ok) { if (!stopped) setFailed(true); return; }
-        const data = await response.json() as { items?: Array<{ media: Array<{ url: string; kind: string }> }> };
+        const data = await accessApi<{ items?: Array<{ media: Array<{ url: string; kind: string }> }> }>(
+          "/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs",
+        );
         const first = (data.items ?? []).flatMap(item => item.media).find(media => media.kind === "image" || media.kind === "video");
         if (!stopped) { if (first) setUrl(first.url); else setFailed(true); }
       } catch { if (!stopped) setFailed(true); }
@@ -1328,9 +1328,9 @@ function ServiceResultGallery({ packageRunId, emptyHint, live }: { packageRunId:
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pull = async () => {
       try {
-        const response = await fetch("/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs", { credentials: "same-origin" });
-        if (!response.ok) { if (!cancelled) setError("结果暂时读取不到"); return; }
-        const data = await response.json() as { items?: Array<{ index: number; media: Array<{ url: string; kind: "image" | "video" | "audio" }> }> };
+        const data = await accessApi<{ items?: Array<{ index: number; media: Array<{ url: string; kind: "image" | "video" | "audio" }> }> }>(
+          "/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs",
+        );
         const next = (data.items ?? []).flatMap(item => item.media.filter(media => media.kind !== "audio").map((media, index) => ({
           key: item.index + ":" + index, url: media.url, kind: media.kind as "image" | "video", label: "产出",
         })));

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { builtinCapabilities } from "../../server/capabilities/definitions.js";
+import { builtinCapabilities } from "../lib/contracts/capabilities";
 import { withBuiltinCapabilityUsage, type CapabilityDefinition } from "../lib/capabilities";
 import { loadWorkflowCapabilities } from "../lib/api";
 export function useCapabilities() {

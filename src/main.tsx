@@ -4,6 +4,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import Application from "./Application";
 import "./styles.css";
+import "./styles/client.css";
 import "./styles/studio-client.css";
 import "./styles/gate.css";
 import "./styles/service-page.css";

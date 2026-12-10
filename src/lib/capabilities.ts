@@ -1,9 +1,9 @@
-import { builtinCapabilities } from "../../server/capabilities/definitions.js";
-import type { CapabilityConfigField, CapabilityDefinition } from "../../server/capabilities/contracts.js";
-import { capabilityForStep, capabilityUsage, writeCapabilityConfig } from "../../server/capabilities/contracts.js";
+import { builtinCapabilities } from "./contracts/capabilities";
+import type { CapabilityConfigField, CapabilityDefinition } from "./contracts/capabilities";
+import { capabilityForStep, capabilityUsage, writeCapabilityConfig } from "./contracts/capabilities";
 import type { WorkflowStepDefinition } from "../types";
-export { capabilityUsage, capabilityForStep, capabilityConfigErrors, readCapabilityConfig, writeCapabilityConfig } from "../../server/capabilities/contracts.js";
-export type { CapabilityCatalogPage, CapabilityUsage, CapabilityDefinition, CapabilityConfigField } from "../../server/capabilities/contracts.js";
+export { capabilityUsage, capabilityForStep, capabilityConfigErrors, readCapabilityConfig, writeCapabilityConfig } from "./contracts/capabilities";
+export type { CapabilityCatalogPage, CapabilityUsage, CapabilityDefinition, CapabilityConfigField } from "./contracts/capabilities";
 /** Old backends may not return usage; only fill exact-version built-ins from their shared declaration. */
 export function withBuiltinCapabilityUsage(catalog: readonly CapabilityDefinition[]) {
   return catalog.map((item) => {

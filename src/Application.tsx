@@ -38,11 +38,12 @@ export default function Application() {
     setCurrentActor("");
     void (async () => {
       try {
-        const status = await accessApi<{ initialized: boolean; entryMode?: "full" | "user-only"; cdkLogin?: boolean }>("/api/auth/status");
+        const status = await accessApi<{ initialized: boolean; entryMode?: "full" | "user-only" | "cdk_only"; cdkLogin?: boolean }>("/api/auth/status");
         if (stopped) return;
         setInitialized(status.initialized);
         setPublicOnly(status.entryMode === "user-only");
-        setCdkAvailable(Boolean(status.cdkLogin));
+        if (status.entryMode === "cdk_only") setPublicOnly(true);
+        setCdkAvailable(Boolean(status.cdkLogin ?? status.entryMode === "cdk_only"));
         if (status.initialized) {
           try { const result = await accessApi<{ user: Account }>("/api/v1/self/account"); if (!stopped) accept(result.user); }
           catch (e) { if (!stopped && (e as { status?: number }).status !== 401) setError((e as Error).message); }

@@ -38,6 +38,8 @@ from .models import (
     UpdateSceneRequest,
     UserDraftItem,
     UserDraftListResponse,
+    WorkspaceEnvelopeResponse,
+    WorkspaceStatusResponse,
 )
 from .repo import (
     SceneRepository,
@@ -179,6 +181,64 @@ class SceneService:
 
     def __init__(self, repo: SceneRepository) -> None:
         self._repo = repo
+        self._workspace_initialized = False
+
+    async def workspace_status(self) -> WorkspaceStatusResponse:
+        rows = await self._repo.list_scenes(limit=100, after_sort_order=None, after_scene_id=None)
+        presets = await self._repo.list_presets()
+        drafts = await self._repo.list_task_drafts(limit=100, after_fav=None, after_updated_at=None, after_draft_id=None)
+        initialized = self._workspace_initialized or bool(rows or presets or drafts)
+        rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts)) if initialized else None
+        return WorkspaceStatusResponse(initialized=initialized, workspaceRevision=rev)
+
+    async def workspace_snapshot(self, *, auto_initialize: bool = False) -> WorkspaceEnvelopeResponse:
+        if auto_initialize:
+            self._workspace_initialized = True
+        rows = await self._repo.list_scenes(limit=100, after_sort_order=None, after_scene_id=None)
+        presets = await self._repo.list_presets()
+        drafts = await self._repo.list_task_drafts(limit=100, after_fav=None, after_updated_at=None, after_draft_id=None)
+        initialized = self._workspace_initialized or bool(rows or presets or drafts)
+        if not initialized:
+            return WorkspaceEnvelopeResponse(workspace=None)
+        latest = await self._repo.list_latest_versions([r.scene_id for r in rows]) if rows else {}
+        scenes_list: list[dict[str, Any]] = []
+        workflows_map: dict[str, Any] = {}
+        versions_map: dict[str, Any] = {}
+        for r in rows:
+            sc_meta = deepcopy(r.draft.get("scene")) if isinstance(r.draft.get("scene"), dict) else {}
+            sc_meta.setdefault("id", r.scene_id)
+            sc_meta.setdefault("title", r.name)
+            sc_meta.setdefault("shortTitle", r.name)
+            sc_meta.setdefault("summary", "")
+            sc_meta.setdefault("description", "")
+            sc_meta.setdefault("cover", "/basic-image-layout.svg")
+            sc_meta.setdefault("accent", "green")
+            sc_meta.setdefault("stages", [])
+            scenes_list.append(sc_meta)
+            wf = deepcopy(r.draft.get("workflow")) if isinstance(r.draft.get("workflow"), dict) else {"id": r.scene_id, "sceneId": r.scene_id, "name": r.name, "inputs": [], "outputs": [], "steps": []}
+            workflows_map[r.scene_id] = wf
+            if r.scene_id in latest:
+                v = latest[r.scene_id]
+                versions_map[r.scene_id] = {
+                    "versionId": v.publication_id,
+                    "version": str(v.version),
+                    "publishedAt": v.published_at,
+                    "contentHash": v.content_hash,
+                    "scene": deepcopy(v.snapshot.get("scene") or sc_meta),
+                    "workflow": deepcopy(v.snapshot.get("workflow") or wf),
+                }
+        rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts))
+        return WorkspaceEnvelopeResponse(
+            workspace={
+                "format": "zane-studio.workspace/v1",
+                "revision": rev,
+                "scenes": scenes_list,
+                "workflows": workflows_map,
+                "optionPresets": [deepcopy(p.payload) | {"id": p.preset_id, "name": p.name} for p in presets],
+                "drafts": [deepcopy(d.payload) | {"id": d.draft_id, "revision": d.revision} for d in drafts],
+                "sceneVersions": versions_map,
+            }
+        )
 
     @staticmethod
     def _parse_limit(limit: int, *, default: int = 20, max_val: int = 100) -> int:

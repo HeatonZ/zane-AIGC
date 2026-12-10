@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ReviewWorkbenchContract } from "../../server/domain/reviewWorkbenchContract.js";
+import type { ReviewWorkbenchContract } from "../lib/contracts/domainTypes";
 
 export type ItemDetail = { body?: string; context?: string; url?: string; candidates?: string[] };
 export type WorkbenchView = {

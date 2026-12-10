@@ -1,7 +1,9 @@
 """Single-source operational and runtime inspection endpoints."""
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
@@ -33,6 +35,14 @@ class RuntimeReleaseResponse(BaseModel):
     releaseId: str
     actorId: str
     role: str
+
+
+class CapabilityCatalogResponse(BaseModel):
+    schemaVersion: int = 1
+    revision: str
+    selectionPolicy: dict[str, str] = Field(default_factory=lambda: {"sceneDifferences": "configuration-first", "sceneSpecificLogic": "core.code"})
+    capabilities: list[dict[str, Any]]
+    hasMore: bool = False
 
 
 def register_ops_routes(
@@ -110,5 +120,33 @@ def register_ops_routes(
             actorId=ctx.principal.user_id,
             role=ctx.principal.role,
         )
+
+    @registry.operation(
+        op_id="list_capabilities",
+        method="GET",
+        path="/api/v1/capabilities",
+        access="admin",
+        summary="只读列出 7 大核心能力目录（供工作台设计器加载）",
+        response_model=CapabilityCatalogResponse,
+        tags=("ops",),
+    )
+    async def list_capabilities(_ctx: RequestContext) -> CapabilityCatalogResponse:
+        catalog = [
+            {
+                "id": cap_id,
+                "version": "1",
+                "label": cap_id,
+                "description": cap_id,
+                "category": "核心能力",
+                "legacy": {"kind": "capability"},
+                "inputs": [],
+                "outputs": [],
+                "config": [],
+                "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True},
+                "result": {"renderer": "auto"},
+            }
+            for cap_id in CORE_CAPABILITY_IDS
+        ]
+        return CapabilityCatalogResponse(revision=settings.release_id, capabilities=catalog)
 
     return registry

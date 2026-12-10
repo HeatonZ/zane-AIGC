@@ -1,5 +1,5 @@
 import { accessApi, AccessApiError } from "./accessApi";
-import { taskDraftEnvelopeSchema, ownDraftEnvelopeSchema, type DraftFavoriteRequest } from "../../server/ai/taskDraftSchemas";
+import { taskDraftEnvelopeSchema, ownDraftEnvelopeSchema, type DraftFavoriteRequest } from "./contracts/taskDraft";
 
 async function envelope(path: string, options: RequestInit, actorId: string) {
   const value = await accessApi<unknown>(path, options, actorId);

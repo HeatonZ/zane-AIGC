@@ -3,7 +3,7 @@ import LazyVideo from "./LazyVideo";
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, RefreshCw, X } from "lucide-react";
 import type { WorkflowRunRecord } from "../types";
-import type { ClipSelection, ClipCandidate, AssetSource } from "../../server/domain/productionContracts";
+import type { ClipSelection, ClipCandidate, AssetSource } from "../lib/contracts/domainTypes";
 import { composeClipSelection, createClipSelection, listClipSelections, loadClipCandidates, loadClipSelection, updateClipSelection } from "../lib/api";
 import { assetPreview } from "../lib/production";
 import { useModalFocus } from "../hooks/useModalFocus";

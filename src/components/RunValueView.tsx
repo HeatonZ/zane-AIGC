@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { AssetSource } from "../../server/domain/productionContracts";
+import type { AssetSource } from "../lib/contracts/domainTypes";
 import type { JsonValue } from "../types";
 import { isRunMediaRecord, runOutputMediaItems } from "../lib/runMedia";
 import { isProtectedMediaUrl, ProtectedMediaPreview, type UserMediaKind } from "./UserMediaInput";

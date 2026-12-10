@@ -1,10 +1,11 @@
 """FastAPI ASGI application factory assembling core middleware, contracts, domains, MCP, and static proxy."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 import uuid
 
 from fastapi import FastAPI, Request, Response
@@ -69,6 +70,7 @@ def create_app(
     scene_service: SceneService | None = None,
     asset_service: AssetService | None = None,
     run_service: RunService | None = None,
+    run_executor: Any | None = None,
     package_service: CodePackageService | None = None,
     trusted_origin: str | None = None,
     secure_cookies: bool = False,
@@ -112,13 +114,36 @@ def create_app(
 
         register_package_routes(registry, package_service)
 
+    async def _worker_loop() -> None:
+        assert run_service is not None and run_executor is not None
+        while True:
+            try:
+                claim_token = uuid.uuid4()
+                claimed = await run_service._store.claim_next("default", claim_token, 30)
+                if claimed is not None:
+                    await run_executor.execute_claimed(claimed)
+                    continue
+                await run_service._store.recover_expired("default", limit=32)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(0.05)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if db is not None:
             await db.open()
+        worker_task: asyncio.Task[None] | None = None
+        if run_executor is not None and run_service is not None:
+            worker_task = asyncio.create_task(_worker_loop())
         try:
             yield
         finally:
+            if worker_task is not None:
+                worker_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker_task
             if db is not None:
                 await db.close()
 

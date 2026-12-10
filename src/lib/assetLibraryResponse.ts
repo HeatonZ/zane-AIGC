@@ -1,4 +1,4 @@
-import type { AssetSummary, AssetPage, AssetEnvelope, AssetVersionPage, AssetVersionEnvelope } from "../../server/domain/assetLibraryContracts";
+import type { AssetSummary, AssetPage, AssetEnvelope, AssetVersionPage, AssetVersionEnvelope } from "./contracts/domainTypes";
 export class InvalidAssetResponse extends Error { constructor() { super("后台素材库契约不兼容或回执不完整，请正常升级工作台；写入可能已完成，应先按原ID对账。"); } }
 const positive = (value: unknown) => Number.isSafeInteger(value) && Number(value) > 0;
 function summary(value: AssetSummary | undefined) {

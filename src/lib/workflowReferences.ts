@@ -1,5 +1,5 @@
 /** 流程设计的引用/路径纯函数：不依赖 React 与网络，供设计器与测试直接复用。 */
-import { parsePath, splitReferencePath } from "../../server/domain/workflowJsonPath.js";
+import { parsePath, splitReferencePath } from "./contracts/workflowJsonPath";
 import type { WorkflowConditionOperator, WorkflowControlConfig, WorkflowDefinition, WorkflowFieldType, WorkflowStartCondition, WorkflowStepDefinition, WorkflowVariableType } from "../types";
 import { canonicalWorkflowMediaType, canonicalWorkflowType } from "./workflowMigration";
 

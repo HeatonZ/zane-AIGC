@@ -1,5 +1,14 @@
-import { compareDrafts } from "../../server/domain/draftFavorites";
 import type { WorkflowDraft } from "../types";
+
+export function compareDrafts(
+  left: { id?: unknown; isFavorite?: unknown; createdAt?: unknown; updatedAt?: unknown },
+  right: { id?: unknown; isFavorite?: unknown; createdAt?: unknown; updatedAt?: unknown },
+  timeKey: "createdAt" | "updatedAt" = "createdAt",
+) {
+  return Number(right.isFavorite === true) - Number(left.isFavorite === true)
+    || String(right[timeKey] ?? "").localeCompare(String(left[timeKey] ?? ""))
+    || String(left.id ?? "").localeCompare(String(right.id ?? ""));
+}
 
 /** Sorting is a pure projection of server-owned task drafts, not browser persistence. */
 export function sortWorkflowDrafts(drafts: WorkflowDraft[]): WorkflowDraft[] {

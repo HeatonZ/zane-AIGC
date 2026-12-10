@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PackagePresentation } from "../../server/domain/packageContracts.js";
+import type { PackagePresentation } from "../lib/contracts/domainTypes";
 
 /** `presentation.workspace.stateSummary` 的形态：包声明「这段工程账怎么展示」。 */
 export type StateSummaryConfig = NonNullable<NonNullable<PackagePresentation["workspace"]>["stateSummary"]>;

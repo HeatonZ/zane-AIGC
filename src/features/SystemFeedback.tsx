@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AccessApiError } from "../lib/accessApi";
 import { feedbackPath, listFeedback, readFeedback, writeFeedback, type FeedbackPage } from "../lib/systemFeedbackApi";
-import type { SystemFeedback as Feedback } from "../../server/domain/systemFeedbackContracts";
+import type { SystemFeedback as Feedback } from "../lib/contracts/systemFeedback";
 import { runDate } from "../lib/runDetails";
 
 const statuses = { pending: "待处理", processing: "处理中", resolved: "已解决", rejected: "不采纳" } as const;

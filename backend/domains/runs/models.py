@@ -55,9 +55,12 @@ class CancelRunRequest(BaseModel):
 class ReviewDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reviewId: str = Field(min_length=1, max_length=128)
-    decision: Literal["approve", "reject"]
+    decision: Literal["approve", "reject"] | None = None
+    action: Literal["approve", "redo"] | None = None
     note: str = Field(default="", max_length=1000)
     overrides: dict[str, Any] = Field(default_factory=dict)
+    outputs: dict[str, Any] | None = None
+    stepChanges: dict[str, Any] | None = None
 
 
 class RerunPlanRequest(BaseModel):

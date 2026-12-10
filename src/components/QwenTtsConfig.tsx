@@ -1,7 +1,7 @@
 import { RefreshCw, Save } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { loadQwenTtsSettings, saveQwenTtsSettings, checkQwenTts, type QwenTtsSettingsUpdate } from "../lib/api";
-import type { QwenTtsReadiness, QwenTtsSettings } from "../../server/domain/qwenTtsContracts";
+import type { QwenTtsReadiness, QwenTtsSettings } from "../lib/contracts/qwenTts";
 
 function formValues({ id: _id, format: _format, configured: _configured, nextAction: _nextAction, ...values }: QwenTtsSettings): QwenTtsSettingsUpdate { return values; }
 

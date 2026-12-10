@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, getAsset } from "../lib/api";
 import { clearAssetWrite, pendingAssetWrites, type PendingAssetWrite } from "../lib/assetWriteRecovery";
-import type { AssetSummary } from "../../server/domain/assetLibraryContracts";
+import type { AssetSummary } from "../lib/contracts/domainTypes";
 export default function AssetWriteRecovery({ onReconciled }: { onReconciled(): void }) {
   const [pending, setPending] = useState<PendingAssetWrite[]>([]);
   const [error, setError] = useState(""); const [busy, setBusy] = useState(false);

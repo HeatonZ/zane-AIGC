@@ -1,6 +1,7 @@
 """Authentication service: scrypt login, strict Bearer-first resolution, CDK login, and card suspension."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import secrets
@@ -27,6 +28,7 @@ from .models import (
     CreateApiTokenResponse,
     CreateUserRequest,
     PublicUserProjection,
+    SetupAdminRequest,
     UpdateUserRequest,
     UserListResponse,
 )
@@ -89,6 +91,7 @@ class AuthService:
         self.session_cookie_name = session_cookie_name
         self._default_package_ids = default_package_ids or (lambda: [])
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._setup_lock = asyncio.Lock()
 
     def bind_credits(self, credit_port: CdkCreditPort) -> None:
         self._credits = credit_port
@@ -96,6 +99,30 @@ class AuthService:
     async def status(self) -> AuthStatusResponse:
         initialized = (await self._repo.count_admins()) > 0
         return AuthStatusResponse(initialized=initialized, entryMode="full", selfSignup=False)
+
+    async def setup_admin(self, req: SetupAdminRequest) -> tuple[PublicUserProjection, str]:
+        async with self._setup_lock:
+            if (await self._repo.count_admins()) > 0:
+                raise ApiError(409, "ALREADY_INITIALIZED", "管理员已初始化")
+            now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            user = StoredUser(
+                id=req.userId or str(uuid.uuid4()),
+                username=req.username.strip().lower(),
+                display_name=req.displayName.strip(),
+                role="admin",
+                enabled=True,
+                password_hash=hash_password_scrypt(req.password),
+                auth_version=1,
+                revision=1,
+                scene_ids=(),
+                package_ids=(),
+                created_at=now_s,
+                updated_at=now_s,
+            )
+            created = await self._repo.create_user(user)
+            await self._repo.write_audit(created.id, "user.setup_admin", "user", created.id, {"username": created.username})
+            raw_token, _ = await self._issue_token(created, kind="session", label="admin-setup")
+            return _to_public_user(created), raw_token
 
     async def create_user(self, req: CreateUserRequest, actor_id: str | None) -> PublicUserProjection:
         now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -292,6 +319,7 @@ class AuthService:
                     faceValue=code.face_value_units / 100.0,
                     notice="欢迎回来",
                     packageId=code.package_id,
+                    user=_to_public_user(user),
                 ),
                 raw_token,
             )
@@ -332,6 +360,7 @@ class AuthService:
                     faceValue=claimed.face_value_units / 100.0,
                     notice="欢迎回来",
                     packageId=claimed.package_id,
+                    user=_to_public_user(existing),
                 ),
                 raw_token,
             )
@@ -345,6 +374,7 @@ class AuthService:
                 faceValue=face,
                 notice=f"已为你开通，余额 {face:g} 积分",
                 packageId=claimed.package_id,
+                user=_to_public_user(created_user),
             ),
             raw_token,
         )

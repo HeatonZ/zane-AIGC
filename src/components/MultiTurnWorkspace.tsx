@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { formatPoints } from "../../server/domain/creditUnits.js";
+import { formatPoints } from "../lib/contracts/creditUnits";
 
 type Take = { takeId: string; at?: string; status?: string; error?: string; packageRunId?: string; files?: string[] };
 type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string; [key: string]: unknown };

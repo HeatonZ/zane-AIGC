@@ -37,7 +37,7 @@ const SceneOrderDialog = lazy(() => import("./features/SceneOrderDialog"));
 const pageLoading = (label: string) => <div className="page-loading">{label}</div>;
 import type { ConnectorState, JsonValue, PageId, SceneDetails, SceneId, SceneModule, SceneVersion, SceneVersionRecord, WorkflowDefinition, WorkflowDraft, WorkflowOptionPreset, WorkflowRunRecord, WorkspaceSnapshot } from "./types";
 
-import type { RerunRequest } from "../server/domain/rerunContracts.js";
+import type { RerunRequest } from "./lib/contracts/domainTypes";
 
 const navLabels: Record<PageId, string> = {
   home: "管理概览",

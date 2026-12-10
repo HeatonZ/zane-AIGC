@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { currentActorId } from "../lib/accessApi";
+import { requestRaw } from "../lib/httpClient";
 
 export function isNewWorkbenchRelease(current: string, received: unknown) {
   // Without a version baked into the client we cannot tell whether the API is newer.
@@ -25,7 +26,7 @@ export default function RuntimeUpdateNotice() {
       if (pending || !shouldPollRelease(actor, rejectedActor) || document.visibilityState === "hidden") return;
       pending=true;
       try {
-        const response=await fetch("/api/v1/self/runtime-release",{credentials:"same-origin",cache:"no-store",headers:{"X-Zane-Actor":actor},signal:controller.signal});
+        const response = await requestRaw("/api/v1/self/runtime-release", { actorId: actor, cache: "no-store", signal: controller.signal });
         if (response.status === 403) {
           const body=await response.json().catch(()=>undefined) as {code?: string}|undefined;
           if (body?.code === "PUBLIC_USER_ONLY") rejectedActor=actor;

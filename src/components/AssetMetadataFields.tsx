@@ -1,4 +1,4 @@
-import type { AssetCategory, AssetKind } from "../../server/domain/productionContracts";
+import type { AssetCategory, AssetKind } from "../lib/contracts/domainTypes";
 import { listAssetProjects } from "../lib/api";
 import { categoryLabels } from "../lib/production";
 import { useEffect, useState } from "react";

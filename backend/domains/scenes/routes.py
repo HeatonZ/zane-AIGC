@@ -31,6 +31,8 @@ from .models import (
     UpdateSceneRequest,
     UserDraftItem,
     UserDraftListResponse,
+    WorkspaceEnvelopeResponse,
+    WorkspaceStatusResponse,
 )
 from .service import SceneService
 
@@ -434,3 +436,39 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         rev = _parse_int_param(q, "revision", required=True)
         assert rev is not None
         return await service.delete_user_draft(ctx.principal, ctx.path_params["draft_id"], revision=rev)
+
+    @registry.operation(
+        op_id="get_workspace_status",
+        method="GET",
+        path="/api/workspace/status",
+        access="admin",
+        summary="读取工作区归一化目录投影状态",
+        response_model=WorkspaceStatusResponse,
+        tags=("scenes",),
+    )
+    async def get_workspace_status(_ctx: RequestContext) -> WorkspaceStatusResponse:
+        return await service.workspace_status()
+
+    @registry.operation(
+        op_id="get_workspace_projection",
+        method="GET",
+        path="/api/workspace",
+        access="admin",
+        summary="读取由归一化表实时投影的工作区快照",
+        response_model=WorkspaceEnvelopeResponse,
+        tags=("scenes",),
+    )
+    async def get_workspace_projection(_ctx: RequestContext) -> WorkspaceEnvelopeResponse:
+        return await service.workspace_snapshot(auto_initialize=False)
+
+    @registry.operation(
+        op_id="initialize_workspace_projection",
+        method="POST",
+        path="/api/workspace/initialize",
+        access="admin",
+        summary="显式初始化工作区目录视图",
+        response_model=WorkspaceEnvelopeResponse,
+        tags=("scenes",),
+    )
+    async def initialize_workspace_projection(_ctx: RequestContext) -> WorkspaceEnvelopeResponse:
+        return await service.workspace_snapshot(auto_initialize=True)
