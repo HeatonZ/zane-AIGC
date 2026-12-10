@@ -1,0 +1,30 @@
+"""Pydantic models for Qwen3-TTS and general system settings."""
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+
+
+class QwenTtsSettingsResponse(BaseModel):
+    revision: int
+    enabled: bool
+    pythonPath: str
+    runnerPath: str
+    modelPath: str
+    device: str
+    timeoutSeconds: int
+    id: str
+    format: str
+    configured: bool
+    nextAction: str
+
+
+class QwenTtsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: StrictInt = Field(ge=0, le=2**53 - 1)
+    enabled: StrictBool
+    pythonPath: StrictStr
+    runnerPath: StrictStr
+    modelPath: StrictStr
+    device: StrictStr = "cuda:0"
+    timeoutSeconds: StrictInt = Field(default=600, ge=1, le=3600)

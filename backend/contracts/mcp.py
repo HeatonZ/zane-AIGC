@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 import json
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from pydantic import ValidationError
 from backend.core.errors import ApiError, redact_error_text, request_id_from
 from backend.core.security import RequestContext
 
-from .registry import OperationRegistry, enforce_access
+from .registry import OperationRegistry, OperationResult, enforce_access, path_parameter_names
 
 PROTOCOL_VERSION = "2025-03-26"
 
@@ -82,6 +83,7 @@ def create_mcp_router(
     resolve_context: Callable[[Request], Awaitable[RequestContext]],
     *,
     release_id: str,
+    trusted_origin: str | None = None,
 ) -> APIRouter:
     """Create stateless Streamable HTTP /mcp router wired directly to in-process operations."""
     router = APIRouter()
@@ -173,16 +175,26 @@ def create_mcp_router(
                     rid,
                 )
             try:
-                await enforce_access(op, ctx)
+                await enforce_access(op, ctx, trusted_origin=trusted_origin)
+                path_names = path_parameter_names(op.path)
+                call_args = dict(arguments)
+                extracted_params: dict[str, str] = {}
+                for pname in path_names:
+                    val = call_args.pop(pname, None)
+                    if not isinstance(val, str) or not val:
+                        raise ApiError(400, "INVALID_REQUEST", f"缺少路径参数 {pname}")
+                    extracted_params[pname] = val
+                call_ctx = replace(ctx, method=op.method, path_params=extracted_params, query_params=())
                 if op.request_model is not None:
-                    validated_body = op.request_model.model_validate(arguments)
-                    raw_result = await op.handler(ctx, validated_body)
+                    validated_body = op.request_model.model_validate(call_args)
+                    raw_result = await op.handler(call_ctx, validated_body)
                 else:
-                    raw_result = await op.handler(ctx)
+                    raw_result = await op.handler(call_ctx)
+                payload = raw_result.data if isinstance(raw_result, OperationResult) else raw_result
                 data = (
-                    op.response_model.model_validate(raw_result).model_dump(mode="json")
-                    if not isinstance(raw_result, op.response_model)
-                    else raw_result.model_dump(mode="json")
+                    op.response_model.model_validate(payload).model_dump(mode="json")
+                    if not isinstance(payload, op.response_model)
+                    else payload.model_dump(mode="json")
                 )
                 return _jsonrpc_ok(rpc_id, _tool_text_result({"ok": True, "data": data, "requestId": rid}), rid)
             except ApiError as err:

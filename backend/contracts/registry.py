@@ -1,19 +1,46 @@
 """Single-source @operation decorator and registry driving HTTP, public allowlists, OpenAPI, and MCP."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 import inspect
+import re
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from backend.core.errors import ApiError, request_id_from
-from backend.core.security import RequestContext, validate_actor_header
+from backend.core.security import RequestContext, validate_actor_header, validate_same_origin
 
 AccessLevel = Literal["public", "authenticated", "admin"]
 IdempotencyKind = Literal["none", "client_id", "revision_cas"]
+_PATH_PARAM_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+@dataclass(frozen=True, slots=True)
+class CookieDirective:
+    """Transport-agnostic HTTP cookie mutation returned inside OperationResult."""
+
+    name: str
+    value: str
+    max_age: int | None = None
+    httponly: bool = True
+    samesite: Literal["lax", "strict", "none"] = "strict"
+    secure: bool = False
+    path: str = "/"
+
+
+@dataclass(frozen=True, slots=True)
+class OperationResult:
+    """Optional wrapper allowing a handler to emit exact HTTP status/headers/cookies while returning data to MCP."""
+
+    data: Any = None
+    status_code: int = 200
+    headers: Mapping[str, str] | None = None
+    cookies: tuple[CookieDirective, ...] = ()
+    raw_body: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,25 +58,98 @@ class OperationSpec:
     mcp_tool: str | None = None
     idempotency: IdempotencyKind = "none"
     tags: tuple[str, ...] = ()
+    allow_head: bool = False
+    allow_trailing_slash: bool = False
+    enforce_cookie_csrf: bool = True
 
 
-async def enforce_access(op: OperationSpec, ctx: RequestContext) -> None:
-    """Enforce role, public-port boundary, and X-Zane-Actor consistency before running a handler."""
+def path_parameter_names(path: str) -> tuple[str, ...]:
+    """Extract ordered path placeholder names from a FastAPI route template."""
+    return tuple(_PATH_PARAM_RE.findall(path))
+
+
+async def enforce_access(op: OperationSpec, ctx: RequestContext, *, trusted_origin: str | None = None) -> None:
+    """Enforce audience, role, actor consistency, and cookie CSRF before running a handler."""
     if ctx.public_user_only:
         if op.access == "admin":
-            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "公共入口不提供此接口")
+            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "此入口不提供该功能")
         if ctx.principal is not None and ctx.principal.role == "admin":
             raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
 
     if op.access in ("authenticated", "admin"):
         if ctx.principal is None:
-            raise ApiError(401, "AUTH_REQUIRED", "请先登录或提供有效凭证")
+            raise ApiError(401, "AUTH_REQUIRED", "请登录或配置AI凭证")
         if not ctx.principal.enabled:
             raise ApiError(401, "ACCOUNT_DISABLED", "账号已停用")
         if op.access == "admin" and ctx.principal.role != "admin":
             raise ApiError(403, "ADMIN_REQUIRED", "需要管理员权限")
 
     validate_actor_header(ctx.actor_header, ctx.principal)
+
+    if op.method in ("POST", "PUT", "PATCH", "DELETE") and op.enforce_cookie_csrf:
+        if ctx.sec_fetch_site == "cross-site":
+            raise ApiError(403, "INVALID_REQUEST_ORIGIN", "禁止跨站请求")
+        if trusted_origin is not None:
+            if ctx.auth_source == "cookie":
+                validate_same_origin(
+                    origin=ctx.origin,
+                    host=ctx.host,
+                    sec_fetch_site=ctx.sec_fetch_site,
+                    trusted_origin=trusted_origin,
+                )
+            elif ctx.origin is not None and ctx.origin != trusted_origin:
+                raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求 Origin 无效")
+
+
+def _apply_cookies(response: Response, cookies: tuple[CookieDirective, ...]) -> None:
+    for item in cookies:
+        if item.max_age == 0:
+            response.delete_cookie(
+                key=item.name,
+                path=item.path,
+                httponly=item.httponly,
+                samesite=item.samesite,
+                secure=item.secure,
+            )
+        else:
+            response.set_cookie(
+                key=item.name,
+                value=item.value,
+                max_age=item.max_age,
+                httponly=item.httponly,
+                samesite=item.samesite,
+                secure=item.secure,
+                path=item.path,
+            )
+
+
+def _to_http_response(op: OperationSpec, result: Any, request_id: str) -> Any:
+    if not isinstance(result, OperationResult):
+        return result
+    headers = {"X-Request-ID": request_id, "Cache-Control": "no-store"}
+    if result.headers:
+        headers.update(result.headers)
+    if result.raw_body is not None:
+        resp = Response(content=result.raw_body, status_code=result.status_code, headers=headers)
+        _apply_cookies(resp, result.cookies)
+        return resp
+    if result.status_code in (204, 304):
+        resp = Response(status_code=result.status_code, headers=headers)
+        _apply_cookies(resp, result.cookies)
+        return resp
+    validated = (
+        result.data
+        if isinstance(result.data, op.response_model)
+        else op.response_model.model_validate(result.data)
+    )
+    resp = JSONResponse(
+        content=validated.model_dump(mode="json"),
+        status_code=result.status_code,
+        media_type="application/json; charset=utf-8",
+        headers=headers,
+    )
+    _apply_cookies(resp, result.cookies)
+    return resp
 
 
 class OperationRegistry:
@@ -84,6 +184,9 @@ class OperationRegistry:
         mcp_tool: str | None = None,
         idempotency: IdempotencyKind = "none",
         tags: tuple[str, ...] = (),
+        allow_head: bool = False,
+        allow_trailing_slash: bool = False,
+        enforce_cookie_csrf: bool = True,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
         """Register an async operation handler as the single source of HTTP + OpenAPI + MCP."""
         normalized_method = method.upper()
@@ -112,6 +215,9 @@ class OperationRegistry:
                 mcp_tool=mcp_tool,
                 idempotency=idempotency,
                 tags=tags,
+                allow_head=allow_head,
+                allow_trailing_slash=allow_trailing_slash,
+                enforce_cookie_csrf=enforce_cookie_csrf,
             )
             self._ops.append(spec)
             self._by_id[op_id] = spec
@@ -124,11 +230,16 @@ class OperationRegistry:
 
     def public_allowed_routes(self) -> set[tuple[str, str]]:
         """Derive the fail-closed public listener allowlist directly from registered metadata."""
-        return {
-            (op.method, op.path)
-            for op in self._ops
-            if op.access in ("public", "authenticated")
-        }
+        allowed: set[tuple[str, str]] = set()
+        for op in self._ops:
+            if op.access not in ("public", "authenticated"):
+                continue
+            methods = [op.method, "HEAD"] if (op.allow_head and op.method == "GET") else [op.method]
+            paths = [op.path, op.path + "/"] if (op.allow_trailing_slash and not op.path.endswith("/")) else [op.path]
+            for m in methods:
+                for p in paths:
+                    allowed.add((m, p))
+        return allowed
 
     def mcp_tool_definitions(self, *, public_user_only: bool = False) -> list[dict[str, Any]]:
         """Generate MCP tool descriptors and JSON Schemas from registered Pydantic models."""
@@ -143,6 +254,15 @@ class OperationRegistry:
                 if op.request_model is not None
                 else {"type": "object", "properties": {}, "additionalProperties": False}
             )
+            path_params = path_parameter_names(op.path)
+            if path_params:
+                props = dict(schema.get("properties", {}))
+                req = list(schema.get("required", []))
+                for pname in path_params:
+                    props.setdefault(pname, {"type": "string", "minLength": 1})
+                    if pname not in req:
+                        req.append(pname)
+                schema = {**schema, "properties": props, "required": req}
             tools.append(
                 {
                     "name": op.mcp_tool,
@@ -160,21 +280,51 @@ class OperationRegistry:
         self,
         app: FastAPI,
         resolve_context: Callable[[Request], Awaitable[RequestContext]],
+        *,
+        trusted_origin: str | None = None,
     ) -> None:
         """Bind all registered operations to FastAPI routes with unified access & schema validation."""
         for op in self._ops:
-            self._mount_single(app, op, resolve_context)
+            self._mount_single(app, op, resolve_context, trusted_origin=trusted_origin)
 
     def _mount_single(
         self,
         app: FastAPI,
         op: OperationSpec,
         resolve_context: Callable[[Request], Awaitable[RequestContext]],
+        *,
+        trusted_origin: str | None = None,
     ) -> None:
         async def _context_dep(request: Request) -> RequestContext:
             request_id_from(request)
-            ctx = await resolve_context(request)
-            await enforce_access(op, ctx)
+            if getattr(request.app.state, "public_user_only", False) and op.access == "admin":
+                raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "此入口不提供该功能")
+            try:
+                ctx = await resolve_context(request)
+            except ApiError as err:
+                # A stale/disabled session cookie must not block public auth/status/login endpoints.
+                if op.access == "public" and err.status_code == 401 and "authorization" not in request.headers:
+                    ctx = RequestContext(
+                        request_id=request_id_from(request),
+                        public_user_only=bool(getattr(request.app.state, "public_user_only", False)),
+                        client_ip=request.client.host if request.client else None,
+                        method=request.method,
+                        path_params=dict(request.path_params),
+                        query_params=tuple(request.query_params.multi_items()),
+                        origin=request.headers.get("origin"),
+                        host=request.headers.get("host"),
+                        sec_fetch_site=request.headers.get("sec-fetch-site"),
+                    )
+                else:
+                    raise
+            # Ensure standalone test FastAPI apps without full middleware still get path/query/method metadata.
+            if not ctx.path_params and request.path_params:
+                ctx = replace(ctx, path_params=dict(request.path_params))
+            if not ctx.query_params and request.query_params:
+                ctx = replace(ctx, query_params=tuple(request.query_params.multi_items()))
+            if ctx.method != request.method:
+                ctx = replace(ctx, method=request.method)
+            await enforce_access(op, ctx, trusted_origin=trusted_origin)
             return ctx
 
         if op.request_model is not None:
@@ -184,9 +334,9 @@ class OperationRegistry:
                 body,
                 ctx: RequestContext = Depends(_context_dep),
             ):
-                return await op.handler(ctx, body)
+                result = await op.handler(ctx, body)
+                return _to_http_response(op, result, ctx.request_id)
 
-            # Resolve annotations eagerly so `from __future__ import annotations` never leaves a local ForwardRef.
             endpoint_with_body.__annotations__ = {
                 "body": req_model,
                 "ctx": RequestContext,
@@ -198,7 +348,8 @@ class OperationRegistry:
             async def endpoint_no_body(
                 ctx: RequestContext = Depends(_context_dep),
             ):
-                return await op.handler(ctx)
+                result = await op.handler(ctx)
+                return _to_http_response(op, result, ctx.request_id)
 
             endpoint_no_body.__annotations__ = {
                 "ctx": RequestContext,
@@ -216,3 +367,22 @@ class OperationRegistry:
             summary=op.summary,
             tags=list(op.tags) if op.tags else None,
         )
+        if op.allow_head and op.method == "GET":
+            app.add_api_route(
+                op.path,
+                endpoint,
+                methods=["HEAD"],
+                response_model=op.response_model,
+                operation_id=f"{op.op_id}_head",
+                include_in_schema=False,
+            )
+        if op.allow_trailing_slash and not op.path.endswith("/"):
+            slash_methods = [op.method, "HEAD"] if (op.allow_head and op.method == "GET") else [op.method]
+            app.add_api_route(
+                op.path + "/",
+                endpoint,
+                methods=slash_methods,
+                response_model=op.response_model,
+                operation_id=f"{op.op_id}_slash",
+                include_in_schema=False,
+            )

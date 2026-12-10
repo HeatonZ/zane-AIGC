@@ -1,0 +1,215 @@
+"""Single-source HTTP + MCP routes for auth, sessions, API tokens, CDK login, and users."""
+from __future__ import annotations
+
+from backend.contracts.registry import CookieDirective, OperationRegistry, OperationResult
+from backend.core.errors import ApiError
+from backend.core.security import RequestContext
+
+from .models import (
+    AuthStatusResponse,
+    CdkInspectRequest,
+    CdkInspectResponse,
+    CdkLoginRequest,
+    CdkLoginResponse,
+    CreateApiTokenRequest,
+    CreateApiTokenResponse,
+    CreateUserRequest,
+    LoginRequest,
+    LogoutResponse,
+    PublicUserProjection,
+    SessionUserResponse,
+    UpdateUserRequest,
+    UserListResponse,
+)
+from .service import AuthService
+
+
+def register_auth_routes(registry: OperationRegistry, service: AuthService, *, secure_cookies: bool = False) -> None:
+    """Register M1 auth, self, CDK, and user-management endpoints."""
+
+    @registry.operation(
+        op_id="get_auth_status",
+        method="GET",
+        path="/api/auth/status",
+        access="public",
+        summary="查询身份初始化与入口能力",
+        response_model=AuthStatusResponse,
+        tags=("auth",),
+    )
+    async def get_auth_status(_ctx: RequestContext) -> AuthStatusResponse:
+        return await service.status()
+
+    @registry.operation(
+        op_id="login_password",
+        method="POST",
+        path="/api/auth/login",
+        access="public",
+        enforce_cookie_csrf=False,
+        summary="用户名密码登录并签发 HttpOnly 会话 Cookie",
+        request_model=LoginRequest,
+        response_model=SessionUserResponse,
+        tags=("auth",),
+    )
+    async def login_password(ctx: RequestContext, body: LoginRequest) -> OperationResult:
+        user, raw_token = await service.login(body.username, body.password, client_ip=ctx.client_ip)
+        return OperationResult(
+            data=SessionUserResponse(user=user),
+            cookies=(
+                CookieDirective(
+                    name=service.session_cookie_name,
+                    value=raw_token,
+                    max_age=24 * 3600,
+                    httponly=True,
+                    samesite="strict",
+                    secure=secure_cookies,
+                ),
+            ),
+        )
+
+    @registry.operation(
+        op_id="cdk_inspect",
+        method="POST",
+        path="/api/auth/cdk/inspect",
+        access="public",
+        enforce_cookie_csrf=False,
+        summary="只读检查卡密面值与是否已绑定账户",
+        request_model=CdkInspectRequest,
+        response_model=CdkInspectResponse,
+        tags=("auth", "cdk"),
+    )
+    async def cdk_inspect(_ctx: RequestContext, body: CdkInspectRequest) -> CdkInspectResponse:
+        return await service.cdk_inspect(body.code)
+
+    @registry.operation(
+        op_id="cdk_login",
+        method="POST",
+        path="/api/auth/cdk/login",
+        access="public",
+        enforce_cookie_csrf=False,
+        summary="通过卡密一键开通或回到原账户",
+        request_model=CdkLoginRequest,
+        response_model=CdkLoginResponse,
+        tags=("auth", "cdk"),
+    )
+    async def cdk_login(_ctx: RequestContext, body: CdkLoginRequest) -> OperationResult:
+        receipt, raw_token = await service.cdk_login(body.code, display_name=body.displayName)
+        return OperationResult(
+            data=receipt,
+            cookies=(
+                CookieDirective(
+                    name=service.session_cookie_name,
+                    value=raw_token,
+                    max_age=24 * 3600,
+                    httponly=True,
+                    samesite="strict",
+                    secure=secure_cookies,
+                ),
+            ),
+        )
+
+    @registry.operation(
+        op_id="get_own_account",
+        method="GET",
+        path="/api/v1/self/account",
+        access="authenticated",
+        mcp_tool="get_own_account",
+        summary="查询当前登录身份信息",
+        response_model=SessionUserResponse,
+        tags=("auth",),
+    )
+    async def get_own_account(ctx: RequestContext) -> SessionUserResponse:
+        assert ctx.principal is not None
+        return SessionUserResponse(user=await service.get_user_projection(ctx.principal.user_id))
+
+    @registry.operation(
+        op_id="logout_session",
+        method="POST",
+        path="/api/v1/self/logout",
+        access="authenticated",
+        summary="撤销当前会话并清除会话 Cookie",
+        response_model=LogoutResponse,
+        tags=("auth",),
+    )
+    async def logout_session(ctx: RequestContext) -> OperationResult:
+        await service.logout(ctx.raw_token)
+        return OperationResult(
+            data=LogoutResponse(loggedOut=True),
+            cookies=(
+                CookieDirective(
+                    name=service.session_cookie_name,
+                    value="",
+                    max_age=0,
+                    httponly=True,
+                    samesite="strict",
+                    secure=secure_cookies,
+                ),
+            ),
+        )
+
+    @registry.operation(
+        op_id="create_own_api_token",
+        method="POST",
+        path="/api/v1/self/api-tokens",
+        access="authenticated",
+        summary="签发 90 天 API Bearer 令牌（明文仅返回一次）",
+        request_model=CreateApiTokenRequest,
+        response_model=CreateApiTokenResponse,
+        tags=("auth",),
+    )
+    async def create_own_api_token(ctx: RequestContext, body: CreateApiTokenRequest) -> CreateApiTokenResponse:
+        assert ctx.principal is not None
+        return await service.create_api_token(ctx.principal.user_id, body.name)
+
+    @registry.operation(
+        op_id="list_users",
+        method="GET",
+        path="/api/v1/users",
+        access="admin",
+        mcp_tool="list_users",
+        summary="管理员分页列出账号",
+        response_model=UserListResponse,
+        tags=("auth", "admin"),
+    )
+    async def list_users(ctx: RequestContext) -> UserListResponse:
+        query = dict(ctx.query_params)
+        raw_limit = query.get("limit")
+        if raw_limit is not None:
+            try:
+                limit = int(raw_limit)
+            except ValueError as exc:
+                raise ApiError(400, "INVALID_REQUEST", "limit 必须为整数") from exc
+        else:
+            limit = 50
+        return await service.list_users(limit=limit, cursor=query.get("cursor"))
+
+    @registry.operation(
+        op_id="create_user",
+        method="POST",
+        path="/api/v1/users",
+        access="admin",
+        summary="管理员创建新账号",
+        request_model=CreateUserRequest,
+        response_model=PublicUserProjection,
+        tags=("auth", "admin"),
+    )
+    async def create_user(ctx: RequestContext, body: CreateUserRequest) -> PublicUserProjection:
+        actor = ctx.principal.user_id if ctx.principal else None
+        return await service.create_user(body, actor)
+
+    @registry.operation(
+        op_id="update_user",
+        method="PATCH",
+        path="/api/v1/users/{user_id}",
+        access="admin",
+        idempotency="revision_cas",
+        summary="管理员按 revision 乐观锁修改账号（改角色/停用/改密立即失效旧凭证）",
+        request_model=UpdateUserRequest,
+        response_model=PublicUserProjection,
+        tags=("auth", "admin"),
+    )
+    async def update_user(ctx: RequestContext, body: UpdateUserRequest) -> PublicUserProjection:
+        user_id = ctx.path_params.get("user_id", "")
+        if not user_id:
+            raise ApiError(400, "INVALID_REQUEST", "缺少 user_id")
+        actor = ctx.principal.user_id if ctx.principal else None
+        return await service.update_user(user_id, body, actor)
