@@ -90,6 +90,7 @@ class QwenWriteTests(unittest.TestCase):
             self.assertEqual(json.loads(bound[-1] if rev == 0 else bound[0]), data)
             if rev:
                 self.assertEqual(bound[-1], rev)
+                self.assertIn("jsonb_typeof(snapshot_json) = 'object'", stmt)
             else:
                 self.assertIn("DO NOTHING RETURNING", stmt)
             self.assertEqual(log[-2:], ["commit", "close"])
@@ -119,6 +120,32 @@ class QwenWriteTests(unittest.TestCase):
             self.assertNotIn("SECRET", str(err.exception))
             self.assertEqual(log.count("connect"), 1)
             self.assertEqual(log[-2:], ["rollback", "close"])
+
+
+def verify_corrupt_pg_fixture(app_connect, run_uuid, *, array=False):
+    """Optional real-PG regression, explicit injection only. A disposable fixture must preseed
+    this exact UUID marker as a JSON string (or one-element array). Never opens an ambient DSN,
+    seeds a row, or attempts a write unless the existing snapshot matches that isolated fixture.
+    """
+    from uuid import UUID
+    marker = "qwen-write-nonobject:" + str(UUID(str(run_uuid), version=4))
+    expected = [marker] if array else marker
+    def snapshot():
+        with app_connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT snapshot_json FROM zane_pilot.production_documents "
+                        "WHERE project_directory=%s AND collection=%s AND id=%s", DOCUMENT_KEY)
+            return cur.fetchone()
+    if snapshot() != (expected,):
+        raise AssertionError("dedicated unreadable fixture was not preseeded; refused to write")
+    try:
+        make_writer(app_connect)(TrustedWrite(lambda: True, lambda: INITIAL))
+    except ApiError as exc:
+        if (exc.status, exc.code) != (409, "RESOURCE_REVISION_CONFLICT"):
+            raise
+    else:
+        raise AssertionError("invalid stored snapshot was overwritten")
+    if snapshot() != (expected,):
+        raise AssertionError("fresh connection did not find the original sentinel")
 
 
 if __name__ == "__main__":

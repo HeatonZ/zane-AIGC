@@ -106,8 +106,9 @@ def make_writer(connect: Callable[[], Connection]):
                     exists = cur.fetchone() is not None
                     _allow(request)  # after both waits, before any revision decision or write
                     if exists:
-                        # Mirror current?.revision ?? 0, with JSONB equality (never cast a string to a number).
-                        match = "COALESCE(NULLIF(snapshot_json -> 'revision','null'::jsonb),'0'::jsonb) = to_jsonb(%s::bigint)"
+                        # Legacy partial objects may omit revision. Never treat an unreadable scalar/array as empty.
+                        match = ("jsonb_typeof(snapshot_json) = 'object' AND "
+                                 "COALESCE(NULLIF(snapshot_json -> 'revision','null'::jsonb),'0'::jsonb) = to_jsonb(%s::bigint)")
                         if revision == _MAX_REVISION:
                             cur.execute(f"SELECT 1 FROM {_TABLE} WHERE {_KEY} AND {match}", (*DOCUMENT_KEY, revision))
                             if cur.fetchone() is None:
