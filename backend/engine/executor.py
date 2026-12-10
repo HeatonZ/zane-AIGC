@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Any
 from uuid import UUID, uuid4
 
-from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, validate_capability_id
+from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, normalize_capability_id
 from .queue import RunStore, StoredRun
 from .scheduler import ResourceScheduler
 
@@ -159,17 +159,19 @@ class WorkflowExecutor:
         cancel_event: asyncio.Event,
     ) -> ProviderOutcome:
         raw_cap = str(step.get("capability") or step.get("kind") or "")
-        cap_id = validate_capability_id(raw_cap if raw_cap.startswith("core.") else f"core.{raw_cap}")
+        cap_id = normalize_capability_id(raw_cap)
         provider = self._providers.get(cap_id)
         config = deepcopy(step.get("config") or step.get("capabilityConfig") or {})
         await provider.validate_config(config)
 
-        async def call_once() -> ProviderOutcome:
+        async def call_once(attempt_idx: int) -> ProviderOutcome:
+            attempt_item_key = item_key if attempt_idx == 0 else f"{item_key}:retry:{attempt_idx}"
+
             async def run_under_pool(existing_rec=None) -> ProviderOutcome:
                 pctx = ProviderContext(
                     run_id=run.run_id,
                     step_id=str(step["id"]),
-                    item_key=item_key,
+                    item_key=attempt_item_key,
                     inputs=resolved_inputs,
                     config=config,
                     cancel_event=cancel_event,
@@ -188,7 +190,7 @@ class WorkflowExecutor:
             won, receipt = await self._store.begin_external_submit(
                 run.run_id,
                 str(step["id"]),
-                item_key,
+                attempt_item_key,
                 provider=cap_id,
                 payload={"inputsHash": len(str(resolved_inputs))},
             )
@@ -211,15 +213,20 @@ class WorkflowExecutor:
                     )
                 # SUBMITTED / UNKNOWN / SUBMITTING -> poll read-only via existing_receipt, NEVER re-submit blindly
                 polled = await run_under_pool(receipt)
+                polled_state = (
+                    ExternalReceiptState.COMPLETED
+                    if polled.status == "completed"
+                    else (
+                        ExternalReceiptState.UNKNOWN
+                        if polled.outcome_unknown
+                        else (ExternalReceiptState.SUBMITTED if polled.status == "submitted" else ExternalReceiptState.FAILED)
+                    )
+                )
                 await self._store.update_external_receipt(
                     run.run_id,
                     str(step["id"]),
-                    item_key,
-                    state=(
-                        ExternalReceiptState.COMPLETED
-                        if polled.status == "completed"
-                        else (ExternalReceiptState.UNKNOWN if polled.outcome_unknown else ExternalReceiptState.FAILED)
-                    ),
+                    attempt_item_key,
+                    state=polled_state,
                     external_id=polled.external_id,
                     payload={"outputs": polled.outputs, "outcomeUnknown": polled.outcome_unknown, "errorCode": polled.error_code},
                 )
@@ -239,7 +246,7 @@ class WorkflowExecutor:
             await self._store.update_external_receipt(
                 run.run_id,
                 str(step["id"]),
-                item_key,
+                attempt_item_key,
                 state=next_state,
                 external_id=outcome.external_id,
                 payload={
@@ -254,11 +261,11 @@ class WorkflowExecutor:
         retries = max(0, int(((step.get("execution") or {}).get("itemRetries") or 0)))
         attempt = 0
         while True:
-            outcome = await call_once()
+            outcome = await call_once(attempt)
             if outcome.status == "completed":
                 return outcome
-            # CRITICAL INVARIANT: outcome_unknown MUST block BOTH retries AND fallback!
-            if outcome.outcome_unknown:
+            # CRITICAL INVARIANT: outcome_unknown or already-submitted MUST block BOTH retries AND fallback!
+            if outcome.outcome_unknown or outcome.status == "submitted":
                 return outcome
             if attempt < retries and not cancel_event.is_set():
                 attempt += 1
@@ -570,5 +577,20 @@ class WorkflowExecutor:
                 run_snapshot=snapshot,
                 error_payload={"code": "RUN_CANCELLED", "message": "运行已取消"},
             )
+        except Exception as exc:
+            snapshot["stepStates"] = step_states
+            snapshot["chargedUnits"] = charged_units
+            try:
+                return await self._store.finalize_run(
+                    claimed_run.run_id,
+                    claim_token,
+                    status="failed",
+                    actual_charged_credits=charged_units,
+                    output_count=total_output_count,
+                    run_snapshot=snapshot,
+                    error_payload={"code": str(getattr(exc, "code", "EXECUTOR_ERROR")), "message": str(exc)},
+                )
+            except Exception:
+                raise exc
         finally:
             self._active_cancels.pop(claimed_run.run_id, None)

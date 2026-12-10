@@ -15,6 +15,26 @@ from backend.engine.contracts import (
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
 
+def _handle_existing_receipt(ctx: ProviderContext, hit_outputs: dict[str, Any]) -> ProviderOutcome | None:
+    """Guard all HTTP providers against re-POSTing when an external receipt already exists."""
+    if ctx.existing_receipt is None:
+        return None
+    if ctx.existing_receipt.external_id:
+        return ProviderOutcome(
+            status="completed",
+            outputs=hit_outputs,
+            external_id=ctx.existing_receipt.external_id,
+            receipt_state=ExternalReceiptState.COMPLETED,
+        )
+    return ProviderOutcome(
+        status="failed",
+        outcome_unknown=True,
+        error_code="EXTERNAL_OUTCOME_UNKNOWN",
+        error_message="存在未确认的外部提交回执且缺少外部任务 ID，禁止盲目重发",
+        receipt_state=ExternalReceiptState.UNKNOWN,
+    )
+
+
 class ComfyUiProvider:
     capability_id = "core.comfyui"
     gpu_mode: GpuMode = "shared"
@@ -29,13 +49,13 @@ class ComfyUiProvider:
             raise ApiError(400, "INVALID_CAPABILITY_CONFIG", "baseUrl 必须为字符串")
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        if ctx.existing_receipt and ctx.existing_receipt.external_id:
-            return ProviderOutcome(
-                status="completed",
-                outputs={"promptId": ctx.existing_receipt.external_id, "polled": True},
-                external_id=ctx.existing_receipt.external_id,
-                receipt_state=ExternalReceiptState.COMPLETED,
+        if ctx.existing_receipt is not None:
+            guarded = _handle_existing_receipt(
+                ctx,
+                {"promptId": ctx.existing_receipt.external_id, "polled": True},
             )
+            assert guarded is not None
+            return guarded
         base_url = str(ctx.config.get("baseUrl") or "").rstrip("/")
         if self._http is not None and base_url:
             try:
@@ -73,12 +93,13 @@ class DirectLlmProvider:
         pass
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        if ctx.existing_receipt and ctx.existing_receipt.external_id:
-            return ProviderOutcome(
-                status="completed",
-                outputs={"text": "polled-response", "externalId": ctx.existing_receipt.external_id},
-                external_id=ctx.existing_receipt.external_id,
+        if ctx.existing_receipt is not None:
+            guarded = _handle_existing_receipt(
+                ctx,
+                {"text": "polled-response", "externalId": ctx.existing_receipt.external_id},
             )
+            assert guarded is not None
+            return guarded
         endpoint = str(ctx.config.get("endpoint") or "")
         if self._http is not None and endpoint:
             try:
@@ -116,12 +137,13 @@ class HttpRequestProvider:
             raise ApiError(400, "INVALID_CAPABILITY_CONFIG", "url 必须为字符串")
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        if ctx.existing_receipt and ctx.existing_receipt.external_id:
-            return ProviderOutcome(
-                status="completed",
-                outputs={"polled": True, "externalId": ctx.existing_receipt.external_id},
-                external_id=ctx.existing_receipt.external_id,
+        if ctx.existing_receipt is not None:
+            guarded = _handle_existing_receipt(
+                ctx,
+                {"polled": True, "externalId": ctx.existing_receipt.external_id},
             )
+            assert guarded is not None
+            return guarded
         url = str(ctx.config.get("url") or "")
         method = str(ctx.config.get("method") or "POST").upper()
         if self._http is not None and url:

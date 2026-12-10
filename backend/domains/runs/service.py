@@ -11,7 +11,7 @@ from uuid import UUID
 from backend.core.errors import ApiError
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal
-from backend.engine.contracts import validate_capability_id
+from backend.engine.contracts import normalize_capability_id
 from backend.engine.executor import WorkflowExecutor, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
@@ -126,7 +126,7 @@ def _validate_workflow_capabilities(workflow: dict[str, Any]) -> list[dict[str, 
             raise ApiError(400, "INVALID_WORKFLOW", "每个工作流步骤必须包含 id")
         raw_cap = st.get("capability") or st.get("kind")
         if isinstance(raw_cap, str) and raw_cap and raw_cap != "review":
-            validate_capability_id(raw_cap if raw_cap.startswith("core.") else f"core.{raw_cap}")
+            normalize_capability_id(raw_cap)
     return steps
 
 

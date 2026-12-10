@@ -23,6 +23,7 @@ from backend.domains.credits.service import CreditService
 from backend.domains.runs.service import RunService
 from backend.engine.contracts import (
     CORE_CAPABILITY_IDS,
+    ExternalReceiptRecord,
     ExternalReceiptState,
     ProviderContext,
     ProviderOutcome,
@@ -31,7 +32,12 @@ from backend.engine.contracts import (
 )
 from backend.engine.executor import WorkflowExecutor, diff_run_wire
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
-from backend.engine.providers.core import build_default_provider_registry
+from backend.engine.providers.core import (
+    ComfyUiProvider,
+    DirectLlmProvider,
+    HttpRequestProvider,
+    build_default_provider_registry,
+)
 from backend.engine.queue import MemoryRunStore
 from backend.engine.scheduler import ResourceScheduler
 
@@ -293,7 +299,51 @@ class EnginePrimitivesAndReceiptsTests(unittest.TestCase):
                 assert claimed3 is not None
                 out3 = await exec_.execute_claimed(claimed3)
                 self.assertEqual(out3.status, "completed")
+                # 1 submit from unknown_first + 2 attempts (initial + itemRetries=1) from hard_400
+                self.assertEqual(flaky.submits, 3)
                 self.assertEqual(fb.calls, 1)
+
+                # Built-in HTTP providers must NEVER re-POST when existing_receipt has external_id=None
+                http_calls = 0
+
+                async def counting_handler(request: httpx.Request) -> httpx.Response:
+                    nonlocal http_calls
+                    http_calls += 1
+                    return httpx.Response(200, json={"ok": True})
+
+                safe_http = SafeHttpClient(
+                    transport=httpx.MockTransport(counting_handler),
+                    resolver=lambda _h, _p: ["93.184.216.34"],
+                )
+                try:
+                    no_id_rec = ExternalReceiptRecord(
+                        run_id=uuid4(),
+                        step_id="s1",
+                        item_key="single",
+                        provider="core.http_request",
+                        external_id=None,
+                        state=ExternalReceiptState.UNKNOWN,
+                    )
+                    for prov, cfg in (
+                        (ComfyUiProvider(safe_http), {"baseUrl": "https://example.com"}),
+                        (DirectLlmProvider(safe_http), {"endpoint": "https://example.com/v1"}),
+                        (HttpRequestProvider(safe_http), {"url": "https://example.com/hook"}),
+                    ):
+                        res = await prov.execute(
+                            ProviderContext(
+                                run_id=no_id_rec.run_id,
+                                step_id="s1",
+                                item_key="single",
+                                inputs={},
+                                config=cfg,
+                                cancel_event=asyncio.Event(),
+                                existing_receipt=no_id_rec,
+                            )
+                        )
+                        self.assertEqual((res.status, res.outcome_unknown, res.receipt_state), ("failed", True, ExternalReceiptState.UNKNOWN))
+                    self.assertEqual(http_calls, 0)
+                finally:
+                    await safe_http.aclose()
 
             asyncio.run(run())
 
@@ -500,6 +550,40 @@ class RunLifecycleCreditRerunSseAndOutboxTests(unittest.TestCase):
                     self.assertEqual((await credit_svc.balance(u1.id)).balance, 3.0)
                     r_can = await pc.post(f"/api/v1/self/runs/{c_id}/cancel", headers=u1_h, json={"reason": "abort"})
                     self.assertEqual(r_can.json()["status"], "cancelled")
+                    self.assertEqual((await credit_svc.balance(u1.id)).balance, 6.0)
+
+                    # Retired capability ID returns 410 LEGACY_CAPABILITY_RETIRED across admin & self routes
+                    r_ret_adm = await ac.post(
+                        "/api/v1/runs",
+                        headers=adm_h,
+                        json={"runId": str(uuid4()), "sceneId": "sc1", "workflow": {"steps": [{"id": "s1", "capability": "media.video_concat"}]}},
+                    )
+                    r_ret_self = await pc.post(
+                        "/api/v1/self/runs",
+                        headers=u1_h,
+                        json={"runId": str(uuid4()), "sceneId": "sc1", "workflow": {"steps": [{"id": "s1", "capability": "comfyui.txt2img"}]}},
+                    )
+                    self.assertEqual((r_ret_adm.status_code, r_ret_adm.json()["code"]), (410, "LEGACY_CAPABILITY_RETIRED"))
+                    self.assertEqual((r_ret_self.status_code, r_ret_self.json()["code"]), (410, "LEGACY_CAPABILITY_RETIRED"))
+
+                    # Invalid provider config during execution fails cleanly and refunds reserved credits
+                    bad_cfg_id = str(uuid4())
+                    await pc.post(
+                        "/api/v1/self/runs",
+                        headers=u1_h,
+                        json={
+                            "runId": bad_cfg_id,
+                            "projectKey": "p-badcfg",
+                            "sceneId": "sc1",
+                            "maxReservedCreditsUnits": 200,
+                            "workflow": {"steps": [{"id": "s1", "capability": "core.comfyui", "config": {"baseUrl": 123}}]},
+                        },
+                    )
+                    self.assertEqual((await credit_svc.balance(u1.id)).balance, 4.0)
+                    claimed_bad = await store.claim_next("p-badcfg", uuid4(), 30)
+                    assert claimed_bad is not None
+                    failed_bad = await exec_.execute_claimed(claimed_bad)
+                    self.assertEqual((failed_bad.status, failed_bad.settled_credits), ("failed", 0))
                     self.assertEqual((await credit_svc.balance(u1.id)).balance, 6.0)
 
                     # Public port blocks admin run/rerun routes + SSE stream and strips OpenAPI/TS

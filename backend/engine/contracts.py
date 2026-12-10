@@ -123,6 +123,13 @@ def validate_capability_id(capability_id: str) -> str:
     raise ApiError(400, "UNSUPPORTED_CAPABILITY", f"未知或不开放的核心能力: {capability_id}")
 
 
+def normalize_capability_id(raw_capability: str) -> str:
+    """Resolve short aliases like 'comfyui' to 'core.comfyui' while keeping dotted retired IDs intact for 410."""
+    if "." not in raw_capability and f"core.{raw_capability}" in CORE_CAPABILITY_IDS:
+        return validate_capability_id(f"core.{raw_capability}")
+    return validate_capability_id(raw_capability)
+
+
 class ProviderRegistry:
     """Registry strictly limited to the 7 CORE_CAPABILITY_IDS."""
 
