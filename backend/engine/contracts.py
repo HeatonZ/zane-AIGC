@@ -1,10 +1,13 @@
-"""Core capability taxonomy, external task receipt states, and engine protocols."""
+"""Core capability taxonomy, external task receipt states, provider protocol, and strict 7-capability registry."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID
+
+from backend.core.errors import ApiError
 
 # Only the 7 active core capabilities exist in the redesigned backend.
 # The 11 retired legacy capabilities are restricted to read-only historical archive migration.
@@ -18,6 +21,17 @@ CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.code",
 )
 
+RETIRED_CAPABILITY_PREFIXES: tuple[str, ...] = (
+    "media.video_concat",
+    "comfyui.",
+    "llm.",
+    "tts.",
+    "legacy.",
+    "compat.",
+)
+
+GpuMode = Literal["none", "shared", "exclusive"]
+
 
 class ExternalReceiptState(StrEnum):
     """Idempotent submission lifecycle preventing blind retries on lost responses."""
@@ -30,29 +44,104 @@ class ExternalReceiptState(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class ExternalReceiptRecord:
+    """Persisted external task receipt preventing duplicate billable submissions."""
+
+    run_id: UUID
+    step_id: str
+    item_key: str
+    provider: str
+    external_id: str | None
+    state: ExternalReceiptState
+    payload: dict[str, Any] = field(default_factory=dict)
+    updated_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderOutcome:
+    """Normalized execution output or bounded failure returned by capability providers."""
+
+    status: Literal["completed", "failed", "submitted"]
+    outputs: dict[str, Any] = field(default_factory=dict)
+    external_id: str | None = None
+    outcome_unknown: bool = False
+    error_code: str | None = None
+    error_message: str | None = None
+    receipt_state: ExternalReceiptState = ExternalReceiptState.COMPLETED
+
+
+@dataclass(frozen=True, slots=True)
 class StepResult:
-    """Normalized execution output returned by every capability provider."""
+    """Compatibility summary returned by simple capability executors."""
 
     outputs: dict[str, Any]
     receipt_state: ExternalReceiptState = ExternalReceiptState.COMPLETED
     external_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderContext:
+    """Invocation context delivered to capability adapters by WorkflowExecutor."""
+
+    run_id: UUID
+    step_id: str
+    item_key: str
+    inputs: dict[str, Any]
+    config: dict[str, Any]
+    cancel_event: asyncio.Event
+    existing_receipt: ExternalReceiptRecord | None = None
+
+
 class CapabilityProvider(Protocol):
-    """Unified interface implemented by all 7 core capability executors in M3+."""
+    """Unified interface implemented by all 7 core capability executors."""
 
     capability_id: str
+    gpu_mode: GpuMode
+    external_receipt_required: bool
 
     async def validate_config(self, config: dict[str, Any]) -> None: ...
 
-    async def execute(self, run_id: UUID, step_id: str, inputs: dict[str, Any], config: dict[str, Any]) -> StepResult: ...
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome: ...
 
 
 class RunQueuePort(Protocol):
-    """PostgreSQL lease-based run queue contract (extended in M3)."""
+    """PostgreSQL lease-based run queue contract."""
 
     async def claim_next(self, project_key: str, claim_token: UUID, lease_seconds: int) -> dict[str, Any] | None: ...
 
     async def complete(self, run_id: UUID, claim_token: UUID) -> bool: ...
 
     async def recover_expired(self, project_key: str) -> int: ...
+
+
+def validate_capability_id(capability_id: str) -> str:
+    """Ensure only the 7 canonical core capabilities can run on the new backend."""
+    if capability_id in CORE_CAPABILITY_IDS:
+        return capability_id
+    if any(capability_id == p or capability_id.startswith(p) for p in RETIRED_CAPABILITY_PREFIXES):
+        raise ApiError(410, "LEGACY_CAPABILITY_RETIRED", f"历史兼容能力已退役，仅支持只读归档: {capability_id}")
+    raise ApiError(400, "UNSUPPORTED_CAPABILITY", f"未知或不开放的核心能力: {capability_id}")
+
+
+class ProviderRegistry:
+    """Registry strictly limited to the 7 CORE_CAPABILITY_IDS."""
+
+    def __init__(self) -> None:
+        self._providers: dict[str, CapabilityProvider] = {}
+
+    def register(self, provider: CapabilityProvider) -> None:
+        cap_id = validate_capability_id(provider.capability_id)
+        if cap_id in self._providers:
+            raise ValueError(f"Duplicate capability provider: {cap_id}")
+        self._providers[cap_id] = provider
+
+    def get(self, capability_id: str) -> CapabilityProvider:
+        cap_id = validate_capability_id(capability_id)
+        provider = self._providers.get(cap_id)
+        if provider is None:
+            raise ApiError(503, "CAPABILITY_UNAVAILABLE", f"能力适配器尚未装配: {cap_id}")
+        return provider
+
+    @property
+    def registered_ids(self) -> tuple[str, ...]:
+        return tuple(sorted(self._providers.keys()))

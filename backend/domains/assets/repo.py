@@ -443,11 +443,20 @@ class PostgresAssetRepo:
                     """
                     INSERT INTO assets (asset_id, project, owner_user_id, kind, archived, blob_relpath, metadata_jsonb, revision)
                     VALUES (%s, %s, %s, %s, FALSE, %s, %s::jsonb, 1)
+                    ON CONFLICT (asset_id) DO NOTHING
                     RETURNING asset_id, project, owner_user_id, kind, archived, blob_relpath,
                               metadata_jsonb, revision, created_at, updated_at
                     """,
                     (asset_id, project, owner_user_id, kind, blob_relpath, json.dumps(meta, ensure_ascii=False)),
                 )
+                out = await cur.fetchone()
+                if out is None:
+                    await cur.execute("SELECT owner_user_id, revision FROM assets WHERE asset_id = %s", (asset_id,))
+                    now_row = await cur.fetchone()
+                    if now_row and owner_user_id is not None and now_row[0] != owner_user_id:
+                        raise ApiError(409, "ASSET_ALREADY_EXISTS", "素材 ID 已被占用")
+                    raise ApiError(409, "ASSET_REVISION_CONFLICT", "素材已被修改，请刷新后重试", details={"currentRevision": int(now_row[1]) if now_row else 1})
+                return self._asset(out)
             else:
                 cur_row = self._asset(r)
                 if owner_user_id is not None and cur_row.owner_user_id != owner_user_id:
@@ -470,9 +479,9 @@ class PostgresAssetRepo:
                     """,
                     (blob_relpath, json.dumps(next_meta, ensure_ascii=False), asset_id, expected_revision),
                 )
-            out = await cur.fetchone()
-            assert out is not None
-            return self._asset(out)
+                out = await cur.fetchone()
+                assert out is not None
+                return self._asset(out)
 
     async def update_asset(
         self,
@@ -574,10 +583,19 @@ class PostgresAssetRepo:
                     """
                     INSERT INTO clip_selections (selection_id, owner_user_id, revision, payload_jsonb)
                     VALUES (%s, %s, 1, %s::jsonb)
+                    ON CONFLICT (selection_id) DO NOTHING
                     RETURNING selection_id, owner_user_id, revision, payload_jsonb, updated_at
                     """,
                     (selection_id, owner_user_id, payload_s),
                 )
+                out = await cur.fetchone()
+                if out is None:
+                    await cur.execute("SELECT owner_user_id, revision FROM clip_selections WHERE selection_id = %s", (selection_id,))
+                    now_row = await cur.fetchone()
+                    if require_owner_match and now_row and now_row[0] != owner_user_id:
+                        raise ApiError(404, "OBJECT_NOT_FOUND", "选片清单不存在")
+                    raise ApiError(409, "CLIP_SELECTION_REVISION_CONFLICT", "选片清单版本冲突", details={"currentRevision": int(now_row[1]) if now_row else 1})
+                return StoredClipSelection(out[0], out[1], int(out[2]), _loads_obj(out[3]), _iso(out[4]))
             else:
                 if require_owner_match and r[0] != owner_user_id:
                     raise ApiError(404, "OBJECT_NOT_FOUND", "选片清单不存在")
@@ -593,9 +611,9 @@ class PostgresAssetRepo:
                     """,
                     (payload_s, selection_id, expected_revision),
                 )
-            out = await cur.fetchone()
-            assert out is not None
-            return StoredClipSelection(out[0], out[1], int(out[2]), _loads_obj(out[3]), _iso(out[4]))
+                out = await cur.fetchone()
+                assert out is not None
+                return StoredClipSelection(out[0], out[1], int(out[2]), _loads_obj(out[3]), _iso(out[4]))
 
     async def delete_clip_selection(
         self,

@@ -710,13 +710,24 @@ class PostgresSceneRepo:
                 """
                 INSERT INTO scene_versions (scene_id, version, publication_id, content_hash, workflow_jsonb, published_by)
                 VALUES (%s, %s, %s, %s, %s::jsonb, %s)
+                ON CONFLICT (publication_id) DO NOTHING
                 RETURNING scene_id, version, publication_id, content_hash, workflow_jsonb, published_by, published_at
                 """,
                 (scene_id, next_ver, publication_id, snap_hash, json.dumps(snapshot, ensure_ascii=False), published_by),
             )
             inserted = await cur.fetchone()
-            assert inserted is not None
-            return True, self._version(inserted)
+            if inserted is not None:
+                return True, self._version(inserted)
+            await cur.execute(
+                "SELECT scene_id, version, publication_id, content_hash, workflow_jsonb, published_by, published_at FROM scene_versions WHERE publication_id = %s",
+                (publication_id,),
+            )
+            raced = await cur.fetchone()
+            assert raced is not None
+            ver = self._version(raced)
+            if ver.scene_id != scene_id:
+                raise ApiError(409, "PUBLICATION_ID_CONFLICT", "publicationId 已被其他场景使用")
+            return False, ver
 
     async def list_versions(self, scene_id: str, *, limit: int, after_version: int | None) -> list[StoredSceneVersion]:
         async with self._db.read_only_tx() as cur:
@@ -934,10 +945,20 @@ class PostgresSceneRepo:
                     """
                     INSERT INTO user_drafts (owner_user_id, draft_id, scene_id, revision, payload_jsonb)
                     VALUES (%s, %s, %s, 1, %s::jsonb)
+                    ON CONFLICT (owner_user_id, draft_id) DO NOTHING
                     RETURNING owner_user_id, draft_id, scene_id, revision, payload_jsonb, updated_at
                     """,
                     (owner_user_id, draft_id, scene_id, payload_s),
                 )
+                out = await cur.fetchone()
+                if out is None:
+                    await cur.execute(
+                        "SELECT revision FROM user_drafts WHERE owner_user_id = %s AND draft_id = %s",
+                        (owner_user_id, draft_id),
+                    )
+                    now_row = await cur.fetchone()
+                    raise ApiError(409, "DRAFT_REVISION_CONFLICT", "草稿版本冲突，请重新读取", details={"currentRevision": int(now_row[0]) if now_row else 1})
+                return StoredUserDraft(out[0], out[1], out[2], int(out[3]), _loads_obj(out[4]), _iso(out[5]))
             else:
                 cur_rev = int(r[0])
                 if expected_revision is None or cur_rev != expected_revision:
@@ -951,9 +972,9 @@ class PostgresSceneRepo:
                     """,
                     (scene_id, payload_s, owner_user_id, draft_id, expected_revision),
                 )
-            out = await cur.fetchone()
-            assert out is not None
-            return StoredUserDraft(out[0], out[1], out[2], int(out[3]), _loads_obj(out[4]), _iso(out[5]))
+                out = await cur.fetchone()
+                assert out is not None
+                return StoredUserDraft(out[0], out[1], out[2], int(out[3]), _loads_obj(out[4]), _iso(out[5]))
 
     async def set_user_draft_favorite(
         self, owner_user_id: str, draft_id: str, *, expected_revision: int, is_favorite: bool
@@ -1044,9 +1065,15 @@ class PostgresSceneRepo:
                 if expected_revision is not None and expected_revision != 0:
                     raise ApiError(409, "DRAFT_REVISION_CONFLICT", "任务草稿版本冲突", details={"currentRevision": 0})
                 await cur.execute(
-                    "INSERT INTO task_drafts (draft_id, revision, payload_jsonb) VALUES (%s, 1, %s::jsonb) RETURNING draft_id, revision, payload_jsonb, updated_at",
+                    "INSERT INTO task_drafts (draft_id, revision, payload_jsonb) VALUES (%s, 1, %s::jsonb) ON CONFLICT (draft_id) DO NOTHING RETURNING draft_id, revision, payload_jsonb, updated_at",
                     (draft_id, payload_s),
                 )
+                out = await cur.fetchone()
+                if out is None:
+                    await cur.execute("SELECT revision FROM task_drafts WHERE draft_id = %s", (draft_id,))
+                    now_row = await cur.fetchone()
+                    raise ApiError(409, "DRAFT_REVISION_CONFLICT", "任务草稿版本冲突", details={"currentRevision": int(now_row[0]) if now_row else 1})
+                return StoredTaskDraft(out[0], int(out[1]), _loads_obj(out[2]), _iso(out[3]))
             else:
                 cur_rev = int(r[0])
                 if expected_revision is None or cur_rev != expected_revision:
@@ -1055,9 +1082,9 @@ class PostgresSceneRepo:
                     "UPDATE task_drafts SET revision = revision + 1, payload_jsonb = %s::jsonb, updated_at = clock_timestamp() WHERE draft_id = %s AND revision = %s RETURNING draft_id, revision, payload_jsonb, updated_at",
                     (payload_s, draft_id, expected_revision),
                 )
-            out = await cur.fetchone()
-            assert out is not None
-            return StoredTaskDraft(out[0], int(out[1]), _loads_obj(out[2]), _iso(out[3]))
+                out = await cur.fetchone()
+                assert out is not None
+                return StoredTaskDraft(out[0], int(out[1]), _loads_obj(out[2]), _iso(out[3]))
 
     async def set_task_draft_favorite(
         self, draft_id: str, *, expected_revision: int, is_favorite: bool

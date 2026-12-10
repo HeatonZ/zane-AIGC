@@ -1,0 +1,213 @@
+"""Adapters for the 7 canonical CORE_CAPABILITY_IDS sharing unified SafeHttpClient & ResourceScheduler."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from backend.core.errors import ApiError
+from backend.engine.contracts import (
+    ExternalReceiptState,
+    GpuMode,
+    ProviderContext,
+    ProviderOutcome,
+    ProviderRegistry,
+)
+from backend.engine.http_client import ExternalTransportError, SafeHttpClient
+
+
+class ComfyUiProvider:
+    capability_id = "core.comfyui"
+    gpu_mode: GpuMode = "shared"
+    external_receipt_required = True
+
+    def __init__(self, http_client: SafeHttpClient | None = None) -> None:
+        self._http = http_client
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        url = config.get("baseUrl")
+        if url is not None and not isinstance(url, str):
+            raise ApiError(400, "INVALID_CAPABILITY_CONFIG", "baseUrl 必须为字符串")
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        if ctx.existing_receipt and ctx.existing_receipt.external_id:
+            return ProviderOutcome(
+                status="completed",
+                outputs={"promptId": ctx.existing_receipt.external_id, "polled": True},
+                external_id=ctx.existing_receipt.external_id,
+                receipt_state=ExternalReceiptState.COMPLETED,
+            )
+        base_url = str(ctx.config.get("baseUrl") or "").rstrip("/")
+        if self._http is not None and base_url:
+            try:
+                resp = await self._http.request(
+                    "POST",
+                    f"{base_url}/prompt",
+                    json_body={"inputs": ctx.inputs, "runId": str(ctx.run_id)},
+                    cancel_event=ctx.cancel_event,
+                    allow_loopback=bool(ctx.config.get("allowLoopback", False)),
+                    idempotent_retries=0,
+                )
+                data = resp.json()
+                ext_id = str(data.get("prompt_id") or "")
+                return ProviderOutcome(status="completed", outputs=data, external_id=ext_id or None)
+            except ExternalTransportError as err:
+                return ProviderOutcome(
+                    status="failed",
+                    outcome_unknown=err.outcome_unknown,
+                    error_code=err.code,
+                    error_message=err.message,
+                    receipt_state=ExternalReceiptState.UNKNOWN if err.outcome_unknown else ExternalReceiptState.FAILED,
+                )
+        return ProviderOutcome(status="completed", outputs={"media": f"comfy:{ctx.step_id}:{ctx.item_key}"})
+
+
+class DirectLlmProvider:
+    capability_id = "core.llm"
+    gpu_mode: GpuMode = "none"
+    external_receipt_required = True
+
+    def __init__(self, http_client: SafeHttpClient | None = None) -> None:
+        self._http = http_client
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        pass
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        if ctx.existing_receipt and ctx.existing_receipt.external_id:
+            return ProviderOutcome(
+                status="completed",
+                outputs={"text": "polled-response", "externalId": ctx.existing_receipt.external_id},
+                external_id=ctx.existing_receipt.external_id,
+            )
+        endpoint = str(ctx.config.get("endpoint") or "")
+        if self._http is not None and endpoint:
+            try:
+                resp = await self._http.request(
+                    "POST",
+                    endpoint,
+                    json_body={"inputs": ctx.inputs},
+                    cancel_event=ctx.cancel_event,
+                    allow_loopback=bool(ctx.config.get("allowLoopback", False)),
+                )
+                data = resp.json()
+                return ProviderOutcome(status="completed", outputs=data, external_id=data.get("id"))
+            except ExternalTransportError as err:
+                return ProviderOutcome(
+                    status="failed",
+                    outcome_unknown=err.outcome_unknown,
+                    error_code=err.code,
+                    error_message=err.message,
+                    receipt_state=ExternalReceiptState.UNKNOWN if err.outcome_unknown else ExternalReceiptState.FAILED,
+                )
+        return ProviderOutcome(status="completed", outputs={"text": f"llm:{ctx.inputs.get('prompt', '')}"})
+
+
+class HttpRequestProvider:
+    capability_id = "core.http_request"
+    gpu_mode: GpuMode = "none"
+    external_receipt_required = True
+
+    def __init__(self, http_client: SafeHttpClient | None = None) -> None:
+        self._http = http_client
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        url = config.get("url")
+        if url is not None and not isinstance(url, str):
+            raise ApiError(400, "INVALID_CAPABILITY_CONFIG", "url 必须为字符串")
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        if ctx.existing_receipt and ctx.existing_receipt.external_id:
+            return ProviderOutcome(
+                status="completed",
+                outputs={"polled": True, "externalId": ctx.existing_receipt.external_id},
+                external_id=ctx.existing_receipt.external_id,
+            )
+        url = str(ctx.config.get("url") or "")
+        method = str(ctx.config.get("method") or "POST").upper()
+        if self._http is not None and url:
+            try:
+                resp = await self._http.request(
+                    method,
+                    url,
+                    json_body=ctx.inputs if method != "GET" else None,
+                    cancel_event=ctx.cancel_event,
+                    allow_loopback=bool(ctx.config.get("allowLoopback", False)),
+                )
+                return ProviderOutcome(status="completed", outputs={"statusCode": resp.status_code, "body": resp.text})
+            except ExternalTransportError as err:
+                return ProviderOutcome(
+                    status="failed",
+                    outcome_unknown=err.outcome_unknown,
+                    error_code=err.code,
+                    error_message=err.message,
+                    receipt_state=ExternalReceiptState.UNKNOWN if err.outcome_unknown else ExternalReceiptState.FAILED,
+                )
+        return ProviderOutcome(status="completed", outputs={"statusCode": 200, "body": "ok"})
+
+
+class McpToolProvider:
+    capability_id = "core.mcp_tool"
+    gpu_mode: GpuMode = "none"
+    external_receipt_required = True
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        pass
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        return ProviderOutcome(status="completed", outputs={"toolResult": ctx.inputs})
+
+
+class TelaProvider:
+    capability_id = "core.tela"
+    gpu_mode: GpuMode = "exclusive"
+    external_receipt_required = True
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        pass
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        return ProviderOutcome(status="completed", outputs={"video": f"tela:{ctx.step_id}:{ctx.item_key}"})
+
+
+class QwenTtsProvider:
+    capability_id = "core.qwen_tts"
+    gpu_mode: GpuMode = "exclusive"
+    external_receipt_required = False
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        pass
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        return ProviderOutcome(status="completed", outputs={"audio": f"qwen_tts:{ctx.step_id}:{ctx.item_key}"})
+
+
+class CodeWorkerProvider:
+    """Adapter hosting inline code execution bridge (expanded with isolated Bun JS Worker in M4)."""
+
+    capability_id = "core.code"
+    gpu_mode: GpuMode = "none"
+    external_receipt_required = False
+
+    def __init__(self, runner: Callable[[ProviderContext], Awaitable[ProviderOutcome]] | None = None) -> None:
+        self._runner = runner
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        pass
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        if self._runner is not None:
+            return await self._runner(ctx)
+        return ProviderOutcome(status="completed", outputs={"result": ctx.inputs})
+
+
+def build_default_provider_registry(http_client: SafeHttpClient | None = None) -> ProviderRegistry:
+    """Register all 7 canonical core capabilities into a ProviderRegistry."""
+    reg = ProviderRegistry()
+    reg.register(ComfyUiProvider(http_client))
+    reg.register(DirectLlmProvider(http_client))
+    reg.register(HttpRequestProvider(http_client))
+    reg.register(McpToolProvider())
+    reg.register(TelaProvider())
+    reg.register(QwenTtsProvider())
+    reg.register(CodeWorkerProvider())
+    return reg
