@@ -12,16 +12,18 @@ const location = file => prefix + basename(file.replaceAll("\\", "/"));
 const digest = bytes => '"' + createHash("sha256").update(bytes).digest("hex") + '"';
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
 
-export async function compileFrontend(root, release) {
+export async function compileFrontend(root, release, privateAdmin=false) {
   expect(isAbsolute(root) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(release), "Invalid source root or release identity");
-  const lock=(await Bun.file(join(root,"package-lock.json")).json()).packages, resolve=createRequire(join(root,"src","main.tsx")).resolve;
+  expect(typeof privateAdmin==="boolean","Invalid frontend profile");
+  const entryName=privateAdmin?"private-source-admin.tsx":"main.tsx", entryPath=join(root,"src",entryName);
+  const lock=(await Bun.file(join(root,"package-lock.json")).json()).packages, resolve=createRequire(entryPath).resolve;
   for (const name of ["react","react-dom","lucide-react","scheduler"]) {
     const local=await Bun.file(resolve(name+"/package.json")).json();
     expect(local.version===lock["node_modules/"+name]?.version,"Preprovisioned frontend dependencies do not match the lock");
   }
   // A browser receives only transformed browser code, never TSX, a source map or a dev handler.
   const {success, outputs, metafile} = await Bun.build({
-    root, entrypoints:[join(root,"src","main.tsx")], target:"browser", format:"esm",
+    root, entrypoints:[entryPath], target:"browser", format:"esm",
     splitting:true, minify:true, sourcemap:"none", env:"disable", metafile:true,
     publicPath:prefix, naming:{entry:"[name]-[hash].[ext]", chunk:"[name]-[hash].[ext]", asset:"[name]-[hash].[ext]"},
     define:{"process.env.NODE_ENV":'"production"', "__WORKBENCH_RELEASE__":JSON.stringify(release)},
@@ -51,7 +53,7 @@ export async function compileFrontend(root, release) {
     const target=new URL(specifier,"http://frontend.invalid"+owner);
     expect(target.origin==="http://frontend.invalid" && files.has(target.pathname),"Missing browser module");
   }
-  const graph=metafile.outputs, entry=Object.entries(graph).filter(([k,v])=>k.endsWith(".js")&&v.entryPoint?.replaceAll("\\","/").endsWith("src/main.tsx")&&v.cssBundle);
+  const graph=metafile.outputs, entry=Object.entries(graph).filter(([k,v])=>k.endsWith(".js")&&v.entryPoint?.replaceAll("\\","/").endsWith("src/"+entryName)&&v.cssBundle);
   expect(entry.length===1,"Unknown frontend entry or stylesheet");
   const [js,info]=entry[0], css=graph[info.cssBundle];
   expect(css && files.has(location(js)) && files.has(location(info.cssBundle)),"Incomplete frontend entry");
@@ -64,7 +66,7 @@ export async function compileFrontend(root, release) {
   expect(original.split(marker).length===2 && original.split("</head>").length===2,"Unknown source HTML shell");
   const html=original.replace(marker,'<script type="module" src="'+location(js)+'"></script>')
     .replace("</head>",'<link rel="stylesheet" href="'+location(info.cssBundle)+'"></head>');
-  for(const route of ["/","/app"]) newFile(route,new Blob([html]),"text/html; charset=utf-8",digest(html));
+  for(const route of privateAdmin?["/admin"]:["/","/app"]) newFile(route,new Blob([html]),"text/html; charset=utf-8",digest(html));
   for(const name of fixed) {
     const bytes=new Uint8Array(await Bun.file(join(root,"public",name)).arrayBuffer());
     expect(bytes.length,"Missing fixed public asset"); newFile("/"+name,new Blob([bytes]),mime.svg,digest(bytes));
@@ -77,11 +79,13 @@ export async function startFrontend(env=process.env) {
   expect(!Object.keys(env).some(k=>/^(PG|ZANE_(?:QWEN_|SOURCE_SMOKE_|ADMIN_))|^(?:PYTHONPATH|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY)$/i.test(k)),"Do not pass backend credentials or proxy settings to the frontend");
   const root=env.ZANE_SOURCE_ROOT, release=env.ZANE_RELEASE_ID;
   expect(typeof root==="string" && typeof release==="string","Missing frontend configuration");
-  const files=await compileFrontend(root,release);
+  expect(env.ZANE_SOURCE_UI_PROFILE===undefined || env.ZANE_SOURCE_UI_PROFILE==="private-admin","Unknown frontend profile");
+  if(env.ZANE_SOURCE_UI_PROFILE==="private-admin")expect(Object.keys(env).every(k=>!/^ZANE_/i.test(k)||["ZANE_SOURCE_ROOT","ZANE_RELEASE_ID","ZANE_SOURCE_UI_PROFILE"].includes(k.toUpperCase())),"Private frontend received application configuration");
+  const files=await compileFrontend(root,release,env.ZANE_SOURCE_UI_PROFILE==="private-admin");
   const server=Bun.serve({hostname:"127.0.0.1",port:0,development:false,fetch(request){
     const url=new URL(request.url), head=request.method==="HEAD";
     if(!(head||request.method==="GET"))return new Response(null,{status:405,headers:{allow:"GET, HEAD"}});
-    if(url.pathname==="/frontend/ready")return new Response(head?null:JSON.stringify({component:"frontend",release}),{headers:{"content-type":"application/json","cache-control":"no-store"}});
+    if(url.pathname==="/frontend/ready")return new Response(head?null:JSON.stringify({component:"frontend",release,ui:env.ZANE_SOURCE_UI_PROFILE}),{headers:{"content-type":"application/json","cache-control":"no-store"}});
     const file=files.get(url.pathname);
     return file?new Response(head?null:file.body,{headers:file.headers}):new Response("Not found",{status:404,headers:{"cache-control":"no-store"}});
   },error(){return new Response("Frontend unavailable",{status:500});}});
@@ -95,6 +99,6 @@ if(import.meta.main){
     const stop=async()=>{if(stopping)return;stopping=true;control.close();const fallback=setTimeout(()=>void server.stop(true),2500);fallback.unref();try{await server.stop(false);}finally{clearTimeout(fallback);}};
     control.on("line",line=>{if(line==="stop")void stop();});control.once("close",()=>void stop());
     process.once("SIGINT",()=>void stop());process.once("SIGTERM",()=>void stop());
-    console.log(JSON.stringify({event:"ready",component:"frontend",port:server.port,release:process.env.ZANE_RELEASE_ID}));
+    console.log(JSON.stringify({event:"ready",component:"frontend",port:server.port,release:process.env.ZANE_RELEASE_ID,ui:process.env.ZANE_SOURCE_UI_PROFILE}));
   }catch{console.error("SOURCE_FRONTEND_UNAVAILABLE");process.exitCode=1;}
 }
