@@ -29,7 +29,7 @@ node --import tsx --test --test-name-pattern="素材HTTP权限" server/api/asset
 
 ## 验收与交付
 
-CI 使用 Windows、Node 26、Python 3.12、`numpy`、`av`、FFmpeg 和 ffprobe。在本机将 `ZANE_PYTHON` 指向装有上述依赖的解释器。Windows 构建的临时目录要求见 README。改动 AI 契约后运行 `npm run docs:ai`，核对生成文件。[CI 配置](../.github/workflows/ci.yml) · [Windows 构建说明](../README.md#L131) · [AI 验收约定](ai-development.md)
+CI 使用 Windows、Node 26、Python 3.12、`numpy`、`av`、FFmpeg 和 ffprobe。在本机将 `ZANE_PYTHON` 指向装有上述依赖的解释器。Windows 构建的临时目录要求见 README。改动 AI 契约后运行 `npm run docs:ai`，核对生成文件。[历史 CI 配置（73d4bd98）](https://github.com/HeatonZ/zane-AIGC/blob/73d4bd98c6fa732b19773f0202e3e55714d5ea1e/.github/workflows/ci.yml) · [Windows 构建说明](../README.md#L131) · [AI 验收约定](ai-development.md)
 
 ```powershell
 npm run test:file -- server/services/bottleneckService.test.ts server/services/stepLevelConcurrency.test.ts server/api/bottleneckRoutes.test.ts server/mcp/bottleneck.test.ts
