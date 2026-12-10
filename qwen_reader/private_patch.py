@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from http import HTTPStatus
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .patch_contract import cookie_origin_allowed, prepare_update, project_confirmed, read_json
-from .route import ApiError, PATH, has_query, json_bytes, weak_etag
+from .postgres import read_on_cursor
+from .route import ApiError, PATH, _scoped_read_app, has_query, json_bytes, weak_etag
 from .write_repository import TrustedWrite, ValidatedSettings, make_writer
 
 
@@ -79,20 +82,16 @@ def _create_patch_transport(begin: Callable[[dict], BoundWrite], *, trusted_orig
         return [raw]
     return wsgi
 
-# This is the only host-facing constructor for private PATCH. No arbitrary authorization callback,
-# environment DSN, token store, socket, fallback to Node, or default route.
-def create_private_patch(connect, *, trusted_origin: str):
-    """Build an unmounted private PATCH. The fixed DB role must be able to execute pin_admin only
-    in the auth schema, and write the one settings document. A fresh connection is needed per tx."""
-    if not callable(connect) or not _private_origin(trusted_origin):
+def _private_authority(connect, origin):
+    """Prepare real private authority; construction is side-effect free, and cannot grant a role."""
+    if not callable(connect) or not _private_origin(origin):
         raise ValueError("explicit connection factory and private numeric-loopback origin required")
     try:
         from python_auth import AuthError, request_evidence, require_admin_in_tx
         from python_auth.authority import Principal
     except ImportError:
-        raise RuntimeError("private settings writes require the PostgreSQL identity authority") from None
+        raise RuntimeError("private settings require the PostgreSQL identity authority") from None
 
-    writer = make_writer(connect)
     safe_auth = {(401, "AUTH_REQUIRED"): "请登录或配置有效的私有凭证",
                  (401, "ACCOUNT_DISABLED"): "账户已停用或会话已失效",
                  (403, "ADMIN_REQUIRED"): "需要管理员权限",
@@ -105,7 +104,9 @@ def create_private_patch(connect, *, trusted_origin: str):
             key = (exc.status, exc.code)
             if key in safe_auth:
                 raise ApiError(*key, safe_auth[key]) from None
-            raise ApiError(503, "QWEN_TTS_AUTH_UNAVAILABLE", "无法核验当前管理员权限") from None
+        except Exception:
+            pass
+        raise ApiError(503, "QWEN_TTS_AUTH_UNAVAILABLE", "无法核验当前管理员权限") from None
 
     def pin(cur, evidence):
         subject = auth_call(require_admin_in_tx, cur, evidence)
@@ -115,8 +116,9 @@ def create_private_patch(connect, *, trusted_origin: str):
             raise ApiError(409, "IDENTITY_CHANGED", "登录身份已变化，请重新加载页面")
         return subject
 
-    def begin(env):
-        evidence = auth_call(request_evidence, env)  # raw credentials are never retained in the capability
+    @contextmanager
+    def request_transaction(env):
+        evidence = auth_call(request_evidence, env)  # never retain raw credentials in the capability
         conn = connect()
         try:
             if conn.info.transaction_status.name != "IDLE":
@@ -124,14 +126,39 @@ def create_private_patch(connect, *, trusted_origin: str):
             with conn.transaction(), conn.cursor() as cur:
                 cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                 subject = pin(cur, evidence)
+                yield cur, subject, replace(evidence, expected_actor=subject.id)
         finally:
             conn.close()
-        # Preflight locks are released before the writer acquires the Qwen key/row. Capture the
-        # verified id, not the incoming expected-actor hint; the second pin uses the WRITE cursor.
-        bound = replace(evidence, expected_actor=subject.id)
+    return request_transaction, pin
+
+
+def create_private_patch(connect, *, trusted_origin: str):
+    """Unmounted private PATCH using fixed settings CRUD + auth pin_admin, never a general auth role."""
+    transaction, pin = _private_authority(connect, trusted_origin)
+    writer = make_writer(connect)
+    def begin(env):
+        with transaction(env) as (_, subject, bound):
+            pass  # Release preflight locks BEFORE trying to acquire the Qwen key/row.
         def commit(value):
             return writer(TrustedWrite(lambda: subject.role == "admin", lambda: value,
                                        lambda cur: pin(cur, bound) == subject))
         return BoundWrite(commit)
-
     return _create_patch_transport(begin, trusted_origin=trusted_origin)
+
+
+def create_private_read(connect, *, trusted_origin: str):
+    """Unmounted GET/HEAD. Role gets settings SELECT + only pin_admin in the identity schema.
+
+    PostgreSQL READ ONLY cannot take identity share locks; use READ COMMITTED but grant the
+    role NO document writes, identity table access or other identity procedures.
+    """
+    transaction, _ = _private_authority(connect, trusted_origin)
+    host = urlsplit(trusted_origin).netloc.lower()
+    @contextmanager
+    def authorized_reader(env):
+        if (env.get("HTTP_HOST", "").lower() != host or env.get("HTTP_SEC_FETCH_SITE") == "cross-site"
+                or env.get("HTTP_ORIGIN") not in (None, trusted_origin)):
+            raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求来源无效")
+        with transaction(env) as (cur, _, _evidence):
+            yield partial(read_on_cursor, cur)  # pin and SELECT share this cursor until the read returns
+    return _scoped_read_app(authorized_reader)

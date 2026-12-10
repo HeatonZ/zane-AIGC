@@ -27,17 +27,24 @@ def make_reader(connect: Callable[[], Connection]) -> DocumentReader:
                 raise RuntimeError("reader requires a fresh, idle connection")
             with connection.transaction(), connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
-                cursor.execute(
-                    "SELECT snapshot_json FROM zane_pilot.production_documents "
-                    "WHERE project_directory = %s AND collection = %s AND id = %s", key)
-                row = cursor.fetchone()
-                if row is None:
-                    return None
-                (document,) = row
-                if not isinstance(document, dict):
-                    raise ValueError("Qwen settings snapshot must be a JSON object")
-                return document
+                return read_on_cursor(cursor, *key)
         finally:
             connection.close()
 
     return read_document
+
+def read_on_cursor(cursor, project: str, collection: str, document_id: str) -> dict | None:
+    """One fixed SELECT on a caller-owned transaction. Does not open or finish a connection."""
+    key = (project, collection, document_id)
+    if key != DOCUMENT_KEY:
+        raise ValueError("reader only supports the Qwen settings document")
+    cursor.execute(
+        "SELECT snapshot_json FROM zane_pilot.production_documents "
+        "WHERE project_directory = %s AND collection = %s AND id = %s", key)
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    (document,) = row
+    if not isinstance(document, dict):
+        raise ValueError("Qwen settings snapshot must be a JSON object")
+    return document

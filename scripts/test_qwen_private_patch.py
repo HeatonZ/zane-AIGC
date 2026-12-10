@@ -157,7 +157,7 @@ class PrivatePatchContract(unittest.TestCase):
         from hashlib import sha256
         from http.client import HTTPConnection
         from unittest.mock import MagicMock
-        from qwen_reader.private_patch import create_private_patch
+        from qwen_reader.private_patch import create_private_patch, create_private_read
         from qwen_reader.route import PATH
         from scripts.test_qwen_settings_read import listener
 
@@ -193,12 +193,15 @@ class PrivatePatchContract(unittest.TestCase):
             origin = f"http://127.0.0.1:{port}"
             app = create_private_patch(connect, trusted_origin=origin)
             body = {**FULL, "revision": 7, "timeoutSeconds": 21}
-            def hit(headers):
+            def hit(headers, method="PATCH", path=PATH):
                 c = HTTPConnection("127.0.0.1", port, timeout=3)
                 try:
-                    c.request("PATCH", PATH, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
+                    payload = json.dumps(body).encode() if method == "PATCH" else None
+                    c.request(method, path, payload, {"Content-Type": "application/json", **headers})
                     response = c.getresponse()
-                    return response.status, json.loads(response.read())
+                    wire = response.read()
+                    self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                    return response.status, (json.loads(wire) if wire else None)
                 finally:
                     c.close()
 
@@ -232,6 +235,27 @@ class PrivatePatchContract(unittest.TestCase):
                 self.assertEqual((status, doc["code"]), expected)
                 self.assertEqual(traces[-1][-2:], ["rollback", "close"])
                 self.assertFalse(any(isinstance(e, tuple) and "snapshot_json" in e[0] for e in traces[-1]))
+            app = create_private_read(connect, trusted_origin=origin)
+            for method in ("GET", "HEAD"):
+                replies.append([("read committed",), ident, (saved,)])
+                status, doc = hit(auth, method)
+                self.assertEqual(status, 200)
+                if method == "GET":
+                    self.assertEqual((doc["revision"], doc["timeoutSeconds"], doc["device"]), (8, 21, "cpu:test"))
+                else:
+                    self.assertIsNone(doc)
+                events = traces[-1]
+                sql = [e[0] for e in events if isinstance(e, tuple)]
+                self.assertLess(next(i for i, s in enumerate(sql) if "pin_admin" in s),
+                                next(i for i, s in enumerate(sql) if "SELECT snapshot_json" in s))
+                self.assertEqual(events[-2:], ["commit", "close"])
+                self.assertFalse(any(s.startswith(("INSERT", "UPDATE", "DELETE")) for s in sql))
+            for who, expected in ((None, (401, "AUTH_REQUIRED")), (ident, (400, "QWEN_TTS_INVALID_SETTINGS"))):
+                replies.append([("read committed",), who])
+                status, doc = hit(auth, "GET", PATH + "?unexpected")
+                self.assertEqual((status, doc["code"]), expected)
+                self.assertFalse(any(isinstance(e, tuple) and "snapshot_json" in e[0] for e in traces[-1]))
+                self.assertEqual(traces[-1][-2:], ["rollback", "close"])
             self.assertEqual(replies, [])
 
 
