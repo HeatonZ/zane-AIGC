@@ -18,6 +18,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false && tsc -p tsconfig.server.json --noEmit",
     "lint": "node scripts/lint.mjs",
+    "ci:local": "npm run lint && npm test && npm run test:python",
     "check": "node scripts/check.mjs",
     "check:fast": "node scripts/check.mjs --fast",
     "test:smokes": "node scripts/run-smokes.mjs",
