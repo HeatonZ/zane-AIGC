@@ -160,7 +160,14 @@ def create_app(
         )
 
     registry.mount_fastapi(app, resolve_context, trusted_origin=trusted_origin)
-    app.include_router(create_mcp_router(registry, resolve_context, release_id=settings.release_id))
+    app.include_router(
+        create_mcp_router(
+            registry,
+            resolve_context,
+            release_id=settings.release_id,
+            trusted_origin=trusted_origin,
+        )
+    )
 
     @app.get("/api/v1/openapi.json", include_in_schema=False)
     async def get_openapi_schema(request: Request) -> JSONResponse:

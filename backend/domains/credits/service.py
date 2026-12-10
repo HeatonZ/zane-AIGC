@@ -184,6 +184,8 @@ class CreditService:
                 exp_dt = datetime.fromisoformat(req.expiresAt.replace("Z", "+00:00"))
             except ValueError as exc:
                 raise ApiError(400, "INVALID_REDEEM_EXPIRY", "有效期时间格式无效") from exc
+            if exp_dt.tzinfo is None:
+                raise ApiError(400, "INVALID_REDEEM_EXPIRY", "有效期必须包含时区偏移")
             if exp_dt <= self._clock():
                 raise ApiError(400, "INVALID_REDEEM_EXPIRY", "有效期必须晚于当前时间")
         now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")

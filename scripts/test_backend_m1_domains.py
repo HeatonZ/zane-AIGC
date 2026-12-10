@@ -359,6 +359,20 @@ class CreditsAndCdkFlowTests(unittest.TestCase):
                     # Voided code cannot be inspected or redeemed
                     self.assertEqual((await pc.post("/api/auth/cdk/inspect", json={"code": code1})).status_code, 404)
 
+                    # Naive expiresAt (missing timezone offset) must be rejected with 400 INVALID_REDEEM_EXPIRY
+                    r_bad_exp = await ac.post(
+                        "/api/v1/redeem-batches",
+                        headers=adm_hdr,
+                        json={
+                            "batchId": "batch-naive-exp",
+                            "name": "无时区有效期",
+                            "faceValue": 10.0,
+                            "count": 1,
+                            "expiresAt": "2027-01-01T00:00:00",
+                        },
+                    )
+                    self.assertEqual((r_bad_exp.status_code, r_bad_exp.json()["code"]), (400, "INVALID_REDEEM_EXPIRY"))
+
                     # Adjust CAS conflict check
                     bal_now = (await credit_svc.balance(cdk_user_id))
                     r_adj_bad = await ac.post(
@@ -582,6 +596,59 @@ class Qwen19GoldenAndMcpTests(unittest.TestCase):
                     self.assertFalse(mcp_codes["isError"])
                     self.assertEqual(len(mcp_codes["structuredContent"]["data"]["codes"]), 1)
 
+                    # Cookie-authenticated mutating /mcp tools/call enforces CSRF origin check
+                    mcp_csrf_bad = (
+                        await ac.post(
+                            "/mcp",
+                            headers={"Cookie": f"{auth_svc.session_cookie_name}={adm_cookie}", "Origin": "http://evil.example"},
+                            json={
+                                "jsonrpc": "2.0",
+                                "id": 4,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": "update_qwen_tts_settings",
+                                    "arguments": {
+                                        "revision": 4,
+                                        "enabled": False,
+                                        "pythonPath": "/opt/py",
+                                        "runnerPath": "/opt/run.py",
+                                        "modelPath": "/opt/model",
+                                        "device": "cpu",
+                                        "timeoutSeconds": 60,
+                                    },
+                                },
+                            },
+                        )
+                    ).json()["result"]
+                    self.assertTrue(mcp_csrf_bad["isError"])
+                    self.assertEqual(mcp_csrf_bad["structuredContent"]["error"]["code"], "INVALID_REQUEST_ORIGIN")
+
+                    mcp_csrf_ok = (
+                        await ac.post(
+                            "/mcp",
+                            headers={"Cookie": f"{auth_svc.session_cookie_name}={adm_cookie}", "Origin": "http://admin.local"},
+                            json={
+                                "jsonrpc": "2.0",
+                                "id": 5,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": "update_qwen_tts_settings",
+                                    "arguments": {
+                                        "revision": 4,
+                                        "enabled": False,
+                                        "pythonPath": "/opt/py",
+                                        "runnerPath": "/opt/run.py",
+                                        "modelPath": "/opt/model",
+                                        "device": "cpu",
+                                        "timeoutSeconds": 60,
+                                    },
+                                },
+                            },
+                        )
+                    ).json()["result"]
+                    self.assertFalse(mcp_csrf_ok["isError"])
+                    self.assertEqual(mcp_csrf_ok["structuredContent"]["data"]["revision"], 5)
+
                     u_p1 = (await ac.get("/api/v1/users?limit=1", headers=adm_h)).json()
                     self.assertTrue(u_p1["hasMore"])
                     u_p2 = (await ac.get(f"/api/v1/users?limit=1&cursor={u_p1['nextCursor']}", headers=adm_h)).json()
@@ -646,6 +713,61 @@ class PostgresRepoSqlContractTests(unittest.TestCase):
         self.assertIn("FROM credit_accounts WHERE user_id = %s FOR UPDATE", sql_text)
         self.assertIn("INSERT INTO credit_entries", sql_text)
         self.assertIn("FROM system_settings WHERE setting_key = %s", sql_text)
+
+    def test_postgres_credit_apply_delta_handles_missing_account_revision_zero(self) -> None:
+        async def run() -> None:
+            # 1) expected_revision=0 when credit_accounts row is absent -> inserts revision=1 cleanly
+            cur_ok = _SqlRecorderCursor(
+                answers=[
+                    None,  # SELECT idempotency_key -> not duplicate
+                    None,  # SELECT balance, revision FOR UPDATE -> missing row (cur_rev=0)
+                    (1,),  # INSERT credit_accounts ... RETURNING revision
+                    ("2026-12-10T00:00:00Z",),  # INSERT credit_entries RETURNING created_at
+                ]
+            )
+            repo_ok = PostgresCreditRepo(Database(async_connect_factory=lambda: asyncio.sleep(0, result=_SqlRecorderConn(cur_ok))))
+            applied, entry, rev = await repo_ok.apply_delta(
+                user_id="u-new",
+                delta_units=500,
+                kind="adjust",
+                ref_type="user",
+                ref_id="u-new",
+                idempotency_key="k-new-0",
+                actor_user_id="admin1",
+                note="init",
+                expected_revision=0,
+            )
+            self.assertTrue(applied)
+            self.assertIsNotNone(entry)
+            self.assertEqual((entry.balance_after_units, rev), (500, 1))
+            sql_ok = "\n".join(q[0] for q in cur_ok.queries)
+            self.assertIn("INSERT INTO credit_accounts (user_id, balance, revision) VALUES (%s, %s, 1) ON CONFLICT (user_id) DO NOTHING RETURNING revision", sql_ok)
+
+            # 2) expected_revision=1 when credit_accounts row is absent -> 409 CREDIT_REVISION_CONFLICT (currentRevision=0), no insert
+            cur_bad = _SqlRecorderCursor(
+                answers=[
+                    None,  # SELECT idempotency_key
+                    None,  # SELECT balance, revision FOR UPDATE -> missing row (cur_rev=0)
+                ]
+            )
+            repo_bad = PostgresCreditRepo(Database(async_connect_factory=lambda: asyncio.sleep(0, result=_SqlRecorderConn(cur_bad))))
+            with self.assertRaises(ApiError) as err:
+                await repo_bad.apply_delta(
+                    user_id="u-new",
+                    delta_units=500,
+                    kind="adjust",
+                    ref_type="user",
+                    ref_id="u-new",
+                    idempotency_key="k-new-1",
+                    actor_user_id="admin1",
+                    note="stale",
+                    expected_revision=1,
+                )
+            self.assertEqual((err.exception.status_code, err.exception.code), (409, "CREDIT_REVISION_CONFLICT"))
+            self.assertEqual(err.exception.details["currentRevision"], 0)
+            self.assertNotIn("INSERT INTO credit_accounts", "\n".join(q[0] for q in cur_bad.queries))
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

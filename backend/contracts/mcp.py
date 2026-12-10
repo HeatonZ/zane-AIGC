@@ -83,6 +83,7 @@ def create_mcp_router(
     resolve_context: Callable[[Request], Awaitable[RequestContext]],
     *,
     release_id: str,
+    trusted_origin: str | None = None,
 ) -> APIRouter:
     """Create stateless Streamable HTTP /mcp router wired directly to in-process operations."""
     router = APIRouter()
@@ -174,7 +175,7 @@ def create_mcp_router(
                     rid,
                 )
             try:
-                await enforce_access(op, ctx)
+                await enforce_access(op, ctx, trusted_origin=trusted_origin)
                 path_names = path_parameter_names(op.path)
                 call_args = dict(arguments)
                 extracted_params: dict[str, str] = {}

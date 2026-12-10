@@ -466,21 +466,30 @@ class PostgresCreditRepo:
                 )
             await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (user_id,))
             acc = await cur.fetchone()
-            if acc is None:
-                await cur.execute("INSERT INTO credit_accounts (user_id, balance, revision) VALUES (%s, 0, 1) ON CONFLICT DO NOTHING", (user_id,))
-                await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (user_id,))
-                acc = await cur.fetchone()
-            cur_balance, cur_rev = int(acc[0]), int(acc[1])
+            cur_balance = int(acc[0]) if acc is not None else 0
+            cur_rev = int(acc[1]) if acc is not None else 0
             if expected_revision is not None and cur_rev != expected_revision:
                 raise ApiError(409, "CREDIT_REVISION_CONFLICT", "积分账户已变化，请重新读取", details={"currentRevision": cur_rev})
             next_balance = cur_balance + delta_units
             if next_balance < 0:
                 return False, None, cur_rev
             next_rev = cur_rev + 1
-            await cur.execute(
-                "UPDATE credit_accounts SET balance = %s, revision = %s, updated_at = clock_timestamp() WHERE user_id = %s",
-                (next_balance, next_rev, user_id),
-            )
+            if acc is None:
+                await cur.execute(
+                    "INSERT INTO credit_accounts (user_id, balance, revision) VALUES (%s, %s, 1) ON CONFLICT (user_id) DO NOTHING RETURNING revision",
+                    (user_id, next_balance),
+                )
+                inserted = await cur.fetchone()
+                if inserted is None:
+                    await cur.execute("SELECT revision FROM credit_accounts WHERE user_id = %s", (user_id,))
+                    row_now = await cur.fetchone()
+                    actual_rev = int(row_now[0]) if row_now is not None else 0
+                    raise ApiError(409, "CREDIT_REVISION_CONFLICT", "积分账户已变化，请重新读取", details={"currentRevision": actual_rev})
+            else:
+                await cur.execute(
+                    "UPDATE credit_accounts SET balance = %s, revision = %s, updated_at = clock_timestamp() WHERE user_id = %s AND revision = %s",
+                    (next_balance, next_rev, user_id, cur_rev),
+                )
             entry_id = str(uuid.uuid4())
             await cur.execute(
                 """
