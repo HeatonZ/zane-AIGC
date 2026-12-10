@@ -195,10 +195,10 @@ class PrivatePatchContract(unittest.TestCase):
             origin = f"http://127.0.0.1:{port}"
             app = create_private_patch(connect, trusted_origin=origin)
             body = {**FULL, "revision": 7, "timeoutSeconds": 21}
-            def hit(headers, method="PATCH", path=PATH):
+            def hit(headers, method="PATCH", path=PATH, raw_body=None):
                 c = HTTPConnection("127.0.0.1", port, timeout=3)
                 try:
-                    payload = json.dumps(body).encode() if method == "PATCH" else None
+                    payload = raw_body if raw_body is not None else (json.dumps(body).encode() if method == "PATCH" else None)
                     c.request(method, path, payload, {"Content-Type": "application/json", **headers})
                     response = c.getresponse()
                     wire = response.read()
@@ -275,11 +275,28 @@ class PrivatePatchContract(unittest.TestCase):
             # Syntactically valid but unissued Bearer requires one real authority lookup, never cookie fallback.
             app = create_private_patch(connect, trusted_origin=origin)
             replies.append([("read committed",), None])
-            status, doc = hit({"Authorization":"Bearer unknown-fixture","Cookie":"zane_private_session=valid-syntax"})
-            self.assertEqual((status,doc["code"]),(401,"AUTH_REQUIRED"))
-            self.assertEqual([x[1] for x in traces[-1] if isinstance(x,tuple) and "pin_admin" in x[0]],
-                             [(sha256(b"unknown-fixture").digest(),None)])
-            self.assertFalse(any(isinstance(x,tuple) and "snapshot_json" in x[0] for x in traces[-1]))
+            status, doc = hit({"Authorization": "Bearer unknown-fixture", "Cookie": "zane_private_session=valid-syntax"}, raw_body=b"")
+            self.assertEqual((status, doc["code"]), (401, "AUTH_REQUIRED"))
+            self.assertEqual([x[1] for x in traces[-1] if isinstance(x, tuple) and "pin_admin" in x[0]],
+                             [(sha256(b"unknown-fixture").digest(), None)])
+            self.assertFalse(any(isinstance(x, tuple) and "snapshot_json" in x[0] for x in traces[-1]))
+            self.assertEqual(traces[-1][-2:], ["rollback", "close"])
+            # Direct WSGI call on the same app proves a non-empty denied request never reads the body or falls back to cookie.
+            replies.append([("read committed",), None])
+            denied_headers, stream = [], Mock()
+            stream.read.side_effect = AssertionError("denied request must not read body")
+            raw_env = {"REQUEST_METHOD": "PATCH", "PATH_INFO": PATH, "HTTP_HOST": f"127.0.0.1:{port}",
+                       "HTTP_AUTHORIZATION": "Bearer unknown-fixture", "HTTP_COOKIE": "zane_private_session=valid-syntax",
+                       "wsgi.input": stream, "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": "10"}
+            wire = b"".join(app(raw_env, lambda line, hdrs: denied_headers.append((line, {k.lower(): v for k, v in hdrs}))))
+            self.assertEqual(int(denied_headers[0][0][:3]), 401)
+            self.assertEqual(denied_headers[0][1].get("cache-control"), "no-store")
+            self.assertEqual(json.loads(wire)["code"], "AUTH_REQUIRED")
+            stream.read.assert_not_called()
+            self.assertEqual([x[1] for x in traces[-1] if isinstance(x, tuple) and "pin_admin" in x[0]],
+                             [(sha256(b"unknown-fixture").digest(), None)])
+            self.assertFalse(any(isinstance(x, tuple) and "snapshot_json" in x[0] for x in traces[-1]))
+            self.assertEqual(traces[-1][-2:], ["rollback", "close"])
             self.assertEqual(replies, [])
 
 
