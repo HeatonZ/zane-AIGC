@@ -25,6 +25,7 @@ from backend.domains.auth.service import AuthService
 from backend.domains.credits.models import CreateRedeemBatchRequest
 from backend.domains.credits.repo import PostgresCreditRepo
 from backend.domains.credits.service import CreditService
+from backend.domains.packages.repo import PostgresPackageRepo
 from backend.domains.scenes.repo import PostgresSceneRepo
 from backend.domains.settings.repo import PostgresSettingsRepo
 from backend.engine.contracts import ExternalReceiptState
@@ -405,6 +406,97 @@ class LivePostgres19IntegrationTests(unittest.TestCase):
                 for o in obx:
                     assert o.claim_token is not None
                     await run_store.record_outbox_attempt(o.outbox_id, o.claim_token, outcome="delivered")
+
+                # 5) M4 Code packages: configs CAS, KV CAS, single-tx reserve rollback & refund-only settle, legacy archive
+                pkg_repo = PostgresPackageRepo(db)
+                cfg1 = await pkg_repo.upsert_config("drama_pilot", expected_revision=0, config={"enabled": True})
+                self.assertEqual(cfg1.revision, 1)
+                kv1 = await pkg_repo.kv_set("drama_pilot", "k1", value={"ok": True}, expected_revision=0)
+                self.assertEqual(kv1.revision, 1)
+
+                with self.assertRaises(ApiError) as pkg_low:
+                    await pkg_repo.create_package_run(
+                        package_run_id="pg-pkg-low",
+                        package_id="drama_pilot",
+                        owner_user_id=u1.id,
+                        billable=True,
+                        max_reserved_credits=5000,
+                        snapshot={},
+                    )
+                self.assertEqual(pkg_low.exception.code, "CREDIT_INSUFFICIENT")
+                self.assertIsNone(await pkg_repo.get_package_run("pg-pkg-low"))
+
+                await pkg_repo.create_package_run(
+                    package_run_id="pg-pkg-1",
+                    package_id="drama_pilot",
+                    owner_user_id=u1.id,
+                    billable=True,
+                    max_reserved_credits=300,
+                    snapshot={"inputs": {}},
+                )
+                fin_pkg = await pkg_repo.finalize_package_run(
+                    "pg-pkg-1",
+                    status="completed",
+                    billable=True,
+                    actual_charged_credits=120,
+                    snapshot={"result": {"ok": True}},
+                )
+                self.assertEqual((fin_pkg.status, fin_pkg.settled_credits), ("completed", 120))
+                # Duplicate finalize on already terminal run is idempotent and keeps status/settled_credits/revision
+                fin_dup = await pkg_repo.finalize_package_run(
+                    "pg-pkg-1",
+                    status="failed",
+                    billable=True,
+                    actual_charged_credits=300,
+                    snapshot={"overwritten": True},
+                )
+                self.assertEqual((fin_dup.status, fin_dup.settled_credits, fin_dup.revision), ("completed", 120, fin_pkg.revision))
+
+                # Concurrent duplicate create_package_run must yield 1 success + 1 409 PACKAGE_RUN_ALREADY_EXISTS (never 500 UniqueViolation)
+                race_res = await asyncio.gather(
+                    pkg_repo.create_package_run(
+                        package_run_id="pg-pkg-race",
+                        package_id="drama_pilot",
+                        owner_user_id=u1.id,
+                        billable=True,
+                        max_reserved_credits=200,
+                        snapshot={"inputs": {"race": 1}},
+                    ),
+                    pkg_repo.create_package_run(
+                        package_run_id="pg-pkg-race",
+                        package_id="drama_pilot",
+                        owner_user_id=u1.id,
+                        billable=True,
+                        max_reserved_credits=200,
+                        snapshot={"inputs": {"race": 2}},
+                    ),
+                    return_exceptions=True,
+                )
+                ok_races = [r for r in race_res if not isinstance(r, BaseException)]
+                err_races = [r for r in race_res if isinstance(r, ApiError)]
+                self.assertEqual(len(ok_races), 1)
+                self.assertEqual(len(err_races), 1)
+                self.assertEqual(err_races[0].code, "PACKAGE_RUN_ALREADY_EXISTS")
+                fin_race = await pkg_repo.finalize_package_run(
+                    "pg-pkg-race",
+                    status="completed",
+                    billable=True,
+                    actual_charged_credits=0,
+                    snapshot={"result": {"race": "done"}},
+                )
+                self.assertEqual((fin_race.status, fin_race.settled_credits), ("completed", 0))
+                # u1 balance after M3 (850) - 300 + 180 refund = 730 li (7.30 yuan) after full race refund
+                self.assertEqual((await credit_svc.balance(u1.id)).balance, 7.3)
+
+                await pkg_repo.put_archive(
+                    kind="package_run",
+                    archive_id="pg-arch-1",
+                    owner_user_id=u1.id,
+                    created_at="2026-12-09T00:00:00Z",
+                    snapshot={"legacy": True},
+                )
+                got_arch = await pkg_repo.get_archive("package_run", "pg-arch-1")
+                self.assertIsNotNone(got_arch)
 
                 rec = await credit_svc.reconciliation()
                 self.assertTrue(rec.healthy)

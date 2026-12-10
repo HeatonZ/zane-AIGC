@@ -1,0 +1,626 @@
+"""Repository layer for code_package_configs, code_package_runs, code_package_kv, and legacy_package_archive."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+import json
+from typing import Any, Literal, Protocol
+from uuid import uuid4
+
+from backend.core.db import Database
+from backend.core.errors import ApiError
+from backend.domains.credits.units import from_units
+
+
+def _iso(val: Any) -> str:
+    if isinstance(val, datetime):
+        return val.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return str(val)
+
+
+def _loads_obj(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    return deepcopy(raw) if isinstance(raw, dict) else {}
+
+
+def _loads_val(raw: Any) -> Any:
+    if isinstance(raw, str):
+        return json.loads(raw)
+    return deepcopy(raw)
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPackageConfig:
+    package_id: str
+    revision: int
+    config: dict[str, Any]
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPackageRun:
+    package_run_id: str
+    package_id: str
+    owner_user_id: str | None
+    status: Literal["running", "completed", "failed"]
+    max_reserved_credits: int
+    settled_credits: int
+    revision: int
+    snapshot: dict[str, Any]
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPackageKv:
+    package_id: str
+    kv_key: str
+    revision: int
+    value: Any
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredLegacyArchive:
+    kind: str
+    archive_id: str
+    owner_user_id: str | None
+    created_at: str
+    snapshot: dict[str, Any]
+
+
+class PackageRepository(Protocol):
+    async def get_config(self, package_id: str) -> StoredPackageConfig | None: ...
+    async def list_configs(self) -> dict[str, StoredPackageConfig]: ...
+    async def upsert_config(self, package_id: str, *, expected_revision: int, config: dict[str, Any]) -> StoredPackageConfig: ...
+
+    async def create_package_run(
+        self,
+        *,
+        package_run_id: str,
+        package_id: str,
+        owner_user_id: str | None,
+        billable: bool,
+        max_reserved_credits: int,
+        snapshot: dict[str, Any],
+    ) -> StoredPackageRun: ...
+    async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None: ...
+    async def list_package_runs(
+        self,
+        *,
+        package_id: str,
+        owner_user_id: str | None,
+        status: str | None,
+        limit: int,
+        after_created_at: str | None,
+        after_run_id: str | None,
+    ) -> list[StoredPackageRun]: ...
+    async def finalize_package_run(
+        self,
+        package_run_id: str,
+        *,
+        status: Literal["completed", "failed"],
+        billable: bool,
+        actual_charged_credits: int,
+        snapshot: dict[str, Any],
+    ) -> StoredPackageRun: ...
+
+    async def kv_get(self, package_id: str, kv_key: str) -> StoredPackageKv | None: ...
+    async def kv_set(
+        self, package_id: str, kv_key: str, *, value: Any, expected_revision: int | None
+    ) -> StoredPackageKv: ...
+
+    async def put_archive(
+        self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
+    ) -> StoredLegacyArchive: ...
+    async def list_archive(
+        self, *, kind: str | None, owner_user_id: str | None, limit: int, after_created_at: str | None, after_archive_id: str | None
+    ) -> list[StoredLegacyArchive]: ...
+    async def get_archive(self, kind: str, archive_id: str) -> StoredLegacyArchive | None: ...
+
+
+class MemoryPackageRepo:
+    """Thread/async-safe in-memory package repository enforcing single-tx reserve/settle and CAS."""
+
+    def __init__(self, *, credit_repo: Any | None = None, clock: Callable[[], datetime] | None = None) -> None:
+        self._credit_repo = credit_repo
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._lock = asyncio.Lock()
+        self._configs: dict[str, StoredPackageConfig] = {}
+        self._runs: dict[str, StoredPackageRun] = {}
+        self._kv: dict[tuple[str, str], StoredPackageKv] = {}
+        self._archive: dict[tuple[str, str], StoredLegacyArchive] = {}
+
+    def _now(self) -> str:
+        return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    async def get_config(self, package_id: str) -> StoredPackageConfig | None:
+        row = self._configs.get(package_id)
+        return deepcopy(row) if row else None
+
+    async def list_configs(self) -> dict[str, StoredPackageConfig]:
+        return {k: deepcopy(v) for k, v in self._configs.items()}
+
+    async def upsert_config(self, package_id: str, *, expected_revision: int, config: dict[str, Any]) -> StoredPackageConfig:
+        async with self._lock:
+            cur = self._configs.get(package_id)
+            cur_rev = cur.revision if cur else 0
+            if cur_rev != expected_revision:
+                raise ApiError(409, "PACKAGE_CONFIG_CONFLICT", "场景包配置已变化，请重新读取", details={"currentRevision": cur_rev})
+            row = StoredPackageConfig(package_id, cur_rev + 1, deepcopy(config), self._now())
+            self._configs[package_id] = row
+            return deepcopy(row)
+
+    async def create_package_run(
+        self,
+        *,
+        package_run_id: str,
+        package_id: str,
+        owner_user_id: str | None,
+        billable: bool,
+        max_reserved_credits: int,
+        snapshot: dict[str, Any],
+    ) -> StoredPackageRun:
+        async with self._lock:
+            if package_run_id in self._runs:
+                raise ApiError(409, "PACKAGE_RUN_ALREADY_EXISTS", "场景包运行 ID 已存在，请直接查询结果")
+            if billable and max_reserved_credits > 0 and owner_user_id is not None and self._credit_repo is not None:
+                cur_bal, _, _ = await self._credit_repo.get_balance_summary(owner_user_id)
+                if cur_bal < max_reserved_credits:
+                    raise ApiError(
+                        402,
+                        "CREDIT_INSUFFICIENT",
+                        "积分余额不足，无法启动场景包",
+                        details={"shortfall": from_units(max_reserved_credits - cur_bal)},
+                    )
+                ok, _, _ = await self._credit_repo.apply_delta(
+                    user_id=owner_user_id,
+                    delta_units=-max_reserved_credits,
+                    kind="reserve",
+                    ref_type="package_run",
+                    ref_id=package_run_id,
+                    idempotency_key=f"pkg_reserve:{package_run_id}",
+                    actor_user_id=owner_user_id,
+                    note=f"预扣场景包 {package_id}:{package_run_id}",
+                )
+                if not ok:
+                    raise ApiError(402, "CREDIT_INSUFFICIENT", "积分余额不足，无法启动场景包")
+            now_s = self._now()
+            row = StoredPackageRun(
+                package_run_id=package_run_id,
+                package_id=package_id,
+                owner_user_id=owner_user_id,
+                status="running",
+                max_reserved_credits=max_reserved_credits if billable else 0,
+                settled_credits=0,
+                revision=1,
+                snapshot=deepcopy(snapshot),
+                created_at=now_s,
+                updated_at=now_s,
+            )
+            self._runs[package_run_id] = row
+            return deepcopy(row)
+
+    async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None:
+        row = self._runs.get(package_run_id)
+        return deepcopy(row) if row else None
+
+    async def list_package_runs(
+        self,
+        *,
+        package_id: str,
+        owner_user_id: str | None,
+        status: str | None,
+        limit: int,
+        after_created_at: str | None,
+        after_run_id: str | None,
+    ) -> list[StoredPackageRun]:
+        rows = [r for r in self._runs.values() if r.package_id == package_id]
+        if owner_user_id is not None:
+            rows = [r for r in rows if r.owner_user_id == owner_user_id]
+        if status is not None:
+            rows = [r for r in rows if r.status == status]
+        rows.sort(key=lambda r: (r.created_at, r.package_run_id), reverse=True)
+        if after_created_at is not None and after_run_id is not None:
+            rows = [r for r in rows if (r.created_at, r.package_run_id) < (after_created_at, after_run_id)]
+        return [deepcopy(r) for r in rows[: limit + 1]]
+
+    async def finalize_package_run(
+        self,
+        package_run_id: str,
+        *,
+        status: Literal["completed", "failed"],
+        billable: bool,
+        actual_charged_credits: int,
+        snapshot: dict[str, Any],
+    ) -> StoredPackageRun:
+        async with self._lock:
+            cur = self._runs.get(package_run_id)
+            if cur is None:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+            if cur.status != "running":
+                return deepcopy(cur)
+            charged = min(max(0, actual_charged_credits), cur.max_reserved_credits) if (billable and cur.max_reserved_credits > 0) else 0
+            if billable and cur.max_reserved_credits > 0 and cur.owner_user_id is not None and self._credit_repo is not None:
+                refund = cur.max_reserved_credits - charged
+                await self._credit_repo.apply_delta(
+                    user_id=cur.owner_user_id,
+                    delta_units=refund,
+                    kind="settle",
+                    ref_type="package_run",
+                    ref_id=package_run_id,
+                    idempotency_key=f"pkg_settle:{package_run_id}",
+                    actor_user_id=cur.owner_user_id,
+                    note=f"结算场景包 {cur.package_id}:{package_run_id}",
+                )
+            nxt = replace(
+                cur,
+                status=status,
+                settled_credits=charged,
+                revision=cur.revision + 1,
+                snapshot=deepcopy(snapshot),
+                updated_at=self._now(),
+            )
+            self._runs[package_run_id] = nxt
+            return deepcopy(nxt)
+
+    async def kv_get(self, package_id: str, kv_key: str) -> StoredPackageKv | None:
+        row = self._kv.get((package_id, kv_key))
+        return deepcopy(row) if row else None
+
+    async def kv_set(
+        self, package_id: str, kv_key: str, *, value: Any, expected_revision: int | None
+    ) -> StoredPackageKv:
+        async with self._lock:
+            cur = self._kv.get((package_id, kv_key))
+            if cur is None:
+                if expected_revision is not None and expected_revision != 0:
+                    raise ApiError(409, "PACKAGE_KV_CONFLICT", "存储键版本冲突", details={"currentRevision": 0})
+                row = StoredPackageKv(package_id, kv_key, 1, deepcopy(value), self._now())
+                self._kv[(package_id, kv_key)] = row
+                return deepcopy(row)
+            if expected_revision is not None and cur.revision != expected_revision:
+                raise ApiError(409, "PACKAGE_KV_CONFLICT", "存储键版本冲突", details={"currentRevision": cur.revision})
+            row = StoredPackageKv(package_id, kv_key, cur.revision + 1, deepcopy(value), self._now())
+            self._kv[(package_id, kv_key)] = row
+            return deepcopy(row)
+
+    async def put_archive(
+        self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
+    ) -> StoredLegacyArchive:
+        async with self._lock:
+            row = StoredLegacyArchive(kind, archive_id, owner_user_id, created_at, deepcopy(snapshot))
+            self._archive[(kind, archive_id)] = row
+            return deepcopy(row)
+
+    async def list_archive(
+        self, *, kind: str | None, owner_user_id: str | None, limit: int, after_created_at: str | None, after_archive_id: str | None
+    ) -> list[StoredLegacyArchive]:
+        rows = list(self._archive.values())
+        if kind is not None:
+            rows = [r for r in rows if r.kind == kind]
+        if owner_user_id is not None:
+            rows = [r for r in rows if r.owner_user_id == owner_user_id]
+        rows.sort(key=lambda r: (r.created_at, r.archive_id), reverse=True)
+        if after_created_at is not None and after_archive_id is not None:
+            rows = [r for r in rows if (r.created_at, r.archive_id) < (after_created_at, after_archive_id)]
+        return [deepcopy(r) for r in rows[: limit + 1]]
+
+    async def get_archive(self, kind: str, archive_id: str) -> StoredLegacyArchive | None:
+        row = self._archive.get((kind, archive_id))
+        return deepcopy(row) if row else None
+
+
+class PostgresPackageRepo:
+    """PostgreSQL 19 repository targeting 0001_foundation.sql Section 7 tables."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    @staticmethod
+    def _cfg(r: tuple[Any, ...]) -> StoredPackageConfig:
+        return StoredPackageConfig(r[0], int(r[1]), _loads_obj(r[2]), _iso(r[3]))
+
+    @staticmethod
+    def _run(r: tuple[Any, ...]) -> StoredPackageRun:
+        return StoredPackageRun(r[0], r[1], r[2], r[3], int(r[4]), int(r[5]), int(r[6]), _loads_obj(r[7]), _iso(r[8]), _iso(r[9]))
+
+    async def get_config(self, package_id: str) -> StoredPackageConfig | None:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute("SELECT package_id, revision, config_jsonb, updated_at FROM code_package_configs WHERE package_id = %s", (package_id,))
+            r = await cur.fetchone()
+            return self._cfg(r) if r else None
+
+    async def list_configs(self) -> dict[str, StoredPackageConfig]:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute("SELECT package_id, revision, config_jsonb, updated_at FROM code_package_configs ORDER BY package_id ASC")
+            return {r[0]: self._cfg(r) for r in await cur.fetchall()}
+
+    async def upsert_config(self, package_id: str, *, expected_revision: int, config: dict[str, Any]) -> StoredPackageConfig:
+        payload = json.dumps(config, ensure_ascii=False)
+        async with self._db.write_tx() as cur:
+            await cur.execute("SELECT revision FROM code_package_configs WHERE package_id = %s FOR UPDATE", (package_id,))
+            r = await cur.fetchone()
+            cur_rev = int(r[0]) if r is not None else 0
+            if cur_rev != expected_revision:
+                raise ApiError(409, "PACKAGE_CONFIG_CONFLICT", "场景包配置已变化，请重新读取", details={"currentRevision": cur_rev})
+            if r is None:
+                await cur.execute(
+                    """
+                    INSERT INTO code_package_configs (package_id, revision, config_jsonb)
+                    VALUES (%s, 1, %s::jsonb)
+                    ON CONFLICT (package_id) DO NOTHING
+                    RETURNING package_id, revision, config_jsonb, updated_at
+                    """,
+                    (package_id, payload),
+                )
+                out = await cur.fetchone()
+                if out is None:
+                    await cur.execute("SELECT revision FROM code_package_configs WHERE package_id = %s", (package_id,))
+                    now_r = await cur.fetchone()
+                    raise ApiError(409, "PACKAGE_CONFIG_CONFLICT", "场景包配置已变化，请重新读取", details={"currentRevision": int(now_r[0]) if now_r else 1})
+                return self._cfg(out)
+            await cur.execute(
+                """
+                UPDATE code_package_configs
+                SET revision = revision + 1, config_jsonb = %s::jsonb, updated_at = clock_timestamp()
+                WHERE package_id = %s AND revision = %s
+                RETURNING package_id, revision, config_jsonb, updated_at
+                """,
+                (payload, package_id, expected_revision),
+            )
+            out = await cur.fetchone()
+            assert out is not None
+            return self._cfg(out)
+
+    async def create_package_run(
+        self,
+        *,
+        package_run_id: str,
+        package_id: str,
+        owner_user_id: str | None,
+        billable: bool,
+        max_reserved_credits: int,
+        snapshot: dict[str, Any],
+    ) -> StoredPackageRun:
+        reserved = max_reserved_credits if billable else 0
+        async with self._db.write_tx() as cur:
+            # Insert code_package_runs first with ON CONFLICT DO NOTHING so concurrent duplicates
+            # serialize on the package_run_id PK lock before touching credit_accounts/credit_entries.
+            await cur.execute(
+                """
+                INSERT INTO code_package_runs (
+                    package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb
+                )
+                VALUES (%s, %s, %s, 'running', %s, 0, 1, %s::jsonb)
+                ON CONFLICT (package_run_id) DO NOTHING
+                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                """,
+                (package_run_id, package_id, owner_user_id, reserved, json.dumps(snapshot, ensure_ascii=False)),
+            )
+            out = await cur.fetchone()
+            if out is None:
+                raise ApiError(409, "PACKAGE_RUN_ALREADY_EXISTS", "场景包运行 ID 已存在，请直接查询结果")
+            if billable and reserved > 0 and owner_user_id is not None:
+                await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (owner_user_id,))
+                acc = await cur.fetchone()
+                cur_bal = int(acc[0]) if acc is not None else 0
+                cur_rev = int(acc[1]) if acc is not None else 0
+                if cur_bal < reserved:
+                    raise ApiError(402, "CREDIT_INSUFFICIENT", "积分余额不足，无法启动场景包", details={"shortfall": from_units(reserved - cur_bal)})
+                assert acc is not None
+                next_bal = cur_bal - reserved
+                await cur.execute(
+                    "UPDATE credit_accounts SET balance = %s, revision = %s, updated_at = clock_timestamp() WHERE user_id = %s AND revision = %s",
+                    (next_bal, cur_rev + 1, owner_user_id, cur_rev),
+                )
+                await cur.execute(
+                    """
+                    INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
+                    VALUES (%s, %s, %s, %s, 'reserve', 'package_run', %s, %s, %s, %s)
+                    ON CONFLICT (idempotency_key) DO NOTHING
+                    """,
+                    (str(uuid4()), owner_user_id, -reserved, next_bal, package_run_id, f"pkg_reserve:{package_run_id}", owner_user_id, f"预扣场景包 {package_id}:{package_run_id}"),
+                )
+            return self._run(out)
+
+    async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                "SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at FROM code_package_runs WHERE package_run_id = %s",
+                (package_run_id,),
+            )
+            r = await cur.fetchone()
+            return self._run(r) if r else None
+
+    async def list_package_runs(
+        self,
+        *,
+        package_id: str,
+        owner_user_id: str | None,
+        status: str | None,
+        limit: int,
+        after_created_at: str | None,
+        after_run_id: str | None,
+    ) -> list[StoredPackageRun]:
+        clauses = ["package_id = %s"]
+        params: list[Any] = [package_id]
+        if owner_user_id is not None:
+            clauses.append("owner_user_id = %s")
+            params.append(owner_user_id)
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        if after_created_at is not None and after_run_id is not None:
+            clauses.append("(created_at, package_run_id) < (%s::timestamptz, %s)")
+            params.extend([after_created_at, after_run_id])
+        params.append(limit + 1)
+        where = " AND ".join(clauses)
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                f"""
+                SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                FROM code_package_runs WHERE {where} ORDER BY created_at DESC, package_run_id DESC LIMIT %s
+                """,
+                tuple(params),
+            )
+            return [self._run(r) for r in await cur.fetchall()]
+
+    async def finalize_package_run(
+        self,
+        package_run_id: str,
+        *,
+        status: Literal["completed", "failed"],
+        billable: bool,
+        actual_charged_credits: int,
+        snapshot: dict[str, Any],
+    ) -> StoredPackageRun:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                "SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at FROM code_package_runs WHERE package_run_id = %s FOR UPDATE",
+                (package_run_id,),
+            )
+            r = await cur.fetchone()
+            if r is None:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+            cur_row = self._run(r)
+            if cur_row.status != "running":
+                return cur_row
+            charged = min(max(0, actual_charged_credits), cur_row.max_reserved_credits) if (billable and cur_row.max_reserved_credits > 0) else 0
+            if billable and cur_row.max_reserved_credits > 0 and cur_row.owner_user_id is not None:
+                idemp = f"pkg_settle:{package_run_id}"
+                await cur.execute("SELECT 1 FROM credit_entries WHERE idempotency_key = %s", (idemp,))
+                if await cur.fetchone() is None:
+                    refund = cur_row.max_reserved_credits - charged
+                    await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (cur_row.owner_user_id,))
+                    acc = await cur.fetchone()
+                    cur_bal = int(acc[0]) if acc is not None else 0
+                    cur_rev = int(acc[1]) if acc is not None else 0
+                    next_bal = cur_bal + refund
+                    assert acc is not None
+                    await cur.execute(
+                        "UPDATE credit_accounts SET balance = %s, revision = %s, updated_at = clock_timestamp() WHERE user_id = %s AND revision = %s",
+                        (next_bal, cur_rev + 1, cur_row.owner_user_id, cur_rev),
+                    )
+                    await cur.execute(
+                        """
+                        INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
+                        VALUES (%s, %s, %s, %s, 'settle', 'package_run', %s, %s, %s, %s)
+                        ON CONFLICT (idempotency_key) DO NOTHING
+                        """,
+                        (str(uuid4()), cur_row.owner_user_id, refund, next_bal, package_run_id, idemp, cur_row.owner_user_id, f"结算场景包 {cur_row.package_id}:{package_run_id}"),
+                    )
+            await cur.execute(
+                """
+                UPDATE code_package_runs
+                SET status = %s, settled_credits = %s, revision = revision + 1, snapshot_jsonb = %s::jsonb, updated_at = clock_timestamp()
+                WHERE package_run_id = %s
+                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                """,
+                (status, charged, json.dumps(snapshot, ensure_ascii=False), package_run_id),
+            )
+            out = await cur.fetchone()
+            assert out is not None
+            return self._run(out)
+
+    async def kv_get(self, package_id: str, kv_key: str) -> StoredPackageKv | None:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute("SELECT package_id, kv_key, revision, value_jsonb, updated_at FROM code_package_kv WHERE package_id = %s AND kv_key = %s", (package_id, kv_key))
+            r = await cur.fetchone()
+            return StoredPackageKv(r[0], r[1], int(r[2]), _loads_val(r[3]), _iso(r[4])) if r else None
+
+    async def kv_set(
+        self, package_id: str, kv_key: str, *, value: Any, expected_revision: int | None
+    ) -> StoredPackageKv:
+        payload = json.dumps(value, ensure_ascii=False)
+        async with self._db.write_tx() as cur:
+            await cur.execute("SELECT revision FROM code_package_kv WHERE package_id = %s AND kv_key = %s FOR UPDATE", (package_id, kv_key))
+            r = await cur.fetchone()
+            if r is None:
+                if expected_revision is not None and expected_revision != 0:
+                    raise ApiError(409, "PACKAGE_KV_CONFLICT", "存储键版本冲突", details={"currentRevision": 0})
+                await cur.execute(
+                    """
+                    INSERT INTO code_package_kv (package_id, kv_key, revision, value_jsonb)
+                    VALUES (%s, %s, 1, %s::jsonb)
+                    ON CONFLICT (package_id, kv_key) DO NOTHING
+                    RETURNING package_id, kv_key, revision, value_jsonb, updated_at
+                    """,
+                    (package_id, kv_key, payload),
+                )
+                out = await cur.fetchone()
+                if out is None:
+                    await cur.execute("SELECT revision FROM code_package_kv WHERE package_id = %s AND kv_key = %s", (package_id, kv_key))
+                    nr = await cur.fetchone()
+                    raise ApiError(409, "PACKAGE_KV_CONFLICT", "存储键版本冲突", details={"currentRevision": int(nr[0]) if nr else 1})
+                return StoredPackageKv(out[0], out[1], int(out[2]), _loads_val(out[3]), _iso(out[4]))
+            cur_rev = int(r[0])
+            if expected_revision is not None and cur_rev != expected_revision:
+                raise ApiError(409, "PACKAGE_KV_CONFLICT", "存储键版本冲突", details={"currentRevision": cur_rev})
+            await cur.execute(
+                """
+                UPDATE code_package_kv SET revision = revision + 1, value_jsonb = %s::jsonb, updated_at = clock_timestamp()
+                WHERE package_id = %s AND kv_key = %s
+                RETURNING package_id, kv_key, revision, value_jsonb, updated_at
+                """,
+                (payload, package_id, kv_key),
+            )
+            out = await cur.fetchone()
+            assert out is not None
+            return StoredPackageKv(out[0], out[1], int(out[2]), _loads_val(out[3]), _iso(out[4]))
+
+    async def put_archive(
+        self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
+    ) -> StoredLegacyArchive:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                """
+                INSERT INTO legacy_package_archive (kind, archive_id, owner_user_id, created_at, snapshot_jsonb)
+                VALUES (%s, %s, %s, %s::timestamptz, %s::jsonb)
+                ON CONFLICT (kind, archive_id) DO UPDATE
+                SET owner_user_id = EXCLUDED.owner_user_id, snapshot_jsonb = EXCLUDED.snapshot_jsonb
+                RETURNING kind, archive_id, owner_user_id, created_at, snapshot_jsonb
+                """,
+                (kind, archive_id, owner_user_id, created_at, json.dumps(snapshot, ensure_ascii=False)),
+            )
+            r = await cur.fetchone()
+            assert r is not None
+            return StoredLegacyArchive(r[0], r[1], r[2], _iso(r[3]), _loads_obj(r[4]))
+
+    async def list_archive(
+        self, *, kind: str | None, owner_user_id: str | None, limit: int, after_created_at: str | None, after_archive_id: str | None
+    ) -> list[StoredLegacyArchive]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind is not None:
+            clauses.append("kind = %s")
+            params.append(kind)
+        if owner_user_id is not None:
+            clauses.append("owner_user_id = %s")
+            params.append(owner_user_id)
+        if after_created_at is not None and after_archive_id is not None:
+            clauses.append("(created_at, archive_id) < (%s::timestamptz, %s)")
+            params.extend([after_created_at, after_archive_id])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit + 1)
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                f"""
+                SELECT kind, archive_id, owner_user_id, created_at, snapshot_jsonb
+                FROM legacy_package_archive {where}
+                ORDER BY created_at DESC, archive_id DESC LIMIT %s
+                """,
+                tuple(params),
+            )
+            return [StoredLegacyArchive(r[0], r[1], r[2], _iso(r[3]), _loads_obj(r[4])) for r in await cur.fetchall()]
+
+    async def get_archive(self, kind: str, archive_id: str) -> StoredLegacyArchive | None:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute("SELECT kind, archive_id, owner_user_id, created_at, snapshot_jsonb FROM legacy_package_archive WHERE kind = %s AND archive_id = %s", (kind, archive_id))
+            r = await cur.fetchone()
+            return StoredLegacyArchive(r[0], r[1], r[2], _iso(r[3]), _loads_obj(r[4])) if r else None

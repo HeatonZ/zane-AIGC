@@ -1,0 +1,300 @@
+"""Python host supervising isolated, env-sanitized single-use Bun JS Worker subprocesses."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+from typing import Any
+
+from backend.core.errors import ApiError
+from backend.core.security import resolve_contained_path
+
+_RUNNER_MJS = Path(__file__).resolve().parent / "runner.mjs"
+_MAX_LIST_ENTRIES = 500
+_MAX_READ_TEXT_BYTES = 1024 * 1024
+_MAX_PATH_LEN = 1024
+
+
+class JsWorkerError(RuntimeError):
+    """Structured error surfaced by the restricted Bun JS Worker."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def resolve_bun_executable(explicit: str | None = None) -> str:
+    """Locate the local bun binary without modifying workspace state."""
+    if explicit and Path(explicit).is_file():
+        return str(Path(explicit))
+    found = shutil.which("bun")
+    if found:
+        return found
+    for cand in (
+        Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun"),
+        Path(r"C:\Users\Windows11\.bun\bin\bun.exe"),
+    ):
+        if cand.is_file():
+            return str(cand)
+    raise ApiError(503, "BUN_NOT_AVAILABLE", "未找到 Bun 运行时，无法启动 JS Worker")
+
+
+def build_sanitized_worker_env(temp_dir: str) -> dict[str, str]:
+    """Construct a minimal subprocess environment with zero DB/admin/proxy credentials."""
+    allowed_system_keys = (
+        ("SYSTEMROOT", "COMSPEC", "WINDIR", "OS", "PATHEXT", "PATH")
+        if os.name == "nt"
+        else ("PATH", "LANG", "LC_ALL")
+    )
+    env: dict[str, str] = {}
+    for key in allowed_system_keys:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    env["TEMP"] = temp_dir
+    env["TMP"] = temp_dir
+    env["TMPDIR"] = temp_dir
+    env["BUN_NO_COLOR"] = "1"
+    return env
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerCallbacks:
+    """Host capabilities mediated by Python on behalf of untrusted code steps or packages."""
+
+    scene_run: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    asset_save: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None
+    store_get: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
+    store_set: Callable[[str, Any, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    log: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
+    local_export: Callable[[Any], Awaitable[dict[str, Any]]] | None = None
+
+
+class BunJsWorkerClient:
+    """Executes core.code and scene-packages in isolated single-use Bun child processes."""
+
+    def __init__(
+        self,
+        *,
+        bun_executable: str | None = None,
+        file_access_root: Path | None = None,
+        local_export_root: Path | None = None,
+    ) -> None:
+        self._bun_explicit = bun_executable
+        self._file_access_root = file_access_root.resolve() if file_access_root is not None else None
+        self._local_export_root = local_export_root.resolve() if local_export_root is not None else None
+
+    def _resolve_fs_path(self, rel_path: str) -> Path:
+        if self._file_access_root is None:
+            raise JsWorkerError("FILE_ACCESS_DISABLED", "未配置文件访问根目录，禁止读取主机文件")
+        if not isinstance(rel_path, str) or len(rel_path) > _MAX_PATH_LEN:
+            raise JsWorkerError("FILE_OUTSIDE_ROOT", "文件路径长度或类型无效")
+        if rel_path in ("", "."):
+            return self._file_access_root
+        try:
+            return resolve_contained_path(self._file_access_root, rel_path)
+        except ApiError as err:
+            code = "FILE_OUTSIDE_ROOT" if err.code in ("PATH_OUTSIDE_ROOT", "INVALID_PATH") else err.code
+            raise JsWorkerError(code, err.message) from err
+
+    async def _handle_callback(self, method: str, params: dict[str, Any], callbacks: WorkerCallbacks) -> Any:
+        if method == "host.fs.list":
+            target = self._resolve_fs_path(str(params.get("path", ".")))
+            if not target.is_dir():
+                raise JsWorkerError("FILE_NOT_FOUND", "请求目录不存在")
+            entries = sorted(p.name for p in target.iterdir())
+            if len(entries) > _MAX_LIST_ENTRIES:
+                raise JsWorkerError("FILE_LIST_TOO_LARGE", "目录条目超过 500 个上限")
+            return [{"name": name, "isDir": (target / name).is_dir()} for name in entries]
+
+        if method == "host.fs.stat":
+            target = self._resolve_fs_path(str(params.get("path", "")))
+            if not target.exists():
+                raise JsWorkerError("FILE_NOT_FOUND", "文件不存在")
+            st = target.stat()
+            return {"size": st.st_size, "isFile": target.is_file(), "isDir": target.is_dir()}
+
+        if method == "host.fs.readText":
+            target = self._resolve_fs_path(str(params.get("path", "")))
+            if not target.is_file():
+                raise JsWorkerError("FILE_NOT_FOUND", "文件不存在")
+            size = target.stat().st_size
+            if size > _MAX_READ_TEXT_BYTES:
+                raise JsWorkerError("FILE_TOO_LARGE", "文件超过 1 MiB 只读上限")
+            try:
+                return target.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise JsWorkerError("INVALID_FILE_ENCODING", "文件不是有效的 UTF-8 文本") from exc
+
+        if method == "host.localExport.writePlan":
+            if self._local_export_root is None:
+                raise JsWorkerError("LOCAL_EXPORT_DISABLED", "未配置本地导出根目录，禁止写出文件")
+            plan = params.get("plan")
+            if callbacks.local_export is not None:
+                return await callbacks.local_export(plan)
+            if not isinstance(plan, dict) or not isinstance(plan.get("items"), list):
+                raise JsWorkerError("INVALID_CODE_OUTPUT", "localExport plan 必须包含 items 数组")
+            written: list[dict[str, str]] = []
+            for item in plan["items"]:
+                if not isinstance(item, dict):
+                    raise JsWorkerError("INVALID_CODE_OUTPUT", "导出项必须为对象")
+                tgt = str(item.get("target") or "")
+                try:
+                    resolved = resolve_contained_path(self._local_export_root, tgt)
+                except ApiError as err:
+                    raise JsWorkerError("LOCAL_EXPORT_OUTSIDE_ROOT", err.message) from err
+                resolved.parent.mkdir(parents=True, exist_ok=True)
+                content = str(item.get("content") or "")
+                resolved.write_text(content, encoding="utf-8")
+                written.append({"target": tgt, "status": "written"})
+            return {"items": written}
+
+        if method == "host.scenes.run":
+            if callbacks.scene_run is None:
+                raise JsWorkerError("SCENE_HOST_UNAVAILABLE", "场景运行宿主未装配")
+            return await callbacks.scene_run(params.get("input") or {})
+
+        if method == "host.assets.save":
+            if callbacks.asset_save is None:
+                raise JsWorkerError("ASSET_HOST_UNAVAILABLE", "素材保存宿主未装配")
+            return await callbacks.asset_save(params.get("nameOrInput"), params.get("mediaValue"))
+
+        if method == "host.store.get":
+            if callbacks.store_get is None:
+                raise JsWorkerError("STORE_HOST_UNAVAILABLE", "KV 存储宿主未装配")
+            return await callbacks.store_get(str(params.get("key") or ""))
+
+        if method == "host.store.set":
+            if callbacks.store_set is None:
+                raise JsWorkerError("STORE_HOST_UNAVAILABLE", "KV 存储宿主未装配")
+            return await callbacks.store_set(
+                str(params.get("key") or ""),
+                params.get("value"),
+                params.get("options") if isinstance(params.get("options"), dict) else {},
+            )
+
+        if method == "host.log":
+            if callbacks.log is not None:
+                await callbacks.log(
+                    str(params.get("level") or "info"),
+                    str(params.get("message") or ""),
+                    params.get("fields") if isinstance(params.get("fields"), dict) else {},
+                )
+            return None
+
+        raise JsWorkerError("UNKNOWN_HOST_METHOD", f"未知宿主回调: {method}")
+
+    async def invoke(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout_seconds: float = 15.0,
+        callbacks: WorkerCallbacks | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> dict[str, Any]:
+        """Run one isolated single-use Bun worker invocation and enforce cleanup on exit."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("Run cancelled before Bun worker spawn")
+        bun_bin = resolve_bun_executable(self._bun_explicit)
+        cb = callbacks or WorkerCallbacks()
+
+        with tempfile.TemporaryDirectory(prefix="zane_bun_env_") as tmp_env_dir:
+            env = build_sanitized_worker_env(tmp_env_dir)
+            proc = await asyncio.create_subprocess_exec(
+                bun_bin,
+                "run",
+                str(_RUNNER_MJS),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+                limit=4 * 1024 * 1024,
+            )
+
+            async def _communicate() -> dict[str, Any]:
+                assert proc.stdin is not None and proc.stdout is not None
+                req_line = (json.dumps({"jsonrpc": "2.0", "id": "main", "method": method, "params": params}) + "\n").encode("utf-8")
+                proc.stdin.write(req_line)
+                await proc.stdin.drain()
+
+                while True:
+                    try:
+                        line_bytes = await proc.stdout.readline()
+                    except ValueError as exc:
+                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限") from exc
+                    if not line_bytes:
+                        stderr_txt = ""
+                        if proc.stderr is not None:
+                            stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+                        raise JsWorkerError("WORKER_EXITED", f"JS Worker 意外退出: {stderr_txt or 'EOF'}")
+                    try:
+                        msg = json.loads(line_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 返回了无效的 JSON-RPC 帧") from exc
+                    if msg.get("id") == "main" and ("result" in msg or "error" in msg):
+                        if "error" in msg:
+                            err = msg["error"]
+                            raise JsWorkerError(str(err.get("code") or "WORKER_ERROR"), str(err.get("message") or "Worker error"))
+                        res = msg.get("result")
+                        return res if isinstance(res, dict) else {"value": res}
+
+                    if msg.get("method"):
+                        cb_id = msg.get("id")
+                        try:
+                            cb_res = await self._handle_callback(str(msg["method"]), msg.get("params") or {}, cb)
+                            reply = {"jsonrpc": "2.0", "id": cb_id, "result": cb_res}
+                        except JsWorkerError as werr:
+                            reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": werr.code, "message": werr.message}}
+                        except ApiError as aerr:
+                            reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": aerr.code, "message": aerr.message}}
+                        except Exception as exc:
+                            reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": "HOST_CALLBACK_FAILED", "message": str(exc)}}
+                        proc.stdin.write((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
+                        await proc.stdin.drain()
+
+            try:
+                if cancel_event is None:
+                    return await asyncio.wait_for(_communicate(), timeout=timeout_seconds)
+                comm_task = asyncio.create_task(_communicate())
+                cancel_task = asyncio.create_task(cancel_event.wait())
+                done, pending = await asyncio.wait(
+                    {comm_task, cancel_task},
+                    timeout=timeout_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                    try:
+                        await p
+                    except BaseException:
+                        pass
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError("Run cancelled during Bun worker execution")
+                if comm_task not in done:
+                    raise JsWorkerError("CODE_TIMEOUT", "JS Worker 执行超时")
+                return comm_task.result()
+            except asyncio.TimeoutError as exc:
+                raise JsWorkerError("CODE_TIMEOUT", "JS Worker 执行超时") from exc
+            finally:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    pass
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None and hasattr(stream, "close"):
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass

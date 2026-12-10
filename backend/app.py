@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from backend.domains.assets.service import AssetService
     from backend.domains.auth.service import AuthService
     from backend.domains.credits.service import CreditService
+    from backend.domains.packages.service import CodePackageService
     from backend.domains.runs.service import RunService
     from backend.domains.scenes.service import SceneService
     from backend.domains.settings.service import QwenTtsSettingsService
@@ -68,6 +69,7 @@ def create_app(
     scene_service: SceneService | None = None,
     asset_service: AssetService | None = None,
     run_service: RunService | None = None,
+    package_service: CodePackageService | None = None,
     trusted_origin: str | None = None,
     secure_cookies: bool = False,
     public_user_only: bool = False,
@@ -105,6 +107,10 @@ def create_app(
         from backend.domains.runs.routes import register_run_routes
 
         register_run_routes(registry, run_service)
+    if package_service is not None:
+        from backend.domains.packages.routes import register_package_routes
+
+        register_package_routes(registry, package_service)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

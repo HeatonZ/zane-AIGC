@@ -204,25 +204,67 @@ class QwenTtsProvider:
 
 
 class CodeWorkerProvider:
-    """Adapter hosting inline code execution bridge (expanded with isolated Bun JS Worker in M4)."""
+    """Adapter hosting inline code execution via isolated restricted Bun JS Worker."""
 
     capability_id = "core.code"
     gpu_mode: GpuMode = "none"
     external_receipt_required = False
 
-    def __init__(self, runner: Callable[[ProviderContext], Awaitable[ProviderOutcome]] | None = None) -> None:
+    def __init__(
+        self,
+        runner: Callable[[ProviderContext], Awaitable[ProviderOutcome]] | None = None,
+        *,
+        js_worker: Any | None = None,
+    ) -> None:
         self._runner = runner
+        self._js_worker = js_worker
 
     async def validate_config(self, config: dict[str, Any]) -> None:
-        pass
+        if self._js_worker is not None:
+            code = config.get("code")
+            if not isinstance(code, str) or not code.strip():
+                raise ApiError(400, "INVALID_CODE_CONFIG", "core.code 必须提供非空 JavaScript 代码体")
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         if self._runner is not None:
             return await self._runner(ctx)
+        if self._js_worker is not None and isinstance(ctx.config.get("code"), str):
+            from backend.js_worker.client import JsWorkerError
+
+            fa_cfg = ctx.config.get("fileAccess") if isinstance(ctx.config.get("fileAccess"), dict) else {}
+            le_cfg = ctx.config.get("localExport") if isinstance(ctx.config.get("localExport"), dict) else {}
+            raw_timeout = int(ctx.config.get("timeoutMs") or 5000)
+            clamped_ms = max(200, min(60000, raw_timeout))
+            try:
+                res = await self._js_worker.invoke(
+                    "eval_code",
+                    {
+                        "code": ctx.config["code"],
+                        "inputs": ctx.inputs,
+                        "timeoutMs": clamped_ms,
+                        "fileAccessEnabled": bool(fa_cfg.get("enabled")),
+                        "localExportEnabled": bool(le_cfg.get("enabled")),
+                        "localExportPlanKey": str(le_cfg.get("planKey") or "exportPlan"),
+                    },
+                    timeout_seconds=(clamped_ms / 1000.0) + 3.0,
+                    cancel_event=ctx.cancel_event,
+                )
+                return ProviderOutcome(status="completed", outputs=dict(res.get("outputs") or {}))
+            except JsWorkerError as werr:
+                return ProviderOutcome(
+                    status="failed",
+                    outcome_unknown=False,
+                    error_code=werr.code,
+                    error_message=werr.message,
+                )
         return ProviderOutcome(status="completed", outputs={"result": ctx.inputs})
 
 
-def build_default_provider_registry(http_client: SafeHttpClient | None = None) -> ProviderRegistry:
+def build_default_provider_registry(
+    http_client: SafeHttpClient | None = None,
+    *,
+    js_worker: Any | None = None,
+) -> ProviderRegistry:
     """Register all 7 canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
     reg.register(ComfyUiProvider(http_client))
@@ -231,5 +273,5 @@ def build_default_provider_registry(http_client: SafeHttpClient | None = None) -
     reg.register(McpToolProvider())
     reg.register(TelaProvider())
     reg.register(QwenTtsProvider())
-    reg.register(CodeWorkerProvider())
+    reg.register(CodeWorkerProvider(js_worker=js_worker))
     return reg
