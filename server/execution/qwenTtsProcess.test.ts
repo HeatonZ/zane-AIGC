@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { getEventListeners } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { runQwenTtsCommand } from "./qwenTtsProcess.js";
@@ -66,4 +68,18 @@ test("a runner that exits before reading stdin fails without an uncaught stream 
     runQwenTtsCommand(process.execPath, script, { text: "x".repeat(200_000), mode: "custom_voice", model: "m", modelPath: "m", device: "cpu", outputPath: path.join(directory, "out.wav") }, { timeoutMs: 5000 }),
     error => (error as { code?: string }).code === "QWEN_TTS_PROCESS_FAILED",
   );
+});
+
+test("Qwen3-TTS keeps byte tails, preserves nonzero exit and removes its abort listener", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "zane-qwen-tails-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const runner = path.join(directory, "runner.cjs");
+  await writeFile(runner, "process.stdin.resume(); process.stdin.on('end', () => { process.stdout.write('x'.repeat(300000) + 'END'); process.stderr.write('y'.repeat(20000) + 'ERR'); process.exitCode = 7; });");
+  const input = { text: "中文", mode: "custom_voice", model: "m", modelPath: "m", device: "cpu", outputPath: directory };
+  const controller = new AbortController();
+  const result = await runQwenTtsCommand(process.execPath, runner, input, { signal: controller.signal, timeoutMs: 5000 });
+  assert.deepEqual(result, { code: 7, stdout: "x".repeat(256_000 - 3) + "END", stderr: "y".repeat(8192 - 3) + "ERR" });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  controller.abort();
+  await assert.rejects(runQwenTtsCommand("invalid\0exe", runner, input, { signal: controller.signal, timeoutMs: 1000 }), { name: "AbortError" });
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { createRuntimeMediaValue, runtimeMediaItems } from "../runtimeValue.js";
@@ -62,18 +62,22 @@ test("Qwen3-TTS copies a valid runner WAV into the current run archive", async t
   const runRoot = path.join(root, "run");
   await mkdir(path.join(runRoot, "inputs", "files"), { recursive: true });
   await writeFile(path.join(runRoot, "inputs", "files", "reference.wav"), wavBytes());
-  const command: QwenTtsCommand = async (_python, _runner, input) => {
-    await mkdir(path.dirname(input.outputPath), { recursive: true });
-    await writeFile(input.outputPath, wavBytes());
-    return { code: 0, stdout: JSON.stringify({ audioPath: input.outputPath }), stderr: "" };
-  };
-  const service = new QwenTtsService(h.store, command);
-  service.update({ revision: 0, enabled: true, pythonPath: path.join(root, "python.exe"), runnerPath: path.join(root, "runner.py"), modelPath: path.join(root, "model"), device: "cuda:0", timeoutSeconds: 120 });
+  const runnerPath = path.join(root, "json-runner.cjs");
+  await writeFile(runnerPath, [
+    'const fs = require("node:fs");',
+    'const input = JSON.parse(fs.readFileSync(0, "utf8"));',
+    'if (input.mode !== "voice_clone" || input.text !== "你好，工作台。") process.exit(2);',
+    'fs.copyFileSync(input.referenceAudioPath, input.outputPath);',
+    'process.stdout.write(JSON.stringify({ audioPath: input.outputPath }));',
+  ].join("\n"));
+  const service = new QwenTtsService(h.store);
+  service.update({ revision: 0, enabled: true, pythonPath: process.execPath, runnerPath, modelPath: path.join(root, "model"), device: "cpu", timeoutSeconds: 120 });
   const result = await service.execute(context(root));
   const items = runtimeMediaItems(result.audio, "audio");
   assert.equal(items.length, 1);
   assert.match(items[0]?.filename ?? "", /^qwen-tts-tts-[a-f0-9]{24}\.wav$/);
   assert.equal(items[0]?.locator.type, "url");
+  assert.deepEqual(await readFile(path.join(runRoot, "outputs", "media", items[0]?.filename ?? "")), wavBytes());
 });
 
 test("Qwen3-TTS rejects runner output outside its workspace and invalid WAV data", async t => {
