@@ -15,6 +15,10 @@ npm run dev
 
 Vite 默认使用 `5174`，开发 API 默认使用 `8798`，前端会把 `/api` 代理到 `127.0.0.1:8798`。正式环境默认使用 `8799`，两套服务的端口和数据目录都分开。开发 API 的数据默认写入项目下的 `.local/`，正式环境默认写入 `data/production/`。需要调整开发端口或代理地址时，复制 `.env.example` 为 `.env.development` 后修改。
 
+可选：安装 Bun 后，沿用 `npm ci` 的依赖，运行 `npm run dev:bun`。只有 Vite 在 Bun 上运行；React 仍使用原有 Fast Refresh。API、SQLite、队列和 MCP 始终由 Node 运行，不使用 Bun 的包管理器。
+
+此模式仅在开发中原地替换 `server/api/bottleneckReportHandler.ts`，即管理员瓶颈报告 GET 的已鉴权、已校验处理函数。在途请求用原版本，新请求用最新有效版本。该文件只应使用可擦除的 TypeScript 类型、本地纯代码和传入的只读报告函数，不要在模块顶层做 I/O、注册全局状态或引入运行时依赖。读取、语法或处理函数接口校验失败时保留上一版；业务调用本身出错仍按原 API 报错，不重放请求。一个会话最多尝试 64 种不同源码（每份不超过 64 KiB），达到上限时会提示手动重启。其他后端依赖仍由 tsx 按原方式重启整个开发 API。默认 `npm run dev`、生产启动和升级均不受影响。交互终端沿用 CLI 键盘输入；未连接终端时不转发标准输入。可用 `node scripts/smoke-dev-bun.mjs` 在临时副本复验，加 `--open-stdin` 可验证未关闭输入管道及启动失败清理。
+
 ## 正式环境
 
 正式环境不启动 Vite。构建后的前端文件和 API 由同一个 Node 进程提供：

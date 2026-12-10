@@ -56,7 +56,7 @@ import { log } from "./observability/logger.js";
 import { comfyuiMaxConcurrency, databaseFile, maxActiveGpuSteps, maxActiveGeneralSteps, shutdownTimeoutMs, localExportRoot, directLlmEnvironment, runSubscriptionRouteConfig } from "./config.js";
 import type { SavedSettings } from "./domain/types.js";
 import { resolveIterationConcurrency } from "./domain/iterationConcurrency.js";
-import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs, isProduction, port, host, localDirectory, settingsFile, distDirectory, defaults, workspaceFile } from "./config.js";
+import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs, isProduction, runtimeEnvironment, port, host, localDirectory, settingsFile, distDirectory, defaults, workspaceFile } from "./config.js";
 import { evaluateCondition } from "./execution/controlCondition.js";
 import { runComfyUIStep } from "./execution/comfyStep.js";
 import { runLlmStep } from "./execution/llmStep.js";
@@ -281,7 +281,9 @@ app.use(createLocalMediaRouter({ loadSettings: readSettings, getRun: (project, i
 app.use(createWorkbenchUpdateRouter(localDirectory, process.env.ZANE_RELEASE_ID ?? "unversioned", isProduction));
 app.use(createMetricsRouter(runService, metadataStore, runMetricsTracker));
 app.use(createSystemLogRouter(new SystemLogService(systemLogBuffer, localDirectory)));
-app.use(createBottleneckRouter(new BottleneckService({ store: metadataStore, loadProject: async () => (await readSettings()).projectDirectory, metrics: () => runService.metrics(), logSnapshot: () => systemLogBuffer.snapshot() })));
+const devReport = runtimeEnvironment === "development" && !handoff && process.argv.includes("--dev-hot-bottleneck") && import.meta.url.endsWith(".ts")
+  ? (await import("./runtime/devBottleneckHot.js")).watchBottleneckHandler() : undefined;
+app.use(createBottleneckRouter(new BottleneckService({ store: metadataStore, loadProject: async () => (await readSettings()).projectDirectory, metrics: () => runService.metrics(), logSnapshot: () => systemLogBuffer.snapshot() }), devReport?.current));
 // 任务质检路由：同一个 RunQualityService 实例（上面已创建），不另起一套。
 app.use(createQualityRouter(runQualityService));
 app.use(createAccessRouter(accessService, portalService, creditService, packageCatalogue, runSubscriptions, packageReviewWorkbench));
@@ -431,6 +433,7 @@ let shuttingDown = false;
 async function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  devReport?.close();
   if (runSubscriptionTimer) clearInterval(runSubscriptionTimer);
   log("info", "server.shutdown_started");
   await codeScenePackages.dispose(shutdownTimeoutMs);
