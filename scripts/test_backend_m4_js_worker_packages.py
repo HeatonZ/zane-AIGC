@@ -268,6 +268,10 @@ class BunJsSandboxTests(unittest.TestCase):
                                 'Object.freeze(globalThis); return { ok: 1 };',
                                 None,
                             ),
+                            (
+                                'let proc; Error.prepareStackTrace = (err, sites) => { for (const s of sites) { try { const p = s.constructor.constructor("return process")(); if (p && p.env) proc = p; } catch {} } return "ok"; }; void new Error("x").stack; return { hasProc: Boolean(proc) };',
+                                "CODE_EXECUTION_FAILED",
+                            ),
                             ("throw Object.create(null);", "CODE_EXECUTION_FAILED"),
                             ("while (true) {}", "CODE_TIMEOUT"),
                         ]

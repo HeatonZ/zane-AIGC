@@ -112,6 +112,12 @@ ${code}
   const bootstrapSource = `"use strict";
 try { delete globalThis.WebAssembly; } catch {}
 try { delete globalThis.ShadowRealm; } catch {}
+try { delete globalThis.console; } catch {}
+Object.defineProperty(Error, "prepareStackTrace", {
+  value: undefined,
+  writable: false,
+  configurable: false,
+});
 (function(__rawInputsJson, __fsStart, __onSettled) {
   const _JSON_parse = JSON.parse;
   const _JSON_stringify = JSON.stringify;
