@@ -1,0 +1,394 @@
+"""Single-source HTTP + MCP routes for assets, Range media delivery, and clip selections."""
+from __future__ import annotations
+
+from backend.contracts.registry import OperationRegistry, OperationResult
+from backend.core.errors import ApiError
+from backend.core.security import RequestContext
+
+from .models import (
+    AssetDetailResponse,
+    AssetListResponse,
+    AssetProjectsResponse,
+    AssetUpdateRequest,
+    ClipSelectionListResponse,
+    ClipSelectionResponse,
+    DeleteClipSelectionResponse,
+    MediaReadStubResponse,
+    SaveClipSelectionRequest,
+)
+from .service import AssetService
+
+
+def _parse_int(q: dict[str, str], key: str, *, default: int | None = None, required: bool = False) -> int | None:
+    raw = q.get(key)
+    if raw is None:
+        if required:
+            raise ApiError(400, "INVALID_REQUEST", f"缺少参数 {key}")
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_REQUEST", f"{key} 必须为整数") from exc
+
+
+def _parse_bool(q: dict[str, str], key: str) -> bool | None:
+    raw = q.get(key)
+    if raw is None:
+        return None
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    raise ApiError(400, "INVALID_ASSET_REQUEST", f"{key} 必须为 true 或 false")
+
+
+def register_asset_routes(registry: OperationRegistry, service: AssetService) -> None:
+    """Register admin and user-portal asset & clip-selection routes (static subpaths before {asset_id})."""
+
+    @registry.operation(
+        op_id="list_assets",
+        method="GET",
+        path="/api/v1/assets",
+        access="admin",
+        mcp_tool="list_assets",
+        summary="分页列出管理端素材目录",
+        response_model=AssetListResponse,
+        tags=("assets",),
+    )
+    async def list_assets(ctx: RequestContext) -> AssetListResponse:
+        q = dict(ctx.query_params)
+        limit = _parse_int(q, "limit", default=20)
+        assert limit is not None
+        return await service.list_assets(
+            project=q.get("project"),
+            archived=_parse_bool(q, "archived"),
+            kind=q.get("kind"),
+            limit=limit,
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="upload_asset",
+        method="POST",
+        path="/api/v1/assets/upload",
+        access="admin",
+        accept_raw_body=True,
+        summary="管理端二进制上传素材并持久化至数据目录",
+        response_model=AssetDetailResponse,
+        tags=("assets",),
+    )
+    async def upload_asset(ctx: RequestContext) -> AssetDetailResponse:
+        q = dict(ctx.query_params)
+        rev = _parse_int(q, "revision", default=None)
+        return await service.upload_asset(
+            raw_bytes=ctx.raw_body or b"",
+            raw_filename_header=ctx.file_name_header,
+            asset_id=q.get("assetId"),
+            name=q.get("name"),
+            kind=q.get("kind", "other"),
+            project=q.get("project", "default"),
+            owner_user_id=ctx.principal.user_id if ctx.principal else None,
+            expected_revision=rev,
+            enforce_quota=False,
+        )
+
+    @registry.operation(
+        op_id="list_asset_projects",
+        method="GET",
+        path="/api/v1/assets/projects",
+        access="admin",
+        mcp_tool="list_asset_projects",
+        summary="汇总管理端素材所属项目分组",
+        response_model=AssetProjectsResponse,
+        tags=("assets",),
+    )
+    async def list_asset_projects(_ctx: RequestContext) -> AssetProjectsResponse:
+        return await service.list_projects()
+
+    @registry.operation(
+        op_id="get_asset",
+        method="GET",
+        path="/api/v1/assets/{asset_id}",
+        access="admin",
+        mcp_tool="get_asset",
+        summary="读取管理端素材详情",
+        response_model=AssetDetailResponse,
+        tags=("assets",),
+    )
+    async def get_asset(ctx: RequestContext) -> AssetDetailResponse:
+        return await service.get_asset(ctx.path_params["asset_id"])
+
+    @registry.operation(
+        op_id="update_asset",
+        method="PATCH",
+        path="/api/v1/assets/{asset_id}",
+        access="admin",
+        mcp_tool="update_asset",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁更新管理端素材元数据或归档状态",
+        request_model=AssetUpdateRequest,
+        response_model=AssetDetailResponse,
+        tags=("assets",),
+    )
+    async def update_asset(ctx: RequestContext, body: AssetUpdateRequest) -> AssetDetailResponse:
+        return await service.update_asset(ctx.path_params["asset_id"], body)
+
+    # Media binary & Range read: accessible to admin OR asset owner (404 across users)
+    @registry.operation(
+        op_id="read_asset_version_media",
+        method="GET",
+        path="/api/v1/assets/{asset_id}/versions/{version}/media",
+        access="authenticated",
+        allow_head=True,
+        summary="读取素材指定版本二进制内容（支持 Range / ETag / HEAD 与本人鉴权隔离）",
+        response_model=MediaReadStubResponse,
+        tags=("assets",),
+    )
+    async def read_asset_version_media(ctx: RequestContext) -> OperationResult:
+        assert ctx.principal is not None
+        try:
+            ver = int(ctx.path_params["version"])
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "素材版本无效") from exc
+        return await service.read_version_media(
+            ctx.path_params["asset_id"],
+            ver,
+            principal=ctx.principal,
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
+        )
+
+    # Self user-portal assets (must register static subpaths before {asset_id})
+    @registry.operation(
+        op_id="list_own_assets",
+        method="GET",
+        path="/api/v1/self/assets",
+        access="authenticated",
+        mcp_tool="list_own_assets",
+        summary="分页列出当前登录用户自己的素材",
+        response_model=AssetListResponse,
+        tags=("assets",),
+    )
+    async def list_own_assets(ctx: RequestContext) -> AssetListResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        limit = _parse_int(q, "limit", default=20)
+        assert limit is not None
+        return await service.list_assets(
+            project=q.get("project"),
+            owner_user_id=ctx.principal.user_id,
+            archived=_parse_bool(q, "archived"),
+            kind=q.get("kind"),
+            limit=limit,
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="upload_own_asset",
+        method="POST",
+        path="/api/v1/self/assets/upload",
+        access="authenticated",
+        accept_raw_body=True,
+        summary="用户门户二进制上传个人素材（含上传频率与字节配额校验）",
+        response_model=AssetDetailResponse,
+        tags=("assets",),
+    )
+    async def upload_own_asset(ctx: RequestContext) -> AssetDetailResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        rev = _parse_int(q, "revision", default=None)
+        return await service.upload_asset(
+            raw_bytes=ctx.raw_body or b"",
+            raw_filename_header=ctx.file_name_header,
+            asset_id=q.get("assetId"),
+            name=q.get("name"),
+            kind=q.get("kind", "other"),
+            project=q.get("project", "default"),
+            owner_user_id=ctx.principal.user_id,
+            expected_revision=rev,
+            enforce_quota=True,
+            quota_key=ctx.principal.user_id,
+        )
+
+    @registry.operation(
+        op_id="list_own_asset_projects",
+        method="GET",
+        path="/api/v1/self/assets/projects",
+        access="authenticated",
+        mcp_tool="list_own_asset_projects",
+        summary="汇总当前登录用户自己素材的项目分组",
+        response_model=AssetProjectsResponse,
+        tags=("assets",),
+    )
+    async def list_own_asset_projects(ctx: RequestContext) -> AssetProjectsResponse:
+        assert ctx.principal is not None
+        return await service.list_projects(owner_user_id=ctx.principal.user_id)
+
+    @registry.operation(
+        op_id="get_own_asset",
+        method="GET",
+        path="/api/v1/self/assets/{asset_id}",
+        access="authenticated",
+        mcp_tool="get_own_asset",
+        summary="读取当前登录用户自己的素材详情",
+        response_model=AssetDetailResponse,
+        tags=("assets",),
+    )
+    async def get_own_asset(ctx: RequestContext) -> AssetDetailResponse:
+        assert ctx.principal is not None
+        return await service.get_asset(ctx.path_params["asset_id"], owner_scope=ctx.principal.user_id)
+
+    @registry.operation(
+        op_id="update_own_asset",
+        method="PATCH",
+        path="/api/v1/self/assets/{asset_id}",
+        access="authenticated",
+        mcp_tool="update_own_asset",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁更新当前登录用户自己的素材",
+        request_model=AssetUpdateRequest,
+        response_model=AssetDetailResponse,
+        tags=("assets",),
+    )
+    async def update_own_asset(ctx: RequestContext, body: AssetUpdateRequest) -> AssetDetailResponse:
+        assert ctx.principal is not None
+        return await service.update_asset(ctx.path_params["asset_id"], body, owner_scope=ctx.principal.user_id)
+
+    # Admin & self clip-selections
+    @registry.operation(
+        op_id="list_clip_selections",
+        method="GET",
+        path="/api/v1/clip-selections",
+        access="admin",
+        mcp_tool="list_clip_selections",
+        summary="分页列出管理端选片清单",
+        response_model=ClipSelectionListResponse,
+        tags=("assets",),
+    )
+    async def list_clip_selections(ctx: RequestContext) -> ClipSelectionListResponse:
+        q = dict(ctx.query_params)
+        limit = _parse_int(q, "limit", default=20)
+        assert limit is not None
+        return await service.list_clip_selections(owner_scope=None, limit=limit, cursor=q.get("cursor"))
+
+    @registry.operation(
+        op_id="save_clip_selection",
+        method="POST",
+        path="/api/v1/clip-selections",
+        access="admin",
+        mcp_tool="save_clip_selection",
+        idempotency="revision_cas",
+        summary="创建或按 revision 乐观锁保存管理端选片清单",
+        request_model=SaveClipSelectionRequest,
+        response_model=ClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def save_clip_selection(ctx: RequestContext, body: SaveClipSelectionRequest) -> ClipSelectionResponse:
+        return await service.save_clip_selection(
+            body,
+            owner_user_id=ctx.principal.user_id if ctx.principal else None,
+            require_owner_match=False,
+        )
+
+    @registry.operation(
+        op_id="get_clip_selection",
+        method="GET",
+        path="/api/v1/clip-selections/{selection_id}",
+        access="admin",
+        mcp_tool="get_clip_selection",
+        summary="读取管理端选片清单详情",
+        response_model=ClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def get_clip_selection(ctx: RequestContext) -> ClipSelectionResponse:
+        return await service.get_clip_selection(ctx.path_params["selection_id"])
+
+    @registry.operation(
+        op_id="delete_clip_selection",
+        method="DELETE",
+        path="/api/v1/clip-selections/{selection_id}",
+        access="admin",
+        mcp_tool="delete_clip_selection",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁删除管理端选片清单",
+        response_model=DeleteClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def delete_clip_selection(ctx: RequestContext) -> DeleteClipSelectionResponse:
+        q = dict(ctx.query_params)
+        rev = _parse_int(q, "revision", required=True)
+        assert rev is not None
+        return await service.delete_clip_selection(ctx.path_params["selection_id"], revision=rev)
+
+    @registry.operation(
+        op_id="list_own_clip_selections",
+        method="GET",
+        path="/api/v1/self/clip-selections",
+        access="authenticated",
+        mcp_tool="list_own_clip_selections",
+        summary="分页列出当前登录用户自己的选片清单",
+        response_model=ClipSelectionListResponse,
+        tags=("assets",),
+    )
+    async def list_own_clip_selections(ctx: RequestContext) -> ClipSelectionListResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        limit = _parse_int(q, "limit", default=20)
+        assert limit is not None
+        return await service.list_clip_selections(
+            owner_scope=ctx.principal.user_id, limit=limit, cursor=q.get("cursor")
+        )
+
+    @registry.operation(
+        op_id="save_own_clip_selection",
+        method="POST",
+        path="/api/v1/self/clip-selections",
+        access="authenticated",
+        mcp_tool="save_own_clip_selection",
+        idempotency="revision_cas",
+        summary="创建或按 revision 乐观锁保存当前用户自己的选片清单",
+        request_model=SaveClipSelectionRequest,
+        response_model=ClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def save_own_clip_selection(ctx: RequestContext, body: SaveClipSelectionRequest) -> ClipSelectionResponse:
+        assert ctx.principal is not None
+        return await service.save_clip_selection(
+            body, owner_user_id=ctx.principal.user_id, require_owner_match=True
+        )
+
+    @registry.operation(
+        op_id="get_own_clip_selection",
+        method="GET",
+        path="/api/v1/self/clip-selections/{selection_id}",
+        access="authenticated",
+        mcp_tool="get_own_clip_selection",
+        summary="读取当前登录用户自己的选片清单",
+        response_model=ClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def get_own_clip_selection(ctx: RequestContext) -> ClipSelectionResponse:
+        assert ctx.principal is not None
+        return await service.get_clip_selection(ctx.path_params["selection_id"], owner_scope=ctx.principal.user_id)
+
+    @registry.operation(
+        op_id="delete_own_clip_selection",
+        method="DELETE",
+        path="/api/v1/self/clip-selections/{selection_id}",
+        access="authenticated",
+        mcp_tool="delete_own_clip_selection",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁删除当前登录用户自己的选片清单",
+        response_model=DeleteClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def delete_own_clip_selection(ctx: RequestContext) -> DeleteClipSelectionResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        rev = _parse_int(q, "revision", required=True)
+        assert rev is not None
+        return await service.delete_clip_selection(
+            ctx.path_params["selection_id"], revision=rev, owner_scope=ctx.principal.user_id
+        )

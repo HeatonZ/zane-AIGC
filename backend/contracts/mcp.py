@@ -184,7 +184,16 @@ def create_mcp_router(
                     if not isinstance(val, str) or not val:
                         raise ApiError(400, "INVALID_REQUEST", f"缺少路径参数 {pname}")
                     extracted_params[pname] = val
-                call_ctx = replace(ctx, method=op.method, path_params=extracted_params, query_params=())
+                query_items = (
+                    tuple(
+                        (k, str(v).lower() if isinstance(v, bool) else str(v))
+                        for k, v in call_args.items()
+                        if v is not None and not isinstance(v, (dict, list))
+                    )
+                    if op.request_model is None
+                    else ()
+                )
+                call_ctx = replace(ctx, method=op.method, path_params=extracted_params, query_params=query_items)
                 if op.request_model is not None:
                     validated_body = op.request_model.model_validate(call_args)
                     raw_result = await op.handler(call_ctx, validated_body)

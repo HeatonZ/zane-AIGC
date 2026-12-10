@@ -65,6 +65,8 @@ def _to_principal(user: StoredUser) -> Principal:
         role=user.role,
         enabled=user.enabled,
         auth_version=user.auth_version,
+        scene_ids=tuple(user.scene_ids),
+        package_ids=tuple(user.package_ids),
     )
 
 
