@@ -151,5 +151,89 @@ class PrivatePatchContract(unittest.TestCase):
             self.assertEqual(calls, [0, 0, 0, 0])
 
 
+    def test_official_authority_is_pinned_on_the_exact_write_cursor(self):
+        """Real HTTP and Python identity code; scripted database rows, not evidence of real PG locks."""
+        from contextlib import contextmanager
+        from hashlib import sha256
+        from http.client import HTTPConnection
+        from unittest.mock import MagicMock
+        from qwen_reader.private_patch import create_private_patch
+        from qwen_reader.route import PATH
+        from scripts.test_qwen_settings_read import listener
+
+        traces, replies = [], []
+        def connect():
+            answers = replies.pop(0)
+            events = []
+            traces.append(events)
+            conn, cur = MagicMock(), MagicMock()
+            cur.connection = conn
+            conn.info.transaction_status.name = "IDLE"
+            @contextmanager
+            def transaction():
+                conn.info.transaction_status.name = "INTRANS"
+                try:
+                    yield
+                except BaseException:
+                    events.append("rollback")
+                    raise
+                else:
+                    events.append("commit")
+                finally:
+                    conn.info.transaction_status.name = "IDLE"
+            conn.transaction.side_effect = transaction
+            conn.cursor.return_value.__enter__.return_value = cur
+            cur.execute.side_effect = lambda sql, params=(): events.append((sql, params))
+            cur.fetchone.side_effect = answers
+            conn.close.side_effect = lambda: events.append("close")
+            return conn
+
+        app = None
+        with listener(lambda e, s: app(e, s)) as port:
+            origin = f"http://127.0.0.1:{port}"
+            app = create_private_patch(connect, trusted_origin=origin)
+            body = {**FULL, "revision": 7, "timeoutSeconds": 21}
+            def hit(headers):
+                c = HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    c.request("PATCH", PATH, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
+                    response = c.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    c.close()
+
+            # No configured provenance, supplied digest/role, or invalid explicit header can open a DB.
+            for forbidden in ({}, {"X-Role": "admin", "X-Token-Digest": "ignored"},
+                              {"Authorization": "invalid", "Cookie": "zane_private_session=fixture"}):
+                status, doc = hit(forbidden)
+                self.assertEqual((status, doc["code"]), (401, "AUTH_REQUIRED"))
+                self.assertFalse(traces)
+            auth = {"Authorization": "Bearer synthetic-source-fixture"}
+            ident = ("OK", "synthetic-admin")
+            saved = {"id": "qwen-tts", "revision": 8, "enabled": False,
+                     "pythonPath": "S:\\synthetic\\python.exe", "runnerPath": "/synthetic/qwen-runner.py",
+                     "modelPath": "S:/synthetic/models", "device": "cpu:test", "timeoutSeconds": 21}
+            replies.extend([[("read committed",), ident], [(1,), ("read committed",), ident, (saved,)]])
+            status, doc = hit(auth)
+            self.assertEqual((status, doc["revision"], doc["device"], doc["timeoutSeconds"]), (200, 8, "cpu:test", 21))
+            digest = sha256(b"synthetic-source-fixture").digest()
+            for index, actor in ((0, None), (1, "synthetic-admin")):
+                events = traces[index]
+                self.assertEqual(events[-2:], ["commit", "close"])
+                self.assertEqual([e[1] for e in events if isinstance(e, tuple) and "pin_admin" in e[0]], [(digest, actor)])
+            sql = [e[0] for e in traces[1] if isinstance(e, tuple)]
+            self.assertLess(next(i for i, e in enumerate(sql) if "FOR UPDATE" in e), next(i for i, e in enumerate(sql) if "pin_admin" in e))
+            self.assertLess(next(i for i, e in enumerate(sql) if "pin_admin" in e), next(i for i, e in enumerate(sql) if e.startswith("UPDATE ")))
+            # Simulate a changed authority ONLY as a DB result from the write cursor, not an HTTP role.
+            for denied, expected in ((None, (401, "AUTH_REQUIRED")), (("ADMIN_REQUIRED", None), (403, "ADMIN_REQUIRED")),
+                                     (("IDENTITY_CHANGED", None), (409, "IDENTITY_CHANGED"))):
+                replies.extend([[("read committed",), ident], [(1,), ("read committed",), denied]])
+                status, doc = hit(auth)
+                self.assertEqual((status, doc["code"]), expected)
+                self.assertEqual(traces[-1][-2:], ["rollback", "close"])
+                self.assertFalse(any(isinstance(e, tuple) and "snapshot_json" in e[0] for e in traces[-1]))
+            self.assertEqual(replies, [])
+
+
 if __name__ == "__main__":
     unittest.main()

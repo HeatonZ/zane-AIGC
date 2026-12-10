@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from .route import ApiError, DOCUMENT_KEY, string_length
 
 if TYPE_CHECKING:
-    from psycopg import Connection
+    from psycopg import Connection, Cursor
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +29,8 @@ class TrustedWrite:
     """Callbacks are bound to the original request. Host-raised ApiError messages must be safe to return."""
     authorize_current: Callable[[], bool]
     validated_settings: Callable[[], ValidatedSettings]
+    # Old isolated repository callers may re-run their existing gate. Private HTTP always supplies this pin.
+    authorize_in_tx: Callable[[Cursor], bool] | None = None
 
 
 _KEY = "project_directory = %s AND collection = %s AND id = %s"
@@ -39,9 +41,14 @@ _MAX_REVISION = 2**53 - 1
 _TRIM = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 
-def _allow(request):
+def _allow(request, cursor=None):
     try:
-        granted = isinstance(request, TrustedWrite) and callable(request.authorize_current) and request.authorize_current() is True
+        granted = False
+        if isinstance(request, TrustedWrite):
+            if cursor is not None and request.authorize_in_tx is not None:
+                granted = callable(request.authorize_in_tx) and request.authorize_in_tx(cursor) is True
+            else:
+                granted = callable(request.authorize_current) and request.authorize_current() is True
     except ApiError:
         raise
     except Exception:
@@ -118,7 +125,7 @@ def make_writer(connect: Callable[[], Connection]):
                     cur.execute("SELECT pg_advisory_xact_lock(%s, %s)", _LOCK)
                     cur.execute(f"SELECT 1 FROM {_TABLE} WHERE {_KEY} FOR UPDATE", DOCUMENT_KEY)
                     exists = cur.fetchone() is not None
-                    _allow(request)  # after both waits, before any revision decision or write
+                    _allow(request, cur)  # after both waits, before any revision decision or write
                     if exists:
                         # Legacy partial objects may omit revision. Never treat an unreadable scalar/array as empty.
                         match = ("jsonb_typeof(snapshot_json) = 'object' AND "
