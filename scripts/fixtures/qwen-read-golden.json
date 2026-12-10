@@ -1,0 +1,25 @@
+{
+  "baselineCommit": "6ab96b06e3f68e7f11d48acc7e398698344f3124",
+  "scope": "Captured by HTTP on frozen Node/Express/access, settings service and temporary SQLite; identity encoding. Strings in observations name identical earlier rows. Error IDs and their dependent ETags are normalized.",
+  "observations": {
+    "fresh":{"status":200,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"216","etag":"W/\"d8-UmaTFVI+uAqP2fBWHdWrAVYMQoY\"","vary":"Accept-Encoding","requestIdHeader":true,"body":{"revision":0,"enabled":false,"pythonPath":"","runnerPath":"","modelPath":"","device":"cuda:0","timeoutSeconds":600,"id":"qwen-tts","format":"zane-studio.qwen-tts/v1","configured":false,"nextAction":"check_qwen_tts"}},
+    "repeat":"fresh",
+    "bareQuestion":"fresh",
+    "unknownKeyEmptyValue":{"status":400,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"135","etag":"<weak-etag-depends-on-unredacted-request-id>","vary":null,"requestIdHeader":true,"body":{"error":"Qwen3-TTS 设置不接受查询参数","code":"QWEN_TTS_INVALID_SETTINGS","requestId":"<matches-header>"}},
+    "unknownKeyRepeated":"unknownKeyEmptyValue",
+    "unauth":{"status":401,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"112","etag":"<weak-etag-depends-on-unredacted-request-id>","vary":null,"requestIdHeader":true,"body":{"error":"请登录或配置AI凭证","code":"AUTH_REQUIRED","requestId":"<matches-header>"}},
+    "badBearer":{"status":401,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"112","etag":"<weak-etag-depends-on-unredacted-request-id>","vary":null,"requestIdHeader":true,"body":{"error":"登录或AI凭证已失效","code":"AUTH_REQUIRED","requestId":"<matches-header>"}},
+    "userBadQuery":{"status":403,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"108","etag":"<weak-etag-depends-on-unredacted-request-id>","vary":null,"requestIdHeader":true,"body":{"error":"需要管理员权限","code":"ADMIN_REQUIRED","requestId":"<matches-header>"}},
+    "wrongActor":{"status":409,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"134","etag":"<weak-etag-depends-on-unredacted-request-id>","vary":null,"requestIdHeader":true,"body":{"error":"登录身份已变化，请重新加载页面","code":"IDENTITY_CHANGED","requestId":"<matches-header>"}},
+    "cookieAdmin":"fresh",
+    "cookieAdminButBadBearer":"badBearer",
+    "head":{"status":200,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"216","etag":"W/\"d8-UmaTFVI+uAqP2fBWHdWrAVYMQoY\"","vary":null,"requestIdHeader":true,"body":""},
+    "conditional":{"status":304,"cache":"no-store","type":null,"allow":null,"length":null,"etag":"W/\"d8-UmaTFVI+uAqP2fBWHdWrAVYMQoY\"","vary":null,"requestIdHeader":true,"body":""},
+    "conditionalNoCache":"fresh",
+    "slash":"fresh",
+    "publicEvenAdmin":{"status":404,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"127","etag":"<weak-etag-depends-on-unredacted-request-id>","vary":null,"requestIdHeader":true,"body":{"error":"此入口不提供该功能","code":"PUBLIC_ENDPOINT_UNAVAILABLE","requestId":"<matches-header>"}},
+    "saved":{"status":200,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"275","etag":"W/\"113-ZvVYfSLzzect4qQyPn4ytV/qczw\"","vary":"Accept-Encoding","requestIdHeader":true,"body":{"revision":1,"enabled":false,"pythonPath":"S:/synthetic/python.exe","runnerPath":"S:/synthetic/runner.py","modelPath":"S:/synthetic/models","device":"cpu","timeoutSeconds":18,"id":"qwen-tts","format":"zane-studio.qwen-tts/v1","configured":true,"nextAction":"check_qwen_tts"}},
+    "afterStale":"saved",
+    "partialImport":{"status":200,"cache":"no-store","type":"application/json; charset=utf-8","allow":null,"length":"233","etag":"W/\"e9-mKNNi5l0ddU+ubfbuc93DQ9LHGY\"","vary":"Accept-Encoding","requestIdHeader":true,"body":{"revision":2,"enabled":false,"pythonPath":"S:/synthetic/only","runnerPath":"","modelPath":"","device":"cuda:0","timeoutSeconds":600,"id":"qwen-tts","format":"zane-studio.qwen-tts/v1","configured":false,"nextAction":"check_qwen_tts"}}
+  }
+}
