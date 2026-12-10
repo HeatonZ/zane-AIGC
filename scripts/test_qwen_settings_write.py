@@ -68,7 +68,8 @@ class QwenWriteTests(unittest.TestCase):
         for bad in (replace(INITIAL, revision=True), replace(INITIAL, enabled=1),
                     replace(INITIAL, python_path="relative"), replace(INITIAL, model_path="/a\0b"),
                     replace(INITIAL, runner_path="/untrimmed "), replace(INITIAL, device=" cpu"),
-                    replace(INITIAL, timeout_seconds=0)):
+                    replace(INITIAL, device="c\0pu"), replace(INITIAL, device="x\ud800"),
+                    replace(INITIAL, runner_path="/model\udfff"), replace(INITIAL, timeout_seconds=0)):
             with self.assertRaises(ApiError) as err:
                 writer(TrustedWrite(lambda: True, lambda: bad))
             self.assertEqual(err.exception.code, "QWEN_TTS_INVALID_CONFIG")
@@ -94,6 +95,12 @@ class QwenWriteTests(unittest.TestCase):
             else:
                 self.assertIn("DO NOTHING RETURNING", stmt)
             self.assertEqual(log[-2:], ["commit", "close"])
+        # Valid supplementary Unicode reaches the usual commit path exactly; it is not stripped or replaced.
+        value = replace(INITIAL, model_path="/synthetic/🎵", device="cpu🌙")
+        saved = {**persisted(1), "modelPath": value.model_path, "device": value.device}
+        writer, ctx, log = traced([None, (saved,)], prepared=value)
+        self.assertEqual(writer(ctx), saved)
+        self.assertEqual(log[-2:], ["commit", "close"])
 
     def test_waiting_writer_reauthorized_before_conflict_and_all_failed_transactions_unwind(self):
         # Row lock acquired (only SELECT 1 so far), but grant withdrawn. No DML or revision disclosure.

@@ -26,7 +26,7 @@ class ValidatedSettings:
 
 @dataclass(frozen=True, slots=True)
 class TrustedWrite:
-    """Both callbacks must be bound by the trusted host to this particular original request."""
+    """Callbacks are bound to the original request. Host-raised ApiError messages must be safe to return."""
     authorize_current: Callable[[], bool]
     validated_settings: Callable[[], ValidatedSettings]
 
@@ -72,6 +72,15 @@ def _prepare(request):
             or not string_length(value.device, 1, 64) or value.device.strip(_TRIM) != value.device or type(value.timeout_seconds) is not int
             or not 1 <= value.timeout_seconds <= 3600):
         raise invalid
+    # PostgreSQL JSONB can't represent NUL or unpaired surrogates. Reject before connecting,
+    # rather than misreporting this input as a database write with an uncertain outcome.
+    for text in (value.python_path, value.runner_path, value.model_path, value.device):
+        if "\0" in text:
+            raise invalid
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise invalid from None
     return value
 
 
