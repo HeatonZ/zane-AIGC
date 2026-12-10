@@ -1,0 +1,218 @@
+"""Cutover preflight (idle + schema + Git gate) and rollback schema-compatibility guard CLI."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.core.db import Database
+from backend.migration.sqlite_to_pg import inspect_sqlite_source, open_sqlite_readonly
+from backend.migrations.runner import (
+    IncompatibleSchemaError,
+    MigrationChecksumError,
+    check_schema_compatibility,
+)
+
+
+def _run_async(coro):
+    loop_factory = getattr(asyncio, "SelectorEventLoop", None)
+    if loop_factory is not None:
+        with asyncio.Runner(loop_factory=loop_factory) as runner:
+            return runner.run(coro)
+    return asyncio.run(coro)
+
+
+def _git_info(repo_root: Path) -> tuple[str | None, bool | None]:
+    head_proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    status_proc = subprocess.run(
+        ["git", "-C", str(repo_root), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    head = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+    clean = (status_proc.stdout.strip() == "") if status_proc.returncode == 0 else None
+    return head, clean
+
+
+async def _fetch_applied_versions(dsn: str) -> dict[int, str]:
+    db = Database(dsn, min_size=1, max_size=2)
+    await db.open()
+    try:
+        async with db.read_only_tx() as cur:
+            await cur.execute("SELECT to_regclass('public.schema_migrations')")
+            reg = (await cur.fetchone())[0]
+            if reg is None:
+                return {}
+            await cur.execute("SELECT version, checksum FROM schema_migrations ORDER BY version ASC")
+            return {int(r[0]): str(r[1]) for r in await cur.fetchall()}
+    finally:
+        await db.close()
+
+
+async def _run_preflight(
+    *,
+    dsn: str,
+    sqlite_path: Path | None,
+    repo_root: Path,
+    require_clean_git: bool,
+    migrations_dir: Path | None,
+) -> dict[str, Any]:
+    issues: list[str] = []
+    git_head, git_clean = _git_info(repo_root)
+    if git_head is None:
+        issues.append("GIT_HEAD_UNAVAILABLE")
+    if require_clean_git and git_clean is not True:
+        issues.append("GIT_WORKTREE_DIRTY")
+
+    applied: dict[int, str] = {}
+    pg_active_counts: dict[str, int] = {}
+    db = Database(dsn, min_size=1, max_size=2)
+    await db.open()
+    try:
+        async with db.read_only_tx() as cur:
+            await cur.execute("SELECT to_regclass('public.schema_migrations')")
+            if (await cur.fetchone())[0] is None:
+                issues.append("SCHEMA_UNINITIALIZED")
+            else:
+                await cur.execute("SELECT version, checksum FROM schema_migrations ORDER BY version ASC")
+                applied = {int(r[0]): str(r[1]) for r in await cur.fetchall()}
+                try:
+                    pending = check_schema_compatibility(applied, migrations_dir)
+                    if pending:
+                        issues.append(f"PENDING_MIGRATIONS:{[m.version for m in pending]}")
+                except IncompatibleSchemaError as exc:
+                    issues.append(f"INCOMPATIBLE_SCHEMA:{exc}")
+                except MigrationChecksumError as exc:
+                    issues.append(f"CHECKSUM_MISMATCH:{exc}")
+
+            await cur.execute("SELECT to_regclass('public.runs')")
+            if (await cur.fetchone())[0] is not None:
+                await cur.execute(
+                    """
+                    SELECT status, COUNT(*) FROM runs
+                    WHERE status IN ('queued', 'running', 'cancelling', 'waiting')
+                    GROUP BY status
+                    """
+                )
+                pg_active_counts = {str(r[0]): int(r[1]) for r in await cur.fetchall()}
+                if pg_active_counts:
+                    issues.append(f"PG_ACTIVE_RUNS:{pg_active_counts}")
+    finally:
+        await db.close()
+
+    sqlite_inflight: list[dict[str, Any]] = []
+    sqlite_pending_fin = 0
+    if sqlite_path is not None:
+        conn = open_sqlite_readonly(sqlite_path)
+        try:
+            src = inspect_sqlite_source(conn)
+            sqlite_inflight = list(src["activeInflightRuns"])
+            sqlite_pending_fin = int(src["pendingCreditFinalizations"])
+            if sqlite_inflight:
+                issues.append(f"SQLITE_ACTIVE_INFLIGHT:{len(sqlite_inflight)}")
+            if sqlite_pending_fin > 0:
+                issues.append(f"SQLITE_PENDING_FINALIZATIONS:{sqlite_pending_fin}")
+        finally:
+            conn.close()
+
+    return {
+        "ok": len(issues) == 0,
+        "gitHead": git_head,
+        "gitClean": git_clean,
+        "schemaVersions": sorted(applied.keys()),
+        "pgActiveRuns": pg_active_counts,
+        "sqliteInflightCount": len(sqlite_inflight),
+        "sqlitePendingCreditFinalizations": sqlite_pending_fin,
+        "issues": issues,
+    }
+
+
+async def _run_rollback_check(*, dsn: str, target_migrations_dir: Path) -> dict[str, Any]:
+    applied = await _fetch_applied_versions(dsn)
+    try:
+        pending = check_schema_compatibility(applied, target_migrations_dir)
+        return {
+            "ok": True,
+            "appliedVersions": sorted(applied.keys()),
+            "pendingInTarget": [m.version for m in pending],
+        }
+    except IncompatibleSchemaError as exc:
+        return {
+            "ok": False,
+            "errorCode": "INCOMPATIBLE_SCHEMA",
+            "appliedVersions": sorted(applied.keys()),
+            "message": str(exc),
+        }
+    except MigrationChecksumError as exc:
+        return {
+            "ok": False,
+            "errorCode": "CHECKSUM_MISMATCH",
+            "appliedVersions": sorted(applied.keys()),
+            "message": str(exc),
+        }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Cutover and rollback verification CLI for backend v2.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    pre = sub.add_parser("preflight", help="Check Git, PG schema, PG active runs, and optional SQLite idle state.")
+    pre.add_argument("--dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
+    pre.add_argument("--sqlite", default="")
+    pre.add_argument("--repo-root", default=str(ROOT))
+    pre.add_argument("--require-clean-git", action="store_true")
+    pre.add_argument("--migrations-dir", default="")
+
+    rb = sub.add_parser("rollback-check", help="Verify whether DB schema versions allow rolling back to target release.")
+    rb.add_argument("--dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
+    rb.add_argument("--target-migrations-dir", required=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    dsn = args.dsn.strip()
+    if not dsn:
+        print(json.dumps({"ok": False, "error": "Missing --dsn or ZANE_DATABASE_DSN"}))
+        return 2
+
+    if args.command == "preflight":
+        out = _run_async(
+            _run_preflight(
+                dsn=dsn,
+                sqlite_path=Path(args.sqlite) if args.sqlite.strip() else None,
+                repo_root=Path(args.repo_root),
+                require_clean_git=bool(args.require_clean_git),
+                migrations_dir=Path(args.migrations_dir) if args.migrations_dir.strip() else None,
+            )
+        )
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out["ok"] else 2
+
+    out = _run_async(
+        _run_rollback_check(
+            dsn=dsn,
+            target_migrations_dir=Path(args.target_migrations_dir),
+        )
+    )
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if out["ok"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

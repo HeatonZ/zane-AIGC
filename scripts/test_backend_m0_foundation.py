@@ -217,7 +217,7 @@ class DatabaseAndMigrationTests(unittest.TestCase):
 
     def test_foundation_sql_contains_all_normalized_tables_and_invariants(self) -> None:
         migrations = discover_migrations()
-        self.assertEqual([m.version for m in migrations], [1])
+        self.assertEqual([m.version for m in migrations], [1, 2])
         sql = migrations[0].sql
         required_objects = (
             "CREATE TABLE users",
@@ -263,7 +263,7 @@ class DatabaseAndMigrationTests(unittest.TestCase):
         cur = _DummyCursor()
         first = asyncio.run(apply_migrations(cur))
         second = asyncio.run(apply_migrations(cur))
-        self.assertEqual(first, [1])
+        self.assertEqual(first, [1, 2])
         self.assertEqual(second, [])
         applied = {v: cs for v, (_name, cs) in cur.applied.items()}
         self.assertEqual(check_schema_compatibility(applied), [])

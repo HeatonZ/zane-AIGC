@@ -179,25 +179,87 @@ def _to_task_draft(d: StoredTaskDraft, *, include_values: bool) -> TaskDraftItem
 class SceneService:
     """Business service for normalized scenes, immutable versions, option presets, and drafts."""
 
-    def __init__(self, repo: SceneRepository) -> None:
+    def __init__(self, repo: SceneRepository, *, settings_repo: Any | None = None) -> None:
         self._repo = repo
+        self._settings = settings_repo
         self._workspace_initialized = False
 
+    async def _list_all_scenes(self) -> list[StoredScene]:
+        out: list[StoredScene] = []
+        after_order: int | None = None
+        after_id: str | None = None
+        while True:
+            page = await self._repo.list_scenes(limit=100, after_sort_order=after_order, after_scene_id=after_id)
+            if not page:
+                break
+            chunk = page[:100]
+            out.extend(chunk)
+            if len(page) <= 100:
+                break
+            after_order = chunk[-1].sort_order
+            after_id = chunk[-1].scene_id
+        return out
+
+    async def _list_all_task_drafts(self) -> list[StoredTaskDraft]:
+        out: list[StoredTaskDraft] = []
+        after_fav: bool | None = None
+        after_at: str | None = None
+        after_id: str | None = None
+        while True:
+            page = await self._repo.list_task_drafts(
+                limit=100, after_fav=after_fav, after_updated_at=after_at, after_draft_id=after_id
+            )
+            if not page:
+                break
+            chunk = page[:100]
+            out.extend(chunk)
+            if len(page) <= 100:
+                break
+            after_fav = bool(chunk[-1].payload.get("isFavorite"))
+            after_at = chunk[-1].updated_at
+            after_id = chunk[-1].draft_id
+        return out
+
+    async def _is_workspace_initialized(self) -> bool:
+        if self._workspace_initialized:
+            return True
+        if self._settings is not None:
+            saved = await self._settings.get("workspace-initialized")
+            if saved is not None and bool(saved.value.get("initialized")):
+                self._workspace_initialized = True
+                return True
+        return False
+
+    async def _mark_workspace_initialized(self) -> None:
+        self._workspace_initialized = True
+        if self._settings is not None:
+            saved = await self._settings.get("workspace-initialized")
+            if saved is None or not bool(saved.value.get("initialized")):
+                try:
+                    await self._settings.put_checked(
+                        "workspace-initialized",
+                        saved.revision if saved is not None else 0,
+                        {"initialized": True},
+                    )
+                except ApiError as exc:
+                    if exc.code != "RESOURCE_REVISION_CONFLICT":
+                        raise
+
     async def workspace_status(self) -> WorkspaceStatusResponse:
-        rows = await self._repo.list_scenes(limit=100, after_sort_order=None, after_scene_id=None)
+        rows = await self._list_all_scenes()
         presets = await self._repo.list_presets()
-        drafts = await self._repo.list_task_drafts(limit=100, after_fav=None, after_updated_at=None, after_draft_id=None)
-        initialized = self._workspace_initialized or bool(rows or presets or drafts)
+        drafts = await self._list_all_task_drafts()
+        initialized = bool(rows or presets or drafts) or await self._is_workspace_initialized()
         rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts)) if initialized else None
         return WorkspaceStatusResponse(initialized=initialized, workspaceRevision=rev)
 
     async def workspace_snapshot(self, *, auto_initialize: bool = False) -> WorkspaceEnvelopeResponse:
         if auto_initialize:
-            self._workspace_initialized = True
-        rows = await self._repo.list_scenes(limit=100, after_sort_order=None, after_scene_id=None)
+            await self._mark_workspace_initialized()
+        rows = await self._list_all_scenes()
         presets = await self._repo.list_presets()
-        drafts = await self._repo.list_task_drafts(limit=100, after_fav=None, after_updated_at=None, after_draft_id=None)
-        initialized = self._workspace_initialized or bool(rows or presets or drafts)
+        drafts = await self._list_all_task_drafts()
+        initialized = bool(rows or presets or drafts) or await self._is_workspace_initialized()
         if not initialized:
             return WorkspaceEnvelopeResponse(workspace=None)
         latest = await self._repo.list_latest_versions([r.scene_id for r in rows]) if rows else {}

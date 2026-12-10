@@ -45,6 +45,67 @@ class CapabilityCatalogResponse(BaseModel):
     hasMore: bool = False
 
 
+_CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
+    "core.comfyui": {
+        "label": "ComfyUI",
+        "description": "执行 ComfyUI 工作流，绑定图片、音频与视频端口，支持逐项批量生成。",
+        "category": "模型",
+        "legacy": {"kind": "comfyui"},
+        "editor": {"inputs": "bindings", "outputs": "bindings", "bindings": True},
+        "result": {"renderer": "auto"},
+    },
+    "core.llm": {
+        "label": "大语言模型",
+        "description": "使用可配置的 OpenAI 兼容或自定义服务生成文本或 JSON 结构化输出。",
+        "category": "模型",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "prompt": True},
+        "result": {"renderer": "text"},
+    },
+    "core.http_request": {
+        "version": "2",
+        "label": "第三方接口请求",
+        "description": "向固定公网 HTTP/HTTPS 地址发送 JSON 或 multipart 请求，读取状态码、响应与图片输出。",
+        "category": "接口",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
+        "result": {"renderer": "json"},
+    },
+    "core.mcp_tool": {
+        "label": "MCP 工具调用",
+        "description": "将系统配置的 Streamable HTTP MCP 工具作为工作流步骤执行，支持异步任务轮询。",
+        "category": "接口",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
+        "result": {"renderer": "auto"},
+    },
+    "core.tela": {
+        "label": "Tela H3",
+        "description": "通过本机 Tela CLI 执行图片与有声视频生成（fl2va/ref2va/image）。",
+        "category": "模型",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": True},
+        "result": {"renderer": "media"},
+    },
+    "core.qwen_tts": {
+        "label": "Qwen3-TTS",
+        "description": "通过独立 Python runner 执行 Qwen3-TTS 语音合成、声音设计与音频克隆。",
+        "category": "模型",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
+        "result": {"renderer": "media"},
+    },
+    "core.code": {
+        "label": "自定义代码",
+        "description": "在隔离 Bun Worker 沙箱内执行确定性脚本编排、模板拼装与媒体选择计划。",
+        "category": "数据",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True},
+        "result": {"renderer": "auto"},
+    },
+}
+
+
 def register_ops_routes(
     registry: OperationRegistry,
     settings: BackendSettings,
@@ -131,22 +192,24 @@ def register_ops_routes(
         tags=("ops",),
     )
     async def list_capabilities(_ctx: RequestContext) -> CapabilityCatalogResponse:
-        catalog = [
-            {
-                "id": cap_id,
-                "version": "1",
-                "label": cap_id,
-                "description": cap_id,
-                "category": "核心能力",
-                "legacy": {"kind": "capability"},
-                "inputs": [],
-                "outputs": [],
-                "config": [],
-                "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True},
-                "result": {"renderer": "auto"},
-            }
-            for cap_id in CORE_CAPABILITY_IDS
-        ]
+        catalog = []
+        for cap_id in CORE_CAPABILITY_IDS:
+            meta = _CAPABILITY_METADATA.get(cap_id, {})
+            catalog.append(
+                {
+                    "id": cap_id,
+                    "version": meta.get("version", "1"),
+                    "label": meta.get("label", cap_id),
+                    "description": meta.get("description", cap_id),
+                    "category": meta.get("category", "核心能力"),
+                    "legacy": meta.get("legacy", {"kind": "capability"}),
+                    "inputs": [],
+                    "outputs": [],
+                    "config": [],
+                    "editor": meta.get("editor", {"inputs": "ports", "outputs": "ports", "editablePorts": True}),
+                    "result": meta.get("result", {"renderer": "auto"}),
+                }
+            )
         return CapabilityCatalogResponse(revision=settings.release_id, capabilities=catalog)
 
     return registry

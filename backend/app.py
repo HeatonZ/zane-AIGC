@@ -114,14 +114,18 @@ def create_app(
 
         register_package_routes(registry, package_service)
 
+    stop_event = asyncio.Event()
+
     async def _worker_loop() -> None:
         assert run_service is not None and run_executor is not None
-        while True:
+        while not stop_event.is_set():
             try:
                 claim_token = uuid.uuid4()
                 claimed = await run_service._store.claim_next("default", claim_token, 30)
                 if claimed is not None:
                     await run_executor.execute_claimed(claimed)
+                    if stop_event.is_set():
+                        break
                     continue
                 await run_service._store.recover_expired("default", limit=32)
             except asyncio.CancelledError:
@@ -140,6 +144,7 @@ def create_app(
         try:
             yield
         finally:
+            stop_event.set()
             if worker_task is not None:
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):

@@ -59,9 +59,23 @@ class RequestContext:
 
 
 _SCRYPT_VERIFIER_RE = re.compile(r"^scrypt-v1:([0-9a-f]{32}):([0-9a-f]{64})$")
+_LEGACY_SCRYPT_VERIFIER_RE = re.compile(r"^legacy-scrypt:([0-9a-f]{32}):([0-9a-f]{128})$")
+_LEGACY_NODE_RAW_SCRYPT_RE = re.compile(r"^([0-9a-f]{32}):([0-9a-f]{128})$")
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
 _SCRYPT_P = 1
+
+
+def normalize_legacy_password_hash(stored: str) -> str:
+    """Normalize a legacy Node scrypt (<32hex>:<128hex>) or existing verifier into schema-checked form."""
+    if not isinstance(stored, str):
+        raise ValueError("password hash must be a string")
+    cleaned = stored.strip().lower()
+    if _SCRYPT_VERIFIER_RE.fullmatch(cleaned) or _LEGACY_SCRYPT_VERIFIER_RE.fullmatch(cleaned):
+        return cleaned
+    if _LEGACY_NODE_RAW_SCRYPT_RE.fullmatch(cleaned):
+        return f"legacy-scrypt:{cleaned}"
+    raise ValueError("unsupported legacy password hash format")
 
 
 def hash_password_scrypt(password: str) -> str:
@@ -74,16 +88,29 @@ def hash_password_scrypt(password: str) -> str:
 
 
 def verify_password_scrypt(password: str, verifier: str) -> bool:
-    """Constant-time verification of a password against a scrypt-v1 verifier."""
+    """Constant-time verification of a password against scrypt-v1 or migrated legacy-scrypt verifiers."""
     if not isinstance(password, str) or not isinstance(verifier, str):
         return False
     match = _SCRYPT_VERIFIER_RE.fullmatch(verifier)
-    if not match:
-        return False
-    salt = bytes.fromhex(match.group(1))
-    expected = bytes.fromhex(match.group(2))
-    actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
-    return hmac.compare_digest(actual, expected)
+    if match:
+        salt = bytes.fromhex(match.group(1))
+        expected = bytes.fromhex(match.group(2))
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+        return hmac.compare_digest(actual, expected)
+    legacy = _LEGACY_SCRYPT_VERIFIER_RE.fullmatch(verifier)
+    if legacy:
+        salt_ascii = legacy.group(1).encode("utf-8")
+        expected = bytes.fromhex(legacy.group(2))
+        actual = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt_ascii,
+            n=_SCRYPT_N,
+            r=_SCRYPT_R,
+            p=_SCRYPT_P,
+            dklen=64,
+        )
+        return hmac.compare_digest(actual, expected)
+    return False
 
 
 def new_opaque_token() -> str:
