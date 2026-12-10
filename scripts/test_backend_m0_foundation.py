@@ -106,6 +106,8 @@ class ConfigAndSecurityTests(unittest.TestCase):
                 BackendSettings(source_root=ROOT, data_dir=outside, release_id="bad release!")
             with self.assertRaises(ValueError):
                 BackendSettings(source_root=ROOT, data_dir=outside, host="0.0.0.0", public_port=8800, allow_lan_ingress=False)
+            with self.assertRaises(ValueError):
+                BackendSettings(source_root=ROOT, data_dir=outside, host="127.0.0.1", public_host="0.0.0.0", public_port=8800, allow_lan_ingress=False)
             allowed = BackendSettings(source_root=ROOT, data_dir=outside, host="0.0.0.0", public_port=8800, allow_lan_ingress=True)
             self.assertTrue(allowed.allow_lan_ingress)
 
@@ -169,7 +171,7 @@ class ConfigAndSecurityTests(unittest.TestCase):
         limiter.leave("ip1")
 
         self.assertTrue(is_public_ip("93.184.216.34"))
-        for bad_ip in ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fc00::1"):
+        for bad_ip in ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fc00::1", "fe80::1%eth0"):
             self.assertFalse(is_public_ip(bad_ip), bad_ip)
         self.assertEqual(validate_public_http_url("https://example.com/hook", resolver=lambda _h, _p: ["93.184.216.34"]), ["93.184.216.34"])
         for bad_url, resolver in (
@@ -222,7 +224,10 @@ class DatabaseAndMigrationTests(unittest.TestCase):
             "CREATE TABLE credentials",
             "CREATE TABLE audit_logs",
             "CREATE FUNCTION pin_identity",
+            "FROM public.credentials",
+            "FROM public.users",
             "CREATE FUNCTION pin_admin",
+            "FROM public.pin_identity",
             "CREATE TABLE credit_accounts",
             "CREATE TABLE credit_entries",
             "CREATE TABLE redeem_batches",
@@ -358,6 +363,8 @@ class SingleSourceContractAndDualPortTests(unittest.TestCase):
 
                     r_pub_admin_cred = await pub_c.get("/api/v1/self/runtime-release", headers={"Authorization": "Bearer admin-tok"})
                     self.assertEqual((r_pub_admin_cred.status_code, r_pub_admin_cred.json()["code"]), (403, "PUBLIC_USER_ONLY"))
+                    r_pub_oas_admin = await pub_c.get("/api/v1/openapi.json", headers={"Authorization": "Bearer admin-tok"})
+                    self.assertEqual((r_pub_oas_admin.status_code, r_pub_oas_admin.json()["code"]), (403, "PUBLIC_USER_ONLY"))
 
                     r_pub_user_ok = await pub_c.get("/api/v1/self/runtime-release", headers={"Authorization": "Bearer user-tok"})
                     self.assertEqual(r_pub_user_ok.status_code, 200)

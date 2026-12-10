@@ -50,6 +50,11 @@ class BackendSettings(BaseModel):
         data_resolved = self.data_dir.resolve()
         if data_resolved == src_resolved or data_resolved.is_relative_to(src_resolved):
             raise ValueError("data_dir must reside outside source_root to keep source tree clean")
-        if self.public_port is not None and not is_loopback_host(self.host) and not self.allow_lan_ingress:
-            raise ValueError("non-loopback admin host with public_port requires allow_lan_ingress=True")
+        if self.public_port is not None and not self.allow_lan_ingress:
+            if not is_loopback_host(self.host) or (
+                self.public_host is not None and not is_loopback_host(self.public_host)
+            ):
+                raise ValueError("non-loopback listener with public_port requires allow_lan_ingress=True")
+        elif self.public_host is not None and not is_loopback_host(self.public_host) and not self.allow_lan_ingress:
+            raise ValueError("non-loopback public_host requires allow_lan_ingress=True")
         return self

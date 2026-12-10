@@ -107,7 +107,10 @@ class LoginLimiter:
 
 def is_public_ip(ip_text: str) -> bool:
     """Return True only when ip_text is a globally routable unicast IP."""
-    addr = ip_address(ip_text)
+    try:
+        addr = ip_address(ip_text.split("%", 1)[0])
+    except ValueError:
+        return False
     if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified:
         return False
     return bool(addr.is_global)

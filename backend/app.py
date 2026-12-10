@@ -118,15 +118,21 @@ def create_app(
     @app.get("/api/v1/openapi.json", include_in_schema=False)
     async def get_openapi_schema(request: Request) -> JSONResponse:
         rid = request_id_from(request)
+        if public_user_only:
+            principal = await resolver(request)
+            if principal is not None and principal.role == "admin":
+                raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
         audience = "user-only" if public_user_only else "admin"
         doc = export_openapi(app, registry, audience=audience)
         return JSONResponse(content=doc, headers={"X-Request-ID": rid, "Cache-Control": "no-store"})
 
     if public_user_only:
 
+        @app.api_route("/api", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
         @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
-        async def public_api_fallback(_request: Request, rest: str) -> Response:
-            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", f"公共入口不提供 /api/{rest}")
+        async def public_api_fallback(_request: Request, rest: str = "") -> Response:
+            suffix = f"/{rest}" if rest else ""
+            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", f"公共入口不提供 /api{suffix}")
 
     if static_proxy is not None:
 

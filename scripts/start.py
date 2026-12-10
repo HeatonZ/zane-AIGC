@@ -6,7 +6,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import http.client
 import json
 import os
@@ -185,17 +185,21 @@ def main(argv: list[str] | None = None) -> int:
     from backend.core.config import BackendSettings
     import uvicorn
 
-    with tempfile.TemporaryDirectory(prefix="zane-v2-data-") as auto_data_dir:
-        data_dir = Path(args.data_dir) if args.data_dir else Path(auto_data_dir)
-        settings = BackendSettings(
-            host=args.host,
-            port=args.port,
-            source_root=HERE,
-            data_dir=data_dir,
-            release_id=args.release_id,
-            bun_executable=os.environ.get("ZANE_SOURCE_BUN"),
-            is_production=False,
-        )
+    with ExitStack() as stack:
+        data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))
+        try:
+            settings = BackendSettings(
+                host=args.host,
+                port=args.port,
+                source_root=HERE,
+                data_dir=data_dir,
+                release_id=args.release_id,
+                bun_executable=os.environ.get("ZANE_SOURCE_BUN"),
+                is_production=False,
+            )
+        except ValueError as exc:
+            print(f"backend-v2: invalid configuration: {exc}", file=sys.stderr)
+            return 2
 
         def _serve(frontend_port: int | None) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
@@ -243,10 +247,14 @@ def main(argv: list[str] | None = None) -> int:
             thread.join()
             return 0
 
-        if args.with_frontend:
-            with managed_bun_frontend(HERE, settings.release_id, settings.bun_executable) as (_child, fe_port):
-                return _serve(fe_port)
-        return _serve(None)
+        try:
+            if args.with_frontend:
+                with managed_bun_frontend(HERE, settings.release_id, settings.bun_executable) as (_child, fe_port):
+                    return _serve(fe_port)
+            return _serve(None)
+        except LauncherUnavailable as exc:
+            print(f"backend-v2: {exc}", file=sys.stderr)
+            return 2
 
 
 if __name__ == "__main__":

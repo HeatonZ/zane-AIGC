@@ -73,22 +73,22 @@ RETURNS TABLE (
 LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_uid TEXT;
-    u users%ROWTYPE;
-    c credentials%ROWTYPE;
+    u public.users%ROWTYPE;
+    c public.credentials%ROWTYPE;
 BEGIN
-    SELECT c0.user_id INTO v_uid FROM credentials c0 WHERE c0.token_hash = p_token_hash;
+    SELECT c0.user_id INTO v_uid FROM public.credentials c0 WHERE c0.token_hash = p_token_hash;
     IF NOT FOUND THEN
         RETURN QUERY SELECT NULL::TEXT, NULL::TEXT, NULL::TEXT, FALSE, 0::BIGINT, 'AUTH_REQUIRED';
         RETURN;
     END IF;
 
-    SELECT * INTO u FROM users WHERE id = v_uid FOR SHARE;
+    SELECT * INTO u FROM public.users WHERE id = v_uid FOR SHARE;
     IF NOT FOUND THEN
         RETURN QUERY SELECT NULL::TEXT, NULL::TEXT, NULL::TEXT, FALSE, 0::BIGINT, 'AUTH_REQUIRED';
         RETURN;
     END IF;
 
-    SELECT * INTO c FROM credentials WHERE token_hash = p_token_hash AND credentials.user_id = v_uid FOR SHARE;
+    SELECT * INTO c FROM public.credentials WHERE token_hash = p_token_hash AND credentials.user_id = v_uid FOR SHARE;
     IF NOT FOUND OR c.revoked_at IS NOT NULL OR c.expires_at <= clock_timestamp() THEN
         RETURN QUERY SELECT NULL::TEXT, NULL::TEXT, NULL::TEXT, FALSE, 0::BIGINT, 'AUTH_REQUIRED';
         RETURN;
@@ -121,7 +121,7 @@ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
            CASE WHEN p.decision <> 'OK' THEN p.decision
                 WHEN p.role <> 'admin' THEN 'ADMIN_REQUIRED'
                 ELSE 'OK' END AS decision
-    FROM pin_identity(p_token_hash, p_expected_actor) AS p;
+    FROM public.pin_identity(p_token_hash, p_expected_actor) AS p;
 $$;
 
 -- 2. Credits & Redeem Codes (integer 'li' unit = 1/100 fen)
