@@ -13,6 +13,7 @@ from uuid import UUID
 
 from backend.core.db import Database
 from backend.core.security import canonical_sha256, normalize_legacy_password_hash
+from backend.domains.credits.units import to_units
 from backend.domains.scenes.service import _normalize_draft_doc
 from backend.migrations.runner import apply_migrations
 
@@ -40,6 +41,21 @@ _REDEEM_STATUS_MAP: dict[str, str] = {
     "redeemed": "redeemed",
     "void": "voided",
     "voided": "voided",
+}
+
+_CREDIT_ENTRY_KIND_MAP: dict[str, str] = {
+    "cdk_redeem": "redeem",
+    "redeem": "redeem",
+    "cdk_refund": "reclaim",
+    "reclaim": "reclaim",
+    "admin_grant": "adjust",
+    "admin_adjust": "adjust",
+    "adjust": "adjust",
+    "signup_grant": "signup_grant",
+    "run_reserve": "reserve",
+    "reserve": "reserve",
+    "run_settle": "settle",
+    "settle": "settle",
 }
 
 _TARGET_EMPTY_CHECK_TABLES: tuple[str, ...] = (
@@ -200,14 +216,24 @@ def _extract_source_dataset(
             for entry in doc["entries"]:
                 if not isinstance(entry, dict):
                     continue
+                actor = entry.get("actorUserId") if entry.get("actorUserId") is not None else entry.get("actor")
+                target_id = str(entry.get("targetId") if entry.get("targetId") is not None else (entry.get("target") or ""))
+                if isinstance(entry.get("details"), dict):
+                    details = entry["details"]
+                else:
+                    details = {
+                        k: v
+                        for k, v in entry.items()
+                        if k not in {"at", "createdAt", "action", "actor", "actorUserId", "target", "targetType", "targetId"}
+                    }
                 audit_logs.append(
                     {
-                        "actor_user_id": entry.get("actorUserId"),
+                        "actor_user_id": str(actor) if actor is not None else None,
                         "action": str(entry.get("action") or "legacy.audit")[:128],
                         "target_type": str(entry.get("targetType") or ""),
-                        "target_id": str(entry.get("targetId") or ""),
-                        "details": entry.get("details") if isinstance(entry.get("details"), dict) else {},
-                        "created_at": _ts(entry.get("createdAt") or row["updated_at"]),
+                        "target_id": target_id,
+                        "details": details,
+                        "created_at": _ts(entry.get("createdAt") or entry.get("at") or row["updated_at"]),
                     }
                 )
             continue
@@ -259,13 +285,17 @@ def _extract_source_dataset(
             uid = str(r["user_id"])
             if uid not in valid_user_ids:
                 raise MigrationPreflightError(f"ORPHAN_CREDIT_USER: credit_entries references missing user {uid}")
+            raw_kind = str(r["kind"]).strip()
+            mapped_kind = _CREDIT_ENTRY_KIND_MAP.get(raw_kind)
+            if mapped_kind is None:
+                raise MigrationPreflightError(f"UNKNOWN_CREDIT_ENTRY_KIND: {r['entry_id']} -> {raw_kind}")
             credit_entries.append(
                 {
                     "entry_id": str(r["entry_id"]),
                     "user_id": uid,
                     "delta": int(r["delta"]),
                     "balance_after": int(r["balance_after"]),
-                    "kind": str(r["kind"]),
+                    "kind": mapped_kind,
                     "ref_type": str(r["ref_type"] or ""),
                     "ref_id": str(r["ref_id"] or ""),
                     "idempotency_key": str(r["idempotency_key"]),
@@ -372,17 +402,36 @@ def _extract_source_dataset(
             for sid, ver_entry in versions_map.items():
                 if sid not in seen_scene_ids:
                     continue
-                ver_items = ver_entry if isinstance(ver_entry, list) else [ver_entry]
-                for fallback_num, ver in enumerate(ver_items, start=1):
+                if isinstance(ver_entry, dict) and isinstance(ver_entry.get("versions"), list):
+                    ver_items = sorted(
+                        ver_entry["versions"],
+                        key=lambda v: str(v.get("publishedAt") or "") if isinstance(v, dict) else "",
+                    )
+                elif isinstance(ver_entry, list):
+                    ver_items = ver_entry
+                else:
+                    ver_items = [ver_entry]
+                used_ver_nums: set[int] = set()
+                for idx_v, ver in enumerate(ver_items, start=1):
                     if not isinstance(ver, dict):
                         continue
                     raw_ver = ver.get("version")
-                    ver_num = int(raw_ver) if str(raw_ver or "").isdigit() and int(raw_ver) > 0 else fallback_num
-                    pub_id = str(ver.get("versionId") or f"{sid}:v{ver_num}")
+                    ver_num = int(raw_ver) if str(raw_ver or "").isdigit() and int(raw_ver) > 0 else idx_v
+                    while ver_num in used_ver_nums:
+                        ver_num += 1
+                    used_ver_nums.add(ver_num)
+                    pub_id = str(ver.get("id") or ver.get("versionId") or f"{sid}:v{ver_num}")
+                    raw_presets = ver.get("optionPresets")
+                    if isinstance(raw_presets, list):
+                        norm_presets: list[Any] = raw_presets
+                    elif isinstance(raw_presets, dict):
+                        norm_presets = list(raw_presets.values())
+                    else:
+                        norm_presets = []
                     snap_doc = {
                         "scene": ver.get("scene") if isinstance(ver.get("scene"), dict) else {},
                         "workflow": ver.get("workflow") if isinstance(ver.get("workflow"), dict) else {},
-                        "optionPresets": ver.get("optionPresets") if isinstance(ver.get("optionPresets"), dict) else {},
+                        "optionPresets": norm_presets,
                     }
                     c_hash = str(ver.get("contentHash") or canonical_sha256(snap_doc))
                     if len(c_hash) != 64:
@@ -534,8 +583,21 @@ def _extract_source_dataset(
             scene_ver = int(raw_sv) if isinstance(raw_sv, int) and raw_sv > 0 else None
             outputs_val = snap.get("outputs")
             output_count = len(outputs_val) if isinstance(outputs_val, (list, dict)) else 0
-            reserved = max(0, int(snap.get("maxReservedCreditsUnits") or snap.get("reservedCreditsUnits") or 0))
-            settled = max(0, int(snap.get("settledCreditsUnits") or 0))
+            credit_obj = snap.get("credit") if isinstance(snap.get("credit"), dict) else {}
+            plan_obj = credit_obj.get("plan") if isinstance(credit_obj.get("plan"), dict) else {}
+            settle_obj = credit_obj.get("settlement") if isinstance(credit_obj.get("settlement"), dict) else {}
+            if snap.get("maxReservedCreditsUnits") is not None or snap.get("reservedCreditsUnits") is not None:
+                reserved = max(0, int(snap.get("maxReservedCreditsUnits") or snap.get("reservedCreditsUnits") or 0))
+            elif isinstance(plan_obj.get("total"), (int, float)):
+                reserved = max(0, to_units(float(plan_obj["total"])))
+            else:
+                reserved = 0
+            if snap.get("settledCreditsUnits") is not None:
+                settled = max(0, int(snap.get("settledCreditsUnits") or 0))
+            elif isinstance(settle_obj.get("charged"), (int, float)):
+                settled = max(0, to_units(float(settle_obj["charged"])))
+            else:
+                settled = 0
             rev = max(1, int(snap.get("revision") or 1))
             runs.append(
                 {
@@ -1329,24 +1391,36 @@ async def verify_migration(
                     }
                 )
 
-            # Redeem codes & reclaimed face value sums
+            # Redeem codes, face value sums, & reclaimed face value sums
             await cur.execute(
                 """
-                SELECT status, COUNT(*), COALESCE(SUM(reclaimed_face_value), 0)
-                FROM redeem_codes GROUP BY status
+                SELECT c.status, COUNT(*), COALESCE(SUM(c.reclaimed_face_value), 0), COALESCE(SUM(b.face_value), 0)
+                FROM redeem_codes c
+                JOIN redeem_batches b ON b.batch_id = c.batch_id
+                GROUP BY c.status
                 """
             )
             pg_codes_by_status: dict[str, int] = {}
+            pg_face_by_status: dict[str, int] = {}
             pg_reclaimed_total = 0
-            for st_name, cnt, rec in await cur.fetchall():
+            for st_name, cnt, rec, fv in await cur.fetchall():
                 pg_codes_by_status[str(st_name)] = int(cnt)
                 pg_reclaimed_total += int(rec)
+                pg_face_by_status[str(st_name)] = int(fv)
             if pg_codes_by_status != expected["credits"]["redeemCodesByStatus"]:
                 mismatches.append(
                     {
                         "domain": "redeem_codes_status",
                         "expected": expected["credits"]["redeemCodesByStatus"],
                         "actual": pg_codes_by_status,
+                    }
+                )
+            if pg_face_by_status != expected["credits"]["redeemFaceValueByStatus"]:
+                mismatches.append(
+                    {
+                        "domain": "redeem_face_value_by_status",
+                        "expected": expected["credits"]["redeemFaceValueByStatus"],
+                        "actual": pg_face_by_status,
                     }
                 )
             if pg_reclaimed_total != expected["credits"]["reclaimedFaceValueTotal"]:

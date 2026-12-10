@@ -185,20 +185,20 @@ def _build_synthetic_legacy_sqlite(db_path: Path, legacy_hash: str) -> dict[str,
         put_doc(sys_proj, "credentials", "audit-log", 1, {
             "id": "audit-log", "revision": 1,
             "entries": [
-                {"actorUserId": "u-admin", "action": "user.create", "targetType": "user", "targetId": "u-creator", "createdAt": now}
+                {"at": now, "action": "user.create", "actor": "u-admin", "target": "u-creator", "username": "creator1"}
             ],
         })
 
-        # Credits & redeem batches/codes (integer 'li' units)
+        # Credits & redeem batches/codes (real Node CreditEntryKind enum values & integer 'li' units)
         conn.execute("INSERT INTO credit_accounts VALUES (?, ?, ?, ?)", ("u-admin", 15000, 2, now))
-        conn.execute("INSERT INTO credit_accounts VALUES (?, ?, ?, ?)", ("u-creator", 4000, 3, now))
+        conn.execute("INSERT INTO credit_accounts VALUES (?, ?, ?, ?)", ("u-creator", 1000, 3, now))
         entries = [
-            ("e1", "u-admin", 20000, 20000, "adjust", "admin", "u-admin", "mig:e1", "u-admin", "init", now),
-            ("e2", "u-admin", -5000, 15000, "settle", "run", "r1", "mig:e2", "u-admin", "run cost", now),
-            ("e3", "u-creator", 5000, 5000, "redeem", "code", "b1-0001", "mig:e3", "u-creator", "redeem", now),
-            ("e4", "u-creator", 2000, 7000, "redeem", "code", "b1-0002", "mig:e4", "u-creator", "redeem2", now),
-            ("e5", "u-creator", -2000, 5000, "reclaim", "code", "b1-0002", "mig:e5", "u-admin", "void reclaim", now),
-            ("e6", "u-creator", -1000, 4000, "settle", "run", "r2", "mig:e6", "u-creator", "run spend", now),
+            ("e1", "u-admin", 20000, 20000, "admin_grant", "admin", "u-admin", "mig:e1", "u-admin", "init", now),
+            ("e2", "u-admin", -5000, 15000, "run_settle", "run", "r1", "mig:e2", "u-admin", "run cost", now),
+            ("e3", "u-creator", 2000, 2000, "cdk_redeem", "code", "b1-0001", "mig:e3", "u-creator", "redeem", now),
+            ("e4", "u-creator", 2000, 4000, "cdk_redeem", "code", "b1-0002", "mig:e4", "u-creator", "redeem2", now),
+            ("e5", "u-creator", -2000, 2000, "cdk_refund", "code", "b1-0002", "mig:e5", "u-admin", "void reclaim", now),
+            ("e6", "u-creator", -1000, 1000, "run_reserve", "run", "r2", "mig:e6", "u-creator", "run spend", now),
         ]
         conn.executemany("INSERT INTO credit_entries VALUES (?,?,?,?,?,?,?,?,?,?,?)", entries)
         conn.execute(
@@ -208,13 +208,13 @@ def _build_synthetic_legacy_sqlite(db_path: Path, legacy_hash: str) -> dict[str,
         conn.executemany(
             "INSERT INTO redeem_codes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
-                ("b1-0001", "b1", hashlib.sha256(b"CODE1").hexdigest(), "ODE1", 5000, "redeemed", "u-creator", now, "e3", None, now, None, None, None, None, 0),
+                ("b1-0001", "b1", hashlib.sha256(b"CODE1").hexdigest(), "ODE1", 2000, "redeemed", "u-creator", now, "e3", None, now, None, None, None, None, 0),
                 ("b1-0002", "b1", hashlib.sha256(b"CODE2").hexdigest(), "ODE2", 2000, "void", "u-creator", now, "e4", None, now, "CODE2", now, "u-admin", "e5", 2000),
                 ("b1-0003", "b1", hashlib.sha256(b"CODE3").hexdigest(), "ODE3", 2000, "unused", None, None, None, None, now, "CODE3", None, None, None, 0),
             ],
         )
 
-        # Workspace
+        # Workspace (real Node sceneVersions wrapper shape: { publishedVersionId, versions: [...] })
         wf_a = {
             "id": "scene-a", "sceneId": "scene-a", "name": "Scene Alpha",
             "inputs": [{"key": "prompt", "label": "Prompt", "type": "text"}],
@@ -229,7 +229,27 @@ def _build_synthetic_legacy_sqlite(db_path: Path, legacy_hash: str) -> dict[str,
             ],
             "workflows": {"scene-a": wf_a},
             "sceneVersions": {
-                "scene-a": [{"versionId": "pub-a-1", "version": "1", "publishedAt": now, "scene": {"id": "scene-a", "title": "Scene Alpha"}, "workflow": wf_a}]
+                "scene-a": {
+                    "publishedVersionId": "pub-a-2",
+                    "versions": [
+                        {
+                            "id": "pub-a-2",
+                            "version": "deadbeef",
+                            "publishedAt": "2026-12-10T10:05:00.000Z",
+                            "scene": {"id": "scene-a", "title": "Scene Alpha v2"},
+                            "workflow": wf_a,
+                            "optionPresets": [{"id": "preset-1", "name": "Preset 1", "values": ["fast"]}],
+                        },
+                        {
+                            "id": "pub-a-1",
+                            "version": "cafebabe",
+                            "publishedAt": "2026-12-10T10:00:00.000Z",
+                            "scene": {"id": "scene-a", "title": "Scene Alpha v1"},
+                            "workflow": wf_a,
+                            "optionPresets": [],
+                        },
+                    ],
+                }
             },
             "optionPresets": [{"id": "preset-1", "name": "Preset 1", "values": ["fast"]}],
             "drafts": [{"id": "td-1", "revision": 2, "sceneId": "scene-a", "title": "Admin Draft", "status": "draft", "isFavorite": True}],
@@ -251,7 +271,13 @@ def _build_synthetic_legacy_sqlite(db_path: Path, legacy_hash: str) -> dict[str,
 
         conn.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?)", (
             work_proj, r_done, "completed", "scene-a", now,
-            json.dumps({"ownerUserId": "u-creator", "workflow": wf_a, "outputs": [{"a": 1}], "revision": 2}),
+            json.dumps({
+                "ownerUserId": "u-creator",
+                "workflow": wf_a,
+                "outputs": [{"a": 1}],
+                "revision": 2,
+                "credit": {"plan": {"total": 12.5}, "settlement": {"charged": 7.25}},
+            }),
             json.dumps({"workflow": wf_a, "inputValues": {}}), now,
         ))
         conn.execute("INSERT INTO run_steps VALUES (?,?,?,?,?,?)", (
@@ -417,7 +443,8 @@ class M6OfflineUnitTests(unittest.TestCase):
                     conn.execute("DELETE FROM redeem_batches")
                 summary = inspect_sqlite_source(conn)
                 self.assertEqual(summary["counts"]["users"], 2)
-                self.assertEqual(summary["credits"]["totalBalance"], 19000)
+                self.assertEqual(summary["counts"]["scene_versions"], 2)
+                self.assertEqual(summary["credits"]["totalBalance"], 16000)
                 self.assertEqual(len(summary["activeInflightRuns"]), 1)
                 self.assertEqual(summary["pendingCreditFinalizations"], 1)
                 self.assertEqual(summary["counts"]["legacy_package_archive"]["legacy_run"], 1)
@@ -520,8 +547,8 @@ class M6LivePostgresMigrationTests(unittest.TestCase):
             ver_json = json.loads(ver.stdout)
             self.assertTrue(ver_json["ok"], ver_json)
             self.assertEqual(ver_json["mismatches"], [])
-            self.assertEqual(ver_json["credits"]["totalBalance"], 19000)
-            self.assertEqual(ver_json["credits"]["totalLedgerDelta"], 19000)
+            self.assertEqual(ver_json["credits"]["totalBalance"], 16000)
+            self.assertEqual(ver_json["credits"]["totalLedgerDelta"], 16000)
             self.assertEqual(ver_json["unsettledRunsChecked"], 3)
 
             # 5. Re-running migration fails closed against non-empty PG target (no dual-write/overwrite)
@@ -558,6 +585,19 @@ class M6LivePostgresMigrationTests(unittest.TestCase):
                     assert env.workspace is not None
                     self.assertEqual(len(env.workspace["scenes"]), 1)
                     self.assertIn("scene-a", env.workspace["sceneVersions"])
+                    latest_ver = await sc_svc.get_version("scene-a", 2)
+                    self.assertEqual(latest_ver.publicationId, "pub-a-2")
+                    self.assertIsInstance(latest_ver.snapshot["optionPresets"], list)
+                    self.assertEqual(len(latest_ver.snapshot["optionPresets"]), 1)
+                    async with db.read_only_tx() as cur:
+                        await cur.execute(
+                            "SELECT max_reserved_credits, settled_credits FROM runs WHERE run_id = '11111111-1111-4111-8111-111111111111'"
+                        )
+                        credit_row = await cur.fetchone()
+                        self.assertEqual((int(credit_row[0]), int(credit_row[1])), (1250, 725))
+                        await cur.execute("SELECT actor_user_id, target_id FROM audit_logs WHERE action = 'user.create'")
+                        aud = await cur.fetchone()
+                        self.assertEqual((aud[0], aud[1]), ("u-admin", "u-creator"))
                 finally:
                     await db.close()
 
