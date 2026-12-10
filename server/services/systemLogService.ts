@@ -140,21 +140,25 @@ export class SystemLogService {
   }
 
   private async readTailBytes(file: string, byteLimit: number) {
-    const full = path.join(this.dataDirectory, file);
-    const info = await stat(full);
-    const start = Math.max(0, info.size - byteLimit);
-    const length = info.size - start;
-    const handle = await open(full, "r");
+    const handle = await open(path.join(this.dataDirectory, file), "r");
     try {
-      const buffer = Buffer.alloc(length);
-      // A single positional read may return short; loop until the window is filled or EOF.
+      const { size } = await handle.stat();
+      const start = Math.max(0, size - byteLimit), guard = start > 0 ? 1 : 0;
+      const buffer = Buffer.alloc(size - start + guard);
+      // Inspect one preceding byte for alignment; it is not part of the reported content window.
       let read = 0;
-      while (read < length) {
-        const chunk = await handle.read(buffer, read, length - read, start + read);
+      while (read < buffer.length) {
+        const chunk = await handle.read(buffer, read, buffer.length - read, start - guard + read);
         if (!chunk.bytesRead) break;
         read += chunk.bytesRead;
       }
-      return { text: buffer.subarray(0, read).toString("utf8"), scannedWholeFile: start === 0, bytes: read };
+      const window = buffer.subarray(guard, read);
+      let first = 0;
+      if (guard && buffer[0] !== 0x0a) {
+        const newline = window.indexOf(0x0a);
+        first = newline < 0 ? window.length : newline + 1;
+      }
+      return { text: window.toString("utf8", first), scannedWholeFile: start === 0, bytes: window.length };
     } finally { await handle.close(); }
   }
 
@@ -178,24 +182,19 @@ export class SystemLogService {
       throw new HttpError(500, `运维日志读取失败（${file}）`, "OPS_LOG_READ_FAILED");
     }
 
-    // A byte-window read can start mid-character and mid-line; drop the partial first line so we
-    // never present a corrupted line as a complete one.
-    const all = raw.text.split(/\r?\n/);
-    const lines = raw.scannedWholeFile ? all : all.slice(1);
+    const lines = raw.text.split(/\r?\n/);
     // A trailing newline produces one empty final element; drop it rather than show a blank line.
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
     // Windows tooling (and PowerShell's UTF-8 writers) may prefix the file with a BOM. Left in
     // place it makes the first line unparseable as JSON and shows up as a stray glyph in the UI,
     // so strip it from the head of the first line only.
     if (lines.length) lines[0] = lines[0]!.replace(/^\uFEFF/, "");
-    const firstLineNumber = raw.scannedWholeFile ? 1 : 0;
-
     let truncated = false;
     const projected = lines.map((text, index) => {
       const redacted = redactLogText(text);
       const clipped = redacted.length > opsLineLimit;
       if (clipped) truncated = true;
-      return { lineNumber: firstLineNumber + index, text: clipped ? redacted.slice(0, opsLineLimit) + "…[truncated]" : redacted, ...(clipped ? { truncated: true } : {}) };
+      return { lineNumber: index + 1, text: clipped ? redacted.slice(0, opsLineLimit) + "…[truncated]" : redacted, ...(clipped ? { truncated: true } : {}) };
     });
 
     const filtered = projected.filter((line) => {
