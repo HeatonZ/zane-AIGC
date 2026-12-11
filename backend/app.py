@@ -158,6 +158,7 @@ def create_app(
     *,
     db: Database | None = None,
     manage_db_lifecycle: bool = True,
+    manage_worker_lifecycle: bool = True,
     auto_migrate: bool = False,
     auth_resolver: AuthResolver | None = None,
     auth_service: AuthService | None = None,
@@ -250,7 +251,7 @@ def create_app(
                 async with db.write_tx() as cur:
                     await apply_migrations(cur)
         worker_task: asyncio.Task[None] | None = None
-        if run_executor is not None and run_service is not None:
+        if manage_worker_lifecycle and run_executor is not None and run_service is not None:
             worker_task = asyncio.create_task(_worker_loop())
         try:
             yield
