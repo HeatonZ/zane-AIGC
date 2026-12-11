@@ -148,7 +148,7 @@
 
 ## 生成物（不要手编）
 
-以下 5 个文件固定在 `docs/` 根，由 `npm run docs:ai` 生成，**不要手动编辑或移动**。它们被 MCP 指南、`server/ai/guide.ts`、契约测试与 `npm run docs:ai:check` 固定引用；改契约应改生成源后重新生成，并用 `npm run docs:ai:check` 校验漂移。
+以下 5 个文件固定在 `docs/` 根，由 `npm run docs:ai` 生成，**不要手动编辑或移动**。路径固定是因为它们由 `npm run docs:ai` 生成，并由 `npm run docs:ai:check` 校验（部分文件还被 MCP 指南或契约测试引用）；改契约应改生成源后重新生成，并用 `npm run docs:ai:check` 校验漂移。
 
 - [ai-foundation.md](ai-foundation.md) — AI 基础能力与业务操作覆盖。
 - [ai-operator.md](ai-operator.md) — AI 工作台操作手册（伞式目录）。
@@ -159,4 +159,4 @@
 ## 归属规则与脚本
 
 - 文档与文件的归属、命名和根目录白名单：[AGENTS.md](../AGENTS.md)。
-- 脚本职责分组与命名约定见 `../scripts/README.md`（Task 4 创建）。
+- 脚本职责分组与命名约定见 [scripts/README.md](../scripts/README.md)。
