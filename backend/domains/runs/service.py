@@ -678,6 +678,17 @@ class RunService:
         target_val: Any = None
         snap = row.snapshot if isinstance(row.snapshot, dict) else {}
         if step_id:
+            step_states = snap.get("stepStates") if isinstance(snap.get("stepStates"), dict) else {}
+            step_state = step_states.get(step_id) if isinstance(step_states.get(step_id), dict) else None
+            if step_state is not None:
+                if item_index is not None:
+                    items = step_state.get("items") if isinstance(step_state.get("items"), list) else []
+                    item = items[item_index] if 0 <= item_index < len(items) and isinstance(items[item_index], dict) else None
+                    if item is not None and isinstance(item.get("outputs"), dict):
+                        target_val = item["outputs"].get(output_key)
+                else:
+                    outputs = step_state.get("outputs") if isinstance(step_state.get("outputs"), dict) else {}
+                    target_val = outputs.get(output_key)
             for st in snap.get("steps") or []:
                 if isinstance(st, dict) and st.get("stepId") == step_id:
                     if item_index is not None and isinstance(st.get("items"), list) and 0 <= item_index < len(st["items"]):
@@ -689,7 +700,11 @@ class RunService:
                     break
         if target_val is None:
             for key, value in _iter_snapshot_output_entries(snap):
-                if key == output_key or key.endswith("/" + output_key):
+                if key == step_id and isinstance(value, dict):
+                    target_val = value.get(output_key)
+                    if target_val is not None:
+                        break
+                elif key == output_key or key.endswith("/" + output_key):
                     target_val = value
                     break
         leaves: list[str] = []

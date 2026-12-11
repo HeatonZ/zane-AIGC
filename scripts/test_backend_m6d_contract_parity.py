@@ -127,8 +127,21 @@ class TestM6dContractParity(unittest.TestCase):
                     actor_id=admin.id,
                 )
                 u1_tok = (await auth_svc.create_api_token(u1.id, "u1")).token
+                u2 = await auth_svc.create_user(
+                    CreateUserRequest(
+                        username="usr_foreign",
+                        displayName="Foreign User",
+                        password="password-1234",
+                        role="user",
+                        sceneIds=["sc-1"],
+                        packageIds=["alpha_pkg"],
+                    ),
+                    actor_id=admin.id,
+                )
+                u2_tok = (await auth_svc.create_api_token(u2.id, "u2")).token
                 adm_h = {"Authorization": f"Bearer {adm_tok}"}
                 u1_h = {"Authorization": f"Bearer {u1_tok}"}
+                u2_h = {"Authorization": f"Bearer {u2_tok}"}
 
                 app = create_app(
                     BackendSettings(data_dir=data_dir, source_root=ROOT),
@@ -340,7 +353,7 @@ class TestM6dContractParity(unittest.TestCase):
 
                     r_other = await ac.get("/api/v1/assets?limit=10", headers=adm_h)
                     self.assertEqual(r_other.status_code, 200)
-                    self.assertTrue(all(a["kind"] in ("image", "video", "audio") for a in r_other.json()["assets"]))
+                    self.assertTrue(all(a["kind"] in ("image", "video", "audio", "other") for a in r_other.json()["assets"]))
                     await ac.post(
                         "/api/v1/scenes",
                         headers=adm_h,
@@ -437,9 +450,22 @@ class TestM6dContractParity(unittest.TestCase):
                     self.assertEqual(r_dict_detail.status_code, 200)
                     self.assertEqual(r_dict_detail.json()["outputs"][0]["key"], "st1")
                     r_dict_rom = await ac.get(
-                        f"/api/v1/runs/{dict_snapshot_run}/output-media?outputKey=st1&mediaIndex=0", headers=adm_h
+                        f"/api/v1/runs/{dict_snapshot_run}/output-media?stepId=st1&outputKey=image&mediaIndex=0", headers=adm_h
                     )
                     self.assertEqual(r_dict_rom.status_code, 200)
+
+                    r_foreign_clip = await ac.post(
+                        "/api/v1/self/clip-selections",
+                        headers=u2_h,
+                        json={
+                            "selectionId": "sel-foreign",
+                            "sourceRunId": clip_run_id,
+                            "stepId": "clip-step",
+                            "outputKey": "video",
+                            "name": "Foreign Selection",
+                        },
+                    )
+                    self.assertEqual(r_foreign_clip.status_code, 404)
 
                     # Verify rerun preview & SSE delta-v1 on /events after terminal transition
                     claim_run_id = str(uuid.uuid4())
@@ -457,7 +483,7 @@ class TestM6dContractParity(unittest.TestCase):
                         max_reserved_credits=0,
                         submission={"inputValues": {"prompt": "hi"}},
                         snapshot={
-                            "workflow": {"sceneId": "sc-1", "steps": [{"id": "st1", "name": "Step 1"}]},
+                            "workflow": {"sceneId": "sc-1", "steps": [{"id": "clip-step", "name": "Step 1"}]},
                             "stepStates": {},
                         },
                     )

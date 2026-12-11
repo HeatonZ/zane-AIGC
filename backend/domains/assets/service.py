@@ -71,7 +71,7 @@ def _to_asset_summary(row: StoredAsset) -> AssetSummary:
     ver_count = max(1, len(versions_raw), cur_ver)
     raw_tags = row.metadata.get("tags")
     tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
-    kind: AssetKind = row.kind if row.kind in {"image", "video", "audio"} else "image"  # type: ignore[assignment]
+    kind: AssetKind = row.kind if row.kind in _VALID_KINDS else "other"  # type: ignore[assignment]
     name = str(row.metadata.get("name") or row.asset_id)
     archived_at = row.metadata.get("archivedAt")
     if archived_at is not None:
@@ -614,7 +614,9 @@ class AssetService:
             raise ApiError(404, "OBJECT_NOT_FOUND", "选片清单不存在")
         return _to_clip_selection(row)
 
-    async def _derive_shots_from_source_run(self, run_id: str, step_id: str, output_key: str) -> list[dict[str, Any]]:
+    async def _derive_shots_from_source_run(
+        self, run_id: str, step_id: str, output_key: str, *, owner_user_id: str | None, allow_cross_owner: bool
+    ) -> list[dict[str, Any]]:
         if not run_id or not step_id or not output_key:
             return []
         try:
@@ -624,6 +626,8 @@ class AssetService:
         source_run = await self._run_store.get_run(parsed)
         if source_run is None:
             return []
+        if not allow_cross_owner and owner_user_id is not None and source_run.owner_user_id not in (None, owner_user_id):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "来源运行记录不存在")
         wf = source_run.snapshot.get("workflow") if isinstance(source_run.snapshot, dict) else {}
         step = next(
             (s for s in (wf.get("steps") or []) if isinstance(s, dict) and str(s.get("id")) == step_id),
@@ -665,7 +669,13 @@ class AssetService:
                 entry.setdefault("shotId", sid)
                 shots.append(entry)
         else:
-            derived = await self._derive_shots_from_source_run(source_run_id, str(req.stepId or ""), str(req.outputKey or ""))
+            derived = await self._derive_shots_from_source_run(
+                source_run_id,
+                str(req.stepId or ""),
+                str(req.outputKey or ""),
+                owner_user_id=owner_user_id,
+                allow_cross_owner=not require_owner_match,
+            )
             shots = derived
         payload = {
             **deepcopy(req.metadata),
