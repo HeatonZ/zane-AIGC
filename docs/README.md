@@ -1,0 +1,162 @@
+# 文档索引（单一入口）
+
+本文件是 `docs/` 的单一入口。先按下面的分层判断文档归属，再按需进入对应目录；不要凭旧路径猜位置。
+
+## 分层结构与归属规则
+
+| 层 | 放什么 | 判定标准 |
+| --- | --- | --- |
+| `docs/` 根 | 只有本索引和 5 个 AI 契约生成物 | 手写文档一律不放根目录；生成物路径固定，不要手编或移动。 |
+| `guides/` | 运维 runbook、功能使用、安装与配置说明 | 回答“怎么做”，以可执行步骤为主。 |
+| `design/` | 架构、总体设计、领域契约与验收规范 | 回答“为什么这样设计、边界是什么”，长期有效。 |
+| `archive/` | 历史报告、事故、研究、日期化测量 | 只记录当时事实，不随当前版本更新；不当作现行操作手册。 |
+| `superpowers/plans/`、`superpowers/specs/` | 计划与规格等过程产物 | `specs/` 是实施前设计，`plans/` 是实施步骤；新文件用 `YYYY-MM-DD-` 前缀。 |
+
+规则要点：
+
+- 新文档按用途落到上述目录，不新增并行文档目录；归属细节见 [AGENTS.md](../AGENTS.md)。
+- `plans/`、`specs/`、`archive/` 的新文件名以 `YYYY-MM-DD-` 开头；旧的无日期文件保留原名。
+- 历史归档不追改现状；被归档替代的现行说明应在 `guides/` 或 `design/` 另有入口。
+- 仓库根只保留项目配置与入口文件；数据、模板与样例放 `examples/`，文档放 `docs/`。
+- 仓库根的任务模板 CSV 已迁至 [`examples/templates/任务模板-电商套图自研版.csv`](../examples/templates/任务模板-电商套图自研版.csv)。
+
+## 使用与运维（`guides/`）
+
+运行、部署与日常操作：
+
+- [production-updates.md](guides/production-updates.md) — 工作台自动安全升级：验收、等空闲、备份与短暂服务切换。
+- [production-workbench.md](guides/production-workbench.md) — 素材、人工确认与镜头选版的使用说明。
+- [run-details.md](guides/run-details.md) — 在“我的任务”中查看运行状态、事件与归档。
+- [stability.md](guides/stability.md) — 执行、输入快照与媒体归档的稳定性加固边界。
+- [infrastructure.md](guides/infrastructure.md) — 本地持久化运行链路的基建改造与渐进式模块化单体。
+- [mcp-runtime.md](guides/mcp-runtime.md) — 正式启动与 MCP 自动同步的运行手册。
+- [ai-handover.md](guides/ai-handover.md) — 本机工作台接入验收：健康检查、身份与契约核对。
+
+部署与上线：
+
+- [public-user-deployment.md](guides/public-user-deployment.md) — 用户入口部署与登录限流、错误脱敏等安全边界。
+- [commercial-launch-checklist.md](guides/commercial-launch-checklist.md) — 商业化上线前的迁移、配置与备份检查清单。
+
+场景、功能与配置：
+
+- [commerce-pack.md](guides/commerce-pack.md) — 旧版兼容的电商套图 `commerce_pack` 场景说明。
+- [commerce-ai.md](guides/commerce-ai.md) — 电商套图由 AI 设计并直接生成完整图片的场景说明。
+- [qwen-image-editing.md](guides/qwen-image-editing.md) — Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词。
+- [qwen3-tts.md](guides/qwen3-tts.md) — Qwen3-TTS 本机独立 Python runner 的使用步骤。
+- [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
+- [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
+- [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
+- [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 SeedVR2 超分。
+- [asset-library.md](guides/asset-library.md) — 管理员素材库的存储、去重与使用说明。
+- [reference-reconstruction.md](guides/reference-reconstruction.md) — 参考图反推提示词后纯文生图重新生成。
+- [source-start.md](guides/source-start.md) — 从同一份源码启动私有工作台切片的回环入口。
+
+## 架构与设计（`design/`）
+
+架构与通用设计：
+
+- [backend-redesign.md](design/backend-redesign.md) — Python + PostgreSQL 新后端总架构与分期重构设计。
+- [source-architecture.md](design/source-architecture.md) — 源码架构、迁移边界与可复核验收设计。
+- [capabilities-and-reruns.md](design/capabilities-and-reruns.md) — 能力包与局部重做：复用通用能力，少造场景专用执行器。
+- [ai-development.md](design/ai-development.md) — AI 业务验收：用同源 HTTP/MCP 闭环证明 AI 能完成业务。
+
+领域与客户端设计：
+
+- [admin-user-design.md](design/admin-user-design.md) — 管理端与用户端的权限、页面与交互设计。
+- [commerce-v2-design.md](design/commerce-v2-design.md) — 电商套图 V2 场景设计。
+- [commercial-client-design.md](design/commercial-client-design.md) — 商业化客户端设计（积分制、CDK 兑换、场景包）。
+- [scene-review-workbench.md](design/scene-review-workbench.md) — 场景包审查工作台的宿主契约。
+
+## 历史归档（`archive/`）
+
+历史验收与事故记录：
+
+- [production-e2e-2026-10-01.md](archive/production-e2e-2026-10-01.md) — 正式环境端到端测试报告（2026-10-01）。
+- [production-real-e2e-2026-10-01.md](archive/production-real-e2e-2026-10-01.md) — 正式环境真实生成 E2E 测试报告（2026-10-01）。
+- [production-video-retest-2026-10-01.md](archive/production-video-retest-2026-10-01.md) — 文生视频 / 参考生视频修复与正式补测（2026-10-01）。
+- [prompt-regeneration-e2e-2026-10-01.md](archive/prompt-regeneration-e2e-2026-10-01.md) — 反推提示词后纯文生图的真实端到端验收（2026-10-01）。
+- [backend-basic-first-2026-10-02.md](archive/backend-basic-first-2026-10-02.md) — 基础优先能力：端到端验收与正式后台切换（2026-10-02）。
+- [backend-foundation-2026-10-02.md](archive/backend-foundation-2026-10-02.md) — 基础能力 1.1.0 升级记录（2026-10-02）。
+- [backend-upgrade-2026-10-02.md](archive/backend-upgrade-2026-10-02.md) — 正式后台升级完成记录（2026-10-02）。
+- [scene-consistency-2026-10-04.md](archive/scene-consistency-2026-10-04.md) — UI / HTTP / MCP 场景一致性验收（2026-10-04）。
+- [security-public-deployment-2026-10-06.md](archive/security-public-deployment-2026-10-06.md) — 公网部署安全初审（2026-10-06）。
+- [video-postproc-incident-2026-12-06.md](archive/video-postproc-incident-2026-12-06.md) — 视频后处理模型验证蓝屏事件（2026-12-06）。
+
+历史测量与研究：
+
+- [ai-usability.md](archive/ai-usability.md) — AI 接口响应体积测量（2026-10-02）。
+- [tela-image-research.md](archive/tela-image-research.md) — Tela v0.4.4 图像生成的一手资料调研。
+- [tela-provider-evidence.md](archive/tela-provider-evidence.md) — Tela 与 MiniMax H3 提供方证据对比。
+
+## 计划（`superpowers/plans/`）
+
+按日期（新文件带日期前缀）：
+
+- 2026-12-04：[tela-cli-provider-plan.md](superpowers/plans/2026-12-04-tela-cli-provider-plan.md) — Tela CLI Provider Implementation Plan
+- 2026-12-05：[image-generation-local-prompt-skill-plan.md](superpowers/plans/2026-12-05-image-generation-local-prompt-skill-plan.md) — Local Image Prompt Skill
+- 2026-12-05：[image-generation-unified-plan.md](superpowers/plans/2026-12-05-image-generation-unified-plan.md) — 生图场景三合一
+- 2026-12-05：[qwen3-tts-mode-selection-plan.md](superpowers/plans/2026-12-05-qwen3-tts-mode-selection-plan.md) — Qwen3-TTS Scene Mode Selection
+- 2026-12-05：[qwen3-tts-step-plan.md](superpowers/plans/2026-12-05-qwen3-tts-step-plan.md) — Qwen3-TTS Step
+- 2026-12-05：[streamable-http-mcp-plan.md](superpowers/plans/2026-12-05-streamable-http-mcp-plan.md) — Streamable HTTP MCP
+- 2026-12-05：[tela-reference-media-plan.md](superpowers/plans/2026-12-05-tela-reference-media-plan.md) — Tela 参考音视频
+- 2026-12-06：[core-llm-retry-plan.md](superpowers/plans/2026-12-06-core-llm-retry-plan.md) — Core LLM Retry
+- 2026-12-06：[video-postproc-plan.md](superpowers/plans/2026-12-06-video-postproc-plan.md) — Independent Video Post-processing
+- 2026-12-07：[image-generation-gpt-size.md](superpowers/plans/2026-12-07-image-generation-gpt-size.md) — Image Generation GPT Size
+- 2026-12-07：[image-generation-input-experience.md](superpowers/plans/2026-12-07-image-generation-input-experience.md) — 生图场景输入舱体验
+- 2026-12-07：[image-generation-page-redesign.md](superpowers/plans/2026-12-07-image-generation-page-redesign.md) — 生图场景包页面重设计
+- 2026-12-07：[step-level-concurrency.md](superpowers/plans/2026-12-07-step-level-concurrency.md) — Step-Level Concurrency
+- 2026-12-07：[tela-serve-workbench-plan.md](superpowers/plans/2026-12-07-tela-serve-workbench-plan.md) — Tela Serve 常驻与显存让渡
+- 2026-12-07：[video-scene-merge.md](superpowers/plans/2026-12-07-video-scene-merge.md) — AI Video Scene Merge
+- 2026-12-11：[tela-0519-upgrade.md](superpowers/plans/2026-12-11-tela-0519-upgrade.md) — Tela 0.5.19 兼容升级
+- 2026-12-11：[docs-files-governance.md](superpowers/plans/2026-12-11-docs-files-governance.md) — 文档与文件治理
+
+旧计划（无日期，保留原名）：
+
+- [aac-export-notification-race.md](superpowers/plans/aac-export-notification-race.md) — AAC media delivery and notification cancellation
+- [indexed-reads-size-pilot.md](superpowers/plans/indexed-reads-size-pilot.md) — Indexed reads and compatibility pilot
+- [package-submit-reconcile-plan.md](superpowers/plans/package-submit-reconcile-plan.md) — 套餐提交回执恢复计划
+- [private-source-qwen-admin.md](superpowers/plans/private-source-qwen-admin.md) — Private source-mode Qwen administration
+- [python-auth-private-pg.md](superpowers/plans/python-auth-private-pg.md) — Python 私有 PostgreSQL 身份权威
+- [python-qwen-settings-private-patch.md](superpowers/plans/python-qwen-settings-private-patch.md) — Python 私有 Qwen 设置 PATCH
+- [python-qwen-settings-read.md](superpowers/plans/python-qwen-settings-read.md) — Python 只读纵切：Qwen TTS 设置
+- [python-qwen-settings-write-repository.md](superpowers/plans/python-qwen-settings-write-repository.md) — Python Qwen 设置：PostgreSQL 写仓储试点
+- [python-run-queue-claim.md](superpowers/plans/python-run-queue-claim.md) — 免费合成运行：PostgreSQL 领用与重启恢复
+- [staged-runtime-persistence.md](superpowers/plans/staged-runtime-persistence.md) — 分阶段重构：Python 后端、Bun 前端、PostgreSQL 单写
+- [windows-node26-only-plan.md](superpowers/plans/windows-node26-only-plan.md) — Run AIGC CI only on Windows Node 26
+- [workbench-reliability-plan.md](superpowers/plans/workbench-reliability-plan.md) — 工作台运行可靠性与性能修复计划
+- [workbench-reliability-handoff.md](superpowers/plans/workbench-reliability-handoff.md) — PR #15 工作台修复交接
+
+## 规格（`superpowers/specs/`）
+
+按日期：
+
+- 2026-12-04：[tela-cli-provider-design.md](superpowers/specs/2026-12-04-tela-cli-provider-design.md) — Tela CLI Provider Design
+- 2026-12-05：[image-generation-local-prompt-skill-design.md](superpowers/specs/2026-12-05-image-generation-local-prompt-skill-design.md) — Local Image Prompt Skill Design
+- 2026-12-05：[image-generation-unified-design.md](superpowers/specs/2026-12-05-image-generation-unified-design.md) — 生图场景三合一设计
+- 2026-12-05：[qwen3-tts-mode-selection-design.md](superpowers/specs/2026-12-05-qwen3-tts-mode-selection-design.md) — Qwen3-TTS Scene Mode Selection
+- 2026-12-05：[qwen3-tts-step-design.md](superpowers/specs/2026-12-05-qwen3-tts-step-design.md) — Qwen3-TTS 通用步骤设计
+- 2026-12-05：[streamable-http-mcp-design.md](superpowers/specs/2026-12-05-streamable-http-mcp-design.md) — Streamable HTTP MCP 接入设计
+- 2026-12-05：[tela-reference-media-design.md](superpowers/specs/2026-12-05-tela-reference-media-design.md) — Tela 参考音视频设计
+- 2026-12-06：[core-llm-retry-design.md](superpowers/specs/2026-12-06-core-llm-retry-design.md) — Core LLM Retry Design
+- 2026-12-06：[video-postprocess-design.md](superpowers/specs/2026-12-06-video-postprocess-design.md) — 独立视频补帧与超分设计
+- 2026-12-07：[image-generation-gpt-size-design.md](superpowers/specs/2026-12-07-image-generation-gpt-size-design.md) — 生图场景 GPT 画幅映射设计
+- 2026-12-07：[image-generation-page-redesign-design.md](superpowers/specs/2026-12-07-image-generation-page-redesign-design.md) — 生图场景包页面重设计
+- 2026-12-07：[step-level-concurrency-design.md](superpowers/specs/2026-12-07-step-level-concurrency-design.md) — 步骤级并发调度设计
+- 2026-12-07：[tela-serve-workbench-design.md](superpowers/specs/2026-12-07-tela-serve-workbench-design.md) — Tela Serve 常驻与显存让渡设计
+- 2026-12-07：[video-scene-merge-design.md](superpowers/specs/2026-12-07-video-scene-merge-design.md) — 合并 AI 视频生成场景
+- 2026-12-11：[docs-files-governance-design.md](superpowers/specs/2026-12-11-docs-files-governance-design.md) — 文档与文件治理设计
+
+## 生成物（不要手编）
+
+以下 5 个文件固定在 `docs/` 根，由 `npm run docs:ai` 生成，**不要手动编辑或移动**。路径固定是因为它们由 `npm run docs:ai` 生成，并由 `npm run docs:ai:check` 校验（部分文件还被 MCP 指南或契约测试引用）；改契约应改生成源后重新生成，并用 `npm run docs:ai:check` 校验漂移。
+
+- [ai-foundation.md](ai-foundation.md) — AI 基础能力与业务操作覆盖。
+- [ai-operator.md](ai-operator.md) — AI 工作台操作手册（伞式目录）。
+- [ai-operator-changelog.md](ai-operator-changelog.md) — AI 操作手册的历史版本变更记录。
+- [ai-tools.md](ai-tools.md) — AI 工具目录与 HTTP 方法、副作用说明。
+- [ai-openapi.json](ai-openapi.json) — 机器可读的 OpenAPI 契约。
+
+## 归属规则与脚本
+
+- 文档与文件的归属、命名和根目录白名单：[AGENTS.md](../AGENTS.md)。
+- 脚本职责分组与命名约定见 [scripts/README.md](../scripts/README.md)。

@@ -7,7 +7,7 @@
  * purpose is diagnosing local services, so blanking `http://127.0.0.1:8188` or a project path
  * would destroy the feature's only value. Credentials are still masked unconditionally — the
  * operator credential, upstream API keys and webhook secrets must never be readable, and
- * `docs/admin-user-design.md` requires sensitive parameters never to reach logs.
+ * `docs/design/admin-user-design.md` requires sensitive parameters never to reach logs.
  */
 
 export const logFieldLimit = 2000;

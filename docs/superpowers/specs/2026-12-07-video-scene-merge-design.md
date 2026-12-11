@@ -45,7 +45,7 @@
 ## 场景迁移与删除顺序
 
 1. 在临时项目/端口/数据上构造并验证合并工作流、输入校验、三路路由、统一结果输出、HTTP/MCP 草稿操作与文档兼容性；不连接生产生成服务或执行真实生成。
-2. 获得单独的生产操作授权后，按 `docs/ai-handover.md` 核验工作台进程身份、空闲任务和备份。只经正常工作台接口读取/写入；先核对幸存场景当前草稿相对已发布版本的差异，不覆盖已有未发布编辑。
+2. 获得单独的生产操作授权后，按 `docs/guides/ai-handover.md` 核验工作台进程身份、空闲任务和备份。只经正常工作台接口读取/写入；先核对幸存场景当前草稿相对已发布版本的差异，不覆盖已有未发布编辑。
 3. 以当前 revision 更新幸存场景草稿、validate；确认草稿差异和发布快照，再显式发布。将发布成功和用户入口验证作为旧场景删除的前置条件。
 4. 只读审计服务包草稿是否引用旧场景 ID；若有依赖，暂停场景删除并另行确定包迁移，已发布包快照不在本次改写。只读列出所有仍获旧场景授权的用户；按用户当前 revision 调整 `sceneIds`，移除旧场景 ID、添加幸存场景 ID，并保留其他授权。这样用户可见合并后的场景入口；不更改 `packageIds`。核验无悬空场景授权、包草稿无未处理依赖后，使用当前场景 revision 调用 `DELETE /api/v1/scenes/:sceneId` 删除旧场景。
 5. 删除回执应确认 runs/assets preserved。历史运行记录保留，但旧场景 ID 的用户授权撤销后，直接运行历史媒体按现有 `authorizeRunMedia` 规则不再可读；不额外扩展历史媒体授权。旧场景未发布草稿及其已保留场景版本会随删除清除；不尝试迁移或恢复它们。若新场景发布、授权调整或删除任一步出现 revision 冲突，重新读取并人工核对，不盲目重试。
@@ -54,8 +54,8 @@
 
 - 场景样例/兼容：更新 `examples/scenes/reference-to-video-repaired.json` 为合并后的场景契约；检查是否还需保留纯文生样例及其消费者。更新 `server/domain/sceneReferenceImageNumbering.ts` 的场景标题常量、对应测试和 `scripts/fix-scene-image-numbering.mjs` 的标题断言，确保编号补丁仍匹配幸存场景。
 - 生产运维脚本：修订 `scripts/audit-production.mjs` 中依赖“参考生视频”标题的 ComfyUI 语义检查，使其按幸存场景 ID 或新标题识别；审视 `scripts/e2e-production-real.mjs`、`scripts/repair-production-videos.mjs` 与测试、`scripts/migrate-video-dual-sampling.mjs` 中两个旧 ID/标题的目标列表，避免删除后脚本继续假定两个视频场景存在。真实 E2E/修复/迁移仍不得未经授权运行。
-- AI 操作文档：修改 `server/ai/guide.ts` 中场景名称、Tela 路由和场景配置描述，并运行 `npm run docs:ai` 更新生成的 `docs/ai-operator.md`；相应更新 `docs/video-dual-sampling.md`、`docs/tela-provider-evidence.md` 中面向现状的场景/统计表述。
-- 测试：增加合并工作流契约断言，覆盖空参考媒体的 FL2VA 文生和首尾帧、参考媒体 Ref2VA、多音频 ComfyUI、帧与参考素材冲突、参考视频与多音频冲突、单一最终输出；调整涉及场景身份/数量/标题的测试。执行 `docs/ai-development.md` 所要求的 HTTP/MCP 与 AI 操作验证，以及受影响兼容测试。
+- AI 操作文档：修改 `server/ai/guide.ts` 中场景名称、Tela 路由和场景配置描述，并运行 `npm run docs:ai` 更新生成的 `docs/ai-operator.md`；相应更新 `docs/guides/video-dual-sampling.md`、`docs/archive/tela-provider-evidence.md` 中面向现状的场景/统计表述。
+- 测试：增加合并工作流契约断言，覆盖空参考媒体的 FL2VA 文生和首尾帧、参考媒体 Ref2VA、多音频 ComfyUI、帧与参考素材冲突、参考视频与多音频冲突、单一最终输出；调整涉及场景身份/数量/标题的测试。执行 `docs/design/ai-development.md` 所要求的 HTTP/MCP 与 AI 操作验证，以及受影响兼容测试。
 
 ## 留给实施者
 

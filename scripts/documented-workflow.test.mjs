@@ -7,7 +7,7 @@ const read = (path) => readFileSync(new URL(path, root), "utf8");
 
 test("根指令中的 npm 命令全部存在", () => {
   const scripts = JSON.parse(read("package.json")).scripts;
-  for (const [file, text] of [["AGENTS.md", read("AGENTS.md")], ["docs/ai-development.md", read("docs/ai-development.md")]]) {
+  for (const [file, text] of [["AGENTS.md", read("AGENTS.md")], ["docs/design/ai-development.md", read("docs/design/ai-development.md")]]) {
     for (const match of text.matchAll(/npm run ([a-z0-9:-]+)/gi)) {
       assert.ok(scripts[match[1]], `${file} 引用了不存在的命令：npm run ${match[1]}`);
     }

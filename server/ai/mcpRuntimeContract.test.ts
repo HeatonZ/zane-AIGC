@@ -10,7 +10,7 @@ test("MCP 运行同步的机器契约/发现/手册同源，不把运维重启�
   assert.equal(api.info.version,AI_CONTRACT_VERSION);assert.equal(AI_MCP_TRANSPORT_CONTRACT.mutationReplay,false);
   assert.deepEqual(AI_MCP_TRANSPORT_CONTRACT.errors.map(error=>error.code),["MCP_RESTARTING","MCP_RESPONSE_UNCONFIRMED"]);
   assert.ok(AI_FOUNDATION_FEATURES.some(feature=>feature.id==="mcp-runtime-sync" && feature.operations.includes("get_workbench")));
-  // 传输层错误码与恢复语义的权威来源是 x-mcp-transport 契约与 docs/mcp-runtime.md；
+  // 传输层错误码与恢复语义的权威来源是 x-mcp-transport 契约与 docs/guides/mcp-runtime.md；
   // 变更记录是滚动窗口，最早条目会被淘汰，不能把「changelog 里还能搜到」当成契约存在的证据。
   assert.match(JSON.stringify(AI_MCP_TRANSPORT_CONTRACT), /reconcile_original_id/);
   assert.equal(AI_MCP_TRANSPORT_CONTRACT.firstUpgrade, "one_time_client_reload_for_legacy_unsupervised_processes");

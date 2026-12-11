@@ -147,7 +147,7 @@ Expected: PASS; canonical v2 counts are step counts, old saved values survive mi
 - Modify: `server/ai/guideChangelog.ts`
 - Modify: `server/ai/contract.test.ts`
 - Regenerate: `docs/ai-openapi.json`, `docs/ai-operator.md`, `docs/ai-operator-changelog.md`, `docs/ai-tools.md`
-- Modify: `docs/run-details.md`, `docs/stability.md` if their lifecycle or recovery definitions need the new step queue state
+- Modify: `docs/guides/run-details.md`, `docs/guides/stability.md` if their lifecycle or recovery definitions need the new step queue state
 
 **Interfaces:**
 - Admin UI reads/writes canonical v2 fields and labels GPU/general values as active step limits; display run lifecycle totals separately from step active/queued counts.
@@ -170,7 +170,7 @@ Expected: PASS; all published schemas and guide text describe v2 step limits con
 **Files:**
 - Modify: `server/services/taskConcurrencyService.test.ts` or add `server/services/stepLevelConcurrency.test.ts`
 - Modify: `server/mcp/taskConcurrency.test.ts` only if acceptance coverage belongs there
-- Modify: `docs/ai-development.md` only if its AI acceptance checklist needs a new required boundary
+- Modify: `docs/design/ai-development.md` only if its AI acceptance checklist needs a new required boundary
 
 **Interfaces:**
 - Uses v2 canonical settings, the shared RunService/step scheduler and mocked capability handlers from previous tasks.

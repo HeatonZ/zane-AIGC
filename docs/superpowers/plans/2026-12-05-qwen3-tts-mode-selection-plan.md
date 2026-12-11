@@ -48,7 +48,7 @@
 **Files:**
 - Modify: `server/ai/guide.ts`
 - Modify: `server/ai/features.ts`
-- Modify: `docs/qwen3-tts.md`
+- Modify: `docs/guides/qwen3-tts.md`
 - Modify: authoritative `voice_qwen3_tts` draft and published snapshot.
 
 **Interfaces:**

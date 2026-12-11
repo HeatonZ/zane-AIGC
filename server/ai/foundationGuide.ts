@@ -20,6 +20,6 @@ export const AI_FOUNDATION_GUIDE = [
   "输入schema描述数据结构，不保证素材文件/远程服务/业务质量；最小示例需看requiresUserInput和missingRequiredInputs，媒体不会伪造素材ID。",
   "删除场景不会删除运行/素材/媒体，删除有草稿引用的共享预设会拒绝。高级整工作区操作仍可用三方合并，但不是普通单场景配置的必经步骤。", "",
   "## 后续功能要求", "",
-  "新业务功能必须同步交付AI操作面、schema/响应/恢复规则、功能矩阵、手册及真实stdio隔离回归；完成条件见 [AI开发规范](ai-development.md)，仓库根AGENTS.md和PR检查表已纳入约定。",
+  "新业务功能必须同步交付AI操作面、schema/响应/恢复规则、功能矩阵、手册及真实stdio隔离回归；完成条件见 [AI开发规范](design/ai-development.md)，仓库根AGENTS.md和PR检查表已纳入约定。",
   "详细参数见 [OpenAPI](ai-openapi.json)，操作与恢复见 [操作手册](ai-operator.md)，工具目录见 [AI工具](ai-tools.md)。", "",
 ].join("\n");

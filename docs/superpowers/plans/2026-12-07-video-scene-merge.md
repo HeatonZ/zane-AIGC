@@ -14,8 +14,8 @@
 
 - 保留用户未提交的改动。测试使用临时端口、项目和数据。真实业务生成和生产审批须经授权。
 - 工作台只维护一套服务端业务状态。场景差异优先用配置、通用步骤和 `core.code` 表达。旧流程迁移先核对草稿行为，再显式发布。
-- 新业务同步提供同源 HTTP/MCP 入口。按 `docs/ai-development.md` 验证 AI 能完成业务以及受影响的兼容边界。
-- 正式切换先核验进程身份、空闲任务和备份，经正常流程只切换工作台。本机工作台操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，见 `docs/ai-handover.md`。
+- 新业务同步提供同源 HTTP/MCP 入口。按 `docs/design/ai-development.md` 验证 AI 能完成业务以及受影响的兼容边界。
+- 正式切换先核验进程身份、空闲任务和备份，经正常流程只切换工作台。本机工作台操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，见 `docs/guides/ai-handover.md`。
 - 合并后的场景骨架 ID 固定为 `scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979`; deprecated scene ID is `scene_8ea4173e-d278-4703-9bec-418498ace6ee`.
 - Steps must not mix `fl2va` inputs with `ref2va` inputs; Tela roles stay unchanged.
 - No implementation step may call the production workbench, publish a scene, delete a scene, change user grants, or submit a generation. Verification uses focused tests, local example fixtures, and temporary stdio MCP only.
@@ -237,8 +237,8 @@ git commit -m "chore: align video scene identity after merge"
 - Modify: `scripts/restore-scene-versions.test.mjs:7-10`
 - Modify: `server/api/sceneDraftRoutes.test.ts:169-185`
 - Modify: `server/ai/guide.ts:281,283`
-- Modify: `docs/video-dual-sampling.md:5-20`
-- Modify: `docs/tela-provider-evidence.md:214-225`
+- Modify: `docs/guides/video-dual-sampling.md:5-20`
+- Modify: `docs/archive/tela-provider-evidence.md:214-225`
 - Test: `scripts/repair-production-videos.test.mjs`, `scripts/restore-scene-versions.test.mjs`, `server/api/sceneDraftRoutes.test.ts`, `server/ai/contract.test.ts`
 
 **Interfaces:**
@@ -260,7 +260,7 @@ Change `VIDEO_REPAIR_TARGETS` in `scripts/repair-production-videos.mjs` to only 
 
 - [ ] **Step 4: Update documentation strings and regenerate generated docs**
 
-In `server/ai/guide.ts`, replace the two scene-name strings with the merged name and state that text/first/last-frame/reference/multi-audio routes share one scene via `core.code` start conditions. Add the same behavior to the `scenes` feature description in `server/ai/features.ts` only if needed for discoverability; do not add new AI operations. Run `npm run docs:ai`, then `npm run docs:ai:check`. Add a short note to `docs/video-dual-sampling.md` and `docs/tela-provider-evidence.md` that the two video scenes were merged into one published scene, while historical published versions and run IDs remain unchanged.
+In `server/ai/guide.ts`, replace the two scene-name strings with the merged name and state that text/first/last-frame/reference/multi-audio routes share one scene via `core.code` start conditions. Add the same behavior to the `scenes` feature description in `server/ai/features.ts` only if needed for discoverability; do not add new AI operations. Run `npm run docs:ai`, then `npm run docs:ai:check`. Add a short note to `docs/guides/video-dual-sampling.md` and `docs/archive/tela-provider-evidence.md` that the two video scenes were merged into one published scene, while historical published versions and run IDs remain unchanged.
 
 - [ ] **Step 5: Run focused tests and documentation check**
 
@@ -273,7 +273,7 @@ Expected: PASS; generated `docs/ai-operator.md` matches `server/ai/guide.ts`.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add scripts/e2e-production-real.mjs scripts/repair-production-videos.mjs scripts/repair-production-videos.test.mjs scripts/migrate-video-dual-sampling.mjs scripts/restore-scene-versions.test.mjs server/api/sceneDraftRoutes.test.ts server/ai/guide.ts server/ai/features.ts docs/ai-operator.md docs/video-dual-sampling.md docs/tela-provider-evidence.md
+git add scripts/e2e-production-real.mjs scripts/repair-production-videos.mjs scripts/repair-production-videos.test.mjs scripts/migrate-video-dual-sampling.mjs scripts/restore-scene-versions.test.mjs server/api/sceneDraftRoutes.test.ts server/ai/guide.ts server/ai/features.ts docs/ai-operator.md docs/guides/video-dual-sampling.md docs/archive/tela-provider-evidence.md
 git commit -m "chore: retarget video tooling after scene merge"
 ```
 

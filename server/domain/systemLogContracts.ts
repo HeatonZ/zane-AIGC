@@ -18,7 +18,7 @@ export const logSources = ["process", "ops"] as const;
 /**
  * Named allowlist of operational log files under `APP_DATA_DIR`; the request only ever names a
  * member of this list, never a path. `watchdog.log`/`watchdog-server.log` are the documented
- * watchdog outputs (`docs/mcp-runtime.md`); the stdout/stderr pairs are how a detached
+ * watchdog outputs (`docs/guides/mcp-runtime.md`); the stdout/stderr pairs are how a detached
  * production server is started.
  */
 export const logOpsFiles = ["watchdog.log", "watchdog-server.log", "server.stdout.log", "server.stderr.log", "zane-server.stdout.log", "zane-server.stderr.log"] as const;

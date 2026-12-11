@@ -92,7 +92,7 @@ flowchart LR
 
 ### 3. Python 后端热更新边界（目标约束，尚未实现）
 
-在后续将工作台主后端迁入 Python 时，热更新必须满足 `docs/plans/staged-runtime-persistence.md` 规定的状态隔离约束（**普通 `--reload` 进程重启不算热更新**）：
+在后续将工作台主后端迁入 Python 时，热更新必须满足 `docs/superpowers/plans/staged-runtime-persistence.md` 规定的状态隔离约束（**普通 `--reload` 进程重启不算热更新**）：
 - 对外监听端口（TCP listener）保持稳定不断链；
 - 已进入的慢请求在旧处理器实例上执行完毕；新请求仅在候选版本校验通过后切入新处理器，候选校验失败时保留最后有效处理器继续服务；
 - PostgreSQL 连接池、运行中队列、租约与调度所有者不随业务路由/handler 热替换而销毁或重建；
@@ -135,9 +135,9 @@ flowchart LR
 | **常规仓库检查** | `npm run ci:local`（依次执行 `npm run lint`、`npm test`、`npm run test:python`）用于本地回归门禁；`npm run check` 用于含构建的完整回归。 | 生产部署仍通过 `npm run build` 生成 `dist/` 与 `dist-server/`，由 `scripts/update-production.mjs` / `watch-production.mjs` 守护运行。 |
 | **Node 子进程监督重构** | `server/execution/pythonJsonProcess.ts` 已在 Node 侧统一 Qwen TTS 与视频后处理子进程监督，相关边界测试（`server/execution/qwenTtsProcess.test.ts` 与 `server/execution/videoPostprocProcess.test.ts`）已合入 `ab9cf58`（PR #38）。 | 现役工作台调用本地 Python runner 仍走这套 Node 监督器。 |
 | **Qwen 只读与源码启动** | `test_qwen_settings_read.py`、`test_source_launcher.py`、`PrivateSourceAdmin.test.ts` 为默认免数据库单测；手工 `smoke-source-read.py --disposable-pg` 仅面向临时 `zane_source_smoke_*` 库与合成设置验证只读切片。 | 默认生产端口与日常工作台入口**不启动** `start-source.py` 或 `qwen_reader`。 |
-| **私有 PG 身份与带锁 PATCH** | `python_auth`（25+1 项 PG19 合同）与 `qwen_reader/private_patch.py`（隔离 PG19 锁序与浏览器合成对照）已分别在一次性回环 PG19 上完成合成验证（见 `python_auth/README.md` 与 `docs/plans/python-qwen-settings-private-patch.md`）；`--private-source-admin` 合入时通过 `ci:local`、`typecheck` 与 Bun 内存编译（未连真库与真浏览器）。 | 现役账号、会话与 Qwen 设置写入**仍完全由 Node + SQLite 独占**，尚未将 `python_auth` 或 `private_patch` 接入默认服务。 |
+| **私有 PG 身份与带锁 PATCH** | `python_auth`（25+1 项 PG19 合同）与 `qwen_reader/private_patch.py`（隔离 PG19 锁序与浏览器合成对照）已分别在一次性回环 PG19 上完成合成验证（见 `python_auth/README.md` 与 `docs/superpowers/plans/python-qwen-settings-private-patch.md`）；`--private-source-admin` 合入时通过 `ci:local`、`typecheck` 与 Bun 内存编译（未连真库与真浏览器）。 | 现役账号、会话与 Qwen 设置写入**仍完全由 Node + SQLite 独占**，尚未将 `python_auth` 或 `private_patch` 接入默认服务。 |
 | **队列领取试点** | `run_queue_pilot` 已通过 `test_run_queue_claim.py` 及一次性 PG19 租约/恢复试验。 | 现役所有 AIGC 运行队列与状态机仍在 `server/services/runService.ts` + SQLite。 |
 
 ---
 
-> **演进蓝图：** 关于整合上述试点、重构全量工作台后端为 `FastAPI + Uvicorn + Pydantic v2 + psycopg v3 + 规范化 PostgreSQL` 并淘汰试点样板外壳的完整架构设计，请参阅 [docs/backend-redesign.md](./backend-redesign.md)。
+> **演进蓝图：** 关于整合上述试点、重构全量工作台后端为 `FastAPI + Uvicorn + Pydantic v2 + psycopg v3 + 规范化 PostgreSQL` 并淘汰试点样板外壳的完整架构设计，请参阅 [docs/design/backend-redesign.md](./backend-redesign.md)。

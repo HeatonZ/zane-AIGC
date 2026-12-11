@@ -37,7 +37,7 @@
 - Create/Modify: `scripts/video_postproc_runner.py`
 - Create: `scripts/seedvr2_cli_wrapper.py`
 - Modify: `scripts/test_video_postproc_runner.py`
-- Modify: `docs/video-postproc-runner.md`
+- Modify: `docs/guides/video-postproc-runner.md`
 
 **Interfaces:**
 - Consumes: configured Python, SeedVR2 `inference_cli.py`, model directory, RIFE source/weights, ffprobe.
@@ -150,7 +150,7 @@ Use temporary project/port/data, declaration `version:2`, plan `schemaVersion:2`
 ### Task 5: Documentation and full verification
 
 **Files:**
-- Modify: `docs/video-postproc-runner.md`
+- Modify: `docs/guides/video-postproc-runner.md`
 - Modify generated docs only via `npm run docs:ai`
 - Modify: this plan/spec if implementation findings require it
 

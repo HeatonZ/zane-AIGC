@@ -4,7 +4,7 @@
 
 ## 私有 Qwen 管理页
 
-先按 [私有身份](../python_auth/README.md) 与 [Qwen 设置](../qwen_reader/README.md) 的数据库合同，离线创建私有账号、设置表及最小权限角色。启动器不建账号、不迁移数据、不执行 DDL 或授予权限。通过宿主的受信配置单独给 Python 提供：
+先按 [私有身份](../../python_auth/README.md) 与 [Qwen 设置](../../qwen_reader/README.md) 的数据库合同，离线创建私有账号、设置表及最小权限角色。启动器不建账号、不迁移数据、不执行 DDL 或授予权限。通过宿主的受信配置单独给 Python 提供：
 
 | 配置 | 限定用途 |
 | --- | --- |

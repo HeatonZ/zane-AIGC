@@ -14,9 +14,9 @@
 
 - 保留用户未提交的改动。测试使用临时端口、项目和数据。真实业务生成和生产审批须经授权。
 - 工作台只维护一套服务端业务状态。场景差异优先用配置、通用步骤和 `core.code` 表达。旧流程迁移先核对草稿行为，再显式发布。
-- 新业务同步提供同源 HTTP/MCP 入口。按 `docs/ai-development.md` 验证 AI 能完成业务以及受影响的兼容边界。
-- 改运行诊断或恢复时按需查 `docs/run-details.md`、`docs/stability.md`。
-- 正式切换先核验进程身份、空闲任务和备份，经正常流程只切换工作台。本机工作台操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，见 `docs/ai-handover.md`。
+- 新业务同步提供同源 HTTP/MCP 入口。按 `docs/design/ai-development.md` 验证 AI 能完成业务以及受影响的兼容边界。
+- 改运行诊断或恢复时按需查 `docs/guides/run-details.md`、`docs/guides/stability.md`。
+- 正式切换先核验进程身份、空闲任务和备份，经正常流程只切换工作台。本机工作台操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，见 `docs/guides/ai-handover.md`。
 - 不部署到生产、不运行真实业务生成、不发布场景、不批准生产更新；真实 GPU 冒烟另行授权。
 - 不提交或推送代码，除非用户明确要求；保留现有未提交工作。
 - 服务只监听 `127.0.0.1` 的临时端口；不接受场景传入的任意命令、任意 URL 或原始 `options`。

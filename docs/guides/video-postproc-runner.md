@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-SeedVR2 已在不连接 ComfyUI 服务的情况下实测：5 帧 540×960、24 fps 输入放大到 1080×1920，用时 202 秒（`--batch_size 1`），未出现 Windows bugcheck。DiT 为 `seedvr2_ema_3b_fp8_e4m3fn.safetensors`（3,391,544,696 字节，SHA-256 `3bf1e43ebedd570e7e7a0b1b60d6a02e105978f505c8128a241cde99a8240cff`），VAE 为 `ema_vae_fp16.safetensors`（501,324,814 字节，SHA-256 `20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1`）。旧 RelayVSR v1 计划永久返回 `VIDEO_POSTPROC_VALIDATION_BLOCKED`；事件记录见 [蓝屏事件](video-postproc-incident-2026-12-06.md)。
+SeedVR2 已在不连接 ComfyUI 服务的情况下实测：5 帧 540×960、24 fps 输入放大到 1080×1920，用时 202 秒（`--batch_size 1`），未出现 Windows bugcheck。DiT 为 `seedvr2_ema_3b_fp8_e4m3fn.safetensors`（3,391,544,696 字节，SHA-256 `3bf1e43ebedd570e7e7a0b1b60d6a02e105978f505c8128a241cde99a8240cff`），VAE 为 `ema_vae_fp16.safetensors`（501,324,814 字节，SHA-256 `20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1`）。旧 RelayVSR v1 计划永久返回 `VIDEO_POSTPROC_VALIDATION_BLOCKED`；事件记录见 [蓝屏事件](../archive/video-postproc-incident-2026-12-06.md)。
 
 当前本机 runner 使用 `D:\project\comfyui\new\ComfyUI\.venv\Scripts\python.exe` 执行仓库内 `scripts/seedvr2_cli_wrapper.py`；包装器只预加载 diffusers 的 lazy single-file loader，再运行管理员配置的 SeedVR2 `inference_cli.py`。场景不能指定 CLI、模型、Python 或包装器路径。生产部署应继续锁定 Python/Torch/diffusers/transformers、RIFE 源码与权重、SeedVR2 CLI 与模型版本。
 
@@ -14,7 +14,7 @@ RIFE 输出使用 libx264 CRF 14 / slow，不再使用默认 CRF 23 重新编码
 
 RIFE 24→30 直接按源时间 `0、0.8、1.6、2.4、3.2、4…` 插值；不要采用先补到 48fps 再抽到 30fps 的间接路径，因为最近帧选择会让相邻输出交替跨 1/2 个 48fps 帧，增加运动步幅不均。本机 4 秒 756×1344 对照样片中，直接补 30 的相邻帧位移逐段波动中位数约 14%，48 抽 30 约 32%。RIFE checkpoint 以 `module.` 前缀保存时，加载器必须规范化键名并严格核对全部张量形状；旧版 `Model.load_model()` 会匹配到 0 个训练参数，属于失败静默回退，不得用其成功退出码当作加载证据。
 
-可导入的 v2 场景结构见 [`examples/scenes/video-postproc-seedvr2.json`](../examples/scenes/video-postproc-seedvr2.json)。它仅供迁移草稿时参考；保留音轨与输出端口后，须由管理员核对当前草稿、校验并显式发布。
+可导入的 v2 场景结构见 [`examples/scenes/video-postproc-seedvr2.json`](../../examples/scenes/video-postproc-seedvr2.json)。它仅供迁移草稿时参考；保留音轨与输出端口后，须由管理员核对当前草稿、校验并显式发布。
 
 ## 隔离回归
 
