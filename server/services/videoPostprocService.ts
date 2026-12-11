@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { copyFile, link, lstat, mkdir, mkdtemp, realpath, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { normalizeWorkflowTimeoutMinutes, workflowTimeoutMs } from "../config.js";
 import {
-  VIDEO_POSTPROC_CHECKPOINTS,
+  VIDEO_POSTPROC_CONTRACT,
   legacyVideoPostprocPlanSchema,
   videoPostprocReadinessSchema,
   videoPostprocSettingsSchema,
@@ -15,10 +14,12 @@ import {
 } from "../domain/videoPostprocContracts.js";
 import { resolveVideoPostprocTarget } from "../domain/videoPostprocResolution.js";
 import type { JsonValue } from "../domain/types.js";
+import type { TelaSettings } from "../domain/telaContracts.js";
 import { HttpError } from "../errors.js";
 import { createRuntimeMediaValue, type RuntimeMediaItem } from "../runtimeValue.js";
 import { runArtifactPaths } from "../artifacts/runArtifacts.js";
 import type { SqliteStore } from "../storage/sqliteStore.js";
+import type { TelaCommand } from "../execution/telaProcess.js";
 import type { StepExecutionContext } from "../execution/workflowExecutor.js";
 import { throwIfAborted } from "../execution/cancellation.js";
 import {
@@ -34,7 +35,10 @@ const COLLECTION = "settings";
 const ID = "video-postproc";
 const MAX_INPUT_BYTES = 4 * 1024 ** 3;
 const MAX_OUTPUT_BYTES = 8 * 1024 ** 3;
-const HASH_CACHE = new Map<string, { key: string; hash: string }>();
+
+const RELAY_VSR_DIT = "relayvsr_x2_lightx2v_int8_convrot.safetensors";
+const RELAY_VSR_VAE = "relayvsr_flash_vae_x2_fp32.safetensors";
+const MIN_RELAY_VSR_VERSION = [0, 5, 19] as const;
 
 type SavedSettings = Omit<VideoPostprocSettings, "id" | "format" | "configured" | "nextAction">;
 const defaults = {
@@ -42,18 +46,55 @@ const defaults = {
   enabled: false,
   pythonPath: "",
   runnerPath: "",
-  seedvr2CliPath: "",
-  modelPath: "",
   rifeRoot: "",
   rifeModelPath: "",
   ffprobePath: "",
-  seedvr2BatchSize: 1,
   timeoutSeconds: 3600,
 } satisfies SavedSettings;
 
-export interface VideoPostprocServiceOptions {
-  checkpoints?: Record<keyof typeof VIDEO_POSTPROC_CHECKPOINTS, { name: string; bytes: number; sha256: string }>;
+export interface RelayVsrUpscaleInput {
+  inputPath: string;
+  outputPath: string;
+  workDirectory: string;
+  selector: "relayvsr:x2";
+  targetWidth: number;
+  targetHeight: number;
+  modelsPath?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
 }
+
+export interface RelayVsrUpscaleInput {
+  inputPath: string;
+  outputPath: string;
+  workDirectory: string;
+  selector: "relayvsr:x2";
+  targetWidth: number;
+  targetHeight: number;
+  modelsPath?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+export interface RelayVsrUpscaler {
+  upscale(input: RelayVsrUpscaleInput): Promise<void>;
+}
+
+export interface VideoPostprocServiceOptions {
+  tela?: {
+    read(): TelaSettings;
+    command: TelaCommand;
+    commandOptions?(input: RelayVsrUpscaleInput, timeoutMs: number, signal?: AbortSignal): { modelsPath: string; timeoutMs: number; signal?: AbortSignal };
+  };
+  upscaler?: RelayVsrUpscaler;
+}
+
+function withCommandOptions(input: RelayVsrUpscaleInput, tela: VideoPostprocServiceOptions["tela"], timeoutMs: number, signal?: AbortSignal): RelayVsrUpscaleInput {
+  const options = tela?.commandOptions?.(input, timeoutMs, signal);
+  return options ? { ...input, modelsPath: options.modelsPath, timeoutMs: options.timeoutMs, signal: options.signal } : input;
+}
+
+type RelayVsrReadiness = VideoPostprocReadiness["relayVsr"];
 
 function fail(message: string, code: string, status = 422): never {
   throw new HttpError(status, message, code);
@@ -64,16 +105,29 @@ function inside(root: string, candidate: string) {
   return Boolean(relative) && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 
-async function sha256File(filePath: string, signal?: AbortSignal) {
-  const info = await stat(filePath);
-  const cacheKey = JSON.stringify([info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]);
-  const cached = HASH_CACHE.get(path.resolve(filePath));
-  if (cached?.key === cacheKey) return cached.hash;
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(filePath, { signal })) hash.update(chunk);
-  const value = hash.digest("hex");
-  HASH_CACHE.set(path.resolve(filePath), { key: cacheKey, hash: value });
-  return value;
+const READ_FIELD_KEYS = [
+  "revision", "enabled", "pythonPath", "runnerPath", "rifeRoot", "rifeModelPath", "ffprobePath", "timeoutSeconds",
+] as const satisfies ReadonlyArray<keyof SavedSettings>;
+
+function readSavedValue(value?: Partial<SavedSettings>) {
+  const saved: SavedSettings = { ...defaults };
+  if (!value) return saved;
+  for (const key of READ_FIELD_KEYS) {
+    const valueForKey = value[key];
+    if (valueForKey !== undefined) (saved as Record<string, unknown>)[key] = valueForKey;
+  }
+  return saved;
+}
+
+function versionSupported(output: string) {
+  const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(output);
+  if (!match) return false;
+  const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let index = 0; index < parts.length; index++) {
+    if (parts[index]! > MIN_RELAY_VSR_VERSION[index]!) return true;
+    if (parts[index]! < MIN_RELAY_VSR_VERSION[index]!) return false;
+  }
+  return true;
 }
 
 function safeName(value: string) {
@@ -93,7 +147,7 @@ export class VideoPostprocService {
   ) {}
 
   private current(): SavedSettings {
-    return { ...defaults, ...this.store.getDocument<Partial<SavedSettings>>(SYSTEM, COLLECTION, ID) };
+    return readSavedValue(this.store.getDocument<Partial<SavedSettings>>(SYSTEM, COLLECTION, ID));
   }
 
   read(): VideoPostprocSettings {
@@ -102,7 +156,7 @@ export class VideoPostprocService {
       ...current,
       id: ID,
       format: "zane-studio.video-postproc/v2",
-      configured: Boolean(current.pythonPath && current.runnerPath && current.seedvr2CliPath && current.modelPath && current.rifeRoot && current.rifeModelPath && current.ffprobePath),
+      configured: Boolean(current.pythonPath && current.runnerPath && current.rifeRoot && current.rifeModelPath && current.ffprobePath && this.options.tela?.read().executablePath && this.options.tela.read().modelsPath),
       nextAction: "check_video_postproc_readiness",
     });
   }
@@ -127,52 +181,57 @@ export class VideoPostprocService {
     const checks: VideoPostprocReadiness["checks"] = [];
     const check = (code: string, status: "pass" | "warn" | "fail", message: string) => checks.push({ code, status, message: message.slice(0, 500) });
     throwIfAborted(signal);
+    const telaSettings = this.options.tela?.read();
+    const relayVsr: RelayVsrReadiness = { ditFound: false, vaeFound: false, executableExists: false, versionSupported: false };
     const pythonInfo = settings.pythonPath ? await stat(settings.pythonPath).catch(() => undefined) : undefined;
     const runnerInfo = settings.runnerPath ? await stat(settings.runnerPath).catch(() => undefined) : undefined;
-    const seedvr2CliInfo = settings.seedvr2CliPath ? await stat(settings.seedvr2CliPath).catch(() => undefined) : undefined;
-    const seedvr2WrapperInfo = settings.runnerPath ? await stat(path.join(path.dirname(settings.runnerPath), "seedvr2_cli_wrapper.py")).catch(() => undefined) : undefined;
     const ffprobeInfo = settings.ffprobePath ? await stat(settings.ffprobePath).catch(() => undefined) : undefined;
     const rifeRootInfo = settings.rifeRoot ? await stat(settings.rifeRoot).catch(() => undefined) : undefined;
     const rifeModelInfo = settings.rifeModelPath ? await stat(settings.rifeModelPath).catch(() => undefined) : undefined;
     const pythonExists = Boolean(pythonInfo?.isFile());
     const runnerExists = Boolean(runnerInfo?.isFile());
-    const seedvr2CliExists = Boolean(seedvr2CliInfo?.isFile());
-    const seedvr2WrapperExists = Boolean(seedvr2WrapperInfo?.isFile());
     const ffprobeExists = Boolean(ffprobeInfo?.isFile());
     const rifeFilesExist = Boolean(rifeRootInfo?.isDirectory() && rifeModelInfo?.isFile());
     if (!settings.enabled) check("VIDEO_POSTPROC_DISABLED", "warn", "视频后处理未启用");
-    if (!settings.configured) check("VIDEO_POSTPROC_NOT_CONFIGURED", "fail", "请先配置 Python、runner、SeedVR2 CLI、模型目录、RIFE 和 ffprobe");
+    if (!settings.configured) check("VIDEO_POSTPROC_NOT_CONFIGURED", "fail", "请先配置 Python、runner、RIFE、ffprobe 以及 Tela 可执行文件和模型目录");
     check(pythonExists ? "VIDEO_POSTPROC_PYTHON_OK" : "VIDEO_POSTPROC_PYTHON_MISSING", pythonExists ? "pass" : "fail", pythonExists ? "Python 入口存在" : "Python 入口不存在");
     check(runnerExists ? "VIDEO_POSTPROC_RUNNER_OK" : "VIDEO_POSTPROC_RUNNER_MISSING", runnerExists ? "pass" : "fail", runnerExists ? "runner 脚本存在" : "runner 脚本不存在");
-    check(seedvr2CliExists ? "VIDEO_POSTPROC_SEEDVR2_CLI_OK" : "VIDEO_POSTPROC_SEEDVR2_CLI_MISSING", seedvr2CliExists ? "pass" : "fail", seedvr2CliExists ? "SeedVR2 CLI 存在" : "SeedVR2 CLI 不存在");
-    check(seedvr2WrapperExists ? "VIDEO_POSTPROC_SEEDVR2_WRAPPER_OK" : "VIDEO_POSTPROC_SEEDVR2_WRAPPER_MISSING", seedvr2WrapperExists ? "pass" : "fail", seedvr2WrapperExists ? "SeedVR2 兼容包装存在" : "SeedVR2 兼容包装不存在");
     check(ffprobeExists ? "VIDEO_POSTPROC_FFPROBE_OK" : "VIDEO_POSTPROC_FFPROBE_MISSING", ffprobeExists ? "pass" : "fail", ffprobeExists ? "ffprobe 存在" : "ffprobe 不存在");
     check(rifeFilesExist ? "VIDEO_POSTPROC_RIFE_OK" : "VIDEO_POSTPROC_RIFE_MISSING", rifeFilesExist ? "pass" : "fail", rifeFilesExist ? "RIFE 目录与权重存在" : "RIFE 目录或权重不存在");
-    let modelFilesExist = false;
-    let modelHashesOk = false;
-    if (settings.modelPath) {
-      const checkpoints = this.options.checkpoints ?? VIDEO_POSTPROC_CHECKPOINTS;
-      const dit = path.join(settings.modelPath, checkpoints.dit.name);
-      const vae = path.join(settings.modelPath, checkpoints.vae.name);
+    if (!telaSettings?.modelsPath) check("VIDEO_POSTPROC_RELAYVSR_MODELS_MISSING", "fail", "未配置 Tela 模型目录");
+    if (!telaSettings?.executablePath) check("VIDEO_POSTPROC_TELA_EXECUTABLE_MISSING", "fail", "未配置 Tela 可执行文件");
+    if (telaSettings?.modelsPath) {
+      const dit = path.join(telaSettings.modelsPath, "diffusion_models", RELAY_VSR_DIT);
+      const vae = path.join(telaSettings.modelsPath, "vae", RELAY_VSR_VAE);
       const [ditInfo, vaeInfo] = await Promise.all([stat(dit).catch(() => undefined), stat(vae).catch(() => undefined)]);
-      modelFilesExist = Boolean(ditInfo?.isFile() && vaeInfo?.isFile());
-      if (!modelFilesExist) check("VIDEO_POSTPROC_MODEL_MISSING", "fail", "SeedVR2 DiT 或 VAE 权重不完整");
-      else if (ditInfo?.size !== checkpoints.dit.bytes || vaeInfo?.size !== checkpoints.vae.bytes) {
-        check("VIDEO_POSTPROC_MODEL_SIZE_INVALID", "fail", "SeedVR2 权重长度与校验记录不一致");
-      } else {
+      relayVsr.ditFound = Boolean(ditInfo?.isFile());
+      relayVsr.vaeFound = Boolean(vaeInfo?.isFile());
+      check(relayVsr.ditFound ? "VIDEO_POSTPROC_RELAYVSR_DIT_OK" : "VIDEO_POSTPROC_RELAYVSR_DIT_MISSING", relayVsr.ditFound ? "pass" : "fail", relayVsr.ditFound ? "RelayVSR DiT 权重存在" : "RelayVSR DiT 权重不存在");
+      check(relayVsr.vaeFound ? "VIDEO_POSTPROC_RELAYVSR_VAE_OK" : "VIDEO_POSTPROC_RELAYVSR_VAE_MISSING", relayVsr.vaeFound ? "pass" : "fail", relayVsr.vaeFound ? "RelayVSR Flash VAE 权重存在" : "RelayVSR Flash VAE 权重不存在");
+    }
+    if (telaSettings?.executablePath) {
+      const info = await stat(telaSettings.executablePath).catch(() => undefined);
+      relayVsr.executableExists = Boolean(info?.isFile());
+      check(relayVsr.executableExists ? "VIDEO_POSTPROC_TELA_EXECUTABLE_OK" : "VIDEO_POSTPROC_TELA_EXECUTABLE_MISSING", relayVsr.executableExists ? "pass" : "fail", relayVsr.executableExists ? "Tela 可执行文件存在" : "Tela 可执行文件不存在");
+      if (relayVsr.executableExists) {
         throwIfAborted(signal);
-        const [ditHash, vaeHash] = await Promise.all([sha256File(dit, signal), sha256File(vae, signal)]).catch(() => []);
-        throwIfAborted(signal);
-        if (!ditHash || !vaeHash) check("VIDEO_POSTPROC_MODEL_UNREADABLE", "fail", "无法读取 SeedVR2 权重");
-        else if (ditHash !== checkpoints.dit.sha256 || vaeHash !== checkpoints.vae.sha256) check("VIDEO_POSTPROC_MODEL_HASH_INVALID", "fail", "SeedVR2 权重的 SHA-256 与校验记录不一致");
-        else {
-          modelHashesOk = true;
-          check("VIDEO_POSTPROC_MODEL_OK", "pass", "SeedVR2 DiT 与 VAE 权重已校验");
+        try {
+          const response = await this.options.tela!.command(telaSettings.executablePath, ["--version"], {
+            modelsPath: telaSettings.modelsPath,
+            timeoutMs: Math.min(10_000, settings.timeoutSeconds * 1000),
+            signal,
+          });
+          relayVsr.versionSupported = response.code === 0 && versionSupported(response.stdout);
+          check(relayVsr.versionSupported ? "VIDEO_POSTPROC_TELA_VERSION_OK" : "VIDEO_POSTPROC_TELA_VERSION_UNSUPPORTED", relayVsr.versionSupported ? "pass" : "fail", relayVsr.versionSupported ? "Tela 版本支持 RelayVSR（最低 0.5.19）" : "Tela 版本低于 RelayVSR 所需的 0.5.19");
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          check("VIDEO_POSTPROC_TELA_VERSION_CHECK_FAILED", "fail", "无法读取 Tela 版本");
         }
       }
-    } else check("VIDEO_POSTPROC_MODEL_MISSING", "fail", "未配置 SeedVR2 模型目录");
+    }
     const ready = Boolean(
-      settings.enabled && settings.configured && pythonExists && runnerExists && seedvr2CliExists && seedvr2WrapperExists && ffprobeExists && rifeFilesExist && modelFilesExist && modelHashesOk,
+      settings.enabled && settings.configured && pythonExists && runnerExists && ffprobeExists && rifeFilesExist
+      && relayVsr.ditFound && relayVsr.vaeFound && relayVsr.executableExists && relayVsr.versionSupported,
     );
     return videoPostprocReadinessSchema.parse({
       revision: settings.revision,
@@ -181,11 +240,9 @@ export class VideoPostprocService {
       ready,
       pythonExists,
       runnerExists,
-      seedvr2CliExists,
-      seedvr2WrapperExists,
-      modelFilesExist,
       rifeFilesExist,
       ffprobeExists,
+      relayVsr,
       checks,
     });
   }
@@ -197,6 +254,7 @@ export class VideoPostprocService {
     if (!settings.enabled) fail("视频后处理未启用", "VIDEO_POSTPROC_DISABLED", 409);
     if (!settings.configured) fail("视频后处理尚未配置", "VIDEO_POSTPROC_NOT_CONFIGURED", 409);
     if (!source || source.kind !== "video") fail("视频后处理需要且只接受一个视频输入", "VIDEO_POSTPROC_INPUT_INVALID", 400);
+    if (!this.options.upscaler) fail("视频后处理尚未配置 RelayVSR 超分阶段", "VIDEO_POSTPROC_NOT_CONFIGURED", 409);
     const readiness = await this.inspect(settings, context.signal);
     const blocker = readiness.checks.find((item) => item.status === "fail");
     if (blocker) fail(blocker.message, blocker.code, 409);
@@ -220,12 +278,9 @@ export class VideoPostprocService {
         schemaVersion: 2,
         inputPath,
         workDirectory,
-        seedvr2CliPath: settings.seedvr2CliPath,
-        modelPath: settings.modelPath,
         rifeRoot: settings.rifeRoot,
         rifeModelPath: settings.rifeModelPath,
         ffprobePath: settings.ffprobePath,
-        seedvr2BatchSize: settings.seedvr2BatchSize,
         trimStartFrames: plan.trimStartFrames,
         targetFps: plan.targetFps,
         output: target,
@@ -237,8 +292,8 @@ export class VideoPostprocService {
       } catch {
         fail("视频后处理 runner 未返回可识别的 JSON", "VIDEO_POSTPROC_OUTPUT_INVALID", 502);
       }
-      if (receipt?.ok !== true || receipt.interpolated !== "interpolated.mp4" || receipt.upscaled !== "upscaled.mp4") {
-        fail("视频后处理 runner 回执无效", "VIDEO_POSTPROC_OUTPUT_INVALID", 502);
+      if (receipt?.ok !== true || receipt.interpolated !== "interpolated.mp4") {
+        fail("视频后处理 RIFE runner 回执无效", "VIDEO_POSTPROC_OUTPUT_INVALID", 502);
       }
       const interpolatedPath = path.join(workDirectory, "interpolated.mp4");
       const upscaledPath = path.join(workDirectory, "upscaled.mp4");
@@ -246,6 +301,17 @@ export class VideoPostprocService {
       const expectedFrames = Math.round(keptFrames * plan.targetFps / sourceProbe.video.fps);
       const expectedDuration = keptFrames / sourceProbe.video.fps;
       await this.validateOutput(interpolatedPath, workDirectory, settings.ffprobePath, sourceProbe.video.width, sourceProbe.video.height, plan.targetFps, expectedFrames, expectedDuration, sourceProbe.hasAudio, target.keepAudio, context.signal);
+      const upscaleInput: RelayVsrUpscaleInput = {
+        inputPath: interpolatedPath,
+        outputPath: upscaledPath,
+        workDirectory,
+        selector: VIDEO_POSTPROC_CONTRACT.models.selector,
+        targetWidth: target.width,
+        targetHeight: target.height,
+        timeoutMs,
+        signal: context.signal,
+      };
+      await this.options.upscaler.upscale(withCommandOptions(upscaleInput, this.options.tela, timeoutMs, context.signal));
       await this.validateOutput(upscaledPath, workDirectory, settings.ffprobePath, target.width, target.height, plan.targetFps, expectedFrames, expectedDuration, sourceProbe.hasAudio, target.keepAudio, context.signal);
       const base = "video-postproc-" + safeName(context.step.id) + "-" + slot;
       const interpolatedName = base + "-interpolated.mp4";
