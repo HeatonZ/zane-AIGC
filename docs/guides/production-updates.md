@@ -105,7 +105,7 @@ Python 后端（`backend/`）另有一条原地热更新路径：保持监听端
 
 失败与回退：候选在编译/导入、契约、健康检查或受保护文件任一环节失败时，不切换、不关闭当前 generation，现有请求继续由当前 generation 服务，控制面返回结构化错误和失败阶段。切换后需要回到上一代时用 `rollback --generation-id`；只有旧 generation 仍在保留期内才有效（默认保留 300 秒、最多 2 代，排空后卸载）。首版不做按错误率自动回滚。
 
-发布来源：与上一节相同，生产只部署已合入 `main` 的提交；开启 `--require-main-provenance` 时，热更新还要求候选提交属于 `origin/main` 且是 `--deploy-main-sha` 的祖先或同一提交。开发和测试可省略该门禁，但 `/status` 会记录 `provenanceMode=dev`。
+发布来源：与上一节相同，生产只部署已合入 `main` 的提交；开启 `--require-main-provenance` 时，热更新还要求候选提交属于 `origin/main` 且是 `--deploy-main-sha` 的祖先或同一提交。开发和测试可省略该门禁，使用开发快照时 `/status` 的基线来源字段会记录 `baselineProvenanceMode=dev`；开启 `--require-main-provenance` 还会拒绝不干净的基线。
 
 源码树约束：快照由 `git archive` 从提交生成，不读工作树；加载器不写源码树，不产生 `.pyc`、`dist/` 或临时文件。快照必须位于 `--update-root` 下，数据目录与控制文件必须位于源码树之外。
 
