@@ -49,11 +49,8 @@ async function fixture(t: TestContext, overrides: {
     return result;
   };
   const outputJson = overrides.audio ? standaloneWithAudio : standalone;
-  const ffmpegScript = `const fs = require('node:fs'); const [output, muxed, final] = process.argv.slice(1);
-    if (fs.readFileSync(final, 'utf8') !== 'previous') process.exit(6);
-    // The resize pass writes a different file from the mux pass, so a wrong
-    // mux command cannot accidentally produce the expected final content.
-    fs.writeFileSync(output, output.includes('muxed.mp4') ? 'muxed 1440x810' : 'scaled 1440x810');
+  const ffmpegScript = `const fs = require('node:fs'); const output = process.argv[1];
+    fs.writeFileSync(output, 'scaled 1440x810');
     process.exitCode = ${overrides.resizeExitCode ?? 0};`;
   const probeScript = "process.stdout.write(require('node:fs').readFileSync(process.argv[1]));";
   // Replace only the external media binaries; the adapter still launches, times
@@ -63,9 +60,8 @@ async function fixture(t: TestContext, overrides: {
     if (file === exe("ffprobe") || file === exe("ffmpeg")) {
       mediaCalls.push({ file, args });
       const script = file === exe("ffprobe") ? probeScript : ffmpegScript;
-      const output = file === exe("ffprobe") ? args.at(-1)! : args.at(-1)!;
-      return spawn(process.execPath, ["-e", script, "--", output,
-        path.join(path.dirname(output), "muxed.mp4"), input.outputPath], options);
+      const output = args.at(-1)!;
+      return spawn(process.execPath, ["-e", script, "--", output], options);
     }
     return spawn(file, args, options);
   });
@@ -155,35 +151,42 @@ test("a serve startup timeout maps to postproc process failure without a CLI ret
 });
 
 test("non-target 2x output without audio is resized by the sibling ffmpeg before replacing the final file", async t => {
-  const { input, upscaler, serveCalls, mediaCalls, ffmpegPath } = await fixture(t, { audio: false });
+  const { input, upscaler, serveCalls, mediaCalls, ffmpegPath } = await fixture(t);
   await writeFile(input.outputPath, "previous");
   await upscaler.upscale({ ...input, targetWidth: 1440, targetHeight: 810 });
   assert.equal(mediaCalls.length, 2);
   const { file, args } = mediaCalls[1];
   assert.equal(file, ffmpegPath);
+  assert.equal(args.filter((item) => item === "-i").length, 1);
   assert.equal(args[args.indexOf("-i") + 1], serveCalls[0].out);
   assert.deepEqual(args.slice(args.indexOf("-vf"), args.indexOf("-vf") + 8), ["-vf", "scale=1440:810", "-c:v", "libx264", "-crf", "14", "-preset", "slow"]);
-  assert.deepEqual(args.slice(args.indexOf("-map"), args.indexOf("-map") + 3), ["-map", "0:v:0", "-an"]);
+  assert.deepEqual(args.slice(args.indexOf("-map"), args.indexOf("-vf")), ["-map", "0:v:0", "-an"]);
   assert.notEqual(args.at(-1), input.outputPath);
   assert.notEqual(args.at(-1), serveCalls[0].out);
   assert.equal(await readFile(input.outputPath, "utf8"), "scaled 1440x810");
   assert.deepEqual(await readdir(input.workDirectory), ["input.mp4", "upscaled.mp4"]);
 });
 
-test("audio on the RelayVSR output is muxed into the resized final file", async t => {
+test("audio is scaled and muxed in one ffmpeg pass with a single consistent input timeline", async t => {
   const { input, upscaler, serveCalls, mediaCalls, ffmpegPath } = await fixture(t, { audio: true });
   await writeFile(input.outputPath, "previous");
   await upscaler.upscale({ ...input, targetWidth: 1440, targetHeight: 810 });
-  assert.equal(mediaCalls.length, 3);
-  const [resize, mux] = mediaCalls.slice(1).map(call => call.args);
-  assert.deepEqual(resize.slice(resize.indexOf("-vf"), resize.indexOf("-vf") + 8),
-    ["-vf", "scale=1440:810", "-c:v", "libx264", "-crf", "14", "-preset", "slow"]);
-  assert.deepEqual(resize.slice(resize.indexOf("-map"), resize.indexOf("-map") + 3), ["-map", "0:v:0", "-an"]);
-  assert.deepEqual(mux.slice(mux.indexOf("-map"), mux.indexOf("-map") + 6),
-    ["-map", "0:v:0", "-map", "1:a:0?", "-c", "copy"]);
-  assert.deepEqual(mux.slice(mux.lastIndexOf("-i") + 1, mux.lastIndexOf("-i") + 2), [serveCalls[0].out]);
-  assert.equal(mediaCalls[2].file, ffmpegPath);
-  assert.equal(await readFile(input.outputPath, "utf8"), "muxed 1440x810");
+  assert.equal(mediaCalls.length, 2, "no second ffmpeg pass may remux audio");
+  const resize = mediaCalls[1];
+  const args = resize.args;
+  assert.equal(resize.file, ffmpegPath);
+  assert.equal(args.filter((item) => item === "-i").length, 1);
+  assert.equal(args[args.indexOf("-i") + 1], serveCalls[0].out);
+  assert.deepEqual(args.slice(args.indexOf("-map"), args.indexOf("-vf")),
+    ["-map", "0:v:0", "-map", "0:a:0?"]);
+  assert.deepEqual(args.slice(args.indexOf("-vf"), args.indexOf("-c:v")), ["-vf", "scale=1440:810"]);
+  assert.deepEqual(args.slice(args.indexOf("-c:v"), args.indexOf("-c:a")),
+    ["-c:v", "libx264", "-crf", "14", "-preset", "slow"]);
+  assert.deepEqual(args.slice(args.indexOf("-c:a"), -1), ["-c:a", "copy"]);
+  assert.notEqual(args.at(-1), input.outputPath);
+  assert.notEqual(args.at(-1), serveCalls[0].out);
+  assert.equal(await readFile(input.outputPath, "utf8"), "scaled 1440x810");
+  assert.deepEqual(await readdir(input.workDirectory), ["input.mp4", "upscaled.mp4"]);
 });
 
 test("only numeric plan dimensions can reach the scale filter", async t => {

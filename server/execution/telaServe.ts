@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, type WriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createServer } from "node:net";
@@ -218,6 +218,7 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
     });
     let settled = false;
     let writing: Promise<Buffer> | undefined;
+    let writeClose: Promise<void> | undefined;
     const writeAbort = outputPart === undefined ? undefined : new AbortController();
     const finish = () => {
       if (settled) return false;
@@ -231,8 +232,9 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
       req.destroy();
       if (writing) {
         writeAbort?.abort();
-        // Wait for the file handle to close before the caller removes the part.
-        void writing.then(() => reject(error), () => reject(error));
+        // The write stream may settle before its fd is closed; wait for both so
+        // the caller cannot remove the part while a handle is still open.
+        void Promise.allSettled([writing, writeClose]).then(() => reject(error));
       } else reject(error);
     };
     const abort = () => fail(cancellationError());
@@ -249,8 +251,18 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
         return;
       }
       if (outputPart !== undefined && status === 200) {
-        writing = streamVideoPart(response, outputPart, cap, large, writeAbort?.signal);
-        void writing.then(bytes => { if (finish()) resolve({ status, bytes }); }, error => {
+        const writeStream = createWriteStream(outputPart, { flags: "wx" });
+        writeClose = new Promise<void>(resolve => {
+          writeStream.once("close", () => resolve());
+          writeStream.once("error", () => resolve());
+        });
+        writing = streamVideoPart(response, outputPart, cap, large, writeAbort?.signal, writeStream);
+        void writing.then(bytes => {
+          if (finish()) {
+            // Even a successful pipeline can resolve before the fd is closed.
+            void writeClose!.then(() => resolve({ status, bytes }));
+          }
+        }, error => {
           if (response.aborted && !(error instanceof HttpError)) disconnected();
           else fail(error);
         });
@@ -274,7 +286,7 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
   });
 }
 
-async function streamVideoPart(response: IncomingMessage, part: string, cap: number, tooLarge: () => HttpError, signal?: AbortSignal) {
+async function streamVideoPart(response: IncomingMessage, part: string, cap: number, tooLarge: () => HttpError, signal?: AbortSignal, writeStream: WriteStream = createWriteStream(part, { flags: "wx" })) {
   let size = 0;
   let prefix = Buffer.alloc(0);
   await pipeline(response, async function* (source) {
@@ -284,7 +296,7 @@ async function streamVideoPart(response: IncomingMessage, part: string, cap: num
       if (prefix.length < 12) prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
       yield chunk;
     }
-  }, createWriteStream(part, { flags: "wx" }), { signal });
+  }, writeStream, { signal });
   return prefix;
 }
 

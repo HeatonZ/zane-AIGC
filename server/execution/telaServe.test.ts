@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { open, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -530,6 +530,46 @@ test("oversized chunked standalone content is rejected without replacing output,
   assert.equal(await readFile(fixture.out, "utf8"), "existing");
   assert.deepEqual(await readdir(fixture.dir), ["out"]);
   assert.equal(fixture.calls.filter(c => c.method === "DELETE").length, 1);
+});
+
+test("an aborted streamed download removes its part and leaks no write handle", async t => {
+  const controller = new AbortController();
+  const server = await jsonServer(t, (_req, res) => {
+    res.writeHead(200, { "content-type": "video/mp4" });
+    res.write(mp4);
+  });
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tela-stream-abort-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const part = path.join(dir, "download.part");
+  const pending = fetchTelaBinary(`${server.url}/v1/videos/job-1/content`, {
+    timeoutMs: 2000, maxBytes: 16, signal: controller.signal, outputPart: part,
+  });
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(await readdir(dir), [], "aborted part must be removed before fetch settles");
+  await assert.rejects(open(part, "r"), { code: "ENOENT" });
+});
+
+test("a failed streamed download settles only after its write handle closes", async t => {
+  let failRequest!: () => void;
+  const failed = new Promise<void>(resolve => { failRequest = resolve; });
+  const server = await jsonServer(t, (_req, res) => {
+    res.writeHead(200, { "content-type": "video/mp4" });
+    res.write(mp4);
+    void failed.then(() => res.socket?.destroy());
+  });
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tela-stream-abort-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const part = path.join(dir, "download.part");
+  const pending = fetchTelaBinary(`${server.url}/v1/videos/job-1/content`, {
+    timeoutMs: 2000, maxBytes: 16, outputPart: part,
+  });
+  while (!await readdir(dir).then(files => files.includes("download.part"))) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+  failRequest();
+  await assert.rejects(pending, { code: "TELA_SERVE_FAILED" });
+  await rm(part); // no lingering writer; no Windows sharing violation
 });
 
 test("standalone upscale maps only explicit unsupported submit errors to CLI fallback", async t => {
