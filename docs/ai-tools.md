@@ -160,7 +160,7 @@ PATCH /api/v1/settings/video-postproc
 
 副作用：write
 
-按当前 revision 完整保存视频后处理 Python、runner、SeedVR2 CLI、RIFE、模型目录、batch size 与超时配置；409 或回执丢失先读取 get_video_postproc_settings 对账。
+按当前 revision 完整保存视频后处理的启用开关、Python、RIFE runner、RIFE 根目录与权重、ffprobe 和超时；Tela 可执行文件、模型根目录、设备与 serve 设置由 Tela 设置提供；409 或回执丢失先读取 get_video_postproc_settings 对账。
 
 ## check_video_postproc_readiness
 
@@ -168,7 +168,7 @@ POST /api/v1/settings/video-postproc/check
 
 副作用：read
 
-只读检查 Python、runner、SeedVR2 CLI/包装、RIFE、ffprobe 与 SeedVR2 3B FP8 DiT/FP16 VAE 的文件长度与 SHA-256；不启动推理。
+只读检查 Python、runner、RIFE、ffprobe、Tela 可执行文件与 >=0.5.19 版本，以及 RelayVSR DiT/Flash VAE 权重；返回 relayVsr 就绪对象，不启动推理。
 
 ## list_tela_models
 

@@ -46,7 +46,7 @@
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
 - [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
-- [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 SeedVR2 超分。
+- [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。
 - [asset-library.md](guides/asset-library.md) — 管理员素材库的存储、去重与使用说明。
 - [reference-reconstruction.md](guides/reference-reconstruction.md) — 参考图反推提示词后纯文生图重新生成。
 - [source-start.md](guides/source-start.md) — 从同一份源码启动私有工作台切片的回环入口。
