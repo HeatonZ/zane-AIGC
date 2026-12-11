@@ -21,7 +21,7 @@ from backend.hotupdate.policy import (
 from backend.hotupdate.snapshot import HotUpdateError, SnapshotManifest, load_manifest, verify_snapshot
 
 _APP_PATHS = (("/api/health", 200), ("/api/v1/openapi.json", 200))
-_MAX_RETAINED = 2
+_DRAIN_POLL_SECONDS = 0.05
 _PROJECT_KEY = "default"
 _logger = logging.getLogger(__name__)
 
@@ -45,6 +45,7 @@ class GenerationBundle:
     started_at: float = field(default_factory=time.time, init=False)
     activated_at: float | None = field(default=None, init=False)
     retired_at: float | None = field(default=None, init=False)
+    _drained_since: float | None = field(default=None, init=False, repr=False)
 
     def close_once(self) -> None:
         if self.closed:
@@ -105,7 +106,13 @@ class RuntimeHost:
         update_root: Path | None = None,
         require_main_provenance: bool = False,
         deploy_main_sha: str | None = None,
+        retain_seconds: float = 300,
+        max_retained_generations: int = 2,
     ) -> None:
+        if not 0 <= retain_seconds < float("inf") or max_retained_generations < 1:
+            raise ValueError("invalid generation retention settings")
+        self.retain_seconds = retain_seconds
+        self.max_retained_generations = max_retained_generations
         self.settings = settings
         self.db = db
         self.run_store = run_store
@@ -126,7 +133,9 @@ class RuntimeHost:
         self._current: GenerationBundle | None = None
         self._retained: list[GenerationBundle] = []
         self._snapshot_refs: dict[Path, int] = {}
-        self._closed_bundles: list[GenerationBundle] = []
+        self._retirement_timer: asyncio.TimerHandle | None = None
+        self._lifecycle_lock = asyncio.Lock()
+        self._last_validation: dict[str, Any] | None = None
         self._worker_task: asyncio.Task[None] | None = None
         self._closed = False
         self._generation_counter = 0
@@ -280,8 +289,20 @@ class RuntimeHost:
         built.release_id = release_id
         built.source_sha = manifest.source_sha
         self._attach_loader_close(built, loader)
-        self._retain_snapshot(snapshot)
         return built
+
+    async def _prepare_bundle(self, snapshot: Path, **kwargs: Any) -> GenerationBundle:
+        # A cancelled ASGI operation cannot interrupt the build thread. Wait for
+        # it to finish and unload its namespace before releasing the lifecycle lock.
+        build = asyncio.create_task(asyncio.to_thread(self._build_bundle, snapshot, **kwargs))
+        try:
+            bundle = await asyncio.shield(build)
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                (await build).close_once()
+            raise
+        self._retain_snapshot(snapshot)
+        return bundle
 
     async def _db_schema_version(self) -> int | None:
         if self.db is None:
@@ -313,12 +334,8 @@ class RuntimeHost:
             raise RuntimeError("runtime host already started")
         snapshot = self._check_update_root(initial_snapshot)
         manifest = load_manifest(snapshot)
-        generation = await asyncio.to_thread(
-            self._build_bundle,
-            snapshot,
-            release_id=release_id,
-            expected_sha=manifest.source_sha,
-            generation_id="gen_0",
+        generation = await self._prepare_bundle(
+            snapshot, release_id=release_id, expected_sha=manifest.source_sha, generation_id="gen_0",
         )
         try:
             await _check_health(generation)
@@ -330,8 +347,46 @@ class RuntimeHost:
         self._current = generation
         self._worker_task = asyncio.create_task(self._worker_loop(), name="hotupdate-worker")
 
-    def _prune_retained(self) -> None:
-        self._retained = [generation for generation in self._retained if not generation.closed]
+    def _check_running(self) -> None:
+        if self._closed:
+            raise RuntimeError("runtime host is closed")
+        if self._current is None:
+            raise RuntimeError("runtime host has not been started")
+
+    def _retire(self, generation: GenerationBundle) -> None:
+        generation.retiring = True
+        generation.retired_at = time.time()
+        generation._drained_since = None
+        self._retained.append(generation)
+        self._schedule_retirement()
+
+    def _schedule_retirement(self) -> None:
+        if self._retirement_timer is not None:
+            self._retirement_timer.cancel()
+            self._retirement_timer = None
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        next_check = None
+        for generation in tuple(self._retained):
+            if generation.closed:
+                self._retained.remove(generation)
+                continue
+            if generation.active_requests or generation.active_workers:
+                generation._drained_since = None
+                delay = _DRAIN_POLL_SECONDS
+            else:
+                if generation._drained_since is None:
+                    generation._drained_since = now
+                delay = generation._drained_since + self.retain_seconds - now
+                if delay <= 0:
+                    try:
+                        self._close_bundle(generation)
+                    except Exception:
+                        _logger.exception("retired generation cleanup failed: %s", generation.generation_id)
+                    continue
+            next_check = delay if next_check is None else min(next_check, delay)
+        if next_check is not None:
+            self._retirement_timer = loop.call_later(next_check, self._schedule_retirement)
 
     async def hot_update(
         self,
@@ -341,69 +396,74 @@ class RuntimeHost:
         expected_sha: str,
         validate_only: bool = False,
     ) -> dict[str, Any]:
-        if self._current is None:
-            raise RuntimeError("runtime host has not been started")
-        if self._closed:
-            raise RuntimeError("runtime host is closed")
-        self._prune_retained()
-        if len(self._retained) >= _MAX_RETAINED:
-            raise HotUpdateError(
-                code="HOT_UPDATE_DRAIN_BACKLOG",
-                message="too many retained generations; drain or roll back first",
-                stage="lifecycle",
-            )
-        resolved = self._check_update_root(snapshot)
-        generation_id = f"gen_{self._generation_counter + 1}"
-        candidate = await asyncio.to_thread(
-            self._build_bundle,
-            resolved,
-            release_id=release_id,
-            expected_sha=expected_sha,
-            generation_id=generation_id,
-        )
-        try:
-            await self._validate_candidate(candidate)
-            await _check_health(candidate)
-        except BaseException:
-            self._close_bundle(candidate)
-            raise
-        if validate_only:
-            self._close_bundle(candidate)
+        # Serialize promotions and rollback so admission, validation against the
+        # current generation, and the retained limit are consistent.
+        async with self._lifecycle_lock:
+            self._check_running()
+            self._schedule_retirement()
+            if len(self._retained) >= self.max_retained_generations:
+                raise HotUpdateError(
+                    code="HOT_UPDATE_DRAIN_BACKLOG",
+                    message="too many retained generations; wait for retirement",
+                    stage="lifecycle",
+                )
+            validation = {"releaseId": release_id, "expectedSha": expected_sha, "validateOnly": validate_only}
+            candidate = None
+            stage = "snapshot"
+            try:
+                resolved = self._check_update_root(snapshot)
+                stage = "build"
+                candidate = await self._prepare_bundle(
+                    resolved, release_id=release_id, expected_sha=expected_sha,
+                    generation_id=f"gen_{self._generation_counter + 1}",
+                )
+                stage = "validation"
+                await self._validate_candidate(candidate)
+                stage = "health"
+                await _check_health(candidate)
+            except BaseException as exc:
+                if candidate is not None:
+                    self._close_bundle(candidate)
+                if isinstance(exc, Exception):
+                    self._last_validation = {
+                        **validation, "ok": False, "checkedAt": time.time(),
+                        "code": exc.code if isinstance(exc, HotUpdateError) else "HOT_UPDATE_VALIDATION_FAILED",
+                        "stage": exc.stage if isinstance(exc, HotUpdateError) else stage,
+                    }
+                raise
+            self._last_validation = {**validation, "ok": True, "checkedAt": time.time()}
+            if validate_only:
+                self._close_bundle(candidate)
+                return self.status()
+            self._generation_counter += 1
+            previous = self.current
+            self._current = candidate
+            candidate.activated_at = time.time()
+            self._retire(previous)
             return self.status()
-        self._generation_counter += 1
-        previous = self._current
-        previous.retiring = True
-        previous.retired_at = time.time()
-        self._current = candidate
-        candidate.activated_at = time.time()
-        self._retained.append(previous)
-        return self.status()
 
     async def rollback(self, generation_id: str) -> dict[str, Any]:
-        if self._current is None:
-            raise RuntimeError("runtime host has not been started")
-        if self._closed:
-            raise RuntimeError("runtime host is closed")
-        self._prune_retained()
-        target = next(
-            (generation for generation in self._retained if generation.generation_id == generation_id),
-            None,
-        )
-        if target is None or target.closed:
-            raise HotUpdateError(
-                code="HOT_UPDATE_GENERATION_UNAVAILABLE",
-                message=f"generation is not retained for rollback: {generation_id}",
-                stage="lifecycle",
+        async with self._lifecycle_lock:
+            self._check_running()
+            self._schedule_retirement()
+            target = next(
+                (generation for generation in self._retained if generation.generation_id == generation_id),
+                None,
             )
-        self._retained.remove(target)
-        outgoing = self._current
-        outgoing.retiring = True
-        outgoing.retired_at = time.time()
-        self._current = target
-        target.retiring = False
-        target.retired_at = None
-        self._retained.append(outgoing)
-        return self.status()
+            if target is None:
+                raise HotUpdateError(
+                    code="HOT_UPDATE_GENERATION_UNAVAILABLE",
+                    message=f"generation is not retained for rollback: {generation_id}",
+                    stage="lifecycle",
+                )
+            self._retained.remove(target)
+            outgoing = self.current
+            self._current = target
+            target.retiring = False
+            target.retired_at = None
+            target._drained_since = None
+            self._retire(outgoing)
+            return self.status()
 
     @staticmethod
     def _generation_status(generation: GenerationBundle, *, current: bool) -> dict[str, Any]:
@@ -440,7 +500,8 @@ class RuntimeHost:
             ]
         return {
             "current": current,
-            "previous": retained[0] if retained else None,
+            "previous": retained[-1] if retained else None,
+            "lastValidation": dict(self._last_validation) if self._last_validation is not None else None,
             "retainedGenerations": retained,
             "retainedCount": len(retained),
             "snapshotRefs": {str(path): count for path, count in self._snapshot_refs.items() if count > 0},
@@ -461,22 +522,13 @@ class RuntimeHost:
             self._snapshot_refs.pop(path, None)
 
     def _close_bundle(self, generation: GenerationBundle) -> None:
-        if any(bundle is generation for bundle in self._closed_bundles):
+        if generation.closed:
             return
-        self._closed_bundles.append(generation)
         try:
-            close_once = getattr(generation, "close_once", None)
-            if callable(close_once):
-                close_once()
-            elif not getattr(generation, "closed", False):
-                close = getattr(generation, "close", None)
-                if callable(close):
-                    close()
-                if hasattr(generation, "closed"):
-                    generation.closed = True
+            generation.close_once()
         finally:
             self._release_snapshot(generation.snapshot_root)
-            if any(bundle is generation for bundle in self._retained):
+            if generation in self._retained:
                 self._retained.remove(generation)
 
     async def _worker_loop(self) -> None:
@@ -494,6 +546,7 @@ class RuntimeHost:
                         await generation.executor.execute_claimed(claimed)
                     finally:
                         generation.active_workers -= 1
+                        del generation
                     continue
                 await self.run_store.recover_expired(_PROJECT_KEY, limit=32)
             except asyncio.CancelledError:
@@ -507,18 +560,27 @@ class RuntimeHost:
             await asyncio.sleep(0.05)
 
     async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._worker_task is not None:
-            self._worker_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._worker_task
-            self._worker_task = None
-        for generation in (self._current, *self._retained):
-            if generation is not None:
-                self._close_bundle(generation)
-        self._retained.clear()
-        self._current = None
-        if self.manage_db_lifecycle and self.db is not None:
-            await self.db.close()
+        async with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._retirement_timer is not None:
+                self._retirement_timer.cancel()
+                self._retirement_timer = None
+            try:
+                if self._worker_task is not None:
+                    self._worker_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await self._worker_task
+                    self._worker_task = None
+                for generation in (self._current, *self._retained):
+                    if generation is not None:
+                        try:
+                            self._close_bundle(generation)
+                        except Exception:
+                            _logger.exception("generation shutdown failed: %s", generation.generation_id)
+                self._retained.clear()
+                self._current = None
+            finally:
+                if self.manage_db_lifecycle and self.db is not None:
+                    await self.db.close()
