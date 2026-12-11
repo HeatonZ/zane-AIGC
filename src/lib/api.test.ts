@@ -19,6 +19,7 @@ const record: WorkflowRunRecord = {
   outputs: [],
   artifacts: { directory: "", inputs: "", workflow: "", runtime: "", output: "" },
 };
+const workflowDefinition: WorkflowDefinition = { sceneId: record.sceneId, name: record.workflowName, inputs: [], steps: [], outputs: [] };
 const legacy404 = () => new Response("<!doctype html><title>Cannot GET</title>", {
   status: 404,
   headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -136,8 +137,7 @@ test("提交响应丢失后只按原运行 ID 查询，不重复 POST 生成", a
     if (init?.method === "POST") throw new TypeError("response connection lost after commit");
     return json(record);
   }) as typeof fetch;
-  const definition: WorkflowDefinition = { sceneId: record.sceneId, name: record.workflowName, inputs: [], steps: [], outputs: [] };
-  const result = await runWorkflow(definition, {}, undefined, runId);
+  const result = await runWorkflow(workflowDefinition, {}, undefined, runId);
   assert.equal(result.status, "completed");
   assert.deepEqual(paths, ["/api/v1/runs", "/api/v1/runs/" + runId]);
 });
@@ -182,8 +182,7 @@ test("正常提交得到确认后才开始读取详情，并通知界面解除�
   const paths: string[] = []; let accept!: (response: Response) => void; let acknowledged = false;
   const response = new Promise<Response>(resolve => { accept = resolve; });
   globalThis.fetch = (async (input, init) => { paths.push(String(input)); return init?.method === "POST" ? response : json(record); }) as typeof fetch;
-  const definition: WorkflowDefinition = { sceneId: record.sceneId, name: record.workflowName, inputs: [], steps: [], outputs: [] };
-  const running = runWorkflow(definition, {}, undefined, runId, undefined, undefined, () => { acknowledged = true; });
+  const running = runWorkflow(workflowDefinition, {}, undefined, runId, undefined, undefined, () => { acknowledged = true; });
   await flushRequests(); assert.equal(acknowledged, false); assert.deepEqual(paths, ["/api/v1/runs"]);
   accept(json({ runId, status: "queued" }, 202));
   assert.equal((await running).status, "completed"); assert.equal(acknowledged, true);
@@ -193,8 +192,7 @@ test("正常提交得到确认后才开始读取详情，并通知界面解除�
 test("确定的提交校验错误不启动结果查询或重新提交", async () => {
   let calls = 0; let acknowledged = false;
   globalThis.fetch = (async () => { ++calls; return json({ error: "输入类型错误", code: "INVALID_INPUT" }, 400); }) as typeof fetch;
-  const definition: WorkflowDefinition = { sceneId: record.sceneId, name: record.workflowName, inputs: [], steps: [], outputs: [] };
-  await assert.rejects(runWorkflow(definition, {}, undefined, runId, undefined, undefined, () => { acknowledged = true; }),
+  await assert.rejects(runWorkflow(workflowDefinition, {}, undefined, runId, undefined, undefined, () => { acknowledged = true; }),
     error => error instanceof ApiError && error.code === "INVALID_INPUT");
   assert.equal(calls, 1); assert.equal(acknowledged, false);
 });
@@ -207,9 +205,8 @@ test("提交响应异常且记录仍在准备时等待原 ID，读到记录后�
     if (++reads === 1) return json({ error: "素材准备中", code: "RUN_PREPARING" }, 409);
     return json(record);
   }) as typeof fetch;
-  const definition: WorkflowDefinition = { sceneId: record.sceneId, name: record.workflowName, inputs: [], steps: [], outputs: [] };
   const controller = new AbortController(); t.after(() => controller.abort());
-  const running = runWorkflow(definition, {}, controller.signal, runId, undefined, undefined, () => { acknowledged = true; });
+  const running = runWorkflow(workflowDefinition, {}, controller.signal, runId, undefined, undefined, () => { acknowledged = true; });
   await flushRequests(); assert.equal(acknowledged, false); t.mock.timers.tick(1000); await flushRequests();
   assert.equal((await running).status, "completed"); assert.equal(acknowledged, true); assert.equal(posts, 1); assert.equal(reads, 2);
 });
@@ -220,9 +217,8 @@ test("一直查不到未确认提交时给出不确定状态，绝不自动再�
     if (init?.method === "POST") { ++posts; throw new TypeError("response lost"); }
     return json({ error: "not found" }, 404);
   }) as typeof fetch;
-  const definition: WorkflowDefinition = { sceneId: record.sceneId, name: record.workflowName, inputs: [], steps: [], outputs: [] };
   const controller = new AbortController(); t.after(() => controller.abort());
-  const rejected = assert.rejects(runWorkflow(definition, {}, controller.signal, runId), error =>
+  const rejected = assert.rejects(runWorkflow(workflowDefinition, {}, controller.signal, runId), error =>
     error instanceof ApiError && error.code === "RUN_SUBMISSION_UNCONFIRMED" && error.message.includes(runId) && /不要重复提交/.test(error.message));
   await flushRequests(); for (let index = 0; index < 60; index++) { t.mock.timers.tick(10000); await flushRequests(); }
   await rejected; assert.equal(posts, 1);
