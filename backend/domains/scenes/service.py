@@ -669,3 +669,92 @@ class SceneService:
     async def set_task_draft_favorite(self, draft_id: str, req: DraftFavoriteRequest) -> TaskDraftItem:
         row = await self._repo.set_task_draft_favorite(draft_id, expected_revision=req.revision, is_favorite=req.isFavorite)
         return _to_task_draft(row, include_values=True)
+
+    async def merge_workspace(self, base: dict[str, Any], workspace: dict[str, Any]) -> WorkspaceEnvelopeResponse:
+        """Apply a 3-way workspace snapshot diff into normalized scene/preset/task_draft tables."""
+        await self._mark_workspace_initialized()
+        base_doc = base if isinstance(base, dict) else {}
+        desired_doc = workspace if isinstance(workspace, dict) else {}
+
+        base_scenes_list = [s for s in (base_doc.get("scenes") or []) if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]]
+        desired_scenes_list = [s for s in (desired_doc.get("scenes") or []) if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]]
+        base_workflows = base_doc.get("workflows") if isinstance(base_doc.get("workflows"), dict) else {}
+        desired_workflows = desired_doc.get("workflows") if isinstance(desired_doc.get("workflows"), dict) else {}
+
+        base_scenes_by_id = {str(s["id"]): (idx, s) for idx, s in enumerate(base_scenes_list)}
+        desired_scene_ids = {str(s["id"]) for s in desired_scenes_list}
+        current_scenes = {r.scene_id: r for r in await self._list_all_scenes()}
+
+        for sid, (_, _) in base_scenes_by_id.items():
+            if sid not in desired_scene_ids and sid in current_scenes:
+                await self._repo.delete_scene(sid, expected_revision=current_scenes[sid].revision)
+
+        for idx, s_meta in enumerate(desired_scenes_list):
+            sid = str(s_meta["id"]).strip()
+            wf = desired_workflows.get(sid) if isinstance(desired_workflows.get(sid), dict) else None
+            name = str(s_meta.get("title") or s_meta.get("shortTitle") or (wf.get("name") if isinstance(wf, dict) else None) or sid).strip() or sid
+            draft_doc = _normalize_draft_doc(sid, s_meta, wf)
+            base_entry = base_scenes_by_id.get(sid)
+            was_modified = (
+                not base_doc
+                or base_entry is None
+                or base_entry[0] != idx
+                or base_entry[1] != s_meta
+                or base_workflows.get(sid) != wf
+            )
+            if not was_modified and sid in current_scenes:
+                continue
+            cur = current_scenes.get(sid)
+            if cur is None:
+                await self._repo.create_scene(sid, name, idx, draft_doc)
+            elif cur.name != name or cur.sort_order != idx or canonical_sha256(cur.draft) != canonical_sha256(draft_doc):
+                await self._repo.update_scene(
+                    sid,
+                    expected_revision=cur.revision,
+                    name=name,
+                    sort_order=idx,
+                    draft=draft_doc,
+                )
+
+        base_presets = {str(p["id"]): p for p in (base_doc.get("optionPresets") or []) if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]}
+        desired_presets = {str(p["id"]): p for p in (desired_doc.get("optionPresets") or []) if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]}
+        current_presets = {p.preset_id: p for p in await self._repo.list_presets()}
+
+        for pid in base_presets:
+            if pid not in desired_presets and pid in current_presets:
+                await self._repo.delete_preset(pid, expected_revision=current_presets[pid].revision)
+
+        for pid, p_item in desired_presets.items():
+            if base_doc and pid in base_presets and base_presets[pid] == p_item and pid in current_presets:
+                continue
+            pname = str(p_item.get("name") or pid).strip() or pid
+            payload = {k: deepcopy(v) for k, v in p_item.items() if k not in {"id", "name", "revision", "contentHash", "updatedAt"}}
+            if not payload:
+                payload = deepcopy(p_item)
+            cur_p = current_presets.get(pid)
+            if cur_p is None:
+                await self._repo.create_preset(pid, pname, payload)
+            elif cur_p.name != pname or canonical_sha256(cur_p.payload) != canonical_sha256(payload):
+                await self._repo.update_preset(pid, expected_revision=cur_p.revision, name=pname, payload=payload)
+
+        base_drafts = {str(d["id"]): d for d in (base_doc.get("drafts") or []) if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"]}
+        desired_drafts = {str(d["id"]): d for d in (desired_doc.get("drafts") or []) if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"]}
+        current_drafts = {d.draft_id: d for d in await self._list_all_task_drafts()}
+
+        for did, d_item in desired_drafts.items():
+            if base_doc and did in base_drafts and base_drafts[did] == d_item and did in current_drafts:
+                continue
+            cur_d = current_drafts.get(did)
+            raw_status = str(d_item.get("status") or "draft")
+            payload = {
+                "sceneId": str(d_item.get("sceneId") or ""),
+                "title": str(d_item.get("title") or did).strip() or did,
+                "summary": str(d_item.get("summary") or ""),
+                "status": raw_status if raw_status in {"draft", "archived"} else "draft",
+                "isFavorite": bool(d_item.get("isFavorite")),
+                "inputValues": deepcopy(d_item.get("inputValues")) if isinstance(d_item.get("inputValues"), dict) else {},
+            }
+            if cur_d is None or cur_d.payload != payload:
+                await self._repo.save_task_draft(did, expected_revision=cur_d.revision if cur_d else None, payload=payload)
+
+        return await self.workspace_snapshot(auto_initialize=False)

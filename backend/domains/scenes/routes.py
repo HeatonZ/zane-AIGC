@@ -32,6 +32,7 @@ from .models import (
     UserDraftItem,
     UserDraftListResponse,
     WorkspaceEnvelopeResponse,
+    WorkspaceMergeRequest,
     WorkspaceStatusResponse,
 )
 from .service import SceneService
@@ -472,3 +473,16 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
     )
     async def initialize_workspace_projection(_ctx: RequestContext) -> WorkspaceEnvelopeResponse:
         return await service.workspace_snapshot(auto_initialize=True)
+
+    @registry.operation(
+        op_id="merge_workspace_projection",
+        method="POST",
+        path="/api/workspace/merge",
+        access="admin",
+        summary="按三方工作区差分增量合并场景、预设与任务草稿",
+        request_model=WorkspaceMergeRequest,
+        response_model=WorkspaceEnvelopeResponse,
+        tags=("scenes",),
+    )
+    async def merge_workspace_projection(_ctx: RequestContext, body: WorkspaceMergeRequest) -> WorkspaceEnvelopeResponse:
+        return await service.merge_workspace(body.base, body.workspace)

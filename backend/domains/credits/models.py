@@ -122,6 +122,21 @@ class VoidRedeemCodeRequest(BaseModel):
     reclaim: bool = True
 
 
+class VoidBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reclaim: bool = True
+    includeRedeemed: bool = True
+
+
+class VoidBatchResponse(BaseModel):
+    batchId: str
+    voided: int
+    reclaimed: float
+    shortfall: float
+    suspendedUsers: list[str]
+    nextAction: str = "list_redeem_codes"
+
+
 class VoidRedeemCodeResponse(BaseModel):
     codeId: str
     status: Literal["voided"]

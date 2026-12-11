@@ -18,6 +18,12 @@ from .models import (
     RunTaskHookRequest,
     RunTaskHookResponse,
     SceneReviewAccessResponse,
+    SelfPackageDetailResponse,
+    SelfPackagePrepareRequest,
+    SelfPackagePrepareResponse,
+    SelfPackageRunDetailResponse,
+    SelfPackageRunListCompatResponse,
+    SelfPackageStateResponse,
     StartPackageRunRequest,
     UpdatePackageConfigRequest,
 )
@@ -385,3 +391,79 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
         return await service.get_archive(
             ctx.path_params["kind"], ctx.path_params["archive_id"], owner_scope=ctx.principal.user_id
         )
+
+    @registry.operation(
+        op_id="list_own_package_runs_all",
+        method="GET",
+        path="/api/v1/self/package-runs",
+        access="authenticated",
+        summary="用户门户列出当前账号跨服务运行记录",
+        response_model=SelfPackageRunListCompatResponse,
+        tags=("packages",),
+    )
+    async def list_own_package_runs_all(ctx: RequestContext) -> SelfPackageRunListCompatResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        return await service.list_self_runs_all(
+            ctx.principal,
+            package_id=q.get("packageId"),
+            status=q.get("status"),
+            limit=_parse_int(q, "limit", default=20),
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_own_package_run_compat",
+        method="GET",
+        path="/api/v1/self/package-runs/{package_run_id}",
+        access="authenticated",
+        summary="用户门户按运行 ID 读取运行详情",
+        response_model=SelfPackageRunDetailResponse,
+        tags=("packages",),
+    )
+    async def get_own_package_run_compat(ctx: RequestContext) -> SelfPackageRunDetailResponse:
+        assert ctx.principal is not None
+        return await service.get_self_run_by_id(ctx.principal, ctx.path_params["package_run_id"])
+
+    @registry.operation(
+        op_id="get_own_package_detail_compat",
+        method="GET",
+        path="/api/v1/self/packages/{package_id}",
+        access="authenticated",
+        summary="用户门户读取单个已授权代码场景包表单详情",
+        response_model=SelfPackageDetailResponse,
+        tags=("packages",),
+    )
+    async def get_own_package_detail_compat(ctx: RequestContext) -> SelfPackageDetailResponse:
+        assert ctx.principal is not None
+        return await service.get_self_package_detail(ctx.principal, ctx.path_params["package_id"])
+
+    @registry.operation(
+        op_id="read_own_package_state_compat",
+        method="GET",
+        path="/api/v1/self/packages/{package_id}/state",
+        access="authenticated",
+        summary="用户门户读取场景包工程状态（可选 key）",
+        response_model=SelfPackageStateResponse,
+        tags=("packages",),
+    )
+    async def read_own_package_state_compat(ctx: RequestContext) -> SelfPackageStateResponse:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        return await service.read_self_state(ctx.principal, ctx.path_params["package_id"], q.get("key"))
+
+    @registry.operation(
+        op_id="prepare_own_package_compat",
+        method="POST",
+        path="/api/v1/self/packages/{package_id}/prepare",
+        access="authenticated",
+        summary="用户门户只读预检场景包积分上限",
+        request_model=SelfPackagePrepareRequest,
+        response_model=SelfPackagePrepareResponse,
+        tags=("packages",),
+    )
+    async def prepare_own_package_compat(
+        ctx: RequestContext, body: SelfPackagePrepareRequest
+    ) -> SelfPackagePrepareResponse:
+        assert ctx.principal is not None
+        return await service.prepare_self_package(ctx.principal, ctx.path_params["package_id"], body)

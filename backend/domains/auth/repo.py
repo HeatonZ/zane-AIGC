@@ -72,6 +72,8 @@ class AuthRepository(Protocol):
     async def issue_credential(self, cred: StoredCredential) -> StoredCredential: ...
     async def lookup_credential_and_user(self, token_hash: bytes) -> tuple[StoredCredential, StoredUser] | None: ...
     async def revoke_credential(self, token_hash: bytes) -> bool: ...
+    async def list_credentials(self, user_id: str, *, kind: Literal["session", "api"] = "api") -> list[StoredCredential]: ...
+    async def revoke_credential_by_id(self, user_id: str, credential_id: str) -> StoredCredential | None: ...
     async def write_audit(self, actor_user_id: str | None, action: str, target_type: str, target_id: str, details: dict[str, Any]) -> None: ...
 
 
@@ -188,6 +190,33 @@ class MemoryAuthRepo:
                 revoked_at=_now_iso(self._clock),
             )
             return True
+
+    async def list_credentials(self, user_id: str, *, kind: Literal["session", "api"] = "api") -> list[StoredCredential]:
+        with self._lock:
+            items = [c for c in self._creds.values() if c.user_id == user_id and c.kind == kind]
+            items.sort(key=lambda c: (c.created_at, c.id), reverse=True)
+            return list(items)
+
+    async def revoke_credential_by_id(self, user_id: str, credential_id: str) -> StoredCredential | None:
+        with self._lock:
+            for th, cred in list(self._creds.items()):
+                if cred.user_id == user_id and cred.id == credential_id:
+                    if cred.revoked_at is not None:
+                        return cred
+                    nxt = StoredCredential(
+                        id=cred.id,
+                        user_id=cred.user_id,
+                        kind=cred.kind,
+                        token_hash=cred.token_hash,
+                        auth_version=cred.auth_version,
+                        label=cred.label,
+                        created_at=cred.created_at,
+                        expires_at=cred.expires_at,
+                        revoked_at=_now_iso(self._clock),
+                    )
+                    self._creds[th] = nxt
+                    return nxt
+            return None
 
     async def write_audit(self, actor_user_id: str | None, action: str, target_type: str, target_id: str, details: dict[str, Any]) -> None:
         with self._lock:
@@ -379,6 +408,38 @@ class PostgresAuthRepo:
                 (token_hash,),
             )
             return (await cur.fetchone()) is not None
+
+    async def list_credentials(self, user_id: str, *, kind: Literal["session", "api"] = "api") -> list[StoredCredential]:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                """
+                SELECT id, user_id, kind, token_hash, auth_version, label, created_at, expires_at, revoked_at
+                FROM credentials
+                WHERE user_id = %s AND kind = %s
+                ORDER BY created_at DESC, id DESC
+                """,
+                (user_id, kind),
+            )
+            return [
+                StoredCredential(r[0], r[1], r[2], bytes(r[3]), int(r[4]), r[5], _iso(r[6]), _iso(r[7]), _iso(r[8]) if r[8] else None)
+                for r in await cur.fetchall()
+            ]
+
+    async def revoke_credential_by_id(self, user_id: str, credential_id: str) -> StoredCredential | None:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                """
+                UPDATE credentials
+                SET revoked_at = COALESCE(revoked_at, clock_timestamp())
+                WHERE user_id = %s AND id = %s
+                RETURNING id, user_id, kind, token_hash, auth_version, label, created_at, expires_at, revoked_at
+                """,
+                (user_id, credential_id),
+            )
+            r = await cur.fetchone()
+            if r is None:
+                return None
+            return StoredCredential(r[0], r[1], r[2], bytes(r[3]), int(r[4]), r[5], _iso(r[6]), _iso(r[7]), _iso(r[8]) if r[8] else None)
 
     async def write_audit(self, actor_user_id: str | None, action: str, target_type: str, target_id: str, details: dict[str, Any]) -> None:
         async with self._db.write_tx() as cur:

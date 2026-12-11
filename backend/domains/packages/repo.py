@@ -93,7 +93,7 @@ class PackageRepository(Protocol):
     async def list_package_runs(
         self,
         *,
-        package_id: str,
+        package_id: str | None,
         owner_user_id: str | None,
         status: str | None,
         limit: int,
@@ -213,14 +213,16 @@ class MemoryPackageRepo:
     async def list_package_runs(
         self,
         *,
-        package_id: str,
+        package_id: str | None,
         owner_user_id: str | None,
         status: str | None,
         limit: int,
         after_created_at: str | None,
         after_run_id: str | None,
     ) -> list[StoredPackageRun]:
-        rows = [r for r in self._runs.values() if r.package_id == package_id]
+        rows = list(self._runs.values())
+        if package_id is not None:
+            rows = [r for r in rows if r.package_id == package_id]
         if owner_user_id is not None:
             rows = [r for r in rows if r.owner_user_id == owner_user_id]
         if status is not None:
@@ -441,15 +443,18 @@ class PostgresPackageRepo:
     async def list_package_runs(
         self,
         *,
-        package_id: str,
+        package_id: str | None,
         owner_user_id: str | None,
         status: str | None,
         limit: int,
         after_created_at: str | None,
         after_run_id: str | None,
     ) -> list[StoredPackageRun]:
-        clauses = ["package_id = %s"]
-        params: list[Any] = [package_id]
+        clauses: list[str] = []
+        params: list[Any] = []
+        if package_id is not None:
+            clauses.append("package_id = %s")
+            params.append(package_id)
         if owner_user_id is not None:
             clauses.append("owner_user_id = %s")
             params.append(owner_user_id)
@@ -460,12 +465,12 @@ class PostgresPackageRepo:
             clauses.append("(created_at, package_run_id) < (%s::timestamptz, %s)")
             params.extend([after_created_at, after_run_id])
         params.append(limit + 1)
-        where = " AND ".join(clauses)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         async with self._db.read_only_tx() as cur:
             await cur.execute(
                 f"""
                 SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
-                FROM code_package_runs WHERE {where} ORDER BY created_at DESC, package_run_id DESC LIMIT %s
+                FROM code_package_runs {where} ORDER BY created_at DESC, package_run_id DESC LIMIT %s
                 """,
                 tuple(params),
             )

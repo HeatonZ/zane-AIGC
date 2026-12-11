@@ -51,6 +51,7 @@ class LogoutResponse(BaseModel):
 class CreateApiTokenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="api-token", min_length=1, max_length=80)
+    tokenId: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class CreateApiTokenResponse(BaseModel):
@@ -60,8 +61,29 @@ class CreateApiTokenResponse(BaseModel):
     expiresAt: str
 
 
+class ApiTokenItem(BaseModel):
+    id: str
+    name: str
+    createdAt: str
+    expiresAt: str
+    revoked: bool
+    revision: int = 1
+
+
+class ApiTokenListResponse(BaseModel):
+    items: list[ApiTokenItem]
+    nextCursor: str | None = None
+    hasMore: bool = False
+
+
+class RevokeTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(default=1, ge=0)
+
+
 class CreateUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    userId: str | None = Field(default=None, min_length=1, max_length=128)
     username: str = Field(min_length=3, max_length=64, pattern=r"^[a-z0-9_.-]{3,64}$")
     displayName: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=6, max_length=256)

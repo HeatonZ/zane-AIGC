@@ -1,6 +1,7 @@
 """Single-source operational and runtime inspection endpoints."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -8,8 +9,18 @@ from pydantic import BaseModel, Field
 from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.core.db import Database
+from backend.core.errors import ApiError
 from backend.core.security import RequestContext
 from backend.engine.contracts import CORE_CAPABILITY_IDS
+
+_ALLOWED_OPS_LOG_FILES: tuple[str, ...] = (
+    "watchdog.log",
+    "watchdog-server.log",
+    "server.stdout.log",
+    "server.stderr.log",
+    "zane-server.stdout.log",
+    "zane-server.stderr.log",
+)
 
 
 class HealthResponse(BaseModel):
@@ -43,6 +54,37 @@ class CapabilityCatalogResponse(BaseModel):
     selectionPolicy: dict[str, str] = Field(default_factory=lambda: {"sceneDifferences": "configuration-first", "sceneSpecificLogic": "core.code"})
     capabilities: list[dict[str, Any]]
     hasMore: bool = False
+
+
+class SystemLogPage(BaseModel):
+    schemaVersion: int = 1
+    source: str = "process"
+    revision: str
+    entries: list[dict[str, Any]] = Field(default_factory=list)
+    total: int = 0
+    hasMore: bool = False
+    nextCursor: str | None = None
+    buffer: dict[str, int] = Field(
+        default_factory=lambda: {"capacity": 500, "size": 0, "dropped": 0, "retainedFromSequence": 0}
+    )
+    levelsAvailable: list[str] = Field(default_factory=lambda: ["debug", "info", "warn", "error"])
+    nextAction: str = "read_ops_log_or_narrow_filter"
+
+
+class OpsLogPage(BaseModel):
+    schemaVersion: int = 1
+    source: str = "ops"
+    file: str
+    lines: list[dict[str, Any]] = Field(default_factory=list)
+    totalLines: int = 0
+    tailLines: int = 0
+    scannedWholeFile: bool = True
+    scannedBytes: int = 0
+    complete: bool = True
+    available: list[str] = Field(default_factory=lambda: list(_ALLOWED_OPS_LOG_FILES))
+    missing: bool = False
+    truncated: bool = False
+    nextAction: str = "read_process_buffer_or_narrow_filter"
 
 
 _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
@@ -211,5 +253,59 @@ def register_ops_routes(
                 }
             )
         return CapabilityCatalogResponse(revision=settings.release_id, capabilities=catalog)
+
+    @registry.operation(
+        op_id="get_maintenance_logs",
+        method="GET",
+        path="/api/v1/maintenance/logs",
+        access="admin",
+        summary="读取进程日志缓冲区（兼容维护控制台日志页）",
+        response_model=SystemLogPage,
+        tags=("ops",),
+    )
+    async def get_maintenance_logs(_ctx: RequestContext) -> SystemLogPage:
+        return SystemLogPage(revision=settings.release_id)
+
+    @registry.operation(
+        op_id="get_maintenance_ops_logs",
+        method="GET",
+        path="/api/v1/maintenance/logs/ops",
+        access="admin",
+        summary="读取受限允许列表中的运维日志文件尾部",
+        response_model=OpsLogPage,
+        tags=("ops",),
+    )
+    async def get_maintenance_ops_logs(ctx: RequestContext) -> OpsLogPage:
+        q = dict(ctx.query_params)
+        req_file = q.get("file") or "watchdog-server.log"
+        if req_file not in _ALLOWED_OPS_LOG_FILES:
+            raise ApiError(400, "INVALID_LOG_FILE", "不支持读取该运维日志文件")
+        try:
+            tail = max(1, min(int(q.get("tailLines") or q.get("limit") or "200"), 1000))
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_REQUEST", "tailLines 必须为整数") from exc
+        data_root = Path(settings.data_dir).resolve()
+        candidate = (data_root / req_file).resolve()
+        if candidate.parent != data_root or not candidate.is_file():
+            return OpsLogPage(file=req_file, tailLines=tail, missing=True)
+        raw_bytes = candidate.read_bytes()
+        text = raw_bytes[-262_144:].decode("utf-8", errors="replace")
+        all_lines = text.splitlines()
+        selected = all_lines[-tail:]
+        start_num = max(1, len(all_lines) - len(selected) + 1)
+        items = [
+            {"lineNumber": start_num + idx, "text": line[:4000], "truncated": len(line) > 4000}
+            for idx, line in enumerate(selected)
+        ]
+        return OpsLogPage(
+            file=req_file,
+            lines=items,
+            totalLines=len(all_lines),
+            tailLines=len(items),
+            scannedWholeFile=len(raw_bytes) <= 262_144,
+            scannedBytes=min(len(raw_bytes), 262_144),
+            missing=False,
+            truncated=len(raw_bytes) > 262_144,
+        )
 
     return registry

@@ -24,6 +24,8 @@ from .models import (
     RedeemBatchSummary,
     RedeemCodeDetail,
     RedeemResultResponse,
+    VoidBatchRequest,
+    VoidBatchResponse,
     VoidRedeemCodeResponse,
 )
 from .repo import CreditRepository, StoredBatch, StoredCode, StoredEntry
@@ -330,6 +332,34 @@ class CreditService:
             shortfall=shortfall,
             suspendedUsers=suspended,
             warning=warning,
+        )
+
+    async def void_batch(
+        self, batch_id: str, *, reclaim: bool, include_redeemed: bool, actor_id: str | None
+    ) -> VoidBatchResponse:
+        codes_resp = await self.list_codes(batch_id)
+        voided_count = 0
+        reclaimed_total = 0.0
+        shortfall_total = 0.0
+        suspended_all: list[str] = []
+        for item in codes_resp.codes:
+            if item.status == "voided":
+                continue
+            if item.status == "redeemed" and not include_redeemed:
+                continue
+            res = await self.void_code(item.codeId, reclaim=reclaim, actor_id=actor_id)
+            voided_count += 1
+            reclaimed_total += res.reclaimedFaceValue
+            shortfall_total += res.shortfall
+            for u in res.suspendedUsers:
+                if u not in suspended_all:
+                    suspended_all.append(u)
+        return VoidBatchResponse(
+            batchId=batch_id,
+            voided=voided_count,
+            reclaimed=round(reclaimed_total, 2),
+            shortfall=round(shortfall_total, 2),
+            suspendedUsers=suspended_all,
         )
 
     async def has_active_redeemed_code(self, user_id: str) -> bool:
