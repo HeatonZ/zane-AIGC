@@ -1,6 +1,6 @@
 # 独立视频后处理
 
-`core.code` 可提交 RIFE 补帧与 Tela RelayVSR x2 超分计划（声明和计划均为 version 2）。宿主读取一项已授权的归档视频，经过同一 GPU 独占队列安排两段推理，结果通过两个 `video_list` 端口交给后续步骤。RIFE 使用独立 Python runner；超分使用 Tela 0.5.19 原生 `relayvsr:x2`，不连接 ComfyUI 服务。FFmpeg 负责裁头、音轨封装和必要的确定性缩放。默认超分输出短边为 1080p：竖屏源输出 1080×1920，横屏源输出 1920×1080；显式输出宽高必须保持源宽高比且短边不小于源视频。
+`core.code` 可提交 RIFE 补帧与 Tela RelayVSR x2 超分计划（声明和计划均为 version 2）。宿主读取一项已授权的归档视频，经过同一 GPU 独占队列安排两段推理，结果通过两个 `video_list` 端口交给后续步骤。RIFE 使用独立 Python runner；超分使用 Tela 0.5.19 原生 `relayvsr:x2`，不连接 ComfyUI 服务。RIFE runner 负责裁头与补帧，FFmpeg 负责音轨裁剪、封装和必要的确定性缩放。默认超分输出短边为 1080p：竖屏源输出 1080×1920，横屏源输出 1920×1080；显式输出宽高必须保持源宽高比且短边不小于源视频。
 
 ## 当前状态
 
