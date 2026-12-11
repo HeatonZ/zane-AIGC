@@ -15,9 +15,11 @@ All HTTP calls go through ``httpx`` and read the Bearer token from
 from __future__ import annotations
 
 import argparse
+import httpx
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -69,14 +71,39 @@ def _read_control(data_dir: Path) -> tuple[int, str]:
 
 def _client(args: argparse.Namespace) -> Any:
     """Build an authenticated httpx client; callers use it as a context manager."""
-    import httpx
-
     port, token = _read_control(_resolve_data_dir(args))
     return httpx.Client(
         base_url=f"http://127.0.0.1:{port}",
         headers={"Authorization": f"Bearer {token}"},
         timeout=HTTP_TIMEOUT_SECONDS,
     )
+
+
+def _request(client: Any, method: str, path: str, **kwargs: Any) -> Any:
+    """Perform a control-plane call, translating transport failures to CliError.
+
+    Never emits a raw traceback: unreachable/timeout/parse-level transport errors
+    (``httpx.RequestError``) become a stable ``HOT_UPDATE_CONTROL_UNREACHABLE``.
+    The token lives only in the request header, never in the message.
+    """
+    try:
+        return client.request(method, path, **kwargs)
+    except httpx.RequestError as exc:
+        raise CliError(
+            f"control plane unreachable: {type(exc).__name__}",
+            code="HOT_UPDATE_CONTROL_UNREACHABLE",
+        ) from None
+
+
+def _parse_json(response: Any, *, context: str = "") -> Any:
+    """Parse a control-plane response, translating non-JSON bodies to CliError."""
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise CliError(
+            f"control plane returned invalid JSON{context}",
+            code="HOT_UPDATE_RESPONSE_INVALID",
+        ) from None
 
 
 def _error_detail(response: Any) -> tuple[str, str]:
@@ -213,8 +240,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     release_id, expected_sha = _load_manifest_fields(snapshot)
     with _client(args) as client:
         response = _raise_for_response(
-            client.post(
-                "/update",
+            _request(
+                client, "POST", "/update",
                 json={
                     "snapshotPath": str(snapshot),
                     "releaseId": release_id,
@@ -223,7 +250,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 },
             )
         )
-        print(json.dumps(response.json(), indent=2, sort_keys=True))
+        print(json.dumps(_parse_json(response, context=" (validate)"), indent=2, sort_keys=True))
     return 0
 
 
@@ -255,7 +282,7 @@ def _classify_status(status: dict[str, Any], expected_sha: str, release_id: str)
 def _poll_until_active(client: Any, expected_sha: str, release_id: str) -> dict[str, Any]:
     deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
     while True:
-        status = _raise_for_response(client.get("/status")).json()
+        status = _parse_json(_raise_for_response(_request(client, "GET", "/status")))
         state = _classify_status(status, expected_sha, release_id)
         if state == "active":
             return status
@@ -274,8 +301,8 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     release_id, expected_sha = _load_manifest_fields(snapshot)
     with _client(args) as client:
         _raise_for_response(
-            client.post(
-                "/update",
+            _request(
+                client, "POST", "/update",
                 json={
                     "snapshotPath": str(snapshot),
                     "releaseId": release_id,
@@ -290,7 +317,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     with _client(args) as client:
-        status = _raise_for_response(client.get("/status")).json()
+        status = _parse_json(_raise_for_response(_request(client, "GET", "/status")))
         print(json.dumps(status, indent=2, sort_keys=True))
     return 0
 
@@ -298,9 +325,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
 def _cmd_rollback(args: argparse.Namespace) -> int:
     with _client(args) as client:
         response = _raise_for_response(
-            client.post("/rollback", json={"generationId": args.generation_id})
+            _request(client, "POST", "/rollback", json={"generationId": args.generation_id})
         )
-        print(json.dumps(response.json(), indent=2, sort_keys=True))
+        print(json.dumps(_parse_json(response, context=" (rollback)"), indent=2, sort_keys=True))
     return 0
 
 
@@ -342,7 +369,7 @@ def _cmd_gc(args: argparse.Namespace) -> int:
         raise CliError(f"update root is not a directory: {update_root}")
 
     with _client(args) as client:
-        status = _raise_for_response(client.get("/status")).json()
+        status = _parse_json(_raise_for_response(_request(client, "GET", "/status")))
     refs = status.get("snapshotRefs") or {}
     referenced = {Path(path).resolve() for path in refs}
 
@@ -356,9 +383,13 @@ def _cmd_gc(args: argparse.Namespace) -> int:
         if resolved in referenced:
             kept.append(str(resolved))
             continue
-        import shutil
-
-        shutil.rmtree(resolved)
+        try:
+            shutil.rmtree(resolved)
+        except OSError as exc:
+            raise CliError(
+                f"failed to delete snapshot {resolved}: {exc}",
+                code="HOT_UPDATE_GC_FAILED",
+            ) from None
         deleted.append(str(resolved))
 
     print(json.dumps({"deleted": deleted, "kept": kept}, indent=2, sort_keys=True))
@@ -414,6 +445,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         prefix = f"{exc.code}: " if exc.code else ""
         print(f"{prefix}{exc.message}", file=sys.stderr)
         return exc.exit_code
+    except httpx.RequestError as exc:
+        # Safety net for transport errors that escaped a command boundary.
+        print(
+            f"HOT_UPDATE_CONTROL_UNREACHABLE: control plane unreachable: {type(exc).__name__}",
+            file=sys.stderr,
+        )
+        return 1
+    except (ValueError, OSError) as exc:
+        print(f"HOT_UPDATE_INTERNAL_ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
