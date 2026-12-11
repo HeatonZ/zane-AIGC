@@ -331,6 +331,64 @@ class TestBackendHotupdateSnapshot(unittest.TestCase):
             self.assertEqual(list(update_root.glob(".hotupdate-staging-*")), [])
             self.assertTrue((dest / "backend" / "app.py").is_file())
 
+    def test_create_snapshot_creates_missing_nested_parent(self) -> None:
+        """Nested destination parents must be created recursively (round 3 finding 2)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-nested-") as tmp:
+            base = Path(tmp)
+            repo, commit = _make_committed_repo(base / "repo")
+
+            update_root = base / "updates"
+            update_root.mkdir()
+            dest = update_root / "releases" / "release-1"
+            self.assertFalse(dest.parent.exists())
+
+            manifest = create_snapshot(
+                repo, commit, dest, release_id="test-nested", update_root=update_root
+            )
+            self.assertEqual(load_manifest(dest), manifest)
+            self.assertTrue((dest / "backend" / "app.py").is_file())
+            verify_snapshot(dest, manifest)
+
+    def test_update_root_itself_is_rejected_as_destination(self) -> None:
+        """dest == update_root must be rejected before staging (round 3 finding 3)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-equal-root-") as tmp:
+            base = Path(tmp)
+            repo, commit = _make_committed_repo(base / "repo")
+
+            update_root = base / "updates"
+            update_root.mkdir()
+            with self.assertRaises(HotUpdateError) as ctx:
+                create_snapshot(
+                    repo, commit, update_root, release_id="test-equal", update_root=update_root
+                )
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT")
+            # Root must not be polluted with staging or manifest from the failed call.
+            self.assertFalse((update_root / MANIFEST_NAME).exists())
+            self.assertEqual(list(update_root.glob(".hotupdate-staging-*")), [])
+            self.assertFalse((update_root / "backend").exists())
+
+    def test_failed_extraction_leaves_no_destination(self) -> None:
+        """A failed git archive must not create dest or leave staging residue (round 3 finding 1)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-fail-extract-") as tmp:
+            base = Path(tmp)
+            repo, commit = _make_committed_repo(base / "repo")
+
+            update_root = base / "updates"
+            update_root.mkdir()
+            dest = update_root / "releases" / "release-1"
+
+            with self.assertRaises(HotUpdateError) as ctx:
+                create_snapshot(
+                    repo,
+                    "does-not-exist",
+                    dest,
+                    release_id="test-fail-extract",
+                    update_root=update_root,
+                )
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_GIT_FAILED")
+            self.assertFalse(dest.exists(), "failed extraction must not create destination")
+            self.assertEqual(list(update_root.glob(".hotupdate-staging-*")), [])
+
 
 def _git_output(repo: Path, *args: str) -> str:
     return subprocess.run(

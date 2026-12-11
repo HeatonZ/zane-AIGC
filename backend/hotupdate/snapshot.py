@@ -122,6 +122,12 @@ def create_snapshot(
                 message=f"snapshot destination {dest} is outside update root {update_root}",
                 stage="snapshot",
             )
+        if dest == resolved_root:
+            raise HotUpdateError(
+                code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
+                message="snapshot destination must be a strict child of update root",
+                stage="snapshot",
+            )
 
     source_sha = _run_git(repo_root, "rev-parse", "--verify", f"{commit}^{{commit}}")
     if not source_sha:
@@ -139,8 +145,10 @@ def create_snapshot(
             stage="snapshot",
         )
 
-    # Choose a staging parent inside the configured update root when one is
-    # given. When dest == update_root, dest.parent would be outside the root.
+    # Create the destination's parent chain recursively (never ``dest`` itself),
+    # so nested release paths work. Staging lives under update_root when given,
+    # otherwise beside dest; either way its parent must exist first.
+    dest.parent.mkdir(parents=True, exist_ok=True)
     if update_root is not None:
         staging_parent = resolved_root
     else:
