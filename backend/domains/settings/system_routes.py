@@ -6,7 +6,19 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, RootModel
 
 from backend.contracts.registry import OperationRegistry
+from backend.core.errors import ApiError
 from backend.core.security import RequestContext
+
+
+def _parse_int_query(q: dict[str, str], name: str, *, default: int, minimum: int, maximum: int) -> int:
+    raw = q.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_REQUEST", f"{name} 必须为整数") from exc
+    return max(minimum, min(maximum, val))
 
 
 class _AnyDictResponse(BaseModel):
@@ -133,8 +145,8 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     async def list_tela_models(ctx: RequestContext) -> dict[str, Any]:
         q = dict(ctx.query_params)
         directory = q.get("directory", "diffusion_models")
-        offset = max(0, int(q.get("offset") or 0))
-        limit = max(1, min(200, int(q.get("limit") or 100)))
+        offset = _parse_int_query(q, "offset", default=0, minimum=0, maximum=100_000)
+        limit = _parse_int_query(q, "limit", default=100, minimum=1, maximum=200)
         return await service.list_tela_models(directory, offset=offset, limit=limit)
 
     @registry.operation(
@@ -238,7 +250,7 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     )
     async def list_direct_llm_providers(ctx: RequestContext) -> dict[str, Any]:
         q = dict(ctx.query_params)
-        limit = max(1, min(100, int(q.get("limit") or 50)))
+        limit = _parse_int_query(q, "limit", default=50, minimum=1, maximum=100)
         return await service.list_direct_llm(limit=limit, q=q.get("q", ""))
 
     @registry.operation(
@@ -305,7 +317,7 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     )
     async def list_mcp_servers(ctx: RequestContext) -> dict[str, Any]:
         q = dict(ctx.query_params)
-        limit = max(1, min(100, int(q.get("limit") or 50)))
+        limit = _parse_int_query(q, "limit", default=50, minimum=1, maximum=100)
         return await service.list_mcp_servers(limit=limit, q=q.get("q", ""))
 
     @registry.operation(

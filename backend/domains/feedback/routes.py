@@ -6,7 +6,19 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from backend.contracts.registry import OperationRegistry
+from backend.core.errors import ApiError
 from backend.core.security import RequestContext
+
+
+def _parse_limit(q: dict[str, str], default: int = 30) -> int:
+    raw = q.get("limit")
+    if raw is None or raw == "":
+        return default
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_REQUEST", "limit 必须为整数") from exc
+    return max(1, min(100, val))
 
 
 class _AnyDictResponse(BaseModel):
@@ -35,7 +47,7 @@ def register_feedback_routes(registry: OperationRegistry, service: FeedbackServi
     )
     async def list_system_feedback(ctx: RequestContext) -> dict[str, Any]:
         q = dict(ctx.query_params)
-        limit = max(1, min(100, int(q.get("limit") or 30)))
+        limit = _parse_limit(q)
         return await service.list_feedback(owner_user_id=None, status=q.get("status"), limit=limit, cursor=q.get("cursor"))
 
     @registry.operation(
@@ -92,7 +104,7 @@ def register_feedback_routes(registry: OperationRegistry, service: FeedbackServi
     async def list_own_system_feedback(ctx: RequestContext) -> dict[str, Any]:
         assert ctx.principal is not None
         q = dict(ctx.query_params)
-        limit = max(1, min(100, int(q.get("limit") or 30)))
+        limit = _parse_limit(q)
         return await service.list_feedback(
             owner_user_id=ctx.principal.user_id,
             status=q.get("status"),

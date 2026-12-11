@@ -329,6 +329,14 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
 
                 # Connections & check endpoints
                 self.assertEqual(client.get("/api/settings").status_code, 200)
+                self.assertEqual(
+                    client.put("/api/settings", json={"comfyuiBaseUrl": "http://169.254.169.254"}).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.put("/api/settings", json={"comfyuiBaseUrl": "http://user:pw@127.0.0.1:8188"}).status_code,
+                    400,
+                )
                 put_conn = client.put(
                     "/api/settings",
                     json={
@@ -395,7 +403,31 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
                 ).json()
                 self.assertEqual(wh3["urlMasked"], "")
 
-                # Direct LLM 3-state apiKey masking (keep / replace / clear)
+                # Direct LLM 3-state apiKey masking (keep / replace / clear) & SSRF validation
+                self.assertEqual(
+                    client.post(
+                        "/api/v1/settings/direct-llm/providers",
+                        json={
+                            "providerId": "bad-local",
+                            "name": "Bad",
+                            "protocol": "openai-chat",
+                            "baseUrl": "http://127.0.0.1:8000",
+                        },
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/v1/settings/direct-llm/providers",
+                        json={
+                            "providerId": "bad-creds",
+                            "name": "Bad",
+                            "protocol": "openai-chat",
+                            "baseUrl": "https://user:pw@api.openai.com/v1",
+                        },
+                    ).status_code,
+                    400,
+                )
                 llm1 = client.post(
                     "/api/v1/settings/direct-llm/providers",
                     json={
@@ -435,6 +467,8 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
                 self.assertFalse(llm_clear["hasApiKey"])
                 self.assertEqual(llm_clear["credential"]["apiKeyMasked"], "")
                 self.assertEqual(client.get("/api/v1/settings/direct-llm/providers").json()["total"], 1)
+                self.assertEqual(client.get("/api/v1/settings/direct-llm/providers?limit=abc").status_code, 400)
+                self.assertEqual(client.get("/api/v1/settings/tela/models?offset=xyz").status_code, 400)
                 self.assertEqual(
                     client.request(
                         "DELETE",
@@ -444,7 +478,15 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
                     200,
                 )
 
-                # MCP server CRUD
+                # MCP server CRUD & SSRF validation
+                self.assertEqual(
+                    client.post(
+                        "/api/v1/settings/mcp-servers",
+                        json={"serverId": "bad-mcp", "name": "Bad", "url": "http://169.254.169.254/mcp"},
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(client.get("/api/v1/settings/mcp-servers?limit=abc").status_code, 400)
                 m1 = client.post(
                     "/api/v1/settings/mcp-servers",
                     json={"serverId": "mcp-1", "name": "Tools", "url": "https://mcp.example.com/sse", "enabled": True},
@@ -616,7 +658,9 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
                 self.assertEqual(voided.json()["voided"], 2)
                 self.assertEqual(client.get("/api/v1/settings/credits/reconciliation").status_code, 200)
 
-                # Admin critiques
+                # Admin critiques + invalid run UUID & non-integer query checks
+                self.assertEqual(client.get("/api/v1/runs/not-a-uuid/critiques").status_code, 400)
+                self.assertEqual(client.get("/api/v1/system-feedback?limit=abc").status_code, 400)
                 rid = str(uuid4())
                 cr = client.post(
                     f"/api/v1/runs/{rid}/critiques",

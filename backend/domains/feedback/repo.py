@@ -23,6 +23,13 @@ def _now_s() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _parse_run_uuid(run_id: str) -> str:
+    try:
+        return str(UUID(run_id))
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_RUN_ID", "runId 必须为有效的 UUID") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class StoredFeedback:
     feedback_id: str
@@ -101,8 +108,9 @@ class MemoryFeedbackRepo:
             return deepcopy(stored)
 
     async def list_critiques(self, run_id: str) -> list[StoredCritique]:
+        uid_str = _parse_run_uuid(run_id)
         with self._lock:
-            rows = [r for r in self._critiques.values() if r.run_id == run_id]
+            rows = [r for r in self._critiques.values() if r.run_id == uid_str]
             rows.sort(key=lambda r: (r.created_at, r.critique_id), reverse=True)
             return [deepcopy(r) for r in rows]
 
@@ -112,12 +120,13 @@ class MemoryFeedbackRepo:
             return deepcopy(row) if row else None
 
     async def create_critique(self, critique_id: str, run_id: str, author_user_id: str | None, payload: dict[str, Any]) -> StoredCritique:
+        uid_str = _parse_run_uuid(run_id)
         with self._lock:
             if critique_id in self._critiques:
                 raise ApiError(409, "RUN_CRITIQUE_ALREADY_EXISTS", "质检意见 ID 已存在")
             now_s = _now_s()
-            doc = {**deepcopy(payload), "id": critique_id, "runId": run_id, "revision": 1, "createdAt": now_s, "updatedAt": now_s}
-            stored = StoredCritique(critique_id, run_id, author_user_id, 1, doc, now_s)
+            doc = {**deepcopy(payload), "id": critique_id, "runId": uid_str, "revision": 1, "createdAt": now_s, "updatedAt": now_s}
+            stored = StoredCritique(critique_id, uid_str, author_user_id, 1, doc, now_s)
             self._critiques[critique_id] = stored
             return deepcopy(stored)
 
@@ -216,7 +225,7 @@ class PostgresFeedbackRepo:
             return StoredFeedback(feedback_id, r[0], nxt_rev, doc, _iso(r[3]))
 
     async def list_critiques(self, run_id: str) -> list[StoredCritique]:
-        uid_str = str(UUID(run_id))
+        uid_str = _parse_run_uuid(run_id)
         async with self._db.read_only_tx() as cur:
             await cur.execute(
                 "SELECT critique_id, run_id::text, author_user_id, revision, payload_jsonb, created_at FROM run_critiques WHERE run_id = %s ORDER BY created_at DESC, critique_id DESC",
@@ -241,7 +250,7 @@ class PostgresFeedbackRepo:
             return StoredCritique(r[0], r[1], r[2], int(r[3]), dict(val), _iso(r[5]))
 
     async def create_critique(self, critique_id: str, run_id: str, author_user_id: str | None, payload: dict[str, Any]) -> StoredCritique:
-        uid_str = str(UUID(run_id))
+        uid_str = _parse_run_uuid(run_id)
         now_s = _now_s()
         doc = {**deepcopy(payload), "id": critique_id, "runId": uid_str, "revision": 1, "createdAt": now_s, "updatedAt": now_s}
         async with self._db.write_tx() as cur:

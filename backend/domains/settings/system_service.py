@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,9 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.core.config import is_loopback_host
 from backend.core.errors import ApiError
-from backend.core.security import validate_public_http_url
+from backend.core.security import is_public_ip, validate_public_http_url
 
 from .repo import SettingsRepository
 from .service import QwenTtsSettingsService
@@ -48,6 +50,30 @@ def _mask_url(url: str) -> str:
     parsed = urlsplit(url)
     host = parsed.netloc or "webhook"
     return f"{parsed.scheme or 'https'}://{host}/****"
+
+
+def _validate_outbound_url(url: str, *, allow_loopback: bool, resolve_dns: bool) -> str:
+    clean = url.strip().rstrip("/")
+    parts = urlsplit(clean)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ApiError(400, "INVALID_REQUEST", "外部 URL 必须为合法的 http 或 https 地址")
+    if parts.username is not None or parts.password is not None:
+        raise ApiError(400, "INVALID_REQUEST", "外部 URL 不允许内嵌用户凭据")
+    host = parts.hostname.lower()
+    if allow_loopback and is_loopback_host(host):
+        return clean
+    if is_loopback_host(host) or host.endswith((".local", ".internal")):
+        raise ApiError(403, "SSRF_BLOCKED", "目标地址不属于允许访问的公网地址")
+    try:
+        ip_address(host.split("%", 1)[0])
+        is_literal_ip = True
+    except ValueError:
+        is_literal_ip = False
+    if is_literal_ip and not is_public_ip(host):
+        raise ApiError(403, "SSRF_BLOCKED", "目标地址不属于允许访问的公网 IP")
+    if resolve_dns:
+        validate_public_http_url(clean)
+    return clean
 
 
 class ConnectionSettingsUpdate(BaseModel):
@@ -182,11 +208,8 @@ class SystemSettingsService:
         }
 
     async def put_connections(self, req: ConnectionSettingsUpdate) -> dict[str, Any]:
-        base = req.comfyuiBaseUrl.strip().rstrip("/")
-        if base:
-            parsed = urlsplit(base)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc:
-                raise ApiError(400, "INVALID_REQUEST", "ComfyUI 地址必须是有效的 http(s) URL")
+        raw_base = req.comfyuiBaseUrl.strip().rstrip("/")
+        base = _validate_outbound_url(raw_base, allow_loopback=True, resolve_dns=False) if raw_base else ""
         payload = {
             "comfyuiBaseUrl": base,
             "projectDirectory": req.projectDirectory.strip(),
@@ -203,8 +226,9 @@ class SystemSettingsService:
         if not base:
             return [{"id": "comfyui", "name": "ComfyUI", "status": "idle", "message": "未配置 ComfyUI 地址", "checkedAt": checked_at}]
         try:
+            safe_base = _validate_outbound_url(base, allow_loopback=True, resolve_dns=True)
             async with httpx.AsyncClient(follow_redirects=False, timeout=5.0) as client:
-                resp = await client.get(f"{base}/system_stats")
+                resp = await client.get(f"{safe_base}/system_stats")
             if resp.status_code < 400:
                 return [{"id": "comfyui", "name": "ComfyUI", "status": "connected", "message": "ComfyUI 服务在线", "checkedAt": checked_at}]
             return [{"id": "comfyui", "name": "ComfyUI", "status": "error", "message": f"HTTP {resp.status_code}", "checkedAt": checked_at}]
@@ -566,10 +590,11 @@ class SystemSettingsService:
         api_env = (req.apiKeyEnv or "").strip()
         if api_env and not _ENV_RE.fullmatch(api_env):
             raise ApiError(400, "INVALID_REQUEST", "apiKeyEnv 格式无效")
+        base_url = _validate_outbound_url(req.baseUrl, allow_loopback=False, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
             "protocol": req.protocol,
-            "baseUrl": req.baseUrl.strip().rstrip("/"),
+            "baseUrl": base_url,
             "apiKey": (req.apiKey or "").strip(),
             "apiKeyEnv": api_env,
             "models": [m.strip() for m in req.models if m.strip()],
@@ -590,10 +615,11 @@ class SystemSettingsService:
         next_env = str(old.get("apiKeyEnv") or "") if req.apiKeyEnv is None else req.apiKeyEnv.strip()
         if next_env and not _ENV_RE.fullmatch(next_env):
             raise ApiError(400, "INVALID_REQUEST", "apiKeyEnv 格式无效")
+        base_url = _validate_outbound_url(req.baseUrl, allow_loopback=False, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
             "protocol": req.protocol,
-            "baseUrl": req.baseUrl.strip().rstrip("/"),
+            "baseUrl": base_url,
             "apiKey": next_key,
             "apiKeyEnv": next_env,
             "models": list(old.get("models") or []) if req.models is None else [m.strip() for m in req.models if m.strip()],
@@ -619,7 +645,7 @@ class SystemSettingsService:
             raise ApiError(404, "PROVIDER_NOT_FOUND", "模型提供商不存在")
         val = dict(cur.value)
         secret = str(val.get("apiKey") or "") or os.environ.get(str(val.get("apiKeyEnv") or ""), "")
-        base = str(val.get("baseUrl") or "").rstrip("/")
+        base = _validate_outbound_url(str(val.get("baseUrl") or ""), allow_loopback=False, resolve_dns=True)
         headers = {"Authorization": f"Bearer {secret}"} if secret else {}
         try:
             async with httpx.AsyncClient(follow_redirects=False, timeout=15.0) as client:
@@ -713,9 +739,10 @@ class SystemSettingsService:
         tenv = (req.tokenEnv or "").strip()
         if tenv and not _ENV_RE.fullmatch(tenv):
             raise ApiError(400, "INVALID_REQUEST", "tokenEnv 格式无效")
+        target_url = _validate_outbound_url(req.url, allow_loopback=False, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
-            "url": req.url.strip(),
+            "url": target_url,
             "tokenEnv": tenv,
             "enabled": req.enabled,
             "tools": [],
@@ -734,9 +761,10 @@ class SystemSettingsService:
         tenv = str(old.get("tokenEnv") or "") if req.tokenEnv is None else req.tokenEnv.strip()
         if tenv and not _ENV_RE.fullmatch(tenv):
             raise ApiError(400, "INVALID_REQUEST", "tokenEnv 格式无效")
+        target_url = _validate_outbound_url(req.url, allow_loopback=False, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
-            "url": req.url.strip(),
+            "url": target_url,
             "tokenEnv": tenv,
             "enabled": req.enabled,
             "tools": list(old.get("tools") or []),
@@ -759,6 +787,7 @@ class SystemSettingsService:
         if cur is None:
             raise ApiError(404, "MCP_SERVER_NOT_FOUND", "MCP 服务不存在")
         val = dict(cur.value)
+        target_url = _validate_outbound_url(str(val.get("url") or ""), allow_loopback=False, resolve_dns=True)
         tenv = str(val.get("tokenEnv") or "")
         tok = os.environ.get(tenv, "") if tenv else ""
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -767,12 +796,12 @@ class SystemSettingsService:
         try:
             async with httpx.AsyncClient(follow_redirects=False, timeout=15.0) as client:
                 await client.post(
-                    str(val.get("url") or ""),
+                    target_url,
                     headers=headers,
                     json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "zane-studio", "version": "2.0"}}},
                 )
                 resp = await client.post(
-                    str(val.get("url") or ""),
+                    target_url,
                     headers=headers,
                     json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
                 )
@@ -804,7 +833,7 @@ class SystemSettingsService:
         base = conn["comfyuiBaseUrl"].rstrip("/")
         if not base:
             raise ApiError(503, "COMFYUI_UNAVAILABLE", "尚未配置 ComfyUI 地址")
-        return base
+        return _validate_outbound_url(base, allow_loopback=True, resolve_dns=True)
 
     async def comfyui_workflows(self) -> list[dict[str, Any]]:
         base = await self._comfyui_base()
