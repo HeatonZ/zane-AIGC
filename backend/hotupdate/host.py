@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
+import subprocess
 import time
 from typing import Any, Callable
 import uuid
@@ -16,11 +18,12 @@ from backend.hotupdate.policy import (
     validate_migrations,
     validate_protected_files,
 )
-from backend.hotupdate.snapshot import HotUpdateError, load_manifest, verify_snapshot
+from backend.hotupdate.snapshot import HotUpdateError, SnapshotManifest, load_manifest, verify_snapshot
 
 _APP_PATHS = (("/api/health", 200), ("/api/v1/openapi.json", 200))
 _MAX_RETAINED = 2
 _PROJECT_KEY = "default"
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(eq=False)
@@ -57,24 +60,26 @@ async def _check_health(generation: GenerationBundle) -> None:
     """Run health/OpenAPI checks directly through ASGI, without opening a listener."""
     import httpx
 
-    for path, expected_status in _APP_PATHS:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=generation.admin_app), base_url="http://generation.local"
-        ) as client:
+    for attribute in ("admin_app", "public_app"):
+        app = getattr(generation, attribute)
+        for path, expected_status in _APP_PATHS:
             try:
-                response = await client.get(path)
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://generation.local"
+                ) as client:
+                    response = await client.get(path)
             except Exception as exc:
                 raise HotUpdateError(
                     code="HOT_UPDATE_HEALTH_CHECK_FAILED",
-                    message=f"{path} failed: {exc}",
+                    message=f"{attribute} {path} failed: {exc}",
                     stage="health",
                 ) from exc
-        if response.status_code != expected_status:
-            raise HotUpdateError(
-                code="HOT_UPDATE_HEALTH_CHECK_FAILED",
-                message=f"{path} returned {response.status_code}",
-                stage="health",
-            )
+            if response.status_code != expected_status:
+                raise HotUpdateError(
+                    code="HOT_UPDATE_HEALTH_CHECK_FAILED",
+                    message=f"{attribute} {path} returned {response.status_code}",
+                    stage="health",
+                )
 
 
 class RuntimeHost:
@@ -91,6 +96,15 @@ class RuntimeHost:
         loader_factory: Callable[[Path, str], Any] | None = None,
         generation_factory: Callable[..., GenerationBundle] | None = None,
         manage_db_lifecycle: bool = False,
+        packages_root: Path | None = None,
+        assets_root: Path | None = None,
+        static_proxy: Any | None = None,
+        frontend_ready: bool = False,
+        secure_cookies: bool = False,
+        trusted_origin: str | None = None,
+        update_root: Path | None = None,
+        require_main_provenance: bool = False,
+        deploy_main_sha: str | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -98,11 +112,21 @@ class RuntimeHost:
         self.scheduler = scheduler
         self.cancel_registry = cancel_registry
         self.manage_db_lifecycle = manage_db_lifecycle
+        self.packages_root = packages_root
+        self.assets_root = assets_root
+        self.static_proxy = static_proxy
+        self.frontend_ready = frontend_ready
+        self.secure_cookies = secure_cookies
+        self.trusted_origin = trusted_origin
+        self.update_root = update_root.resolve() if update_root is not None else None
+        self.require_main_provenance = require_main_provenance
+        self.deploy_main_sha = deploy_main_sha
         self._loader_factory = loader_factory
         self._generation_factory = generation_factory
         self._current: GenerationBundle | None = None
         self._retained: list[GenerationBundle] = []
         self._snapshot_refs: dict[Path, int] = {}
+        self._closed_bundles: list[GenerationBundle] = []
         self._worker_task: asyncio.Task[None] | None = None
         self._closed = False
         self._generation_counter = 0
@@ -120,6 +144,93 @@ class RuntimeHost:
 
         return GenerationLoader(snapshot, generation_id, protected_alias_modules())
 
+    def _check_update_root(self, snapshot: Path) -> Path:
+        resolved = snapshot.resolve()
+        if self.update_root is not None:
+            root = self.update_root.resolve()
+            if resolved == root or not resolved.is_relative_to(root):
+                raise HotUpdateError(
+                    code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
+                    message=f"snapshot {resolved} is outside update root {root}",
+                    stage="snapshot",
+                )
+        return resolved
+
+    def _check_provenance(self, manifest: SnapshotManifest) -> None:
+        if not self.require_main_provenance:
+            return
+        if manifest.provenance_mode != "main":
+            raise HotUpdateError(
+                code="HOT_UPDATE_PROVENANCE_REQUIRED",
+                message=f"snapshot provenance is {manifest.provenance_mode!r}, expected 'main'",
+                stage="provenance",
+            )
+        if not self.deploy_main_sha or manifest.source_sha == self.deploy_main_sha:
+            return
+        source_root = getattr(self.settings, "source_root", None)
+        if source_root is None:
+            raise HotUpdateError(
+                code="HOT_UPDATE_PROVENANCE_REQUIRED",
+                message="deploy_main_sha is configured but source_root is unavailable",
+                stage="provenance",
+            )
+        try:
+            subprocess.run(
+                [
+                    "git", "-C", str(source_root), "merge-base", "--is-ancestor",
+                    manifest.source_sha, self.deploy_main_sha,
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise HotUpdateError(
+                code="HOT_UPDATE_PROVENANCE_REQUIRED",
+                message=f"source {manifest.source_sha} is not an ancestor of deploy main {self.deploy_main_sha}",
+                stage="provenance",
+            ) from exc
+
+    def _attach_loader_close(self, built: GenerationBundle, loader: Any) -> None:
+        original_close = getattr(built, "close", None)
+        released = False
+
+        def close() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            try:
+                if callable(original_close):
+                    original_close()
+            finally:
+                unload = getattr(loader, "unload", None)
+                if callable(unload):
+                    unload()
+
+        built.close = close
+
+    def _build_context(self, *, release_id: str) -> Any:
+        from backend.runtime.build import GenerationBuildContext
+
+        settings = self.settings.model_copy(update={"release_id": release_id})
+        return GenerationBuildContext(
+            settings=self.settings,
+            generation_settings=settings,
+            db=self.db,
+            run_store=self.run_store,
+            scheduler=self.scheduler,
+            cancel_registry=self.cancel_registry,
+            data_dir=Path(self.settings.data_dir),
+            packages_root=self.packages_root,
+            assets_root=self.assets_root,
+            bun_executable=getattr(self.settings, "bun_executable", None),
+            static_proxy=self.static_proxy,
+            frontend_ready=self.frontend_ready,
+            secure_cookies=self.secure_cookies,
+            trusted_origin=self.trusted_origin,
+        )
+
     def _build_bundle(
         self,
         snapshot: Path,
@@ -130,6 +241,7 @@ class RuntimeHost:
     ) -> GenerationBundle:
         manifest = load_manifest(snapshot)
         verify_snapshot(snapshot, manifest)
+        self._check_provenance(manifest)
         if manifest.source_sha != expected_sha:
             raise HotUpdateError(
                 code="HOT_UPDATE_SOURCE_SHA_MISMATCH",
@@ -146,27 +258,8 @@ class RuntimeHost:
                     source_sha=manifest.source_sha,
                 )
             else:
-                from backend.runtime.build import GenerationBuildContext, build_generation
-
                 build_module = loader.load_build_module()
-                settings = self.settings.model_copy(update={"release_id": release_id})
-                context = GenerationBuildContext(
-                    settings=self.settings,
-                    generation_settings=settings,
-                    db=self.db,
-                    run_store=self.run_store,
-                    scheduler=self.scheduler,
-                    cancel_registry=self.cancel_registry,
-                    data_dir=Path(getattr(self.settings, "data_dir", snapshot)),
-                    packages_root=getattr(self.settings, "packages_root", None),
-                    assets_root=getattr(self.settings, "assets_root", None),
-                    bun_executable=getattr(self.settings, "bun_executable", None),
-                    static_proxy=getattr(self.settings, "static_proxy", None),
-                    frontend_ready=bool(getattr(self.settings, "frontend_ready", False)),
-                    secure_cookies=bool(getattr(self.settings, "secure_cookies", False)),
-                    trusted_origin=getattr(self.settings, "trusted_origin", None),
-                )
-                result = build_module.build(context)
+                result = build_module.build_generation(self._build_context(release_id=release_id))
                 built = GenerationBundle(
                     generation_id=generation_id,
                     release_id=release_id,
@@ -178,19 +271,39 @@ class RuntimeHost:
                     close=result["close"],
                 )
         except BaseException:
-            getattr(loader, "unload", lambda: None)()
+            unload = getattr(loader, "unload", None)
+            if callable(unload):
+                unload()
             raise
         built.snapshot_root = snapshot
         built.generation_id = generation_id
         built.release_id = release_id
         built.source_sha = manifest.source_sha
+        self._attach_loader_close(built, loader)
+        self._retain_snapshot(snapshot)
         return built
 
-    def _validate_candidate(self, candidate: GenerationBundle) -> None:
+    async def _db_schema_version(self) -> int | None:
+        if self.db is None:
+            return None
+        read_only_tx = getattr(self.db, "read_only_tx", None)
+        if not callable(read_only_tx):
+            return None
+        async with read_only_tx() as cursor:
+            await cursor.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+            row = await cursor.fetchone()
+        return 0 if row is None else int(row[0])
+
+    async def _validate_candidate(self, candidate: GenerationBundle) -> None:
         assert self._current is not None
         validate_protected_files(self._current.snapshot_root, candidate.snapshot_root)
         validate_dependency_locks(self._current.snapshot_root, candidate.snapshot_root)
-        validate_migrations(self._current.snapshot_root, candidate.snapshot_root)
+        db_schema_version = await self._db_schema_version()
+        validate_migrations(
+            self._current.snapshot_root,
+            candidate.snapshot_root,
+            db_schema_version=db_schema_version,
+        )
         validate_contracts(self._current, candidate)
 
     async def start(self, initial_snapshot: Path, *, release_id: str) -> None:
@@ -198,20 +311,27 @@ class RuntimeHost:
             raise RuntimeError("runtime host is closed")
         if self._current is not None:
             raise RuntimeError("runtime host already started")
-        snapshot = initial_snapshot.resolve()
+        snapshot = self._check_update_root(initial_snapshot)
+        manifest = load_manifest(snapshot)
         generation = await asyncio.to_thread(
             self._build_bundle,
             snapshot,
             release_id=release_id,
-            expected_sha=load_manifest(snapshot).source_sha,
-            generation_id="gen-0",
+            expected_sha=manifest.source_sha,
+            generation_id="gen_0",
         )
+        try:
+            await _check_health(generation)
+        except BaseException:
+            self._close_bundle(generation)
+            raise
         self._generation_counter = 0
-        await _check_health(generation)
         generation.activated_at = time.time()
         self._current = generation
-        self._retain_snapshot(snapshot)
         self._worker_task = asyncio.create_task(self._worker_loop(), name="hotupdate-worker")
+
+    def _prune_retained(self) -> None:
+        self._retained = [generation for generation in self._retained if not generation.closed]
 
     async def hot_update(
         self,
@@ -225,14 +345,15 @@ class RuntimeHost:
             raise RuntimeError("runtime host has not been started")
         if self._closed:
             raise RuntimeError("runtime host is closed")
+        self._prune_retained()
         if len(self._retained) >= _MAX_RETAINED:
             raise HotUpdateError(
                 code="HOT_UPDATE_DRAIN_BACKLOG",
                 message="too many retained generations; drain or roll back first",
                 stage="lifecycle",
             )
-        resolved = snapshot.resolve()
-        generation_id = f"gen-{self._generation_counter + 1}"
+        resolved = self._check_update_root(snapshot)
+        generation_id = f"gen_{self._generation_counter + 1}"
         candidate = await asyncio.to_thread(
             self._build_bundle,
             resolved,
@@ -241,7 +362,7 @@ class RuntimeHost:
             generation_id=generation_id,
         )
         try:
-            self._validate_candidate(candidate)
+            await self._validate_candidate(candidate)
             await _check_health(candidate)
         except BaseException:
             self._close_bundle(candidate)
@@ -256,8 +377,6 @@ class RuntimeHost:
         self._current = candidate
         candidate.activated_at = time.time()
         self._retained.append(previous)
-        self._retain_snapshot(resolved)
-        self._retain_snapshot(previous.snapshot_root)
         return self.status()
 
     async def rollback(self, generation_id: str) -> dict[str, Any]:
@@ -265,8 +384,9 @@ class RuntimeHost:
             raise RuntimeError("runtime host has not been started")
         if self._closed:
             raise RuntimeError("runtime host is closed")
+        self._prune_retained()
         target = next(
-            (gen for gen in self._retained if gen.generation_id == generation_id),
+            (generation for generation in self._retained if generation.generation_id == generation_id),
             None,
         )
         if target is None or target.closed:
@@ -275,8 +395,7 @@ class RuntimeHost:
                 message=f"generation is not retained for rollback: {generation_id}",
                 stage="lifecycle",
             )
-        if target in self._retained:
-            self._retained.remove(target)
+        self._retained.remove(target)
         outgoing = self._current
         outgoing.retiring = True
         outgoing.retired_at = time.time()
@@ -284,7 +403,6 @@ class RuntimeHost:
         target.retiring = False
         target.retired_at = None
         self._retained.append(outgoing)
-        self._retain_snapshot(outgoing.snapshot_root)
         return self.status()
 
     @staticmethod
@@ -305,7 +423,7 @@ class RuntimeHost:
         }
 
     def status(self) -> dict[str, Any]:
-        current = {
+        current: dict[str, Any] = {
             "generationId": None,
             "releaseId": None,
             "sourceSha": None,
@@ -331,31 +449,46 @@ class RuntimeHost:
         }
 
     def _retain_snapshot(self, snapshot: Path) -> None:
-        self._snapshot_refs[snapshot] = self._snapshot_refs.get(snapshot, 0) + 1
+        path = snapshot.resolve()
+        self._snapshot_refs[path] = self._snapshot_refs.get(path, 0) + 1
 
-    def _close_bundle(self, generation: GenerationBundle) -> None:
-        close_once = getattr(generation, "close_once", None)
-        if close_once is not None:
-            close_once()
-        elif not getattr(generation, "closed", False):
-            generation.close()
-            if hasattr(generation, "closed"):
-                generation.closed = True
-        path = generation.snapshot_root.resolve()
-        remaining = self._snapshot_refs.get(path, 1) - 1
+    def _release_snapshot(self, snapshot: Path) -> None:
+        path = snapshot.resolve()
+        remaining = self._snapshot_refs.get(path, 0) - 1
         if remaining > 0:
             self._snapshot_refs[path] = remaining
         else:
-            # The snapshot directory itself is retained on disk; only the host's
-            # reference count is released here (CLI GC owns physical deletion).
             self._snapshot_refs.pop(path, None)
+
+    def _close_bundle(self, generation: GenerationBundle) -> None:
+        if any(bundle is generation for bundle in self._closed_bundles):
+            return
+        self._closed_bundles.append(generation)
+        try:
+            close_once = getattr(generation, "close_once", None)
+            if callable(close_once):
+                close_once()
+            elif not getattr(generation, "closed", False):
+                close = getattr(generation, "close", None)
+                if callable(close):
+                    close()
+                if hasattr(generation, "closed"):
+                    generation.closed = True
+        finally:
+            self._release_snapshot(generation.snapshot_root)
+            if any(bundle is generation for bundle in self._retained):
+                self._retained.remove(generation)
 
     async def _worker_loop(self) -> None:
         while True:
+            generation_id: str | None = None
+            run_id: Any = None
             try:
                 claimed = await self.run_store.claim_next(_PROJECT_KEY, uuid.uuid4(), 30)
                 if claimed is not None:
                     generation = self.current
+                    generation_id = generation.generation_id
+                    run_id = claimed.get("id") if isinstance(claimed, dict) else getattr(claimed, "id", None)
                     generation.active_workers += 1
                     try:
                         await generation.executor.execute_claimed(claimed)
@@ -366,7 +499,11 @@ class RuntimeHost:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                pass
+                _logger.exception(
+                    "hot-update worker failed generation=%s run=%s",
+                    generation_id,
+                    run_id,
+                )
             await asyncio.sleep(0.05)
 
     async def close(self) -> None:
