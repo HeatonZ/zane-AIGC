@@ -10,7 +10,7 @@ const python = process.env.ZANE_PYTHON
   ?? (process.platform === "win32"
     ? "D:\\project\\comfyui\\new\\ComfyUI\\.venv\\Scripts\\python.exe"
     : "python3");
-const result = spawnSync(python, ["-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py", "-v"], {
+const result = spawnSync(python, ["-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py", "-v"], {
   cwd: root,
   stdio: "inherit",
   env: process.env,

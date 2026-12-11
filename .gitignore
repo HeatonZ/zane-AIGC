@@ -29,3 +29,5 @@ server/**/*.js
 
 # Scratch output from local audit/verification runs.
 .run-artifacts/
+__pycache__/
+*.py[cod]

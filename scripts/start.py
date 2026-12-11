@@ -218,7 +218,7 @@ def _build_services(settings, db):
     auth_svc.bind_credits(credit_svc)
     credit_svc.bind_identity(auth_svc)
     settings_svc = QwenTtsSettingsService(settings_repo)
-    scene_svc = SceneService(scene_repo)
+    scene_svc = SceneService(scene_repo, settings_repo=settings_repo)
     asset_svc = AssetService(asset_repo, blob_root=settings.data_dir / "assets")
     js_worker = BunJsWorkerClient(bun_executable=settings.bun_executable)
     providers = build_default_provider_registry(js_worker=js_worker)

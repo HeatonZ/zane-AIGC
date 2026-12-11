@@ -140,7 +140,7 @@ class LivePostgres19IntegrationTests(unittest.TestCase):
             try:
                 async with db.write_tx() as cur:
                     v1 = await apply_migrations(cur)
-                    assert v1 == [1], f"expected initial migration [1], got {v1}"
+                    assert v1 == [1, 2], f"expected initial migrations [1, 2], got {v1}"
                 # Idempotent second run applies nothing
                 async with db.write_tx() as cur:
                     v2 = await apply_migrations(cur)
