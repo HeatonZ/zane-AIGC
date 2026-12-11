@@ -192,7 +192,7 @@ async def submit_run(body: SubmitRunRequest, ctx: RequestContext = Depends(requi
 2. **无构建运维与进程监管（从 ~1,150 行缩减至 ~150–200 行）**：
    - 彻底淘汰 `productionUpdater.ts`、`candidateBoot.ts` 中的 `dist/`/`dist-server/` 哈希校验、双目录 `rename` 切换、`switch-intent.json` 与 SQLite 逐表指纹对比；
    - 新版 `scripts/start.py` + 运维升级控制仅保留：**Git 锁定提交与依赖校验 → `schema_migrations` 向后兼容性预检 → 优雅排水/空闲门控（`active_runs == 0`）→ 原子重启与回退**；
-   - 若后续确需无断流 Python 热更新，必须严格满足门禁：监听 TCP 端口不中断、在途请求在旧处理器完成、候选失败保留旧版、连接池与队列/租约不重建（禁止用开发态 `--reload` 冒充）。
+   - 若后续确需无断流 Python 热更新，必须严格满足门禁：监听 TCP 端口不中断、在途请求在旧处理器完成、候选失败保留旧版、连接池与队列/租约不重建（禁止用开发态 `--reload` 冒充）。首版设计与验收边界见 [后端热更新设计](../superpowers/specs/2026-12-11-backend-hot-update-design.md)；实现位于 `backend/hotupdate/`、`backend/runtime/build.py` 与 `scripts/hot_update.py`，默认关闭，需在启动器显式加 `--hot-update-enabled`。
 
 ---
 
