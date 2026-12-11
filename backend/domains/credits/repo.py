@@ -48,6 +48,9 @@ class StoredBatch:
     expires_at: str | None
     created_by: str | None
     created_at: str
+    unused: int = 0
+    redeemed: int = 0
+    voided: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +110,7 @@ class CreditRepository(Protocol):
     async def void_code(self, code_id: str, *, reclaim: bool, actor_user_id: str | None, now: datetime) -> tuple[StoredCode, int, int]: ...
     async def has_active_redeemed_code(self, user_id: str) -> bool: ...
     async def reconciliation(self) -> tuple[list[tuple[str, int, int]], int, list[tuple[str, int, int]]]: ...
+    async def list_account_reconciliations(self) -> list[tuple[str, int, int, int]]: ...
 
 
 class MemoryCreditRepo:
@@ -264,7 +268,34 @@ class MemoryCreditRepo:
 
     async def list_batches(self) -> list[StoredBatch]:
         with self._lock:
-            return sorted(self._batches.values(), key=lambda b: (b.created_at, b.batch_id), reverse=True)
+            counts: dict[str, list[int]] = {}
+            for c in self._codes_by_id.values():
+                bucket = counts.setdefault(c.batch_id, [0, 0, 0])
+                if c.status == "active":
+                    bucket[0] += 1
+                elif c.status == "redeemed":
+                    bucket[1] += 1
+                elif c.status == "voided":
+                    bucket[2] += 1
+            out: list[StoredBatch] = []
+            for b in sorted(self._batches.values(), key=lambda x: (x.created_at, x.batch_id), reverse=True):
+                u, rd, v = counts.get(b.batch_id, [0, 0, 0])
+                out.append(
+                    StoredBatch(
+                        b.batch_id,
+                        b.name,
+                        b.face_value_units,
+                        b.code_count,
+                        b.package_id,
+                        b.expires_at,
+                        b.created_by,
+                        b.created_at,
+                        unused=u,
+                        redeemed=rd,
+                        voided=v,
+                    )
+                )
+            return out
 
     async def get_batch_codes(self, batch_id: str) -> tuple[StoredBatch, list[StoredCode]] | None:
         with self._lock:
@@ -272,7 +303,23 @@ class MemoryCreditRepo:
             if batch is None:
                 return None
             codes = sorted((c for c in self._codes_by_id.values() if c.batch_id == batch_id), key=lambda c: c.code_id)
-            return batch, codes
+            u = sum(1 for c in codes if c.status == "active")
+            rd = sum(1 for c in codes if c.status == "redeemed")
+            v = sum(1 for c in codes if c.status == "voided")
+            enriched = StoredBatch(
+                batch.batch_id,
+                batch.name,
+                batch.face_value_units,
+                batch.code_count,
+                batch.package_id,
+                batch.expires_at,
+                batch.created_by,
+                batch.created_at,
+                unused=u,
+                redeemed=rd,
+                voided=v,
+            )
+            return enriched, codes
 
     async def get_code_by_hash(self, code_hash: str) -> StoredCode | None:
         with self._lock:
@@ -406,6 +453,17 @@ class MemoryCreditRepo:
                 if amt > reserves.get(rid, 0)
             ]
             return mismatched, open_reserves, over_refunded
+
+    async def list_account_reconciliations(self) -> list[tuple[str, int, int, int]]:
+        with self._lock:
+            sums: dict[str, int] = {}
+            for entry in self._entries:
+                sums[entry.user_id] = sums.get(entry.user_id, 0) + entry.delta_units
+            out: list[tuple[str, int, int, int]] = []
+            for uid, acc in sorted(self._accounts.items()):
+                res_u = self._reserved_units_locked(uid)
+                out.append((uid, acc.balance_units, sums.get(uid, 0), res_u))
+            return out
 
 
 class PostgresCreditRepo:
@@ -595,10 +653,34 @@ class PostgresCreditRepo:
     async def list_batches(self) -> list[StoredBatch]:
         async with self._db.read_only_tx() as cur:
             await cur.execute(
-                "SELECT batch_id, name, face_value, code_count, package_id, expires_at, created_by, created_at FROM redeem_batches ORDER BY created_at DESC, batch_id DESC"
+                """
+                SELECT b.batch_id, b.name, b.face_value, b.code_count, b.package_id, b.expires_at, b.created_by, b.created_at,
+                       COALESCE(SUM(CASE WHEN c.status = 'active' THEN 1 ELSE 0 END), 0)::bigint,
+                       COALESCE(SUM(CASE WHEN c.status = 'redeemed' THEN 1 ELSE 0 END), 0)::bigint,
+                       COALESCE(SUM(CASE WHEN c.status = 'voided' THEN 1 ELSE 0 END), 0)::bigint
+                FROM redeem_batches b
+                LEFT JOIN redeem_codes c ON c.batch_id = b.batch_id
+                GROUP BY b.batch_id, b.name, b.face_value, b.code_count, b.package_id, b.expires_at, b.created_by, b.created_at
+                ORDER BY b.created_at DESC, b.batch_id DESC
+                """
             )
             rows = await cur.fetchall()
-            return [StoredBatch(r[0], r[1], int(r[2]), int(r[3]), r[4], _iso(r[5]) if r[5] else None, r[6], _iso(r[7])) for r in rows]
+            return [
+                StoredBatch(
+                    r[0],
+                    r[1],
+                    int(r[2]),
+                    int(r[3]),
+                    r[4],
+                    _iso(r[5]) if r[5] else None,
+                    r[6],
+                    _iso(r[7]),
+                    unused=int(r[8]),
+                    redeemed=int(r[9]),
+                    voided=int(r[10]),
+                )
+                for r in rows
+            ]
 
     async def get_batch_codes(self, batch_id: str) -> tuple[StoredBatch, list[StoredCode]] | None:
         async with self._db.read_only_tx() as cur:
@@ -609,7 +691,6 @@ class PostgresCreditRepo:
             b = await cur.fetchone()
             if b is None:
                 return None
-            batch = StoredBatch(b[0], b[1], int(b[2]), int(b[3]), b[4], _iso(b[5]) if b[5] else None, b[6], _iso(b[7]))
             await cur.execute(
                 """
                 SELECT code_id, batch_id, code_hash, code_plain, status, redeemed_by, redeemed_at,
@@ -619,13 +700,20 @@ class PostgresCreditRepo:
                 (batch_id,),
             )
             rows = await cur.fetchall()
+            expires = _iso(b[5]) if b[5] else None
             codes = [
                 StoredCode(
-                    r[0], r[1], r[2], r[3], batch.face_value_units, batch.expires_at, batch.package_id,
+                    r[0], r[1], r[2], r[3], int(b[2]), expires, b[4],
                     r[4], r[5], _iso(r[6]) if r[6] else None, r[7], _iso(r[8]) if r[8] else None, r[9], int(r[10]),
                 )
                 for r in rows
             ]
+            u = sum(1 for c in codes if c.status == "active")
+            rd = sum(1 for c in codes if c.status == "redeemed")
+            v = sum(1 for c in codes if c.status == "voided")
+            batch = StoredBatch(
+                b[0], b[1], int(b[2]), int(b[3]), b[4], expires, b[6], _iso(b[7]), unused=u, redeemed=rd, voided=v
+            )
             return batch, codes
 
     async def get_code_by_hash(self, code_hash: str) -> StoredCode | None:
@@ -818,3 +906,31 @@ class PostgresCreditRepo:
             )
             over_refunded = [(r[0], int(r[1]), int(r[2])) for r in await cur.fetchall()]
             return mismatched, open_reserves, over_refunded
+
+    async def list_account_reconciliations(self) -> list[tuple[str, int, int, int]]:
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                """
+                WITH ledger AS (
+                    SELECT user_id, COALESCE(SUM(delta), 0)::bigint AS ledger_sum
+                    FROM credit_entries
+                    GROUP BY user_id
+                ),
+                open_res AS (
+                    SELECT r.user_id, COALESCE(SUM(-r.delta), 0)::bigint AS reserved_sum
+                    FROM credit_entries r
+                    WHERE r.ref_type = 'run' AND r.kind = 'reserve'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM credit_entries s
+                          WHERE s.ref_type = 'run' AND s.ref_id = r.ref_id AND s.kind = 'settle'
+                      )
+                    GROUP BY r.user_id
+                )
+                SELECT a.user_id, a.balance, COALESCE(l.ledger_sum, 0), COALESCE(o.reserved_sum, 0)
+                FROM credit_accounts a
+                LEFT JOIN ledger l ON l.user_id = a.user_id
+                LEFT JOIN open_res o ON o.user_id = a.user_id
+                ORDER BY a.user_id ASC
+                """
+            )
+            return [(str(r[0]), int(r[1]), int(r[2]), int(r[3])) for r in await cur.fetchall()]

@@ -23,32 +23,48 @@ class CodePackageSummary(BaseModel):
     summary: str = ""
     description: str = ""
     enabled: bool = True
+    status: Literal["ok", "error", "disabled"] = "ok"
+    directory: str = ""
+    entryPath: str = ""
     revision: int = 0
+    executor: dict[str, str] | None = None
     executors: list[ExecutorEntryModel] = Field(default_factory=list)
     inputs: list[dict[str, Any]] = Field(default_factory=list)
     pricing: dict[str, Any] = Field(default_factory=dict)
     presentation: dict[str, Any] = Field(default_factory=dict)
+    manifest: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] = Field(default_factory=dict)
     hasTaskHooks: bool = False
     loadedAt: str
 
 
+class CodePackageMutationResponse(CodePackageSummary):
+    package: CodePackageSummary | None = None
+
+
 class CodePackageListResponse(BaseModel):
     packages: list[CodePackageSummary]
+    codePackages: list[CodePackageSummary] = Field(default_factory=list)
 
 
 class UpdatePackageConfigRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
     enabled: bool = True
+    executor: dict[str, Any] | None = None
     executors: list[ExecutorEntryModel] | None = None
+    inputs: list[dict[str, Any]] | None = None
     pricing: dict[str, Any] | None = None
     presentation: dict[str, Any] | None = None
 
 
 class StartPackageRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    packageRunId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    packageRunId: str = Field(default="", max_length=128)
     inputs: dict[str, Any] = Field(default_factory=dict)
+    inputValues: dict[str, Any] | None = None
+    versionId: str | None = None
+    action: str | None = None
     maxReservedCreditsUnits: int = Field(default=0, ge=0, le=100_000_000)
 
 
@@ -64,6 +80,7 @@ class CodePackageRunResponse(BaseModel):
     snapshot: dict[str, Any] = Field(default_factory=dict)
     createdAt: str
     updatedAt: str
+    packageRun: dict[str, Any] | None = None
 
 
 class CodePackageRunListResponse(BaseModel):
@@ -174,3 +191,14 @@ class SelfPackageRunDetailResponse(CodePackageRunResponse):
     title: str = ""
     stage: str = "running"
     credit: dict[str, Any] | None = None
+
+
+class SelfPackageRunInputsResponse(BaseModel):
+    packageId: str
+    packageRunId: str
+    versionId: str = ""
+    runId: str = ""
+    revision: str = "1"
+    inputs: list[dict[str, Any]] = Field(default_factory=list)
+    total: int = 0
+    hasMore: bool = False

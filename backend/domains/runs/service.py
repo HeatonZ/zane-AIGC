@@ -5,12 +5,15 @@ import asyncio
 from collections.abc import AsyncIterator
 from copy import deepcopy
 import json
-from typing import Any
-from uuid import UUID
+from pathlib import Path
+from typing import Any, Literal
+from uuid import UUID, uuid4
 
+from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError
+from backend.core.media import serve_media_file
 from backend.core.pagination import decode_cursor, encode_cursor
-from backend.core.security import Principal
+from backend.core.security import Principal, resolve_contained_path
 from backend.engine.contracts import normalize_capability_id
 from backend.engine.executor import WorkflowExecutor, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
@@ -45,7 +48,68 @@ def _parse_run_uuid(raw: str) -> UUID:
     return val
 
 
+def _iter_snapshot_output_entries(snap: dict[str, Any]) -> list[tuple[str, Any]]:
+    raw = snap.get("outputs")
+    if isinstance(raw, list):
+        return [
+            (str(entry.get("key")), entry.get("value"))
+            for entry in raw
+            if isinstance(entry, dict) and entry.get("key") is not None
+        ]
+    if isinstance(raw, dict):
+        return [(str(key), value) for key, value in raw.items()]
+    return []
+
+
+def _extract_run_steps(snap: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_steps = snap.get("steps")
+    if isinstance(raw_steps, list):
+        return deepcopy(raw_steps)
+    step_states = snap.get("stepStates") if isinstance(snap.get("stepStates"), dict) else {}
+    workflow = snap.get("workflow") if isinstance(snap.get("workflow"), dict) else {}
+    wf_steps = workflow.get("steps") if isinstance(workflow.get("steps"), list) else []
+    synthesized: list[dict[str, Any]] = []
+    for st in wf_steps:
+        if not isinstance(st, dict) or not st.get("id"):
+            continue
+        sid = str(st["id"])
+        st_state = step_states.get(sid) if isinstance(step_states.get(sid), dict) else {}
+        synthesized.append(
+            {
+                "stepId": sid,
+                "name": str(st.get("name") or sid),
+                "status": str(st_state.get("status") or "pending"),
+                **({} if "outputs" not in st_state else {"outputs": deepcopy(st_state["outputs"])}),
+                **({} if not isinstance(st_state.get("items"), list) else {"items": deepcopy(st_state["items"])}),
+            }
+        )
+    return synthesized
+
+
 def _to_run_response(r: StoredRun) -> RunDetailResponse:
+    snap = r.snapshot if isinstance(r.snapshot, dict) else {}
+    sub = r.submission if isinstance(r.submission, dict) else {}
+    wf = snap.get("workflow") if isinstance(snap.get("workflow"), dict) else None
+    wf_name = str(
+        snap.get("workflowName")
+        or (wf.get("name") if isinstance(wf, dict) else None)
+        or r.scene_id
+    )
+    run_title = snap.get("runTitle") if isinstance(snap.get("runTitle"), str) else sub.get("runTitle")
+    artifacts = (
+        deepcopy(snap["artifacts"])
+        if isinstance(snap.get("artifacts"), dict)
+        else (
+            deepcopy(sub["artifacts"])
+            if isinstance(sub.get("artifacts"), dict)
+            else {"directory": "", "inputs": "", "workflow": "", "runtime": "", "output": ""}
+        )
+    )
+    inputs = (
+        deepcopy(snap["inputValues"])
+        if isinstance(snap.get("inputValues"), dict)
+        else (deepcopy(sub["inputValues"]) if isinstance(sub.get("inputValues"), dict) else {})
+    )
     return RunDetailResponse(
         runId=str(r.run_id),
         projectKey=r.project_key,
@@ -62,10 +126,29 @@ def _to_run_response(r: StoredRun) -> RunDetailResponse:
         maxReservedCreditsUnits=r.max_reserved_credits,
         settledCreditsUnits=r.settled_credits,
         revision=r.revision,
-        submission=deepcopy(r.submission),
-        snapshot=deepcopy(r.snapshot),
+        submission=deepcopy(sub),
+        snapshot=deepcopy(snap),
         createdAt=r.created_at,
         updatedAt=r.updated_at,
+        workflowName=wf_name,
+        runTitle=run_title if isinstance(run_title, str) else None,
+        startedAt=str(snap.get("startedAt") or r.created_at),
+        finishedAt=str(snap["finishedAt"]) if isinstance(snap.get("finishedAt"), str) else None,
+        durationMs=int(snap["durationMs"]) if isinstance(snap.get("durationMs"), (int, float)) else None,
+        error=str(snap["error"]) if isinstance(snap.get("error"), str) else None,
+        steps=_extract_run_steps(snap),
+        outputs=[
+            {"key": key, "value": deepcopy(value)}
+            for key, value in _iter_snapshot_output_entries(snap)
+        ],
+        inputValues=inputs,
+        workflow=deepcopy(wf),
+        artifacts=artifacts,
+        submitter=deepcopy(snap["submitter"]) if isinstance(snap.get("submitter"), dict) else None,
+        pendingReview=deepcopy(snap["pendingReview"]) if isinstance(snap.get("pendingReview"), dict) else None,
+        reviewHistory=deepcopy(snap["reviewHistory"]) if isinstance(snap.get("reviewHistory"), list) else [],
+        feedbackHistory=deepcopy(snap["feedbackHistory"]) if isinstance(snap.get("feedbackHistory"), list) else [],
+        items=deepcopy(snap["items"]) if isinstance(snap.get("items"), list) else None,
     )
 
 
@@ -139,10 +222,20 @@ class RunService:
         *,
         executor: WorkflowExecutor | None = None,
         max_active_runs_per_user: int | None = 5,
+        settings_repo: Any | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
         self._max_active_per_user = max_active_runs_per_user
+        self._settings = settings_repo
+
+    async def _configured_project_directory(self) -> str:
+        if self._settings is None:
+            return ""
+        saved = await self._settings.get("connections")
+        if saved is not None and isinstance(saved.value, dict):
+            return str(saved.value.get("projectDirectory") or "")
+        return ""
 
     @staticmethod
     def _parse_limit(limit: int, *, max_val: int = 100) -> int:
@@ -153,21 +246,29 @@ class RunService:
     async def submit_run(
         self, req: SubmitRunRequest, *, owner_user_id: str | None, enforce_user_cap: bool
     ) -> RunDetailResponse:
-        run_uuid = _parse_run_uuid(req.runId)
+        run_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
+        resumed_uuid = _parse_run_uuid(req.resumeFromRunId) if req.resumeFromRunId else None
+        scene_id = req.sceneId.strip() or str(req.workflow.get("sceneId") or "default").strip() or "default"
         steps = _validate_workflow_capabilities(req.workflow)
+        submission: dict[str, Any] = {"inputValues": deepcopy(req.inputValues)}
+        if req.runTitle:
+            submission["runTitle"] = req.runTitle
+        snapshot: dict[str, Any] = {"workflow": deepcopy(req.workflow), "stepStates": {}}
+        if req.runTitle:
+            snapshot["runTitle"] = req.runTitle
         row = await self._store.submit_run(
             run_id=run_uuid,
             project_key=req.projectKey.strip(),
-            scene_id=req.sceneId.strip(),
+            scene_id=scene_id,
             scene_version=req.sceneVersion,
             owner_user_id=owner_user_id,
             package_run_id=None,
-            resumed_from_run_id=None,
+            resumed_from_run_id=resumed_uuid,
             rerun_from_run_id=None,
             step_count=len(steps),
             max_reserved_credits=req.maxReservedCreditsUnits,
-            submission={"inputValues": deepcopy(req.inputValues)},
-            snapshot={"workflow": deepcopy(req.workflow), "stepStates": {}},
+            submission=submission,
+            snapshot=snapshot,
             max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
         )
         return _to_run_response(row)
@@ -178,11 +279,13 @@ class RunService:
         project_key: str | None = None,
         owner_scope: str | None = None,
         status: str | None = None,
+        scene_id: str | None = None,
+        query: str | None = None,
         limit: int = 20,
         cursor: str | None = None,
     ) -> RunListResponse:
         lim = self._parse_limit(limit)
-        fhash = f"runs:{project_key or ''}:{owner_scope or ''}:{status or ''}"
+        fhash = f"runs:{project_key or ''}:{owner_scope or ''}:{status or ''}:{scene_id or ''}:{query or ''}"
         after_at: str | None = None
         after_id: UUID | None = None
         if cursor is not None:
@@ -192,6 +295,8 @@ class RunService:
             project_key=project_key,
             owner_user_id=owner_scope,
             status=status,
+            scene_id=scene_id,
+            query=query,
             limit=lim,
             after_created_at=after_at,
             after_run_id=after_id,
@@ -203,7 +308,17 @@ class RunService:
             if has_more and page
             else None
         )
-        return RunListResponse(items=[_to_run_response(r) for r in page], nextCursor=next_cur, hasMore=has_more)
+        proj_dir = await self._configured_project_directory()
+        if not proj_dir and page and page[0].project_key != "default":
+            proj_dir = page[0].project_key
+        rendered = [_to_run_response(r) for r in page]
+        return RunListResponse(
+            items=rendered,
+            runs=rendered,
+            projectDirectory=proj_dir,
+            nextCursor=next_cur,
+            hasMore=has_more,
+        )
 
     async def _require_owned_run(self, run_id_raw: str, *, owner_scope: str | None) -> StoredRun:
         run_uuid = _parse_run_uuid(run_id_raw)
@@ -257,19 +372,70 @@ class RunService:
         )
         return _to_run_response(updated)
 
+    @staticmethod
+    def _apply_step_overrides(req: RerunPlanRequest, wf: dict[str, Any]) -> None:
+        allowed = {"promptTemplate", "capabilityConfig", "inputs", "comfyui"}
+        if not isinstance(req.changes, dict):
+            return
+        for raw in req.changes.get("stepOverrides") or []:
+            if not isinstance(raw, dict) or not raw.get("stepId"):
+                continue
+            sid = str(raw["stepId"])
+            for step in wf.get("steps") or []:
+                if isinstance(step, dict) and str(step.get("id")) == sid:
+                    for key in allowed:
+                        if key in raw:
+                            step[key] = deepcopy(raw[key])
+                    break
+
+    @staticmethod
+    def _unpack_rerun_request(req: RerunPlanRequest, src_inputs: dict[str, Any]) -> tuple[list[str], dict[str, dict[str, Any]], set[str]]:
+        target_ids = list(req.targetStepIds)
+        replaced = deepcopy(req.replacedOutputs)
+        changed = set(req.changedInputKeys)
+        if isinstance(req.changes, dict):
+            ch = req.changes
+            for rs in ch.get("rerunSteps") or []:
+                if isinstance(rs, dict) and rs.get("stepId"):
+                    sid = str(rs["stepId"])
+                    if sid not in target_ids:
+                        target_ids.append(sid)
+            for so in ch.get("stepOverrides") or []:
+                if isinstance(so, dict) and so.get("stepId"):
+                    sid = str(so["stepId"])
+                    if sid not in target_ids:
+                        target_ids.append(sid)
+            for oe in ch.get("outputOverrides") or []:
+                if isinstance(oe, dict) and oe.get("stepId") and isinstance(oe.get("outputs"), dict):
+                    replaced[str(oe["stepId"])] = deepcopy(oe["outputs"])
+            in_ov = ch.get("inputOverrides")
+            if isinstance(in_ov, dict):
+                for k, v in in_ov.items():
+                    if src_inputs.get(k) != v:
+                        changed.add(str(k))
+        return target_ids, replaced, changed
+
     async def preview_rerun(self, run_id_raw: str, req: RerunPlanRequest, *, owner_scope: str | None = None) -> RerunPlanResponse:
         src = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         wf = src.snapshot.get("workflow") if isinstance(src.snapshot.get("workflow"), dict) else {}
         step_states = src.snapshot.get("stepStates") if isinstance(src.snapshot.get("stepStates"), dict) else {}
+        src_inputs = deepcopy(src.submission.get("inputValues") or {})
+        target_ids, replaced, changed_inputs = self._unpack_rerun_request(req, src_inputs)
+        self._apply_step_overrides(req, wf)
         plan = plan_rerun(
             str(src.run_id),
             src.status,
             wf,
             step_states,
-            target_step_ids=req.targetStepIds,
-            replaced_outputs=req.replacedOutputs,
-            changed_input_keys=set(req.changedInputKeys),
+            target_step_ids=target_ids,
+            replaced_outputs=replaced,
+            changed_input_keys=changed_inputs,
         )
+        wf_steps = {
+            str(st["id"]): str(st.get("name") or st["id"])
+            for st in (wf.get("steps") or [])
+            if isinstance(st, dict) and st.get("id")
+        }
         return RerunPlanResponse(
             sourceRunId=plan.sourceRunId,
             decisions=[
@@ -279,6 +445,16 @@ class RunService:
             reusedStepIds=plan.reusedStepIds,
             rerunStepIds=plan.rerunStepIds,
             estimatedBillableStepCount=plan.estimatedBillableStepCount,
+            steps=[
+                {
+                    "stepId": d.stepId,
+                    "name": wf_steps.get(d.stepId, d.stepId),
+                    "action": d.action,
+                    "reason": d.reason,
+                }
+                for d in plan.decisions
+            ],
+            changedInputKeys=sorted(changed_inputs),
         )
 
     async def execute_rerun(
@@ -290,20 +466,26 @@ class RunService:
         owner_scope: str | None = None,
     ) -> RunDetailResponse:
         src = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
-        new_uuid = _parse_run_uuid(req.runId)
+        new_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
         wf = src.snapshot.get("workflow") if isinstance(src.snapshot.get("workflow"), dict) else {}
         src_steps = src.snapshot.get("stepStates") if isinstance(src.snapshot.get("stepStates"), dict) else {}
         src_inputs = deepcopy(src.submission.get("inputValues") or {})
-        next_inputs = deepcopy(req.inputValues) if req.inputValues is not None else src_inputs
-        changed_inputs = {k for k in (set(src_inputs.keys()) | set(next_inputs.keys())) if src_inputs.get(k) != next_inputs.get(k)}
+        target_ids, replaced, req_changed = self._unpack_rerun_request(req, src_inputs)
+        self._apply_step_overrides(req, wf)
+        next_inputs = deepcopy(req.inputValues) if req.inputValues is not None else deepcopy(src_inputs)
+        if isinstance(req.changes, dict) and isinstance(req.changes.get("inputOverrides"), dict):
+            next_inputs.update(deepcopy(req.changes["inputOverrides"]))
+        changed_inputs = req_changed | {
+            k for k in (set(src_inputs.keys()) | set(next_inputs.keys())) if src_inputs.get(k) != next_inputs.get(k)
+        }
 
         plan = plan_rerun(
             str(src.run_id),
             src.status,
             wf,
             src_steps,
-            target_step_ids=req.targetStepIds,
-            replaced_outputs=req.replacedOutputs,
+            target_step_ids=target_ids,
+            replaced_outputs=replaced,
             changed_input_keys=changed_inputs,
         )
         new_step_states: dict[str, Any] = {}
@@ -314,10 +496,19 @@ class RunService:
                 new_step_states[d.stepId] = {
                     "stepId": d.stepId,
                     "status": "completed",
-                    "outputs": deepcopy(req.replacedOutputs[d.stepId]),
+                    "outputs": deepcopy(replaced.get(d.stepId, {})),
                     "replaced": True,
                 }
         steps = wf.get("steps") if isinstance(wf.get("steps"), list) else []
+        sub_doc: dict[str, Any] = {"inputValues": next_inputs}
+        snap_doc: dict[str, Any] = {
+            "workflow": deepcopy(wf),
+            "stepStates": new_step_states,
+            "reusedStepIds": list(plan.reusedStepIds),
+        }
+        if req.runTitle:
+            sub_doc["runTitle"] = req.runTitle
+            snap_doc["runTitle"] = req.runTitle
         created = await self._store.submit_run(
             run_id=new_uuid,
             project_key=src.project_key,
@@ -329,12 +520,8 @@ class RunService:
             rerun_from_run_id=src.run_id,
             step_count=len(steps),
             max_reserved_credits=req.maxReservedCreditsUnits,
-            submission={"inputValues": next_inputs},
-            snapshot={
-                "workflow": deepcopy(wf),
-                "stepStates": new_step_states,
-                "reusedStepIds": list(plan.reusedStepIds),
-            },
+            submission=sub_doc,
+            snapshot=snap_doc,
             max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,
         )
         return _to_run_response(created)
@@ -376,6 +563,151 @@ class RunService:
             if cur.status not in ACTIVE_RUN_STATUSES or cur.status == "waiting":
                 yield f"event: done\ndata: {json.dumps({'status': cur.status, 'revision': cur.revision})}\n\n".encode("utf-8")
                 return
+
+    async def stream_run_delta_v1_sse(
+        self, run_id_raw: str, *, owner_scope: str | None = None, poll_interval_seconds: float = 0.25
+    ) -> AsyncIterator[bytes]:
+        initial = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
+        seq = max(1, initial.revision)
+
+        def _frame(row: StoredRun) -> bytes:
+            payload = {
+                "format": "delta-v1",
+                "event": {"runId": str(row.run_id), "type": "run.snapshot"},
+                "run": _to_run_response(row).model_dump(mode="json"),
+            }
+            return f"id: {max(1, row.revision)}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+
+        yield _frame(initial)
+        if initial.status not in ACTIVE_RUN_STATUSES:
+            return
+        last_rev = initial.revision
+        while True:
+            await asyncio.sleep(poll_interval_seconds)
+            cur = await self._store.get_run(initial.run_id)
+            if cur is None:
+                return
+            if cur.revision != last_rev:
+                last_rev = cur.revision
+                yield _frame(cur)
+            if cur.status not in ACTIVE_RUN_STATUSES:
+                return
+
+    async def read_run_media(
+        self,
+        run_id_raw: str,
+        filename: str,
+        *,
+        owner_scope: str | None = None,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+        cache_control: str | None = None,
+        method: str = "GET",
+    ) -> OperationResult:
+        row = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
+        clean_name = filename.strip()
+        if not clean_name or "/" in clean_name or "\\" in clean_name or clean_name in (".", "..") or "\0" in clean_name:
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "文件名无效")
+        roots: list[Path] = []
+        art = row.snapshot.get("artifacts") if isinstance(row.snapshot.get("artifacts"), dict) else {}
+        if not art and isinstance(row.submission.get("artifacts"), dict):
+            art = row.submission["artifacts"]
+        art_dir = str(art.get("directory") or "").strip() if isinstance(art, dict) else ""
+        if art_dir:
+            roots.append(Path(art_dir))
+        if row.project_key and row.project_key != "default":
+            roots.append(Path(row.project_key) / ".zane" / "runs" / str(row.run_id))
+        conf_dir = await self._configured_project_directory()
+        if conf_dir:
+            roots.append(Path(conf_dir) / ".zane" / "runs" / str(row.run_id))
+
+        target: Path | None = None
+        for root in roots:
+            if not root.exists():
+                continue
+            for rel in (f"outputs/media/{clean_name}", f"media/{clean_name}", clean_name):
+                cand = resolve_contained_path(root, rel)
+                if cand.is_file():
+                    target = cand
+                    break
+            if target is not None:
+                break
+        if target is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "运行媒体文件不存在")
+        return serve_media_file(
+            target,
+            filename_hints=(clean_name,),
+            range_header=range_header,
+            if_none_match=if_none_match,
+            cache_control=cache_control,
+            method=method,
+        )
+
+    @staticmethod
+    def _collect_media_leaves(value: Any, out: list[str]) -> None:
+        if isinstance(value, list):
+            for item in value:
+                RunService._collect_media_leaves(item, out)
+        elif isinstance(value, dict):
+            file_rel = value.get("file") or value.get("url") or value.get("path") or value.get("filename")
+            if isinstance(file_rel, str) and file_rel.strip():
+                out.append(file_rel.strip())
+                return
+            for sub in value.values():
+                RunService._collect_media_leaves(sub, out)
+        elif isinstance(value, str) and value.strip():
+            out.append(value.strip())
+
+    async def read_run_output_media(
+        self,
+        run_id_raw: str,
+        *,
+        output_key: str,
+        media_index: int = 0,
+        step_id: str | None = None,
+        item_index: int | None = None,
+        owner_scope: str | None = None,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+        cache_control: str | None = None,
+        method: str = "GET",
+    ) -> OperationResult:
+        row = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
+        if media_index < 0:
+            raise ApiError(400, "INVALID_REQUEST", "mediaIndex 不能为负数")
+        target_val: Any = None
+        snap = row.snapshot if isinstance(row.snapshot, dict) else {}
+        if step_id:
+            for st in snap.get("steps") or []:
+                if isinstance(st, dict) and st.get("stepId") == step_id:
+                    if item_index is not None and isinstance(st.get("items"), list) and 0 <= item_index < len(st["items"]):
+                        item = st["items"][item_index]
+                        if isinstance(item, dict) and isinstance(item.get("outputs"), dict):
+                            target_val = item["outputs"].get(output_key)
+                    elif isinstance(st.get("outputs"), dict):
+                        target_val = st["outputs"].get(output_key)
+                    break
+        if target_val is None:
+            for key, value in _iter_snapshot_output_entries(snap):
+                if key == output_key or key.endswith("/" + output_key):
+                    target_val = value
+                    break
+        leaves: list[str] = []
+        if target_val is not None:
+            self._collect_media_leaves(target_val, leaves)
+        if media_index >= len(leaves):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "输出媒体不存在")
+        leaf = leaves[media_index].replace("\\", "/")
+        fname = leaf.rsplit("/", 1)[-1].split("?", 1)[0]
+        return await self.read_run_media(
+            run_id_raw,
+            fname,
+            owner_scope=owner_scope,
+            range_header=range_header,
+            if_none_match=if_none_match,
+            cache_control=cache_control,
+            method=method,
+        )
 
     async def create_subscription(self, req: CreateSubscriptionRequest, *, principal: Principal) -> CreateSubscriptionEnvelope:
         created, sub = await self._store.create_subscription(

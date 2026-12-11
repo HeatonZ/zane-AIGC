@@ -59,6 +59,9 @@ def _to_batch_summary(batch: StoredBatch) -> RedeemBatchSummary:
         name=batch.name,
         faceValue=from_units(batch.face_value_units),
         codeCount=batch.code_count,
+        unused=batch.unused,
+        redeemed=batch.redeemed,
+        voided=batch.voided,
         expiresAt=batch.expires_at,
         createdBy=batch.created_by,
         createdAt=batch.created_at,
@@ -248,6 +251,8 @@ class CreditService:
                 status=c.status,
                 faceValue=from_units(c.face_value_units),
                 code=c.code_plain or None,
+                recoverable=bool(c.code_plain),
+                createdAt=batch.created_at,
                 redeemedBy=c.redeemed_by,
                 redeemedAt=c.redeemed_at,
                 voidedAt=c.voided_at,
@@ -256,7 +261,14 @@ class CreditService:
             )
             for c in codes
         ]
-        return RedeemBatchCodesResponse(batch=_to_batch_summary(batch), codes=details)
+        counts = {"unused": batch.unused, "redeemed": batch.redeemed, "voided": batch.voided}
+        recoverable = bool(details) and any(d.recoverable for d in details)
+        return RedeemBatchCodesResponse(
+            batch=_to_batch_summary(batch),
+            codes=details,
+            counts=counts,
+            recoverable=recoverable,
+        )
 
     async def inspect_code_for_cdk(self, raw_code: str) -> tuple[StoredCode, bool]:
         normalized = normalize_redeem_code(raw_code)
@@ -325,10 +337,12 @@ class CreditService:
             if shortfall_u > 0
             else None
         )
+        reclaimed_pts = from_units(reclaimed_u)
         return VoidRedeemCodeResponse(
             codeId=updated.code_id,
             status="voided",
-            reclaimedFaceValue=from_units(reclaimed_u),
+            reclaimedFaceValue=reclaimed_pts,
+            reclaimed=reclaimed_pts,
             shortfall=shortfall,
             suspendedUsers=suspended,
             warning=warning,
@@ -367,6 +381,26 @@ class CreditService:
 
     async def reconciliation(self) -> CreditReconciliationResponse:
         mismatched, open_res_u, over_ref = await self._repo.reconciliation()
+        acct_rows = await self._repo.list_account_reconciliations()
+        accounts: list[dict[str, float | int | str | bool]] = []
+        total_bal_u = 0
+        total_res_u = 0
+        users_with_reserved = 0
+        for uid, bal_u, ledger_u, res_u in acct_rows:
+            total_bal_u += bal_u
+            total_res_u += res_u
+            if res_u > 0:
+                users_with_reserved += 1
+            accounts.append(
+                {
+                    "userId": uid,
+                    "balance": from_units(bal_u),
+                    "ledgerTotal": from_units(ledger_u),
+                    "reserved": from_units(res_u),
+                    "available": from_units(bal_u),
+                    "balanceMatchesLedger": bal_u == ledger_u,
+                }
+            )
         healthy = len(mismatched) == 0 and len(over_ref) == 0
         return CreditReconciliationResponse(
             healthy=healthy,
@@ -379,5 +413,12 @@ class CreditService:
                 OverRefundItem(runId=rid, reserved=from_units(r), settled=from_units(s))
                 for rid, r, s in over_ref
             ],
+            totals={
+                "accounts": len(accounts),
+                "balance": from_units(total_bal_u),
+                "reserved": from_units(total_res_u),
+                "usersWithReserved": users_with_reserved,
+            },
+            accounts=accounts,
             nextAction="inspect_credit_ledger" if not healthy else "get_own_credits",
         )

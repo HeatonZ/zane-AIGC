@@ -4,12 +4,12 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { formatPoints } from "../lib/contracts/creditUnits";
 
 interface Batch { batchId: string; name: string; faceValue: number; codeCount: number; createdAt: string; unused: number; redeemed: number; voided: number; packageId?: string; expiresAt?: string; note?: string }
-interface RedeemCode { codeId: string; codeHint: string; status: "unused" | "redeemed" | "void"; faceValue: number; code?: string; recoverable: boolean; redeemedBy?: string; redeemedAt?: string; voidedAt?: string; voidedBy?: string; reclaimedFaceValue?: number; expiresAt?: string; createdAt: string }
+interface RedeemCode { codeId: string; codeHint: string; status: "active" | "unused" | "redeemed" | "void" | "voided"; faceValue: number; code?: string; recoverable: boolean; redeemedBy?: string; redeemedAt?: string; voidedAt?: string; voidedBy?: string; reclaimedFaceValue?: number; expiresAt?: string; createdAt: string }
 interface BatchDetail { batch: Batch; codes: RedeemCode[]; counts: { unused: number; redeemed: number; voided: number }; recoverable: boolean }
 /** 可绑定的服务（场景包）：id 是包 ID，title 是给人看的名字。 */
 interface ServiceOption { id: string; title: string }
 
-const statusLabels: Record<RedeemCode["status"], string> = { unused: "未使用", redeemed: "已兑换", void: "已作废" };
+const statusLabels: Record<RedeemCode["status"], string> = { active: "未使用", unused: "未使用", redeemed: "已兑换", void: "已作废", voided: "已作废" };
 
 /** 管理端积分与卡密：发码（明文只返回一次）、批次明细、逐张/整批作废、按用户调账。 */
 export default function CreditManagement() {
@@ -203,9 +203,9 @@ export default function CreditManagement() {
           <small>{code.codeId} · 面值 {formatPoints(code.faceValue)}{code.redeemedBy ? " · 兑换人 " + code.redeemedBy : ""}{code.redeemedAt ? " · " + code.redeemedAt : ""}{code.voidedAt ? " · 作废于 " + code.voidedAt : ""}{code.reclaimedFaceValue ? " · 已收回 " + formatPoints(code.reclaimedFaceValue) : ""}{code.expiresAt ? " · 有效期至 " + code.expiresAt.slice(0, 10) : ""}</small>
         </span>
         <span className="access-inline">
-          <strong className={code.status === "redeemed" ? "credit-positive" : code.status === "void" ? "credit-negative" : ""}>{statusLabels[code.status]}</strong>
+          <strong className={code.status === "redeemed" ? "credit-positive" : (code.status === "void" || code.status === "voided") ? "credit-negative" : ""}>{statusLabels[code.status]}</strong>
           <button className="button button-outline" disabled={!code.code} onClick={() => void copyCode(code.code!)}>复制</button>
-          <button className="button button-outline" disabled={busy || code.status === "void"} onClick={() => void voidCode(code)}>{code.status === "redeemed" ? "作废并收回" : "作废"}</button>
+          <button className="button button-outline" disabled={busy || code.status === "void" || code.status === "voided"} onClick={() => void voidCode(code)}>{code.status === "redeemed" ? "作废并收回" : "作废"}</button>
         </span>
       </li>)}</ul>
       {!detail.codes.length && <p>这个批次没有码。</p>}

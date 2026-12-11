@@ -170,7 +170,7 @@ def _apply_config_defaults(parser: argparse.ArgumentParser, argv: list[str] | No
         if not cfg_path.is_file():
             print(json.dumps({"ok": False, "error": "config_file not found"}), file=sys.stderr)
             raise SystemExit(2)
-        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         if not isinstance(loaded, dict):
             print(json.dumps({"ok": False, "error": "config_file must contain a JSON object"}), file=sys.stderr)
             raise SystemExit(2)

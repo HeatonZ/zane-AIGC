@@ -100,6 +100,55 @@ class SceneDiffResponse(BaseModel):
     changes: list[DiffChange]
 
 
+class SceneDraftDiffValue(BaseModel):
+    present: bool
+    format: Literal["text", "json"] = "json"
+    text: str
+    totalChars: int
+    offset: int
+    nextOffset: int | None = None
+    complete: bool
+
+
+class SceneDraftDiffChange(BaseModel):
+    changeId: str
+    path: str
+    section: Literal["scene", "workflow", "inputs", "steps", "outputs", "optionPresets"]
+    objectId: str | None = None
+    objectLabel: str
+    label: str
+    kind: Literal["added", "removed", "changed", "reordered"]
+    before: SceneDraftDiffValue
+    after: SceneDraftDiffValue
+
+
+class SceneDraftDiffPageResponse(BaseModel):
+    sceneId: str
+    revision: str
+    draftRevision: str
+    contentHash: str
+    baseline: dict[str, str] | None = None
+    comparisonBasis: Literal["publication-ready"] = "publication-ready"
+    preparationWarnings: list[dict[str, str]] = Field(default_factory=list)
+    hasChanges: bool
+    summary: dict[Literal["added", "removed", "changed", "reordered"], int]
+    total: int
+    valueBudgetChars: Literal[65536] = 65536
+    changes: list[SceneDraftDiffChange]
+    hasMore: bool = False
+    nextCursor: str | None = None
+    nextAction: Literal["read_more_changes", "validate_scene_draft", "get_scene"] = "validate_scene_draft"
+
+
+class SceneDraftDiffValuePageResponse(BaseModel):
+    sceneId: str
+    revision: str
+    changeId: str
+    side: Literal["before", "after"]
+    value: SceneDraftDiffValue
+    nextAction: Literal["read_more_value", "get_scene_draft_diff"] = "get_scene_draft_diff"
+
+
 class OptionPresetResponse(BaseModel):
     presetId: str
     name: str
@@ -134,13 +183,20 @@ class DeleteOptionPresetResponse(BaseModel):
 
 
 class UserDraftItem(BaseModel):
+    id: str = ""
     draftId: str
+    userId: str = ""
     sceneId: str
+    versionId: str = "1"
     revision: int
     title: str
     inputValues: dict[str, Any] = Field(default_factory=dict)
     isFavorite: bool = False
     updatedAt: str
+
+
+class UserDraftEnvelopeResponse(UserDraftItem):
+    draft: dict[str, Any] | None = None
 
 
 class UserDraftListResponse(BaseModel):
@@ -171,6 +227,7 @@ class DeleteDraftResponse(BaseModel):
 
 
 class TaskDraftItem(BaseModel):
+    id: str = ""
     draftId: str
     sceneId: str
     revision: int
@@ -179,7 +236,16 @@ class TaskDraftItem(BaseModel):
     status: Literal["draft", "completed", "failed"] = "draft"
     isFavorite: bool = False
     inputValues: dict[str, Any] | None = None
+    createdAt: str = ""
     updatedAt: str
+    summaryOmitted: bool = False
+    inputValuesOmitted: bool = False
+    runResultOmitted: bool = True
+
+
+class TaskDraftEnvelopeResponse(TaskDraftItem):
+    draft: dict[str, Any] | None = None
+    nextAction: Literal["get_task_draft"] = "get_task_draft"
 
 
 class TaskDraftListResponse(BaseModel):

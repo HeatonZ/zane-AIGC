@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+import json
+from typing import Any, Literal
 
 from backend.core.errors import ApiError
 from backend.core.pagination import decode_cursor, encode_cursor
@@ -27,15 +28,21 @@ from .models import (
     SaveUserDraftRequest,
     SceneDetailResponse,
     SceneDiffResponse,
+    SceneDraftDiffChange,
+    SceneDraftDiffPageResponse,
+    SceneDraftDiffValue,
+    SceneDraftDiffValuePageResponse,
     SceneListResponse,
     SceneSummary,
     SceneVersionDetailResponse,
     SceneVersionListResponse,
     SceneVersionSummary,
+    TaskDraftEnvelopeResponse,
     TaskDraftItem,
     TaskDraftListResponse,
     UpdateOptionPresetRequest,
     UpdateSceneRequest,
+    UserDraftEnvelopeResponse,
     UserDraftItem,
     UserDraftListResponse,
     WorkspaceEnvelopeResponse,
@@ -148,10 +155,14 @@ def _to_preset_response(p: StoredOptionPreset) -> OptionPresetResponse:
 
 
 def _to_user_draft(d: StoredUserDraft) -> UserDraftItem:
+    ver_id = str(d.payload.get("versionId") or "1")
     return UserDraftItem(
+        id=d.draft_id,
         draftId=d.draft_id,
+        userId=d.owner_user_id,
         sceneId=d.scene_id,
-        revision=d.revision,
+        versionId=ver_id,
+        revision=max(1, d.revision),
         title=str(d.payload.get("title") or ""),
         inputValues=deepcopy(d.payload.get("inputValues")) if isinstance(d.payload.get("inputValues"), dict) else {},
         isFavorite=bool(d.payload.get("isFavorite")),
@@ -159,20 +170,84 @@ def _to_user_draft(d: StoredUserDraft) -> UserDraftItem:
     )
 
 
+def _to_user_draft_envelope(d: StoredUserDraft) -> UserDraftEnvelopeResponse:
+    item = _to_user_draft(d)
+    return UserDraftEnvelopeResponse(**item.model_dump(), draft=item.model_dump(mode="json"))
+
+
 def _to_task_draft(d: StoredTaskDraft, *, include_values: bool) -> TaskDraftItem:
     raw_status = d.payload.get("status")
     status = raw_status if raw_status in ("draft", "completed", "failed") else "draft"
     raw_inputs = d.payload.get("inputValues")
+    has_inputs = isinstance(raw_inputs, dict)
+    summary_text = str(d.payload.get("summary") or "") if include_values else ""
     return TaskDraftItem(
+        id=d.draft_id,
         draftId=d.draft_id,
         sceneId=str(d.payload.get("sceneId") or ""),
-        revision=d.revision,
+        revision=max(1, d.revision),
         title=str(d.payload.get("title") or ""),
-        summary=str(d.payload.get("summary") or "") if include_values else "",
+        summary=summary_text,
         status=status,
         isFavorite=bool(d.payload.get("isFavorite")),
-        inputValues=deepcopy(raw_inputs) if include_values and isinstance(raw_inputs, dict) else None,
+        inputValues=deepcopy(raw_inputs) if include_values and has_inputs else None,
+        createdAt=str(d.payload.get("createdAt") or d.updated_at),
         updatedAt=d.updated_at,
+        summaryOmitted=not include_values,
+        inputValuesOmitted=not include_values,
+        runResultOmitted=True,
+    )
+
+
+def _to_task_draft_envelope(d: StoredTaskDraft, *, include_values: bool) -> TaskDraftEnvelopeResponse:
+    item = _to_task_draft(d, include_values=include_values)
+    return TaskDraftEnvelopeResponse(
+        **item.model_dump(),
+        draft=item.model_dump(mode="json"),
+        nextAction="get_task_draft",
+    )
+
+
+def _diff_section_from_path(path: str) -> Literal["scene", "workflow", "inputs", "steps", "outputs", "optionPresets"]:
+    if path.startswith("optionPresets"):
+        return "optionPresets"
+    if path.startswith("workflow.inputs"):
+        return "inputs"
+    if path.startswith("workflow.steps"):
+        return "steps"
+    if path.startswith("workflow.outputs"):
+        return "outputs"
+    if path.startswith("workflow"):
+        return "workflow"
+    return "scene"
+
+
+def _encode_diff_value(present: bool, raw: Any, *, offset: int = 0, limit: int = 16384) -> SceneDraftDiffValue:
+    if not present:
+        return SceneDraftDiffValue(
+            present=False,
+            format="json",
+            text="",
+            totalChars=0,
+            offset=0,
+            nextOffset=None,
+            complete=True,
+        )
+    text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, indent=2)
+    fmt: Literal["text", "json"] = "text" if isinstance(raw, str) else "json"
+    total_chars = len(text)
+    off = max(0, min(offset, total_chars))
+    lim = max(1, min(limit, 65536))
+    slice_text = text[off : off + lim]
+    next_off = off + len(slice_text) if (off + len(slice_text)) < total_chars else None
+    return SceneDraftDiffValue(
+        present=True,
+        format=fmt,
+        text=slice_text,
+        totalChars=total_chars,
+        offset=off,
+        nextOffset=next_off,
+        complete=off == 0 and next_off is None,
     )
 
 
@@ -473,6 +548,122 @@ class SceneService:
             changes=changes,
         )
 
+    async def _compute_draft_diff_entries(
+        self, scene_id: str
+    ) -> tuple[StoredScene, StoredSceneVersion | None, str, str, list[DiffChange]]:
+        scene_row = await self._repo.get_scene(scene_id)
+        if scene_row is None:
+            raise ApiError(404, "SCENE_NOT_FOUND", "没有找到此场景")
+        ver = await self._repo.get_latest_version(scene_id)
+        draft_snap, _, _ = await self._build_draft_snapshot_view(scene_row)
+        draft_hash = canonical_sha256(draft_snap)
+        rev_hash = canonical_sha256({"revision": scene_row.revision, "draftContentHash": draft_hash})
+        draft_cmp = {k: draft_snap[k] for k in ("scene", "workflow", "optionPresets")}
+        target_cmp = (
+            {k: ver.snapshot.get(k) for k in ("scene", "workflow", "optionPresets")}
+            if ver is not None
+            else {"scene": {}, "workflow": None, "optionPresets": []}
+        )
+        changes: list[DiffChange] = []
+        _diff_values("", target_cmp, draft_cmp, changes)
+        return scene_row, ver, rev_hash, draft_hash, changes
+
+    async def diff_scene_draft_page(
+        self,
+        scene_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        value_limit: int = 4096,
+    ) -> SceneDraftDiffPageResponse:
+        _, ver, rev_hash, draft_hash, raw_changes = await self._compute_draft_diff_entries(scene_id)
+        lim = max(1, min(limit, 200))
+        vlim = max(64, min(value_limit, 65536))
+        offset = 0
+        if cursor is not None:
+            cur = decode_cursor(cursor, expected_filter_hash=f"sdiff:{scene_id}:{rev_hash}")
+            offset = max(0, int(cur.get("offset") or 0))
+        summary = {"added": 0, "removed": 0, "changed": 0, "reordered": 0}
+        for ch in raw_changes:
+            summary[ch.kind] = summary.get(ch.kind, 0) + 1
+        sliced = raw_changes[offset : offset + lim + 1]
+        has_more = len(sliced) > lim
+        page = sliced[:lim]
+        next_cur = (
+            encode_cursor({"offset": offset + lim}, filter_hash=f"sdiff:{scene_id}:{rev_hash}") if has_more else None
+        )
+        rendered: list[SceneDraftDiffChange] = []
+        for ch in page:
+            cid = canonical_sha256({"path": ch.path, "kind": ch.kind})[:24]
+            section = _diff_section_from_path(ch.path)
+            rendered.append(
+                SceneDraftDiffChange(
+                    changeId=cid,
+                    path=ch.path,
+                    section=section,
+                    objectId=None,
+                    objectLabel=section,
+                    label=ch.path,
+                    kind=ch.kind,
+                    before=_encode_diff_value(ch.kind != "added", ch.before, limit=vlim),
+                    after=_encode_diff_value(ch.kind != "removed", ch.after, limit=vlim),
+                )
+            )
+        baseline = (
+            {"versionId": ver.publication_id, "version": str(ver.version), "publishedAt": ver.published_at}
+            if ver is not None
+            else None
+        )
+        next_action: Literal["read_more_changes", "validate_scene_draft", "get_scene"] = (
+            "read_more_changes" if has_more else ("validate_scene_draft" if raw_changes else "get_scene")
+        )
+        return SceneDraftDiffPageResponse(
+            sceneId=scene_id,
+            revision=rev_hash,
+            draftRevision=rev_hash,
+            contentHash=draft_hash,
+            baseline=baseline,
+            comparisonBasis="publication-ready",
+            preparationWarnings=[],
+            hasChanges=len(raw_changes) > 0,
+            summary=summary,  # type: ignore[arg-type]
+            total=len(raw_changes),
+            valueBudgetChars=65536,
+            changes=rendered,
+            hasMore=has_more,
+            nextCursor=next_cur,
+            nextAction=next_action,
+        )
+
+    async def diff_scene_draft_value(
+        self,
+        scene_id: str,
+        *,
+        revision: str,
+        change_id: str,
+        side: Literal["before", "after"],
+        offset: int = 0,
+        limit: int = 16384,
+    ) -> SceneDraftDiffValuePageResponse:
+        _, _, rev_hash, _, raw_changes = await self._compute_draft_diff_entries(scene_id)
+        if revision != rev_hash:
+            raise ApiError(409, "SCENE_DIFF_REVISION_MISMATCH", "场景草稿已变化，请重新读取差异")
+        for ch in raw_changes:
+            cid = canonical_sha256({"path": ch.path, "kind": ch.kind})[:24]
+            if cid == change_id:
+                present = ch.kind != "added" if side == "before" else ch.kind != "removed"
+                raw_val = ch.before if side == "before" else ch.after
+                val = _encode_diff_value(present, raw_val, offset=offset, limit=limit)
+                return SceneDraftDiffValuePageResponse(
+                    sceneId=scene_id,
+                    revision=rev_hash,
+                    changeId=change_id,
+                    side=side,
+                    value=val,
+                    nextAction="get_scene_draft_diff" if val.nextOffset is None else "read_more_value",
+                )
+        raise ApiError(404, "OBJECT_NOT_FOUND", "未找到指定差异项")
+
     async def list_presets(self) -> OptionPresetListResponse:
         return OptionPresetListResponse(items=[_to_preset_response(p) for p in await self._repo.list_presets()])
 
@@ -597,13 +788,13 @@ class SceneService:
         )
         return UserDraftListResponse(items=[_to_user_draft(d) for d in page], nextCursor=next_cur, hasMore=has_more)
 
-    async def get_user_draft(self, principal: Principal, draft_id: str) -> UserDraftItem:
+    async def get_user_draft(self, principal: Principal, draft_id: str) -> UserDraftEnvelopeResponse:
         row = await self._repo.get_user_draft(principal.user_id, draft_id)
         if row is None:
             raise ApiError(404, "OBJECT_NOT_FOUND", "用户草稿不存在")
-        return _to_user_draft(row)
+        return _to_user_draft_envelope(row)
 
-    async def save_user_draft(self, principal: Principal, req: SaveUserDraftRequest) -> UserDraftItem:
+    async def save_user_draft(self, principal: Principal, req: SaveUserDraftRequest) -> UserDraftEnvelopeResponse:
         self.authorize_scene(principal, req.sceneId)
         payload = {
             "title": req.title.strip(),
@@ -613,13 +804,15 @@ class SceneService:
         row = await self._repo.save_user_draft(
             principal.user_id, req.draftId, scene_id=req.sceneId, expected_revision=req.revision, payload=payload
         )
-        return _to_user_draft(row)
+        return _to_user_draft_envelope(row)
 
-    async def set_user_draft_favorite(self, principal: Principal, draft_id: str, req: DraftFavoriteRequest) -> UserDraftItem:
+    async def set_user_draft_favorite(
+        self, principal: Principal, draft_id: str, req: DraftFavoriteRequest
+    ) -> UserDraftEnvelopeResponse:
         row = await self._repo.set_user_draft_favorite(
             principal.user_id, draft_id, expected_revision=req.revision, is_favorite=req.isFavorite
         )
-        return _to_user_draft(row)
+        return _to_user_draft_envelope(row)
 
     async def delete_user_draft(self, principal: Principal, draft_id: str, *, revision: int) -> DeleteDraftResponse:
         if revision < 1:
@@ -648,13 +841,13 @@ class SceneService:
         )
         return TaskDraftListResponse(items=[_to_task_draft(d, include_values=False) for d in page], nextCursor=next_cur, hasMore=has_more)
 
-    async def get_task_draft(self, draft_id: str) -> TaskDraftItem:
+    async def get_task_draft(self, draft_id: str) -> TaskDraftEnvelopeResponse:
         row = await self._repo.get_task_draft(draft_id)
         if row is None:
             raise ApiError(404, "OBJECT_NOT_FOUND", "任务草稿不存在")
-        return _to_task_draft(row, include_values=True)
+        return _to_task_draft_envelope(row, include_values=True)
 
-    async def save_task_draft(self, req: SaveTaskDraftRequest) -> TaskDraftItem:
+    async def save_task_draft(self, req: SaveTaskDraftRequest) -> TaskDraftEnvelopeResponse:
         payload = {
             "sceneId": req.sceneId,
             "title": req.title.strip(),
@@ -664,11 +857,11 @@ class SceneService:
             "inputValues": deepcopy(req.inputValues),
         }
         row = await self._repo.save_task_draft(req.draftId, expected_revision=req.revision, payload=payload)
-        return _to_task_draft(row, include_values=True)
+        return _to_task_draft_envelope(row, include_values=True)
 
-    async def set_task_draft_favorite(self, draft_id: str, req: DraftFavoriteRequest) -> TaskDraftItem:
+    async def set_task_draft_favorite(self, draft_id: str, req: DraftFavoriteRequest) -> TaskDraftEnvelopeResponse:
         row = await self._repo.set_task_draft_favorite(draft_id, expected_revision=req.revision, is_favorite=req.isFavorite)
-        return _to_task_draft(row, include_values=True)
+        return _to_task_draft_envelope(row, include_values=True)
 
     async def merge_workspace(self, base: dict[str, Any], workspace: dict[str, Any]) -> WorkspaceEnvelopeResponse:
         """Apply a 3-way workspace snapshot diff into normalized scene/preset/task_draft tables."""

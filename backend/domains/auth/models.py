@@ -40,6 +40,16 @@ class PublicUserProjection(BaseModel):
     updatedAt: str
 
 
+class UserMutationResponse(PublicUserProjection):
+    user: PublicUserProjection | None = None
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+    password: str = Field(min_length=6, max_length=256)
+
+
 class SessionUserResponse(BaseModel):
     user: PublicUserProjection
 

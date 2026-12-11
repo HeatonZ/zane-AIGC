@@ -64,10 +64,26 @@ class AssetRepository(Protocol):
         owner_user_id: str | None,
         archived: bool | None,
         kind: str | None,
+        q: str | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        tag: str | None = None,
         limit: int,
         after_updated_at: str | None,
         after_asset_id: str | None,
     ) -> list[StoredAsset]: ...
+    async def count_assets(
+        self,
+        *,
+        project: str | None = None,
+        owner_user_id: str | None = None,
+        archived: bool | None = None,
+        kind: str | None = None,
+        q: str | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        tag: str | None = None,
+    ) -> int: ...
     async def list_projects(self, *, owner_user_id: str | None) -> list[StoredProjectGroup]: ...
     async def get_asset(self, asset_id: str) -> StoredAsset | None: ...
     async def upsert_uploaded_asset(
@@ -81,6 +97,7 @@ class AssetRepository(Protocol):
         version_record: dict[str, Any],
         name: str,
         expected_revision: int | None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> StoredAsset: ...
     async def update_asset(
         self,
@@ -89,6 +106,7 @@ class AssetRepository(Protocol):
         expected_revision: int,
         archived: bool | None,
         metadata: dict[str, Any] | None,
+        project: str | None = None,
         owner_scope: str | None = None,
     ) -> StoredAsset: ...
 
@@ -96,6 +114,7 @@ class AssetRepository(Protocol):
         self,
         *,
         owner_user_id: str | None,
+        run_id: str | None = None,
         limit: int,
         after_updated_at: str | None,
         after_selection_id: str | None,
@@ -132,16 +151,17 @@ class MemoryAssetRepo:
     def _now(self) -> str:
         return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
-    async def list_assets(
+    def _filter_assets(
         self,
         *,
         project: str | None,
         owner_user_id: str | None,
         archived: bool | None,
         kind: str | None,
-        limit: int,
-        after_updated_at: str | None,
-        after_asset_id: str | None,
+        q: str | None,
+        category: str | None,
+        group: str | None,
+        tag: str | None,
     ) -> list[StoredAsset]:
         rows = list(self._assets.values())
         if project is not None:
@@ -152,6 +172,77 @@ class MemoryAssetRepo:
             rows = [r for r in rows if r.archived == archived]
         if kind is not None:
             rows = [r for r in rows if r.kind == kind]
+        if category is not None and category.strip():
+            cat = category.strip()
+            rows = [r for r in rows if str(r.metadata.get("category") or "material") == cat]
+        if group is not None and group.strip():
+            grp = group.strip()
+            rows = [r for r in rows if str(r.metadata.get("group") or "") == grp]
+        if tag is not None and tag.strip():
+            tg = tag.strip()
+            rows = [r for r in rows if tg in [str(t) for t in (r.metadata.get("tags") or [])]]
+        if q is not None and q.strip():
+            ql = q.strip().lower()
+            rows = [
+                r
+                for r in rows
+                if ql in r.asset_id.lower()
+                or ql in str(r.metadata.get("name") or "").lower()
+                or ql in str(r.metadata.get("description") or "").lower()
+                or ql in r.project.lower()
+            ]
+        return rows
+
+    async def count_assets(
+        self,
+        *,
+        project: str | None = None,
+        owner_user_id: str | None = None,
+        archived: bool | None = None,
+        kind: str | None = None,
+        q: str | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        tag: str | None = None,
+    ) -> int:
+        return len(
+            self._filter_assets(
+                project=project,
+                owner_user_id=owner_user_id,
+                archived=archived,
+                kind=kind,
+                q=q,
+                category=category,
+                group=group,
+                tag=tag,
+            )
+        )
+
+    async def list_assets(
+        self,
+        *,
+        project: str | None,
+        owner_user_id: str | None,
+        archived: bool | None,
+        kind: str | None,
+        q: str | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        tag: str | None = None,
+        limit: int,
+        after_updated_at: str | None,
+        after_asset_id: str | None,
+    ) -> list[StoredAsset]:
+        rows = self._filter_assets(
+            project=project,
+            owner_user_id=owner_user_id,
+            archived=archived,
+            kind=kind,
+            q=q,
+            category=category,
+            group=group,
+            tag=tag,
+        )
         rows.sort(key=lambda r: (r.updated_at, r.asset_id), reverse=True)
         if after_updated_at is not None and after_asset_id is not None:
             rows = [r for r in rows if (r.updated_at, r.asset_id) < (after_updated_at, after_asset_id)]
@@ -187,10 +278,12 @@ class MemoryAssetRepo:
         version_record: dict[str, Any],
         name: str,
         expected_revision: int | None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> StoredAsset:
         async with self._asset_locks.setdefault(asset_id, asyncio.Lock()):
             cur = self._assets.get(asset_id)
             now = self._now()
+            extra = deepcopy(extra_metadata or {})
             if cur is None:
                 if expected_revision is not None and expected_revision != 0:
                     raise ApiError(409, "ASSET_REVISION_CONFLICT", "素材已被修改，请刷新后重试", details={"currentRevision": 0})
@@ -198,8 +291,10 @@ class MemoryAssetRepo:
                 ver["version"] = 1
                 meta = {
                     "name": name,
-                    "description": "",
-                    "tags": [],
+                    "description": str(extra.get("description") or ""),
+                    "category": str(extra.get("category") or "material"),
+                    "group": str(extra.get("group") or ""),
+                    "tags": list(extra.get("tags") or []),
                     "currentVersion": 1,
                     "versions": [ver],
                 }
@@ -215,7 +310,7 @@ class MemoryAssetRepo:
             ver = deepcopy(version_record)
             ver["version"] = next_ver_num
             versions.append(ver)
-            next_meta = {**deepcopy(cur.metadata), "name": name, "currentVersion": next_ver_num, "versions": versions}
+            next_meta = {**deepcopy(cur.metadata), **extra, "name": name, "currentVersion": next_ver_num, "versions": versions}
             row = StoredAsset(
                 asset_id,
                 cur.project,
@@ -238,6 +333,7 @@ class MemoryAssetRepo:
         expected_revision: int,
         archived: bool | None,
         metadata: dict[str, Any] | None,
+        project: str | None = None,
         owner_scope: str | None = None,
     ) -> StoredAsset:
         async with self._asset_locks.setdefault(asset_id, asyncio.Lock()):
@@ -248,7 +344,7 @@ class MemoryAssetRepo:
                 raise ApiError(409, "ASSET_REVISION_CONFLICT", "素材已被修改，请刷新后重试", details={"currentRevision": cur.revision})
             row = StoredAsset(
                 cur.asset_id,
-                cur.project,
+                project if project is not None else cur.project,
                 cur.owner_user_id,
                 cur.kind,
                 archived if archived is not None else cur.archived,
@@ -265,6 +361,7 @@ class MemoryAssetRepo:
         self,
         *,
         owner_user_id: str | None,
+        run_id: str | None = None,
         limit: int,
         after_updated_at: str | None,
         after_selection_id: str | None,
@@ -272,6 +369,9 @@ class MemoryAssetRepo:
         rows = list(self._selections.values())
         if owner_user_id is not None:
             rows = [r for r in rows if r.owner_user_id == owner_user_id]
+        if run_id is not None and run_id.strip():
+            rid = run_id.strip()
+            rows = [r for r in rows if r.payload.get("runId") == rid or r.payload.get("sourceRunId") == rid]
         rows.sort(key=lambda r: (r.updated_at, r.selection_id), reverse=True)
         if after_updated_at is not None and after_selection_id is not None:
             rows = [r for r in rows if (r.updated_at, r.selection_id) < (after_updated_at, after_selection_id)]
@@ -333,17 +433,18 @@ class PostgresAssetRepo:
     def _asset(r: tuple[Any, ...]) -> StoredAsset:
         return StoredAsset(r[0], r[1], r[2], r[3], bool(r[4]), r[5], _loads_obj(r[6]), int(r[7]), _iso(r[8]), _iso(r[9]))
 
-    async def list_assets(
-        self,
+    @staticmethod
+    def _pg_asset_clauses(
         *,
         project: str | None,
         owner_user_id: str | None,
         archived: bool | None,
         kind: str | None,
-        limit: int,
-        after_updated_at: str | None,
-        after_asset_id: str | None,
-    ) -> list[StoredAsset]:
+        q: str | None,
+        category: str | None,
+        group: str | None,
+        tag: str | None,
+    ) -> tuple[list[str], list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if project is not None:
@@ -358,6 +459,75 @@ class PostgresAssetRepo:
         if kind is not None:
             clauses.append("kind = %s")
             params.append(kind)
+        if category is not None and category.strip():
+            clauses.append("COALESCE(metadata_jsonb->>'category', 'material') = %s")
+            params.append(category.strip())
+        if group is not None and group.strip():
+            clauses.append("COALESCE(metadata_jsonb->>'group', '') = %s")
+            params.append(group.strip())
+        if tag is not None and tag.strip():
+            clauses.append("COALESCE(metadata_jsonb->'tags', '[]'::jsonb) @> %s::jsonb")
+            params.append(json.dumps([tag.strip()]))
+        if q is not None and q.strip():
+            like = f"%{q.strip()}%"
+            clauses.append(
+                "(asset_id ILIKE %s OR project ILIKE %s OR COALESCE(metadata_jsonb->>'name', '') ILIKE %s OR COALESCE(metadata_jsonb->>'description', '') ILIKE %s)"
+            )
+            params.extend([like, like, like, like])
+        return clauses, params
+
+    async def count_assets(
+        self,
+        *,
+        project: str | None = None,
+        owner_user_id: str | None = None,
+        archived: bool | None = None,
+        kind: str | None = None,
+        q: str | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        tag: str | None = None,
+    ) -> int:
+        clauses, params = self._pg_asset_clauses(
+            project=project,
+            owner_user_id=owner_user_id,
+            archived=archived,
+            kind=kind,
+            q=q,
+            category=category,
+            group=group,
+            tag=tag,
+        )
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(f"SELECT COUNT(*)::bigint FROM assets {where}", tuple(params))
+            return int((await cur.fetchone())[0])
+
+    async def list_assets(
+        self,
+        *,
+        project: str | None,
+        owner_user_id: str | None,
+        archived: bool | None,
+        kind: str | None,
+        q: str | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        tag: str | None = None,
+        limit: int,
+        after_updated_at: str | None,
+        after_asset_id: str | None,
+    ) -> list[StoredAsset]:
+        clauses, params = self._pg_asset_clauses(
+            project=project,
+            owner_user_id=owner_user_id,
+            archived=archived,
+            kind=kind,
+            q=q,
+            category=category,
+            group=group,
+            tag=tag,
+        )
         if after_updated_at is not None and after_asset_id is not None:
             clauses.append("(updated_at, asset_id) < (%s::timestamptz, %s)")
             params.extend([after_updated_at, after_asset_id])
@@ -422,7 +592,9 @@ class PostgresAssetRepo:
         version_record: dict[str, Any],
         name: str,
         expected_revision: int | None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> StoredAsset:
+        extra = deepcopy(extra_metadata or {})
         async with self._db.write_tx() as cur:
             await cur.execute(
                 """
@@ -438,7 +610,15 @@ class PostgresAssetRepo:
                     raise ApiError(409, "ASSET_REVISION_CONFLICT", "素材已被修改，请刷新后重试", details={"currentRevision": 0})
                 ver = deepcopy(version_record)
                 ver["version"] = 1
-                meta = {"name": name, "description": "", "tags": [], "currentVersion": 1, "versions": [ver]}
+                meta = {
+                    "name": name,
+                    "description": str(extra.get("description") or ""),
+                    "category": str(extra.get("category") or "material"),
+                    "group": str(extra.get("group") or ""),
+                    "tags": list(extra.get("tags") or []),
+                    "currentVersion": 1,
+                    "versions": [ver],
+                }
                 await cur.execute(
                     """
                     INSERT INTO assets (asset_id, project, owner_user_id, kind, archived, blob_relpath, metadata_jsonb, revision)
@@ -468,7 +648,7 @@ class PostgresAssetRepo:
                 ver = deepcopy(version_record)
                 ver["version"] = next_ver_num
                 versions.append(ver)
-                next_meta = {**cur_row.metadata, "name": name, "currentVersion": next_ver_num, "versions": versions}
+                next_meta = {**cur_row.metadata, **extra, "name": name, "currentVersion": next_ver_num, "versions": versions}
                 await cur.execute(
                     """
                     UPDATE assets
@@ -490,6 +670,7 @@ class PostgresAssetRepo:
         expected_revision: int,
         archived: bool | None,
         metadata: dict[str, Any] | None,
+        project: str | None = None,
         owner_scope: str | None = None,
     ) -> StoredAsset:
         async with self._db.write_tx() as cur:
@@ -509,15 +690,16 @@ class PostgresAssetRepo:
                 raise ApiError(409, "ASSET_REVISION_CONFLICT", "素材已被修改，请刷新后重试", details={"currentRevision": cur_row.revision})
             next_archived = archived if archived is not None else cur_row.archived
             next_meta = metadata if metadata is not None else cur_row.metadata
+            next_project = project if project is not None else cur_row.project
             await cur.execute(
                 """
                 UPDATE assets
-                SET archived = %s, metadata_jsonb = %s::jsonb, revision = revision + 1, updated_at = clock_timestamp()
+                SET project = %s, archived = %s, metadata_jsonb = %s::jsonb, revision = revision + 1, updated_at = clock_timestamp()
                 WHERE asset_id = %s AND revision = %s
                 RETURNING asset_id, project, owner_user_id, kind, archived, blob_relpath,
                           metadata_jsonb, revision, created_at, updated_at
                 """,
-                (next_archived, json.dumps(next_meta, ensure_ascii=False), asset_id, expected_revision),
+                (next_project, next_archived, json.dumps(next_meta, ensure_ascii=False), asset_id, expected_revision),
             )
             out = await cur.fetchone()
             assert out is not None
@@ -527,6 +709,7 @@ class PostgresAssetRepo:
         self,
         *,
         owner_user_id: str | None,
+        run_id: str | None = None,
         limit: int,
         after_updated_at: str | None,
         after_selection_id: str | None,
@@ -536,6 +719,9 @@ class PostgresAssetRepo:
         if owner_user_id is not None:
             clauses.append("owner_user_id = %s")
             params.append(owner_user_id)
+        if run_id is not None and run_id.strip():
+            clauses.append("(payload_jsonb->>'runId' = %s OR payload_jsonb->>'sourceRunId' = %s)")
+            params.extend([run_id.strip(), run_id.strip()])
         if after_updated_at is not None and after_selection_id is not None:
             clauses.append("(updated_at, selection_id) < (%s::timestamptz, %s)")
             params.extend([after_updated_at, after_selection_id])

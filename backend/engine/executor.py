@@ -555,7 +555,10 @@ class WorkflowExecutor:
                     event_payload={"stepId": sid, "outputs": step_outputs[sid]},
                 )
 
-            snapshot["outputs"] = deepcopy(step_outputs)
+            snapshot["outputs"] = [
+                {"key": step_id, "value": deepcopy(outputs)}
+                for step_id, outputs in step_outputs.items()
+            ]
             snapshot["chargedUnits"] = charged_units
             return await self._store.finalize_run(
                 claimed_run.run_id,

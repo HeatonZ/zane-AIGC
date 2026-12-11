@@ -136,6 +136,8 @@ class RunStore(Protocol):
         project_key: str | None,
         owner_user_id: str | None,
         status: str | None,
+        scene_id: str | None = None,
+        query: str | None = None,
         limit: int,
         after_created_at: str | None,
         after_run_id: UUID | None,
@@ -390,6 +392,8 @@ class MemoryRunStore:
         project_key: str | None,
         owner_user_id: str | None,
         status: str | None,
+        scene_id: str | None = None,
+        query: str | None = None,
         limit: int,
         after_created_at: str | None,
         after_run_id: UUID | None,
@@ -401,6 +405,19 @@ class MemoryRunStore:
             rows = [r for r in rows if r.owner_user_id == owner_user_id]
         if status is not None:
             rows = [r for r in rows if r.status == status]
+        if scene_id is not None and scene_id.strip():
+            sid = scene_id.strip()
+            rows = [r for r in rows if r.scene_id == sid]
+        if query is not None and query.strip():
+            q_low = query.strip().lower()
+            rows = [
+                r
+                for r in rows
+                if q_low in str(r.run_id).lower()
+                or q_low in r.scene_id.lower()
+                or q_low in str(r.snapshot.get("runTitle") or r.submission.get("runTitle") or "").lower()
+                or q_low in str(r.snapshot.get("workflowName") or "").lower()
+            ]
         rows.sort(key=lambda r: (r.created_at, str(r.run_id)), reverse=True)
         if after_created_at is not None and after_run_id is not None:
             rows = [r for r in rows if (r.created_at, str(r.run_id)) < (after_created_at, str(after_run_id))]
@@ -1080,6 +1097,8 @@ class PostgresRunStore:
         project_key: str | None,
         owner_user_id: str | None,
         status: str | None,
+        scene_id: str | None = None,
+        query: str | None = None,
         limit: int,
         after_created_at: str | None,
         after_run_id: UUID | None,
@@ -1095,6 +1114,15 @@ class PostgresRunStore:
         if status is not None:
             clauses.append("status = %s")
             params.append(status)
+        if scene_id is not None and scene_id.strip():
+            clauses.append("scene_id = %s")
+            params.append(scene_id.strip())
+        if query is not None and query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append(
+                "(run_id::text ILIKE %s OR scene_id ILIKE %s OR COALESCE(snapshot_jsonb->>'runTitle', submission_jsonb->>'runTitle', '') ILIKE %s OR COALESCE(snapshot_jsonb->>'workflowName', '') ILIKE %s)"
+            )
+            params.extend([like, like, like, like])
         if after_created_at is not None and after_run_id is not None:
             clauses.append("(created_at, run_id) < (%s::timestamptz, %s::uuid)")
             params.extend([after_created_at, str(after_run_id)])

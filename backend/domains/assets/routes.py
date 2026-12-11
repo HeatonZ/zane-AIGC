@@ -1,6 +1,8 @@
 """Single-source HTTP + MCP routes for assets, Range media delivery, and clip selections."""
 from __future__ import annotations
 
+import json
+
 from backend.contracts.registry import OperationRegistry, OperationResult
 from backend.core.errors import ApiError
 from backend.core.security import RequestContext
@@ -10,13 +12,29 @@ from .models import (
     AssetListResponse,
     AssetProjectsResponse,
     AssetUpdateRequest,
+    AssetVersionEnvelopeResponse,
+    AssetVersionPageResponse,
+    ClipSelectionCandidatesResponse,
     ClipSelectionListResponse,
     ClipSelectionResponse,
     DeleteClipSelectionResponse,
     MediaReadStubResponse,
+    PatchClipSelectionRequest,
     SaveClipSelectionRequest,
 )
 from .service import AssetService
+
+
+def _parse_tags_param(raw: str | None) -> list[str] | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(x) for x in parsed if str(x)]
+    except ValueError:
+        pass
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def _parse_int(q: dict[str, str], key: str, *, default: int | None = None, required: bool = False) -> int | None:
@@ -63,6 +81,10 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             project=q.get("project"),
             archived=_parse_bool(q, "archived"),
             kind=q.get("kind"),
+            q=q.get("q"),
+            category=q.get("category"),
+            group=q.get("group"),
+            tag=q.get("tag"),
             limit=limit,
             cursor=q.get("cursor"),
         )
@@ -83,13 +105,17 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
         return await service.upload_asset(
             raw_bytes=ctx.raw_body or b"",
             raw_filename_header=ctx.file_name_header,
-            asset_id=q.get("assetId"),
+            asset_id=q.get("assetId") or q.get("createId"),
             name=q.get("name"),
             kind=q.get("kind", "other"),
             project=q.get("project", "default"),
             owner_user_id=ctx.principal.user_id if ctx.principal else None,
             expected_revision=rev,
             enforce_quota=False,
+            category=q.get("category"),
+            group=q.get("group"),
+            description=q.get("description"),
+            tags=_parse_tags_param(q.get("tags")),
         )
 
     @registry.operation(
@@ -135,6 +161,51 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
 
     # Media binary & Range read: accessible to admin OR asset owner (404 across users)
     @registry.operation(
+        op_id="list_asset_versions_compat",
+        method="GET",
+        path="/api/v1/assets/{asset_id}/versions",
+        access="admin",
+        summary="分页读取素材版本历史",
+        response_model=AssetVersionPageResponse,
+        tags=("assets",),
+    )
+    async def list_asset_versions_compat(ctx: RequestContext) -> AssetVersionPageResponse:
+        q = dict(ctx.query_params)
+        limit = _parse_int(q, "limit", default=20)
+        assert limit is not None
+        return await service.list_asset_versions(
+            ctx.path_params["asset_id"],
+            limit=limit,
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_asset_version_compat",
+        method="GET",
+        path="/api/v1/assets/{asset_id}/versions/{version}",
+        access="admin",
+        summary="读取素材单个版本详情及可选分片参数",
+        response_model=AssetVersionEnvelopeResponse,
+        tags=("assets",),
+    )
+    async def get_asset_version_compat(ctx: RequestContext) -> AssetVersionEnvelopeResponse:
+        try:
+            ver = int(ctx.path_params["version"])
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "素材版本无效") from exc
+        q = dict(ctx.query_params)
+        include_params = q.get("includeParameters") == "true"
+        offset = _parse_int(q, "parametersOffset", default=0) or 0
+        limit = _parse_int(q, "parametersLimit", default=16384) or 16384
+        return await service.get_asset_version(
+            ctx.path_params["asset_id"],
+            ver,
+            include_parameters=include_params,
+            parameters_offset=offset,
+            parameters_limit=limit,
+        )
+
+    @registry.operation(
         op_id="read_asset_version_media",
         method="GET",
         path="/api/v1/assets/{asset_id}/versions/{version}/media",
@@ -160,6 +231,19 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             method=ctx.method,
         )
 
+    @registry.operation(
+        op_id="read_asset_version_preview_compat",
+        method="GET",
+        path="/api/v1/assets/{asset_id}/versions/{version}/preview",
+        access="authenticated",
+        allow_head=True,
+        summary="读取素材指定版本预览流",
+        response_model=MediaReadStubResponse,
+        tags=("assets",),
+    )
+    async def read_asset_version_preview_compat(ctx: RequestContext) -> OperationResult:
+        return await read_asset_version_media(ctx)
+
     # Self user-portal assets (must register static subpaths before {asset_id})
     @registry.operation(
         op_id="list_own_assets",
@@ -181,6 +265,10 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             owner_user_id=ctx.principal.user_id,
             archived=_parse_bool(q, "archived"),
             kind=q.get("kind"),
+            q=q.get("q"),
+            category=q.get("category"),
+            group=q.get("group"),
+            tag=q.get("tag"),
             limit=limit,
             cursor=q.get("cursor"),
         )
@@ -202,7 +290,7 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
         return await service.upload_asset(
             raw_bytes=ctx.raw_body or b"",
             raw_filename_header=ctx.file_name_header,
-            asset_id=q.get("assetId"),
+            asset_id=q.get("assetId") or q.get("createId"),
             name=q.get("name"),
             kind=q.get("kind", "other"),
             project=q.get("project", "default"),
@@ -210,6 +298,10 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             expected_revision=rev,
             enforce_quota=True,
             quota_key=ctx.principal.user_id,
+            category=q.get("category"),
+            group=q.get("group"),
+            description=q.get("description"),
+            tags=_parse_tags_param(q.get("tags")),
         )
 
     @registry.operation(
@@ -271,7 +363,9 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
         q = dict(ctx.query_params)
         limit = _parse_int(q, "limit", default=20)
         assert limit is not None
-        return await service.list_clip_selections(owner_scope=None, limit=limit, cursor=q.get("cursor"))
+        return await service.list_clip_selections(
+            owner_scope=None, run_id=q.get("runId"), limit=limit, cursor=q.get("cursor")
+        )
 
     @registry.operation(
         op_id="save_clip_selection",
@@ -306,6 +400,32 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
         return await service.get_clip_selection(ctx.path_params["selection_id"])
 
     @registry.operation(
+        op_id="patch_clip_selection_compat",
+        method="PATCH",
+        path="/api/v1/clip-selections/{selection_id}",
+        access="admin",
+        idempotency="revision_cas",
+        summary="按 revision 增量修改选片清单镜头选择或名称",
+        request_model=PatchClipSelectionRequest,
+        response_model=ClipSelectionResponse,
+        tags=("assets",),
+    )
+    async def patch_clip_selection_compat(ctx: RequestContext, body: PatchClipSelectionRequest) -> ClipSelectionResponse:
+        return await service.patch_clip_selection(ctx.path_params["selection_id"], body)
+
+    @registry.operation(
+        op_id="get_clip_selection_candidates_compat",
+        method="GET",
+        path="/api/v1/clip-selections/{selection_id}/candidates",
+        access="admin",
+        summary="读取选片清单各镜头候选素材",
+        response_model=ClipSelectionCandidatesResponse,
+        tags=("assets",),
+    )
+    async def get_clip_selection_candidates_compat(ctx: RequestContext) -> ClipSelectionCandidatesResponse:
+        return await service.get_clip_candidates(ctx.path_params["selection_id"])
+
+    @registry.operation(
         op_id="delete_clip_selection",
         method="DELETE",
         path="/api/v1/clip-selections/{selection_id}",
@@ -338,7 +458,7 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
         limit = _parse_int(q, "limit", default=20)
         assert limit is not None
         return await service.list_clip_selections(
-            owner_scope=ctx.principal.user_id, limit=limit, cursor=q.get("cursor")
+            owner_scope=ctx.principal.user_id, run_id=q.get("runId"), limit=limit, cursor=q.get("cursor")
         )
 
     @registry.operation(

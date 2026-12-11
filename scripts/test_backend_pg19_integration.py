@@ -500,6 +500,41 @@ class LivePostgres19IntegrationTests(unittest.TestCase):
 
                 rec = await credit_svc.reconciliation()
                 self.assertTrue(rec.healthy)
+                self.assertGreaterEqual(rec.totals["accounts"], 1)
+                self.assertGreaterEqual(len(rec.accounts), 1)
+                batches_list = await credit_svc.list_batches()
+                self.assertGreaterEqual(batches_list.batches[0].redeemed, 1)
+                batch_codes = await credit_svc.list_codes(batches_list.batches[0].batchId)
+                self.assertGreaterEqual(batch_codes.counts["redeemed"], 1)
+
+                filtered_assets = await asset_repo.list_assets(
+                    project="live-proj",
+                    owner_user_id=u1.id,
+                    archived=None,
+                    kind="video",
+                    q="LiveClip",
+                    category="material",
+                    group="",
+                    tag=None,
+                    limit=10,
+                    after_updated_at=None,
+                    after_asset_id=None,
+                )
+                self.assertGreaterEqual(len(filtered_assets), 1)
+                self.assertGreaterEqual(
+                    await asset_repo.count_assets(project="live-proj", category="material", q="LiveClip"), 1
+                )
+                filtered_runs = await run_store.list_runs(
+                    project_key=None,
+                    owner_user_id=None,
+                    status=None,
+                    scene_id="s-live",
+                    query=str(rid_a),
+                    limit=10,
+                    after_created_at=None,
+                    after_run_id=None,
+                )
+                self.assertEqual(len(filtered_runs), 1)
             finally:
                 await db.close()
 
