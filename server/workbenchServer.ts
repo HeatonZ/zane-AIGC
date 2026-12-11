@@ -81,8 +81,27 @@ import { QwenTtsService } from "./services/qwenTtsService.js";
 import { createQwenTtsRouter } from "./api/qwenTtsRoutes.js";
 import { VideoPostprocService } from "./services/videoPostprocService.js";
 import { createVideoPostprocRouter } from "./api/videoPostprocRoutes.js";
+import { createRelayVsrUpscaler } from "./execution/relayVsrUpscaler.js";
+import type { VideoPostprocCommand, VideoProbe } from "./execution/videoPostprocProcess.js";
 
 import type { CandidateHandoff } from "./runtime/candidateBoot.js";
+
+export function createVideoPostprocService(metadataStore: SqliteStore, { telaServe, telaService }: {
+  telaServe: Pick<TelaServeManager, "upscale">;
+  telaService: Pick<TelaService, "read" | "command">;
+}, command?: VideoPostprocCommand, probe?: VideoProbe): VideoPostprocService {
+  const service = new VideoPostprocService(metadataStore, command, probe, {
+    tela: telaService,
+    upscaler: {
+      async upscale(input) {
+        // Read the saved path at execution time so settings changes need no restart.
+        const relayVsrUpscaler = createRelayVsrUpscaler({ telaServe, telaService, ffprobePath: service.read().ffprobePath });
+        await relayVsrUpscaler.upscale(input);
+      },
+    },
+  });
+  return service;
+}
 
 /** Normal boot is unchanged; a verified candidate adopts its original HTTP server and lease. */
 async function publishGeneration(boundPort: number) {
@@ -132,7 +151,7 @@ const telaService = new TelaService(metadataStore, undefined, settings => {
   else void telaServe.stopWhenIdle();
 });
 const qwenTtsService = new QwenTtsService(metadataStore);
-const videoPostprocService = new VideoPostprocService(metadataStore);
+const videoPostprocService = createVideoPostprocService(metadataStore, { telaServe, telaService });
 const mcpConnections = new McpConnectionService(metadataStore);
 const workspaceService = new WorkspaceService(metadataStore, workspaceFile);
 const executors = await loadCapabilityPackages({

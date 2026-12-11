@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createWriteStream, type WriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { TelaRole } from "../domain/telaContracts.js";
 import { HttpError } from "../errors.js";
 import { log, type LogLevel } from "../observability/logger.js";
@@ -33,6 +35,7 @@ export type TelaServeLauncher = (config: {
 export type TelaFetchJson = (url: string, init: {
   method: "GET" | "POST" | "DELETE";
   maxBytes?: number;
+  allowPlainUpscaleError?: boolean;
   body?: unknown;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -58,11 +61,22 @@ export type TelaServeRequest = {
   startupOptions: string[];
   modelSignature: string;
   vramBudget: string;
+  maxVideoBytes?: number;
   timeoutMs: number;
   idleFreeSeconds: number;
   signal?: AbortSignal;
   onSpawn?: (receipt: TelaServeReceipt) => Promise<void>;
 };
+
+export type TelaServeUpscaleRequest = Pick<TelaServeRequest,
+  "executable" | "modelsPath" | "device" | "out" | "maxVideoBytes" | "timeoutMs" | "idleFreeSeconds" | "signal"
+> & {
+  refs: readonly [string];
+  options: readonly ["upscaler=relayvsr:x2"];
+};
+
+type ServeOperation = (TelaServeRequest & { kind: "render" }) |
+  (TelaServeUpscaleRequest & { kind: "upscale"; role: "relayvsr"; startupOptions: []; modelSignature: "relayvsr:x2" });
 
 export type TelaServeManagerOptions = {
   launch?: TelaServeLauncher;
@@ -94,7 +108,7 @@ const cleanupMs = 5000;
 const freeTimeoutMs = 30_000;
 const allowedEnv = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG", "LC_ALL"]);
 
-function baseSignature(request: TelaServeRequest) {
+function baseSignature(request: ServeOperation) {
   // Only startup arguments can select these models on the v1 media routes.
   return JSON.stringify([request.executable, request.modelsPath, request.device, request.startupOptions]);
 }
@@ -113,7 +127,7 @@ function boundedTail(text: string, limit = 4000) {
   return text.length <= limit ? text : text.slice(-limit);
 }
 
-function renderFailureFields(serve: TelaServeProcess, request: TelaServeRequest, error: unknown) {
+function renderFailureFields(serve: TelaServeProcess, request: ServeOperation, error: unknown) {
   let stdout = "";
   let stderr = "";
   try {
@@ -192,7 +206,7 @@ export const launchTelaServe: TelaServeLauncher = async config => {
  * headersTimeout/bodyTimeout defaults (300s), which abort long renders that
  * send no response headers until they finish; here only init.timeoutMs applies.
  */
-function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBytes: number) {
+function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBytes: number, outputPart?: string) {
   throwIfAborted(init.signal);
   const payload = init.body === undefined ? undefined : JSON.stringify(init.body);
   return new Promise<{ status: number; bytes: Buffer }>((resolve, reject) => {
@@ -203,6 +217,9 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
       },
     });
     let settled = false;
+    let writing: Promise<Buffer> | undefined;
+    let writeClose: Promise<void> | undefined;
+    const writeAbort = outputPart === undefined ? undefined : new AbortController();
     const finish = () => {
       if (settled) return false;
       settled = true;
@@ -210,24 +227,55 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
       init.signal?.removeEventListener("abort", abort);
       return true;
     };
-    const fail = (error: unknown) => { if (finish()) { reject(error); req.destroy(); } };
+    const fail = (error: unknown) => {
+      if (!finish()) return;
+      req.destroy();
+      if (writing) {
+        writeAbort?.abort();
+        // The write stream may settle before its fd is closed; wait for both so
+        // the caller cannot remove the part while a handle is still open.
+        void Promise.allSettled([writing, writeClose]).then(() => reject(error));
+      } else reject(error);
+    };
     const abort = () => fail(cancellationError());
     const timer = setTimeout(() => fail(new HttpError(504, "Tela serve 请求超时", "TELA_PROCESS_TIMEOUT")), init.timeoutMs);
     const disconnected = () => fail(new HttpError(502, "无法连接 Tela serve", "TELA_SERVE_FAILED"));
-    req.once("error", disconnected);
+    req.once("error", () => { if (!writing) disconnected(); });
     req.once("response", response => {
       const status = response.statusCode ?? 0;
-      const cap = status >= 400 ? Math.min(maxBytes, controlBytes) : maxBytes;
-      const large = () => fail(new HttpError(413, "Tela serve 响应超过大小上限", "TELA_SERVE_TOO_LARGE"));
+      const cap = status >= 400 || outputPart !== undefined && status !== 200 ? Math.min(maxBytes, controlBytes) : maxBytes;
+      const large = () => new HttpError(413, "Tela serve 响应超过大小上限", "TELA_SERVE_TOO_LARGE");
+      if (Number(response.headers["content-length"]) > cap) {
+        response.on("error", disconnected);
+        fail(large());
+        return;
+      }
+      if (outputPart !== undefined && status === 200) {
+        const writeStream = createWriteStream(outputPart, { flags: "wx" });
+        writeClose = new Promise<void>(resolve => {
+          writeStream.once("close", () => resolve());
+          writeStream.once("error", () => resolve());
+        });
+        writing = streamVideoPart(response, outputPart, cap, large, writeAbort?.signal, writeStream);
+        void writing.then(bytes => {
+          if (finish()) {
+            // Even a successful pipeline can resolve before the fd is closed.
+            void writeClose!.then(() => resolve({ status, bytes }));
+          }
+        }, error => {
+          if (response.aborted && !(error instanceof HttpError)) disconnected();
+          else fail(error);
+        });
+        return;
+      }
       response.on("error", disconnected);
       response.once("aborted", disconnected);
-      if (Number(response.headers["content-length"]) > cap) { large(); return; }
       let size = 0;
       const chunks: Buffer[] = [];
       response.on("data", (chunk: Buffer) => {
         if (settled) return;
         size += chunk.length;
-        if (size > cap) { large(); return; }
+        if (size > cap) { fail(large()); return; }
         chunks.push(chunk);
       });
       response.once("end", () => { if (finish()) resolve({ status, bytes: Buffer.concat(chunks, size) }); });
@@ -236,6 +284,20 @@ function requestTelaBytes(url: string, init: Parameters<TelaFetchJson>[1], maxBy
     if (init.signal?.aborted) { abort(); return; }
     req.end(payload);
   });
+}
+
+async function streamVideoPart(response: IncomingMessage, part: string, cap: number, tooLarge: () => HttpError, signal?: AbortSignal, writeStream: WriteStream = createWriteStream(part, { flags: "wx" })) {
+  let size = 0;
+  let prefix = Buffer.alloc(0);
+  await pipeline(response, async function* (source) {
+    for await (const chunk of source as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > cap) throw tooLarge();
+      if (prefix.length < 12) prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
+      yield chunk;
+    }
+  }, writeStream, { signal });
+  return prefix;
 }
 
 export const fetchTelaJson: TelaFetchJson = async (url, init) => {
@@ -247,7 +309,8 @@ export const fetchTelaJson: TelaFetchJson = async (url, init) => {
     return { status, body: value as Record<string, unknown> };
   } catch {
     // Old routers may return plain text or HTML instead of JSON for missing routes.
-    if (status === 404 || status === 405) return { status, body: { message: text.slice(0, 2048) } };
+    const body = { message: text.slice(0, 2048) };
+    if (status === 404 || status === 405 || init.allowPlainUpscaleError && unsupportedUpscaleSubmit(status, body)) return { status, body };
     throw new HttpError(502, "Tela serve 返回无效 JSON", "TELA_SERVE_INVALID_RESPONSE");
   }
 };
@@ -258,8 +321,9 @@ export class TelaServeStatusError extends HttpError {
   }
 }
 
-export async function fetchTelaBinary(url: string, init: { timeoutMs: number; maxBytes?: number; signal?: AbortSignal }) {
-  const { status, bytes } = await requestTelaBytes(url, { ...init, method: "GET" }, init.maxBytes ?? videoLimit);
+/** With outputPart, stream the body to disk and return only the MP4 header for validation. */
+export async function fetchTelaBinary(url: string, init: { timeoutMs: number; maxBytes?: number; signal?: AbortSignal; outputPart?: string }) {
+  const { status, bytes } = await requestTelaBytes(url, { ...init, method: "GET" }, init.maxBytes ?? videoLimit, init.outputPart);
   if (status !== 200) {
     const text = bytes.subarray(0, controlBytes).toString("utf8");
     let body: unknown = text;
@@ -303,7 +367,16 @@ export class TelaServeManager {
     this.isRunActive = options.isRunActive;
   }
 
-  async render(request: TelaServeRequest): Promise<void> {
+  render(request: TelaServeRequest): Promise<void> {
+    return this.run({ ...request, kind: "render" });
+  }
+
+  /** The standalone payload is fixed: a local reference and the RelayVSR option only. */
+  upscale(request: TelaServeUpscaleRequest): Promise<void> {
+    return this.run({ ...request, kind: "upscale", role: "relayvsr", startupOptions: [], modelSignature: "relayvsr:x2" });
+  }
+
+  private async run(request: ServeOperation): Promise<void> {
     throwIfAborted(request.signal);
     if (this.stopRequested) throw new TelaServeUnavailableError("Tela serve 正在停止");
     const deadline = performance.now() + request.timeoutMs;
@@ -317,9 +390,7 @@ export class TelaServeManager {
         clearTimeout(timer);
         if (this.stopRequested) throw new TelaServeUnavailableError("Tela serve 正在停止");
         remaining(deadline);
-        if (!this.serve || this.state === "stopped" || this.baseSignature !== baseSignature(request)) {
-          await this.start(request, deadline);
-        }
+        await this.ensureStarted(request, deadline);
         await this.renderLocked(request, deadline);
       }, queueSignal);
     } catch (error) {
@@ -373,7 +444,13 @@ export class TelaServeManager {
     await this.deleteMarker();
   }
 
-  private async start(request: TelaServeRequest, deadline: number): Promise<void> {
+  private async ensureStarted(request: ServeOperation, deadline: number): Promise<void> {
+    if (!this.serve || this.state === "stopped" || this.baseSignature !== baseSignature(request)) {
+      await this.start(request, deadline);
+    }
+  }
+
+  private async start(request: ServeOperation, deadline: number): Promise<void> {
     if (this.serve) await this.stop();
     await this.cleanupStale();
     const generation = ++this.generation;
@@ -433,7 +510,7 @@ export class TelaServeManager {
     throw new TelaServeUnavailableError("Tela serve 启动超时");
   }
 
-  private async renderLocked(request: TelaServeRequest, deadline: number): Promise<void> {
+  private async renderLocked(request: ServeOperation, deadline: number): Promise<void> {
     throwIfAborted(request.signal);
     this.cancelIdle();
     const serve = this.serve;
@@ -446,19 +523,22 @@ export class TelaServeManager {
         throw new HttpError(502, "Tela serve 释放显存失败", "TELA_SERVE_FREE_FAILED");
       }
     }
-    try { await request.onSpawn?.({ pid: serve.pid, port: serve.port }); }
+    try { if (request.kind === "render") await request.onSpawn?.({ pid: serve.pid, port: serve.port }); }
     catch (error) { await this.stopInternal(); throw error; }
 
     this.activeRender += 1;
     this.state = "busy";
     try {
       const base = `http://127.0.0.1:${serve.port}`;
-      const payload = mediaRequest(request);
-      if (!payload || !await this.renderMedia(base, request, payload, deadline)) {
-        const reply = await this.fetchJson(`${base}/render`, {
-          method: "POST", body: renderBody(request), timeoutMs: remaining(deadline), signal: request.signal,
-        });
-        if (reply.status !== 200 || reply.body.ok !== true) throw new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED", { status: reply.status });
+      if (request.kind === "upscale") await this.renderUpscaleMedia(base, request, deadline);
+      else {
+        const payload = mediaRequest(request);
+        if (!payload || !await this.renderMedia(base, request, payload, deadline)) {
+          const reply = await this.fetchJson(`${base}/render`, {
+            method: "POST", body: renderBody(request), timeoutMs: remaining(deadline), signal: request.signal,
+          });
+          if (reply.status !== 200 || reply.body.ok !== true) throw new HttpError(502, "Tela serve render 失败", "TELA_SERVE_FAILED", { status: reply.status });
+        }
       }
       if (this.serve === serve) this.lastSignature = request.modelSignature;
     } catch (error) {
@@ -492,9 +572,28 @@ export class TelaServeManager {
       const bytes = imageBytes(submit.body, this.maxImageBytes);
       remaining(deadline);
       await publishOutput(request.out, bytes, signal, deadline);
-      return true;
+    } else {
+      await this.completeVideo(endpoint, submit.body.id, request, deadline);
     }
-    const id = submit.body.id;
+    return true;
+  }
+
+  private async renderUpscaleMedia(base: string, request: TelaServeUpscaleRequest, deadline: number): Promise<void> {
+    const endpoint = `${base}/v1/videos`;
+    const submit = await this.fetchJson(endpoint, {
+      method: "POST",
+      body: { refs: [path.resolve(request.refs[0])], options: ["upscaler=relayvsr:x2"] },
+      timeoutMs: remaining(deadline), signal: request.signal, maxBytes: controlBytes, allowPlainUpscaleError: true,
+    });
+    if (unsupportedUpscaleSubmit(submit.status, submit.body)) {
+      throw new HttpError(submit.status, "Tela serve 不支持独立视频超分", "TELA_SERVE_UNSUPPORTED");
+    }
+    if (submit.status !== 202) throw new TelaServeStatusError(submit.body, submit.status);
+    await this.completeVideo(endpoint, submit.body.id, request, deadline);
+  }
+
+  private async completeVideo(endpoint: string, id: unknown, request: Pick<TelaServeRequest, "out" | "maxVideoBytes" | "signal">, deadline: number): Promise<void> {
+    const { signal } = request;
     if (typeof id !== "string" || !id.trim() || id.length > 512 || id === "." || id === "..") throw invalidResponse();
     const url = endpoint + "/" + encodeURIComponent(id);
     try {
@@ -507,10 +606,17 @@ export class TelaServeManager {
         if (poll.body.status !== "queued" && poll.body.status !== "in_progress") throw invalidResponse();
         await delayWithAbort(Math.min(waitMs, remaining(deadline)), signal);
       }
-      const bytes = await fetchTelaBinary(url + "/content", { timeoutMs: remaining(deadline), maxBytes: this.maxVideoBytes, signal });
-      if (bytes.length < 12 || bytes.toString("ascii", 4, 8) !== "ftyp") throw invalidResponse();
-      await publishOutput(request.out, bytes, signal, deadline);
-      return true;
+      const part = `${request.out}.${randomUUID()}.part`;
+      try {
+        // Large postproc videos cannot be accumulated in a single Buffer.
+        const header = await fetchTelaBinary(url + "/content", {
+          timeoutMs: remaining(deadline), maxBytes: request.maxVideoBytes ?? this.maxVideoBytes, signal, outputPart: part,
+        });
+        if (header.length < 12 || header.toString("ascii", 4, 8) !== "ftyp") throw invalidResponse();
+        throwIfAborted(signal);
+        remaining(deadline);
+        await rename(part, request.out);
+      } finally { await rm(part, { force: true }).catch(() => undefined); }
     } finally {
       // An accepted job is never resubmitted, even if polling/download/cleanup fails.
       // Cleanup has its own small budget and must still run after caller cancellation.
@@ -648,6 +754,19 @@ function missingSubmitRoute(status: number, body: Record<string, unknown>) {
   const text = detail.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
   return /^(?:(?:404|405)\s*[:-]?\s*)?(?:not found|method not allowed|page not found|unsupported|route not found|unsupported route)[.!]?$/i.test(text) ||
     /^(?:error\s+)?cannot post \/v1\/(?:videos|images\/(?:edits|generations))[.!]?$/i.test(text);
+}
+
+const upscaleFeature = "(?:standalone(?: (?:video )?upscal(?:er|e|ing))?|(?:video )?upscal(?:er|e|ing))(?: ['\"`]?relayvsr:x2['\"`]?)?";
+const unsupportedUpscale = new RegExp(
+  `^(?:(?:unsupported|not supported) (?:the )?${upscaleFeature}|${upscaleFeature} (?:is )?(?:not supported|unsupported))[.!]?$`, "i",
+);
+
+function unsupportedUpscaleSubmit(status: number, body: Record<string, unknown>) {
+  if (status !== 400 && status !== 404 && status !== 405) return false;
+  if (body.id !== undefined || body.job_id !== undefined || body.status !== undefined) return false;
+  const detail = body.error ?? body.message ?? body.detail;
+  const message: unknown = detail && typeof detail === "object" && "message" in detail ? detail.message : detail;
+  return typeof message === "string" && unsupportedUpscale.test(message.trim().replace(/\s+/g, " "));
 }
 
 function invalidResponse() { return new HttpError(502, "Tela serve 返回无效的媒体响应", "TELA_SERVE_INVALID_RESPONSE"); }

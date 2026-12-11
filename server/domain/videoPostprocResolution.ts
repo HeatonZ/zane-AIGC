@@ -23,11 +23,11 @@ function evenDimension(value: number, name: string): number {
 }
 
 /**
- * Match the SeedVR2 custom-node resize geometry: the requested value is the
- * short edge, the long edge is truncated by torchvision's integer resize, and
- * the result is rounded down to an even codec dimension.
+ * Compute RelayVSR-compatible upscale geometry: the requested value is the
+ * short edge, the long edge is truncated by integer resize, and the result is
+ * rounded down to an even codec dimension.
  */
-export function seedvr2TargetDimensions(sourceWidth: number, sourceHeight: number, shortSide: number): VideoPostprocDimensions {
+export function relayVsrTargetDimensions(sourceWidth: number, sourceHeight: number, shortSide: number): VideoPostprocDimensions {
   positiveInteger(sourceWidth, "源视频宽度");
   positiveInteger(sourceHeight, "源视频高度");
   positiveInteger(shortSide, "目标短边");
@@ -53,14 +53,14 @@ export function resolveVideoPostprocTarget(
   const sourceShort = Math.min(sourceWidth, sourceHeight);
   if (!requested) {
     const targetShort = Math.max(VIDEO_POSTPROC_DEFAULT_SHORT_SIDE, sourceShort + (sourceShort % 2));
-    return seedvr2TargetDimensions(sourceWidth, sourceHeight, targetShort);
+    return relayVsrTargetDimensions(sourceWidth, sourceHeight, targetShort);
   }
   const width = evenDimension(requested.width, "目标宽度");
   const height = evenDimension(requested.height, "目标高度");
   if (width < 64 || height < 64 || width > 7680 || height > 7680) invalid("目标宽高必须在 64–7680 范围内");
   const targetShort = Math.min(width, height);
-  if (targetShort < sourceShort) invalid("SeedVR2 目标短边不能小于源视频短边");
-  const expected = seedvr2TargetDimensions(sourceWidth, sourceHeight, targetShort);
+  if (targetShort < sourceShort) invalid("RelayVSR 目标短边不能小于源视频短边");
+  const expected = relayVsrTargetDimensions(sourceWidth, sourceHeight, targetShort);
   if (expected.width !== width || expected.height !== height) {
     invalid("目标宽高必须保持源视频宽高比；期望 " + expected.width + "×" + expected.height);
   }

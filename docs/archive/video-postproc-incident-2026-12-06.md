@@ -36,3 +36,9 @@
 3. 检查 NVIDIA 驱动版本兼容性、12VHPWR/供电连接、PCIe 插槽与电源余量；如驱动有已知 50 系崩溃问题，换用经验证的版本后再做受控小尺寸测试。
 4. 只有硬件稳定性验证通过后，才恢复本设计的 Task 1 gate。即使恢复，也先跑单帧/极短低分辨率样片并监控 GPU 功耗、温度和 WHEA 事件，再考虑完整视频。
 5. 正式工作台场景迁移仍需单独业务授权；当前没有自动替换任何已发布版本或历史运行。
+
+## 2026-12-11 补记
+
+2026-12-11 的 RelayVSR 迁移改用 Tela 0.5.19 自带的 C++/CUDA 原生 RelayVSR（`relayvsr:x2`），与本文记录的 Python/ComfyUI custom-node 路径不是同一条实现。新路径已接入 v2 `video_postprocess`，但本次迁移没有在真实 GPU 上执行 RelayVSR 推理，也没有进行生产部署或场景发布。
+
+本补记不改变本文结论：旧 v1 RelayVSR 计划仍返回 `VIDEO_POSTPROC_VALIDATION_BLOCKED`，Tela 新路径不解除该阻断；在完成受控真实验证前，仍按上述建议处理。

@@ -3,16 +3,16 @@
   "version": 1,
   "scene": {
     "id": "video_postproc",
-    "title": "视频后处理（补帧 / SeedVR2 超分）",
+    "title": "视频后处理（补帧 / RelayVSR 超分）",
     "shortTitle": "视频后处理",
-    "summary": "上传视频后用 RIFE 补帧、SeedVR2 输出 1080p，并保留原音轨。",
-    "description": "本机独立视频后处理：裁头帧 → RIFE 补帧 → SeedVR2 3B FP8 1080p 超分。默认将短边缩放到 1080，竖屏输出 1080×1920，保留裁切后的原音轨。",
+    "summary": "上传视频后用 RIFE 补帧、Tela RelayVSR x2 输出 1080p，并保留原音轨。",
+    "description": "本机独立视频后处理：裁头帧 → RIFE 补帧 → Tela 0.5.19 原生 RelayVSR x2 超分。默认将短边缩放到 1080，竖屏输出 1080×1920，保留裁切后的原音轨。",
     "accent": "green",
-    "stages": ["上传视频", "设置裁头与帧率", "RIFE 补帧", "SeedVR2 1080p 超分"]
+    "stages": ["上传视频", "设置裁头与帧率", "RIFE 补帧", "RelayVSR 1080p 超分"]
   },
   "workflow": {
     "sceneId": "video_postproc",
-    "name": "RIFE + SeedVR2 视频后处理",
+    "name": "RIFE + RelayVSR 视频后处理",
     "inputs": [
       { "key": "video", "label": "输入视频", "type": "video_list", "required": true },
       { "key": "trim_frames", "label": "裁掉开头帧数", "type": "number", "required": true, "minimum": 0, "maximum": 4096, "defaultValue": 0 },
@@ -21,7 +21,7 @@
     "steps": [
       {
         "id": "postprocess",
-        "name": "RIFE 补帧与 SeedVR2 1080p 超分",
+        "name": "RIFE 补帧与 RelayVSR 1080p 超分",
         "kind": "capability",
         "capabilityId": "core.code",
         "capabilityVersion": "1",
@@ -37,13 +37,13 @@
         "outputs": [
           { "key": "plan", "label": "处理计划", "type": "json" },
           { "key": "interpolated", "label": "补帧视频", "type": "video_list" },
-          { "key": "upscaled", "label": "SeedVR2 超分视频", "type": "video_list" }
+          { "key": "upscaled", "label": "RelayVSR 超分视频", "type": "video_list" }
         ]
       }
     ],
     "outputs": [
       { "key": "interpolated", "label": "补帧视频", "type": "video_list", "sourceRef": "step.postprocess.outputs.interpolated" },
-      { "key": "result", "label": "SeedVR2 超分视频", "type": "video_list", "sourceRef": "step.postprocess.outputs.upscaled" }
+      { "key": "result", "label": "RelayVSR 超分视频", "type": "video_list", "sourceRef": "step.postprocess.outputs.upscaled" }
     ]
   }
 }

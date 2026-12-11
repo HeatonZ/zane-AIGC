@@ -1,26 +1,41 @@
 # 独立视频后处理
 
-`core.code` 可提交 RIFE 补帧与 SeedVR2 超分计划（声明和计划均为 version 2）。宿主读取一项已授权的归档视频，经过同一 GPU 独占队列安排两段推理，结果通过两个 `video_list` 端口交给后续步骤。推理使用独立 RIFE 和 SeedVR2 3B FP8 CLI，不连接 ComfyUI 服务。FFmpeg 负责裁剪和封装音轨。默认超分输出短边为 1080p：竖屏源输出 1080×1920，横屏源输出 1920×1080；显式输出宽高必须保持源宽高比且短边不小于源视频。
+`core.code` 可提交 RIFE 补帧与 Tela RelayVSR x2 超分计划（声明和计划均为 version 2）。宿主读取一项已授权的归档视频，经过同一 GPU 独占队列安排两段推理，结果通过两个 `video_list` 端口交给后续步骤。RIFE 使用独立 Python runner；超分使用 Tela 0.5.19 原生 `relayvsr:x2`，不连接 ComfyUI 服务。RIFE runner 负责裁头与补帧，FFmpeg 负责音轨裁剪、封装和必要的确定性缩放。默认超分输出短边为 1080p：竖屏源输出 1080×1920，横屏源输出 1920×1080；显式输出宽高必须保持源宽高比且短边不小于源视频。
 
 ## 当前状态
 
-SeedVR2 已在不连接 ComfyUI 服务的情况下实测：5 帧 540×960、24 fps 输入放大到 1080×1920，用时 202 秒（`--batch_size 1`），未出现 Windows bugcheck。DiT 为 `seedvr2_ema_3b_fp8_e4m3fn.safetensors`（3,391,544,696 字节，SHA-256 `3bf1e43ebedd570e7e7a0b1b60d6a02e105978f505c8128a241cde99a8240cff`），VAE 为 `ema_vae_fp16.safetensors`（501,324,814 字节，SHA-256 `20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1`）。旧 RelayVSR v1 计划永久返回 `VIDEO_POSTPROC_VALIDATION_BLOCKED`；事件记录见 [蓝屏事件](../archive/video-postproc-incident-2026-12-06.md)。
+Tela 0.5.19 的 RelayVSR 路径已接入代码，但本次迁移没有在真实 GPU 上运行 RelayVSR 推理，也没有部署生产或迁移已发布场景。真实短片、音轨回封装与显存/稳定性仍需在 GPU 空闲时单独验收。旧 RelayVSR v1 计划永久返回 `VIDEO_POSTPROC_VALIDATION_BLOCKED`；2026-12-06 蓝屏事件记录见 [事件归档](../archive/video-postproc-incident-2026-12-06.md)。Tela 新的 C++/CUDA RelayVSR 是另一条路径，不解除该 v1 阻断。
 
-当前本机 runner 使用 `D:\project\comfyui\new\ComfyUI\.venv\Scripts\python.exe` 执行仓库内 `scripts/seedvr2_cli_wrapper.py`；包装器只预加载 diffusers 的 lazy single-file loader，再运行管理员配置的 SeedVR2 `inference_cli.py`。场景不能指定 CLI、模型、Python 或包装器路径。生产部署应继续锁定 Python/Torch/diffusers/transformers、RIFE 源码与权重、SeedVR2 CLI 与模型版本。
+## 配置与就绪
 
-本机管理员配置路径：Python `D:\project\comfyui\new\ComfyUI\.venv\Scripts\python.exe`；runner `F:\code\zane-drama\scripts\video_postproc_runner.py`；SeedVR2 CLI `D:\project\comfyui\new\ComfyUI\custom_nodes\seedvr2_videoupscaler\inference_cli.py`；模型目录 `D:\soft\seedvr2-models`；RIFE 包根目录 `D:\soft\relayvsr\verification`、权重 `D:\soft\relayvsr\verification\rife\train_log\flownet.pkl`；ffprobe `F:\soft\ffmpeg-8.1.2-full_build-shared\bin\ffprobe.exe`；当前 batch size `1`。这些路径在实现时均已确认存在，服务启用后可通过管理员 `update_video_postproc_settings` 写入并运行 `check_video_postproc_readiness`。
+后处理设置（`get_video_postproc_settings` / `update_video_postproc_settings`）保存启用开关、Python、RIFE runner、RIFE 根目录与权重、ffprobe 和单次超时。Tela 可执行文件、模型根目录、设备与 serve 开关由 `get_tela_settings` / `update_tela_settings` 提供，不复制到后处理设置。场景不能指定 CLI、模型、Python 或权重路径。Windows 默认 Tela CLI 为 `D:\soft\tela\tela.exe`，模型根目录为 `D:\project\comfyui\models`，实际以本机 Tela 设置和模型目录为准。
 
-RIFE 输出使用 libx264 CRF 14 / slow，不再使用默认 CRF 23 重新编码，避免补帧素材在送给 SeedVR2 前丢失细节；RIFE 推理按 8 帧分块批量执行，显存占用有界。SeedVR2 低显存配置采用 3B FP8、batch size 5、BlockSwap 32、I/O component swap、DiT/VAE CPU offload、VAE 编/解码 tiled（512 tile / 64 overlap）、5 帧流式 chunk 与 1 帧 temporal overlap。社区低显存示例分别给出 8–12 GB 使用 3B Q8 + batch 5 + 720 短边，以及 16 GB 使用 3B FP8 + VAE tiled + batch 5；BlockSwap 32 主要示例用于 8 GB 或 4K。本机 1080×1920 工作台实测中，batch 5 + BlockSwap 32 + VAE tiling 耗时约 217 秒，峰值约 9.7 GB；只把 batch 提到 9、仍保持 chunk_size 5 时耗时约 196 秒，峰值约 11.7 GB，吞吐提升很小。因此 batch 不应单独提高；若继续调优，应同步提高 chunk_size 与 batch 再测。系统「工作流超时」是单步上限，默认 10 分钟会先于 runner 的 3600 秒设置终止长片，正式处理长视频前须在系统设置里调高到实际需要的时长。
+`check_video_postproc_readiness` 只读检查并返回 `relayVsr` 对象：
 
-RIFE 24→30 直接按源时间 `0、0.8、1.6、2.4、3.2、4…` 插值；不要采用先补到 48fps 再抽到 30fps 的间接路径，因为最近帧选择会让相邻输出交替跨 1/2 个 48fps 帧，增加运动步幅不均。本机 4 秒 756×1344 对照样片中，直接补 30 的相邻帧位移逐段波动中位数约 14%，48 抽 30 约 32%。RIFE checkpoint 以 `module.` 前缀保存时，加载器必须规范化键名并严格核对全部张量形状；旧版 `Model.load_model()` 会匹配到 0 个训练参数，属于失败静默回退，不得用其成功退出码当作加载证据。
+- `ditFound`：RelayVSR DiT 权重存在。候选文件名为 `relayvsr_x2_lightx2v_int8_convrot.safetensors`、`relayvsr_x2_lightx2v_bf16.safetensors` 或 `relayvsr_x2_lightx2v_fp16.safetensors`，可位于模型根目录的 `diffusion_models/` 或 `upscale_models/`。
+- `vaeFound`：RelayVSR Flash VAE 权重存在。候选文件名为 `relayvsr_flash_vae_x2_fp32.safetensors`、`relayvsr_flash_vae_x2_bf16.safetensors` 或 `relayvsr_flash_vae_x2_fp16.safetensors`，可位于 `vae/` 或模型根目录。
+- `executableExists`：Tela 可执行文件存在。
+- `versionSupported`：Tela `--version` 可读且版本不低于 0.5.19。
 
-可导入的 v2 场景结构见 [`examples/scenes/video-postproc-seedvr2.json`](../../examples/scenes/video-postproc-seedvr2.json)。它仅供迁移草稿时参考；保留音轨与输出端口后，须由管理员核对当前草稿、校验并显式发布。
+`ready` 还要求后处理已启用并配置完整，Python、runner、ffprobe 与 RIFE 目录/权重均存在。检查只读取本地文件和 Tela 版本，不启动 RIFE 或 RelayVSR 推理，也不生成媒体。
+
+## 执行与输出
+
+RIFE 由固定 Python runner 完成裁头与补帧，只产出 `interpolated.mp4`；TypeScript 宿主随后调用 Tela 完成超分。`serveEnabled` 开启时优先使用常驻 Tela serve 的独立视频超分接口：请求只带一个输入绝对路径 `refs`，不发送 prompt 或 model，`options` 固定为 `upscaler=relayvsr:x2`。仅当 serve 明确返回能力级不支持（`TELA_SERVE_UNSUPPORTED`）时才回退到固定 CLI；其他启动失败、超时、状态错误或进程失败不会静默降级。`serveEnabled` 关闭时直接使用固定 CLI 参数 `render --models <modelsPath> --device <device> --input <input> --upscaler relayvsr:x2 --output <output>`。
+
+RelayVSR x2 的原始输出是 RIFE 输入的 2 倍尺寸。若与计划目标宽高不同，宿主使用与 ffprobe 同目录的 ffmpeg 确定性缩放到目标宽高（libx264 CRF 14 / slow，先移除音轨），再从 RelayVSR 原始输出复制原音轨回封装；尺寸已匹配时不缩放，无音轨时不做回封装。最终由宿主用 ffprobe 校验宽高、帧率、帧数、时长和音轨，任一不符即失败。RelayVSR 原始输出与宿主后处理单文件输出上限均为 8 GiB。
+
+RIFE 输出使用 libx264 CRF 14 / slow；RIFE 推理按 8 帧分块批量执行，显存占用有界。RIFE 24→30 直接按源时间 `0、0.8、1.6、2.4、3.2、4…` 插值；不要采用先补到 48fps 再抽到 30fps 的间接路径，因为最近帧选择会让相邻输出交替跨 1/2 个 48fps 帧，增加运动步幅不均。本机 4 秒 756×1344 对照样片中，直接补 30 的相邻帧位移逐段波动中位数约 14%，48 抽 30 约 32%。RIFE checkpoint 以 `module.` 前缀保存时，加载器必须规范化键名并严格核对全部张量形状；旧版 `Model.load_model()` 会匹配到 0 个训练参数，属于失败静默回退，不得用其成功退出码当作加载证据。
+
+系统「工作流超时」是单步上限，默认 10 分钟会先于 runner 的 3600 秒设置终止长片，正式处理长视频前须在系统设置里调高到实际需要的时长。
+
+可导入的 v2 场景结构见 [`examples/scenes/video-postproc-seedvr2.json`](../../examples/scenes/video-postproc-seedvr2.json)。文件名保留历史名称，内容使用 Tela RelayVSR 标签。它仅供迁移草稿时参考；保留音轨与输出端口后，须由管理员核对当前草稿、校验并显式发布。
 
 ## 隔离回归
 
 ```powershell
-npm run test:file -- server/domain/videoPostprocContracts.test.ts server/execution/videoPostprocProcess.test.ts server/services/videoPostprocService.test.ts server/api/videoPostprocRoutes.test.ts server/mcp/videoPostproc.test.ts
+npm run test:file -- server/domain/videoPostprocContracts.test.ts server/execution/videoPostprocProcess.test.ts server/services/videoPostprocService.test.ts server/api/videoPostprocRoutes.test.ts server/mcp/videoPostproc.test.ts server/execution/telaServe.test.ts server/execution/relayVsrUpscaler.test.ts
 npm run test:python
 ```
 
-前一组覆盖宿主计划校验、归档和真实 stdio MCP 进程。MCP 测试用临时工作区发布草稿，并在配置响应断开后按原设置 ID 和 revision 对账。`test:python` 已接入 `npm run check`：它用短合成片段和假模型检查两路输出、帧率、帧数、音轨存在与音轨时长；本机存在 CUDA、RIFE 源码与权重时，还会加载真实训练检查点验证 RIFE 的加载与末帧边界，否则跳过该集成用例。真实音频样片的 SeedVR2 CLI 音轨回封装仍需在 GPU 空闲时单独验收；不要在 Tela 或 ComfyUI 占用 GPU 时测试。
+前一组覆盖宿主计划校验、RIFE 与 RelayVSR 阶段拆分、serve/CLI 适配、归档和真实 stdio MCP 进程。MCP 测试用临时工作区发布草稿，并在配置响应断开后按原设置 ID 和 revision 对账。`test:python` 已接入 `npm run check`：它用短合成片段和确定性假 RIFE 检查补帧输出、帧率、帧数、音轨存在与音轨时长；本机存在 CUDA、RIFE 源码与权重时，还会加载真实训练检查点验证 RIFE 的加载与末帧边界，否则跳过该集成用例。RelayVSR 的真实 GPU 推理、真实音频样片的音轨回封装和稳定性仍需在 GPU 空闲时单独验收；不要在 Tela 或 ComfyUI 占用 GPU 时测试。

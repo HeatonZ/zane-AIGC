@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseVideoPostprocDeclaration, parseVideoPostprocPlan } from "./videoPostprocContracts.js";
+import {
+  parseVideoPostprocDeclaration,
+  parseVideoPostprocPlan,
+  VIDEO_POSTPROC_CONTRACT,
+  videoPostprocReadinessSchema,
+  videoPostprocSettingsUpdateSchema,
+} from "./videoPostprocContracts.js";
 
 function errorCode(run: () => unknown) {
   try {
@@ -67,6 +73,77 @@ test("video postprocess v2 uses the same bounded scene parameters", () => {
       output: { width: 1080, height: 1920, keepAudio: true },
     },
   );
+});
+
+test("video postprocess settings update rejects removed SeedVR2 fields", () => {
+  const base = {
+    revision: 0,
+    enabled: true,
+    pythonPath: "C:/python/python.exe",
+    runnerPath: "C:/runner/video_postproc_runner.py",
+    rifeRoot: "C:/rife",
+    rifeModelPath: "C:/rife/flownet.pkl",
+    ffprobePath: "C:/ffmpeg/ffprobe.exe",
+    timeoutSeconds: 3600,
+  };
+  assert.deepEqual(videoPostprocSettingsUpdateSchema.parse(base), base);
+  for (const field of ["seedvr2CliPath", "modelPath", "seedvr2BatchSize"]) {
+    const legacy = { ...base, [field]: field === "seedvr2BatchSize" ? 1 : "C:/legacy" };
+    assert.equal(videoPostprocSettingsUpdateSchema.safeParse(legacy).success, false, field);
+  }
+});
+
+test("legacy saved postproc settings are an explicit Task 3 service responsibility", { skip: "Task 3 owns the VideoPostprocService.read() regression assertion" }, () => {
+  assert.fail("Add the legacy-field read assertion to server/services/videoPostprocService.test.ts");
+});
+
+test("video postprocess contract advertises only Tela RelayVSR x2", () => {
+  assert.deepEqual(VIDEO_POSTPROC_CONTRACT.models, {
+    selector: "relayvsr:x2",
+    policy: "Tela 0.5.19 native RelayVSR only",
+  });
+  assert.match(VIDEO_POSTPROC_CONTRACT.blocker, /version 1 RelayVSR/);
+});
+
+test("saved postproc settings drop removed SeedVR2 fields when parsed", { skip: "Task 3 owns legacy-field tolerance through VideoPostprocService.read()" }, () => {
+  assert.fail("Add the legacy-field read assertion to server/services/videoPostprocService.test.ts");
+});
+
+test("video postprocess readiness accepts RelayVSR and Tela flags", () => {
+  const readiness = {
+    revision: 1,
+    configured: true,
+    enabled: true,
+    ready: true,
+    pythonExists: true,
+    runnerExists: true,
+    rifeFilesExist: true,
+    ffprobeExists: true,
+    relayVsr: {
+      ditFound: true,
+      vaeFound: true,
+      executableExists: true,
+      versionSupported: true,
+    },
+    checks: [],
+  };
+  const parsed = videoPostprocReadinessSchema.parse(readiness);
+  assert.deepEqual(parsed.relayVsr, {
+    ditFound: true,
+    vaeFound: true,
+    executableExists: true,
+    versionSupported: true,
+  });
+  for (const field of ["ditFound", "vaeFound", "executableExists", "versionSupported"]) {
+    assert.equal(
+      videoPostprocReadinessSchema.safeParse({
+        ...readiness,
+        relayVsr: { ...readiness.relayVsr, [field]: undefined },
+      }).success,
+      false,
+      field,
+    );
+  }
 });
 
 test("video postprocess plan rejects paths, URLs, extra fields, and unbounded values", () => {
