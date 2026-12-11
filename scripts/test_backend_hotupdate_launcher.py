@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import hashlib
 import http.client
 import json
 import os
@@ -15,13 +16,21 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 import weakref
 
+import httpx
+
 from backend.core.config import BackendSettings
+from backend.core.errors import ApiError
+from backend.core.security import Principal, RequestContext
 from backend.engine.queue import MemoryRunStore
 from backend.engine.scheduler import ResourceScheduler
 from backend.hotupdate.cancel import CancelRegistry
 from backend.hotupdate.host import RuntimeHost
+from backend.hotupdate.router import GenerationRouter
+from backend.hotupdate import snapshot as snapshot_module
 from backend.hotupdate.snapshot import HotUpdateError, create_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,17 +103,18 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         self.data_dir = self.root / self._testMethodName
         self.control_file = self.data_dir / "runtime" / "control.json"
 
-    def _command(self, *args):
+    def _command(self, *args, public_equals=False):
+        public_flags = ["--public-port=0"] if public_equals else ["--public-port", "0"]
         return [sys.executable, "-B", str(self.launcher), "--backend-v2-preview", "--control-stdin",
                 "--database-dsn", "", "--packages-root", "", "--assets-root", "",
-                "--port", "0", "--public-port", "0", "--data-dir", str(self.data_dir),
+                "--port", "0", *public_flags, "--data-dir", str(self.data_dir),
                 "--release-id", "release-a", *args]
 
-    def _start(self, *args):
+    def _start(self, *args, **kwargs):
         # Keep stderr out of the pipes so a noisy child cannot block readiness or shutdown.
         log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", dir=self.root)
         self.addCleanup(log.close)
-        child = subprocess.Popen(self._command(*args), cwd=self.repo, stdin=subprocess.PIPE,
+        child = subprocess.Popen(self._command(*args, **kwargs), cwd=self.repo, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8")
         ready = queue.Queue()
 
@@ -172,7 +182,27 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         self.assertFalse(self.control_file.exists())
         self.assertEqual(_http(event["port"], "/api/health"), (200, {"ok": True, "service": "updated-backend"}))
 
+    def test_direct_mode_public_port_equals_zero_does_not_open_listener(self):
+        event = self._start(public_equals=True)
+        self.assertNotIn("publicPort", event)
+        self.assertEqual(_http(event["port"], "/api/health")[0], 200)
+
     def test_launcher_starts_with_initial_snapshot_and_control_file(self):
+        runtime = self.control_file.parent
+        runtime.mkdir(parents=True, mode=0o755)
+        self.control_file.write_text("unused previous receipt", encoding="utf-8")
+        if os.name == "nt":
+            subprocess.run(["icacls", str(runtime), "/grant", "*S-1-1-0:(OI)(CI)RX"],
+                           check=True, capture_output=True, timeout=10)
+            subprocess.run(["icacls", str(self.control_file), "/grant", "*S-1-1-0:R"],
+                           check=True, capture_output=True, timeout=10)
+            for path in (runtime, self.control_file):
+                result = subprocess.run(["icacls", str(path), "/findsid", "*S-1-1-0"],
+                                        check=True, capture_output=True, timeout=10)
+                self.assertIn(os.fsencode(path), result.stdout, "fixture must start permissive")
+        else:
+            runtime.chmod(0o755)
+            self.control_file.chmod(0o644)
         event, control = self._start_hot()
         self.assertIs(event["hotUpdateEnabled"], True)
         self.assertEqual(event["release"], "release-a")
@@ -181,9 +211,16 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         self.assertTrue(all(0 < port < 65536 for port in (event["port"], event["publicPort"], control["port"])))
         self.assertGreaterEqual(len(control["token"]), 32)
         self.assertNotIn(control["token"], json.dumps(event))
-        if os.name != "nt":
+        if os.name == "nt":
+            for path in (runtime, self.control_file):
+                # /findsid reports broad ACEs by SID regardless of language.
+                for sid in ("S-1-1-0", "S-1-5-11", "S-1-5-32-545"):
+                    result = subprocess.run(["icacls", str(path), "/findsid", f"*{sid}"],
+                                            check=True, capture_output=True, timeout=10)
+                    self.assertNotIn(os.fsencode(path), result.stdout)
+        else:
             self.assertEqual(stat.S_IMODE(self.control_file.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(self.control_file.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o700)
         self.assertEqual(_http(control["port"], "/status")[0], 401)
         code, status = _http(control["port"], "/status", token=control["token"])
         self.assertEqual(code, 200)
@@ -267,32 +304,173 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         code, response = self._update(control)
         self.assertEqual((code, response["detail"]["code"]), (400, "HOT_UPDATE_PROVENANCE_REQUIRED"))
 
+    def test_production_rejects_extra_python_and_forged_file_hash(self):
+        self._git("update-ref", "refs/remotes/origin/main", self.sha_b)
+        flags = self._hot_flags("--require-main-provenance", "--deploy-main-sha", self.sha_b)
+        good = self.updates / "main-good"
+        create_snapshot(self.repo, self.sha_a, good, release_id="release-a",
+                        provenance_mode="main", update_root=self.updates)
+        event = self._start(*flags, "--initial-snapshot", str(good))
+        control = json.loads(self.control_file.read_text(encoding="utf-8"))
+        for kind in ("unlisted-python", "forged-hash"):
+            with self.subTest(kind=kind):
+                dest = self.updates / kind
+                create_snapshot(self.repo, self.sha_b, dest, release_id="release-b",
+                                provenance_mode="main", update_root=self.updates)
+                if kind == "unlisted-python":
+                    (dest / "backend" / "extra.py").write_text("answer = 42\n", encoding="utf-8")
+                else:
+                    rel = "backend/domains/ops/routes.py"
+                    path = dest / rel
+                    path.write_bytes(path.read_bytes() + b"\n# not in approved commit\n")
+                    manifest = dest / "manifest.json"
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                    data["files"][rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    manifest.write_text(json.dumps(data), encoding="utf-8")
+                code, result = _http(event["controlPort"], "/update", token=control["token"], body={
+                    "snapshotPath": str(dest), "releaseId": "release-b", "expectedSha": self.sha_b,
+                })
+                self.assertEqual(code, 400, result)
+                self.assertEqual(result["detail"]["code"], "HOT_UPDATE_PROVENANCE_REQUIRED")
+                result = subprocess.run(self._command(*flags, "--initial-snapshot", str(dest)),
+                                        cwd=self.repo, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"HOT_UPDATE_PROVENANCE_REQUIRED", result.stderr)
+        self.assertEqual(_http(event["port"], "/api/health")[1]["service"], "zane-aigc-backend")
+        approved = self.updates / "main-update"
+        create_snapshot(self.repo, self.sha_b, approved, release_id="release-b",
+                        provenance_mode="main", update_root=self.updates)
+        code, status = _http(event["controlPort"], "/update", token=control["token"], body={
+            "snapshotPath": str(approved), "releaseId": "release-b", "expectedSha": self.sha_b,
+        })
+        self.assertEqual(code, 200, status)
+        self.assertEqual(status["current"]["sourceSha"], self.sha_b)
+
+    def test_snapshot_archive_uses_managed_scratch(self):
+        with patch.object(snapshot_module, "_run_git", wraps=snapshot_module._run_git) as git:
+            create_snapshot(self.repo, self.sha_b, self.updates / "scratch-test",
+                            release_id="release-b", update_root=self.updates)
+        archive, = (Path(arg.removeprefix("--output=")) for call in git.call_args_list
+                    for arg in call.args if isinstance(arg, str) and arg.startswith("--output="))
+        self.assertTrue(archive.is_relative_to(self.updates))
+
 
 class RetirementTests(_SnapshotFixture, unittest.IsolatedAsyncioTestCase):
-    async def _host(self, **kwargs):
+    def _make_host(self, **kwargs):
+        kwargs.setdefault("db", None)
         host = RuntimeHost(
             settings=BackendSettings(source_root=self.repo, data_dir=self.root / "host-data"),
-            db=None, run_store=MemoryRunStore(), scheduler=ResourceScheduler(), cancel_registry=CancelRegistry(),
+            run_store=MemoryRunStore(), scheduler=ResourceScheduler(), cancel_registry=CancelRegistry(),
             update_root=self.updates, **kwargs,
         )
         self.addAsyncCleanup(host.close)
+        return host
+
+    async def _host(self, **kwargs):
+        host = self._make_host(**kwargs)
         await host.start(self.snapshot_a, release_id="release-a")
         return host
+
+    async def _submit(self, host, *, credits=0, project_key="default"):
+        return await host.run_store.submit_run(
+            run_id=uuid4(), project_key=project_key, scene_id="fixture", scene_version=None,
+            owner_user_id="isolated-user", package_run_id=None, resumed_from_run_id=None,
+            rerun_from_run_id=None, step_count=0, max_reserved_credits=credits, submission={}, snapshot={},
+        )
+
+    async def test_memory_runs_reserve_from_the_generation_credit_ledger(self):
+        host = await self._host()
+        user = Principal(user_id="isolated-user", username="isolated-user", role="user", enabled=True)
+        context = RequestContext(request_id="credit-test", principal=user)
+
+        async def balance():
+            operation = host.current.admin_app.state.registry.get_by_id("get_own_credits")
+            result = await operation.handler(context)
+            return result.balance, result.reserved
+
+        with self.assertRaises(ApiError) as rejected:
+            await self._submit(host, credits=100, project_key="credit-test")
+        self.assertEqual(rejected.exception.code, "CREDIT_INSUFFICIENT")
+        await host.run_store._credit_repo.apply_delta(
+            user_id=user.user_id, delta_units=200, kind="adjust", ref_type="user",
+            ref_id=user.user_id, idempotency_key="credit-fixture", actor_user_id=None, note="fixture",
+        )
+        self.assertEqual(await balance(), (2.0, 0.0))
+        run = await self._submit(host, credits=100, project_key="credit-test")
+        self.assertEqual(await balance(), (1.0, 1.0))
+        await host.hot_update(self.snapshot_b, release_id="release-b", expected_sha=self.sha_b)
+        self.assertEqual(await balance(), (1.0, 1.0))
+        await host.run_store.request_cancel(run.run_id)
+        self.assertEqual(await balance(), (2.0, 0.0))
+
+    async def test_close_waits_for_startup_and_managed_db_open(self):
+        opening = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        class Db:
+            async def open(self):
+                calls.append("open")
+                opening.set()
+                await release.wait()
+
+            async def close(self):
+                calls.append("close")
+
+        host = self._make_host(db=Db(), manage_db_lifecycle=True)
+        starting = asyncio.create_task(host.start(self.snapshot_a, release_id="release-a"))
+        try:
+            await asyncio.wait_for(opening.wait(), timeout=5)
+            closing = asyncio.create_task(host.close())
+            await asyncio.sleep(0)
+            self.assertFalse(closing.done(), "close must not overtake an in-progress DB open")
+        finally:
+            release.set()
+            await starting
+            await host.close()
+        await closing
+        self.assertEqual(calls, ["open", "close"])
+        self.assertEqual(host.status()["snapshotRefs"], {})
+        self.assertIsNone(host.status()["current"]["generationId"])
 
     async def test_retirement_waits_for_both_counts_then_releases_bundle_and_snapshot_ref(self):
         host = await self._host(retain_seconds=0.2, max_retained_generations=1)
         old = host.current
-        old.active_requests = old.active_workers = 1
-        await host.hot_update(self.snapshot_b, release_id="release-b", expected_sha=self.sha_b)
-        await asyncio.sleep(0.3)
-        self.assertFalse(old.closed)
-        old.active_requests = 0
-        await asyncio.sleep(0.3)
-        self.assertFalse(old.closed)
-        with self.assertRaises(HotUpdateError) as blocked:
-            await host.hot_update(self.snapshot_b, release_id="release-c", expected_sha=self.sha_b)
-        self.assertEqual(blocked.exception.code, "HOT_UPDATE_DRAIN_BACKLOG")
-        old.active_workers = 0
+        request_started, release_request = asyncio.Event(), asyncio.Event()
+        worker_started, release_worker = asyncio.Event(), asyncio.Event()
+
+        async def slow_request():
+            request_started.set()
+            await release_request.wait()
+            return {"generation": "a"}
+
+        async def slow_worker(_claim):
+            worker_started.set()
+            await release_worker.wait()
+
+        old.admin_app.add_api_route("/hold", slow_request, include_in_schema=False)
+        old.executor.execute_claimed = slow_worker
+        router = GenerationRouter(host, audience="admin")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=router), base_url="http://local") as client:
+            request = asyncio.create_task(client.get("/hold"))
+            try:
+                await self._submit(host)
+                await asyncio.wait_for(request_started.wait(), timeout=5)
+                await asyncio.wait_for(worker_started.wait(), timeout=5)
+                await host.hot_update(self.snapshot_b, release_id="release-b", expected_sha=self.sha_b)
+                await asyncio.sleep(0.3)
+                self.assertEqual((old.closed, old.active_requests, old.active_workers), (False, 1, 1))
+                release_request.set()
+                self.assertEqual((await request).json(), {"generation": "a"})
+                await asyncio.sleep(0.3)
+                self.assertEqual((old.closed, old.active_requests, old.active_workers), (False, 0, 1))
+                with self.assertRaises(HotUpdateError) as blocked:
+                    await host.hot_update(self.snapshot_b, release_id="release-c", expected_sha=self.sha_b)
+                self.assertEqual(blocked.exception.code, "HOT_UPDATE_DRAIN_BACKLOG")
+            finally:
+                release_request.set()
+                release_worker.set()
+                await request
         await asyncio.sleep(0.05)
         self.assertFalse(old.closed)
         async with asyncio.timeout(3):

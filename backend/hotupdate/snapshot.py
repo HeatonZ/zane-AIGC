@@ -43,6 +43,7 @@ def _run_git(repo_root: Path, *args: str) -> str:
         result = subprocess.run(
             ["git", "-C", str(repo_root), *args],
             check=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -55,6 +56,53 @@ def _run_git(repo_root: Path, *args: str) -> str:
             stage="snapshot",
         ) from exc
     return result.stdout.strip()
+
+
+def _archive_commit(repo_root: Path, source_sha: str, archive: Path) -> None:
+    _run_git(repo_root, "archive", "--format=zip", f"--output={archive}", source_sha)
+
+
+def verify_snapshot_from_git(
+    repo_root: Path, snapshot: Path, manifest: SnapshotManifest, *, update_root: Path,
+) -> None:
+    """Bind a production snapshot to an independently approved, archived git commit."""
+    def reject(reason: str) -> HotUpdateError:
+        return HotUpdateError(code="HOT_UPDATE_PROVENANCE_REQUIRED", stage="provenance", message=reason)
+
+    def fail_walk(exc: OSError) -> None:
+        raise exc
+
+    try:
+        sha = _run_git(repo_root, "rev-parse", "--verify", "--end-of-options", f"{manifest.source_sha}^{{commit}}")
+        if sha != manifest.source_sha:
+            raise reject("snapshot source SHA must be the full commit hash")
+        with tempfile.TemporaryDirectory(prefix="hotupdate-provenance-", dir=update_root) as tmp:
+            archive = Path(tmp) / "approved.zip"
+            _archive_commit(repo_root, sha, archive)
+            with zipfile.ZipFile(archive) as zf:
+                approved = {}
+                for entry in zf.infolist():
+                    if entry.is_dir() or entry.filename == MANIFEST_NAME:
+                        continue
+                    with zf.open(entry) as stream:
+                        approved[entry.filename] = hashlib.file_digest(stream, "sha256").hexdigest()
+        if manifest.files != approved:
+            raise reject("snapshot manifest does not match the approved git archive")
+
+        # Manifest verification checks bytes for listed paths. Separately reject
+        # extras and reparse points, including files a loader could import lazily.
+        files = set()
+        for directory, dirs, names in snapshot.walk(on_error=fail_walk):
+            for name in (*dirs, *names):
+                path = directory / name
+                if path.is_symlink() or path.is_junction():
+                    raise reject("production snapshot contains a symlink or junction")
+            files.update((directory / name).relative_to(snapshot).as_posix() for name in names)
+        files.discard(MANIFEST_NAME)
+        if files != approved.keys():
+            raise reject("snapshot files do not match the approved git archive")
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise reject("could not verify the production snapshot against git") from exc
 
 
 def _safe_member(name: str) -> bool:
@@ -164,15 +212,9 @@ def create_snapshot(
             stage="snapshot",
         )
     try:
-        with tempfile.TemporaryDirectory(prefix="hotupdate-archive-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="hotupdate-archive-", dir=staging_parent) as tmp:
             archive = Path(tmp) / "snapshot.zip"
-            _run_git(
-                repo_root,
-                "archive",
-                "--format=zip",
-                f"--output={archive}",
-                source_sha,
-            )
+            _archive_commit(repo_root, source_sha, archive)
             with zipfile.ZipFile(archive) as zf:
                 unsafe = [info.filename for info in zf.infolist() if not _safe_member(info.filename)]
                 if unsafe:

@@ -235,6 +235,47 @@ def _prepare_initial_snapshot(args: argparse.Namespace, release_id: str) -> tupl
     return root, snapshot, deploy_sha, dirty
 
 
+def _restrict_windows_acl(target: Path, *, directory: bool) -> None:
+    """Replace existing explicit and inherited access rules with one owner rule."""
+    system_root = os.environ.get("SystemRoot")
+    if not system_root:
+        raise LauncherUnavailable("Windows runtime directory unavailable")
+    powershell = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    item = "Directory" if directory else "File"
+    inheritance = "ContainerInherit,ObjectInherit" if directory else "None"
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$itemType = [System.IO.{item}]
+$acl = New-Object System.Security.AccessControl.{item}Security
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true, $false)
+$rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+    $user, 'FullControl', '{inheritance}', 'None', 'Allow')
+$acl.AddAccessRule($rule)
+$itemType::SetAccessControl($env:ZANE_ACL_TARGET, $acl)
+
+$actual = $itemType::GetAccessControl($env:ZANE_ACL_TARGET)
+$rules = $actual.GetAccessRules($true, $true, $sidType)
+if (-not $actual.AreAccessRulesProtected -or $actual.GetOwner($sidType) -ne $user -or
+    $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $user -or
+    $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or
+    $rules[0].InheritanceFlags -ne $rule.InheritanceFlags -or
+    $rules[0].PropagationFlags -ne $rule.PropagationFlags) {{
+    throw 'Unexpected access rules'
+}}
+"""
+    try:
+        subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+            check=True, capture_output=True, timeout=10,
+            env={"SystemRoot": system_root, "ZANE_ACL_TARGET": str(target)},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LauncherUnavailable("could not enforce restrictive Windows permissions") from exc
+
+
 def _publish_control_file(data_dir: Path, *, port: int, token: str) -> None:
     from backend.hotupdate.control import write_control_file
 
@@ -246,12 +287,16 @@ def _publish_control_file(data_dir: Path, *, port: int, token: str) -> None:
         runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
         if os.name != "nt":
             runtime.chmod(0o700)
+        else:
+            _restrict_windows_acl(runtime, directory=True)
         # Restrict the file before publishing it and never truncate an existing
         # control.json (which may be a symlink or readable by other users).
         with tempfile.TemporaryDirectory(prefix=".control-", dir=runtime) as scratch:
             receipt = write_control_file(Path(scratch), port=port, token=token)
             if os.name != "nt":
                 receipt.chmod(0o600)
+            else:
+                _restrict_windows_acl(receipt, directory=False)
             receipt.replace(runtime / "control.json")
     except (OSError, ValueError) as exc:
         raise LauncherUnavailable(f"could not publish control file: {exc}") from exc
@@ -266,14 +311,15 @@ def main(argv: list[str] | None = None) -> int:
     import asyncio
     from backend.core.config import BackendSettings
     from backend.core.db import Database
+    from backend.domains.credits.repo import MemoryCreditRepo
     from backend.engine.queue import MemoryRunStore, PostgresRunStore
     from backend.engine.scheduler import ResourceScheduler
-    from backend.hotupdate.snapshot import HotUpdateError, load_manifest
+    from backend.hotupdate.snapshot import HotUpdateError
     import uvicorn
 
     dsn = args.database_dsn.strip() or None
     cli_args = argv if argv is not None else sys.argv[1:]
-    enable_public = any(arg == "--public-port" or arg.startswith("--public-port=") for arg in cli_args) or args.public_port > 0
+    enable_public = "--public-port" in cli_args or args.public_port > 0
     pub_host = args.public_host.strip() or args.host if enable_public else None
     pub_port = args.public_port if enable_public else None
 
@@ -352,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
 
             async def _run_servers() -> int:
                 async with AsyncExitStack() as resources:
-                    run_store = PostgresRunStore(db) if db is not None else MemoryRunStore()
+                    run_store = PostgresRunStore(db) if db is not None else MemoryRunStore(credit_repo=MemoryCreditRepo())
                     scheduler = ResourceScheduler()
                     control_srv = None
                     if baseline is not None:
@@ -365,20 +411,10 @@ def main(argv: list[str] | None = None) -> int:
 
                         update_root, snapshot, deploy_sha, dirty = baseline
 
-                        class LauncherRuntimeHost(RuntimeHost):
-                            async def start(self, initial_snapshot: Path, *, release_id: str) -> None:
-                                # RuntimeHost currently owns close but has no DB-open/migration hook.
-                                await _open_database()
-                                await super().start(initial_snapshot, release_id=release_id)
-                                self.baseline_provenance = load_manifest(initial_snapshot).provenance_mode
-
-                            def status(self):
-                                return {**super().status(), "baselineDirty": dirty,
-                                        "baselineProvenanceMode": self.baseline_provenance}
-
-                        host = LauncherRuntimeHost(
+                        host = RuntimeHost(
                             settings=settings, db=db, run_store=run_store, scheduler=scheduler,
                             cancel_registry=CancelRegistry(), manage_db_lifecycle=True,
+                            auto_migrate=args.auto_migrate, baseline_dirty=dirty,
                             packages_root=resolved_packages, assets_root=resolved_assets,
                             update_root=update_root, require_main_provenance=args.require_main_provenance,
                             deploy_main_sha=deploy_sha, **build_options,
@@ -391,28 +427,22 @@ def main(argv: list[str] | None = None) -> int:
                         control_srv = _server(create_control_app(host, token=token), "127.0.0.1", args.control_port,
                                               proxy_headers=False)
                     else:
-                        from backend.app import create_app
-                        from backend.runtime.build import GenerationBuildContext, build_services
+                        from backend.runtime.build import GenerationBuildContext, build_apps, build_services
 
-                        services = build_services(GenerationBuildContext(
+                        context = GenerationBuildContext(
                             settings=settings, generation_settings=settings, db=db, run_store=run_store,
                             scheduler=scheduler, cancel_registry=None, data_dir=settings.data_dir,
                             packages_root=resolved_packages, assets_root=resolved_assets,
                             bun_executable=settings.bun_executable, **build_options,
-                        ))
-                        if isinstance(run_store, MemoryRunStore):
-                            # Preserve the direct launcher's single in-memory credit ledger.
-                            run_store._credit_repo = services["credit_service"]._repo
+                        )
+                        services = build_services(context)
                         if db is not None:
                             resources.push_async_callback(db.close)
                             await _open_database()
-                        admin_app = create_app(settings, db=db, manage_db_lifecycle=False,
-                                               **build_options, **services)
-                        pub_app = None
-                        if settings.public_port is not None:
-                            pub_services = {**services, "run_executor": None}
-                            pub_app = create_app(settings, db=db, manage_db_lifecycle=False, public_user_only=True,
-                                                 **build_options, **pub_services)
+                        admin_app, pub_app = build_apps(
+                            context, services, manage_worker_lifecycle=True,
+                            public_enabled=settings.public_port is not None,
+                        )
 
                     admin_srv = _server(admin_app, settings.host, settings.port)
                     servers = [admin_srv]

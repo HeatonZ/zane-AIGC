@@ -18,7 +18,13 @@ from backend.hotupdate.policy import (
     validate_migrations,
     validate_protected_files,
 )
-from backend.hotupdate.snapshot import HotUpdateError, SnapshotManifest, load_manifest, verify_snapshot
+from backend.hotupdate.snapshot import (
+    HotUpdateError,
+    SnapshotManifest,
+    load_manifest,
+    verify_snapshot,
+    verify_snapshot_from_git,
+)
 
 _APP_PATHS = (("/api/health", 200), ("/api/v1/openapi.json", 200))
 _DRAIN_POLL_SECONDS = 0.05
@@ -97,6 +103,7 @@ class RuntimeHost:
         loader_factory: Callable[[Path, str], Any] | None = None,
         generation_factory: Callable[..., GenerationBundle] | None = None,
         manage_db_lifecycle: bool = False,
+        auto_migrate: bool = False,
         packages_root: Path | None = None,
         assets_root: Path | None = None,
         static_proxy: Any | None = None,
@@ -106,6 +113,7 @@ class RuntimeHost:
         update_root: Path | None = None,
         require_main_provenance: bool = False,
         deploy_main_sha: str | None = None,
+        baseline_dirty: bool = False,
         retain_seconds: float = 300,
         max_retained_generations: int = 2,
     ) -> None:
@@ -119,6 +127,10 @@ class RuntimeHost:
         self.scheduler = scheduler
         self.cancel_registry = cancel_registry
         self.manage_db_lifecycle = manage_db_lifecycle
+        self.auto_migrate = auto_migrate
+        self._db_needs_close = False
+        self.baseline_dirty = baseline_dirty
+        self._baseline_provenance: str | None = None
         self.packages_root = packages_root
         self.assets_root = assets_root
         self.static_proxy = static_proxy
@@ -251,6 +263,17 @@ class RuntimeHost:
         manifest = load_manifest(snapshot)
         verify_snapshot(snapshot, manifest)
         self._check_provenance(manifest)
+        if self.require_main_provenance and self._generation_factory is None:
+            # An injected generation factory is a test seam and does not load
+            # snapshot code. Every normal build verifies the exact archived tree.
+            source_root = getattr(self.settings, "source_root", None)
+            if source_root is None or self.update_root is None or not self.deploy_main_sha:
+                raise HotUpdateError(
+                    code="HOT_UPDATE_PROVENANCE_REQUIRED",
+                    message="production snapshots require a source checkout, update root and deployed main SHA",
+                    stage="provenance",
+                )
+            verify_snapshot_from_git(source_root, snapshot, manifest, update_root=self.update_root)
         if manifest.source_sha != expected_sha:
             raise HotUpdateError(
                 code="HOT_UPDATE_SOURCE_SHA_MISMATCH",
@@ -328,24 +351,42 @@ class RuntimeHost:
         validate_contracts(self._current, candidate)
 
     async def start(self, initial_snapshot: Path, *, release_id: str) -> None:
-        if self._closed:
-            raise RuntimeError("runtime host is closed")
-        if self._current is not None:
-            raise RuntimeError("runtime host already started")
-        snapshot = self._check_update_root(initial_snapshot)
-        manifest = load_manifest(snapshot)
-        generation = await self._prepare_bundle(
-            snapshot, release_id=release_id, expected_sha=manifest.source_sha, generation_id="gen_0",
-        )
-        try:
-            await _check_health(generation)
-        except BaseException:
-            self._close_bundle(generation)
-            raise
-        self._generation_counter = 0
-        generation.activated_at = time.time()
-        self._current = generation
-        self._worker_task = asyncio.create_task(self._worker_loop(), name="hotupdate-worker")
+        async with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("runtime host is closed")
+            if self._current is not None:
+                raise RuntimeError("runtime host already started")
+            snapshot = self._check_update_root(initial_snapshot)
+            manifest = load_manifest(snapshot)
+            generation = await self._prepare_bundle(
+                snapshot, release_id=release_id, expected_sha=manifest.source_sha, generation_id="gen_0",
+            )
+            try:
+                if self.manage_db_lifecycle and self.db is not None:
+                    self._db_needs_close = True
+                    await self.db.open()
+                    if self.auto_migrate:
+                        from backend.migrations.runner import apply_migrations
+
+                        async with self.db.write_tx() as cursor:
+                            await apply_migrations(cursor)
+                await _check_health(generation)
+            except BaseException:
+                try:
+                    self._close_bundle(generation)
+                finally:
+                    await self._close_database()
+                raise
+            self._baseline_provenance = manifest.provenance_mode
+            self._generation_counter = 0
+            generation.activated_at = time.time()
+            self._current = generation
+            self._worker_task = asyncio.create_task(self._worker_loop(), name="hotupdate-worker")
+
+    async def _close_database(self) -> None:
+        if self._db_needs_close:
+            self._db_needs_close = False
+            await self.db.close()
 
     def _check_running(self) -> None:
         if self._closed:
@@ -504,6 +545,8 @@ class RuntimeHost:
             "lastValidation": dict(self._last_validation) if self._last_validation is not None else None,
             "retainedGenerations": retained,
             "retainedCount": len(retained),
+            "baselineDirty": self.baseline_dirty,
+            "baselineProvenanceMode": self._baseline_provenance,
             "snapshotRefs": {str(path): count for path, count in self._snapshot_refs.items() if count > 0},
             "activeRequests": current.get("activeRequests", 0),
             "activeWorkers": current.get("activeWorkers", 0),
@@ -582,5 +625,4 @@ class RuntimeHost:
                 self._retained.clear()
                 self._current = None
             finally:
-                if self.manage_db_lifecycle and self.db is not None:
-                    await self.db.close()
+                await self._close_database()

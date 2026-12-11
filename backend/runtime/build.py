@@ -50,6 +50,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.domains.settings.system_service import SystemSettingsService
     from backend.engine.executor import WorkflowExecutor
     from backend.engine.providers.core import build_default_provider_registry
+    from backend.engine.queue import MemoryRunStore
     from backend.js_worker.client import BunJsWorkerClient
 
     if context.db is not None:
@@ -62,7 +63,14 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         fb_repo = PostgresFeedbackRepo(context.db)
     else:
         auth_repo = MemoryAuthRepo()
-        credit_repo = MemoryCreditRepo()
+        # The queue outlives its generation-scoped services. Reuse its ledger
+        # for both debits/refunds and the credit/package APIs across promotions.
+        if isinstance(context.run_store, MemoryRunStore):
+            if context.run_store._credit_repo is None:
+                context.run_store._credit_repo = MemoryCreditRepo()
+            credit_repo = context.run_store._credit_repo
+        else:
+            credit_repo = MemoryCreditRepo()
         settings_repo = MemorySettingsRepo()
         scene_repo = MemorySceneRepo()
         asset_repo = MemoryAssetRepo()
@@ -111,9 +119,14 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     }
 
 
-def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
-    """Build the admin and public applications for one generation."""
-    services = build_services(context)
+def build_apps(
+    context: GenerationBuildContext,
+    services: dict[str, Any],
+    *,
+    manage_worker_lifecycle: bool = False,
+    public_enabled: bool = True,
+) -> tuple[Any, Any | None]:
+    """Assemble listener apps from one shared service set."""
     common = {
         "db": context.db,
         "manage_db_lifecycle": False,
@@ -121,7 +134,7 @@ def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
         "frontend_ready": context.frontend_ready,
         "static_proxy": context.static_proxy,
         "trusted_origin": context.trusted_origin,
-        "manage_worker_lifecycle": False,
+        "manage_worker_lifecycle": manage_worker_lifecycle,
     }
     admin_app = create_app(
         context.generation_settings,
@@ -129,13 +142,22 @@ def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
         public_user_only=False,
         **services,
     )
-    public_services = {**services, "run_executor": None}
-    public_app = create_app(
-        context.generation_settings,
-        **common,
-        public_user_only=True,
-        **public_services,
-    )
+    public_app = None
+    if public_enabled:
+        public_services = {**services, "run_executor": None}
+        public_app = create_app(
+            context.generation_settings,
+            **common,
+            public_user_only=True,
+            **public_services,
+        )
+    return admin_app, public_app
+
+
+def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
+    """Build the admin and public applications for one generation."""
+    services = build_services(context)
+    admin_app, public_app = build_apps(context, services)
     executor = services["run_executor"]
 
     def close() -> None:
