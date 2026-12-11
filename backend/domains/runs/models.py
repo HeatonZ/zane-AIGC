@@ -28,20 +28,41 @@ class RunDetailResponse(BaseModel):
     snapshot: dict[str, Any] = Field(default_factory=dict)
     createdAt: str
     updatedAt: str
+    # Additive frontend WorkflowRunRecord / WorkflowRunHistoryItem parity fields
+    workflowName: str = ""
+    runTitle: str | None = None
+    startedAt: str = ""
+    finishedAt: str | None = None
+    durationMs: int | None = None
+    error: str | None = None
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    outputs: list[dict[str, Any]] = Field(default_factory=list)
+    inputValues: dict[str, Any] = Field(default_factory=dict)
+    workflow: dict[str, Any] | None = None
+    artifacts: dict[str, Any] = Field(default_factory=dict)
+    submitter: dict[str, Any] | None = None
+    pendingReview: dict[str, Any] | None = None
+    reviewHistory: list[dict[str, Any]] = Field(default_factory=list)
+    feedbackHistory: list[dict[str, Any]] = Field(default_factory=list)
+    items: list[dict[str, Any]] | None = None
 
 
 class RunListResponse(BaseModel):
     items: list[RunDetailResponse]
+    runs: list[RunDetailResponse] = Field(default_factory=list)
+    projectDirectory: str = ""
     nextCursor: str | None = None
     hasMore: bool = False
 
 
 class SubmitRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    runId: str = Field(min_length=36, max_length=36)
+    runId: str = Field(default="", max_length=36)
     projectKey: str = Field(default="default", min_length=1, max_length=128)
-    sceneId: str = Field(min_length=1, max_length=128)
+    sceneId: str = Field(default="", max_length=128)
     sceneVersion: int | None = Field(default=None, ge=1)
+    runTitle: str | None = Field(default=None, max_length=200)
+    resumeFromRunId: str | None = Field(default=None, max_length=36)
     workflow: dict[str, Any] = Field(default_factory=dict)
     inputValues: dict[str, Any] = Field(default_factory=dict)
     maxReservedCreditsUnits: int = Field(default=0, ge=0, le=100_000_000)
@@ -68,10 +89,12 @@ class RerunPlanRequest(BaseModel):
     targetStepIds: list[str] = Field(default_factory=list)
     replacedOutputs: dict[str, dict[str, Any]] = Field(default_factory=dict)
     changedInputKeys: list[str] = Field(default_factory=list)
+    changes: dict[str, Any] | None = None
 
 
 class ExecuteRerunRequest(RerunPlanRequest):
-    runId: str = Field(min_length=36, max_length=36)
+    runId: str = Field(default="", max_length=36)
+    runTitle: str | None = Field(default=None, max_length=200)
     inputValues: dict[str, Any] | None = None
     maxReservedCreditsUnits: int = Field(default=0, ge=0, le=100_000_000)
 
@@ -89,6 +112,8 @@ class RerunPlanResponse(BaseModel):
     reusedStepIds: list[str]
     rerunStepIds: list[str]
     estimatedBillableStepCount: int
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    changedInputKeys: list[str] = Field(default_factory=list)
 
 
 class RunEventItem(BaseModel):

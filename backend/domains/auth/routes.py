@@ -19,11 +19,13 @@ from .models import (
     LoginRequest,
     LogoutResponse,
     PublicUserProjection,
+    ResetPasswordRequest,
     RevokeTokenRequest,
     SessionUserResponse,
     SetupAdminRequest,
     UpdateUserRequest,
     UserListResponse,
+    UserMutationResponse,
 )
 from .service import AuthService
 
@@ -281,12 +283,13 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         access="admin",
         summary="管理员创建新账号",
         request_model=CreateUserRequest,
-        response_model=PublicUserProjection,
+        response_model=UserMutationResponse,
         tags=("auth", "admin"),
     )
-    async def create_user(ctx: RequestContext, body: CreateUserRequest) -> PublicUserProjection:
+    async def create_user(ctx: RequestContext, body: CreateUserRequest) -> UserMutationResponse:
         actor = ctx.principal.user_id if ctx.principal else None
-        return await service.create_user(body, actor)
+        proj = await service.create_user(body, actor)
+        return UserMutationResponse(**proj.model_dump(), user=proj)
 
     @registry.operation(
         op_id="update_user",
@@ -296,12 +299,32 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         idempotency="revision_cas",
         summary="管理员按 revision 乐观锁修改账号（改角色/停用/改密立即失效旧凭证）",
         request_model=UpdateUserRequest,
-        response_model=PublicUserProjection,
+        response_model=UserMutationResponse,
         tags=("auth", "admin"),
     )
-    async def update_user(ctx: RequestContext, body: UpdateUserRequest) -> PublicUserProjection:
+    async def update_user(ctx: RequestContext, body: UpdateUserRequest) -> UserMutationResponse:
         user_id = ctx.path_params.get("user_id", "")
         if not user_id:
             raise ApiError(400, "INVALID_REQUEST", "缺少 user_id")
         actor = ctx.principal.user_id if ctx.principal else None
-        return await service.update_user(user_id, body, actor)
+        proj = await service.update_user(user_id, body, actor)
+        return UserMutationResponse(**proj.model_dump(), user=proj)
+
+    @registry.operation(
+        op_id="reset_user_password_compat",
+        method="POST",
+        path="/api/v1/users/{user_id}/password",
+        access="admin",
+        idempotency="revision_cas",
+        summary="管理员重置用户密码并使旧会话/令牌失效",
+        request_model=ResetPasswordRequest,
+        response_model=UserMutationResponse,
+        tags=("auth", "admin"),
+    )
+    async def reset_user_password_compat(ctx: RequestContext, body: ResetPasswordRequest) -> UserMutationResponse:
+        user_id = ctx.path_params.get("user_id", "")
+        if not user_id:
+            raise ApiError(400, "INVALID_REQUEST", "缺少 user_id")
+        actor = ctx.principal.user_id if ctx.principal else None
+        proj = await service.update_user(user_id, UpdateUserRequest(revision=body.revision, password=body.password), actor)
+        return UserMutationResponse(**proj.model_dump(), user=proj)

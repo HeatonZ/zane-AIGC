@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
-from backend.contracts.registry import OperationRegistry, enforce_access
+from backend.contracts.registry import OperationRegistry, OperationResult, enforce_access
 from backend.core.errors import ApiError, request_id_from
 from backend.core.security import RequestContext
 
@@ -26,6 +28,17 @@ from .models import (
     SubscriptionListResponse,
 )
 from .service import RunService
+
+
+def _wants_sse(ctx: RequestContext, q: dict[str, str]) -> bool:
+    if q.get("format") == "delta-v1":
+        return True
+    accept = (ctx.accept_header or "").lower()
+    return "text/event-stream" in accept
+
+
+class _RunMediaStubResponse(BaseModel):
+    ok: bool = True
 
 
 def _parse_int(q: dict[str, str], name: str, *, default: int | None = None, required: bool = False) -> int | None:
@@ -60,6 +73,8 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
         return await service.list_runs(
             project_key=q.get("projectKey"),
             status=q.get("status"),
+            scene_id=q.get("sceneId"),
+            query=q.get("q"),
             limit=limit,
             cursor=q.get("cursor"),
         )
@@ -137,6 +152,19 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
         return await service.preview_rerun(ctx.path_params["run_id"], body)
 
     @registry.operation(
+        op_id="preview_run_rerun_compat",
+        method="POST",
+        path="/api/v1/runs/{run_id}/rerun/preview",
+        access="admin",
+        summary="前端局部重跑预览兼容入口",
+        request_model=RerunPlanRequest,
+        response_model=RerunPlanResponse,
+        tags=("runs",),
+    )
+    async def preview_run_rerun_compat(ctx: RequestContext, body: RerunPlanRequest) -> RerunPlanResponse:
+        return await service.preview_rerun(ctx.path_params["run_id"], body)
+
+    @registry.operation(
         op_id="execute_run_rerun",
         method="POST",
         path="/api/v1/runs/{run_id}/rerun",
@@ -162,12 +190,94 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
         response_model=RunEventListResponse,
         tags=("runs",),
     )
-    async def list_run_events(ctx: RequestContext) -> RunEventListResponse:
+    async def list_run_events(ctx: RequestContext) -> Any:
         q = dict(ctx.query_params)
+        if _wants_sse(ctx, q):
+            run_id = ctx.path_params["run_id"]
+            await service.get_run(run_id, owner_scope=None)
+            gen = service.stream_run_delta_v1_sse(run_id, owner_scope=None)
+            return StreamingResponse(
+                gen,
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store", "X-Request-ID": ctx.request_id},
+            )
         after_seq = _parse_int(q, "afterSequence", default=-1)
         limit = _parse_int(q, "limit", default=200)
         assert after_seq is not None and limit is not None
         return await service.list_events(ctx.path_params["run_id"], after_sequence=after_seq, limit=limit)
+
+    @registry.operation(
+        op_id="read_run_media_admin",
+        method="GET",
+        path="/api/v1/runs/{run_id}/media/{filename}",
+        access="admin",
+        allow_head=True,
+        summary="读取管理端运行输出媒体文件",
+        response_model=_RunMediaStubResponse,
+        tags=("runs",),
+    )
+    async def read_run_media_admin(ctx: RequestContext) -> OperationResult:
+        return await service.read_run_media(
+            ctx.path_params["run_id"],
+            ctx.path_params["filename"],
+            owner_scope=None,
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
+        )
+
+    @registry.operation(
+        op_id="read_run_media_legacy_admin",
+        method="GET",
+        path="/api/workflows/runs/{run_id}/media/{filename}",
+        access="admin",
+        allow_head=True,
+        summary="兼容读取历史运行输出媒体文件",
+        response_model=_RunMediaStubResponse,
+        tags=("runs",),
+    )
+    async def read_run_media_legacy_admin(ctx: RequestContext) -> OperationResult:
+        return await service.read_run_media(
+            ctx.path_params["run_id"],
+            ctx.path_params["filename"],
+            owner_scope=None,
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
+        )
+
+    @registry.operation(
+        op_id="read_run_output_media_admin",
+        method="GET",
+        path="/api/v1/runs/{run_id}/output-media",
+        access="admin",
+        allow_head=True,
+        summary="按输出坐标读取管理端运行媒体",
+        response_model=_RunMediaStubResponse,
+        tags=("runs",),
+    )
+    async def read_run_output_media_admin(ctx: RequestContext) -> OperationResult:
+        q = dict(ctx.query_params)
+        output_key = q.get("outputKey", "")
+        if not output_key:
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 outputKey")
+        media_index = _parse_int(q, "mediaIndex", default=0)
+        item_index = _parse_int(q, "itemIndex", default=None)
+        assert media_index is not None
+        return await service.read_run_output_media(
+            ctx.path_params["run_id"],
+            output_key=output_key,
+            media_index=media_index,
+            step_id=q.get("stepId"),
+            item_index=item_index,
+            owner_scope=None,
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
+        )
 
     @registry.operation(
         op_id="list_run_subscriptions",
@@ -242,6 +352,8 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
             project_key=q.get("projectKey"),
             owner_scope=ctx.principal.user_id,
             status=q.get("status"),
+            scene_id=q.get("sceneId"),
+            query=q.get("q"),
             limit=limit,
             cursor=q.get("cursor"),
         )
@@ -318,14 +430,77 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
         response_model=RunEventListResponse,
         tags=("runs",),
     )
-    async def list_own_run_events(ctx: RequestContext) -> RunEventListResponse:
+    async def list_own_run_events(ctx: RequestContext) -> Any:
         assert ctx.principal is not None
         q = dict(ctx.query_params)
+        if _wants_sse(ctx, q):
+            run_id = ctx.path_params["run_id"]
+            await service.get_run(run_id, owner_scope=ctx.principal.user_id)
+            gen = service.stream_run_delta_v1_sse(run_id, owner_scope=ctx.principal.user_id)
+            return StreamingResponse(
+                gen,
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store", "X-Request-ID": ctx.request_id},
+            )
         after_seq = _parse_int(q, "afterSequence", default=-1)
         limit = _parse_int(q, "limit", default=200)
         assert after_seq is not None and limit is not None
         return await service.list_events(
             ctx.path_params["run_id"], owner_scope=ctx.principal.user_id, after_sequence=after_seq, limit=limit
+        )
+
+    @registry.operation(
+        op_id="read_own_run_media",
+        method="GET",
+        path="/api/v1/self/runs/{run_id}/media/{filename}",
+        access="authenticated",
+        allow_head=True,
+        summary="读取当前用户自己的运行输出媒体文件",
+        response_model=_RunMediaStubResponse,
+        tags=("runs",),
+    )
+    async def read_own_run_media(ctx: RequestContext) -> OperationResult:
+        assert ctx.principal is not None
+        return await service.read_run_media(
+            ctx.path_params["run_id"],
+            ctx.path_params["filename"],
+            owner_scope=ctx.principal.user_id,
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
+        )
+
+    @registry.operation(
+        op_id="read_own_run_output_media",
+        method="GET",
+        path="/api/v1/self/runs/{run_id}/output-media",
+        access="authenticated",
+        allow_head=True,
+        summary="按输出坐标读取当前用户自己的运行媒体",
+        response_model=_RunMediaStubResponse,
+        tags=("runs",),
+    )
+    async def read_own_run_output_media(ctx: RequestContext) -> OperationResult:
+        assert ctx.principal is not None
+        q = dict(ctx.query_params)
+        output_key = q.get("outputKey", "")
+        if not output_key:
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 outputKey")
+        media_index = _parse_int(q, "mediaIndex", default=0)
+        item_index = _parse_int(q, "itemIndex", default=None)
+        assert media_index is not None
+        return await service.read_run_output_media(
+            ctx.path_params["run_id"],
+            output_key=output_key,
+            media_index=media_index,
+            step_id=q.get("stepId"),
+            item_index=item_index,
+            owner_scope=ctx.principal.user_id,
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
         )
 
     @registry.operation(

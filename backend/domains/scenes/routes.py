@@ -22,13 +22,17 @@ from .models import (
     SaveUserDraftRequest,
     SceneDetailResponse,
     SceneDiffResponse,
+    SceneDraftDiffPageResponse,
+    SceneDraftDiffValuePageResponse,
     SceneListResponse,
     SceneVersionDetailResponse,
     SceneVersionListResponse,
+    TaskDraftEnvelopeResponse,
     TaskDraftItem,
     TaskDraftListResponse,
     UpdateOptionPresetRequest,
     UpdateSceneRequest,
+    UserDraftEnvelopeResponse,
     UserDraftItem,
     UserDraftListResponse,
     WorkspaceEnvelopeResponse,
@@ -194,6 +198,55 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         return await service.diff_scene(ctx.path_params["scene_id"], target_version=target_ver)
 
     @registry.operation(
+        op_id="diff_scene_draft_page_compat",
+        method="GET",
+        path="/api/v1/scenes/{scene_id}/draft/diff",
+        access="admin",
+        summary="前端差异预览：对比场景草稿与基线发布的分页结构化差异",
+        response_model=SceneDraftDiffPageResponse,
+        tags=("scenes",),
+    )
+    async def diff_scene_draft_page_compat(ctx: RequestContext) -> SceneDraftDiffPageResponse:
+        q = dict(ctx.query_params)
+        limit = _parse_int_param(q, "limit", default=50)
+        value_limit = _parse_int_param(q, "valueLimit", default=4096)
+        assert limit is not None and value_limit is not None
+        return await service.diff_scene_draft_page(
+            ctx.path_params["scene_id"],
+            cursor=q.get("cursor"),
+            limit=limit,
+            value_limit=value_limit,
+        )
+
+    @registry.operation(
+        op_id="diff_scene_draft_value_compat",
+        method="GET",
+        path="/api/v1/scenes/{scene_id}/draft/diff/value",
+        access="admin",
+        summary="前端差异预览：按需读取单条差异大值切片",
+        response_model=SceneDraftDiffValuePageResponse,
+        tags=("scenes",),
+    )
+    async def diff_scene_draft_value_compat(ctx: RequestContext) -> SceneDraftDiffValuePageResponse:
+        q = dict(ctx.query_params)
+        revision = q.get("revision", "")
+        change_id = q.get("changeId", "")
+        side = q.get("side", "after")
+        offset = _parse_int_param(q, "offset", default=0)
+        limit = _parse_int_param(q, "limit", default=16384)
+        assert offset is not None and limit is not None
+        if side not in ("before", "after"):
+            raise ApiError(400, "INVALID_REQUEST", "side 必须为 before 或 after")
+        return await service.diff_scene_draft_value(
+            ctx.path_params["scene_id"],
+            revision=revision,
+            change_id=change_id,
+            side=side,  # type: ignore[arg-type]
+            offset=offset,
+            limit=limit,
+        )
+
+    @registry.operation(
         op_id="list_option_presets",
         method="GET",
         path="/api/v1/option-presets",
@@ -291,10 +344,10 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         idempotency="revision_cas",
         summary="创建或按 revision 乐观锁保存管理端任务草稿",
         request_model=SaveTaskDraftRequest,
-        response_model=TaskDraftItem,
+        response_model=TaskDraftEnvelopeResponse,
         tags=("scenes",),
     )
-    async def save_task_draft(_ctx: RequestContext, body: SaveTaskDraftRequest) -> TaskDraftItem:
+    async def save_task_draft(_ctx: RequestContext, body: SaveTaskDraftRequest) -> TaskDraftEnvelopeResponse:
         return await service.save_task_draft(body)
 
     @registry.operation(
@@ -304,10 +357,10 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         access="admin",
         mcp_tool="get_task_draft",
         summary="读取管理端任务草稿详情",
-        response_model=TaskDraftItem,
+        response_model=TaskDraftEnvelopeResponse,
         tags=("scenes",),
     )
-    async def get_task_draft(ctx: RequestContext) -> TaskDraftItem:
+    async def get_task_draft(ctx: RequestContext) -> TaskDraftEnvelopeResponse:
         return await service.get_task_draft(ctx.path_params["draft_id"])
 
     @registry.operation(
@@ -319,10 +372,10 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         idempotency="revision_cas",
         summary="设置或取消管理端任务草稿收藏标记",
         request_model=DraftFavoriteRequest,
-        response_model=TaskDraftItem,
+        response_model=TaskDraftEnvelopeResponse,
         tags=("scenes",),
     )
-    async def set_task_draft_favorite(ctx: RequestContext, body: DraftFavoriteRequest) -> TaskDraftItem:
+    async def set_task_draft_favorite(ctx: RequestContext, body: DraftFavoriteRequest) -> TaskDraftEnvelopeResponse:
         return await service.set_task_draft_favorite(ctx.path_params["draft_id"], body)
 
     # Authenticated user-portal endpoints
@@ -383,10 +436,10 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         idempotency="revision_cas",
         summary="创建或按 revision 乐观锁保存当前用户草稿",
         request_model=SaveUserDraftRequest,
-        response_model=UserDraftItem,
+        response_model=UserDraftEnvelopeResponse,
         tags=("scenes",),
     )
-    async def save_own_draft(ctx: RequestContext, body: SaveUserDraftRequest) -> UserDraftItem:
+    async def save_own_draft(ctx: RequestContext, body: SaveUserDraftRequest) -> UserDraftEnvelopeResponse:
         assert ctx.principal is not None
         return await service.save_user_draft(ctx.principal, body)
 
@@ -397,10 +450,10 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         access="authenticated",
         mcp_tool="get_own_draft",
         summary="读取当前登录用户自己的草稿",
-        response_model=UserDraftItem,
+        response_model=UserDraftEnvelopeResponse,
         tags=("scenes",),
     )
-    async def get_own_draft(ctx: RequestContext) -> UserDraftItem:
+    async def get_own_draft(ctx: RequestContext) -> UserDraftEnvelopeResponse:
         assert ctx.principal is not None
         return await service.get_user_draft(ctx.principal, ctx.path_params["draft_id"])
 
@@ -413,10 +466,12 @@ def register_scene_routes(registry: OperationRegistry, service: SceneService) ->
         idempotency="revision_cas",
         summary="设置或取消当前用户草稿收藏标记",
         request_model=DraftFavoriteRequest,
-        response_model=UserDraftItem,
+        response_model=UserDraftEnvelopeResponse,
         tags=("scenes",),
     )
-    async def set_own_draft_favorite(ctx: RequestContext, body: DraftFavoriteRequest) -> UserDraftItem:
+    async def set_own_draft_favorite(
+        ctx: RequestContext, body: DraftFavoriteRequest
+    ) -> UserDraftEnvelopeResponse:
         assert ctx.principal is not None
         return await service.set_user_draft_favorite(ctx.principal, ctx.path_params["draft_id"], body)
 

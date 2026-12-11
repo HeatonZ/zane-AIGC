@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+import uuid
 
 from backend.core.errors import ApiError, redact_error_text
 from backend.core.pagination import decode_cursor, encode_cursor
@@ -19,6 +20,7 @@ from backend.js_worker.client import BunJsWorkerClient, JsWorkerError, WorkerCal
 from .models import (
     ArchiveKind,
     CodePackageListResponse,
+    CodePackageMutationResponse,
     CodePackageRunListResponse,
     CodePackageRunResponse,
     CodePackageSummary,
@@ -32,6 +34,7 @@ from .models import (
     SelfPackagePrepareRequest,
     SelfPackagePrepareResponse,
     SelfPackageRunDetailResponse,
+    SelfPackageRunInputsResponse,
     SelfPackageRunListCompatResponse,
     SelfPackageRunSummaryItem,
     SelfPackageStateResponse,
@@ -110,7 +113,16 @@ def _extract_cursor_pair(cursor: str, *, expected_filter_hash: str) -> tuple[str
     return at, cid
 
 
-def _to_run_response(r: StoredPackageRun, *, billable: bool) -> CodePackageRunResponse:
+def _to_run_response(r: StoredPackageRun, *, billable: bool, title: str = "") -> CodePackageRunResponse:
+    stage = r.status if r.status in ("completed", "failed") else "running"
+    proj = {
+        "packageRunId": r.package_run_id,
+        "packageId": r.package_id,
+        "title": title or str(r.snapshot.get("title") or r.package_id),
+        "status": r.status,
+        "stage": stage,
+        "createdAt": r.created_at,
+    }
     return CodePackageRunResponse(
         packageRunId=r.package_run_id,
         packageId=r.package_id,
@@ -123,6 +135,7 @@ def _to_run_response(r: StoredPackageRun, *, billable: bool) -> CodePackageRunRe
         snapshot=deepcopy(r.snapshot),
         createdAt=r.created_at,
         updatedAt=r.updated_at,
+        packageRun=proj,
     )
 
 
@@ -239,6 +252,38 @@ class CodePackageService:
         execs = [ExecutorEntryModel.model_validate(e) for e in raw_execs]
         pricing = deepcopy(ov["pricing"]) if isinstance(ov.get("pricing"), dict) else deepcopy(man.pricing)
         pres = deepcopy(ov["presentation"]) if isinstance(ov.get("presentation"), dict) else deepcopy(man.presentation)
+        rev = cfg.revision if cfg is not None else 0
+        single_exec = (
+            {"sceneId": execs[0].sceneId, "versionId": execs[0].versionId}
+            if len(execs) == 1
+            else (
+                {"sceneId": str(ov["executor"]["sceneId"]), "versionId": str(ov["executor"]["versionId"])}
+                if isinstance(ov.get("executor"), dict) and ov["executor"].get("sceneId") and ov["executor"].get("versionId")
+                else None
+            )
+        )
+        man_executor = (
+            {"sceneId": man.executors[0]["sceneId"], "versionId": man.executors[0]["versionId"]}
+            if len(man.executors) == 1
+            else None
+        )
+        manifest_view: dict[str, Any] = {
+            "title": man.title,
+            "version": man.version,
+            "entry": man.entry_path.name,
+            "inputs": deepcopy(man.inputs),
+            "executors": deepcopy(man.executors),
+            **({"executor": man_executor} if man_executor is not None else {}),
+        }
+        config_view: dict[str, Any] = {
+            "revision": rev,
+            "enabled": enabled,
+            "executor": single_exec,
+            "executors": [e.model_dump(mode="json") for e in execs],
+            "inputs": deepcopy(ov.get("inputs") or []),
+            "presentation": pres,
+            "pricing": pricing,
+        }
         return CodePackageSummary(
             packageId=man.package_id,
             title=man.title,
@@ -246,11 +291,17 @@ class CodePackageService:
             summary=man.summary,
             description=man.description,
             enabled=enabled,
-            revision=cfg.revision if cfg is not None else 0,
+            status="ok" if enabled else "disabled",
+            directory=man.package_id,
+            entryPath=man.entry_path.name,
+            revision=rev,
+            executor=single_exec,
             executors=execs,
             inputs=deepcopy(man.inputs),
             pricing=pricing,
             presentation=pres,
+            manifest=manifest_view,
+            config=config_view,
             hasTaskHooks=man.has_task_hooks,
             loadedAt=man.loaded_at,
         )
@@ -276,7 +327,7 @@ class CodePackageService:
             self._effective_summary(man, configs.get(pid))
             for pid, man in sorted(self._manifests.items())
         ]
-        return CodePackageListResponse(packages=items)
+        return CodePackageListResponse(packages=items, codePackages=items)
 
     async def list_self_packages(self, principal: Principal) -> CodePackageListResponse:
         configs = await self._repo.list_configs()
@@ -287,9 +338,9 @@ class CodePackageService:
             summ = self._effective_summary(man, configs.get(pid))
             if summ.enabled:
                 items.append(summ)
-        return CodePackageListResponse(packages=items)
+        return CodePackageListResponse(packages=items, codePackages=items)
 
-    async def update_config(self, package_id: str, req: UpdatePackageConfigRequest) -> CodePackageSummary:
+    async def update_config(self, package_id: str, req: UpdatePackageConfigRequest) -> CodePackageMutationResponse:
         man = self._require_manifest(package_id)
         existing = await self._repo.get_config(package_id)
         prev = existing.config if existing is not None else {}
@@ -297,20 +348,35 @@ class CodePackageService:
         cfg_payload["enabled"] = req.enabled
         if req.executors is not None:
             cfg_payload["executors"] = [e.model_dump(mode="json") for e in req.executors]
+        elif isinstance(req.executor, dict) and req.executor.get("sceneId") and req.executor.get("versionId"):
+            entry = ExecutorEntryModel(
+                key="default",
+                sceneId=str(req.executor["sceneId"]),
+                versionId=str(req.executor["versionId"]),
+            )
+            cfg_payload["executors"] = [entry.model_dump(mode="json")]
+        if req.executor is None and "executor" in req.model_fields_set:
+            cfg_payload["executor"] = None
+        elif isinstance(req.executor, dict):
+            cfg_payload["executor"] = deepcopy(req.executor)
+        if req.inputs is not None:
+            cfg_payload["inputs"] = deepcopy(req.inputs)
         if req.pricing is not None:
             cfg_payload["pricing"] = deepcopy(req.pricing)
         if req.presentation is not None:
             cfg_payload["presentation"] = deepcopy(req.presentation)
         saved = await self._repo.upsert_config(package_id, expected_revision=req.revision, config=cfg_payload)
-        return self._effective_summary(man, saved)
+        summ = self._effective_summary(man, saved)
+        return CodePackageMutationResponse(**summ.model_dump(), package=summ)
 
-    async def reload_package(self, package_id: str) -> CodePackageSummary:
+    async def reload_package(self, package_id: str) -> CodePackageMutationResponse:
         man = self._load_one_manifest(package_id)
         if man is None:
             raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包不存在: {package_id}")
         self._manifests[package_id] = man
         cfg = await self._repo.get_config(package_id)
-        return self._effective_summary(man, cfg)
+        summ = self._effective_summary(man, cfg)
+        return CodePackageMutationResponse(**summ.model_dump(), package=summ)
 
     def _build_worker_callbacks(
         self,
@@ -402,6 +468,14 @@ class CodePackageService:
         if not summ.enabled:
             raise ApiError(409, "PACKAGE_DISABLED", "该场景包已禁用")
 
+        pkg_run_id = req.packageRunId.strip() or uuid.uuid4().hex
+        if not _PKG_ID_RE.fullmatch(pkg_run_id):
+            raise ApiError(400, "INVALID_REQUEST", "packageRunId 格式无效")
+        merged_inputs = deepcopy(req.inputValues) if isinstance(req.inputValues, dict) else {}
+        merged_inputs.update(deepcopy(req.inputs))
+        if req.action and "action" not in merged_inputs:
+            merged_inputs["action"] = req.action
+
         # Billing rule derives strictly from verified server role, never client payload!
         billable = bool(principal is not None and principal.role != "admin")
         owner_id = principal.user_id if principal is not None else None
@@ -411,12 +485,12 @@ class CodePackageService:
         executors = [e.model_dump(mode="json") for e in summ.executors]
 
         await self._repo.create_package_run(
-            package_run_id=req.packageRunId,
+            package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
             max_reserved_credits=reserved_units,
-            snapshot={"inputs": deepcopy(req.inputs), "logs": []},
+            snapshot={"inputs": deepcopy(merged_inputs), "logs": []},
         )
 
         logs: list[dict[str, Any]] = []
@@ -435,30 +509,30 @@ class CodePackageService:
                 "run_package",
                 {
                     "packageId": package_id,
-                    "packageRunId": req.packageRunId,
+                    "packageRunId": pkg_run_id,
                     "entryPath": str(man.entry_path),
                     "executors": executors,
-                    "inputs": deepcopy(req.inputs),
+                    "inputs": deepcopy(merged_inputs),
                 },
                 timeout_seconds=60.0,
                 callbacks=cb,
             )
             fin = await self._repo.finalize_package_run(
-                req.packageRunId,
+                pkg_run_id,
                 status="completed",
                 billable=billable,
                 actual_charged_credits=charged_acc[0],
-                snapshot={"inputs": deepcopy(req.inputs), "result": out.get("result"), "logs": logs},
+                snapshot={"inputs": deepcopy(merged_inputs), "result": out.get("result"), "logs": logs},
             )
-            return _to_run_response(fin, billable=billable)
+            return _to_run_response(fin, billable=billable, title=man.title)
         except (JsWorkerError, ApiError, Exception) as exc:
             fin = await self._repo.finalize_package_run(
-                req.packageRunId,
+                pkg_run_id,
                 status="failed",
                 billable=billable,
                 actual_charged_credits=charged_acc[0],
                 snapshot={
-                    "inputs": deepcopy(req.inputs),
+                    "inputs": deepcopy(merged_inputs),
                     "error": {
                         "code": getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
                         "message": redact_error_text(str(exc)[:500]),
@@ -466,7 +540,7 @@ class CodePackageService:
                     "logs": logs,
                 },
             )
-            return _to_run_response(fin, billable=billable)
+            return _to_run_response(fin, billable=billable, title=man.title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         man = self._require_manifest(package_id)
@@ -768,4 +842,57 @@ class CodePackageService:
             title=title,
             stage=stage,
             credit=credit_info,
+        )
+
+    async def get_self_run_inputs(self, principal: Principal, package_run_id: str) -> SelfPackageRunInputsResponse:
+        row = await self._repo.get_package_run(package_run_id)
+        if row is None or row.owner_user_id != principal.user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+        self._authorize_package(principal, row.package_id)
+        man = self._manifests.get(row.package_id)
+        raw_inputs = row.snapshot.get("inputValues")
+        if not isinstance(raw_inputs, dict):
+            raw_inputs = row.snapshot.get("inputs") if isinstance(row.snapshot.get("inputs"), dict) else {}
+        field_meta: dict[str, dict[str, Any]] = {}
+        if man is not None:
+            for item in man.inputs:
+                if isinstance(item, dict) and item.get("key"):
+                    field_meta[str(item["key"])] = item
+        all_keys = list(dict.fromkeys([*field_meta.keys(), *raw_inputs.keys()]))
+        projected: list[dict[str, Any]] = []
+        for k in all_keys:
+            meta = field_meta.get(k, {})
+            present = k in raw_inputs
+            val = deepcopy(raw_inputs[k]) if present else None
+            val_bytes = len(json.dumps(val, ensure_ascii=False).encode("utf-8")) if present else 0
+            projected.append(
+                {
+                    "key": k,
+                    "label": str(meta.get("label") or k),
+                    "type": str(meta.get("type") or "text"),
+                    "required": bool(meta.get("required", False)),
+                    "present": present,
+                    **({"value": val} if present else {}),
+                    "valueOmitted": False,
+                    "valueBytes": val_bytes,
+                    "valuePage": {
+                        "kind": "full",
+                        "total": 1 if present else 0,
+                        "offset": 0,
+                        "count": 1 if present else 0,
+                        "pageSize": 2000,
+                        "complete": True,
+                        "hasMore": False,
+                    },
+                }
+            )
+        return SelfPackageRunInputsResponse(
+            packageId=row.package_id,
+            packageRunId=row.package_run_id,
+            versionId=man.version if man else "",
+            runId=row.package_run_id,
+            revision=str(row.revision),
+            inputs=projected,
+            total=len(projected),
+            hasMore=False,
         )

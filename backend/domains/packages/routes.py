@@ -7,9 +7,9 @@ from backend.core.security import RequestContext
 
 from .models import (
     CodePackageListResponse,
+    CodePackageMutationResponse,
     CodePackageRunListResponse,
     CodePackageRunResponse,
-    CodePackageSummary,
     LegacyArchiveItem,
     LegacyArchiveListResponse,
     PackageKvReadResponse,
@@ -22,6 +22,7 @@ from .models import (
     SelfPackagePrepareRequest,
     SelfPackagePrepareResponse,
     SelfPackageRunDetailResponse,
+    SelfPackageRunInputsResponse,
     SelfPackageRunListCompatResponse,
     SelfPackageStateResponse,
     StartPackageRunRequest,
@@ -58,6 +59,18 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
         return await service.list_admin_packages()
 
     @registry.operation(
+        op_id="list_admin_packages_compat",
+        method="GET",
+        path="/api/v1/packages",
+        access="admin",
+        summary="前端管理面读取已加载代码场景包列表（兼容 /api/v1/packages 读入口）",
+        response_model=CodePackageListResponse,
+        tags=("packages",),
+    )
+    async def list_admin_packages_compat(_ctx: RequestContext) -> CodePackageListResponse:
+        return await service.list_admin_packages()
+
+    @registry.operation(
         op_id="update_code_package_config",
         method="PATCH",
         path="/api/v1/code-packages/{package_id}",
@@ -66,10 +79,12 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
         idempotency="revision_cas",
         summary="按 revision 乐观锁更新代码场景包配置覆盖",
         request_model=UpdatePackageConfigRequest,
-        response_model=CodePackageSummary,
+        response_model=CodePackageMutationResponse,
         tags=("packages",),
     )
-    async def update_code_package_config(ctx: RequestContext, body: UpdatePackageConfigRequest) -> CodePackageSummary:
+    async def update_code_package_config(
+        ctx: RequestContext, body: UpdatePackageConfigRequest
+    ) -> CodePackageMutationResponse:
         return await service.update_config(ctx.path_params["package_id"], body)
 
     @registry.operation(
@@ -79,10 +94,10 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
         access="admin",
         mcp_tool="reload_code_package",
         summary="重新扫描并校验磁盘代码场景包入口",
-        response_model=CodePackageSummary,
+        response_model=CodePackageMutationResponse,
         tags=("packages",),
     )
-    async def reload_code_package(ctx: RequestContext) -> CodePackageSummary:
+    async def reload_code_package(ctx: RequestContext) -> CodePackageMutationResponse:
         return await service.reload_package(ctx.path_params["package_id"])
 
     @registry.operation(
@@ -424,6 +439,19 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
     async def get_own_package_run_compat(ctx: RequestContext) -> SelfPackageRunDetailResponse:
         assert ctx.principal is not None
         return await service.get_self_run_by_id(ctx.principal, ctx.path_params["package_run_id"])
+
+    @registry.operation(
+        op_id="get_own_package_run_inputs_compat",
+        method="GET",
+        path="/api/v1/self/package-runs/{package_run_id}/inputs",
+        access="authenticated",
+        summary="用户门户读取场景包运行的原始输入快照",
+        response_model=SelfPackageRunInputsResponse,
+        tags=("packages",),
+    )
+    async def get_own_package_run_inputs_compat(ctx: RequestContext) -> SelfPackageRunInputsResponse:
+        assert ctx.principal is not None
+        return await service.get_self_run_inputs(ctx.principal, ctx.path_params["package_run_id"])
 
     @registry.operation(
         op_id="get_own_package_detail_compat",

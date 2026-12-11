@@ -325,6 +325,7 @@ def create_app(
             range_header=request.headers.get("range"),
             file_name_header=request.headers.get("x-file-name"),
             content_type=request.headers.get("content-type"),
+            accept_header=request.headers.get("accept"),
         )
 
     registry.mount_fastapi(app, resolve_context, trusted_origin=trusted_origin)

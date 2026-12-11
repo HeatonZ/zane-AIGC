@@ -83,7 +83,7 @@ export interface ReviewDecision {
 }
 
 // ---- Production, Asset Library, Clips, Media Export ----
-export type AssetKind = "image" | "video" | "audio";
+export type AssetKind = "image" | "video" | "audio" | "other";
 export type AssetCategory = "character" | "scene" | "prop" | "voice" | "material";
 
 export interface AssetSource {

@@ -79,6 +79,9 @@ class RedeemBatchSummary(BaseModel):
     name: str
     faceValue: float
     codeCount: int
+    unused: int = 0
+    redeemed: int = 0
+    voided: int = 0
     expiresAt: str | None = None
     createdBy: str | None = None
     createdAt: str
@@ -105,6 +108,8 @@ class RedeemCodeDetail(BaseModel):
     status: Literal["active", "redeemed", "voided"]
     faceValue: float
     code: str | None = None
+    recoverable: bool = False
+    createdAt: str = ""
     redeemedBy: str | None = None
     redeemedAt: str | None = None
     voidedAt: str | None = None
@@ -115,6 +120,8 @@ class RedeemCodeDetail(BaseModel):
 class RedeemBatchCodesResponse(BaseModel):
     batch: RedeemBatchSummary
     codes: list[RedeemCodeDetail]
+    counts: dict[str, int] = Field(default_factory=lambda: {"unused": 0, "redeemed": 0, "voided": 0})
+    recoverable: bool = False
 
 
 class VoidRedeemCodeRequest(BaseModel):
@@ -141,6 +148,7 @@ class VoidRedeemCodeResponse(BaseModel):
     codeId: str
     status: Literal["voided"]
     reclaimedFaceValue: float
+    reclaimed: float = 0.0
     shortfall: float
     suspendedUsers: list[str]
     warning: str | None = None
@@ -184,4 +192,8 @@ class CreditReconciliationResponse(BaseModel):
     mismatchedBalances: list[CreditMismatchItem]
     openReserves: float
     overRefunded: list[OverRefundItem]
+    totals: dict[str, float | int] = Field(
+        default_factory=lambda: {"accounts": 0, "balance": 0.0, "reserved": 0.0, "usersWithReserved": 0}
+    )
+    accounts: list[dict[str, float | int | str | bool]] = Field(default_factory=list)
     nextAction: str

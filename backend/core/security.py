@@ -55,6 +55,7 @@ class RequestContext:
     range_header: str | None = None
     file_name_header: str | None = None
     content_type: str | None = None
+    accept_header: str | None = None
     raw_body: bytes | None = None
 
 
