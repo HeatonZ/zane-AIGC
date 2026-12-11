@@ -17,7 +17,10 @@ function code(error: unknown) {
 }
 
 const RELAY_DIT = "relayvsr_x2_lightx2v_int8_convrot.safetensors";
+const RELAY_DIT_BF16 = "relayvsr_x2_lightx2v_bf16.safetensors";
+const RELAY_DIT_FP16 = "relayvsr_x2_lightx2v_fp16.safetensors";
 const RELAY_VAE = "relayvsr_flash_vae_x2_fp32.safetensors";
+const RELAY_VAE_BF16 = "relayvsr_flash_vae_x2_bf16.safetensors";
 
 async function setup(t: Parameters<typeof harness>[0]) {
   const h = await harness(t);
@@ -123,9 +126,9 @@ type Fixture = Awaited<ReturnType<typeof setup>>;
 
 function service(h: Fixture, options: VideoPostprocServiceOptions = {}) {
   return new VideoPostprocService(h.h.store, h.command, h.probe, {
-    ...options,
     tela: h.telaService,
     upscaler: h.upscaler,
+    ...options,
   });
 }
 
@@ -178,6 +181,59 @@ test("relayVSR readiness reports each missing weight, executable or unsupported 
   assert.equal(h.telaCalls.at(-1)?.file, h.files.telaExecutablePath);
   assert.deepEqual(h.telaCalls.at(-1)?.args, ["--version"]);
   assert.equal(h.telaCalls.at(-1)?.options.modelsPath, h.files.telaModelsPath);
+});
+
+test("relayVSR readiness accepts supported Tela model layouts and bf16/fp16 variants", async (t) => {
+  const h = await setup(t);
+  const subject = service(h);
+  enable(subject, h);
+  const upscaleDir = path.join(h.files.telaModelsPath, "upscale_models");
+  await mkdir(upscaleDir, { recursive: true });
+  await rename(h.files.ditPath, path.join(path.dirname(h.files.ditPath), RELAY_DIT_BF16));
+  let readiness = await subject.check();
+  assert.equal(readiness.relayVsr.ditFound, true, JSON.stringify(readiness.checks));
+  await rename(path.join(path.dirname(h.files.ditPath), RELAY_DIT_BF16), path.join(upscaleDir, RELAY_DIT_FP16));
+  readiness = await subject.check();
+  assert.equal(readiness.relayVsr.ditFound, true, JSON.stringify(readiness.checks));
+  await rename(h.files.vaePath, path.join(h.files.telaModelsPath, RELAY_VAE_BF16));
+  readiness = await subject.check();
+  assert.equal(readiness.relayVsr.vaeFound, true, JSON.stringify(readiness.checks));
+});
+
+test("version parser rejects prerelease and accepts newer Tela releases", async (t) => {
+  const h = await setup(t);
+  const subject = service(h);
+  enable(subject, h);
+  h.setVersion("sfumato tela 0.5.19-rc.1 (abi v5)");
+  const prerelease = await subject.check();
+  assert.equal(prerelease.relayVsr.versionSupported, false, JSON.stringify(prerelease.checks));
+  h.setVersion("sfumato tela 0.5.20 (abi v5)");
+  assert.equal((await subject.check()).relayVsr.versionSupported, true);
+});
+
+test("commandOptions bridge bounds timeout and preserves workflow cancellation signal", async (t) => {
+  const h = await setup(t);
+  const controller = new AbortController();
+  const context = { ...h.context, signal: controller.signal } as StepExecutionContext;
+  const calls: Array<{ timeoutMs: number; signal?: AbortSignal }> = [];
+  const subject = service(h, {
+    tela: {
+      read: () => h.telaService.read(),
+      command: h.telaService.command,
+      commandOptions(_input, timeoutMs) {
+        calls.push({ timeoutMs, signal: _input.signal });
+        return { modelsPath: h.files.telaModelsPath, timeoutMs: timeoutMs + 1 };
+      },
+    },
+  });
+  enable(subject, h);
+  await subject.execute(context, h.plan, h.source);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.timeoutMs, 60_000);
+  assert.equal(calls[0]?.signal, controller.signal);
+  assert.equal(h.upscaleCalls[0]?.timeoutMs, 60_000);
+  assert.equal(h.upscaleCalls[0]?.signal, controller.signal);
+  assert.equal(h.upscaleCalls[0]?.modelsPath, h.files.telaModelsPath);
 });
 
 test("legacy saved postproc settings are read with removed SeedVR2 fields omitted", async (t) => {

@@ -36,8 +36,16 @@ const ID = "video-postproc";
 const MAX_INPUT_BYTES = 4 * 1024 ** 3;
 const MAX_OUTPUT_BYTES = 8 * 1024 ** 3;
 
-const RELAY_VSR_DIT = "relayvsr_x2_lightx2v_int8_convrot.safetensors";
-const RELAY_VSR_VAE = "relayvsr_flash_vae_x2_fp32.safetensors";
+const RELAY_VSR_DIT_NAMES = [
+  "relayvsr_x2_lightx2v_int8_convrot.safetensors",
+  "relayvsr_x2_lightx2v_bf16.safetensors",
+  "relayvsr_x2_lightx2v_fp16.safetensors",
+] as const;
+const RELAY_VSR_VAE_NAMES = [
+  "relayvsr_flash_vae_x2_fp32.safetensors",
+  "relayvsr_flash_vae_x2_bf16.safetensors",
+  "relayvsr_flash_vae_x2_fp16.safetensors",
+] as const;
 const MIN_RELAY_VSR_VERSION = [0, 5, 19] as const;
 
 type SavedSettings = Omit<VideoPostprocSettings, "id" | "format" | "configured" | "nextAction">;
@@ -51,18 +59,6 @@ const defaults = {
   ffprobePath: "",
   timeoutSeconds: 3600,
 } satisfies SavedSettings;
-
-export interface RelayVsrUpscaleInput {
-  inputPath: string;
-  outputPath: string;
-  workDirectory: string;
-  selector: "relayvsr:x2";
-  targetWidth: number;
-  targetHeight: number;
-  modelsPath?: string;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}
 
 export interface RelayVsrUpscaleInput {
   inputPath: string;
@@ -91,7 +87,9 @@ export interface VideoPostprocServiceOptions {
 
 function withCommandOptions(input: RelayVsrUpscaleInput, tela: VideoPostprocServiceOptions["tela"], timeoutMs: number, signal?: AbortSignal): RelayVsrUpscaleInput {
   const options = tela?.commandOptions?.(input, timeoutMs, signal);
-  return options ? { ...input, modelsPath: options.modelsPath, timeoutMs: options.timeoutMs, signal: options.signal } : input;
+  return options
+    ? { ...input, modelsPath: options.modelsPath, timeoutMs: Math.max(1, Math.min(options.timeoutMs, timeoutMs)), signal: options.signal ?? signal }
+    : input;
 }
 
 type RelayVsrReadiness = VideoPostprocReadiness["relayVsr"];
@@ -119,8 +117,16 @@ function readSavedValue(value?: Partial<SavedSettings>) {
   return saved;
 }
 
+async function firstExistingFile(paths: string[]) {
+  for (const candidate of paths) {
+    const info = await stat(candidate).catch(() => undefined);
+    if (info?.isFile()) return candidate;
+  }
+  return undefined;
+}
+
 function versionSupported(output: string) {
-  const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(output);
+  const match = /(?:^|\s)(?:sfumato\s+)?tela[^\S\r\n]*v?(\d+)\.(\d+)\.(\d+)(?=$|[\s(])/i.exec(output);
   if (!match) return false;
   const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
   for (let index = 0; index < parts.length; index++) {
@@ -201,11 +207,17 @@ export class VideoPostprocService {
     if (!telaSettings?.modelsPath) check("VIDEO_POSTPROC_RELAYVSR_MODELS_MISSING", "fail", "未配置 Tela 模型目录");
     if (!telaSettings?.executablePath) check("VIDEO_POSTPROC_TELA_EXECUTABLE_MISSING", "fail", "未配置 Tela 可执行文件");
     if (telaSettings?.modelsPath) {
-      const dit = path.join(telaSettings.modelsPath, "diffusion_models", RELAY_VSR_DIT);
-      const vae = path.join(telaSettings.modelsPath, "vae", RELAY_VSR_VAE);
-      const [ditInfo, vaeInfo] = await Promise.all([stat(dit).catch(() => undefined), stat(vae).catch(() => undefined)]);
-      relayVsr.ditFound = Boolean(ditInfo?.isFile());
-      relayVsr.vaeFound = Boolean(vaeInfo?.isFile());
+      const root = telaSettings.modelsPath;
+      const dit = await firstExistingFile([
+        ...RELAY_VSR_DIT_NAMES.map((name) => path.join(root, "diffusion_models", name)),
+        ...RELAY_VSR_DIT_NAMES.map((name) => path.join(root, "upscale_models", name)),
+      ]);
+      const vae = await firstExistingFile([
+        ...RELAY_VSR_VAE_NAMES.map((name) => path.join(root, "vae", name)),
+        ...RELAY_VSR_VAE_NAMES.map((name) => path.join(root, name)),
+      ]);
+      relayVsr.ditFound = Boolean(dit);
+      relayVsr.vaeFound = Boolean(vae);
       check(relayVsr.ditFound ? "VIDEO_POSTPROC_RELAYVSR_DIT_OK" : "VIDEO_POSTPROC_RELAYVSR_DIT_MISSING", relayVsr.ditFound ? "pass" : "fail", relayVsr.ditFound ? "RelayVSR DiT 权重存在" : "RelayVSR DiT 权重不存在");
       check(relayVsr.vaeFound ? "VIDEO_POSTPROC_RELAYVSR_VAE_OK" : "VIDEO_POSTPROC_RELAYVSR_VAE_MISSING", relayVsr.vaeFound ? "pass" : "fail", relayVsr.vaeFound ? "RelayVSR Flash VAE 权重存在" : "RelayVSR Flash VAE 权重不存在");
     }
@@ -249,7 +261,7 @@ export class VideoPostprocService {
 
   async execute(context: StepExecutionContext, plan: VideoPostprocPlan, source: RuntimeMediaItem): Promise<{ interpolated: JsonValue; upscaled: JsonValue }> {
     throwIfAborted(context.signal);
-    if (plan.schemaVersion === 1 || legacyVideoPostprocPlanSchema.safeParse(plan).success) fail("旧 v1 RelayVSR 计划因本机蓝屏事件永久停用；请显式迁移到 v2 SeedVR2", "VIDEO_POSTPROC_VALIDATION_BLOCKED", 409);
+    if (plan.schemaVersion === 1 || legacyVideoPostprocPlanSchema.safeParse(plan).success) fail("旧 v1 RelayVSR 计划因本机蓝屏事件永久停用；请显式迁移到 v2 RelayVSR", "VIDEO_POSTPROC_VALIDATION_BLOCKED", 409);
     const settings = this.read();
     if (!settings.enabled) fail("视频后处理未启用", "VIDEO_POSTPROC_DISABLED", 409);
     if (!settings.configured) fail("视频后处理尚未配置", "VIDEO_POSTPROC_NOT_CONFIGURED", 409);
@@ -286,7 +298,7 @@ export class VideoPostprocService {
         output: target,
       }, { signal: context.signal, timeoutMs });
       if (response.code !== 0) fail("视频后处理 runner 失败（退出码 " + String(response.code ?? "未知") + "）：" + response.stderr.slice(-500), "VIDEO_POSTPROC_PROCESS_FAILED", 502);
-      let receipt: { ok?: unknown; interpolated?: unknown; upscaled?: unknown } | null;
+      let receipt: { ok?: unknown; interpolated?: unknown } | null;
       try {
         receipt = JSON.parse(response.stdout) as typeof receipt;
       } catch {
