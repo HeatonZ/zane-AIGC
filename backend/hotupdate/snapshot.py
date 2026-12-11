@@ -107,26 +107,54 @@ def create_snapshot(
             message=f"unsupported provenance_mode: {provenance_mode!r}",
             stage="snapshot",
         )
-    if update_root is not None and not dest.resolve().is_relative_to(update_root.resolve()):
+    if not isinstance(release_id, str) or not release_id.strip():
         raise HotUpdateError(
-            code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
-            message=f"snapshot destination {dest} is outside update root {update_root}",
+            code="HOT_UPDATE_MANIFEST_INVALID",
+            message="release_id must be a non-empty string",
             stage="snapshot",
         )
+    dest = dest.resolve()
+    if update_root is not None:
+        resolved_root = update_root.resolve()
+        if not dest.is_relative_to(resolved_root):
+            raise HotUpdateError(
+                code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
+                message=f"snapshot destination {dest} is outside update root {update_root}",
+                stage="snapshot",
+            )
 
     source_sha = _run_git(repo_root, "rev-parse", "--verify", f"{commit}^{{commit}}")
-    dest = dest.resolve()
-    if dest.exists() and any(dest.iterdir()):
+    if not source_sha:
         raise HotUpdateError(
-            code="HOT_UPDATE_SNAPSHOT_DEST_NOT_EMPTY",
-            message=f"snapshot destination is not empty: {dest}",
+            code="HOT_UPDATE_MANIFEST_INVALID",
+            message="resolved source commit is empty",
             stage="snapshot",
         )
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Never overwrite a caller-managed destination: the promotion step only
+    # creates a new directory, so concurrent writes cannot be deleted.
+    if dest.exists():
+        raise HotUpdateError(
+            code="HOT_UPDATE_SNAPSHOT_DEST_NOT_EMPTY",
+            message=f"snapshot destination already exists: {dest}",
+            stage="snapshot",
+        )
 
-    # Stage the extraction away from ``dest`` and promote only after the
-    # archive is validated; a failure must never leave a partial snapshot.
-    staging = Path(tempfile.mkdtemp(prefix=".hotupdate-staging-", dir=dest.parent))
+    # Choose a staging parent inside the configured update root when one is
+    # given. When dest == update_root, dest.parent would be outside the root.
+    if update_root is not None:
+        staging_parent = resolved_root
+    else:
+        staging_parent = dest.parent
+    staging_parent.mkdir(parents=True, exist_ok=True)
+
+    staging = Path(tempfile.mkdtemp(prefix=".hotupdate-staging-", dir=staging_parent))
+    staging = staging.resolve()
+    if update_root is not None and not staging.is_relative_to(resolved_root):
+        raise HotUpdateError(
+            code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
+            message=f"staging path {staging} is outside update root {update_root}",
+            stage="snapshot",
+        )
     try:
         with tempfile.TemporaryDirectory(prefix="hotupdate-archive-") as tmp:
             archive = Path(tmp) / "snapshot.zip"
@@ -193,8 +221,8 @@ def create_snapshot(
         verify_snapshot(staging, manifest)
 
         # Promote atomically: rename the fully validated staging tree into place.
-        if dest.exists():
-            shutil.rmtree(dest)
+        # ``dest`` is required not to exist (checked above), so this rename can
+        # never delete or replace a concurrent caller's directory.
         staging.rename(dest)
     finally:
         if staging.exists():
