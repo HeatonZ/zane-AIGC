@@ -270,27 +270,26 @@ class ContractTests(unittest.TestCase):
             run(request(self.root, self.ffprobe), upscale=lambda *_args: None)
         self.assertEqual(caught.exception.code, "VIDEO_POSTPROC_OUTPUT_INVALID")
 
-    def test_truncated_output_is_a_bounded_error(self) -> None:
+    def test_truncated_output_and_audio_are_bounded_errors(self) -> None:
         output = self.root / "work" / "upscaled.mp4"
         output.write_bytes(b"fake")
-        with mock.patch.object(runner, "probe", return_value={
+        output_probe = {
             "width": 128, "height": 192, "fps": 16.0, "frames": 4,
             "duration": 0.25, "hasAudio": True, "audioDuration": 0.25,
-        }):
-            with self.assertRaises(runner.RunnerError) as caught:
-                runner._validate_output(self.ffprobe, output, 128, 192, 16, 6, 0.375, True, 0.375)
-        self.assertEqual(caught.exception.code, "VIDEO_POSTPROC_OUTPUT_INVALID")
-
-    def test_truncated_audio_is_a_bounded_error(self) -> None:
-        output = self.root / "work" / "upscaled.mp4"
-        output.write_bytes(b"fake")
-        with mock.patch.object(runner, "probe", return_value={
+        }
+        audio_probe = {
             "width": 128, "height": 192, "fps": 16.0, "frames": 6,
             "duration": 0.375, "hasAudio": True, "audioDuration": 0.05,
-        }):
-            with self.assertRaises(runner.RunnerError) as caught:
-                runner._validate_output(self.ffprobe, output, 128, 192, 16, 6, 0.375, True, 0.375)
-        self.assertEqual(caught.exception.code, "VIDEO_POSTPROC_OUTPUT_INVALID")
+        }
+        for name, probe in (
+            ("truncated output", output_probe),
+            ("truncated audio", audio_probe),
+        ):
+            with self.subTest(name):
+                with mock.patch.object(runner, "probe", return_value=probe):
+                    with self.assertRaises(runner.RunnerError) as caught:
+                        runner._validate_output(self.ffprobe, output, 128, 192, 16, 6, 0.375, True, 0.375)
+                self.assertEqual(caught.exception.code, "VIDEO_POSTPROC_OUTPUT_INVALID")
 
     def test_process_protocol_writes_one_json_receipt(self) -> None:
         payload = request(self.root, self.ffprobe)
