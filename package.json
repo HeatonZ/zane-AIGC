@@ -34,6 +34,7 @@
     "mcp:dev": "tsx server/mcp/index.ts",
     "docs:ai": "node --import tsx scripts/export-ai-contract.mjs",
     "docs:ai:check": "node --import tsx scripts/export-ai-contract.mjs --check",
+    "docs:structure:check": "node scripts/check-docs-structure.mjs",
     "ai:doctor": "node scripts/check-ai-access.mjs",
     "test:ai:smoke": "node scripts/smoke-ai.mjs",
     "test:subscriptions:smoke": "node scripts/smoke-run-subscriptions.mjs",
