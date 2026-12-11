@@ -95,3 +95,15 @@ test("仓库根只允许白名单文件，dot 目录不影响检查", (t) => {
   assert.equal(csvErrors.length, 2, csvErrors.join("\n"));
   assert.ok(csvErrors.some((error) => error.includes("任务模板-电商套图自研版.csv")), csvErrors.join("\n"));
 });
+
+test("构建产出的 .tsbuildinfo 不算游离根文件，游离 CSV 仍然报错", (t) => {
+  const { root, write } = fixture(t);
+  write("tsconfig.tsbuildinfo", "{}");
+  write("tsconfig.server.tsbuildinfo", "{}");
+  assert.deepEqual(checkDocsStructure(root), []);
+
+  write("任务模板-电商套图自研版.csv", "name\nvalue\n");
+  const errors = checkDocsStructure(root);
+  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.ok(errors[0].includes("任务模板-电商套图自研版.csv"), errors.join("\n"));
+});

@@ -68,7 +68,9 @@ function listFiles(directory) {
 
 function checkRoot(root) {
   return listFiles(root)
-    .filter((name) => !ROOT_WHITELIST.has(name))
+    // .tsbuildinfo files are git-ignored build artifacts written by `npm run build`;
+    // the structure gate runs in parallel with that build, so they are allowed.
+    .filter((name) => !name.endsWith(".tsbuildinfo") && !ROOT_WHITELIST.has(name))
     .map((name) => `仓库根不允许文件：${name}（应放入 docs/ 或 examples/，或加入白名单）`);
 }
 
