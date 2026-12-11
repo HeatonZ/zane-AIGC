@@ -2,6 +2,8 @@
 
 个人使用的 AIGC 工作流工作台。当前内置漫剧制作和商品展示两个定制场景。
 
+完整文档索引见 [docs/README.md](docs/README.md)，文档归属与命名规则见 [AGENTS.md](AGENTS.md)。
+
 ## 开发环境
 
 需要 Node 24 或以上版本（运行存储使用原生 `node:sqlite`）。
