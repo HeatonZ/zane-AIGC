@@ -269,76 +269,47 @@ test("设计正文锁死图中文字，禁止生图模型自行补文案", () =>
   assert.doesNotMatch(prompt, /Keeps Brush Head Clean|Cute Seal Shape|Transparent Design/);
 });
 
-test("已发布 v4 正文的草稿会升级到 v5，250–450 上限被真正移除", () => {
-  // 线上当前草稿带的就是 v4 标记（v4 已发布并被执行），所以 v4→v5 是最关键的一条升级路径：
-  // 正文改了但标记没升，线上草稿会被静默跳过，修复永远到不了线上 —— v1→v2 踩过一次。
-  const v4PlanBody = `[Zane 电商设计]\n[Zane 电商设计 v4]\ndesign 写作格式（每个方案都遵守，按此顺序，总长 250–450 字）：\n- v4 旧正文`;
-  const workflow = commerceWorkflow(commercePlanPrompt + "\n\n" + COMMERCE_PLAN_NUMBERING + "\n\n" + v4PlanBody);
-  workflow.steps![1].promptTemplate = commercePromptStep + "\n\n" + COMMERCE_PROMPT_NUMBERING + "\n\n" + `[Zane 电商设计]\n[Zane 电商设计 v4]\n旧版转写正文`;
-  const { workflow: patched, changes } = applyCommercePackImageNumbering(workflow);
+const commerceUpgradeCases = {
+  v4: {
+    body: `[Zane 电商设计]\n[Zane 电商设计 v4]\ndesign 写作格式（每个方案都遵守，按此顺序，总长 250–450 字）：\n- v4 旧正文`,
+    checkWordLimit: true,
+  },
+  v3: {
+    body: `[Zane 电商设计]\n[Zane 电商设计 v3]\n本组必须是一套电商视觉稿，不是一组商品摄影：\n- v3 旧正文`,
+    checkWordLimit: false,
+  },
+  v2: {
+    body: `[Zane 电商设计]\n[Zane 电商设计 v2]\n本组必须是一套电商视觉稿，不是一组商品摄影：\n- v2 旧正文`,
+    checkWordLimit: false,
+  },
+} as const;
 
-  const plan = patched.steps!.find(step => step.id === "plan")!.promptTemplate!;
-  assert.ok(plan.includes(COMMERCE_DESIGN_REVISION), plan);
-  assert.doesNotMatch(plan, /v4 旧正文/);
-  assert.doesNotMatch(plan, /总长 250–450 字/, "v4 的字数上限必须被移除，而不是留在正文里");
-  assert.equal(plan.split(COMMERCE_DESIGN_MARKER).length - 1, 1, plan);
-  assert.equal(plan.split("[Zane 电商设计 v4]").length - 1, 0, plan);
-  assert.ok(changes.length > 0);
+for (const version of ["v4", "v3", "v2"] as const) {
+  test(`已发布 ${version} 正文的草稿会升级到当前版本`, () => {
+    // 线上草稿可能停在任意旧版本，正文改了但 revision 标记没升会被静默跳过，
+    // 修复永远到不了线上 —— v1→v2 踩过一次，所以每个旧版本都必须能跨版本升级。
+    const { body, checkWordLimit } = commerceUpgradeCases[version];
+    const workflow = commerceWorkflow(commercePlanPrompt + "\n\n" + COMMERCE_PLAN_NUMBERING + "\n\n" + body);
+    workflow.steps![1].promptTemplate = commercePromptStep + "\n\n" + COMMERCE_PROMPT_NUMBERING + "\n\n" + `[Zane 电商设计]\n[Zane 电商设计 ${version}]\n旧版转写正文`;
+    const { workflow: patched, changes } = applyCommercePackImageNumbering(workflow);
 
-  const promptStep = patched.steps!.find(step => step.id === "step_muz67l21_2")!.promptTemplate!;
-  assert.equal(promptStep.split(COMMERCE_DESIGN_MARKER).length - 1, 1, promptStep);
-  assert.equal(promptStep.split("[Zane 电商设计 v4]").length - 1, 0, promptStep);
-  assert.doesNotMatch(promptStep, /旧版转写正文/);
+    const plan = patched.steps!.find(step => step.id === "plan")!.promptTemplate!;
+    assert.ok(plan.includes(COMMERCE_DESIGN_REVISION), plan);
+    assert.doesNotMatch(plan, new RegExp(`${version} 旧正文`));
+    if (checkWordLimit) assert.doesNotMatch(plan, /总长 250–450 字/, "v4 的字数上限必须被移除，而不是留在正文里");
+    assert.equal(plan.split(COMMERCE_DESIGN_MARKER).length - 1, 1, plan);
+    assert.equal(plan.split(`[Zane 电商设计 ${version}]`).length - 1, 0, plan);
+    assert.ok(changes.length > 0);
 
-  const again = applyCommercePackImageNumbering(patched);
-  assert.deepEqual(again.changes, []);
-});
+    const promptStep = patched.steps!.find(step => step.id === "step_muz67l21_2")!.promptTemplate!;
+    assert.equal(promptStep.split(COMMERCE_DESIGN_MARKER).length - 1, 1, promptStep);
+    assert.equal(promptStep.split(`[Zane 电商设计 ${version}]`).length - 1, 0, promptStep);
+    assert.doesNotMatch(promptStep, /旧版转写正文/);
 
-test("已发布 v3 正文的草稿会升级到当前版本，不被上一版标记挡住", () => {
-  // 每改一次正文都必须同时升 revision 标记，否则线上已带上一版标记的草稿会被静默跳过。
-  const v3PlanBody = `[Zane 电商设计]\n[Zane 电商设计 v3]\n本组必须是一套电商视觉稿，不是一组商品摄影：\n- v3 旧正文`;
-  const workflow = commerceWorkflow(commercePlanPrompt + "\n\n" + COMMERCE_PLAN_NUMBERING + "\n\n" + v3PlanBody);
-  workflow.steps![1].promptTemplate = commercePromptStep + "\n\n" + COMMERCE_PROMPT_NUMBERING + "\n\n" + `[Zane 电商设计]\n[Zane 电商设计 v3]\n旧版转写正文`;
-  const { workflow: patched, changes } = applyCommercePackImageNumbering(workflow);
-
-  const plan = patched.steps!.find(step => step.id === "plan")!.promptTemplate!;
-  assert.ok(plan.includes(COMMERCE_DESIGN_REVISION), plan);
-  assert.doesNotMatch(plan, /v3 旧正文/);
-  assert.equal(plan.split(COMMERCE_DESIGN_MARKER).length - 1, 1, plan);
-  assert.equal(plan.split("[Zane 电商设计 v3]").length - 1, 0, plan);
-  assert.ok(changes.length > 0);
-
-  const promptStep = patched.steps!.find(step => step.id === "step_muz67l21_2")!.promptTemplate!;
-  assert.equal(promptStep.split(COMMERCE_DESIGN_MARKER).length - 1, 1, promptStep);
-  assert.equal(promptStep.split("[Zane 电商设计 v3]").length - 1, 0, promptStep);
-  assert.doesNotMatch(promptStep, /旧版转写正文/);
-
-  const again = applyCommercePackImageNumbering(patched);
-  assert.deepEqual(again.changes, []);
-});
-
-test("已发布 v2 正文的草稿同样能一路升到当前版本", () => {
-  // 线上历史草稿可能停在任意旧版本，都必须能跨版本升到当前正文，而不是只认上一版。
-  const v2PlanBody = `[Zane 电商设计]\n[Zane 电商设计 v2]\n本组必须是一套电商视觉稿，不是一组商品摄影：\n- v2 旧正文`;
-  const workflow = commerceWorkflow(commercePlanPrompt + "\n\n" + COMMERCE_PLAN_NUMBERING + "\n\n" + v2PlanBody);
-  workflow.steps![1].promptTemplate = commercePromptStep + "\n\n" + COMMERCE_PROMPT_NUMBERING + "\n\n" + `[Zane 电商设计]\n[Zane 电商设计 v2]\n旧版转写正文`;
-  const { workflow: patched, changes } = applyCommercePackImageNumbering(workflow);
-
-  const plan = patched.steps!.find(step => step.id === "plan")!.promptTemplate!;
-  assert.ok(plan.includes(COMMERCE_DESIGN_REVISION), plan);
-  assert.doesNotMatch(plan, /v2 旧正文/);
-  assert.equal(plan.split(COMMERCE_DESIGN_MARKER).length - 1, 1, plan);
-  assert.equal(plan.split("[Zane 电商设计 v2]").length - 1, 0, plan);
-  assert.ok(changes.length > 0);
-
-  const promptStep = patched.steps!.find(step => step.id === "step_muz67l21_2")!.promptTemplate!;
-  assert.equal(promptStep.split(COMMERCE_DESIGN_MARKER).length - 1, 1, promptStep);
-  assert.equal(promptStep.split("[Zane 电商设计 v2]").length - 1, 0, promptStep);
-  assert.doesNotMatch(promptStep, /旧版转写正文/);
-
-  const again = applyCommercePackImageNumbering(patched);
-  assert.deepEqual(again.changes, []);
-});
+    const again = applyCommercePackImageNumbering(patched);
+    assert.deepEqual(again.changes, []);
+  });
+}
 
 test("v1 正文的草稿会升级到 v2，不被家族标记挡住", () => {
   // 已发布的 v1 草稿同样含 COMMERCE_DESIGN_MARKER；若幂等判断只看家族标记，

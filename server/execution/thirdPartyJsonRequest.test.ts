@@ -119,16 +119,7 @@ test("第三方JSON请求：嵌入文本和原生JSON类型，拒绝缺失输入
   await assert.rejects(() => requester(context), { code: "INVALID_HTTP_REQUEST_INPUT" });
 });
 
-test("第三方JSON请求：响应大小、无效JSON、重定向和网络失败均不重试", async () => {
-  for (const [reply, code] of [
-    [{ status: 302, contentType: "text/plain", body: "redirect" }, "THIRD_PARTY_HTTP_ERROR"],
-    [{ status: 200, contentType: "application/problem+json; charset=utf-8", body: "broken" }, "INVALID_THIRD_PARTY_JSON"],
-    [{ status: 200, contentType: "text/plain", body: "x".repeat(4 * 1024 * 1024 + 1) }, "THIRD_PARTY_RESPONSE_TOO_LARGE"],
-  ] as const) {
-    const fake = transport(reply); const send = fake.send; let calls = 0;
-    fake.send = async request => { calls++; return send(request); };
-    await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext()), { code }); assert.equal(calls, 1);
-  }
+test("第三方JSON请求：网络失败默认不重试且传输错误脱敏", async () => {
   const fake = transport(jsonReply); let calls = 0;
   fake.send = async () => { calls++; throw new Error("transport error containing secret-for-test"); };
   await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext()), error => {
@@ -164,15 +155,6 @@ test("第三方JSON请求：超时上限为600秒，边界值逐一校验", () =
   for (const seconds of [1, 120, 600]) validateThirdPartyRequestStep(requestContext({ timeoutSeconds: seconds }).step);
   for (const seconds of [0, 601, 1200]) assert.throws(() => validateThirdPartyRequestStep(requestContext({ timeoutSeconds: seconds }).step), { code: "INVALID_HTTP_REQUEST_CONFIG" });
 });
-
-test("第三方JSON请求：超时覆盖尚未完成的DNS解析", async () => {
-  const fake = transport(jsonReply); fake.resolve = () => new Promise(() => {});
-  fake.send = async () => assert.fail("timed-out DNS must not send a request");
-  const keepAlive = setTimeout(() => {}, 2000);
-  try { await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext({ timeoutSeconds: 1 })), { code: "THIRD_PARTY_REQUEST_TIMEOUT" }); }
-  finally { clearTimeout(keepAlive); }
-});
-
 
 const noLookup = (() => {}) as unknown as NonNullable<Parameters<typeof thirdPartyRequestOptions>[3]>;
 
@@ -455,20 +437,26 @@ test("第三方JSON请求：524边缘超时按可重试处理并保留原始状�
   assert.match(warnings[0]!, /第1次请求失败：第三方接口返回HTTP 524/);
 });
 
-test("第三方JSON请求：确定性失败只发一次，即使配置了重试", async () => {
-  for (const [reply, code] of [
-    [{ status: 400, contentType: "application/json", body: '{"error":"bad request"}' }, "THIRD_PARTY_HTTP_ERROR"],
-    [{ status: 401, contentType: "application/json", body: '{"error":"unauthorized"}' }, "THIRD_PARTY_HTTP_ERROR"],
-    [{ status: 404, contentType: "application/json", body: '{"error":"missing"}' }, "THIRD_PARTY_HTTP_ERROR"],
-    [{ status: 422, contentType: "application/json", body: '{"error":"invalid"}' }, "THIRD_PARTY_HTTP_ERROR"],
-    [{ status: 200, contentType: "application/json", body: "broken" }, "INVALID_THIRD_PARTY_JSON"],
-    [{ status: 200, contentType: "text/plain", body: "x".repeat(4 * 1024 * 1024 + 1) }, "THIRD_PARTY_RESPONSE_TOO_LARGE"],
-  ] as const) {
-    const fake = transport(reply as { status: number; contentType: string; body: string }); let sends = 0; const send = fake.send;
+for (const [scenario, reply, code, config] of [
+  ["302重定向（默认不重试）", { status: 302, contentType: "text/plain", body: "redirect" }, "THIRD_PARTY_HTTP_ERROR", {}],
+  ["problem+json无效JSON（默认不重试）", { status: 200, contentType: "application/problem+json; charset=utf-8", body: "broken" }, "INVALID_THIRD_PARTY_JSON", {}],
+  ["超大响应（默认不重试）", { status: 200, contentType: "text/plain", body: "x".repeat(4 * 1024 * 1024 + 1) }, "THIRD_PARTY_RESPONSE_TOO_LARGE", {}],
+  ["HTTP 400（retries=3）", { status: 400, contentType: "application/json", body: '{"error":"bad request"}' }, "THIRD_PARTY_HTTP_ERROR", { retries: 3, retryDelaySeconds: 0 }],
+  ["HTTP 401（retries=3）", { status: 401, contentType: "application/json", body: '{"error":"unauthorized"}' }, "THIRD_PARTY_HTTP_ERROR", { retries: 3, retryDelaySeconds: 0 }],
+  ["HTTP 404（retries=3）", { status: 404, contentType: "application/json", body: '{"error":"missing"}' }, "THIRD_PARTY_HTTP_ERROR", { retries: 3, retryDelaySeconds: 0 }],
+  ["HTTP 422（retries=3）", { status: 422, contentType: "application/json", body: '{"error":"invalid"}' }, "THIRD_PARTY_HTTP_ERROR", { retries: 3, retryDelaySeconds: 0 }],
+  ["application/json无效JSON（retries=3）", { status: 200, contentType: "application/json", body: "broken" }, "INVALID_THIRD_PARTY_JSON", { retries: 3, retryDelaySeconds: 0 }],
+  ["超大响应（retries=3）", { status: 200, contentType: "text/plain", body: "x".repeat(4 * 1024 * 1024 + 1) }, "THIRD_PARTY_RESPONSE_TOO_LARGE", { retries: 3, retryDelaySeconds: 0 }],
+] as const) {
+  test(`第三方JSON请求：${scenario}确定性失败只发一次`, async () => {
+    const fake = transport(reply); let sends = 0; const send = fake.send;
     fake.send = async request => { sends += 1; return send(request); };
-    await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext({ retries: 3, retryDelaySeconds: 0 })), { code });
+    await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext(config)), { code });
     assert.equal(sends, 1, code);
-  }
+  });
+}
+
+test("第三方JSON请求：非公网DNS不发送请求，即使retries=3", async () => {
   const privateDns = transport(jsonReply); let sends = 0;
   privateDns.resolve = async () => [{ address: "10.0.0.5", family: 4 }];
   privateDns.send = async () => { sends += 1; throw new Error("non-public address must never be requested"); };
@@ -565,13 +553,15 @@ test("第三方JSON请求：重试等待期间取消不再发送后续请求", a
   assert.equal(sends, 1);
 });
 
-test("第三方JSON请求：请求超时按每次尝试计，重试用尽仍返回超时", async () => {
-  const fake = transport(jsonReply); fake.resolve = () => new Promise(() => {});
-  fake.send = async () => assert.fail("timed-out DNS must not send a request");
-  const keepAlive = setTimeout(() => {}, 5000);
-  try { await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext({ timeoutSeconds: 1, retries: 1, retryDelaySeconds: 0 })), { code: "THIRD_PARTY_REQUEST_TIMEOUT" }); }
-  finally { clearTimeout(keepAlive); }
-});
+for (const retries of [0, 1] as const) {
+  test(`第三方JSON请求：尚未完成的DNS解析每次尝试均超时，retries=${retries}用尽仍返回超时且不发送请求`, async () => {
+    const fake = transport(jsonReply); fake.resolve = () => new Promise(() => {});
+    fake.send = async () => assert.fail("timed-out DNS must not send a request");
+    const keepAlive = setTimeout(() => {}, retries === 0 ? 2000 : 5000);
+    try { await assert.rejects(() => createThirdPartyJsonRequester(fake)(requestContext({ timeoutSeconds: 1, retries, ...(retries === 1 ? { retryDelaySeconds: 0 } : {}) })), { code: "THIRD_PARTY_REQUEST_TIMEOUT" }); }
+    finally { clearTimeout(keepAlive); }
+  });
+}
 
 test("第三方重试退避：指数增长且不超过单次上限", () => {
   assert.equal(thirdPartyRetryDelayMs(1, 2000), 2000);
