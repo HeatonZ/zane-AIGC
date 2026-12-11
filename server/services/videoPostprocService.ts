@@ -87,9 +87,14 @@ export interface VideoPostprocServiceOptions {
 
 function withCommandOptions(input: RelayVsrUpscaleInput, tela: VideoPostprocServiceOptions["tela"], timeoutMs: number, signal?: AbortSignal): RelayVsrUpscaleInput {
   const options = tela?.commandOptions?.(input, timeoutMs, signal);
-  return options
-    ? { ...input, modelsPath: options.modelsPath, timeoutMs: Math.max(1, Math.min(options.timeoutMs, timeoutMs)), signal: options.signal ?? signal }
-    : input;
+  if (!options) return input;
+  const signals = [signal, options.signal].filter((item): item is AbortSignal => Boolean(item));
+  return {
+    ...input,
+    modelsPath: options.modelsPath,
+    timeoutMs: Math.max(1, Math.min(options.timeoutMs, timeoutMs)),
+    signal: signals.length ? AbortSignal.any(signals) : undefined,
+  };
 }
 
 type RelayVsrReadiness = VideoPostprocReadiness["relayVsr"];
@@ -126,7 +131,7 @@ async function firstExistingFile(paths: string[]) {
 }
 
 function versionSupported(output: string) {
-  const match = /(?:^|\s)(?:sfumato\s+)?tela[^\S\r\n]*v?(\d+)\.(\d+)\.(\d+)(?=$|[\s(])/i.exec(output);
+  const match = /(?:^|\s)(?:sfumato\s+)?tela(?=$|[\s(])[^\S\r\n]*v?(\d+)\.(\d+)\.(\d+)(?=$|[\s(+])/i.exec(output);
   if (!match) return false;
   const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
   for (let index = 0; index < parts.length; index++) {

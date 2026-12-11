@@ -207,33 +207,57 @@ test("version parser rejects prerelease and accepts newer Tela releases", async 
   h.setVersion("sfumato tela 0.5.19-rc.1 (abi v5)");
   const prerelease = await subject.check();
   assert.equal(prerelease.relayVsr.versionSupported, false, JSON.stringify(prerelease.checks));
+  h.setVersion("sfumato tela0.5.20 (abi v5)");
+  assert.equal((await subject.check()).relayVsr.versionSupported, false);
+  h.setVersion("sfumato tela 0.5.19+build.1 (abi v5)");
+  assert.equal((await subject.check()).relayVsr.versionSupported, true);
   h.setVersion("sfumato tela 0.5.20 (abi v5)");
   assert.equal((await subject.check()).relayVsr.versionSupported, true);
 });
 
-test("commandOptions bridge bounds timeout and preserves workflow cancellation signal", async (t) => {
+test("commandOptions bridge preserves both workflow and bridge cancellation signals", async (t) => {
   const h = await setup(t);
-  const controller = new AbortController();
-  const context = { ...h.context, signal: controller.signal } as StepExecutionContext;
   const calls: Array<{ timeoutMs: number; signal?: AbortSignal }> = [];
   const subject = service(h, {
     tela: {
       read: () => h.telaService.read(),
       command: h.telaService.command,
-      commandOptions(_input, timeoutMs) {
-        calls.push({ timeoutMs, signal: _input.signal });
-        return { modelsPath: h.files.telaModelsPath, timeoutMs: timeoutMs + 1 };
+      commandOptions(input, timeoutMs) {
+        calls.push({ timeoutMs, signal: input.signal });
+        return { modelsPath: h.files.telaModelsPath, timeoutMs: timeoutMs + 1, signal: bridgeController.signal };
       },
     },
   });
   enable(subject, h);
+  const bridgeController = new AbortController();
+  const workflowController = new AbortController();
+  const context = { ...h.context, signal: workflowController.signal } as StepExecutionContext;
   await subject.execute(context, h.plan, h.source);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.timeoutMs, 60_000);
-  assert.equal(calls[0]?.signal, controller.signal);
+  assert.equal(calls[0]?.signal, workflowController.signal);
   assert.equal(h.upscaleCalls[0]?.timeoutMs, 60_000);
-  assert.equal(h.upscaleCalls[0]?.signal, controller.signal);
   assert.equal(h.upscaleCalls[0]?.modelsPath, h.files.telaModelsPath);
+  assert.notEqual(h.upscaleCalls[0]?.signal, workflowController.signal);
+  assert.notEqual(h.upscaleCalls[0]?.signal, bridgeController.signal);
+  assert.equal(h.upscaleCalls[0]?.signal?.aborted, false);
+
+  const workflowOnly = await setup(t);
+  const workflowSubject = service(workflowOnly, {
+    tela: {
+      read: () => workflowOnly.telaService.read(),
+      command: workflowOnly.telaService.command,
+    },
+  });
+  enable(workflowSubject, workflowOnly);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await assert.rejects(
+    workflowSubject.execute({ ...workflowOnly.context, signal: cancelled.signal } as StepExecutionContext, workflowOnly.plan, workflowOnly.source),
+    (error) => (error as Error).name === "AbortError",
+  );
+  bridgeController.abort();
+  assert.equal(h.upscaleCalls[0]?.signal?.aborted, true);
 });
 
 test("legacy saved postproc settings are read with removed SeedVR2 fields omitted", async (t) => {
