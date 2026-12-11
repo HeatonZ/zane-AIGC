@@ -57,9 +57,7 @@ async def _cancel_request(task: asyncio.Task[Any]) -> None:
 
 class GenerationRouterTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory(
-            prefix="hotupdate-router-", dir=Path(__file__).resolve().parent,
-        )
+        temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.host = RuntimeHost(
