@@ -768,6 +768,139 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
             )
             self.assertEqual(missing.returncode, 1)
 
+    def test_legacy_asset_blob_fallback_config_watchdog_and_external_roots(self) -> None:
+        from backend.domains.assets.repo import MemoryAssetRepo
+        from backend.domains.assets.service import AssetService
+
+        with tempfile.TemporaryDirectory(prefix="zane-m6c-roots-") as tmp:
+            root = Path(tmp)
+            assets_root = root / "ext-assets"
+            blobs_dir = assets_root / "blobs"
+            blobs_dir.mkdir(parents=True)
+            img_bytes = b"\x89PNG\r\n\x1a\nm6c-legacy-blob"
+            (blobs_dir / "legacy1.png").write_bytes(img_bytes)
+
+            settings = BackendSettings(data_dir=root / "data", source_root=HERE, release_id="test-m6c")
+            auth_repo = MemoryAuthRepo()
+            auth_svc = AuthService(auth_repo)
+            asset_repo = MemoryAssetRepo()
+            asset_svc = AssetService(asset_repo, blob_root=assets_root)
+            _run_async(
+                asset_repo.upsert_uploaded_asset(
+                    asset_id="asset-leg-1",
+                    project="demo",
+                    owner_user_id=None,
+                    kind="image",
+                    blob_relpath="",
+                    version_record={"relpath": "", "filename": "legacy1.png", "mimeType": "image/png"},
+                    name="Legacy 1",
+                    expected_revision=None,
+                )
+            )
+            _run_async(
+                asset_repo.upsert_uploaded_asset(
+                    asset_id="asset-leg-bad",
+                    project="demo",
+                    owner_user_id=None,
+                    kind="image",
+                    blob_relpath="",
+                    version_record={"relpath": "", "filename": "../secret.png", "mimeType": "image/png"},
+                    name="Bad Traversal",
+                    expected_revision=None,
+                )
+            )
+
+            app = create_app(settings, auth_service=auth_svc, asset_service=asset_svc)
+            with TestClient(app) as client:
+                client.post(
+                    "/api/auth/setup",
+                    json={"username": "admin1", "displayName": "Admin", "password": "Password123!"},
+                )
+                ok_media = client.get("/api/v1/assets/asset-leg-1/versions/1/media")
+                self.assertEqual(ok_media.status_code, 200)
+                self.assertEqual(ok_media.content, img_bytes)
+                bad_media = client.get("/api/v1/assets/asset-leg-bad/versions/1/media")
+                self.assertEqual(bad_media.status_code, 404)
+
+            # watch_production_v2 rejects --config-file inside repo and honors external config
+            inside_cfg = HERE / "tmp-bad-watchdog-cfg.json"
+            inside_cfg.write_text("{}", encoding="utf-8")
+            try:
+                bad_cfg = subprocess.run(
+                    [sys.executable, "-B", str(HERE / "scripts" / "watch_production_v2.py"), "--config-file", str(inside_cfg), "--check-only"],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(bad_cfg.returncode, 2)
+            finally:
+                inside_cfg.unlink(missing_ok=True)
+
+            dead_port = _free_port()
+            ext_cfg = root / "watchdog-v2.json"
+            ext_cfg.write_text(json.dumps({"adminPort": dead_port, "publicPort": 0, "timeout": 0.5}), encoding="utf-8")
+            chk_ext = subprocess.run(
+                [sys.executable, "-B", str(HERE / "scripts" / "watch_production_v2.py"), "--config-file", str(ext_cfg), "--check-only"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(chk_ext.returncode, 1)
+            self.assertFalse(json.loads(chk_ext.stdout)["healthy"])
+
+            # start.py & watch_production_v2 reject --assets-root inside source root
+            bad_start = subprocess.run(
+                [sys.executable, "-B", str(HERE / "scripts" / "start.py"), "--backend-v2-preview", "--assets-root", str(HERE / "bad-assets")],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(bad_start.returncode, 2)
+            bad_watch = subprocess.run(
+                [
+                    sys.executable, "-B", str(HERE / "scripts" / "watch_production_v2.py"),
+                    "--admin-port", str(dead_port), "--public-port", "0",
+                    "--data-dir", str(root / "w-data"),
+                    "--assets-root", str(HERE / "bad-assets"),
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(bad_watch.returncode, 2)
+
+            # start.py honors --packages-root & --assets-root
+            ext_pkgs = root / "ext-packages"
+            pdir = ext_pkgs / "ext-pack-1"
+            pdir.mkdir(parents=True)
+            (pdir / "index.mjs").write_text("export default {};\n", encoding="utf-8")
+            (pdir / "package.json").write_text(
+                json.dumps({"name": "ext-pack-1", "zaneScenePackage": {"title": "External Pack", "version": "1.0.0", "entry": "index.mjs"}}),
+                encoding="utf-8",
+            )
+            data_dir = root / "srv-data"
+            data_dir.mkdir(parents=True)
+            proc = subprocess.Popen(
+                [
+                    sys.executable, "-B", str(HERE / "scripts" / "start.py"),
+                    "--backend-v2-preview", "--port", "0",
+                    "--data-dir", str(data_dir),
+                    "--packages-root", str(ext_pkgs),
+                    "--assets-root", str(assets_root),
+                    "--control-stdin",
+                ],
+                cwd=str(HERE),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                hello = _read_json_line(proc)
+                admin_port = int(hello["port"])  # type: ignore[arg-type]
+                st_s, hdrs, _ = _http_json(
+                    admin_port, "POST", "/api/auth/setup",
+                    body={"username": "admin_m6c", "displayName": "Admin", "password": "Password123!"},
+                    origin=f"http://127.0.0.1:{admin_port}",
+                )
+                self.assertEqual(st_s, 200)
+                cookie = hdrs["set-cookie"].split(";", 1)[0]
+                st_p, _, pkgs = _http_json(admin_port, "GET", "/api/v1/code-packages", cookie=cookie)
+                self.assertEqual(st_p, 200)
+                self.assertEqual([p["packageId"] for p in pkgs["packages"]], ["ext-pack-1"])  # type: ignore[index]
+            finally:
+                rc = _stop_launcher(proc)
+            self.assertEqual(rc, 0)
+
 
 @unittest.skipUnless(HAS_PSYCOPG and INITDB and PG_CTL, "requires psycopg, psycopg_pool, and local PostgreSQL 19 binaries")
 class LivePostgres19M6bCutoverTests(unittest.TestCase):
