@@ -71,13 +71,18 @@ class TestBackendHotupdatePolicy(_SnapshotFixture):
         with self.assertRaises(HotUpdateError) as ctx:
             validate_protected_files(self.current, self.candidate)
         self.assertEqual(ctx.exception.code, "HOT_UPDATE_PROTECTED_FILE_CHANGED")
+        self.assertEqual(ctx.exception.stage, "policy")
 
     def test_dependency_lock_change_is_rejected(self) -> None:
         validate_dependency_locks(self.current, self.candidate)
-        _write(self.candidate / "backend/requirements.txt", "new-dependency==1.0\n")
-        with self.assertRaises(HotUpdateError) as ctx:
-            validate_dependency_locks(self.current, self.candidate)
-        self.assertEqual(ctx.exception.code, "HOT_UPDATE_DEPENDENCY_CHANGED")
+        for relative in _DEPENDENCY_LOCKS:
+            with self.subTest(relative=relative):
+                _write(self.candidate / relative, "new-dependency==1.0\n")
+                with self.assertRaises(HotUpdateError) as ctx:
+                    validate_dependency_locks(self.current, self.candidate)
+                self.assertEqual(ctx.exception.code, "HOT_UPDATE_DEPENDENCY_CHANGED")
+                self.assertEqual(ctx.exception.stage, "policy")
+                _write(self.candidate / relative, f"original {relative}\n")
 
     def test_migration_change_is_rejected(self) -> None:
         validate_migrations(self.current, self.candidate, db_schema_version=1)
@@ -85,12 +90,21 @@ class TestBackendHotupdatePolicy(_SnapshotFixture):
         with self.assertRaises(HotUpdateError) as ctx:
             validate_migrations(self.current, self.candidate)
         self.assertEqual(ctx.exception.code, "HOT_UPDATE_MIGRATION_REQUIRED")
+        self.assertEqual(ctx.exception.stage, "policy")
 
         # A database behind an unchanged candidate migration head requires a restart.
         _write(self.current / _MIGRATIONS_DIR / "0002_new.sql", "SELECT 2;\n")
         with self.assertRaises(HotUpdateError) as ctx:
             validate_migrations(self.current, self.candidate, db_schema_version=1)
         self.assertEqual(ctx.exception.code, "HOT_UPDATE_MIGRATION_REQUIRED")
+        self.assertEqual(ctx.exception.stage, "policy")
+
+        # Editing an existing migration without changing its filename must fail.
+        _write(self.candidate / _MIGRATIONS_DIR / "0001_foundation.sql", "SELECT changed;\n")
+        with self.assertRaises(HotUpdateError) as ctx:
+            validate_migrations(self.current, self.candidate)
+        self.assertEqual(ctx.exception.code, "HOT_UPDATE_MIGRATION_REQUIRED")
+        self.assertEqual(ctx.exception.stage, "policy")
 
 
 if __name__ == "__main__":

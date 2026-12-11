@@ -97,7 +97,7 @@ def validate_dependency_locks(current_snapshot: Path, candidate_snapshot: Path) 
     )
 
 
-def _migration_versions(root: Path, code: str) -> tuple[str, ...]:
+def _migration_files(root: Path, code: str) -> dict[str, str]:
     directory = root / _MIGRATIONS_DIR
     if directory.is_symlink() or not directory.is_dir():
         raise HotUpdateError(
@@ -111,7 +111,12 @@ def _migration_versions(root: Path, code: str) -> tuple[str, ...]:
             message=f"snapshot migrations directory escapes root: {_MIGRATIONS_DIR}",
             stage="policy",
         )
-    return tuple(sorted(entry.name for entry in directory.glob("*.sql") if entry.is_file()))
+    migrations: dict[str, str] = {}
+    for entry in directory.iterdir():
+        if entry.name.endswith(".sql") and entry.is_file() and not entry.is_symlink():
+            relative = f"{_MIGRATIONS_DIR}/{entry.name}"
+            migrations[entry.name] = _file_hash(root, relative, code)
+    return migrations
 
 
 def validate_migrations(
@@ -122,8 +127,8 @@ def validate_migrations(
 ) -> None:
     """Reject changed migrations or a candidate ahead of the applied DB schema."""
     code = "HOT_UPDATE_MIGRATION_REQUIRED"
-    current = _migration_versions(current_snapshot, code)
-    candidate = _migration_versions(candidate_snapshot, code)
+    current = _migration_files(current_snapshot, code)
+    candidate = _migration_files(candidate_snapshot, code)
     if current != candidate:
         raise HotUpdateError(
             code=code,
@@ -131,7 +136,7 @@ def validate_migrations(
             stage="policy",
         )
     if db_schema_version is not None:
-        newest = candidate[-1] if candidate else ""
+        newest = max(candidate, default="")
         prefix = newest.split("_", 1)[0]
         if newest and (not prefix.isdigit() or int(prefix) > db_schema_version):
             raise HotUpdateError(
