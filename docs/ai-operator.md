@@ -2,7 +2,7 @@
 
 契约版本：1.7.31。面向使用工作台的 AI，不是让 AI 直接改数据库或代替人点击网页。
 本手册是伞式目录：会话级只下发本目录，正文按节读取。MCP 用 zane://guide/<节号>（如 zane://guide/9），HTTP 用 /api/v1/ai/guide?detail=<节号>；detail=full 一次返回目录、全部正文与历史变更记录，detail=changelog（MCP zane://guide/changelog）是历史版本小节，只在核对旧版本行为时读取。
-正文共 96249 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
+正文共 95264 字节、30 个节号（↳ 是父节的细分，父节正文已完整包含子节）；只读当前任务需要的那几节，不要把整本手册当成每次会话的入场券。
 
 ## 最小铁律（摘要，细节见对应节）
 
@@ -15,9 +15,9 @@
 
 | 节号 | 标题 | 字节 | 读取入口 |
 | --- | --- | --- | --- |
-| 1 | 接管前先检查（整节，含下列子节） | 24801 | zane://guide/1 |
-| 1.1 | ↳ 基础优先，不按场景造步骤 | 2933 | zane://guide/1.1 |
-| 1.2 | ↳ 视频补帧与超分（core.code，RIFE + Tela RelayVSR） | 3366 | zane://guide/1.2 |
+| 1 | 接管前先检查（整节，含下列子节） | 23816 | zane://guide/1 |
+| 1.1 | ↳ 基础优先，不按场景造步骤 | 2473 | zane://guide/1.1 |
+| 1.2 | ↳ 视频补帧与超分（core.code，RIFE + Tela RelayVSR） | 2841 | zane://guide/1.2 |
 | 1.3 | ↳ 大模型调用步骤 core.llm | 1993 | zane://guide/1.3 |
 | 1.4 | ↳ 直连模型提供商（core.llm，1.5.40；x-direct-llm v3） | 4414 | zane://guide/1.4 |
 | 1.5 | ↳ MCP 服务与 core.mcp_tool（1.7.17） | 4290 | zane://guide/1.5 |
@@ -61,13 +61,13 @@
 ### 基础优先，不按场景造步骤
 
 场景差异优先配置 Profile、提示词、输入输出、ComfyUI 工作流/节点绑定；遍历、条件执行、审核和恢复复用通用流程机制。普通文生图/商品图/分镜视频不要仅因场景名称新增专用执行器。
-新步骤可选能力包含大模型调用core.llm、ComfyUI、core.code自定义代码、core.qwen_tts本机 Qwen3-TTS、for_each通用逐项、通用开始条件startCondition、第三方接口请求core.http_request、MCP工具core.mcp_tool与Tela core.tela等。core.qwen_tts 通过管理员配置的独立 Python runner 执行，不依赖 ComfyUI；输入 text，可声明 mode、预设 voice、voice_description 与当前运行已归档的 reference_audio。mode=auto 时优先级为参考音频→voice_clone，声音描述→voice_design，否则 custom_voice 使用预设声线；显式模式覆盖自动选择。voice_clone 的 reference_audio 最多一项且必须来自当前运行归档，reference_text 可选。输出一个当前运行 audio_list。配置与检查不调用模型，只有提交运行时才启动 runner。以下能力标记compatibilityOnly:true，仍注册可执行（已发布快照与历史运行继续正常工作），但不再向新步骤提供、也不作为AI推荐：数据传递core.manual、条件判断core.condition、条件选择data.select、文本模板text.template、媒体选择与合并media.select_references、图片画布与排版media.image_layout、本地视频拼接media.video_concat、列表对齐data.zip，以及comfyui.h3_long_video、comfyui.long_text_video、comfyui.commerce_pack。替代方式：数据传递/条件控制/媒体选择合并/列表对齐用core.code（在隔离沙箱内表达场景特有编排），已授权媒体直接绑定到模型或ComfyUI步骤，图中文字/图形/版式由图像模型直接生成。需要独立 system 指令或纯文本输出的模型调用用 core.llm。
+新步骤：core.llm、ComfyUI、core.code 自定义代码、core.qwen_tts 本机 Qwen3-TTS、for_each 通用逐项、startCondition 通用开始条件、core.http_request、core.mcp_tool 与 Tela core.tela 等。core.qwen_tts 经独立 Python runner（不依赖 ComfyUI）：输入 text，可声明 mode、voice、voice_description、当前运行已归档的 reference_audio；mode=auto 优先参考音频→voice_clone，声音描述→voice_design，否则 custom_voice 预设声线，显式模式覆盖。voice_clone 的 reference_audio 最多一项且必须来自当前运行归档，reference_text 可选；输出当前运行 audio_list。配置与检查不调用模型。以下 compatibilityOnly:true 仍可执行（旧快照与历史运行正常），但不向新步骤提供或推荐：core.manual、core.condition、data.select、text.template、media.select_references、media.image_layout、media.video_concat、data.zip、comfyui.h3_long_video、comfyui.long_text_video、comfyui.commerce_pack；替代为 core.code 表达编排/传递/条件/列表对齐，已授权媒体直接绑定模型或 ComfyUI，图中文字/版式由图像模型生成，独立 system 或纯文本输出用 core.llm。
 旧版兼容的重申（只对已有快照生效，不迁移、不自动替换）：media.select_references仍按selection/groups解析素材并保留selected、bundle、prompt与reference_map契约；media.image_layout仍支持一张image与layout输入、输出images与layout_manifest；media.video_concat仍按本机FFmpeg顺序拼接并保留原生声音，输出video/download/manifest（新场景的成片顺序用core.code整理，整片由ComfyUI工作流或导演台直接输出）；comfyui.commerce_pack保留旧图包下载协议（迁移必须显式核对清单与Amazon白底/无字等政策）。长文H3把已选人物→场景→道具合并为iteration.item.references.images、音色合并为iteration.item.references.audios，仅两条媒体列表分别绑定192.ref_images/ref_audios，不向节点发送四个业务分类；旧分类绑定仍兼容、不自动迁移，视频节点只接收单项时须显式选择/逐项，不能静默取第一项。
 ### 视频补帧与超分（core.code，RIFE + Tela RelayVSR）
-在 core.code 的 capabilityConfig.videoPostprocess 声明 {type:"video_postprocess",version:2}。步骤声明 video 输入（referenceType 为 video_list，仅接收一项当前运行或授权来源运行的归档视频），以及 plan（json）、interpolated（video_list）与 upscaled（video_list）输出。代码返回 {plan:{schemaVersion:2,operation:"video_postprocess",source:"video",trimStartFrames,targetFps,output?}}。两个视频端口由宿主填写。保留原声是默认行为。
-视频后处理使用现有 GPU 独占队列、RIFE 与 Tela 0.5.19 原生 RelayVSR x2。默认输出短边 1080p（竖屏为 1080×1920，横屏为 1920×1080），显式 output 宽高必须保持源视频宽高比且短边不小于源视频。后处理设置通过 get_video_postproc_settings 读取 revision，使用 update_video_postproc_settings 保存启用开关、Python、RIFE runner、RIFE 根目录与权重、ffprobe 和超时；Tela 可执行文件、模型根目录、设备与 serve 开关来自 get_tela_settings/update_tela_settings，不复制到后处理设置。409 或回执丢失后，重新读取同一设置对账。check_video_postproc_readiness 只读检查 Python、runner、RIFE、ffprobe、Tela 可执行文件与 >=0.5.19 版本，以及 RelayVSR DiT/Flash VAE 权重，返回 relayVsr.ditFound/vaeFound/executableExists/versionSupported；不启动推理。DiT 权重位于模型根目录的 diffusion_models/ 或 upscale_models/，Flash VAE 位于 vae/ 或模型根目录。
-RIFE 由固定 Python runner 只产出 interpolated.mp4，超分由 TypeScript 宿主调用 Tela。serveEnabled 开启时优先使用常驻 Tela serve 的独立视频超分接口：refs 只带一个输入绝对路径，不带 prompt 或 model，options 固定为 upscaler=relayvsr:x2；仅当 serve 明确返回能力级不支持（TELA_SERVE_UNSUPPORTED）时才回退固定 CLI，其他启动、超时、状态或进程错误不降级。serveEnabled 关闭时直接使用固定 CLI。RelayVSR 原始输出是 RIFE 输入的 2 倍尺寸；与计划目标不同时用 ffprobe 同目录的 ffmpeg 确定性缩放到目标宽高（libx264 CRF 14 / slow），再从原始输出复制音轨回封装。宿主随后校验宽高、帧率、帧数、时长与音轨；RelayVSR 原始输出与宿主后处理单文件上限均为 8 GiB。
-旧 version:1 RelayVSR 计划因本机两次蓝屏事件保持停用，执行返回 VIDEO_POSTPROC_VALIDATION_BLOCKED；Tela 新的 C++/CUDA RelayVSR 路径与该 v1 路径不同，但不解除阻断。新场景必须显式声明 version:2。本次迁移未在真实 GPU 上运行 RelayVSR 推理，也未部署生产或迁移已发布场景。机器契约见 x-video-postprocess v2。
+在 core.code 的 capabilityConfig.videoPostprocess 声明 {type:"video_postprocess",version:2}。步骤声明 video 输入（referenceType 为 video_list，仅一项当前运行或授权来源运行的归档视频）、plan（json）、interpolated（video_list）与 upscaled（video_list）输出，返回 {plan:{schemaVersion:2,operation:"video_postprocess",source:"video",trimStartFrames,targetFps,output?}}；两个视频端口由宿主填写，默认保留原声。
+沿用 GPU 独占队列跑 RIFE 与 Tela 0.5.19 原生 RelayVSR x2，默认短边 1080p（竖屏 1080×1920、横屏 1920×1080）；显式 output 保持源宽高比且短边不小于源视频。get/update_video_postproc_settings 管启用开关、Python、RIFE runner/根目录/权重、ffprobe、超时；Tela 可执行、模型根目录、设备与 serve 开关在 get/update_tela_settings，不重复保存。409 或回执丢失后重读同一设置对账。check_video_postproc_readiness 只读检查依赖、Tela >=0.5.19 与 DiT/Flash VAE 权重，返回 relayVsr.ditFound/vaeFound/executableExists/versionSupported，不启动推理；DiT 在模型根目录 diffusion_models/ 或 upscale_models/，Flash VAE 在 vae/ 或模型根目录。
+RIFE 固定 runner 只产出 interpolated.mp4，宿主调 Tela 超分。serveEnabled 开启时优先 serve 的独立超分接口（refs 仅一个输入绝对路径，无 prompt/model，options 固定 upscaler=relayvsr:x2）；仅 serve 明确返回 TELA_SERVE_UNSUPPORTED（能力级不支持）才回退固定 CLI，其他启动、超时、状态或进程错误都不降级；关闭时直接 CLI。原始输出为 RIFE 输入的 2 倍；与目标不同时用 ffprobe 同目录 ffmpeg 缩放到目标宽高（libx264 CRF 14 / slow），从原始输出复制音轨回封装，宿主校验宽高、帧率、帧数、时长与音轨；原始输出与后处理单文件上限均 8 GiB。
+旧 version:1 RelayVSR 因本机两次蓝屏停用（VIDEO_POSTPROC_VALIDATION_BLOCKED）；Tela 新 C++/CUDA 路径不同但不解除阻断，新场景必须 version:2。本次未在真实 GPU 验证推理，也未部署生产或迁移已发布场景；机器契约见 x-video-postprocess v2。
 list_capabilities 默认 limit:50（最大100），目录按安装注册顺序返回，不再分基础/专用等级；hasMore 时用同一目录的 nextCursor 继续读取，单能力声明不截断。目录 revision 变化返回 409 CAPABILITY_PAGE_CHANGED，重新读取第一页；无效参数或失效游标返回400。
 只读目录/筛选不修改任何草稿、已发布快照或历史运行。已标记 compatibilityOnly 的旧步骤仍可出现在已有草稿里并继续执行，只有核对语义后才用当前 revision 显式编辑草稿，校验并重新发布。
 
