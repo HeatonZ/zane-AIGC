@@ -86,6 +86,44 @@ class TestBackendHotupdateLoader(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(rewrite_backend_imports(source, "_zane_gen_test"), source)
 
+    def test_rejects_class_body_dynamic_import_before_shadowing(self) -> None:
+        for source in (
+            'from importlib import import_module as load\n'
+            'class Example:\n    value = load("backend.app")\n    load = str\n',
+            'import importlib as il\n'
+            'class Example:\n    value = il.import_module(f"backend.app")\n    il = object()\n',
+            'class Example:\n    name = "backend.app"\n'
+            '    value = __import__(name)\n    __import__ = str\n',
+            'from importlib import import_module as load\n'
+            'class Example:\n    load = load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'class Example:\n    if flag:\n        load = str\n    value = load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'class Example:\n    load: object\n    value = load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'class Example:\n    load = str\n    del load\n    value = load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'def outer(load):\n    class Example:\n'
+            '        value = load("backend.app")\n        load = str\n',
+        ):
+            with self.subTest(source=source):
+                with self.assertRaises(HotUpdateError) as ctx:
+                    rewrite_backend_imports(source, "_zane_gen_test")
+                self.assertEqual(ctx.exception.code, "HOT_UPDATE_DYNAMIC_IMPORT")
+                self.assertEqual(ctx.exception.stage, "load")
+
+    def test_allows_unrelated_class_body_calls_after_shadowing(self) -> None:
+        for source in (
+            'from importlib import import_module as load\n'
+            'class Example:\n    load = str\n    value = load("backend.app")\n',
+            'class Example:\n    from importlib import import_module as load\n'
+            '    load = str\n    value = load("backend.app")\n',
+            'class Example:\n    load = str\n    value = load("backend.app")\n'
+            '    from importlib import import_module as load\n',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(rewrite_backend_imports(source, "_zane_gen_test"), source)
+
     def test_rejects_dynamic_import_aliases_from_enclosing_scope(self) -> None:
         for source in (
             'def outer():\n    import importlib as il\n'

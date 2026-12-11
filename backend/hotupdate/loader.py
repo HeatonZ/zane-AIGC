@@ -7,6 +7,7 @@ import re
 import sys
 import tokenize
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from importlib.abc import Loader, MetaPathFinder
 from importlib.machinery import ModuleSpec
 from keyword import iskeyword
@@ -25,6 +26,15 @@ def _is_backend(name: str) -> bool:
     return name == "backend" or name.startswith("backend.")
 
 
+@dataclass(frozen=True)
+class _ClassBinding:
+    import_members: frozenset[str | None] = frozenset()
+    may_be_unbound: bool = True
+
+
+_UNBOUND_CLASS_NAME = _ClassBinding()
+
+
 class _ImportScope:
     def __init__(self, kind: str, parent: _ImportScope | None = None) -> None:
         self.kind = kind
@@ -35,6 +45,8 @@ class _ImportScope:
         self.globals: set[str] = set()
         self.nonlocals: set[str] = set()
         self.imports: set[tuple[str, str | None]] = set()
+        self.class_bindings: dict[str, _ClassBinding] = {}
+        self.optional_depth = 0
 
     def binding_for(self, name: str) -> _ImportScope:
         scope = self
@@ -52,8 +64,39 @@ class _DynamicImportCheck(ast.NodeVisitor):
 
     def __init__(self) -> None:
         self._scope = _ImportScope("module")
-        self._calls: list[tuple[_ImportScope, ast.Call, str, str | None]] = []
+        self._calls: list[tuple[_ImportScope, ast.Call, str, str | None, _ClassBinding]] = []
         self._imports: list[tuple[_ImportScope, str, str | None]] = []
+
+    def _bind(self, name: str, import_members: tuple[str | None, ...] = (), *, delete: bool = False) -> None:
+        scope = self._scope
+        scope.bound.add(name)
+        self._imports.extend((scope, name, member) for member in import_members)
+        if scope.kind == "class":
+            # Live bindings are separate from the set of names assigned anywhere
+            # in the class, which affects the fallback lookup but not its timing.
+            current = _ClassBinding(frozenset(import_members), delete)
+            if scope.optional_depth:
+                previous = scope.class_bindings.get(name, _UNBOUND_CLASS_NAME)
+                current = _ClassBinding(
+                    current.import_members | previous.import_members,
+                    current.may_be_unbound or previous.may_be_unbound,
+                )
+            scope.class_bindings[name] = current
+
+    def generic_visit(self, node: ast.AST) -> None:
+        scope = self._scope
+        optional = scope.kind == "class" and isinstance(node, (
+            ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match,
+            ast.With, ast.AsyncWith, ast.BoolOp, ast.IfExp,
+        ))
+        # A conditional write must not mask an import on paths that skip it.
+        if optional:
+            scope.optional_depth += 1
+        try:
+            super().generic_visit(node)
+        finally:
+            if optional:
+                scope.optional_depth -= 1
 
     def _visit_body(self, kind: str, body: Sequence[ast.AST], bound: Sequence[str] = ()) -> None:
         enclosing = self._scope
@@ -69,13 +112,13 @@ class _DynamicImportCheck(ast.NodeVisitor):
                 if arg is not None]
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope.bound.add(node.name)
         # Decorators, defaults and annotations are not evaluated in the body scope.
         for child in (*node.decorator_list, node.args, *node.type_params):
             self.visit(child)
         if node.returns is not None:
             self.visit(node.returns)
         self._visit_body("function", node.body, self._parameters(node.args))
+        self._bind(node.name)
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -84,10 +127,10 @@ class _DynamicImportCheck(ast.NodeVisitor):
         self._visit_body("function", [node.body], self._parameters(node.args))
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scope.bound.add(node.name)
         for child in (*node.decorator_list, *node.type_params, *node.bases, *node.keywords):
             self.visit(child)
         self._visit_body("class", node.body)
+        self._bind(node.name)
 
     def _visit_comprehension(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> None:
         first, *rest = node.generators
@@ -97,16 +140,42 @@ class _DynamicImportCheck(ast.NodeVisitor):
 
     visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _visit_comprehension
 
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value is not None:
+            self.visit(node.value)
+            self.visit(node.target)
+        elif isinstance(node.target, ast.Name):
+            # An annotation without a value declares the name without binding it.
+            self._scope.bound.add(node.target.id)
+        else:
+            self.visit(node.target)
+        self.visit(node.annotation)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if isinstance(node.target, ast.Name):
+            self.visit(node.value)
+            self.visit(node.target)
+        else:
+            self.generic_visit(node)
+
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        if self._scope.kind == "class":
+            self._bind(node.target.id)
+            return
         scope = self._scope
         while scope.kind == "comprehension" and scope.parent is not None:
             scope = scope.parent
         scope.bound.add(node.target.id)
-        self.visit(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, (ast.Store, ast.Del)):
-            self._scope.bound.add(node.id)
+            self._bind(node.id, delete=isinstance(node.ctx, ast.Del))
 
     def visit_Global(self, node: ast.Global) -> None:
         self._scope.globals.update(node.names)
@@ -115,55 +184,73 @@ class _DynamicImportCheck(ast.NodeVisitor):
         self._scope.nonlocals.update(node.names)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
         if node.name is not None:
-            self._scope.bound.add(node.name)
-        self.generic_visit(node)
+            self._bind(node.name)
+        for child in node.body:
+            self.visit(child)
+        if node.name is not None:
+            self._bind(node.name, delete=True)
 
     def visit_MatchAs(self, node: ast.MatchAs | ast.MatchStar) -> None:
-        if node.name is not None:
-            self._scope.bound.add(node.name)
         self.generic_visit(node)
+        if node.name is not None:
+            self._bind(node.name)
 
     visit_MatchStar = visit_MatchAs
 
     def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        if node.rest is not None:
-            self._scope.bound.add(node.rest)
         self.generic_visit(node)
+        if node.rest is not None:
+            self._bind(node.rest)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             module = alias.name if alias.asname else alias.name.split(".", 1)[0]
-            name = alias.asname or module
-            self._scope.bound.add(name)
-            if module in _DYNAMIC_IMPORTS:
-                self._imports.append((self._scope, name, _DYNAMIC_IMPORTS[module]))
+            members = (_DYNAMIC_IMPORTS[module],) if module in _DYNAMIC_IMPORTS else ()
+            self._bind(alias.asname or module, members)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
-            name = alias.asname or alias.name
-            self._scope.bound.add(name)
-            if node.level == 0 and alias.name == _DYNAMIC_IMPORTS.get(node.module):
-                self._imports.append((self._scope, name, None))
+            dynamic = node.level == 0 and alias.name == _DYNAMIC_IMPORTS.get(node.module)
+            self._bind(alias.asname or alias.name, (None,) if dynamic else ())
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
         if isinstance(func, ast.Name):
-            self._calls.append((self._scope, node, func.id, None))
+            self._record_call(node, func.id, None)
         elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            self._calls.append((self._scope, node, func.value.id, func.attr))
+            self._record_call(node, func.value.id, func.attr)
         self.generic_visit(node)
+
+    def _record_call(self, node: ast.Call, name: str, member: str | None) -> None:
+        before = self._scope.class_bindings.get(name, _UNBOUND_CLASS_NAME)
+        self._calls.append((self._scope, node, name, member, before))
+
+    @staticmethod
+    def _is_import_call(scope: _ImportScope, name: str, member: str | None, before: _ClassBinding) -> bool:
+        binding = scope.binding_for(name)
+        if binding.kind == "class":
+            if member in before.import_members:
+                return True
+            if not before.may_be_unbound:
+                return False
+            # For a class-local name not yet bound at runtime, LOAD_NAME falls
+            # back to globals and builtins, not to an enclosing function local.
+            binding = scope.module
+        callee = (name, member)
+        return callee in binding.imports or (name not in binding.bound and callee in _IMPLICIT_IMPORT_CALLS)
 
     def check(self, tree: ast.Module) -> None:
         self.visit(tree)
         for scope, name, member in self._imports:
             binding = scope.binding_for(name)
-            binding.bound.add(name)
-            binding.imports.add((name, member))
-        for scope, call, name, member in self._calls:
-            binding = scope.binding_for(name)
-            callee = (name, member)
-            if callee not in binding.imports and (name in binding.bound or callee not in _IMPLICIT_IMPORT_CALLS):
+            if binding.kind != "class":
+                binding.bound.add(name)
+                binding.imports.add((name, member))
+        for scope, call, name, member, before in self._calls:
+            if not self._is_import_call(scope, name, member, before):
                 continue
             module = call.args[0] if call.args else next(
                 (kw.value for kw in call.keywords if kw.arg == "name"), None
