@@ -535,8 +535,12 @@ test("oversized chunked standalone content is rejected without replacing output,
 test("standalone upscale maps only explicit unsupported submit errors to CLI fallback", async t => {
   for (const [status, body, code] of [
     [400, '{"error":{"message":"Unsupported standalone upscaler"}}', "TELA_SERVE_UNSUPPORTED"],
-    [404, '{"error":"standalone upscaling is not supported"}', "TELA_SERVE_UNSUPPORTED"],    [405, 'Unsupported standalone upscaler', "TELA_SERVE_UNSUPPORTED"],
+    [404, '{"error":"standalone upscaling is not supported"}', "TELA_SERVE_UNSUPPORTED"],
+    [405, 'Unsupported standalone upscaler', "TELA_SERVE_UNSUPPORTED"],
+    [400, '{"error":"standalone upscaler is unsupported."}', "TELA_SERVE_UNSUPPORTED"],
+    [400, '{"error":"standalone upscaler not supported!"}', "TELA_SERVE_UNSUPPORTED"],
     [400, 'Unsupported standalone upscaler', "TELA_SERVE_UNSUPPORTED"],
+    [400, '{"error":"Unsupported standalone upscaler: this input codec is unsupported"}', "TELA_SERVE_STATUS"],
     [400, '{"error":"standalone upscaler input is missing"}', "TELA_SERVE_STATUS"],
     [400, '{"error":"standalone upscaler not supported for this input codec"}', "TELA_SERVE_STATUS"],
     [404, '{"error":"codec not supported"}', "TELA_SERVE_STATUS"],

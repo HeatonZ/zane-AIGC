@@ -51,7 +51,9 @@ async function fixture(t: TestContext, overrides: {
   const outputJson = overrides.audio ? standaloneWithAudio : standalone;
   const ffmpegScript = `const fs = require('node:fs'); const [output, muxed, final] = process.argv.slice(1);
     if (fs.readFileSync(final, 'utf8') !== 'previous') process.exit(6);
-    fs.writeFileSync(output, 'scaled 1440x810'); fs.writeFileSync(muxed, 'muxed 1440x810');
+    // The resize pass writes a different file from the mux pass, so a wrong
+    // mux command cannot accidentally produce the expected final content.
+    fs.writeFileSync(output, output.includes('muxed.mp4') ? 'muxed 1440x810' : 'scaled 1440x810');
     process.exitCode = ${overrides.resizeExitCode ?? 0};`;
   const probeScript = "process.stdout.write(require('node:fs').readFileSync(process.argv[1]));";
   // Replace only the external media binaries; the adapter still launches, times
