@@ -31,3 +31,6 @@ server/**/*.js
 .run-artifacts/
 __pycache__/
 *.py[cod]
+
+# Local git worktrees created by parallel sessions.
+.worktrees/
