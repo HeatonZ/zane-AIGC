@@ -1,12 +1,9 @@
-"""Standalone RIFE -> SeedVR2 1080p runner for the Zane workbench.
+"""Standalone RIFE runner for the Zane workbench.
 
 Protocol: one strict JSON object on stdin, one JSON receipt on stdout.
 Diagnostics go to stderr. This entry point never imports ComfyUI, never
 chooses a program/model/URL from scene input (the host settings object is the
-sole authority), and uses only the validated SeedVR2 3B FP8 DiT and FP16 VAE.
-The SeedVR2 custom-node CLI is imported through a small compatibility wrapper
-that preloads diffusers' lazy single-file loader; no ComfyUI server or HTTP
-endpoint is used.
+sole authority), and delegates the upscale stage to the TypeScript service.
 """
 
 from __future__ import annotations
@@ -21,14 +18,10 @@ from typing import Any, Callable
 
 
 SCHEMA_VERSION = 2
-DIT_MODEL = "seedvr2_ema_3b_fp8_e4m3fn.safetensors"
-VAE_MODEL = "ema_vae_fp16.safetensors"
 MAX_DIMENSION = 7680
 MAX_FPS = 120
 MAX_STDERR_CHARS = 8000
 INTERPOLATED = "interpolated.mp4"
-UPSCALED = "upscaled.mp4"
-SEEDVR2_WRAPPER = Path(__file__).resolve().with_name("seedvr2_cli_wrapper.py")
 
 
 class RunnerError(Exception):
@@ -68,7 +61,7 @@ def _boolean(value: Any, field: str) -> bool:
 def parse_request(value: Any) -> dict[str, Any]:
     """Parse the server-authored runner input. Unknown fields are rejected, so
     a scene cannot smuggle a program, model or URL into the runner."""
-    allowed = {"schemaVersion", "inputPath", "workDirectory", "seedvr2CliPath", "modelPath", "rifeRoot", "rifeModelPath", "ffprobePath", "seedvr2BatchSize", "trimStartFrames", "targetFps", "output"}
+    allowed = {"schemaVersion", "inputPath", "workDirectory", "rifeRoot", "rifeModelPath", "ffprobePath", "trimStartFrames", "targetFps", "output"}
     if not isinstance(value, dict):
         _fail("VIDEO_POSTPROC_INVALID_REQUEST", "runner 输入必须是 JSON 对象")
     extra = sorted(set(value) - allowed)
@@ -87,12 +80,9 @@ def parse_request(value: Any) -> dict[str, Any]:
         "schemaVersion": SCHEMA_VERSION,
         "inputPath": _absolute(value.get("inputPath"), "inputPath"),
         "workDirectory": _absolute(value.get("workDirectory"), "workDirectory"),
-        "seedvr2CliPath": _absolute(value.get("seedvr2CliPath"), "seedvr2CliPath"),
-        "modelPath": _absolute(value.get("modelPath"), "modelPath"),
         "rifeRoot": _absolute(value.get("rifeRoot"), "rifeRoot"),
         "rifeModelPath": _absolute(value.get("rifeModelPath"), "rifeModelPath"),
         "ffprobePath": _absolute(value.get("ffprobePath"), "ffprobePath"),
-        "seedvr2BatchSize": _integer(value.get("seedvr2BatchSize"), "seedvr2BatchSize", 1, 33),
         "trimStartFrames": _integer(value.get("trimStartFrames"), "trimStartFrames", 0, 10_000_000),
         "targetFps": _integer(value.get("targetFps"), "targetFps", 1, MAX_FPS),
         "output": {"width": width, "height": height, "keepAudio": _boolean(output.get("keepAudio"), "output.keepAudio")},
@@ -254,96 +244,10 @@ def _write_frame(out, video, image, index, fps, av, torch):
         out.mux(packet)
 
 
-def seedvr2_arguments(
-    python: Path, wrapper: Path, source: Path, destination: Path,
-    cli: Path, model: Path, resolution: int, batch_size: int,
-) -> list[str]:
-    temporal_overlap = 4 if batch_size >= 21 else 1 if batch_size > 1 else 0
-    chunk_size = 0 if batch_size >= 21 else batch_size - temporal_overlap
-    return [
-        str(python), str(wrapper), str(source),
-        "--output", str(destination),
-        "--model_dir", str(model),
-        "--dit_model", DIT_MODEL,
-        "--resolution", str(resolution),
-        "--batch_size", str(batch_size),
-        "--attention_mode", "sdpa",
-        "--video_backend", "ffmpeg",
-        "--dit_offload_device", "cpu",
-        "--vae_offload_device", "cpu",
-        "--tensor_offload_device", "cpu",
-        "--blocks_to_swap", "32",
-        "--swap_io_components",
-        "--vae_encode_tiled",
-        "--vae_decode_tiled",
-        "--vae_encode_tile_size", "512",
-        "--vae_decode_tile_size", "512",
-        "--vae_encode_tile_overlap", "64",
-        "--vae_decode_tile_overlap", "64",
-        "--chunk_size", str(chunk_size),
-        "--temporal_overlap", str(temporal_overlap),
-    ]
-
-
-def seedvr2_resolution(source_width: int, source_height: int, width: int, height: int) -> int:
-    """Return the CLI short-side target after matching SeedVR2 resize geometry.
-
-    SeedVR2 accepts a short-side resolution and derives the long side with
-    torchvision's integer resize. The host sends the already-derived width and
-    height, so this check prevents an aspect-ratio-changing target or a
-    downscale from reaching the model.
-    """
-    if min(source_width, source_height, width, height) < 1:
-        _fail("VIDEO_POSTPROC_INVALID_REQUEST", "SeedVR2 目标宽高无效")
-    if width % 2 or height % 2:
-        _fail("VIDEO_POSTPROC_INVALID_REQUEST", "SeedVR2 目标宽高必须是偶数")
-    if min(width, height) < min(source_width, source_height):
-        _fail("VIDEO_POSTPROC_INVALID_REQUEST", "SeedVR2 目标短边不能小于源视频短边")
-    target_short = min(width, height)
-    source_short = min(source_width, source_height)
-    source_long = max(source_width, source_height)
-    scaled_long = (target_short * source_long) // source_short
-    expected_long = scaled_long - (scaled_long % 2)
-    expected = (target_short, expected_long) if source_width <= source_height else (expected_long, target_short)
-    if expected != (width, height):
-        _fail(
-            "VIDEO_POSTPROC_INVALID_REQUEST",
-            f"SeedVR2 目标宽高必须保持源视频宽高比；期望 {expected[0]}×{expected[1]}",
-        )
-    return target_short
-
-
-def _seedvr2(
-    source: Path, destination: Path, width: int, height: int, work: Path,
-    cli: Path, model: Path, batch_size: int, ffprobe: Path,
-) -> None:
-    """Run the fixed SeedVR2 CLI for the validated short-side target."""
-    source_info = probe(ffprobe, source)
-    resolution = seedvr2_resolution(source_info["width"], source_info["height"], width, height)
-    command = seedvr2_arguments(Path(sys.executable), SEEDVR2_WRAPPER, source, destination, cli, model, resolution, batch_size)
-    env = {**os.environ, "ZANE_SEEDVR2_CLI_PATH": str(cli), "PYTHONUTF8": "1"}
-    ffmpeg_dir = str(ffprobe.parent)
-    try:
-        env["PATH"] = ffmpeg_dir + os.pathsep + env.get("PATH", "")
-    except Exception:
-        pass
-    try:
-        completed = subprocess.run(
-            command, cwd=work, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=21_600,
-            shell=False, env=env,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        _fail("VIDEO_POSTPROC_PROCESS_FAILED", "无法运行 SeedVR2：" + str(error))
-    if completed.returncode != 0:
-        _fail("VIDEO_POSTPROC_PROCESS_FAILED", f"SeedVR2 退出码 {completed.returncode}：" + (completed.stdout or "")[-MAX_STDERR_CHARS:])
-
-
 def execute(
     value: Any,
     *,
     interpolate: Callable[[Path, Path, int, int, Path, Path], None] = _rife,
-    upscale: Callable[[Path, Path, int, int, Path, Path, Path, int, Path], None] = _seedvr2,
 ) -> dict[str, Any]:
     request = parse_request(value)
     work: Path = request["workDirectory"]
@@ -354,24 +258,13 @@ def execute(
         _fail("VIDEO_POSTPROC_INVALID_REQUEST", "inputPath 不存在")
     if not request["rifeModelPath"].is_file() or not request["rifeRoot"].is_dir():
         _fail("VIDEO_POSTPROC_INVALID_REQUEST", "RIFE 目录或权重不存在")
-    if not request["seedvr2CliPath"].is_file():
-        _fail("VIDEO_POSTPROC_PROCESS_FAILED", "SeedVR2 CLI 不存在")
-    if not SEEDVR2_WRAPPER.is_file():
-        _fail("VIDEO_POSTPROC_PROCESS_FAILED", "SeedVR2 兼容包装不存在")
-    if not (request["modelPath"] / DIT_MODEL).is_file() or not (request["modelPath"] / VAE_MODEL).is_file():
-        _fail("VIDEO_POSTPROC_INVALID_REQUEST", "SeedVR2 DiT 或 VAE 权重不存在")
     _ensure_clean(work)
     info = probe(request["ffprobePath"], source)
     if request["trimStartFrames"] >= info["frames"] - 1:
         _fail("VIDEO_POSTPROC_INVALID_REQUEST", "裁头帧数超过输入范围")
     if request["targetFps"] < info["fps"]:
         _fail("VIDEO_POSTPROC_INVALID_REQUEST", "目标帧率不能低于输入帧率")
-    seedvr2_resolution(
-        info["width"], info["height"],
-        request["output"]["width"], request["output"]["height"],
-    )
     ffmpeg = _ffmpeg_for(request["ffprobePath"])
-    audio: Path | None = None
     rife_source = source
     if info["hasAudio"] and request["output"]["keepAudio"]:
         audio = work / "source-audio.m4a"
@@ -386,17 +279,6 @@ def execute(
         merged = work / "interpolated-audio.mp4"
         _mux(ffmpeg, interpolated, audio, merged, work)
         os.replace(merged, interpolated)
-    upscaled: Path = work / UPSCALED
-    upscale(
-        interpolated, upscaled, request["output"]["width"], request["output"]["height"], work,
-        request["seedvr2CliPath"], request["modelPath"], request["seedvr2BatchSize"], request["ffprobePath"],
-    )
-    if not upscaled.is_file():
-        _fail("VIDEO_POSTPROC_OUTPUT_INVALID", "SeedVR2 未生成超分视频")
-    if audio is not None and request["output"]["keepAudio"]:
-        merged = work / "upscaled-audio.mp4"
-        _mux(ffmpeg, upscaled, audio, merged, work)
-        os.replace(merged, upscaled)
     kept_frames = info["frames"] - request["trimStartFrames"]
     expected_frames = round(kept_frames * request["targetFps"] / info["fps"])
     expected_duration = kept_frames / info["fps"]
@@ -404,12 +286,7 @@ def execute(
         request["ffprobePath"], interpolated, info["width"], info["height"], request["targetFps"],
         expected_frames, expected_duration, info["hasAudio"] and request["output"]["keepAudio"], expected_duration if info["hasAudio"] else 0,
     )
-    _validate_output(
-        request["ffprobePath"], upscaled, request["output"]["width"], request["output"]["height"],
-        request["targetFps"], expected_frames, expected_duration,
-        request["output"]["keepAudio"] and info["hasAudio"], expected_duration if info["hasAudio"] else 0,
-    )
-    return {"ok": True, "interpolated": INTERPOLATED, "upscaled": UPSCALED}
+    return {"ok": True, "interpolated": INTERPOLATED}
 
 
 def _validate_output(
@@ -430,7 +307,7 @@ def _validate_output(
 
 
 def _ensure_clean(work: Path) -> None:
-    for name in (INTERPOLATED, UPSCALED, "source-audio.m4a", "source-silent.mp4", "interpolated-audio.mp4", "upscaled-audio.mp4"):
+    for name in (INTERPOLATED, "source-audio.m4a", "source-silent.mp4", "interpolated-audio.mp4"):
         candidate = work / name
         if candidate.exists() or candidate.is_symlink():
             candidate.unlink()
