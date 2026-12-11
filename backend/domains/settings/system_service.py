@@ -23,6 +23,7 @@ from .service import QwenTtsSettingsService
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_MCP_ENV_RE = re.compile(r"^MCP_[A-Z0-9_]{1,124}$")
 _TELA_DIRS = ("diffusion_models", "text_encoders", "vae", "loras")
 _WEBHOOK_FORMATS = [
     {"id": "discord", "label": "Discord Webhook", "maxChars": 1900},
@@ -737,8 +738,8 @@ class SystemSettingsService:
         if await self._repo.get(key) is not None:
             raise ApiError(409, "MCP_SERVER_ALREADY_EXISTS", "MCP 服务已存在")
         tenv = (req.tokenEnv or "").strip()
-        if tenv and not _ENV_RE.fullmatch(tenv):
-            raise ApiError(400, "INVALID_REQUEST", "tokenEnv 格式无效")
+        if tenv and not _MCP_ENV_RE.fullmatch(tenv):
+            raise ApiError(400, "INVALID_REQUEST", "MCP tokenEnv 必须以 MCP_ 开头，后续使用大写字母、数字和下划线")
         target_url = _validate_outbound_url(req.url, allow_loopback=False, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
@@ -759,8 +760,8 @@ class SystemSettingsService:
             raise ApiError(404, "MCP_SERVER_NOT_FOUND", "MCP 服务不存在")
         old = cur.value
         tenv = str(old.get("tokenEnv") or "") if req.tokenEnv is None else req.tokenEnv.strip()
-        if tenv and not _ENV_RE.fullmatch(tenv):
-            raise ApiError(400, "INVALID_REQUEST", "tokenEnv 格式无效")
+        if tenv and not _MCP_ENV_RE.fullmatch(tenv):
+            raise ApiError(400, "INVALID_REQUEST", "MCP tokenEnv 必须以 MCP_ 开头，后续使用大写字母、数字和下划线")
         target_url = _validate_outbound_url(req.url, allow_loopback=False, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
