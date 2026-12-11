@@ -86,8 +86,15 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     asset_svc = AssetService(asset_repo, blob_root=resolved_assets, run_store=context.run_store)
     js_worker = BunJsWorkerClient(bun_executable=context.bun_executable)
     providers = build_default_provider_registry(js_worker=js_worker)
-    executor = WorkflowExecutor(context.run_store, providers, scheduler)
-    run_svc = RunService(context.run_store, executor=executor, settings_repo=settings_repo)
+    executor = WorkflowExecutor(
+        context.run_store, providers, scheduler, cancel_registry=context.cancel_registry
+    )
+    run_svc = RunService(
+        context.run_store,
+        executor=executor,
+        settings_repo=settings_repo,
+        cancel_registry=context.cancel_registry,
+    )
     pkg_svc = CodePackageService(pkg_repo, packages_root=context.packages_root, js_worker=js_worker)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
