@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
+import childProcess from "node:child_process";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { parseVideoPostprocPlan } from "../domain/videoPostprocContracts.js";
@@ -11,6 +13,8 @@ import { harness } from "../testing/testSupport.js";
 import type { VideoProbeResult } from "../execution/videoPostprocProcess.js";
 import type { StepExecutionContext } from "../execution/workflowExecutor.js";
 import { executeCodeStep, validateCodeStep } from "../execution/codeSandbox.js";
+import { createVideoPostprocService } from "../workbenchServer.js";
+import { TelaService } from "./telaService.js";
 
 function code(error: unknown) {
   return (error as { code?: string }).code;
@@ -156,6 +160,47 @@ test("video postprocess settings use revision protection and check RelayVSR read
   const readiness = await subject.check();
   assert.equal(readiness.ready, true, JSON.stringify(readiness));
   assert.deepEqual(readiness.relayVsr, { ditFound: true, vaeFound: true, executableExists: true, versionSupported: true }, JSON.stringify(readiness.checks));
+});
+
+test("workbench postprocess checks saved Tela settings and archives the RelayVSR serve output", async (t) => {
+  const h = await setup(t);
+  const telaService = new TelaService(h.h.store, async (file, args) => {
+    assert.equal(file, h.files.telaExecutablePath);
+    assert.deepEqual(args, ["--version"], "serve enabled must not start the CLI renderer");
+    return { code: 0, stdout: "sfumato tela 0.5.19 (abi v5)", stderr: "" };
+  });
+  telaService.update({
+    revision: 0, enabled: false, checkpoints: {}, executablePath: h.files.telaExecutablePath,
+    modelsPath: h.files.telaModelsPath, serveEnabled: true,
+    textEncoder: "text.safetensors", videoVae: "video-vae.safetensors", audioVae: "audio-vae.safetensors",
+  });
+  const servedOutput = JSON.stringify({ streams: [
+    { codec_type: "video", codec_name: "h264", width: 1080, height: 1920, avg_frame_rate: "30/1", nb_frames: "60", duration: "2" },
+    { codec_type: "audio", codec_name: "aac", duration: "1.99" },
+  ] });
+  const spawn = childProcess.spawn;
+  const patched = t.mock.method(childProcess, "spawn", (file: string, args: string[], options: childProcess.SpawnOptions) => {
+    assert.equal(file, h.files.ffprobePath, "stage 2 must use the configured postproc ffprobe");
+    return spawn(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]));", "--", args.at(-1)!], options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { patched.mock.restore(); syncBuiltinESMExports(); });
+
+  const subject = createVideoPostprocService(h.h.store, {
+    telaService,
+    telaServe: { async upscale(request) {
+      assert.deepEqual(request.options, ["upscaler=relayvsr:x2"]);
+      assert.equal(await readFile(request.refs[0]!, "utf8"), "interpolated");
+      await writeFile(request.out, servedOutput);
+    } },
+  }, h.command, h.probe);
+  enable(subject, h);
+  const readiness = await subject.check();
+  assert.equal(readiness.ready, true, JSON.stringify(readiness.checks));
+  const result = await subject.execute(h.context, h.plan, h.source);
+  const [output] = runtimeMediaItems(result.upscaled, "video");
+  assert.ok(output?.filename);
+  assert.equal(await readFile(path.join(h.runRoot, "outputs", "media", output.filename), "utf8"), servedOutput);
 });
 
 test("relayVSR readiness reports each missing weight, executable or unsupported version", async (t) => {
