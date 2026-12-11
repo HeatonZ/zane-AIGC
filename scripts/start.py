@@ -281,6 +281,10 @@ def main(argv: list[str] | None = None) -> int:
 
     resolved_packages = Path(args.packages_root).expanduser().resolve() if args.packages_root.strip() else None
     resolved_assets = Path(args.assets_root).expanduser().resolve() if args.assets_root.strip() else None
+    src_resolved = HERE.resolve()
+    if resolved_assets is not None and (resolved_assets == src_resolved or resolved_assets.is_relative_to(src_resolved)):
+        print("backend-v2: invalid configuration: assets_root must reside outside source_root", file=sys.stderr)
+        return 2
 
     with ExitStack() as stack:
         data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))

@@ -844,6 +844,23 @@ class M6bDualPortSettingsAndCompatTests(unittest.TestCase):
             self.assertEqual(chk_ext.returncode, 1)
             self.assertFalse(json.loads(chk_ext.stdout)["healthy"])
 
+            # start.py & watch_production_v2 reject --assets-root inside source root
+            bad_start = subprocess.run(
+                [sys.executable, "-B", str(HERE / "scripts" / "start.py"), "--backend-v2-preview", "--assets-root", str(HERE / "bad-assets")],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(bad_start.returncode, 2)
+            bad_watch = subprocess.run(
+                [
+                    sys.executable, "-B", str(HERE / "scripts" / "watch_production_v2.py"),
+                    "--admin-port", str(dead_port), "--public-port", "0",
+                    "--data-dir", str(root / "w-data"),
+                    "--assets-root", str(HERE / "bad-assets"),
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(bad_watch.returncode, 2)
+
             # start.py honors --packages-root & --assets-root
             ext_pkgs = root / "ext-packages"
             pdir = ext_pkgs / "ext-pack-1"

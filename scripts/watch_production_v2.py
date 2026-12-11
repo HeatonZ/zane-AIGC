@@ -211,6 +211,11 @@ def main(argv: list[str] | None = None) -> int:
     if data_dir == src or data_dir.is_relative_to(src):
         print(json.dumps({"ok": False, "error": "data_dir must reside outside source root"}), file=sys.stderr)
         return 2
+    packages_root = Path(args.packages_root).expanduser().resolve() if args.packages_root.strip() else None
+    assets_root = Path(args.assets_root).expanduser().resolve() if args.assets_root.strip() else None
+    if assets_root is not None and (assets_root == src or assets_root.is_relative_to(src)):
+        print(json.dumps({"ok": False, "error": "assets_root must reside outside source root"}), file=sys.stderr)
+        return 2
 
     lock_path = data_dir / "watchdog-v2.lock"
     log_path = data_dir / "watchdog-server.log"
@@ -250,10 +255,10 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.public_port > 0:
             cmd.extend(["--public-host", args.public_host, "--public-port", str(args.public_port)])
-        if args.packages_root.strip():
-            cmd.extend(["--packages-root", args.packages_root.strip()])
-        if args.assets_root.strip():
-            cmd.extend(["--assets-root", args.assets_root.strip()])
+        if packages_root is not None:
+            cmd.extend(["--packages-root", str(packages_root)])
+        if assets_root is not None:
+            cmd.extend(["--assets-root", str(assets_root)])
         if args.allow_lan_ingress:
             cmd.append("--allow-lan-ingress")
         if args.with_frontend:
