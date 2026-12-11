@@ -746,7 +746,7 @@ function missingSubmitRoute(status: number, body: Record<string, unknown>) {
 
 const upscaleFeature = "(?:standalone(?: (?:video )?upscal(?:er|e|ing))?|(?:video )?upscal(?:er|e|ing))(?: ['\"`]?relayvsr:x2['\"`]?)?";
 const unsupportedUpscale = new RegExp(
-  `^(?:unsupported (?:the )?${upscaleFeature}(?:[.!]?$|\\s*[:(])|${upscaleFeature} (?:is )?(?:not supported|unsupported)\\b)`, "i",
+  `^(?:unsupported (?:the )?${upscaleFeature}(?:[.!]?$|\\s*[:(])|${upscaleFeature} (?:is )?(?:not supported|unsupported)\\b(?:\\s*(?:[.,;:]|for))?\\s*$)`, "i",
 );
 
 function unsupportedUpscaleSubmit(status: number, body: Record<string, unknown>) {

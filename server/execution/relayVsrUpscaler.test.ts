@@ -14,12 +14,16 @@ import type { TelaServeUpscaleRequest } from "./telaServe.js";
 
 const standalone = JSON.stringify({ streams: [{ codec_type: "video", codec_name: "h264", width: 1280, height: 720,
   avg_frame_rate: "24/1", nb_frames: "24", duration: "1" }] });
+const standaloneWithAudio = JSON.stringify({ streams: [
+  { codec_type: "video", codec_name: "h264", width: 1280, height: 720, avg_frame_rate: "24/1", nb_frames: "24", duration: "1" },
+  { codec_type: "audio", codec_name: "aac", duration: "1" },
+] });
 const fakeRender = `const fs = require('node:fs'); const args = process.argv.slice(1);
   fs.writeFileSync(args.at(-1), ${JSON.stringify(standalone)});
   process.stdout.write(JSON.stringify({ args, models: process.env.TELA_MODELS }));`;
 
 async function fixture(t: TestContext, overrides: {
-  serveEnabled?: boolean; serveError?: HttpError; cliExitCode?: number; resizeExitCode?: number;
+  serveEnabled?: boolean; serveError?: HttpError; cliExitCode?: number; resizeExitCode?: number; audio?: boolean;
 } = {}) {
   const workDirectory = await mkdtemp(path.join(os.tmpdir(), "relay-vsr-test-"));
   t.after(() => rm(workDirectory, { recursive: true, force: true }));
@@ -44,18 +48,22 @@ async function fixture(t: TestContext, overrides: {
     cliCalls.push({ executable: file, ...JSON.parse(result.stdout) });
     return result;
   };
+  const outputJson = overrides.audio ? standaloneWithAudio : standalone;
+  const ffmpegScript = `const fs = require('node:fs'); const [output, muxed, final] = process.argv.slice(1);
+    if (fs.readFileSync(final, 'utf8') !== 'previous') process.exit(6);
+    fs.writeFileSync(output, 'scaled 1440x810'); fs.writeFileSync(muxed, 'muxed 1440x810');
+    process.exitCode = ${overrides.resizeExitCode ?? 0};`;
+  const probeScript = "process.stdout.write(require('node:fs').readFileSync(process.argv[1]));";
   // Replace only the external media binaries; the adapter still launches, times
   // and parses subprocesses normally on both Windows and POSIX.
   const spawn = childProcess.spawn;
   const patched = t.mock.method(childProcess, "spawn", (file: string, args: string[], options: childProcess.SpawnOptions) => {
     if (file === exe("ffprobe") || file === exe("ffmpeg")) {
       mediaCalls.push({ file, args });
-      const script = file === exe("ffprobe")
-        ? "process.stdout.write(require('node:fs').readFileSync(process.argv[1]));"
-        : `const fs = require('node:fs'); const [output, final] = process.argv.slice(1);
-          if (fs.readFileSync(final, 'utf8') !== 'previous') process.exit(6);
-          fs.writeFileSync(output, 'scaled 1440x810'); process.exitCode = ${overrides.resizeExitCode ?? 0};`;
-      return spawn(process.execPath, ["-e", script, "--", args.at(-1)!, input.outputPath], options);
+      const script = file === exe("ffprobe") ? probeScript : ffmpegScript;
+      const output = file === exe("ffprobe") ? args.at(-1)! : args.at(-1)!;
+      return spawn(process.execPath, ["-e", script, "--", output,
+        path.join(path.dirname(output), "muxed.mp4"), input.outputPath], options);
     }
     return spawn(file, args, options);
   });
@@ -65,15 +73,15 @@ async function fixture(t: TestContext, overrides: {
     telaServe: { async upscale(request) {
       serveCalls.push(request);
       if (overrides.serveError) throw overrides.serveError;
-      await writeFile(request.out, standalone);
+      await writeFile(request.out, outputJson);
     } },
     telaService: { read: () => settings, command }, ffprobePath: exe("ffprobe"),
   });
-  return { input, settings, upscaler, serveCalls, cliCalls, mediaCalls, ffmpegPath: exe("ffmpeg") };
+  return { input, settings, upscaler, serveCalls, cliCalls, mediaCalls, ffmpegPath: exe("ffmpeg"), outputJson };
 }
 
 test("serve receives an absolute reference and only the fixed RelayVSR option and postproc cap", async t => {
-  const { input, upscaler, serveCalls, cliCalls, mediaCalls } = await fixture(t);
+  const { input, upscaler, serveCalls, cliCalls, mediaCalls, outputJson } = await fixture(t);
   // Type assertions are validated separately by tsc; the runtime call also
   // proves that a forged selector and extra fields are never forwarded.
   void (() => {
@@ -97,11 +105,11 @@ test("serve receives an absolute reference and only the fixed RelayVSR option an
   assert.notEqual(request.out, input.outputPath);
   assert.equal(cliCalls.length, 0);
   assert.equal(mediaCalls.length, 1, "already matching dimensions need only ffprobe");
-  assert.equal(await readFile(input.outputPath, "utf8"), standalone);
+  assert.equal(await readFile(input.outputPath, "utf8"), outputJson);
 });
 
 test("an explicit unsupported reply falls back once to fixed CLI argv with TELA_MODELS", async t => {
-  const { input, settings, upscaler, serveCalls, cliCalls } = await fixture(t, {
+  const { input, settings, upscaler, serveCalls, cliCalls, outputJson } = await fixture(t, {
     serveError: new HttpError(400, "unsupported standalone upscaler", "TELA_SERVE_UNSUPPORTED"),
   });
   const modelsPath = path.join(input.workDirectory, "validated models");
@@ -111,7 +119,7 @@ test("an explicit unsupported reply falls back once to fixed CLI argv with TELA_
   assert.notEqual(tempOutput, input.outputPath);
   assert.deepEqual(cliCalls, [{ executable: settings.executablePath, models: modelsPath,
     args: ["render", "--models", modelsPath, "--device", "2", "--input", input.inputPath, "--upscaler", "relayvsr:x2", "--output", tempOutput] }]);
-  assert.equal(await readFile(input.outputPath, "utf8"), standalone);
+  assert.equal(await readFile(input.outputPath, "utf8"), outputJson);
 });
 
 test("a serve failure that is not explicitly unsupported does not retry with CLI", async t => {
@@ -137,8 +145,15 @@ test("a serve timeout maps to postproc process failure without a CLI retry", asy
   assert.equal(cliCalls.length, 0);
 });
 
-test("non-target 2x output is resized video-only by the sibling ffmpeg before replacing the final file", async t => {
-  const { input, upscaler, serveCalls, mediaCalls, ffmpegPath } = await fixture(t);
+test("a serve startup timeout maps to postproc process failure without a CLI retry", async t => {
+  const { input, upscaler, cliCalls } = await fixture(t, { serveError: new HttpError(503, "Tela serve 启动超时", "TELA_SERVE_UNAVAILABLE") });
+  await assert.rejects(upscaler.upscale(input), { code: "VIDEO_POSTPROC_PROCESS_FAILED" });
+  assert.equal(cliCalls.length, 0);
+  assert.deepEqual(await readdir(input.workDirectory), ["input.mp4"]);
+});
+
+test("non-target 2x output without audio is resized by the sibling ffmpeg before replacing the final file", async t => {
+  const { input, upscaler, serveCalls, mediaCalls, ffmpegPath } = await fixture(t, { audio: false });
   await writeFile(input.outputPath, "previous");
   await upscaler.upscale({ ...input, targetWidth: 1440, targetHeight: 810 });
   assert.equal(mediaCalls.length, 2);
@@ -153,6 +168,22 @@ test("non-target 2x output is resized video-only by the sibling ffmpeg before re
   assert.deepEqual(await readdir(input.workDirectory), ["input.mp4", "upscaled.mp4"]);
 });
 
+test("audio on the RelayVSR output is muxed into the resized final file", async t => {
+  const { input, upscaler, serveCalls, mediaCalls, ffmpegPath } = await fixture(t, { audio: true });
+  await writeFile(input.outputPath, "previous");
+  await upscaler.upscale({ ...input, targetWidth: 1440, targetHeight: 810 });
+  assert.equal(mediaCalls.length, 3);
+  const [resize, mux] = mediaCalls.slice(1).map(call => call.args);
+  assert.deepEqual(resize.slice(resize.indexOf("-vf"), resize.indexOf("-vf") + 8),
+    ["-vf", "scale=1440:810", "-c:v", "libx264", "-crf", "14", "-preset", "slow"]);
+  assert.deepEqual(resize.slice(resize.indexOf("-map"), resize.indexOf("-map") + 3), ["-map", "0:v:0", "-an"]);
+  assert.deepEqual(mux.slice(mux.indexOf("-map"), mux.indexOf("-map") + 6),
+    ["-map", "0:v:0", "-map", "1:a:0?", "-c", "copy"]);
+  assert.deepEqual(mux.slice(mux.lastIndexOf("-i") + 1, mux.lastIndexOf("-i") + 2), [serveCalls[0].out]);
+  assert.equal(mediaCalls[2].file, ffmpegPath);
+  assert.equal(await readFile(input.outputPath, "utf8"), "muxed 1440x810");
+});
+
 test("only numeric plan dimensions can reach the scale filter", async t => {
   const { input, upscaler, serveCalls, cliCalls } = await fixture(t);
   const unchecked = { ...input, targetWidth: "1440:810,another-filter" };
@@ -161,7 +192,7 @@ test("only numeric plan dimensions can reach the scale filter", async t => {
 });
 
 test("failed resize preserves the previous final file and removes staged artifacts", async t => {
-  const { input, upscaler } = await fixture(t, { resizeExitCode: 1 });
+  const { input, upscaler } = await fixture(t, { resizeExitCode: 1, audio: false });
   await writeFile(input.outputPath, "previous");
   await assert.rejects(upscaler.upscale({ ...input, targetWidth: 1440, targetHeight: 810 }), { code: "VIDEO_POSTPROC_PROCESS_FAILED" });
   assert.equal(await readFile(input.outputPath, "utf8"), "previous");

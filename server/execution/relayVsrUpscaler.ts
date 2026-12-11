@@ -6,7 +6,7 @@ import { runTelaCommand } from "./telaProcess.js";
 import type { TelaServeManager } from "./telaServe.js";
 import { probeVideoFile } from "./videoPostprocProcess.js";
 import type { TelaService } from "../services/telaService.js";
-import type { RelayVsrUpscaler } from "../services/videoPostprocService.js";
+import type { RelayVsrUpscaleInput, RelayVsrUpscaler } from "../services/videoPostprocService.js";
 
 const selector = "relayvsr:x2";
 const maxOutputBytes = 8 * 1024 ** 3;
@@ -30,8 +30,11 @@ export function createRelayVsrUpscaler({ telaServe, telaService, ffprobePath }: 
   ffprobePath: string;
 }): RelayVsrUpscaler {
   const ffmpegPath = path.join(path.dirname(ffprobePath), process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
+  const runFfmpeg = (args: string[], modelsPath: string, timeoutMs: number, signal?: AbortSignal) =>
+    runTelaCommand(ffmpegPath, args, { modelsPath, timeoutMs, signal });
   return {
-    async upscale({ inputPath, outputPath, workDirectory, targetWidth, targetHeight, modelsPath: modelsOverride, timeoutMs, signal }) {
+    async upscale(input: RelayVsrUpscaleInput) {
+      const { inputPath, outputPath, workDirectory, targetWidth, targetHeight, modelsPath: modelsOverride, timeoutMs, signal } = input;
       throwIfAborted(signal);
       if (![targetWidth, targetHeight].every(value => Number.isSafeInteger(value) && value > 0)) {
         throw new HttpError(400, "RelayVSR 目标宽高必须是正整数", "VIDEO_POSTPROC_INPUT_INVALID");
@@ -85,19 +88,28 @@ export function createRelayVsrUpscaler({ telaServe, telaService, ffprobePath }: 
         let final = raw;
         if (probe.video.width !== targetWidth || probe.video.height !== targetHeight) {
           final = path.join(tempDir, "resized.mp4");
-          const result = await runTelaCommand(ffmpegPath, [
+          const result = await runFfmpeg([
             "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", raw,
             "-map", "0:v:0", "-an", "-vf", `scale=${targetWidth}:${targetHeight}`,
             "-c:v", "libx264", "-crf", "14", "-preset", "slow", final,
-          ], { modelsPath, timeoutMs: remaining(), signal });
+          ], modelsPath, remaining(), signal);
           checkExit("ffmpeg", result.code, result.stderr);
+          if (probe.hasAudio) {
+            const muxed = path.join(tempDir, "muxed.mp4");
+            const mux = await runFfmpeg([
+              "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", final,
+              "-f", "mov", "-i", raw, "-map", "0:v:0", "-map", "1:a:0?", "-c", "copy", muxed,
+            ], modelsPath, remaining(), signal);
+            checkExit("ffmpeg audio mux", mux.code, mux.stderr);
+            final = muxed;
+          }
           await assertOutput(final);
         }
         remaining();
         await rename(final, outputPath);
       } catch (error) {
         throwIfAborted(signal);
-        if (error instanceof HttpError && error.code === "TELA_PROCESS_TIMEOUT") throw timeoutError();
+        if (error instanceof HttpError && (error.code === "TELA_PROCESS_TIMEOUT" || error.code === "TELA_SERVE_UNAVAILABLE" && /启动超时/.test(error.message))) throw timeoutError();
         if (error instanceof HttpError && error.code === "TELA_PROCESS_FAILED") {
           throw new HttpError(error.status, error.message, "VIDEO_POSTPROC_PROCESS_FAILED");
         }
