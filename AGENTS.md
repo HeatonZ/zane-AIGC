@@ -26,10 +26,10 @@
 
 - 测试使用临时端口、项目和数据。真实业务生成和生产审批须经授权。
 - 工作台只维护一套服务端业务状态。场景差异优先用配置、通用步骤和 `core.code` 表达。旧流程迁移先核对草稿行为，再显式发布。
-- 新业务同步提供同源 HTTP/MCP 入口。按 `docs/ai-development.md` 验证 AI 能完成业务以及受影响的兼容边界。
-- 改运行诊断或恢复时按需查 `docs/run-details.md`、`docs/stability.md`。
+- 新业务同步提供同源 HTTP/MCP 入口。按 `docs/design/ai-development.md` 验证 AI 能完成业务以及受影响的兼容边界。
+- 改运行诊断或恢复时按需查 `docs/guides/run-details.md`、`docs/guides/stability.md`。
 
 ## 生产部署
 
 - 生产只部署经 PR 合入 `main` 的提交。部署前核对当前分支为 `main`、工作树干净、`HEAD` 与目标提交一致。GitHub 分支保护应限制直接推送，部署入口应限制生产来源为 `main`。
-- 本机工作台操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，见 `docs/ai-handover.md`。正式切换先核验进程身份、空闲任务和备份，按 `docs/production-updates.md` 只切换工作台。
+- 本机工作台操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，见 `docs/guides/ai-handover.md`。正式切换先核验进程身份、空闲任务和备份，按 `docs/guides/production-updates.md` 只切换工作台。

@@ -255,4 +255,4 @@ core.http_request新增可选capabilityConfig.retries（0–5次，默认0）与
 UI格式工作流在共享转换器中解析Reroute链及扇出，提交真实源节点/出口，不向ComfyUI提交前端虚拟中继；原工作流文件、场景、发布及API格式图不变。循环、缺失源、多源和非零中继出口为400 INVALID_COMFY_REROUTE，details含nodeId/reason；外部生成前拒绝，不自动改图或重试。按原runId核对失败结果后明确resume_run/rerun，可能计费；配置/校验/发布不等于模型生成，首段视频依赖与模型插件端口仍要另行核验。机器契约见OpenAPI x-comfy-ui-routing v1。
 
 ## 版本历史滚动窗口
-最早的升级流程细节已转入 docs/production-updates.md，仍保留该手册为运维参考。
+最早的升级流程细节已转入 docs/guides/production-updates.md，仍保留该手册为运维参考。

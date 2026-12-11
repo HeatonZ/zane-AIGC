@@ -112,7 +112,7 @@ HTTP和stdio的OpenAPI/guide资源按入口收敛到用户可用路径。stdio�
 - `server/config.ts`：新增 `ZANE_TRUST_PROXY` 与 `ZANE_PUBLIC_ORIGIN`，非法值启动即失败；配置公网来源但未配置可信代理时启动失败。
 - `server/index.ts`：`trust proxy` 仅在显式配置时设置，默认仍不信任代理头。
 - `server/api/accessRoutes.ts`、`server/services/accessService.ts`：登录、初始化与 Cookie 写操作改用统一来源校验。
-- `docs/public-user-deployment.md`：更新原“未处理”条目。
+- `docs/guides/public-user-deployment.md`：更新原“未处理”条目。
 
 **本机配置**（`.env.production.local`）：`ZANE_TRUST_PROXY=loopback`、`ZANE_PUBLIC_ORIGIN=https://aigc.zsfzsf.dpdns.org`。Cloudflared 以 Windows 服务运行（`C:\Program Files (x86)\cloudflared\cloudflared.exe tunnel run --token-file C:\ProgramData\cloudflared\token`，2026.10.0），同机回源，属 loopback 可信范围。
 

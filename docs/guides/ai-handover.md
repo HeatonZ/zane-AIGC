@@ -4,4 +4,4 @@
 
 Codex 已按 `examples/mcp/codex.toml` 注册 `zane-workbench`。如连接尚未加载，可直接访问 HTTP，或启动 `dist-server/mcp/index.js` 时显式设置 `$env:ZANE_API_TOKEN = $env:ZANE_ADMIN_TOKEN`，再执行 `npm run ai:doctor`。stdio 只读启动环境。普通用户用管理后台创建的本人 `ZANE_API_TOKEN`。凭证留在本机配置或环境变量内。
 
-正式切换和回退见 [生产更新](production-updates.md)。历史验收见 [升级记录](archive/backend-foundation-2026-10-02.md)与[响应体积测量](ai-usability.md)。
+正式切换和回退见 [生产更新](production-updates.md)。历史验收见 [升级记录](../archive/backend-foundation-2026-10-02.md)与[响应体积测量](../archive/ai-usability.md)。
