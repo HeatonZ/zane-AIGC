@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
 
 from backend.hotupdate import snapshot
 from backend.hotupdate.loader import GenerationLoader, rewrite_backend_imports
@@ -43,13 +45,104 @@ class TestBackendHotupdateLoader(unittest.TestCase):
             'from importlib import import_module as load\nload("backend.app")\n',
             'import builtins as b\nb.__import__("backend.app")\n',
         ):
-            with self.subTest(source=source), self.assertRaises(HotUpdateError) as ctx:
-                rewrite_backend_imports(source, "_zane_gen_test")
-            self.assertEqual(ctx.exception.code, "HOT_UPDATE_DYNAMIC_IMPORT")
-            self.assertEqual(ctx.exception.stage, "load")
+            with self.subTest(source=source):
+                with self.assertRaises(HotUpdateError) as ctx:
+                    rewrite_backend_imports(source, "_zane_gen_test")
+                self.assertEqual(ctx.exception.code, "HOT_UPDATE_DYNAMIC_IMPORT")
+                self.assertEqual(ctx.exception.stage, "load")
 
         allowed = 'importlib.import_module("backend_other"); importlib.import_module(".app", __package__)\n'
         self.assertEqual(rewrite_backend_imports(allowed, "_zane_gen_test"), allowed)
+
+    def test_rejects_computed_dynamic_backend_import(self) -> None:
+        for source in (
+            'name = "backend.app"\nimportlib.import_module(name)\n',
+            'importlib.import_module(f"backend.app")\n',
+            'from importlib import import_module as load\nload("back" + "end.app")\n',
+            'from builtins import __import__ as load\nload(*("backend.app",))\n',
+            'name = "backend.app"\nimportlib.import_module(**{"name": name})\n',
+        ):
+            with self.subTest(source=source):
+                with self.assertRaises(HotUpdateError) as ctx:
+                    rewrite_backend_imports(source, "_zane_gen_test")
+                self.assertEqual(ctx.exception.code, "HOT_UPDATE_DYNAMIC_IMPORT")
+                self.assertEqual(ctx.exception.stage, "load")
+
+    def test_ignores_shadowed_dynamic_import_aliases(self) -> None:
+        for source in (
+            'def first():\n    from importlib import import_module as load\n'
+            'def second(load):\n    return load("backend.app")\n',
+            'import importlib as il\n'
+            'def second(il):\n    return il.import_module("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'def second():\n    load = str\n    return load("backend.app")\n',
+            'class Example:\n    from importlib import import_module as load\n'
+            '    def method(self):\n        return load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'f = lambda load: load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'items = [load("backend.app") for load in (str,)]\n',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(rewrite_backend_imports(source, "_zane_gen_test"), source)
+
+    def test_rejects_dynamic_import_aliases_from_enclosing_scope(self) -> None:
+        for source in (
+            'def outer():\n    import importlib as il\n'
+            '    def inner():\n        return il.import_module("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'def inner():\n    global load\n    return load("backend.app")\n',
+            'from importlib import import_module as load\n'
+            'def inner(arg=load("backend.app")):\n    pass\n',
+        ):
+            with self.subTest(source=source):
+                with self.assertRaises(HotUpdateError) as ctx:
+                    rewrite_backend_imports(source, "_zane_gen_test")
+                self.assertEqual(ctx.exception.code, "HOT_UPDATE_DYNAMIC_IMPORT")
+                self.assertEqual(ctx.exception.stage, "load")
+
+    def test_registration_uses_stable_module_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hotupdate-registration-") as tmp:
+            root = Path(tmp)
+            build_path = root / "backend" / "runtime" / "build.py"
+            build_path.parent.mkdir(parents=True)
+            build_path.write_text("value = 1\n", encoding="utf-8")
+            loader = GenerationLoader(root, "registration")
+            sentinel = "_hotupdate_concurrent_import_stub"
+            owns_name = loader._owns_name
+
+            def concurrent_import(name: str) -> bool:
+                # Mutate the real module cache between scan steps, deterministically.
+                sys.modules.setdefault(sentinel, stub)
+                return owns_name(name)
+
+            stub = ModuleType(sentinel)
+            try:
+                with patch.object(loader, "_owns_name", side_effect=concurrent_import):
+                    build = loader.load_build_module()
+                self.assertEqual(build.value, 1)
+                self.assertIs(sys.modules[sentinel], stub)
+            finally:
+                loader.unload()
+                sys.modules.pop(sentinel, None)
+
+    def test_rejects_package_aliases(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hotupdate-package-alias-") as tmp:
+            root = Path(tmp)
+            build_path = root / "backend" / "runtime" / "build.py"
+            build_path.parent.mkdir(parents=True)
+            build_path.write_text("import backend.protected\n", encoding="utf-8")
+            package = ModuleType("host_protected")
+            package.__path__ = [str(root)]
+            loader = GenerationLoader(root, "package_alias", {"backend.protected": package})
+            try:
+                with self.assertRaises(HotUpdateError) as ctx:
+                    loader.load_build_module()
+                self.assertEqual(ctx.exception.code, "HOT_UPDATE_INVALID_ALIAS")
+                self.assertEqual(ctx.exception.stage, "load")
+                self.assertNotIn("_zane_gen_package_alias.backend.protected", sys.modules)
+            finally:
+                loader.unload()
 
     def test_loads_build_module_from_snapshot_namespace(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hotupdate-loader-") as tmp:

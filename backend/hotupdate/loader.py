@@ -18,32 +18,176 @@ from backend.hotupdate.snapshot import HotUpdateError
 _LINE_END = re.compile(rb"\r\n?|\n")
 _FROM_START = re.compile(rb"from(?:[ \t\f]|\\(?:\r\n?|\n))+")
 _DYNAMIC_IMPORTS = {"importlib": "import_module", "builtins": "__import__"}
+_IMPLICIT_IMPORT_CALLS = {("__import__", None), *_DYNAMIC_IMPORTS.items()}
 
 
 def _is_backend(name: str) -> bool:
     return name == "backend" or name.startswith("backend.")
 
 
-def _dynamic_import_names(tree: ast.Module) -> set[tuple[str, ...]]:
-    names = {("__import__",), *_DYNAMIC_IMPORTS.items()}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name in _DYNAMIC_IMPORTS:
-                    names.add((alias.asname or alias.name, _DYNAMIC_IMPORTS[alias.name]))
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in _DYNAMIC_IMPORTS:
-            for alias in node.names:
-                if alias.name == _DYNAMIC_IMPORTS[node.module]:
-                    names.add((alias.asname or alias.name,))
-    return names
+class _ImportScope:
+    def __init__(self, kind: str, parent: _ImportScope | None = None) -> None:
+        self.kind = kind
+        # Class locals are visible to the class body, not to scopes it defines.
+        self.parent = parent.parent if parent is not None and parent.kind == "class" else parent
+        self.module = parent.module if parent is not None else self
+        self.bound: set[str] = set()
+        self.globals: set[str] = set()
+        self.nonlocals: set[str] = set()
+        self.imports: set[tuple[str, str | None]] = set()
+
+    def binding_for(self, name: str) -> _ImportScope:
+        scope = self
+        while scope.parent is not None:
+            if name in scope.globals:
+                return scope.module
+            if name in scope.bound and name not in scope.nonlocals:
+                return scope
+            scope = scope.parent
+        return scope
+
+
+class _DynamicImportCheck(ast.NodeVisitor):
+    """Check direct import calls and lexical import aliases, not runtime data flow."""
+
+    def __init__(self) -> None:
+        self._scope = _ImportScope("module")
+        self._calls: list[tuple[_ImportScope, ast.Call, str, str | None]] = []
+        self._imports: list[tuple[_ImportScope, str, str | None]] = []
+
+    def _visit_body(self, kind: str, body: Sequence[ast.AST], bound: Sequence[str] = ()) -> None:
+        enclosing = self._scope
+        self._scope = _ImportScope(kind, enclosing)
+        self._scope.bound.update(bound)
+        for child in body:
+            self.visit(child)
+        self._scope = enclosing
+
+    @staticmethod
+    def _parameters(args: ast.arguments) -> list[str]:
+        return [arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+                if arg is not None]
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope.bound.add(node.name)
+        # Decorators, defaults and annotations are not evaluated in the body scope.
+        for child in (*node.decorator_list, node.args, *node.type_params):
+            self.visit(child)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._visit_body("function", node.body, self._parameters(node.args))
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.visit(node.args)
+        self._visit_body("function", [node.body], self._parameters(node.args))
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope.bound.add(node.name)
+        for child in (*node.decorator_list, *node.type_params, *node.bases, *node.keywords):
+            self.visit(child)
+        self._visit_body("class", node.body)
+
+    def _visit_comprehension(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> None:
+        first, *rest = node.generators
+        self.visit(first.iter)  # The outermost iterable is evaluated outside the comprehension scope.
+        result = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+        self._visit_body("comprehension", [first.target, *first.ifs, *rest, *result])
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _visit_comprehension
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        scope = self._scope
+        while scope.kind == "comprehension" and scope.parent is not None:
+            scope = scope.parent
+        scope.bound.add(node.target.id)
+        self.visit(node.value)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self._scope.bound.add(node.id)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._scope.globals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._scope.nonlocals.update(node.names)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name is not None:
+            self._scope.bound.add(node.name)
+        self.generic_visit(node)
+
+    def visit_MatchAs(self, node: ast.MatchAs | ast.MatchStar) -> None:
+        if node.name is not None:
+            self._scope.bound.add(node.name)
+        self.generic_visit(node)
+
+    visit_MatchStar = visit_MatchAs
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        if node.rest is not None:
+            self._scope.bound.add(node.rest)
+        self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            module = alias.name if alias.asname else alias.name.split(".", 1)[0]
+            name = alias.asname or module
+            self._scope.bound.add(name)
+            if module in _DYNAMIC_IMPORTS:
+                self._imports.append((self._scope, name, _DYNAMIC_IMPORTS[module]))
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            name = alias.asname or alias.name
+            self._scope.bound.add(name)
+            if node.level == 0 and alias.name == _DYNAMIC_IMPORTS.get(node.module):
+                self._imports.append((self._scope, name, None))
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Name):
+            self._calls.append((self._scope, node, func.id, None))
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            self._calls.append((self._scope, node, func.value.id, func.attr))
+        self.generic_visit(node)
+
+    def check(self, tree: ast.Module) -> None:
+        self.visit(tree)
+        for scope, name, member in self._imports:
+            binding = scope.binding_for(name)
+            binding.bound.add(name)
+            binding.imports.add((name, member))
+        for scope, call, name, member in self._calls:
+            binding = scope.binding_for(name)
+            callee = (name, member)
+            if callee not in binding.imports and (name in binding.bound or callee not in _IMPLICIT_IMPORT_CALLS):
+                continue
+            module = call.args[0] if call.args else next(
+                (kw.value for kw in call.keywords if kw.arg == "name"), None
+            )
+            # Allow literal external/relative names. A computed name cannot be
+            # proven safe statically, so reject it before executing the snapshot.
+            if isinstance(module, ast.Constant) and isinstance(module.value, str):
+                if not _is_backend(module.value):
+                    continue
+                detail = repr(module.value)
+            else:
+                detail = "a non-literal module name"
+            raise HotUpdateError(
+                code="HOT_UPDATE_DYNAMIC_IMPORT",
+                message=f"dynamic import of {detail} on line {call.lineno}; use a static import",
+                stage="load",
+            )
 
 
 class _BackendImportRewriter(ast.NodeTransformer):
-    def __init__(self, source: bytes, prefix: str, tree: ast.Module) -> None:
+    def __init__(self, source: bytes, prefix: str) -> None:
         self._source = source
         self._prefix = prefix
         self._line_starts = [0, *(match.end() for match in _LINE_END.finditer(source))]
-        self._dynamic_names = _dynamic_import_names(tree)
         self._insertions: list[tuple[int, bytes]] = []
 
     def _prepend_prefix(self, offset: int) -> None:
@@ -72,25 +216,6 @@ class _BackendImportRewriter(ast.NodeTransformer):
             self._prepend_prefix(match.end())
         return node
 
-    def visit_Call(self, node: ast.Call) -> ast.Call:
-        func = node.func
-        name = ()
-        if isinstance(func, ast.Name):
-            name = (func.id,)
-        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            name = (func.value.id, func.attr)
-        if name in self._dynamic_names:
-            module = node.args[0] if node.args else next(
-                (kw.value for kw in node.keywords if kw.arg == "name"), None
-            )
-            if isinstance(module, ast.Constant) and isinstance(module.value, str) and _is_backend(module.value):
-                raise HotUpdateError(
-                    code="HOT_UPDATE_DYNAMIC_IMPORT",
-                    message=f"dynamic import of {module.value!r} on line {node.lineno}; use a static import",
-                    stage="load",
-                )
-        return self.generic_visit(node)
-
     def rewritten_source(self) -> str:
         # AST columns are UTF-8 byte offsets. Splice at those offsets to keep
         # comments, string literals and line numbers intact.
@@ -104,7 +229,7 @@ class _BackendImportRewriter(ast.NodeTransformer):
 
 
 def rewrite_backend_imports(source: str, package_prefix: str) -> str:
-    """Rewrite absolute backend imports and reject literal dynamic backend imports."""
+    """Rewrite absolute backend imports and reject backend or computed dynamic names."""
     if not package_prefix.isidentifier() or iskeyword(package_prefix):
         raise ValueError(f"invalid generation package prefix: {package_prefix!r}")
     return _rewrite_source(source, package_prefix, "<unknown>")
@@ -112,7 +237,8 @@ def rewrite_backend_imports(source: str, package_prefix: str) -> str:
 
 def _rewrite_source(source: str, prefix: str, filename: str) -> str:
     tree = ast.parse(source, filename=filename)
-    rewriter = _BackendImportRewriter(source.encode(), prefix, tree)
+    _DynamicImportCheck().check(tree)
+    rewriter = _BackendImportRewriter(source.encode(), prefix)
     rewriter.visit(tree)
     return rewriter.rewritten_source()
 
@@ -162,7 +288,13 @@ class GenerationFinder(MetaPathFinder):
 
         alias = self._aliases.get(fullname, self._aliases.get(name))
         if alias is not None:
-            return ModuleSpec(fullname, _AliasLoader(alias), is_package=hasattr(alias, "__path__"))
+            if hasattr(alias, "__path__"):
+                raise HotUpdateError(
+                    code="HOT_UPDATE_INVALID_ALIAS",
+                    message=f"package alias is not supported: {fullname}; alias leaf modules only",
+                    stage="load",
+                )
+            return ModuleSpec(fullname, _AliasLoader(alias))
 
         directory = self._backend_root.joinpath(*parts[1:])
         package_file = directory / "__init__.py"
@@ -201,7 +333,7 @@ class GenerationLoader:
 
     def load_build_module(self) -> ModuleType:
         if not self._registered:
-            if any(self._owns_name(name) for name in sys.modules):
+            if any(self._owns_name(name) for name in sys.modules.copy()):
                 raise HotUpdateError(
                     code="HOT_UPDATE_GENERATION_COLLISION",
                     message=f"generation namespace already in use: {self._prefix}",
