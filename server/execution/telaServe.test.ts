@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { HttpError } from "../errors.js";
-import { TelaServeManager, TelaServeUnavailableError, fetchTelaBinary, fetchTelaJson, serveStartupArgs, type TelaServeProcess, type TelaServeRequest } from "./telaServe.js";
+import { TelaServeManager, TelaServeUnavailableError, fetchTelaBinary, fetchTelaJson, serveStartupArgs, type TelaServeProcess, type TelaServeRequest, type TelaServeUpscaleRequest } from "./telaServe.js";
 
 type FakeServeOptions = { freeStatus?: number; renderDelayMs?: number; healthStatus?: number };
 type FakeLaunch = { calls: number; configs: { executable: string; modelsPath: string; device: number; startTimeoutMs: number; startupOptions: string[] }[] };
@@ -486,6 +486,78 @@ test("v1 video submits once, honors accepted ID regardless of capabilities metad
     ["POST","/v1/videos"],["GET","/v1/videos/job-1"],["GET","/v1/videos/job-1"],
     ["GET","/v1/videos/job-1/content"],["DELETE","/v1/videos/job-1"],
   ]);
+});
+
+function upscaleRequest(dir: string, out: string, overrides: Partial<TelaServeUpscaleRequest> = {}): TelaServeUpscaleRequest {
+  return {
+    executable: "tela.exe", modelsPath: "models", device: 0,
+    refs: [path.join(dir, "source.mp4")], options: ["upscaler=relayvsr:x2"], out,
+    timeoutMs: 5000, idleFreeSeconds: 0,
+    ...overrides,
+  };
+}
+
+test("standalone upscale uses only the local reference and fixed option, with its own video cap", async t => {
+  const fixture = await mediaFixture(t, (req, res) => {
+    if (req.method === "POST") res.writeHead(202).end('{"id":"relay-job"}');
+    else if (req.method === "DELETE") res.writeHead(204).end();
+    else if (req.url?.endsWith("/content")) res.end(mp4);
+    else res.end('{"status":"completed"}');
+  });
+  // Scale the generation limit down so a tiny fixture exercises both sides of it.
+  const manager = new TelaServeManager({ launch: async () => fixture.child, log: () => {}, maxVideoBytes: 12 });
+  t.after(() => manager.stop());
+  const upscale = upscaleRequest(fixture.dir, fixture.out, { maxVideoBytes: 16 });
+  await manager.upscale(upscale);
+  assert.deepEqual(await readFile(fixture.out), mp4);
+  assert.ok(path.isAbsolute(upscale.refs[0]));
+  assert.deepEqual(fixture.calls[1]?.body, { refs: [path.join(fixture.dir, "source.mp4")], options: ["upscaler=relayvsr:x2"] });
+  assert.deepEqual(fixture.calls.slice(1).map(c => [c.method, c.url]), [
+    ["POST", "/v1/videos"], ["GET", "/v1/videos/relay-job"],
+    ["GET", "/v1/videos/relay-job/content"], ["DELETE", "/v1/videos/relay-job"],
+  ]);
+});
+
+test("oversized chunked standalone content is rejected without replacing output, and its job is deleted once", async t => {
+  const fixture = await mediaFixture(t, (req, res) => {
+    if (req.method === "POST") res.writeHead(202).end('{"id":"relay-job"}');
+    else if (req.method === "DELETE") res.writeHead(204).end();
+    else if (req.url?.endsWith("/content")) { res.write(mp4); res.end("excess"); }
+    else res.end('{"status":"completed"}');
+  });
+  await writeFile(fixture.out, "existing");
+  await assert.rejects(fixture.manager.upscale(upscaleRequest(fixture.dir, fixture.out, { maxVideoBytes: 16 })), { code: "TELA_SERVE_TOO_LARGE" });
+  assert.equal(await readFile(fixture.out, "utf8"), "existing");
+  assert.deepEqual(await readdir(fixture.dir), ["out"]);
+  assert.equal(fixture.calls.filter(c => c.method === "DELETE").length, 1);
+});
+
+test("standalone upscale maps only explicit unsupported submit errors to CLI fallback", async t => {
+  for (const [status, body, code] of [
+    [400, '{"error":{"message":"Unsupported standalone upscaler"}}', "TELA_SERVE_UNSUPPORTED"],
+    [404, '{"error":"standalone upscaling is not supported"}', "TELA_SERVE_UNSUPPORTED"],
+    [405, 'Unsupported standalone upscaler', "TELA_SERVE_UNSUPPORTED"],
+    [400, 'Unsupported standalone upscaler', "TELA_SERVE_UNSUPPORTED"],
+    [400, '{"error":"standalone upscaler input is missing"}', "TELA_SERVE_STATUS"],
+    [400, '{"id":"maybe-accepted","error":"unsupported standalone upscaler"}', "TELA_SERVE_STATUS"],
+    [404, '{}', "TELA_SERVE_STATUS"],
+    [405, '{"message":"method not allowed"}', "TELA_SERVE_STATUS"],
+    [500, '{"error":"unsupported standalone upscaler"}', "TELA_SERVE_STATUS"],
+  ] as const) {
+    const fixture = await mediaFixture(t, (_req, res) => res.writeHead(status).end(body));
+    await assert.rejects(fixture.manager.upscale(upscaleRequest(fixture.dir, fixture.out)), { code });
+    assert.deepEqual(fixture.calls.slice(1).map(c => [c.method, c.url]), [["POST", "/v1/videos"]]);
+  }
+});
+
+test("an unsupported error after accepting a standalone job is not a fallback signal", async t => {
+  const fixture = await mediaFixture(t, (req, res) => {
+    if (req.method === "POST") res.writeHead(202).end('{"id":"relay-job"}');
+    else if (req.method === "DELETE") res.writeHead(204).end();
+    else res.writeHead(400).end('{"error":"unsupported standalone upscaler"}');
+  });
+  await assert.rejects(fixture.manager.upscale(upscaleRequest(fixture.dir, fixture.out)), { code: "TELA_SERVE_STATUS" });
+  assert.equal(fixture.calls.filter(c => c.method === "DELETE").length, 1);
 });
 
 test("image generation and edits require bounded canonical PNG data; output is atomically replaced", async t => {
