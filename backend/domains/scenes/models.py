@@ -233,3 +233,9 @@ class WorkspaceStatusResponse(BaseModel):
 class WorkspaceEnvelopeResponse(BaseModel):
     workspace: dict[str, Any] | None = None
 
+
+class WorkspaceMergeRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    base: dict[str, Any] = Field(default_factory=dict)
+    workspace: dict[str, Any] = Field(default_factory=dict)
+

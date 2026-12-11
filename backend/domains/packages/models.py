@@ -121,3 +121,56 @@ class RetiredConfigPackageRequest(BaseModel):
 
 class RetiredConfigPackageResponse(BaseModel):
     ok: bool = False
+
+
+class SelfPackageDetailResponse(BaseModel):
+    packageId: str
+    versionId: str
+    version: str
+    title: str
+    summary: str = ""
+    description: str = ""
+    source: Literal["code", "config"] = "code"
+    itemCount: int = 0
+    fields: list[dict[str, Any]] = Field(default_factory=list)
+    inputDefaults: dict[str, Any] = Field(default_factory=dict)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    presentation: dict[str, Any] = Field(default_factory=dict)
+
+
+class SelfPackageStateResponse(BaseModel):
+    key: str
+    value: Any = None
+    revision: int = 0
+
+
+class SelfPackagePrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    versionId: str | None = None
+    inputValues: dict[str, Any] = Field(default_factory=dict)
+
+
+class SelfPackagePrepareResponse(BaseModel):
+    costPlan: dict[str, float]
+    billable: bool = False
+
+
+class SelfPackageRunSummaryItem(BaseModel):
+    packageRunId: str
+    packageId: str
+    title: str
+    status: str
+    stage: str
+    createdAt: str
+
+
+class SelfPackageRunListCompatResponse(BaseModel):
+    items: list[SelfPackageRunSummaryItem]
+    nextCursor: str | None = None
+    hasMore: bool = False
+
+
+class SelfPackageRunDetailResponse(CodePackageRunResponse):
+    title: str = ""
+    stage: str = "running"
+    credit: dict[str, Any] | None = None

@@ -13,7 +13,7 @@ from typing import Any
 from backend.core.errors import ApiError, redact_error_text
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
-from backend.domains.credits.units import to_units
+from backend.domains.credits.units import from_units, to_units
 from backend.js_worker.client import BunJsWorkerClient, JsWorkerError, WorkerCallbacks
 
 from .models import (
@@ -28,6 +28,13 @@ from .models import (
     PackageKvReadResponse,
     RunTaskHookRequest,
     RunTaskHookResponse,
+    SelfPackageDetailResponse,
+    SelfPackagePrepareRequest,
+    SelfPackagePrepareResponse,
+    SelfPackageRunDetailResponse,
+    SelfPackageRunListCompatResponse,
+    SelfPackageRunSummaryItem,
+    SelfPackageStateResponse,
     StartPackageRunRequest,
     UpdatePackageConfigRequest,
 )
@@ -615,3 +622,150 @@ class CodePackageService:
         if row is None or (owner_scope is not None and row.owner_user_id != owner_scope):
             raise ApiError(404, "OBJECT_NOT_FOUND", "历史归档记录不存在")
         return _to_archive_item(row)
+
+    async def get_self_package_detail(self, principal: Principal, package_id: str) -> SelfPackageDetailResponse:
+        self._authorize_package(principal, package_id)
+        man = self._require_manifest(package_id)
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        if not summ.enabled:
+            raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包未启用或不存在: {package_id}")
+        fields: list[dict[str, Any]] = []
+        defaults: dict[str, Any] = {}
+        for raw in summ.inputs:
+            if not isinstance(raw, dict):
+                continue
+            key = str(raw.get("key") or raw.get("id") or "").strip()
+            if not key:
+                continue
+            entry = {
+                **deepcopy(raw),
+                "key": key,
+                "label": str(raw.get("label") or key),
+                "type": str(raw.get("type") or "text"),
+                "required": bool(raw.get("required", False)),
+                "hidden": bool(raw.get("hidden", False)),
+            }
+            fields.append(entry)
+            if "defaultValue" in raw:
+                defaults[key] = deepcopy(raw["defaultValue"])
+        steps = [{"itemId": e.key, "name": e.key} for e in summ.executors]
+        return SelfPackageDetailResponse(
+            packageId=summ.packageId,
+            versionId=summ.version,
+            version=summ.version,
+            title=summ.title,
+            summary=summ.summary,
+            description=summ.description,
+            source="code",
+            itemCount=len(summ.executors),
+            fields=fields,
+            inputDefaults=defaults,
+            steps=steps,
+            presentation=deepcopy(summ.presentation),
+        )
+
+    async def read_self_state(self, principal: Principal, package_id: str, key: str | None = None) -> SelfPackageStateResponse:
+        self._authorize_package(principal, package_id)
+        resolved_key = key.strip() if key and key.strip() else ""
+        if not resolved_key:
+            man = self._require_manifest(package_id)
+            cfg = await self._repo.get_config(package_id)
+            summ = self._effective_summary(man, cfg)
+            ws = summ.presentation.get("workspace") if isinstance(summ.presentation.get("workspace"), dict) else {}
+            mt = ws.get("multiTurn") if isinstance(ws.get("multiTurn"), dict) else {}
+            ss = ws.get("stateSummary") if isinstance(ws.get("stateSummary"), dict) else {}
+            resolved_key = str(mt.get("stateKey") or ss.get("stateKey") or "state")
+        kv = await self.read_self_store(principal, package_id, resolved_key)
+        return SelfPackageStateResponse(key=kv.key, value=kv.value, revision=kv.revision)
+
+    async def prepare_self_package(
+        self, principal: Principal, package_id: str, _req: SelfPackagePrepareRequest
+    ) -> SelfPackagePrepareResponse:
+        self._authorize_package(principal, package_id)
+        man = self._require_manifest(package_id)
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        if not summ.enabled:
+            raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包未启用或不存在: {package_id}")
+        units = _planned_pricing_units(summ.pricing)
+        return SelfPackagePrepareResponse(costPlan={"total": float(from_units(units))}, billable=units > 0)
+
+    async def list_self_runs_all(
+        self,
+        principal: Principal,
+        *,
+        package_id: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> SelfPackageRunListCompatResponse:
+        if package_id is not None:
+            self._authorize_package(principal, package_id)
+        if status is not None and status not in ("running", "completed", "failed"):
+            raise ApiError(400, "INVALID_PACKAGE_RUN_STATUS", "运行状态筛选无效")
+        if limit < 1 or limit > 100:
+            raise ApiError(400, "INVALID_REQUEST", "limit 必须位于 1 到 100 之间")
+        fhash = f"selfruns:{principal.user_id}:{package_id or ''}:{status or ''}"
+        after_at: str | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            after_at, after_id = _extract_cursor_pair(cursor, expected_filter_hash=fhash)
+        rows = await self._repo.list_package_runs(
+            package_id=package_id,
+            owner_user_id=principal.user_id,
+            status=status,
+            limit=limit,
+            after_created_at=after_at,
+            after_run_id=after_id,
+        )
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cur = (
+            encode_cursor({"at": page[-1].created_at, "id": page[-1].package_run_id}, filter_hash=fhash)
+            if has_more and page
+            else None
+        )
+        items: list[SelfPackageRunSummaryItem] = []
+        for r in page:
+            man = self._manifests.get(r.package_id)
+            title = str(r.snapshot.get("title") or (man.title if man else r.package_id))
+            stage = r.status if r.status in ("completed", "failed") else "running"
+            items.append(
+                SelfPackageRunSummaryItem(
+                    packageRunId=r.package_run_id,
+                    packageId=r.package_id,
+                    title=title,
+                    status=r.status,
+                    stage=stage,
+                    createdAt=r.created_at,
+                )
+            )
+        return SelfPackageRunListCompatResponse(items=items, nextCursor=next_cur, hasMore=has_more)
+
+    async def get_self_run_by_id(self, principal: Principal, package_run_id: str) -> SelfPackageRunDetailResponse:
+        row = await self._repo.get_package_run(package_run_id)
+        if row is None or row.owner_user_id != principal.user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+        self._authorize_package(principal, row.package_id)
+        man = self._manifests.get(row.package_id)
+        title = str(row.snapshot.get("title") or (man.title if man else row.package_id))
+        stage = row.status if row.status in ("completed", "failed") else "running"
+        credit_info = (
+            {
+                "total": float(from_units(row.max_reserved_credits)),
+                "settlement": {
+                    "charged": float(from_units(row.settled_credits)),
+                    "refunded": float(from_units(max(0, row.max_reserved_credits - row.settled_credits))),
+                },
+            }
+            if row.max_reserved_credits > 0
+            else None
+        )
+        base = _to_run_response(row, billable=row.max_reserved_credits > 0)
+        return SelfPackageRunDetailResponse(
+            **base.model_dump(),
+            title=title,
+            stage=stage,
+            credit=credit_info,
+        )

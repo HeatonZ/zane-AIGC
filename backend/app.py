@@ -5,8 +5,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+import json
 from typing import TYPE_CHECKING, Any, Literal
 import uuid
+import zlib
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -59,19 +61,115 @@ async def _default_auth_resolver(_request: Request) -> Principal | None:
     return None
 
 
+_MAX_GZIP_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+
+
+class _GzipRequestMiddleware:
+    """Bounded streaming ASGI gzip request decoder for compressed API uploads (e.g. workspace/merge)."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = list(scope.get("headers") or [])
+        encoding = ""
+        for k, v in headers:
+            if k.lower() == b"content-encoding":
+                encoding = v.decode("latin-1").strip().lower()
+                break
+        if encoding != "gzip":
+            await self.app(scope, receive, send)
+            return
+
+        compressed_chunks: list[bytes] = []
+        total_compressed = 0
+        more = True
+        while more:
+            msg = await receive()
+            if msg.get("type") != "http.request":
+                break
+            chunk = msg.get("body", b"")
+            total_compressed += len(chunk)
+            if total_compressed > _MAX_GZIP_DECOMPRESSED_BYTES:
+                await _send_json_error(send, 413, "PAYLOAD_TOO_LARGE", "压缩请求体超过大小限制")
+                return
+            compressed_chunks.append(chunk)
+            more = bool(msg.get("more_body", False))
+
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out_parts: list[bytes] = []
+        total_out = 0
+        try:
+            for chunk in compressed_chunks:
+                part = dec.decompress(chunk, _MAX_GZIP_DECOMPRESSED_BYTES - total_out + 1)
+                total_out += len(part)
+                if total_out > _MAX_GZIP_DECOMPRESSED_BYTES or dec.unconsumed_tail:
+                    await _send_json_error(send, 413, "PAYLOAD_TOO_LARGE", "解压后的请求体超过大小限制")
+                    return
+                if part:
+                    out_parts.append(part)
+            tail = dec.flush(_MAX_GZIP_DECOMPRESSED_BYTES - total_out + 1)
+            total_out += len(tail)
+            if total_out > _MAX_GZIP_DECOMPRESSED_BYTES or not dec.eof:
+                await _send_json_error(send, 400, "INVALID_GZIP_BODY", "无效的 gzip 请求正文")
+                return
+            if tail:
+                out_parts.append(tail)
+        except zlib.error:
+            await _send_json_error(send, 400, "INVALID_GZIP_BODY", "无效的 gzip 请求正文")
+            return
+
+        body_bytes = b"".join(out_parts)
+        new_headers = [(k, v) for k, v in headers if k.lower() not in (b"content-encoding", b"content-length")]
+        new_headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
+        new_scope = {**scope, "headers": new_headers}
+        sent = False
+
+        async def _decoded_receive() -> dict[str, Any]:
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body_bytes, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(new_scope, _decoded_receive, send)
+
+
+async def _send_json_error(send: Any, status: int, code: str, message: str) -> None:
+    payload = json.dumps({"error": message, "code": code}, ensure_ascii=False).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json; charset=utf-8"),
+                (b"content-length", str(len(payload)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": payload})
+
+
 def create_app(
     settings: BackendSettings,
     *,
     db: Database | None = None,
+    manage_db_lifecycle: bool = True,
+    auto_migrate: bool = False,
     auth_resolver: AuthResolver | None = None,
     auth_service: AuthService | None = None,
     credit_service: CreditService | None = None,
     settings_service: QwenTtsSettingsService | None = None,
+    system_settings_service: Any | None = None,
     scene_service: SceneService | None = None,
     asset_service: AssetService | None = None,
     run_service: RunService | None = None,
     run_executor: Any | None = None,
     package_service: CodePackageService | None = None,
+    feedback_service: Any | None = None,
     trusted_origin: str | None = None,
     secure_cookies: bool = False,
     public_user_only: bool = False,
@@ -97,6 +195,10 @@ def create_app(
         from backend.domains.settings.routes import register_settings_routes
 
         register_settings_routes(registry, settings_service)
+    if system_settings_service is not None:
+        from backend.domains.settings.system_routes import register_system_settings_routes
+
+        register_system_settings_routes(registry, system_settings_service)
     if scene_service is not None:
         from backend.domains.scenes.routes import register_scene_routes
 
@@ -113,6 +215,10 @@ def create_app(
         from backend.domains.packages.routes import register_package_routes
 
         register_package_routes(registry, package_service)
+    if feedback_service is not None:
+        from backend.domains.feedback.routes import register_feedback_routes
+
+        register_feedback_routes(registry, feedback_service)
 
     stop_event = asyncio.Event()
 
@@ -136,8 +242,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if db is not None:
+        if db is not None and manage_db_lifecycle:
             await db.open()
+            if auto_migrate:
+                from backend.migrations.runner import apply_migrations
+
+                async with db.write_tx() as cur:
+                    await apply_migrations(cur)
         worker_task: asyncio.Task[None] | None = None
         if run_executor is not None and run_service is not None:
             worker_task = asyncio.create_task(_worker_loop())
@@ -149,7 +260,7 @@ def create_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
-            if db is not None:
+            if db is not None and manage_db_lifecycle:
                 await db.close()
 
     app = FastAPI(
@@ -274,4 +385,5 @@ def create_app(
                 headers=safe_headers,
             )
 
+    app.add_middleware(_GzipRequestMiddleware)
     return app

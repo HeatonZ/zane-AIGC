@@ -6,6 +6,8 @@ from backend.core.errors import ApiError
 from backend.core.security import RequestContext
 
 from .models import (
+    ApiTokenItem,
+    ApiTokenListResponse,
     AuthStatusResponse,
     CdkInspectRequest,
     CdkInspectResponse,
@@ -17,6 +19,7 @@ from .models import (
     LoginRequest,
     LogoutResponse,
     PublicUserProjection,
+    RevokeTokenRequest,
     SessionUserResponse,
     SetupAdminRequest,
     UpdateUserRequest,
@@ -188,7 +191,51 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
     )
     async def create_own_api_token(ctx: RequestContext, body: CreateApiTokenRequest) -> CreateApiTokenResponse:
         assert ctx.principal is not None
-        return await service.create_api_token(ctx.principal.user_id, body.name)
+        return await service.create_api_token(ctx.principal.user_id, body.name, token_id=body.tokenId)
+
+    @registry.operation(
+        op_id="list_own_tokens_compat",
+        method="GET",
+        path="/api/v1/self/tokens",
+        access="authenticated",
+        summary="列出当前账号个人 API 令牌",
+        response_model=ApiTokenListResponse,
+        tags=("auth",),
+    )
+    async def list_own_tokens_compat(ctx: RequestContext) -> ApiTokenListResponse:
+        assert ctx.principal is not None
+        return await service.list_api_tokens(ctx.principal.user_id)
+
+    @registry.operation(
+        op_id="create_own_token_compat",
+        method="POST",
+        path="/api/v1/self/tokens",
+        access="authenticated",
+        summary="创建个人 API 令牌",
+        request_model=CreateApiTokenRequest,
+        response_model=CreateApiTokenResponse,
+        tags=("auth",),
+    )
+    async def create_own_token_compat(ctx: RequestContext, body: CreateApiTokenRequest) -> CreateApiTokenResponse:
+        assert ctx.principal is not None
+        return await service.create_api_token(ctx.principal.user_id, body.name, token_id=body.tokenId)
+
+    @registry.operation(
+        op_id="revoke_own_token_compat",
+        method="POST",
+        path="/api/v1/self/tokens/{token_id}/revoke",
+        access="authenticated",
+        summary="吊销当前账号指定 API 令牌",
+        request_model=RevokeTokenRequest,
+        response_model=ApiTokenItem,
+        tags=("auth",),
+    )
+    async def revoke_own_token_compat(ctx: RequestContext, _body: RevokeTokenRequest) -> ApiTokenItem:
+        assert ctx.principal is not None
+        token_id = ctx.path_params.get("token_id", "")
+        if not token_id:
+            raise ApiError(400, "INVALID_REQUEST", "缺少 token_id")
+        return await service.revoke_api_token(ctx.principal.user_id, token_id)
 
     @registry.operation(
         op_id="list_users",
@@ -211,6 +258,21 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         else:
             limit = 50
         return await service.list_users(limit=limit, cursor=query.get("cursor"))
+
+    @registry.operation(
+        op_id="get_user_detail_compat",
+        method="GET",
+        path="/api/v1/users/{user_id}",
+        access="admin",
+        summary="管理员按 ID 读取单个账号详情",
+        response_model=SessionUserResponse,
+        tags=("auth", "admin"),
+    )
+    async def get_user_detail_compat(ctx: RequestContext) -> SessionUserResponse:
+        user_id = ctx.path_params.get("user_id", "")
+        if not user_id:
+            raise ApiError(400, "INVALID_REQUEST", "缺少 user_id")
+        return SessionUserResponse(user=await service.get_user_projection(user_id))
 
     @registry.operation(
         op_id="create_user",

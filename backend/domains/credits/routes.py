@@ -17,6 +17,8 @@ from .models import (
     RedeemBatchListResponse,
     RedeemCodeRequest,
     RedeemResultResponse,
+    VoidBatchRequest,
+    VoidBatchResponse,
     VoidRedeemCodeRequest,
     VoidRedeemCodeResponse,
 )
@@ -171,3 +173,49 @@ def register_credit_routes(registry: OperationRegistry, service: CreditService) 
     )
     async def get_credit_reconciliation(_ctx: RequestContext) -> CreditReconciliationResponse:
         return await service.reconciliation()
+
+    @registry.operation(
+        op_id="get_settings_credit_reconciliation",
+        method="GET",
+        path="/api/v1/settings/credits/reconciliation",
+        access="admin",
+        summary="前端积分对账页面读取入口",
+        response_model=CreditReconciliationResponse,
+        tags=("credits",),
+    )
+    async def get_settings_credit_reconciliation(_ctx: RequestContext) -> CreditReconciliationResponse:
+        return await service.reconciliation()
+
+    @registry.operation(
+        op_id="list_own_credit_entries",
+        method="GET",
+        path="/api/v1/self/credits/entries",
+        access="authenticated",
+        summary="用户门户读取积分流水别名入口",
+        response_model=CreditLedgerResponse,
+        tags=("credits",),
+    )
+    async def list_own_credit_entries(ctx: RequestContext) -> CreditLedgerResponse:
+        return await list_own_credit_ledger(ctx)
+
+    @registry.operation(
+        op_id="void_redeem_batch",
+        method="POST",
+        path="/api/v1/redeem-batches/{batch_id}/void",
+        access="admin",
+        summary="批量作废卡密批次中的有效或已兑卡密",
+        request_model=VoidBatchRequest,
+        response_model=VoidBatchResponse,
+        tags=("credits",),
+    )
+    async def void_redeem_batch(ctx: RequestContext, body: VoidBatchRequest) -> VoidBatchResponse:
+        batch_id = ctx.path_params.get("batch_id", "")
+        if not batch_id:
+            raise ApiError(400, "INVALID_REQUEST", "缺少 batch_id")
+        actor = ctx.principal.user_id if ctx.principal else None
+        return await service.void_batch(
+            batch_id,
+            reclaim=body.reclaim,
+            include_redeemed=body.includeRedeemed,
+            actor_id=actor,
+        )

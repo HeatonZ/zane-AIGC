@@ -168,6 +168,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--public-host", default="")
+    parser.add_argument("--public-port", type=int, default=0)
+    parser.add_argument("--allow-lan-ingress", action="store_true", help="allow non-loopback bind when explicitly enabled")
+    parser.add_argument("--production", action="store_true", help="enable production error redaction mode")
+    parser.add_argument("--secure-cookies", action="store_true", help="mark session cookies with Secure attribute")
+    parser.add_argument("--auto-migrate", action="store_true", help="apply pending PostgreSQL SQL migrations on startup")
     parser.add_argument("--database-dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
     parser.add_argument("--release-id", default=os.environ.get("ZANE_RELEASE_ID", "dev-source"))
     parser.add_argument("--data-dir", default="")
@@ -183,6 +189,8 @@ def _build_services(settings, db):
     from backend.domains.auth.service import AuthService
     from backend.domains.credits.repo import MemoryCreditRepo, PostgresCreditRepo
     from backend.domains.credits.service import CreditService
+    from backend.domains.feedback.repo import MemoryFeedbackRepo, PostgresFeedbackRepo
+    from backend.domains.feedback.service import FeedbackService
     from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
     from backend.domains.packages.service import CodePackageService
     from backend.domains.runs.service import RunService
@@ -190,6 +198,7 @@ def _build_services(settings, db):
     from backend.domains.scenes.service import SceneService
     from backend.domains.settings.repo import MemorySettingsRepo, PostgresSettingsRepo
     from backend.domains.settings.service import QwenTtsSettingsService
+    from backend.domains.settings.system_service import SystemSettingsService
     from backend.engine.executor import WorkflowExecutor
     from backend.engine.providers.core import build_default_provider_registry
     from backend.engine.queue import MemoryRunStore, PostgresRunStore
@@ -204,6 +213,7 @@ def _build_services(settings, db):
         asset_repo = PostgresAssetRepo(db)
         run_store = PostgresRunStore(db)
         pkg_repo = PostgresPackageRepo(db)
+        fb_repo = PostgresFeedbackRepo(db)
     else:
         auth_repo = MemoryAuthRepo()
         credit_repo = MemoryCreditRepo()
@@ -212,28 +222,39 @@ def _build_services(settings, db):
         asset_repo = MemoryAssetRepo()
         run_store = MemoryRunStore(credit_repo=credit_repo)
         pkg_repo = MemoryPackageRepo(credit_repo=credit_repo)
+        fb_repo = MemoryFeedbackRepo()
 
+    scheduler = ResourceScheduler()
     auth_svc = AuthService(auth_repo)
     credit_svc = CreditService(credit_repo)
     auth_svc.bind_credits(credit_svc)
     credit_svc.bind_identity(auth_svc)
     settings_svc = QwenTtsSettingsService(settings_repo)
+    sys_settings_svc = SystemSettingsService(
+        settings_repo,
+        qwen_service=settings_svc,
+        scheduler=scheduler,
+        data_dir=settings.data_dir,
+    )
     scene_svc = SceneService(scene_repo, settings_repo=settings_repo)
     asset_svc = AssetService(asset_repo, blob_root=settings.data_dir / "assets")
     js_worker = BunJsWorkerClient(bun_executable=settings.bun_executable)
     providers = build_default_provider_registry(js_worker=js_worker)
-    executor = WorkflowExecutor(run_store, providers, ResourceScheduler())
+    executor = WorkflowExecutor(run_store, providers, scheduler)
     run_svc = RunService(run_store, executor=executor)
     pkg_svc = CodePackageService(pkg_repo, packages_root=HERE / "scene-packages", js_worker=js_worker)
+    fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
         "auth_service": auth_svc,
         "credit_service": credit_svc,
         "settings_service": settings_svc,
+        "system_settings_service": sys_settings_svc,
         "scene_service": scene_svc,
         "asset_service": asset_svc,
         "run_service": run_svc,
         "run_executor": executor,
         "package_service": pkg_svc,
+        "feedback_service": fb_svc,
     }
 
 
@@ -243,12 +264,16 @@ def main(argv: list[str] | None = None) -> int:
         print("backend-v2: pass --backend-v2-preview to opt in; no listener started", file=sys.stderr)
         return 2
 
+    import asyncio
     from backend.app import create_app
     from backend.core.config import BackendSettings
     from backend.core.db import Database
     import uvicorn
 
     dsn = args.database_dsn.strip() or None
+    enable_public = "--public-port" in (argv if argv is not None else sys.argv[1:]) or args.public_port > 0
+    pub_host = args.public_host.strip() or args.host if enable_public else None
+    pub_port = args.public_port if enable_public else None
 
     with ExitStack() as stack:
         data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))
@@ -256,12 +281,15 @@ def main(argv: list[str] | None = None) -> int:
             settings = BackendSettings(
                 host=args.host,
                 port=args.port,
+                public_host=pub_host,
+                public_port=pub_port,
+                allow_lan_ingress=bool(args.allow_lan_ingress),
                 database_dsn=dsn,
                 source_root=HERE,
                 data_dir=data_dir,
                 release_id=args.release_id,
                 bun_executable=os.environ.get("ZANE_SOURCE_BUN"),
-                is_production=False,
+                is_production=bool(args.production),
             )
         except ValueError as exc:
             print(f"backend-v2: invalid configuration: {exc}", file=sys.stderr)
@@ -272,55 +300,116 @@ def main(argv: list[str] | None = None) -> int:
         def _serve(frontend_port: int | None) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
             services = _build_services(settings, db)
-            app = create_app(
-                settings,
-                db=db,
-                frontend_ready=frontend_port is not None,
-                static_proxy=proxy,
-                **services,
-            )
-            config = uvicorn.Config(app, host=settings.host, port=settings.port, lifespan="on", log_level="warning", timeout_graceful_shutdown=2)
-            server = uvicorn.Server(config)
 
-            def _request_stop(*_unused) -> None:
-                server.should_exit = True
+            async def _run_servers() -> int:
+                if db is not None:
+                    await db.open()
+                    if args.auto_migrate:
+                        from backend.migrations.runner import apply_migrations
 
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(sig, _request_stop)
+                        async with db.write_tx() as cur:
+                            await apply_migrations(cur)
 
-            if args.control_stdin:
-                def _watch_stdin() -> None:
-                    for line in sys.stdin:
-                        if line.strip() == "stop":
-                            break
-                    server.should_exit = True
+                try:
+                    admin_app = create_app(
+                        settings,
+                        db=db,
+                        manage_db_lifecycle=False,
+                        secure_cookies=bool(args.secure_cookies),
+                        public_user_only=False,
+                        frontend_ready=frontend_port is not None,
+                        static_proxy=proxy,
+                        **services,
+                    )
+                    admin_cfg = uvicorn.Config(
+                        admin_app,
+                        host=settings.host,
+                        port=settings.port,
+                        lifespan="on",
+                        log_level="warning",
+                        timeout_graceful_shutdown=2,
+                    )
+                    admin_srv = uvicorn.Server(admin_cfg)
 
-                threading.Thread(target=_watch_stdin, daemon=True).start()
+                    servers = [admin_srv]
+                    pub_srv: uvicorn.Server | None = None
+                    if settings.public_port is not None:
+                        pub_services = {**services, "run_executor": None}
+                        pub_app = create_app(
+                            settings,
+                            db=db,
+                            manage_db_lifecycle=False,
+                            secure_cookies=bool(args.secure_cookies),
+                            public_user_only=True,
+                            frontend_ready=frontend_port is not None,
+                            static_proxy=proxy,
+                            **pub_services,
+                        )
+                        pub_cfg = uvicorn.Config(
+                            pub_app,
+                            host=settings.public_host or settings.host,
+                            port=settings.public_port,
+                            lifespan="on",
+                            log_level="warning",
+                            timeout_graceful_shutdown=2,
+                        )
+                        pub_srv = uvicorn.Server(pub_cfg)
+                        servers.append(pub_srv)
 
-            thread = threading.Thread(target=server.run, daemon=True)
-            thread.start()
-            while not server.started and thread.is_alive():
-                thread.join(timeout=0.05)
-            if not server.started or not server.servers:
-                return 1
-            sockets = server.servers[0].sockets
-            bound_port = sockets[0].getsockname()[1] if sockets else settings.port
-            print(
-                json.dumps(
-                    {
+                    for srv in servers:
+                        srv.install_signal_handlers = lambda: None
+
+                    def _request_stop(*_unused) -> None:
+                        for srv in servers:
+                            srv.should_exit = True
+
+                    for sig in (signal.SIGINT, signal.SIGTERM):
+                        signal.signal(sig, _request_stop)
+
+                    if args.control_stdin:
+                        def _watch_stdin() -> None:
+                            for line in sys.stdin:
+                                if line.strip() == "stop":
+                                    break
+                            _request_stop()
+
+                        threading.Thread(target=_watch_stdin, daemon=True).start()
+
+                    tasks = [asyncio.create_task(srv.serve()) for srv in servers]
+                    while not all(srv.started for srv in servers):
+                        if any(t.done() for t in tasks):
+                            _request_stop()
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                            return 1
+                        await asyncio.sleep(0.02)
+
+                    admin_sockets = admin_srv.servers[0].sockets
+                    bound_port = admin_sockets[0].getsockname()[1] if admin_sockets else settings.port
+                    event: dict[str, object] = {
                         "event": "backend-v2-listening",
                         "host": settings.host,
                         "port": bound_port,
                         "release": settings.release_id,
                         "dbVerified": bool(db is not None and db.is_open),
                         "frontendReady": frontend_port is not None,
-                    },
-                    separators=(",", ":"),
-                ),
-                flush=True,
-            )
-            thread.join()
-            return 0
+                    }
+                    if pub_srv is not None and pub_srv.servers:
+                        pub_sockets = pub_srv.servers[0].sockets
+                        event["publicHost"] = settings.public_host or settings.host
+                        event["publicPort"] = pub_sockets[0].getsockname()[1] if pub_sockets else settings.public_port
+                    print(json.dumps(event, separators=(",", ":")), flush=True)
+
+                    await asyncio.gather(*tasks)
+                    return 0
+                finally:
+                    if db is not None and db.is_open:
+                        await db.close()
+
+            loop_factory = getattr(asyncio, "SelectorEventLoop", None)
+            if loop_factory is not None:
+                with asyncio.Runner(loop_factory=loop_factory) as runner:
+                    return runner.run(_run_servers())
+            return asyncio.run(_run_servers())
 
         try:
             if args.with_frontend:

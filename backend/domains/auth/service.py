@@ -22,6 +22,8 @@ from backend.core.security import (
 )
 
 from .models import (
+    ApiTokenItem,
+    ApiTokenListResponse,
     AuthStatusResponse,
     CdkInspectResponse,
     CdkLoginResponse,
@@ -126,8 +128,9 @@ class AuthService:
 
     async def create_user(self, req: CreateUserRequest, actor_id: str | None) -> PublicUserProjection:
         now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        user_id = req.userId.strip() if req.userId and req.userId.strip() else str(uuid.uuid4())
         user = StoredUser(
-            id=str(uuid.uuid4()),
+            id=user_id,
             username=req.username,
             display_name=req.displayName.strip(),
             role=req.role,
@@ -185,12 +188,19 @@ class AuthService:
         )
         return UserListResponse(items=[_to_public_user(u) for u in page], nextCursor=next_cursor, hasMore=has_more)
 
-    async def _issue_token(self, user: StoredUser, *, kind: Literal["session", "api"], label: str) -> tuple[str, StoredCredential]:
+    async def _issue_token(
+        self,
+        user: StoredUser,
+        *,
+        kind: Literal["session", "api"],
+        label: str,
+        token_id: str | None = None,
+    ) -> tuple[str, StoredCredential]:
         now = self._clock().astimezone(timezone.utc)
         ttl = _SESSION_TTL if kind == "session" else _API_TOKEN_TTL
         raw = new_opaque_token()
         cred = StoredCredential(
-            id=str(uuid.uuid4()),
+            id=token_id.strip() if token_id and token_id.strip() else str(uuid.uuid4()),
             user_id=user.id,
             kind=kind,
             token_hash=hash_token(raw),
@@ -224,12 +234,44 @@ class AuthService:
         if raw_token:
             await self._repo.revoke_credential(hash_token(raw_token))
 
-    async def create_api_token(self, user_id: str, name: str) -> CreateApiTokenResponse:
+    async def create_api_token(self, user_id: str, name: str, *, token_id: str | None = None) -> CreateApiTokenResponse:
         user = await self._repo.get_user_by_id(user_id)
         if user is None or not user.enabled:
             raise ApiError(401, "ACCOUNT_DISABLED", "账号不可用")
-        raw, stored = await self._issue_token(user, kind="api", label=name)
+        raw, stored = await self._issue_token(user, kind="api", label=name, token_id=token_id)
         return CreateApiTokenResponse(token=raw, id=stored.id, name=stored.label, expiresAt=stored.expires_at)
+
+    async def list_api_tokens(self, user_id: str) -> ApiTokenListResponse:
+        user = await self._repo.get_user_by_id(user_id)
+        if user is None or not user.enabled:
+            raise ApiError(401, "ACCOUNT_DISABLED", "账号不可用")
+        creds = await self._repo.list_credentials(user_id, kind="api")
+        return ApiTokenListResponse(
+            items=[
+                ApiTokenItem(
+                    id=c.id,
+                    name=c.label,
+                    createdAt=c.created_at,
+                    expiresAt=c.expires_at,
+                    revoked=c.revoked_at is not None,
+                    revision=1,
+                )
+                for c in creds
+            ]
+        )
+
+    async def revoke_api_token(self, user_id: str, token_id: str) -> ApiTokenItem:
+        cred = await self._repo.revoke_credential_by_id(user_id, token_id)
+        if cred is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "API 令牌不存在")
+        return ApiTokenItem(
+            id=cred.id,
+            name=cred.label,
+            createdAt=cred.created_at,
+            expiresAt=cred.expires_at,
+            revoked=True,
+            revision=1,
+        )
 
     async def resolve_request_credentials(
         self, request: Request

@@ -28,6 +28,8 @@ def _iso(value: Any) -> str:
 class SettingsRepository(Protocol):
     async def get(self, key: str) -> StoredSetting | None: ...
     async def put_checked(self, key: str, expected_revision: int, value: dict[str, Any]) -> StoredSetting: ...
+    async def list_prefix(self, prefix: str) -> list[StoredSetting]: ...
+    async def delete_checked(self, key: str, expected_revision: int) -> bool: ...
 
 
 class MemorySettingsRepo:
@@ -59,6 +61,29 @@ class MemorySettingsRepo:
             stored = StoredSetting(key=key, revision=expected_revision + 1, value=dict(value), updated_at=now_s)
             self._rows[key] = stored
             return stored
+
+    async def list_prefix(self, prefix: str) -> list[StoredSetting]:
+        with self._lock:
+            return [
+                StoredSetting(key=r.key, revision=r.revision, value=dict(r.value), updated_at=r.updated_at)
+                for k, r in sorted(self._rows.items(), key=lambda kv: kv[0])
+                if k.startswith(prefix)
+            ]
+
+    async def delete_checked(self, key: str, expected_revision: int) -> bool:
+        with self._lock:
+            cur = self._rows.get(key)
+            if cur is None:
+                return False
+            if cur.revision != expected_revision:
+                raise ApiError(
+                    409,
+                    "RESOURCE_REVISION_CONFLICT",
+                    "配置已变化，请重新读取同一配置后核对",
+                    details={"currentRevision": cur.revision},
+                )
+            del self._rows[key]
+            return True
 
 
 class PostgresSettingsRepo:
@@ -115,3 +140,34 @@ class PostgresSettingsRepo:
             if updated_row is None:
                 raise ApiError(409, "RESOURCE_REVISION_CONFLICT", "配置已变化，请重新读取同一配置后核对")
             return StoredSetting(key=key, revision=expected_revision + 1, value=dict(value), updated_at=_iso(updated_row[0]))
+
+    async def list_prefix(self, prefix: str) -> list[StoredSetting]:
+        async with self._db.read_only_tx() as cur:
+            escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            await cur.execute(
+                "SELECT setting_key, revision, value_jsonb, updated_at FROM system_settings "
+                "WHERE setting_key LIKE %s ESCAPE '\\' ORDER BY setting_key ASC",
+                (escaped,),
+            )
+            out: list[StoredSetting] = []
+            for row in await cur.fetchall():
+                val = row[2] if isinstance(row[2], dict) else json.loads(row[2])
+                out.append(StoredSetting(key=row[0], revision=int(row[1]), value=dict(val), updated_at=_iso(row[3])))
+            return out
+
+    async def delete_checked(self, key: str, expected_revision: int) -> bool:
+        async with self._db.write_tx() as cur:
+            await cur.execute("SELECT revision FROM system_settings WHERE setting_key = %s FOR UPDATE", (key,))
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            cur_rev = int(row[0])
+            if cur_rev != expected_revision:
+                raise ApiError(
+                    409,
+                    "RESOURCE_REVISION_CONFLICT",
+                    "配置已变化，请重新读取同一配置后核对",
+                    details={"currentRevision": cur_rev},
+                )
+            await cur.execute("DELETE FROM system_settings WHERE setting_key = %s AND revision = %s", (key, expected_revision))
+            return True
