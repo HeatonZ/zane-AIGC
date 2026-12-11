@@ -77,11 +77,18 @@ class TestBackendHotupdateBuild(unittest.TestCase):
             try:
                 self.assertIn("/api/health", [route.path for route in bundle["admin_app"].routes])
                 self.assertIn("/api/health", [route.path for route in bundle["public_app"].routes])
-                self.assertIs(bundle["services"]["run_service"], bundle["services"]["run_service"])
                 self.assertEqual(create_app_spy.call_count, 2)
                 for call in create_app_spy.call_args_list:
                     self.assertIs(call.args[0], ctx.generation_settings)
                     self.assertFalse(call.kwargs["manage_worker_lifecycle"])
+                    self.assertIs(
+                        call.kwargs["run_service"],
+                        bundle["services"]["run_service"],
+                    )
+                    self.assertIs(
+                        call.kwargs["asset_service"],
+                        bundle["services"]["asset_service"],
+                    )
                 self.assertFalse(create_app_spy.call_args_list[0].kwargs["public_user_only"])
                 self.assertTrue(create_app_spy.call_args_list[1].kwargs["public_user_only"])
                 self.assertIsNone(create_app_spy.call_args_list[1].kwargs["run_executor"])
@@ -114,8 +121,11 @@ class TestBackendHotupdateBuild(unittest.TestCase):
                 settings = BackendSettings(source_root=source, data_dir=data, release_id="host")
                 store = _CountingRunStore()
 
-                async def claim_guard(*_args: Any, **_kwargs: Any) -> None:
-                    raise AssertionError("worker must not claim when lifecycle is unmanaged")
+                claim_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+                async def claim_guard(*args: Any, **kwargs: Any) -> None:
+                    claim_calls.append((args, kwargs))
+                    return None
 
                 with patch.object(store, "claim_next", side_effect=claim_guard):
                     app = create_app(
@@ -124,12 +134,24 @@ class TestBackendHotupdateBuild(unittest.TestCase):
                         run_executor=object(),
                         manage_worker_lifecycle=False,
                     )
+                    lifespan_entered = asyncio.Event()
+
+                    async def exercise_lifespan() -> None:
+                        async with app.router.lifespan_context(app):
+                            lifespan_entered.set()
+                            await asyncio.sleep(0.01)
+
+                    lifespan_task = asyncio.create_task(exercise_lifespan())
+                    await asyncio.wait_for(lifespan_entered.wait(), timeout=1)
+                    await lifespan_task
+                    self.assertTrue(lifespan_entered.is_set())
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=app), base_url="http://test"
                     ) as client:
                         resp = await client.get("/api/health")
                     self.assertEqual(resp.status_code, 200)
-                self.assertEqual(store.claim_calls, 0)
+                    self.assertEqual(claim_calls, [])
+                    self.assertEqual(store.claim_calls, 0)
 
         asyncio.run(run())
 
