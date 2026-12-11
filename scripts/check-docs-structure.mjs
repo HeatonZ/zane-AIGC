@@ -8,7 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT_WHITELIST = new Set([
-  ".env.example", ".gitignore", ".oxlintrc.json", "AGENTS.md", "README.md",
+  // `.git` is a git-worktree metadata file (not a directory) in worktrees.
+  ".env.example", ".git", ".gitignore", ".oxlintrc.json", "AGENTS.md", "README.md",
   "index.html", "package-lock.json", "package.json", "tsconfig.json",
   "tsconfig.server.json", "vite.config.ts",
 ]);
@@ -61,7 +62,7 @@ const MARKDOWN_LINK = /\]\(([^)]+)\)/g;
 function listFiles(directory) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+    .filter((entry) => entry.isFile())
     .map((entry) => entry.name);
 }
 
