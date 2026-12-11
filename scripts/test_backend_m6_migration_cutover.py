@@ -461,6 +461,52 @@ class M6OfflineUnitTests(unittest.TestCase):
             with self.assertRaises(IncompatibleSchemaError):
                 check_schema_compatibility({1: sha_1, 2: "a" * 64}, v1_only_dir)
 
+    def test_multiple_package_runs_sharing_version_id_keep_distinct_archive_ids(self) -> None:
+        from backend.migration.sqlite_to_pg import _extract_source_dataset, open_sqlite_readonly
+
+        with tempfile.TemporaryDirectory(prefix="zane_m6c_arch_") as tmp:
+            db_path = Path(tmp) / "legacy.db"
+            meta = _build_synthetic_legacy_sqlite(db_path, _node_legacy_hash("Pw!123456"))
+            self.assertTrue(meta["rawApiToken"])
+            conn = sqlite3.connect(str(db_path))
+            try:
+                now = "2026-12-10T10:00:00.000Z"
+                work_proj = r"F:\legacy-projects\demo"
+                for rid in ("old-cfg-run-a", "old-cfg-run-b"):
+                    conn.execute(
+                        "INSERT INTO production_documents VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            work_proj,
+                            "packageRuns",
+                            rid,
+                            1,
+                            json.dumps(
+                                {
+                                    "packageRunId": rid,
+                                    "packageId": "old-cfg-pkg",
+                                    "versionId": "old-cfg-ver-1",
+                                    "ownerUserId": "u-creator",
+                                    "createdAt": now,
+                                }
+                            ),
+                            now,
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            ro = open_sqlite_readonly(db_path)
+            try:
+                dataset = _extract_source_dataset(ro)
+            finally:
+                ro.close()
+
+            pkg_run_ids = sorted(
+                item["archive_id"] for item in dataset["legacy_archives"] if item["kind"] == "package_run"
+            )
+            self.assertEqual(pkg_run_ids, ["old-cfg-run-1", "old-cfg-run-a", "old-cfg-run-b"])
+
 
 @unittest.skipUnless(HAS_PSYCOPG and INITDB and PG_CTL, "requires psycopg==3.3.10, psycopg_pool, and local PostgreSQL 19 initdb/pg_ctl")
 class M6LivePostgresMigrationTests(unittest.TestCase):

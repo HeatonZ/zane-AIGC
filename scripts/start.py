@@ -177,12 +177,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--database-dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
     parser.add_argument("--release-id", default=os.environ.get("ZANE_RELEASE_ID", "dev-source"))
     parser.add_argument("--data-dir", default="")
+    parser.add_argument("--packages-root", default=os.environ.get("ZANE_PACKAGES_ROOT", ""))
+    parser.add_argument("--assets-root", default=os.environ.get("ZANE_ASSETS_ROOT", ""))
     parser.add_argument("--with-frontend", action="store_true", help="also start isolated Bun frontend/source.mjs")
     parser.add_argument("--control-stdin", action="store_true", help="stop on stdin EOF or 'stop' line")
     return parser
 
 
-def _build_services(settings, db):
+def _build_services(settings, db, *, packages_root: Path | None = None, assets_root: Path | None = None):
     from backend.domains.assets.repo import MemoryAssetRepo, PostgresAssetRepo
     from backend.domains.assets.service import AssetService
     from backend.domains.auth.repo import MemoryAuthRepo, PostgresAuthRepo
@@ -237,12 +239,14 @@ def _build_services(settings, db):
         data_dir=settings.data_dir,
     )
     scene_svc = SceneService(scene_repo, settings_repo=settings_repo)
-    asset_svc = AssetService(asset_repo, blob_root=settings.data_dir / "assets")
+    resolved_assets = assets_root if assets_root is not None else (settings.data_dir / "assets")
+    resolved_packages = packages_root if packages_root is not None else (HERE / "scene-packages")
+    asset_svc = AssetService(asset_repo, blob_root=resolved_assets)
     js_worker = BunJsWorkerClient(bun_executable=settings.bun_executable)
     providers = build_default_provider_registry(js_worker=js_worker)
     executor = WorkflowExecutor(run_store, providers, scheduler)
     run_svc = RunService(run_store, executor=executor)
-    pkg_svc = CodePackageService(pkg_repo, packages_root=HERE / "scene-packages", js_worker=js_worker)
+    pkg_svc = CodePackageService(pkg_repo, packages_root=resolved_packages, js_worker=js_worker)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
         "auth_service": auth_svc,
@@ -275,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
     pub_host = args.public_host.strip() or args.host if enable_public else None
     pub_port = args.public_port if enable_public else None
 
+    resolved_packages = Path(args.packages_root).expanduser().resolve() if args.packages_root.strip() else None
+    resolved_assets = Path(args.assets_root).expanduser().resolve() if args.assets_root.strip() else None
+
     with ExitStack() as stack:
         data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))
         try:
@@ -299,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def _serve(frontend_port: int | None) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
-            services = _build_services(settings, db)
+            services = _build_services(settings, db, packages_root=resolved_packages, assets_root=resolved_assets)
 
             async def _run_servers() -> int:
                 if db is not None:

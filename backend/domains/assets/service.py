@@ -364,7 +364,15 @@ class AssetService:
 
         relpath = str(ver_entry.get("relpath") or "")
         mime_type = str(ver_entry.get("mimeType") or "application/octet-stream")
-        target = resolve_contained_path(self._blob_root, relpath)
+        if relpath:
+            target = resolve_contained_path(self._blob_root, relpath)
+        else:
+            raw_fn = str(ver_entry.get("filename") or "").strip()
+            if not raw_fn or raw_fn in (".", "..") or "/" in raw_fn or "\\" in raw_fn:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "素材二进制文件不存在")
+            cand_blobs = resolve_contained_path(self._blob_root, f"blobs/{raw_fn}")
+            cand_direct = resolve_contained_path(self._blob_root, raw_fn)
+            target = cand_blobs if cand_blobs.is_file() else cand_direct
         if not target.is_file():
             raise ApiError(404, "OBJECT_NOT_FOUND", "素材二进制文件不存在")
 

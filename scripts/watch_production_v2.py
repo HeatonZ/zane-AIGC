@@ -118,6 +118,7 @@ def _append_log(log_path: Path, event: str, **fields: object) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Health probe and watchdog for Zane backend v2.")
+    parser.add_argument("--config-file", default="", help="Optional JSON config file located outside source root")
     parser.add_argument("--admin-host", default="127.0.0.1")
     parser.add_argument("--admin-port", type=int, default=8799)
     parser.add_argument("--public-host", default="0.0.0.0")
@@ -125,6 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bind-admin-host", default="0.0.0.0")
     parser.add_argument("--data-dir", default=os.environ.get("ZANE_DATA_DIR", ""))
     parser.add_argument("--database-dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
+    parser.add_argument("--packages-root", default=os.environ.get("ZANE_PACKAGES_ROOT", ""))
+    parser.add_argument("--assets-root", default=os.environ.get("ZANE_ASSETS_ROOT", ""))
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--bun-exe", default=os.environ.get("ZANE_SOURCE_BUN", ""))
     parser.add_argument("--with-frontend", action="store_true")
@@ -135,8 +138,54 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_CONFIG_KEY_MAP: dict[str, str] = {
+    "adminHost": "admin_host",
+    "adminPort": "admin_port",
+    "publicHost": "public_host",
+    "publicPort": "public_port",
+    "bindAdminHost": "bind_admin_host",
+    "dataDir": "data_dir",
+    "databaseDsn": "database_dsn",
+    "packagesRoot": "packages_root",
+    "assetsRoot": "assets_root",
+    "python": "python",
+    "bunExe": "bun_exe",
+    "withFrontend": "with_frontend",
+    "allowLanIngress": "allow_lan_ingress",
+    "autoMigrate": "auto_migrate",
+    "timeout": "timeout",
+}
+
+
+def _apply_config_defaults(parser: argparse.ArgumentParser, argv: list[str] | None) -> argparse.Namespace:
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config-file", default="")
+    known, _ = pre.parse_known_args(argv)
+    if known.config_file.strip():
+        cfg_path = Path(known.config_file).expanduser().resolve()
+        src = HERE.resolve()
+        if cfg_path == src or cfg_path.is_relative_to(src):
+            print(json.dumps({"ok": False, "error": "config_file must reside outside source root"}), file=sys.stderr)
+            raise SystemExit(2)
+        if not cfg_path.is_file():
+            print(json.dumps({"ok": False, "error": "config_file not found"}), file=sys.stderr)
+            raise SystemExit(2)
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            print(json.dumps({"ok": False, "error": "config_file must contain a JSON object"}), file=sys.stderr)
+            raise SystemExit(2)
+        defaults = {
+            dest: loaded[key]
+            for key, dest in _CONFIG_KEY_MAP.items()
+            if key in loaded and loaded[key] is not None
+        }
+        if defaults:
+            parser.set_defaults(**defaults)
+    return parser.parse_args(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = _apply_config_defaults(build_parser(), argv)
     admin_ok = probe_admin_health(args.admin_host, args.admin_port, timeout=args.timeout)
     public_ok = probe_tcp(args.public_host, args.public_port, timeout=args.timeout)
     healthy = admin_ok and public_ok
@@ -201,6 +250,10 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.public_port > 0:
             cmd.extend(["--public-host", args.public_host, "--public-port", str(args.public_port)])
+        if args.packages_root.strip():
+            cmd.extend(["--packages-root", args.packages_root.strip()])
+        if args.assets_root.strip():
+            cmd.extend(["--assets-root", args.assets_root.strip()])
         if args.allow_lan_ingress:
             cmd.append("--allow-lan-ingress")
         if args.with_frontend:

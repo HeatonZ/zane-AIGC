@@ -785,20 +785,27 @@ def _extract_source_dataset(
             }
         )
 
-    legacy_archives: list[dict[str, Any]] = list(legacy_run_archives.values())
+    legacy_archive_map: dict[tuple[str, str], dict[str, Any]] = {
+        (str(item["kind"]), str(item["archive_id"])): item for item in legacy_run_archives.values()
+    }
     for col, kind in (("packages", "package"), ("packageVersions", "package_version"), ("packageRuns", "package_run")):
         for row in _load_docs(conn, col):
             doc = _loads(row["snapshot_json"], {})
             uid = str(doc["ownerUserId"]) if isinstance(doc.get("ownerUserId"), str) and doc["ownerUserId"] in valid_user_ids else None
-            legacy_archives.append(
-                {
-                    "kind": kind,
-                    "archive_id": str(doc.get("versionId") or doc.get("id") or row["id"]),
-                    "owner_user_id": uid,
-                    "created_at": _ts(doc.get("createdAt") or doc.get("publishedAt") or row["updated_at"]),
-                    "snapshot": doc,
-                }
-            )
+            if kind == "package_run":
+                aid = str(doc.get("packageRunId") or doc.get("id") or row["id"])
+            elif kind == "package_version":
+                aid = str(doc.get("versionId") or doc.get("id") or row["id"])
+            else:
+                aid = str(doc.get("id") or row["id"])
+            legacy_archive_map[(kind, aid)] = {
+                "kind": kind,
+                "archive_id": aid,
+                "owner_user_id": uid,
+                "created_at": _ts(doc.get("createdAt") or doc.get("publishedAt") or row["updated_at"]),
+                "snapshot": doc,
+            }
+    legacy_archives: list[dict[str, Any]] = list(legacy_archive_map.values())
 
     system_settings: dict[str, dict[str, Any]] = {}
     for row in _load_docs(conn, "settings"):
@@ -1089,9 +1096,8 @@ async def _insert_dataset(cur: Any, data: dict[str, Any]) -> None:
             (td["draft_id"], td["revision"], json.dumps(td["payload"], ensure_ascii=False), td["updated_at"]),
         )
 
-    for run in data["runs"]:
-        await cur.execute(
-            """
+    _BATCH_SIZE = 1000
+    runs_sql = """
             INSERT INTO runs (
                 run_id, project_key, scene_id, scene_version, owner_user_id, package_run_id,
                 resumed_from_run_id, rerun_from_run_id, status, claim_token, lease_until,
@@ -1104,36 +1110,44 @@ async def _insert_dataset(cur: Any, data: dict[str, Any]) -> None:
                 %s, %s, %s, %s, %s,
                 %s, %s::jsonb, %s::jsonb, %s::timestamptz, %s::timestamptz
             )
-            """,
-            (
-                run["run_id"], run["project_key"], run["scene_id"], run["scene_version"],
-                run["owner_user_id"], run["package_run_id"], run["resumed_from_run_id"],
-                run["rerun_from_run_id"], run["status"], run["review_id"],
-                run["step_count"], run["output_count"], run["max_reserved_credits"],
-                run["settled_credits"], run["revision"],
-                json.dumps(run["submission"], ensure_ascii=False),
-                json.dumps(run["snapshot"], ensure_ascii=False),
-                run["created_at"], run["updated_at"],
-            ),
-        )
-
-    for st in data["run_steps"]:
-        await cur.execute(
             """
+    runs_params = [
+        (
+            run["run_id"], run["project_key"], run["scene_id"], run["scene_version"],
+            run["owner_user_id"], run["package_run_id"], run["resumed_from_run_id"],
+            run["rerun_from_run_id"], run["status"], run["review_id"],
+            run["step_count"], run["output_count"], run["max_reserved_credits"],
+            run["settled_credits"], run["revision"],
+            json.dumps(run["submission"], ensure_ascii=False),
+            json.dumps(run["snapshot"], ensure_ascii=False),
+            run["created_at"], run["updated_at"],
+        )
+        for run in data["runs"]
+    ]
+    for i in range(0, len(runs_params), _BATCH_SIZE):
+        await cur.executemany(runs_sql, runs_params[i : i + _BATCH_SIZE])
+
+    steps_sql = """
             INSERT INTO run_steps (run_id, step_id, step_index, status, snapshot_jsonb, updated_at)
             VALUES (%s, %s, %s, %s, %s::jsonb, %s::timestamptz)
-            """,
-            (st["run_id"], st["step_id"], st["step_index"], st["status"], json.dumps(st["snapshot"], ensure_ascii=False), st["updated_at"]),
-        )
-
-    for ev in data["run_events"]:
-        await cur.execute(
             """
+    steps_params = [
+        (st["run_id"], st["step_id"], st["step_index"], st["status"], json.dumps(st["snapshot"], ensure_ascii=False), st["updated_at"])
+        for st in data["run_steps"]
+    ]
+    for i in range(0, len(steps_params), _BATCH_SIZE):
+        await cur.executemany(steps_sql, steps_params[i : i + _BATCH_SIZE])
+
+    events_sql = """
             INSERT INTO run_events (run_id, sequence, event_type, payload_jsonb, created_at)
             VALUES (%s, %s, %s, %s::jsonb, %s::timestamptz)
-            """,
-            (ev["run_id"], ev["sequence"], ev["event_type"], json.dumps(ev["payload"], ensure_ascii=False), ev["created_at"]),
-        )
+            """
+    events_params = [
+        (ev["run_id"], ev["sequence"], ev["event_type"], json.dumps(ev["payload"], ensure_ascii=False), ev["created_at"])
+        for ev in data["run_events"]
+    ]
+    for i in range(0, len(events_params), _BATCH_SIZE):
+        await cur.executemany(events_sql, events_params[i : i + _BATCH_SIZE])
 
     for a in data["assets"]:
         await cur.execute(
@@ -1254,7 +1268,13 @@ async def migrate_sqlite_to_pg(
             "drain Node server before cutover or pass --allow-stale-inflight to mark them stale"
         )
 
-    db = Database(dsn, min_size=1, max_size=2)
+    db = Database(
+        dsn,
+        min_size=1,
+        max_size=2,
+        statement_timeout_ms=300_000,
+        transaction_timeout_ms=900_000,
+    )
     await db.open()
     try:
         if not dry_run:
@@ -1308,7 +1328,13 @@ async def verify_migration(
     expected = _summarize_dataset(data)
     mismatches: list[dict[str, Any]] = []
 
-    db = Database(dsn, min_size=1, max_size=2)
+    db = Database(
+        dsn,
+        min_size=1,
+        max_size=2,
+        statement_timeout_ms=300_000,
+        transaction_timeout_ms=900_000,
+    )
     await db.open()
     try:
         async with db.read_only_tx() as cur:
