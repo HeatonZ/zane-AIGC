@@ -243,9 +243,15 @@ def _build_services(settings, db, *, packages_root: Path | None = None, assets_r
     resolved_packages = packages_root if packages_root is not None else (HERE / "scene-packages")
     asset_svc = AssetService(asset_repo, blob_root=resolved_assets, run_store=run_store)
     js_worker = BunJsWorkerClient(bun_executable=settings.bun_executable)
-    providers = build_default_provider_registry(js_worker=js_worker)
+    providers = build_default_provider_registry(
+        js_worker=js_worker,
+        settings_repo=settings_repo,
+        artifacts_root=settings.data_dir / "runs",
+    )
     executor = WorkflowExecutor(run_store, providers, scheduler)
-    run_svc = RunService(run_store, executor=executor, settings_repo=settings_repo)
+    run_svc = RunService(
+        run_store, executor=executor, settings_repo=settings_repo, data_dir=settings.data_dir
+    )
     pkg_svc = CodePackageService(pkg_repo, packages_root=resolved_packages, js_worker=js_worker)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
