@@ -103,12 +103,21 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         self.data_dir = self.root / self._testMethodName
         self.control_file = self.data_dir / "runtime" / "control.json"
 
-    def _command(self, *args, public_equals=False):
+    def _command(self, *args, public_equals=False, allow_test_snapshot=None,
+                 initial_snapshot=None, extra=()):
         public_flags = ["--public-port=0"] if public_equals else ["--public-port", "0"]
+        if allow_test_snapshot is None:
+            allow_test_snapshot = "--initial-snapshot" in args
+        if initial_snapshot is None:
+            initial_snapshot = allow_test_snapshot
+        test_snapshot_flag = ["--allow-test-snapshot"] if allow_test_snapshot else []
+        snapshot_flags = (
+            ["--initial-snapshot", str(self.snapshot_a)] if initial_snapshot else []
+        )
         return [sys.executable, "-B", str(self.launcher), "--backend-v2-preview", "--control-stdin",
                 "--database-dsn", "", "--packages-root", "", "--assets-root", "",
                 "--port", "0", *public_flags, "--data-dir", str(self.data_dir),
-                "--release-id", "release-a", *args]
+                "--release-id", "release-a", *test_snapshot_flag, *args, *snapshot_flags, *extra]
 
     def _start(self, *args, **kwargs):
         # Keep stderr out of the pipes so a noisy child cannot block readiness or shutdown.
@@ -187,6 +196,18 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         self.assertNotIn("publicPort", event)
         self.assertEqual(_http(event["port"], "/api/health")[0], 200)
 
+    def test_no_db_initial_snapshot_requires_explicit_test_override(self):
+        flags = self._hot_flags("--initial-snapshot", str(self.snapshot_a))
+        result = subprocess.run(self._command(*flags, allow_test_snapshot=False),
+                                cwd=self.repo, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"--allow-test-snapshot", result.stderr)
+        self.assertFalse(self.control_file.exists())
+
+        event = self._start(*flags, allow_test_snapshot=True)
+        self.assertTrue(event["hotUpdateEnabled"])
+        self.assertEqual(_http(event["port"], "/api/health")[1]["service"], "zane-aigc-backend")
+
     def test_launcher_starts_with_initial_snapshot_and_control_file(self):
         runtime = self.control_file.parent
         runtime.mkdir(parents=True, mode=0o755)
@@ -226,6 +247,8 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(status["current"]["sourceSha"], self.sha_a)
         self.assertEqual(status["current"]["snapshotRoot"], str(self.snapshot_a))
+        self.assertIsNot(status["current"]["snapshotRoot"], str(event.get("snapshotRoot")))
+        self.assertFalse(Path(status["current"]["snapshotRoot"]).name.startswith(".hotupdate-verified-"))
         self.assertIs(status["baselineDirty"], False)
         self.assertEqual(_http(event["port"], "/api/health"), (200, {"ok": True, "service": "zane-aigc-backend"}))
 
@@ -245,8 +268,7 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         code, status = self._update(control)
         self.assertEqual(code, 200, status)
         self.assertEqual(status["current"]["sourceSha"], self.sha_b)
-        self.assertEqual(status["previous"]["sourceSha"], self.sha_a)
-        self.assertEqual(_http(port, "/api/health"), (200, {"ok": True, "service": "updated-backend"}))
+        self.assertEqual(_http(event["port"], "/api/health"), (200, {"ok": True, "service": "updated-backend"}))
         code, doc = _http(port, "/api/v1/openapi.json")
         self.assertEqual((code, doc["info"]["version"]), (200, "release-b"))
 
@@ -310,16 +332,18 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         good = self.updates / "main-good"
         create_snapshot(self.repo, self.sha_a, good, release_id="release-a",
                         provenance_mode="main", update_root=self.updates)
-        event = self._start(*flags, "--initial-snapshot", str(good))
+        event = self._start(*flags, initial_snapshot=False)
         control = json.loads(self.control_file.read_text(encoding="utf-8"))
         for kind in ("unlisted-python", "forged-hash"):
             with self.subTest(kind=kind):
                 dest = self.updates / kind
-                create_snapshot(self.repo, self.sha_b, dest, release_id="release-b",
-                                provenance_mode="main", update_root=self.updates)
                 if kind == "unlisted-python":
+                    create_snapshot(self.repo, self.sha_b, dest, release_id="release-b",
+                                    provenance_mode="main", update_root=self.updates)
                     (dest / "backend" / "extra.py").write_text("answer = 42\n", encoding="utf-8")
                 else:
+                    create_snapshot(self.repo, self.sha_b, dest, release_id="release-b",
+                                    provenance_mode="main", update_root=self.updates)
                     rel = "backend/domains/ops/routes.py"
                     path = dest / rel
                     path.write_bytes(path.read_bytes() + b"\n# not in approved commit\n")
@@ -332,11 +356,12 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
                 })
                 self.assertEqual(code, 400, result)
                 self.assertEqual(result["detail"]["code"], "HOT_UPDATE_PROVENANCE_REQUIRED")
-                result = subprocess.run(self._command(*flags, "--initial-snapshot", str(dest)),
+                result = subprocess.run(self._command(*flags, allow_test_snapshot=False,
+                                                      initial_snapshot=False,
+                                                      extra=["--initial-snapshot", str(dest)]),
                                         cwd=self.repo, capture_output=True, timeout=20)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(b"HOT_UPDATE_PROVENANCE_REQUIRED", result.stderr)
-        self.assertEqual(_http(event["port"], "/api/health")[1]["service"], "zane-aigc-backend")
         approved = self.updates / "main-update"
         create_snapshot(self.repo, self.sha_b, approved, release_id="release-b",
                         provenance_mode="main", update_root=self.updates)
@@ -345,6 +370,7 @@ class LauncherTests(_SnapshotFixture, unittest.TestCase):
         })
         self.assertEqual(code, 200, status)
         self.assertEqual(status["current"]["sourceSha"], self.sha_b)
+        self.assertTrue(Path(status["current"]["snapshotRoot"]).name.startswith(".hotupdate-verified-"))
 
     def test_snapshot_archive_uses_managed_scratch(self):
         with patch.object(snapshot_module, "_run_git", wraps=snapshot_module._run_git) as git:

@@ -16,6 +16,7 @@ import tempfile
 from typing import Literal
 import zipfile
 
+GIT_TIMEOUT_SECONDS = 30
 MANIFEST_NAME = "manifest.json"
 _PROVENANCE_MODES = ("main", "dev")
 
@@ -47,7 +48,14 @@ def _run_git(repo_root: Path, *args: str) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise HotUpdateError(
+            code="HOT_UPDATE_SNAPSHOT_GIT_TIMEOUT",
+            message=f"git {' '.join(args)} timed out after {GIT_TIMEOUT_SECONDS}s",
+            stage="snapshot",
+        ) from exc
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", None) or str(exc)
         raise HotUpdateError(
@@ -64,14 +72,36 @@ def _archive_commit(repo_root: Path, source_sha: str, archive: Path) -> None:
 
 def verify_snapshot_from_git(
     repo_root: Path, snapshot: Path, manifest: SnapshotManifest, *, update_root: Path,
-) -> None:
-    """Bind a production snapshot to an independently approved, archived git commit."""
+) -> Path:
+    """Materialize and return an independent, verified copy of an approved commit."""
     def reject(reason: str) -> HotUpdateError:
         return HotUpdateError(code="HOT_UPDATE_PROVENANCE_REQUIRED", stage="provenance", message=reason)
 
-    def fail_walk(exc: OSError) -> None:
-        raise exc
+    def file_hashes(root: Path) -> dict[str, str]:
+        files: dict[str, str] = {}
+        for directory, dirs, names in root.walk():
+            for name in (*dirs, *names):
+                path = directory / name
+                if path.is_symlink() or path.is_junction():
+                    raise reject("production snapshot contains a symlink or junction")
+            for name in names:
+                path = directory / name
+                relative = path.relative_to(root).as_posix()
+                if relative != MANIFEST_NAME:
+                    with path.open("rb") as stream:
+                        files[relative] = hashlib.file_digest(stream, "sha256").hexdigest()
+        return files
 
+    update_root = update_root.resolve()
+    snapshot = snapshot.resolve()
+    if not snapshot.is_relative_to(update_root):
+        raise HotUpdateError(
+            code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
+            message="production snapshot must reside under update_root",
+            stage="snapshot",
+        )
+
+    verified_root: Path | None = None
     try:
         sha = _run_git(repo_root, "rev-parse", "--verify", "--end-of-options", f"{manifest.source_sha}^{{commit}}")
         if sha != manifest.source_sha:
@@ -80,29 +110,55 @@ def verify_snapshot_from_git(
             archive = Path(tmp) / "approved.zip"
             _archive_commit(repo_root, sha, archive)
             with zipfile.ZipFile(archive) as zf:
-                approved = {}
+                unsafe = [entry.filename for entry in zf.infolist() if not _safe_member(entry.filename)]
+                if unsafe:
+                    raise reject("approved git archive contains an unsafe path")
+                approved: dict[str, str] = {}
                 for entry in zf.infolist():
                     if entry.is_dir() or entry.filename == MANIFEST_NAME:
                         continue
                     with zf.open(entry) as stream:
                         approved[entry.filename] = hashlib.file_digest(stream, "sha256").hexdigest()
-        if manifest.files != approved:
-            raise reject("snapshot manifest does not match the approved git archive")
+                if manifest.files != approved:
+                    raise reject("snapshot manifest does not match the approved git archive")
+                if file_hashes(snapshot) != approved:
+                    raise reject("supplied production snapshot does not match the approved git archive")
 
-        # Manifest verification checks bytes for listed paths. Separately reject
-        # extras and reparse points, including files a loader could import lazily.
-        files = set()
-        for directory, dirs, names in snapshot.walk(on_error=fail_walk):
-            for name in (*dirs, *names):
-                path = directory / name
-                if path.is_symlink() or path.is_junction():
-                    raise reject("production snapshot contains a symlink or junction")
-            files.update((directory / name).relative_to(snapshot).as_posix() for name in names)
-        files.discard(MANIFEST_NAME)
-        if files != approved.keys():
-            raise reject("snapshot files do not match the approved git archive")
+                verified_root = Path(tempfile.mkdtemp(prefix=".hotupdate-verified-", dir=update_root))
+                zf.extractall(verified_root)
+
+            if file_hashes(verified_root) != approved:
+                raise reject("extracted production snapshot does not match the approved git archive")
+            verified_manifest = SnapshotManifest(
+                source_sha=sha,
+                release_id=manifest.release_id,
+                provenance_mode="main",
+                files=approved,
+            )
+            (verified_root / MANIFEST_NAME).write_text(
+                json.dumps(
+                    {
+                        "sourceSha": verified_manifest.source_sha,
+                        "releaseId": verified_manifest.release_id,
+                        "provenanceMode": verified_manifest.provenance_mode,
+                        "files": verified_manifest.files,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                    ensure_ascii=False,
+                ) + "\n",
+                encoding="utf-8",
+            )
+            verify_snapshot(verified_root, verified_manifest)
+            return verified_root
     except (OSError, zipfile.BadZipFile) as exc:
+        if verified_root is not None:
+            shutil.rmtree(verified_root, ignore_errors=True)
         raise reject("could not verify the production snapshot against git") from exc
+    except BaseException:
+        if verified_root is not None:
+            shutil.rmtree(verified_root, ignore_errors=True)
+        raise
 
 
 def _safe_member(name: str) -> bool:

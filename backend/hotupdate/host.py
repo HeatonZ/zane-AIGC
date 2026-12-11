@@ -5,7 +5,9 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 import logging
+from functools import partial
 from pathlib import Path
+import shutil
 import subprocess
 import time
 from typing import Any, Callable
@@ -19,6 +21,7 @@ from backend.hotupdate.policy import (
     validate_protected_files,
 )
 from backend.hotupdate.snapshot import (
+    GIT_TIMEOUT_SECONDS,
     HotUpdateError,
     SnapshotManifest,
     load_manifest,
@@ -204,7 +207,14 @@ class RuntimeHost:
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=GIT_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise HotUpdateError(
+                code="HOT_UPDATE_SNAPSHOT_GIT_TIMEOUT",
+                message="git provenance check timed out",
+                stage="snapshot",
+            ) from exc
         except (OSError, subprocess.CalledProcessError) as exc:
             raise HotUpdateError(
                 code="HOT_UPDATE_PROVENANCE_REQUIRED",
@@ -212,7 +222,9 @@ class RuntimeHost:
                 stage="provenance",
             ) from exc
 
-    def _attach_loader_close(self, built: GenerationBundle, loader: Any) -> None:
+    def _attach_loader_close(
+        self, built: GenerationBundle, loader: Any, *, owned_snapshot: Path | None = None,
+    ) -> None:
         original_close = getattr(built, "close", None)
         released = False
 
@@ -225,9 +237,13 @@ class RuntimeHost:
                 if callable(original_close):
                     original_close()
             finally:
-                unload = getattr(loader, "unload", None)
-                if callable(unload):
-                    unload()
+                try:
+                    unload = getattr(loader, "unload", None)
+                    if callable(unload):
+                        unload()
+                finally:
+                    if owned_snapshot is not None:
+                        shutil.rmtree(owned_snapshot, ignore_errors=True)
 
         built.close = close
 
@@ -259,6 +275,7 @@ class RuntimeHost:
         release_id: str,
         expected_sha: str,
         generation_id: str,
+        verified_snapshot: Path | None = None,
     ) -> GenerationBundle:
         manifest = load_manifest(snapshot)
         verify_snapshot(snapshot, manifest)
@@ -273,18 +290,21 @@ class RuntimeHost:
                     message="production snapshots require a source checkout, update root and deployed main SHA",
                     stage="provenance",
                 )
-            verify_snapshot_from_git(source_root, snapshot, manifest, update_root=self.update_root)
+            verified_snapshot = verify_snapshot_from_git(source_root, snapshot, manifest, update_root=self.update_root)
         if manifest.source_sha != expected_sha:
+            if verified_snapshot is not None:
+                shutil.rmtree(verified_snapshot, ignore_errors=True)
             raise HotUpdateError(
                 code="HOT_UPDATE_SOURCE_SHA_MISMATCH",
                 message=f"manifest source SHA {manifest.source_sha} != expected {expected_sha}",
                 stage="snapshot",
             )
-        loader = self._loader(snapshot, generation_id)
+        code_snapshot = verified_snapshot or snapshot
+        loader = self._loader(code_snapshot, generation_id)
         try:
             if self._generation_factory is not None:
                 built = self._generation_factory(
-                    snapshot,
+                    code_snapshot,
                     generation_id=generation_id,
                     release_id=release_id,
                     source_sha=manifest.source_sha,
@@ -296,35 +316,36 @@ class RuntimeHost:
                     generation_id=generation_id,
                     release_id=release_id,
                     source_sha=manifest.source_sha,
-                    snapshot_root=snapshot,
+                    snapshot_root=code_snapshot,
                     admin_app=result["admin_app"],
                     public_app=result["public_app"],
                     executor=result["executor"],
                     close=result["close"],
                 )
         except BaseException:
+            if verified_snapshot is not None:
+                shutil.rmtree(verified_snapshot, ignore_errors=True)
             unload = getattr(loader, "unload", None)
             if callable(unload):
                 unload()
             raise
-        built.snapshot_root = snapshot
+        built.snapshot_root = code_snapshot
         built.generation_id = generation_id
         built.release_id = release_id
         built.source_sha = manifest.source_sha
-        self._attach_loader_close(built, loader)
+        self._attach_loader_close(built, loader, owned_snapshot=verified_snapshot)
         return built
 
     async def _prepare_bundle(self, snapshot: Path, **kwargs: Any) -> GenerationBundle:
-        # A cancelled ASGI operation cannot interrupt the build thread. Wait for
-        # it to finish and unload its namespace before releasing the lifecycle lock.
-        build = asyncio.create_task(asyncio.to_thread(self._build_bundle, snapshot, **kwargs))
+        loop = asyncio.get_running_loop()
+        build = loop.run_in_executor(None, partial(self._build_bundle, snapshot, **kwargs))
         try:
             bundle = await asyncio.shield(build)
         except asyncio.CancelledError:
             with suppress(Exception):
                 (await build).close_once()
             raise
-        self._retain_snapshot(snapshot)
+        self._retain_snapshot(bundle.snapshot_root)
         return bundle
 
     async def _db_schema_version(self) -> int | None:

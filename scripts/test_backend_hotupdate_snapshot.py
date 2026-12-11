@@ -21,6 +21,8 @@ from backend.hotupdate.snapshot import (
     load_manifest,
     require_update_root,
     verify_snapshot,
+    verify_snapshot_from_git,
+    _run_git,
 )
 
 
@@ -87,6 +89,43 @@ class TestBackendHotupdateSnapshot(unittest.TestCase):
                 self.assertEqual(len(digest), 64, relative)
                 self.assertTrue((dest / relative).is_file(), relative)
             self.assertEqual(load_manifest(dest), manifest)
+
+    def test_production_verification_returns_independent_git_copy(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hotupdate-verified-copy-") as tmp:
+            base = Path(tmp)
+            repo, commit = _make_committed_repo(base / "repo")
+            update_root = base / "updates"
+            update_root.mkdir()
+            supplied = update_root / "supplied"
+            manifest = create_snapshot(
+                repo, commit, supplied, release_id="production", provenance_mode="main",
+                update_root=update_root,
+            )
+
+            verified = verify_snapshot_from_git(repo, supplied, manifest, update_root=update_root)
+            self.assertIsInstance(verified, Path)
+            self.assertNotEqual(verified, supplied)
+            self.assertTrue(verified.is_relative_to(update_root))
+            self.assertEqual((verified / "backend" / "app.py").read_text(encoding="utf-8"), "x = 1\n")
+            self.assertEqual(load_manifest(verified), manifest)
+            verify_snapshot(verified, manifest)
+
+            # Changes after provenance verification affect only the untrusted input.
+            (supplied / "backend" / "app.py").write_text("x = 2\n", encoding="utf-8")
+            (supplied / "backend" / "extra.py").write_text("unapproved = True\n", encoding="utf-8")
+            self.assertEqual((verified / "backend" / "app.py").read_text(encoding="utf-8"), "x = 1\n")
+            self.assertFalse((verified / "backend" / "extra.py").exists())
+
+    def test_git_timeout_is_reported_as_structured_hotupdate_error(self) -> None:
+        with mock.patch(
+            "backend.hotupdate.snapshot.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("git", timeout=0.01),
+        ) as run:
+            with self.assertRaises(HotUpdateError) as ctx:
+                _run_git(Path("unused"), "rev-parse", "HEAD")
+        self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_GIT_TIMEOUT")
+        self.assertEqual(ctx.exception.stage, "snapshot")
+        self.assertGreater(run.call_args.kwargs["timeout"], 0)
 
     def test_verify_snapshot_detects_tampering(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hotupdate-tamper-") as tmp:

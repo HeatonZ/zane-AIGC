@@ -184,6 +184,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hot-update-enabled", action="store_true", help="host backend generations behind stable listeners")
     parser.add_argument("--update-root", type=Path, help="directory containing managed update snapshots")
     parser.add_argument("--initial-snapshot", type=Path, help="reuse a prepared snapshot instead of archiving HEAD")
+    parser.add_argument("--allow-test-snapshot", action="store_true",
+                        help="explicitly opt in to an externally supplied no-database baseline snapshot")
     parser.add_argument("--allow-dirty-baseline", action="store_true", help="allow a dirty checkout; still archive only committed HEAD")
     parser.add_argument("--control-port", type=int, default=0, help="loopback hot-update control port")
     parser.add_argument("--require-main-provenance", action="store_true")
@@ -191,12 +193,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _prepare_initial_snapshot(args: argparse.Namespace, release_id: str) -> tuple[Path, Path, str | None, bool]:
+def _prepare_initial_snapshot(
+    args: argparse.Namespace, release_id: str, *, database_configured: bool,
+) -> tuple[Path, Path, str | None, bool]:
     from backend.hotupdate.snapshot import create_snapshot, require_update_root
 
     def git(*words: str) -> str:
-        return subprocess.run(["git", "-C", str(HERE), *words], check=True,
-                              capture_output=True, text=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-C", str(HERE), *words], check=True,
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
 
     root = require_update_root(args.update_root.expanduser() if args.update_root is not None else None)
     if root.is_relative_to(HERE):
@@ -217,7 +223,13 @@ def _prepare_initial_snapshot(args: argparse.Namespace, release_id: str) -> tupl
             except subprocess.CalledProcessError as exc:
                 raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: deploy SHA must be on local origin/main") from exc
         if args.initial_snapshot is not None:
-            return root, args.initial_snapshot.expanduser().resolve(), deploy_sha, dirty
+            initial = args.initial_snapshot.expanduser().resolve()
+            if not database_configured and not args.allow_test_snapshot and deploy_sha is None:
+                raise LauncherUnavailable(
+                    "no-database initial snapshots require --allow-test-snapshot "
+                    "or --require-main-provenance with a managed baseline"
+                )
+            return root, initial, deploy_sha, dirty
         commit = git("rev-parse", "--verify", "HEAD")
         if deploy_sha is not None:
             try:
@@ -507,7 +519,9 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_run_servers())
 
         try:
-            baseline = _prepare_initial_snapshot(args, settings.release_id) if args.hot_update_enabled else None
+            baseline = _prepare_initial_snapshot(
+                args, settings.release_id, database_configured=db is not None,
+            ) if args.hot_update_enabled else None
             if args.with_frontend:
                 with managed_bun_frontend(HERE, settings.release_id, settings.bun_executable) as (_child, fe_port):
                     return _serve(fe_port)
