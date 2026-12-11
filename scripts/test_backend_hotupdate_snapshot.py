@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -388,6 +390,81 @@ class TestBackendHotupdateSnapshot(unittest.TestCase):
             self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_GIT_FAILED")
             self.assertFalse(dest.exists(), "failed extraction must not create destination")
             self.assertEqual(list(update_root.glob(".hotupdate-staging-*")), [])
+
+    def test_zip_extraction_failure_leaves_no_destination_or_staging(self) -> None:
+        """A failure during zip extraction must leave no destination or staging residue."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-extract-fail-") as tmp:
+            base = Path(tmp)
+            repo, commit = _make_committed_repo(base / "repo")
+            update_root = base / "updates"
+            update_root.mkdir()
+            dest = update_root / "releases" / "release-1"
+
+            real_extractall = zipfile.ZipFile.extractall
+            outer = self
+            extraction_failures: list[str] = []
+
+            def fail_after_staging(zf, staging, *args, **kwargs):
+                staging = Path(staging)
+                staging_dirs = list(staging.parent.glob(".hotupdate-staging-*"))
+                outer.assertEqual(len(staging_dirs), 1, "staging must exist before extraction")
+                real_extractall(zf, staging, *args, **kwargs)
+                extraction_failures.append("forced zip extraction failure")
+                raise RuntimeError(extraction_failures[-1])
+
+            with mock.patch(
+                "backend.hotupdate.snapshot.zipfile.ZipFile.extractall",
+                autospec=True,
+                side_effect=fail_after_staging,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "forced zip extraction failure"):
+                    create_snapshot(
+                        repo,
+                        commit,
+                        dest,
+                        release_id="test-extract-fail",
+                        update_root=update_root,
+                    )
+
+            self.assertFalse(dest.exists(), "failed extraction must not publish destination")
+            self.assertEqual(list(update_root.glob(".hotupdate-staging-*")), [])
+            self.assertFalse(dest.parent.joinpath(MANIFEST_NAME).exists())
+
+    def test_rename_failure_leaves_no_destination_or_staging(self) -> None:
+        """A failure during promotion rename must leave no destination or staging residue."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-rename-fail-") as tmp:
+            base = Path(tmp)
+            repo, commit = _make_committed_repo(base / "repo")
+            update_root = base / "updates"
+            update_root.mkdir()
+            dest = update_root / "releases" / "release-1"
+
+            rename_calls: list[tuple[Path, Path]] = []
+
+            def fail_after_validation(staging, target):
+                self.assertEqual(target, dest.resolve())
+                self.assertTrue((staging / MANIFEST_NAME).is_file())
+                self.assertTrue((staging / "backend" / "app.py").is_file())
+                verify_snapshot(staging, load_manifest(staging))
+                rename_calls.append((staging, target))
+                raise OSError("forced rename failure")
+
+            with mock.patch.object(
+                Path, "rename", autospec=True, side_effect=fail_after_validation
+            ):
+                with self.assertRaisesRegex(OSError, "forced rename failure"):
+                    create_snapshot(
+                        repo,
+                        commit,
+                        dest,
+                        release_id="test-rename-fail",
+                        update_root=update_root,
+                    )
+
+            self.assertFalse(dest.exists(), "failed promotion must not publish destination")
+            self.assertEqual(list(update_root.glob(".hotupdate-staging-*")), [])
+            self.assertEqual(len(rename_calls), 1)
+            self.assertEqual(rename_calls[0][1], dest.resolve())
 
 
 def _git_output(repo: Path, *args: str) -> str:
