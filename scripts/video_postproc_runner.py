@@ -265,6 +265,7 @@ def execute(
     if request["targetFps"] < info["fps"]:
         _fail("VIDEO_POSTPROC_INVALID_REQUEST", "目标帧率不能低于输入帧率")
     ffmpeg = _ffmpeg_for(request["ffprobePath"])
+    audio: Path | None = None
     rife_source = source
     if info["hasAudio"] and request["output"]["keepAudio"]:
         audio = work / "source-audio.m4a"

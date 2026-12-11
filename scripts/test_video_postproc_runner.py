@@ -1,8 +1,9 @@
 """Isolated tests for the standalone video post-processing runner.
 
-The tests exercise validation, media plumbing and receipt shape only. They
-replace RIFE with a deterministic fake, so no checkpoint is loaded and no CUDA
-kernel runs.
+Most tests exercise validation, media plumbing and receipt shape with a
+deterministic RIFE fake, so they load no checkpoint and run no CUDA kernel.
+RealRifeTests exercise the real RIFE path when the configured weights and CUDA
+are available.
 """
 
 import json
@@ -216,6 +217,21 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(probe(self.root / "work" / "interpolated.mp4")["height"], 96)
         self.assertTrue(probe(self.root / "work" / "interpolated.mp4")["audio"])
         self.assertGreater(probe(self.root / "work" / "interpolated.mp4")["audio_duration"], 0.3)
+
+    def test_silent_source_returns_a_rife_only_receipt_and_silent_output(self) -> None:
+        make_video(self.root / "input.mp4", audio=False)
+        result = run(request(self.root, self.ffprobe))
+        self.assertEqual(result, {"ok": True, "interpolated": "interpolated.mp4"})
+        self.assertFalse((self.root / "work" / "upscaled.mp4").exists())
+        self.assertFalse(probe(self.root / "work" / "interpolated.mp4")["audio"])
+
+    def test_keep_audio_false_returns_a_rife_only_receipt_and_silent_output(self) -> None:
+        payload = request(self.root, self.ffprobe)
+        payload["output"]["keepAudio"] = False
+        result = run(payload)
+        self.assertEqual(result, {"ok": True, "interpolated": "interpolated.mp4"})
+        self.assertFalse((self.root / "work" / "upscaled.mp4").exists())
+        self.assertFalse(probe(self.root / "work" / "interpolated.mp4")["audio"])
 
     def test_rejects_unknown_or_hostile_fields(self) -> None:
         cases = [
