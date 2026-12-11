@@ -715,39 +715,6 @@ class McpToolProvider:
             raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片格式不受支持")
         return data
 
-    async def _download_image(self, url: str, *, connection: dict[str, Any], cancel_event: asyncio.Event, allowed_hosts: list[str]) -> bytes:
-        parsed = urlsplit(url)
-        base = urlsplit(str(connection["url"]))
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
-            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片地址无效")
-        host = parsed.netloc.lower()
-        allowed = {base.netloc.lower(), *(str(item).strip().lower() for item in allowed_hosts)}
-        if host not in allowed:
-            raise ApiError(502, "MCP_IMAGE_HOST_NOT_ALLOWED", "MCP 结果图片地址不在服务同源或 imageHosts 白名单内")
-        client = self._http
-        if client is None and self._http_factory is not None:
-            client = self._http_factory()
-        if client is None:
-            client = SafeHttpClient(allow_loopback_hosts=True, timeout_seconds=60.0)
-        response = await client.request(
-            "GET",
-            url,
-            cancel_event=cancel_event,
-            allow_loopback=True,
-            idempotent_retries=1,
-        )
-        if response.status_code >= 400:
-            raise ApiError(502, "MCP_IMAGE_INVALID", f"下载 MCP 图片失败：HTTP {response.status_code}")
-        length = response.headers.get("content-length")
-        if length and length.isdigit() and int(length) > 20 * 1024 * 1024:
-            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片超过 20MB")
-        data = response.content
-        if not data or len(data) > 20 * 1024 * 1024:
-            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片为空或超过 20MB")
-        if not _image_extension(data):
-            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片格式不受支持")
-        return data
-
     async def _archive_images(
         self, ctx: ProviderContext, result: _McpCallResult, connection: dict[str, Any], image_paths: list[str], image_hosts: list[str]
     ) -> dict[str, Any] | None:

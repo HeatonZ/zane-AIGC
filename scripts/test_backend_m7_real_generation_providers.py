@@ -596,6 +596,23 @@ class TestV2RealGenerationProviders(unittest.TestCase):
 
         self.assertEqual(response["result"], {"ok": True})
 
+    def test_mcp_download_rejects_fragment_url(self) -> None:
+        from backend.core.errors import ApiError
+
+        provider = McpToolProvider(settings_repo=None, artifacts_root=self.root)
+
+        async def scenario() -> None:
+            with self.assertRaises(ApiError) as caught:
+                await provider._download_image(
+                    "http://127.0.0.1:3425/img.png#frag",
+                    connection={"url": "http://127.0.0.1:3425/mcp/magpie/image"},
+                    cancel_event=asyncio.Event(),
+                    allowed_hosts=[],
+                )
+            self.assertEqual(caught.exception.code, "MCP_IMAGE_INVALID")
+
+        asyncio.run(scenario())
+
 
 class _HttpClientStub:
     def __init__(self, transport):
