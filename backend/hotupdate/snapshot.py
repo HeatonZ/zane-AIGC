@@ -10,6 +10,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import shutil
 import subprocess
 import tempfile
 from typing import Literal
@@ -57,13 +58,30 @@ def _run_git(repo_root: Path, *args: str) -> str:
 
 
 def _safe_member(name: str) -> bool:
-    """Reject zip entries that could escape the extraction root."""
+    """Reject zip entries / manifest keys that could escape an extraction root."""
     if not name or name.endswith("/"):
         return True
     if "\\" in name or name.startswith("/") or PureWindowsPath(name).drive:
         return False
     parts = PurePosixPath(name).parts
     return all(part not in ("", ".", "..") for part in parts)
+
+
+def require_update_root(update_root: Path | None) -> Path:
+    """Return a resolved update root, failing closed when none was configured.
+
+    Host / launcher / CLI callers MUST pass a non-null configured root to
+    :func:`create_snapshot` (directly or via this helper).  The optional
+    ``update_root`` signature on ``create_snapshot`` is retained only for unit
+    compatibility; production call paths must not rely on ``None``.
+    """
+    if update_root is None:
+        raise HotUpdateError(
+            code="HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT",
+            message="no update root configured; refusing unmanaged snapshot path",
+            stage="snapshot",
+        )
+    return update_root.resolve()
 
 
 def create_snapshot(
@@ -79,6 +97,9 @@ def create_snapshot(
 
     ``update_root``, when supplied, constrains ``dest`` to that directory tree so
     a snapshot can never be materialized somewhere the host does not manage.
+
+    Production callers (host / launcher / CLI) must pass a non-null configured
+    root. See :func:`require_update_root`.
     """
     if provenance_mode not in _PROVENANCE_MODES:
         raise HotUpdateError(
@@ -95,68 +116,89 @@ def create_snapshot(
 
     source_sha = _run_git(repo_root, "rev-parse", "--verify", f"{commit}^{{commit}}")
     dest = dest.resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    if any(dest.iterdir()):
+    if dest.exists() and any(dest.iterdir()):
         raise HotUpdateError(
             code="HOT_UPDATE_SNAPSHOT_DEST_NOT_EMPTY",
             message=f"snapshot destination is not empty: {dest}",
             stage="snapshot",
         )
+    dest.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="hotupdate-archive-") as tmp:
-        archive = Path(tmp) / "snapshot.zip"
-        _run_git(
-            repo_root,
-            "archive",
-            "--format=zip",
-            f"--output={archive}",
-            source_sha,
-        )
-        with zipfile.ZipFile(archive) as zf:
-            unsafe = [info.filename for info in zf.infolist() if not _safe_member(info.filename)]
-            if unsafe:
+    # Stage the extraction away from ``dest`` and promote only after the
+    # archive is validated; a failure must never leave a partial snapshot.
+    staging = Path(tempfile.mkdtemp(prefix=".hotupdate-staging-", dir=dest.parent))
+    try:
+        with tempfile.TemporaryDirectory(prefix="hotupdate-archive-") as tmp:
+            archive = Path(tmp) / "snapshot.zip"
+            _run_git(
+                repo_root,
+                "archive",
+                "--format=zip",
+                f"--output={archive}",
+                source_sha,
+            )
+            with zipfile.ZipFile(archive) as zf:
+                unsafe = [info.filename for info in zf.infolist() if not _safe_member(info.filename)]
+                if unsafe:
+                    raise HotUpdateError(
+                        code="HOT_UPDATE_SNAPSHOT_UNSAFE_PATH",
+                        message=f"unsafe archive entries: {', '.join(unsafe[:5])}",
+                        stage="snapshot",
+                    )
+                zf.extractall(staging)
+
+        if not (staging / "backend").is_dir():
+            raise HotUpdateError(
+                code="HOT_UPDATE_SNAPSHOT_INVALID",
+                message="snapshot does not contain backend/",
+                stage="snapshot",
+            )
+
+        files: dict[str, str] = {}
+        for path in sorted(staging.rglob("*")):
+            if path.is_symlink():
                 raise HotUpdateError(
                     code="HOT_UPDATE_SNAPSHOT_UNSAFE_PATH",
-                    message=f"unsafe archive entries: {', '.join(unsafe[:5])}",
+                    message=f"snapshot contains a symlink: {path.relative_to(staging).as_posix()}",
                     stage="snapshot",
                 )
-            zf.extractall(dest)
+            if not path.is_file():
+                continue
+            if path.name == MANIFEST_NAME and path.parent == staging:
+                continue
+            relative = path.relative_to(staging).as_posix()
+            files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
 
-    if not (dest / "backend").is_dir():
-        raise HotUpdateError(
-            code="HOT_UPDATE_SNAPSHOT_INVALID",
-            message="snapshot does not contain backend/",
-            stage="snapshot",
+        manifest = SnapshotManifest(
+            source_sha=source_sha,
+            release_id=release_id,
+            provenance_mode=provenance_mode,  # type: ignore[arg-type]
+            files=files,
         )
-
-    files: dict[str, str] = {}
-    for path in sorted(dest.rglob("*")):
-        if not path.is_file() or path.name == MANIFEST_NAME and path.parent == dest:
-            continue
-        relative = path.relative_to(dest).as_posix()
-        files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-
-    manifest = SnapshotManifest(
-        source_sha=source_sha,
-        release_id=release_id,
-        provenance_mode=provenance_mode,  # type: ignore[arg-type]
-        files=files,
-    )
-    (dest / MANIFEST_NAME).write_text(
-        json.dumps(
-            {
-                "sourceSha": manifest.source_sha,
-                "releaseId": manifest.release_id,
-                "provenanceMode": manifest.provenance_mode,
-                "files": manifest.files,
-            },
-            indent=2,
-            sort_keys=True,
-            ensure_ascii=False,
+        (staging / MANIFEST_NAME).write_text(
+            json.dumps(
+                {
+                    "sourceSha": manifest.source_sha,
+                    "releaseId": manifest.release_id,
+                    "provenanceMode": manifest.provenance_mode,
+                    "files": manifest.files,
+                },
+                indent=2,
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
         )
-        + "\n",
-        encoding="utf-8",
-    )
+        verify_snapshot(staging, manifest)
+
+        # Promote atomically: rename the fully validated staging tree into place.
+        if dest.exists():
+            shutil.rmtree(dest)
+        staging.rename(dest)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
     return manifest
 
 
@@ -177,6 +219,20 @@ def load_manifest(root: Path) -> SnapshotManifest:
             message="manifest root must be an object",
             stage="snapshot",
         )
+    source_sha = payload.get("sourceSha")
+    if not isinstance(source_sha, str) or not source_sha:
+        raise HotUpdateError(
+            code="HOT_UPDATE_MANIFEST_INVALID",
+            message="manifest sourceSha must be a non-empty string",
+            stage="snapshot",
+        )
+    release_id = payload.get("releaseId")
+    if not isinstance(release_id, str) or not release_id:
+        raise HotUpdateError(
+            code="HOT_UPDATE_MANIFEST_INVALID",
+            message="manifest releaseId must be a non-empty string",
+            stage="snapshot",
+        )
     provenance_mode = payload.get("provenanceMode")
     if provenance_mode not in _PROVENANCE_MODES:
         raise HotUpdateError(
@@ -194,9 +250,15 @@ def load_manifest(root: Path) -> SnapshotManifest:
             message="manifest files must be a string-to-string mapping",
             stage="snapshot",
         )
+    if any(not _safe_member(relative) or relative.endswith("/") for relative in files):
+        raise HotUpdateError(
+            code="HOT_UPDATE_MANIFEST_INVALID",
+            message="manifest files contain an unsafe path",
+            stage="snapshot",
+        )
     return SnapshotManifest(
-        source_sha=str(payload.get("sourceSha", "")),
-        release_id=str(payload.get("releaseId", "")),
+        source_sha=source_sha,
+        release_id=release_id,
         provenance_mode=provenance_mode,
         files=dict(files),
     )
@@ -204,12 +266,26 @@ def load_manifest(root: Path) -> SnapshotManifest:
 
 def verify_snapshot(root: Path, manifest: SnapshotManifest) -> None:
     """Reject a snapshot whose archived files are missing or altered."""
+    root_resolved = root.resolve()
     for relative, expected in manifest.files.items():
-        path = root / relative
-        if not path.is_file():
+        if not _safe_member(relative) or relative.endswith("/"):
             raise HotUpdateError(
                 code="HOT_UPDATE_SNAPSHOT_TAMPERED",
-                message=f"snapshot file is missing: {relative}",
+                message=f"snapshot entry has an unsafe path: {relative}",
+                stage="snapshot",
+            )
+        path = root / relative
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            raise HotUpdateError(
+                code="HOT_UPDATE_SNAPSHOT_TAMPERED",
+                message=f"snapshot entry escapes root: {relative}",
+                stage="snapshot",
+            )
+        if path.is_symlink() or not path.is_file():
+            raise HotUpdateError(
+                code="HOT_UPDATE_SNAPSHOT_TAMPERED",
+                message=f"snapshot file is missing or a symlink: {relative}",
                 stage="snapshot",
             )
         actual = hashlib.sha256(path.read_bytes()).hexdigest()

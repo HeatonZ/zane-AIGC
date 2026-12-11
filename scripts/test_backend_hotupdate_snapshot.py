@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -13,13 +14,37 @@ if str(ROOT) not in sys.path:
 
 from backend.hotupdate.snapshot import (
     HotUpdateError,
+    SnapshotManifest,
     create_snapshot,
     load_manifest,
+    require_update_root,
     verify_snapshot,
 )
 
 
 MANIFEST_NAME = "manifest.json"
+
+
+def _write_manifest(
+    root: Path,
+    *,
+    source_sha: str = "sha",
+    release_id: str = "release-1",
+    provenance_mode: str = "dev",
+    files: dict[str, str] | None = None,
+) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / MANIFEST_NAME).write_text(
+        json.dumps(
+            {
+                "sourceSha": source_sha,
+                "releaseId": release_id,
+                "provenanceMode": provenance_mode,
+                "files": files if files is not None else {},
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -115,6 +140,113 @@ class TestBackendHotupdateSnapshot(unittest.TestCase):
             inside = update_root / "snapshot"
             create_snapshot(ROOT, "HEAD", inside, release_id="test-4", update_root=update_root)
             self.assertTrue((inside / MANIFEST_NAME).is_file())
+
+    def test_manifest_path_escape_is_rejected(self) -> None:
+        """Manifest file keys must not escape the snapshot root (review finding 1)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-escape-") as tmp:
+            base = Path(tmp)
+            root = base / "snapshot"
+            outside = base / "outside.txt"
+            outside.write_text("secret", encoding="utf-8")
+            outside_digest = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"  # sha256("secret")
+
+            manifest = SnapshotManifest(
+                source_sha="sha",
+                release_id="release-1",
+                provenance_mode="dev",
+                files={"../outside.txt": outside_digest},
+            )
+            with self.assertRaises(HotUpdateError) as ctx:
+                verify_snapshot(root, manifest)
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_TAMPERED")
+
+            absolute = SnapshotManifest(
+                source_sha="sha",
+                release_id="release-1",
+                provenance_mode="dev",
+                files={str(outside): outside_digest},
+            )
+            with self.assertRaises(HotUpdateError) as abs_ctx:
+                verify_snapshot(root, absolute)
+            self.assertEqual(abs_ctx.exception.code, "HOT_UPDATE_SNAPSHOT_TAMPERED")
+
+            # load_manifest must also reject unsafe keys before any verification.
+            _write_manifest(root, files={"../outside.txt": outside_digest})
+            with self.assertRaises(HotUpdateError) as load_ctx:
+                load_manifest(root)
+            self.assertEqual(load_ctx.exception.code, "HOT_UPDATE_MANIFEST_INVALID")
+
+    def test_symlink_escape_is_rejected(self) -> None:
+        """Symlinks that resolve outside the snapshot root must be rejected (review finding 3)."""
+        if not hasattr(Path, "symlink_to"):
+            self.skipTest("symlinks not supported")
+        with tempfile.TemporaryDirectory(prefix="hotupdate-symlink-") as tmp:
+            base = Path(tmp)
+            root = base / "snapshot"
+            root.mkdir()
+            outside = base / "outside.txt"
+            outside.write_text("secret", encoding="utf-8")
+            link = root / "link.txt"
+            try:
+                link.symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            digest = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
+            manifest = SnapshotManifest(
+                source_sha="sha",
+                release_id="release-1",
+                provenance_mode="dev",
+                files={"link.txt": digest},
+            )
+            with self.assertRaises(HotUpdateError) as ctx:
+                verify_snapshot(root, manifest)
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_TAMPERED")
+
+    def test_load_manifest_rejects_missing_identity(self) -> None:
+        """Manifest must carry non-empty sourceSha and releaseId (review finding 5)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-identity-") as tmp:
+            root = Path(tmp) / "snapshot"
+            _write_manifest(root, source_sha="")
+            with self.assertRaises(HotUpdateError) as ctx:
+                load_manifest(root)
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_MANIFEST_INVALID")
+
+            _write_manifest(root, source_sha="sha", release_id="")
+            with self.assertRaises(HotUpdateError) as release_ctx:
+                load_manifest(root)
+            self.assertEqual(release_ctx.exception.code, "HOT_UPDATE_MANIFEST_INVALID")
+
+    def test_require_update_root_guards_callers(self) -> None:
+        """Host/CLI callers must obtain an explicit update root (review finding 2)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-require-root-") as tmp:
+            base = Path(tmp)
+            with self.assertRaises(HotUpdateError) as ctx:
+                require_update_root(None)
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_SNAPSHOT_OUTSIDE_ROOT")
+            self.assertEqual(ctx.exception.stage, "snapshot")
+            self.assertEqual(require_update_root(base), base.resolve())
+
+    def test_failed_snapshot_leaves_no_partial_destination(self) -> None:
+        """A failed extraction must not leave a partially populated destination (review finding 4)."""
+        with tempfile.TemporaryDirectory(prefix="hotupdate-atomic-") as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-q")
+            _git(repo, "config", "user.email", "test@example.invalid")
+            _git(repo, "config", "user.name", "test")
+            (repo / "backend").mkdir()
+            (repo / "backend" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", "backend/app.py")
+            _git(repo, "commit", "-qm", "initial")
+
+            commit = _git_output(repo, "rev-parse", "HEAD")
+            dest = base / "snapshot"
+            with self.assertRaises(HotUpdateError) as ctx:
+                create_snapshot(repo, commit, dest, release_id="bad", provenance_mode="invalid")
+            self.assertEqual(ctx.exception.code, "HOT_UPDATE_MANIFEST_INVALID")
+            self.assertFalse(dest.exists())
+            self.assertEqual(list(base.glob(".hotupdate-staging-*")), [])
 
 
 def _git_output(repo: Path, *args: str) -> str:
