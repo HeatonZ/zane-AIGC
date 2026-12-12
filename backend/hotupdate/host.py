@@ -35,6 +35,24 @@ _PROJECT_KEY = "default"
 _logger = logging.getLogger(__name__)
 
 
+async def _run_validation_in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Wait for blocking validation to finish even when its caller is cancelled."""
+    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except BaseException:
+                break
+        with suppress(BaseException):
+            worker.result()
+        raise
+
+
 @dataclass(eq=False)
 class GenerationBundle:
     """One hot-updatable generation and the resources it exclusively owns."""
@@ -369,10 +387,14 @@ class RuntimeHost:
 
     async def _validate_candidate(self, candidate: GenerationBundle) -> None:
         assert self._current is not None
-        await asyncio.to_thread(validate_protected_files, self._current.snapshot_root, candidate.snapshot_root)
-        await asyncio.to_thread(validate_dependency_locks, self._current.snapshot_root, candidate.snapshot_root)
+        await _run_validation_in_thread(
+            validate_protected_files, self._current.snapshot_root, candidate.snapshot_root,
+        )
+        await _run_validation_in_thread(
+            validate_dependency_locks, self._current.snapshot_root, candidate.snapshot_root,
+        )
         db_schema_version = await self._db_schema_version()
-        await asyncio.to_thread(
+        await _run_validation_in_thread(
             validate_migrations,
             self._current.snapshot_root,
             candidate.snapshot_root,

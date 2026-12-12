@@ -305,9 +305,21 @@ class WorkflowExecutor:
     async def execute_claimed(self, claimed_run: StoredRun) -> StoredRun:
         """Execute a claimed run until completion, waiting review pause, cancellation, or failure."""
         assert claimed_run.claim_token is not None
-        claim_token = claimed_run.claim_token
         cancel_event = self._cancel_registry.event(claimed_run.run_id)
-        self._active_cancels[claimed_run.run_id] = cancel_event
+        try:
+            self._active_cancels[claimed_run.run_id] = cancel_event
+            return await self._execute_claimed(claimed_run, cancel_event)
+        finally:
+            self._active_cancels.pop(claimed_run.run_id, None)
+            self._cancel_registry.clear(claimed_run.run_id)
+
+    async def _execute_claimed(
+        self,
+        claimed_run: StoredRun,
+        cancel_event: asyncio.Event,
+    ) -> StoredRun:
+        claim_token = claimed_run.claim_token
+        assert claim_token is not None
 
         snapshot = deepcopy(claimed_run.snapshot)
         workflow = snapshot.get("workflow") if isinstance(snapshot.get("workflow"), dict) else {}
@@ -602,6 +614,3 @@ class WorkflowExecutor:
                 )
             except Exception:
                 raise exc
-        finally:
-            self._active_cancels.pop(claimed_run.run_id, None)
-            self._cancel_registry.clear(claimed_run.run_id)

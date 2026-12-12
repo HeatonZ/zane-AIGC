@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -354,6 +355,51 @@ class _HostFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class TestBackendHotupdateHost(_HostFixture):
+    async def test_cancelled_validation_waits_for_worker_before_releasing_candidate(self) -> None:
+        from contextlib import suppress
+
+        host = self.make_host()
+        entered = threading.Event()
+        release = threading.Event()
+        task: asyncio.Task[dict[str, Any]] | None = None
+
+        def blocking_validate(*_args: Any) -> None:
+            entered.set()
+            if not release.wait(timeout=10):
+                raise AssertionError("validation worker was not released")
+
+        try:
+            await host.start(self.snapshots["gen0"], release_id="gen0")
+            with patch("backend.hotupdate.host.validate_protected_files", side_effect=blocking_validate):
+                task = asyncio.create_task(
+                    host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+                )
+                self.assertTrue(await asyncio.wait_for(asyncio.to_thread(entered.wait, 2), timeout=3))
+                candidate = self.generation_factory.bundles["gen_1"]
+                candidate_root = str(self.snapshots["gen1"].resolve())
+
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done(), "hot_update returned while its validation thread was still running")
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done(), "a repeated cancellation bypassed the validation thread join")
+                self.assertFalse(candidate.closed)
+                self.assertEqual(host.status()["snapshotRefs"].get(candidate_root), 1)
+
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(candidate.closed)
+                self.assertNotIn(candidate_root, host.status()["snapshotRefs"])
+        finally:
+            release.set()
+            if task is not None and not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+            await host.close()
+
     async def test_hot_update_switches_current_generation(self) -> None:
         host = self.make_host()
         await host.start(self.snapshots["gen0"], release_id="gen0")

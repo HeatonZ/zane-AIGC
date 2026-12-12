@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 import sys
 import unittest
+from typing import Any
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +39,19 @@ class _AsyncCancelProvider:
         return ProviderOutcome(status="failed", error_code="CANCELLED", error_message="cancelled")
 
 
-def _make_run(store: MemoryRunStore, run_id, *, capability: str = "core.llm"):
+def _make_run(
+    store: MemoryRunStore,
+    run_id,
+    *,
+    capability: str = "core.llm",
+    charged_units: Any | None = None,
+):
+    snapshot = {
+        "workflow": {"steps": [{"id": "s1", "capability": capability}]},
+        "stepStates": {},
+    }
+    if charged_units is not None:
+        snapshot["chargedUnits"] = charged_units
     return store.submit_run(
         run_id=run_id,
         project_key="p1",
@@ -51,14 +64,32 @@ def _make_run(store: MemoryRunStore, run_id, *, capability: str = "core.llm"):
         step_count=1,
         max_reserved_credits=0,
         submission={"inputValues": {}},
-        snapshot={
-            "workflow": {"steps": [{"id": "s1", "capability": capability}]},
-            "stepStates": {},
-        },
+        snapshot=snapshot,
     )
 
 
 class TestBackendHotupdateCancel(unittest.TestCase):
+    def test_invalid_charged_units_does_not_leak_cancel_registration(self) -> None:
+        from backend.engine.executor import WorkflowExecutor
+        from backend.hotupdate.cancel import CancelRegistry
+
+        async def run() -> None:
+            store = MemoryRunStore()
+            registry = CancelRegistry()
+            executor = WorkflowExecutor(store, ProviderRegistry(), ResourceScheduler(), cancel_registry=registry)
+            run_id = uuid4()
+            await _make_run(store, run_id, charged_units="not-an-int")
+            claimed = await store.claim_next("p1", uuid4(), 30)
+            assert claimed is not None
+
+            with self.assertRaises(ValueError):
+                await executor.execute_claimed(claimed)
+
+            self.assertEqual(registry._events, {})
+            self.assertEqual(executor._active_cancels, {})
+
+        asyncio.run(run())
+
     def test_cancel_registry_creates_and_reuses_event(self) -> None:
         from backend.hotupdate.cancel import CancelRegistry
 
