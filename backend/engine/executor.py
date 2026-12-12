@@ -2,15 +2,24 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from copy import deepcopy
 from typing import Any
 from uuid import UUID, uuid4
 
-from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, normalize_capability_id
+from backend.core.errors import ApiError
+
+from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, step_capability_id
 from .queue import RunStore, StoredRun
 from .scheduler import ResourceScheduler
 
 from backend.hotupdate.cancel import CancelRegistry
+
+
+LEASE_RENEW_INTERVAL_SECONDS = 10.0
+LEASE_RENEW_LEASE_SECONDS = 30
+
+logger = logging.getLogger(__name__)
 
 
 def diff_run_wire(before: dict[str, Any], after: dict[str, Any]) -> list[list[Any]]:
@@ -89,35 +98,114 @@ def _resolve_ref(expr: Any, inputs_map: dict[str, Any], step_outputs: dict[str, 
     return expr
 
 
+_CONDITION_OPERATOR_ALIASES = {
+    "eq": "eq",
+    "equals": "eq",
+    "neq": "neq",
+    "not_equals": "neq",
+    "empty": "empty",
+    "is_empty": "empty",
+    "not_empty": "not_empty",
+    "is_not_empty": "not_empty",
+    "truthy": "truthy",
+    "gt": "gt",
+    "greater_than": "gt",
+    "gte": "gte",
+    "greater_or_equal": "gte",
+    "lt": "lt",
+    "less_than": "lt",
+    "lte": "lte",
+    "less_than_or_equal": "lte",
+    "less_or_equal": "lte",
+    "contains": "contains",
+    "not_contains": "not_contains",
+}
+
+
+def _condition_is_empty(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == {}
+
+
+def _coerce_condition_right(left: Any, right: Any) -> Any:
+    """Coerce literal right values by left type, matching the scene condition DSL."""
+    if isinstance(left, bool):
+        if isinstance(right, bool):
+            return right
+        if isinstance(right, str):
+            return right.strip().lower() == "true"
+        return bool(right)
+    if isinstance(left, (int, float)) and not isinstance(left, bool):
+        if isinstance(right, (int, float)):
+            return right
+        try:
+            return float(right)
+        except (TypeError, ValueError):
+            return right
+    return right
+
+
+def _compare_condition(left: Any, canonical_op: str, right: Any) -> bool:
+    if canonical_op == "eq":
+        return left == right
+    if canonical_op == "neq":
+        return left != right
+    if canonical_op == "truthy":
+        return bool(left)
+    if canonical_op == "empty":
+        return _condition_is_empty(left)
+    if canonical_op == "not_empty":
+        return not _condition_is_empty(left)
+    if canonical_op == "contains":
+        try:
+            return right in left  # type: ignore[operator]
+        except TypeError:
+            return False
+    if canonical_op == "not_contains":
+        try:
+            return right not in left  # type: ignore[operator]
+        except TypeError:
+            return False
+    if canonical_op in ("gt", "gte", "lt", "lte"):
+        pair: tuple[Any, Any]
+        try:
+            pair = (float(left), float(right))
+        except (TypeError, ValueError):
+            pair = (left, right)
+        try:
+            if canonical_op == "gt":
+                return bool(pair[0] > pair[1])
+            if canonical_op == "gte":
+                return bool(pair[0] >= pair[1])
+            if canonical_op == "lt":
+                return bool(pair[0] < pair[1])
+            return bool(pair[0] <= pair[1])
+        except TypeError:
+            return False
+    return left == right
+
+
 def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any], step_outputs: dict[str, dict[str, Any]], carry: Any, item_val: Any) -> bool:
     if not isinstance(cond, dict):
         return True
     rules = cond.get("rules")
     if not isinstance(rules, list) or not rules:
         return True
-    mode = cond.get("mode", "all")
+    mode = cond.get("mode") if cond.get("mode") is not None else cond.get("match")
     outcomes: list[bool] = []
     for rule in rules:
         if not isinstance(rule, dict):
             continue
         left = _resolve_ref(rule.get("leftRef"), inputs_map, step_outputs, carry, item_val)
-        op = rule.get("operator", "eq")
+        raw_op = str(rule.get("operator", "eq"))
+        canonical_op = _CONDITION_OPERATOR_ALIASES.get(raw_op, raw_op)
         right = (
             _resolve_ref(rule.get("rightRef"), inputs_map, step_outputs, carry, item_val)
             if rule.get("valueSource") == "reference"
-            else rule.get("rightValue")
+            else rule.get("rightValue", "")
         )
-        if op == "eq":
-            res = left == right
-        elif op == "neq":
-            res = left != right
-        elif op == "truthy":
-            res = bool(left)
-        elif op == "not_empty":
-            res = left is not None and left != "" and left != []
-        else:
-            res = left == right
-        outcomes.append(res)
+        if raw_op in ("equals", "not_equals"):
+            right = _coerce_condition_right(left, right)
+        outcomes.append(_compare_condition(left, canonical_op, right))
     if not outcomes:
         return True
     return any(outcomes) if mode == "any" else all(outcomes)
@@ -165,8 +253,14 @@ class WorkflowExecutor:
         resolved_inputs: dict[str, Any],
         cancel_event: asyncio.Event,
     ) -> ProviderOutcome:
-        raw_cap = str(step.get("capability") or step.get("kind") or "")
-        cap_id = normalize_capability_id(raw_cap)
+        cap_id = step_capability_id(step)
+        if cap_id is None:
+            return ProviderOutcome(
+                status="failed",
+                error_code="UNSUPPORTED_CAPABILITY",
+                error_message="工作流步骤缺少可执行能力",
+                receipt_state=ExternalReceiptState.FAILED,
+            )
         provider = self._providers.get(cap_id)
         config = deepcopy(step.get("config") or step.get("capabilityConfig") or {})
         await provider.validate_config(config)
@@ -302,14 +396,57 @@ class WorkflowExecutor:
                 )
         return outcome
 
+    async def _keep_lease_alive(
+        self,
+        run_id: UUID,
+        claim_token: UUID,
+        *,
+        cancel_event: asyncio.Event,
+        interval_seconds: float | None = None,
+        lease_seconds: int = LEASE_RENEW_LEASE_SECONDS,
+    ) -> None:
+        """Renew a claimed run while long external providers are in flight."""
+        interval = LEASE_RENEW_INTERVAL_SECONDS if interval_seconds is None else interval_seconds
+        while True:
+            await asyncio.sleep(interval)
+            if cancel_event.is_set():
+                return
+            try:
+                await self._store.renew_lease(run_id, claim_token, lease_seconds)
+            except asyncio.CancelledError:
+                raise
+            except ApiError as exc:
+                if getattr(exc, "code", None) == "RUN_LEASE_LOST":
+                    # Finalization or takeover is surfaced by the next store operation.
+                    return
+                logger.warning("renew_lease api error, retrying: %s", exc.code)
+            except Exception:
+                # A transient DB/network failure must not permanently disable renewals.
+                logger.warning("renew_lease failed, retrying", exc_info=True)
+
     async def execute_claimed(self, claimed_run: StoredRun) -> StoredRun:
         """Execute a claimed run until completion, waiting review pause, cancellation, or failure."""
-        assert claimed_run.claim_token is not None
+        claim_token = claimed_run.claim_token
+        assert claim_token is not None
         cancel_event = self._cancel_registry.event(claimed_run.run_id)
+        heartbeat: asyncio.Task[None] | None = None
         try:
             self._active_cancels[claimed_run.run_id] = cancel_event
+            heartbeat = asyncio.create_task(
+                self._keep_lease_alive(
+                    claimed_run.run_id,
+                    claim_token,
+                    cancel_event=cancel_event,
+                )
+            )
             return await self._execute_claimed(claimed_run, cancel_event)
         finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                try:
+                    await heartbeat
+                except asyncio.CancelledError:
+                    pass
             self._active_cancels.pop(claimed_run.run_id, None)
             self._cancel_registry.clear(claimed_run.run_id)
 
