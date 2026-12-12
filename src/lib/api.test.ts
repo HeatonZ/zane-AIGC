@@ -35,26 +35,18 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
   headers: { "Content-Type": "application/json; charset=utf-8" },
 });
 
-test("运行列表、详情和取消在旧版服务缺少 v1 路由时回退到兼容路径", async () => {
+test("运行列表、详情和取消只使用 v1 路由，不回退已删除的兼容路径", async () => {
   const paths: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const path = String(input);
-    paths.push(path);
-    if (path.startsWith("/api/v1/")) return legacy404();
-    if (path.startsWith("/api/workflows/runs?") || path === "/api/workflows/runs") return json({ projectDirectory: "project", runs: [] });
-    if (path.endsWith("/cancel")) return json({ runId, status: "cancelling" });
-    return json(record);
-  }) as unknown as typeof fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => { paths.push(String(input)); return legacy404(); }) as unknown as typeof fetch;
 
-  const list = await loadWorkflowRuns("next cursor");
-  assert.equal(list.projectDirectory, "project");
-  assert.deepEqual(list.runs, []);
-  assert.deepEqual(await loadWorkflowRun(runId), record);
-  assert.deepEqual(await cancelWorkflowRun(runId), { runId, status: "cancelling" });
-  assert.ok(paths.includes("/api/v1/runs?limit=50&cursor=next%20cursor"));
-  assert.ok(paths.includes("/api/workflows/runs?limit=50&cursor=next%20cursor"));
-  assert.ok(paths.includes(`/api/workflows/runs/${runId}`));
-  assert.ok(paths.includes(`/api/workflows/runs/${runId}/cancel`));
+  await assert.rejects(loadWorkflowRuns("next cursor"), error => error instanceof ApiError && error.routeUnavailable);
+  await assert.rejects(loadWorkflowRun(runId), error => error instanceof ApiError && error.routeUnavailable);
+  await assert.rejects(cancelWorkflowRun(runId), error => error instanceof ApiError && error.routeUnavailable);
+  assert.deepEqual(paths, [
+    "/api/v1/runs?limit=50&cursor=next%20cursor",
+    `/api/v1/runs/${runId}`,
+    `/api/v1/runs/${runId}/cancel`,
+  ]);
 });
 
 test("JSON 404 表示运行记录不存在，不应伪装成旧路由回退", async () => {
@@ -65,13 +57,9 @@ test("JSON 404 表示运行记录不存在，不应伪装成旧路由回退", as
   assert.equal(calls, 1);
 });
 
-test("运行详情订阅在旧版服务上回退到轮询，不把兼容路由显示为 404", async () => {
+test("运行详情订阅按当前 v1 路由读取，不回退已删除的兼容路径", async () => {
   const paths: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const path = String(input);
-    paths.push(path);
-    return path.startsWith("/api/v1/") ? legacy404() : json(record);
-  }) as unknown as typeof fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => { paths.push(String(input)); return json(record); }) as unknown as typeof fetch;
   class UnexpectedEventSource {
     onmessage: ((event: MessageEvent) => void) | null = null;
     onopen: (() => void) | null = null;
@@ -84,24 +72,16 @@ test("运行详情订阅在旧版服务上回退到轮询，不把兼容路由�
   for (let index = 0; index < 20 && !seen; index += 1) await new Promise((resolve) => setImmediate(resolve));
   stop();
   assert.deepEqual(seen, record);
-  assert.deepEqual(paths, [`/api/v1/runs/${runId}`, `/api/workflows/runs/${runId}`]);
+  assert.deepEqual(paths, [`/api/v1/runs/${runId}`]);
 });
 
-test("旧版同步运行接口可作为新异步提交路由缺失时的兼容回退", async () => {
+test("新异步提交路由缺失时直接报错，不回退旧同步接口", async () => {
   const paths: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    paths.push(String(input));
-    if (String(input) === "/api/v1/runs") return legacy404();
-    assert.equal(init?.method, "POST");
-    const body = JSON.parse(String(init?.body)) as { runId: string; workflow: WorkflowDefinition };
-    assert.equal(body.runId, runId);
-    assert.equal(body.workflow.name, "兼容测试");
-    return json(record);
-  }) as unknown as typeof fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => { paths.push(String(input)); return legacy404(); }) as unknown as typeof fetch;
 
   const workflow: WorkflowDefinition = { sceneId: "legacy-scene", name: "兼容测试", inputs: [], steps: [], outputs: [] };
-  assert.deepEqual(await runWorkflow(workflow, {}, undefined, runId), record);
-  assert.deepEqual(paths, ["/api/v1/runs", "/api/workflows/run"]);
+  await assert.rejects(runWorkflow(workflow, {}, undefined, runId), error => error instanceof ApiError && error.routeUnavailable);
+  assert.deepEqual(paths, ["/api/v1/runs"]);
 });
 
 

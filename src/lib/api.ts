@@ -57,21 +57,6 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = requestT
   });
 }
 
-async function requestWithLegacyRoute<T>(path: string, legacyPath: string, init?: RequestInit) {
-  try {
-    return { value: await request<T>(path, init), usedLegacyRoute: false };
-  } catch (error) {
-    // Old servers answer unknown /api/v1 routes with Express' HTML 404. Keep
-    // JSON 404s intact because they mean the requested run is genuinely absent.
-    if (!(error instanceof ApiError) || !error.routeUnavailable) throw error;
-    return { value: await request<T>(legacyPath, init), usedLegacyRoute: true };
-  }
-}
-
-function legacyRunPath(runId: string) {
-  return `/api/workflows/runs/${encodeURIComponent(runId)}`;
-}
-
 export async function loadWorkflowCapabilities() {
   type Page = import("./capabilities").CapabilityCatalogPage;
   let cursor: string | undefined;
@@ -202,7 +187,7 @@ export async function runWorkflow(workflow: WorkflowDefinition, inputValues: Rec
   if (signal?.aborted) throw signal.reason ?? new DOMException("等待运行结果已取消", "AbortError");
   let submitted;
   try {
-    submitted = await requestWithLegacyRoute<{ runId: string; status: "queued" } | WorkflowRunResult>("/api/v1/runs", "/api/workflows/run", {
+    submitted = await request<{ runId: string }>("/api/v1/runs", {
       method: "POST", signal,
       body: JSON.stringify({ workflow, inputValues, ...(runId ? { runId } : {}), ...(resumeFromRunId ? { resumeFromRunId } : {}), ...(runTitle ? { runTitle } : {}) }),
     });
@@ -212,9 +197,7 @@ export async function runWorkflow(workflow: WorkflowDefinition, inputValues: Rec
     return waitForWorkflowRun(runId, signal, { pendingSubmission: true, onFirstRun: onSubmitted });
   }
   onSubmitted?.();
-  // Old releases expose a synchronous endpoint whose response is already final.
-  if (submitted.usedLegacyRoute) return submitted.value as WorkflowRunResult;
-  return waitForWorkflowRun(submitted.value.runId, signal);
+  return waitForWorkflowRun(submitted.runId, signal);
 }
 
 export function waitForWorkflowRun(runId: string, signal?: AbortSignal, options: { pendingSubmission?: boolean; onFirstRun?: () => void } = {}) {
@@ -264,13 +247,12 @@ export function subscribeWorkflowRun(runId: string, onRun: (run: WorkflowRunReco
       controller.signal.addEventListener("abort", abortRead, { once: true });
       const timeout = setTimeout(() => reader.abort(new Error("读取运行进度超时，正在重试；后台任务不受影响")), 15000);
       let loaded;
-      try { loaded = await requestWithLegacyRoute<WorkflowRunRecord>(
-        "/api/v1/runs/" + encodeURIComponent(runId), legacyRunPath(runId), { signal: reader.signal }); }
+      try { loaded = await request<WorkflowRunRecord>(
+        "/api/v1/runs/" + encodeURIComponent(runId), { signal: reader.signal }); }
       finally { clearTimeout(timeout); controller.signal.removeEventListener("abort", abortRead); }
       if (disposed) return;
-      attempts = 0; report(loaded.value);
+      attempts = 0; report(loaded);
       if (disposed) return;
-      if (loaded.usedLegacyRoute) { retryLater(10000); return; }
       const stream = new EventSource("/api/v1/runs/" + encodeURIComponent(runId) + "/events?format=delta-v1" + (lastSequence ? "&after=" + lastSequence : ""));
       // A detail GET (or previous connection) is not an SSE base. Only this stream's snapshot can anchor a patch.
       let base: { sequence: number; run: WorkflowRunRecord } | undefined;
@@ -455,17 +437,17 @@ export function loadWorkflowRuns(cursor?: string, q?: string, sceneId?: string) 
   const keyword = q?.trim();
   const scene = sceneId?.trim();
   const query = `?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${keyword ? `&q=${encodeURIComponent(keyword)}` : ""}${scene ? `&sceneId=${encodeURIComponent(scene)}` : ""}`;
-  return requestWithLegacyRoute<{ projectDirectory: string; runs: WorkflowRunHistoryItem[]; nextCursor?: string }>(`/api/v1/runs${query}`, `/api/workflows/runs${query}`).then(({ value }) => value);
+  return request<{ projectDirectory: string; runs: WorkflowRunHistoryItem[]; nextCursor?: string }>(`/api/v1/runs${query}`);
 }
 
 export function loadWorkflowRun(runId: string) {
-  return requestWithLegacyRoute<WorkflowRunRecord>(`/api/v1/runs/${encodeURIComponent(runId)}`, legacyRunPath(runId)).then(({ value }) => value);
+  return request<WorkflowRunRecord>(`/api/v1/runs/${encodeURIComponent(runId)}`);
 }
 
 export function cancelWorkflowRun(runId: string) {
-  return requestWithLegacyRoute<{ runId: string; status: "cancelling" }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, `${legacyRunPath(runId)}/cancel`, {
+  return request<{ runId: string; status: "cancelling" }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
     method: "POST",
-  }).then(({ value }) => value);
+  });
 }
 
 export function loadTaskConcurrency() {
