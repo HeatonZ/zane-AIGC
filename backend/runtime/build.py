@@ -93,7 +93,11 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     resolved_assets = context.assets_root if context.assets_root is not None else (context.data_dir / "assets")
     asset_svc = AssetService(asset_repo, blob_root=resolved_assets, run_store=context.run_store)
     js_worker = BunJsWorkerClient(bun_executable=context.bun_executable)
-    providers = build_default_provider_registry(js_worker=js_worker)
+    providers = build_default_provider_registry(
+        js_worker=js_worker,
+        settings_repo=settings_repo,
+        artifacts_root=context.data_dir / "runs",
+    )
     executor = WorkflowExecutor(
         context.run_store, providers, scheduler, cancel_registry=context.cancel_registry
     )
@@ -102,6 +106,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         executor=executor,
         settings_repo=settings_repo,
         cancel_registry=context.cancel_registry,
+        data_dir=context.data_dir,
     )
     pkg_svc = CodePackageService(pkg_repo, packages_root=context.packages_root, js_worker=js_worker)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)

@@ -61,9 +61,7 @@ test("stdio MCP reconciles video settings and publishes the declared core.code o
   const initial = videoPostprocSettingsSchema.parse(await invoke("get_video_postproc_settings"));
   const update = {
     revision: initial.revision, enabled: true, pythonPath: path.join(h.root, "python"), runnerPath: path.join(h.root, "runner.py"),
-    seedvr2CliPath: path.join(h.root, "seedvr2", "inference_cli.py"),
-    modelPath: path.join(h.root, "models"), rifeRoot: path.join(h.root, "rife"), rifeModelPath: path.join(h.root, "rife", "flownet.pkl"), ffprobePath: path.join(h.root, "ffprobe"),
-    seedvr2BatchSize: 1,
+    rifeRoot: path.join(h.root, "rife"), rifeModelPath: path.join(h.root, "rife", "flownet.pkl"), ffprobePath: path.join(h.root, "ffprobe"),
   };
   dropReceipt = true;
   const lost = await call("update_video_postproc_settings", update);
@@ -79,7 +77,7 @@ test("stdio MCP reconciles video settings and publishes the declared core.code o
   const checked = videoPostprocReadinessSchema.parse(await invoke("check_video_postproc_readiness"));
   assert.equal(checked.revision, saved.revision);
   assert.equal(checked.ready, false);
-  assert.ok(checked.checks.some(check => check.code === "VIDEO_POSTPROC_MODEL_MISSING"));
+  assert.ok(checked.checks.some(check => check.code === "VIDEO_POSTPROC_RELAYVSR_MODELS_MISSING"));
 
   const declaration = { type: "video_postprocess", version: 2 } as const;
   const scene = { id: "video-postproc-isolated", title: "视频后处理隔离测试" };

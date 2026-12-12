@@ -29,12 +29,9 @@ test("video postprocess settings routes require admin and protect revision", asy
     enabled: true,
     pythonPath: "C:/Python/python.exe",
     runnerPath: "C:/Zane/video_runner.py",
-    seedvr2CliPath: "C:/SeedVR2/inference_cli.py",
-    modelPath: "C:/models/seedvr2",
     rifeRoot: "C:/Zane/rife",
     rifeModelPath: "C:/Zane/rife/flownet.pkl",
     ffprobePath: "C:/ffmpeg/ffprobe.exe",
-    seedvr2BatchSize: 1,
     timeoutSeconds: 600,
   };
   const saved = await fetch(base + "/api/v1/settings/video-postproc", { method: "PATCH", headers, body: JSON.stringify(update) });

@@ -57,7 +57,7 @@ export const CODE_STEP_CONTRACT = {
     input: { key: "video", referenceType: "video_list", count: 1 },
     planOutput: { key: "plan", type: "json", schema: "#/components/schemas/VideoPostprocPlan" },
     hostOutputs: { interpolated: "video_list", upscaled: "video_list" },
-    execution: "Host runs RIFE then validated SeedVR2 3B FP8 via a local runner and archives both outputs. Version 1 RelayVSR plans remain blocked (VIDEO_POSTPROC_VALIDATION_BLOCKED). The sandbox supplies only the plan and cannot supply host outputs.",
+    execution: "Host runs RIFE via a fixed local runner, then Tela 0.5.19 native RelayVSR x2 (serve first; fixed CLI fallback only for explicit capability-level unsupported), normalizes to target dimensions with ffmpeg, and archives both outputs. Version 1 RelayVSR plans remain blocked (VIDEO_POSTPROC_VALIDATION_BLOCKED). The sandbox supplies only the plan and cannot supply host outputs.",
   },
   errors: ["INVALID_CODE_CONFIG", "INVALID_CODE_INPUT", "INVALID_CODE_OUTPUT", "CODE_SYNTAX_ERROR", "CODE_TIMEOUT", "CODE_OUTPUT_NOT_SERIALIZABLE", "CODE_OUTPUT_TOO_LARGE", "CODE_EXECUTION_FAILED", "LOCAL_EXPORT_DISABLED", "LOCAL_EXPORT_OUTSIDE_ROOT", "LOCAL_EXPORT_TOO_LARGE", "FILE_ACCESS_DISABLED", "FILE_OUTSIDE_ROOT", "FILE_NOT_FOUND", "FILE_LIST_TOO_LARGE", "FILE_TOO_LARGE", "FILE_ACCESS_FAILED"],
   sideEffects: { prepare: "none", publish: "none", execute: "JavaScript runs locally. Optional host operations provide local export, bounded file reads, and video model inference with run media archival when the runner is ready.", automaticRetries: false, cancellable: true },

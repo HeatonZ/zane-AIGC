@@ -7,12 +7,9 @@ export interface VideoPostprocRunnerInput {
   schemaVersion: 2;
   inputPath: string;
   workDirectory: string;
-  seedvr2CliPath: string;
-  modelPath: string;
   rifeRoot: string;
   rifeModelPath: string;
   ffprobePath: string;
-  seedvr2BatchSize: number;
   trimStartFrames: number;
   targetFps: number;
   output: { width: number; height: number; keepAudio: boolean };

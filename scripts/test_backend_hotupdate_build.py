@@ -170,6 +170,60 @@ class TestBackendHotupdateBuild(unittest.TestCase):
             finally:
                 bundle["close"]()
 
+    def test_generation_run_service_reads_media_from_host_data_dir(self) -> None:
+        from uuid import uuid4
+        from backend.runtime.build import build_generation
+
+        async def run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx = _context(Path(tmp))
+                bundle = build_generation(ctx)
+                run_id = uuid4()
+                expected = b"provider-generated-media"
+                media_dir = ctx.data_dir / "runs" / str(run_id) / "outputs" / "media"
+                media_dir.mkdir(parents=True)
+                (media_dir / "clip.mp4").write_bytes(expected)
+                store = ctx.run_store
+                await store.submit_run(
+                    run_id=run_id,
+                    project_key="default",
+                    scene_id="scene",
+                    scene_version=None,
+                    owner_user_id="user-1",
+                    package_run_id=None,
+                    resumed_from_run_id=None,
+                    rerun_from_run_id=None,
+                    step_count=1,
+                    max_reserved_credits=0,
+                    submission={"inputValues": {}},
+                    snapshot={"outputs": [{"key": "generate", "value": {"video": {"file": "clip.mp4"}}}]},
+                )
+                try:
+                    response = await bundle["services"]["run_service"].read_run_output_media(
+                        str(run_id), output_key="video", step_id="generate", owner_scope="user-1"
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(bytes(response.raw_body), expected)
+                finally:
+                    bundle["close"]()
+
+        asyncio.run(run())
+
+    def test_generation_provider_registry_receives_settings_and_artifact_root(self) -> None:
+        from backend.runtime.build import build_generation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _context(Path(tmp))
+            bundle = build_generation(ctx)
+            try:
+                registry = bundle["executor"]._providers
+                for capability in ("core.mcp_tool", "core.tela"):
+                    provider = registry.get(capability)
+                    self.assertIs(provider._settings, bundle["services"]["settings_service"]._repo)
+                    self.assertEqual(provider._artifacts_root, ctx.data_dir / "runs")
+            finally:
+                bundle["close"]()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -225,12 +225,14 @@ class RunService:
         max_active_runs_per_user: int | None = 5,
         settings_repo: Any | None = None,
         cancel_registry: CancelRegistry | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
         self._max_active_per_user = max_active_runs_per_user
         self._settings = settings_repo
         self._cancel_registry = cancel_registry
+        self._data_dir = data_dir
 
     async def _configured_project_directory(self) -> str:
         if self._settings is None:
@@ -626,6 +628,8 @@ class RunService:
         conf_dir = await self._configured_project_directory()
         if conf_dir:
             roots.append(Path(conf_dir) / ".zane" / "runs" / str(row.run_id))
+        if self._data_dir is not None:
+            roots.append(self._data_dir / "runs" / str(row.run_id))
 
         target: Path | None = None
         for root in roots:

@@ -822,7 +822,7 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 
 ### video-postprocess
 
-core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 补帧与 SeedVR2 3B FP8 超分并归档两个视频，不新增专用步骤。旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
+core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 补帧与 Tela 0.5.19 原生 RelayVSR x2 超分并归档两个视频，不新增专用步骤。RelayVSR 优先走 Tela serve，仅能力级不支持时回退固定 CLI。旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
 
 | 工具 | 副作用 |
 | --- | --- |

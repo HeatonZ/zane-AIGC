@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveVideoPostprocTarget, seedvr2TargetDimensions, VIDEO_POSTPROC_DEFAULT_SHORT_SIDE } from "./videoPostprocResolution.js";
+import { resolveVideoPostprocTarget, relayVsrTargetDimensions, VIDEO_POSTPROC_DEFAULT_SHORT_SIDE } from "./videoPostprocResolution.js";
 
-test("SeedVR2 1080p target keeps portrait and landscape aspect ratios", () => {
+test("RelayVSR 1080p target keeps portrait and landscape aspect ratios", () => {
   assert.equal(VIDEO_POSTPROC_DEFAULT_SHORT_SIDE, 1080);
-  assert.deepEqual(seedvr2TargetDimensions(756, 1344, 1080), { width: 1080, height: 1920 });
-  assert.deepEqual(seedvr2TargetDimensions(1344, 756, 1080), { width: 1920, height: 1080 });
-  assert.deepEqual(seedvr2TargetDimensions(544, 964, 1080), { width: 1080, height: 1912 });
+  assert.deepEqual(relayVsrTargetDimensions(756, 1344, 1080), { width: 1080, height: 1920 });
+  assert.deepEqual(relayVsrTargetDimensions(1344, 756, 1080), { width: 1920, height: 1080 });
+  assert.deepEqual(relayVsrTargetDimensions(544, 964, 1080), { width: 1080, height: 1912 });
 });
 
 test("omitted output defaults to 1080p short side without downscaling a larger source", () => {
@@ -15,7 +15,7 @@ test("omitted output defaults to 1080p short side without downscaling a larger s
   assert.deepEqual(resolveVideoPostprocTarget(2160, 3840), { width: 2160, height: 3840 });
 });
 
-test("explicit output is accepted only when SeedVR2 can produce that exact aspect ratio", () => {
+test("explicit output is accepted only when RelayVSR can produce that exact aspect ratio", () => {
   assert.deepEqual(resolveVideoPostprocTarget(756, 1344, { width: 1080, height: 1920 }), { width: 1080, height: 1920 });
   assert.deepEqual(resolveVideoPostprocTarget(756, 1344, { width: 1512, height: 2688 }), { width: 1512, height: 2688 });
   assert.throws(

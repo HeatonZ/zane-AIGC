@@ -384,6 +384,41 @@ async function waitUntil(session, jsPredicateExpr, label, timeoutMs = 15000) {
   throw new Error(`Timeout waiting for ${label}: ${JSON.stringify(diag)}`);
 }
 
+// Edge/Chrome on Windows may relaunch itself and let the spawned stub exit immediately,
+// so killing the spawned PID does not stop the real browser. Close through DevTools instead.
+async function closeBrowser(port) {
+  if (!port) return;
+  try {
+    const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+    if (!version.webSocketDebuggerUrl) return;
+    const ws = new WebSocket(version.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    const closed = new Promise((resolve) => ws.addEventListener("close", resolve, { once: true }));
+    ws.send(JSON.stringify({ id: 1, method: "Browser.close", params: {} }));
+    await Promise.race([closed, sleep(5000)]);
+  } catch {
+    // Browser may already be gone; the bounded profile release wait is the source of truth.
+  }
+}
+
+async function waitForProfileRelease(dir, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 0 });
+      return;
+    } catch (err) {
+      if (Date.now() >= deadline) {
+        throw new Error(`Browser profile still locked after ${timeoutMs}ms: ${err?.message || err}`);
+      }
+      await sleep(100);
+    }
+  }
+}
+
 const proc = spawn(browserExe, [
   "--headless=new",
   "--remote-debugging-port=0",
@@ -398,8 +433,10 @@ const proc = spawn(browserExe, [
 ], { stdio: "ignore" });
 
 let session;
+let devtoolsPort;
 try {
   const { port } = await waitForDevToolsPort(profileDir);
+  devtoolsPort = port;
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const pageTarget = targets.find((t) => t.type === "page");
   if (!pageTarget?.webSocketDebuggerUrl) throw new Error("No page target found");
@@ -545,7 +582,9 @@ try {
   console.log(JSON.stringify({ ok: true, initClicked, capCount, runOutcome, accountStatus }));
 } finally {
   session?.close();
+  await closeBrowser(devtoolsPort);
   try { proc.kill("SIGKILL"); } catch {}
+  await waitForProfileRelease(profileDir);
 }
 """
 
