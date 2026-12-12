@@ -2,7 +2,7 @@
 
 > 2026-12-07 合并说明：原「AI文生视频」与「AI参考生视频」已合并为同一「AI视频生成」场景，文本、首尾帧、参考图和 0–1 条参考音频由 `core.code` 计算参考数量并通过 `startCondition` 分流，2 条及以上参考音频（且不能同时带参考视频）仍走 ComfyUI。下表和下列发布 ID 是历史双采迁移记录；历史发布快照、版本和 runId 不因改名或合并而重写，后续新建运行以合并场景的正式发布版为准。
 
-四个正式场景已通过原有场景服务保存草稿、校验 revision、显式发布，并从正式 HTTP 和真实 stdio MCP 重读确认。刷新工作台后，**新建运行使用以下新发布版本**；历史发布快照、历史运行及其重做来源不自动替换。
+四个正式场景已通过原有场景服务保存草稿、校验 revision、显式发布，并从正式 HTTP 和HTTP MCP 重读确认。刷新工作台后，**新建运行使用以下新发布版本**；历史发布快照、历史运行及其重做来源不自动替换。
 
 | 场景 | ComfyUI 工作流 | 发布版本 | versionId |
 | --- | --- | --- | --- |
@@ -23,35 +23,20 @@
 
 ## AI 操作与安全边界
 
-复用 `get_scene_draft → update_scene_draft → validate_scene_draft → publish_scene → get_scene`。HTTP 与 MCP 使用同一权威服务、SQLite 和 revision。流程内继续使用原有 `comfyui.workflowFile / bindings`，没有新请求字段，也没有任意 HTTP、SQL 或文件代理。
+复用 `get_scene_draft → update_scene_draft → validate_scene_draft → publish_scene → get_scene`。HTTP 与 MCP 使用同一权威服务、PostgreSQL 和 revision。流程内继续使用原有 `comfyui.workflowFile / bindings`，没有新请求字段，也没有任意 HTTP、SQL 或文件代理。
 
 - 修改提供的整个 workflow 部分，不做深层 patch；不要只换文件名而遗漏节点绑定。
 - 修改前读当前 revision；冲突必须重读，不覆盖其他编辑。
 - publicationId 在请求前保存，发布响应丢失用同一个 versionId 重读对账；不要换 ID、重放或强制覆盖。
 - 保存/校验不发布，发布不执行。真实生成必须另行授权并提交固定的新 versionId/runId。
-- AI 功能矩阵、工具/schema说明和手册已同步；`npm run docs:ai` 重新生成文档。新启动/重连的 MCP 进程包含双采说明。**本次未重启正式工作台，HTTP 在线手册的新增说明随下次安全升级加载；现有 HTTP/MCP 参数兼容，四个已发布场景不依赖该说明刷新即可使用。** 外部服务与 ComfyUI 不随工作台升级重启。
-
-## 可复用迁移脚本
-
-```powershell
-# 默认只读业务状态，输出计划与服务端工作区快照，不保存/发布/生成。
-node --import tsx scripts/migrate-video-dual-sampling.mjs
-
-# 仅保存与校验草稿，不发布。
-node --import tsx scripts/migrate-video-dual-sampling.mjs --apply
-
-# 确认计划、进程身份、空闲任务和一致性SQLite备份后，显式发布。
-node --import tsx scripts/migrate-video-dual-sampling.mjs --apply --publish
-```
-
-已有未发布编辑时，脚本拒绝直接发布。先核对相关编辑是否属于本次迁移，再显式加 `--include-existing-draft`；该标志不允许覆盖新 revision。`--output-dir` 必须是未存过 `workspace-before.json` 的目录，避免覆盖备份。脚本不自动重试写入，出错会记录场景 ID、publicationId、revision 和对账入口并停止。已经是相同双采发布版的场景不会再次发布。
+- AI 功能矩阵、工具/schema说明和手册已同步；`bun run docs:ai` 重新生成文档。新启动/重连的 MCP 进程包含双采说明。**本次未重启正式工作台，HTTP 在线手册的新增说明随下次安全升级加载；现有 HTTP/MCP 参数兼容，四个已发布场景不依赖该说明刷新即可使用。** 外部服务与 ComfyUI 不随工作台升级重启。
 
 ## 验收与备份
 
-- `npm run check`：285项测试全部通过，包含类型检查、前后端构建、既有隔离冒烟、AI文档漂移检查，以及新增真实 stdio MCP 四场景迁移闭环。
+- `bun run ci:local`：285项测试全部通过，包含类型检查、前后端构建、既有隔离冒烟、AI文档漂移检查，以及新增HTTP MCP 四场景迁移闭环。
 - 新增闭环覆盖：文本/参考/无设计/长文四种流程，所有新节点绑定通过 MCP 到达权威业务服务；无效绑定、旧 revision 冲突、发布响应对账、同 ID 发布去重、旧发布快照保留、其他草稿不变，以及未产生任何运行。
-- `npm run test:long-video:smoke`：模拟 Writer/ComfyUI 与真实 FFmpeg，验证201号JSON入口、采样器未被写入String、原生24fps、逐镜素材与音色选择、成片顺序和失败片段恢复。没有调用实际模型。
-- 正式工作台 SQLite 一致性在线备份 `quick_check = ok`；修改前后双采图 SHA-256 相同。正式服务仍为原进程，worker queued/active/preparing 均为0。
+隔离验收使用临时端口、独立数据目录与测试数据库，不调用真实模型；结果需记录提交 SHA。
+- 正式工作台 PostgreSQL 一致性在线备份 `quick_check = ok`；修改前后双采图 SHA-256 相同。正式服务仍为原进程，worker queued/active/preparing 均为0。
 - **未运行真实模型生成，不能将配置/隔离验收等同于新双采成片质量验收。**
 
 本次备份与回执：`F:\code\zane-drama\backups\video-dual-sampling-production-20261002-215839-c478fc42`，含一致性 `zane.db`、连接配置、修改前后服务端工作区、预存发布 ID 的迁移计划、实际 MCP 回读和进程身份记录。不要把旧 PID 当成以后升级的目标。

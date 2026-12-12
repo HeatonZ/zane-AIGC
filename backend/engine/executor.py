@@ -14,7 +14,7 @@ from backend.hotupdate.cancel import CancelRegistry
 
 
 def diff_run_wire(before: dict[str, Any], after: dict[str, Any]) -> list[list[Any]]:
-    """Produce delta-v1 JSON wire ops matching server/domain/runStreamDelta.ts."""
+    """Produce the canonical delta-v1 JSON wire ops for run streaming."""
     if before.get("runId") != after.get("runId"):
         raise ValueError("Run identity changed during delta diff")
     changes: list[list[Any]] = []

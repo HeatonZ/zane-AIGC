@@ -1,8 +1,8 @@
 // Guards the docs/file layout approved in 2026-12-11-docs-files-governance-design.md.
 // `checkDocsStructure(root)` is pure with respect to `root` (read-only) and returns
 // every violation as a human-readable string; an empty array means the layout passes.
-// The CLI invokes it with `process.cwd()`, so `npm run docs:structure:check` checks
-// the repository root regardless of where Node resolves this module from.
+// The CLI invokes it with `process.cwd()`, so `bun run docs:structure:check` checks
+// the repository root regardless of where Bun resolves this module from.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,9 @@ const ROOT_WHITELIST = new Set([
   // `.git` is a git-worktree metadata file (not a directory) in worktrees.
   ".env.example", ".git", ".gitignore", ".oxlintrc.json", "AGENTS.md", "README.md",
   "index.html", "package-lock.json", "package.json", "tsconfig.json",
-  "tsconfig.server.json", "vite.config.ts",
+  // bun install 生成的工作锁文件；package-lock.json 仍是前端版本校验的锁定来源。
+  "bun.lock",
+  "vite.config.ts",
 ]);
 
 const DOCS_ROOT_WHITELIST = new Set([
@@ -68,7 +70,7 @@ function listFiles(directory) {
 
 function checkRoot(root) {
   return listFiles(root)
-    // .tsbuildinfo files are git-ignored build artifacts written by `npm run build`;
+    // .tsbuildinfo files are git-ignored build artifacts written by `bun run build`;
     // the structure gate runs in parallel with that build, so they are allowed.
     .filter((name) => !name.endsWith(".tsbuildinfo") && !ROOT_WHITELIST.has(name))
     .map((name) => `仓库根不允许文件：${name}（应放入 docs/ 或 examples/，或加入白名单）`);

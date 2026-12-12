@@ -1,25 +1,19 @@
-// Full acceptance needs the build artifacts for smoke tests. The production build
-// already runs both TypeScript projects (tsc -b and tsc -p tsconfig.server.json),
-// so use it as the full run's type gate instead of checking both projects twice.
-// --fast uses the no-emit typecheck and does not build or run integration tests.
-// Keep source tests and smokes sequential: both spawn local HTTP/MCP processes.
+// The production build already type-checks the frontend, so use it as the full
+// run's type gate instead of checking twice. --fast uses the no-emit typecheck.
+// Source tests run after the static gates so a broken build fails fast.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fast = process.argv.slice(2).includes("--fast");
+const bun = process.env.ZANE_BUN ?? "bun";
 
-// On Windows npm is a .cmd shim, which Node refuses to spawn without a shell.
-// Passing the whole command as one string (instead of args + shell: true) keeps
-// it working without triggering DEP0190.
-const npmCommand = (script) => process.platform === "win32" ? `npm run ${script}` : null;
 function spawnScript(script, stdio) {
-  if (process.platform === "win32") return spawn(npmCommand(script), { cwd: root, stdio, shell: true });
-  return spawn("npm", ["run", script], { cwd: root, stdio });
+  return spawn(bun, ["run", script], { cwd: root, stdio });
 }
 
-/** Run one npm script, streaming its output. Resolves to the exit code. */
+/** Run one Bun script, streaming its output. Resolves to the exit code. */
 function run(label, script) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -72,7 +66,7 @@ function runParallel(gates) {
 const started = Date.now();
 const typeGate = fast ? "typecheck" : "build";
 console.log(`Running [${typeGate} | lint | docs:ai:check | docs:structure:check | test:python]` +
-  (fast ? " (pre-flight only).\n" : " -> test -> test:smokes\n"));
+  (fast ? " (pre-flight only).\n" : " -> test\n"));
 
 const staticGates = await runParallel([
   { label: typeGate, script: typeGate },
@@ -89,11 +83,11 @@ if (failedStatic.length) {
 }
 
 if (fast) {
-  console.log(`\nStatic gates passed in ${((Date.now() - started) / 1000).toFixed(1)}s. Run ` + "`npm run check`" + " for the full acceptance pipeline.");
+  console.log(`\nStatic gates passed in ${((Date.now() - started) / 1000).toFixed(1)}s. Run ` + "`bun run check`" + " for the full acceptance pipeline.");
   process.exit(0);
 }
 
-for (const label of ["test", "test:smokes"]) {
+for (const label of ["test"]) {
   const code = await run(label, label);
   if (code !== 0) {
     console.error(`\n${label} failed; stopping. Later gates were not run.`);

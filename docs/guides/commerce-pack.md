@@ -10,23 +10,9 @@
 
 ## 安装
 
-全新工作区的默认场景已包含电商套图。已有共享工作区不会自动追加默认项，使用现有工作台的“导入场景”导入 `examples/scenes/commerce-pack.json`，检查后发布；或在当前仓库中运行：
+全新工作区的默认场景已包含电商套图。已有共享工作区不会自动追加默认项；使用工作台“导入场景”导入 `examples/scenes/commerce-pack.json`，检查草稿后显式发布。导入只追加新场景、对应流程和发布版本，不覆盖已有场景ID，也不改草稿、连接设置或选项预设。
 
-```powershell
-npm run build
-# 重启正式服务，保持原 .env.production 与 APP_DATA_DIR
-npm run start
-```
-
-另开终端，在已初始化的共享工作区中安装并发布：
-
-```powershell
-npm run scene:install:commerce
-# 也可指定服务地址：
-npm run scene:install:commerce -- http://127.0.0.1:8798
-```
-
-安装脚本只追加新场景、对应流程和发布版本；不会改旧场景、草稿、连接设置或选项预设。若已有相同场景ID则不覆盖。安装前的工作区备份写入 `backups/commerce-pack/`。AI 步骤通过 `core.llm` 调用直连模型提供商；若目标工作区尚无对应提供商，请在流程配置中为 Writer 步骤选择已启用的 `providerId` 和 `model`。手动导入会生成新的场景ID，适配器仍正常工作。
+AI 步骤通过 `core.llm` 调用直连模型提供商；若目标工作区尚无对应提供商，请在流程配置中为 Writer 步骤选择已启用的 `providerId` 和 `model`。手动导入会生成新的场景ID，适配器仍正常工作。
 
 ## 使用
 
@@ -116,8 +102,8 @@ ZIP接口：`GET /api/v1/runs/<运行ID>/commerce-pack.zip`。ZIP按平台目录
 ## 验证
 
 ```powershell
-npm run check
-npm run test:commerce:smoke
+bun run ci:local
+隔离验收使用临时端口、独立数据目录与测试数据库，不调用真实模型；结果需记录提交 SHA。
 ```
 
 自动化测试使用临时隔离项目，不调用付费生成服务。真实AI视觉效果需用实际商品进行额外验收。

@@ -123,7 +123,6 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
   const [workspacePendingCount, setWorkspacePendingCount] = useState(0);
   /** 待提交编辑停留超过上限仍未拿到回执：不再假装「保存中」，改为需要用户对账。 */
   const [workspaceSaveStalled, setWorkspaceSaveStalled] = useState(false);
-  const [workspaceLegacyRead, setWorkspaceLegacyRead] = useState(false);
   const workspaceSynchronizerRef = useRef<WorkspaceSynchronizer | null>(null);
   const [workspaceStatus, setWorkspaceStatus] = useState<"loading" | "missing" | "ready">("loading");
   const [workspaceInitializing, setWorkspaceInitializing] = useState(false);
@@ -258,7 +257,7 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
         || Boolean(document.querySelector("[role='dialog'], [aria-modal='true']")),
       readStatus: loadWorkspaceStatus,
       readWorkspace: loadWorkspace,
-      observed: status => { setWorkspaceRemoteRevision(status.workspaceRevision); setWorkspaceLegacyRead(status.readMode === "legacy-snapshot"); setWorkspaceReadError(""); },
+      observed: status => { setWorkspaceRemoteRevision(status.workspaceRevision); setWorkspaceReadError(""); },
       apply: workspace => { applyWorkspace(workspace); setWorkspaceRemoteRevision(workspace.revision ?? null); },
       failed: error => setWorkspaceReadError(error.message),
     });
@@ -655,7 +654,7 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
             <span className="topbar-date">{dateLabel}</span>
             <button className="button button-outline" onClick={onOpenUserView}>用户端预览</button>
             <button className="button button-outline" disabled={workspacePendingCount > 0} onClick={onLogout}>退出 {displayName}</button>
-            <span className="workspace-authority-status" title={`来源：${window.location.origin} · SQLite 权威配置。目录/流程配置为草稿，创作为发布快照。${workspaceLegacyRead ? "旧后台兼容读取共享快照；新增AI操作需升级到匹配契约的后台后生效。" : "轻量revision同步。"}${workspacePendingCount ? "修改尚未取得服务端保存回执。" : ""}`}>
+            <span className="workspace-authority-status" title={`来源：${window.location.origin} · PostgreSQL 权威配置。目录/流程配置为草稿，创作为发布快照。轻量revision同步。${workspacePendingCount ? "修改尚未取得服务端保存回执。" : ""}`}>
               {workspacePendingCount ? `编辑待同步 · 服务端 r${workspaceRevision ?? "—"}` : `共享配置 r${workspaceRevision ?? "—"}`}
             </span>
             {workspaceRemoteRevision !== null && workspaceRemoteRevision !== workspaceRevision && <span className="workspace-update-notice" role="status">配置有更新 · 待同步 r{workspaceRemoteRevision}</span>}

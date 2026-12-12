@@ -1,6 +1,6 @@
-/** Workspace sync metadata contract. Accepts both SQLite and PostgreSQL authorities. */
+/** Workspace sync metadata contract. The backend is authoritative through PostgreSQL. */
 export interface WorkspaceStatus {
-  authority: "sqlite" | "postgresql";
+  authority: "postgresql";
   initialized: boolean;
   workspaceRevision: number | null;
   catalogView: "draft";

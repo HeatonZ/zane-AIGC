@@ -1,14 +1,14 @@
 // Focused test runner: run only the test files an edit actually touches.
 //
-// The full suite (npm test) stays the acceptance gate before claiming completion.
+// The full suite (bun run test) stays the acceptance gate before claiming completion.
 // This is the fast inner loop: one file runs in ~1s instead of ~55s, which is the
 // difference between iterating and waiting.
 //
 // Usage:
-//   npm run test:file -- server/ai/contract.test.ts   exact path
-//   npm run test:file -- server/ai                     directory
-//   npm run test:file -- contract                      substring match
-//   npm run test:changed                               tests related to git changes
+//   bun run test:file -- src/lib/api.test.ts   exact path
+//   bun run test:file -- src/lib               directory
+//   bun run test:file -- contract              substring match
+//   bun run test:changed                       tests related to git changes
 //
 // Exit codes: 0 pass, 1 test failure, 2 bad selection (no match / ambiguous).
 import { readdir, readFile } from "node:fs/promises";
@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const bun = process.env.ZANE_BUN ?? "bun";
 const TEST_PATTERN = /\.test\.(ts|mjs)$/;
 
 async function discover(directory) {
@@ -29,7 +30,7 @@ async function discover(directory) {
   return found.flat();
 }
 
-const allTests = (await Promise.all(["server", "src", "scripts"].map((directory) => discover(path.join(root, directory))))).flat().sort();
+const allTests = (await Promise.all(["src", "scripts"].map((directory) => discover(path.join(root, directory))))).flat().sort();
 if (!allTests.length) throw new Error("No tests found");
 const toRelative = (file) => path.relative(root, file).split(path.sep).join("/");
 
@@ -52,7 +53,7 @@ async function changedTests() {
 
   // 2. A changed source file makes every test that imports it relevant. Match on
   //    the module basename because sources use ESM ".js" specifiers that resolve
-  //    to ".ts" under tsx.
+  //    to ".ts" under Bun.
   const sources = changed.filter((file) => /\.(ts|tsx)$/.test(file) && !TEST_PATTERN.test(file));
   if (sources.length) {
     const needles = sources.map((file) => path.basename(file).replace(/\.(ts|tsx)$/, ""));
@@ -69,9 +70,9 @@ if (changedMode) {
   const result = await changedTests();
   selected = result.selected;
   console.log(`Selected ${selected.length} test file(s) related to ${result.changedCount} changed path(s), ${result.sourceCount} source file(s).`);
-  console.log("This is a focused subset, not a substitute for the full `npm test` acceptance run.");
+  console.log("This is a focused subset, not a substitute for the full `bun run test` acceptance run.");
 } else if (!patterns.length) {
-  console.error("Usage: npm run test:file -- <path|dir|substring> [...more]\n       npm run test:changed");
+  console.error("Usage: bun run test:file -- <path|dir|substring> [...more]\n       bun run test:changed");
   console.error(`\n${allTests.length} test files available, for example:\n` + allTests.slice(0, 8).map((file) => "  " + toRelative(file)).join("\n"));
   process.exit(2);
 } else {
@@ -99,9 +100,7 @@ if (!selected.length) {
 }
 
 console.log(`Running ${selected.length} test file(s):\n` + selected.map((file) => "  " + toRelative(file)).join("\n") + "\n");
-// Same bounded concurrency as the full runner: several tests launch an HTTP
-// server plus stdio MCP/tsx children whose startup budget must not be consumed
-// by CPU contention.
-const result = spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=4", ...selected], { cwd: root, stdio: "inherit" });
+// Bun's native runner handles TypeScript directly and schedules test files itself.
+const result = spawnSync(bun, ["test", ...selected], { cwd: root, stdio: "inherit" });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

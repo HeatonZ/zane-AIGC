@@ -46,21 +46,21 @@ Writer 和 AIXG 用 `<Character n>/<Scene n>/<Prop n>/<Voice n>` 全局编号；
 输出：完整成片及地址、可读分镜脚本、生成计划 manifest。
 
 
-修改这份工作流需要先运行 `node scripts/patch-director-console-comfyui-workflow.mjs --apply`：脚本只添加通用 `easy makeAudioList` 节点并连接到编辑器的 `audio` 输入，不引入任何长文专用节点。合并步骤用 `node --import tsx scripts/compact-long-text-director-console.mjs`（默认 dry-run，`--apply --publish` 显式发布）。
+修改工作流时按当前 ComfyUI 工程核对节点 ID 与属性，保留通用 `easy makeAudioList` 节点到编辑器 `audio` 输入的连接，不引入长文专用节点。合并后的场景须由管理员核对草稿、校验并显式发布。
+
 ## 部署和验证
 
 ```powershell
-npm run docs:ai
-npm run check
-# check 包含真实 stdio MCP、长文与导演台隔离冒烟、文档漂移检查
+bun run docs:ai
+bun run ci:local
+bun run test:python
 ```
+
+`ci:local` 包含静态门禁与 Bun 单测，不含真实生成或隔离冒烟。
 
 服务需配置 Writer 与 AIXG 的直连提供商 `providerId/model`、ComfyUI 与本地项目目录。正式部署须另外获得明确确认，核验工作台进程身份、worker queued/active/preparing均为0并备份数据后正常切换；外部服务与 ComfyUI 不随工作台升级重启。仅构建不代表运行中的后台或场景已升级。
 
-`npm run scene:install:long-video` 只用于明确授权安装**新场景**：通过 SQLite 权威工作区 API 做三方合并，安装前备份工作区并发布新场景，不覆盖旧场景或其他工作流；重复安装不会升级已有场景。已有长文场景应先读取当前草稿和发布快照，在当前 revision 下合并 AIXG 步骤与四类用途，保留自定义输入/绑定/预设，校验及差异核对后显式发布。不要直接用新版整包覆盖已有未发布修改。
-
-场景包：`examples/scenes/long-text-to-video.json`。`npm run test:long-video:smoke` 覆盖旧逐项流程；`npm run test:director-console:smoke` 覆盖当前导演台流程：在隔离临时后台发布合并后的四步场景，用模拟 Writer/AIXG 和只读转发的 ComfyUI（`object_info` 来自本机真实实例）执行，核验图片按绑定顺序合并、音色占用 `easy makeAudioList` 槽位、时间线槽位引用与 `<Picture n>/<Audio n>` 编号一致，并用真实 FFmpeg 校验成片；**不调用实际模型生成**。
-
+隔离验收使用临时端口、独立数据目录与测试数据库，不调用真实模型；结果需记录提交 SHA。
 
 ## 上下文续接方案
 

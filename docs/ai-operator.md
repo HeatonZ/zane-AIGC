@@ -9,7 +9,7 @@
 - 写入/提交响应丢失只查事先保存的同一 ID/对象：不换 ID、不自动重放、不把 409 当幂等成功（第 9 节）。
 - waiting 是等人工审核，不是失败：只用最新 reviewId 决策，续跑/重做不能绕过审核（第 5 节）。
 - 只读发现、编辑草稿、校验、发布都不执行生成；只有 submit/resume/rerun/approve 可能调用模型并计费，必须在用户授权范围内（第 3 节）。
-- 场景、流程、发布版本、预设只有服务端一套权威存储：不改 SQLite 或镜像 JSON，不重启正式后台（第 2 节）。
+- 场景、流程、发布版本、预设只有服务端一套权威存储：不改 PostgreSQL 或镜像 JSON，不重启正式后台（第 2 节）。
 
 ## 分节目录
 
@@ -46,7 +46,7 @@
 | 12 | 积分与卡密（1.6.0） | 6546 | zane://guide/12 |
 | 14 | Tela CLI 本地生成 | 4455 | zane://guide/14 |
 
-机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md；契约导航 zane://openapi/index（完整文档约0.6MB，按需读取）。本目录与 docs/ai-operator.md（目录 + 全部正文）同源，生成 npm run docs:ai，校验 npm run docs:ai:check。
+机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md；契约导航 zane://openapi/index（完整文档约0.6MB，按需读取）。本目录与 docs/ai-operator.md（目录 + 全部正文）同源，生成 bun run docs:ai，校验 bun run docs:ai:check。
 
 
 ## 1. 接管前先检查
@@ -55,7 +55,7 @@
 2. 优先读取 list_capabilities，不凭旧印象猜能力包版本、配置或端口；能力目录统一、不分基础/专用等级，场景差异用配置与 core.code 自定义代码表达，核对 usage.whenToUse 与 compatibilityOnly。
 3. list_scenes 选择场景；get_scene 读取完整发布快照。publishedVersionId:null 的场景不能执行。
 4. 保存 sceneId、versionId、version、输入说明、默认值和审核点。versionId 是快照 ID，version 是内容短哈希，两者不能混用。
-5. 如果接口404或返回HTML，通常是后台还没加载新版本或地址指向前端。不要直接改 SQLite 或反复调用生成接口。
+5. 如果接口404或返回HTML，通常是后台还没加载新版本或地址指向前端。不要直接改 PostgreSQL 或反复调用生成接口。
 
 用户专用端口未发布独立MCP重启代次，本轮不承诺该地址自动热更新目录；升级后在空闲状态手动重载用户MCP客户端。私有入口原有同步机制保留。
 ### 基础优先，不按场景造步骤
@@ -77,8 +77,8 @@ capabilityConfig.systemPrompt 作为独立 system 消息；capabilityConfig.skil
 请求按提供商协议直接发出：openai-chat 为 POST <baseUrl>/chat/completions；anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。补全非幂等；仅按 retries 显式重试明确的临时 HTTP 失败，其他错误不重试。配置、预检与查询模型不调用模型，只有提交执行才可能计费。
 ### 直连模型提供商（core.llm，1.5.40；x-direct-llm v3）
 core.llm 的直连选择始终生效；旧快照中的 direct=false 只作为历史字段忽略，不会回退到其他网关。选中 providerId + 可选 model 后，worker 按该提供商的 protocol 直接请求。省略 providerId 时使用保留的默认提供商（providerId direct-llm-default，兼容旧单例或环境默认值），省略 model 时用提供商 models 列表的第一个；都没有则在发出任何请求之前明确失败，不会猜默认模型。
-配置唯一来源是提供商注册表 list_direct_llm_providers / get_direct_llm_provider / create_direct_llm_provider / update_direct_llm_provider / delete_direct_llm_provider（路径 /api/v1/settings/direct-llm/providers[/{providerId}]）：可以配置多个提供商，每个提供商有自己的 protocol（openai-chat | anthropic）、baseUrl、apiKey、apiKeyEnv、models 与 enabled。每个提供商是 SQLite 里一条独立文档（文档ID direct-llm-provider:<providerId>），各自 revision 保护，因此编辑一个提供商不会让另一个的写入变冲突；create 重复 providerId 返回 409 PROVIDER_ALREADY_EXISTS，update/delete 用旧 revision 返回 409 RESOURCE_REVISION_CONFLICT。
-**密钥优先用页面上直接填写的明文 apiKey，它会被明文保存进本机 SQLite**（这是产品明确选择的存储方式）：请自行保护数据目录、数据库副本与备份，能读到该文件的人就能读到密钥。apiKey 为空时回退 apiKeyEnv 指向的工作台服务进程环境变量（只保存变量名）。**读接口永不回显明文**：只返回 credential.configured、credential.source、credential.apiKeyMasked（末尾 4 位）与 hasApiKey；明文不进日志、运行记录、运行输入、发布快照、步骤结果或导出清单。写入的密钥字段是三态——**省略=保持已保存的密钥**（只改名称或地址不会把它清空）、显式空串=清除、非空字符串=替换；enabled=true 要求 name/baseUrl 齐全且最终有一份可用密钥，否则 400。地址允许本机/内网/回环（这是对「仅公网」限制的有意例外，直连常见形态就是本机代理或自建网关），但拒绝 URL 内嵌用户名密码、查询串、片段与非 http(s)。
+配置唯一来源是提供商注册表 list_direct_llm_providers / get_direct_llm_provider / create_direct_llm_provider / update_direct_llm_provider / delete_direct_llm_provider（路径 /api/v1/settings/direct-llm/providers[/{providerId}]）：可以配置多个提供商，每个提供商有自己的 protocol（openai-chat | anthropic）、baseUrl、apiKey、apiKeyEnv、models 与 enabled。每个提供商是 PostgreSQL 里一条独立文档（文档ID direct-llm-provider:<providerId>），各自 revision 保护，因此编辑一个提供商不会让另一个的写入变冲突；create 重复 providerId 返回 409 PROVIDER_ALREADY_EXISTS，update/delete 用旧 revision 返回 409 RESOURCE_REVISION_CONFLICT。
+**密钥优先用页面上直接填写的明文 apiKey，它会被明文保存进本机 PostgreSQL**（这是产品明确选择的存储方式）：请自行保护数据目录、数据库副本与备份，能读到该文件的人就能读到密钥。apiKey 为空时回退 apiKeyEnv 指向的工作台服务进程环境变量（只保存变量名）。**读接口永不回显明文**：只返回 credential.configured、credential.source、credential.apiKeyMasked（末尾 4 位）与 hasApiKey；明文不进日志、运行记录、运行输入、发布快照、步骤结果或导出清单。写入的密钥字段是三态——**省略=保持已保存的密钥**（只改名称或地址不会把它清空）、显式空串=清除、非空字符串=替换；enabled=true 要求 name/baseUrl 齐全且最终有一份可用密钥，否则 400。地址允许本机/内网/回环（这是对「仅公网」限制的有意例外，直连常见形态就是本机代理或自建网关），但拒绝 URL 内嵌用户名密码、查询串、片段与非 http(s)。
 步骤侧使用 capabilityConfig.providerId（注册表里的稳定 ID）+ 可选 capabilityConfig.model。旧快照没有 providerId 时解析保留的默认提供商；升级前已发布的步骤继续按同一提供商配置可用。该保留项不能删除，第一次保存它会写成新式文档并删除旧单例，避免同一 ID 有两个真相。
 请求形状按协议：openai-chat = POST <baseUrl>/chat/completions，Authorization: Bearer <环境变量值>，body {model, messages, stream:false}，读 choices[0].message.content；anthropic = POST <baseUrl>/messages，x-api-key + anthropic-version 2023-06-01，body {model, max_tokens:4096, system:<顶层字段>, messages}，读 content[] 中全部 type:text 块并拼接；图片按协议分别映射（OpenAI 的 image_url data URL / Anthropic 的 base64 source 块），复用同一套抽帧、压缩与 10MB 内联预算。超时沿用单步超时；默认不重试，capabilityConfig.retries=0–2 时仅重试 HTTP 408/429/500/502/503/504/524，共享该步骤超时预算，重发可能重复计费。
 可用模型：query_direct_llm_models（POST /api/v1/settings/direct-llm/providers/{providerId}/models）按该提供商协议 GET <baseUrl>/models，成功后与已有 models 合并去重（上游顺序优先）写回同一 revision 保护的文档并更新 modelsFetchedAt；**手填的模型永不丢失**。失败一律明确报错（401/403 认证失败；404/405/501 或信封不可识别报「该协议不支持列模型」；其它带上游状态码与脱敏摘要），**绝不用空列表冒充成功**，也不写坏缓存；查询期间该提供商被并发改动返回 409，本次结果不写入。配置、草稿编辑、校验、发布与查询模型都不调用模型；只有提交执行才发出补全请求。机器契约 x-direct-llm v3。
@@ -86,7 +86,7 @@ core.llm 的直连选择始终生效；旧快照中的 direct=false 只作为历
 选择模型不等于可执行：只有实际执行（submit_scene/resume_run/rerun）才会调用模型并可能计费；读取目录、编辑草稿、校验和发布都不调用模型。
 
 ### MCP 服务与 core.mcp_tool（1.7.17）
-系统级 MCP 服务配置在「集成连接 → MCP 服务」，HTTP/MCP 同一套：list_mcp_servers / get_mcp_server / create_mcp_server / update_mcp_server / delete_mcp_server / discover_mcp_tools（/api/v1/settings/mcp-servers[/{serverId}]，发现端点为 /tools）。每个服务是 SQLite 一条独立文档（id mcp-server:<serverId>），各自 revision 保护；create 重复 serverId 返回 409 MCP_SERVER_ALREADY_EXISTS，update/delete/发现用旧 revision 返回 409 RESOURCE_REVISION_CONFLICT。只接受 Streamable HTTP：POST <url>（Content-Type: application/json，Accept: application/json, text/event-stream），JSON 或 SSE 响应都解析；initialize 返回的 Mcp-Session-Id 会带入后续请求，结束时尽力 DELETE。支持 tools/list 分页与 tools/call。
+系统级 MCP 服务配置在「集成连接 → MCP 服务」，HTTP/MCP 同一套：list_mcp_servers / get_mcp_server / create_mcp_server / update_mcp_server / delete_mcp_server / discover_mcp_tools（/api/v1/settings/mcp-servers[/{serverId}]，发现端点为 /tools）。每个服务是 PostgreSQL 一条独立文档（id mcp-server:<serverId>），各自 revision 保护；create 重复 serverId 返回 409 MCP_SERVER_ALREADY_EXISTS，update/delete/发现用旧 revision 返回 409 RESOURCE_REVISION_CONFLICT。只接受 Streamable HTTP：POST <url>（Content-Type: application/json，Accept: application/json, text/event-stream），JSON 或 SSE 响应都解析；initialize 返回的 Mcp-Session-Id 会带入后续请求，结束时尽力 DELETE。支持 tools/list 分页与 tools/call。
 地址只接受 http/https，允许本机/内网/回环（Magpie 这类本机服务正是这种形态，这是对 core.http_request“仅公网”限制的**有意例外**；core.http_request 本身不放宽），但拒绝 URL 内嵌用户名密码、查询串与片段。可选 tokenEnv 只保存环境变量名（必须以 MCP_ 开头），Authorization: Bearer 的值在调用时从工作台进程环境读取；**令牌值不落库、不回显、不进日志/运行记录/运行输入/发布快照/导出清单**。读接口只返回 tokenEnv、hasToken 与 tokenAvailable 存在性。
 工具发现只发 initialize → notifications/initialized → tools/list（最多 200 个工具、单个 inputSchema 不超过 128KB），成功后写回工具缓存；**不调用任何工具、不生成媒体、不计费**。失败（连接、HTTP、JSON-RPC、超时、无效目录）返回 502 MCP_DISCOVERY_FAILED，不写空列表、不清空旧缓存。禁用的服务不能被步骤选中（MCP_SERVER_DISABLED）。
 步骤：执行方式选 core.mcp_tool（能力包 v1），capabilityConfig.connectionId + toolName 选择服务与工具；先用 get_mcp_server 读取 tools[].inputSchema，把需要的字段写成步骤输入，再用 arguments JSON 模板以 {{输入key}} 引用（独占字符串位置保留对象/数组/数字类型，嵌入文本只接受标量）。图片用 referenceImages=[{inputKey,argument,mode:data_url|url|path,maxItems}] 映射：只读本次运行已归档的已声明图片，默认 data URL，最多 16 张、单张 20MB、合计 64MB；不会读取任意本地路径或其他运行的文件。输出 result（structuredContent / 文本 JSON / {text}，可用 resultPath 取一段）、text（全部 text 块或 textPath）、images（MCP image 内容块、resource blob、imagePaths 指向的 URL 解码后归档到本次运行的 outputs/media，仅返回本运行鉴权媒体 URL）与 task。
@@ -112,46 +112,26 @@ console 是单次运行的 ComfyUI 步骤：track_data 绑定编辑器 track_dat
 ## 2. 入口与部署
 
 后台开发端口默认8798、正式端口默认8799。MCP 默认连接正式后台，可通过 ZANE_BASE_URL 指向开发/测试后台。
-MCP 有两种同源入口：stdio 薄适配器和后台托管 Streamable HTTP /mcp。两者不启动 worker、不读写 SQLite、不读取后台配置文件、不自动重启后台；必须先有兼容后台。/api/v1/ai 只是业务发现接口，不是 MCP transport URL。
-Streamable HTTP：POST <后台地址>/mcp，必须用 Authorization: Bearer <ZANE_API_TOKEN>；请求 Content-Type 为 application/json，Accept 同时包含 application/json 与 text/event-stream。支持现代 Streamable HTTP 与旧协议无状态回退，响应可以是 JSON 或 SSE；没有服务端 MCP 会话，GET/DELETE 会话操作返回 405。工具、资源、提示词、身份和场景授权与 stdio 完全一致。凭证缺失或无效先返回 401 AUTH_REQUIRED 与 WWW-Authenticate: Bearer，不会进入 MCP 工具调用。
-本地 stdio 客户端可用以下启动信息；路径替换为实际安装目录，Node 必须24或以上：
-
-~~~json
-{
-  "mcpServers": {
-    "zane-workbench": {
-      "command": "node",
-      "args": ["F:/code/zane-drama/dist-server/mcp/index.js"],
-      "env": { "ZANE_BASE_URL": "http://127.0.0.1:8799", "ZANE_API_TOKEN": "REPLACE_WITH_OWN_API_TOKEN", "ZANE_MCP_TIMEOUT_MS": "45000" }
-    }
-  }
-}
-~~~
-
-先 npm ci，再 npm run build:server。客户端应直接运行 node，不要用会向 stdout 打印 npm 标题的普通 npm run mcp。
-命令行调试可使用 npm run --silent mcp；stdio 看似停住是在等待客户端，不是服务挂了。
-启动日志只能进入 stderr；stdout 必须只有 MCP 协议。
-ZANE_MCP_TIMEOUT_MS 范围1000–300000，默认45000；wait_run 会至少保留等待时间+5秒。
-大型素材上传/长时间提交准备可增大该值和客户端工具超时，超时不是任务失败。
-
-Codex 配置示例见 examples/mcp/codex.toml；其他使用 mcpServers 的客户端参考 examples/mcp/stdio.json。
-没有自动修改任何客户端的全局配置。修改启动路径/后台地址后在客户端重新加载 MCP。
+MCP 是 Python 后端的进程内 Streamable HTTP `/mcp`，与 HTTP 业务接口共用同一 `OperationRegistry` 和身份服务；不启动额外 worker、不直接读写业务库、不读取后台配置文件、不自动重启后台。`/api/v1/ai` 只是业务发现接口，不是 MCP transport URL。
+POST <后台地址>/mcp，必须用 Authorization: Bearer <ZANE_API_TOKEN>；请求 Content-Type 为 application/json，Accept 同时包含 application/json 与 text/event-stream。响应可以是 JSON 或 SSE；没有服务端 MCP 会话，GET/DELETE 会话操作返回 405。工具、资源、提示词、身份和场景授权与 HTTP 业务调用完全一致。凭证缺失或无效先返回 401 AUTH_REQUIRED 与 WWW-Authenticate: Bearer，不会进入 MCP 工具调用。
+客户端配置示例见 `examples/mcp/codex.toml`（URL `http://127.0.0.1:8799/mcp`）和 `examples/mcp/http.json`；没有自动修改任何客户端的全局配置。修改后台地址后在客户端重新加载 MCP。
+`bun run ai:doctor` 只读核对后端契约与生成物是否同源，不启动服务、不执行生成。大型素材上传/长时间提交准备可增大客户端工具超时；超时不是任务失败。
 
 ## 2.1 网页、HTTP、MCP 的场景一致性
 
-三者共用同一 WorkspaceService/SQLite，场景、流程、发布版本、预设和任务草稿只维护服务端一套。浏览器不读写本地业务场景库，不从旧localStorage初始化、不补默认或已删除场景、不改写已发布快照；未初始化时网页只提供显式空工作区初始化。管理端编辑只保存在内存并立即提交 /api/workspace/merge，浏览器不再保存待提交副本：刷新页面后未取得回执的编辑会丢失，界面用「编辑待同步」与服务端revision如实提示；提交失败保留失败基线，重试不会跳过它。
-get_workspace_status（GET /api/workspace/status）轻量返回 authority:sqlite、initialized、workspaceRevision、catalogView:draft、executionView:published。网页显示当前来源地址和共享配置 revision；与get_workspace/list_scenes核对时，先确认后台地址，再确认同一revision。
+三者共用同一 WorkspaceService/PostgreSQL，场景、流程、发布版本、预设和任务草稿只维护服务端一套。浏览器不读写本地业务场景库，不从旧localStorage初始化、不补默认或已删除场景、不改写已发布快照；未初始化时网页只提供显式空工作区初始化。管理端编辑只保存在内存并立即提交 /api/workspace/merge，浏览器不再保存待提交副本：刷新页面后未取得回执的编辑会丢失，界面用「编辑待同步」与服务端revision如实提示；提交失败保留失败基线，重试不会跳过它。
+get_workspace_status（GET /api/workspace/status）轻量返回 authority:postgresql、initialized、workspaceRevision、catalogView:draft、executionView:published。网页显示当前来源地址和共享配置 revision；与get_workspace/list_scenes核对时，先确认后台地址，再确认同一revision。
 list_scenes 与网页场景目录保持同一顺序，title/summary为草稿名称，publishedTitle/publishedSummary为当前发布快照名称。draftRevision与get_scene_draft.revision一致，draftMatchesPublished标记内容差异；草稿重命名不会改掉创作页/get_scene的旧发布名称。
 场景目录默认limit:50（最大200）；hasMore:true时按nextCursor续读，不能将第一页当作全部场景。游标绑定工作区revision；跨页编辑、删除、排序或其他配置变更返回409 SCENE_PAGE_CHANGED，重读第一页以避免拼出混合目录。无效游标400 INVALID_SCENE_CURSOR，无效参数400 INVALID_AI_REQUEST。空目录返回scenes:[]、total:0、hasMore:false，不补内置场景。
 场景展示标题只取对应scene.title，不能用workflow.name代替：后者是独立流程配置名，复制/导入后可以沿用原名。创作表单和版本列表使用各自发布快照的场景标题；空输入任务草稿的摘要回退到该场景标题。场景改名不自动改流程配置名、不自动发布、不重写历史运行workflowName；运行记录中的workflowName仍表示当时的流程名，不是最新场景标题。
 get_scene_draft 的 view:draft 对应流程配置；get_scene 的 view:published 对应创作页，按明确versionId读取不可变发布快照；正在创作的网页可能保留打开时的旧versionId，须用该ID核对，不自动切到新版。目录统一不等于自动发布草稿；历史运行保持原快照。
 网页每3秒检查轻量revision，回到页面/网络恢复时也检查；未编辑时自动加载新增、编辑、排序、发布与删除。存在未同步写入、正在编辑字段/打开对话框或处于创作表单时只显示配置更新，保留内容；退出编辑后再同步，创作页先保存任务草稿再显式刷新。创作打开时固定发布快照，保存任务草稿的回执也不会暗中切换版本或重置输入；新发布版会单独提示。读取期间产生的新编辑或保存回执也会阻止旧快照覆盖。
-旧后台没有轻量status端点时，网页仅兼容读取同一GET /api/workspace权威快照，不降级到localStorage。兼容模式需下载完整快照；新增get_workspace_status、目录分页和视图字段必须在后台升级到1.3.0后才可用，不能因为前端/MCP文件已构建就声称已上线。重启只切换工作台，不需要重启直连模型提供商或ComfyUI。
-写入409时仍需重读并决策；不要清除浏览器缓存/未同步队列、自动换ID重放、写镜像JSON、修改SQLite或强行重启来解决场景差异。手动放弃本机配置必须明确确认，且只有成功读取、无在途保存时才清除队列；读取失败保留原修改。
+网页通过get_workspace_status每3秒读取权威revision；端点404/5xx时直接显示同步错误并保留当前编辑，不降级到localStorage，也不读取旧后台快照。目录分页与视图字段由当前后端契约提供，不能因为前端/MCP文件已构建就声称已上线。重启只切换工作台，不需要重启直连模型提供商或ComfyUI。
+写入409时仍需重读并决策；不要清除浏览器缓存/未同步队列、自动换ID重放、写镜像JSON、修改PostgreSQL或强行重启来解决场景差异。手动放弃本机配置必须明确确认，且只有成功读取、无在途保存时才清除队列；读取失败保留原修改。
 
 ## 2.2 流程配置差异预览（1.5.5）
 
-网页流程配置的差异预览与 get_scene_draft_diff（GET /api/v1/scenes/{sceneId}/draft/diff）共用 SceneDraftService/SQLite。对比对象是服务端已保存草稿与当前publishedVersionId的不可变快照；不是上一条历史版本，也不从浏览器缓存或实时共享预设替换发布基线。尚未发布时baseline:null，明确按空基线展示首次发布内容。
+网页流程配置的差异预览与 get_scene_draft_diff（GET /api/v1/scenes/{sceneId}/draft/diff）共用 SceneDraftService/PostgreSQL。对比对象是服务端已保存草稿与当前publishedVersionId的不可变快照；不是上一条历史版本，也不从浏览器缓存或实时共享预设替换发布基线。尚未发布时baseline:null，明确按空基线展示首次发布内容。
 comparisonBasis:publication-ready 表示步骤复用发布时本地prepareStep规范化，避免能力版本固定和默认配置产生虚假差异；旧网页/历史未固定能力版本的步骤仅在对比副本中做同样规范化，已固定的历史版本不替换，原快照绝不改写；不能代替validate_scene_draft。规范化失败仍展示草稿并返回preparationWarnings，须修复后校验再显式发布。预览不写入、不发布、不执行模型、不创建任务。
 changes按场景、流程设置、输入、步骤、输出及关联预设分组，按稳定ID/key对齐（ComfyUI绑定为direction:key）。kind为added/removed/changed/reordered；数组插入不会将后续对象误判为改动，排列顺序单独显示。path是语义对象定位，不是可执行JSON Patch；changeId稳定用于按需读取。baseline包含versionId/version/publishedAt，draftRevision供后续校验/发布，revision仅用于此差异快照。
 默认limit:50，最大100；单页值文本预算65536码点，可能提前分页/分段而不是静默截断；summary/total涵盖所有差异，hasMore时使用nextCursor并沿用revision继续读取。每项before/after默认最多4000 Unicode码点（valueLimit最大32768），present区分不存在和null/空串，format区分文本/格式化JSON，complete:false与nextOffset明确标记未读完，不能把摘要当完整值。用get_scene_draft_diff_value传sceneId、revision、changeId、side、offset:nextOffset、limit继续读取；complete:true才结束。
@@ -258,7 +238,7 @@ resume_run 复用已持久化完成步骤，但尚未checkpoint的远程请求�
 
 ## 7. 素材与媒体
 
-素材元数据维护、运行收藏、归档和版本管理仅管理员（含使用管理员本人凭证的AI）可用。普通用户可用list_own_assets分页检索自己的未归档素材；新客户端不提供素材库页面或选择入口，媒体输入只上传本次任务文件，素材目录仍按身份开放给AI/HTTP。upload_own_asset上传的素材归属从已验证身份取得。本人目录不返回他人或未归属历史，也不能维护管理员素材。UI、HTTP、MCP共用AssetService与SQLite，没有AI旁路库。
+素材元数据维护、运行收藏、归档和版本管理仅管理员（含使用管理员本人凭证的AI）可用。普通用户可用list_own_assets分页检索自己的未归档素材；新客户端不提供素材库页面或选择入口，媒体输入只上传本次任务文件，素材目录仍按身份开放给AI/HTTP。upload_own_asset上传的素材归属从已验证身份取得。本人目录不返回他人或未归属历史，也不能维护管理员素材。UI、HTTP、MCP共用AssetService与PostgreSQL，没有AI旁路库。
 媒体执行输入首选真实assetId+assetVersion；previewUrl只是需鉴权的浏览器/HTTP显示接口，不是执行端读取凭证。后端在预检/入队阶段校验固定版本，提交时从权威素材服务归档同一任务私有副本。模型/AIXG把归档字节转换为inline图片附件，ComfyUI读取并上传同一来源，参考图顺序保持一致；不会把本机路径文本当图片，也不让两端自行取最新版。模型保留现有inline图片预算、必要时压缩；不会改变固定素材版本，ComfyUI继续使用原归档字节。不向ComfyUI/外部URL转发工作台token。管理员已有本后台同源（同协议/端口、loopback等价）或相对固定版本媒体地址也按同一服务解析；跨源地址仍为外部源，不取得本机素材权限，代理地址请用固定ID引用。普通用户仍只接受本人固定引用、不接受路径或URL。第三方multipart步骤（core.http_request的multipartImages）除本运行归档图片外，也接受本运行内已上传的ComfyUI图片附件：表单上传的图与同一次运行上游步骤产出的图都没有运行内归档副本，按配置的comfyuiBaseUrl从ComfyUI取回原字节后按引用顺序上传，只接受普通文件名/子目录段；显式开启multipartLocalFiles（默认false）后还可读取管理员本地导出根目录内的真实文件，与core.code的localExport/fileAccess共用同一授权边界并取真实路径校验包含性，拒绝越界与符号链接逃逸，用于「本地素材目录→第三方图生图」的固定流程。INVALID_ASSET_REFERENCE/ASSET_FILE_MISSING在排队前拒绝，不重传素材、不改提示词；读原runId确认真实失败后，显式resume_run保存新的runId并复用已完成步骤，不自动触发付费生成。OpenAPI x-asset-media-execution和媒体inputRequirements.mediaExecution提供机器契约。
 list_assets默认24条、最多100条，可用q检索名称/description/分组/项目/标签，用kind/category/group/tag/project筛选；archived:true包含归档。摘要含currentVersion/versionCount/revision/versionsOmitted，不携带历史与大参数。hasMore时用同一筛选的nextCursor继续；游标绑定项目、身份、筛选与目录快照。ASSET_PAGE_CHANGED重读第一页，不拼接不同快照。项目值trim后最多160字符；缺失/空串是未分类。list_asset_projects返回非空项目的去重素材数，按count降序、项目名localeCompare升序；list_own_asset_projects只统计本人未归档素材。
 get_asset读取一个摘要和当前固定reference；list_asset_versions分页读取新到旧的历史，每版含固定reference和parametersOmitted。get_asset_version读取一个版本；includeParameters:true按parametersOffset/parametersLimit读取JSON字符片段（默认8000、最多16000）。hasMore时沿nextOffset续读，完整拼接后解析，不能把片段当完整参数。
@@ -335,13 +315,13 @@ restore_scene_draft把指定保留版本恢复到草稿，不自动发布；共�
 delete_scene需要当前revision和明确删除目标；删除工作区场景/草稿/版本目录，不删除运行、素材或媒体。只在用户要求删除时调用。
 list_option_presets分页读取共享预设、revision和usedBySceneIds；save_option_preset新建省略revision，替换已有必须带当前revision。修改会影响引用它的草稿，历史发布选项不变。delete_option_preset有草稿引用时拒绝并返回sceneIds。
 RESOURCE_REVISION_CONFLICT返回resource、expectedRevision、currentRevision和conflicts；重新读目标对象再决策。无关场景的变化不会让单场景写入误冲突；共享预设和发布目录变化会使关联场景revision失效。
-只有高级批量工作区操作才get_workspace→保存完整base→编辑完整workspace→merge_workspace。base不能是摘要或被截断的JSON；不直接写SQLite、JSON镜像或陈旧localStorage。
+只有高级批量工作区操作才get_workspace→保存完整base→编辑完整workspace→merge_workspace。base不能是摘要或被截断的JSON；不直接写PostgreSQL、JSON镜像或陈旧localStorage。
 HTTP高级POST /api/v1/runs仍可提交完整workflow；常规生产优先固定发布版submit_scene。
 单次步骤可声明 fallback={stepId,on:'definite_failure',errorCodes,condition?}。stepId 是后续单次步骤，不能使用旧版 runCondition。condition 仅引用场景输入和前序步骤输出，调用主步骤前求值。匹配指定错误码的明确执行失败使主步骤保留 failed、fallbackStepId 和空输出，目标按原顺序执行，其 startCondition 仅控制常规入口。下游直接读目标输出。省略 fallback 时沿用原失败即终止语义。取消、输入或配置错误、上游结果未知不触发。
 生图场景 provider=auto/gpt/local，MP=1/2/4（默认 auto/1），images 可留空决定文生图或图生图。2/4 MP 强制本地 Tela H3 Image。所有本地路径先读取受控根目录的 H3 Image 提示词技能，再经 core.llm 直连 group/my-chat 改写；参考图按顺序作为图片附件供模型观察。技能或 LLM 失败即终止，不会把原提示词直接发给 Tela。1 MP 的 GPT 成功用原提示词；auto 明确 HTTP 失败（4xx/500/502/503）回退到改写和 Tela，408/499/504/524 或超时断线不回退。Tela 以 <Picture N> 作图像参考条件，不承诺像素保留或局部遮罩编辑。使用 get_scene/prepare_scene 核对发布版，提交可能计费。
 
 运行状态订阅（本人）
-create_own_run_subscription 只接受 runKind（scene_run/package_run）、原 runId、关注的状态和可选业务context。ownerUserId、projectDirectory、接收URL与secret均由服务端身份、当前项目和部署映射决定；不存在或含糊的接收配置会拒绝创建。创建前权威SQLite会核验运行存在且归属本人；包运行也必须在两个包运行集合中唯一且归属本人。读取用 get_own_run_subscription，除订阅状态与revision外还返回该订阅的派发摘要（已投递时间、累计尝试次数、下次重试时间、最后错误码，最多20条事件明细，超出以hasMore标记）；摘要不含接收URL、secret、请求体或堆栈。取消用当前revision的 cancel_own_run_subscription。状态通知经持久outbox有界派发；模型收到的事件声明为新会话，并要求先按同一runId经工作台读取最新状态再行动。配置ZANE_RUN_SUBSCRIPTION_ROUTES为仅服务端环境的JSON对象，键为认证用户ID，值含url、secret、timeoutMs及可选durableAgentDuplicate；不得放进客户端配置或仓库。
+create_own_run_subscription 只接受 runKind（scene_run/package_run）、原 runId、关注的状态和可选业务context。ownerUserId、projectDirectory、接收URL与secret均由服务端身份、当前项目和部署映射决定；不存在或含糊的接收配置会拒绝创建。创建前权威PostgreSQL会核验运行存在且归属本人；包运行也必须在两个包运行集合中唯一且归属本人。读取用 get_own_run_subscription，除订阅状态与revision外还返回该订阅的派发摘要（已投递时间、累计尝试次数、下次重试时间、最后错误码，最多20条事件明细，超出以hasMore标记）；摘要不含接收URL、secret、请求体或堆栈。取消用当前revision的 cancel_own_run_subscription。状态通知经持久outbox有界派发；模型收到的事件声明为新会话，并要求先按同一runId经工作台读取最新状态再行动。配置ZANE_RUN_SUBSCRIPTION_ROUTES为仅服务端环境的JSON对象，键为认证用户ID，值含url、secret、timeoutMs及可选durableAgentDuplicate；不得放进客户端配置或仓库。
 
 ## 10.1 输入契约与轻量结果
 
@@ -354,7 +334,7 @@ inputExamples标记requiresUserInput、missingRequiredInputs和syntacticallyComp
 ## 10.2 日志查看（管理员，1.5.37）
 
 管理端「运行日志」页与 get_system_logs/get_ops_log 共用同一只读服务，两个来源刻意分开，因为它们的生命周期和保留保证不同：
-1. 进程内结构化日志窗口（get_system_logs，GET /api/v1/maintenance/logs）：现有 log() 采集点写入的有界环形缓冲，容量由 ZANE_LOG_BUFFER_ENTRIES 决定（默认 2000，范围 100–20000）。**重启即清零、不落库、不新增 SQLite 表**，与 RunMetricsTracker 同构。返回最近优先的 entry（sequence 单调自增、time、level、event、已脱敏 fields）。
+1. 进程内结构化日志窗口（get_system_logs，GET /api/v1/maintenance/logs）：现有 log() 采集点写入的有界环形缓冲，容量由 ZANE_LOG_BUFFER_ENTRIES 决定（默认 2000，范围 100–20000）。**重启即清零、不落库、不新增 PostgreSQL 表**，与 RunMetricsTracker 同构。返回最近优先的 entry（sequence 单调自增、time、level、event、已脱敏 fields）。
 2. 运维日志文件尾部（get_ops_log，GET /api/v1/maintenance/logs/ops）：只读 APP_DATA_DIR 下白名单成员——watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log。file 只能取白名单名字，不接受任意路径，所以它不是文件读取代理。
 
 筛选：level 是最低等级语义（level=warn 返回 warn+error），与 ZANE_LOG_LEVEL 一致；event 按前缀匹配（run. 命中全部 run.*）；q 在事件名与字段 JSON 中做子串匹配；runId 匹配字段中的 runId/sourceRunId/newRunId（所以修订与续跑链也聚得起来）；sceneId 匹配字段中的 sceneId。
@@ -382,10 +362,10 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 
 ## 10.4 运行事件通知 Webhook（管理员，1.7.25）
 
-「集成连接 → 运行事件通知」与 get/update_notification_webhook 共用同一 SQLite 单例（revision 保护）：白名单事件（run.queued/started/waiting/completed/failed/cancelled/stale、step.failed、step.completed_with_errors、review.approve/redo）按 aggregateSeconds（5–300 秒）合并后投递；每消息最多 10 个事件，正文上限取全局 1900 与平台上限的较小值，超出明确截断。
+「集成连接 → 运行事件通知」与 get/update_notification_webhook 共用同一 PostgreSQL 单例（revision 保护）：白名单事件（run.queued/started/waiting/completed/failed/cancelled/stale、step.failed、step.completed_with_errors、review.approve/redo）按 aggregateSeconds（5–300 秒）合并后投递；每消息最多 10 个事件，正文上限取全局 1900 与平台上限的较小值，超出明确截断。
 中间层把**聚合**与**平台适配**分开：聚合层只产出统一文本与事件数组，平台差异集中在 domain/notificationFormats.ts 的适配器——discord {content,allowed_mentions:{parse:[]}}（不触发 @everyone，1900）、slack {text,unfurl_links:false,unfurl_media:false}（2900）、feishu {msg_type:"text",content:{text}}（3500）、generic {source,text,events[]}（1900）。换平台只改 webhookFormat；formats 给出各平台上限。
 这是**观察面**，不是运行状态机的一部分：入队同步无 I/O、发送异步；失败只计入 delivery（failedMessages/droppedEvents/lastError），不阻塞也不改变运行、审核、结算与归档。429 按 Retry-After 或响应体 retry_after 退避（上限 5 秒）后重试一次；失败批不重排队，队列上限 200，重启后未发送事件丢失（不落库）。
-地址含平台 token：明文存本机 SQLite，**读接口只回 urlMasked**，明文不进日志、运行记录、输入、发布快照或导出。url 三态：省略=保持、空串=清除、非空=替换；启用要求已有地址且至少 1 个事件，清空地址同时关闭转发。保存/启用/读取都不发送；只有 test_notification_webhook 按当前适配器发一条固定消息，失败返回 sent:false。排障看 delivery 与 notification. 日志；运行状态仍以 get_run 为准。普通用户入口不提供这三个操作。契约 x-notification-webhook v1。
+地址含平台 token：明文存本机 PostgreSQL，**读接口只回 urlMasked**，明文不进日志、运行记录、输入、发布快照或导出。url 三态：省略=保持、空串=清除、非空=替换；启用要求已有地址且至少 1 个事件，清空地址同时关闭转发。保存/启用/读取都不发送；只有 test_notification_webhook 按当前适配器发一条固定消息，失败返回 sent:false。排障看 delivery 与 notification. 日志；运行状态仍以 get_run 为准。普通用户入口不提供这三个操作。契约 x-notification-webhook v1。
 
 ## 10.5 资源池与提供商瓶颈观测（管理员，1.7.22）
 
@@ -401,8 +381,8 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 
 - 质检：get_run_audit → submit_run_critique（scope=spec|content|delivery；省略按 content）；模型评审由外部 AI/操作者读取证据后自行提交，工作台不内置模型评审端点。get_run/get_own_run 的 receipt.quality 只汇总本 run 每层最新一条评审的 state 与 overall，不内联 summary/findings：执行 completed 不代表规格/内容/交付已验证，缺失显示 unverified，不推断通过。细节见 changelog 1.7.20。
 - 后台 /api/v1/ai 返回当前契约；worker就绪，场景已发布，能力版本匹配。
-- npm run ai:doctor 能从真实stdio协议发现工具/资源，并只读工作台/场景/能力，不执行生成。
-- npm run test:ai:smoke 在隔离临时后台走场景→预检→提交→waiting→审核→完成，且与正式数据无关。
+- bun run ai:doctor 只读核对后端 OperationRegistry 与生成的 AI 文档、HTTP 路径、MCP 工具和指南资源是否同源，不启动服务、不执行生成。
+- bun run ci:local 在临时测试数据上完成静态门禁与 Bun 单测，不连接正式数据。
 - AI任务日志保存 runId、scene版本、输入、事件游标、素材版本、reviewId 和清单revision。
 - 需要排查后台问题时用 get_system_logs 按 runId/sceneId 聚日志，用 get_ops_log 读 watchdog/server 日志尾部；先看 buffer.dropped 与 complete/scannedWholeFile，不要把裁剪窗口当成完整历史。
 - 已确认何时需要人工审核、允许的生成规模和重做范围。
@@ -410,7 +390,7 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 - 正式后台升级由用户安排；本实现不自动重启正式服务或调用真实模型/ComfyUI。
 
 机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md。MCP 里契约导航读 zane://openapi/index（契约版本、x-* 契约键与逐路径操作事实），完整文档 zane://openapi 约0.6MB，只在确实需要逐操作请求/响应schema时读取，不要整份载入会话。
-生成命令 npm run docs:ai，校验命令 npm run docs:ai:check；修改schema或手册源文件后一起更新，避免文档漂移。
+生成命令 bun run docs:ai，校验命令 bun run docs:ai:check；修改schema或手册源文件后一起更新，避免文档漂移。
 
 ## 13. 场景包（1.7.0）
 
@@ -462,7 +442,7 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 
 **租户公平配额与步骤并发。** `ZANE_MAX_ACTIVE_RUNS_PER_USER`（默认 0=不限制）限制单账户在跑数（排队+执行+等待审核都算占用）；超出返回 **429 USER_RUN_LIMIT_REACHED**，遵守 Retry-After 等待，不要靠换 runId 重试。系统并发按**实际执行步骤**分两池，任务可以同时推进：GPU 步骤（ComfyUI、Tela、Qwen3-TTS、视频后处理）受 `maxActiveGpuSteps`（`ZANE_MAX_ACTIVE_GPU_STEPS`；旧名 `ZANE_MAX_ACTIVE_RUNS`，默认 2）限制，提示词、远程 LLM、HTTP、代码等通用步骤受 `maxActiveGeneralSteps`（`ZANE_MAX_ACTIVE_GENERAL_STEPS`；旧名 `ZANE_MAX_ACTIVE_GENERAL_RUNS`，默认 8）限制，两者均 1–32 且经 get_task_concurrency/update_task_concurrency 同一 revision 保存；旧字段 maxActiveRuns/generalMaxActiveRuns 只是兼容别名，现在表示步骤数。步骤在取得名额后才写 startedAt 并开始计时，排队等待不计入步骤用时；取消会中断等待且不写开始记录。调高即时放行等待步骤，调低不打断已取得名额的步骤。for_each 每个实际执行项单独申请/释放名额，跳过项、审核等待与复用项不占名额；ComfyUI 步骤级 `ZANE_COMFYUI_MAX_CONCURRENCY` 与 for_each 的 maxConcurrency 仍独立生效。Qwen3-TTS 与 Tela、ComfyUI、视频后处理共享同一 GPU 互斥屏障串行，避免本地模型同时抢占显存。
 
-**卡密（CDK）。** 管理员 `create_redeem_batch` 生成批次（faceValue、count≤500），**固定返回 200**：用 `created` 区分本次新建与原批次回执（同 batchId 不新建、不重复发码）。明文存本机 SQLite，可随时 `list_redeem_codes` 回读与导出；明文上线前的旧批次 `recoverable=false`，只能作废重发。作废：`void_redeem_code` 单张、`void_redeem_batch` 整批；**已兑换也可退**，默认 `reclaim=true` 按面值收回并写 `cdk_refund`，余额不足扣到 0、缺口在 `shortfall`。明文不进用户端、日志与运行记录，兑换校验仍用哈希。用户 `redeem_own_code` 同码重复提交返回 `alreadyRedeemed` 且不重复加分；他人已用、不存在、作废统一 **REDEEM_CODE_INVALID** 防枚举，兑换与登录共用限流。
+**卡密（CDK）。** 管理员 `create_redeem_batch` 生成批次（faceValue、count≤500），**固定返回 200**：用 `created` 区分本次新建与原批次回执（同 batchId 不新建、不重复发码）。明文存本机 PostgreSQL，可随时 `list_redeem_codes` 回读与导出；明文上线前的旧批次 `recoverable=false`，只能作废重发。作废：`void_redeem_code` 单张、`void_redeem_batch` 整批；**已兑换也可退**，默认 `reclaim=true` 按面值收回并写 `cdk_refund`，余额不足扣到 0、缺口在 `shortfall`。明文不进用户端、日志与运行记录，兑换校验仍用哈希。用户 `redeem_own_code` 同码重复提交返回 `alreadyRedeemed` 且不重复加分；他人已用、不存在、作废统一 **REDEEM_CODE_INVALID** 防枚举，兑换与登录共用限流。
 
 **自助注册。** 默认关闭；`ZANE_SELF_SIGNUP=true` 时用户入口可 `POST /api/auth/register`（用户名+密码，密码≥10位）。新账号**空场景授权**、积分按 `ZANE_SIGNUP_GRANT_CREDITS` 赠送（默认 0）；注册成功不等于可用：要管理员 `set_user_scene_access` 授权场景、再兑换积分才能提交。`/api/auth/status` 的 `signupAvailable` 是唯一判据。
 
@@ -470,7 +450,7 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 
 **常见错误码。** CREDIT_INSUFFICIENT（402，余额不足，读 available/shortfall）、CREDIT_REVISION_CONFLICT（409，调账前先重读）、USER_RUN_LIMIT_REACHED（429）、REDEEM_CODE_INVALID / REDEEM_CODE_EXPIRED / REDEEM_CODE_USED（卡密）、INVALID_CREDIT_CURSOR（400，流水游标无效）、REDEEM_CODE_NOT_FOUND（404，卡密不存在）。
 
-**边界。** 计费不改变运行状态机与审核语义；管理员提交的运行不计费；历史运行没有定价记录也不补扣；积分表在本地 SQLite，不随项目目录变化，也不进发布快照（快照里只有 pricing 规则）。
+**边界。** 计费不改变运行状态机与审核语义；管理员提交的运行不计费；历史运行没有定价记录也不补扣；积分表在本地 PostgreSQL，不随项目目录变化，也不进发布快照（快照里只有 pricing 规则）。
 
 ## 14. Tela CLI 本地生成
 

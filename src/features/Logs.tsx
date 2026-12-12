@@ -17,8 +17,8 @@ export const opsFileOptions: Array<{ id: LogOpsFile; label: string }> = [
   { id: "watchdog-server.log", label: "看门狗启动的后台" },
   { id: "server.stdout.log", label: "后台标准输出" },
   { id: "server.stderr.log", label: "后台标准错误" },
-  { id: "zane-server.stdout.log", label: "旧后台标准输出" },
-  { id: "zane-server.stderr.log", label: "旧后台标准错误" },
+  { id: "zane-server.stdout.log", label: "服务端标准输出" },
+  { id: "zane-server.stderr.log", label: "服务端标准错误" },
 ];
 const runIdPattern = /^[a-f0-9-]{36}$/i;
 /** 常用事件前缀：点一下写进「事件名前缀」，服务端仍按前缀过滤，不是页面内假筛选。 */

@@ -1,5 +1,34 @@
 /** Browser SSE delta-v1 decoder. Rejects malformed paths, holes, and prototype keys. */
 type Path = Array<string | number>;
+const same = (a: unknown, b: unknown): boolean => a === b || (typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+
+export function diffRunWire(before: RunShape, after: RunShape): RunDeltaOp[] {
+  if (before.runId !== after.runId) throw new Error("Run identity changed");
+  const changes: RunDeltaOp[] = [];
+  const fields = (path: Path, prev: object, next: object, exclude: string[]) => {
+    const a = prev as Record<string, unknown>, b = next as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (exclude.includes(key) || same(a[key], b[key])) continue;
+      changes.push(b[key] === undefined ? [[...path, key], "drop"] : [[...path, key], "set", b[key]]);
+    }
+  };
+  const array = <T,>(path: Path, prev: T[], next: T[], known: (a: T, b: T) => boolean, change: (p: Path, a: T, b: T) => void) => {
+    for (let i = 0; i < next.length; i++) {
+      const p = [...path, i];
+      if (i >= prev.length || !known(prev[i], next[i])) changes.push([p, "set", next[i]]);
+      else change(p, prev[i], next[i]);
+    }
+    if (next.length < prev.length) changes.push([path, "trim", next.length]);
+  };
+  fields([], before, after, ["steps", "runId"]);
+  array(["steps"], before.steps, after.steps, (a, b) => a.stepId === b.stepId, (p, a, b) => {
+    const both = Array.isArray(a.items) && Array.isArray(b.items);
+    fields(p, a, b, both ? ["items", "stepId"] : ["stepId"]);
+    if (both) array([...p, "items"], a.items!, b.items!, (x, y) => x.index === y.index, (itemPath, x, y) => fields(itemPath, x, y, ["index"]));
+  });
+  return changes;
+}
+
 export type RunDeltaOp = [path: Path, action: "set", value: unknown] | [path: Path, action: "drop"] | [path: Path, action: "trim", length: number];
 type StepShape = { stepId: string; items?: Array<{ index: number }> };
 type RunShape = { runId: string; steps: StepShape[] };

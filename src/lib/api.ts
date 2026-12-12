@@ -35,7 +35,7 @@ import type {
 import type { WorkspaceStatus } from "./contracts/workspace";
 import { readAssetPage, readAssetEnvelope, readAssetMutation, readAssetVersionPage, readAssetVersion } from "./assetLibraryResponse";
 import { beginAssetWrite, clearAssetWrite } from "./assetWriteRecovery";
-import { readAuthoritativeWorkspace, type WorkspaceClientStatus } from "./workspaceSync";
+import type { WorkspaceClientStatus } from "./workspaceSync";
 
 export { ApiError };
 
@@ -55,21 +55,6 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = requestT
     emptyBodyMode: "allow-empty",
     fallbackErrorFormat: "admin",
   });
-}
-
-async function requestWithLegacyRoute<T>(path: string, legacyPath: string, init?: RequestInit) {
-  try {
-    return { value: await request<T>(path, init), usedLegacyRoute: false };
-  } catch (error) {
-    // Old servers answer unknown /api/v1 routes with Express' HTML 404. Keep
-    // JSON 404s intact because they mean the requested run is genuinely absent.
-    if (!(error instanceof ApiError) || !error.routeUnavailable) throw error;
-    return { value: await request<T>(legacyPath, init), usedLegacyRoute: true };
-  }
-}
-
-function legacyRunPath(runId: string) {
-  return `/api/workflows/runs/${encodeURIComponent(runId)}`;
 }
 
 export async function loadWorkflowCapabilities() {
@@ -202,7 +187,7 @@ export async function runWorkflow(workflow: WorkflowDefinition, inputValues: Rec
   if (signal?.aborted) throw signal.reason ?? new DOMException("等待运行结果已取消", "AbortError");
   let submitted;
   try {
-    submitted = await requestWithLegacyRoute<{ runId: string; status: "queued" } | WorkflowRunResult>("/api/v1/runs", "/api/workflows/run", {
+    submitted = await request<{ runId: string }>("/api/v1/runs", {
       method: "POST", signal,
       body: JSON.stringify({ workflow, inputValues, ...(runId ? { runId } : {}), ...(resumeFromRunId ? { resumeFromRunId } : {}), ...(runTitle ? { runTitle } : {}) }),
     });
@@ -212,9 +197,7 @@ export async function runWorkflow(workflow: WorkflowDefinition, inputValues: Rec
     return waitForWorkflowRun(runId, signal, { pendingSubmission: true, onFirstRun: onSubmitted });
   }
   onSubmitted?.();
-  // Old releases expose a synchronous endpoint whose response is already final.
-  if (submitted.usedLegacyRoute) return submitted.value as WorkflowRunResult;
-  return waitForWorkflowRun(submitted.value.runId, signal);
+  return waitForWorkflowRun(submitted.runId, signal);
 }
 
 export function waitForWorkflowRun(runId: string, signal?: AbortSignal, options: { pendingSubmission?: boolean; onFirstRun?: () => void } = {}) {
@@ -264,13 +247,12 @@ export function subscribeWorkflowRun(runId: string, onRun: (run: WorkflowRunReco
       controller.signal.addEventListener("abort", abortRead, { once: true });
       const timeout = setTimeout(() => reader.abort(new Error("读取运行进度超时，正在重试；后台任务不受影响")), 15000);
       let loaded;
-      try { loaded = await requestWithLegacyRoute<WorkflowRunRecord>(
-        "/api/v1/runs/" + encodeURIComponent(runId), legacyRunPath(runId), { signal: reader.signal }); }
+      try { loaded = await request<WorkflowRunRecord>(
+        "/api/v1/runs/" + encodeURIComponent(runId), { signal: reader.signal }); }
       finally { clearTimeout(timeout); controller.signal.removeEventListener("abort", abortRead); }
       if (disposed) return;
-      attempts = 0; report(loaded.value);
+      attempts = 0; report(loaded);
       if (disposed) return;
-      if (loaded.usedLegacyRoute) { retryLater(10000); return; }
       const stream = new EventSource("/api/v1/runs/" + encodeURIComponent(runId) + "/events?format=delta-v1" + (lastSequence ? "&after=" + lastSequence : ""));
       // A detail GET (or previous connection) is not an SSE base. Only this stream's snapshot can anchor a patch.
       let base: { sequence: number; run: WorkflowRunRecord } | undefined;
@@ -373,17 +355,8 @@ export function uploadAsset(file: File, metadata: { name: string; kind: AssetKin
 }
 
 export async function loadWorkspaceStatus(): Promise<WorkspaceClientStatus> {
-  try {
-    const status = await request<WorkspaceStatus>("/api/workspace/status", { cache: "no-store" });
-    return { ...status, readMode: "metadata" };
-  } catch (error) {
-    // Only a missing status route on an older server may use its existing authority
-    // snapshot. Never mask outages, read a mirror or pretend a new API is deployed.
-    if (!(error instanceof ApiError) || error.status !== 404) throw error;
-    const response = await loadWorkspace();
-    const workspace = response.workspace ? readAuthoritativeWorkspace(response.workspace) : null;
-    return { authority: "sqlite", initialized: Boolean(workspace), workspaceRevision: workspace?.revision ?? null, catalogView: "draft", executionView: "published", readMode: "legacy-snapshot" };
-  }
+  const status = await request<WorkspaceStatus>("/api/workspace/status", { cache: "no-store" });
+  return { ...status, readMode: "metadata" };
 }
 
 export function loadWorkspace() {
@@ -464,17 +437,17 @@ export function loadWorkflowRuns(cursor?: string, q?: string, sceneId?: string) 
   const keyword = q?.trim();
   const scene = sceneId?.trim();
   const query = `?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${keyword ? `&q=${encodeURIComponent(keyword)}` : ""}${scene ? `&sceneId=${encodeURIComponent(scene)}` : ""}`;
-  return requestWithLegacyRoute<{ projectDirectory: string; runs: WorkflowRunHistoryItem[]; nextCursor?: string }>(`/api/v1/runs${query}`, `/api/workflows/runs${query}`).then(({ value }) => value);
+  return request<{ projectDirectory: string; runs: WorkflowRunHistoryItem[]; nextCursor?: string }>(`/api/v1/runs${query}`);
 }
 
 export function loadWorkflowRun(runId: string) {
-  return requestWithLegacyRoute<WorkflowRunRecord>(`/api/v1/runs/${encodeURIComponent(runId)}`, legacyRunPath(runId)).then(({ value }) => value);
+  return request<WorkflowRunRecord>(`/api/v1/runs/${encodeURIComponent(runId)}`);
 }
 
 export function cancelWorkflowRun(runId: string) {
-  return requestWithLegacyRoute<{ runId: string; status: "cancelling" }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, `${legacyRunPath(runId)}/cancel`, {
+  return request<{ runId: string; status: "cancelling" }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
     method: "POST",
-  }).then(({ value }) => value);
+  });
 }
 
 export function loadTaskConcurrency() {
@@ -505,7 +478,7 @@ export function testNotificationWebhook() {
 }
 
 /** Direct model-provider registry. apiKey is the plaintext key typed on the page (stored plaintext in
- *  本机 SQLite，用户明确选择)；读接口只回掩码，明文从不回显。apiKey 三态：省略=保持、空串=清除、非空=替换。 */
+ *  服务端数据库，用户明确选择)；读接口只回掩码，明文从不回显。apiKey 三态：省略=保持、空串=清除、非空=替换。 */
 export function loadDirectLlmProviders(query: { limit?: number; cursor?: string; q?: string } = {}) {
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
   const suffix = params.size ? "?" + params : "";

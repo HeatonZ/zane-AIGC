@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 import { readAuthoritativeWorkspace, retainWorkspaceReferences, replaceWorkspaceFromAuthority, WorkspaceSynchronizer } from "./workspaceSync";
 import { normalizeWorkspaceSnapshot } from "./workspaceStorage";
 import { RetainedSaveQueue } from "./retainedSaveQueue";
 import { sceneDraftMatchesVersion, sceneVersionHash } from "./sceneVersions";
-import { deferred } from "../../server/testing/testSupport";
+import { deferred } from "./testing/deferred";
 import type { WorkspaceSnapshot, SceneModule, JsonValue, WorkflowStepDefinition } from "../types";
-import type { WorkspaceStatus } from "../../server/domain/workspaceContracts";
+import type { WorkspaceStatus } from "./contracts/workspace";
 
 const scene = (id: string, title = id): SceneModule => ({ id, title, shortTitle: title, summary: "", description: "", cover: "", accent: "green", stages: [] });
 function snapshot(revision = 1): WorkspaceSnapshot {
   const flow = { sceneId: "one", name: "流程", inputs: [], steps: [], outputs: [] };
   return { format: "zane-studio.workspace/v1", revision, scenes: [scene("one")], workflows: { one: flow }, optionPresets: [], drafts: [], sceneVersions: { one: { publishedVersionId: "old-version", versions: [{ id: "old-version", version: "aabbccdd", publishedAt: "2026-10-01T00:00:00.000Z", scene: scene("one"), workflow: flow, optionPresets: [] }] } } };
 }
-const status = (revision: number): WorkspaceStatus => ({ authority: "sqlite", initialized: true, workspaceRevision: revision, catalogView: "draft", executionView: "published" });
+const status = (revision: number): WorkspaceStatus => ({ authority: "postgresql", initialized: true, workspaceRevision: revision, catalogView: "draft", executionView: "published" });
 function harness() {
   let current = snapshot(); let remote = snapshot(2); let blocked = false; let fullReads = 0; let statusReads = 0;
   const errors: Error[] = []; const observed: WorkspaceStatus[] = [];

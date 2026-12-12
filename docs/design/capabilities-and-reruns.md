@@ -24,7 +24,7 @@
 2. 在“执行方式”中选择能力。目录由服务端提供，名称、输入/输出、配置表单和结果展示方式来自能力声明。
 3. 填写配置并连接步骤输入，正常发布场景即可。
 
-“文本模板”（`text.template`）与“数据传递”（`core.manual`）已标记compatibilityOnly：仍可执行旧发布快照，但不再向新步骤提供。新场景用自定义代码`core.code`完成同样的拼装与传递（输入按端口进入沙箱，return对应声明的text/number/boolean/json输出），示例见 `server/capabilities/packages/codeStep.ts` 与生成的AI文档。
+“文本模板”（`text.template`）与“数据传递”（`core.manual`）已标记compatibilityOnly：仍可执行旧发布快照，但不再向新步骤提供。新场景用自定义代码`core.code`完成同样的拼装与传递（输入按端口进入沙箱，return对应声明的text/number/boolean/json输出）；示例见生成的 AI 文档与 `backend/js_worker/` 的受限步骤实现。
 
 ### 再修改结果或局部重做
 
@@ -48,43 +48,15 @@
 
 ## 能力包开发
 
-核心契约在 `server/capabilities/contracts.ts`；运行接口在 `server/capabilities/package.ts`。在 `server/capabilities/packages/` 新增一个 `.ts` 文件，默认导出工厂即可自动发现。开发加载 TypeScript，构建后的服务加载对应 JavaScript；新增或修改包后需构建并重启正式服务。
+能力契约由 `backend/engine/contracts.py` 定义，执行分派在 `backend/engine/executor.py`；通用能力由 Python 注册，`core.code` 与存量 JS 步骤由受限 Bun Worker 执行。新增通用能力需要同步登记 AI 契约、OpenAPI 和功能矩阵，不需要修改设计器下拉菜单、执行器 switch 或结果面板。
 
-下例可保存为 `server/capabilities/packages/prefixText.ts`。不需要修改设计器下拉菜单、执行器 switch 或结果面板：
-
-```ts
-import type { CapabilityFactory } from "../package.js";
-import { resolveStepInputs } from "../../domain/workflowValues.js";
-
-const factory: CapabilityFactory = () => ({
-  definition: {
-    id: "text.prefix", version: "1", label: "文本加前缀",
-    description: "本地拼接，不调用模型。", category: "文本",
-    legacy: { kind: "capability" }, dependencyMode: "declared",
-    inputs: [{ key: "text", label: "原文", type: "text", required: true }],
-    outputs: [{ key: "text", label: "结果", type: "text" }],
-    config: [{ key: "prefix", label: "前缀", type: "text", defaultValue: "" }],
-    editor: { inputs: "ports", outputs: "ports", editablePorts: false },
-    result: { renderer: "text" },
-  },
-  async execute(context) {
-    const inputs = resolveStepInputs(context.step, context.inputValues, context.stepValues);
-    return { text: String(context.step.capabilityConfig?.prefix ?? "") + String(inputs.text ?? "") };
-  },
-});
-export default factory;
-```
-
+历史 TypeScript 能力包示例已随旧 Node 服务删除；现有等价实现见 `backend/engine/contracts.py` 与生成的 AI 文档。
 ### 声明责任
 
-- `id` 必须唯一；当前同一服务只安装每个 ID 的一个版本。版本是显式字符串，不做范围匹配。
-- 运行快照固定 `capabilityId`、`capabilityVersion` 和有效配置。能力缺失或版本不一致在排队前拒绝，避免静默用新实现重放旧流程。
-- `legacy` 将旧的 kind/ComfyUI adapter 映射到内置能力；旧场景无需先批量迁移。新自定义包使用 `kind: "capability"`。
-- 配置支持 `text / textarea / number / boolean / select / json / reference`。默认写入 `capabilityConfig`；`path` 可映射到旧嵌套配置。JSON 配置为对象/数组；无效草稿不会被旧值偷偷代替后继续执行。
-- `editor` 决定端口、ComfyUI bindings、能力配置、提示词、条件编辑区；固定输出端口不可增删或改 key/类型。
-- `result.renderer` 支持 `auto / text / json / media`。本机制覆盖这些通用展示方式，不声称任意定制界面都无需扩展前端。
-- 工厂可使用注入的直连模型、ComfyUI、条件运行接口，或直接实现本地能力；连接器核心仍由服务组装，不是全部从 `server/index.ts` 抽离了。
-- 包执行器应返回与端口契约相符的 JSON 数据。`validate(step)` 可补充包自己的参数预检。
+- `capabilityId` 必须唯一；运行快照固定能力 ID、版本与有效配置，能力缺失或版本不一致在排队前拒绝，避免静默用新实现重放旧流程。
+- 端口声明、配置 schema 和结果展示方式由 `backend/engine/contracts.py` 统一投影到 UI、HTTP 与 MCP；新增能力必须同步登记 AI 契约。
+- 通用能力由 Python 执行；`core.code` 与存量 JS 步骤由受限 Bun Worker 执行，不持有数据库、环境变量或网络凭据。
+- 执行结果必须与端口契约相符，预检不调用付费模型；连接器核心仍由 Python 服务组装。
 
 ### 依赖声明与复用
 
@@ -142,4 +114,4 @@ export default factory;
 
 ## 验证
 
-`npm run check` 覆盖类型检查、自动发现的前后端测试、构建、编译产物与电商隔离冒烟。修订回归覆盖依赖失效、源版本不变、单项参数/结果替换、错误请求、排队修订跨 SQLite 重开恢复和单项失败后续跑。编译冒烟验证动态能力发现、模板执行、无副作用预览、选择性修订及跨进程重启后的版本持久化。均不调用真实付费模型。
+`bun run ci:local` 覆盖静态门禁与 Bun 单测，`bun run test:python` 覆盖 Python 侧；`bun run check` 另含前端构建。修订回归覆盖依赖失效、源版本不变、单项参数/结果替换、错误请求、排队修订跨 PostgreSQL 重开恢复和单项失败后续跑。均不调用真实付费模型。

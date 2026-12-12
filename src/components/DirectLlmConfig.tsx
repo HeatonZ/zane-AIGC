@@ -315,7 +315,7 @@ export default function DirectLlmConfig() {
           <small className="field-help">
             {selected?.hasApiKey
               ? <>已保存密钥（{selected.credential.apiKeyMasked}）。<b>留空即保持原值</b>：只改名称或地址不会清空它。要清除请用下面的「清除已保存密钥」。</>
-              : <>直接填写该提供商的 API 密钥。密钥以<b>明文保存在本机 SQLite</b>，请自行保护数据目录、数据库副本与备份。</>}
+              : <>直接填写该提供商的 API 密钥。密钥以<b>明文保存在服务端数据库</b>，请自行保护数据库副本与备份。</>}
           </small>
           <div className="direct-llm-provider-actions">
             {selected?.hasApiKey && (clearingKey
@@ -354,7 +354,7 @@ export default function DirectLlmConfig() {
         </div>
       </div>
 
-      <div className="notice"><ShieldAlert size={15} /><span>API 密钥以明文保存在本机 SQLite 中（产品明确选择的存储方式）。它能被读到的范围就是数据目录、数据库副本与备份：请自行保护它们。密钥不会回显到本页、日志、运行记录、运行输入、发布快照或任何导出清单。</span></div>
+      <div className="notice"><ShieldAlert size={15} /><span>API 密钥以明文保存在服务端数据库中（产品明确选择的存储方式）。它能被读到的范围就是数据库副本与备份：请自行保护它们。密钥不会回显到本页、日志、运行记录、运行输入、发布快照或任何导出清单。</span></div>
       {!draft.enabled && (draft.name || draft.baseUrl || draft.apiKeyEnv || draft.apiKey) && <div className="notice"><Plug size={15} />当前保存为关闭状态；地址、模型与密钥会被保留，重新勾选「启用此提供商」即可再次生效。</div>}
       {selected && <small className="field-help">服务端快照：revision {selected.revision} · 来源 {selected.origin === "saved" ? "已保存到系统数据库" : selected.origin === "legacy-singleton" ? "1.5.39 单例（保存后迁移为普通记录）" : "环境默认值"} · {selected.configured ? "已启用且字段完整" : selected.enabled ? "已启用但密钥或地址不完整" : "已关闭"} · 请求 POST {selected.request.endpointSuffix} · 超时跟随单步超时。</small>}
       {baseUrlError && <div className="notice error-notice"><X size={15} />{baseUrlError}</div>}
