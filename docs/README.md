@@ -118,6 +118,7 @@
 - 2026-12-12：[v2-windows-provider-e2e.md](superpowers/plans/2026-12-12-v2-windows-provider-e2e.md) — v2 Windows provider E2E
 - 2026-12-12：[refine-agents-and-ci-local.md](superpowers/plans/2026-12-12-refine-agents-and-ci-local.md) — 优化 AGENTS.md 约定与补齐 ci:local 门禁
 - 2026-12-12：[cleanup-legacy-node-scripts.md](superpowers/plans/2026-12-12-cleanup-legacy-node-scripts.md) — 清理旧版 Node 运维与一次性修复脚本
+- 2026-12-12：[workflow-speedup.md](superpowers/plans/2026-12-12-workflow-speedup.md) — 工作流提速：worktree 一键初始化与 reviewer 等待约定
 - 2026-12-12：[decommission-legacy-node-server.md](superpowers/plans/2026-12-12-decommission-legacy-node-server.md) — 旧版 Node 服务退役与 Python/Bun 工具链迁移
 
 旧计划（无日期，保留原名）：
