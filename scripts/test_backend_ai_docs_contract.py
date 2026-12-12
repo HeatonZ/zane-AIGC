@@ -1,0 +1,53 @@
+"""Regression tests: the five docs/ai-* artifacts come from backend sources only."""
+from __future__ import annotations
+
+from pathlib import Path
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.contracts.ai_docs import AI_DOCUMENTS, render_ai_contracts, write_or_check  # noqa: E402
+
+
+class AiDocsContractTest(unittest.TestCase):
+    def test_generated_documents_match_repository(self) -> None:
+        documents = render_ai_contracts()
+        self.assertEqual(set(documents), set(AI_DOCUMENTS))
+        self.assertTrue(all(documents[name].strip() for name in AI_DOCUMENTS))
+        self.assertFalse(write_or_check(ROOT, check=True))
+
+    def test_catalogue_covers_live_registry(self) -> None:
+        documents = render_ai_contracts()
+        app_doc = documents["docs/ai-openapi.json"]
+        self.assertIn('"x-zane-audience":"admin"', app_doc)
+        for operation in _operations(app_doc):
+            self.assertIn(f"## {operation['opId']}", documents["docs/ai-tools.md"])
+        self.assertIn("bun run docs:ai", documents["docs/ai-tools.md"])
+
+    def test_drift_is_detected(self) -> None:
+        with redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertTrue(write_or_check(root, check=True))
+            for name in AI_DOCUMENTS:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("stale\n", encoding="utf-8")
+            self.assertTrue(write_or_check(root, check=True))
+            self.assertFalse(write_or_check(root, check=False))
+            self.assertFalse(write_or_check(root, check=True))
+
+
+def _operations(app_doc: str):  # pragma: no cover - small helper kept local to the test
+    import json
+
+    return json.loads(app_doc)["x-zane-operations"]
+
+
+if __name__ == "__main__":
+    unittest.main()

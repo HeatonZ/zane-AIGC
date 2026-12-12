@@ -46,7 +46,7 @@
 | 12 | 积分与卡密（1.6.0） | 6546 | zane://guide/12 |
 | 14 | Tela CLI 本地生成 | 4455 | zane://guide/14 |
 
-机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md；契约导航 zane://openapi/index（完整文档约0.6MB，按需读取）。本目录与 docs/ai-operator.md（目录 + 全部正文）同源，生成 npm run docs:ai，校验 npm run docs:ai:check。
+机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md；契约导航 zane://openapi/index（完整文档约0.6MB，按需读取）。本目录与 docs/ai-operator.md（目录 + 全部正文）同源，生成 bun run docs:ai，校验 bun run docs:ai:check。
 
 
 ## 1. 接管前先检查
@@ -410,7 +410,7 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 - 正式后台升级由用户安排；本实现不自动重启正式服务或调用真实模型/ComfyUI。
 
 机器契约：docs/ai-openapi.json（AI操作面与高级提交/媒体/SSE）；工具目录：docs/ai-tools.md。MCP 里契约导航读 zane://openapi/index（契约版本、x-* 契约键与逐路径操作事实），完整文档 zane://openapi 约0.6MB，只在确实需要逐操作请求/响应schema时读取，不要整份载入会话。
-生成命令 npm run docs:ai，校验命令 npm run docs:ai:check；修改schema或手册源文件后一起更新，避免文档漂移。
+生成命令 bun run docs:ai，校验命令 bun run docs:ai:check；修改schema或手册源文件后一起更新，避免文档漂移。
 
 ## 13. 场景包（1.7.0）
 
