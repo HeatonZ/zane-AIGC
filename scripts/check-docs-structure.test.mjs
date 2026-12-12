@@ -19,7 +19,7 @@ function fixture() {
   for (const name of [
     ".env.example", ".gitignore", ".oxlintrc.json", "AGENTS.md", "README.md",
     "index.html", "package-lock.json", "package.json", "tsconfig.json",
-    "tsconfig.server.json", "vite.config.ts",
+    "vite.config.ts",
   ]) write(name);
   for (const name of [
     "README.md", "ai-foundation.md", "ai-operator.md", "ai-operator-changelog.md",
@@ -102,7 +102,6 @@ test("仓库根只允许白名单文件，dot 目录不影响检查", () => {
 test("构建产出的 .tsbuildinfo 不算游离根文件，游离 CSV 仍然报错", () => {
   const { root, write } = fixture();
   write("tsconfig.tsbuildinfo", "{}");
-  write("tsconfig.server.tsbuildinfo", "{}");
   assert.deepEqual(checkDocsStructure(root), []);
 
   write("任务模板-电商套图自研版.csv", "name\nvalue\n");

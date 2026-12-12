@@ -1,7 +1,6 @@
-// Full acceptance needs the build artifacts for smoke tests. The production build
-// already runs the TypeScript project, so use it as the full run's type gate instead
-// of checking twice. --fast uses the no-emit typecheck and skips integration tests.
-// Keep source tests and smokes sequential: they spawn local processes.
+// The production build already type-checks the frontend, so use it as the full
+// run's type gate instead of checking twice. --fast uses the no-emit typecheck.
+// Source tests run after the static gates so a broken build fails fast.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,7 +66,7 @@ function runParallel(gates) {
 const started = Date.now();
 const typeGate = fast ? "typecheck" : "build";
 console.log(`Running [${typeGate} | lint | docs:ai:check | docs:structure:check | test:python]` +
-  (fast ? " (pre-flight only).\n" : " -> test -> test:smokes\n"));
+  (fast ? " (pre-flight only).\n" : " -> test\n"));
 
 const staticGates = await runParallel([
   { label: typeGate, script: typeGate },
@@ -88,7 +87,7 @@ if (fast) {
   process.exit(0);
 }
 
-for (const label of ["test", "test:smokes"]) {
+for (const label of ["test"]) {
   const code = await run(label, label);
   if (code !== 0) {
     console.error(`\n${label} failed; stopping. Later gates were not run.`);
