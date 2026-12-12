@@ -282,7 +282,7 @@ CLI 不直接操作进程，只通过回环控制端口。
 发布来源规则：
 
 - 生产主机由 `--require-main-provenance` 开启来源门禁；`prepare` / `POST /update` 必须提供 `origin/main` 上已合入的 commit，且该 commit 是 `--deploy-main-sha` 的祖先或同一提交。
-- 本机开发/测试默认不开启这个门禁，允许使用 feature commit 生成快照，但快照 manifest 写入 `provenanceMode=dev`，`/status` 可见。
+- 本机开发/测试默认不开启这个门禁，允许使用 feature commit 生成快照，但快照 manifest 写入 `provenanceMode=dev`；`/status` 以 `baselineProvenanceMode` 反映基线来源。
 - 生产 provenance 失败返回 `HOT_UPDATE_PROVENANCE_REQUIRED`。该门禁防止绕过 AGENTS.md 的“生产只部署 main 已合入提交”。
 
 ## 九、回滚与保留策略

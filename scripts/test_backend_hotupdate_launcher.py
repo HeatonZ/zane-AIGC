@@ -1,6 +1,7 @@
 """Exercise the real launcher and host against disposable git snapshots and loopback ports."""
 from __future__ import annotations
 
+import argparse
 import asyncio
 from contextlib import suppress
 import hashlib
@@ -520,6 +521,28 @@ class RetirementTests(_SnapshotFixture, unittest.IsolatedAsyncioTestCase):
             await host.hot_update(self.snapshot_b, release_id="release-b", expected_sha=self.sha_b)
         with self.assertRaisesRegex(RuntimeError, "runtime host is closed"):
             await host.rollback("gen_0")
+
+
+class InitialSnapshotGitFailureTests(unittest.TestCase):
+    def test_git_timeout_maps_to_launcher_unavailable(self) -> None:
+        from scripts import start as launcher
+
+        timeout = subprocess.TimeoutExpired(cmd=["git", "status"], timeout=30)
+        with tempfile.TemporaryDirectory(prefix="hotupdate-prepare-") as tmp:
+            args = argparse.Namespace(
+                update_root=Path(tmp) / "updates",
+                control_port=0,
+                allow_dirty_baseline=False,
+                require_main_provenance=False,
+                deploy_main_sha=None,
+                initial_snapshot=None,
+                allow_test_snapshot=False,
+            )
+            with patch.object(launcher.subprocess, "run", side_effect=timeout) as run:
+                with self.assertRaises(launcher.LauncherUnavailable) as ctx:
+                    launcher._prepare_initial_snapshot(args, "release-a", database_configured=True)
+        self.assertIn("could not verify the git baseline", str(ctx.exception))
+        self.assertEqual(run.call_count, 1)
 
 
 if __name__ == "__main__":

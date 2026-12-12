@@ -27,7 +27,7 @@ class GenerationRouter:
 
         # No await between capturing the generation and registering this invocation.
         gen = self._host.current
-        app = gen.admin_app if self._audience == "admin" else gen.public_app
+        app = gen.app_for(self._audience)
         gen.active_requests += 1
         try:
             await app(scope, receive, send)

@@ -281,13 +281,20 @@ class _MigrationDb(_FakeDb):
         yield _MigrationCursor(self.version)
 
 
+class _SchemaFailureDb(_FakeDb):
+    @asynccontextmanager
+    async def read_only_tx(self) -> Any:
+        raise RuntimeError("connection lost mid-query")
+        yield  # pragma: no cover - makes this an async context manager
+
+
 class _FakeRunStore:
-    def __init__(self, runs: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, runs: list[Any] | None = None) -> None:
         self.runs = list(runs or [])
         self.claims = 0
         self.recoveries = 0
 
-    async def claim_next(self, project_key: str, claim_token: Any, lease_seconds: int) -> dict[str, Any] | None:
+    async def claim_next(self, project_key: str, claim_token: Any, lease_seconds: int) -> Any | None:
         self.claims += 1
         if not self.runs:
             return None
@@ -456,21 +463,21 @@ class TestBackendHotupdateHost(_HostFixture):
             def __init__(self, generation_id: str) -> None:
                 self.generation_id = generation_id
 
-            async def execute_claimed(self, claimed: dict[str, Any]) -> None:
-                seen.append((int(claimed["id"]), self.generation_id))
+            async def execute_claimed(self, claimed: Any) -> None:
+                seen.append((int(claimed.run_id), self.generation_id))
                 if self.generation_id == "gen_0":
                     entered.set()
                     await release.wait()
 
         factory = _FakeGenerationFactory()
         factory.executor_factory = lambda generation_id, _release_id: _Executor(generation_id)
-        run_store = _FakeRunStore([{"id": "1"}])
+        run_store = _FakeRunStore([types.SimpleNamespace(run_id="1")])
         host = self.make_host(run_store=run_store, generation_factory=factory)
         await host.start(self.snapshots["gen0"], release_id="gen0")
         await asyncio.wait_for(entered.wait(), timeout=2)
         self.assertEqual(host.current.active_workers, 1)
         await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
-        run_store.runs.append({"id": "2"})
+        run_store.runs.append(types.SimpleNamespace(run_id="2"))
         release.set()
         for _ in range(200):
             if len(seen) == 2:
@@ -487,7 +494,7 @@ class TestBackendHotupdateHost(_HostFixture):
 
         factory = _FakeGenerationFactory()
         factory.executor_factory = lambda _generation_id, _release_id: _FailingExecutor()
-        run_store = _FakeRunStore([{"id": "7"}])
+        run_store = _FakeRunStore([types.SimpleNamespace(run_id="7")])
         host = self.make_host(run_store=run_store, generation_factory=factory)
         with self.assertLogs("backend.hotupdate.host", level="ERROR") as logs:
             await host.start(self.snapshots["gen0"], release_id="gen0")
@@ -666,6 +673,25 @@ class TestBackendHotupdateHost(_HostFixture):
         await host.start(self.snapshots["gen0"], release_id="gen0")
         await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
         self.assertEqual(host.current.generation_id, "gen_1")
+        await host.close()
+
+    async def test_schema_version_read_failure_is_structured_and_recorded(self) -> None:
+        host = self.make_host(db=_SchemaFailureDb())
+        await host.start(self.snapshots["gen0"], release_id="gen0")
+        with self.assertRaises(HotUpdateError) as ctx:
+            await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+        self.assertEqual(ctx.exception.code, "HOT_UPDATE_VALIDATION_FAILED")
+        self.assertEqual(ctx.exception.stage, "validation")
+        self.assertIn("could not read database schema version", ctx.exception.message)
+        self.assertIn("connection lost", ctx.exception.message)
+        self.assertLessEqual(len(ctx.exception.message), 256)
+        self.assertEqual(host.current.generation_id, "gen_0")
+        self.assertTrue(self.generation_factory.bundles["gen_1"].closed)
+        last_validation = host.status()["lastValidation"]
+        assert last_validation is not None
+        self.assertIs(last_validation["ok"], False)
+        self.assertEqual(last_validation["code"], "HOT_UPDATE_VALIDATION_FAILED")
+        self.assertEqual(last_validation["stage"], "validation")
         await host.close()
 
     async def test_real_loader_and_build_generation_start_update_and_close(self) -> None:

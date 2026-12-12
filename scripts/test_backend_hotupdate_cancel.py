@@ -74,12 +74,31 @@ class TestBackendHotupdateCancel(unittest.TestCase):
         registry.signal(run_id)
         self.assertTrue(event.is_set())
 
-        # Clear is safe when set or unset, and leaves a fresh event for a new run cycle.
+        # Clear is safe when set or unset, and drops the registry entry for a new run cycle.
         registry.clear(run_id)
-        self.assertFalse(event.is_set())
+        self.assertTrue(event.is_set())
         registry.clear(run_id)
+        self.assertEqual(registry._events, {})
+        fresh = registry.event(str(run_id))
+        self.assertIsNot(fresh, event)
+        self.assertFalse(fresh.is_set())
+
+    def test_signal_before_registration_does_not_create_entries(self) -> None:
+        from backend.hotupdate.cancel import CancelRegistry
+
+        registry = CancelRegistry()
+        run_id = uuid4()
+
+        # A cancel that arrives before the executor claims the run must not
+        # create a retained slot; the durable run status carries it instead.
+        registry.signal(run_id)
+        self.assertEqual(registry._events, {})
+        self.assertEqual(len(registry._events), 0)
+
+        event = registry.event(run_id)
         self.assertFalse(event.is_set())
-        self.assertIs(registry.event(str(run_id)), event)
+        registry.signal(run_id)
+        self.assertTrue(event.is_set())
 
     def test_new_generation_cancel_reaches_old_executor(self) -> None:
         from backend.domains.runs.service import RunService
@@ -114,7 +133,7 @@ class TestBackendHotupdateCancel(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_executor_clears_cancel_event_after_run(self) -> None:
+    def test_executor_releases_registry_entry_after_run(self) -> None:
         from backend.engine.executor import WorkflowExecutor
         from backend.hotupdate.cancel import CancelRegistry
 
@@ -136,8 +155,12 @@ class TestBackendHotupdateCancel(unittest.TestCase):
             registry.signal(run_id)
             result = await asyncio.wait_for(task, timeout=2)
             self.assertEqual(result.status, "cancelled")
-            self.assertFalse(event.is_set())
-            self.assertIs(registry.event(run_id), event)
+
+            # The executor's finally marks the held event terminal and drops the
+            # registry slot so completed runs cannot accumulate in memory.
+            self.assertTrue(event.is_set())
+            self.assertEqual(registry._events, {})
+            self.assertIsNot(registry.event(run_id), event)
 
         asyncio.run(run())
 

@@ -354,17 +354,26 @@ class RuntimeHost:
         read_only_tx = getattr(self.db, "read_only_tx", None)
         if not callable(read_only_tx):
             return None
-        async with read_only_tx() as cursor:
-            await cursor.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
-            row = await cursor.fetchone()
+        try:
+            async with read_only_tx() as cursor:
+                await cursor.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+                row = await cursor.fetchone()
+        except Exception as exc:
+            reason = " ".join(str(exc).split())[:200] or type(exc).__name__
+            raise HotUpdateError(
+                code="HOT_UPDATE_VALIDATION_FAILED",
+                message=f"could not read database schema version: {reason}",
+                stage="validation",
+            ) from exc
         return 0 if row is None else int(row[0])
 
     async def _validate_candidate(self, candidate: GenerationBundle) -> None:
         assert self._current is not None
-        validate_protected_files(self._current.snapshot_root, candidate.snapshot_root)
-        validate_dependency_locks(self._current.snapshot_root, candidate.snapshot_root)
+        await asyncio.to_thread(validate_protected_files, self._current.snapshot_root, candidate.snapshot_root)
+        await asyncio.to_thread(validate_dependency_locks, self._current.snapshot_root, candidate.snapshot_root)
         db_schema_version = await self._db_schema_version()
-        validate_migrations(
+        await asyncio.to_thread(
+            validate_migrations,
             self._current.snapshot_root,
             candidate.snapshot_root,
             db_schema_version=db_schema_version,
@@ -604,7 +613,7 @@ class RuntimeHost:
                 if claimed is not None:
                     generation = self.current
                     generation_id = generation.generation_id
-                    run_id = claimed.get("id") if isinstance(claimed, dict) else getattr(claimed, "id", None)
+                    run_id = getattr(claimed, "run_id", None)
                     generation.active_workers += 1
                     try:
                         await generation.executor.execute_claimed(claimed)

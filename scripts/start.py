@@ -236,7 +236,7 @@ def _prepare_initial_snapshot(
                 git("merge-base", "--is-ancestor", commit, deploy_sha)
             except subprocess.CalledProcessError as exc:
                 raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: HEAD is not on deployed main") from exc
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise LauncherUnavailable("could not verify the git baseline") from exc
 
     import uuid

@@ -17,6 +17,13 @@ class CancelRegistry:
     Shared by the runtime host across generation loaders. Deliberately free of
     engine imports so old and new generations can communicate through it
     without creating layering cycles.
+
+    The registry only retains events for runs that are executing right now:
+    ``signal`` never creates an entry, and ``clear`` drops the entry when the
+    executor finishes. A cancel that arrives before registration is still
+    honored through the durable ``cancelling``/``cancelled`` run status that
+    the executor checks, and an executing waiter keeps its own strong
+    reference to the event, so removing the registry entry is safe.
     """
 
     def __init__(self) -> None:
@@ -33,10 +40,15 @@ class CancelRegistry:
             return event
 
     def signal(self, run_id: UUID | str) -> None:
-        self.event(run_id).set()
+        key = _cancel_key(run_id)
+        with self._lock:
+            event = self._events.get(key)
+            if event is not None:
+                event.set()
 
     def clear(self, run_id: UUID | str) -> None:
+        key = _cancel_key(run_id)
         with self._lock:
-            event = self._events.get(_cancel_key(run_id))
-        if event is not None:
-            event.clear()
+            event = self._events.pop(key, None)
+            if event is not None:
+                event.set()
