@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 from typing import Any
 
@@ -18,6 +19,7 @@ _RUNNER_MJS = Path(__file__).resolve().parent / "runner.mjs"
 _MAX_LIST_ENTRIES = 500
 _MAX_READ_TEXT_BYTES = 1024 * 1024
 _MAX_PATH_LEN = 1024
+_MAX_WORKER_LINE_BYTES = 4 * 1024 * 1024
 
 
 class JsWorkerError(RuntimeError):
@@ -207,94 +209,109 @@ class BunJsWorkerClient:
 
         with tempfile.TemporaryDirectory(prefix="zane_bun_env_") as tmp_env_dir:
             env = build_sanitized_worker_env(tmp_env_dir)
-            proc = await asyncio.create_subprocess_exec(
-                bun_bin,
-                "run",
-                str(_RUNNER_MJS),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            proc = subprocess.Popen(
+                [bun_bin, "run", str(_RUNNER_MJS)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 env=env,
-                limit=4 * 1024 * 1024,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
 
-            async def _communicate() -> dict[str, Any]:
-                assert proc.stdin is not None and proc.stdout is not None
-                req_line = (json.dumps({"jsonrpc": "2.0", "id": "main", "method": method, "params": params}) + "\n").encode("utf-8")
-                proc.stdin.write(req_line)
-                await proc.stdin.drain()
-
-                while True:
-                    try:
-                        line_bytes = await proc.stdout.readline()
-                    except ValueError as exc:
-                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限") from exc
-                    if not line_bytes:
-                        stderr_txt = ""
-                        if proc.stderr is not None:
-                            stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-                        raise JsWorkerError("WORKER_EXITED", f"JS Worker 意外退出: {stderr_txt or 'EOF'}")
-                    try:
-                        msg = json.loads(line_bytes.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 返回了无效的 JSON-RPC 帧") from exc
-                    if msg.get("id") == "main" and ("result" in msg or "error" in msg):
-                        if "error" in msg:
-                            err = msg["error"]
-                            raise JsWorkerError(str(err.get("code") or "WORKER_ERROR"), str(err.get("message") or "Worker error"))
-                        res = msg.get("result")
-                        return res if isinstance(res, dict) else {"value": res}
-
-                    if msg.get("method"):
-                        cb_id = msg.get("id")
-                        try:
-                            cb_res = await self._handle_callback(str(msg["method"]), msg.get("params") or {}, cb)
-                            reply = {"jsonrpc": "2.0", "id": cb_id, "result": cb_res}
-                        except JsWorkerError as werr:
-                            reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": werr.code, "message": werr.message}}
-                        except ApiError as aerr:
-                            reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": aerr.code, "message": aerr.message}}
-                        except Exception as exc:
-                            reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": "HOST_CALLBACK_FAILED", "message": str(exc)}}
-                        proc.stdin.write((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
-                        await proc.stdin.drain()
-
             try:
-                if cancel_event is None:
-                    return await asyncio.wait_for(_communicate(), timeout=timeout_seconds)
+                stderr_task = asyncio.create_task(asyncio.to_thread(proc.stderr.read)) if proc.stderr is not None else None
+                stdout_pending: list[bytes] = []
+
+                async def _readline() -> bytes:
+                    if stdout_pending:
+                        return stdout_pending.pop(0)
+                    line = await asyncio.to_thread(proc.stdout.readline, _MAX_WORKER_LINE_BYTES + 1)
+                    if len(line) > _MAX_WORKER_LINE_BYTES and not line.endswith(b"\n"):
+                        remainder = await asyncio.to_thread(proc.stdout.read, _MAX_WORKER_LINE_BYTES + 1)
+                        stdout_pending.append(remainder + line[_MAX_WORKER_LINE_BYTES + 1 :])
+                        line = line[: _MAX_WORKER_LINE_BYTES + 1]
+                    return line
+
+                async def _communicate() -> dict[str, Any]:
+                    assert proc.stdin is not None and proc.stdout is not None
+                    req_line = (json.dumps({"jsonrpc": "2.0", "id": "main", "method": method, "params": params}) + "\n").encode("utf-8")
+                    await asyncio.to_thread(proc.stdin.write, req_line)
+                    await asyncio.to_thread(proc.stdin.flush)
+
+                    while True:
+                        try:
+                            line_bytes = await _readline()
+                        except ValueError as exc:
+                            raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限") from exc
+                        if not line_bytes:
+                            stderr_txt = ""
+                            if stderr_task is not None:
+                                stderr_txt = (await stderr_task).decode("utf-8", errors="replace").strip()
+                            raise JsWorkerError("WORKER_EXITED", f"JS Worker 意外退出: {stderr_txt or 'EOF'}")
+                        if len(line_bytes) > _MAX_WORKER_LINE_BYTES or not line_bytes.endswith(b"\n"):
+                            raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限")
+                        try:
+                            msg = json.loads(line_bytes.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                            raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 返回了无效的 JSON-RPC 帧") from exc
+                        if msg.get("id") == "main" and ("result" in msg or "error" in msg):
+                            if "error" in msg:
+                                err = msg["error"]
+                                raise JsWorkerError(str(err.get("code") or "WORKER_ERROR"), str(err.get("message") or "Worker error"))
+                            res = msg.get("result")
+                            return res if isinstance(res, dict) else {"value": res}
+
+                        if msg.get("method"):
+                            cb_id = msg.get("id")
+                            try:
+                                cb_res = await self._handle_callback(str(msg["method"]), msg.get("params") or {}, cb)
+                                reply = {"jsonrpc": "2.0", "id": cb_id, "result": cb_res}
+                            except JsWorkerError as werr:
+                                reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": werr.code, "message": werr.message}}
+                            except ApiError as aerr:
+                                reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": aerr.code, "message": aerr.message}}
+                            except Exception as exc:
+                                reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": "HOST_CALLBACK_FAILED", "message": str(exc)}}
+                            await asyncio.to_thread(proc.stdin.write, (json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
+                            await asyncio.to_thread(proc.stdin.flush)
+
                 comm_task = asyncio.create_task(_communicate())
-                cancel_task = asyncio.create_task(cancel_event.wait())
-                done, pending = await asyncio.wait(
-                    {comm_task, cancel_task},
-                    timeout=timeout_seconds,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for p in pending:
-                    p.cancel()
-                    try:
-                        await p
-                    except BaseException:
-                        pass
-                if cancel_event.is_set():
-                    raise asyncio.CancelledError("Run cancelled during Bun worker execution")
-                if comm_task not in done:
-                    raise JsWorkerError("CODE_TIMEOUT", "JS Worker 执行超时")
-                return comm_task.result()
-            except asyncio.TimeoutError as exc:
-                raise JsWorkerError("CODE_TIMEOUT", "JS Worker 执行超时") from exc
+                cancel_task = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+                tasks = {comm_task} | ({cancel_task} if cancel_task is not None else set())
+                try:
+                    done, _pending = await asyncio.wait(
+                        tasks,
+                        timeout=timeout_seconds,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise asyncio.CancelledError("Run cancelled during Bun worker execution")
+                    if comm_task not in done:
+                        raise JsWorkerError("CODE_TIMEOUT", "JS Worker 执行超时")
+                    return comm_task.result()
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
             finally:
-                if proc.returncode is None:
+                if stderr_task is not None and not stderr_task.done():
+                    stderr_task.cancel()
+                    await asyncio.gather(stderr_task, return_exceptions=True)
+                if proc.poll() is None:
                     try:
                         proc.kill()
                     except ProcessLookupError:
                         pass
+                wait_task = asyncio.create_task(asyncio.to_thread(proc.wait))
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    await asyncio.wait_for(wait_task, timeout=2.0)
                 except Exception:
-                    pass
+                    wait_task.cancel()
+                    await asyncio.gather(wait_task, return_exceptions=True)
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream is not None and hasattr(stream, "close"):
                         try:
-                            stream.close()
+                            await asyncio.to_thread(stream.close)
                         except Exception:
                             pass

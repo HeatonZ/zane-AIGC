@@ -77,6 +77,24 @@ export default async function createPackage(framework) {
 
 
 class BunJsSandboxTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
+    def test_bun_worker_supports_windows_selector_event_loop(self) -> None:
+        worker = BunJsWorkerClient()
+
+        async def scenario():
+            return await worker.invoke(
+                "eval_code",
+                {"code": "return { value: 42 };", "inputs": {}, "timeoutMs": 3000},
+                timeout_seconds=6,
+            )
+
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            try:
+                result = runner.run(scenario())
+            except NotImplementedError:
+                self.fail("Bun worker must spawn child processes with the PostgreSQL-compatible Windows event loop")
+        self.assertEqual(result["outputs"]["value"], 42)
+
     def test_live_bun_core_code_isolation_fs_local_export_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
