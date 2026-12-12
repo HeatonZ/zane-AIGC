@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 import { readAuthoritativeWorkspace, retainWorkspaceReferences, replaceWorkspaceFromAuthority, WorkspaceSynchronizer } from "./workspaceSync";
 import { normalizeWorkspaceSnapshot } from "./workspaceStorage";
 import { RetainedSaveQueue } from "./retainedSaveQueue";

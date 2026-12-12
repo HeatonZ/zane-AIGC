@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { jest, test } from "bun:test";
 import { AccessApiError, accessApi } from "./accessApi";
 import { checkPackageSlot, ownsPackageSlot, pendingPackages, receiptStatus, rejectedPackagePost,
   releasePackageSlot, reservePackageSlot } from "./packageSubmission";
@@ -68,18 +68,19 @@ test("unavailable locking or a cancelled account never reserves an ID", async ()
   assert.equal(storage.length, 0);
 });
 
-test("an aborted package context's 401 does not sign out the new session; a current 401 still does", async t => {
+test("an aborted package context's 401 does not sign out the new session; a current 401 still does", async () => {
   const events = new EventTarget(), original = Object.getOwnPropertyDescriptor(globalThis, "window");
   let logouts = 0;
   events.addEventListener("zane-auth-required", () => { logouts++; });
   Object.defineProperty(globalThis, "window", { configurable: true, value: events });
-  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "fixture" }, { status: 401 }));
+  const fetchSpy = jest.spyOn(globalThis, "fetch").mockImplementation((async () => Response.json({ error: "fixture" }, { status: 401 })) as unknown as typeof fetch);
   try {
     await assert.rejects(accessApi("/fixture", { signal: AbortSignal.abort() }, "fixture-old"), AccessApiError);
     assert.equal(logouts, 0);
     await assert.rejects(accessApi("/fixture", { signal: new AbortController().signal }, "fixture-current"), AccessApiError);
     assert.equal(logouts, 1);
   } finally {
+    fetchSpy.mockRestore();
     if (original) Object.defineProperty(globalThis, "window", original);
     else Reflect.deleteProperty(globalThis, "window");
   }

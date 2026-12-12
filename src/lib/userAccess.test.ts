@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { afterEach, test } from "bun:test";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => { for (const fn of cleanups.splice(0)) fn(); });
 import { readFile } from "node:fs/promises";
 import { RetainedSaveQueue } from "./retainedSaveQueue";
 import { deferred } from "./testing/deferred";
@@ -41,17 +44,17 @@ test("逐项输出分段携带itemIndex=0，逐项下一页不重复聚合输出
   assert.equal(mergeResultPage(first, second, {}, "cursor").outputs?.length, 2);
   assert.deepEqual(mergeResultPage(first, second, {}, undefined), second);
 });
-test("成功HTTP响应无法解码时视为回执未知，不能误判创建失败或宣称保存成功", async t => {
+test("成功HTTP响应无法解码时视为回执未知，不能误判创建失败或宣称保存成功", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch = async () => new Response("{invalid", { status: 200, headers: { "Content-Type": "application/json" } });
-  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = (async () => new Response("{invalid", { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+  cleanups.push(() => { globalThis.fetch = original; });
   await assert.rejects(accessApi("/api/v1/self/drafts"), (error: unknown) => error instanceof AccessApiError && error.code === "RESPONSE_UNKNOWN");
 });
 
-test("登录限流与错误脱敏的客户端契约：读取请求ID/重试秒数且不自动重放", async t => {
+test("登录限流与错误脱敏的客户端契约：读取请求ID/重试秒数且不自动重放", async () => {
   const original = globalThis.fetch; let calls = 0;
-  globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ error: "登录尝试过于频繁", code: "LOGIN_RATE_LIMITED", requestId: "req-body" }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "12", "X-Request-ID": "req-header" } }); };
-  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = (async () => { calls++; return new Response(JSON.stringify({ error: "登录尝试过于频繁", code: "LOGIN_RATE_LIMITED", requestId: "req-body" }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "12", "X-Request-ID": "req-header" } }); }) as unknown as typeof fetch;
+  cleanups.push(() => { globalThis.fetch = original; });
   await assert.rejects(accessApi("/api/auth/login", { method: "POST", body: JSON.stringify({ username: "test", password: "wrong" }) }), error => error instanceof AccessApiError && error.code === "LOGIN_RATE_LIMITED" && error.retryAfterSeconds === 12 && error.requestId === "req-header" && /12秒/.test(error.message));
   assert.equal(calls, 1);
 });

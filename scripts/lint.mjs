@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { architectureViolations } from "./architecture-boundaries.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const bun = process.env.ZANE_BUN ?? "bun";
 async function discover(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const found = await Promise.all(entries.map((entry) => {
@@ -17,7 +18,7 @@ async function discover(directory) {
   }));
   return found.flat();
 }
-const files = (await Promise.all(["src", "server"].map((directory) => discover(path.join(root, directory))))).flat().sort();
+const files = (await Promise.all(["src"].map((directory) => discover(path.join(root, directory))))).flat().sort();
 if (!files.length) throw new Error("No source files found to lint");
 const bin = path.join(root, "node_modules", "oxlint", "bin", "oxlint");
 let failed = false;
@@ -30,11 +31,11 @@ for (const file of files) {
 // 分批以避免超出 Windows 命令行长度上限。
 for (let index = 0; index < files.length; index += 100) {
   const chunk = files.slice(index, index + 100);
-  const result = spawnSync(process.execPath, [bin, ...chunk], { cwd: root, stdio: "inherit" });
+  const result = spawnSync(bun, [bin, ...chunk], { cwd: root, stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.status !== 0) failed = true;
 }
 if (failed) {
-  console.error("lint 未通过；修复后重跑 npm run lint");
+  console.error("lint 未通过；修复后重跑 bun run lint");
   process.exitCode = 1;
 }

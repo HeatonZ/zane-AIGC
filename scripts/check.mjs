@@ -1,25 +1,20 @@
 // Full acceptance needs the build artifacts for smoke tests. The production build
-// already runs both TypeScript projects (tsc -b and tsc -p tsconfig.server.json),
-// so use it as the full run's type gate instead of checking both projects twice.
-// --fast uses the no-emit typecheck and does not build or run integration tests.
-// Keep source tests and smokes sequential: both spawn local HTTP/MCP processes.
+// already runs the TypeScript project, so use it as the full run's type gate instead
+// of checking twice. --fast uses the no-emit typecheck and skips integration tests.
+// Keep source tests and smokes sequential: they spawn local processes.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fast = process.argv.slice(2).includes("--fast");
+const bun = process.env.ZANE_BUN ?? "bun";
 
-// On Windows npm is a .cmd shim, which Node refuses to spawn without a shell.
-// Passing the whole command as one string (instead of args + shell: true) keeps
-// it working without triggering DEP0190.
-const npmCommand = (script) => process.platform === "win32" ? `npm run ${script}` : null;
 function spawnScript(script, stdio) {
-  if (process.platform === "win32") return spawn(npmCommand(script), { cwd: root, stdio, shell: true });
-  return spawn("npm", ["run", script], { cwd: root, stdio });
+  return spawn(bun, ["run", script], { cwd: root, stdio });
 }
 
-/** Run one npm script, streaming its output. Resolves to the exit code. */
+/** Run one Bun script, streaming its output. Resolves to the exit code. */
 function run(label, script) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -89,7 +84,7 @@ if (failedStatic.length) {
 }
 
 if (fast) {
-  console.log(`\nStatic gates passed in ${((Date.now() - started) / 1000).toFixed(1)}s. Run ` + "`npm run check`" + " for the full acceptance pipeline.");
+  console.log(`\nStatic gates passed in ${((Date.now() - started) / 1000).toFixed(1)}s. Run ` + "`bun run check`" + " for the full acceptance pipeline.");
   process.exit(0);
 }
 

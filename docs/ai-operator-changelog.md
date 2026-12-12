@@ -2,6 +2,8 @@
 
 各版本的功能与行为变更记录，已从操作手册正文拆出：手册只保留当前仍生效的操作契约，历史小节按需读取。这是滚动窗口——新条目在最前面，超出体积预算时最早的整条记录被移除，需要更早的沿革请查 git 历史。
 
+由 `bun run docs:ai` 从 `backend/contracts/guide/operator-changelog.md` 生成；不要直接修改生成物。
+
 ## core.llm 文本模式空回复可重试（当前契约，1.7.31）
 core.llm 的 text 模式把 trim 后为空的模型回复判为失败，不把空字符串当作成功输出。显式配置 retries（0–2）时，空回复按原请求体重试，共用单步超时预算；每次重试写入不含正文与密钥的 warning，并提示再次调用可能再次计费。耗尽后步骤失败。JSON 输出解析失败仍不重试；HTTP 临时错误规则不变。机器契约 x-core-llm-retry v1 同步声明 retryableOutput。
 
