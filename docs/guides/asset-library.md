@@ -1,6 +1,6 @@
 # 管理员素材库
 
-素材库沿用现有 AssetService 与权威 SQLite 的 assets 文档；媒体复制到项目 .zane/assets/blobs，以 SHA-256 去重。没有浏览器业务数据库，也没有 AI 专用旁路库。历史素材无需自动迁移。
+素材库沿用现有 AssetService 与权威 PostgreSQL 的 assets 文档；媒体复制到项目 .zane/assets/blobs，以 SHA-256 去重。没有浏览器业务数据库，也没有 AI 专用旁路库。历史素材无需自动迁移。
 
 ## 管理入口
 
@@ -22,7 +22,7 @@
 
 ## AI 使用
 
-使用管理员本人 AI 凭证，经已有 stdio MCP 连接工作台；无新增插件或数据库安装要求。普通用户 AI 使用自己的凭证，只能经 `list_own_assets` 读取本人素材目录。
+使用管理员本人 AI 凭证，经已有 HTTP MCP 连接工作台；无新增插件或数据库安装要求。普通用户 AI 使用自己的凭证，只能经 `list_own_assets` 读取本人素材目录。
 
 1. list_assets 分页检索（默认 24 条，最多 100 条）；摘要明确省略版本和大参数。
 2. get_asset 读取说明、revision、versionCount 及当前固定 reference。
@@ -49,7 +49,7 @@ AI 契约现为 1.5.26；1.5.0 引入的兼容边界继续生效：list_assets/g
 
 ## 执行端素材读取与 401
 
-任务媒体输入首选真实 {"assetId":"素材ID","assetVersion":1} 固定引用。previewUrl 是需要身份校验的浏览器/HTTP 显示接口，不是执行端下载凭证。后端预检和入队复用 AssetService/SQLite 的固定版本校验，提交时归档任务私有副本。`core.llm` 提示词步骤与 ComfyUI 生成步骤都消费这个固定版本来源：`core.llm` 识别内部归档对象的 path，读取字节并转换为 inline 图片附件；ComfyUI 读取同一来源的原字节并按参考图绑定顺序上传。不会只把路径文本写进提示词，也不会让两端分别取 currentVersion；不向模型提供商/ComfyUI 或外部 URL 转发工作台 token，不公开媒体、不增加临时签名旁路。
+任务媒体输入首选真实 {"assetId":"素材ID","assetVersion":1} 固定引用。previewUrl 是需要身份校验的浏览器/HTTP 显示接口，不是执行端下载凭证。后端预检和入队复用 AssetService/PostgreSQL 的固定版本校验，提交时归档任务私有副本。`core.llm` 提示词步骤与 ComfyUI 生成步骤都消费这个固定版本来源：`core.llm` 识别内部归档对象的 path，读取字节并转换为 inline 图片附件；ComfyUI 读取同一来源的原字节并按参考图绑定顺序上传。不会只把路径文本写进提示词，也不会让两端分别取 currentVersion；不向模型提供商/ComfyUI 或外部 URL 转发工作台 token，不公开媒体、不增加临时签名旁路。
 
 `core.llm` 继续执行现有单图及整个 inline 请求的预算，必要时压缩图片；固定素材版本和参考图顺序不变，ComfyUI 仍使用原始归档字节。图片在预算内时，两端收到的图片字节完全一致。
 
@@ -59,4 +59,4 @@ AI 契约现为 1.5.26；1.5.0 引入的兼容边界继续生效：list_assets/g
 
 若旧运行在提示词完成后报“媒体服务返回 401”，先查询原 runId 确认真实状态，升级后显式调用 resume_run（sourceRunId=原运行、runId=预先保存的新ID）。原运行与发布快照不修改，已完成提示词步骤按断点规则复用；不会要求重传仍存在的原素材、改提示词或自动重新执行付费步骤。续跑仍是需明确授权的执行操作。
 
-机器契约由 OpenAPI x-asset-media-execution 与媒体 inputRequirements.mediaExecution 同源提供；imageConsumers 明确两个图片消费端的共同来源和模型附件预算策略。npm run test:asset:execution:smoke 使用临时鉴权后台、真实 stdio MCP 及 loopback mock `core.llm`/ComfyUI，跑固定素材输入 → `core.llm` 图片提示词 → ComfyUI 的完整双端链路，核对两端图片 SHA256 和参考图顺序、提示词输出连接、不转发工作台凭证、预检无生成、分页/旧 revision/丢回执对账，以及用户归属隔离。可显式传入 --fixture <绝对图片路径> --asset-id <ID> --fixture-sha256 <SHA256> 只读复现指定图片；所有导入、版本测试和运行都在临时项目/数据库中，不修改原素材、不调用真实模型或生产运行。
+隔离验收使用临时端口、独立数据目录与测试数据库，不调用真实模型；结果需记录提交 SHA。

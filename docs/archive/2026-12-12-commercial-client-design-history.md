@@ -1,4 +1,6 @@
-# 商业化客户端设计（积分制 · CDK 兑换 · 场景包）
+# 商业化客户端设计（积分制 · CDK 兑换 · 场景包，历史归档）
+
+> 本文件为 2026-10-17 原始设计稿，含当时 Node/SQLite 实现细节，仅作决策背景；当前架构以 [source-architecture.md](../design/source-architecture.md) 与 [backend-redesign.md](../design/backend-redesign.md) 为准。
 
 > 状态：**设计稿**，尚未改动任何代码。依据当前仓库（契约 `AI_CONTRACT_VERSION = 1.5.45`，2026-10-17）。
 > 本文回答三个问题：能不能做、代价在哪、分几步做。

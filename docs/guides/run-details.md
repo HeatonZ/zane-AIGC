@@ -22,7 +22,7 @@
 
 ## HTTP / MCP
 
-UI 与 MCP 读取同一个业务服务及 SQLite 运行快照：
+UI 与 MCP 读取同一个业务服务及 PostgreSQL 运行快照：
 
 - `get_own_run`：单任务 revision、快照版本、进度、全部步骤和真实时间；步骤包含实际开始时间和用时，运行中可据此计算当前用时。
 - `get_own_run_inputs`：`inputKey` 选字段；`limit/cursor` 分页字段；`valueOffset/valueLimit` 分段值（默认 2000、最多 8192）；`includeValues:false` 只读取元数据。值超预算明确 `valueOmitted`，`maxValueBytes` 最多 262144。不可拆分的过大单个嵌套值仍明确省略，需要缩小原始输入。
@@ -33,6 +33,6 @@ UI 与 MCP 读取同一个业务服务及 SQLite 运行快照：
 
 ## 验证与上线
 
-回归覆盖原始快照、未来步骤、真实时间缺失、Unicode、输入/输出/逐项分页、预算与遗漏、归属、非法参数、旧 revision、响应丢失对账及真实 stdio MCP。
+回归覆盖原始快照、未来步骤、真实时间缺失、Unicode、输入/输出/逐项分页、预算与遗漏、归属、非法参数、旧 revision、响应丢失对账及HTTP MCP。
 
-前端构建使用隔离 `DIST_DIR`，测试服务使用临时端口、项目和 SQLite。没有真实模型或生产审批。源代码完成不代表正式服务已经升级；正式升级仍需核验当前进程、空闲任务（含待确认）、备份，然后正常切换；外部服务与 ComfyUI 不随工作台升级重启。
+前端构建使用隔离 `DIST_DIR`，测试服务使用临时端口、项目和 PostgreSQL。没有真实模型或生产审批。源代码完成不代表正式服务已经升级；正式升级仍需核验当前进程、空闲任务（含待确认）、备份，然后正常切换；外部服务与 ComfyUI 不随工作台升级重启。

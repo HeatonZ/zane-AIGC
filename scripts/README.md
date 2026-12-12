@@ -1,18 +1,17 @@
 # scripts/ 脚本说明
 
-`scripts/` 里的脚本按职责分四类，文件本体平铺在 `scripts/` 根（`fixtures/` 只放测试夹具数据，不是脚本分组）。
+`scripts/` 里的脚本按职责分三类，文件本体平铺在 `scripts/` 根（`fixtures/` 只放测试夹具数据，不是脚本分组）。运行时入口是 `scripts/start.py`（Python 主后端）；前端由 `frontend/source.mjs`（Bun 1.3.14）从源码在内存编译，没有 `dist-server/`。
 
-## 四类脚本
+## 三类脚本
 
-- **冒烟（`smoke-*.mjs`）**：端到端验证单个可运行场景，遵循临时端口、临时项目、临时数据的约定。`npm run test:smokes` 由 `run-smokes.mjs` 的显式清单并行调度，各场景另有 `test:*:smoke` 命令。
-- **单元/契约测试（`*.test.mjs`、`test_*.py`）**：Node 侧用 `*.test.mjs`，由 `run-tests.mjs` 扫描 `server/`、`src/`、`scripts/` 发现；Python 侧用 `test_*.py`，由 `run-python-tests.mjs` 在 `scripts/` 下发现。单文件可用 `npm run test:file`。
-- **运维/生命周期（语义名）**：如 `start.py`、`watch_production_v2.py`、`hot_update.py`、`cutover_control.py`、`migrate_sqlite_to_pg.py`、`setup_backend_venv.py`。不参与自动发现，由显式命令直接调用。
-- **构建/检查**：`build`/`check` 相关入口及其实现，如 `lint.mjs`、`check.mjs`、`check-docs-structure.mjs`、`architecture-boundaries.mjs`、`precompress-assets.mjs`、`export-ai-contract.mjs`、`run-tests.mjs`、`run-python-tests.mjs`、`run-smokes.mjs`。经 `npm run lint`、`npm run build`、`npm run check`、`npm run docs:structure:check`、`npm run docs:ai` 等命令调用。
+- **单元/契约测试**：Bun 侧用 `*.test.ts` / `*.test.mjs`，由 `run-tests.mjs` 扫描 `src/`、`scripts/` 发现并调用 `bun test`；Python 侧用 `test_*.py`，由 `run-python-tests.mjs` 在 `scripts/` 下发现。单文件可用 `bun run test:file -- <path>`。
+- **运维/生命周期（语义名）**：`start.py`、`watch_production_v2.py`、`hot_update.py`、`cutover_control.py`、`migrate_sqlite_to_pg.py`、`setup_backend_venv.py` 等。不参与自动发现，由显式命令或进程监督者调用；业务状态归 Python + PostgreSQL，脚本不承担第二份业务状态。
+- **构建/检查**：`lint.mjs`、`check.mjs`、`check-docs-structure.mjs`、`architecture-boundaries.mjs`、`export-ai-contract.mjs`、`check-ai-access.mjs`、`run-tests.mjs`、`run-python-tests.mjs`。经 `bun run lint`、`bun run check`、`bun run docs:structure:check`、`bun run docs:ai`、`bun run ai:doctor` 等命令调用。`check-ai-access.mjs` 调用的 `backend/contracts/ai_doctor.py` 只读核对生成物与后端 OperationRegistry，不启动服务。
 
 ## 为什么不建物理子目录
 
-`package.json` 有 30+ 条命令直接写死 `scripts/<文件名>`，而 `run-tests.mjs`、`run-python-tests.mjs`、`run-smokes.mjs` 又依赖固定的扫描路径与清单。把脚本按类移入子目录会同时打断这三套入口，收益只是目录更整齐，成本高于收益，因此维持平铺。
+`package.json` 的命令直接写死 `scripts/<文件名>`，`run-tests.mjs` 与 `run-python-tests.mjs` 依赖固定扫描路径。把脚本按类移入子目录会打断这些入口，收益低于成本，因此维持平铺。
 
 ## 新增脚本
 
-按上面的命名约定命名，脚本本体落到 `scripts/` 根，测试夹具放 `scripts/fixtures/`。若新增冒烟，还要在 `run-smokes.mjs` 的清单和 `package.json` 中登记；若改变扫描位置，必须同步修改对应的 `run-*.mjs` 与 `package.json` 命令。
+按上面的命名约定命名，脚本本体落到 `scripts/` 根，测试夹具放 `scripts/fixtures/`。若改变扫描位置，必须同步修改对应的 `run-*.mjs` 与 `package.json` 命令；新增 AI 契约字段应改 `backend/contracts/` 的生成源并重跑 `bun run docs:ai`，不要手改 `docs/ai-*`。

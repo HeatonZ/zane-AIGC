@@ -27,3 +27,4 @@ __pycache__/
 
 # Local git worktrees created by parallel sessions.
 .worktrees/
+bun.lock

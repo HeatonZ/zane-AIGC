@@ -11,6 +11,8 @@ const ROOT_WHITELIST = new Set([
   // `.git` is a git-worktree metadata file (not a directory) in worktrees.
   ".env.example", ".git", ".gitignore", ".oxlintrc.json", "AGENTS.md", "README.md",
   "index.html", "package-lock.json", "package.json", "tsconfig.json",
+  // bun install 生成的工作锁文件；package-lock.json 仍是前端版本校验的锁定来源。
+  "bun.lock",
   "vite.config.ts",
 ]);
 

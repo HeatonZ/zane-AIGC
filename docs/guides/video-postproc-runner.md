@@ -34,8 +34,8 @@ RIFE 输出使用 libx264 CRF 14 / slow；RIFE 推理按 8 帧分块批量执行
 ## 隔离回归
 
 ```powershell
-npm run test:file -- server/domain/videoPostprocContracts.test.ts server/execution/videoPostprocProcess.test.ts server/services/videoPostprocService.test.ts server/api/videoPostprocRoutes.test.ts server/mcp/videoPostproc.test.ts server/execution/telaServe.test.ts server/execution/relayVsrUpscaler.test.ts
-npm run test:python
+bun run ci:local
+bun run test:python
 ```
 
-前一组覆盖宿主计划校验、RIFE 与 RelayVSR 阶段拆分、serve/CLI 适配、归档和真实 stdio MCP 进程。MCP 测试用临时工作区发布草稿，并在配置响应断开后按原设置 ID 和 revision 对账。`test:python` 已接入 `npm run check`：它用短合成片段和确定性假 RIFE 检查补帧输出、帧率、帧数、音轨存在与音轨时长；本机存在 CUDA、RIFE 源码与权重时，还会加载真实训练检查点验证 RIFE 的加载与末帧边界，否则跳过该集成用例。RelayVSR 的真实 GPU 推理、真实音频样片的音轨回封装和稳定性仍需在 GPU 空闲时单独验收；不要在 Tela 或 ComfyUI 占用 GPU 时测试。
+Python 测试覆盖宿主计划校验、RIFE 与 RelayVSR 阶段拆分、serve/CLI 适配与归档；HTTP MCP 读写仍由 `bun run ai:doctor` 核对同源契约。MCP 测试用临时工作区发布草稿，并在配置响应断开后按原设置 ID 和 revision 对账。`test:python` 已接入 `bun run ci:local`：它用短合成片段和确定性假 RIFE 检查补帧输出、帧率、帧数、音轨存在与音轨时长；本机存在 CUDA、RIFE 源码与权重时，还会加载真实训练检查点验证 RIFE 的加载与末帧边界，否则跳过该集成用例。RelayVSR 的真实 GPU 推理、真实音频样片的音轨回封装和稳定性仍需在 GPU 空闲时单独验收；不要在 Tela 或 ComfyUI 占用 GPU 时测试。

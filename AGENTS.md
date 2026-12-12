@@ -4,18 +4,17 @@
 
 目标运行时为 **Python + Bun（`ZANE_SOURCE_BUN`）**，不再新增 Node 专属依赖，新能力全部落在 `backend/`、`frontend/source.mjs`、`src/` 与 `backend/js_worker/`（全部文档入口见 `docs/README.md`）。
 
-- `src/`：前端页面与交互；禁止直接 import `server/`，除白名单恢复入口外禁止直接使用浏览器存储（由 `scripts/architecture-boundaries.mjs` 强制校验，已接入 lint）。
-- `backend/`：Python + PostgreSQL 主后端（含 `frontend/source.mjs` 无构建 Bun 前端与 `backend/js_worker/` 受限 Bun 沙箱），架构与切流边界见 `docs/design/backend-redesign.md`、`docs/design/source-architecture.md`。
-- `server/`：待退役的旧版 Node/SQLite 服务（仅做只读对照或必要兼容修复，不再新增功能）。
-- `scripts/`：校验、烟测、迁移与运维脚本（旧 JS/TS 回归入口在迁移到 Bun 前暂保留现有命令）；`examples/` 放数据、模板与样例。
+- `src/`：前端页面与交互；所有业务状态经 `src/lib/contracts` 调用后端 HTTP，除白名单恢复入口外禁止直接使用浏览器存储（由 `scripts/architecture-boundaries.mjs` 强制校验，已接入 lint）。
+- `backend/`：Python + PostgreSQL 唯一主后端（含 `frontend/source.mjs` 无构建 Bun 前端与 `backend/js_worker/` 受限 Bun 沙箱），架构与边界见 `docs/design/backend-redesign.md`、`docs/design/source-architecture.md`。
+- `scripts/`：Bun/Python 校验、单测、迁移与运维脚本；`examples/` 放数据、模板与样例。旧版 Node/SQLite 服务已删除，不再保留兼容入口。
 
 ## 常用开发与验证命令
 
-- 局部快测：`npm run test:changed` 或 `npm run test:file -- <path>`
-- 静态与 Python 快检：`npm run check:fast`（并行跑 `typecheck | lint | docs:ai:check | docs:structure:check | test:python`）
-- 合并前必跑：`npm run ci:local`（`check:fast` + JS/TS 测试，失败即停；仓库不配置 GitHub 自动 CI）
-- 完整验收：`npm run check`（含 `build` 与全量烟测 `test:smokes`）
-- AI 契约重生成：`npm run docs:ai`（用 `npm run docs:ai:check` 校验漂移）
+- 局部快测：`bun run test:changed` 或 `bun run test:file -- <path>`
+- 静态与 Python 快检：`bun run check:fast`（并行跑 `typecheck | lint | docs:ai:check | docs:structure:check | test:python`）
+- 合并前必跑：`bun run ci:local`（`check:fast` + Bun 单测，失败即停；仓库不配置 GitHub 自动 CI）
+- 完整验收：`bun run check`（`build` + 静态门禁 + Bun 单测）
+- AI 契约重生成：`bun run docs:ai`（用 `bun run docs:ai:check` 校验漂移；`bun run ai:doctor` 只读核对后端契约）
 
 ## 分支与拉取请求
 
@@ -31,7 +30,7 @@
 ### 拆分、并行与 PR 讨论
 
 - 按可独立交付、验收的结果开 Draft PR，不按调研/实现/测试拆 PR；先约定接口、范围和验收条件，每个文件指定一名负责人，共享文件先约定整合人。
-- 指定一人运行与风险相称的最小充分测试；独立评审者核对提交 SHA、实际差异与验证证据。等价条件下可复用证据，但不得跳过最终候选上的 `npm run ci:local`。独立评审通过后应在 PR 中记录审核结论与对应提交 SHA，随后可合并；未通过则列出阻塞项并回到短期分支修正。
+- 指定一人运行与风险相称的最小充分测试；独立评审者核对提交 SHA、实际差异与验证证据。等价条件下可复用证据，但不得跳过最终候选上的 `bun run ci:local`。独立评审通过后应在 PR 中记录审核结论与对应提交 SHA，随后可合并；未通过则列出阻塞项并回到短期分支修正。
 - 关键决定、范围变更、阻塞、合并 SHA/关闭原因与遗留去向须记录在 PR Conversation，不要只留在聊天里；验证记录标明提交 SHA，不得用历史结果代替本次验证；只在有新信息时更新，不贴凭据、用户数据、本机私有路径或敏感日志。Conversation 不替代 PR 描述、正式评审和必需检查。
 
 ## 文档与文件归属
@@ -39,8 +38,8 @@
 - 新增文档按用途归层：`docs/guides/`（怎么做）、`docs/design/`（架构与长期契约）、`docs/archive/`（历史报告/事故/研究）、`docs/superpowers/{plans,specs}/`（计划与规格）。全部文档从 `docs/README.md` 进入。
 - `docs/superpowers/plans/`、`docs/superpowers/specs/`、`docs/archive/` 的新文件以 `YYYY-MM-DD-` 开头；旧无日期文件由 `scripts/check-docs-structure.mjs` 豁免名单承接，不追改文件名。
 - 仓库根只允许项目配置与入口文件，白名单以 `scripts/check-docs-structure.mjs` 的 `ROOT_WHITELIST` 为准；数据、模板与样例放 `examples/`，文档放 `docs/`。
-- 5 个 AI 契约生成物固定在 `docs/` 根（`ai-foundation.md`、`ai-operator.md`、`ai-operator-changelog.md`、`ai-tools.md`、`ai-openapi.json`），由 `npm run docs:ai` 生成，禁止手编或移动。
-- 不在项目外创建文件夹，不建文档重定向；增删改或移动文件后运行 `npm run docs:structure:check`。
+- 5 个 AI 契约生成物固定在 `docs/` 根（`ai-foundation.md`、`ai-operator.md`、`ai-operator-changelog.md`、`ai-tools.md`、`ai-openapi.json`），由 `bun run docs:ai` 从 `backend/` 单一契约源生成，禁止手编或移动。
+- 不在项目外创建文件夹，不建文档重定向；增删改或移动文件后运行 `bun run docs:structure:check`。
 
 ## 工作台开发与验收
 

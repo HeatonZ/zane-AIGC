@@ -1,4 +1,6 @@
-# 管理端与用户端设计
+# 管理端与用户端设计（历史归档）
+
+> 本文件为 2026-10-04 原始设计稿，含当时 Node/SQLite 实现细节，仅作决策背景；当前架构以 [source-architecture.md](../design/source-architecture.md) 与 [backend-redesign.md](../design/backend-redesign.md) 为准。
 
 设计日期：2026-10-04。
 

@@ -100,7 +100,7 @@
 
 ### credits-and-redeem
 
-积分与卡密（SaaS 计费单位，不是上游成本镜像）。定价写在场景草稿 scene.pricing 并随发布快照固化；只能给会调外部服务的步骤定价（comfyui 非纯拼接 / core.http_request / core.llm）。per_call 按次、per_item 按成功项，前序来源必须声明 maxItems 作为上限。时序：prepare 返回 costPlan 与余额 → submit 按上限预扣（402 CREDIT_INSUFFICIENT 不入队）→ 终态按成功产出结算并退差额，charged 不超过预扣、永不补扣；复用项不重复计费。账本 append-only，幂等键 run_reserve:<runId>/run_settle:<runId>，丢回执按同一 runId 对账。单账户在跑上限 ZANE_MAX_ACTIVE_RUNS_PER_USER 超出 429 USER_RUN_LIMIT_REACHED。卡密明文保存在本机 SQLite，`create_redeem_batch` 幂等（同 batchId 重复提交返回原批次与明文，created=false），`list_redeem_codes` 可随时逐张回读完整卡密与状态（仅管理员，不进用户端/日志/运行记录），旧批次 recoverable=false 只有末四位；作废有单张 `void_redeem_code` 与整批 `void_redeem_batch`：已兑换的码也可以作废（退款场景），默认 reclaim=true 按面值从兑换人账户收回并写 cdk_refund 负向流水（幂等键 cdk_refund:<codeId>）；余额不足不阻止作废，扣到余额为 0 为止，未收回的差额在 shortfall（单张）与 shortfall/partial（整批）返回，永不产生负余额；reclaim=false 只作废不退分，includeRedeemed=false 退回「只作废未使用的」旧行为；卡即身份，兑换人失去最后一枚有效卡时账户自动停用（suspendedUsers 返回）并让既有会话/AI 凭证立即失效，兑换新卡即恢复，多卡用户不受单张作废影响；他人已用/不存在/作废统一 REDEEM_CODE_INVALID 防枚举。自助注册默认关闭（ZANE_SELF_SIGNUP），新账号空场景授权。口径与时序细节见手册 §12 与 x-credits 契约。
+积分与卡密（SaaS 计费单位，不是上游成本镜像）。定价写在场景草稿 scene.pricing 并随发布快照固化；只能给会调外部服务的步骤定价（comfyui 非纯拼接 / core.http_request / core.llm）。per_call 按次、per_item 按成功项，前序来源必须声明 maxItems 作为上限。时序：prepare 返回 costPlan 与余额 → submit 按上限预扣（402 CREDIT_INSUFFICIENT 不入队）→ 终态按成功产出结算并退差额，charged 不超过预扣、永不补扣；复用项不重复计费。账本 append-only，幂等键 run_reserve:<runId>/run_settle:<runId>，丢回执按同一 runId 对账。单账户在跑上限 ZANE_MAX_ACTIVE_RUNS_PER_USER 超出 429 USER_RUN_LIMIT_REACHED。卡密明文保存在本机 PostgreSQL，`create_redeem_batch` 幂等（同 batchId 重复提交返回原批次与明文，created=false），`list_redeem_codes` 可随时逐张回读完整卡密与状态（仅管理员，不进用户端/日志/运行记录），旧批次 recoverable=false 只有末四位；作废有单张 `void_redeem_code` 与整批 `void_redeem_batch`：已兑换的码也可以作废（退款场景），默认 reclaim=true 按面值从兑换人账户收回并写 cdk_refund 负向流水（幂等键 cdk_refund:<codeId>）；余额不足不阻止作废，扣到余额为 0 为止，未收回的差额在 shortfall（单张）与 shortfall/partial（整批）返回，永不产生负余额；reclaim=false 只作废不退分，includeRedeemed=false 退回「只作废未使用的」旧行为；卡即身份，兑换人失去最后一枚有效卡时账户自动停用（suspendedUsers 返回）并让既有会话/AI 凭证立即失效，兑换新卡即恢复，多卡用户不受单张作废影响；他人已用/不存在/作废统一 REDEEM_CODE_INVALID 防枚举。自助注册默认关闭（ZANE_SELF_SIGNUP），新账号空场景授权。口径与时序细节见手册 §12 与 x-credits 契约。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -176,7 +176,7 @@
 
 ### llm-step
 
-通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复；trim 后空白视为失败）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。capabilityConfig.retries 可选 0–2 的整数，默认 0；仅对明确的 HTTP 408/429/500/502/503/504/524 和 text 模式空白回复作额外请求，鉴权、其他 4xx、网络故障、超时和输出解析失败不重试。每次重试共用步骤超时预算并记录不含上游正文/密钥的警告；补全非幂等，重试可能重复计费。密钥明文存本机 SQLite、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-core-llm-retry v1、x-llm-step v1 与 x-direct-llm v3。
+通用大模型调用基础步骤core.llm：始终通过「集成连接 → 直连模型提供商」注册表执行，不读取任何旧网关 Profile 或网关密钥。capabilityConfig.providerId 选择 list_direct_llm_providers 返回的稳定提供商 ID，可选 capabilityConfig.model 覆盖模型；省略 providerId 时使用保留的默认提供商（兼容 1.5.39 单例或环境默认值），省略 model 时使用该提供商的第一个模型，都没有则在请求前明确失败。capabilityConfig.systemPrompt 作为独立 system 消息发送；capabilityConfig.skillRef 可引用 input.<key> 或 step.<id>.outputs.<key> 的文本（可带 JSON 路径，多个用换行/逗号分隔），用于把 core.code 用 fileAccess 读出的 SKILL.md 等技能正文作为系统指令，原样发送不剥 frontmatter、不裁剪；与 systemPrompt 同时填写时固定文本在前。声明为 image_list/video_list 的步骤输入会作为多模态附件发送，沿用有界抽帧、压缩与 10MB 内联预算。capabilityConfig.outputMode 支持 json（默认，严格字段校验与单一家族修复）和 text（恰好一个 text 输出端口，原样返回模型回复；trim 后空白视为失败）。请求按提供商协议发出：openai-chat 为 POST <baseUrl>/chat/completions，anthropic 为 POST <baseUrl>/messages（x-api-key + anthropic-version 2023-06-01）。capabilityConfig.retries 可选 0–2 的整数，默认 0；仅对明确的 HTTP 408/429/500/502/503/504/524 和 text 模式空白回复作额外请求，鉴权、其他 4xx、网络故障、超时和输出解析失败不重试。每次重试共用步骤超时预算并记录不含上游正文/密钥的警告；补全非幂等，重试可能重复计费。密钥明文存本机 PostgreSQL、读接口永不回显明文、只回掩码、不进运行记录/发布快照/日志/导出；apiKey 为空时回退 apiKeyEnv 指向的服务进程环境变量。配置、预检与查询模型不调用模型，只有提交执行才可能计费。机器契约 x-core-llm-retry v1、x-llm-step v1 与 x-direct-llm v3。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -355,7 +355,7 @@ for_each 步骤的可选逐项瞬时重试，仍然只用基础步骤组合、�
 
 ### public-user-security
 
-可选用户专用监听入口，复用同一服务/SQLite；显式用户操作与本人媒体白名单，管理初始化/旧管理API/管理员凭证不可达；get_workbench发现入口和登录策略，进程内有界账户/可信来源窗口与并行密码校验限流，429可操作重试时间；公网/生产错误脱敏保留code/requestId/revision。管理入口默认回环；开启用户入口时把管理入口绑到非回环需显式ZANE_ALLOW_LAN_INGRESS=true（缺省fail closed，只改监听绑定，不放宽白名单/角色/初始化，仍须防火墙限制来源），用户入口自身用ZANE_PUBLIC_USER_HOST=0.0.0.0直接开放。TLS代理、额度、上传与Agent隔离不在本轮。
+可选用户专用监听入口，复用同一服务/PostgreSQL；显式用户操作与本人媒体白名单，管理初始化/旧管理API/管理员凭证不可达；get_workbench发现入口和登录策略，进程内有界账户/可信来源窗口与并行密码校验限流，429可操作重试时间；公网/生产错误脱敏保留code/requestId/revision。管理入口默认回环；开启用户入口时把管理入口绑到非回环需显式ZANE_ALLOW_LAN_INGRESS=true（缺省fail closed，只改监听绑定，不放宽白名单/角色/初始化，仍须防火墙限制来源），用户入口自身用ZANE_PUBLIC_USER_HOST=0.0.0.0直接开放。TLS代理、额度、上传与Agent隔离不在本轮。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -364,7 +364,7 @@ for_each 步骤的可选逐项瞬时重试，仍然只用基础步骤组合、�
 
 ### core-code-local-export
 
-core.code 可选本地导出：步骤可声明 capabilityConfig.localExport={enabled:true,planKey?,onConflict?}，由用户代码返回 {items:[{source,target}]} 计划，宿主在沙箱之外执行真正的写盘。沙箱本身始终没有文件系统访问，也拿不到写权限或真实根路径，用户代码只能给出「哪个已声明输入的媒体写到哪个目标」；因此这不放宽隔离。写入仅允许落在管理员配置的 local-export 根目录内部：root 经 HTTP/MCP get_local_export/update_local_export 以 revision 保护保存在 SQLite 单例（未配置则整步失败 LOCAL_EXPORT_DISABLED），每个 target 归一化后必须仍在根目录内，.. 逃逸拒绝且报 LOCAL_EXPORT_OUTSIDE_ROOT 而非被中和，已存在父级经符号链接指向根外同样拒绝；source 必须是本步骤声明输入端口里真实存在的媒体文件名：已归档媒体按本运行及授权来源运行的归档读取（局部重做/续跑复用祖先媒体同样可读），本运行内刚由 ComfyUI 生成、尚未归档的媒体（归档发生在流程末尾）按配置的 comfyuiBaseUrl 取回该产物；任意外部 URL 与其它未归档媒体仍明确失败。单文件32MB、单次总量512MB、最多144项，越限即失败。写入走临时文件加原子改名，onConflict 默认overwrite（重跑取最新），可选skip/fail；计划先全量校验再写盘，一项非法不产生半写结果。步骤声明 local_export(json) 输出端口时记录逐项 bytes/sha256/status。配置、草稿校验与预检都不写文件，只有提交执行才落盘，也不调用模型、不计费；历史运行与已发布快照不自动替换。机器契约 x-local-export v1 与 x-code-step。
+core.code 可选本地导出：步骤可声明 capabilityConfig.localExport={enabled:true,planKey?,onConflict?}，由用户代码返回 {items:[{source,target}]} 计划，宿主在沙箱之外执行真正的写盘。沙箱本身始终没有文件系统访问，也拿不到写权限或真实根路径，用户代码只能给出「哪个已声明输入的媒体写到哪个目标」；因此这不放宽隔离。写入仅允许落在管理员配置的 local-export 根目录内部：root 经 HTTP/MCP get_local_export/update_local_export 以 revision 保护保存在 PostgreSQL 单例（未配置则整步失败 LOCAL_EXPORT_DISABLED），每个 target 归一化后必须仍在根目录内，.. 逃逸拒绝且报 LOCAL_EXPORT_OUTSIDE_ROOT 而非被中和，已存在父级经符号链接指向根外同样拒绝；source 必须是本步骤声明输入端口里真实存在的媒体文件名：已归档媒体按本运行及授权来源运行的归档读取（局部重做/续跑复用祖先媒体同样可读），本运行内刚由 ComfyUI 生成、尚未归档的媒体（归档发生在流程末尾）按配置的 comfyuiBaseUrl 取回该产物；任意外部 URL 与其它未归档媒体仍明确失败。单文件32MB、单次总量512MB、最多144项，越限即失败。写入走临时文件加原子改名，onConflict 默认overwrite（重跑取最新），可选skip/fail；计划先全量校验再写盘，一项非法不产生半写结果。步骤声明 local_export(json) 输出端口时记录逐项 bytes/sha256/status。配置、草稿校验与预检都不写文件，只有提交执行才落盘，也不调用模型、不计费；历史运行与已发布快照不自动替换。机器契约 x-local-export v1 与 x-code-step。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -443,7 +443,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### workbench-metrics
 
-管理员只读运行时指标快照：进程内存/运行时长与运行队列（步骤上限 maxActiveGpuSteps/maxActiveGeneralSteps；运行生命周期 activeRuns/queuedRuns/preparingRuns；步骤资源计数 gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps；已弃用别名 active/queued/preparing 与 comfyuiActive/comfyuiQueued/generalActive/generalQueued 分别等同运行与步骤计数；accepting/ready、未完成状态计数），diagnostics=1 时附带 SQLite PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
+管理员只读运行时指标快照：进程内存/运行时长与运行队列（步骤上限 maxActiveGpuSteps/maxActiveGeneralSteps；运行生命周期 activeRuns/queuedRuns/preparingRuns；步骤资源计数 gpuActiveSteps/gpuQueuedSteps/generalActiveSteps/generalQueuedSteps；已弃用别名 active/queued/preparing 与 comfyuiActive/comfyuiQueued/generalActive/generalQueued 分别等同运行与步骤计数；accepting/ready、未完成状态计数），diagnostics=1 时附带 PostgreSQL PRAGMA quick_check。只读、不分页、不暴露场景内容、运行明细或凭据，不执行任何变更；供监控面板与 AI 巡检使用。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -459,7 +459,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-logs
 
-管理员只读日志查看，两个来源分离且都不接受调用方路径：进程内结构化日志窗口由现有log()采集点写入有界环形缓冲（ZANE_LOG_BUFFER_ENTRIES，默认2000，范围100–20000；重启即清零、不落库、不新增SQLite表，与RunMetricsTracker同构），最近优先返回sequence/time/level/event/已脱敏fields，支持按level最低等级、event前缀、q关键字（事件名与字段JSON）、runId（含sourceRunId/newRunId祖先）与sceneId筛选，游标是按sequence定位的keyset锚点，因此追加安全：读取本日志本身会写入http.request条目，续页不会因此在翻页中途失效，也不重不漏；游标绑定筛选条件、换筛选复用返回400 INVALID_LOG_CURSOR，只有更早条目被容量挤出（最旧保留边界前移）才返回409 LOG_PAGE_CHANGED（带currentRevision/retainedFromSequence）要求重读第一页，buffer.dropped>0表示更早日志已被容量挤出而不是未产生；运维日志文件尾部只读取APP_DATA_DIR下白名单成员（watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log），默认末尾200行（最大2000），明确返回available/missing/complete/scannedWholeFile/scannedBytes/truncated，超过4MB字节上限时只扫描尾部窗口并声明totalLines/lineNumber只相对该窗口——因此它不是任意文件读取代理。两个来源都对凭证/密钥键值、URL查询串与内联Bearer/密钥赋值脱敏（保留密钥字段名与引号，脱敏后该行仍是合法JSON），超长字段裁剪并置truncated=true（不静默截断），运维日志首行的UTF-8 BOM会被剥离以便按JSON读取；仍会包含本机地址与项目路径（这正是诊断价值），但不含提示词、模型对话、运行输入全文或任何密钥明文。只读：不写文件、不轮转、不删除、不生成、不执行、不分页外变更；普通用户入口不提供该能力。1.7.9起管理端逐行显示中文事件名、分类与摘要，展开为字段表（展示层派生）；运维日志JSON行结构化、非JSON行留原文。步骤生命周期（step.*与step.item.*）也写入同一缓冲，runId过滤可见逐步过程，但不参与状态机。
+管理员只读日志查看，两个来源分离且都不接受调用方路径：进程内结构化日志窗口由现有log()采集点写入有界环形缓冲（ZANE_LOG_BUFFER_ENTRIES，默认2000，范围100–20000；重启即清零、不落库、不新增PostgreSQL表，与RunMetricsTracker同构），最近优先返回sequence/time/level/event/已脱敏fields，支持按level最低等级、event前缀、q关键字（事件名与字段JSON）、runId（含sourceRunId/newRunId祖先）与sceneId筛选，游标是按sequence定位的keyset锚点，因此追加安全：读取本日志本身会写入http.request条目，续页不会因此在翻页中途失效，也不重不漏；游标绑定筛选条件、换筛选复用返回400 INVALID_LOG_CURSOR，只有更早条目被容量挤出（最旧保留边界前移）才返回409 LOG_PAGE_CHANGED（带currentRevision/retainedFromSequence）要求重读第一页，buffer.dropped>0表示更早日志已被容量挤出而不是未产生；运维日志文件尾部只读取APP_DATA_DIR下白名单成员（watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log），默认末尾200行（最大2000），明确返回available/missing/complete/scannedWholeFile/scannedBytes/truncated，超过4MB字节上限时只扫描尾部窗口并声明totalLines/lineNumber只相对该窗口——因此它不是任意文件读取代理。两个来源都对凭证/密钥键值、URL查询串与内联Bearer/密钥赋值脱敏（保留密钥字段名与引号，脱敏后该行仍是合法JSON），超长字段裁剪并置truncated=true（不静默截断），运维日志首行的UTF-8 BOM会被剥离以便按JSON读取；仍会包含本机地址与项目路径（这正是诊断价值），但不含提示词、模型对话、运行输入全文或任何密钥明文。只读：不写文件、不轮转、不删除、不生成、不执行、不分页外变更；普通用户入口不提供该能力。1.7.9起管理端逐行显示中文事件名、分类与摘要，展开为字段表（展示层派生）；运维日志JSON行结构化、非JSON行留原文。步骤生命周期（step.*与step.item.*）也写入同一缓冲，runId过滤可见逐步过程，但不参与状态机。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -505,7 +505,7 @@ AI电商套图仅复用基础Writer/AIXG完整视觉设计、已授权媒体输�
 
 ### safe-workbench-upgrade
 
-本机专用升级管理脚本在隔离源码快照先执行完整check，再等待queued/running/preparing/waiting归零，核验新鲜实例、通过现有生命周期备份SQLite并正常切换。UUID运维回执不另建业务任务库；未知停机/激活回执按原ID对账、不重放。候选启动先隔离业务请求，健康就绪后明确激活；不重启模型/ComfyUI、不审批、不自动续跑。HTTP/MCP管理员只读升级状态；用户只读当前release并提示手动保存后刷新。运维执行限定本机CLI，不暴露HTTP/MCP任意执行代理。
+本机专用升级管理脚本在隔离源码快照先执行完整check，再等待queued/running/preparing/waiting归零，核验新鲜实例、通过现有生命周期备份PostgreSQL并正常切换。UUID运维回执不另建业务任务库；未知停机/激活回执按原ID对账、不重放。候选启动先隔离业务请求，健康就绪后明确激活；不重启模型/ComfyUI、不审批、不自动续跑。HTTP/MCP管理员只读升级状态；用户只读当前release并提示手动保存后刷新。运维执行限定本机CLI，不暴露HTTP/MCP任意执行代理。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -556,7 +556,7 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 
 ### mcp-runtime-sync
 
-用户执行start:prod时新鲜进程核验、持久化待审核/在途请求门禁、SQLite备份和正常关闭；仅新后台就绪后替换本项目MCP适配子进程，保留stdio会话并通知目录刷新；在途调用排空，回执丢失明确unknown且不重放。首次旧进程需客户端重载一次，不重启直连模型提供商或ComfyUI，也不向AI开放任意运维执行代理
+用户执行start:prod时新鲜进程核验、持久化待审核/在途请求门禁、PostgreSQL备份和正常关闭；仅新后台就绪后替换本项目MCP适配子进程，保留既有 HTTP/MCP 调用连接并通知目录刷新；在途调用排空，回执丢失明确unknown且不重放。首次旧进程需客户端重载一次，不重启直连模型提供商或ComfyUI，也不向AI开放任意运维执行代理
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -564,7 +564,7 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 
 ### identity-and-users
 
-管理员/用户身份；SQLite账户与会话，启停/角色/密码重置使旧凭证失效；稳定ID、revision冲突、分页；管理员直接配置用户sceneIds，不复制场景
+管理员/用户身份；PostgreSQL账户与会话，启停/角色/密码重置使旧凭证失效；稳定ID、revision冲突、分页；管理员直接配置用户sceneIds，不复制场景
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -603,7 +603,7 @@ H3生成前用通用段落标题归一化处理英文大小写/水平缩进与�
 
 ### task-draft-favorites
 
-任务草稿/本人输入草稿收藏与取消收藏，服务端SQLite权威持久化；收藏置顶、组内最近保存、同时间稳定ID排序，旧草稿未收藏；编辑保留收藏，收藏不更新保存时间/发布/执行；管理员全局草稿原归属不变、本人草稿身份隔离，显式目标值与revision保护，列表变更游标失效，回执丢失按原ID读后决策
+任务草稿/本人输入草稿收藏与取消收藏，服务端PostgreSQL权威持久化；收藏置顶、组内最近保存、同时间稳定ID排序，旧草稿未收藏；编辑保留收藏，收藏不更新保存时间/发布/执行；管理员全局草稿原归属不变、本人草稿身份隔离，显式目标值与revision保护，列表变更游标失效，回执丢失按原ID读后决策
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -810,7 +810,7 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 
 ### run-quality-audit
 
-仅管理员的任务质检通道，不新增执行器、不改运行状态机、不进用户入口。get_run_audit 给出有界证据包（逐步状态/用时/警告/输出元数据 + 实际发出的提示词与解析失败时的原始回复；按 promptLimit 截断、for_each 只抽样前 itemSample 项、省略项显式标记），输出值一律不内联——值走 get_step_result/get_run_outputs，提示词全文走 get_run。submit/get/update/list_run_critique 在服务端 SQLite（run-critiques，revision 保护）保存结构化结论：scope(spec|content|delivery，默认content)、verdict/score/summary/findings/recommendations/reviewer/source(manual|agent)；critiqueId 预生成、重复409，状态机 open→accepted|dismissed、accepted→fixed|dismissed、dismissed|fixed→open，非法跳转与revision冲突都是409，列表只给索引。工作台不内置模型评审工具；外部 AI 读取证据后按同一契约自行 submit_run_critique。质检意见不注入Agent、不自动重跑、不发布、不代表用户反馈（用户问题走 submit_system_feedback）；按建议改流程仍必须 preview_rerun→rerun。机器契约 x-run-quality v1。
+仅管理员的任务质检通道，不新增执行器、不改运行状态机、不进用户入口。get_run_audit 给出有界证据包（逐步状态/用时/警告/输出元数据 + 实际发出的提示词与解析失败时的原始回复；按 promptLimit 截断、for_each 只抽样前 itemSample 项、省略项显式标记），输出值一律不内联——值走 get_step_result/get_run_outputs，提示词全文走 get_run。submit/get/update/list_run_critique 在服务端 PostgreSQL（run-critiques，revision 保护）保存结构化结论：scope(spec|content|delivery，默认content)、verdict/score/summary/findings/recommendations/reviewer/source(manual|agent)；critiqueId 预生成、重复409，状态机 open→accepted|dismissed、accepted→fixed|dismissed、dismissed|fixed→open，非法跳转与revision冲突都是409，列表只给索引。工作台不内置模型评审工具；外部 AI 读取证据后按同一契约自行 submit_run_critique。质检意见不注入Agent、不自动重跑、不发布、不代表用户反馈（用户问题走 submit_system_feedback）；按建议改流程仍必须 preview_rerun→rerun。机器契约 x-run-quality v1。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -849,13 +849,13 @@ core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 
 
 ## 一致性与恢复
 
-网页/HTTP/MCP仅服务端一套SQLite场景/流程/发布/预设/草稿；网页不维护本地业务库，空初始化不导入浏览器缓存，重载不自动应用或重放防丢outbox。get_workspace_status核对来源revision；list_scenes按浏览器目录顺序分页，title为草稿、publishedTitle为发布版，draftMatchesPublished明确差异。游标跨revision返回409 SCENE_PAGE_CHANGED；创作get_scene不跟随草稿。网页在空闲时自动同步，在未同步写入/字段编辑/对话框/创作表单中仅提示更新；不覆盖编辑、不自动发布。
-内容revision只针对目标场景及其预设/发布目录，无关场景编辑不误冲突；所有写入复用现有工作区锁和SQLite事务。旧revision返回当前revision/冲突对象，重新读取再决策。
+网页/HTTP/MCP仅服务端一套PostgreSQL场景/流程/发布/预设/草稿；网页不维护本地业务库，空初始化不导入浏览器缓存，重载不自动应用或重放防丢outbox。get_workspace_status核对来源revision；list_scenes按浏览器目录顺序分页，title为草稿、publishedTitle为发布版，draftMatchesPublished明确差异。游标跨revision返回409 SCENE_PAGE_CHANGED；创作get_scene不跟随草稿。网页在空闲时自动同步，在未同步写入/字段编辑/对话框/创作表单中仅提示更新；不覆盖编辑、不自动发布。
+内容revision只针对目标场景及其预设/发布目录，无关场景编辑不误冲突；所有写入复用现有工作区锁和PostgreSQL事务。旧revision返回当前revision/冲突对象，重新读取再决策。
 发布以publicationId为versionId，在最近10版保留范围内同请求不会重复发布；旧回执不会把新发布指针切回旧版。响应丢失先用同ID读回，不自动换ID重投。
 输入schema描述数据结构，不保证素材文件/远程服务/业务质量；最小示例需看requiresUserInput和missingRequiredInputs，媒体不会伪造素材ID。
 删除场景不会删除运行/素材/媒体，删除有草稿引用的共享预设会拒绝。高级整工作区操作仍可用三方合并，但不是普通单场景配置的必经步骤。
 
 ## 后续功能要求
 
-新业务功能必须同步交付AI操作面、schema/响应/恢复规则、功能矩阵、手册及真实stdio隔离回归；完成条件见 [AI开发规范](design/ai-development.md)，仓库根AGENTS.md和PR检查表已纳入约定。
+新业务功能必须同步交付AI操作面、schema/响应/恢复规则、功能矩阵、手册及真实 HTTP/MCP 隔离回归；完成条件见 [AI开发规范](design/ai-development.md)，仓库根AGENTS.md和PR检查表已纳入约定。
 详细参数见 [OpenAPI](ai-openapi.json)，操作与恢复见 [操作手册](ai-operator.md)，工具目录见 [AI工具](ai-tools.md)。

@@ -1,228 +1,71 @@
-# Zane Studio
+# Zane Drama 工作台
 
-个人使用的 AIGC 工作流工作台。当前内置漫剧制作和商品展示两个定制场景。
+Zane Drama 是本地私有 AIGC 工作台：场景草稿与发布、运行队列、Results 审核、资产/素材库、积分与 AI 接口统一由 Python 后端 + PostgreSQL 提供；浏览器端由 Bun 从源码编译，`src/` 只通过 `src/lib/contracts` 调用后端 HTTP。仓库里没有 `dist-server/`，也不存在第二套业务服务。
 
-完整文档索引见 [docs/README.md](docs/README.md)，文档归属与命名规则见 [AGENTS.md](AGENTS.md)。
+## 环境
 
-## 开发环境
+- Python 3.13 与项目 Python 依赖（`backend/requirements.txt`），包含 Psycopg 3 与 libpq；项目脚本使用 `-B` 运行，不在源码树写 `.pyc`。
+- PostgreSQL 19：数据库、账号与 schema 迁移由宿主离线准备；启动器不建库、不建账号、不授予权限。需要迁移时显式使用 `--auto-migrate`。
+- Bun 1.3.14：源码前端固定版本。若 Bun 不在 PATH，设置 `ZANE_SOURCE_BUN` 为实际可执行文件。
+- 前端依赖由宿主预置，版本必须与 `package-lock.json` 中 `react`、`react-dom`、`lucide-react`、`scheduler` 的锁定版本一致；`frontend/source.mjs` 会在启动时校验。
 
-需要 Node 24 或以上版本（运行存储使用原生 `node:sqlite`）。
+启动器 `scripts/start.py` 只负责进程编排与配置校验，不安装依赖、不写源码目录。运行数据、日志、媒体与临时文件放在源码树外的独立数据目录。
 
-开发环境由 Vite 前端和本地 API 两个进程组成：
+## 开发与验证
 
-```powershell
-npm install
-npm run dev
+```bash
+bun install                # 准备前端依赖；本地生成 bun.lock（不提交）
+bun run dev                # Vite 开发服务器
+bun run test               # Bun 单测（src/ 与 scripts/）
+bun run test:file -- src/lib/api.test.ts
+bun run typecheck
+bun run lint
+bun run check:fast         # typecheck | lint | docs:ai:check | docs:structure:check | test:python
+bun run ci:local           # 合并前必跑：check:fast + Bun 单测
+bun run check              # 完整验收：前端构建 + 静态门禁 + 单测
 ```
 
-Vite 默认使用 `5174`，开发 API 默认使用 `8798`，前端会把 `/api` 代理到 `127.0.0.1:8798`。正式环境默认使用 `8799`，两套服务的端口和数据目录都分开。开发 API 的数据默认写入项目下的 `.local/`，正式环境默认写入 `data/production/`。需要调整开发端口或代理地址时，复制 `.env.example` 为 `.env.development` 后修改。
+Python 单测可单独运行 `bun run test:python`。设置 `ZANE_PYTHON` 可指定解释器路径。AI 契约从 `backend/` 生成：`bun run docs:ai`、`bun run docs:ai:check`；只读核对运行 `bun run ai:doctor`。文档归属校验为 `bun run docs:structure:check`。
 
-## 正式环境
+## 从源码启动工作台
 
-正式环境不启动 Vite。构建后的前端文件和 API 由同一个 Node 进程提供：
-
-1. 安装依赖并创建正式环境配置：
-
-   ```powershell
-   npm ci
-   Copy-Item .env.example .env.production
-   notepad .env.production
-   ```
-
-2. 至少修改 `.env.production` 中的数据目录和外部服务地址。建议使用项目目录之外的绝对路径：
-
-   ```dotenv
-   NODE_ENV=production
-   API_HOST=127.0.0.1
-   API_PORT=8799
-   APP_DATA_DIR=F:/zane-studio-data/production
-   FFMPEG_BIN=ffmpeg.exe
-   FFPROBE_BIN=ffprobe.exe
-   COMFYUI_BASE_URL=http://127.0.0.1:8188
-   ```
-
-   如果需要让局域网或反向代理访问 API，把 `API_HOST` 改为 `0.0.0.0`；只在本机访问时保留 `127.0.0.1`。管理入口一旦绑定到非回环地址就等于公开完整管理面（管理 UI/API 与管理员凭证均可达），请自行用防火墙限制到预期网段。
-
-   如果同时启用了用户专用入口（`ZANE_PUBLIC_USER_PORT`），缺省会拒绝管理入口绑定非回环地址；确实要两个端口都开给局域网时，显式设置 `ZANE_ALLOW_LAN_INGRESS=true`。该开关只放行监听绑定，不放宽路径白名单、角色校验或“首个管理员只能在服务器本机初始化”的限制。只让用户入口在局域网可达时，改 `ZANE_PUBLIC_USER_HOST=0.0.0.0` 即可，不需要这个开关。
-
-3. 构建并启动正式环境：
-
-   ```powershell
-   npm run build
-   npm run start
-   ```
-
-   推荐用 `npm run update:prod`（`start:prod` 为同一入口）提交独立后台安全升级：先在隔离快照构建并完整验收，再自动等待空闲、备份 SQLite/配置、正常切换与健康检查。请求会输出固定 operationId，可用 `npm run update:prod:status` 对账；忙碌/待审核只等待，不自动审批或续跑。详细流程与回退边界见 `docs/guides/production-updates.md`。新后台就绪后，常驻 MCP 外壳会自动替换适配子进程并刷新目录；外部服务与 ComfyUI 不在本项目升级范围内。完整行为与限制见 `docs/guides/mcp-runtime.md`。启动后打开 `http://127.0.0.1:8799`（如果修改了端口则使用对应端口）。`npm run start` 会提供 `dist/` 下的前端文件和 `/api` 接口，不需要再启动 `npm run dev` 或 `vite preview`。
-
-正式环境的连接设置保存在 `APP_DATA_DIR/connections.json`，工作区、运行索引和事件以同一目录的 `zane.db` 为权威存储，`workspace.json` 保留为兼容导出镜像。开发环境默认使用 `.local/`。发布新版本时执行 `npm run update:prod`，按上述先验收、等待空闲、备份、正常切换和 MCP 同步流程后台完成；前端只提示保存后刷新，不强制刷新。
-
-## 大模型与外部服务
-
-`core.llm` 步骤始终通过“集成连接 → 直连模型提供商”注册表调用提供商。每个步骤选择注册表中的 `providerId`（省略时使用保留的默认提供商）和可选 `model`；提供商记录保存协议、地址、凭证和模型目录，配置与查询模型不会调用模型，只有执行固定发布版本时才发出请求。直连提供商支持 OpenAI Chat 和 Anthropic 兼容协议，凭证只由服务端读取，不进入场景发布快照、运行归档或日志。
-
-`core.llm` 可接收图片和视频输入。视频先由 `ffprobe` 读取时长，再用 `ffmpeg` 抽取最多 6 张代表帧；可通过 `FFMPEG_BIN` 和 `FFPROBE_BIN` 指定可执行文件路径。ComfyUI 继续通过连接设置中的地址执行工作流。
-
-## 项目目录与运行归档
-
-首次运行前，在“集成连接”页设置本机项目根目录。运行输入、工作流快照、步骤状态和输出会保存在该目录的 `.zane/runs/<运行 ID>/` 下：
-
-```text
-.zane/runs/<运行 ID>/
-  inputs/input.json       # 本次场景输入
-  inputs/files/           # 可访问的本地图片或视频副本
-  workflow.json           # 本次执行的工作流快照
-  runtime.json            # 运行时间与逐步执行状态
-  outputs/result.json     # 最终输出数据
-  outputs/media/          # ComfyUI 生成媒体副本
+```bash
+export ZANE_DATABASE_DSN='<宿主提供的受控 DSN>'
+python -B scripts/start.py --backend-v2-preview \
+  --with-frontend \
+  --host 127.0.0.1 --port 8799 \
+  --data-dir /path/to/zane-data \
+  --assets-root /path/to/zane-assets
 ```
 
-也可以通过 `ZANE_PROJECT_DIR` 设置默认项目目录。应用内“运行记录”页可查看输入、状态和结果，并复制单次运行目录路径。运行元数据与事件存入 SQLite，输入/输出文件继续归档到项目目录，不依赖浏览器草稿存储。
+- 缺省只监听回环地址；非回环绑定必须显式 `--allow-lan-ingress`。公共用户入口通过 `--public-host` / `--public-port` 显式开启，仍复用同一权威服务与数据库。
+- 成功输出 `backend-v2-listening` 回执；加 `--with-frontend` 时 `frontendReady=true` 表示受控 Bun 前端进程就绪。回执只证明监听就绪，不代表数据库握手、业务认证或生成能力已通过验收。
+- `--production` 开启生产错误脱敏，`--secure-cookies` 标记安全 Cookie；`--release-id` 设置不含秘密的版本标识。
+- `--control-stdin` 允许监督者写 `stop` 或关闭管道来正常停止。热更新、快照与 provenance 参数见 `scripts/start.py --help` 与 [production-updates.md](docs/guides/production-updates.md)。
 
-应用内“集成连接”页的“单步运行超时”控制每个 `core.llm` 或 ComfyUI 步骤的最长执行时间，默认 10 分钟，可设置为 1–1440 分钟。也可以通过 `ZANE_WORKFLOW_TIMEOUT_MINUTES` 设置默认值；连接页保存的值优先。
+真实模型调用、生产切换与备份恢复须按授权流程执行，见 [production-updates.md](docs/guides/production-updates.md)、[run-details.md](docs/guides/run-details.md) 与 [stability.md](docs/guides/stability.md)。
 
-## 更新正式环境而不覆盖配置
+## AI 与 MCP
 
-场景、流程、选项预设、任务草稿和场景发布版本只由 8799 服务端保存在 `APP_DATA_DIR/zane.db`（`workspace.json` 为服务端导出镜像）。手机、电脑和 AI 访问同一个服务时使用同一套场景。浏览器不读写本地业务场景库；服务端未初始化时，只允许明确建立空工作区，再通过权威服务创建或显式导入场景，不会读取旧 localStorage 或自动补入内置场景。服务端不可用时显示连接错误，不回退到本地场景。
+HTTP 与 MCP 共用 `backend/contracts/registry.py` 的操作注册表；MCP 是后端进程内的 Streamable HTTP `/mcp`，不回打本机 HTTP，不绕过身份与授权。AI 可以创建、配置、校验、发布和恢复场景，使用固定发布版本完成预检、提交、等待、审核、局部重做、素材版本管理、选片与本地合成，并按输出/步骤/逐项读取结果。
 
-发布更新时按下面的顺序操作：
+- 连接示例：[HTTP JSON](examples/mcp/http.json)、[Codex TOML](examples/mcp/codex.toml)。客户端只需指向工作台 `/mcp` 并配置 `ZANE_API_TOKEN`。
+- 只读核对：`bun run ai:doctor`；手动 HTTP/MCP 闭环验收见 [ai-development.md](docs/design/ai-development.md) 与 [ai-handover.md](docs/guides/ai-handover.md)。
+- `docs/ai-*` 全部由 `bun run docs:ai` 生成，禁止手编；契约变更应改 `backend/contracts/` 生成源。
 
-1. 保留 `.env.production` 和 `APP_DATA_DIR`，不要把它们替换成开发环境配置。
-2. 重新核验正式服务的进程身份和数据目录，确认没有 queued/running/waiting/preparing 等未处理任务；备份现有数据库（含 WAL/SHM）、连接配置与项目归档，再通过原服务管理方式正常停止。不要重复使用旧 PID；外部服务与 ComfyUI 不随工作台升级重启。
-3. 更新代码并执行 `npm run build`。
-4. 重新执行 `npm run start`，仍然使用原来的正式地址和端口。
+## 目录与架构
 
-不要在服务端工作区已初始化后用另一台设备的旧 localStorage 覆盖配置；服务端 SQLite 是统一来源。更换 `APP_DATA_DIR` 会切换到另一份本机工作区，应停服后迁移整个数据目录及项目归档；单个场景仍可以使用工作台提供的 JSON 导入导出。
+- `src/`：前端页面与交互；浏览器存储只用于白名单恢复入口，由 `scripts/architecture-boundaries.mjs` 守卫。
+- `backend/`：Python + PostgreSQL 唯一主后端，含 `backend/js_worker/` 受限 Bun 沙箱。
+- `frontend/source.mjs`：无构建 Bun 前端编译与白名单静态服务，不接收数据库/身份/代理凭据。
+- `scripts/`：Bun/Python 校验、单测、迁移与运维脚本；`examples/` 放数据、模板与样例。
+- `docs/`：全部文档从 [docs/README.md](docs/README.md) 进入；架构边界见 [source-architecture.md](docs/design/source-architecture.md) 与 [backend-redesign.md](docs/design/backend-redesign.md)。
 
-工作台的场景卡片支持导出和导入场景。导出的 JSON 包含场景展示信息、对应流程配置，以及该流程引用的选项预设；导入时会创建一个新的场景并自动处理选项预设 ID 冲突。
+## 业务能力概览
 
-场景和流程编辑会自动保存为暂存内容，创作页与运行流程始终使用最近一次发布的版本。完成编辑后，在“流程配置”页发布即可让暂存内容生效；“版本管理”可将历史发布版本一键应用到暂存内容，之后仍需再次发布才会生效。版本标识是场景内容快照 MD5 的前 8 位；每个场景最多保留最近 10 个发布版本。场景导出包含当前暂存内容；导入后作为未发布的新场景，需要检查并发布后才能使用。
+- 场景由流程定义生成输入表单；草稿与发布版本分离，运行只引用固定版本。浏览器仅保留未确认写入的 outbox，服务端 revision 决定覆盖或冲突。
+- `core.llm` 步骤通过“集成连接 → 直连模型提供商”注册表调用 OpenAI Chat / Anthropic 兼容协议；凭证只由服务端读取，不进入发布快照、运行归档或日志。
+- 运行元数据、步骤与事件存 PostgreSQL，输入/输出文件归档到独立数据目录；积分与回执同事务提交。
+- 管理端与公共用户入口共用同一权威服务；权限由服务端身份、会话版本与实时授权决定。AI token 由管理端创建，明文只显示一次。
 
-`.env.example` 列出了常用配置项。`API_HOST`、`API_PORT`、`APP_DATA_DIR`、`DIST_DIR`、`FFMPEG_BIN`、`FFPROBE_BIN`、`COMFYUI_BASE_URL`、`ZANE_PROJECT_DIR`、`ZANE_WORKFLOW_TIMEOUT_MINUTES`、`ZANE_COMFYUI_MAX_CONCURRENCY`、`ZANE_LOG_LEVEL`、`ZANE_UPLOAD_MAX_PER_WINDOW`、`ZANE_UPLOAD_MAX_BYTES_PER_WINDOW` 用于 API；直连提供商的配置通过“集成连接”页写入服务端权威存储；`VITE_API_PROXY_TARGET` 只用于开发环境代理。
-
-## 当前能力
-
-- `流程配置` 使用表单编辑场景输入、按顺序执行的步骤、每步输入/输出和场景最终输出，不提供图形画布。
-- 工作台支持将单个场景导出为 JSON，也可以从 JSON 导入场景和对应流程配置。
-- 步骤输入和 ComfyUI 输入绑定可引用场景字段、前序步骤输出，也可以配置带类型的固定值；最终输出可引用场景字段或任意步骤输出。`core.llm` 的提示词模板可插入这些引用。
-- 场景输入表单随流程定义生成；流程与草稿由共享工作区保存，浏览器仅保留未确认写入的防丢 outbox，重载仍显示服务端场景、不自动应用或恢复旧编辑；运行元数据存入 SQLite，文件归档到项目目录。
-- 集成页可配置多个直连模型提供商，按 `providerId` 管理协议、地址、凭证和模型目录；ComfyUI 使用 `/system_stats` 检查连接。
-- 后台默认允许 2 个 GPU 步骤与 8 个通用步骤同时执行，可分别通过 `ZANE_MAX_ACTIVE_GPU_STEPS` / `ZANE_MAX_ACTIVE_GENERAL_STEPS` 调整（旧名 `ZANE_MAX_ACTIVE_RUNS` / `ZANE_MAX_ACTIVE_GENERAL_RUNS` 回退）；任务本身可以同时推进，只有实际步骤占用名额。步骤启用 `for_each` 后可配置 `execution.maxConcurrency`（1–32），ComfyUI 同一上游地址按已请求的最大并行数限流，不同地址互不阻塞。同一地址还有全局并发预算 `ZANE_COMFYUI_MAX_CONCURRENCY`（1–32，默认 2）：所有任务对同一 ComfyUI 的同时请求数不超过该预算，防止多任务同时压垮单 GPU。
-- 运行中的流程可以点击“取消运行”。服务端会中止当前步骤请求，ComfyUI 会调用 `/interrupt`；关闭页面不会取消后台任务。“继续编辑”会恢复草稿输入和上次运行结果。
-- 失败记录可以在“运行记录”页点击“从失败步骤继续”；取消记录或服务重启后标记为“待恢复”的记录可以点击“从断点继续”。操作会按原记录的工作流快照创建新运行，复用已完成或已跳过步骤及已完成的逐项结果，只重试未完成的逐项并继续后续步骤；原记录和输入文件会保留。服务中断时正在执行的步骤或逐项可能被外部服务实际完成但尚未保存，续跑时可能重复执行。
-- ComfyUI 工作流支持直接选择画布（UI）格式；后台在读取和运行时会实时转换为 `/prompt` 所需的 API 图，不需要用户手动导出 API JSON。
-- 连接设置写入 `.local/connections.json`，该目录已加入 `.gitignore`。
-
-目前流程定义和输入/输出引用已可编辑、保存；任务执行引擎会按步骤调用直连模型提供商、ComfyUI 或 Tela 能力。工作台同时通过 MCP 提供同一业务操作面；ComfyUI 画布工作流会在后台转换后提交。
-
-## 能力包与结果修订
-
-- **新增能力不用再改核心设计器与执行分发**：在 `server/capabilities/packages/` 增加能力包，声明输入、输出、配置、执行器和通用结果展示方式。内置“文本模板”可直接验证，不调用模型。
-- **中间结果可修改，步骤或单镜可重做**：“运行记录” → “修改结果 / 局部重做” → 预览影响范围 → 创建新版本；只失效相关依赖，保留未变化结果和原版本，并支持对比。
-- 新包或新构建需要重启服务才生效；未重启的旧后端不会把局部重做降级成整条流程重跑。开发契约、API、依赖与逐项重算边界见 `docs/design/capabilities-and-reruns.md`。
-
-## 代码入口
-
-- `src/data/scenes.ts`：场景清单与导航展示信息。
-- `src/features/Studio.tsx`：根据场景流程定义动态生成输入表单并保存草稿。
-- `src/features/FlowDesigner.tsx`：表单式场景流程定义。
-- `src/features/Dashboard.tsx`：工作台场景入口、最近草稿和服务状态。
-- `server/index.ts`：启动与连接器组装；`server/services`、`server/execution`、`server/storage`、`server/api` 分别负责业务、执行、持久化和路由。
-
-## 基建、迁移与检查
-
-### Windows 构建的 TEMP 约定
-
-Windows 下系统 TEMP 目录会让 esbuild 在收尾阶段失败，且失败前可能清空 `dist/`。构建与升级前必须把 `TEMP`/`TMP` 指进仓库内的临时目录（`.tmp*` 已在 `.gitignore` 中）：
-
-```powershell
-$env:TEMP = "F:/code/zane-drama/.tmp-build"; $env:TMP = $env:TEMP
-npm run build
-```
-
-Git Bash 等价写法：`TEMP=F:/code/zane-drama/.tmp-build TMP="$TEMP" npm run build`。`npm run update:prod` 的隔离快照构建同样继承该设置；新机器 clone 后构建莫名失败时先检查这一条。
-
-异步运行、SQLite 迁移、SSE、取消/重启语义、配置参数与 WAL 备份注意事项见 `docs/guides/infrastructure.md`。一个数据目录只支持一个 API 进程。
-
-```powershell
-npm run check       # 类型检查、文档漂移、自动发现测试、构建与隔离冒烟验证
-```
-
-运行测试不会调用真实模型或 ComfyUI 生成服务。后续资产去重、工作流编译与进一步连接器拆分尚未包含在本轮改造中。
-
-## 电商套图（独立场景）
-
-新增多平台电商套图场景，复用现有工作台，支持AI场景重绘、原图保真排版、准确文案后置、多平台尺寸覆盖及ZIP导出。使用与安装说明见 `docs/guides/commerce-pack.md`。已有共享工作区运行 `npm run scene:install:commerce` 只追加并发布新场景，不替换原有场景。
-
-## 视频场景双采工作流
-
-「AI视频生成」合并了原 AI文生视频与 AI参考生视频：文本、首尾帧、参考图/参考视频和 0–1 条参考音频走 Tela，2 条及以上参考音频（不能同时带参考视频）回退 `Zane/video_双采.json`；文生无设计版使用 `Zane/video_双采.json`，长文使用 `Zane/video_双采_json.json` 的201号整镜JSON入口，保留原生24fps/音色/有声拼接。发布版本、安全迁移、AI入口和验收见 [双采迁移说明](docs/guides/video-dual-sampling.md)。
-
-## 长文出视频（原生有声片段）
-
-提供长文/剧情、人物/场景/道具资产与参考音色，Writer直接生成制作级分镜，H3原生生成对白和视频片段，本机FFmpeg顺序合成。无独立配音、关键帧或模型质检节点，每个片段提示词禁止音乐。
-
-构建并重启服务后执行 `npm run scene:install:long-video` 安装并发布独立场景（保留已有场景与草稿）。配置与执行协议见 [长文出视频说明](docs/guides/long-text-video.md)，模拟完整链路验证执行 `npm run test:long-video:smoke`（不调用真实生成模型）。
-
-### 创作生产能力
-
-素材库已接入实际媒体归档与固定版本引用；流程步骤可设置人工确认关卡；逐镜视频支持跨修订选版并仅用本地 FFmpeg 合成。使用入口、API 和边界见 [生产工作台说明](docs/guides/production-workbench.md)。
-
-## AI 接管与 MCP
-
-工作台提供可发现的 AI 操作面与独立 stdio MCP。AI 可以创建、配置、校验、发布和恢复业务场景，使用固定发布版本完成预检、提交、有限等待、审核、局部重做、素材版本管理、选片与本地合成，并按输出/步骤/逐项读取结果，不需要模拟点击页面。
-
-- [AI 基础能力](docs/ai-foundation.md)：当前业务操作面、身份边界与最小闭环。
-- [AI 开发规范](docs/design/ai-development.md)：以后业务功能必须同步提供AI配套，根AGENTS.md与PR检查表共同约束。
-- [AI 操作手册](docs/ai-operator.md)：伞式目录 + 全部正文。MCP `zane://guide` 默认只下发目录（节号/标题/字节数/入口），正文按 `zane://guide/<节号>` 读取，HTTP 用 `?detail=<节号>`、整本用 `?detail=full`；含完整操作顺序、请求/响应示例、状态机与提交结果未知时的恢复规则。
-- [AI 工具目录](docs/ai-tools.md)：当前工具与参数 schema 同源，含管理员和当前用户操作。
-- [OpenAPI 3.1 契约](docs/ai-openapi.json)：机器可读的 AI 操作面、媒体与高级 HTTP 提交入口。
-- [接管验收与启用](docs/guides/ai-handover.md)：上线前检查、部署边界与当前限制。
-- 客户端配置示例：[通用 stdio JSON](examples/mcp/stdio.json)、[Codex TOML](examples/mcp/codex.toml)。
-
-~~~powershell
-npm ci
-npm run build:server
-# 前提：兼容后台已启动；此检查只读，不触发生成。
-$env:ZANE_BASE_URL = "http://127.0.0.1:8799"
-$env:ZANE_API_TOKEN = "<从本人账户创建并妥善保管的API凭证>"
-npm run ai:doctor
-~~~
-
-HTTP 发现入口为 GET /api/v1/ai，在线契约为 GET /api/v1/ai/openapi.json，在线手册为 GET /api/v1/ai/guide（默认只回伞式目录，`?detail=<节号>` 取正文、`?detail=full` 取整本、`?detail=changelog` 取历史小节）。
-MCP 客户端直接运行 node dist-server/mcp/index.js；它只访问 ZANE_BASE_URL，不启动或重启后台。开发环境改用8798，避免误连正式环境。
-
-新增发布场景查询 /api/v1/scenes、场景预检 /api/v1/scenes/:sceneId/prepare 与固定版本提交 /api/v1/scenes/:sceneId/runs。
-AI 提交必须先保存 UUID runId 与 versionId；响应丢失只查询原 ID，不自动重新POST或换 ID。wait_run 最长30秒，停止等待不取消运行。
-
-文档同步：npm run docs:ai；漂移检查：npm run docs:ai:check。隔离协议/编译产物验收：npm run test:ai:smoke（需要先构建后台）。以上已接入 npm run check。
-2026-10-02：基础能力契约扩展到1.1.0、41个业务工具；新增场景草稿/发布闭环、共享选项、输入schema/示例和轻量结果。261项全量测试及16项Python接入回归通过，真实Node stdio隔离验收通过。正式8799已上线，数据保留状态见 [基础能力升级记录](docs/archive/backend-foundation-2026-10-02.md)；前一轮1.0.0记录保留于 [后台升级记录](docs/archive/backend-upgrade-2026-10-02.md)。未调用真实生成。
-
-## 管理员后台与用户使用页（契约1.4.0）
-
-系统只有一套服务端场景，不再提供个人/共享工作区切换。现有功能成为管理员后台 /admin；普通用户进入 /app，只能使用管理员授予的已发布场景。新用户初始无场景权限。授权不复制场景、不发布、不执行。
-
-- 首次启用：升级后在服务器本机打开根入口，显式初始化首个管理员。无默认账号或密码；初始化不修改现有场景和历史数据。
-- 管理员：用户管理支持创建、启停、角色/显示名、密码重置和场景授权，所有更新带 revision。不能停用/降级最后一个有效管理员。
-- 用户：固定发布版业务表单、本人服务端草稿、本人任务/步骤/逐项结果、业务审核、取消和原快照续跑；不能自定义流程或更改全局连接。
-- 系统反馈（契约1.5.8）：普通用户移除直接向 Agent 提交退回意见的入口，HTTP/MCP 同样拒绝 feedback 字段；保留确认和无意见退回。用户在“系统反馈”提交问题/建议并查看本人处理进度，管理员在后台“系统反馈”读取完整内容、回复及更新待处理/处理中/已解决/不采纳状态。已结束反馈须显式重新处理。反馈使用现有 SQLite 权威服务，不自动注入 Agent、evolution 或工作流，也不触发生成；提交先保存 feedbackId，处理带 revision，未知回执读取原ID对账，不自动重放。
-- 媒体：本人上传时先保存 assetId，使用 assetId + assetVersion 固定引用；不接受服务器本地路径。媒体与HEAD/Range也检查归属。
-- 历史：旧场景/任务/素材原地保留；没有可靠归属的历史资源仅管理员可见，不自动发给新用户。旧浏览器无归属 outbox 保留，管理页可下载备份但不会自动恢复。
-- AI：token 由管理员在管理后台“用户管理 → 本人 AI 凭证”创建（用户端已不再提供 AI 接入入口；HTTP/MCP 仍保留 list_own_tokens / create_own_token / revoke_own_token）。明文仅显示一次，90天有效，stdio/HTTP配置 ZANE_API_TOKEN。权限由服务端身份和实时授权决定。示例配置不包含真实凭证，不提交密钥到仓库。
-
-本次代码不等于正式服务已切换，正式账户、直连提供商和客户端凭证仍需在正常升级后显式配置。完整实现范围、启用和限制见 [管理员/用户设计与实施](docs/design/admin-user-design.md)。临时验收避免影响当前网页：
-
-~~~powershell
-$env:DIST_DIR = "F:/code/zane-drama/.local/user-access-web"
-npm run docs:ai
-npm run check
-# 后续正式构建前清除临时构建目录覆盖；停服/备份后再执行正常升级
-Remove-Item Env:DIST_DIR
-~~~
-
-公共 HTTP 接口为 /api/auth/status、/api/auth/setup（本机）、/api/auth/login。业务 API、发现、在线契约和指南都需要有效身份；/api/health 与 /api/ready 保持只读公共运维入口。ZANE_ADMIN_TOKEN 只作为可选、显式配置的应急运维身份，不提供默认值，也不代替首次浏览器管理员初始化。
-
-## 用户专用公网入口（可选）
-
-公网仅提供普通用户入口及必要 API；管理 UI/API、首次初始化、旧管理接口与管理员/应急凭证在该入口不可用。通过 `ZANE_PUBLIC_USER_PORT` 开启同进程第二监听入口，仍复用同一权威服务与 SQLite；原管理端口必须回环，不建立第二套场景库。登录增加账户/可信来源窗口限流与密码校验并行限制，公开入口/生产错误脱敏保留业务 code、requestId 与冲突信息。
-
-默认不开启，不会自动修改生产环境或启动端口。配置、MCP契约、测试及本轮未调整的 HTTPS/代理与资源隔离限制见 [用户入口部署说明](docs/guides/public-user-deployment.md)。
+文档索引见 [docs/README.md](docs/README.md)，脚本说明见 [scripts/README.md](scripts/README.md)。

@@ -24,12 +24,12 @@
 
 运行、部署与日常操作：
 
-- [production-updates.md](guides/production-updates.md) — 工作台自动安全升级：验收、等空闲、备份与短暂服务切换。
+- [production-updates.md](guides/production-updates.md) — Python RuntimeHost 热更新：快照准备、隔离验证、等空闲切换与回退。
 - [production-workbench.md](guides/production-workbench.md) — 素材、人工确认与镜头选版的使用说明。
 - [run-details.md](guides/run-details.md) — 在“我的任务”中查看运行状态、事件与归档。
 - [stability.md](guides/stability.md) — 执行、输入快照与媒体归档的稳定性加固边界。
-- [infrastructure.md](guides/infrastructure.md) — 本地持久化运行链路的基建改造与渐进式模块化单体。
-- [mcp-runtime.md](guides/mcp-runtime.md) — 正式启动与 MCP 自动同步的运行手册。
+- [infrastructure.md](guides/infrastructure.md) — PostgreSQL 权威存储、执行边界与本地源码运行基建。
+- [mcp-runtime.md](guides/mcp-runtime.md) — 后端进程内 HTTP MCP 的接入、权限与热更新连接边界。
 - [ai-handover.md](guides/ai-handover.md) — 本机工作台接入验收：健康检查、身份与契约核对。
 
 部署与上线：
@@ -49,7 +49,7 @@
 - [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。
 - [asset-library.md](guides/asset-library.md) — 管理员素材库的存储、去重与使用说明。
 - [reference-reconstruction.md](guides/reference-reconstruction.md) — 参考图反推提示词后纯文生图重新生成。
-- [source-start.md](guides/source-start.md) — 从同一份源码启动私有工作台切片的回环入口。
+- [source-start.md](guides/source-start.md) — 从同一份源码启动私有工作台切片的回环入口与有界验证。
 
 ## 架构与设计（`design/`）
 
@@ -62,10 +62,10 @@
 
 领域与客户端设计：
 
-- [admin-user-design.md](design/admin-user-design.md) — 管理端与用户端的权限、页面与交互设计。
 - [commerce-v2-design.md](design/commerce-v2-design.md) — 电商套图 V2 场景设计。
-- [commercial-client-design.md](design/commercial-client-design.md) — 商业化客户端设计（积分制、CDK 兑换、场景包）。
 - [scene-review-workbench.md](design/scene-review-workbench.md) — 场景包审查工作台的宿主契约。
+
+管理端/用户端与商业化客户端的原始设计稿保留在历史归档，作为决策背景而非当前实现说明。
 
 ## 历史归档（`archive/`）
 
@@ -81,6 +81,11 @@
 - [scene-consistency-2026-10-04.md](archive/scene-consistency-2026-10-04.md) — UI / HTTP / MCP 场景一致性验收（2026-10-04）。
 - [security-public-deployment-2026-10-06.md](archive/security-public-deployment-2026-10-06.md) — 公网部署安全初审（2026-10-06）。
 - [video-postproc-incident-2026-12-06.md](archive/video-postproc-incident-2026-12-06.md) — 视频后处理模型验证蓝屏事件（2026-12-06）。
+
+历史设计与测量：
+
+- [2026-12-12-admin-user-design-history.md](archive/2026-12-12-admin-user-design-history.md) — 管理端/用户端原始设计稿（含旧版实现细节，仅作历史背景）。
+- [2026-12-12-commercial-client-design-history.md](archive/2026-12-12-commercial-client-design-history.md) — 商业化客户端原始设计稿（积分/CDK/场景包，含旧版实现细节）。
 
 历史测量与研究：
 
@@ -113,6 +118,7 @@
 - 2026-12-12：[v2-windows-provider-e2e.md](superpowers/plans/2026-12-12-v2-windows-provider-e2e.md) — v2 Windows provider E2E
 - 2026-12-12：[refine-agents-and-ci-local.md](superpowers/plans/2026-12-12-refine-agents-and-ci-local.md) — 优化 AGENTS.md 约定与补齐 ci:local 门禁
 - 2026-12-12：[cleanup-legacy-node-scripts.md](superpowers/plans/2026-12-12-cleanup-legacy-node-scripts.md) — 清理旧版 Node 运维与一次性修复脚本
+- 2026-12-12：[decommission-legacy-node-server.md](superpowers/plans/2026-12-12-decommission-legacy-node-server.md) — 旧版 Node 服务退役与 Python/Bun 工具链迁移
 
 旧计划（无日期，保留原名）：
 
@@ -153,7 +159,7 @@
 
 ## 生成物（不要手编）
 
-以下 5 个文件固定在 `docs/` 根，由 `npm run docs:ai` 生成，**不要手动编辑或移动**。路径固定是因为它们由 `npm run docs:ai` 生成，并由 `npm run docs:ai:check` 校验（部分文件还被 MCP 指南或契约测试引用）；改契约应改生成源后重新生成，并用 `npm run docs:ai:check` 校验漂移。
+以下 5 个文件固定在 `docs/` 根，由 `bun run docs:ai` 从 `backend/` 单一契约源生成，**不要手动编辑或移动**。路径固定是因为它们由 `bun run docs:ai` 生成，并由 `bun run docs:ai:check` 校验（部分文件还被 MCP 指南或契约测试引用）；改契约应改 `backend/contracts/` 生成源后重新生成，并用 `bun run docs:ai:check` 校验漂移。
 
 - [ai-foundation.md](ai-foundation.md) — AI 基础能力与业务操作覆盖。
 - [ai-operator.md](ai-operator.md) — AI 工作台操作手册（伞式目录）。
