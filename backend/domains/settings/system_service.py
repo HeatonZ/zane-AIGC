@@ -414,6 +414,8 @@ class SystemSettingsService:
     def _project_webhook(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
         v = saved or {}
         raw_url = str(v.get("url") or "")
+        raw_agg = v.get("aggregateSeconds")
+        aggregate_seconds = int(raw_agg) if raw_agg is not None and int(raw_agg) >= 5 else 30
         return {
             "format": "zane-studio.notification-webhook/v1",
             "id": "notification-webhook",
@@ -426,7 +428,24 @@ class SystemSettingsService:
             "events": list(v.get("events") or ["run.completed", "run.failed"]),
             "supportedEvents": list(_WEBHOOK_EVENTS),
             "formats": deepcopy(_WEBHOOK_FORMATS),
-            "aggregateSeconds": int(v.get("aggregateSeconds") or 0),
+            "aggregateSeconds": aggregate_seconds,
+            "scope": "system",
+            "limits": {
+                "eventsPerMessage": 10,
+                "minAggregateSeconds": 5,
+                "maxAggregateSeconds": 300,
+                "maxPendingEvents": 200,
+                "messageChars": 4000,
+            },
+            "delivery": {
+                "pendingEvents": 0,
+                "deliveredMessages": 0,
+                "deliveredEvents": 0,
+                "failedMessages": 0,
+                "droppedEvents": 0,
+            },
+            "storageNotice": "Webhook 地址保存在服务端系统配置中，读接口只返回脱敏地址。",
+            "nextAction": "test_notification_webhook" if raw_url else "update_with_revision",
         }
 
     async def get_webhook(self) -> dict[str, Any]:
@@ -447,7 +466,7 @@ class SystemSettingsService:
             "url": next_url,
             "webhookFormat": req.webhookFormat or str(existing.get("webhookFormat") or "generic"),
             "events": req.events if req.events is not None else list(existing.get("events") or ["run.completed", "run.failed"]),
-            "aggregateSeconds": req.aggregateSeconds if req.aggregateSeconds is not None else int(existing.get("aggregateSeconds") or 0),
+            "aggregateSeconds": req.aggregateSeconds if req.aggregateSeconds is not None else int(existing.get("aggregateSeconds") or 30),
         }
         stored = await self._repo.put_checked("notification-webhook", req.revision, payload)
         return self._project_webhook(stored.value, stored.revision)

@@ -325,7 +325,9 @@ class SceneService:
         presets = await self._repo.list_presets()
         drafts = await self._list_all_task_drafts()
         initialized = bool(rows or presets or drafts) or await self._is_workspace_initialized()
-        rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts)) if initialized else None
+        latest = await self._repo.list_latest_versions([r.scene_id for r in rows]) if rows else {}
+        version_sum = sum(v.version for v in latest.values())
+        rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts) + version_sum) if initialized else None
         return WorkspaceStatusResponse(initialized=initialized, workspaceRevision=rev)
 
     async def workspace_snapshot(self, *, auto_initialize: bool = False) -> WorkspaceEnvelopeResponse:
@@ -354,17 +356,44 @@ class SceneService:
             scenes_list.append(sc_meta)
             wf = deepcopy(r.draft.get("workflow")) if isinstance(r.draft.get("workflow"), dict) else {"id": r.scene_id, "sceneId": r.scene_id, "name": r.name, "inputs": [], "outputs": [], "steps": []}
             workflows_map[r.scene_id] = wf
-            if r.scene_id in latest:
-                v = latest[r.scene_id]
+            stored_versions = await self._repo.list_versions(r.scene_id, limit=50, after_version=None)
+            if stored_versions:
+                versions_asc: list[dict[str, Any]] = []
+                for v in reversed(stored_versions):
+                    raw_presets = v.snapshot.get("optionPresets")
+                    norm_presets: list[dict[str, Any]] = []
+                    if isinstance(raw_presets, list):
+                        for item in raw_presets:
+                            if not isinstance(item, dict):
+                                continue
+                            if isinstance(item.get("id"), str):
+                                norm_presets.append(deepcopy(item))
+                            elif isinstance(item.get("presetId"), str):
+                                payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                                norm_presets.append(
+                                    deepcopy(payload)
+                                    | {
+                                        "id": item["presetId"],
+                                        "name": str(item.get("name") or item["presetId"]),
+                                    }
+                                )
+                    entry: dict[str, Any] = {
+                        "id": v.publication_id,
+                        "version": str(v.version),
+                        "publishedAt": v.published_at,
+                        "scene": deepcopy(v.snapshot.get("scene") or sc_meta),
+                        "workflow": deepcopy(v.snapshot.get("workflow") or wf),
+                        "optionPresets": norm_presets,
+                    }
+                    if isinstance(v.snapshot.get("publication"), dict):
+                        entry["publication"] = deepcopy(v.snapshot["publication"])
+                    versions_asc.append(entry)
                 versions_map[r.scene_id] = {
-                    "versionId": v.publication_id,
-                    "version": str(v.version),
-                    "publishedAt": v.published_at,
-                    "contentHash": v.content_hash,
-                    "scene": deepcopy(v.snapshot.get("scene") or sc_meta),
-                    "workflow": deepcopy(v.snapshot.get("workflow") or wf),
+                    "publishedVersionId": versions_asc[-1]["id"],
+                    "versions": versions_asc,
                 }
-        rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts))
+        version_sum = sum(v.version for v in latest.values())
+        rev = max(1, sum(r.revision for r in rows) + sum(p.revision for p in presets) + sum(d.revision for d in drafts) + version_sum)
         return WorkspaceEnvelopeResponse(
             workspace={
                 "format": "zane-studio.workspace/v1",
@@ -875,39 +904,75 @@ class SceneService:
         desired_workflows = desired_doc.get("workflows") if isinstance(desired_doc.get("workflows"), dict) else {}
 
         base_scenes_by_id = {str(s["id"]): (idx, s) for idx, s in enumerate(base_scenes_list)}
+        base_scenes_by_id = {str(s["id"]): (idx, s) for idx, s in enumerate(base_scenes_list)}
         desired_scene_ids = {str(s["id"]) for s in desired_scenes_list}
         current_scenes = {r.scene_id: r for r in await self._list_all_scenes()}
+        scenes_reordered = (
+            not base_doc
+            or len(base_scenes_list) != len(desired_scenes_list)
+            or [str(s["id"]) for s in base_scenes_list] != [str(s["id"]) for s in desired_scenes_list]
+        )
 
         for sid, (_, _) in base_scenes_by_id.items():
             if sid not in desired_scene_ids and sid in current_scenes:
                 await self._repo.delete_scene(sid, expected_revision=current_scenes[sid].revision)
+                current_scenes.pop(sid, None)
 
         for idx, s_meta in enumerate(desired_scenes_list):
             sid = str(s_meta["id"]).strip()
-            wf = desired_workflows.get(sid) if isinstance(desired_workflows.get(sid), dict) else None
+            cur = current_scenes.get(sid)
+            if isinstance(desired_workflows.get(sid), dict):
+                wf: dict[str, Any] | None = desired_workflows[sid]
+            elif cur is not None and isinstance(cur.draft.get("workflow"), dict):
+                wf = deepcopy(cur.draft["workflow"])
+            else:
+                wf = None
             name = str(s_meta.get("title") or s_meta.get("shortTitle") or (wf.get("name") if isinstance(wf, dict) else None) or sid).strip() or sid
             draft_doc = _normalize_draft_doc(sid, s_meta, wf)
             base_entry = base_scenes_by_id.get(sid)
+            target_sort = idx if (scenes_reordered or cur is None) else cur.sort_order
             was_modified = (
                 not base_doc
                 or base_entry is None
-                or base_entry[0] != idx
+                or (scenes_reordered and base_entry[0] != idx)
                 or base_entry[1] != s_meta
-                or base_workflows.get(sid) != wf
+                or (sid in desired_workflows and base_workflows.get(sid) != desired_workflows.get(sid))
             )
-            if not was_modified and sid in current_scenes:
+            if not was_modified and cur is not None:
                 continue
-            cur = current_scenes.get(sid)
             if cur is None:
-                await self._repo.create_scene(sid, name, idx, draft_doc)
-            elif cur.name != name or cur.sort_order != idx or canonical_sha256(cur.draft) != canonical_sha256(draft_doc):
-                await self._repo.update_scene(
+                created = await self._repo.create_scene(sid, name, target_sort, draft_doc)
+                current_scenes[sid] = created
+            elif cur.name != name or cur.sort_order != target_sort or canonical_sha256(cur.draft) != canonical_sha256(draft_doc):
+                updated = await self._repo.update_scene(
                     sid,
                     expected_revision=cur.revision,
                     name=name,
-                    sort_order=idx,
+                    sort_order=target_sort,
                     draft=draft_doc,
                 )
+                current_scenes[sid] = updated
+
+        # Handle workflow-only diffs sent by diffWorkspaceForMerge (when scenes[] is empty/unchanged).
+        for sid, wf in desired_workflows.items():
+            if sid in desired_scene_ids or not isinstance(wf, dict):
+                continue
+            cur = current_scenes.get(sid)
+            if cur is None:
+                continue
+            if base_doc and base_workflows.get(sid) == wf:
+                continue
+            sc_meta = deepcopy(cur.draft.get("scene")) if isinstance(cur.draft.get("scene"), dict) else {"id": sid, "title": cur.name}
+            draft_doc = _normalize_draft_doc(sid, sc_meta, wf)
+            if canonical_sha256(cur.draft) != canonical_sha256(draft_doc):
+                updated = await self._repo.update_scene(
+                    sid,
+                    expected_revision=cur.revision,
+                    name=cur.name,
+                    sort_order=cur.sort_order,
+                    draft=draft_doc,
+                )
+                current_scenes[sid] = updated
 
         base_presets = {str(p["id"]): p for p in (base_doc.get("optionPresets") or []) if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]}
         desired_presets = {str(p["id"]): p for p in (desired_doc.get("optionPresets") or []) if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]}
@@ -930,6 +995,30 @@ class SceneService:
             elif cur_p.name != pname or canonical_sha256(cur_p.payload) != canonical_sha256(payload):
                 await self._repo.update_preset(pid, expected_revision=cur_p.revision, name=pname, payload=payload)
 
+        # Persist newly published scene versions submitted via mergeWorkspace.
+        base_versions = base_doc.get("sceneVersions") if isinstance(base_doc.get("sceneVersions"), dict) else {}
+        desired_versions = desired_doc.get("sceneVersions") if isinstance(desired_doc.get("sceneVersions"), dict) else {}
+        for sid, rec in desired_versions.items():
+            if not isinstance(rec, dict):
+                continue
+            if base_doc and base_versions.get(sid) == rec:
+                continue
+            pub_id = rec.get("publishedVersionId")
+            if not isinstance(pub_id, str) or not pub_id.strip():
+                continue
+            pub_id = pub_id.strip()
+            cur = current_scenes.get(sid)
+            if cur is None:
+                continue
+            existing_vers = await self._repo.list_versions(sid, limit=50, after_version=None)
+            if any(v.publication_id == pub_id for v in existing_vers):
+                continue
+            await self._repo.publish_scene(
+                sid,
+                expected_revision=cur.revision,
+                publication_id=pub_id,
+                published_by=None,
+            )
         base_drafts = {str(d["id"]): d for d in (base_doc.get("drafts") or []) if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"]}
         desired_drafts = {str(d["id"]): d for d in (desired_doc.get("drafts") or []) if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"]}
         current_drafts = {d.draft_id: d for d in await self._list_all_task_drafts()}
