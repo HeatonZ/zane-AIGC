@@ -14,7 +14,7 @@ from backend.core.errors import ApiError
 from backend.core.media import serve_media_file
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
-from backend.engine.contracts import normalize_capability_id
+from backend.engine.contracts import step_capability_id
 from backend.engine.executor import WorkflowExecutor, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
@@ -208,9 +208,8 @@ def _validate_workflow_capabilities(workflow: dict[str, Any]) -> list[dict[str, 
     for st in steps:
         if not isinstance(st, dict) or not st.get("id"):
             raise ApiError(400, "INVALID_WORKFLOW", "每个工作流步骤必须包含 id")
-        raw_cap = st.get("capability") or st.get("kind")
-        if isinstance(raw_cap, str) and raw_cap and raw_cap != "review":
-            normalize_capability_id(raw_cap)
+        # Resolver validates the capability ID; None marks a non-provider step.
+        step_capability_id(st)
     return steps
 
 
