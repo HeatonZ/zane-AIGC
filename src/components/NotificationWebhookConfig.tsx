@@ -160,7 +160,7 @@ export default function NotificationWebhookConfig() {
         <div className="field-group">
           <label className="field-label" htmlFor="notification-webhook-aggregate">聚合窗口（秒）</label>
           <input id="notification-webhook-aggregate" className="text-input" type="number" min={5} max={300} step={1} value={aggregateSeconds} onChange={event => setAggregateSeconds(event.target.value)} disabled={busy || needsReconcile} aria-invalid={!validAggregateSeconds(aggregateSeconds)} />
-          <small className="field-help">窗口内的事件合并发送，每条消息最多 {snapshot?.limits.eventsPerMessage ?? 10} 个事件。</small>
+          <small className="field-help">窗口内的事件合并发送，每条消息最多 {snapshot?.limits?.eventsPerMessage ?? 10} 个事件。</small>
         </div>
       </div>
 

@@ -26,12 +26,42 @@ _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _MCP_ENV_RE = re.compile(r"^MCP_[A-Z0-9_]{1,124}$")
 _TELA_DIRS = ("diffusion_models", "text_encoders", "vae", "loras")
 _WEBHOOK_FORMATS = [
-    {"id": "discord", "label": "Discord Webhook", "maxChars": 1900},
-    {"id": "slack", "label": "Slack Incoming Webhook", "maxChars": 3000},
-    {"id": "feishu", "label": "飞书自定义机器人", "maxChars": 4000},
-    {"id": "generic", "label": "通用 JSON Webhook", "maxChars": 4000},
+    {"id": "discord", "label": "Discord", "maxChars": 1900},
+    {"id": "slack", "label": "Slack", "maxChars": 2900},
+    {"id": "feishu", "label": "飞书自定义机器人", "maxChars": 3500},
+    {"id": "generic", "label": "通用 JSON", "maxChars": 1900},
 ]
-_WEBHOOK_EVENTS = ["run.completed", "run.failed", "run.waiting", "package_run.completed", "package_run.failed"]
+_WEBHOOK_EVENTS = [
+    "run.queued",
+    "run.started",
+    "run.waiting",
+    "run.completed",
+    "run.failed",
+    "run.cancelled",
+    "run.stale",
+    "step.failed",
+    "step.completed_with_errors",
+    "review.approve",
+    "review.redo",
+]
+_DEFAULT_WEBHOOK_EVENTS = ["run.waiting", "run.completed", "run.failed", "run.cancelled", "run.stale"]
+
+
+def _webhook_aggregate_seconds(value: Any) -> int:
+    """Clamp persisted or legacy aggregate windows to the advertised 5–300 contract."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 30
+    return parsed if 5 <= parsed <= 300 else 30
+
+
+def _webhook_events(value: Any) -> list[str]:
+    """Filter saved events to the whitelist in the canonical fixed order."""
+    if not isinstance(value, list):
+        return list(_DEFAULT_WEBHOOK_EVENTS)
+    selected = set(value)
+    return [event for event in _WEBHOOK_EVENTS if event in selected]
 
 
 def _now_iso() -> str:
@@ -132,7 +162,7 @@ class NotificationWebhookUpdateRequest(BaseModel):
     url: str | None = Field(default=None, max_length=2048)
     webhookFormat: Literal["discord", "slack", "feishu", "generic"] | None = None
     events: list[str] | None = None
-    aggregateSeconds: int | None = Field(default=None, ge=0, le=3600)
+    aggregateSeconds: int | None = Field(default=None, ge=5, le=300)
 
 
 class DirectLlmCreateRequest(BaseModel):
@@ -414,6 +444,7 @@ class SystemSettingsService:
     def _project_webhook(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
         v = saved or {}
         raw_url = str(v.get("url") or "")
+        aggregate_seconds = _webhook_aggregate_seconds(v.get("aggregateSeconds"))
         return {
             "format": "zane-studio.notification-webhook/v1",
             "id": "notification-webhook",
@@ -423,10 +454,27 @@ class SystemSettingsService:
             "configured": bool(raw_url),
             "hasUrl": bool(raw_url),
             "webhookFormat": str(v.get("webhookFormat") or "generic"),
-            "events": list(v.get("events") or ["run.completed", "run.failed"]),
+            "events": _webhook_events(v.get("events")),
             "supportedEvents": list(_WEBHOOK_EVENTS),
             "formats": deepcopy(_WEBHOOK_FORMATS),
-            "aggregateSeconds": int(v.get("aggregateSeconds") or 0),
+            "aggregateSeconds": aggregate_seconds,
+            "scope": "system",
+            "limits": {
+                "eventsPerMessage": 10,
+                "minAggregateSeconds": 5,
+                "maxAggregateSeconds": 300,
+                "maxPendingEvents": 200,
+                "messageChars": 1900,
+            },
+            "delivery": {
+                "pendingEvents": 0,
+                "deliveredMessages": 0,
+                "deliveredEvents": 0,
+                "failedMessages": 0,
+                "droppedEvents": 0,
+            },
+            "storageNotice": "Webhook 地址保存在服务端系统配置中，读接口只返回脱敏地址。",
+            "nextAction": "test_notification_webhook" if raw_url else "update_with_revision",
         }
 
     async def get_webhook(self) -> dict[str, Any]:
@@ -442,12 +490,25 @@ class SystemSettingsService:
             if stripped:
                 validate_public_http_url(stripped)
             next_url = stripped
+        events = _webhook_events(existing.get("events")) if req.events is None else []
+        if req.events is not None:
+            unknown = [event for event in req.events if event not in _WEBHOOK_EVENTS]
+            if unknown:
+                raise ApiError(400, "INVALID_NOTIFICATION_WEBHOOK_REQUEST", f"不支持的通知事件: {unknown[0]}")
+            events = _webhook_events(req.events)
+        requested_enabled = req.enabled if req.enabled is not None else bool(existing.get("enabled", False))
+        if req.enabled is True:
+            if not next_url:
+                raise ApiError(400, "INVALID_NOTIFICATION_WEBHOOK_REQUEST", "启用转发前必须填写 Webhook 地址")
+            if not events:
+                raise ApiError(400, "INVALID_NOTIFICATION_WEBHOOK_REQUEST", "启用转发前至少选择 1 个事件")
+        final_enabled = bool(next_url) and requested_enabled
         payload = {
-            "enabled": req.enabled if req.enabled is not None else bool(existing.get("enabled", False)),
+            "enabled": final_enabled,
             "url": next_url,
             "webhookFormat": req.webhookFormat or str(existing.get("webhookFormat") or "generic"),
-            "events": req.events if req.events is not None else list(existing.get("events") or ["run.completed", "run.failed"]),
-            "aggregateSeconds": req.aggregateSeconds if req.aggregateSeconds is not None else int(existing.get("aggregateSeconds") or 0),
+            "events": events,
+            "aggregateSeconds": req.aggregateSeconds if req.aggregateSeconds is not None else _webhook_aggregate_seconds(existing.get("aggregateSeconds")),
         }
         stored = await self._repo.put_checked("notification-webhook", req.revision, payload)
         return self._project_webhook(stored.value, stored.revision)

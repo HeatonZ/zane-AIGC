@@ -20,6 +20,20 @@ def _iso(val: Any) -> str:
     return str(val)
 
 
+def normalize_scene_version_timestamp(value: Any) -> str:
+    """Normalize a client-submitted scene version timestamp to an ISO-8601 UTC string."""
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(400, "INVALID_SCENE_VERSION", "publishedAt 必须为非空 ISO 时间字符串")
+    raw = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        raise ApiError(400, "INVALID_SCENE_VERSION", "publishedAt 不是合法的 ISO 时间") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _loads_obj(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         parsed = json.loads(raw)
@@ -117,7 +131,14 @@ class SceneRepository(Protocol):
     async def delete_scene(self, scene_id: str, *, expected_revision: int) -> None: ...
 
     async def publish_scene(
-        self, scene_id: str, *, expected_revision: int, publication_id: str, published_by: str | None
+        self,
+        scene_id: str,
+        *,
+        expected_revision: int,
+        publication_id: str,
+        published_by: str | None,
+        snapshot: dict[str, Any] | None = None,
+        published_at: str | None = None,
     ) -> tuple[bool, StoredSceneVersion]: ...
     async def list_versions(self, scene_id: str, *, limit: int, after_version: int | None) -> list[StoredSceneVersion]: ...
     async def get_version(self, scene_id: str, version: int) -> StoredSceneVersion | None: ...
@@ -261,7 +282,14 @@ class MemorySceneRepo:
                 self._by_publication.pop(ver.publication_id, None)
 
     async def publish_scene(
-        self, scene_id: str, *, expected_revision: int, publication_id: str, published_by: str | None
+        self,
+        scene_id: str,
+        *,
+        expected_revision: int,
+        publication_id: str,
+        published_by: str | None,
+        snapshot: dict[str, Any] | None = None,
+        published_at: str | None = None,
     ) -> tuple[bool, StoredSceneVersion]:
         async with self._pub_lock:
             existing_ref = self._by_publication.get(publication_id)
@@ -283,19 +311,22 @@ class MemorySceneRepo:
                         "场景草稿已被修改，请读取当前对象后重新决策",
                         details={"sceneId": scene_id, "currentRevision": scene_row.revision},
                     )
-                req_presets = referenced_preset_ids_from_draft(scene_row.draft)
-                presets_payload: list[dict[str, Any]] = []
-                for pid in req_presets:
-                    prow = self._presets.get(pid)
-                    if prow is None:
-                        raise ApiError(400, "MISSING_OPTION_PRESET", f"引用的选项预设不存在: {pid}", details={"presetId": pid})
-                    presets_payload.append({"presetId": prow.preset_id, "name": prow.name, "revision": prow.revision, "payload": deepcopy(prow.payload)})
-                snapshot = {
-                    "scene": deepcopy(scene_row.draft.get("scene") if isinstance(scene_row.draft.get("scene"), dict) else {}),
-                    "workflow": deepcopy(scene_row.draft.get("workflow")),
-                    "optionPresets": presets_payload,
-                    "draftContentHash": scene_row.content_hash,
-                }
+                if snapshot is None:
+                    req_presets = referenced_preset_ids_from_draft(scene_row.draft)
+                    presets_payload: list[dict[str, Any]] = []
+                    for pid in req_presets:
+                        prow = self._presets.get(pid)
+                        if prow is None:
+                            raise ApiError(400, "MISSING_OPTION_PRESET", f"引用的选项预设不存在: {pid}", details={"presetId": pid})
+                        presets_payload.append({"presetId": prow.preset_id, "name": prow.name, "revision": prow.revision, "payload": deepcopy(prow.payload)})
+                    snapshot = {
+                        "scene": deepcopy(scene_row.draft.get("scene") if isinstance(scene_row.draft.get("scene"), dict) else {}),
+                        "workflow": deepcopy(scene_row.draft.get("workflow")),
+                        "optionPresets": presets_payload,
+                        "draftContentHash": scene_row.content_hash,
+                    }
+                else:
+                    snapshot = deepcopy(snapshot)
                 ver_list = self._versions.setdefault(scene_id, [])
                 next_ver = (ver_list[-1].version + 1) if ver_list else 1
                 ver_row = StoredSceneVersion(
@@ -305,7 +336,7 @@ class MemorySceneRepo:
                     content_hash=canonical_sha256(snapshot),
                     snapshot=snapshot,
                     published_by=published_by,
-                    published_at=self._now(),
+                    published_at=normalize_scene_version_timestamp(published_at) if published_at is not None else self._now(),
                 )
                 ver_list.append(ver_row)
                 self._by_publication[publication_id] = (scene_id, next_ver)
@@ -653,7 +684,14 @@ class PostgresSceneRepo:
             await cur.execute("DELETE FROM scenes WHERE scene_id = %s AND revision = %s", (scene_id, expected_revision))
 
     async def publish_scene(
-        self, scene_id: str, *, expected_revision: int, publication_id: str, published_by: str | None
+        self,
+        scene_id: str,
+        *,
+        expected_revision: int,
+        publication_id: str,
+        published_by: str | None,
+        snapshot: dict[str, Any] | None = None,
+        published_at: str | None = None,
     ) -> tuple[bool, StoredSceneVersion]:
         async with self._db.write_tx() as cur:
             await cur.execute(
@@ -683,38 +721,55 @@ class PostgresSceneRepo:
                     details={"sceneId": scene_id, "currentRevision": scene_row.revision},
                 )
 
-            req_presets = referenced_preset_ids_from_draft(scene_row.draft)
-            presets_payload: list[dict[str, Any]] = []
-            if req_presets:
-                await cur.execute(
-                    "SELECT preset_id, name, revision, content_hash, payload_jsonb, updated_at FROM option_presets WHERE preset_id = ANY(%s) ORDER BY preset_id ASC FOR SHARE",
-                    (req_presets,),
-                )
-                found_map = {p.preset_id: p for p in (self._preset(r) for r in await cur.fetchall())}
-                for pid in req_presets:
-                    prow = found_map.get(pid)
-                    if prow is None:
-                        raise ApiError(400, "MISSING_OPTION_PRESET", f"引用的选项预设不存在: {pid}", details={"presetId": pid})
-                    presets_payload.append({"presetId": prow.preset_id, "name": prow.name, "revision": prow.revision, "payload": prow.payload})
+            if snapshot is None:
+                req_presets = referenced_preset_ids_from_draft(scene_row.draft)
+                presets_payload: list[dict[str, Any]] = []
+                if req_presets:
+                    await cur.execute(
+                        "SELECT preset_id, name, revision, content_hash, payload_jsonb, updated_at FROM option_presets WHERE preset_id = ANY(%s) ORDER BY preset_id ASC FOR SHARE",
+                        (req_presets,),
+                    )
+                    found_map = {p.preset_id: p for p in (self._preset(r) for r in await cur.fetchall())}
+                    for pid in req_presets:
+                        prow = found_map.get(pid)
+                        if prow is None:
+                            raise ApiError(400, "MISSING_OPTION_PRESET", f"引用的选项预设不存在: {pid}", details={"presetId": pid})
+                        presets_payload.append({"presetId": prow.preset_id, "name": prow.name, "revision": prow.revision, "payload": prow.payload})
 
+                snapshot = {
+                    "scene": scene_row.draft.get("scene") if isinstance(scene_row.draft.get("scene"), dict) else {},
+                    "workflow": scene_row.draft.get("workflow"),
+                    "optionPresets": presets_payload,
+                    "draftContentHash": scene_row.content_hash,
+                }
+            else:
+                snapshot = deepcopy(snapshot)
             await cur.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM scene_versions WHERE scene_id = %s", (scene_id,))
             next_ver = int((await cur.fetchone())[0])
-            snapshot = {
-                "scene": scene_row.draft.get("scene") if isinstance(scene_row.draft.get("scene"), dict) else {},
-                "workflow": scene_row.draft.get("workflow"),
-                "optionPresets": presets_payload,
-                "draftContentHash": scene_row.content_hash,
-            }
             snap_hash = canonical_sha256(snapshot)
-            await cur.execute(
+            published_at_value = normalize_scene_version_timestamp(published_at) if published_at is not None else None
+            published_at_sql = datetime.fromisoformat(published_at_value.replace("Z", "+00:00")) if published_at_value is not None else None
+            insert_sql = (
                 """
+                INSERT INTO scene_versions (scene_id, version, publication_id, content_hash, workflow_jsonb, published_by, published_at)
+                VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s::timestamptz)
+                ON CONFLICT (publication_id) DO NOTHING
+                RETURNING scene_id, version, publication_id, content_hash, workflow_jsonb, published_by, published_at
+                """
+                if published_at_sql is not None
+                else """
                 INSERT INTO scene_versions (scene_id, version, publication_id, content_hash, workflow_jsonb, published_by)
                 VALUES (%s, %s, %s, %s, %s::jsonb, %s)
                 ON CONFLICT (publication_id) DO NOTHING
                 RETURNING scene_id, version, publication_id, content_hash, workflow_jsonb, published_by, published_at
-                """,
-                (scene_id, next_ver, publication_id, snap_hash, json.dumps(snapshot, ensure_ascii=False), published_by),
+                """
             )
+            insert_params = (
+                (scene_id, next_ver, publication_id, snap_hash, json.dumps(snapshot, ensure_ascii=False), published_by, published_at_sql)
+                if published_at_sql is not None
+                else (scene_id, next_ver, publication_id, snap_hash, json.dumps(snapshot, ensure_ascii=False), published_by)
+            )
+            await cur.execute(insert_sql, insert_params)
             inserted = await cur.fetchone()
             if inserted is not None:
                 return True, self._version(inserted)
