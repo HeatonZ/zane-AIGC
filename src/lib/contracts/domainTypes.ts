@@ -629,7 +629,7 @@ export interface DirectLlmProvider {
   reservedDefault: boolean;
   configured: boolean;
   hasModels: boolean;
-  secretStorage: "local_sqlite_plaintext";
+  secretStorage: "server_database_plaintext";
   apiKeyEnvPattern: string;
   providerIdPattern: string;
   scope: "system";
@@ -657,7 +657,7 @@ export interface DirectLlmProviderList {
   apiKeyEnvPattern: string;
   apiKeyMaxLength: number;
   reservedDefaultProviderId: string;
-  secretStorage: "local_sqlite_plaintext";
+  secretStorage: "server_database_plaintext";
   secretStorageNotice: string;
   nextAction: "create_or_update_provider_with_revision";
 }

@@ -3,16 +3,23 @@ from __future__ import annotations
 
 from pathlib import Path
 import io
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.contracts.ai_docs import AI_DOCUMENTS, render_ai_contracts, write_or_check  # noqa: E402
+from backend.contracts.ai_docs import (  # noqa: E402
+    AI_DOCUMENTS,
+    _external_data_dir,
+    render_ai_contracts,
+    write_or_check,
+)
 
 
 class AiDocsContractTest(unittest.TestCase):
@@ -29,6 +36,13 @@ class AiDocsContractTest(unittest.TestCase):
         for operation in _operations(app_doc):
             self.assertIn(f"## {operation['opId']}", documents["docs/ai-tools.md"])
         self.assertIn("bun run docs:ai", documents["docs/ai-tools.md"])
+
+    def test_export_ignores_tmpdir_inside_source_root(self) -> None:
+        with patch.dict(os.environ, {"TMPDIR": str(ROOT), "TEMP": str(ROOT), "TMP": str(ROOT)}):
+            data_dir = _external_data_dir()
+            documents = render_ai_contracts()
+        self.assertFalse(data_dir.resolve().is_relative_to(ROOT.resolve()))
+        self.assertTrue(all(documents[name].strip() for name in AI_DOCUMENTS))
 
     def test_drift_is_detected(self) -> None:
         with redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as tmp:

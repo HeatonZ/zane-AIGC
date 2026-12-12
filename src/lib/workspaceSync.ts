@@ -136,7 +136,7 @@ export async function replaceWorkspaceFromAuthority(options: {
   options.apply(workspace);
 }
 
-export type WorkspaceClientStatus = WorkspaceStatus & { readMode?: "metadata" | "legacy-snapshot" };
+export type WorkspaceClientStatus = WorkspaceStatus & { readMode?: "metadata" };
 
 export type WorkspaceSyncOutcome = "unchanged" | "applied" | "deferred" | "missing" | "stale" | "failed";
 interface WorkspaceSyncOptions {
@@ -168,7 +168,7 @@ export class WorkspaceSynchronizer {
     try {
       const status = await this.options.readStatus();
       if (this.stopped) return "stale";
-      if ((status.authority !== "sqlite" && status.authority !== "postgresql") || typeof status.initialized !== "boolean" || status.catalogView !== "draft" || status.executionView !== "published"
+      if (status.authority !== "postgresql" || typeof status.initialized !== "boolean" || status.catalogView !== "draft" || status.executionView !== "published"
         || (status.initialized ? !Number.isSafeInteger(status.workspaceRevision) || Number(status.workspaceRevision) < 1 : status.workspaceRevision !== null)) throw new Error("后台不支持权威工作区同步契约，请核对当前服务版本与地址");
       if (this.options.current() !== base) return "deferred";
       this.options.observed(status);

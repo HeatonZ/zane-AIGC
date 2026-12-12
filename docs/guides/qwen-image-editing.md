@@ -47,7 +47,7 @@ writer/aixg 的直连提供商 `providerId/model`、`Zane/i2i_UI.json`、模型�
 - Writer/AIXG 失败不生成；旧版配置助手仍拒绝覆盖定制链路。
 - HTTP MCP 隔离闭环覆盖字段到同一业务服务/PostgreSQL、HTTP 同源读取、校验、非法类型/枚举/旧字段、并发/旧 revision、响应丢失对账、固定发布输入契约和目录分页边界。
 - 所有测试使用临时端口/项目/数据、协议 fixture；不调用真实模型，不生成媒体，不审批生产运行。
-- AI 契约源：operations.ts、sceneSchemas.ts、openapi.ts、features.ts、guide.ts；通过 `bun run docs:ai` 生成文档，不直接修改生成文件。交付门禁为 `bun run ci:local` 与文档漂移检查。
+- AI 契约源：`backend/contracts/registry.py`、`backend/contracts/openapi.py` 与 `backend/contracts/guide/*.md`；通过 `bun run docs:ai` 生成文档，不直接修改生成文件。交付门禁为 `bun run ci:local` 与 `bun run docs:ai:check`。
 
 ## 本次权威草稿保存与验收（2026-10-05）
 

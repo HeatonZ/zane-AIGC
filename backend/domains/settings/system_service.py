@@ -538,7 +538,7 @@ class SystemSettingsService:
             "reservedDefault": pid == "default",
             "configured": bool(base_url and (api_key or env_present)),
             "hasModels": len(models) > 0,
-            "secretStorage": "local_sqlite_plaintext",
+            "secretStorage": "server_database_plaintext",
             "apiKeyEnvPattern": _ENV_RE.pattern,
             "providerIdPattern": _ID_RE.pattern,
             "scope": "system",
@@ -576,7 +576,7 @@ class SystemSettingsService:
             "apiKeyEnvPattern": _ENV_RE.pattern,
             "apiKeyMaxLength": 2048,
             "reservedDefaultProviderId": "default",
-            "secretStorage": "local_sqlite_plaintext",
+            "secretStorage": "server_database_plaintext",
             "secretStorageNotice": "API 密钥仅保存于受保护的服务端存储中，接口不回显明文。",
             "nextAction": "create_or_update_provider_with_revision",
         }

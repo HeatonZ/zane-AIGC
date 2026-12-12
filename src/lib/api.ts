@@ -35,7 +35,7 @@ import type {
 import type { WorkspaceStatus } from "./contracts/workspace";
 import { readAssetPage, readAssetEnvelope, readAssetMutation, readAssetVersionPage, readAssetVersion } from "./assetLibraryResponse";
 import { beginAssetWrite, clearAssetWrite } from "./assetWriteRecovery";
-import { readAuthoritativeWorkspace, type WorkspaceClientStatus } from "./workspaceSync";
+import type { WorkspaceClientStatus } from "./workspaceSync";
 
 export { ApiError };
 
@@ -373,17 +373,8 @@ export function uploadAsset(file: File, metadata: { name: string; kind: AssetKin
 }
 
 export async function loadWorkspaceStatus(): Promise<WorkspaceClientStatus> {
-  try {
-    const status = await request<WorkspaceStatus>("/api/workspace/status", { cache: "no-store" });
-    return { ...status, readMode: "metadata" };
-  } catch (error) {
-    // Only a missing status route on an older server may use its existing authority
-    // snapshot. Never mask outages, read a mirror or pretend a new API is deployed.
-    if (!(error instanceof ApiError) || error.status !== 404) throw error;
-    const response = await loadWorkspace();
-    const workspace = response.workspace ? readAuthoritativeWorkspace(response.workspace) : null;
-    return { authority: "sqlite", initialized: Boolean(workspace), workspaceRevision: workspace?.revision ?? null, catalogView: "draft", executionView: "published", readMode: "legacy-snapshot" };
-  }
+  const status = await request<WorkspaceStatus>("/api/workspace/status", { cache: "no-store" });
+  return { ...status, readMode: "metadata" };
 }
 
 export function loadWorkspace() {
@@ -505,7 +496,7 @@ export function testNotificationWebhook() {
 }
 
 /** Direct model-provider registry. apiKey is the plaintext key typed on the page (stored plaintext in
- *  本机 SQLite，用户明确选择)；读接口只回掩码，明文从不回显。apiKey 三态：省略=保持、空串=清除、非空=替换。 */
+ *  服务端数据库，用户明确选择)；读接口只回掩码，明文从不回显。apiKey 三态：省略=保持、空串=清除、非空=替换。 */
 export function loadDirectLlmProviders(query: { limit?: number; cursor?: string; q?: string } = {}) {
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
   const suffix = params.size ? "?" + params : "";

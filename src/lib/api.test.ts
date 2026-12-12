@@ -261,22 +261,19 @@ test("能力目录客户端读完分页才提交完整目录，快照变化/坏�
 });
 
 
-test("旧后台缺少轻量revision端点时仅读取相同权威工作区，不使用本地场景并标记兼容模式", async () => {
+test("元数据端点缺失时直接报错，不回退到旧后台快照", async () => {
   const paths: string[] = [];
-  const workspace = { format: "zane-studio.workspace/v1", revision: 120, scenes: [], workflows: {}, drafts: [], optionPresets: [], sceneVersions: {} };
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => { const path = String(input); paths.push(path); assert.equal(init?.cache, "no-store"); return path.endsWith("/status") ? legacy404() : json({ workspace }); }) as unknown as typeof fetch;
-  assert.deepEqual(await loadWorkspaceStatus(), { authority: "sqlite", initialized: true, workspaceRevision: 120, catalogView: "draft", executionView: "published", readMode: "legacy-snapshot" });
-  assert.deepEqual(paths, ["/api/workspace/status", "/api/workspace"]);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => { paths.push(String(input)); assert.equal(init?.cache, "no-store"); return legacy404(); }) as unknown as typeof fetch;
+  await assert.rejects(loadWorkspaceStatus(), error => error instanceof ApiError && error.status === 404);
+  assert.deepEqual(paths, ["/api/workspace/status"]);
 });
 
-test("新版元数据直接读取；503不伪装成旧后台，损坏快照不使用浏览器默认配置", async () => {
-  const status = { authority: "sqlite", initialized: true, workspaceRevision: 7, catalogView: "draft", executionView: "published" }; let calls = 0;
+test("新版元数据直接读取；503不伪装成旧后台", async () => {
+  const status = { authority: "postgresql", initialized: true, workspaceRevision: 7, catalogView: "draft", executionView: "published" }; let calls = 0;
   globalThis.fetch = (async () => { calls++; return json(status); }) as unknown as typeof fetch;
   assert.deepEqual(await loadWorkspaceStatus(), { ...status, readMode: "metadata" }); assert.equal(calls, 1);
   globalThis.fetch = (async () => json({ error: "服务正在停止", code: "NOT_READY" }, 503)) as unknown as typeof fetch;
   await assert.rejects(loadWorkspaceStatus(), error => error instanceof ApiError && error.status === 503);
-  globalThis.fetch = (async (input: RequestInfo | URL) => String(input).endsWith("/status") ? legacy404() : json({ workspace: { scenes: [] } })) as unknown as typeof fetch;
-  await assert.rejects(loadWorkspaceStatus(), /不会使用本机默认场景替代/);
 });
 
 test("delta-v1 reanchors per connection, applies contiguous diffs immutably and rejects a mismatched base", async () => {

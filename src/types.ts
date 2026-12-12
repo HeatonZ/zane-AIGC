@@ -505,7 +505,7 @@ export type { SystemLogPage, OpsLogPage, SystemLogEntry, SystemLogOpsLine, LogLe
 export type { TaskConcurrencySettings };
 
 /** Administrator-only direct model-provider registry; never cached in localStorage.
- *  密钥：apiKey 是页面上直接填写的**明文**密钥，明文保存在本机 SQLite（用户明确选择）；
+ *  密钥：apiKey 是页面上直接填写的**明文**密钥，明文保存在服务端数据库（用户明确选择）；
  *  读接口永不回显明文，只给 credential 掩码。apiKeyEnv 是兼容回退的环境变量**名**。 */
 export type { DirectLlmCredentialView, DirectLlmModelQuery, DirectLlmProviderList };
 

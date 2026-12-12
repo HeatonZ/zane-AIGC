@@ -13,7 +13,7 @@ function snapshot(revision = 1): WorkspaceSnapshot {
   const flow = { sceneId: "one", name: "流程", inputs: [], steps: [], outputs: [] };
   return { format: "zane-studio.workspace/v1", revision, scenes: [scene("one")], workflows: { one: flow }, optionPresets: [], drafts: [], sceneVersions: { one: { publishedVersionId: "old-version", versions: [{ id: "old-version", version: "aabbccdd", publishedAt: "2026-10-01T00:00:00.000Z", scene: scene("one"), workflow: flow, optionPresets: [] }] } } };
 }
-const status = (revision: number): WorkspaceStatus => ({ authority: "sqlite", initialized: true, workspaceRevision: revision, catalogView: "draft", executionView: "published" });
+const status = (revision: number): WorkspaceStatus => ({ authority: "postgresql", initialized: true, workspaceRevision: revision, catalogView: "draft", executionView: "published" });
 function harness() {
   let current = snapshot(); let remote = snapshot(2); let blocked = false; let fullReads = 0; let statusReads = 0;
   const errors: Error[] = []; const observed: WorkspaceStatus[] = [];

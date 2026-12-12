@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
-import tempfile
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +29,23 @@ TOOLS_HEADER = (
 )
 
 
+def _external_data_dir() -> Path:
+    """Pick a stable scratch dir outside source_root, regardless of TMPDIR/TEMP/TMP."""
+    candidates = [Path(os.environ[key]) for key in ("TMPDIR", "TEMP", "TMP") if os.environ.get(key)]
+    candidates.extend((Path.home() / ".cache", ROOT.parent))
+    source = ROOT.resolve()
+    for candidate in candidates:
+        base = candidate.resolve()
+        if base == source or base.is_relative_to(source):
+            continue
+        try:
+            (base / "zane-ai-contract-export").mkdir(parents=True, exist_ok=True)
+            return base / "zane-ai-contract-export"
+        except OSError:
+            continue
+    raise RuntimeError("无法在 source_root 之外找到临时目录；请将 TMPDIR/TEMP/TMP 指向仓库外部目录。")
+
+
 def _build_admin_app() -> Any:
     """Build the real admin ASGI app in memory; no services or network are started."""
     from backend.core.config import BackendSettings
@@ -38,7 +55,7 @@ def _build_admin_app() -> Any:
     from backend.hotupdate.cancel import CancelRegistry
     from backend.runtime.build import GenerationBuildContext, build_apps, build_services
 
-    data_dir = Path(tempfile.gettempdir()) / "zane-ai-contract-export"
+    data_dir = _external_data_dir()
     settings = BackendSettings(source_root=ROOT, data_dir=data_dir, release_id="contract-export")
     context = GenerationBuildContext(
         settings=settings,
