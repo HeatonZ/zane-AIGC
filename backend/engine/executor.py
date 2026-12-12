@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from copy import deepcopy
 from typing import Any
 from uuid import UUID, uuid4
+
+from backend.core.errors import ApiError
 
 from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, step_capability_id
 from .queue import RunStore, StoredRun
@@ -15,6 +18,8 @@ from backend.hotupdate.cancel import CancelRegistry
 
 LEASE_RENEW_INTERVAL_SECONDS = 10.0
 LEASE_RENEW_LEASE_SECONDS = 30
+
+logger = logging.getLogger(__name__)
 
 
 def diff_run_wire(before: dict[str, Any], after: dict[str, Any]) -> list[list[Any]]:
@@ -196,7 +201,7 @@ def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any],
         right = (
             _resolve_ref(rule.get("rightRef"), inputs_map, step_outputs, carry, item_val)
             if rule.get("valueSource") == "reference"
-            else rule.get("rightValue")
+            else rule.get("rightValue", "")
         )
         if raw_op in ("equals", "not_equals"):
             right = _coerce_condition_right(left, right)
@@ -410,9 +415,14 @@ class WorkflowExecutor:
                 await self._store.renew_lease(run_id, claim_token, lease_seconds)
             except asyncio.CancelledError:
                 raise
+            except ApiError as exc:
+                if getattr(exc, "code", None) == "RUN_LEASE_LOST":
+                    # Finalization or takeover is surfaced by the next store operation.
+                    return
+                logger.warning("renew_lease api error, retrying: %s", exc.code)
             except Exception:
-                # Lease loss or finalization is surfaced by the next store operation.
-                return
+                # A transient DB/network failure must not permanently disable renewals.
+                logger.warning("renew_lease failed, retrying", exc_info=True)
 
     async def execute_claimed(self, claimed_run: StoredRun) -> StoredRun:
         """Execute a claimed run until completion, waiting review pause, cancellation, or failure."""

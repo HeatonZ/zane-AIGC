@@ -123,6 +123,11 @@ class TestSceneConditionDsl(unittest.TestCase):
             )
         )
 
+    def test_omitted_right_value_defaults_to_empty_string(self) -> None:
+        cond = {"rules": [{"leftRef": "input.mp", "operator": "equals"}]}
+        self.assertTrue(_evaluate_condition(cond, {"mp": ""}, {}, None, None))
+        self.assertFalse(_evaluate_condition(cond, {"mp": "gpt"}, {}, None, None))
+
     def test_canonical_operators_keep_previous_semantics(self) -> None:
         cond = {
             "mode": "all",
@@ -187,6 +192,58 @@ class TestWorkflowExecutionCompatibility(unittest.IsolatedAsyncioTestCase):
             count_at_finish = len(renew_calls)
             await asyncio.sleep(0.05)
             self.assertEqual(len(renew_calls), count_at_finish)
+            self.assertEqual(str(submitted.runId), str(finished.run_id))
+        finally:
+            executor_module.LEASE_RENEW_INTERVAL_SECONDS = old_interval
+
+    async def test_heartbeat_retries_transient_renewal_failure(self) -> None:
+        store = MemoryRunStore()
+        provider = _EchoProvider(delay=0.06)
+        registry = ProviderRegistry()
+        registry.register(provider)
+        executor = WorkflowExecutor(store, registry, ResourceScheduler())
+        run_service = RunService(store, executor=executor)
+        submitted = await run_service.submit_run(
+            SubmitRunRequest(
+                projectKey="compat-test",
+                sceneId="image_generation",
+                workflow={
+                    "steps": [
+                        {
+                            "id": "generate",
+                            "kind": "capability",
+                            "capabilityId": "core.code",
+                            "capabilityConfig": {},
+                            "inputs": [],
+                            "outputs": [],
+                        }
+                    ]
+                },
+                inputValues={},
+            ),
+            owner_user_id=None,
+            enforce_user_cap=False,
+        )
+        original_renew = store.renew_lease
+        attempts = 0
+
+        async def flaky_renew(run_id: Any, claim_token: Any, lease_seconds: int) -> Any:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient renew failure")
+            return await original_renew(run_id, claim_token, lease_seconds)
+
+        store.renew_lease = flaky_renew  # type: ignore[method-assign]
+        old_interval = executor_module.LEASE_RENEW_INTERVAL_SECONDS
+        executor_module.LEASE_RENEW_INTERVAL_SECONDS = 0.01
+        try:
+            claimed = await store.claim_next("compat-test", submit_run_token(), 30)
+            self.assertIsNotNone(claimed)
+            assert claimed is not None
+            finished = await executor.execute_claimed(claimed)
+            self.assertEqual(finished.status, "completed")
+            self.assertGreaterEqual(attempts, 3)
             self.assertEqual(str(submitted.runId), str(finished.run_id))
         finally:
             executor_module.LEASE_RENEW_INTERVAL_SECONDS = old_interval
