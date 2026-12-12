@@ -10,6 +10,8 @@ from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, P
 from .queue import RunStore, StoredRun
 from .scheduler import ResourceScheduler
 
+from backend.hotupdate.cancel import CancelRegistry
+
 
 def diff_run_wire(before: dict[str, Any], after: dict[str, Any]) -> list[list[Any]]:
     """Produce delta-v1 JSON wire ops matching server/domain/runStreamDelta.ts."""
@@ -129,13 +131,18 @@ class WorkflowExecutor:
         store: RunStore,
         providers: ProviderRegistry,
         scheduler: ResourceScheduler,
+        cancel_registry: CancelRegistry | None = None,
     ) -> None:
         self._store = store
         self._providers = providers
         self._scheduler = scheduler
+        self._cancel_registry = cancel_registry or CancelRegistry()
         self._active_cancels: dict[UUID, asyncio.Event] = {}
 
     def signal_cancel(self, run_id: UUID) -> None:
+        self._cancel_registry.signal(run_id)
+        # Backward-compatible fallback for callers holding a reference to the
+        # executor's own event rather than the shared registry.
         evt = self._active_cancels.get(run_id)
         if evt is not None:
             evt.set()
@@ -298,9 +305,21 @@ class WorkflowExecutor:
     async def execute_claimed(self, claimed_run: StoredRun) -> StoredRun:
         """Execute a claimed run until completion, waiting review pause, cancellation, or failure."""
         assert claimed_run.claim_token is not None
+        cancel_event = self._cancel_registry.event(claimed_run.run_id)
+        try:
+            self._active_cancels[claimed_run.run_id] = cancel_event
+            return await self._execute_claimed(claimed_run, cancel_event)
+        finally:
+            self._active_cancels.pop(claimed_run.run_id, None)
+            self._cancel_registry.clear(claimed_run.run_id)
+
+    async def _execute_claimed(
+        self,
+        claimed_run: StoredRun,
+        cancel_event: asyncio.Event,
+    ) -> StoredRun:
         claim_token = claimed_run.claim_token
-        cancel_event = asyncio.Event()
-        self._active_cancels[claimed_run.run_id] = cancel_event
+        assert claim_token is not None
 
         snapshot = deepcopy(claimed_run.snapshot)
         workflow = snapshot.get("workflow") if isinstance(snapshot.get("workflow"), dict) else {}
@@ -595,5 +614,3 @@ class WorkflowExecutor:
                 )
             except Exception:
                 raise exc
-        finally:
-            self._active_cancels.pop(claimed_run.run_id, None)

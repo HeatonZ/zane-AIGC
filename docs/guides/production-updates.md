@@ -1,6 +1,6 @@
 # 工作台自动安全升级
 
-这不是生产后端的原地模块热替换，也不是保存任意代码即部署。每次由本机管理脚本提出一个明确升级请求，后台先验收、等待空闲、备份，再进行短暂服务切换。无需用户反复手动关闭终端、构建或启动。开发模式仍使用 Vite / tsx watch；正式生成任务不要运行在自动重启开发服务上。
+这不是生产后端的原地模块热替换，也不是保存任意代码即部署。每次由本机管理脚本提出一个明确升级请求，后台先验收、等待空闲、备份，再进行短暂服务切换。无需用户反复手动关闭终端、构建或启动。开发模式仍使用 Vite / tsx watch；正式生成任务不要运行在自动重启开发服务上。Python 后端另有一条显式开启的原地热更新路径，见下文「后端业务代码热更新（opt-in）」；默认仍使用本节的完整重启流程。
 
 ## 使用
 
@@ -62,6 +62,54 @@ node --import tsx scripts/update-production.mjs recover --id <UUID>
 ## 验收
 
 回归覆盖准备失败不停止旧服务、固定产物哈希、并发锁、原 ID 已确认 busy 重试、等待/取消、旧 revision、停机及激活丢回执、候选隔离、健康失败恢复旧代码、数据库变化禁止回退、权限与只读 API。`test:upgrade:smoke` 使用临时项目/端口/数据库、真实编译后台与 stdio MCP；隔离本地条件任务停在审核，升级等待，显式审核后自动切换，原任务与输出保留，同一 MCP 监督进程无需手动重连。不调用真实模型，不切换正式服务。
+
+## 后端业务代码热更新（opt-in）
+
+Python 后端（`backend/`）另有一条原地热更新路径：保持监听端口、PG 连接池、租约队列和调度器不变，只切换业务代码 generation。它默认关闭，只有启动器显式加 `--hot-update-enabled` 才启用；未启用时仍按上一节完整重启。首版只替换纯 Python 业务代码，不执行迁移、不安装依赖、不热替换原生扩展。
+
+启动示例（回环临时端口、源码树外的托管快照目录）：
+
+```powershell
+& $env:ZANE_PYTHON -B scripts/start.py --backend-v2-preview --hot-update-enabled `
+  --update-root D:\zane-updates --control-port 0 --port 0
+```
+
+- `--update-root`：托管快照目录，必须位于源码树之外。
+- `--initial-snapshot`：复用已准备快照作为第 0 代；无数据库时还须加 `--allow-test-snapshot`，否则拒绝启动。
+- `--allow-dirty-baseline`：仅开发/测试；启用后 `/status` 标记 `baselineDirty=true`，生产不得使用。
+- `--control-port`：回环控制端口，默认 `0` 表示临时端口。端口和随机 Bearer token 写入 `<data_dir>/runtime/control.json`，目录与文件权限限制为当前用户。
+- `--require-main-provenance` 与 `--deploy-main-sha`：生产来源门禁；候选提交必须是已部署 `main` 的祖先或同一提交。
+
+启动回执 `backend-v2-listening` 会带 `hotUpdateEnabled=true` 与 `controlPort`。管理端口与公共用户端口分别绑定同一 generation 的 admin/public app；公共 listener 继续 fail-closed，只暴露白名单 operation，控制面不在公共端口。
+
+操作 CLI 为 `scripts/hot_update.py`，所有请求经回环控制端口，token 从 `<data_dir>/runtime/control.json` 读取且不打印：
+
+```powershell
+# 生成托管快照并输出 manifest.json 路径；生产加 --provenance main
+& $env:ZANE_PYTHON -B scripts/hot_update.py prepare --commit <SHA> --dest <快照目录> `
+  --release-id <ID> --update-root <托管目录> --provenance main
+
+# 只校验，不切换
+& $env:ZANE_PYTHON -B scripts/hot_update.py validate --snapshot <快照目录> --data-dir <data_dir>
+
+# 切换并轮询，直到新 generation 生效
+& $env:ZANE_PYTHON -B scripts/hot_update.py apply --snapshot <快照目录> --data-dir <data_dir>
+
+# 状态 / 回滚到仍保留的上一代 / 回收无引用快照
+& $env:ZANE_PYTHON -B scripts/hot_update.py status --data-dir <data_dir>
+& $env:ZANE_PYTHON -B scripts/hot_update.py rollback --generation-id <gen_id> --data-dir <data_dir>
+& $env:ZANE_PYTHON -B scripts/hot_update.py gc --update-root <托管目录> --data-dir <data_dir>
+```
+
+校验门禁：`backend/hotupdate/policy.py` 的 `PROTECTED_BACKEND_FILES`（`backend/core/db.py`、`backend/core/config.py`、`backend/core/errors.py`、`backend/engine/queue.py`、`backend/engine/scheduler.py`、`backend/engine/contracts.py`、`backend/domains/credits/units.py`）任一变化、依赖锁定文件（`backend/requirements.txt`、`package-lock.json`）变化、或迁移文件名/SQL 内容变化，都会被拒绝并提示完整重启。这些改动只能走上一节完整重启流程。
+
+失败与回退：候选在编译/导入、契约、健康检查或受保护文件任一环节失败时，不切换、不关闭当前 generation，现有请求继续由当前 generation 服务，控制面返回结构化错误和失败阶段。切换后需要回到上一代时用 `rollback --generation-id`；只有旧 generation 仍在保留期内才有效（默认保留 300 秒、最多 2 代，排空后卸载）。首版不做按错误率自动回滚。
+
+发布来源：与上一节相同，生产只部署已合入 `main` 的提交；开启 `--require-main-provenance` 时，热更新还要求候选提交属于 `origin/main` 且是 `--deploy-main-sha` 的祖先或同一提交。开发和测试可省略该门禁，使用开发快照时 `/status` 的基线来源字段会记录 `baselineProvenanceMode=dev`；开启 `--require-main-provenance` 还会拒绝不干净的基线。
+
+源码树约束：快照由 `git archive` 从提交生成，不读工作树；加载器不写源码树，不产生 `.pyc`、`dist/` 或临时文件。快照必须位于 `--update-root` 下，数据目录与控制文件必须位于源码树之外。
+
+验收与已知限制：自动化覆盖在 `scripts/test_backend_hotupdate_*.py`（快照、加载器、受保护文件、双 app、host、路由排空、控制面、共享取消、启动器、CLI）。本机 Python 环境缺少 `psycopg`/`psycopg_pool`，依赖真实临时 PostgreSQL 的用例会跳过，因此本机未验证真实 PostgreSQL 上的热更新；同进程热更新不隔离原生崩溃，进程崩溃仍由看门狗恢复。
 
 ## 看门狗调度与降级处置
 

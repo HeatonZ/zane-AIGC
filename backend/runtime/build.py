@@ -1,0 +1,178 @@
+"""Build one hot-updatable generation's services and ASGI applications."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from backend.app import StaticProxyFn, create_app
+from backend.core.config import BackendSettings
+from backend.core.db import Database
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationBuildContext:
+    """Stable host-owned objects shared by every generation build."""
+
+    settings: BackendSettings
+    generation_settings: BackendSettings
+    db: Database | None
+    run_store: Any
+    scheduler: Any
+    cancel_registry: Any
+    data_dir: Path
+    packages_root: Path | None
+    assets_root: Path | None
+    bun_executable: str | None
+    static_proxy: StaticProxyFn | None
+    frontend_ready: bool
+    secure_cookies: bool
+    trusted_origin: str | None
+
+
+def build_services(context: GenerationBuildContext) -> dict[str, Any]:
+    """Construct generation-scoped services using host-owned shared infrastructure."""
+    from backend.domains.assets.repo import MemoryAssetRepo, PostgresAssetRepo
+    from backend.domains.assets.service import AssetService
+    from backend.domains.auth.repo import MemoryAuthRepo, PostgresAuthRepo
+    from backend.domains.auth.service import AuthService
+    from backend.domains.credits.repo import MemoryCreditRepo, PostgresCreditRepo
+    from backend.domains.credits.service import CreditService
+    from backend.domains.feedback.repo import MemoryFeedbackRepo, PostgresFeedbackRepo
+    from backend.domains.feedback.service import FeedbackService
+    from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
+    from backend.domains.packages.service import CodePackageService
+    from backend.domains.runs.service import RunService
+    from backend.domains.scenes.repo import MemorySceneRepo, PostgresSceneRepo
+    from backend.domains.scenes.service import SceneService
+    from backend.domains.settings.repo import MemorySettingsRepo, PostgresSettingsRepo
+    from backend.domains.settings.service import QwenTtsSettingsService
+    from backend.domains.settings.system_service import SystemSettingsService
+    from backend.engine.executor import WorkflowExecutor
+    from backend.engine.providers.core import build_default_provider_registry
+    from backend.engine.queue import MemoryRunStore
+    from backend.js_worker.client import BunJsWorkerClient
+
+    if context.db is not None:
+        auth_repo = PostgresAuthRepo(context.db)
+        credit_repo = PostgresCreditRepo(context.db)
+        settings_repo = PostgresSettingsRepo(context.db)
+        scene_repo = PostgresSceneRepo(context.db)
+        asset_repo = PostgresAssetRepo(context.db)
+        pkg_repo = PostgresPackageRepo(context.db)
+        fb_repo = PostgresFeedbackRepo(context.db)
+    else:
+        auth_repo = MemoryAuthRepo()
+        # The queue outlives its generation-scoped services. Reuse its ledger
+        # for both debits/refunds and the credit/package APIs across promotions.
+        if isinstance(context.run_store, MemoryRunStore):
+            if context.run_store._credit_repo is None:
+                context.run_store._credit_repo = MemoryCreditRepo()
+            credit_repo = context.run_store._credit_repo
+        else:
+            credit_repo = MemoryCreditRepo()
+        settings_repo = MemorySettingsRepo()
+        scene_repo = MemorySceneRepo()
+        asset_repo = MemoryAssetRepo()
+        pkg_repo = MemoryPackageRepo(credit_repo=credit_repo)
+        fb_repo = MemoryFeedbackRepo()
+
+    scheduler = context.scheduler
+    auth_svc = AuthService(auth_repo)
+    credit_svc = CreditService(credit_repo)
+    auth_svc.bind_credits(credit_svc)
+    credit_svc.bind_identity(auth_svc)
+    settings_svc = QwenTtsSettingsService(settings_repo)
+    sys_settings_svc = SystemSettingsService(
+        settings_repo,
+        qwen_service=settings_svc,
+        scheduler=scheduler,
+        data_dir=context.data_dir,
+    )
+    scene_svc = SceneService(scene_repo, settings_repo=settings_repo)
+    resolved_assets = context.assets_root if context.assets_root is not None else (context.data_dir / "assets")
+    asset_svc = AssetService(asset_repo, blob_root=resolved_assets, run_store=context.run_store)
+    js_worker = BunJsWorkerClient(bun_executable=context.bun_executable)
+    providers = build_default_provider_registry(
+        js_worker=js_worker,
+        settings_repo=settings_repo,
+        artifacts_root=context.data_dir / "runs",
+    )
+    executor = WorkflowExecutor(
+        context.run_store, providers, scheduler, cancel_registry=context.cancel_registry
+    )
+    run_svc = RunService(
+        context.run_store,
+        executor=executor,
+        settings_repo=settings_repo,
+        cancel_registry=context.cancel_registry,
+        data_dir=context.data_dir,
+    )
+    pkg_svc = CodePackageService(pkg_repo, packages_root=context.packages_root, js_worker=js_worker)
+    fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
+    return {
+        "auth_service": auth_svc,
+        "credit_service": credit_svc,
+        "settings_service": settings_svc,
+        "system_settings_service": sys_settings_svc,
+        "scene_service": scene_svc,
+        "asset_service": asset_svc,
+        "run_service": run_svc,
+        "run_executor": executor,
+        "package_service": pkg_svc,
+        "feedback_service": fb_svc,
+    }
+
+
+def build_apps(
+    context: GenerationBuildContext,
+    services: dict[str, Any],
+    *,
+    manage_worker_lifecycle: bool = False,
+    public_enabled: bool = True,
+) -> tuple[Any, Any | None]:
+    """Assemble listener apps from one shared service set."""
+    common = {
+        "db": context.db,
+        "manage_db_lifecycle": False,
+        "secure_cookies": context.secure_cookies,
+        "frontend_ready": context.frontend_ready,
+        "static_proxy": context.static_proxy,
+        "trusted_origin": context.trusted_origin,
+        "manage_worker_lifecycle": manage_worker_lifecycle,
+    }
+    admin_app = create_app(
+        context.generation_settings,
+        **common,
+        public_user_only=False,
+        **services,
+    )
+    public_app = None
+    if public_enabled:
+        public_services = {**services, "run_executor": None}
+        public_app = create_app(
+            context.generation_settings,
+            **common,
+            public_user_only=True,
+            **public_services,
+        )
+    return admin_app, public_app
+
+
+def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
+    """Build the admin and public applications for one generation."""
+    services = build_services(context)
+    admin_app, public_app = build_apps(context, services)
+    executor = services["run_executor"]
+
+    def close() -> None:
+        """Release generation-owned resources without closing host-owned shared objects."""
+        return None
+
+    return {
+        "admin_app": admin_app,
+        "public_app": public_app,
+        "services": services,
+        "executor": executor,
+        "close": close,
+    }

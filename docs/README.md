@@ -109,6 +109,7 @@
 - 2026-12-07：[video-scene-merge.md](superpowers/plans/2026-12-07-video-scene-merge.md) — AI Video Scene Merge
 - 2026-12-11：[tela-0519-upgrade.md](superpowers/plans/2026-12-11-tela-0519-upgrade.md) — Tela 0.5.19 兼容升级
 - 2026-12-11：[docs-files-governance.md](superpowers/plans/2026-12-11-docs-files-governance.md) — 文档与文件治理
+- 2026-12-11：[backend-hot-update.md](superpowers/plans/2026-12-11-backend-hot-update.md) — 后端热更新：稳定 RuntimeHost 与版本化 Generation
 
 旧计划（无日期，保留原名）：
 
@@ -145,6 +146,7 @@
 - 2026-12-07：[tela-serve-workbench-design.md](superpowers/specs/2026-12-07-tela-serve-workbench-design.md) — Tela Serve 常驻与显存让渡设计
 - 2026-12-07：[video-scene-merge-design.md](superpowers/specs/2026-12-07-video-scene-merge-design.md) — 合并 AI 视频生成场景
 - 2026-12-11：[docs-files-governance-design.md](superpowers/specs/2026-12-11-docs-files-governance-design.md) — 文档与文件治理设计
+- 2026-12-11：[backend-hot-update-design.md](superpowers/specs/2026-12-11-backend-hot-update-design.md) — 后端热更新设计
 
 ## 生成物（不要手编）
 

@@ -18,6 +18,7 @@ from backend.engine.contracts import normalize_capability_id
 from backend.engine.executor import WorkflowExecutor, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
+from backend.hotupdate.cancel import CancelRegistry
 
 from .models import (
     CancelRunRequest,
@@ -223,12 +224,14 @@ class RunService:
         executor: WorkflowExecutor | None = None,
         max_active_runs_per_user: int | None = 5,
         settings_repo: Any | None = None,
+        cancel_registry: CancelRegistry | None = None,
         data_dir: Path | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
         self._max_active_per_user = max_active_runs_per_user
         self._settings = settings_repo
+        self._cancel_registry = cancel_registry
         self._data_dir = data_dir
 
     async def _configured_project_directory(self) -> str:
@@ -337,7 +340,10 @@ class RunService:
     ) -> RunDetailResponse:
         existing = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         updated = await self._store.request_cancel(existing.run_id, reason=req.reason.strip())
-        if self._executor is not None:
+        if self._cancel_registry is not None:
+            self._cancel_registry.signal(existing.run_id)
+        elif self._executor is not None:
+            # Non-host mode fallback: local executor owns its own cancel events.
             self._executor.signal_cancel(existing.run_id)
         return _to_run_response(updated)
 
@@ -653,6 +659,9 @@ class RunService:
             for item in value:
                 RunService._collect_media_leaves(item, out)
         elif isinstance(value, dict):
+            if value.get("__zaneRuntime") == "media" and isinstance(value.get("items"), list):
+                RunService._collect_media_leaves(value["items"], out)
+                return
             file_rel = value.get("file") or value.get("url") or value.get("path") or value.get("filename")
             if isinstance(file_rel, str) and file_rel.strip():
                 out.append(file_rel.strip())

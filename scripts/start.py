@@ -6,7 +6,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 import http.client
 import json
 import os
@@ -181,91 +181,137 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--assets-root", default=os.environ.get("ZANE_ASSETS_ROOT", ""))
     parser.add_argument("--with-frontend", action="store_true", help="also start isolated Bun frontend/source.mjs")
     parser.add_argument("--control-stdin", action="store_true", help="stop on stdin EOF or 'stop' line")
+    parser.add_argument("--hot-update-enabled", action="store_true", help="host backend generations behind stable listeners")
+    parser.add_argument("--update-root", type=Path, help="directory containing managed update snapshots")
+    parser.add_argument("--initial-snapshot", type=Path, help="reuse a prepared snapshot instead of archiving HEAD")
+    parser.add_argument("--allow-test-snapshot", action="store_true",
+                        help="explicitly opt in to an externally supplied no-database baseline snapshot")
+    parser.add_argument("--allow-dirty-baseline", action="store_true", help="allow a dirty checkout; still archive only committed HEAD")
+    parser.add_argument("--control-port", type=int, default=0, help="loopback hot-update control port")
+    parser.add_argument("--require-main-provenance", action="store_true")
+    parser.add_argument("--deploy-main-sha", help="pinned deployed main commit used for provenance checks")
     return parser
 
 
-def _build_services(settings, db, *, packages_root: Path | None = None, assets_root: Path | None = None):
-    from backend.domains.assets.repo import MemoryAssetRepo, PostgresAssetRepo
-    from backend.domains.assets.service import AssetService
-    from backend.domains.auth.repo import MemoryAuthRepo, PostgresAuthRepo
-    from backend.domains.auth.service import AuthService
-    from backend.domains.credits.repo import MemoryCreditRepo, PostgresCreditRepo
-    from backend.domains.credits.service import CreditService
-    from backend.domains.feedback.repo import MemoryFeedbackRepo, PostgresFeedbackRepo
-    from backend.domains.feedback.service import FeedbackService
-    from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
-    from backend.domains.packages.service import CodePackageService
-    from backend.domains.runs.service import RunService
-    from backend.domains.scenes.repo import MemorySceneRepo, PostgresSceneRepo
-    from backend.domains.scenes.service import SceneService
-    from backend.domains.settings.repo import MemorySettingsRepo, PostgresSettingsRepo
-    from backend.domains.settings.service import QwenTtsSettingsService
-    from backend.domains.settings.system_service import SystemSettingsService
-    from backend.engine.executor import WorkflowExecutor
-    from backend.engine.providers.core import build_default_provider_registry
-    from backend.engine.queue import MemoryRunStore, PostgresRunStore
-    from backend.engine.scheduler import ResourceScheduler
-    from backend.js_worker.client import BunJsWorkerClient
+def _prepare_initial_snapshot(
+    args: argparse.Namespace, release_id: str, *, database_configured: bool,
+) -> tuple[Path, Path, str | None, bool]:
+    from backend.hotupdate.snapshot import create_snapshot, require_update_root
 
-    if db is not None:
-        auth_repo = PostgresAuthRepo(db)
-        credit_repo = PostgresCreditRepo(db)
-        settings_repo = PostgresSettingsRepo(db)
-        scene_repo = PostgresSceneRepo(db)
-        asset_repo = PostgresAssetRepo(db)
-        run_store = PostgresRunStore(db)
-        pkg_repo = PostgresPackageRepo(db)
-        fb_repo = PostgresFeedbackRepo(db)
-    else:
-        auth_repo = MemoryAuthRepo()
-        credit_repo = MemoryCreditRepo()
-        settings_repo = MemorySettingsRepo()
-        scene_repo = MemorySceneRepo()
-        asset_repo = MemoryAssetRepo()
-        run_store = MemoryRunStore(credit_repo=credit_repo)
-        pkg_repo = MemoryPackageRepo(credit_repo=credit_repo)
-        fb_repo = MemoryFeedbackRepo()
+    def git(*words: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(HERE), *words], check=True,
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
 
-    scheduler = ResourceScheduler()
-    auth_svc = AuthService(auth_repo)
-    credit_svc = CreditService(credit_repo)
-    auth_svc.bind_credits(credit_svc)
-    credit_svc.bind_identity(auth_svc)
-    settings_svc = QwenTtsSettingsService(settings_repo)
-    sys_settings_svc = SystemSettingsService(
-        settings_repo,
-        qwen_service=settings_svc,
-        scheduler=scheduler,
-        data_dir=settings.data_dir,
-    )
-    scene_svc = SceneService(scene_repo, settings_repo=settings_repo)
-    resolved_assets = assets_root if assets_root is not None else (settings.data_dir / "assets")
-    resolved_packages = packages_root if packages_root is not None else (HERE / "scene-packages")
-    asset_svc = AssetService(asset_repo, blob_root=resolved_assets, run_store=run_store)
-    js_worker = BunJsWorkerClient(bun_executable=settings.bun_executable)
-    providers = build_default_provider_registry(
-        js_worker=js_worker,
-        settings_repo=settings_repo,
-        artifacts_root=settings.data_dir / "runs",
-    )
-    executor = WorkflowExecutor(run_store, providers, scheduler)
-    run_svc = RunService(
-        run_store, executor=executor, settings_repo=settings_repo, data_dir=settings.data_dir
-    )
-    pkg_svc = CodePackageService(pkg_repo, packages_root=resolved_packages, js_worker=js_worker)
-    fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
-    return {
-        "auth_service": auth_svc,
-        "credit_service": credit_svc,
-        "settings_service": settings_svc,
-        "system_settings_service": sys_settings_svc,
-        "scene_service": scene_svc,
-        "asset_service": asset_svc,
-        "run_service": run_svc,
-        "run_executor": executor,
-        "package_service": pkg_svc,
-        "feedback_service": fb_svc,
-    }
+    root = require_update_root(args.update_root.expanduser() if args.update_root is not None else None)
+    if root.is_relative_to(HERE):
+        raise LauncherUnavailable("update root must reside outside source_root")
+    if not 0 <= args.control_port <= 65535:
+        raise LauncherUnavailable("control port must be between 0 and 65535")
+    try:
+        dirty = bool(git("status", "--porcelain", "--untracked-files=all"))
+        if dirty and (not args.allow_dirty_baseline or args.require_main_provenance):
+            raise LauncherUnavailable("dirty worktree; --allow-dirty-baseline is only for development")
+        deploy_sha = None
+        if args.require_main_provenance:
+            if not args.deploy_main_sha:
+                raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: pass --deploy-main-sha")
+            try:
+                deploy_sha = git("rev-parse", "--verify", "--end-of-options", f"{args.deploy_main_sha}^{{commit}}")
+                git("merge-base", "--is-ancestor", deploy_sha, "refs/remotes/origin/main")
+            except subprocess.CalledProcessError as exc:
+                raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: deploy SHA must be on local origin/main") from exc
+        if args.initial_snapshot is not None:
+            initial = args.initial_snapshot.expanduser().resolve()
+            if not database_configured and not args.allow_test_snapshot and deploy_sha is None:
+                raise LauncherUnavailable(
+                    "no-database initial snapshots require --allow-test-snapshot "
+                    "or --require-main-provenance with a managed baseline"
+                )
+            return root, initial, deploy_sha, dirty
+        commit = git("rev-parse", "--verify", "HEAD")
+        if deploy_sha is not None:
+            try:
+                git("merge-base", "--is-ancestor", commit, deploy_sha)
+            except subprocess.CalledProcessError as exc:
+                raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: HEAD is not on deployed main") from exc
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise LauncherUnavailable("could not verify the git baseline") from exc
+
+    import uuid
+
+    snapshot = root / f"baseline-{uuid.uuid4().hex}"
+    create_snapshot(HERE, commit, snapshot, release_id=release_id,
+                    provenance_mode="main" if deploy_sha is not None else "dev", update_root=root)
+    return root, snapshot, deploy_sha, dirty
+
+
+def _restrict_windows_acl(target: Path, *, directory: bool) -> None:
+    """Replace existing explicit and inherited access rules with one owner rule."""
+    system_root = os.environ.get("SystemRoot")
+    if not system_root:
+        raise LauncherUnavailable("Windows runtime directory unavailable")
+    powershell = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    item = "Directory" if directory else "File"
+    inheritance = "ContainerInherit,ObjectInherit" if directory else "None"
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$itemType = [System.IO.{item}]
+$acl = New-Object System.Security.AccessControl.{item}Security
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true, $false)
+$rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+    $user, 'FullControl', '{inheritance}', 'None', 'Allow')
+$acl.AddAccessRule($rule)
+$itemType::SetAccessControl($env:ZANE_ACL_TARGET, $acl)
+
+$actual = $itemType::GetAccessControl($env:ZANE_ACL_TARGET)
+$rules = $actual.GetAccessRules($true, $true, $sidType)
+if (-not $actual.AreAccessRulesProtected -or $actual.GetOwner($sidType) -ne $user -or
+    $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $user -or
+    $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or
+    $rules[0].InheritanceFlags -ne $rule.InheritanceFlags -or
+    $rules[0].PropagationFlags -ne $rule.PropagationFlags) {{
+    throw 'Unexpected access rules'
+}}
+"""
+    try:
+        subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+            check=True, capture_output=True, timeout=10,
+            env={"SystemRoot": system_root, "ZANE_ACL_TARGET": str(target)},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LauncherUnavailable("could not enforce restrictive Windows permissions") from exc
+
+
+def _publish_control_file(data_dir: Path, *, port: int, token: str) -> None:
+    from backend.hotupdate.control import write_control_file
+
+    runtime = data_dir.resolve() / "runtime"
+    if runtime.is_symlink() or runtime.is_junction() or runtime.resolve().is_relative_to(HERE):
+        raise LauncherUnavailable("control data must reside in a real directory outside source_root")
+    try:
+        # Python 3.13 honors mode 0700 when creating directories on Windows, too.
+        runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name != "nt":
+            runtime.chmod(0o700)
+        else:
+            _restrict_windows_acl(runtime, directory=True)
+        # Restrict the file before publishing it and never truncate an existing
+        # control.json (which may be a symlink or readable by other users).
+        with tempfile.TemporaryDirectory(prefix=".control-", dir=runtime) as scratch:
+            receipt = write_control_file(Path(scratch), port=port, token=token)
+            if os.name != "nt":
+                receipt.chmod(0o600)
+            else:
+                _restrict_windows_acl(receipt, directory=False)
+            receipt.replace(runtime / "control.json")
+    except (OSError, ValueError) as exc:
+        raise LauncherUnavailable(f"could not publish control file: {exc}") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,17 +321,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     import asyncio
-    from backend.app import create_app
     from backend.core.config import BackendSettings
     from backend.core.db import Database
+    from backend.domains.credits.repo import MemoryCreditRepo
+    from backend.engine.queue import MemoryRunStore, PostgresRunStore
+    from backend.engine.scheduler import ResourceScheduler
+    from backend.hotupdate.snapshot import HotUpdateError
     import uvicorn
 
     dsn = args.database_dsn.strip() or None
-    enable_public = "--public-port" in (argv if argv is not None else sys.argv[1:]) or args.public_port > 0
+    cli_args = argv if argv is not None else sys.argv[1:]
+    enable_public = "--public-port" in cli_args or args.public_port > 0
     pub_host = args.public_host.strip() or args.host if enable_public else None
     pub_port = args.public_port if enable_public else None
 
-    resolved_packages = Path(args.packages_root).expanduser().resolve() if args.packages_root.strip() else None
+    resolved_packages = Path(args.packages_root).expanduser().resolve() if args.packages_root.strip() else HERE / "scene-packages"
     resolved_assets = Path(args.assets_root).expanduser().resolve() if args.assets_root.strip() else None
     src_resolved = HERE.resolve()
     if resolved_assets is not None and (resolved_assets == src_resolved or resolved_assets.is_relative_to(src_resolved)):
@@ -294,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
 
     with ExitStack() as stack:
         data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))
+        bun_executable = os.environ.get("ZANE_SOURCE_BUN")
+        if args.with_frontend and not bun_executable:
+            bun_executable = shutil.which("bun")
         try:
             settings = BackendSettings(
                 host=args.host,
@@ -305,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_root=HERE,
                 data_dir=data_dir,
                 release_id=args.release_id,
-                bun_executable=os.environ.get("ZANE_SOURCE_BUN"),
+                bun_executable=bun_executable,
                 is_production=bool(args.production),
             )
         except ValueError as exc:
@@ -314,74 +367,110 @@ def main(argv: list[str] | None = None) -> int:
 
         db = Database(dsn) if dsn else None
 
+        async def _open_database() -> None:
+            if db is not None:
+                await db.open()
+                if args.auto_migrate:
+                    from backend.migrations.runner import apply_migrations
+
+                    async with db.write_tx() as cur:
+                        await apply_migrations(cur)
+
+        class LauncherServer(uvicorn.Server):
+            # All listeners share the launcher's single shutdown signal handler.
+            def capture_signals(self):
+                return nullcontext()
+
+            def install_signal_handlers(self) -> None:
+                pass  # Uvicorn versions preceding capture_signals().
+
+            async def serve(self) -> None:
+                try:
+                    await super().serve()
+                except SystemExit as exc:
+                    # A failed bind must not abort the event loop before the other
+                    # listeners and the host have had a chance to shut down.
+                    raise LauncherUnavailable("listener failed to start") from exc
+
+        def _server(app, host, port, **options):
+            return LauncherServer(uvicorn.Config(app, host=host, port=port, lifespan="on",
+                                                log_level="warning", timeout_graceful_shutdown=2, **options))
+
+        def _bound_port(server: uvicorn.Server) -> int:
+            return server.servers[0].sockets[0].getsockname()[1]
+
         def _serve(frontend_port: int | None) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
-            services = _build_services(settings, db, packages_root=resolved_packages, assets_root=resolved_assets)
+            build_options = dict(
+                secure_cookies=args.secure_cookies,
+                frontend_ready=frontend_port is not None,
+                static_proxy=proxy,
+                trusted_origin=None,  # The source launcher has no fixed external origin.
+            )
 
             async def _run_servers() -> int:
-                if db is not None:
-                    await db.open()
-                    if args.auto_migrate:
-                        from backend.migrations.runner import apply_migrations
+                async with AsyncExitStack() as resources:
+                    run_store = PostgresRunStore(db) if db is not None else MemoryRunStore(credit_repo=MemoryCreditRepo())
+                    scheduler = ResourceScheduler()
+                    control_srv = None
+                    if baseline is not None:
+                        import secrets
 
-                        async with db.write_tx() as cur:
-                            await apply_migrations(cur)
+                        from backend.hotupdate.cancel import CancelRegistry
+                        from backend.hotupdate.control import create_control_app
+                        from backend.hotupdate.host import RuntimeHost
+                        from backend.hotupdate.router import GenerationRouter
 
-                try:
-                    admin_app = create_app(
-                        settings,
-                        db=db,
-                        manage_db_lifecycle=False,
-                        secure_cookies=bool(args.secure_cookies),
-                        public_user_only=False,
-                        frontend_ready=frontend_port is not None,
-                        static_proxy=proxy,
-                        **services,
-                    )
-                    admin_cfg = uvicorn.Config(
-                        admin_app,
-                        host=settings.host,
-                        port=settings.port,
-                        lifespan="on",
-                        log_level="warning",
-                        timeout_graceful_shutdown=2,
-                    )
-                    admin_srv = uvicorn.Server(admin_cfg)
+                        update_root, snapshot, deploy_sha, dirty = baseline
 
+                        host = RuntimeHost(
+                            settings=settings, db=db, run_store=run_store, scheduler=scheduler,
+                            cancel_registry=CancelRegistry(), manage_db_lifecycle=True,
+                            auto_migrate=args.auto_migrate, baseline_dirty=dirty,
+                            packages_root=resolved_packages, assets_root=resolved_assets,
+                            update_root=update_root, require_main_provenance=args.require_main_provenance,
+                            deploy_main_sha=deploy_sha, **build_options,
+                        )
+                        resources.push_async_callback(host.close)
+                        await host.start(snapshot, release_id=settings.release_id)
+                        admin_app = GenerationRouter(host, audience="admin")
+                        pub_app = GenerationRouter(host, audience="public")
+                        token = secrets.token_urlsafe(32)
+                        control_srv = _server(create_control_app(host, token=token), "127.0.0.1", args.control_port,
+                                              proxy_headers=False)
+                    else:
+                        from backend.runtime.build import GenerationBuildContext, build_apps, build_services
+
+                        context = GenerationBuildContext(
+                            settings=settings, generation_settings=settings, db=db, run_store=run_store,
+                            scheduler=scheduler, cancel_registry=None, data_dir=settings.data_dir,
+                            packages_root=resolved_packages, assets_root=resolved_assets,
+                            bun_executable=settings.bun_executable, **build_options,
+                        )
+                        services = build_services(context)
+                        if db is not None:
+                            resources.push_async_callback(db.close)
+                            await _open_database()
+                        admin_app, pub_app = build_apps(
+                            context, services, manage_worker_lifecycle=True,
+                            public_enabled=settings.public_port is not None,
+                        )
+
+                    admin_srv = _server(admin_app, settings.host, settings.port)
                     servers = [admin_srv]
-                    pub_srv: uvicorn.Server | None = None
+                    pub_srv = None
                     if settings.public_port is not None:
-                        pub_services = {**services, "run_executor": None}
-                        pub_app = create_app(
-                            settings,
-                            db=db,
-                            manage_db_lifecycle=False,
-                            secure_cookies=bool(args.secure_cookies),
-                            public_user_only=True,
-                            frontend_ready=frontend_port is not None,
-                            static_proxy=proxy,
-                            **pub_services,
-                        )
-                        pub_cfg = uvicorn.Config(
-                            pub_app,
-                            host=settings.public_host or settings.host,
-                            port=settings.public_port,
-                            lifespan="on",
-                            log_level="warning",
-                            timeout_graceful_shutdown=2,
-                        )
-                        pub_srv = uvicorn.Server(pub_cfg)
+                        pub_srv = _server(pub_app, settings.public_host or settings.host, settings.public_port)
                         servers.append(pub_srv)
-
-                    for srv in servers:
-                        srv.install_signal_handlers = lambda: None
+                    if control_srv is not None:
+                        servers.append(control_srv)
 
                     def _request_stop(*_unused) -> None:
                         for srv in servers:
                             srv.should_exit = True
 
                     for sig in (signal.SIGINT, signal.SIGTERM):
-                        signal.signal(sig, _request_stop)
+                        resources.callback(signal.signal, sig, signal.signal(sig, _request_stop))
 
                     if args.control_stdin:
                         def _watch_stdin() -> None:
@@ -393,34 +482,35 @@ def main(argv: list[str] | None = None) -> int:
                         threading.Thread(target=_watch_stdin, daemon=True).start()
 
                     tasks = [asyncio.create_task(srv.serve()) for srv in servers]
-                    while not all(srv.started for srv in servers):
-                        if any(t.done() for t in tasks):
-                            _request_stop()
-                            await asyncio.gather(*tasks, return_exceptions=True)
-                            return 1
-                        await asyncio.sleep(0.02)
+                    try:
+                        while not all(srv.started for srv in servers):
+                            if any(task.done() for task in tasks):
+                                return 1
+                            await asyncio.sleep(0.02)
 
-                    admin_sockets = admin_srv.servers[0].sockets
-                    bound_port = admin_sockets[0].getsockname()[1] if admin_sockets else settings.port
-                    event: dict[str, object] = {
-                        "event": "backend-v2-listening",
-                        "host": settings.host,
-                        "port": bound_port,
-                        "release": settings.release_id,
-                        "dbVerified": bool(db is not None and db.is_open),
-                        "frontendReady": frontend_port is not None,
-                    }
-                    if pub_srv is not None and pub_srv.servers:
-                        pub_sockets = pub_srv.servers[0].sockets
-                        event["publicHost"] = settings.public_host or settings.host
-                        event["publicPort"] = pub_sockets[0].getsockname()[1] if pub_sockets else settings.public_port
-                    print(json.dumps(event, separators=(",", ":")), flush=True)
-
-                    await asyncio.gather(*tasks)
-                    return 0
-                finally:
-                    if db is not None and db.is_open:
-                        await db.close()
+                        event: dict[str, object] = {
+                            "event": "backend-v2-listening",
+                            "host": settings.host,
+                            "port": _bound_port(admin_srv),
+                            "release": settings.release_id,
+                            "dbVerified": bool(db is not None and db.is_open),
+                            "frontendReady": frontend_port is not None,
+                        }
+                        if pub_srv is not None:
+                            event["publicHost"] = settings.public_host or settings.host
+                            event["publicPort"] = _bound_port(pub_srv)
+                        if control_srv is not None:
+                            control_port = _bound_port(control_srv)
+                            _publish_control_file(settings.data_dir, port=control_port, token=token)
+                            event.update(controlPort=control_port, hotUpdateEnabled=True)
+                        print(json.dumps(event, separators=(",", ":")), flush=True)
+                        done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                        for task in done:
+                            task.result()
+                        return 0
+                    finally:
+                        _request_stop()
+                        await asyncio.gather(*tasks, return_exceptions=True)
 
             loop_factory = getattr(asyncio, "SelectorEventLoop", None)
             if loop_factory is not None:
@@ -429,10 +519,16 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_run_servers())
 
         try:
+            baseline = _prepare_initial_snapshot(
+                args, settings.release_id, database_configured=db is not None,
+            ) if args.hot_update_enabled else None
             if args.with_frontend:
                 with managed_bun_frontend(HERE, settings.release_id, settings.bun_executable) as (_child, fe_port):
                     return _serve(fe_port)
             return _serve(None)
+        except HotUpdateError as exc:
+            print(f"backend-v2: {exc.code}: {exc}", file=sys.stderr)
+            return 2
         except LauncherUnavailable as exc:
             print(f"backend-v2: {exc}", file=sys.stderr)
             return 2
