@@ -55,8 +55,11 @@ from .repo import (
     StoredSceneVersion,
     StoredTaskDraft,
     StoredUserDraft,
+    normalize_scene_version_timestamp,
     referenced_preset_ids_from_draft,
 )
+
+_WORKSPACE_VERSION_LIMIT = 10
 
 
 def validate_and_normalize_workflow(scene_id: str, workflow: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -101,6 +104,38 @@ def _normalize_draft_doc(scene_id: str, scene_meta: dict[str, Any], workflow: di
         "scene": deepcopy(scene_meta),
         "workflow": validate_and_normalize_workflow(scene_id, workflow),
     }
+
+
+def _scene_version_entry(entry: Any, scene_id: str) -> tuple[dict[str, Any], str, str]:
+    """Validate one workspace SceneVersion and build its immutable repository snapshot."""
+    if not isinstance(entry, dict):
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion 条目必须为对象")
+    publication_id = entry.get("id")
+    version_label = entry.get("version")
+    if not isinstance(publication_id, str) or not publication_id.strip():
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion.id 必须为非空字符串")
+    if not isinstance(version_label, str) or not version_label.strip():
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion.version 必须为非空字符串")
+    if not isinstance(entry.get("scene"), dict):
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion.scene 必须为对象")
+    if not isinstance(entry.get("workflow"), dict):
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion.workflow 必须为对象")
+    if not isinstance(entry.get("optionPresets"), list):
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion.optionPresets 必须为数组")
+    publication = entry.get("publication")
+    if publication is not None and not isinstance(publication, dict):
+        raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersion.publication 必须为对象")
+    published_at = normalize_scene_version_timestamp(entry.get("publishedAt"))
+    snapshot: dict[str, Any] = {
+        "scene": deepcopy(entry["scene"]),
+        "workflow": deepcopy(entry["workflow"]),
+        "optionPresets": deepcopy(entry["optionPresets"]),
+        "version": version_label.strip(),
+        "publishedAt": published_at,
+    }
+    if isinstance(publication, dict):
+        snapshot["publication"] = deepcopy(publication)
+    return snapshot, publication_id.strip(), published_at
 
 
 def _diff_values(prefix: str, before: Any, after: Any, out: list[DiffChange]) -> None:
@@ -356,7 +391,7 @@ class SceneService:
             scenes_list.append(sc_meta)
             wf = deepcopy(r.draft.get("workflow")) if isinstance(r.draft.get("workflow"), dict) else {"id": r.scene_id, "sceneId": r.scene_id, "name": r.name, "inputs": [], "outputs": [], "steps": []}
             workflows_map[r.scene_id] = wf
-            stored_versions = await self._repo.list_versions(r.scene_id, limit=50, after_version=None)
+            stored_versions = await self._repo.list_versions(r.scene_id, limit=_WORKSPACE_VERSION_LIMIT, after_version=None)
             if stored_versions:
                 versions_asc: list[dict[str, Any]] = []
                 for v in reversed(stored_versions):
@@ -379,7 +414,7 @@ class SceneService:
                                 )
                     entry: dict[str, Any] = {
                         "id": v.publication_id,
-                        "version": str(v.version),
+                        "version": str(v.snapshot.get("version") or v.version),
                         "publishedAt": v.published_at,
                         "scene": deepcopy(v.snapshot.get("scene") or sc_meta),
                         "workflow": deepcopy(v.snapshot.get("workflow") or wf),
@@ -388,6 +423,7 @@ class SceneService:
                     if isinstance(v.snapshot.get("publication"), dict):
                         entry["publication"] = deepcopy(v.snapshot["publication"])
                     versions_asc.append(entry)
+                versions_asc = versions_asc[-_WORKSPACE_VERSION_LIMIT:]
                 versions_map[r.scene_id] = {
                     "publishedVersionId": versions_asc[-1]["id"],
                     "versions": versions_asc,
@@ -892,6 +928,82 @@ class SceneService:
         row = await self._repo.set_task_draft_favorite(draft_id, expected_revision=req.revision, is_favorite=req.isFavorite)
         return _to_task_draft_envelope(row, include_values=True)
 
+    async def _plan_scene_version_merges(
+        self,
+        base_doc: dict[str, Any],
+        desired_doc: dict[str, Any],
+        current_scenes: dict[str, StoredScene],
+    ) -> list[tuple[str, dict[str, Any], str, str]]:
+        """Validate sceneVersion records before writes and plan new publications.
+
+        The backend models the current publication as the newest immutable row. Restoring an older
+        draft creates a new publication in the frontend, so an explicit pointer to an older existing
+        row is rejected instead of being silently ignored.
+        """
+        existing_by_scene: dict[str, list[StoredSceneVersion]] = {}
+        existing_by_publication: dict[str, tuple[str, int]] = {}
+        for scene_id in current_scenes:
+            rows = await self._repo.list_versions(scene_id, limit=_WORKSPACE_VERSION_LIMIT, after_version=None)
+            existing_by_scene[scene_id] = rows
+            for row in rows:
+                existing_by_publication[row.publication_id] = (scene_id, row.version)
+
+        base_records = base_doc.get("sceneVersions") if isinstance(base_doc.get("sceneVersions"), dict) else {}
+        desired_records = desired_doc.get("sceneVersions") if isinstance(desired_doc.get("sceneVersions"), dict) else {}
+        seen_publications: dict[str, str] = {}
+        plans: list[tuple[str, dict[str, Any], str, str]] = []
+
+        for scene_id, record in desired_records.items():
+            sid = str(scene_id)
+            if not isinstance(record, dict) or base_records.get(scene_id) == record:
+                continue
+            raw_versions = record.get("versions")
+            if raw_versions is None:
+                raw_versions = []
+            if not isinstance(raw_versions, list):
+                raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersions.versions 必须为数组")
+            if len(raw_versions) > _WORKSPACE_VERSION_LIMIT:
+                raise ApiError(400, "INVALID_SCENE_VERSION", f"单个场景最多保留 {_WORKSPACE_VERSION_LIMIT} 个版本")
+            if not raw_versions:
+                if record.get("publishedVersionId") not in (None, ""):
+                    raise ApiError(400, "INVALID_SCENE_VERSION", "没有版本记录时 publishedVersionId 必须为空")
+                continue
+
+            prepared = [_scene_version_entry(entry, sid) for entry in raw_versions]
+            prepared.sort(key=lambda item: item[2])
+            publication_id = record.get("publishedVersionId")
+            if publication_id is None:
+                raise ApiError(400, "INVALID_SCENE_VERSION", "存在版本记录时 publishedVersionId 不能为空")
+            if not isinstance(publication_id, str) or not publication_id.strip():
+                raise ApiError(400, "INVALID_SCENE_VERSION", "sceneVersions.publishedVersionId 必须为非空字符串")
+            publication_id = publication_id.strip()
+            published_ids = [item[1] for item in prepared]
+            if len(set(published_ids)) != len(published_ids):
+                raise ApiError(400, "INVALID_SCENE_VERSION", "同一场景的 publicationId 重复")
+            if published_ids[-1] != publication_id:
+                raise ApiError(400, "UNSUPPORTED_PUBLICATION_POINTER", "publishedVersionId 必须指向最新发布的版本；恢复草稿后请重新发布")
+
+            for snapshot, version_id, published_at in prepared:
+                owner = seen_publications.get(version_id)
+                if owner is not None and owner != sid:
+                    raise ApiError(409, "PUBLICATION_ID_CONFLICT", "publicationId 已被另一场景使用")
+                seen_publications[version_id] = sid
+                existing = existing_by_publication.get(version_id)
+                if existing is not None:
+                    owner_sid, owner_ver = existing
+                    if owner_sid != sid:
+                        raise ApiError(409, "PUBLICATION_ID_CONFLICT", "publicationId 已被其他场景使用")
+                    latest = existing_by_scene.get(sid) or []
+                    if latest and latest[0].version != owner_ver:
+                        raise ApiError(
+                            400,
+                            "UNSUPPORTED_PUBLICATION_POINTER",
+                            "不能把已发布指针回退到旧版本；恢复草稿后请重新发布",
+                        )
+                    continue
+                plans.append((sid, snapshot, version_id, published_at))
+        return plans
+
     async def merge_workspace(self, base: dict[str, Any], workspace: dict[str, Any]) -> WorkspaceEnvelopeResponse:
         """Apply a 3-way workspace snapshot diff into normalized scene/preset/task_draft tables."""
         await self._mark_workspace_initialized()
@@ -904,9 +1016,9 @@ class SceneService:
         desired_workflows = desired_doc.get("workflows") if isinstance(desired_doc.get("workflows"), dict) else {}
 
         base_scenes_by_id = {str(s["id"]): (idx, s) for idx, s in enumerate(base_scenes_list)}
-        base_scenes_by_id = {str(s["id"]): (idx, s) for idx, s in enumerate(base_scenes_list)}
         desired_scene_ids = {str(s["id"]) for s in desired_scenes_list}
         current_scenes = {r.scene_id: r for r in await self._list_all_scenes()}
+        version_plans = await self._plan_scene_version_merges(base_doc, desired_doc, current_scenes)
         scenes_reordered = (
             not base_doc
             or len(base_scenes_list) != len(desired_scenes_list)
@@ -995,29 +1107,19 @@ class SceneService:
             elif cur_p.name != pname or canonical_sha256(cur_p.payload) != canonical_sha256(payload):
                 await self._repo.update_preset(pid, expected_revision=cur_p.revision, name=pname, payload=payload)
 
-        # Persist newly published scene versions submitted via mergeWorkspace.
-        base_versions = base_doc.get("sceneVersions") if isinstance(base_doc.get("sceneVersions"), dict) else {}
-        desired_versions = desired_doc.get("sceneVersions") if isinstance(desired_doc.get("sceneVersions"), dict) else {}
-        for sid, rec in desired_versions.items():
-            if not isinstance(rec, dict):
-                continue
-            if base_doc and base_versions.get(sid) == rec:
-                continue
-            pub_id = rec.get("publishedVersionId")
-            if not isinstance(pub_id, str) or not pub_id.strip():
-                continue
-            pub_id = pub_id.strip()
+        # Persist scene versions from the submitted workspace record, including their snapshot
+        # and original publication label/timestamp. Plans were validated before any writes.
+        for sid, snapshot, publication_id, published_at in version_plans:
             cur = current_scenes.get(sid)
             if cur is None:
-                continue
-            existing_vers = await self._repo.list_versions(sid, limit=50, after_version=None)
-            if any(v.publication_id == pub_id for v in existing_vers):
                 continue
             await self._repo.publish_scene(
                 sid,
                 expected_revision=cur.revision,
-                publication_id=pub_id,
+                publication_id=publication_id,
                 published_by=None,
+                snapshot=snapshot,
+                published_at=published_at,
             )
         base_drafts = {str(d["id"]): d for d in (base_doc.get("drafts") or []) if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"]}
         desired_drafts = {str(d["id"]): d for d in (desired_doc.get("drafts") or []) if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"]}
