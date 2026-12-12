@@ -4,7 +4,7 @@
 
 **Goal:** Make discovered MCP tools callable and allow Tela plus Bun workers to run on the Windows event loop required by PostgreSQL.
 
-**Architecture:** Keep `SelectorEventLoop` for psycopg. Replace asyncio subprocess transports at the Tela and Bun boundaries with `subprocess.Popen` managed through `asyncio.to_thread`, preserving timeout, cancellation, stream limits, and child cleanup. Normalize MCP allowlist entries to tool names while retaining legacy string entries.
+**Architecture:** Keep `SelectorEventLoop` for psycopg. Replace asyncio subprocess transports at the Tela and Bun boundaries with `subprocess.Popen`, using dedicated thread executors for blocking process I/O so cancellation and timeouts cannot be starved by the loop's default executor; preserve stream limits and child cleanup. Normalize MCP allowlist entries to tool names while retaining legacy string entries.
 
 **Tech Stack:** Python 3.14, asyncio, subprocess, psycopg 3.3.10, unittest.
 
@@ -68,6 +68,7 @@
 
 ## Risks
 
-- Thread-backed pipe calls can outlive their awaiting coroutine unless child termination and stream cleanup are ordered correctly.
+- Thread-backed pipe calls can outlive their awaiting coroutine unless child termination and stream cleanup are ordered correctly; each subprocess boundary therefore uses a dedicated executor, never the default loop executor.
+- Child processes can spawn descendants that inherit stdout/stderr; on timeout close pipes only after a bounded process wait, accepting that a hostile descendant may retain handles until it exits.
 - The accepted production generation runs add synthetic run records and may invoke configured external/local providers; do not retry uncertain submissions.
 - Full Python CI has historical environment failures recorded on PR #70; distinguish fresh failures from that baseline and do not claim the aggregate command passed unless it exits successfully.

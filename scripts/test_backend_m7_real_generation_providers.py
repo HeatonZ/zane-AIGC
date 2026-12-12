@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import httpx
@@ -191,6 +193,26 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             with self.assertRaises(ApiError) as raised:
                 runner.run(scenario())
         self.assertEqual(raised.exception.code, "TELA_PROCESS_TIMEOUT")
+
+    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
+    def test_tela_default_runner_cancel_returns_runcancelled_with_busy_default_executor(self) -> None:
+        async def scenario():
+            cancel = asyncio.Event()
+            cancel.set()
+            executor = ThreadPoolExecutor(max_workers=1)
+            executor.submit(time.sleep, 30)
+            with mock.patch("asyncio.to_thread", side_effect=AssertionError("runner must not use the shared default executor")):
+                return await TelaProvider._default_runner(
+                    [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                    timeout_seconds=5,
+                    cancel_event=cancel,
+                    cwd=self.root,
+                )
+
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            with self.assertRaises(ApiError) as raised:
+                runner.run(scenario())
+        self.assertEqual(raised.exception.code, "RUN_CANCELLED")
 
     def test_mcp_connection_accepts_discovered_tool_objects_and_rejects_unknown_names(self) -> None:
         settings = _FakeMcpSettingsRepo(
