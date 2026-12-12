@@ -2,7 +2,7 @@
 
 ## 范围
 
-- `AGENTS.md`：补充仓库代码地图与架构边界、Python 3.13+ / Bun 1.3.14 目标运行时声明（不再新增 Node 专属依赖）、高频开发与验证命令速查、PR/计划轻量变更豁免与离线降级规则，并移除与 `scripts/check-docs-structure.mjs` 重复的根目录白名单文件名枚举。
+- `AGENTS.md`：补充仓库代码地图与架构边界、Python + Bun 目标运行时声明（不再新增 Node 专属依赖）、高频开发与验证命令速查、PR/计划轻量变更豁免与离线降级规则，并移除与 `scripts/check-docs-structure.mjs` 重复的根目录白名单文件名枚举。
 - `package.json`：将 `ci:local` 调整为 `npm run check:fast && npm test`，补齐 `typecheck`、`docs:ai:check`、`docs:structure:check` 门禁缺口并并行执行静态检查与 Python 测试。
 - `docs/design/source-architecture.md`：同步更新常规仓库检查表中 `npm run ci:local` 的执行项说明。
 - `docs/README.md`：补充本计划文档的索引入口。

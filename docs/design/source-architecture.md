@@ -132,7 +132,7 @@ flowchart LR
 
 | 维度 | 本地合成验证证据（受控临时环境 / 夹具） | 现役线上 / 默认入口事实 |
 | --- | --- | --- |
-| **常规仓库检查** | `npm run ci:local`（依次执行 `npm run lint`、`npm test`、`npm run test:python`）用于本地回归门禁；`npm run check` 用于含构建的完整回归。 | 生产部署仍通过 `npm run build` 生成 `dist/` 与 `dist-server/`，由 `scripts/update-production.mjs` / `watch-production.mjs` 守护运行。 |
+| **常规仓库检查** | `npm run ci:local`（先经 `npm run check:fast` 并行执行 `typecheck`、`lint`、`docs:ai:check`、`docs:structure:check`、`test:python`，再执行 `npm test`）用于本地回归门禁；`npm run check` 用于含构建的完整回归。 | 生产部署仍通过 `npm run build` 生成 `dist/` 与 `dist-server/`，由 `scripts/update-production.mjs` / `watch-production.mjs` 守护运行。 |
 | **Node 子进程监督重构** | `server/execution/pythonJsonProcess.ts` 已在 Node 侧统一 Qwen TTS 与视频后处理子进程监督，相关边界测试（`server/execution/qwenTtsProcess.test.ts` 与 `server/execution/videoPostprocProcess.test.ts`）已合入 `ab9cf58`（PR #38）。 | 现役工作台调用本地 Python runner 仍走这套 Node 监督器。 |
 | **Qwen 只读与源码启动** | `test_qwen_settings_read.py`、`test_source_launcher.py`、`PrivateSourceAdmin.test.ts` 为默认免数据库单测；手工 `smoke-source-read.py --disposable-pg` 仅面向临时 `zane_source_smoke_*` 库与合成设置验证只读切片。 | 默认生产端口与日常工作台入口**不启动** `start-source.py` 或 `qwen_reader`。 |
 | **私有 PG 身份与带锁 PATCH** | `python_auth`（25+1 项 PG19 合同）与 `qwen_reader/private_patch.py`（隔离 PG19 锁序与浏览器合成对照）已分别在一次性回环 PG19 上完成合成验证（见 `python_auth/README.md` 与 `docs/superpowers/plans/python-qwen-settings-private-patch.md`）；`--private-source-admin` 合入时通过 `ci:local`、`typecheck` 与 Bun 内存编译（未连真库与真浏览器）。 | 现役账号、会话与 Qwen 设置写入**仍完全由 Node + SQLite 独占**，尚未将 `python_auth` 或 `private_patch` 接入默认服务。 |
