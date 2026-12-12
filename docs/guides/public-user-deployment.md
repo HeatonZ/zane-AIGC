@@ -25,6 +25,6 @@
 ## 验证与升级
 
 - `bun run ci:local`、`bun run test:python`：静态门禁与单测。
-- `bun run ai:doctor` 不是命令；使用 `bun run ai:doctor` 只读核对 HTTP 路径、MCP 工具和指南资源同源。
+- `bun run ai:doctor` 只读核对 HTTP 路径、MCP 工具和指南资源同源。
 - 隔离验收只使用临时端口、独立数据目录与测试数据库；不得连接正式数据或调用真实模型生成。
 - 升级与回退只通过 RuntimeHost 热更新完成，两个监听入口同时保持不变；见 [production-updates.md](production-updates.md)。
