@@ -23,14 +23,15 @@
 - **轻量变更豁免**：单文件修复、文案/文档微调或纯单测补充，只免写 `docs/superpowers/plans/` 计划文档，不免独立 worktree 与 Draft PR 要求。仅当用户明确要求本地快速迭代或当前环境无远程写权限时，才允许先在独立 worktree 的短期分支完成实现与验证，再由用户推送并创建 Draft PR；恢复写权限后应补齐 Draft PR 状态。
 - **常规与跨模块变更**按以下顺序执行：
   1. 只读调研后，写简短计划到 `docs/superpowers/plans/YYYY-MM-DD-<name>.md`，说明范围、做法、验证方式与风险。
-  2. 从最新 `origin/main` 在独立 Git worktree 中创建短期分支（例如 `git worktree add -b <branch> .worktrees/<name> origin/main`），以 `main` 为目标创建 Draft PR 并写入计划（若平台要求先有提交，首次只提交计划），确认草稿就绪后再实现与写测试。
-  3. 最终差异只保留本次交付所需文件；在 PR 中记录验证结果、未验证项与对应提交 SHA。检查通过后标为 Ready for review，由独立评审者核对提交 SHA、实际差异与验证证据；自行审核通过后即可合并，无需等待额外人工确认。需要 `main` 只收单提交时使用 squash merge。
+  2. 从最新 `origin/main` 在独立 Git worktree 中创建短期分支，以 `main` 为目标创建 Draft PR 并写入计划（若平台要求先有提交，首次只提交计划），确认草稿就绪后再实现与写测试。仓库开发 worktree 的**唯一入口**是 `powershell -ExecutionPolicy Bypass -File scripts/setup-worktree.ps1 -Path .worktrees/<name> -Branch <branch>`（脚本会拉取 `origin/main`、建 `node_modules` junction 并检查依赖）；禁止手工 `git worktree add` / `mklink /J` 绕过。绕过脚本的未初始化 worktree 会在该 worktree 上运行 `bun run worktree:check`、`bun run check:fast`、`bun run check` 或 `bun run ci:local` 时被 `worktree:check` 拒绝并提示按脚本修复；检查只覆盖**当前调用所在的 linked worktree**，主工作树、普通 checkout 与 GitHub Actions checkout 直接跳过。
+  3. 最终差异只保留本次交付所需文件；在 PR 中记录验证结果、未验证项与对应提交 SHA。检查通过后标为 Ready for review，由独立评审者核对提交 SHA、实际差异与验证证据。当前 head 通过必需检查且独立评审无阻塞后，交付 agent 必须主动合并并核对远端 `main` 已包含该合并提交、PR 已关闭；常规不再询问用户。只有检查失败、评审阻塞、无远程写权限或用户明确暂停时才停止并报告。需要 `main` 只收单提交时使用 squash merge。
   4. 合并后核对远程分支头与合并提交一致且无开放 PR 引用，再删除远程分支；本地工作树干净且无待合入工作时，再移除工作树并删本地分支。
 
 ### 拆分、并行与 PR 讨论
 
 - 按可独立交付、验收的结果开 Draft PR，不按调研/实现/测试拆 PR；先约定接口、范围和验收条件，每个文件指定一名负责人，共享文件先约定整合人。
-- 指定一人运行与风险相称的最小充分测试；独立评审者核对提交 SHA、实际差异与验证证据。等价条件下可复用证据，但不得跳过最终候选上的 `bun run ci:local`。独立评审通过后应在 PR 中记录审核结论与对应提交 SHA，随后可合并；未通过则列出阻塞项并回到短期分支修正。
+- 指定一人运行与风险相称的最小充分测试；独立评审者核对提交 SHA、实际差异与验证证据。等价条件下可复用证据，但不得跳过最终候选上的 `bun run ci:local`。独立评审通过后应在 PR 中记录审核结论与对应提交 SHA，随后由交付 agent 主动合并并验证远端 `main` 已包含合并提交；常规不再询问用户。未通过则列出阻塞项并回到短期分支修正。
+- 派 reviewer 子代理后，主 agent 用 `acp_delegate_wait({ runId, timeout: 90000 })` 最多等 90 秒且只等一次；超时不轮询、不重试，以现有验证证据继续推进，并在 PR Conversation 记录等待超时和已掌握的证据。`billion-context` 的 `pi.subagents` 只有全局子代理硬超时/无输出 watchdog 配置，`agents.reviewer` 没有专属等待超时字段；不要通过调低全局超时或改动思考档位来规避等待。
 - 关键决定、范围变更、阻塞、合并 SHA/关闭原因与遗留去向须记录在 PR Conversation，不要只留在聊天里；验证记录标明提交 SHA，不得用历史结果代替本次验证；只在有新信息时更新，不贴凭据、用户数据、本机私有路径或敏感日志。Conversation 不替代 PR 描述、正式评审和必需检查。
 
 ## 文档与文件归属
