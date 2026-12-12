@@ -994,7 +994,7 @@ class SceneService:
                     if owner_sid != sid:
                         raise ApiError(409, "PUBLICATION_ID_CONFLICT", "publicationId 已被其他场景使用")
                     latest = existing_by_scene.get(sid) or []
-                    if latest and latest[0].version != owner_ver:
+                    if version_id == publication_id and latest and latest[0].version != owner_ver:
                         raise ApiError(
                             400,
                             "UNSUPPORTED_PUBLICATION_POINTER",

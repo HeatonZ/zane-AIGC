@@ -496,8 +496,15 @@ class SystemSettingsService:
             if unknown:
                 raise ApiError(400, "INVALID_NOTIFICATION_WEBHOOK_REQUEST", f"不支持的通知事件: {unknown[0]}")
             events = _webhook_events(req.events)
+        requested_enabled = req.enabled if req.enabled is not None else bool(existing.get("enabled", False))
+        if req.enabled is True:
+            if not next_url:
+                raise ApiError(400, "INVALID_NOTIFICATION_WEBHOOK_REQUEST", "启用转发前必须填写 Webhook 地址")
+            if not events:
+                raise ApiError(400, "INVALID_NOTIFICATION_WEBHOOK_REQUEST", "启用转发前至少选择 1 个事件")
+        final_enabled = bool(next_url) and requested_enabled
         payload = {
-            "enabled": req.enabled if req.enabled is not None else bool(existing.get("enabled", False)),
+            "enabled": final_enabled,
             "url": next_url,
             "webhookFormat": req.webhookFormat or str(existing.get("webhookFormat") or "generic"),
             "events": events,

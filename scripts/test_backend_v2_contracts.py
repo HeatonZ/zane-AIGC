@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -70,7 +71,7 @@ class V2ContractTest(unittest.TestCase):
                 "drafts": [],
                 "sceneVersions": {},
             }
-            version = _version("pub-1", "abcd1234", "2026-12-12T10:00:00.000Z", "Scene A v2", "wf-v2")
+            version = _version("pub-1", "abcd1234", "2026-12-12T10:00:00.000Z", "Published Snapshot", "wf-published")
             desired = deepcopy(base)
             desired["revision"] = 2
             desired["scenes"] = [_scene_meta("Scene A v2")]
@@ -85,8 +86,8 @@ class V2ContractTest(unittest.TestCase):
             assert row is not None
             self.assertEqual(row.publication_id, "pub-1")
             self.assertEqual(row.snapshot["version"], "abcd1234")
-            self.assertEqual(row.snapshot["scene"]["title"], "Scene A v2")
-            self.assertEqual(row.snapshot["workflow"]["name"], "wf-v2")
+            self.assertEqual(row.snapshot["scene"]["title"], "Published Snapshot")
+            self.assertEqual(row.snapshot["workflow"]["name"], "wf-published")
             self.assertEqual(row.snapshot["optionPresets"][0]["values"], {"seed": 7})
             self.assertEqual(row.published_at, "2026-12-12T10:00:00.000Z")
 
@@ -96,6 +97,10 @@ class V2ContractTest(unittest.TestCase):
             self.assertEqual(record["versions"][0]["version"], "abcd1234")
             self.assertEqual(record["versions"][0]["publishedAt"], "2026-12-12T10:00:00.000Z")
             self.assertEqual(record["versions"][0]["publication"]["draftContentHash"], "abcd1234")
+            current = await repo.get_scene(scene_id)
+            assert current is not None
+            self.assertEqual(current.draft["scene"]["title"], "Scene A v2")
+            self.assertEqual(current.draft["workflow"]["name"], "wf-v2")
 
         asyncio.run(run())
 
@@ -127,7 +132,7 @@ class V2ContractTest(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_rollback_pointer_is_rejected_before_writes(self) -> None:
+    def test_sequential_publishes_and_rollback_pointer_rejected(self) -> None:
         async def run() -> None:
             repo = MemorySceneRepo()
             service = SceneService(repo)
@@ -162,18 +167,26 @@ class V2ContractTest(unittest.TestCase):
             merged2 = await service.merge_workspace(merged.workspace or {}, desired2)
             self.assertEqual((merged2.workspace or {})["sceneVersions"][scene_id]["publishedVersionId"], "pub-2")
 
-            rollback = deepcopy(merged2.workspace or {})
+            third = deepcopy(first)
+            third.update({"id": "pub-3", "version": "cccc3333", "publishedAt": "2026-12-12T12:00:00.000Z"})
+            desired3 = deepcopy(merged2.workspace or {})
+            desired3["sceneVersions"][scene_id]["versions"] = [first, second, third]
+            desired3["sceneVersions"][scene_id]["publishedVersionId"] = "pub-3"
+            merged3 = await service.merge_workspace(merged2.workspace or {}, desired3)
+            self.assertEqual((merged3.workspace or {})["sceneVersions"][scene_id]["publishedVersionId"], "pub-3")
+
+            rollback = deepcopy(merged3.workspace or {})
             rollback["scenes"] = [_scene_meta("Should not be written")]
             rollback["sceneVersions"][scene_id]["publishedVersionId"] = "pub-1"
             with self.assertRaises(ApiError) as raised:
-                await service.merge_workspace(merged2.workspace or {}, rollback)
+                await service.merge_workspace(merged3.workspace or {}, rollback)
             self.assertEqual(raised.exception.code, "UNSUPPORTED_PUBLICATION_POINTER")
             self.assertEqual(raised.exception.status_code, 400)
 
             scene = await repo.get_scene(scene_id)
             assert scene is not None
             self.assertEqual(scene.draft["scene"]["title"], "Scene A")
-            self.assertEqual(len(await repo.list_versions(scene_id, limit=10, after_version=None)), 2)
+            self.assertEqual(len(await repo.list_versions(scene_id, limit=10, after_version=None)), 3)
 
         asyncio.run(run())
 
@@ -209,9 +222,35 @@ class V2ContractTest(unittest.TestCase):
                         NotificationWebhookUpdateRequest(revision=high["revision"], events=["not.an.event"])
                     )
 
+                with patch("backend.domains.settings.system_service.validate_public_http_url", return_value=[]):
+                    with self.assertRaises(ApiError) as enabled_without_url:
+                        await service.update_webhook(
+                            NotificationWebhookUpdateRequest(revision=high["revision"], enabled=True, events=["run.completed"])
+                        )
+                    self.assertEqual(enabled_without_url.exception.code, "INVALID_NOTIFICATION_WEBHOOK_REQUEST")
+                    with self.assertRaises(ApiError) as enabled_without_events:
+                        await service.update_webhook(
+                            NotificationWebhookUpdateRequest(
+                                revision=high["revision"], url="https://example.com/hook", enabled=True, events=[]
+                            )
+                        )
+                    self.assertEqual(enabled_without_events.exception.code, "INVALID_NOTIFICATION_WEBHOOK_REQUEST")
+                    enabled = await service.update_webhook(
+                        NotificationWebhookUpdateRequest(
+                            revision=high["revision"], url="https://example.com/hook", enabled=True, events=["run.completed"]
+                        )
+                    )
+                    self.assertTrue(enabled["enabled"])
+                    self.assertTrue(enabled["hasUrl"])
+                    cleared = await service.update_webhook(
+                        NotificationWebhookUpdateRequest(revision=enabled["revision"], url="")
+                    )
+                    self.assertFalse(cleared["enabled"])
+                    self.assertFalse(cleared["hasUrl"])
+
                 await repo.put_checked(
                     "notification-webhook",
-                    high["revision"],
+                    cleared["revision"],
                     {
                         "enabled": False,
                         "url": "",
