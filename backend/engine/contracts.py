@@ -130,6 +130,27 @@ def normalize_capability_id(raw_capability: str) -> str:
     return validate_capability_id(raw_capability)
 
 
+_NON_PROVIDER_KINDS = frozenset({"capability", "review"})
+
+
+def step_capability_id(step: dict[str, Any]) -> str | None:
+    """Resolve a workflow step's capability ID across current and scene-set contracts.
+
+    Current runs carry ``capability``; scene drafts carry ``capabilityId`` with
+    ``kind: "capability"`` describing the step shape; archives may only carry
+    ``kind: "core.*"``. Shape markers are never treated as capability IDs.
+    Returns ``None`` for non-provider steps such as review.
+    """
+    for key in ("capability", "capabilityId"):
+        raw = step.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return normalize_capability_id(raw.strip())
+    kind = step.get("kind")
+    if isinstance(kind, str) and kind.strip() and kind.strip() not in _NON_PROVIDER_KINDS:
+        return normalize_capability_id(kind.strip())
+    return None
+
+
 class ProviderRegistry:
     """Registry strictly limited to the 7 CORE_CAPABILITY_IDS."""
 
