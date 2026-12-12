@@ -1,4 +1,4 @@
-import { applyRunWire, diffRunWire } from "../../server/domain/runStreamDelta";
+import { applyRunWire, diffRunWire } from "./contracts/runStreamDelta";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { loadWorkspaceStatus, ApiError, cancelWorkflowRun, loadWorkflowRun, loadWorkflowRuns, runWorkflow, subscribeWorkflowRun, previewWorkflowRerun, submitWorkflowRerun, waitForWorkflowRun } from "./api";

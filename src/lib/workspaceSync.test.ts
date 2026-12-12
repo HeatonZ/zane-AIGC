@@ -4,9 +4,9 @@ import { readAuthoritativeWorkspace, retainWorkspaceReferences, replaceWorkspace
 import { normalizeWorkspaceSnapshot } from "./workspaceStorage";
 import { RetainedSaveQueue } from "./retainedSaveQueue";
 import { sceneDraftMatchesVersion, sceneVersionHash } from "./sceneVersions";
-import { deferred } from "../../server/testing/testSupport";
+import { deferred } from "./testing/deferred";
 import type { WorkspaceSnapshot, SceneModule, JsonValue, WorkflowStepDefinition } from "../types";
-import type { WorkspaceStatus } from "../../server/domain/workspaceContracts";
+import type { WorkspaceStatus } from "./contracts/workspace";
 
 const scene = (id: string, title = id): SceneModule => ({ id, title, shortTitle: title, summary: "", description: "", cover: "", accent: "green", stages: [] });
 function snapshot(revision = 1): WorkspaceSnapshot {
