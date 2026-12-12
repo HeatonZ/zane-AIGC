@@ -193,7 +193,18 @@ def create_mcp_router(
                     if op.request_model is None
                     else ()
                 )
-                call_ctx = replace(ctx, method=op.method, path_params=extracted_params, query_params=query_items)
+                # MCP tools/call is a JSON-RPC invocation and expects a structured
+                # result. A transport-level Accept: text/event-stream (standard for
+                # MCP Streamable HTTP clients) must not steer an operation into its
+                # HTTP SSE branch. Explicit stream requests via format=delta-v1 in
+                # arguments are preserved through query_params.
+                call_ctx = replace(
+                    ctx,
+                    method=op.method,
+                    path_params=extracted_params,
+                    query_params=query_items,
+                    accept_header=None,
+                )
                 if op.request_model is not None:
                     validated_body = op.request_model.model_validate(call_args)
                     raw_result = await op.handler(call_ctx, validated_body)
