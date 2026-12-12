@@ -659,6 +659,9 @@ class RunService:
             for item in value:
                 RunService._collect_media_leaves(item, out)
         elif isinstance(value, dict):
+            if value.get("__zaneRuntime") == "media" and isinstance(value.get("items"), list):
+                RunService._collect_media_leaves(value["items"], out)
+                return
             file_rel = value.get("file") or value.get("url") or value.get("path") or value.get("filename")
             if isinstance(file_rel, str) and file_rel.strip():
                 out.append(file_rel.strip())

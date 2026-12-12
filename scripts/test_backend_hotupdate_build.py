@@ -196,7 +196,27 @@ class TestBackendHotupdateBuild(unittest.TestCase):
                     step_count=1,
                     max_reserved_credits=0,
                     submission={"inputValues": {}},
-                    snapshot={"outputs": [{"key": "generate", "value": {"video": {"file": "clip.mp4"}}}]},
+                    snapshot={
+                        "outputs": [{
+                            "key": "generate",
+                            "value": {
+                                "video": {
+                                    "kind": "media",
+                                    "__zaneRuntime": "media",
+                                    "mediaKind": "video",
+                                    "items": [{
+                                        "id": "clip.mp4",
+                                        "kind": "video",
+                                        "locator": {
+                                            "type": "url",
+                                            "value": f"/api/v1/runs/{run_id}/media/clip.mp4",
+                                        },
+                                        "filename": "clip.mp4",
+                                    }],
+                                }
+                            },
+                        }],
+                    },
                 )
                 try:
                     response = await bundle["services"]["run_service"].read_run_output_media(
