@@ -69,6 +69,6 @@
 ## Risks
 
 - Thread-backed pipe calls can outlive their awaiting coroutine unless child termination and stream cleanup are ordered correctly; each subprocess boundary therefore uses a dedicated executor, never the default loop executor.
-- Child processes can spawn descendants that inherit stdout/stderr; on timeout close pipes only after a bounded process wait, accepting that a hostile descendant may retain handles until it exits.
+- Child processes can spawn descendants that inherit stdout/stderr; inherited-handle cleanup on Windows remains a separate hardening boundary and is not claimed as resolved by this PR.
 - The accepted production generation runs add synthetic run records and may invoke configured external/local providers; do not retry uncertain submissions.
 - Full Python CI has historical environment failures recorded on PR #70; distinguish fresh failures from that baseline and do not claim the aggregate command passed unless it exits successfully.
