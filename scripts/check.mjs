@@ -65,12 +65,13 @@ function runParallel(gates) {
 
 const started = Date.now();
 const typeGate = fast ? "typecheck" : "build";
-console.log(`Running [${typeGate} | lint | docs:ai:check | docs:structure:check | test:python]` +
+console.log(`Running [${typeGate} | lint | worktree:check | docs:ai:check | docs:structure:check | test:python]` +
   (fast ? " (pre-flight only).\n" : " -> test\n"));
 
 const staticGates = await runParallel([
   { label: typeGate, script: typeGate },
   { label: "lint", script: "lint" },
+  { label: "worktree:check", script: "worktree:check" },
   { label: "docs:ai:check", script: "docs:ai:check" },
   { label: "docs:structure:check", script: "docs:structure:check" },
   { label: "test:python", script: "test:python" },

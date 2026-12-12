@@ -20,6 +20,7 @@
     "docs:ai": "bun scripts/export-ai-contract.mjs",
     "docs:ai:check": "bun scripts/export-ai-contract.mjs --check",
     "docs:structure:check": "bun scripts/check-docs-structure.mjs",
+    "worktree:check": "bun scripts/check-worktree-setup.mjs",
     "ai:doctor": "bun scripts/check-ai-access.mjs"
   },
   "dependencies": {
