@@ -5,13 +5,16 @@ import asyncio
 import base64
 from collections import deque
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 import httpx
 from uuid import uuid4
 
+from backend.core.errors import ApiError
 from backend.core.security import Principal
 from backend.domains.credits.repo import MemoryCreditRepo
 from backend.domains.runs.service import RunService
@@ -53,7 +56,7 @@ class _MemoryTransport:
 
 
 class _FakeMcpSettingsRepo:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, tools: list | None = None) -> None:
         self._row = type(
             "Row",
             (),
@@ -65,7 +68,18 @@ class _FakeMcpSettingsRepo:
                     "url": url,
                 "tokenEnv": "",
                     "enabled": True,
-                    "tools": ["generate_image", "generation_result"],
+                    "tools": tools if tools is not None else [
+                        {
+                            "name": "generate_image",
+                            "description": "Generate one image",
+                            "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}}},
+                        },
+                        {
+                            "name": "generation_result",
+                            "description": "Read an image task result",
+                            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}},
+                        },
+                    ],
                 },
             },
         )()
@@ -145,6 +159,68 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             cancel_event=asyncio.Event(),
             existing_receipt=existing_receipt,
         )
+
+    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
+    def test_tela_default_runner_supports_windows_selector_event_loop(self) -> None:
+        async def scenario():
+            return await TelaProvider._default_runner(
+                [sys.executable, "-I", "-c", "import sys; sys.stdout.write('tela-runner-ok')"],
+                timeout_seconds=5,
+                cancel_event=asyncio.Event(),
+                cwd=self.root,
+            )
+
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            try:
+                code, stdout, stderr = runner.run(scenario())
+            except NotImplementedError:
+                self.fail("Tela runner must spawn child processes with the PostgreSQL-compatible Windows event loop")
+        self.assertEqual((code, stdout, stderr), (0, b"tela-runner-ok", b""))
+
+    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
+    def test_tela_default_runner_timeout_terminates_child_on_selector_event_loop(self) -> None:
+        async def scenario():
+            return await TelaProvider._default_runner(
+                [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                timeout_seconds=0.2,
+                cancel_event=asyncio.Event(),
+                cwd=self.root,
+            )
+
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            with self.assertRaises(ApiError) as raised:
+                runner.run(scenario())
+        self.assertEqual(raised.exception.code, "TELA_PROCESS_TIMEOUT")
+
+    def test_mcp_connection_accepts_discovered_tool_objects_and_rejects_unknown_names(self) -> None:
+        settings = _FakeMcpSettingsRepo(
+            "http://127.0.0.1:3425/mcp/magpie/image",
+            tools=[{"name": "generate_image", "inputSchema": {"type": "object"}}],
+        )
+        provider = McpToolProvider(settings_repo=settings)
+
+        async def scenario() -> None:
+            connection = await provider._connection({"connectionId": "magpie-image", "toolName": "generate_image"})
+            self.assertEqual(connection["tools"][0]["name"], "generate_image")
+            with self.assertRaises(ApiError) as raised:
+                await provider._connection({"connectionId": "magpie-image", "toolName": "unlisted_tool"})
+            self.assertEqual(raised.exception.code, "MCP_TOOL_NOT_DISCOVERED")
+
+        asyncio.run(scenario())
+
+    def test_mcp_connection_keeps_legacy_string_tool_allowlist(self) -> None:
+        provider = McpToolProvider(
+            settings_repo=_FakeMcpSettingsRepo(
+                "http://127.0.0.1:3425/mcp/magpie/image",
+                tools=["generate_image"],
+            )
+        )
+
+        async def scenario() -> None:
+            connection = await provider._connection({"connectionId": "magpie-image", "toolName": "generate_image"})
+            self.assertEqual(connection["tools"], ["generate_image"])
+
+        asyncio.run(scenario())
 
     def test_mcp_generate_image_archives_inline_image_and_polls_task_result(self) -> None:
         from httpx import Response

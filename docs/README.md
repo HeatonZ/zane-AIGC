@@ -110,6 +110,7 @@
 - 2026-12-11：[tela-0519-upgrade.md](superpowers/plans/2026-12-11-tela-0519-upgrade.md) — Tela 0.5.19 兼容升级
 - 2026-12-11：[docs-files-governance.md](superpowers/plans/2026-12-11-docs-files-governance.md) — 文档与文件治理
 - 2026-12-11：[backend-hot-update.md](superpowers/plans/2026-12-11-backend-hot-update.md) — 后端热更新：稳定 RuntimeHost 与版本化 Generation
+- 2026-12-12：[v2-windows-provider-e2e.md](superpowers/plans/2026-12-12-v2-windows-provider-e2e.md) — v2 Windows provider E2E
 
 旧计划（无日期，保留原名）：
 
