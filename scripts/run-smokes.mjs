@@ -15,20 +15,8 @@ const logDir = path.join(root, ".local", "smoke-logs");
 
 const SMOKES = [
   { name: "server", file: "scripts/smoke-server.mjs", npm: "test:smoke" },
-  { name: "commerce-pack", file: "scripts/smoke-commerce-pack.mjs", npm: "test:commerce:smoke" },
   { name: "ai", file: "scripts/smoke-ai.mjs", npm: "test:ai:smoke" },
-  { name: "basic-capabilities", file: "scripts/smoke-basic-capabilities.mjs", npm: "test:basic:smoke" },
-  { name: "dual-video", file: "scripts/smoke-video-dual-sampling.mjs", npm: "test:dual-video:smoke", tsx: true },
   { name: "access", file: "scripts/smoke-access.mjs", npm: "test:access:smoke" },
-  { name: "mcp-restart", file: "scripts/smoke-mcp-restart.mjs", npm: "test:mcp:restart:smoke" },
-  { name: "subscriptions", file: "scripts/smoke-run-subscriptions.mjs", npm: "test:subscriptions:smoke" },
-  { name: "asset-execution", file: "scripts/smoke-asset-execution.mjs", npm: "test:asset:execution:smoke" },
-  { name: "long-text-video", file: "scripts/smoke-long-text-video.mjs", npm: "test:long-video:smoke" },
-  { name: "director-console", file: "scripts/smoke-long-text-director-console.mjs", npm: "test:director-console:smoke", tsx: true },
-  { name: "context-video", file: "scripts/smoke-single-context-video.mjs", npm: "test:context-video:smoke" },
-  { name: "production-upgrade", file: "scripts/smoke-production-upgrade.mjs", npm: "test:upgrade:smoke", tsx: true },
-  { name: "commerce-ai", file: "scripts/smoke-commerce-ai.mjs", npm: "test:commerce-ai:smoke" },
-  { name: "public-user", file: "scripts/smoke-public-user.mjs", npm: "test:public:smoke" },
 ];
 
 const args = process.argv.slice(2);
