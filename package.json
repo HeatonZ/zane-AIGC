@@ -13,8 +13,6 @@
     "test:file": "node scripts/run-test-files.mjs",
     "test:changed": "node scripts/run-test-files.mjs --changed",
     "start": "node dist-server/index.js --production",
-    "watch:prod": "node scripts/watch-production.mjs",
-    "start:prod": "npm run update:prod",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false && tsc -p tsconfig.server.json --noEmit",
     "lint": "node scripts/lint.mjs",
@@ -24,8 +22,6 @@
     "test:smokes": "node scripts/run-smokes.mjs",
     "test:python": "node scripts/run-python-tests.mjs",
     "test:smoke": "node scripts/smoke-server.mjs",
-    "scene:install:commerce": "node --import tsx scripts/install-commerce-pack.mjs",
-    "scene:install:long-video": "node --import tsx scripts/install-long-text-video.mjs",
     "mcp": "node dist-server/mcp/index.js",
     "mcp:dev": "tsx server/mcp/index.ts",
     "docs:ai": "node --import tsx scripts/export-ai-contract.mjs",
@@ -33,10 +29,7 @@
     "docs:structure:check": "node scripts/check-docs-structure.mjs",
     "ai:doctor": "node scripts/check-ai-access.mjs",
     "test:ai:smoke": "node scripts/smoke-ai.mjs",
-    "test:access:smoke": "node scripts/smoke-access.mjs",
-    "update:prod": "node --import tsx scripts/update-production.mjs run --background",
-    "update:prod:status": "node --import tsx scripts/update-production.mjs status",
-    "scene:install:commerce-ai": "node scripts/install-commerce-ai.mjs"
+    "test:access:smoke": "node scripts/smoke-access.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.2.0",
