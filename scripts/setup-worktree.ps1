@@ -166,20 +166,33 @@ else {
 }
 
 $targetModules = Join-Path $worktreePath 'node_modules'
+$junctionReady = $false
 $existingModules = Get-Item -LiteralPath $targetModules -Force -ErrorAction SilentlyContinue
 if ($null -ne $existingModules) {
     $isJunction = (($existingModules.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -and ($existingModules.LinkType -eq 'Junction')
-    if ($isJunction) {
-        $actualTargets = @($existingModules.Target) -join ', '
-        Stop-WithError "node_modules junction already exists at $targetModules (target: $actualTargets). This script never overwrites an existing junction; remove it explicitly before rerunning if intentional."
+    if (-not $isJunction) {
+        Stop-WithError "node_modules already exists at $targetModules but is not a junction. Move or remove it explicitly before rerunning."
     }
-    Stop-WithError "node_modules already exists at $targetModules but is not a junction. Move or remove it explicitly before rerunning."
+    $actualTargets = @($existingModules.Target)
+    if ($actualTargets.Count -ne 1) {
+        Stop-WithError "node_modules junction at $targetModules has an unexpected target list: $($actualTargets -join ', '). Remove it explicitly before rerunning."
+    }
+    $actualModules = Get-NormalizedPath $actualTargets[0]
+    $expectedModules = Get-NormalizedPath $sourceModules
+    if ($actualModules -ine $expectedModules) {
+        Stop-WithError "node_modules junction at $targetModules points to $actualModules, expected $expectedModules. Remove the wrong junction explicitly before rerunning."
+    }
+    if (-not (Test-Path -LiteralPath $actualModules -PathType Container)) {
+        Stop-WithError "node_modules junction target is missing: $actualModules. Fix the shared node_modules or remove the junction explicitly before rerunning."
+    }
+    Write-Step "node_modules junction already exists and points to $actualModules; reusing it."
+    $junctionReady = $true
 }
 
 $bunTypesManifest = Join-Path $sourceModules 'bun-types/package.json'
 if (-not (Test-Path -LiteralPath $bunTypesManifest -PathType Leaf)) {
     if (-not $BootstrapBunTypes) {
-        Stop-WithError "bun-types is missing from $sourceModules. Install it once in the main worktree (npm install --no-save --no-package-lock bun-types), or rerun this script with -BootstrapBunTypes."
+        Stop-WithError "bun-types is missing from $sourceModules. Install it once in the main worktree (npm install --no-save --no-package-lock --ignore-scripts bun-types), or rerun this script with -BootstrapBunTypes."
     }
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
         Stop-WithError 'npm not found on PATH; cannot bootstrap bun-types. Install it in the main worktree first.'
@@ -205,17 +218,19 @@ else {
     Write-Step 'bun-types is present in the shared node_modules.'
 }
 
-Write-Step "Creating node_modules junction: $targetModules -> $sourceModules"
-New-Item -ItemType Junction -Path $targetModules -Target $sourceModules | Out-Null
+if (-not $junctionReady) {
+    Write-Step "Creating node_modules junction: $targetModules -> $sourceModules"
+    New-Item -ItemType Junction -Path $targetModules -Target $sourceModules | Out-Null
 
-$created = Get-Item -LiteralPath $targetModules -Force -ErrorAction SilentlyContinue
-if ($null -eq $created -or $created.LinkType -ne 'Junction' -or (($created.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
-    Stop-WithError "Failed to verify the node_modules junction at $targetModules."
-}
-$expectedSource = Get-NormalizedPath $sourceModules
-$actualSources = @($created.Target) | ForEach-Object { Get-NormalizedPath $_ }
-if (-not ($actualSources -contains $expectedSource)) {
-    Stop-WithError "Junction target mismatch at $targetModules. Expected $expectedSource, got $($actualSources -join ', ')."
+    $created = Get-Item -LiteralPath $targetModules -Force -ErrorAction SilentlyContinue
+    if ($null -eq $created -or $created.LinkType -ne 'Junction' -or (($created.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+        Stop-WithError "Failed to verify the node_modules junction at $targetModules."
+    }
+    $expectedSource = Get-NormalizedPath $sourceModules
+    $actualSources = @($created.Target) | ForEach-Object { Get-NormalizedPath $_ }
+    if (-not ($actualSources -contains $expectedSource)) {
+        Stop-WithError "Junction target mismatch at $targetModules. Expected $expectedSource, got $($actualSources -join ', ')."
+    }
 }
 foreach ($marker in @('typescript/package.json', '.bin/tsx')) {
     if (-not (Test-Path -LiteralPath (Join-Path $targetModules $marker) -PathType Leaf)) {

@@ -63,6 +63,13 @@ export function checkWorktreeSetup(cwd = process.cwd()) {
   const candidate = path.join(worktree, "node_modules");
   const expectedTarget = path.join(mainRoot, "node_modules");
 
+  let canonicalTarget;
+  try {
+    canonicalTarget = realpathSync(expectedTarget);
+  } catch {
+    canonicalTarget = expectedTarget;
+  }
+
   let stat;
   try {
     stat = lstatSync(candidate);
@@ -81,11 +88,11 @@ export function checkWorktreeSetup(cwd = process.cwd()) {
   try {
     actualTarget = realpathSync(candidate);
   } catch (error) {
-    return [`node_modules junction target is missing or invalid: ${candidate} -> ${expectedTarget}. ${hint}`];
+    return [`node_modules junction target is missing or invalid: ${candidate} -> ${canonicalTarget}. ${hint}`];
   }
 
-  if (normalize(actualTarget) !== normalize(expectedTarget)) {
-    return [`node_modules junction points to ${actualTarget}, expected ${expectedTarget}. Remove the wrong link, then ${hint}`];
+  if (normalize(actualTarget) !== normalize(canonicalTarget)) {
+    return [`node_modules junction points to ${actualTarget}, expected ${canonicalTarget}. Remove the wrong link, then ${hint}`];
   }
 
   for (const relative of CORE_MARKERS) {
@@ -95,7 +102,7 @@ export function checkWorktreeSetup(cwd = process.cwd()) {
   }
   const bunTypes = path.join(actualTarget, "bun-types", "package.json");
   if (!existsSync(bunTypes)) {
-    return [`bun-types is missing from the shared node_modules: ${bunTypes}. Install it as instructed by scripts/setup-worktree.ps1, then ${hint}`];
+    return [`bun-types is missing from the shared node_modules: ${bunTypes}. Install it once in the main worktree (npm install --no-save --no-package-lock --ignore-scripts bun-types), then ${hint}`];
   }
   return [];
 }

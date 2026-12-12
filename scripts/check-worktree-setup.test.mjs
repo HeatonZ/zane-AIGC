@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, test } from "bun:test";
@@ -47,6 +47,20 @@ function fixture() {
   return { root, main, worktree, modules };
 }
 
+function unlinkModules(modules) {
+  try {
+    if (!lstatSync(modules).isSymbolicLink()) return;
+  } catch {
+    return;
+  }
+  if (process.platform === "win32") {
+    const result = spawnSync("cmd", ["/c", "rmdir", modules], { encoding: "utf8" });
+    if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+    return;
+  }
+  rmSync(modules, { force: true });
+}
+
 function link(worktree, target) {
   const modules = path.join(worktree, "node_modules");
   try {
@@ -87,6 +101,36 @@ test("冲突目录与错误目标分别明确报错", () => {
   assert.equal(wrongErrors.length, 1, wrongErrors.join("\n"));
   assert.match(wrongErrors[0], /junction points to .* expected /);
   assert.equal(existsSync(path.join(worktree, "node_modules")), true);
+});
+
+test("setup 脚本对正确 junction 幂等成功，对错误目标/冲突目录明确报错（Windows）", () => {
+  if (process.platform !== "win32") return;
+  const { main, worktree, modules } = fixture();
+  mkdirSync(path.join(main, "scripts"), { recursive: true });
+  const script = path.join(main, "scripts", "setup-worktree.ps1");
+  copyFileSync(path.join(import.meta.dir, "setup-worktree.ps1"), script);
+  const run = () =>
+    spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Path", worktree, "-Branch", "feature", "-Base", "HEAD", "-NoFetch"],
+      { encoding: "utf8" },
+    );
+
+  const first = run();
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+  assert.deepEqual(checkWorktreeSetup(worktree), []);
+  const second = run();
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.match(second.stdout, /junction already exists and points to/);
+  assert.deepEqual(checkWorktreeSetup(worktree), []);
+
+  const wrong = path.join(path.dirname(worktree), "wrong-modules");
+  unlinkModules(path.join(worktree, "node_modules"));
+  mkdirSync(wrong, { recursive: true });
+  link(worktree, wrong);
+  const wrongRun = run();
+  assert.equal(wrongRun.status, 1);
+  assert.match(wrongRun.stderr, /points to [\s\S]*expected /);
 });
 
 test("共享依赖缺失时明确报错", () => {
