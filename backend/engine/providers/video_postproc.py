@@ -41,7 +41,13 @@ UPSCALED_NAME = "upscaled.mp4"
 _TELA_KEY = "tela"
 _PLAN_FIELDS = frozenset({"schemaVersion", "operation", "source", "trimStartFrames", "targetFps", "output"})
 _OUTPUT_FIELDS = frozenset({"width", "height", "keepAudio"})
-_REQUIRED_OUTPUT_PORTS = (("plan", "json"), ("interpolated", "video_list"), ("upscaled", "video_list"))
+# The sandbox owes `plan`; `interpolated`/`upscaled` are filled by the host.
+REQUIRED_OUTPUT_PORTS: tuple[tuple[str, str], ...] = (
+    ("plan", "json"),
+    ("interpolated", "video_list"),
+    ("upscaled", "video_list"),
+)
+HOST_FILLED_PORTS = frozenset({"interpolated", "upscaled"})
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]")
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 

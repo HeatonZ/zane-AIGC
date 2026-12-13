@@ -35,20 +35,14 @@ from backend.engine.contracts import (
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
 from .video_postproc import (
+    HOST_FILLED_PORTS as _VIDEO_POSTPROC_HOST_PORTS,
+    REQUIRED_OUTPUT_PORTS as _VIDEO_POSTPROC_REQUIRED_PORTS,
     VideoPostprocessHost,
     parse_video_postproc_declaration,
 )
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-# Host-filled ports of the video_postprocess operation: the sandbox owes `plan`
-# only, and the host writes `interpolated`/`upscaled` after both media stages.
-_VIDEO_POSTPROC_REQUIRED_PORTS: tuple[tuple[str, str], ...] = (
-    ("plan", "json"),
-    ("interpolated", "video_list"),
-    ("upscaled", "video_list"),
-)
-_VIDEO_POSTPROC_HOST_PORTS = frozenset({"interpolated", "upscaled"})
 _IMAGE_SIGNATURES = (
     (b"\x89PNG\r\n\x1a\n", ".png"),
     (b"\xff\xd8\xff", ".jpg"),
