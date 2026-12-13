@@ -119,6 +119,7 @@ def _append_log(log_path: Path, event: str, **fields: object) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Health probe and watchdog for Zane backend v2.")
     parser.add_argument("--config-file", default="", help="Optional JSON config file located outside source root")
+    parser.add_argument("--env-file", default="", help="Optional trusted environment file outside source root")
     parser.add_argument("--admin-host", default="127.0.0.1")
     parser.add_argument("--admin-port", type=int, default=8799)
     parser.add_argument("--public-host", default="0.0.0.0")
@@ -150,6 +151,7 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "assetsRoot": "assets_root",
     "python": "python",
     "bunExe": "bun_exe",
+    "envFile": "env_file",
     "withFrontend": "with_frontend",
     "allowLanIngress": "allow_lan_ingress",
     "autoMigrate": "auto_migrate",
@@ -182,6 +184,32 @@ def _apply_config_defaults(parser: argparse.ArgumentParser, argv: list[str] | No
         if defaults:
             parser.set_defaults(**defaults)
     return parser.parse_args(argv)
+
+
+def load_child_environment(env_file: str, inherited: dict[str, str]) -> dict[str, str]:
+    """Read literal KEY=value settings; never execute or interpolate file contents."""
+    environment = dict(inherited)
+    if not env_file:
+        return environment
+    path = Path(env_file).expanduser().resolve()
+    if path == HERE.resolve() or path.is_relative_to(HERE.resolve()):
+        raise ValueError("env_file must reside outside source root")
+    if not path.is_file() or path.stat().st_size > 64 * 1024:
+        raise ValueError("env_file missing or too large")
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not separator or not key.isascii() or not key.replace("_", "a").isalnum() or key[0].isdigit():
+            raise ValueError("env_file contains an invalid entry")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {chr(34), chr(39)}:
+            value = value[1:-1]
+        if "\0" in value:
+            raise ValueError("env_file contains an invalid value")
+        environment.setdefault(key, value)
+    return environment
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -266,7 +294,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.auto_migrate:
             cmd.append("--auto-migrate")
 
-        child_env = os.environ.copy()
+        try:
+            child_env = load_child_environment(args.env_file, dict(os.environ))
+        except (OSError, UnicodeError, ValueError):
+            print(json.dumps({"ok": False, "error": "env_file unavailable or invalid"}), file=sys.stderr)
+            return 2
         if args.database_dsn.strip():
             child_env["ZANE_DATABASE_DSN"] = args.database_dsn.strip()
         if args.bun_exe.strip():

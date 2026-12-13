@@ -74,6 +74,10 @@ class SafeHttpClient:
         cancel_event: asyncio.Event | None = None,
         allow_loopback: bool = False,
         idempotent_retries: int = 0,
+        form_data: dict[str, str] | None = None,
+        files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+        timeout_seconds: float | None = None,
+        max_response_bytes: int = 4 * 1024 * 1024,
     ) -> httpx.Response:
         """Execute an SSRF-guarded HTTP request with redirect blocking and explicit unknown handling."""
         if cancel_event is not None and cancel_event.is_set():
@@ -81,12 +85,38 @@ class SafeHttpClient:
         self._validate_target(url, allow_loopback=allow_loopback)
         client = await self._ensure_client()
 
+        async def bounded_request() -> httpx.Response:
+            kwargs: dict[str, Any] = {"headers": headers}
+            if files is not None:
+                kwargs.update(data=form_data, files=files)
+            else:
+                kwargs["json"] = json_body
+            if timeout_seconds is not None:
+                kwargs["timeout"] = httpx.Timeout(timeout_seconds)
+            async with client.stream(method.upper(), url, **kwargs) as response:
+                if 300 <= response.status_code < 400:
+                    raise ExternalTransportError("REDIRECT_BLOCKED", "禁止跟踪外部 HTTP 重定向")
+                length = response.headers.get("content-length", "")
+                if length.isdigit() and int(length) > max_response_bytes:
+                    raise ExternalTransportError("HTTP_RESPONSE_TOO_LARGE", "外部响应超过大小限制")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(content) + len(chunk) > max_response_bytes:
+                        raise ExternalTransportError("HTTP_RESPONSE_TOO_LARGE", "外部响应超过大小限制")
+                    content.extend(chunk)
+                # aiter_bytes already decoded the wire representation. Do not decode it twice.
+                decoded_headers = httpx.Headers(response.headers)
+                decoded_headers.pop("content-encoding", None)
+                decoded_headers.pop("content-length", None)
+                decoded_headers.pop("transfer-encoding", None)
+                return httpx.Response(response.status_code, headers=decoded_headers, content=bytes(content), request=response.request)
+
         attempt = 0
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise asyncio.CancelledError("Run cancelled during external HTTP request")
             try:
-                req_coro = client.request(method.upper(), url, json=json_body, headers=headers)
+                req_coro = bounded_request()
                 if cancel_event is None:
                     resp = await req_coro
                 else:

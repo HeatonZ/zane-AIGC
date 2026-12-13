@@ -49,6 +49,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.domains.settings.service import QwenTtsSettingsService
     from backend.domains.settings.system_service import SystemSettingsService
     from backend.engine.executor import WorkflowExecutor
+    from backend.engine.http_client import SafeHttpClient
     from backend.engine.providers.core import build_default_provider_registry
     from backend.engine.queue import MemoryRunStore
     from backend.js_worker.client import BunJsWorkerClient
@@ -97,6 +98,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         js_worker=js_worker,
         settings_repo=settings_repo,
         artifacts_root=context.data_dir / "runs",
+        http_client_factory=SafeHttpClient,
     )
     executor = WorkflowExecutor(
         context.run_store, providers, scheduler, cancel_registry=context.cancel_registry

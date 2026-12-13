@@ -277,6 +277,7 @@ class WorkflowExecutor:
                     config=config,
                     cancel_event=cancel_event,
                     existing_receipt=existing_rec,
+                    output_ports=tuple(step.get("outputs") or []),
                 )
                 base_url = config.get("baseUrl") if isinstance(config.get("baseUrl"), str) else None
                 if provider.gpu_mode == "none":
