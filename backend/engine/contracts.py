@@ -105,6 +105,22 @@ class CapabilityProvider(Protocol):
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome: ...
 
 
+def resolve_gpu_mode(provider: CapabilityProvider, config: dict[str, Any]) -> GpuMode:
+    """Pick the GPU pool for one invocation, honouring per-config escalation.
+
+    `core.code` is a CPU adapter by default, but a step that declares the
+    `video_postprocess` host operation runs an 8 GiB class RelayVSR inference.
+    Providers expose `gpu_mode_for(config)` when the pool depends on the step
+    config; everything else keeps its static `gpu_mode`.
+    """
+    resolver = getattr(provider, "gpu_mode_for", None)
+    if callable(resolver):
+        resolved = resolver(config)
+        if resolved in ("none", "shared", "exclusive"):
+            return resolved
+    return provider.gpu_mode
+
+
 class RunQueuePort(Protocol):
     """PostgreSQL lease-based run queue contract."""
 

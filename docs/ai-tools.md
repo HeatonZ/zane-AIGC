@@ -452,6 +452,36 @@ POST /api/v1/settings/tela/check
 
 检验 Tela CLI 与模型目录就绪状态
 
+## get_video_postproc_settings
+
+GET /api/v1/settings/video-postproc
+
+- 权限：`admin`
+- MCP：`-`
+- 幂等：`none`
+
+读取视频后处理（RIFE + Tela RelayVSR）配置
+
+## patch_video_postproc_settings
+
+PATCH /api/v1/settings/video-postproc
+
+- 权限：`admin`
+- MCP：`-`
+- 幂等：`revision_cas`
+
+按 revision 乐观锁保存视频后处理配置
+
+## check_video_postproc_readiness
+
+POST /api/v1/settings/video-postproc/check
+
+- 权限：`admin`
+- MCP：`-`
+- 幂等：`none`
+
+只读检查 RIFE、RelayVSR 权重、Tela 可执行文件与版本（不启动推理）
+
 ## list_tela_models
 
 GET /api/v1/settings/tela/models

@@ -1,0 +1,714 @@
+"""Tests for the restored video post-processing surface (settings, readiness, host operation).
+
+No test here starts RIFE, ffmpeg or Tela: the two media stages are exercised
+through injected fakes so the suite stays GPU-free and machine-independent.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+from uuid import UUID, uuid4
+
+from backend.core.errors import ApiError
+from backend.core.video_postproc import (
+    MIN_RELAY_VSR_VERSION,
+    inspect_video_postproc,
+    relay_vsr_weights,
+    tela_version_supported,
+)
+from backend.domains.runs.models import SubmitRunRequest
+from backend.domains.runs.service import RunService
+from backend.domains.settings.models import VideoPostprocUpdateRequest
+from backend.domains.settings.repo import MemorySettingsRepo
+from backend.domains.settings.system_service import SystemSettingsService
+from backend.domains.settings.video_postproc_service import VideoPostprocSettingsService
+from backend.engine.contracts import ProviderContext, ProviderRegistry, resolve_gpu_mode
+from backend.engine.executor import WorkflowExecutor
+from backend.engine.providers.core import CodeWorkerProvider
+from backend.engine.providers.video_postproc import (
+    VideoPostprocessHost,
+    parse_video_postproc_declaration,
+    parse_video_postproc_plan,
+    relay_vsr_target_dimensions,
+    resolve_video_postproc_target,
+)
+from backend.engine.queue import MemoryRunStore
+
+MP4_HEADER = b"\x00\x00\x00\x18ftypisom"
+DIT_NAME = "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+VAE_NAME = "relayvsr_flash_vae_x2_fp32.safetensors"
+OUTPUT_PORTS = (
+    {"key": "plan", "type": "json"},
+    {"key": "interpolated", "type": "video_list"},
+    {"key": "upscaled", "type": "video_list"},
+)
+
+
+def _write(path: Path, payload: bytes = b"x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return path
+
+
+def _plan(**overrides: Any) -> dict[str, Any]:
+    return {
+        "schemaVersion": 2,
+        "operation": "video_postprocess",
+        "source": "video",
+        "targetFps": 20,
+        **overrides,
+    }
+
+
+def _stream(width: int, height: int, fps: int, frames: int, duration: float, *, audio: bool) -> dict[str, Any]:
+    streams: list[dict[str, Any]] = [
+        {
+            "codec_type": "video",
+            "codec_name": "h264",
+            "width": width,
+            "height": height,
+            "avg_frame_rate": f"{fps}/1",
+            "nb_frames": str(frames),
+            "duration": str(duration),
+        }
+    ]
+    if audio:
+        streams.append({"codec_type": "audio", "codec_name": "aac", "duration": str(duration)})
+    return {"streams": streams}
+
+
+async def _never_version(_executable: str, *, timeout_seconds: float = 10.0) -> str:
+    return "tela 0.5.19"
+
+
+class _FakeJsWorker:
+    """Minimal stand-in for the Bun sandbox; returns a canned plan."""
+
+    def __init__(self, plan: Any) -> None:
+        self.plan = plan
+        self.calls: list[dict[str, Any]] = []
+
+    async def invoke(self, method: str, payload: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        self.calls.append({"method": method, "payload": payload})
+        return {"outputs": {"plan": self.plan}}
+
+
+class _SpyScheduler:
+    """Records which pool the executor picked without blocking on real locks."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    @asynccontextmanager
+    async def acquire_general(self):
+        self.calls.append("general")
+        yield
+
+    @asynccontextmanager
+    async def acquire_gpu(self, mode: str, *, base_url: str | None = None):
+        self.calls.append(f"gpu:{mode}")
+        yield
+
+    def configure(self, **_kwargs: Any) -> None:
+        return None
+
+
+class TelaVersionTests(unittest.TestCase):
+    def test_version_floor_matches_relay_vsr_requirement(self) -> None:
+        self.assertEqual(MIN_RELAY_VSR_VERSION, (0, 5, 19))
+        self.assertTrue(tela_version_supported("tela 0.5.19"))
+        self.assertTrue(tela_version_supported("sfumato tela v0.6.0 (build 3)"))
+        self.assertFalse(tela_version_supported("tela 0.5.18"))
+        self.assertFalse(tela_version_supported("not a tela banner"))
+        self.assertFalse(tela_version_supported(""))
+
+
+class VideoPostprocSettingsTests(unittest.TestCase):
+    def _service(self, repo: MemorySettingsRepo | None = None) -> VideoPostprocSettingsService:
+        return VideoPostprocSettingsService(
+            repo or MemorySettingsRepo(), version_prober=_never_version
+        )
+
+    def test_read_returns_node_wire_shape_without_saved_row(self) -> None:
+        view = asyncio.run(self._service().read())
+        self.assertEqual(view["id"], "video-postproc")
+        self.assertEqual(view["format"], "zane-studio.video-postproc/v2")
+        self.assertEqual(view["nextAction"], "check_video_postproc_readiness")
+        self.assertEqual(view["revision"], 0)
+        self.assertFalse(view["enabled"])
+        self.assertFalse(view["configured"])
+        self.assertEqual(view["timeoutSeconds"], 3600)
+        self.assertEqual(
+            list(view),
+            [
+                "id", "format", "revision", "enabled", "pythonPath", "runnerPath", "rifeRoot",
+                "rifeModelPath", "ffprobePath", "timeoutSeconds", "configured", "nextAction",
+            ],
+        )
+
+    def test_update_round_trips_and_rejects_stale_revision(self) -> None:
+        async def go() -> tuple[dict[str, Any], ApiError]:
+            service = self._service()
+            body = VideoPostprocUpdateRequest(
+                revision=0,
+                enabled=True,
+                pythonPath="/opt/py/python",
+                runnerPath="/opt/py/runner.py",
+                rifeRoot="/opt/rife",
+                rifeModelPath="/opt/rife/rife.pth",
+                ffprobePath="/opt/ff/ffprobe",
+                timeoutSeconds=1800,
+            )
+            saved = await service.update(body)
+            with self.assertRaises(ApiError) as raised:
+                await service.update(body)
+            return saved, raised.exception
+
+        saved, error = asyncio.run(go())
+        self.assertEqual(saved["revision"], 1)
+        self.assertEqual(saved["timeoutSeconds"], 1800)
+        self.assertEqual(error.status_code, 409)
+        self.assertEqual(error.code, "RESOURCE_REVISION_CONFLICT")
+
+    def test_update_rejects_non_absolute_path(self) -> None:
+        body = VideoPostprocUpdateRequest(revision=0, enabled=True, pythonPath="relative/python")
+        with self.assertRaises(ApiError) as raised:
+            asyncio.run(self._service().update(body))
+        self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_INVALID_CONFIG")
+
+    def test_extra_field_is_forbidden_by_the_request_model(self) -> None:
+        with self.assertRaises(Exception):
+            VideoPostprocUpdateRequest(revision=0, enabled=True, executablePath="/soft/tela/tela.exe")
+
+    def test_readiness_fails_when_dependencies_are_missing(self) -> None:
+        report = asyncio.run(self._service().check())
+        self.assertFalse(report["ready"])
+        codes = [check["code"] for check in report["checks"]]
+        self.assertIn("VIDEO_POSTPROC_NOT_CONFIGURED", codes)
+        self.assertIn("VIDEO_POSTPROC_PYTHON_MISSING", codes)
+        self.assertIn("VIDEO_POSTPROC_RELAYVSR_MODELS_MISSING", codes)
+        self.assertEqual(
+            report["relayVsr"],
+            {"ditFound": False, "vaeFound": False, "executableExists": False, "versionSupported": False},
+        )
+
+    def test_readiness_fails_when_relay_vsr_weights_are_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "models"
+            (models / "vae").mkdir(parents=True)
+
+            async def go() -> dict[str, Any]:
+                repo = MemorySettingsRepo()
+                service = VideoPostprocSettingsService(repo, version_prober=_never_version)
+                await service.update(
+                    VideoPostprocUpdateRequest(
+                        revision=0,
+                        enabled=True,
+                        pythonPath=str(_write(root / "python.exe")),
+                        runnerPath=str(_write(root / "runner.py")),
+                        rifeRoot=str(root),
+                        rifeModelPath=str(_write(root / "rife.pth")),
+                        ffprobePath=str(_write(root / "ffprobe.exe")),
+                    )
+                )
+                await repo.put_checked(
+                    "tela",
+                    0,
+                    {"enabled": True, "executablePath": str(_write(root / "tela.exe")), "modelsPath": str(models)},
+                )
+                return await service.check()
+
+            report = asyncio.run(go())
+        self.assertFalse(report["ready"])
+        self.assertFalse(report["relayVsr"]["ditFound"])
+        self.assertFalse(report["relayVsr"]["vaeFound"])
+        codes = [check["code"] for check in report["checks"]]
+        self.assertIn("VIDEO_POSTPROC_RELAYVSR_DIT_MISSING", codes)
+        self.assertIn("VIDEO_POSTPROC_RELAYVSR_VAE_MISSING", codes)
+
+    def test_readiness_passes_with_weights_executable_and_supported_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "models"
+            _write(models / "diffusion_models" / DIT_NAME, b"dit")
+            _write(models / "vae" / VAE_NAME, b"vae")
+            self.assertEqual(
+                relay_vsr_weights(str(models)),
+                (models / "diffusion_models" / DIT_NAME, models / "vae" / VAE_NAME),
+            )
+
+            async def go() -> dict[str, Any]:
+                repo = MemorySettingsRepo()
+                service = VideoPostprocSettingsService(repo, version_prober=_never_version)
+                await service.update(
+                    VideoPostprocUpdateRequest(
+                        revision=0,
+                        enabled=True,
+                        pythonPath=str(_write(root / "python.exe")),
+                        runnerPath=str(_write(root / "runner.py")),
+                        rifeRoot=str(root),
+                        rifeModelPath=str(_write(root / "rife.pth")),
+                        ffprobePath=str(_write(root / "ffprobe.exe")),
+                    )
+                )
+                await repo.put_checked(
+                    "tela",
+                    0,
+                    {"enabled": True, "executablePath": str(_write(root / "tela.exe")), "modelsPath": str(models)},
+                )
+                return await service.check()
+
+            report = asyncio.run(go())
+        self.assertTrue(report["ready"], report["checks"])
+        self.assertEqual(
+            report["relayVsr"],
+            {"ditFound": True, "vaeFound": True, "executableExists": True, "versionSupported": True},
+        )
+
+    def test_readiness_reports_unsupported_tela_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "models"
+            _write(models / "upscale_models" / DIT_NAME, b"dit")
+            _write(models / VAE_NAME, b"vae")
+
+            async def old_version(_executable: str, *, timeout_seconds: float = 10.0) -> str:
+                return "tela 0.5.18"
+
+            settings = {
+                "revision": 1,
+                "enabled": True,
+                "configured": True,
+                "pythonPath": str(_write(root / "python.exe")),
+                "runnerPath": str(_write(root / "runner.py")),
+                "rifeRoot": str(root),
+                "rifeModelPath": str(_write(root / "rife.pth")),
+                "ffprobePath": str(_write(root / "ffprobe.exe")),
+                "timeoutSeconds": 60,
+            }
+            tela = {"executablePath": str(_write(root / "tela.exe")), "modelsPath": str(models)}
+            report = asyncio.run(inspect_video_postproc(settings, tela, version_prober=old_version))
+        self.assertFalse(report["ready"])
+        self.assertFalse(report["relayVsr"]["versionSupported"])
+        self.assertIn("VIDEO_POSTPROC_TELA_VERSION_UNSUPPORTED", [check["code"] for check in report["checks"]])
+
+    def test_system_service_delegates_and_reads_the_tela_document(self) -> None:
+        async def go() -> tuple[dict[str, Any], dict[str, Any]]:
+            repo = MemorySettingsRepo()
+            holder: dict[str, SystemSettingsService] = {}
+            service = SystemSettingsService(
+                repo,
+                video_postproc_service=VideoPostprocSettingsService(
+                    repo, tela_reader=lambda: holder["svc"].get_tela()
+                ),
+            )
+            holder["svc"] = service
+            await repo.put_checked(
+                "tela", 0, {"enabled": True, "executablePath": "/soft/tela/tela.exe", "modelsPath": "/models"}
+            )
+            await service.update_video_postproc(
+                VideoPostprocUpdateRequest(
+                    revision=0,
+                    enabled=True,
+                    pythonPath="/opt/python",
+                    runnerPath="/opt/runner.py",
+                    rifeRoot="/opt/rife",
+                    rifeModelPath="/opt/rife/rife.pth",
+                    ffprobePath="/opt/ffprobe",
+                )
+            )
+            return await service.get_video_postproc(), await service.check_video_postproc()
+
+        settings, report = asyncio.run(go())
+        self.assertTrue(settings["configured"])
+        self.assertEqual(settings["revision"], 1)
+        self.assertFalse(report["ready"])
+
+
+class VideoPostprocPlanTests(unittest.TestCase):
+    def test_declaration_accepts_only_the_closed_vocabulary(self) -> None:
+        self.assertIsNone(parse_video_postproc_declaration(None))
+        self.assertEqual(
+            parse_video_postproc_declaration({"type": "video_postprocess", "version": 2}),
+            {"type": "video_postprocess", "version": 2},
+        )
+        # v1 stays parseable so published snapshots hit the documented blocker.
+        self.assertEqual(
+            parse_video_postproc_declaration({"type": "video_postprocess", "version": 1}),
+            {"type": "video_postprocess", "version": 1},
+        )
+        for bad in (
+            {"type": "video_postprocess", "version": 3},
+            {"type": "video_postprocess", "version": 2, "path": "C:/evil.exe"},
+            {"type": "upscale", "version": 2},
+            "video_postprocess",
+        ):
+            with self.assertRaises(ApiError) as raised:
+                parse_video_postproc_declaration(bad)
+            self.assertEqual(raised.exception.code, "INVALID_CODE_CONFIG")
+
+    def test_plan_rejects_paths_urls_executables_and_models(self) -> None:
+        base = {"schemaVersion": 2, "operation": "video_postprocess", "source": "video", "targetFps": 30}
+        for injected in (
+            {"inputPath": "/tmp/in.mp4"},
+            {"url": "http://127.0.0.1:8188/prompt"},
+            {"executable": "C:/Windows/System32/cmd.exe"},
+            {"model": "relayvsr_x4"},
+            {"pythonPath": "/usr/bin/python3"},
+            {"upscaler": "relayvsr:x4"},
+        ):
+            with self.assertRaises(ApiError) as raised:
+                parse_video_postproc_plan({**base, **injected})
+            self.assertEqual(raised.exception.code, "INVALID_CODE_OUTPUT")
+            self.assertIn("不允许的字段", raised.exception.message)
+
+    def test_plan_enforces_ranges_and_even_dimensions(self) -> None:
+        base = {"schemaVersion": 2, "operation": "video_postprocess", "source": "video"}
+        with self.assertRaises(ApiError):
+            parse_video_postproc_plan({**base, "targetFps": 0})
+        with self.assertRaises(ApiError):
+            parse_video_postproc_plan({**base, "targetFps": 121})
+        with self.assertRaises(ApiError):
+            parse_video_postproc_plan({**base, "targetFps": True})
+        with self.assertRaises(ApiError):
+            parse_video_postproc_plan({**base, "targetFps": 30, "output": {"width": 1921, "height": 1080}})
+        with self.assertRaises(ApiError):
+            parse_video_postproc_plan({**base, "targetFps": 30, "output": {"width": 32, "height": 32}})
+        with self.assertRaises(ApiError):
+            parse_video_postproc_plan({**base, "targetFps": 30, "output": {"width": 1920, "height": 1080, "path": "/x"}})
+        parsed = parse_video_postproc_plan({**base, "targetFps": 30, "output": {"width": 1920, "height": 1080}})
+        self.assertEqual(parsed["output"], {"width": 1920, "height": 1080, "keepAudio": True})
+        self.assertEqual(parsed["trimStartFrames"], 0)
+
+    def test_target_geometry_defaults_to_1080_short_side(self) -> None:
+        self.assertEqual(relay_vsr_target_dimensions(320, 240, 1080), {"width": 1440, "height": 1080})
+        self.assertEqual(resolve_video_postproc_target(720, 1280, None), {"width": 1080, "height": 1920})
+        self.assertEqual(resolve_video_postproc_target(320, 240, {"width": 640, "height": 480}), {"width": 640, "height": 480})
+        with self.assertRaises(ApiError):
+            resolve_video_postproc_target(320, 240, {"width": 640, "height": 470})
+        with self.assertRaises(ApiError):
+            resolve_video_postproc_target(1280, 720, {"width": 640, "height": 360})
+
+
+class GpuPoolTests(unittest.TestCase):
+    def test_declared_host_operation_escalates_to_the_exclusive_pool(self) -> None:
+        provider = CodeWorkerProvider()
+        self.assertEqual(provider.gpu_mode, "none")
+        self.assertEqual(resolve_gpu_mode(provider, {}), "none")
+        self.assertEqual(resolve_gpu_mode(provider, {"code": "return {}"}), "none")
+        declaration = {"type": "video_postprocess", "version": 2}
+        self.assertEqual(resolve_gpu_mode(provider, {"videoPostprocess": declaration}), "exclusive")
+        self.assertEqual(provider.gpu_mode_for({"videoPostprocess": declaration}), "exclusive")
+        # A malformed declaration must not reserve the GPU before validation fails.
+        self.assertEqual(provider.gpu_mode_for({"videoPostprocess": {"type": "video_postprocess", "version": 9}}), "none")
+
+    def _run_step(self, provider: Any, capability_config: dict[str, Any]) -> _SpyScheduler:
+        store = MemoryRunStore()
+        registry = ProviderRegistry()
+        registry.register(provider)
+        scheduler = _SpyScheduler()
+        executor = WorkflowExecutor(store, registry, scheduler)
+        run_service = RunService(store, executor=executor)
+
+        async def go() -> None:
+            submitted = await run_service.submit_run(
+                SubmitRunRequest(
+                    projectKey="video-postproc-pool",
+                    sceneId="image_generation",
+                    workflow={
+                        "steps": [
+                            {
+                                "id": "postproc",
+                                "kind": "capability",
+                                "capabilityId": "core.code",
+                                "capabilityConfig": capability_config,
+                                "inputs": [],
+                                "outputs": [dict(port) for port in OUTPUT_PORTS],
+                            }
+                        ]
+                    },
+                    inputValues={},
+                ),
+                owner_user_id=None,
+                enforce_user_cap=False,
+            )
+            claimed = await store.claim_next("video-postproc-pool", uuid4(), 30)
+            assert claimed is not None
+            await executor.execute_claimed(claimed)
+            await run_service.get_run(str(submitted.runId))
+
+        asyncio.run(go())
+        return scheduler
+
+    def test_executor_uses_exclusive_gpu_for_declaring_core_code_step(self) -> None:
+        scheduler = self._run_step(
+            CodeWorkerProvider(), {"videoPostprocess": {"type": "video_postprocess", "version": 2}}
+        )
+        self.assertEqual(scheduler.calls, ["gpu:exclusive"])
+
+    def test_executor_keeps_plain_core_code_on_the_general_pool(self) -> None:
+        scheduler = self._run_step(CodeWorkerProvider(), {"code": "return {}"})
+        self.assertEqual(scheduler.calls, ["general"])
+
+
+class HostOperationTests(unittest.TestCase):
+    """End-to-end host orchestration with faked child processes (no GPU, no ffmpeg)."""
+
+    def _fixture(self) -> tuple[tempfile.TemporaryDirectory, Path, Path, dict[str, Any], dict[str, Any]]:
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        models = root / "models"
+        _write(models / "diffusion_models" / DIT_NAME, b"dit")
+        _write(models / "vae" / VAE_NAME, b"vae")
+        settings = {
+            "enabled": True,
+            "pythonPath": str(_write(root / "python.exe")),
+            "runnerPath": str(_write(root / "runner.py")),
+            "rifeRoot": str(root),
+            "rifeModelPath": str(_write(root / "rife.pth")),
+            "ffprobePath": str(_write(root / "ffprobe.exe")),
+            "ffmpegPath": str(_write(root / "ffmpeg.exe")),
+            "timeoutSeconds": 120,
+        }
+        tela = {"executablePath": str(_write(root / "tela.exe")), "modelsPath": str(models), "device": 0}
+        return tmp, root, models, settings, tela
+
+    def _context(self, run_dir: Path, *, plan: dict[str, Any]) -> tuple[ProviderContext, Path]:
+        source = _write(run_dir / "outputs" / "media" / "source.mp4", MP4_HEADER + b"src")
+        ctx = ProviderContext(
+            run_id=UUID(run_dir.name),
+            step_id="postproc",
+            item_key="single",
+            inputs={
+                "video": {
+                    "kind": "media",
+                    "__zaneRuntime": "media",
+                    "mediaKind": "video",
+                    "items": [
+                        {
+                            "id": "source.mp4",
+                            "kind": "video",
+                            "filename": "source.mp4",
+                            "locator": {"type": "path", "value": str(source)},
+                        }
+                    ],
+                },
+                "plan": plan,
+            },
+            config={"code": "return {plan: {}}", "videoPostprocess": {"type": "video_postprocess", "version": 2}},
+            cancel_event=asyncio.Event(),
+            output_ports=tuple(dict(port) for port in OUTPUT_PORTS),
+        )
+        return ctx, source
+
+    def _host(
+        self,
+        root: Path,
+        *,
+        settings: dict[str, Any],
+        tela: dict[str, Any],
+        probes: dict[str, dict[str, Any]],
+        commands: list[list[str]],
+        receipt: dict[str, Any] | None = None,
+    ) -> VideoPostprocessHost:
+        repo = MemorySettingsRepo()
+
+        async def seed() -> None:
+            await repo.put_checked("video-postproc", 0, {k: v for k, v in settings.items() if k != "ffmpegPath"})
+            await repo.put_checked("tela", 0, tela)
+
+        asyncio.run(seed())
+
+        async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, stdin_bytes=None, env=None):
+            name = Path(args[0]).name.lower()
+            if name.startswith("ffprobe"):
+                target = Path(args[-1])
+                probe = probes.get(target.name)
+                if probe is None:
+                    return 1, b"", b"no such stream"
+                return 0, json.dumps(probe).encode("utf-8"), b""
+            if name.startswith("ffmpeg"):
+                destination = Path(args[-1])
+                destination.write_bytes(MP4_HEADER + b"resized")
+                probes[destination.name] = probes["resized.mp4"]
+                return 0, b"", b""
+            work = Path(cwd)
+            (work / "interpolated.mp4").write_bytes(MP4_HEADER + b"interpolated")
+            payload = receipt if receipt is not None else {"ok": True, "interpolated": "interpolated.mp4"}
+            return 0, json.dumps(payload).encode("utf-8"), b""
+
+        async def fake_tela_runner(command, *, timeout_seconds, cancel_event, cwd):
+            commands.append([str(part) for part in command])
+            output = Path(command[command.index("--output") + 1])
+            output.write_bytes(MP4_HEADER + b"raw")
+            probes[output.name] = probes["raw.mp4"]
+            return 0, b"", b""
+
+        # ffprobe/ffmpeg/RIFE are child processes; fake them at the module boundary
+        # so the orchestration, validation and archiving logic still runs for real.
+        patcher = mock.patch(
+            "backend.engine.providers.video_postproc.run_process", fake_run_process
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return VideoPostprocessHost(
+            settings_repo=repo,
+            artifacts_root=root / "runs",
+            command_runner=fake_tela_runner,
+            version_prober=_never_version,
+        )
+
+    def _probes(
+        self, *, raw_width: int = 640, raw_height: int = 480, upscaled: tuple[int, int] = (1440, 1080)
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            "input.mp4": _stream(320, 240, 10, 20, 2.0, audio=True),
+            "interpolated.mp4": _stream(320, 240, 20, 40, 2.0, audio=True),
+            "raw.mp4": _stream(raw_width, raw_height, 20, 40, 2.0, audio=True),
+            "resized.mp4": _stream(upscaled[0], upscaled[1], 20, 40, 2.0, audio=True),
+            "upscaled.mp4": _stream(upscaled[0], upscaled[1], 20, 40, 2.0, audio=True),
+        }
+
+    def test_host_archives_both_videos_and_uses_the_fixed_upscaler(self) -> None:
+        tmp, root, models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        ctx, _source = self._context(run_dir, plan=_plan())
+        commands: list[list[str]] = []
+        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), commands=commands)
+
+        interpolated, upscaled = asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
+
+        media_dir = run_dir / "outputs" / "media"
+        self.assertEqual(len(commands), 1)
+        command = commands[0]
+        self.assertEqual(command[command.index("--upscaler") + 1], "relayvsr:x2")
+        self.assertEqual(command[command.index("--models") + 1], str(models))
+        self.assertEqual(command[command.index("--device") + 1], "0")
+        self.assertEqual(interpolated["items"][0]["filename"], upscaled["items"][0]["filename"].replace("upscaled", "interpolated"))
+        for value in (interpolated, upscaled):
+            self.assertEqual(value["mediaKind"], "video")
+            self.assertTrue((media_dir / value["items"][0]["filename"]).is_file())
+        self.assertTrue(interpolated["items"][0]["filename"].endswith("-interpolated.mp4"))
+        self.assertTrue(upscaled["items"][0]["filename"].endswith("-upscaled.mp4"))
+        self.assertTrue((media_dir / upscaled["items"][0]["filename"]).read_bytes().startswith(MP4_HEADER))
+
+    def test_host_skips_resize_when_raw_output_already_matches(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        plan = _plan(output={"width": 640, "height": 480})
+        ctx, _source = self._context(run_dir, plan=plan)
+        commands: list[list[str]] = []
+        host = self._host(
+            root,
+            settings=settings,
+            tela=tela,
+            probes=self._probes(upscaled=(640, 480)),
+            commands=commands,
+        )
+
+        _interpolated, upscaled = asyncio.run(
+            host.execute(ctx, {"type": "video_postprocess", "version": 2}, plan)
+        )
+        media_dir = run_dir / "outputs" / "media"
+        self.assertTrue((media_dir / upscaled["items"][0]["filename"]).is_file())
+
+    def test_host_rejects_an_invalid_runner_receipt(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        ctx, _source = self._context(run_dir, plan=_plan())
+        host = self._host(
+            root,
+            settings=settings,
+            tela=tela,
+            probes=self._probes(),
+            commands=[],
+            receipt={"ok": True, "interpolated": "/etc/passwd"},
+        )
+        with self.assertRaises(ApiError) as raised:
+            asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
+        self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_OUTPUT_INVALID")
+
+    def test_host_blocks_v1_plans(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        ctx, _source = self._context(run_dir, plan=_plan(schemaVersion=1))
+        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), commands=[])
+        with self.assertRaises(ApiError) as raised:
+            asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
+        self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_VALIDATION_BLOCKED")
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_host_rejects_inputs_outside_the_run_archive(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        ctx, _source = self._context(run_dir, plan=_plan())
+        outside = _write(root / "elsewhere" / "clip.mp4", MP4_HEADER + b"src")
+        ctx.inputs["video"]["items"][0]["locator"] = {"type": "path", "value": str(outside)}
+        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), commands=[])
+        with self.assertRaises(ApiError) as raised:
+            asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
+        self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_INPUT_INVALID")
+
+
+class ProviderBranchTests(unittest.TestCase):
+    def _ctx(self, *, declaration: Any, ports: tuple[dict[str, Any], ...] = OUTPUT_PORTS) -> ProviderContext:
+        return ProviderContext(
+            run_id=uuid4(),
+            step_id="postproc",
+            item_key="single",
+            inputs={},
+            config={"code": "return {plan: {}}", "videoPostprocess": declaration},
+            cancel_event=asyncio.Event(),
+            output_ports=ports,
+        )
+
+    def test_v1_declaration_is_blocked_before_any_process_starts(self) -> None:
+        provider = CodeWorkerProvider(js_worker=_FakeJsWorker({"schemaVersion": 1, "targetFps": 30}))
+        outcome = asyncio.run(provider.execute(self._ctx(declaration={"type": "video_postprocess", "version": 1})))
+        self.assertEqual(outcome.status, "failed")
+        self.assertEqual(outcome.error_code, "VIDEO_POSTPROC_VALIDATION_BLOCKED")
+
+    def test_missing_host_ports_are_rejected(self) -> None:
+        provider = CodeWorkerProvider(js_worker=_FakeJsWorker({"schemaVersion": 2, "targetFps": 30}))
+        outcome = asyncio.run(
+            provider.execute(
+                self._ctx(
+                    declaration={"type": "video_postprocess", "version": 2},
+                    ports=({"key": "plan", "type": "json"},),
+                )
+            )
+        )
+        self.assertEqual(outcome.status, "failed")
+        self.assertEqual(outcome.error_code, "INVALID_CODE_CONFIG")
+
+    def test_missing_plan_output_is_rejected(self) -> None:
+        class _NoPlanWorker:
+            async def invoke(self, _method: str, _payload: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+                return {"outputs": {}}
+
+        provider = CodeWorkerProvider(js_worker=_NoPlanWorker(), video_postprocess=mock.Mock())
+        outcome = asyncio.run(provider.execute(self._ctx(declaration={"type": "video_postprocess", "version": 2})))
+        self.assertEqual(outcome.status, "failed")
+        self.assertEqual(outcome.error_code, "INVALID_CODE_OUTPUT")
+
+    def test_malformed_declaration_fails_config_validation(self) -> None:
+        provider = CodeWorkerProvider()
+        with self.assertRaises(ApiError) as raised:
+            asyncio.run(provider.validate_config({"code": "x", "videoPostprocess": {"type": "video_postprocess"}}))
+        self.assertEqual(raised.exception.code, "INVALID_CODE_CONFIG")
+
+
+if __name__ == "__main__":
+    unittest.main()

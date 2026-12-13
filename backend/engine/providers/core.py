@@ -34,6 +34,13 @@ from backend.engine.contracts import (
 )
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
+from .video_postproc import (
+    HOST_FILLED_PORTS as _VIDEO_POSTPROC_HOST_PORTS,
+    REQUIRED_OUTPUT_PORTS as _VIDEO_POSTPROC_REQUIRED_PORTS,
+    VideoPostprocessHost,
+    parse_video_postproc_declaration,
+)
+
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 _IMAGE_SIGNATURES = (
@@ -1803,7 +1810,12 @@ class QwenTtsProvider:
 
 
 class CodeWorkerProvider:
-    """Adapter hosting inline code execution via isolated restricted Bun JS Worker."""
+    """Adapter hosting inline code execution via isolated restricted Bun JS Worker.
+
+    A step that declares the `video_postprocess` host operation still runs its
+    sandbox code to produce the plan, but the host then owns both media stages
+    and fills the `interpolated`/`upscaled` ports itself.
+    """
 
     capability_id = "core.code"
     gpu_mode: GpuMode = "none"
@@ -1814,82 +1826,44 @@ class CodeWorkerProvider:
         runner: Callable[[ProviderContext], Awaitable[ProviderOutcome]] | None = None,
         *,
         js_worker: Any | None = None,
+        video_postprocess: VideoPostprocessHost | None = None,
     ) -> None:
         self._runner = runner
         self._js_worker = js_worker
+        self._video_postprocess = video_postprocess
+
+    def gpu_mode_for(self, config: dict[str, Any]) -> GpuMode:
+        """RelayVSR x2 inference must hold the exclusive GPU lock even though the
+        sandbox itself is CPU-only; a malformed declaration stays on the CPU pool
+        and fails validation before any process starts."""
+        try:
+            declaration = parse_video_postproc_declaration(config.get("videoPostprocess"))
+        except ApiError:
+            return self.gpu_mode
+        return "exclusive" if declaration is not None else self.gpu_mode
 
     async def validate_config(self, config: dict[str, Any]) -> None:
+        # Rejects a malformed declaration before the step reaches the GPU queue.
+        parse_video_postproc_declaration(config.get("videoPostprocess"))
         if self._js_worker is not None:
             code = config.get("code")
             if not isinstance(code, str) or not code.strip():
                 raise ApiError(400, "INVALID_CODE_CONFIG", "core.code 必须提供非空 JavaScript 代码体")
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        try:
+            declaration = parse_video_postproc_declaration(ctx.config.get("videoPostprocess"))
+        except ApiError as err:
+            return _provider_failure(str(err.code), str(err.message))
+        if declaration is not None:
+            return await self._execute_video_postprocess(ctx, declaration)
         if self._runner is not None:
             return await self._runner(ctx)
         if self._js_worker is not None and isinstance(ctx.config.get("code"), str):
             from backend.js_worker.client import JsWorkerError
 
-            fa_cfg = ctx.config.get("fileAccess") if isinstance(ctx.config.get("fileAccess"), dict) else {}
-            le_cfg = ctx.config.get("localExport") if isinstance(ctx.config.get("localExport"), dict) else {}
-            raw_timeout = int(ctx.config.get("timeoutMs") or 5000)
-            clamped_ms = max(200, min(60000, raw_timeout))
-            media_by_filename: dict[str, tuple[str, dict[str, Any]]] = {}
-            worker_inputs = dict(ctx.inputs)
-            for key, value in ctx.inputs.items():
-                if not isinstance(value, dict) or value.get("__zaneRuntime") != "media" or not isinstance(value.get("items"), list):
-                    continue
-                names: list[str] = []
-                for item in value["items"]:
-                    if isinstance(item, dict) and isinstance(item.get("filename"), str):
-                        names.append(item["filename"])
-                        media_by_filename[item["filename"]] = (str(value.get("mediaKind") or item.get("kind")), item)
-                # Legacy code selects/reorders filename arrays, never arbitrary host paths.
-                worker_inputs[key] = names
             try:
-                res = await self._js_worker.invoke(
-                    "eval_code",
-                    {
-                        "code": ctx.config["code"],
-                        "inputs": worker_inputs,
-                        "timeoutMs": clamped_ms,
-                        "fileAccessEnabled": bool(fa_cfg.get("enabled")),
-                        "localExportEnabled": bool(le_cfg.get("enabled")),
-                        "localExportPlanKey": str(le_cfg.get("planKey") or "exportPlan"),
-                    },
-                    timeout_seconds=(clamped_ms / 1000.0) + 3.0,
-                    cancel_event=ctx.cancel_event,
-                )
-                outputs = dict(res.get("outputs") or {})
-                media_ports = {
-                    port["key"]: str(port["type"]).removesuffix("_list")
-                    for port in ctx.output_ports if isinstance(port, dict) and port.get("key")
-                    and port.get("type") in {"image_list", "video_list", "audio_list"}
-                }
-                for key, value in list(outputs.items()):
-                    kind = media_ports.get(key)
-                    selected = value.get("items") if isinstance(value, dict) and value.get("__zaneRuntime") == "media" else value
-                    if not isinstance(selected, list):
-                        if kind:
-                            raise JsWorkerError("INVALID_CODE_OUTPUT", "媒体输出必须为已声明输入的文件名数组")
-                        continue
-                    names = [item.get("filename") if isinstance(item, dict) else item for item in selected]
-                    if kind is None and names and all(isinstance(name, str) and name in media_by_filename for name in names):
-                        kinds = {media_by_filename[name][0] for name in names}
-                        if len(kinds) == 1:
-                            kind = next(iter(kinds))
-                    if kind is None:
-                        continue
-                    if any(not isinstance(name, str) or name not in media_by_filename or media_by_filename[name][0] != kind for name in names):
-                        raise JsWorkerError("INVALID_CODE_OUTPUT", "媒体输出引用未授权的文件或媒体类型不符")
-                    outputs[key] = {
-                        "kind": "media", "__zaneRuntime": "media", "mediaKind": kind,
-                        "items": [media_by_filename[name][1] for name in names],
-                    }
-                for key in media_ports:
-                    if key not in outputs:
-                        raise JsWorkerError("INVALID_CODE_OUTPUT", "缺少声明的媒体输出")
-                return ProviderOutcome(status="completed", outputs=outputs)
+                return ProviderOutcome(status="completed", outputs=await self._invoke_code(ctx))
             except JsWorkerError as werr:
                 return ProviderOutcome(
                     status="failed",
@@ -1898,6 +1872,114 @@ class CodeWorkerProvider:
                     error_message=werr.message,
                 )
         return _provider_failure("CODE_WORKER_UNAVAILABLE", "JS worker 未装配，无法执行代码步骤")
+
+    async def _execute_video_postprocess(self, ctx: ProviderContext, declaration: dict[str, Any]) -> ProviderOutcome:
+        from backend.js_worker.client import JsWorkerError
+
+        if declaration.get("version") != 2:
+            return _provider_failure(
+                "VIDEO_POSTPROC_VALIDATION_BLOCKED",
+                "旧 v1 RelayVSR 计划因本机蓝屏事件永久停用；请显式迁移到 v2 RelayVSR",
+            )
+        ports = {
+            str(port.get("key")): str(port.get("type"))
+            for port in ctx.output_ports
+            if isinstance(port, dict) and port.get("key")
+        }
+        for key, expected in _VIDEO_POSTPROC_REQUIRED_PORTS:
+            if ports.get(key) != expected:
+                return _provider_failure(
+                    "INVALID_CODE_CONFIG",
+                    f"video_postprocess 需要声明 {key}（{expected}）输出端口",
+                )
+        if self._js_worker is None or not isinstance(ctx.config.get("code"), str):
+            return _provider_failure("CODE_WORKER_UNAVAILABLE", "JS worker 未装配，无法执行代码步骤")
+        if self._video_postprocess is None:
+            return _provider_failure("VIDEO_POSTPROC_NOT_CONFIGURED", "视频后处理宿主未装配")
+        try:
+            outputs = await self._invoke_code(ctx)
+            if "plan" not in outputs:
+                raise JsWorkerError("INVALID_CODE_OUTPUT", "video_postprocess 代码必须返回 plan")
+            interpolated, upscaled = await self._video_postprocess.execute(ctx, declaration, outputs["plan"])
+        except JsWorkerError as werr:
+            return ProviderOutcome(
+                status="failed",
+                outcome_unknown=False,
+                error_code=werr.code,
+                error_message=werr.message,
+            )
+        except ApiError as err:
+            return _provider_failure(str(err.code), str(err.message))
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            return _provider_failure("VIDEO_POSTPROC_PROCESS_FAILED", _safe_provider_message(err))
+        outputs["interpolated"] = interpolated
+        outputs["upscaled"] = upscaled
+        return ProviderOutcome(status="completed", outputs=outputs)
+
+    async def _invoke_code(self, ctx: ProviderContext) -> dict[str, Any]:
+        """Run the sandbox and normalize its media selections back into runtime media."""
+        from backend.js_worker.client import JsWorkerError
+
+        fa_cfg = ctx.config.get("fileAccess") if isinstance(ctx.config.get("fileAccess"), dict) else {}
+        le_cfg = ctx.config.get("localExport") if isinstance(ctx.config.get("localExport"), dict) else {}
+        raw_timeout = int(ctx.config.get("timeoutMs") or 5000)
+        clamped_ms = max(200, min(60000, raw_timeout))
+        media_by_filename: dict[str, tuple[str, dict[str, Any]]] = {}
+        worker_inputs = dict(ctx.inputs)
+        for key, value in ctx.inputs.items():
+            if not isinstance(value, dict) or value.get("__zaneRuntime") != "media" or not isinstance(value.get("items"), list):
+                continue
+            names: list[str] = []
+            for item in value["items"]:
+                if isinstance(item, dict) and isinstance(item.get("filename"), str):
+                    names.append(item["filename"])
+                    media_by_filename[item["filename"]] = (str(value.get("mediaKind") or item.get("kind")), item)
+            # Legacy code selects/reorders filename arrays, never arbitrary host paths.
+            worker_inputs[key] = names
+        res = await self._js_worker.invoke(
+            "eval_code",
+            {
+                "code": ctx.config["code"],
+                "inputs": worker_inputs,
+                "timeoutMs": clamped_ms,
+                "fileAccessEnabled": bool(fa_cfg.get("enabled")),
+                "localExportEnabled": bool(le_cfg.get("enabled")),
+                "localExportPlanKey": str(le_cfg.get("planKey") or "exportPlan"),
+            },
+            timeout_seconds=(clamped_ms / 1000.0) + 3.0,
+            cancel_event=ctx.cancel_event,
+        )
+        outputs = dict(res.get("outputs") or {})
+        media_ports = {
+            port["key"]: str(port["type"]).removesuffix("_list")
+            for port in ctx.output_ports if isinstance(port, dict) and port.get("key")
+            and port.get("type") in {"image_list", "video_list", "audio_list"}
+        }
+        for key, value in list(outputs.items()):
+            kind = media_ports.get(key)
+            selected = value.get("items") if isinstance(value, dict) and value.get("__zaneRuntime") == "media" else value
+            if not isinstance(selected, list):
+                if kind:
+                    raise JsWorkerError("INVALID_CODE_OUTPUT", "媒体输出必须为已声明输入的文件名数组")
+                continue
+            names = [item.get("filename") if isinstance(item, dict) else item for item in selected]
+            if kind is None and names and all(isinstance(name, str) and name in media_by_filename for name in names):
+                kinds = {media_by_filename[name][0] for name in names}
+                if len(kinds) == 1:
+                    kind = next(iter(kinds))
+            if kind is None:
+                continue
+            if any(not isinstance(name, str) or name not in media_by_filename or media_by_filename[name][0] != kind for name in names):
+                raise JsWorkerError("INVALID_CODE_OUTPUT", "媒体输出引用未授权的文件或媒体类型不符")
+            outputs[key] = {
+                "kind": "media", "__zaneRuntime": "media", "mediaKind": kind,
+                "items": [media_by_filename[name][1] for name in names],
+            }
+        # interpolated/upscaled are host-filled ports, so the sandbox never owes them.
+        for key in media_ports:
+            if key not in outputs and key not in _VIDEO_POSTPROC_HOST_PORTS:
+                raise JsWorkerError("INVALID_CODE_OUTPUT", "缺少声明的媒体输出")
+        return outputs
 
 
 def build_default_provider_registry(
@@ -1921,5 +2003,14 @@ def build_default_provider_registry(
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(QwenTtsProvider())
-    reg.register(CodeWorkerProvider(js_worker=js_worker))
+    reg.register(
+        CodeWorkerProvider(
+            js_worker=js_worker,
+            video_postprocess=VideoPostprocessHost(
+                settings_repo=settings_repo,
+                artifacts_root=artifacts_root,
+                command_runner=TelaProvider._default_runner,
+            ),
+        )
+    )
     return reg

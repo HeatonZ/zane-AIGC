@@ -1,0 +1,760 @@
+"""Host operation for `core.code` video_postprocess v2: RIFE interpolation, Tela
+RelayVSR x2 upscale, double validation, and archiving of both videos.
+
+The sandbox never chooses a program, path, model or URL. It returns a plan from a
+closed vocabulary; this module owns every process it starts and reads all
+locations from the administrator-owned settings documents.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from typing import Any, Awaitable, Callable
+
+from backend.core.errors import ApiError
+from backend.core.video_postproc import (
+    MAX_VIDEO_POSTPROC_INPUT_BYTES,
+    MAX_VIDEO_POSTPROC_OUTPUT_BYTES,
+    RELAY_VSR_SELECTOR,
+    VIDEO_POSTPROC_DECLARATION_TYPE,
+    VIDEO_POSTPROC_DEFAULT_SHORT_SIDE,
+    VIDEO_POSTPROC_SETTING_KEY,
+    VersionProber,
+    inspect_video_postproc,
+    project_video_postproc_settings,
+)
+from backend.engine.contracts import ProviderContext
+
+MAX_RUNNER_REQUEST_BYTES = 16 * 1024
+MAX_RUNNER_STDOUT_BYTES = 256 * 1024
+MAX_STDERR_BYTES = 16 * 1024
+INTERPOLATED_NAME = "interpolated.mp4"
+UPSCALED_NAME = "upscaled.mp4"
+_TELA_KEY = "tela"
+_PLAN_FIELDS = frozenset({"schemaVersion", "operation", "source", "trimStartFrames", "targetFps", "output"})
+_OUTPUT_FIELDS = frozenset({"width", "height", "keepAudio"})
+# The sandbox owes `plan`; `interpolated`/`upscaled` are filled by the host.
+REQUIRED_OUTPUT_PORTS: tuple[tuple[str, str], ...] = (
+    ("plan", "json"),
+    ("interpolated", "video_list"),
+    ("upscaled", "video_list"),
+)
+HOST_FILLED_PORTS = frozenset({"interpolated", "upscaled"})
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]")
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+# The runner needs the CUDA runtime discovery variables; the Node implementation
+# added exactly these four on top of the base Windows/Python environment.
+_RIFE_ENV_ALLOW = frozenset(
+    {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
+        "USERPROFILE", "HOME", "LANG", "LC_ALL", "CUDA_VISIBLE_DEVICES",
+        "CUDA_PATH", "CUDA_HOME", "NVIDIA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
+    }
+)
+
+CommandRunner = Callable[..., Awaitable[tuple[int, bytes, bytes]]]
+
+
+def parse_video_postproc_declaration(value: Any) -> dict[str, Any] | None:
+    """Accept the closed `{type:'video_postprocess', version:1|2}` declaration.
+
+    v1 stays parseable so already-published snapshots fail with the documented
+    blocker instead of silently becoming valid.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"type", "version"}:
+        raise ApiError(
+            400,
+            "INVALID_CODE_CONFIG",
+            "video_postprocess 声明必须是 {type:'video_postprocess',version:2}（旧 version:1 仅保留兼容）",
+        )
+    if value.get("type") != VIDEO_POSTPROC_DECLARATION_TYPE:
+        raise ApiError(
+            400,
+            "INVALID_CODE_CONFIG",
+            "video_postprocess 声明必须是 {type:'video_postprocess',version:2}（旧 version:1 仅保留兼容）",
+        )
+    version = value.get("version")
+    if isinstance(version, bool) or version not in (1, 2):
+        raise ApiError(
+            400,
+            "INVALID_CODE_CONFIG",
+            "video_postprocess 声明必须是 {type:'video_postprocess',version:2}（旧 version:1 仅保留兼容）",
+        )
+    return {"type": VIDEO_POSTPROC_DECLARATION_TYPE, "version": int(version)}
+
+
+def _plan_integer(value: Any, field: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ApiError(
+            400,
+            "INVALID_CODE_OUTPUT",
+            f"video_postprocess 处理计划无效：{field} 必须是 {minimum}–{maximum} 的整数",
+        )
+    return int(value)
+
+
+def parse_video_postproc_plan(value: Any) -> dict[str, Any]:
+    """Validate the sandbox-returned plan against a closed, path-free vocabulary."""
+    if not isinstance(value, dict):
+        raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：plan 必须是 JSON 对象")
+    extra = sorted(set(value) - _PLAN_FIELDS)
+    if extra:
+        raise ApiError(
+            400,
+            "INVALID_CODE_OUTPUT",
+            "video_postprocess 处理计划无效：不允许的字段 " + "、".join(extra),
+        )
+    schema_version = value.get("schemaVersion")
+    if isinstance(schema_version, bool) or schema_version not in (1, 2):
+        raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：schemaVersion 必须是 1 或 2")
+    if value.get("operation") != VIDEO_POSTPROC_DECLARATION_TYPE:
+        raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：operation 必须是 video_postprocess")
+    if value.get("source") != "video":
+        raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：source 必须是 video")
+    trim_start_frames = _plan_integer(value.get("trimStartFrames", 0), "trimStartFrames", 0, 10_000_000)
+    target_fps = _plan_integer(value.get("targetFps"), "targetFps", 1, 120)
+    output = value.get("output")
+    parsed_output: dict[str, Any] | None = None
+    if output is not None:
+        if not isinstance(output, dict) or not set(output) <= _OUTPUT_FIELDS:
+            raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output 只能包含 width/height/keepAudio")
+        width = _plan_integer(output.get("width"), "output.width", 64, 7680)
+        height = _plan_integer(output.get("height"), "output.height", 64, 7680)
+        if width % 2 or height % 2:
+            raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output 宽高必须是偶数")
+        keep_audio = output.get("keepAudio", True)
+        if not isinstance(keep_audio, bool):
+            raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output.keepAudio 必须是布尔值")
+        parsed_output = {"width": width, "height": height, "keepAudio": keep_audio}
+    return {
+        "schemaVersion": int(schema_version),
+        "trimStartFrames": trim_start_frames,
+        "targetFps": target_fps,
+        "output": parsed_output,
+    }
+
+
+def _positive_dimension(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", name + " 必须是正整数")
+    return int(value)
+
+
+def _even_dimension(value: Any, name: str) -> int:
+    resolved = _positive_dimension(value, name)
+    if resolved % 2:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", name + " 必须是偶数")
+    return resolved
+
+
+def relay_vsr_target_dimensions(source_width: int, source_height: int, short_side: int) -> dict[str, int]:
+    """RelayVSR geometry: the requested value is the short edge, the long edge is
+    truncated by integer resize and rounded down to an even codec dimension."""
+    width = _positive_dimension(source_width, "源视频宽度")
+    height = _positive_dimension(source_height, "源视频高度")
+    short = _positive_dimension(short_side, "目标短边")
+    if short % 2:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "目标短边必须是偶数")
+    source_short = min(width, height)
+    source_long = max(width, height)
+    scaled_long = (short * source_long) // source_short
+    even_long = scaled_long - (scaled_long % 2)
+    if even_long < 2:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "目标长边计算结果无效")
+    if short < 64 or even_long < 64 or short > 7680 or even_long > 7680:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "目标宽高必须在 64–7680 范围内")
+    if width <= height:
+        return {"width": short, "height": even_long}
+    return {"width": even_long, "height": short}
+
+
+def resolve_video_postproc_target(
+    source_width: int, source_height: int, requested: dict[str, Any] | None
+) -> dict[str, int]:
+    """Default to a 1080 short side; an explicit size must keep the source aspect ratio."""
+    source_short = min(_positive_dimension(source_width, "源视频宽度"), _positive_dimension(source_height, "源视频高度"))
+    if requested is None:
+        target_short = max(VIDEO_POSTPROC_DEFAULT_SHORT_SIDE, source_short + (source_short % 2))
+        return relay_vsr_target_dimensions(source_width, source_height, target_short)
+    width = _even_dimension(requested.get("width"), "目标宽度")
+    height = _even_dimension(requested.get("height"), "目标高度")
+    if width < 64 or height < 64 or width > 7680 or height > 7680:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "目标宽高必须在 64–7680 范围内")
+    target_short = min(width, height)
+    if target_short < source_short:
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "RelayVSR 目标短边不能小于源视频短边")
+    expected = relay_vsr_target_dimensions(source_width, source_height, target_short)
+    if expected["width"] != width or expected["height"] != height:
+        raise ApiError(
+            400,
+            "VIDEO_POSTPROC_INPUT_INVALID",
+            f"目标宽高必须保持源视频宽高比；期望 {expected['width']}×{expected['height']}",
+        )
+    return expected
+
+
+def _parse_rate(value: Any) -> float:
+    if not isinstance(value, str):
+        return 0.0
+    numerator, _, denominator = value.partition("/")
+    try:
+        top = float(numerator)
+        bottom = float(denominator) if denominator else 1.0
+    except ValueError:
+        return 0.0
+    if bottom:
+        return top / bottom
+    try:
+        return float(value)
+    except ValueError:
+        return 0.0
+
+
+def parse_video_probe_json(payload: Any) -> dict[str, Any]:
+    """Normalize one ffprobe JSON payload into the fields the validation needs."""
+    streams = payload.get("streams") if isinstance(payload, dict) else None
+    if not isinstance(streams, list):
+        raise ApiError(502, "VIDEO_POSTPROC_PROBE_FAILED", "ffprobe 返回了无法解析的 JSON")
+    streams = [stream for stream in streams if isinstance(stream, dict)]
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+    if video is None:
+        raise ApiError(422, "VIDEO_POSTPROC_PROBE_FAILED", "视频没有视频流")
+    fps = _parse_rate(video.get("avg_frame_rate"))
+    try:
+        duration = float(video.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    try:
+        raw_frames = int(video.get("nb_frames") or 0)
+    except (TypeError, ValueError):
+        raw_frames = 0
+    frames = raw_frames if raw_frames > 0 else (round(duration * fps) if duration > 0 and fps > 0 else 0)
+    try:
+        width = int(video.get("width") or 0)
+        height = int(video.get("height") or 0)
+    except (TypeError, ValueError):
+        width = height = 0
+    if width <= 0 or height <= 0 or fps <= 0 or frames <= 0:
+        raise ApiError(422, "VIDEO_POSTPROC_PROBE_FAILED", "视频流缺少宽高、帧率或帧数")
+    audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
+    audio_duration = 0.0
+    if audio is not None:
+        try:
+            audio_duration = float(audio.get("duration") or 0)
+        except (TypeError, ValueError):
+            audio_duration = 0.0
+    return {
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "frameCount": frames,
+        "durationSeconds": duration if duration > 0 else frames / fps,
+        "hasAudio": audio is not None,
+        "audioDurationSeconds": audio_duration if audio_duration > 0 else None,
+    }
+
+
+def _rife_env() -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key.upper() in _RIFE_ENV_ALLOW}
+    # Force one UTF-8 spelling; inherited legacy encodings break Chinese JSON on Windows.
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+async def run_process(
+    args: list[str],
+    *,
+    cwd: Path,
+    timeout_seconds: float,
+    cancel_event: asyncio.Event | None = None,
+    stdin_bytes: bytes | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Run one child process with a timeout and a cancellation branch, never leaking it."""
+    process = await asyncio.create_subprocess_exec(
+        *args,
+        cwd=str(cwd),
+        env=env,
+        stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+    communicate = asyncio.ensure_future(process.communicate(stdin_bytes))
+    cancelled = asyncio.ensure_future(cancel_event.wait()) if cancel_event is not None else None
+    waiters = {communicate, cancelled} - {None}
+    try:
+        done, _pending = await asyncio.wait(waiters, timeout=max(0.001, float(timeout_seconds)), return_when=asyncio.FIRST_COMPLETED)
+        if communicate not in done:
+            if cancelled is not None and cancelled in done:
+                raise ApiError(409, "RUN_CANCELLED", "视频后处理已取消")
+            raise ApiError(504, "VIDEO_POSTPROC_PROCESS_TIMEOUT", "视频后处理执行超时")
+        stdout, stderr = communicate.result()
+        return process.returncode or 0, stdout or b"", (stderr or b"")[-MAX_STDERR_BYTES:]
+    finally:
+        for task in waiters:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                process.kill()
+            with contextlib.suppress(Exception):
+                await process.wait()
+
+
+def _safe_name(value: str) -> str:
+    return _SAFE_NAME_RE.sub("_", value)[:80] or "step"
+
+
+def _inside(root: Path, candidate: Path) -> bool:
+    try:
+        return candidate.resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _video_media_value(filename: str, run_id: Any) -> dict[str, Any]:
+    url = f"/api/v1/runs/{run_id}/media/{filename}"
+    return {
+        "kind": "media",
+        "__zaneRuntime": "media",
+        "mediaKind": "video",
+        "items": [{"id": filename, "kind": "video", "locator": {"type": "url", "value": url}, "filename": filename}],
+    }
+
+
+def _is_mp4(payload: bytes) -> bool:
+    return len(payload) >= 12 and payload[4:8] == b"ftyp"
+
+
+class VideoPostprocessHost:
+    """Owns the RIFE runner, the Tela RelayVSR CLI, the resize pass and the archive."""
+
+    def __init__(
+        self,
+        *,
+        settings_repo: Any | None = None,
+        artifacts_root: Path | None = None,
+        command_runner: CommandRunner | None = None,
+        version_prober: VersionProber | None = None,
+    ) -> None:
+        self._settings = settings_repo
+        self._artifacts_root = artifacts_root
+        self._runner = command_runner
+        self._version_prober = version_prober
+
+    def _tela_runner(self) -> CommandRunner:
+        if self._runner is not None:
+            return self._runner
+        # Lazy import keeps this module free of a cycle with the provider package.
+        from backend.engine.providers.core import TelaProvider
+
+        return TelaProvider._default_runner
+
+    async def _load_settings(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        if self._settings is None:
+            raise ApiError(503, "VIDEO_POSTPROC_NOT_CONFIGURED", "视频后处理设置仓库未装配")
+        row = await self._settings.get(VIDEO_POSTPROC_SETTING_KEY)
+        saved = row.value if row is not None and isinstance(row.value, dict) else {}
+        revision = row.revision if row is not None else 0
+        tela_row = await self._settings.get(_TELA_KEY)
+        tela_value = tela_row.value if tela_row is not None and isinstance(tela_row.value, dict) else {}
+        tela = {
+            "enabled": bool(tela_value.get("enabled", False)),
+            "executablePath": str(tela_value.get("executablePath") or ""),
+            "modelsPath": str(tela_value.get("modelsPath") or ""),
+            "device": int(tela_value.get("device") or 0),
+        }
+        return project_video_postproc_settings(saved, revision, tela), tela
+
+    def _resolve_source(self, ctx: ProviderContext, run_dir: Path) -> Path:
+        """Accept exactly one archived video of this run; nothing else is readable."""
+        value = ctx.inputs.get("video")
+        items = value.get("items") if isinstance(value, dict) and isinstance(value.get("items"), list) else []
+        if len(items) != 1:
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理需要且只接受一个视频输入")
+        item = items[0]
+        candidate: Path | None = None
+        if isinstance(item, dict):
+            item_kind = str(item.get("kind") or item.get("mediaKind") or "video")
+            if item_kind != "video":
+                raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入必须是视频")
+            locator = item.get("locator") if isinstance(item.get("locator"), dict) else {}
+            locator_type = locator.get("type")
+            if locator_type == "url" and isinstance(locator.get("value"), str):
+                match = re.fullmatch(r"/api/(?:v1|workflows)/runs/([^/]+)/media/([A-Za-z0-9_.%-]+)", locator["value"])
+                if match is None or match.group(1) != str(ctx.run_id):
+                    raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理只接受本次运行归档的视频")
+                candidate = run_dir / "outputs" / "media" / match.group(2)
+            elif isinstance(locator.get("value"), str):
+                candidate = Path(locator["value"])
+            elif isinstance(item.get("path"), str):
+                candidate = Path(item["path"])
+        if candidate is None:
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理只接受本次运行归档的视频")
+        if not candidate.is_absolute():
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入必须是绝对路径")
+        if candidate.is_symlink():
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入不是可读归档文件")
+        allowed_roots = ((run_dir / "inputs" / "files"), (run_dir / "outputs" / "media"))
+        if not any(_inside(root, candidate) for root in allowed_roots):
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入越出授权归档目录")
+        if not candidate.is_file():
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入不是可读归档文件")
+        size = candidate.stat().st_size
+        if size <= 0 or size > MAX_VIDEO_POSTPROC_INPUT_BYTES:
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入为空或超过 4 GB 上限")
+        return candidate
+
+    async def _probe(self, ffprobe: str, path: Path, *, timeout_seconds: float, cancel_event: asyncio.Event | None) -> dict[str, Any]:
+        code, stdout, stderr = await run_process(
+            [
+                ffprobe,
+                "-v", "error",
+                "-protocol_whitelist", "file",
+                "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,flv",
+                "-show_entries", "stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration",
+                "-of", "json",
+                str(path),
+            ],
+            cwd=path.parent,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+        )
+        if code != 0:
+            raise ApiError(502, "VIDEO_POSTPROC_PROBE_FAILED", "ffprobe 无法读取视频：" + stderr.decode("utf-8", "replace")[-500:])
+        try:
+            payload = json.loads(stdout.decode("utf-8", "replace"))
+        except json.JSONDecodeError as exc:
+            raise ApiError(502, "VIDEO_POSTPROC_PROBE_FAILED", "ffprobe 返回了无法解析的 JSON") from exc
+        return parse_video_probe_json(payload)
+
+    async def _run_rife(
+        self,
+        settings: dict[str, Any],
+        payload: dict[str, Any],
+        *,
+        work_directory: Path,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        request = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(request) > MAX_RUNNER_REQUEST_BYTES:
+            raise ApiError(400, "VIDEO_POSTPROC_INVALID_REQUEST", "视频后处理 runner 请求超过 16 KiB")
+        try:
+            code, stdout, stderr = await run_process(
+                [str(settings["pythonPath"]), str(settings["runnerPath"])],
+                cwd=work_directory,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                stdin_bytes=request,
+                env=_rife_env(),
+            )
+        except OSError as exc:
+            raise ApiError(503, "VIDEO_POSTPROC_PROCESS_FAILED", "无法启动视频后处理 runner") from exc
+        if code != 0:
+            raise ApiError(
+                502,
+                "VIDEO_POSTPROC_PROCESS_FAILED",
+                f"视频后处理 runner 失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-500:]}",
+            )
+        if len(stdout) > MAX_RUNNER_STDOUT_BYTES:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理 runner 回执过大")
+        try:
+            receipt = json.loads(stdout.decode("utf-8", "replace"))
+        except json.JSONDecodeError as exc:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理 runner 未返回可识别的 JSON") from exc
+        if not isinstance(receipt, dict) or receipt.get("ok") is not True or receipt.get("interpolated") != INTERPOLATED_NAME:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理 RIFE runner 回执无效")
+
+    def _ffmpeg_for(self, ffprobe: str) -> str:
+        probe = Path(ffprobe)
+        for name in ("ffmpeg.exe", "ffmpeg"):
+            candidate = probe.with_name(name)
+            if candidate.is_file():
+                return str(candidate)
+        raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "ffprobe 同目录缺少 ffmpeg")
+
+    async def _upscale(
+        self,
+        *,
+        tela: dict[str, Any],
+        interpolated: Path,
+        raw: Path,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        models_path = str(tela.get("modelsPath") or "")
+        executable = str(tela.get("executablePath") or "")
+        # `--upscaler relayvsr:x2` is a fixed host constant; it is never read from config.
+        args = [
+            executable, "render",
+            "--models", models_path,
+            "--device", str(int(tela.get("device") or 0)),
+            "--input", str(interpolated),
+            "--upscaler", RELAY_VSR_SELECTOR,
+            "--output", str(raw),
+        ]
+        code, _stdout, stderr = await self._tela_runner()(
+            args,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+            cwd=Path(models_path),
+        )
+        if code != 0:
+            raise ApiError(
+                502,
+                "VIDEO_POSTPROC_PROCESS_FAILED",
+                f"RelayVSR CLI 失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-500:]}",
+            )
+
+    async def _resize(
+        self,
+        *,
+        ffmpeg: str,
+        source: Path,
+        destination: Path,
+        width: int,
+        height: int,
+        has_audio: bool,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        args = [
+            ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
+            "-map", "0:v:0", *(["-map", "0:a:0?"] if has_audio else ["-an"]),
+            "-vf", f"scale={width}:{height}",
+            "-c:v", "libx264", "-crf", "14", "-preset", "slow",
+        ]
+        if has_audio:
+            args.extend(["-c:a", "copy"])
+        code, _stdout, stderr = await run_process(
+            [*args, str(destination)],
+            cwd=destination.parent,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+        )
+        if code != 0:
+            raise ApiError(
+                502,
+                "VIDEO_POSTPROC_PROCESS_FAILED",
+                f"ffmpeg 缩放失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-500:]}",
+            )
+
+    def _assert_output_file(self, path: Path, work_directory: Path) -> None:
+        if path.is_symlink() or not path.is_file():
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出不存在或大小越界")
+        size = path.stat().st_size
+        if size <= 0 or size > MAX_VIDEO_POSTPROC_OUTPUT_BYTES:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出不存在或大小越界")
+        if not _inside(work_directory, path):
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出越出工作目录")
+        with path.open("rb") as handle:
+            if not _is_mp4(handle.read(12)):
+                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出不是有效的 MP4")
+
+    async def _validate_output(
+        self,
+        *,
+        ffprobe: str,
+        path: Path,
+        work_directory: Path,
+        width: int,
+        height: int,
+        fps: int,
+        expected_frames: int,
+        expected_duration: float,
+        source_has_audio: bool,
+        keep_audio: bool,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        self._assert_output_file(path, work_directory)
+        probe = await self._probe(ffprobe, path, timeout_seconds=timeout_seconds, cancel_event=cancel_event)
+        if probe["width"] != width or probe["height"] != height:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出宽高不符")
+        if abs(probe["fps"] - fps) > 0.05:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出帧率不符")
+        if abs(probe["frameCount"] - expected_frames) > 1:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出帧数不符")
+        if abs(probe["durationSeconds"] - expected_duration) > max(0.1, 2 / fps):
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出时长不符")
+        if keep_audio and source_has_audio and not probe["hasAudio"]:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出缺少原音轨")
+        if not keep_audio and probe["hasAudio"]:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理被要求移除音轨但输出仍有音轨")
+        audio_duration = probe.get("audioDurationSeconds")
+        if keep_audio and source_has_audio and audio_duration is not None:
+            if abs(audio_duration - expected_duration) > max(0.25, 2 / fps):
+                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出音轨时长不符")
+
+    async def execute(
+        self, ctx: ProviderContext, declaration: dict[str, Any], plan_value: Any
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run both stages and return the two archived `video_list` values."""
+        if declaration.get("version") != 2:
+            raise ApiError(
+                409,
+                "VIDEO_POSTPROC_VALIDATION_BLOCKED",
+                "旧 v1 RelayVSR 计划因本机蓝屏事件永久停用；请显式迁移到 v2 RelayVSR",
+            )
+        plan = parse_video_postproc_plan(plan_value)
+        if plan["schemaVersion"] != 2:
+            raise ApiError(
+                409,
+                "VIDEO_POSTPROC_VALIDATION_BLOCKED",
+                "旧 v1 RelayVSR 计划因本机蓝屏事件永久停用；请显式迁移到 v2 RelayVSR",
+            )
+        settings, tela = await self._load_settings()
+        if not settings["enabled"]:
+            raise ApiError(409, "VIDEO_POSTPROC_DISABLED", "视频后处理未启用")
+        if not settings["configured"]:
+            raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "视频后处理尚未配置")
+        if self._artifacts_root is None:
+            raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
+        artifacts_root = self._artifacts_root.resolve()
+        run_dir = (artifacts_root / str(ctx.run_id)).resolve()
+        if not run_dir.is_relative_to(artifacts_root):
+            raise ApiError(500, "ARTIFACTS_UNAVAILABLE", "运行归档目录越界")
+        source = self._resolve_source(ctx, run_dir)
+
+        readiness = await inspect_video_postproc(settings, tela, version_prober=self._version_prober)
+        blocker = next((check for check in readiness["checks"] if check["status"] == "fail"), None)
+        if blocker is not None:
+            raise ApiError(409, str(blocker["code"]), str(blocker["message"]))
+
+        ffprobe = str(settings["ffprobePath"])
+        ffmpeg = self._ffmpeg_for(ffprobe)
+        timeout_seconds = float(settings["timeoutSeconds"])
+        keep_audio = True if plan["output"] is None else bool(plan["output"]["keepAudio"])
+        slot = sha256(json.dumps([ctx.step_id, ctx.item_key], ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+        work_root = run_dir / "video-postproc"
+        work_root.mkdir(parents=True, exist_ok=True)
+        work_directory = Path(tempfile.mkdtemp(prefix=f"{slot}-", dir=str(work_root)))
+        try:
+            input_path = work_directory / "input.mp4"
+            shutil.copyfile(source, input_path)
+            source_probe = await self._probe(ffprobe, input_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+            if plan["trimStartFrames"] >= source_probe["frameCount"] - 1:
+                raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "裁头帧数超过输入可用范围")
+            if plan["targetFps"] + 0.01 < source_probe["fps"]:
+                raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "目标帧率不能低于输入帧率")
+            target = resolve_video_postproc_target(source_probe["width"], source_probe["height"], plan["output"])
+            kept_frames = source_probe["frameCount"] - plan["trimStartFrames"]
+            expected_frames = round(kept_frames * plan["targetFps"] / source_probe["fps"])
+            expected_duration = kept_frames / source_probe["fps"]
+
+            await self._run_rife(
+                settings,
+                {
+                    "schemaVersion": 2,
+                    "inputPath": str(input_path),
+                    "workDirectory": str(work_directory),
+                    "rifeRoot": str(settings["rifeRoot"]),
+                    "rifeModelPath": str(settings["rifeModelPath"]),
+                    "ffprobePath": ffprobe,
+                    "trimStartFrames": plan["trimStartFrames"],
+                    "targetFps": plan["targetFps"],
+                    "output": {"width": target["width"], "height": target["height"], "keepAudio": keep_audio},
+                },
+                work_directory=work_directory,
+                timeout_seconds=timeout_seconds,
+                cancel_event=ctx.cancel_event,
+            )
+            interpolated_path = work_directory / INTERPOLATED_NAME
+            await self._validate_output(
+                ffprobe=ffprobe,
+                path=interpolated_path,
+                work_directory=work_directory,
+                width=source_probe["width"],
+                height=source_probe["height"],
+                fps=plan["targetFps"],
+                expected_frames=expected_frames,
+                expected_duration=expected_duration,
+                source_has_audio=source_probe["hasAudio"],
+                keep_audio=keep_audio,
+                timeout_seconds=timeout_seconds,
+                cancel_event=ctx.cancel_event,
+            )
+
+            raw_path = work_directory / "relayvsr-x2.mp4"
+            await self._upscale(
+                tela=tela,
+                interpolated=interpolated_path,
+                raw=raw_path,
+                timeout_seconds=timeout_seconds,
+                cancel_event=ctx.cancel_event,
+            )
+            self._assert_output_file(raw_path, work_directory)
+            raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+            upscaled_path = work_directory / UPSCALED_NAME
+            if raw_probe["width"] == target["width"] and raw_probe["height"] == target["height"]:
+                raw_path.replace(upscaled_path)
+            else:
+                await self._resize(
+                    ffmpeg=ffmpeg,
+                    source=raw_path,
+                    destination=upscaled_path,
+                    width=target["width"],
+                    height=target["height"],
+                    has_audio=bool(raw_probe["hasAudio"]),
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                )
+            await self._validate_output(
+                ffprobe=ffprobe,
+                path=upscaled_path,
+                work_directory=work_directory,
+                width=target["width"],
+                height=target["height"],
+                fps=plan["targetFps"],
+                expected_frames=expected_frames,
+                expected_duration=expected_duration,
+                source_has_audio=source_probe["hasAudio"],
+                keep_audio=keep_audio,
+                timeout_seconds=timeout_seconds,
+                cancel_event=ctx.cancel_event,
+            )
+
+            base = f"video-postproc-{_safe_name(ctx.step_id)}-{slot}"
+            media_dir = run_dir / "outputs" / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            archived: list[Path] = []
+            names: list[str] = []
+            try:
+                for path, suffix in ((interpolated_path, "interpolated"), (upscaled_path, "upscaled")):
+                    name = f"{base}-{suffix}.mp4"
+                    destination = media_dir / name
+                    self._publish(path, destination)
+                    archived.append(destination)
+                    names.append(name)
+            except OSError as exc:
+                for path in archived:
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "无法发布视频后处理输出") from exc
+            return _video_media_value(names[0], ctx.run_id), _video_media_value(names[1], ctx.run_id)
+        finally:
+            shutil.rmtree(work_directory, ignore_errors=True)
+
+    @staticmethod
+    def _publish(source: Path, destination: Path) -> None:
+        """Hard-link into the run media directory, falling back to a copy off-volume."""
+        destination.unlink(missing_ok=True)
+        try:
+            os.link(source, destination)
+        except OSError:
+            shutil.copyfile(source, destination)
