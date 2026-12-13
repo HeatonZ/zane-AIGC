@@ -128,6 +128,31 @@ class TelaVersionTests(unittest.TestCase):
         self.assertFalse(tela_version_supported("not a tela banner"))
         self.assertFalse(tela_version_supported(""))
 
+    def test_probe_runs_in_worker_thread_event_loop(self) -> None:
+        """Readiness checks execute on per-request loops in worker threads on Windows.
+
+        asyncio.create_subprocess_exec raises NotImplementedError in that context;
+        the probe must use a thread-offloaded synchronous runner instead.
+        """
+        import concurrent.futures
+        import subprocess
+
+        from backend.core import video_postproc as vp
+
+        completed = subprocess.CompletedProcess(
+            args=["tela", "--version"], returncode=0, stdout=b"sfumato tela 0.5.19 (abi v5)\r\n", stderr=b""
+        )
+
+        def run_in_worker_loop() -> str | None:
+            with mock.patch.object(vp.subprocess, "run", return_value=completed):
+                return asyncio.run(vp.probe_tela_version("C:/fake/tela.exe", timeout_seconds=5))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(run_in_worker_loop).result(timeout=10)
+
+        self.assertEqual(result, "sfumato tela 0.5.19 (abi v5)\r\n")
+        self.assertTrue(tela_version_supported(result or ""))
+
 
 class VideoPostprocSettingsTests(unittest.TestCase):
     def _service(self, repo: MemorySettingsRepo | None = None) -> VideoPostprocSettingsService:

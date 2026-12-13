@@ -7,7 +7,6 @@ either side of the domains/engine boundary.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 from pathlib import Path
 import re
@@ -111,36 +110,35 @@ async def probe_tela_version(executable: str, *, timeout_seconds: float = TELA_V
     """Run `<tela> --version` once and return stdout, or None when it cannot be read.
 
     Only the readiness check calls this; reads and updates never start a process.
+
+    Uses a synchronous `subprocess.run` offloaded to a worker thread instead of
+    `asyncio.create_subprocess_exec`: readiness checks run on per-request event
+    loops in worker threads, where asyncio's child-watcher raises
+    `NotImplementedError` on Windows. The thread-based runner matches the
+    provider subprocess pattern used elsewhere in the engine.
     """
     if not executable:
         return None
-    try:
-        process = await asyncio.create_subprocess_exec(
-            executable,
-            "--version",
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_tela_probe_env(),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-        )
-    except (OSError, ValueError):
-        return None
-    try:
-        stdout, _stderr = await asyncio.wait_for(process.communicate(), timeout=max(1.0, float(timeout_seconds)))
-    except asyncio.TimeoutError:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            process.kill()
-        with contextlib.suppress(Exception):
-            await process.wait()
-        return None
-    except asyncio.CancelledError:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            process.kill()
-        raise
-    if process.returncode != 0:
-        return None
-    return (stdout or b"").decode("utf-8", "replace")
+
+    def _run() -> str | None:
+        try:
+            completed = subprocess.run(
+                [executable, "--version"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=_tela_probe_env(),
+                timeout=max(1.0, float(timeout_seconds)),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                check=False,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if completed.returncode != 0:
+            return None
+        return (completed.stdout or b"").decode("utf-8", "replace")
+
+    return await asyncio.to_thread(_run)
 
 
 def first_existing_file(candidates: list[Path]) -> Path | None:
