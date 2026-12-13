@@ -179,6 +179,7 @@ def create_app(
     public_user_only: bool = False,
     frontend_ready: bool = False,
     static_proxy: StaticProxyFn | None = None,
+    tela_serve_manager: Any | None = None,
 ) -> FastAPI:
     """Assemble an ASGI FastAPI instance for either the admin or public user listener."""
     # Admin, public, and hot-updated generations share one process logger; repeated
@@ -301,6 +302,10 @@ def create_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
+            if tela_serve_manager is not None:
+                # 关闭常驻 serve：取消空闲计时器并终止子进程；幂等，未启动也安全。
+                with suppress(Exception):
+                    await tela_serve_manager.stop()
             # Bounded drain: a listener shutdown must not lose the batch that is
             # already queued, but it must also never hang on an unreachable database.
             get_runtime().flush(timeout=2.0)
