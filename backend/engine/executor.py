@@ -302,6 +302,14 @@ class WorkflowExecutor:
             )
         provider = self._providers.get(cap_id)
         config = deepcopy(step.get("config") or step.get("capabilityConfig") or {})
+        # core.comfyui: workflowFile/bindings live at step level (scene contract), not in capabilityConfig.
+        if cap_id == "core.comfyui":
+            comfy = step.get("comfyui")
+            if isinstance(comfy, dict):
+                config["comfyui"] = deepcopy(comfy)
+                for key in ("workflowFile", "bindings", "baseUrl", "allowLoopback", "timeoutMinutes", "timeoutSeconds"):
+                    if key in comfy and key not in config:
+                        config[key] = deepcopy(comfy[key])
         # core.llm: promptTemplate lives at step level (not in capabilityConfig); forward it.
         if cap_id == "core.llm" and "promptTemplate" not in config:
             step_prompt = step.get("promptTemplate")
@@ -364,7 +372,9 @@ class WorkflowExecutor:
                     capability=cap_id,
                     receiptState=str(receipt.state),
                 )
-                if receipt.state == ExternalReceiptState.COMPLETED:
+                # ComfyUI must validate archived outputs before replaying a completed
+                # receipt; incomplete legacy receipts need real history polling.
+                if receipt.state == ExternalReceiptState.COMPLETED and cap_id != "core.comfyui":
                     return ProviderOutcome(
                         status="completed",
                         outputs=deepcopy(receipt.payload.get("outputs") or {}),
