@@ -775,7 +775,7 @@ class HttpRequestProvider:
         run_dir = self._run_dir(ctx)
         files: list[tuple[str, tuple[str, bytes, str]]] = []
         total = 0
-        from backend.core.media import detect_media_mime_type
+        from backend.core.mime import detect_media_mime_type
         for mapping in ctx.config.get("multipartImages", []):
             paths = resolve_media_files(ctx.inputs.get(mapping["inputKey"]), kind="image", run_dir=run_dir, max_items=16)
             for path in paths:

@@ -646,7 +646,7 @@ class ComfyUiProvider:
             name = paths[0].name
         if not data or len(data) > limit:
             raise ApiError(400, "COMFYUI_MEDIA_TOO_LARGE", f"ComfyUI {kind} 媒体为空或超限")
-        from backend.core.media import detect_media_mime_type
+        from backend.core.mime import detect_media_mime_type
 
         return data, name, detect_media_mime_type("", name)
 
