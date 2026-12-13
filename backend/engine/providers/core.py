@@ -442,7 +442,7 @@ class ComfyUiProvider:
                     error_message=err.message,
                     receipt_state=ExternalReceiptState.UNKNOWN if err.outcome_unknown else ExternalReceiptState.FAILED,
                 )
-        return ProviderOutcome(status="completed", outputs={"media": f"comfy:{ctx.step_id}:{ctx.item_key}"})
+        return _provider_failure("COMFYUI_NOT_CONFIGURED", "ComfyUI 地址或 HTTP transport 未配置，无法提交任务")
 
 
 class DirectLlmProvider:
@@ -450,41 +450,157 @@ class DirectLlmProvider:
     gpu_mode: GpuMode = "none"
     external_receipt_required = True
 
-    def __init__(self, http_client: SafeHttpClient | None = None) -> None:
+    def __init__(self, http_client: SafeHttpClient | None = None, *, settings_repo: Any | None = None) -> None:
         self._http = http_client
+        self._settings = settings_repo
 
     async def validate_config(self, config: dict[str, Any]) -> None:
-        pass
+        retries = config.get("retries", 0)
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0 or retries > 2:
+            raise ApiError(400, "INVALID_LLM_CONFIG", "retries 必须为 0–2 的整数")
+        mode = config.get("outputMode", "json")
+        if mode not in {"json", "text"}:
+            raise ApiError(400, "INVALID_LLM_CONFIG", "outputMode 必须为 json 或 text")
+
+    async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str]:
+        if self._settings is None:
+            raise ApiError(503, "LLM_SETTINGS_UNAVAILABLE", "直连模型提供商注册表未装配")
+        provider_id = str(config.get("providerId") or "default")
+        row = await self._settings.get(f"direct-llm-provider:{provider_id}")
+        if row is None and provider_id == "default":
+            rows = await self._settings.list_prefix("direct-llm-provider:")
+            row = next((item for item in rows if item.key.endswith(":default")), None)
+        if row is None:
+            raise ApiError(409, "LLM_PROVIDER_NOT_CONFIGURED", "指定的直连模型提供商不存在")
+        saved = row.value
+        if not saved.get("enabled", True):
+            raise ApiError(409, "LLM_PROVIDER_DISABLED", "直连模型提供商已停用")
+        base = str(saved.get("baseUrl") or "").rstrip("/")
+        protocol = str(saved.get("protocol") or "openai-chat")
+        token = str(saved.get("apiKey") or "")
+        if not token:
+            env_name = str(saved.get("apiKeyEnv") or "")
+            token = os.environ.get(env_name, "") if env_name else ""
+        models = saved.get("models") if isinstance(saved.get("models"), list) else []
+        model = str(config.get("model") or (models[0] if models else ""))
+        if not base or not token or not model:
+            raise ApiError(409, "LLM_PROVIDER_NOT_CONFIGURED", "直连模型提供商缺少地址、密钥或模型")
+        if protocol not in {"openai-chat", "anthropic"}:
+            raise ApiError(409, "LLM_PROVIDER_PROTOCOL_UNSUPPORTED", "直连模型提供商协议不受支持")
+        return base, protocol, token, model
+
+    @staticmethod
+    def _message_text(data: Any, protocol: str) -> str:
+        if not isinstance(data, dict):
+            return ""
+        if protocol == "anthropic":
+            content = data.get("content")
+            return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict) and part.get("type") == "text") if isinstance(content, list) else ""
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return ""
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            return ""
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+        return ""
+
+    @staticmethod
+    def _render_template(template: str, inputs: dict[str, Any]) -> str:
+        def replace(match: re.Match[str]) -> str:
+            path = match.group(1)
+            if path.startswith("input."):
+                path = path[6:]
+            value: Any = inputs
+            for part in path.split("."):
+                value = value.get(part) if isinstance(value, dict) else None
+            if value is None:
+                return ""
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        return _TEMPLATE_RE.sub(replace, template)
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         if ctx.existing_receipt is not None:
-            guarded = _handle_existing_receipt(
-                ctx,
-                {"text": "polled-response", "externalId": ctx.existing_receipt.external_id},
-            )
-            assert guarded is not None
-            return guarded
-        endpoint = str(ctx.config.get("endpoint") or "")
-        if self._http is not None and endpoint:
+            if ctx.existing_receipt.state == ExternalReceiptState.COMPLETED and isinstance(ctx.existing_receipt.payload.get("outputs"), dict):
+                return ProviderOutcome(status="completed", outputs=ctx.existing_receipt.payload["outputs"], external_id=ctx.existing_receipt.external_id)
+            return _provider_failure("EXTERNAL_OUTCOME_UNKNOWN", "已有模型提交回执，禁止盲目重发", outcome_unknown=True)
+        if self._http is None:
+            return _provider_failure("HTTP_CLIENT_UNAVAILABLE", "HTTP transport 未装配，无法调用直连模型")
+        try:
+            await self.validate_config(ctx.config)
+            base, protocol, token, model = await self._provider_settings(ctx.config)
+            if protocol == "anthropic":
+                endpoint = base if base.endswith("/messages") else f"{base}/messages"
+                headers = {"x-api-key": token, "anthropic-version": "2023-06-01"}
+                system_parts = [str(ctx.config.get("systemPrompt") or "")]
+                skill = str(ctx.config.get("_resolvedSkillText") or "")
+                if skill:
+                    system_parts.append(skill)
+                body: dict[str, Any] = {"model": model, "max_tokens": int(ctx.config.get("maxTokens") or 4096), "messages": [{"role": "user", "content": self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)}]}
+                if any(system_parts):
+                    body["system"] = "\n\n".join(part for part in system_parts if part)
+            else:
+                endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+                headers = {"Authorization": f"Bearer {token}"}
+                messages: list[dict[str, str]] = []
+                system_parts = [str(ctx.config.get("systemPrompt") or ""), str(ctx.config.get("_resolvedSkillText") or "")]
+                if any(system_parts):
+                    messages.append({"role": "system", "content": "\n\n".join(part for part in system_parts if part)})
+                messages.append({"role": "user", "content": self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)})
+                body = {"model": model, "messages": messages}
+            retries = int(ctx.config.get("retries", 0))
+            response = None
+            for attempt in range(retries + 1):
+                response = await self._http.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0)
+                if response.status_code in {408, 429, 500, 502, 503, 504, 524} and attempt < retries:
+                    await asyncio.sleep(0.25 * (attempt + 1))
+                    continue
+                break
+            assert response is not None
+            if not 200 <= response.status_code < 300:
+                detail = ""
+                try:
+                    err_data = response.json()
+                    err_obj = err_data.get("error") if isinstance(err_data, dict) else None
+                    detail = str(err_obj.get("message") or "") if isinstance(err_obj, dict) else ""
+                except ValueError:
+                    pass
+                message = f"直连模型返回 HTTP {response.status_code}"
+                if detail:
+                    message += ": " + _safe_provider_message(detail, token)
+                return _provider_failure("LLM_HTTP_ERROR", message)
             try:
-                resp = await self._http.request(
-                    "POST",
-                    endpoint,
-                    json_body={"inputs": ctx.inputs},
-                    cancel_event=ctx.cancel_event,
-                    allow_loopback=bool(ctx.config.get("allowLoopback", False)),
-                )
-                data = resp.json()
-                return ProviderOutcome(status="completed", outputs=data, external_id=data.get("id"))
-            except ExternalTransportError as err:
-                return ProviderOutcome(
-                    status="failed",
-                    outcome_unknown=err.outcome_unknown,
-                    error_code=err.code,
-                    error_message=err.message,
-                    receipt_state=ExternalReceiptState.UNKNOWN if err.outcome_unknown else ExternalReceiptState.FAILED,
-                )
-        return ProviderOutcome(status="completed", outputs={"text": f"llm:{ctx.inputs.get('prompt', '')}"})
+                data = response.json()
+            except ValueError:
+                return _provider_failure("LLM_INVALID_RESPONSE", "直连模型响应不是有效 JSON")
+            text = self._message_text(data, protocol)
+            mode = ctx.config.get("outputMode", "json")
+            if mode == "text":
+                if not text.strip():
+                    return _provider_failure("LLM_EMPTY_RESPONSE", "直连模型返回了空文本")
+                ports = [port for port in ctx.output_ports if isinstance(port, dict) and port.get("type") in {"text", "string"}]
+                if len(ports) != 1:
+                    return _provider_failure("LLM_OUTPUT_PORT_INVALID", "text 模式要求恰好一个文本输出端口")
+                outputs = {str(ports[0]["key"]): text}
+            else:
+                try:
+                    parsed = json.loads(text)
+                except (ValueError, TypeError):
+                    return _provider_failure("LLM_OUTPUT_PARSE_FAILED", "直连模型输出不是有效 JSON")
+                if not isinstance(parsed, dict):
+                    return _provider_failure("LLM_OUTPUT_PARSE_FAILED", "JSON 模式要求对象输出")
+                outputs = parsed
+            return ProviderOutcome(status="completed", outputs=outputs, external_id=str(data.get("id") or "") or None)
+        except ExternalTransportError as err:
+            return _provider_failure(err.code, _safe_provider_message(err.message), outcome_unknown=err.outcome_unknown)
+        except ApiError as err:
+            return _provider_failure(str(err.code), _safe_provider_message(err.message))
+        except (OSError, ValueError, TypeError, httpx.HTTPError) as err:
+            return _provider_failure("LLM_REQUEST_FAILED", _safe_provider_message(err))
 
 
 class HttpRequestProvider:
@@ -1521,7 +1637,7 @@ class QwenTtsProvider:
         pass
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        return ProviderOutcome(status="completed", outputs={"audio": f"qwen_tts:{ctx.step_id}:{ctx.item_key}"})
+        return _provider_failure("QWEN_TTS_NOT_IMPLEMENTED", "Qwen TTS 能力尚未实现，无法生成音频")
 
 
 class CodeWorkerProvider:
@@ -1619,7 +1735,7 @@ class CodeWorkerProvider:
                     error_code=werr.code,
                     error_message=werr.message,
                 )
-        return ProviderOutcome(status="completed", outputs={"result": ctx.inputs})
+        return _provider_failure("CODE_WORKER_UNAVAILABLE", "JS worker 未装配，无法执行代码步骤")
 
 
 def build_default_provider_registry(
@@ -1633,7 +1749,7 @@ def build_default_provider_registry(
     """Register all 7 canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
     reg.register(ComfyUiProvider(http_client))
-    reg.register(DirectLlmProvider(http_client))
+    reg.register(DirectLlmProvider(http_client, settings_repo=settings_repo))
     reg.register(HttpRequestProvider(http_client, artifacts_root=artifacts_root, http_client_factory=http_client_factory))
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))

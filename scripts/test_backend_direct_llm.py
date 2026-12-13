@@ -1,0 +1,230 @@
+"""core.llm regression tests: providerId resolution, real protocol calls, text output, bounded retries."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+
+from backend.domains.settings.repo import MemorySettingsRepo
+from backend.engine.contracts import ProviderContext
+from backend.engine.http_client import SafeHttpClient
+from backend.engine.providers.core import DirectLlmProvider, build_default_provider_registry
+
+PID = "109422c3-c27f-4a92-acb3-93ee315b863c"
+
+
+def context(config=None, inputs=None, output_ports=()):
+    return ProviderContext(uuid4(), "local_prompt", "single", inputs or {}, config or {}, asyncio.Event(),
+                           output_ports=tuple(output_ports))
+
+
+async def settings(base_url="https://llm.example/v1", protocol="openai-chat", api_key="sk-test-key"):
+    repo = MemorySettingsRepo()
+    await repo.put_checked(
+        f"direct-llm-provider:{PID}", 0,
+        {"name": "本机", "protocol": protocol, "baseUrl": base_url,
+         "apiKey": api_key, "apiKeyEnv": "", "models": ["group/my-chat"], "enabled": True},
+    )
+    return repo
+
+
+class DirectLlmTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_client_no_config_must_not_fake_success(self):
+        # No settings repo + no endpoint -> must fail explicitly, never return llm:<prompt>.
+        result = await DirectLlmProvider().execute(context({}, {"prompt": "一只猫"}))
+        self.assertEqual(result.status, "failed")
+        self.assertNotIn("llm:", json.dumps(result.outputs, ensure_ascii=False))
+        self.assertTrue(result.error_code)
+
+    async def test_missing_provider_id_fails_explicitly(self):
+        client = SafeHttpClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=MemorySettingsRepo())
+        try:
+            result = await provider.execute(context({}, {"prompt": "一只猫"}))
+            self.assertEqual(result.status, "failed")
+            self.assertIn("PROVIDER", str(result.error_code))
+        finally:
+            await client.aclose()
+
+    async def test_openai_chat_text_output_to_declared_port(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "改写后的提示词"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(
+                context(
+                    {"providerId": PID, "model": "group/my-chat", "outputMode": "text"},
+                    {"prompt": "一只橘猫"},
+                    output_ports=({"key": "prompt", "type": "text"},),
+                )
+            )
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs.get("prompt"), "改写后的提示词")
+            self.assertEqual(requests[0].url.path, "/v1/chat/completions")
+            body = json.loads(requests[0].content)
+            self.assertEqual(body["model"], "group/my-chat")
+            self.assertEqual(requests[0].headers["Authorization"], "Bearer sk-test-key")
+            self.assertNotIn("sk-test-key", json.dumps(result.outputs, ensure_ascii=False))
+        finally:
+            await client.aclose()
+
+    async def test_anthropic_messages_protocol(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            return httpx.Response(200, json={"content": [{"type": "text", "text": "anthropic 改写"}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings(protocol="anthropic"))
+        try:
+            result = await provider.execute(
+                context({"providerId": PID, "outputMode": "text"}, {"prompt": "猫"},
+                        output_ports=({"key": "prompt", "type": "text"},))
+            )
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs.get("prompt"), "anthropic 改写")
+            self.assertEqual(requests[0].url.path, "/v1/messages")
+            self.assertEqual(requests[0].headers["x-api-key"], "sk-test-key")
+            self.assertEqual(requests[0].headers["anthropic-version"], "2023-06-01")
+        finally:
+            await client.aclose()
+
+    async def test_text_blank_reply_fails(self):
+        def handle(request):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "   "}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(
+                context({"providerId": PID, "outputMode": "text"}, {"prompt": "猫"},
+                        output_ports=({"key": "prompt", "type": "text"},))
+            )
+            self.assertEqual(result.status, "failed")
+        finally:
+            await client.aclose()
+
+    async def test_401_is_not_retried(self):
+        calls = {"n": 0}
+
+        def handle(request):
+            calls["n"] += 1
+            return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(
+                context({"providerId": PID, "outputMode": "text", "retries": 2}, {"prompt": "猫"},
+                        output_ports=({"key": "prompt", "type": "text"},))
+            )
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(calls["n"], 1)
+            self.assertNotIn("bad key", json.dumps(result.outputs, ensure_ascii=False))
+        finally:
+            await client.aclose()
+
+    async def test_503_twice_then_success_with_retries(self):
+        calls = {"n": 0}
+
+        def handle(request):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                return httpx.Response(503, json={"error": {"message": "busy"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(
+                context({"providerId": PID, "outputMode": "text", "retries": 2}, {"prompt": "猫"},
+                        output_ports=({"key": "prompt", "type": "text"},))
+            )
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs.get("prompt"), "OK")
+            self.assertEqual(calls["n"], 3)
+        finally:
+            await client.aclose()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SkillRefIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_executor_resolves_skill_ref_and_forwards_prompt_template(self):
+        """The local H3 chain: load skill -> core.llm with skillRef + step-level promptTemplate."""
+        from backend.domains.runs.models import SubmitRunRequest
+        from backend.domains.runs.service import RunService
+        from backend.engine.executor import WorkflowExecutor
+        from backend.engine.queue import MemoryRunStore
+        from backend.engine.scheduler import ResourceScheduler
+
+        captured = {}
+
+        def handle(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "H3 提示词"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        repo = await settings()
+        store = MemoryRunStore()
+        registry = __import__("backend.engine.contracts", fromlist=["ProviderRegistry"]).ProviderRegistry()
+        registry.register(DirectLlmProvider(http_client=client, settings_repo=repo))
+        # register a fake core.code provider to emit the skill text
+        from backend.engine.contracts import ExternalReceiptState, ProviderOutcome
+
+        class SkillProvider:
+            capability_id = "core.code"
+            gpu_mode = "none"
+            external_receipt_required = False
+
+            async def validate_config(self, config):
+                return None
+
+            async def execute(self, ctx):
+                return ProviderOutcome(status="completed", outputs={"text": "---\nSKILL BODY\n---"}, receipt_state=ExternalReceiptState.COMPLETED)
+
+        registry.register(SkillProvider())
+        executor = WorkflowExecutor(store, registry, ResourceScheduler())
+        run_svc = RunService(store, executor=executor)
+        try:
+            await run_svc.submit_run(
+                SubmitRunRequest(
+                    projectKey="llm-test", sceneId="image_generation",
+                    workflow={"steps": [
+                        {"id": "load_skill", "kind": "capability", "capabilityId": "core.code",
+                         "capabilityConfig": {}, "inputs": [], "outputs": [{"key": "text", "type": "text"}]},
+                        {"id": "local_prompt", "kind": "capability", "capabilityId": "core.llm",
+                         "capabilityConfig": {"providerId": PID, "outputMode": "text",
+                                              "skillRef": "step.load_skill.outputs.text"},
+                         "promptTemplate": "用户想画: {{input.prompt}}",
+                         "inputs": [{"key": "prompt", "sourceRef": "input.prompt"}],
+                         "outputs": [{"key": "prompt", "type": "text"}]},
+                    ]},
+                    inputValues={"prompt": "一只猫"},
+                ),
+                owner_user_id=None, enforce_user_cap=False,
+            )
+            claimed = await store.claim_next("llm-test", uuid4(), 30)
+            assert claimed is not None
+            finished = await executor.execute_claimed(claimed)
+            self.assertEqual(finished.status, "completed", finished.snapshot.get("error"))
+            messages = captured["body"]["messages"]
+            system = next(m["content"] for m in messages if m["role"] == "system")
+            self.assertIn("SKILL BODY", system)
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            self.assertEqual(user, "用户想画: 一只猫")
+        finally:
+            await client.aclose()

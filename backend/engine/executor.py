@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
 from copy import deepcopy
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
 from backend.core.errors import ApiError
 
 from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, step_capability_id
-from .queue import RunStore, StoredRun
+from .queue import RunStore, StoredRun, _iso
 from .scheduler import ResourceScheduler
 
 from backend.hotupdate.cancel import CancelRegistry
@@ -278,6 +281,7 @@ class WorkflowExecutor:
         item_key: str,
         resolved_inputs: dict[str, Any],
         cancel_event: asyncio.Event,
+        step_outputs: dict[str, dict[str, Any]] | None = None,
     ) -> ProviderOutcome:
         cap_id = step_capability_id(step)
         if cap_id is None:
@@ -289,6 +293,22 @@ class WorkflowExecutor:
             )
         provider = self._providers.get(cap_id)
         config = deepcopy(step.get("config") or step.get("capabilityConfig") or {})
+        # core.llm: promptTemplate lives at step level (not in capabilityConfig); forward it.
+        if cap_id == "core.llm" and "promptTemplate" not in config:
+            step_prompt = step.get("promptTemplate")
+            if isinstance(step_prompt, str):
+                config["promptTemplate"] = step_prompt
+        # core.llm skillRef: resolve step/input text references (comma/newline separated)
+        # into a single system-instruction block, sent verbatim (frontmatter included).
+        skill_ref = config.get("skillRef")
+        if isinstance(skill_ref, str) and skill_ref.strip():
+            refs = [part.strip() for part in re.split(r"[\n,]+", skill_ref) if part.strip()]
+            skill_parts: list[str] = []
+            for ref in refs:
+                resolved = _resolve_ref(ref, resolved_inputs, step_outputs or {}, None, None)
+                if isinstance(resolved, str) and resolved:
+                    skill_parts.append(resolved)
+            config["_resolvedSkillText"] = "\n".join(skill_parts)
         await provider.validate_config(config)
 
         async def call_once(attempt_idx: int) -> ProviderOutcome:
@@ -495,6 +515,17 @@ class WorkflowExecutor:
         # Steps promoted by a stepId fallback run regardless of their normal startCondition.
         fallback_targets: set[str] = set(str(x) for x in (snapshot.get("fallbackTargets") or []))
 
+        # Run timing: startedAt is written once on the first claim and preserved across
+        # review pauses/resumes; duration is measured with a monotonic clock.
+        started_dt = datetime.now(timezone.utc)
+        snapshot["startedAt"] = str(snapshot.get("startedAt") or _iso(started_dt))
+        start_monotonic = time.monotonic()
+
+        def stamp_finished() -> None:
+            finished_dt = datetime.now(timezone.utc)
+            snapshot["finishedAt"] = _iso(finished_dt)
+            snapshot["durationMs"] = max(0, int((time.monotonic() - start_monotonic) * 1000))
+
         step_outputs: dict[str, dict[str, Any]] = {
             sid: dict(st.get("outputs") or {}) for sid, st in step_states.items() if st.get("status") == "completed"
         }
@@ -510,6 +541,7 @@ class WorkflowExecutor:
                 if await self._is_cancelled(claimed_run.run_id, cancel_event):
                     snapshot["stepStates"] = step_states
                     snapshot["chargedUnits"] = charged_units
+                    stamp_finished()
                     return await self._store.finalize_run(
                         claimed_run.run_id,
                         claim_token,
@@ -629,6 +661,7 @@ class WorkflowExecutor:
                             item_key=f"item:{item_idx}",
                             resolved_inputs=r_in,
                             cancel_event=cancel_event,
+                            step_outputs=step_outputs,
                         )
                         if out.status != "completed":
                             return {
@@ -675,6 +708,7 @@ class WorkflowExecutor:
                         snapshot["stepStates"] = step_states
                         snapshot["chargedUnits"] = charged_units
                         term_status: Any = "cancelled" if (failed_it["status"] == "cancelled" or cancel_event.is_set()) else "failed"
+                        stamp_finished()
                         return await self._store.finalize_run(
                             claimed_run.run_id,
                             claim_token,
@@ -707,6 +741,7 @@ class WorkflowExecutor:
                         item_key="single",
                         resolved_inputs=r_in,
                         cancel_event=cancel_event,
+                        step_outputs=step_outputs,
                     )
                     if out.status != "completed":
                         fb_target = None
@@ -752,6 +787,7 @@ class WorkflowExecutor:
                         snapshot["stepStates"] = step_states
                         snapshot["chargedUnits"] = charged_units
                         term = "cancelled" if cancel_event.is_set() else "failed"
+                        stamp_finished()
                         return await self._store.finalize_run(
                             claimed_run.run_id,
                             claim_token,
@@ -790,6 +826,7 @@ class WorkflowExecutor:
                 for step_id, outputs in step_outputs.items()
             ]
             snapshot["chargedUnits"] = charged_units
+            stamp_finished()
             return await self._store.finalize_run(
                 claimed_run.run_id,
                 claim_token,
@@ -801,6 +838,7 @@ class WorkflowExecutor:
         except asyncio.CancelledError:
             snapshot["stepStates"] = step_states
             snapshot["chargedUnits"] = charged_units
+            stamp_finished()
             return await self._store.finalize_run(
                 claimed_run.run_id,
                 claim_token,
@@ -814,6 +852,7 @@ class WorkflowExecutor:
             snapshot["stepStates"] = step_states
             snapshot["chargedUnits"] = charged_units
             try:
+                stamp_finished()
                 return await self._store.finalize_run(
                     claimed_run.run_id,
                     claim_token,
