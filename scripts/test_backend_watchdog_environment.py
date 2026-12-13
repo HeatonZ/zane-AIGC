@@ -2,7 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from scripts.watch_production_v2 import load_child_environment, build_parser, _apply_config_defaults
+from scripts.watch_production_v2 import (
+    load_child_environment,
+    build_parser,
+    _apply_config_defaults,
+    hotupdate_cmd_args,
+)
 
 
 class WatchdogEnvironmentTests(unittest.TestCase):
@@ -43,3 +48,62 @@ class WatchdogEnvironmentTests(unittest.TestCase):
                 self.assertEqual(args.env_file, "configured.env")
                 args = _apply_config_defaults(build_parser(), ["--config-file", str(path), "--env-file", "explicit.env"])
                 self.assertEqual(args.env_file, "explicit.env")
+
+
+class WatchdogHotUpdateTests(unittest.TestCase):
+    def test_plain_mode_adds_no_hotupdate_flags(self):
+        args = build_parser().parse_args([])
+        self.assertFalse(args.hot_update_enabled)
+        self.assertEqual(hotupdate_cmd_args(args), [])
+
+    def test_config_enables_hotupdate_passthrough(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "watchdog.json"
+            path.write_text(
+                '{"hotUpdateEnabled":true,"updateRoot":"F:/updates","controlPort":0}',
+                encoding="utf-8",
+            )
+            with patch("scripts.watch_production_v2.HERE", Path(directory) / "source"):
+                args = _apply_config_defaults(build_parser(), ["--config-file", str(path)])
+            self.assertTrue(args.hot_update_enabled)
+            self.assertEqual(args.update_root, "F:/updates")
+            self.assertEqual(
+                hotupdate_cmd_args(args),
+                ["--hot-update-enabled", "--update-root", "F:/updates", "--control-port", "0"],
+            )
+
+    def test_hotupdate_without_update_root_fails_closed(self):
+        args = build_parser().parse_args(["--hot-update-enabled"])
+        with self.assertRaises(ValueError):
+            hotupdate_cmd_args(args)
+
+    def test_provenance_requires_sha_and_passes_both(self):
+        args = build_parser().parse_args([
+            "--hot-update-enabled", "--update-root", "F:/updates",
+            "--require-main-provenance",
+        ])
+        with self.assertRaises(ValueError):
+            hotupdate_cmd_args(args)
+        args = build_parser().parse_args([
+            "--hot-update-enabled", "--update-root", "F:/updates",
+            "--require-main-provenance", "--deploy-main-sha", "abc123",
+        ])
+        self.assertEqual(
+            hotupdate_cmd_args(args),
+            [
+                "--hot-update-enabled", "--update-root", "F:/updates", "--control-port", "0",
+                "--require-main-provenance", "--deploy-main-sha", "abc123",
+            ],
+        )
+
+    def test_cli_flag_overrides_config_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "watchdog.json"
+            path.write_text('{"hotUpdateEnabled":false,"updateRoot":"F:/from-config"}', encoding="utf-8")
+            with patch("scripts.watch_production_v2.HERE", Path(directory) / "source"):
+                args = _apply_config_defaults(
+                    build_parser(),
+                    ["--config-file", str(path), "--hot-update-enabled", "--update-root", "F:/from-cli"],
+                )
+            self.assertTrue(args.hot_update_enabled)
+            self.assertEqual(args.update_root, "F:/from-cli")

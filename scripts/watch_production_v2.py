@@ -134,9 +134,39 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--with-frontend", action="store_true")
     parser.add_argument("--allow-lan-ingress", action="store_true")
     parser.add_argument("--auto-migrate", action="store_true")
+    # Hot-update host passthrough. Defaults keep the legacy plain-mode behaviour;
+    # the production JSON opts in explicitly. Control port 0 lets start.py bind an
+    # ephemeral loopback port and publish `<data-dir>/runtime/control.json`.
+    parser.add_argument("--hot-update-enabled", action="store_true")
+    parser.add_argument("--update-root", default="")
+    parser.add_argument("--control-port", type=int, default=0)
+    parser.add_argument("--require-main-provenance", action="store_true")
+    parser.add_argument("--deploy-main-sha", default="")
     parser.add_argument("--check-only", action="store_true", help="Probe listeners only without starting processes")
     parser.add_argument("--timeout", type=float, default=3.0)
     return parser
+
+
+def hotupdate_cmd_args(args: argparse.Namespace) -> list[str]:
+    """Build the start.py hot-update passthrough flags.
+
+    Returns an empty list in plain mode so the legacy command is unchanged.
+    Raises ValueError when a hot-update config is incomplete; the caller turns
+    that into a bounded JSON error exit before spawning any process.
+    """
+    if not args.hot_update_enabled:
+        return []
+    root = str(args.update_root).strip()
+    if not root:
+        raise ValueError("hot update requires update_root")
+    cmd = ["--hot-update-enabled", "--update-root", root, "--control-port", str(args.control_port)]
+    if args.require_main_provenance:
+        sha = str(args.deploy_main_sha).strip()
+        if not sha:
+            raise ValueError("provenance requires deploy_main_sha")
+        cmd.append("--require-main-provenance")
+        cmd.extend(["--deploy-main-sha", sha])
+    return cmd
 
 
 _CONFIG_KEY_MAP: dict[str, str] = {
@@ -155,6 +185,11 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "withFrontend": "with_frontend",
     "allowLanIngress": "allow_lan_ingress",
     "autoMigrate": "auto_migrate",
+    "hotUpdateEnabled": "hot_update_enabled",
+    "updateRoot": "update_root",
+    "controlPort": "control_port",
+    "requireMainProvenance": "require_main_provenance",
+    "deployMainSha": "deploy_main_sha",
     "timeout": "timeout",
 }
 
@@ -293,6 +328,11 @@ def main(argv: list[str] | None = None) -> int:
             cmd.append("--with-frontend")
         if args.auto_migrate:
             cmd.append("--auto-migrate")
+        try:
+            cmd.extend(hotupdate_cmd_args(args))
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+            return 2
 
         try:
             child_env = load_child_environment(args.env_file, dict(os.environ))
