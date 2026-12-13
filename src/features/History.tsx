@@ -14,8 +14,11 @@ interface HistoryProps {
   favoriteUnknown: boolean;
 }
 
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+function formatDate(value: string | undefined | null) {
+  if (!value) return "时间未知";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "时间未知";
+  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 export default function History({ drafts, scenes, onNavigate, onOpenScene, onSetFavorite, onReconcileFavorites, favoriteBusy, favoriteUnknown }: HistoryProps) {

@@ -90,6 +90,7 @@ class ProviderContext:
     config: dict[str, Any]
     cancel_event: asyncio.Event
     existing_receipt: ExternalReceiptRecord | None = None
+    output_ports: tuple[dict[str, Any], ...] = ()
 
 
 class CapabilityProvider(Protocol):

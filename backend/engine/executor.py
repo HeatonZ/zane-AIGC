@@ -213,6 +213,32 @@ def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any],
     return any(outcomes) if mode == "any" else all(outcomes)
 
 
+def _match_step_fallback(
+    step: dict[str, Any],
+    outcome: "ProviderOutcome",
+    inputs_map: dict[str, Any],
+    step_outputs: dict[str, dict[str, Any]],
+) -> str | None:
+    """Return the stepId fallback target for a definite, error-code-matched failure (per stepFallback contract)."""
+    fallback = step.get("fallback") if isinstance(step.get("fallback"), dict) else None
+    if fallback is None or fallback.get("capability"):
+        return None
+    target = fallback.get("stepId")
+    if not isinstance(target, str) or not target or target == str(step.get("id")):
+        return None
+    if fallback.get("on") != "definite_failure" or outcome.outcome_unknown:
+        return None
+    codes = fallback.get("errorCodes")
+    if not isinstance(codes, list) or not codes:
+        return None
+    if str(outcome.error_code or "") not in {str(code) for code in codes}:
+        return None
+    condition = fallback.get("condition")
+    if condition is not None and not _evaluate_condition(condition, inputs_map, step_outputs, None, None):
+        return None
+    return target
+
+
 class WorkflowExecutor:
     """Executes one claimed workflow run with external receipt guards, review pauses, carry, and GPU scheduling."""
 
@@ -280,6 +306,7 @@ class WorkflowExecutor:
                     config=config,
                     cancel_event=cancel_event,
                     existing_receipt=existing_rec,
+                    output_ports=tuple(step.get("outputs") or []),
                 )
                 base_url = config.get("baseUrl") if isinstance(config.get("baseUrl"), str) else None
                 if provider.gpu_mode == "none":
@@ -520,6 +547,8 @@ class WorkflowExecutor:
         step_states: dict[str, dict[str, Any]] = dict(snapshot.get("stepStates") or {})
         reused_step_ids = set(str(x) for x in (snapshot.get("reusedStepIds") or []))
         resolved_reviews = dict(snapshot.get("resolvedReviews") or {})
+        # Steps promoted by a stepId fallback run regardless of their normal startCondition.
+        fallback_targets: set[str] = set(str(x) for x in (snapshot.get("fallbackTargets") or []))
 
         step_outputs: dict[str, dict[str, Any]] = {
             sid: dict(st.get("outputs") or {}) for sid, st in step_states.items() if st.get("status") == "completed"
@@ -549,6 +578,12 @@ class WorkflowExecutor:
                 if existing_state.get("status") == "completed":
                     step_outputs[sid] = dict(existing_state.get("outputs") or {})
                     total_output_count += len(step_outputs[sid])
+                    continue
+
+                if existing_state.get("status") == "failed" and existing_state.get("fallbackStepId"):
+                    # Already failed into a fallback before an interruption: don't re-run this step.
+                    step_outputs[sid] = {}
+                    fallback_targets.add(str(existing_state["fallbackStepId"]))
                     continue
 
                 if sid in reused_step_ids and existing_state.get("outputs") is not None:
@@ -593,8 +628,8 @@ class WorkflowExecutor:
                         run_snapshot=snapshot,
                     )
 
-                if not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
-                    log("info", "run.step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
+                if sid not in fallback_targets and not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
+                    log("info", "step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
                     step_states[sid] = {"stepId": sid, "status": "skipped", "outputs": {}}
                     step_outputs[sid] = {}
                     snapshot["stepStates"] = step_states
@@ -770,13 +805,52 @@ class WorkflowExecutor:
                     if out.status != "completed":
                         log(
                             "error",
-                            "run.step.failed",
+                            "step.failed",
                             stepId=sid,
                             stepIndex=idx,
                             status=out.status,
                             errorCode=out.error_code or "STEP_FAILED",
                             outcomeUnknown=bool(out.outcome_unknown),
                         )
+                        fb_target = None
+                        if not out.outcome_unknown and not cancel_event.is_set():
+                            candidate = _match_step_fallback(step, out, inputs_map, step_outputs)
+                            if candidate is not None and any(
+                                isinstance(later, dict) and str(later.get("id")) == candidate
+                                for later in steps[idx + 1:]
+                            ):
+                                fb_target = candidate
+                        if fb_target is not None:
+                            # Keep this step failed with empty outputs, then let the later target run in order.
+                            step_states[sid] = {
+                                "stepId": sid,
+                                "status": "failed",
+                                "fallbackStepId": fb_target,
+                                "outputs": {},
+                                "outcomeUnknown": False,
+                            }
+                            step_outputs[sid] = {}
+                            fallback_targets.add(fb_target)
+                            snapshot["stepStates"] = step_states
+                            snapshot["fallbackTargets"] = sorted(fallback_targets)
+                            snapshot["chargedUnits"] = charged_units
+                            await self._store.save_progress(
+                                claimed_run.run_id,
+                                claim_token,
+                                step_id=sid,
+                                step_index=idx,
+                                step_status="failed",
+                                step_snapshot=step_states[sid],
+                                run_snapshot=snapshot,
+                                event_type="step.failed",
+                                event_payload={
+                                    "stepId": sid,
+                                    "fallbackStepId": fb_target,
+                                    "code": out.error_code or "STEP_FAILED",
+                                    "message": out.error_message or "步骤执行失败",
+                                },
+                            )
+                            continue
                         step_states[sid] = {"stepId": sid, "status": "failed", "outcomeUnknown": out.outcome_unknown}
                         snapshot["stepStates"] = step_states
                         snapshot["chargedUnits"] = charged_units
