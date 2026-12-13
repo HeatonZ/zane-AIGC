@@ -2,6 +2,7 @@ import { applyRunWire } from "./contracts/runStreamDelta";
 import { sceneDiffPageSchema, sceneDiffValuePageSchema, type SceneDiffPage, type SceneDiffValuePage } from "./contracts/sceneDiff";
 import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "./contracts/tela";
 import { qwenTtsReadinessSchema, qwenTtsSettingsSchema, type QwenTtsSettings } from "./contracts/qwenTts";
+import { videoPostprocReadinessSchema, videoPostprocSettingsSchema, type VideoPostprocSettings } from "./contracts/videoPostproc";
 import { ApiError, requestJson } from "./httpClient";
 import type {
   ComfyUIWorkflowDetail,
@@ -153,6 +154,21 @@ export async function saveQwenTtsSettings(input: QwenTtsSettingsUpdate) {
 
 export async function checkQwenTts() {
   return qwenTtsReadinessSchema.parse(await request<unknown>(`${qwenTtsSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
+}
+
+const videoPostprocSettingsRoute = "/api/v1/settings/video-postproc";
+export type VideoPostprocSettingsUpdate = Omit<VideoPostprocSettings, "id" | "format" | "configured" | "nextAction">;
+
+export async function loadVideoPostprocSettings() {
+  return videoPostprocSettingsSchema.parse(await request<unknown>(videoPostprocSettingsRoute));
+}
+
+export async function saveVideoPostprocSettings(input: VideoPostprocSettingsUpdate) {
+  return videoPostprocSettingsSchema.parse(await request<unknown>(videoPostprocSettingsRoute, { method: "PATCH", body: JSON.stringify(input) }));
+}
+
+export async function checkVideoPostproc() {
+  return videoPostprocReadinessSchema.parse(await request<unknown>(`${videoPostprocSettingsRoute}/check`, { method: "POST", body: "{}" }, 30_000));
 }
 
 export function loadComfyUIWorkflows() {

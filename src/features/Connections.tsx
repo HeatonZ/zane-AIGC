@@ -4,6 +4,7 @@ import DirectLlmConfig from "../components/DirectLlmConfig";
 import McpServersConfig from "../components/McpServersConfig";
 import TelaConfig from "../components/TelaConfig";
 import QwenTtsConfig from "../components/QwenTtsConfig";
+import VideoPostprocConfig from "../components/VideoPostprocConfig";
 import NotificationWebhookConfig from "../components/NotificationWebhookConfig";
 import { Check, CircleHelp, ExternalLink, FolderOpen, LoaderCircle, Save, ServerCog, ShieldCheck, Unplug, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -123,6 +124,8 @@ export default function Connections({ connectors, onRefresh }: ConnectionsProps)
       <TelaConfig />
 
       <QwenTtsConfig />
+
+      <VideoPostprocConfig />
 
       <LocalExportConfig />
 
