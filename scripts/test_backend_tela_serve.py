@@ -1,0 +1,816 @@
+"""Tela 常驻 serve 回归：懒启动/换签名先 free/空闲释放，以及 provider 的回退与回执语义。"""
+from __future__ import annotations
+
+import asyncio
+import base64
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
+from typing import Any
+import unittest
+from uuid import uuid4
+from unittest.mock import patch
+
+from backend.runtime.build import build_generation
+
+import httpx
+from PIL import Image
+from pydantic import ValidationError
+
+from backend.domains.settings.repo import MemorySettingsRepo
+from backend.domains.settings.system_service import SystemSettingsService, TelaUpdateRequest
+from backend.engine.contracts import TELA_SERVE_YIELDERS, ProviderContext
+from backend.engine.http_client import SafeHttpClient
+from backend.engine.providers.core import TelaProvider
+from backend.engine.providers.video_postproc import VideoPostprocessHost
+from backend.engine.tela_serve import TelaServeManager, TelaServeUnavailable
+
+
+def _png_bytes() -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (2, 2), (12, 34, 56)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+PNG = _png_bytes()
+MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+
+class _FakeProcess:
+    """替代真实 tela 子进程：只实现 serve manager 需要的进程接口。"""
+
+    def __init__(self, command: list[str], **_kwargs: object) -> None:
+        self.command = command
+        self.returncode: int | None = None
+        self.stdin = None
+        self.stdout = None
+        self.stderr = None
+        self.terminated = False
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = 0
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        return self.returncode
+
+
+def _transport(order: list[str], payloads: list[dict[str, object]], *, ready_after: int = 0,
+               jobs_in_progress: int = 0, free_status: int = 200) -> httpx.MockTransport:
+    health_calls = {"n": 0}
+    video_polls = {"n": 0}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if not request.headers.get("Authorization", "").startswith("Bearer "):
+            order.append("unauthorized")
+            return httpx.Response(401, json={"error": "invalid_api_key"})
+        if path == "/health":
+            health_calls["n"] += 1
+            ready = health_calls["n"] > ready_after
+            return httpx.Response(200, json={
+                "ready": ready,
+                "status": "ok" if ready else "loading",
+                "jobs_in_progress": jobs_in_progress,
+                "jobs_queued": 0,
+            })
+        if path == "/free":
+            order.append("free")
+            return httpx.Response(free_status, json={"ok": free_status < 400})
+        if path == "/v1/videos" and request.method == "POST":
+            payloads.append(json.loads(request.content))
+            order.append("video-submit")
+            return httpx.Response(200, json={"id": "vid_00000004_b253f95d", "object": "video", "status": "queued"})
+        if path == "/v1/videos/vid_00000004_b253f95d/content":
+            order.append("video-content")
+            return httpx.Response(200, content=MP4)
+        if path == "/v1/videos/vid_00000004_b253f95d":
+            order.append("video-delete" if request.method == "DELETE" else "video-poll")
+            video_polls["n"] += 1
+            status = "queued" if video_polls["n"] == 1 else "completed"
+            return httpx.Response(200, json={"id": "vid_00000004_b253f95d", "status": status})
+        if path in ("/v1/images/generations", "/v1/images/edits"):
+            body = json.loads(request.content)
+            payloads.append(body)
+            order.append("render")
+            return httpx.Response(200, json={
+                "created": 1,
+                "data": [{"b64_json": base64.b64encode(PNG).decode("ascii")}],
+                "output_format": "png",
+                "size": body.get("size", "256x256"),
+            })
+        return httpx.Response(404, json={"error": "not_found"})
+
+    return httpx.MockTransport(handle)
+
+
+class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="zane-tela-serve-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.checkpoint = self.root / "models" / "diffusion_models" / "image.safetensors"
+
+    def _manager(self, *, ready_after: int = 0, jobs_in_progress: int = 0,
+                 free_status: int = 200, **manager_options: object) -> tuple[TelaServeManager, list[str], list[dict[str, object]], list[list[str]]]:
+        order: list[str] = []
+        payloads: list[dict[str, object]] = []
+        spawned: list[list[str]] = []
+        client = SafeHttpClient(
+            transport=_transport(order, payloads, ready_after=ready_after,
+                                 jobs_in_progress=jobs_in_progress, free_status=free_status),
+            allow_loopback_hosts=True,
+        )
+
+        def spawn(command: list[str], **_kwargs: object) -> _FakeProcess:
+            spawned.append(command)
+            order.append("spawn")
+            return _FakeProcess(command)
+
+        manager = TelaServeManager(
+            client=client, process_factory=spawn, port_allocator=lambda: 43127,
+            health_poll_interval=0.01, **manager_options,
+        )
+        self.addAsyncCleanup(manager.stop)
+        return manager, order, payloads, spawned
+
+    def _options(self) -> dict[str, object]:
+        return {"vram-budget": "auto", "device": 0}
+
+    async def _started(self, manager: TelaServeManager, checkpoint: Path | None = None) -> None:
+        await manager.ensure_started(
+            executable=self.root / "tela.exe",
+            models=self.root / "models",
+            checkpoint=checkpoint or self.checkpoint,
+            startup_options=self._options(),
+        )
+
+    async def test_yield_gpu_stops_other_idle_generation_serve(self) -> None:
+        # 热更新换代：每个 generation 的 manager 是不同类对象（独立命名空间加载），
+        # 但注册表在共享的 contracts 模块里，新 generation 让渡时必须停掉旧 generation
+        # 仍驻留的空闲 serve，避免双模型驻留/OOM。用两个动态子类模拟不同 generation 的类。
+        old_cls = type("OldGenManager", (TelaServeManager,), {})
+        fresh_cls = type("FreshGenManager", (TelaServeManager,), {})
+        self.assertIsNot(old_cls, fresh_cls)
+
+        def manager_of(cls: type) -> tuple[Any, list[str], list[dict[str, object]], list[list[str]]]:
+            order: list[str] = []
+            payloads: list[dict[str, object]] = []
+            spawned: list[list[str]] = []
+            client = SafeHttpClient(
+                transport=_transport(order, payloads),
+                allow_loopback_hosts=True,
+            )
+            def spawn(command: list[str], **_kwargs: object) -> _FakeProcess:
+                spawned.append(command); order.append("spawn")
+                return _FakeProcess(command)
+            mgr = cls(client=client, process_factory=spawn, port_allocator=lambda: 43128,
+                      health_poll_interval=0.01)
+            self.addAsyncCleanup(mgr.stop)
+            return mgr, order, payloads, spawned
+
+        old, _order_a, _p_a, old_spawned = manager_of(old_cls)
+        await self._started(old)
+        self.assertEqual(len(old_spawned), 1)
+        self.assertIn(old, TELA_SERVE_YIELDERS)
+        fresh, _order_b, _p_b, _spawned_b = manager_of(fresh_cls)
+        self.assertIn(fresh, TELA_SERVE_YIELDERS)
+        await fresh.yield_gpu()
+        self.assertIsNone(old._process)
+        self.assertIsNone(fresh._process)
+
+    async def test_yield_gpu_does_not_interrupt_busy_generation(self) -> None:
+        # 旧 generation 正在渲染（_pending>0）时不能被打断，否则丢在途结果。
+        old, _old_order, _old_payloads, _old_spawned = self._manager()
+        await self._started(old)
+        old._pending = 1
+        fresh, _fresh_order, _fresh_payloads, _fresh_spawned = self._manager()
+        await fresh.yield_gpu()
+        self.assertIsNotNone(old._process)
+        old._pending = 0
+
+    async def test_same_signature_reuses_running_serve(self) -> None:
+        manager, order, _payloads, spawned = self._manager()
+        await self._started(manager)
+        await self._started(manager)
+        self.assertEqual(len(spawned), 1)
+        self.assertNotIn("free", order)
+        self.assertNotIn("unauthorized", order)
+
+    async def test_signature_change_frees_before_restart(self) -> None:
+        manager, order, _payloads, spawned = self._manager()
+        await self._started(manager)
+        await self._started(manager, self.root / "models" / "diffusion_models" / "other.safetensors")
+        self.assertEqual(len(spawned), 2)
+        self.assertEqual(order.count("free"), 1)
+        self.assertLess(order.index("free"), order.index("spawn", order.index("spawn") + 1))
+
+    async def test_idle_timer_releases_after_delay(self) -> None:
+        elapsed = asyncio.Event()
+        waiting = asyncio.Event()
+
+        async def sleep(seconds: float) -> None:
+            self.assertEqual(seconds, 1800)
+            waiting.set()
+            await elapsed.wait()
+
+        manager, order, _payloads, _spawned = self._manager(sleep=sleep)
+        await self._started(manager)
+        manager.arm_idle_timer(1800)
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        self.assertNotIn("free", order)
+        elapsed.set()
+        await asyncio.wait_for(manager._idle_task, timeout=1)
+        self.assertEqual(order.count("free"), 1)
+
+    async def test_video_job_download_and_cleanup(self) -> None:
+        manager, order, payloads, _spawned = self._manager()
+        await self._started(manager)
+        fields = {"refs": ["C:/ref.png:1.0mp"], "prompt_neg": "blur", "seed": 7, "frames": 5}
+        data = await manager.render_video("cat", fields=fields, idle_seconds=0)
+        self.assertEqual(data, MP4)
+        self.assertEqual(payloads[-1], {"prompt": "cat", **fields})
+        self.assertEqual(order[-5:], ["video-submit", "video-poll", "video-poll", "video-content", "video-delete"])
+
+    async def test_upscale_job_omits_prompt(self) -> None:
+        manager, order, payloads, _spawned = self._manager()
+        await self._started(manager)
+        fields = {"input": "C:/input.mp4", "upscaler": "relayvsr_x2_lightx2v_int8_convrot.safetensors"}
+        self.assertEqual(await manager.render_video(fields=fields, idle_seconds=0), MP4)
+        self.assertEqual(payloads[-1], fields)
+        self.assertEqual(order[-1], "video-delete")
+
+    async def test_video_submission_status_completed_skips_poll(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def completed(method: str, path: str, **kwargs: object) -> httpx.Response:
+            response = await original(method, path, **kwargs)
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(200, json={"id": "vid_00000004_b253f95d", "status": "completed"})
+            return response
+
+        manager._request = completed
+        self.assertEqual(await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0), MP4)
+        self.assertNotIn("video-poll", order)
+        self.assertEqual(order[-2:], ["video-content", "video-delete"])
+
+    async def test_video_cancel_and_timeout_after_submit_clean_up(self) -> None:
+        for cancelled in (True, False):
+            manager, order, _payloads, _spawned = self._manager()
+            await self._started(manager)
+            original = manager._request
+            cancel = asyncio.Event()
+
+            async def interrupt(method: str, path: str, **kwargs: object) -> httpx.Response:
+                response = await original(method, path, **kwargs)
+                if method == "POST" and path == "/v1/videos":
+                    if cancelled:
+                        cancel.set()
+                    else:
+                        await asyncio.sleep(0.02)
+                return response
+
+            manager._request = interrupt
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0,
+                                           cancel_event=cancel, timeout_seconds=0.01 if not cancelled else 10)
+            self.assertEqual(raised.exception.code, "RUN_CANCELLED" if cancelled else "TELA_SERVE_TIMEOUT")
+            self.assertTrue(raised.exception.outcome_unknown)
+            self.assertEqual(order[-1], "video-delete")
+            self.assertIsNone(manager._process)
+
+    async def test_video_202_is_accepted_like_200(self) -> None:
+        # 实测 v0.5.19：application/json 提交返回 202，form 返回 200；两者都要接受。
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def accepted(method: str, path: str, **kwargs: object) -> httpx.Response:
+            response = await original(method, path, **kwargs)
+            if method == "POST" and path == "/v1/videos":
+                # 原假实现返回 200，这里改成 202 走同一套 poll/content/delete。
+                return httpx.Response(202, json=response.json() if hasattr(response, "json") else {"id": "vid_00000004_b253f95d", "status": "queued"})
+            return response
+
+        manager._request = accepted
+        data = await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertEqual(data, MP4)
+        self.assertEqual(order[-1], "video-delete")
+
+    async def test_video_submit_not_200_or_202_is_unknown(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def rejected(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(400, json={"error": {"message": "bad"}})
+            return await original(method, path, **kwargs)
+
+        manager._request = rejected
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertTrue(raised.exception.outcome_unknown)
+
+    async def test_video_post_send_poll_failure_is_unknown_and_cleans_job(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def failed(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "GET" and path == "/v1/videos/vid_00000004_b253f95d":
+                raise httpx.ReadError("connection lost")
+            return await original(method, path, **kwargs)
+
+        manager._request = failed
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertTrue(raised.exception.sent)
+        self.assertTrue(raised.exception.outcome_unknown)
+        self.assertIn("video-delete", order)
+        self.assertIsNone(manager._process)
+
+    async def test_local_path_rejection_is_unknown_without_replay(self) -> None:
+        manager, _order, _payloads, spawned = self._manager()
+        await self._started(manager)
+        self.assertNotIn("--allow-local-paths", spawned[0])
+        original = manager._request
+
+        async def rejected(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(400, json={"error": "local paths forbidden"})
+            return await original(method, path, **kwargs)
+
+        manager._request = rejected
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video(fields={"input": "C:/input.mp4", "upscaler": "relayvsr:x2"}, idle_seconds=0)
+        self.assertTrue(raised.exception.outcome_unknown)
+
+    async def test_idle_free_retries_after_http_failure(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+        attempts = 0
+
+        async def flaky(method: str, path: str, **kwargs: object) -> httpx.Response:
+            nonlocal attempts
+            if path == "/free":
+                attempts += 1
+                if attempts == 1:
+                    return httpx.Response(503)
+            return await original(method, path, **kwargs)
+
+        manager._request = flaky
+        manager.arm_idle_timer(0.01)
+        await asyncio.wait_for(manager._idle_task, timeout=1)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(order.count("free"), 1)
+
+    async def test_yield_gpu_frees_without_startup_parameters(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def checked(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if path == "/free":
+                self.assertEqual(kwargs.get("json_body"), {})
+            return await original(method, path, **kwargs)
+
+        manager._request = checked
+        await manager.yield_gpu()
+        self.assertEqual(order.count("free"), 1)
+        self.assertTrue(manager._parked)
+
+    async def test_free_refuses_queued_jobs_and_retries(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        health = {"ready": True, "status": "ok", "jobs_queued": 1, "jobs_in_progress": 0}
+
+        async def check(**_kwargs: object) -> dict[str, object]:
+            return health
+
+        manager._health = check
+        self.assertFalse(await manager.free_if_idle())
+        self.assertNotIn("free", order)
+        manager.arm_idle_timer(0.01)
+        await asyncio.sleep(0.03)
+        health["jobs_queued"] = 0
+        await asyncio.wait_for(manager._idle_task, timeout=1)
+        self.assertEqual(order.count("free"), 1)
+
+    async def test_active_render_cancels_old_idle_timer(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def delayed(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if path == "/v1/images/generations":
+                entered.set()
+                await finish.wait()
+            return await original(method, path, **kwargs)
+
+        manager._request = delayed
+        manager.arm_idle_timer(0.02)
+        task = asyncio.create_task(manager.render_image("cat", idle_seconds=0))
+        await entered.wait()
+        await asyncio.sleep(0.05)
+        self.assertNotIn("free", order)
+        self.assertFalse(await manager.free_if_idle())
+        finish.set()
+        await task
+
+    async def test_free_parks_and_next_ensure_restarts(self) -> None:
+        manager, _order, _payloads, spawned = self._manager()
+        await self._started(manager)
+        self.assertTrue(await manager.free_if_idle())
+        await self._started(manager)
+        self.assertEqual(len(spawned), 2)
+
+    async def test_idle_free_skips_when_gpu_busy(self) -> None:
+        manager, order, _payloads, _spawned = self._manager(jobs_in_progress=1)
+        await self._started(manager)
+        manager.arm_idle_timer(0.02)
+        await asyncio.sleep(0.15)
+        self.assertNotIn("free", order)
+
+    async def test_stop_is_idempotent_and_terminates_process(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        process = manager._process
+        manager.arm_idle_timer(1800)
+        await manager.stop()
+        await manager.stop()
+        self.assertTrue(process.terminated)
+        self.assertIsNone(manager._process)
+        self.assertIsNone(manager._idle_task)
+        self.assertIsNone(manager._executor)
+
+    async def _assert_generation_close_stops_serve(self, *, worker_build: bool) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        process = manager._process
+        terminated = asyncio.Event()
+        terminate = process.terminate
+
+        def record_terminate() -> None:
+            terminate()
+            terminated.set()
+
+        process.terminate = record_terminate
+        services = {"run_executor": object(), "tela_serve_manager": manager}
+        with patch("backend.runtime.build.build_services", return_value=services), \
+             patch("backend.runtime.build.build_apps", return_value=(object(), None)):
+            if worker_build:
+                generation = await asyncio.to_thread(build_generation, None)
+            else:
+                generation = build_generation(None)
+        generation["close"]()
+        generation["close"]()
+        await asyncio.wait_for(terminated.wait(), timeout=1)
+        await manager.stop()
+        self.assertTrue(process.terminated)
+        self.assertIsNone(manager._process)
+
+    async def test_generation_close_stops_serve(self) -> None:
+        await self._assert_generation_close_stops_serve(worker_build=False)
+
+    async def test_generation_built_in_worker_closes_serve_on_host_loop(self) -> None:
+        await self._assert_generation_close_stops_serve(worker_build=True)
+
+    async def test_free_failure_is_only_logged(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager(free_status=502)
+        await self._started(manager)
+        self.assertFalse(await manager.free_if_idle())
+
+    async def test_render_image_returns_png_and_sends_only_verified_fields(self) -> None:
+        manager, order, payloads, _spawned = self._manager()
+        await self._started(manager)
+        data = await manager.render_image("一只猫", size="256x256", steps=4, idle_seconds=0)
+        self.assertEqual(data, PNG)
+        self.assertEqual(payloads[-1], {
+            "prompt": "一只猫", "size": "256x256", "steps": 4, "response_format": "b64_json",
+        })
+        self.assertEqual(order.count("render"), 1)
+        self.assertNotIn("unauthorized", order)
+
+    async def test_startup_health_timeout_is_pre_send_failure(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager(ready_after=10000)
+        manager._startup_timeout_seconds = 0.05
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await self._started(manager)
+        self.assertFalse(raised.exception.sent)
+        self.assertFalse(raised.exception.outcome_unknown)
+
+    async def test_cancel_during_startup_is_pre_send_failure(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        cancel = asyncio.Event()
+        cancel.set()
+
+        async def cancelled(*_args: object, **_kwargs: object) -> None:
+            raise asyncio.CancelledError()
+
+        manager._wait_ready = cancelled  # type: ignore[method-assign]
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.ensure_started(
+                executable=self.root / "tela.exe", models=self.root / "models",
+                checkpoint=self.checkpoint, cancel_event=cancel,
+            )
+        self.assertEqual(raised.exception.code, "RUN_CANCELLED")
+        self.assertFalse(raised.exception.sent)
+
+    async def test_cancel_during_render_is_outcome_unknown(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        cancel = asyncio.Event()
+
+        async def cancelled(*_args: object, **_kwargs: object) -> object:
+            cancel.set()  # 请求发出后收到取消，结果不可知
+            raise asyncio.CancelledError()
+
+        manager._request = cancelled  # type: ignore[method-assign]
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_image("一只猫", cancel_event=cancel, idle_seconds=0)
+        self.assertEqual(raised.exception.code, "RUN_CANCELLED")
+        self.assertTrue(raised.exception.sent)
+        self.assertTrue(raised.exception.outcome_unknown)
+
+
+class _FakeServeManager:
+    def __init__(self, *, start_error: Exception | None = None, render_error: Exception | None = None) -> None:
+        self.calls: list[tuple[object, ...]] = []
+        self.start_error = start_error
+        self.render_error = render_error
+
+    async def ensure_started(self, **kwargs: object) -> None:
+        self.calls.append(("ensure", kwargs))
+        if self.start_error is not None:
+            raise self.start_error
+
+    async def yield_gpu(self) -> None:
+        self.calls.append(("yield",))
+
+    async def render_image(self, prompt: str, **kwargs: object) -> bytes:
+        self.calls.append(("render", prompt, kwargs))
+        if self.render_error is not None:
+            raise self.render_error
+        return PNG
+
+
+    async def render_video(self, prompt: str | None = None, **kwargs: object) -> bytes:
+        self.calls.append(("video", prompt, kwargs))
+        if self.render_error is not None:
+            raise self.render_error
+        return MP4
+
+
+class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="zane-tela-provider-serve-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.run_id = uuid4()
+        self.runner_calls: list[list[str]] = []
+        self.slot = sha256(json.dumps(["gen", "single"], ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+
+    async def _provider(self, *, serve_enabled: bool = True, manager: object | None = None) -> TelaProvider:
+        models = self.root / "models"
+        for folder, name in (
+            ("diffusion_models", "image.safetensors"), ("diffusion_models", "video.safetensors"),
+            ("text_encoders", "text.safetensors"), ("vae", "video.safetensors"),
+            ("vae", "image.safetensors"), ("vae", "audio.safetensors"),
+        ):
+            path = models / folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"model")
+        exe = self.root / "tela.exe"
+        exe.write_bytes(b"exe")
+        repo = MemorySettingsRepo()
+        await repo.put_checked("tela", 0, {
+            "enabled": True,
+            "executablePath": str(exe),
+            "modelsPath": str(models),
+            "checkpoints": {"image": "image.safetensors", "fl2va": "video.safetensors", "ref2va": "video.safetensors"},
+            "textEncoder": "text.safetensors",
+            "videoVae": "video.safetensors",
+            "audioVae": "audio.safetensors",
+            "imageVae": "image.safetensors",
+            "device": 0,
+            "vramBudget": "auto",
+            "timeoutMinutes": 1,
+            "serveEnabled": serve_enabled,
+            "serveIdleFreeSeconds": 1800,
+        })
+
+        async def runner(args: list[str], *, timeout_seconds: float, cancel_event: asyncio.Event, cwd: Path) -> tuple[int, bytes, bytes]:
+            self.runner_calls.append(args)
+            output = Path(args[args.index("-o") + 1])
+            output.write_bytes(MP4 if output.suffix == ".mp4" else PNG)
+            return 0, b"", b""
+
+        return TelaProvider(settings_repo=repo, artifacts_root=self.root / "runs",
+                            serve_manager=manager, command_runner=runner)
+
+    def _ctx(self, role: str, *, inputs: dict[str, object] | None = None,
+             config: dict[str, object] | None = None) -> ProviderContext:
+        return ProviderContext(
+            run_id=self.run_id, step_id="gen", item_key="single",
+            inputs={"prompt": "一只猫", **(inputs or {})},
+            config={"role": role, **(config or {})},
+            cancel_event=asyncio.Event(),
+        )
+
+    def _media_path(self, suffix: str) -> Path:
+        return self.root / "runs" / str(self.run_id) / "outputs" / "media" / f"tela-{self.slot}.{suffix}"
+
+    def _marker(self) -> dict[str, object] | None:
+        path = self.root / "runs" / str(self.run_id) / "tela" / self.slot / "receipt.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    async def test_serve_image_writes_png_and_completed_marker(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "render"])
+        self.assertEqual(manager.calls[1][2].get("idle_seconds"), 1800)
+        self.assertEqual(self._media_path("png").read_bytes(), PNG)
+        marker = self._marker()
+        self.assertEqual(marker["state"], "completed")
+        self.assertEqual(marker["sha256"], sha256(PNG).hexdigest())
+        self.assertEqual(marker["size"], len(PNG))
+        self.assertEqual(self.runner_calls, [])
+
+    async def test_pre_send_failure_falls_back_to_one_shot(self) -> None:
+        manager = _FakeServeManager(start_error=TelaServeUnavailable(
+            "TELA_SERVE_HEALTH_TIMEOUT", "serve 启动超时", sent=False,
+        ))
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(len(self.runner_calls), 1)
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "yield"])
+        self.assertEqual(self._media_path("png").read_bytes(), PNG)
+        self.assertEqual(self._marker()["state"], "completed")
+
+    async def test_local_references_stay_on_one_shot_not_serve(self) -> None:
+        # serve 拒绝本地路径且未实测参考上传契约；带参考输入必须走 one-shot CLI，
+        # 不进入 serve（否则发送后 outcome_unknown 无法回退）。
+        ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(PNG)
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        ctx = self._ctx("image", inputs={"references": {"items": [{"type": "path", "value": str(ref)}]}})
+        result = await provider.execute(ctx)
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertNotIn("ensure", [call[0] for call in manager.calls], "带参考输入不应启动 serve")
+        self.assertNotIn("render", [call[0] for call in manager.calls], "带参考输入不应走 serve 渲染")
+        self.assertEqual(len(self.runner_calls), 1, "应走 one-shot CLI")
+        self.assertIn("--ref", self.runner_calls[0], "one-shot 必须保留参考输入")
+        self.assertEqual(self._media_path("png").read_bytes(), PNG)
+
+    async def test_post_send_failure_marks_outcome_unknown_without_replay(self) -> None:
+        manager = _FakeServeManager(render_error=TelaServeUnavailable(
+            "TELA_SERVE_RENDER_FAILED", "serve 渲染中断", sent=True, outcome_unknown=True,
+        ))
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "failed")
+        self.assertTrue(result.outcome_unknown)
+        self.assertEqual(result.external_id, f"tela:{self.slot}")
+        self.assertEqual(self.runner_calls, [])
+        self.assertEqual(self._marker()["state"], "submitting")
+
+    async def test_video_missing_frames_keeps_cli_and_yields_gpu(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("fl2va"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual([call[0] for call in manager.calls], ["yield"])
+        self.assertEqual(len(self.runner_calls), 1)
+
+    async def test_video_failure_does_not_replay_and_marker_blocks_retry(self) -> None:
+        manager = _FakeServeManager(render_error=TelaServeUnavailable(
+            "TELA_SERVE_RENDER_FAILED", "poll failed", sent=True, outcome_unknown=True,
+        ))
+        provider = await self._provider(manager=manager)
+        ctx = self._ctx("ref2va", inputs={"frames": 49})
+        first = await provider.execute(ctx)
+        again = await provider.execute(ctx)
+        self.assertTrue(first.outcome_unknown)
+        self.assertTrue(again.outcome_unknown)
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+        self.assertEqual(self.runner_calls, [])
+        self.assertEqual(self._marker()["state"], "submitting")
+
+    async def test_video_roles_use_managed_serve(self) -> None:
+        for role in ("fl2va", "ref2va"):
+            self.run_id = uuid4()
+            manager = _FakeServeManager()
+            provider = await self._provider(manager=manager)
+            result = await provider.execute(self._ctx(role, inputs={"frames": 49}))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertEqual(self.runner_calls, [])
+            self.assertEqual(self._media_path("mp4").read_bytes(), MP4)
+
+    async def test_image_preserves_negative_seed_size_and_sampling_on_serve(self) -> None:
+        # 带本地参考的输入改走 one-shot（见 test_local_references_stay_on_one_shot_not_serve）；
+        # 本测试覆盖纯 prompt 场景下 serve 仍保留 prompt_neg/seed/size/sampler/quant。
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("image", inputs={
+            "prompt_neg": "blur", "seed": 42, "size": "0.92mp",
+        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        fields = manager.calls[1][2]["fields"]
+        self.assertEqual(fields["prompt_neg"], "blur")
+        self.assertEqual(fields["seed"], 42)
+        self.assertEqual(fields["size"], "0.92mp")
+        self.assertIn("sampler=lcm", fields["options"])
+        self.assertEqual(manager.calls[0][1]["startup_options"]["quant"], "attn=fp4")
+        self.assertIn("text-encoder", manager.calls[0][1]["startup_options"])
+        again = await provider.execute(self._ctx("image", inputs={
+            "prompt_neg": "blur", "seed": 42, "size": "0.92mp",
+        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4"}))
+        self.assertEqual(again.status, "completed")
+        self.assertEqual(len(manager.calls), 2)
+
+    async def test_disabled_switch_keeps_one_shot_path(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(serve_enabled=False, manager=manager)
+        result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual([call[0] for call in manager.calls], ["yield"])
+        self.assertEqual(len(self.runner_calls), 1)
+
+
+class TelaUpscaleServeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_upscale_failure_preserves_unknown_without_cli_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weight = root / "diffusion_models" / "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+            weight.parent.mkdir()
+            weight.write_bytes(b"model")
+            manager = _FakeServeManager(render_error=TelaServeUnavailable(
+                "TELA_SERVE_RENDER_FAILED", "content unavailable", sent=True, outcome_unknown=True,
+            ))
+            host = VideoPostprocessHost(serve_manager=manager)
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await host._upscale(tela={"modelsPath": str(root), "executablePath": "tela.exe", "serveEnabled": True,
+                                          "checkpoints": {"ref2va": "base_video.safetensors"}},
+                                    interpolated=root / "input.mp4", raw=root / "raw.mp4",
+                                    timeout_seconds=10, cancel_event=None)
+            self.assertTrue(raised.exception.outcome_unknown)
+            self.assertTrue(raised.exception.sent)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertFalse((root / "raw.mp4").exists())
+
+    async def test_standalone_upscale_uses_same_manager_without_prompt_or_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weight = root / "diffusion_models" / "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+            weight.parent.mkdir()
+            weight.write_bytes(b"model")
+            manager = _FakeServeManager()
+            host = VideoPostprocessHost(serve_manager=manager)
+            raw = root / "raw.mp4"
+            await host._upscale(tela={"modelsPath": str(root), "executablePath": "tela.exe",
+                                      "serveEnabled": True, "serveIdleFreeSeconds": 1800,
+                                      "checkpoints": {"ref2va": "base_video.safetensors"}},
+                                interpolated=root / "input.mp4", raw=raw, timeout_seconds=10, cancel_event=None)
+            self.assertEqual(raw.read_bytes(), MP4)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertIsNone(manager.calls[1][1])
+            # 超分：multipart 上传输入视频到 ref 字段 + upscaler 表单字段（实测契约）。
+            self.assertEqual(manager.calls[1][2]["upload_field"], "ref")
+            self.assertEqual(manager.calls[1][2]["upload_path"], str(root / "input.mp4"))
+            self.assertEqual(manager.calls[1][2]["fields"], {"upscaler": weight.name})
+
+
+class TelaServeSettingsTests(unittest.TestCase):
+    def test_serve_settings_defaults_and_bounds(self) -> None:
+        req = TelaUpdateRequest(revision=0)
+        self.assertFalse(req.serveEnabled)
+        self.assertEqual(req.serveIdleFreeSeconds, 1800)
+        with self.assertRaises(ValidationError):
+            TelaUpdateRequest(revision=0, serveIdleFreeSeconds=3601)
+        with self.assertRaises(ValidationError):
+            TelaUpdateRequest(revision=0, serveIdleFreeSeconds=-1)
+        service = SystemSettingsService(MemorySettingsRepo())
+        self.assertEqual(service._project_tela(None, 0)["serveIdleFreeSeconds"], 1800)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,7 +21,11 @@ Tela 0.5.19 的 RelayVSR 路径已接入代码，但本次迁移没有在真实 
 
 ## 执行与输出
 
-RIFE 由固定 Python runner 完成裁头与补帧，只产出 `interpolated.mp4`；TypeScript 宿主随后调用 Tela 完成超分。`serveEnabled` 开启时优先使用常驻 Tela serve 的独立视频超分接口：请求只带一个输入绝对路径 `refs`，不发送 prompt 或 model，`options` 固定为 `upscaler=relayvsr:x2`。仅当 serve 明确返回能力级不支持（`TELA_SERVE_UNSUPPORTED`）时才回退到固定 CLI；其他启动失败、超时、状态错误或进程失败不会静默降级。`serveEnabled` 关闭时直接使用固定 CLI 参数 `render --models <modelsPath> --device <device> --input <input> --upscaler relayvsr:x2 --output <output>`。
+RIFE 由固定 Python runner 完成裁头与补帧，只产出 `interpolated.mp4`；Python 宿主随后调用 Tela 完成超分。`serveEnabled` 开启且 manager 已装配时，与 image、fl2va/ref2va 共用同一个受管 serve。超分向 `POST /v1/videos` 发送顶层 `input`（单个已授权视频绝对路径）与 `upscaler`（宿主找到的 RelayVSR 权重文件名），不发送 prompt 或 model；不再将视频伪装为 `refs` 或把 upscaler 放进 `options`。超分失败不会静默降级；发送后失败保留 `outcome_unknown`。关闭 serve 或未装配 manager 时，使用固定 CLI 参数 `render --models <modelsPath> --device <device> --input <input> --upscaler relayvsr:x2 --output <output>`，先让渡受管 serve 的 GPU。
+
+用户对 Tela 0.5.19 的真实 serve 实测：视频 POST 返回 **200** 和直接的 job 对象（初始 `queued`），超分只带 upscaler、不带 prompt 也可 queued。适配器处理提交状态，再轮询 `queued/in_progress/completed/failed`，下载 `/v1/videos/<id>/content` 并尽力 DELETE 清理。content 下载及完整推理链路目前只用 mock 验证。视频 serve 调用要求显式 frames；未带 frames 或分镜 shots 时保留既有 CLI 行为，不猜默认帧数。
+
+`render --help` 已只读核对列出 `-i/--input <path>`、`--canvas <image|video|latent.safetensors>` 和 `--upscaler`，但 **HTTP 的 input 路径尚未端到端验证**，当前仅实现单个输入视频路径，不覆盖 canvas/latent 或 multipart。启动不依赖 `--allow-local-paths`（serve help 未列出；用户实测传入不报错，但未验证生效）。本地视频、图片参考、首尾帧或音频路径可能被 serve 拒绝；此时明确失败且禁止发送后自动重放，不能据 mock 宣称上传已通过。模型完整启动签名变化时先 free 再重建；free 请求不带旧模型参数。默认空闲释放为最后一次活动/任务结束后 **1800 秒**，忙或释放失败时重试；既有生产 DB 中的 1200 秒不在本次修改范围。
 
 RelayVSR x2 的原始输出是 RIFE 输入的 2 倍尺寸。若与计划目标宽高不同，宿主使用与 ffprobe 同目录的 ffmpeg 确定性缩放到目标宽高（libx264 CRF 14 / slow，先移除音轨），再从 RelayVSR 原始输出复制原音轨回封装；尺寸已匹配时不缩放，无音轨时不做回封装。最终由宿主用 ffprobe 校验宽高、帧率、帧数、时长和音轨，任一不符即失败。RelayVSR 原始输出与宿主后处理单文件输出上限均为 8 GiB。
 

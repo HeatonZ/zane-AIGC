@@ -6,8 +6,15 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 from uuid import UUID
+import weakref
 
 from backend.core.errors import ApiError
+
+# 跨 generation 共享的 tela serve 让渡注册表。contracts 是 hot-update protected
+# 模块（所有 generation 单一身份），因此这里的对象被新旧 generation 共同可见。
+# 元素为实现了 async yield_gpu() 的对象；弱引用不阻止其 GC。用于热更新 retain 期
+# 内让新 generation 能停掉旧 generation 仍驻留的 serve，避免双模型占 GPU/OOM。
+TELA_SERVE_YIELDERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 # Only the 7 active core capabilities exist in the redesigned backend.
 # The 11 retired legacy capabilities are restricted to read-only historical archive migration.

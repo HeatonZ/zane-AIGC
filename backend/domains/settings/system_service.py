@@ -139,7 +139,7 @@ class TelaUpdateRequest(BaseModel):
     vramBudget: Literal["auto", "6gb", "8gb", "12gb", "16gb"] = "auto"
     timeoutMinutes: int = Field(default=30, ge=1, le=240)
     serveEnabled: bool = False
-    serveIdleFreeSeconds: int = Field(default=300, ge=10, le=86400)
+    serveIdleFreeSeconds: int = Field(default=1800, ge=0, le=3600)
 
 
 class TaskConcurrencyUpdateRequest(BaseModel):
@@ -298,6 +298,7 @@ class SystemSettingsService:
         v = saved or {}
         exe = str(v.get("executablePath") or "")
         models = str(v.get("modelsPath") or "")
+        raw_idle_seconds = v.get("serveIdleFreeSeconds")
         return {
             "id": "tela",
             "format": "zane-studio.tela/v1",
@@ -318,7 +319,7 @@ class SystemSettingsService:
             "vramBudget": str(v.get("vramBudget") or "auto"),
             "timeoutMinutes": int(v.get("timeoutMinutes") or 30),
             "serveEnabled": bool(v.get("serveEnabled", False)),
-            "serveIdleFreeSeconds": int(v.get("serveIdleFreeSeconds") or 300),
+            "serveIdleFreeSeconds": int(raw_idle_seconds) if raw_idle_seconds is not None else 1800,
         }
 
     async def get_tela(self) -> dict[str, Any]:

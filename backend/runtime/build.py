@@ -1,6 +1,7 @@
 """Build one hot-updatable generation's services and ASGI applications."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.engine.http_client import SafeHttpClient
     from backend.engine.providers.core import build_default_provider_registry
     from backend.engine.queue import MemoryRunStore
+    from backend.engine.tela_serve import TelaServeManager
     from backend.js_worker.client import BunJsWorkerClient
 
     if context.db is not None:
@@ -104,14 +106,30 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         bun_executable=context.bun_executable,
         file_access_root=context.settings.source_root,
     )
+
+    async def is_run_active() -> bool:
+        # 查整个共享队列，不仅看本 generation 已 claim 的任务；查询失败由 timer 重试。
+        for status in ("queued", "running", "cancelling", "waiting"):
+            rows = await context.run_store.list_runs(
+                project_key=None, owner_user_id=None, status=status, limit=1,
+                after_created_at=None, after_run_id=None,
+            )
+            if rows:
+                return True
+        return False
+
+    # 默认关闭；图片/视频/超分共用本 generation 的单一受管实例。
+    tela_serve_manager = TelaServeManager(is_run_active=is_run_active)
     providers = build_default_provider_registry(
         js_worker=js_worker,
         settings_repo=settings_repo,
         artifacts_root=context.data_dir / "runs",
         http_client_factory=SafeHttpClient,
+        tela_serve_manager=tela_serve_manager,
     )
     executor = WorkflowExecutor(
-        context.run_store, providers, scheduler, cancel_registry=context.cancel_registry
+        context.run_store, providers, scheduler, cancel_registry=context.cancel_registry,
+        tela_serve_manager=tela_serve_manager,
     )
     run_svc = RunService(
         context.run_store,
@@ -133,6 +151,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         "run_executor": executor,
         "package_service": pkg_svc,
         "feedback_service": fb_svc,
+        "tela_serve_manager": tela_serve_manager,
     }
 
 
@@ -161,7 +180,8 @@ def build_apps(
     )
     public_app = None
     if public_enabled:
-        public_services = {**services, "run_executor": None}
+        # 只在 admin app 的 lifespan 关闭常驻 serve，public app 不重复停同一个实例。
+        public_services = {**services, "run_executor": None, "tela_serve_manager": None}
         public_app = create_app(
             context.generation_settings,
             **common,
@@ -177,9 +197,35 @@ def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
     admin_app, public_app = build_apps(context, services)
     executor = services["run_executor"]
 
+    manager = services["tela_serve_manager"]
+    try:
+        build_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # 热更新 host 在 executor 线程里构建，关闭时再取宿主事件循环。
+        build_loop = None
+    closed = False
+    stop_task: asyncio.Task[None] | None = None
+
     def close() -> None:
-        """Release generation-owned resources without closing host-owned shared objects."""
-        return None
+        """Stop generation-owned serve without closing host-owned infrastructure."""
+        nonlocal closed, stop_task
+        if closed:
+            return
+        closed = True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = build_loop
+        if loop is not None and loop.is_running():
+            def schedule_stop() -> None:
+                nonlocal stop_task
+                # 保留任务引用至 generation 回收；manager.stop 本身也幂等。
+                stop_task = loop.create_task(manager.stop(), name="tela-generation-stop")
+
+            loop.call_soon_threadsafe(schedule_stop)
+        else:
+            # 同步构建/关闭且尚无运行中的 loop（serve 未启动）的兜底路径。
+            asyncio.run(manager.stop())
 
     return {
         "admin_app": admin_app,

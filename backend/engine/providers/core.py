@@ -33,6 +33,7 @@ from backend.engine.contracts import (
     ProviderRegistry,
 )
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
+from backend.engine.tela_serve import TelaServeUnavailable
 
 from .comfyui import ComfyUiProvider
 from .video_postproc import (
@@ -1371,10 +1372,12 @@ class TelaProvider:
         settings_repo: Any | None = None,
         artifacts_root: Path | None = None,
         command_runner: Callable[..., Awaitable[tuple[int, bytes, bytes]]] | None = None,
+        serve_manager: Any | None = None,
     ) -> None:
         self._settings = settings_repo
         self._artifacts_root = artifacts_root
         self._runner = command_runner or self._default_runner
+        self._serve_manager = serve_manager
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         role = str(config.get("role") or "fl2va")
@@ -1575,6 +1578,8 @@ class TelaProvider:
                 raise ApiError(409, "TELA_NOT_CONFIGURED", "Tela 可执行文件或模型目录无效")
             model_args = self._model_arguments(settings, role, models)
             kind = "image" if role == "image" else "video"
+            # 请求验证及幂等回执检查完成前，不启动或切换 GPU 模型。
+            serve = self._serve_manager if bool(settings.get("serveEnabled")) else None
             if self._artifacts_root is None:
                 raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
             artifacts_root = self._artifacts_root.resolve()
@@ -1700,16 +1705,101 @@ class TelaProvider:
                     args.extend(["--last-frame", str(last_frames[0])])
                 args.extend(self._step_option_arguments(ctx.config))
                 timeout = min(int(settings.get("timeoutMinutes") or 30), int(ctx.config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
-                self._write_tela_marker(marker_path, {"version": 1, "state": "submitting", "request": request_hash})
-                submitted = True
-                code, _stdout, stderr = await self._runner(args, timeout_seconds=timeout, cancel_event=ctx.cancel_event, cwd=models)
-                if code != 0:
-                    raise ApiError(502, "TELA_RENDER_FAILED", _safe_provider_message(stderr.decode("utf-8", "replace")))
-                data = temporary.read_bytes()
-                if not _valid_tela_media(data, kind):
-                    raise ApiError(502, "TELA_INVALID_OUTPUT", "Tela 未生成有效的 PNG 或 MP4")
-                digest = sha256(data).hexdigest()
-                temporary.replace(output_file)
+                served = False
+                # serve 只服务纯 prompt（+ 选项）的请求。以下情况显式保持 one-shot，绝不静默丢输入：
+                #  - shots：HTTP 分镜契约未确认；
+                #  - 视频缺 frames：HTTP 默认帧数未实测；
+                #  - 任何本地参考媒体（references/guide/audio/first/last frame）：serve 拒绝本地路径，
+                #    且当前未实测参考上传契约，发送后失败会 outcome_unknown 无法回退，故发送前就排除。
+                has_local_refs = bool(references or guides or sounds or audio_refs or first_frames or last_frames)
+                if has_shots or has_local_refs or (kind == "video" and frames is None):
+                    serve = None
+                if serve is not None:
+                    startup = {model_args[i][2:]: model_args[i + 1] for i in range(0, len(model_args), 2)}
+                    checkpoint = startup.pop("checkpoint")
+                    startup.update({"device": int(settings.get("device") or 0),
+                                    "vram-budget": str(ctx.config.get("vramBudget") or settings.get("vramBudget") or "auto")})
+                    step_args = self._step_option_arguments(ctx.config)
+                    options = []
+                    for i in range(0, len(step_args), 2):
+                        flag, value = step_args[i][2:], step_args[i + 1]
+                        # 0.5.19 HttpPolicy::deny: quant 必须是启动参数，纳入签名。
+                        if flag == "quant":
+                            startup[flag] = value
+                        else:
+                            options.append(f"{flag}={value}")
+                    try:
+                        await serve.ensure_started(executable=exe, models=models, checkpoint=checkpoint,
+                                                   preset=str(settings.get("servePreset") or "") or None,
+                                                   startup_options=startup, cancel_event=ctx.cancel_event)
+                    except TelaServeUnavailable as err:
+                        if err.code == "RUN_CANCELLED":
+                            return _provider_failure("RUN_CANCELLED", err.message)
+                        log("warn", "provider.tela.serve_fallback", reason=_safe_provider_message(err))
+                        serve = None
+                    except (OSError, ValueError, TypeError) as err:
+                        log("warn", "provider.tela.serve_fallback", reason=_safe_provider_message(err))
+                        serve = None
+                if serve is not None:
+                    fields: dict[str, Any] = {"options": options}
+                    for key, value in (("prompt_neg", prompt_neg or None), ("seed", seed), ("size", size),
+                                       ("frames", frames if frames is not None else (1 if kind == "image" else None))):
+                        if value is not None:
+                            fields[key] = value
+                    refs = [f"{path}{reference_size}" for path in references]
+                    refs.extend(str(path) for path in (*guides, *audio_refs, *sounds))
+                    if refs:
+                        fields["refs"] = refs
+                    if first_frames:
+                        fields["first_frame"] = str(first_frames[0])
+                    if last_frames:
+                        fields["last_frame"] = str(last_frames[0])
+                    if sounds:
+                        fields["audio"] = "forced"
+                    elif audio is not None or kind == "image":
+                        fields["audio"] = audio if audio is not None else "none"
+                    idle_seconds = settings.get("serveIdleFreeSeconds")
+                    self._write_tela_marker(marker_path, {"version": 1, "state": "submitting", "request": request_hash})
+                    submitted = True
+                    try:
+                        render = serve.render_image if kind == "image" else serve.render_video
+                        data = await render(
+                            prompt, fields=fields, timeout_seconds=timeout, cancel_event=ctx.cancel_event,
+                            idle_seconds=int(idle_seconds) if idle_seconds is not None else 1800,
+                        )
+                    except TelaServeUnavailable as serve_err:
+                        if serve_err.sent or serve_err.outcome_unknown:
+                            # 请求可能已被 tela 接收：保留 submitting 回执，禁止自动重放。
+                            return _provider_failure(
+                                "TELA_SERVE_OUTCOME_UNKNOWN", _safe_provider_message(serve_err),
+                                outcome_unknown=True, external_id=f"tela:{slot}",
+                            )
+                        marker_path.unlink(missing_ok=True)
+                        submitted = False
+                        log("warn", "provider.tela.serve_fallback", errorType=type(serve_err).__name__, reason=_safe_provider_message(serve_err))
+                    else:
+                        if not _valid_tela_media(data, kind):
+                            return _provider_failure(
+                                "TELA_INVALID_OUTPUT", "Tela serve 未生成有效 PNG 或 MP4",
+                                outcome_unknown=True, external_id=f"tela:{slot}",
+                            )
+                        digest = sha256(data).hexdigest()
+                        temporary.write_bytes(data)
+                        temporary.replace(output_file)
+                        served = True
+                if not served:
+                    if self._serve_manager is not None:
+                        await self._serve_manager.yield_gpu()
+                    self._write_tela_marker(marker_path, {"version": 1, "state": "submitting", "request": request_hash})
+                    submitted = True
+                    code, _stdout, stderr = await self._runner(args, timeout_seconds=timeout, cancel_event=ctx.cancel_event, cwd=models)
+                    if code != 0:
+                        raise ApiError(502, "TELA_RENDER_FAILED", _safe_provider_message(stderr.decode("utf-8", "replace")))
+                    data = temporary.read_bytes()
+                    if not _valid_tela_media(data, kind):
+                        raise ApiError(502, "TELA_INVALID_OUTPUT", "Tela 未生成有效的 PNG 或 MP4")
+                    digest = sha256(data).hexdigest()
+                    temporary.replace(output_file)
             self._write_tela_marker(
                 marker_path,
                 {"version": 1, "state": "completed", "request": request_hash, "filename": filename, "sha256": digest, "size": len(data)},
@@ -1843,6 +1933,8 @@ class CodeWorkerProvider:
                 error_code=werr.code,
                 error_message=werr.message,
             )
+        except TelaServeUnavailable as err:
+            return _provider_failure(err.code, err.message, outcome_unknown=err.outcome_unknown)
         except ApiError as err:
             return _provider_failure(str(err.code), str(err.message))
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
@@ -1924,6 +2016,7 @@ def build_default_provider_registry(
     settings_repo: Any | None = None,
     artifacts_root: Path | None = None,
     http_client_factory: Callable[[], SafeHttpClient] | None = None,
+    tela_serve_manager: Any | None = None,
 ) -> ProviderRegistry:
     """Register all 7 canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
@@ -1941,7 +2034,7 @@ def build_default_provider_registry(
     ))
     reg.register(HttpRequestProvider(http_client, artifacts_root=artifacts_root, http_client_factory=http_client_factory))
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
-    reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
+    reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root, serve_manager=tela_serve_manager))
     reg.register(QwenTtsProvider())
     reg.register(
         CodeWorkerProvider(
@@ -1950,6 +2043,7 @@ def build_default_provider_registry(
                 settings_repo=settings_repo,
                 artifacts_root=artifacts_root,
                 command_runner=TelaProvider._default_runner,
+                serve_manager=tela_serve_manager,
             ),
         )
     )

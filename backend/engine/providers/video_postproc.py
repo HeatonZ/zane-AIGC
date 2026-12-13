@@ -30,7 +30,9 @@ from backend.core.video_postproc import (
     VersionProber,
     inspect_video_postproc,
     project_video_postproc_settings,
+    relay_vsr_weights,
 )
+from backend.engine.tela_serve import TelaServeUnavailable
 from backend.engine.contracts import ProviderContext
 
 MAX_RUNNER_REQUEST_BYTES = 16 * 1024
@@ -350,11 +352,13 @@ class VideoPostprocessHost:
         artifacts_root: Path | None = None,
         command_runner: CommandRunner | None = None,
         version_prober: VersionProber | None = None,
+        serve_manager: Any | None = None,
     ) -> None:
         self._settings = settings_repo
         self._artifacts_root = artifacts_root
         self._runner = command_runner
         self._version_prober = version_prober
+        self._serve_manager = serve_manager
 
     def _tela_runner(self) -> CommandRunner:
         if self._runner is not None:
@@ -377,6 +381,10 @@ class VideoPostprocessHost:
             "executablePath": str(tela_value.get("executablePath") or ""),
             "modelsPath": str(tela_value.get("modelsPath") or ""),
             "device": int(tela_value.get("device") or 0),
+            "serveEnabled": bool(tela_value.get("serveEnabled", False)),
+            "serveIdleFreeSeconds": tela_value.get("serveIdleFreeSeconds", 1800),
+            # 超分走 serve 时需要基础视频 checkpoint 才能起 serve（超分权重本身不能当 checkpoint）。
+            "checkpoints": dict(tela_value.get("checkpoints") or {}),
         }
         return project_video_postproc_settings(saved, revision, tela), tela
 
@@ -499,6 +507,39 @@ class VideoPostprocessHost:
     ) -> None:
         models_path = str(tela.get("modelsPath") or "")
         executable = str(tela.get("executablePath") or "")
+        if tela.get("serveEnabled") and self._serve_manager is not None:
+            upscaler, _vae = relay_vsr_weights(models_path)
+            if upscaler is None:
+                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "RelayVSR x2 权重缺失")
+            # 超分权重本身不能当 serve 的 checkpoint（tela 会拒绝并退出）；serve 必须加载一个
+            # 基础视频 checkpoint，超分器按请求通过 multipart `ref` + `upscaler` 字段触发。
+            # 优先复用生成阶段已加载的视频权重，签名一致时无需重新加载。实测：输入 128x128 → 输出 256x256。
+            base_checkpoint = (tela.get("checkpoints") or {}).get("ref2va") or (tela.get("checkpoints") or {}).get("fl2va")
+            if not base_checkpoint:
+                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "Tela 尚未配置用于超分的基础视频权重")
+            try:
+                await self._serve_manager.ensure_started(
+                    executable=executable, models=models_path,
+                    checkpoint=str(Path(models_path) / "diffusion_models" / base_checkpoint),
+                    startup_options={"device": int(tela.get("device") or 0), "vram-budget": "auto", "lora": "none"},
+                    cancel_event=cancel_event,
+                )
+                data = await self._serve_manager.render_video(
+                    fields={"upscaler": upscaler.name},
+                    upload_field="ref", upload_path=str(interpolated),
+                    timeout_seconds=timeout_seconds, cancel_event=cancel_event,
+                    idle_seconds=int(tela.get("serveIdleFreeSeconds") if tela.get("serveIdleFreeSeconds") is not None else 1800),
+                    max_video_bytes=MAX_VIDEO_POSTPROC_OUTPUT_BYTES,
+                )
+            except TelaServeUnavailable:
+                # 保留 sent/outcome_unknown 至 provider；禁止发送后重放。
+                raise
+            if not _is_mp4(data):
+                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "Tela serve 超分未返回 MP4")
+            raw.write_bytes(data)
+            return
+        if self._serve_manager is not None:
+            await self._serve_manager.yield_gpu()
         # `--upscaler relayvsr:x2` is a fixed host constant; it is never read from config.
         args = [
             executable, "render",
@@ -657,6 +698,8 @@ class VideoPostprocessHost:
             expected_frames = round(kept_frames * plan["targetFps"] / source_probe["fps"])
             expected_duration = kept_frames / source_probe["fps"]
 
+            if self._serve_manager is not None:
+                await self._serve_manager.yield_gpu()
             await self._run_rife(
                 settings,
                 {
