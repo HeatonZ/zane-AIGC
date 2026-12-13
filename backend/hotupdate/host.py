@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from backend.core.logging import log
 from backend.hotupdate.contracts import validate_contracts
 from backend.hotupdate.policy import (
     protected_alias_modules,
@@ -474,8 +475,14 @@ class RuntimeHost:
                 if delay <= 0:
                     try:
                         self._close_bundle(generation)
-                    except Exception:
+                    except Exception as exc:
                         _logger.exception("retired generation cleanup failed: %s", generation.generation_id)
+                        log(
+                            "warn",
+                            "hotupdate.retirement_failed",
+                            generationId=generation.generation_id,
+                            errorType=type(exc).__name__,
+                        )
                     continue
             next_check = delay if next_check is None else min(next_check, delay)
         if next_check is not None:
@@ -523,8 +530,17 @@ class RuntimeHost:
                         "code": exc.code if isinstance(exc, HotUpdateError) else "HOT_UPDATE_VALIDATION_FAILED",
                         "stage": exc.stage if isinstance(exc, HotUpdateError) else stage,
                     }
+                    log(
+                        "error",
+                        "hotupdate.failed",
+                        stage=str(self._last_validation["stage"]),
+                        code=str(self._last_validation["code"]),
+                        releaseId=release_id[:96],
+                        errorType=type(exc).__name__,
+                    )
                 raise
             self._last_validation = {**validation, "ok": True, "checkedAt": time.time()}
+            log("info", "hotupdate.validated", releaseId=release_id[:96], validateOnly=validate_only)
             if validate_only:
                 self._close_bundle(candidate)
                 return self.status()
@@ -533,6 +549,13 @@ class RuntimeHost:
             self._current = candidate
             candidate.activated_at = time.time()
             self._retire(previous)
+            log(
+                "info",
+                "hotupdate.activated",
+                releaseId=release_id[:96],
+                generationId=candidate.generation_id,
+                previousGenerationId=previous.generation_id,
+            )
             return self.status()
 
     async def rollback(self, generation_id: str) -> dict[str, Any]:
@@ -646,11 +669,19 @@ class RuntimeHost:
                 await self.run_store.recover_expired(_PROJECT_KEY, limit=32)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 _logger.exception(
                     "hot-update worker failed generation=%s run=%s",
                     generation_id,
                     run_id,
+                )
+                log(
+                    "error",
+                    "worker.loop_failed",
+                    generationId=generation_id,
+                    runId=str(run_id) if run_id is not None else None,
+                    errorType=type(exc).__name__,
+                    code=getattr(exc, "code", None),
                 )
             await asyncio.sleep(0.05)
 

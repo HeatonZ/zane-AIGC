@@ -24,6 +24,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from backend.core.errors import ApiError
+from backend.core.logging import log
 from backend.engine.contracts import (
     ExternalReceiptState,
     GpuMode,
@@ -284,13 +285,26 @@ class _McpStreamableHttpClient:
         if session:
             self._session_id = session
         if resp.status_code >= 400:
+            log("warn", "mcp.rpc_failed", method=method, host=urlsplit(self._url).hostname or "", status=resp.status_code)
             raise ApiError(502, "MCP_HTTP_ERROR", f"MCP 服务返回 HTTP {resp.status_code}")
         content_type = resp.headers.get("content-type", "")
-        if "text/event-stream" in content_type:
-            payload = self._parse_sse_response(resp.text, request_id)
-        else:
-            payload = self._parse_json_response(resp.text, request_id)
+        try:
+            if "text/event-stream" in content_type:
+                payload = self._parse_sse_response(resp.text, request_id)
+            else:
+                payload = self._parse_json_response(resp.text, request_id)
+        except ApiError as err:
+            log("warn", "mcp.rpc_failed", method=method, host=urlsplit(self._url).hostname or "", code=str(err.code))
+            raise
         if payload.get("error"):
+            log(
+                "warn",
+                "mcp.rpc_failed",
+                method=method,
+                host=urlsplit(self._url).hostname or "",
+                code="MCP_RPC_ERROR",
+                rpcCode=payload["error"].get("code") if isinstance(payload["error"], dict) else None,
+            )
             raise ApiError(502, "MCP_RPC_ERROR", _safe_provider_message(payload["error"].get("message"), self._token))
         return payload.get("result")
 
@@ -1119,6 +1133,14 @@ class McpToolProvider:
                 raise asyncio.CancelledError("Run cancelled during MCP task polling")
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
+                log(
+                    "warn",
+                    "mcp.task_timeout",
+                    stepId=ctx.step_id,
+                    itemKey=ctx.item_key,
+                    taskId=task_id,
+                    pollTimeoutSeconds=poll_timeout_seconds,
+                )
                 raise ApiError(504, "MCP_TASK_TIMEOUT", "MCP 异步任务等待超时；续跑会继续查询同一任务")
             try:
                 await asyncio.wait_for(ctx.cancel_event.wait(), timeout=min(poll_interval_seconds, remaining))
@@ -1229,6 +1251,18 @@ class McpToolProvider:
             try:
                 temporary.write_bytes(data)
                 temporary.replace(media_dir / filename)
+            except OSError as exc:
+                # Archival failure loses billable output; it must be visible in the log.
+                log(
+                    "error",
+                    "archive.failed",
+                    stepId=ctx.step_id,
+                    itemKey=ctx.item_key,
+                    mediaDir=str(media_dir),
+                    bytes=len(data),
+                    errorType=type(exc).__name__,
+                )
+                raise
             finally:
                 temporary.unlink(missing_ok=True)
             files.append(filename)

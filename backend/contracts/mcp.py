@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.core.errors import ApiError, redact_error_text, request_id_from
+from backend.core.logging import log
 from backend.core.security import RequestContext
 
 from .registry import OperationRegistry, OperationResult, enforce_access, path_parameter_names
@@ -121,6 +122,15 @@ def create_mcp_router(
         params = msg.get("params") or {}
         if not isinstance(params, dict):
             return _jsonrpc_err(rpc_id, -32602, "params must be an object", rid)
+        log(
+            "info",
+            "mcp.request",
+            requestId=rid,
+            rpcMethod=str(method)[:64],
+            tool=str(params.get("name"))[:96] if isinstance(params.get("name"), str) else None,
+            actorId=ctx.principal.user_id,
+            publicEntry=bool(ctx.public_user_only),
+        )
 
         if method == "initialize":
             return _jsonrpc_ok(

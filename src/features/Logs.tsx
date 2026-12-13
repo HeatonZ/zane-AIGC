@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { AlertTriangle, ChevronDown, Copy, FileText, Info, LoaderCircle, RefreshCw, Search, XCircle } from "lucide-react";
 import { loadOpsLog, loadSystemLogs, loadWorkflowRun } from "../lib/api";
 import {
-  correlateRequestIdentities, describeEvent, entryFacts, formatFieldValue,
+  correlateRequestIdentities, describeEvent, describeLogStore, entryFacts, formatFieldValue,
   fullTime, levelLabels, logTime, narrativeFor, neighborEntries, normalizedEvent, orderedFieldEntries, parseOpsLine,
   requestRecords, resolveRunId, runContextRows, runStepRows, statusTone, summarizeLogEntries,
 } from "../lib/logPresentation";
@@ -443,7 +443,7 @@ export default function Logs() {
       <div className="connection-fields logs-filter-grid">
         <div className="field-group"><label className="field-label" htmlFor="log-source">日志来源</label>
           <select id="log-source" className="text-input" value={source} disabled={loading} onChange={e => setSource(e.target.value as "process" | "ops")}>
-            <option value="process">后台运行日志（重启后清空）</option>
+            <option value="process">系统日志（PostgreSQL 持久化）</option>
             <option value="ops">运维日志文件</option>
           </select></div>
         <div className="field-group"><label className="field-label" htmlFor="log-level">最低等级</label>
@@ -490,7 +490,8 @@ export default function Logs() {
     {copyError && <div className="notice error-notice"><XCircle size={15} />{copyError}</div>}
 
     {source === "process" && page && <section className="access-card">
-      <header className="logs-heading"><h2>进程内日志</h2><span className="logs-meta">缓冲区 {page.buffer.size}/{page.buffer.capacity} 条 · revision {page.revision.slice(0, 8)}</span></header>
+      <header className="logs-heading"><h2>{page.source === "database" ? "系统日志" : "系统日志（降级视图）"}</h2><span className="logs-meta">{page.source === "database" ? `已持久化 · revision ${page.revision.slice(0, 8)}` : `仅本进程 · revision ${page.revision.slice(0, 8)}`}</span></header>
+      <p className="logs-hint">{describeLogStore(page)}</p>
       <p className="logs-hint">匹配 {page.total} 条，最近在前{page.buffer.dropped > 0 ? ` · 已有 ${page.buffer.dropped} 条更早日志被容量挤出，不是没有产生` : ""}
         {page.buffer.retainedFromSequence > 0 ? ` · 当前保留自序号 ${page.buffer.retainedFromSequence}` : ""}
         {` · 本进程记录过的等级：${page.levelsAvailable.length ? page.levelsAvailable.map(item => levelLabels[item]).join("、") : "尚无"}（受 ZANE_LOG_LEVEL 下限影响）`}</p>

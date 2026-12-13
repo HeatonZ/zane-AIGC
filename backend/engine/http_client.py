@@ -10,6 +10,7 @@ import httpx
 
 from backend.core.config import is_loopback_host
 from backend.core.errors import ApiError
+from backend.core.logging import log
 from backend.core.security import validate_public_http_url
 
 
@@ -137,14 +138,34 @@ class SafeHttpClient:
                 raise
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 # Connection never established: the request was not sent, so retrying is safe for any method.
-                if attempt < connect_retries and not (cancel_event is not None and cancel_event.is_set()):
+                can_retry = attempt < connect_retries and not (cancel_event is not None and cancel_event.is_set())
+                log(
+                    "warn",
+                    "provider.transport_retry" if can_retry else "provider.transport_failed",
+                    method=method.upper(),
+                    host=urlsplit(url).hostname or "",
+                    errorType=type(exc).__name__,
+                    outcomeUnknown=False,
+                    attempt=attempt + 1,
+                )
+                if can_retry:
                     attempt += 1
                     await asyncio.sleep(min(0.4 * attempt, 1.5))
                     continue
                 raise ExternalTransportError("EXTERNAL_CONNECT_ERROR", f"外部服务连接失败: {exc}", outcome_unknown=False) from exc
             except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as exc:
                 # Response may have already been accepted remotely — mark outcome_unknown unless explicitly read-only retryable.
-                if idempotent_retries > attempt and method.upper() in ("GET", "HEAD"):
+                retryable = idempotent_retries > attempt and method.upper() in ("GET", "HEAD")
+                log(
+                    "warn",
+                    "provider.transport_retry" if retryable else "provider.transport_failed",
+                    method=method.upper(),
+                    host=urlsplit(url).hostname or "",
+                    errorType=type(exc).__name__,
+                    outcomeUnknown=method.upper() not in ("GET", "HEAD"),
+                    attempt=attempt + 1,
+                )
+                if retryable:
                     attempt += 1
                     await asyncio.sleep(0.05 * attempt)
                     continue

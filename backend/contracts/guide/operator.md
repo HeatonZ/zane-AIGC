@@ -333,24 +333,25 @@ inputExamples标记requiresUserInput、missingRequiredInputs和syntacticallyComp
 
 ## 10.2 日志查看（管理员，1.5.37）
 
-管理端「运行日志」页与 get_system_logs/get_ops_log 共用同一只读服务，两个来源刻意分开，因为它们的生命周期和保留保证不同：
-1. 进程内结构化日志窗口（get_system_logs，GET /api/v1/maintenance/logs）：现有 log() 采集点写入的有界环形缓冲，容量由 ZANE_LOG_BUFFER_ENTRIES 决定（默认 2000，范围 100–20000）。**重启即清零、不落库、不新增 PostgreSQL 表**，与 RunMetricsTracker 同构。返回最近优先的 entry（sequence 单调自增、time、level、event、已脱敏 fields）。
-2. 运维日志文件尾部（get_ops_log，GET /api/v1/maintenance/logs/ops）：只读 APP_DATA_DIR 下白名单成员——watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log。file 只能取白名单名字，不接受任意路径，所以它不是文件读取代理。
+系统日志以 PostgreSQL 为权威存储：迁移 0003 创建 system_logs（sequence、event_id、occurred_at、level、event、fields_jsonb 与关联筛选列）和单行 system_log_meta（store_id、revision、purged_count）。log() 落库前脱敏并裁剪，由独立 LogWriter 有界批量写入；进程缓冲只用于未落库/pending 及读库失败的降级视图，不写 JSONL 文件。已落库记录跨重启保留，admin/public/hotupdate 复用 writer，release 更新不关闭旧 writer。
 
-筛选：level 是最低等级语义（level=warn 返回 warn+error），与 ZANE_LOG_LEVEL 一致；event 按前缀匹配（run. 命中全部 run.*）；q 在事件名与字段 JSON 中做子串匹配；runId 匹配字段中的 runId/sourceRunId/newRunId（所以修订与续跑链也聚得起来）；sceneId 匹配字段中的 sceneId。
-分页与窗口：游标是按 sequence 定位的 keyset 锚点，因此**追加安全**——读取这个日志本身会写入 http.request 条目，条目集合每次都在变，所以续页不会因此在翻页中途失效，既不重不漏。游标同时绑定筛选条件，换筛选复用旧游标返回 400 INVALID_LOG_CURSOR，不会被重新解释成第一页。真正让游标失效的只有一种情况：更早的条目被容量挤出（最旧保留边界前移），此时返回 409 LOG_PAGE_CHANGED 并带 details.currentRevision 与 details.retainedFromSequence，必须重读第一页，不拼接两个快照。**buffer.dropped>0 表示更早的日志已被容量挤出，不是没有产生**；sequence 缺口同理。levelsAvailable 是本进程实际记录过的等级，受 ZANE_LOG_LEVEL 下限影响——缺少 warn 表示该等级根本没被记录，不是没有告警。
-运维日志的完整性标记必须读：complete 才是真正的整份文件；文件超过 4MB 字节上限时只扫描末尾窗口，此时 scannedWholeFile:false 且 totalLines/lineNumber 只相对该窗口；missing:true 表示该文件当前不存在（例如服务没以该方式启动过），不是读取失败；available 列出本机实际存在可读的白名单文件；truncated:true 表示有行被长度预算裁剪。
-脱敏边界：凭证/密钥类键值（password、authorization、cookie、apiKey、token、secret 等）替换为 [REDACTED]，URL 查询串、URL userinfo 与内联 Bearer/api-key 赋值一并脱敏；**密钥字段名与引号保留**，因此脱敏后的整行仍是合法 JSON，可以照常按 JSON 读取（不要把整行打成不可解析的碎片）。超长字段与单行裁剪后置 truncated=true，绝不静默截断；运维日志首行的 UTF-8 BOM 会被剥离。**日志仍会包含本机地址与项目路径**——那正是诊断价值，与客户端错误响应只给 code/requestId 的口径不同。不返回提示词、模型对话、运行输入全文或任何密钥明文。
-只读性：不写文件、不轮转、不删除、不生成、不执行。日志窗口与运维日志都是观察面，不能当作状态判据：判断运行状态仍用 get_run/get_own_run，判断服务健康仍用 get_workbench 与 /api/health、/api/ready。
-普通用户入口不提供这两个操作；用户排障用 get_own_run_activity 读取本人业务时间线，或提交系统反馈交管理员，不读取原始日志。
+GET /api/v1/maintenance/logs（get_maintenance_logs；旧名称 get_system_logs）在数据库连接打开时始终查库，即便本进程没有配置 writer。source=database、persisted=true 表示持久化页面；读库异常退回 source=process、persisted=false，并标明 fallback/readFailure。pending 包括排队与在途未提交记录，dropped 表示未落库丢弃，purged 是数据库累计保留清理条数；页面显示“已持久化/仅本进程/待写N/已清理N/降级原因”，不能把降级空页当成没有日志。
+
+筛选支持 level 最低等级、event/excludeEvent 单个前缀、q、requestId、runId（含 sourceRunId/newRunId/parentRunId）、sceneId、packageRunId、releaseId、since/until，limit=1–200。sequence 降序 keyset 游标绑定筛选指纹与持久 store_id，因此跨重启与热更新有效；插入事务 advisory lock 保证 sequence 提交顺序。换筛选返回 400 INVALID_LOG_CURSOR；锚点被保留策略清理返回 409 LOG_CURSOR_STALE（retainedFromSequence/revision），需重读第一页。降级视图的进程游标不能跨重启或与 DB 游标混用。
+
+ZANE_LOG_DB_ENABLED 默认 true；ZANE_LOG_DB_MAX_ROWS 默认 200000（1000–2000000），ZANE_LOG_RETENTION_DAYS 默认 14（1–365），writer 每 900 秒有界清理，更新 purged_count/revision；查询不清理。ZANE_LOG_BUFFER_ENTRIES 默认 2000（100–20000）只影响 pending/降级窗口；ZANE_LOG_STDERR 默认 true，ZANE_LOG_HEALTH 默认关闭，ZANE_LOG_LEVEL 控制采集下限。关闭本进程写入不会禁止读取历史。
+
+凭证、提示词、正文、输入/输出整值 REDACTED；errorCode/status/stepId/runId 保留定位，短 errorSummary 脱敏后裁剪，不能外泄正文或密钥。事件统一 step.* / step.item.* 和 run.completed/run.failed/run.cancelled，provider.* 与 hotupdate.* 有中文分类标签。日志是旁路，不参与状态机。
+
+运维文件仍只读 APP_DATA_DIR 下白名单 watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log；不接受任意路径，不写、不轮转、不删除文件。默认尾部 200 行，最大 2000，超过 4MB 只扫末尾并返回 scannedWholeFile/scannedBytes/complete/missing/truncated；totalLines/lineNumber 此时仅相对窗口。普通用户入口不提供日志读取。
 
 ### 10.2.1 日志内容的可读性（1.7.9）
 
 管理端日志页不再只显示事件名与一整块原始 JSON：每行是「时间（含毫秒）+ 等级 + 分类 + 中文事件名 + 一行摘要 + 原始事件名」，下面一行是关键事实标签（请求方法与路径、状态码、错误码、运行/场景/步骤、耗时），失败条目再加一行完整原因并用红色标出。展开后按重要性逐项列出字段（错误字段最前，对象/数组格式化为 JSON），可单字段复制或复制整条；页头汇总本页失败条数并提供「只看警告与错误」。中文事件名与摘要是**展示层派生**（src/lib/logPresentation.ts），不改服务端契约、不做页面内二次过滤；未登记的事件原样显示事件名并用标量字段摘要兜底，绝不猜一个可能错的名字。运维日志的 JSON 行同样结构化展开，非 JSON 行（stdout 的普通输出）保留原文，并可切回「原始文本」逐行核对文件本身；被长度预算裁剪的行不再当作可解析 JSON。
-http.error 现在记录 method、path、status、code 与原始错误原因（不含查询串），因此新日志能直接回答「哪个请求失败了」。此前只有 requestId 与状态码；对这类历史条目，页面用同窗口内相同 requestId 的 http.request 条目关联出方法与路径——关联不到时明确留空，不编造路径，也不修改历史条目。
+http.error 现在记录 method、path、status、code 与错误码（原始异常文本整值脱敏，不含查询串），因此新日志能直接回答「哪个请求失败了」。此前只有 requestId 与状态码；对这类历史条目，页面用同窗口内相同 requestId 的 http.request 条目关联出方法与路径——关联不到时明确留空，不编造路径，也不修改历史条目。
 页面以一句中文正文为主：每行只说「发生了什么」（如「步骤「出图」失败：上游 500」「任务已完成，用时 2 分 5 秒」），接口路径、requestId、字段名与事件名默认不进正文，收在展开后的「技术信息」折叠区；运行ID只作为可点击的短标签出现。
-默认不请求纯接口调用：页面用 excludeEvent=http.request 在服务端排除（该参数为逗号分隔前缀，与 event 同时给出时先包含再排除），避免只有路径和状态码的条目占满窗口；需要时点「显示接口调用」取回。失败按「请求+状态码+原因」聚合，同一次失败的 request/error 两条先按 requestId 合并；成功的心跳轮询折成×N。展开一条会补同请求全部记录、运行上下文（状态/起止/用时/提交人/血缘/逐步状态，只读接口）与前后各三条。
-运行执行现在会把步骤生命周期写进同一进程内缓冲：step.started / step.completed / step.completed_with_errors / step.failed / step.skipped / step.cancelled 与 step.item.*（含 runId、stepId、stepName、capabilityId、itemIndex、durationMs、message、warningCount、error）。因此 get_system_logs 用 runId 过滤时能看到一次运行的逐步过程，而不是只有 run.queued / run.completed 两条。这些条目与 run.checkpoint 一样**只是观察面**，不进入运行状态机、不改变审核/恢复语义，也不会因为日志缓冲被挤出而影响任何状态判断。
+默认不请求纯接口调用：页面用 excludeEvent=http.request 在服务端排除（该参数为单个前缀，与 event 同时给出时先包含再排除），避免只有路径和状态码的条目占满窗口；需要时点「显示接口调用」取回。失败按「请求+状态码+原因」聚合，同一次失败的 request/error 两条先按 requestId 合并；成功的心跳轮询折成×N。展开一条会补同请求全部记录、运行上下文（状态/起止/用时/提交人/血缘/逐步状态，只读接口）与前后各三条。
+运行执行现在会把步骤生命周期写进同一 PostgreSQL 日志表：step.started / step.completed / step.completed_with_errors / step.failed / step.skipped / step.cancelled 与 step.item.*（含 runId、stepId、stepName、capabilityId、itemIndex、durationMs、message、warningCount、error）。因此 get_system_logs 用 runId 过滤时能看到一次运行的逐步过程，而不是只有 run.queued / run.completed 两条。这些条目与 run.checkpoint 一样**只是观察面**，不进入运行状态机、不改变审核/恢复语义，也不会因为日志缓冲被挤出而影响任何状态判断。
 
 ## 10.3 查看运行里的本机媒体（管理员，1.5.38）
 
