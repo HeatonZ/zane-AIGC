@@ -4,9 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
+
+from PIL import Image
 
 import httpx
 
@@ -18,8 +22,8 @@ from backend.engine.providers.core import DirectLlmProvider, build_default_provi
 PID = "109422c3-c27f-4a92-acb3-93ee315b863c"
 
 
-def context(config=None, inputs=None, output_ports=()):
-    return ProviderContext(uuid4(), "local_prompt", "single", inputs or {}, config or {}, asyncio.Event(),
+def context(config=None, inputs=None, output_ports=(), run_id=None):
+    return ProviderContext(run_id or uuid4(), "local_prompt", "single", inputs or {}, config or {}, asyncio.Event(),
                            output_ports=tuple(output_ports))
 
 
@@ -258,3 +262,61 @@ class FactoryWiringTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls["n"], 1)
         finally:
             pass
+
+
+class RetryPolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blank_text_response_retries(self):
+        calls = {"n": 0}
+
+        def handle(request):
+            calls["n"] += 1
+            content = "" if calls["n"] == 1 else "filled"
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "text", "retries": 1}, {"prompt": "猫"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs["prompt"], "filled")
+            self.assertEqual(calls["n"], 2)
+        finally:
+            await client.aclose()
+
+
+class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
+    async def test_image_list_is_compressed_and_attached(self):
+        captured = {}
+
+        def handle(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "看到了猫"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        repo = await settings()
+        run_id = uuid4()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / str(run_id) / "outputs" / "media"
+            media_dir.mkdir(parents=True)
+            image_path = media_dir / "ref.png"
+            Image.new("RGB", (32, 24), (230, 120, 40)).save(image_path)
+            provider = DirectLlmProvider(http_client=client, settings_repo=repo, artifacts_root=Path(tmp))
+            media = {"kind": "media", "__zaneRuntime": "media", "mediaKind": "image", "items": [
+                {"kind": "image", "filename": "ref.png", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/ref.png"}}
+            ]}
+            try:
+                result = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text"},
+                    {"prompt": "这是什么？", "images": media},
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(result.status, "completed", result.error_message)
+                content = captured["body"]["messages"][0]["content"]
+                self.assertIsInstance(content, list)
+                self.assertEqual(content[0]["text"], "这是什么？")
+                self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+            finally:
+                await client.aclose()

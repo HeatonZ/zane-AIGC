@@ -456,10 +456,12 @@ class DirectLlmProvider:
         *,
         settings_repo: Any | None = None,
         http_client_factory: Callable[[], SafeHttpClient] | None = None,
+        artifacts_root: Path | None = None,
     ) -> None:
         self._http = http_client
         self._settings = settings_repo
         self._http_factory = http_client_factory
+        self._artifacts_root = artifacts_root
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         retries = config.get("retries", 0)
@@ -530,6 +532,61 @@ class DirectLlmProvider:
             return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         return _TEMPLATE_RE.sub(replace, template)
 
+    def _multimodal_content(self, ctx: ProviderContext, prompt: str, protocol: str) -> list[dict[str, Any]] | str:
+        image_values = [
+            value for value in ctx.inputs.values()
+            if isinstance(value, dict) and value.get("__zaneRuntime") == "media"
+            and value.get("mediaKind") == "image" and isinstance(value.get("items"), list)
+        ]
+        video_values = [
+            value for value in ctx.inputs.values()
+            if isinstance(value, dict) and value.get("__zaneRuntime") == "media"
+            and value.get("mediaKind") == "video" and isinstance(value.get("items"), list)
+        ]
+        if video_values:
+            raise ApiError(400, "LLM_VIDEO_INPUT_UNSUPPORTED", "当前直连模型仅支持图片附件，视频输入尚未实现")
+        if not image_values:
+            return prompt
+        if self._artifacts_root is None:
+            raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "多模态附件归档目录未配置")
+        root = self._artifacts_root.resolve()
+        run_dir = (root / str(ctx.run_id)).resolve()
+        if run_dir == root or not run_dir.is_relative_to(root):
+            raise ApiError(400, "ARTIFACTS_UNAVAILABLE", "多模态附件归档路径越界")
+        encoded_images: list[tuple[str, str]] = []
+        total_bytes = 0
+        for value in image_values:
+            paths = TelaProvider._resolve_media_files(value, kind="image", run_dir=run_dir, max_items=16)
+            for path in paths:
+                try:
+                    with Image.open(path) as source:
+                        source.load()
+                        image = source.convert("RGB")
+                        image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                        buffer = BytesIO()
+                        quality = 88
+                        while True:
+                            buffer.seek(0)
+                            buffer.truncate(0)
+                            image.save(buffer, format="JPEG", quality=quality, optimize=True)
+                            if buffer.tell() <= 2 * 1024 * 1024 or quality <= 50:
+                                break
+                            quality -= 10
+                        data = buffer.getvalue()
+                except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                    raise ApiError(400, "LLM_IMAGE_INPUT_INVALID", "图片附件无法读取或尺寸超限") from exc
+                total_bytes += len(data)
+                if total_bytes > 10 * 1024 * 1024:
+                    raise ApiError(400, "LLM_IMAGE_BUDGET_EXCEEDED", "图片附件压缩后总量超过 10MB")
+                encoded_images.append(("image/jpeg", base64.b64encode(data).decode("ascii")))
+        if protocol == "anthropic":
+            content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            content.extend({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}} for mime, encoded in encoded_images)
+            return content
+        content = [{"type": "text", "text": prompt}]
+        content.extend({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}} for mime, encoded in encoded_images)
+        return content
+
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         if ctx.existing_receipt is not None:
             if ctx.existing_receipt.state == ExternalReceiptState.COMPLETED and isinstance(ctx.existing_receipt.payload.get("outputs"), dict):
@@ -552,7 +609,8 @@ class DirectLlmProvider:
                 skill = str(ctx.config.get("_resolvedSkillText") or "")
                 if skill:
                     system_parts.append(skill)
-                body: dict[str, Any] = {"model": model, "max_tokens": int(ctx.config.get("maxTokens") or 4096), "messages": [{"role": "user", "content": self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)}]}
+                user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
+                body: dict[str, Any] = {"model": model, "max_tokens": int(ctx.config.get("maxTokens") or 4096), "messages": [{"role": "user", "content": self._multimodal_content(ctx, user_prompt, protocol)}]}
                 if any(system_parts):
                     body["system"] = "\n\n".join(part for part in system_parts if part)
             else:
@@ -562,15 +620,30 @@ class DirectLlmProvider:
                 system_parts = [str(ctx.config.get("systemPrompt") or ""), str(ctx.config.get("_resolvedSkillText") or "")]
                 if any(system_parts):
                     messages.append({"role": "system", "content": "\n\n".join(part for part in system_parts if part)})
-                messages.append({"role": "user", "content": self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)})
+                user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
+                messages.append({"role": "user", "content": self._multimodal_content(ctx, user_prompt, protocol)})
                 body = {"model": model, "messages": messages}
             retries = int(ctx.config.get("retries", 0))
+            mode = ctx.config.get("outputMode", "json")
             response = None
+            data: dict[str, Any] = {}
+            text = ""
             for attempt in range(retries + 1):
                 response = await client.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0)
                 if response.status_code in {408, 429, 500, 502, 503, 504, 524} and attempt < retries:
                     await asyncio.sleep(0.25 * (attempt + 1))
                     continue
+                if 200 <= response.status_code < 300:
+                    try:
+                        parsed_response = response.json()
+                    except ValueError:
+                        parsed_response = None
+                    if isinstance(parsed_response, dict):
+                        data = parsed_response
+                        text = self._message_text(data, protocol)
+                        if mode == "text" and not text.strip() and attempt < retries:
+                            await asyncio.sleep(0.25 * (attempt + 1))
+                            continue
                 break
             assert response is not None
             if not 200 <= response.status_code < 300:
@@ -585,12 +658,8 @@ class DirectLlmProvider:
                 if detail:
                     message += ": " + _safe_provider_message(detail, token)
                 return _provider_failure("LLM_HTTP_ERROR", message)
-            try:
-                data = response.json()
-            except ValueError:
+            if not data:
                 return _provider_failure("LLM_INVALID_RESPONSE", "直连模型响应不是有效 JSON")
-            text = self._message_text(data, protocol)
-            mode = ctx.config.get("outputMode", "json")
             if mode == "text":
                 if not text.strip():
                     return _provider_failure("LLM_EMPTY_RESPONSE", "直连模型返回了空文本")
@@ -605,6 +674,9 @@ class DirectLlmProvider:
                     return _provider_failure("LLM_OUTPUT_PARSE_FAILED", "直连模型输出不是有效 JSON")
                 if not isinstance(parsed, dict):
                     return _provider_failure("LLM_OUTPUT_PARSE_FAILED", "JSON 模式要求对象输出")
+                declared = {str(port["key"]) for port in ctx.output_ports if isinstance(port, dict) and isinstance(port.get("key"), str)}
+                if declared and set(parsed) != declared:
+                    return _provider_failure("LLM_OUTPUT_SCHEMA_MISMATCH", "JSON 输出字段必须与声明的输出端口完全一致")
                 outputs = parsed
             return ProviderOutcome(status="completed", outputs=outputs, external_id=str(data.get("id") or "") or None)
         except ExternalTransportError as err:
@@ -1764,7 +1836,12 @@ def build_default_provider_registry(
     """Register all 7 canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
     reg.register(ComfyUiProvider(http_client))
-    reg.register(DirectLlmProvider(http_client, settings_repo=settings_repo, http_client_factory=http_client_factory))
+    reg.register(DirectLlmProvider(
+        http_client,
+        settings_repo=settings_repo,
+        http_client_factory=http_client_factory,
+        artifacts_root=artifacts_root,
+    ))
     reg.register(HttpRequestProvider(http_client, artifacts_root=artifacts_root, http_client_factory=http_client_factory))
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
