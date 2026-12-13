@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.core.errors import ApiError, redact_error_text, request_id_from
+from backend.core.logging import log
 from backend.core.security import RequestContext
 
 from .registry import OperationRegistry, OperationResult, enforce_access, path_parameter_names
@@ -121,6 +122,15 @@ def create_mcp_router(
         params = msg.get("params") or {}
         if not isinstance(params, dict):
             return _jsonrpc_err(rpc_id, -32602, "params must be an object", rid)
+        log(
+            "info",
+            "mcp.request",
+            requestId=rid,
+            rpcMethod=str(method)[:64],
+            tool=str(params.get("name"))[:96] if isinstance(params.get("name"), str) else None,
+            actorId=ctx.principal.user_id,
+            publicEntry=bool(ctx.public_user_only),
+        )
 
         if method == "initialize":
             return _jsonrpc_ok(
@@ -193,7 +203,18 @@ def create_mcp_router(
                     if op.request_model is None
                     else ()
                 )
-                call_ctx = replace(ctx, method=op.method, path_params=extracted_params, query_params=query_items)
+                # MCP tools/call is a JSON-RPC invocation and expects a structured
+                # result. A transport-level Accept: text/event-stream (standard for
+                # MCP Streamable HTTP clients) must not steer an operation into its
+                # HTTP SSE branch. Explicit stream requests via format=delta-v1 in
+                # arguments are preserved through query_params.
+                call_ctx = replace(
+                    ctx,
+                    method=op.method,
+                    path_params=extracted_params,
+                    query_params=query_items,
+                    accept_header=None,
+                )
                 if op.request_model is not None:
                     validated_body = op.request_model.model_validate(call_args)
                     raw_result = await op.handler(call_ctx, validated_body)

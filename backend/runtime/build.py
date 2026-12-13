@@ -49,6 +49,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.domains.settings.service import QwenTtsSettingsService
     from backend.domains.settings.system_service import SystemSettingsService
     from backend.engine.executor import WorkflowExecutor
+    from backend.engine.http_client import SafeHttpClient
     from backend.engine.providers.core import build_default_provider_registry
     from backend.engine.queue import MemoryRunStore
     from backend.js_worker.client import BunJsWorkerClient
@@ -92,11 +93,16 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     scene_svc = SceneService(scene_repo, settings_repo=settings_repo)
     resolved_assets = context.assets_root if context.assets_root is not None else (context.data_dir / "assets")
     asset_svc = AssetService(asset_repo, blob_root=resolved_assets, run_store=context.run_store)
-    js_worker = BunJsWorkerClient(bun_executable=context.bun_executable)
+    # Code steps opt in per-step via fileAccess.enabled; confine reads to the source tree.
+    js_worker = BunJsWorkerClient(
+        bun_executable=context.bun_executable,
+        file_access_root=context.settings.source_root,
+    )
     providers = build_default_provider_registry(
         js_worker=js_worker,
         settings_repo=settings_repo,
         artifacts_root=context.data_dir / "runs",
+        http_client_factory=SafeHttpClient,
     )
     executor = WorkflowExecutor(
         context.run_store, providers, scheduler, cancel_registry=context.cancel_registry

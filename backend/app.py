@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 import json
+import os
+import time
 from typing import TYPE_CHECKING, Any, Literal
 import uuid
 import zlib
@@ -19,6 +21,7 @@ from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.core.db import Database
 from backend.core.errors import ApiError, install_error_handlers, request_id_from
+from backend.core.logging import bind_context, configure_logging, get_runtime, log
 from backend.core.security import Principal, RequestContext
 from backend.domains.ops.routes import register_ops_routes
 
@@ -178,12 +181,21 @@ def create_app(
     static_proxy: StaticProxyFn | None = None,
 ) -> FastAPI:
     """Assemble an ASGI FastAPI instance for either the admin or public user listener."""
+    # Admin, public, and hot-updated generations share one process logger; repeated
+    # calls with the same configuration reuse it instead of stopping persistence.
+    configure_logging(settings)
     if auth_service is not None and credit_service is not None:
         auth_service.bind_credits(credit_service)
         credit_service.bind_identity(auth_service)
 
     registry = OperationRegistry()
-    register_ops_routes(registry, settings, db=db, frontend_ready=frontend_ready)
+    register_ops_routes(
+        registry,
+        settings,
+        db=db,
+        frontend_ready=frontend_ready,
+        log_max_rows=get_runtime().max_rows,
+    )
     if auth_service is not None:
         from backend.domains.auth.routes import register_auth_routes
 
@@ -225,6 +237,7 @@ def create_app(
 
     async def _worker_loop() -> None:
         assert run_service is not None and run_executor is not None
+        backoff_seconds = 0.05
         while not stop_event.is_set():
             try:
                 claim_token = uuid.uuid4()
@@ -233,12 +246,26 @@ def create_app(
                     await run_executor.execute_claimed(claimed)
                     if stop_event.is_set():
                         break
+                    backoff_seconds = 0.05
                     continue
                 await run_service._store.recover_expired("default", limit=32)
+                backoff_seconds = 0.05
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                # Never swallow the worker failure again: this is the loop that
+                # claims and recovers runs, so a silent failure means tasks stop
+                # moving with no trace anywhere.
+                log(
+                    "error",
+                    "worker.loop_failed",
+                    errorType=type(exc).__name__,
+                    code=getattr(exc, "code", None),
+                    backoffMs=round(backoff_seconds * 1000, 1),
+                )
+                await asyncio.sleep(backoff_seconds)
+                backoff_seconds = min(backoff_seconds * 2, 5.0)
+                continue
             await asyncio.sleep(0.05)
 
     @asynccontextmanager
@@ -261,6 +288,9 @@ def create_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
+            # Bounded drain: a listener shutdown must not lose the batch that is
+            # already queued, but it must also never hang on an unreachable database.
+            get_runtime().flush(timeout=2.0)
             if db is not None and manage_db_lifecycle:
                 await db.close()
 
@@ -283,12 +313,33 @@ def create_app(
     async def request_context_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         rid = str(uuid.uuid4())
         request.state.request_id = rid
-        response = await call_next(request)
-        if "x-request-id" not in response.headers:
-            response.headers["X-Request-ID"] = rid
-        if request.url.path.startswith(("/api/", "/mcp")) and "cache-control" not in response.headers:
-            response.headers["Cache-Control"] = "no-store"
-        return response
+        request.state.log_started_at = time.perf_counter()
+        with bind_context(request_id=rid):
+            response = await call_next(request)
+            if "x-request-id" not in response.headers:
+                response.headers["X-Request-ID"] = rid
+            path = request.url.path
+            is_api = path.startswith(("/api/", "/mcp"))
+            if is_api and "cache-control" not in response.headers:
+                response.headers["Cache-Control"] = "no-store"
+            # Health probes are high-frequency; keep them out of the bounded log
+            # window unless an operator explicitly asks for them. Successful
+            # static asset requests are also noise; failures still get recorded.
+            health_probe = path in ("/api/health", "/api/ready")
+            log_health = os.environ.get("ZANE_LOG_HEALTH", "").strip().lower() in {"1", "true", "yes", "on"}
+            if (is_api or response.status_code >= 400) and (not health_probe or log_health):
+                duration_ms = round((time.perf_counter() - request.state.log_started_at) * 1000, 2)
+                content_type = response.headers.get("content-type", "")
+                log(
+                    "warn" if response.status_code >= 400 else "info",
+                    "http.request",
+                    method=request.method,
+                    path=path,
+                    status=response.status_code,
+                    durationMs=duration_ms,
+                    stream=content_type.startswith("text/event-stream"),
+                )
+            return response
 
     custom_resolver = auth_resolver or (_default_auth_resolver if auth_service is None else None)
 

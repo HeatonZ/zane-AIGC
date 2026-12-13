@@ -1,7 +1,10 @@
-"""Single-source operational and runtime inspection endpoints."""
+"""Single-source operational, log-query, and client-diagnostic endpoints."""
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -10,7 +13,17 @@ from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.core.db import Database
 from backend.core.errors import ApiError
+from backend.core.log_buffer import (
+    MAX_QUERY_LENGTH,
+    LogCursorError,
+    LogCursorStale,
+    LogQueryError,
+    build_filter,
+)
+from backend.core.logging import current_context, get_runtime, log, normalize_event
+from backend.core.redaction import redact_log_text
 from backend.core.security import RequestContext
+from backend.domains.ops.log_query import query_system_logs_db
 from backend.engine.contracts import CORE_CAPABILITY_IDS
 
 _ALLOWED_OPS_LOG_FILES: tuple[str, ...] = (
@@ -21,6 +34,14 @@ _ALLOWED_OPS_LOG_FILES: tuple[str, ...] = (
     "zane-server.stdout.log",
     "zane-server.stderr.log",
 )
+_OPS_LOG_SCAN_BYTES = 4 * 1024 * 1024
+_OPS_LOG_MAX_TAIL = 2000
+_OPS_LOG_LINE_MAX_CHARS = 4000
+_LOG_PAGE_MAX = 200
+_LOG_PAGE_DEFAULT = 100
+_CLIENT_EVENT_MAX = 20
+_CLIENT_FIELD_MAX_BYTES = 8 * 1024
+_CLIENT_PATHS = ("/api/v1/client/logs",)
 
 
 class HealthResponse(BaseModel):
@@ -58,17 +79,23 @@ class CapabilityCatalogResponse(BaseModel):
 
 class SystemLogPage(BaseModel):
     schemaVersion: int = 1
-    source: str = "process"
-    revision: str
+    source: str = "database"
+    revision: str = ""
     entries: list[dict[str, Any]] = Field(default_factory=list)
     total: int = 0
     hasMore: bool = False
     nextCursor: str | None = None
     buffer: dict[str, int] = Field(
-        default_factory=lambda: {"capacity": 500, "size": 0, "dropped": 0, "retainedFromSequence": 0}
+        default_factory=lambda: {"capacity": 0, "size": 0, "dropped": 0, "retainedFromSequence": 0}
     )
-    levelsAvailable: list[str] = Field(default_factory=lambda: ["debug", "info", "warn", "error"])
+    levelsAvailable: list[str] = Field(default_factory=lambda: ["info", "warn", "error"])
     nextAction: str = "read_ops_log_or_narrow_filter"
+    persisted: bool = False
+    pending: int = 0
+    dropped: int = 0
+    purged: int = 0
+    fallback: bool = False
+    readFailure: str | None = None
 
 
 class OpsLogPage(BaseModel):
@@ -85,6 +112,51 @@ class OpsLogPage(BaseModel):
     missing: bool = False
     truncated: bool = False
     nextAction: str = "read_process_buffer_or_narrow_filter"
+
+
+class ClientLogEvent(BaseModel):
+    """One browser-reported failure; identity is always taken from the server principal."""
+
+    level: str = "error"
+    event: str
+    fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class ClientLogReportRequest(BaseModel):
+    events: list[ClientLogEvent] = Field(default_factory=list, max_length=_CLIENT_EVENT_MAX)
+
+
+class ClientLogReportResponse(BaseModel):
+    accepted: int = 0
+    rejected: int = 0
+
+
+class _ClientReportLimiter:
+    """Bounded per-identity sliding window so the public entry cannot be used as a log flood."""
+
+    def __init__(self, *, window_seconds: float = 60.0, max_events: int = 120, clock: Any = time.monotonic) -> None:
+        self._window = window_seconds
+        self._max_events = max_events
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def consume(self, key: str, count: int) -> int:
+        """Return how many events fit the remaining budget (0 means rate limited)."""
+        now = self._clock()
+        with self._lock:
+            bucket = self._buckets.setdefault(key, deque())
+            cutoff = now - self._window
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(self._buckets) > 4096:
+                for stale_key in [k for k, v in self._buckets.items() if not v or v[-1] <= cutoff][:1024]:
+                    self._buckets.pop(stale_key, None)
+            budget = max(0, self._max_events - len(bucket))
+            granted = min(budget, max(0, count))
+            for _ in range(granted):
+                bucket.append(now)
+            return granted
 
 
 _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
@@ -148,14 +220,54 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
 }
 
 
+def _query_dict(ctx: RequestContext) -> dict[str, str]:
+    return {key: value for key, value in ctx.query_params}
+
+
+def _bounded_tail(path: Path, *, max_bytes: int, max_lines: int) -> tuple[list[str], int, bool, int, bool]:
+    """Read at most ``max_bytes`` from the end of ``path`` without loading the whole file.
+
+    Returns ``(lines, scanned_bytes, scanned_whole_file, file_bytes, line_window_truncated)``.
+    A partial first line produced by the seek window is dropped so every returned line
+    is complete relative to the window; line numbers are window-relative. The line
+    window flag is separate from the byte flag: a small file with more than
+    ``max_lines`` lines is fully scanned but not fully returned.
+    """
+    with path.open("rb") as handle:
+        handle.seek(0, 2)
+        file_bytes = handle.tell()
+        start = max(0, file_bytes - max_bytes)
+        handle.seek(start)
+        raw = handle.read(max_bytes)
+    scanned_whole_file = start == 0
+    text = raw.decode("utf-8", errors="replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    lines = text.splitlines()
+    if not scanned_whole_file and lines:
+        # The first line is probably cut in the middle; never present it as complete.
+        lines = lines[1:]
+    line_window_truncated = len(lines) > max_lines
+    if line_window_truncated:
+        lines = lines[-max_lines:]
+    return lines, len(raw), scanned_whole_file, file_bytes, line_window_truncated
+
+
+def _clip_line(text: str) -> tuple[str, bool]:
+    safe, truncated = redact_log_text(text, limit=_OPS_LOG_LINE_MAX_CHARS)
+    return safe, truncated
+
+
 def register_ops_routes(
     registry: OperationRegistry,
     settings: BackendSettings,
     *,
     db: Database | None = None,
     frontend_ready: bool = False,
+    log_max_rows: int = 200_000,
 ) -> OperationRegistry:
-    """Register M0 operational endpoints onto the unified single-source OperationRegistry."""
+    """Register operational endpoints onto the unified single-source OperationRegistry."""
+    client_limiter = _ClientReportLimiter()
 
     @registry.operation(
         op_id="health_check",
@@ -259,53 +371,218 @@ def register_ops_routes(
         method="GET",
         path="/api/v1/maintenance/logs",
         access="admin",
-        summary="读取进程日志缓冲区（兼容维护控制台日志页）",
+        mcp_tool="get_maintenance_logs",
+        summary="读取 PostgreSQL 持久化系统日志（管理员排障）",
         response_model=SystemLogPage,
         tags=("ops",),
     )
-    async def get_maintenance_logs(_ctx: RequestContext) -> SystemLogPage:
-        return SystemLogPage(revision=settings.release_id)
+    async def get_maintenance_logs(ctx: RequestContext) -> SystemLogPage:
+        params = _query_dict(ctx)
+        try:
+            filter_spec = build_filter(params)
+        except LogQueryError as exc:
+            raise ApiError(400, exc.code, str(exc)) from exc
+        raw_limit = params.get("limit") or str(_LOG_PAGE_DEFAULT)
+        try:
+            limit = int(raw_limit)
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_LOG_QUERY", "limit 必须为整数") from exc
+        if limit < 1 or limit > _LOG_PAGE_MAX:
+            raise ApiError(400, "INVALID_LOG_QUERY", f"limit 必须在 1 到 {_LOG_PAGE_MAX} 之间")
+        cursor = params.get("cursor") or None
+        if cursor is not None and len(cursor) > 512:
+            raise ApiError(400, "INVALID_LOG_QUERY", "cursor 无效")
+
+        runtime = get_runtime()
+        persistence = runtime.persistence
+        # The database is authoritative whenever it is reachable. ``persistence["configured"]``
+        # only says whether *this* process owns a writer; a listener that never configured one
+        # (or a second worker) must still read the durable rows instead of the local ring.
+        if db is not None and db.is_open:
+            try:
+                page = await query_system_logs_db(db, filter_spec, limit=limit, cursor=cursor, max_rows=log_max_rows)
+            except LogCursorStale as exc:
+                raise ApiError(
+                    409,
+                    "LOG_CURSOR_STALE",
+                    "游标对应的日志已被保留策略清理，请从第一页重新读取",
+                    details={"retainedFromSequence": exc.retained_from_sequence, "revision": exc.current_revision},
+                ) from exc
+            except LogCursorError as exc:
+                raise ApiError(400, "INVALID_LOG_CURSOR", f"日志游标无效：{exc.reason}") from exc
+            except LogQueryError as exc:
+                raise ApiError(400, exc.code, str(exc)) from exc
+            except Exception as exc:
+                # A read failure must not look like "no logs": fall back to the live
+                # window and say so explicitly.
+                log("warn", "log.query_failed", errorType=type(exc).__name__)
+                return _buffer_page(runtime, filter_spec, limit, cursor, read_failure=f"{type(exc).__name__}")
+            page["pending"] = persistence["pending"]
+            page["dropped"] = persistence["dropped"]
+            page["fallback"] = persistence["degraded"]
+            page["readFailure"] = None
+            return SystemLogPage(**page)
+        return _buffer_page(
+            runtime,
+            filter_spec,
+            limit,
+            cursor,
+            read_failure="database_not_configured" if db is None else "database_closed",
+        )
+
+    def _buffer_page(runtime: Any, filter_spec: Any, limit: int, cursor: str | None, *, read_failure: str | None) -> SystemLogPage:
+        """Live window fallback; explicitly marked as not persisted."""
+        try:
+            result = runtime.query(filter_spec, limit=limit, cursor=cursor)
+        except LogCursorStale as exc:
+            raise ApiError(
+                409,
+                "LOG_CURSOR_STALE",
+                "游标对应的日志已被窗口淘汰，请从第一页重新读取",
+                details={"retainedFromSequence": exc.retained_from_sequence},
+            ) from exc
+        except LogCursorError as exc:
+            raise ApiError(400, "INVALID_LOG_CURSOR", f"日志游标无效：{exc.reason}") from exc
+        persistence = runtime.persistence
+        return SystemLogPage(
+            source="process",
+            revision=runtime.epoch,
+            entries=[
+                {
+                    "sequence": record.sequence,
+                    "time": record.time,
+                    "level": record.level,
+                    "event": record.event,
+                    "fields": record.fields,
+                    "truncated": record.truncated,
+                }
+                for record in result.entries
+            ],
+            total=result.total,
+            hasMore=result.has_more,
+            nextCursor=result.next_cursor,
+            buffer={
+                "capacity": result.capacity,
+                "size": result.size,
+                "dropped": result.dropped,
+                "retainedFromSequence": result.retained_from_sequence,
+            },
+            levelsAvailable=result.levels_available,
+            persisted=False,
+            pending=persistence["pending"],
+            dropped=persistence["dropped"],
+            purged=result.purged,
+            fallback=True,
+            readFailure=read_failure,
+        )
 
     @registry.operation(
         op_id="get_maintenance_ops_logs",
         method="GET",
         path="/api/v1/maintenance/logs/ops",
         access="admin",
-        summary="读取受限允许列表中的运维日志文件尾部",
+        summary="读取受限白名单内运维日志文件的有界尾部窗口",
         response_model=OpsLogPage,
         tags=("ops",),
     )
     async def get_maintenance_ops_logs(ctx: RequestContext) -> OpsLogPage:
-        q = dict(ctx.query_params)
+        q = _query_dict(ctx)
         req_file = q.get("file") or "watchdog-server.log"
         if req_file not in _ALLOWED_OPS_LOG_FILES:
             raise ApiError(400, "INVALID_LOG_FILE", "不支持读取该运维日志文件")
         try:
-            tail = max(1, min(int(q.get("tailLines") or q.get("limit") or "200"), 1000))
+            tail = int(q.get("tailLines") or q.get("limit") or "200")
         except ValueError as exc:
             raise ApiError(400, "INVALID_REQUEST", "tailLines 必须为整数") from exc
+        if tail < 1 or tail > _OPS_LOG_MAX_TAIL:
+            raise ApiError(400, "INVALID_REQUEST", f"tailLines 必须在 1 到 {_OPS_LOG_MAX_TAIL} 之间")
         data_root = Path(settings.data_dir).resolve()
         candidate = (data_root / req_file).resolve()
+        available = [name for name in _ALLOWED_OPS_LOG_FILES if (data_root / name).resolve().parent == data_root and (data_root / name).is_file()]
         if candidate.parent != data_root or not candidate.is_file():
-            return OpsLogPage(file=req_file, tailLines=tail, missing=True)
-        raw_bytes = candidate.read_bytes()
-        text = raw_bytes[-262_144:].decode("utf-8", errors="replace")
-        all_lines = text.splitlines()
-        selected = all_lines[-tail:]
-        start_num = max(1, len(all_lines) - len(selected) + 1)
-        items = [
-            {"lineNumber": start_num + idx, "text": line[:4000], "truncated": len(line) > 4000}
-            for idx, line in enumerate(selected)
-        ]
+            return OpsLogPage(file=req_file, tailLines=tail, missing=True, available=available)
+        try:
+            raw_lines, scanned_bytes, whole_file, file_bytes, line_window_truncated = _bounded_tail(
+                candidate, max_bytes=_OPS_LOG_SCAN_BYTES, max_lines=_OPS_LOG_MAX_TAIL
+            )
+        except OSError as exc:
+            raise ApiError(503, "LOG_FILE_UNREADABLE", "运维日志文件当前不可读") from exc
+        selected = raw_lines[-tail:]
+        start_num = max(1, len(raw_lines) - len(selected) + 1)
+        items: list[dict[str, Any]] = []
+        line_truncated = False
+        for idx, line in enumerate(selected):
+            text, clipped = _clip_line(line)
+            line_truncated = line_truncated or clipped
+            items.append({"lineNumber": start_num + idx, "text": text, "truncated": clipped})
         return OpsLogPage(
             file=req_file,
             lines=items,
-            totalLines=len(all_lines),
+            totalLines=len(raw_lines),
             tailLines=len(items),
-            scannedWholeFile=len(raw_bytes) <= 262_144,
-            scannedBytes=min(len(raw_bytes), 262_144),
+            scannedWholeFile=whole_file,
+            scannedBytes=scanned_bytes,
+            # `complete` means the returned lines are the whole file. A fully
+            # scanned file can still have a truncated line window.
+            complete=whole_file and not line_window_truncated and file_bytes == scanned_bytes,
+            available=available,
             missing=False,
-            truncated=len(raw_bytes) > 262_144,
+            truncated=line_truncated or not whole_file or line_window_truncated,
         )
+
+    @registry.operation(
+        op_id="report_client_logs",
+        method="POST",
+        path="/api/v1/client/logs",
+        access="authenticated",
+        summary="浏览器端异常上报（身份取自服务端会话，不接收正文）",
+        response_model=ClientLogReportResponse,
+        request_model=ClientLogReportRequest,
+        max_body_bytes=64 * 1024,
+        tags=("ops",),
+    )
+    async def report_client_logs(ctx: RequestContext, body: ClientLogReportRequest) -> ClientLogReportResponse:
+        assert ctx.principal is not None
+        identity = f"{ctx.principal.user_id}:{ctx.client_ip or 'unknown'}"
+        granted = client_limiter.consume(identity, len(body.events))
+        accepted = 0
+        rejected = 0
+        for index, event in enumerate(body.events):
+            if index >= granted:
+                rejected += 1
+                continue
+            level = event.level.strip().lower()
+            if level not in ("info", "warn", "error"):
+                level = "error"
+            event_name = normalize_event(event.event)
+            fields: dict[str, Any] = {}
+            for key, value in event.fields.items():
+                if len(fields) >= 16:
+                    break
+                key_text = str(key)[:64]
+                if key_text in ("userId", "actorId", "requestId", "runId", "sceneId", "packageRunId"):
+                    # Correlation comes from the server context, never from the browser.
+                    continue
+                fields[key_text] = value
+            try:
+                import json
+
+                if len(json.dumps(fields, ensure_ascii=False, default=str)) > _CLIENT_FIELD_MAX_BYTES:
+                    fields = {"omitted": "oversize"}
+            except (TypeError, ValueError):
+                fields = {"omitted": "unserializable"}
+            log(
+                level,
+                event_name if event_name.startswith("client.") else f"client.{event_name}",
+                source="browser",
+                actorId=ctx.principal.user_id,
+                requestId=ctx.request_id,
+                clientRequestId=current_context().get("requestId"),
+                **fields,
+            )
+            accepted += 1
+        if rejected:
+            log("warn", "client.log_rate_limited", actorId=ctx.principal.user_id, rejected=rejected)
+        return ClientLogReportResponse(accepted=accepted, rejected=rejected)
 
     return registry

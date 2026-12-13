@@ -57,6 +57,7 @@
 
 - [backend-redesign.md](design/backend-redesign.md) — Python + PostgreSQL 新后端总架构与分期重构设计。
 - [source-architecture.md](design/source-architecture.md) — 源码架构、迁移边界与可复核验收设计。
+- [logging.md](design/logging.md) — PostgreSQL 持久化日志、关联查询与安全排障契约。
 - [capabilities-and-reruns.md](design/capabilities-and-reruns.md) — 能力包与局部重做：复用通用能力，少造场景专用执行器。
 - [ai-development.md](design/ai-development.md) — AI 业务验收：用同源 HTTP/MCP 闭环证明 AI 能完成业务。
 

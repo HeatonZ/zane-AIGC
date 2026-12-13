@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from copy import deepcopy
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
 from backend.core.errors import ApiError
+from backend.core.logging import bind_context, log
 
 from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, step_capability_id
 from .queue import RunStore, StoredRun
@@ -211,6 +213,32 @@ def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any],
     return any(outcomes) if mode == "any" else all(outcomes)
 
 
+def _match_step_fallback(
+    step: dict[str, Any],
+    outcome: "ProviderOutcome",
+    inputs_map: dict[str, Any],
+    step_outputs: dict[str, dict[str, Any]],
+) -> str | None:
+    """Return the stepId fallback target for a definite, error-code-matched failure (per stepFallback contract)."""
+    fallback = step.get("fallback") if isinstance(step.get("fallback"), dict) else None
+    if fallback is None or fallback.get("capability"):
+        return None
+    target = fallback.get("stepId")
+    if not isinstance(target, str) or not target or target == str(step.get("id")):
+        return None
+    if fallback.get("on") != "definite_failure" or outcome.outcome_unknown:
+        return None
+    codes = fallback.get("errorCodes")
+    if not isinstance(codes, list) or not codes:
+        return None
+    if str(outcome.error_code or "") not in {str(code) for code in codes}:
+        return None
+    condition = fallback.get("condition")
+    if condition is not None and not _evaluate_condition(condition, inputs_map, step_outputs, None, None):
+        return None
+    return target
+
+
 class WorkflowExecutor:
     """Executes one claimed workflow run with external receipt guards, review pauses, carry, and GPU scheduling."""
 
@@ -255,6 +283,7 @@ class WorkflowExecutor:
     ) -> ProviderOutcome:
         cap_id = step_capability_id(step)
         if cap_id is None:
+            log("error", "step.unsupported", stepId=str(step.get("id") or ""), itemKey=item_key)
             return ProviderOutcome(
                 status="failed",
                 error_code="UNSUPPORTED_CAPABILITY",
@@ -277,6 +306,7 @@ class WorkflowExecutor:
                     config=config,
                     cancel_event=cancel_event,
                     existing_receipt=existing_rec,
+                    output_ports=tuple(step.get("outputs") or []),
                 )
                 base_url = config.get("baseUrl") if isinstance(config.get("baseUrl"), str) else None
                 if provider.gpu_mode == "none":
@@ -296,6 +326,14 @@ class WorkflowExecutor:
                 payload={"inputsHash": len(str(resolved_inputs))},
             )
             if not won:
+                log(
+                    "info" if receipt.state == ExternalReceiptState.COMPLETED else "warn",
+                    "provider.receipt_replayed",
+                    stepId=str(step["id"]),
+                    itemKey=attempt_item_key,
+                    capability=cap_id,
+                    receiptState=str(receipt.state),
+                )
                 if receipt.state == ExternalReceiptState.COMPLETED:
                     return ProviderOutcome(
                         status="completed",
@@ -365,11 +403,23 @@ class WorkflowExecutor:
             outcome = await call_once(attempt)
             if outcome.status == "completed":
                 return outcome
+            log(
+                "warn",
+                "provider.outcome_failed",
+                stepId=str(step["id"]),
+                itemKey=item_key,
+                capability=cap_id,
+                attempt=attempt,
+                status=outcome.status,
+                errorCode=outcome.error_code,
+                outcomeUnknown=bool(outcome.outcome_unknown),
+            )
             # CRITICAL INVARIANT: outcome_unknown or already-submitted MUST block BOTH retries AND fallback!
             if outcome.outcome_unknown or outcome.status == "submitted":
                 return outcome
             if attempt < retries and not cancel_event.is_set():
                 attempt += 1
+                log("info", "provider.retry", stepId=str(step["id"]), itemKey=item_key, attempt=attempt, maxRetries=retries)
                 await asyncio.sleep(0.01 * attempt)
                 continue
             break
@@ -379,6 +429,14 @@ class WorkflowExecutor:
         if fallback and fallback.get("capability"):
             fb_cond = fallback.get("condition") if isinstance(fallback.get("condition"), dict) else None
             if fb_cond is None or _evaluate_condition(fb_cond, resolved_inputs, {}, None, None):
+                log(
+                    "warn",
+                    "provider.fallback",
+                    stepId=str(step["id"]),
+                    itemKey=item_key,
+                    fromCapability=cap_id,
+                    toCapability=str(fallback.get("capability")),
+                )
                 fb_step = {
                     **step,
                     "id": f"{step['id']}__fallback",
@@ -419,10 +477,10 @@ class WorkflowExecutor:
                 if getattr(exc, "code", None) == "RUN_LEASE_LOST":
                     # Finalization or takeover is surfaced by the next store operation.
                     return
-                logger.warning("renew_lease api error, retrying: %s", exc.code)
-            except Exception:
+                log("warn", "run.lease_renew_failed", runId=str(run_id), code=getattr(exc, "code", None))
+            except Exception as exc:
                 # A transient DB/network failure must not permanently disable renewals.
-                logger.warning("renew_lease failed, retrying", exc_info=True)
+                log("warn", "run.lease_renew_failed", runId=str(run_id), errorType=type(exc).__name__)
 
     async def execute_claimed(self, claimed_run: StoredRun) -> StoredRun:
         """Execute a claimed run until completion, waiting review pause, cancellation, or failure."""
@@ -439,7 +497,37 @@ class WorkflowExecutor:
                     cancel_event=cancel_event,
                 )
             )
-            return await self._execute_claimed(claimed_run, cancel_event)
+            with bind_context(
+                runId=str(claimed_run.run_id),
+                sceneId=claimed_run.scene_id,
+                packageRunId=claimed_run.package_run_id,
+            ):
+                started = time.monotonic()
+                log(
+                    "info",
+                    "run.claimed",
+                    projectKey=claimed_run.project_key,
+                    sceneVersion=claimed_run.scene_version,
+                    stepCount=claimed_run.step_count,
+                    resumedFromRunId=str(claimed_run.resumed_from_run_id) if claimed_run.resumed_from_run_id else None,
+                    rerunFromRunId=str(claimed_run.rerun_from_run_id) if claimed_run.rerun_from_run_id else None,
+                )
+                finished = await self._execute_claimed(claimed_run, cancel_event)
+                # Terminal run events reuse the vocabulary the design doc and the admin
+                # page already classify: run.completed / run.failed / run.cancelled.
+                terminal_event = {
+                    "completed": "run.completed",
+                    "cancelled": "run.cancelled",
+                }.get(str(finished.status), "run.failed")
+                log(
+                    "info" if finished.status == "completed" else "warn",
+                    terminal_event,
+                    status=str(finished.status),
+                    settledCredits=finished.settled_credits,
+                    outputCount=finished.output_count,
+                    durationMs=round((time.monotonic() - started) * 1000, 1),
+                )
+                return finished
         finally:
             if heartbeat is not None:
                 heartbeat.cancel()
@@ -465,6 +553,8 @@ class WorkflowExecutor:
         step_states: dict[str, dict[str, Any]] = dict(snapshot.get("stepStates") or {})
         reused_step_ids = set(str(x) for x in (snapshot.get("reusedStepIds") or []))
         resolved_reviews = dict(snapshot.get("resolvedReviews") or {})
+        # Steps promoted by a stepId fallback run regardless of their normal startCondition.
+        fallback_targets: set[str] = set(str(x) for x in (snapshot.get("fallbackTargets") or []))
 
         step_outputs: dict[str, dict[str, Any]] = {
             sid: dict(st.get("outputs") or {}) for sid, st in step_states.items() if st.get("status") == "completed"
@@ -494,6 +584,12 @@ class WorkflowExecutor:
                 if existing_state.get("status") == "completed":
                     step_outputs[sid] = dict(existing_state.get("outputs") or {})
                     total_output_count += len(step_outputs[sid])
+                    continue
+
+                if existing_state.get("status") == "failed" and existing_state.get("fallbackStepId"):
+                    # Already failed into a fallback before an interruption: don't re-run this step.
+                    step_outputs[sid] = {}
+                    fallback_targets.add(str(existing_state["fallbackStepId"]))
                     continue
 
                 if sid in reused_step_ids and existing_state.get("outputs") is not None:
@@ -527,6 +623,7 @@ class WorkflowExecutor:
                     step_states[sid] = {"stepId": sid, "status": "waiting", "reviewId": rev_id}
                     snapshot["stepStates"] = step_states
                     snapshot["chargedUnits"] = charged_units
+                    log("info", "run.review.waiting", stepId=sid, reviewId=rev_id, stepIndex=idx)
                     return await self._store.enter_waiting(
                         claimed_run.run_id,
                         claim_token,
@@ -537,7 +634,8 @@ class WorkflowExecutor:
                         run_snapshot=snapshot,
                     )
 
-                if not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
+                if sid not in fallback_targets and not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
+                    log("info", "step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
                     step_states[sid] = {"stepId": sid, "status": "skipped", "outputs": {}}
                     step_outputs[sid] = {}
                     snapshot["stepStates"] = step_states
@@ -556,6 +654,15 @@ class WorkflowExecutor:
 
                 exec_cfg = step.get("execution") if isinstance(step.get("execution"), dict) else {}
                 unit_cost = max(0, int(step.get("unitCredits") or 0))
+                log(
+                    "info",
+                    "step.started",
+                    stepId=sid,
+                    stepIndex=idx,
+                    capability=step_capability_id(step),
+                    mode=str(exec_cfg.get("mode") or "single"),
+                    unitCredits=unit_cost,
+                )
                 if exec_cfg.get("mode") == "for_each":
                     raw_items = _resolve_ref(exec_cfg.get("sourceRef"), inputs_map, step_outputs, None, None)
                     items_list = list(raw_items) if isinstance(raw_items, list) else []
@@ -571,6 +678,14 @@ class WorkflowExecutor:
                     concurrency = max(1, int(exec_cfg.get("itemConcurrency") or 1))
                     if carry_cfg is not None:
                         concurrency = 1  # Sequential carry propagation preserves deterministic ordering
+                    log(
+                        "info",
+                        "step.items_resolved",
+                        stepId=sid,
+                        itemCount=len(items_list),
+                        concurrency=concurrency,
+                        carry=carry_cfg is not None,
+                    )
 
                     async def run_one(item_idx: int, item_val: Any, cur_carry: Any) -> dict[str, Any]:
                         prev_item = prior_by_idx.get(item_idx)
@@ -596,6 +711,19 @@ class WorkflowExecutor:
                             cancel_event=cancel_event,
                         )
                         if out.status != "completed":
+                            log(
+                                "warn" if out.status == "submitted" else "error",
+                                "step.item.failed",
+                                stepId=str(step["id"]),
+                                itemIndex=item_idx,
+                                itemKey=f"item:{item_idx}",
+                                status=out.status,
+                                errorCode=out.error_code,
+                                # Scrubbed, clipped summary: without it the page can only
+                                # show a code, and "why" is the whole point of the row.
+                                errorSummary=f"步骤执行失败（{out.error_code or 'STEP_FAILED'}）",
+                                outcomeUnknown=bool(out.outcome_unknown),
+                            )
                             return {
                                 "index": item_idx,
                                 "status": "failed",
@@ -636,6 +764,17 @@ class WorkflowExecutor:
 
                     failed_it = next((r for r in item_results if r["status"] != "completed"), None)
                     if failed_it is not None:
+                        log(
+                            "error",
+                            "step.failed",
+                            stepId=sid,
+                            stepIndex=idx,
+                            status=failed_it["status"],
+                            errorCode=failed_it.get("errorCode") or "STEP_FAILED",
+                            errorSummary=f"逐项执行失败（{failed_it.get('errorCode') or 'STEP_FAILED'}）",
+                            itemIndex=failed_it.get("index"),
+                            outcomeUnknown=bool(failed_it.get("outcomeUnknown")),
+                        )
                         step_states[sid] = {"stepId": sid, "status": failed_it["status"], "items": item_results}
                         snapshot["stepStates"] = step_states
                         snapshot["chargedUnits"] = charged_units
@@ -674,6 +813,55 @@ class WorkflowExecutor:
                         cancel_event=cancel_event,
                     )
                     if out.status != "completed":
+                        log(
+                            "error",
+                            "step.failed",
+                            stepId=sid,
+                            stepIndex=idx,
+                            status=out.status,
+                            errorCode=out.error_code or "STEP_FAILED",
+                            errorSummary=f"步骤执行失败（{out.error_code or 'STEP_FAILED'}）",
+                            outcomeUnknown=bool(out.outcome_unknown),
+                        )
+                        fb_target = None
+                        if not out.outcome_unknown and not cancel_event.is_set():
+                            candidate = _match_step_fallback(step, out, inputs_map, step_outputs)
+                            if candidate is not None and any(
+                                isinstance(later, dict) and str(later.get("id")) == candidate
+                                for later in steps[idx + 1:]
+                            ):
+                                fb_target = candidate
+                        if fb_target is not None:
+                            # Keep this step failed with empty outputs, then let the later target run in order.
+                            step_states[sid] = {
+                                "stepId": sid,
+                                "status": "failed",
+                                "fallbackStepId": fb_target,
+                                "outputs": {},
+                                "outcomeUnknown": False,
+                            }
+                            step_outputs[sid] = {}
+                            fallback_targets.add(fb_target)
+                            snapshot["stepStates"] = step_states
+                            snapshot["fallbackTargets"] = sorted(fallback_targets)
+                            snapshot["chargedUnits"] = charged_units
+                            await self._store.save_progress(
+                                claimed_run.run_id,
+                                claim_token,
+                                step_id=sid,
+                                step_index=idx,
+                                step_status="failed",
+                                step_snapshot=step_states[sid],
+                                run_snapshot=snapshot,
+                                event_type="step.failed",
+                                event_payload={
+                                    "stepId": sid,
+                                    "fallbackStepId": fb_target,
+                                    "code": out.error_code or "STEP_FAILED",
+                                    "message": out.error_message or "步骤执行失败",
+                                },
+                            )
+                            continue
                         step_states[sid] = {"stepId": sid, "status": "failed", "outcomeUnknown": out.outcome_unknown}
                         snapshot["stepStates"] = step_states
                         snapshot["chargedUnits"] = charged_units
@@ -699,6 +887,14 @@ class WorkflowExecutor:
                 total_output_count += len(step_outputs[sid])
                 snapshot["stepStates"] = step_states
                 snapshot["chargedUnits"] = charged_units
+                log(
+                    "info",
+                    "step.completed",
+                    stepId=sid,
+                    stepIndex=idx,
+                    outputKeys=len(step_outputs[sid]),
+                    chargedUnits=unit_cost,
+                )
                 await self._store.save_progress(
                     claimed_run.run_id,
                     claim_token,
@@ -725,6 +921,7 @@ class WorkflowExecutor:
                 run_snapshot=snapshot,
             )
         except asyncio.CancelledError:
+            log("warn", "run.cancelled", chargedUnits=charged_units)
             snapshot["stepStates"] = step_states
             snapshot["chargedUnits"] = charged_units
             return await self._store.finalize_run(
@@ -737,6 +934,13 @@ class WorkflowExecutor:
                 error_payload={"code": "RUN_CANCELLED", "message": "运行已取消"},
             )
         except Exception as exc:
+            log(
+                "error",
+                "run.failed",
+                errorType=type(exc).__name__,
+                code=getattr(exc, "code", None),
+                chargedUnits=charged_units,
+            )
             snapshot["stepStates"] = step_states
             snapshot["chargedUnits"] = charged_units
             try:

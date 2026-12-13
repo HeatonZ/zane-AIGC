@@ -534,9 +534,14 @@ export interface SystemLogOpsLine {
   truncated?: boolean;
 }
 
+/**
+ * PostgreSQL `system_logs` is authoritative; the process ring is only the
+ * not-yet-persisted window and the read fallback. `source` says which one answered:
+ * "database" = durable rows, "process" = this process' in-memory ring only.
+ */
 export interface SystemLogPage {
   schemaVersion: 1;
-  source: "process";
+  source: "process" | "database";
   revision: string;
   entries: SystemLogEntry[];
   total: number;
@@ -550,6 +555,18 @@ export interface SystemLogPage {
   };
   levelsAvailable: LogLevelName[];
   nextAction: "read_ops_log_or_narrow_filter";
+  /** True only when the rows on this page came from `system_logs`. */
+  persisted: boolean;
+  /** Records the writer has accepted but not committed yet. */
+  pending: number;
+  /** Records evicted before they could be committed (buffer or queue overflow). */
+  dropped: number;
+  /** Rows removed by the retention/row-cap purge. */
+  purged: number;
+  /** True when the writer is degraded, so `pending` may not drain. */
+  fallback: boolean;
+  /** Why the database could not answer, e.g. "database_not_configured". */
+  readFailure?: string | null;
 }
 
 export interface OpsLogPage {

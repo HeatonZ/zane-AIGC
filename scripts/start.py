@@ -365,6 +365,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"backend-v2: invalid configuration: {exc}", file=sys.stderr)
             return 2
 
+        # Install the process logger before the host/generation logs anything, so
+        # hot-update startup events reach the same durable writer as request logs.
+        from backend.core.logging import configure_logging
+
+        configure_logging(settings)
+
         db = Database(dsn) if dsn else None
 
         async def _open_database() -> None:
@@ -512,11 +518,17 @@ def main(argv: list[str] | None = None) -> int:
                         _request_stop()
                         await asyncio.gather(*tasks, return_exceptions=True)
 
+            from backend.core.logging import shutdown_logging
+
             loop_factory = getattr(asyncio, "SelectorEventLoop", None)
-            if loop_factory is not None:
-                with asyncio.Runner(loop_factory=loop_factory) as runner:
-                    return runner.run(_run_servers())
-            return asyncio.run(_run_servers())
+            try:
+                if loop_factory is not None:
+                    with asyncio.Runner(loop_factory=loop_factory) as runner:
+                        return runner.run(_run_servers())
+                return asyncio.run(_run_servers())
+            finally:
+                # Bounded drain of the diagnostic log writer after every listener stopped.
+                shutdown_logging(timeout=5.0)
 
         try:
             baseline = _prepare_initial_snapshot(

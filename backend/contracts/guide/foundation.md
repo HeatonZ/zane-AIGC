@@ -459,7 +459,17 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-logs
 
-管理员只读日志查看，两个来源分离且都不接受调用方路径：进程内结构化日志窗口由现有log()采集点写入有界环形缓冲（ZANE_LOG_BUFFER_ENTRIES，默认2000，范围100–20000；重启即清零、不落库、不新增PostgreSQL表，与RunMetricsTracker同构），最近优先返回sequence/time/level/event/已脱敏fields，支持按level最低等级、event前缀、q关键字（事件名与字段JSON）、runId（含sourceRunId/newRunId祖先）与sceneId筛选，游标是按sequence定位的keyset锚点，因此追加安全：读取本日志本身会写入http.request条目，续页不会因此在翻页中途失效，也不重不漏；游标绑定筛选条件、换筛选复用返回400 INVALID_LOG_CURSOR，只有更早条目被容量挤出（最旧保留边界前移）才返回409 LOG_PAGE_CHANGED（带currentRevision/retainedFromSequence）要求重读第一页，buffer.dropped>0表示更早日志已被容量挤出而不是未产生；运维日志文件尾部只读取APP_DATA_DIR下白名单成员（watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log），默认末尾200行（最大2000），明确返回available/missing/complete/scannedWholeFile/scannedBytes/truncated，超过4MB字节上限时只扫描尾部窗口并声明totalLines/lineNumber只相对该窗口——因此它不是任意文件读取代理。两个来源都对凭证/密钥键值、URL查询串与内联Bearer/密钥赋值脱敏（保留密钥字段名与引号，脱敏后该行仍是合法JSON），超长字段裁剪并置truncated=true（不静默截断），运维日志首行的UTF-8 BOM会被剥离以便按JSON读取；仍会包含本机地址与项目路径（这正是诊断价值），但不含提示词、模型对话、运行输入全文或任何密钥明文。只读：不写文件、不轮转、不删除、不生成、不执行、不分页外变更；普通用户入口不提供该能力。1.7.9起管理端逐行显示中文事件名、分类与摘要，展开为字段表（展示层派生）；运维日志JSON行结构化、非JSON行留原文。步骤生命周期（step.*与step.item.*）也写入同一缓冲，runId过滤可见逐步过程，但不参与状态机。
+系统日志以 PostgreSQL 为权威存储：迁移 0003 创建 system_logs（sequence、event_id、occurred_at、level、event、fields_jsonb 与关联筛选列）和单行 system_log_meta（store_id、revision、purged_count）。log() 落库前脱敏并裁剪，由独立 LogWriter 有界批量写入；进程缓冲只用于未落库/pending 及读库失败的降级视图，不写 JSONL 文件。已落库记录跨重启保留，admin/public/hotupdate 复用 writer，release 更新不关闭旧 writer。
+
+GET /api/v1/maintenance/logs（get_maintenance_logs；旧名称 get_system_logs）在数据库连接打开时始终查库，即便本进程没有配置 writer。source=database、persisted=true 表示持久化页面；读库异常退回 source=process、persisted=false，并标明 fallback/readFailure。pending 包括排队与在途未提交记录，dropped 表示未落库丢弃，purged 是数据库累计保留清理条数；页面显示“已持久化/仅本进程/待写N/已清理N/降级原因”，不能把降级空页当成没有日志。
+
+筛选支持 level 最低等级、event/excludeEvent 单个前缀、q、requestId、runId（含 sourceRunId/newRunId/parentRunId）、sceneId、packageRunId、releaseId、since/until，limit=1–200。sequence 降序 keyset 游标绑定筛选指纹与持久 store_id，因此跨重启与热更新有效；插入事务 advisory lock 保证 sequence 提交顺序。换筛选返回 400 INVALID_LOG_CURSOR；锚点被保留策略清理返回 409 LOG_CURSOR_STALE（retainedFromSequence/revision），需重读第一页。降级视图的进程游标不能跨重启或与 DB 游标混用。
+
+ZANE_LOG_DB_ENABLED 默认 true；ZANE_LOG_DB_MAX_ROWS 默认 200000（1000–2000000），ZANE_LOG_RETENTION_DAYS 默认 14（1–365），writer 每 900 秒有界清理，更新 purged_count/revision；查询不清理。ZANE_LOG_BUFFER_ENTRIES 默认 2000（100–20000）只影响 pending/降级窗口；ZANE_LOG_STDERR 默认 true，ZANE_LOG_HEALTH 默认关闭，ZANE_LOG_LEVEL 控制采集下限。关闭本进程写入不会禁止读取历史。
+
+凭证、提示词、正文、输入/输出整值 REDACTED；errorCode/status/stepId/runId 保留定位，短 errorSummary 脱敏后裁剪，不能外泄正文或密钥。事件统一 step.* / step.item.* 和 run.completed/run.failed/run.cancelled，provider.* 与 hotupdate.* 有中文分类标签。日志是旁路，不参与状态机。
+
+运维文件仍只读 APP_DATA_DIR 下白名单 watchdog.log、watchdog-server.log、server.stdout.log、server.stderr.log、zane-server.stdout.log、zane-server.stderr.log；不接受任意路径，不写、不轮转、不删除文件。默认尾部 200 行，最大 2000，超过 4MB 只扫末尾并返回 scannedWholeFile/scannedBytes/complete/missing/truncated；totalLines/lineNumber 此时仅相对窗口。普通用户入口不提供日志读取。
 
 | 工具 | 副作用 |
 | --- | --- |
