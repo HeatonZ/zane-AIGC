@@ -13,7 +13,14 @@ from uuid import UUID, uuid4
 from backend.core.errors import ApiError
 from backend.core.logging import bind_context, log
 
-from .contracts import ExternalReceiptState, ProviderContext, ProviderOutcome, ProviderRegistry, step_capability_id
+from .contracts import (
+    ExternalReceiptState,
+    ProviderContext,
+    ProviderOutcome,
+    ProviderRegistry,
+    resolve_gpu_mode,
+    step_capability_id,
+)
 from .queue import RunStore, StoredRun, _iso
 from .scheduler import ResourceScheduler
 
@@ -328,10 +335,14 @@ class WorkflowExecutor:
                     output_ports=tuple(step.get("outputs") or []),
                 )
                 base_url = config.get("baseUrl") if isinstance(config.get("baseUrl"), str) else None
-                if provider.gpu_mode == "none":
+                # The pool is resolved per invocation: a core.code step that declares
+                # video_postprocess must hold the exclusive GPU lock even though the
+                # adapter itself is a CPU sandbox.
+                gpu_mode = resolve_gpu_mode(provider, config)
+                if gpu_mode == "none":
                     async with self._scheduler.acquire_general():
                         return await provider.execute(pctx)
-                async with self._scheduler.acquire_gpu(provider.gpu_mode, base_url=base_url):
+                async with self._scheduler.acquire_gpu(gpu_mode, base_url=base_url):
                     return await provider.execute(pctx)
 
             if not getattr(provider, "external_receipt_required", True):
