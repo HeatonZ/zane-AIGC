@@ -8,6 +8,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 from uuid import uuid4
 from unittest.mock import patch
@@ -20,7 +21,7 @@ from pydantic import ValidationError
 
 from backend.domains.settings.repo import MemorySettingsRepo
 from backend.domains.settings.system_service import SystemSettingsService, TelaUpdateRequest
-from backend.engine.contracts import ProviderContext
+from backend.engine.contracts import TELA_SERVE_YIELDERS, ProviderContext
 from backend.engine.http_client import SafeHttpClient
 from backend.engine.providers.core import TelaProvider
 from backend.engine.providers.video_postproc import VideoPostprocessHost
@@ -153,12 +154,35 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_yield_gpu_stops_other_idle_generation_serve(self) -> None:
-        # 热更新换代：旧 generation 的 manager 仍存活并持有 serve；新 generation
-        # 让渡 GPU 时必须把旧 serve 也停掉，避免双模型驻留/OOM。
-        old, old_order, _old_payloads, old_spawned = self._manager()
+        # 热更新换代：每个 generation 的 manager 是不同类对象（独立命名空间加载），
+        # 但注册表在共享的 contracts 模块里，新 generation 让渡时必须停掉旧 generation
+        # 仍驻留的空闲 serve，避免双模型驻留/OOM。用两个动态子类模拟不同 generation 的类。
+        old_cls = type("OldGenManager", (TelaServeManager,), {})
+        fresh_cls = type("FreshGenManager", (TelaServeManager,), {})
+        self.assertIsNot(old_cls, fresh_cls)
+
+        def manager_of(cls: type) -> tuple[Any, list[str], list[dict[str, object]], list[list[str]]]:
+            order: list[str] = []
+            payloads: list[dict[str, object]] = []
+            spawned: list[list[str]] = []
+            client = SafeHttpClient(
+                transport=_transport(order, payloads),
+                allow_loopback_hosts=True,
+            )
+            def spawn(command: list[str], **_kwargs: object) -> _FakeProcess:
+                spawned.append(command); order.append("spawn")
+                return _FakeProcess(command)
+            mgr = cls(client=client, process_factory=spawn, port_allocator=lambda: 43128,
+                      health_poll_interval=0.01)
+            self.addAsyncCleanup(mgr.stop)
+            return mgr, order, payloads, spawned
+
+        old, _order_a, _p_a, old_spawned = manager_of(old_cls)
         await self._started(old)
         self.assertEqual(len(old_spawned), 1)
-        fresh, _fresh_order, _fresh_payloads, _fresh_spawned = self._manager()
+        self.assertIn(old, TELA_SERVE_YIELDERS)
+        fresh, _order_b, _p_b, _spawned_b = manager_of(fresh_cls)
+        self.assertIn(fresh, TELA_SERVE_YIELDERS)
         await fresh.yield_gpu()
         self.assertIsNone(old._process)
         self.assertIsNone(fresh._process)
