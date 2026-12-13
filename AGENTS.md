@@ -25,7 +25,7 @@
   1. 只读调研后，写简短计划到 `docs/superpowers/plans/YYYY-MM-DD-<name>.md`，说明范围、做法、验证方式与风险。
   2. 从最新 `origin/main` 在独立 Git worktree 中创建短期分支，以 `main` 为目标创建 Draft PR 并写入计划（若平台要求先有提交，首次只提交计划），确认草稿就绪后再实现与写测试。仓库开发 worktree 的**唯一入口**是 `powershell -ExecutionPolicy Bypass -File scripts/setup-worktree.ps1 -Path .worktrees/<name> -Branch <branch>`（脚本会拉取 `origin/main`、建 `node_modules` junction 并检查依赖）；禁止手工 `git worktree add` / `mklink /J` 绕过。绕过脚本的未初始化 worktree 会在该 worktree 上运行 `bun run worktree:check`、`bun run check:fast`、`bun run check` 或 `bun run ci:local` 时被 `worktree:check` 拒绝并提示按脚本修复；检查只覆盖**当前调用所在的 linked worktree**，主工作树、普通 checkout 与 GitHub Actions checkout 直接跳过。
   3. 最终差异只保留本次交付所需文件；在 PR 中记录验证结果、未验证项与对应提交 SHA。检查通过后标为 Ready for review，由独立评审者核对提交 SHA、实际差异与验证证据。当前 head 通过必需检查且独立评审无阻塞后，交付 agent 必须主动合并并核对远端 `main` 已包含该合并提交、PR 已关闭；常规不再询问用户。只有检查失败、评审阻塞、无远程写权限或用户明确暂停时才停止并报告。需要 `main` 只收单提交时使用 squash merge。
-  4. 合并后核对远程分支头与合并提交一致且无开放 PR 引用，再删除远程分支；本地工作树干净且无待合入工作时，再移除工作树并删本地分支。
+  4. 合并后核对远端 `main` 已包含该合并提交、PR 已确认合并（`merged=true`）、且没有其他开放 PR 引用该源分支；删除前还须确认远端源分支头仍是该 PR 合并时的源 HEAD，若合并后又有新提交则停止清理并核查未交付工作。随后删除远端源分支并核验其已消失（仓库已开启 GitHub「合并后自动删除源分支」，自动删除不替代核验；删除期间若分支又推进则停止并报告）。本地工作树干净且无待合入工作时，再移除工作树并删本地分支。squash/rebase/merge commit 下源分支头与合并提交不能假定相同，禁止拿两者相等当清理前提。
 
 ### 拆分、并行与 PR 讨论
 
