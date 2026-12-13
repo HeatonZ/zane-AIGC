@@ -38,12 +38,9 @@ def resolve_bun_executable(explicit: str | None = None) -> str:
     found = shutil.which("bun")
     if found:
         return found
-    for cand in (
-        Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun"),
-        Path(r"C:\Users\Windows11\.bun\bin\bun.exe"),
-    ):
-        if cand.is_file():
-            return str(cand)
+    candidate = Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun")
+    if candidate.is_file():
+        return str(candidate)
     raise ApiError(503, "BUN_NOT_AVAILABLE", "未找到 Bun 运行时，无法启动 JS Worker")
 
 
