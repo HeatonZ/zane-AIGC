@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 from typing import Any
@@ -532,7 +533,31 @@ class DirectLlmProvider:
             return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         return _TEMPLATE_RE.sub(replace, template)
 
-    def _multimodal_content(self, ctx: ProviderContext, prompt: str, protocol: str) -> list[dict[str, Any]] | str:
+    @staticmethod
+    def _extract_video_frames(path: Path) -> list[bytes]:
+        """Extract at most four frames from the first 20 seconds of a video using ffmpeg."""
+        ffmpeg = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise ApiError(503, "LLM_VIDEO_DECODER_UNAVAILABLE", "处理视频附件需要配置 ffmpeg")
+        with tempfile.TemporaryDirectory(prefix="zane-llm-frames-") as tmp:
+            pattern = str(Path(tmp) / "frame-%02d.jpg")
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                     "-map", "0:v:0", "-an", "-sn", "-dn", "-t", "20",
+                     "-vf", "fps=1/5,scale=1280:1280:force_original_aspect_ratio=decrease",
+                     "-frames:v", "4", "-q:v", "5", "-f", "image2", pattern],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    timeout=12, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise ApiError(502, "LLM_VIDEO_FRAME_EXTRACTION_FAILED", "视频抽帧失败或超时") from exc
+            frames = [frame.read_bytes() for frame in sorted(Path(tmp).glob("frame-*.jpg"))]
+            if proc.returncode != 0 or not frames:
+                raise ApiError(400, "LLM_VIDEO_FRAME_EXTRACTION_FAILED", "视频无法解码或没有可用画面")
+            return frames
+
+    async def _multimodal_content(self, ctx: ProviderContext, prompt: str, protocol: str) -> list[dict[str, Any]] | str:
         image_values = [
             value for value in ctx.inputs.values()
             if isinstance(value, dict) and value.get("__zaneRuntime") == "media"
@@ -543,9 +568,7 @@ class DirectLlmProvider:
             if isinstance(value, dict) and value.get("__zaneRuntime") == "media"
             and value.get("mediaKind") == "video" and isinstance(value.get("items"), list)
         ]
-        if video_values:
-            raise ApiError(400, "LLM_VIDEO_INPUT_UNSUPPORTED", "当前直连模型仅支持图片附件，视频输入尚未实现")
-        if not image_values:
+        if not image_values and not video_values:
             return prompt
         if self._artifacts_root is None:
             raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "多模态附件归档目录未配置")
@@ -579,6 +602,24 @@ class DirectLlmProvider:
                 if total_bytes > 10 * 1024 * 1024:
                     raise ApiError(400, "LLM_IMAGE_BUDGET_EXCEEDED", "图片附件压缩后总量超过 10MB")
                 encoded_images.append(("image/jpeg", base64.b64encode(data).decode("ascii")))
+        for value in video_values:
+            paths = TelaProvider._resolve_media_files(value, kind="video", run_dir=run_dir, max_items=4)
+            for path in paths:
+                for frame in await asyncio.to_thread(self._extract_video_frames, path):
+                    try:
+                        with Image.open(BytesIO(frame)) as source:
+                            source.load()
+                            image = source.convert("RGB")
+                            image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+                            buffer = BytesIO()
+                            image.save(buffer, format="JPEG", quality=80, optimize=True)
+                            data = buffer.getvalue()
+                    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                        raise ApiError(502, "LLM_VIDEO_FRAME_INVALID", "视频抽取的画面无效") from exc
+                    total_bytes += len(data)
+                    if total_bytes > 10 * 1024 * 1024:
+                        raise ApiError(400, "LLM_IMAGE_BUDGET_EXCEEDED", "图片和视频帧压缩后总量超过 10MB")
+                    encoded_images.append(("image/jpeg", base64.b64encode(data).decode("ascii")))
         if protocol == "anthropic":
             content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
             content.extend({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}} for mime, encoded in encoded_images)
@@ -610,7 +651,7 @@ class DirectLlmProvider:
                 if skill:
                     system_parts.append(skill)
                 user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
-                body: dict[str, Any] = {"model": model, "max_tokens": int(ctx.config.get("maxTokens") or 4096), "messages": [{"role": "user", "content": self._multimodal_content(ctx, user_prompt, protocol)}]}
+                body: dict[str, Any] = {"model": model, "max_tokens": int(ctx.config.get("maxTokens") or 4096), "messages": [{"role": "user", "content": await self._multimodal_content(ctx, user_prompt, protocol)}]}
                 if any(system_parts):
                     body["system"] = "\n\n".join(part for part in system_parts if part)
             else:
@@ -621,7 +662,7 @@ class DirectLlmProvider:
                 if any(system_parts):
                     messages.append({"role": "system", "content": "\n\n".join(part for part in system_parts if part)})
                 user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
-                messages.append({"role": "user", "content": self._multimodal_content(ctx, user_prompt, protocol)})
+                messages.append({"role": "user", "content": await self._multimodal_content(ctx, user_prompt, protocol)})
                 body = {"model": model, "messages": messages}
             retries = int(ctx.config.get("retries", 0))
             mode = ctx.config.get("outputMode", "json")

@@ -320,3 +320,40 @@ class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
             finally:
                 await client.aclose()
+
+    async def test_video_list_extracts_bounded_frames(self):
+        import io
+        from unittest.mock import patch
+
+        frame = io.BytesIO()
+        Image.new("RGB", (32, 24), (10, 90, 200)).save(frame, format="JPEG")
+        captured = {}
+
+        def handle(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "video ok"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        repo = await settings()
+        run_id = uuid4()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / str(run_id) / "outputs" / "media"
+            media_dir.mkdir(parents=True)
+            (media_dir / "clip.mp4").write_bytes(b"fixture")
+            provider = DirectLlmProvider(http_client=client, settings_repo=repo, artifacts_root=Path(tmp))
+            media = {"kind": "media", "__zaneRuntime": "media", "mediaKind": "video", "items": [
+                {"kind": "video", "filename": "clip.mp4", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/clip.mp4"}}
+            ]}
+            try:
+                with patch.object(DirectLlmProvider, "_extract_video_frames", return_value=[frame.getvalue()] * 4):
+                    result = await provider.execute(context(
+                        {"providerId": PID, "outputMode": "text"},
+                        {"prompt": "总结视频", "clip": media},
+                        output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                    ))
+                self.assertEqual(result.status, "completed", result.error_message)
+                content = captured["body"]["messages"][0]["content"]
+                self.assertEqual(len(content), 5)
+                self.assertTrue(all(item["type"] == "image_url" for item in content[1:]))
+            finally:
+                await client.aclose()
