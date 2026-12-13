@@ -1921,3 +1921,83 @@ PATCH /api/v1/quality/critiques/{critique_id}
 - 幂等：`revision_cas`
 
 按 revision 更新质检意见状态
+
+## compat_get_workbench
+
+GET /api/v1/compat/workbench
+
+- 权限：`admin`
+- MCP：`get_workbench`
+- 幂等：`none`
+
+读取工作台入口（兼容旧 MCP 契约；提交前确认 contractVersion 与 worker.ready）
+
+## compat_prepare_own_scene
+
+POST /api/v1/compat/self/prepare-scene
+
+- 权限：`authenticated`
+- MCP：`prepare_own_scene`
+- 幂等：`none`
+
+校验当前发布版场景并装载快照（兼容旧 MCP 契约的预检）
+
+## compat_submit_scene
+
+POST /api/v1/compat/scenes/submit
+
+- 权限：`admin`
+- MCP：`submit_scene`
+- 幂等：`client_id`
+
+按发布快照提交场景运行（兼容旧 MCP 契约；管理员路径，不强制用户并发上限）
+
+## compat_submit_own_scene
+
+POST /api/v1/compat/self/scenes/submit
+
+- 权限：`authenticated`
+- MCP：`submit_own_scene`
+- 幂等：`client_id`
+
+按发布快照提交用户场景运行（兼容旧 MCP 契约；复用 submit_own_run 的预扣与幂等）
+
+## compat_wait_run
+
+GET /api/v1/compat/runs/wait
+
+- 权限：`admin`
+- MCP：`wait_run`
+- 幂等：`none`
+
+等待运行离开活动状态后返回摘要（兼容旧 MCP 契约；服务端轮询实现）
+
+## compat_get_run_outputs
+
+GET /api/v1/compat/runs/outputs
+
+- 权限：`admin`
+- MCP：`get_run_outputs`
+- 幂等：`none`
+
+读取运行输出投影（兼容旧 MCP 契约）
+
+## compat_get_step_result
+
+GET /api/v1/compat/runs/step-result
+
+- 权限：`admin`
+- MCP：`get_step_result`
+- 幂等：`none`
+
+读取单个步骤的结果投影（兼容旧 MCP 契约）
+
+## compat_land_run_media
+
+POST /api/v1/compat/runs/media-landing
+
+- 权限：`admin`
+- MCP：`land_run_media`
+- 幂等：`none`
+
+将运行输出媒体保存到 local-export 根目录（兼容旧 MCP 契约；原子写入+路径逃逸防护）

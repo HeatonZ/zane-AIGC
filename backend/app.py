@@ -232,6 +232,19 @@ def create_app(
         from backend.domains.feedback.routes import register_feedback_routes
 
         register_feedback_routes(registry, feedback_service)
+    # Legacy-name MCP compatibility layer for story25: re-exposes the old
+    # submit-and-collect tool names as thin adapters over SceneService/RunService.
+    # Needs both services; registration is a no-op for listeners missing either.
+    if scene_service is not None and run_service is not None:
+        from backend.domains.compat.routes import register_compat_routes
+
+        register_compat_routes(
+            registry,
+            scene_service,
+            run_service,
+            system_settings_service,
+            release_id=settings.release_id,
+        )
 
     stop_event = asyncio.Event()
 
