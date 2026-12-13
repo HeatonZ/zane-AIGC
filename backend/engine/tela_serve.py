@@ -1,11 +1,11 @@
-"""Tela 常驻 serve 生命周期与 loopback HTTP 调用（默认关闭，仅 image 角色使用）。"""
+"""Tela 0.5.19 受管 serve：图片、异步视频与独立超分，共享 GPU 生命周期。"""
 from __future__ import annotations
 
 import asyncio
 import base64
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -55,8 +55,8 @@ def _option_value(value: Any) -> str:
 class TelaServeManager:
     """单个常驻 tela serve：懒启动、健康等待、显式 /free、空闲释放与幂等停止。
 
-    视频角色（fl2va/ref2va）的 /v1/videos 响应契约尚未实测，调用方必须继续走
-    one-shot `tela render`；本类只暴露 render_image，刻意不提供视频渲染入口。
+    HTTP 提交契约以用户对 v0.5.19 serve 的实测为准。所有渲染及 free
+    共用互斥锁；本地排队计数覆盖等待锁、轮询与下载，不仅覆盖 POST。
     """
 
     def __init__(
@@ -69,6 +69,7 @@ class TelaServeManager:
         startup_timeout_seconds: float = 180.0,
         max_response_bytes: int = 32 * 1024 * 1024,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        is_run_active: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._client = client
         self._owns_client = client is None
@@ -89,6 +90,30 @@ class TelaServeManager:
         self._drain_tasks: list[asyncio.Task[None]] = []
         self._stdout_tail = b""
         self._stderr_tail = b""
+        self._pending = 0
+        self._parked = False
+        self._is_run_active = is_run_active
+        self._last_activity = 0.0
+
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_task is not None and self._idle_task is not asyncio.current_task():
+            self._idle_task.cancel()
+        self._idle_task = None
+
+    @asynccontextmanager
+    async def _operation(self, idle_seconds: float):
+        self._cancel_idle_timer()
+        self._pending += 1
+        try:
+            async with self._lock:
+                yield
+        finally:
+            self._pending -= 1
+            self.arm_idle_timer(idle_seconds)
+
+    def task_finished(self) -> None:
+        """工作流结束（包括远程步骤）重新从结束时计时。"""
+        self.arm_idle_timer(self._idle_seconds)
 
     @staticmethod
     def _allocate_port() -> int:
@@ -125,7 +150,7 @@ class TelaServeManager:
 
     def _command_for(self, identity: dict[str, Any]) -> list[str]:
         command = [
-            identity["executable"], "serve",
+            identity["executable"], "serve", "--preview", "off",
             "--models", identity["models"],
             "--checkpoint", identity["checkpoint"],
             "--listen", self._base_url.removeprefix("http://"),
@@ -167,19 +192,26 @@ class TelaServeManager:
         path: str,
         *,
         json_body: Any = None,
+        form_data: dict[str, str] | None = None,
+        files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
         timeout_seconds: float | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> httpx.Response:
         client = await self._get_client()
-        return await client.request(
-            method, f"{self._base_url}{path}",
-            json_body=json_body,
-            headers={"Authorization": f"Bearer {self._api_key}"},
-            allow_loopback=True,
-            cancel_event=cancel_event,
-            timeout_seconds=timeout_seconds,
-            max_response_bytes=self._max_response_bytes,
-        )
+        kwargs: dict[str, Any] = {
+            "headers": {"Authorization": f"Bearer {self._api_key}"},
+            "allow_loopback": True,
+            "cancel_event": cancel_event,
+            "timeout_seconds": timeout_seconds,
+            "max_response_bytes": self._max_response_bytes,
+        }
+        if json_body is not None:
+            kwargs["json_body"] = json_body
+        if form_data is not None:
+            kwargs["form_data"] = form_data
+        if files is not None:
+            kwargs["files"] = files
+        return await client.request(method, f"{self._base_url}{path}", **kwargs)
 
     async def _health(self, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
         response = await self._request("GET", "/health", timeout_seconds=timeout_seconds)
@@ -226,12 +258,14 @@ class TelaServeManager:
     ) -> None:
         """懒启动 serve；签名（exe/models/checkpoint/preset/启动参数）变化时先 /free 再重启。"""
         identity = self._identity_for(executable, models, checkpoint, preset, startup_options)
+        self._cancel_idle_timer()
         async with self._lock:
-            if self._process is not None and self._process.poll() is None and identity == self._identity:
+            if self._process is not None and self._process.poll() is None and identity == self._identity and not self._parked:
                 return
             if self._process is not None:
-                # 角色/权重切换不能沿用旧进程参数，先让渡显存再重启。
-                await self._free_locked()
+                # ready 在 /free 后仍可能为 true；parked 必须重建，不能误认权重已加载。
+                if not self._parked:
+                    await self._free_locked()
                 await self._stop_process_locked()
             self._stdout_tail = b""
             self._stderr_tail = b""
@@ -256,7 +290,11 @@ class TelaServeManager:
                 await self._stop_process_locked()
                 raise
 
-    async def render_image(
+    async def render_image(self, prompt: str, *, idle_seconds: int = 1800, **kwargs: Any) -> bytes:
+        async with self._operation(idle_seconds):
+            return await self._render_image(prompt, **kwargs)
+
+    async def _render_image(
         self,
         prompt: str,
         *,
@@ -265,7 +303,6 @@ class TelaServeManager:
         fields: dict[str, Any] | None = None,
         timeout_seconds: float = 300.0,
         cancel_event: asyncio.Event | None = None,
-        idle_seconds: int = 0,
     ) -> bytes:
         """POST /v1/images/generations，返回 PNG 字节；未知字段由 fields 显式扩充，默认不发。"""
         if self._process is None or not self._base_url:
@@ -283,7 +320,7 @@ class TelaServeManager:
             payload["steps"] = steps
         try:
             response = await self._request(
-                "POST", "/v1/images/generations", json_body=payload,
+                "POST", "/v1/images/edits" if payload.get("refs") else "/v1/images/generations", json_body=payload,
                 timeout_seconds=timeout_seconds, cancel_event=cancel_event,
             )
             if response.status_code != 200:
@@ -303,6 +340,7 @@ class TelaServeManager:
                 raise TelaServeUnavailable("TELA_SERVE_INVALID_OUTPUT", "Tela serve 未返回 PNG", sent=True, outcome_unknown=True)
             return data
         except asyncio.CancelledError:
+            await self._stop_process_locked()
             if cancel_event is not None and cancel_event.is_set():
                 # 请求已发出后收到运行取消：与 one-shot 的 submitted 语义一致，禁止重放。
                 raise TelaServeUnavailable(
@@ -313,14 +351,128 @@ class TelaServeManager:
         except TelaServeUnavailable:
             raise
         except Exception as err:
-            # 请求已发出，超时/断连的远端结果不可知，禁止自动重放。
+            # 请求已发出，超时/断连的远端结果不可知，停止自身进程且禁止重放。
+            await self._stop_process_locked()
             raise TelaServeUnavailable(
                 "TELA_SERVE_RENDER_FAILED", _safe_message(err),
                 sent=True, outcome_unknown=True,
             ) from err
-        finally:
-            # 每次 render 活动后重新武装空闲计时；idle_seconds<=0 表示关闭自动释放。
-            self.arm_idle_timer(idle_seconds)
+
+    async def render_video(
+        self, prompt: str | None = None, *, fields: dict[str, Any] | None = None,
+        upload_field: str | None = None, upload_path: str | Path | None = None,
+        timeout_seconds: float = 1800, cancel_event: asyncio.Event | None = None,
+        idle_seconds: int = 1800, max_video_bytes: int = 512 * 1024 * 1024,
+    ) -> bytes:
+        """实测 v0.5.19：POST 200/202 → job → poll → content → DELETE。
+
+        - 文生视频：JSON `{prompt, frames}`。
+        - 超分：**multipart** 上传输入视频到 `ref` 字段 + form `upscaler=<权重>`（实测输入
+          128x128→输出 256x256 成功）。serve 拒绝本地文件路径（--allow-local-paths 未在 help
+          列出且对 canvas 无效），所以输入一律以 multipart 上传，绝不用路径字符串。
+        upload_field/upload_path 同时给出时走 multipart；否则走 JSON。
+        """
+        async with self._operation(idle_seconds):
+            if self._process is None or not self._base_url:
+                raise TelaServeUnavailable("TELA_SERVE_NOT_STARTED", "Tela serve 尚未启动")
+            if cancel_event is not None and cancel_event.is_set():
+                raise TelaServeUnavailable("RUN_CANCELLED", "任务已取消")
+            payload = dict(fields or {})
+            if prompt is not None:
+                payload["prompt"] = prompt
+            job_id: str | None = None
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout_seconds
+
+            def remaining() -> float:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise TelaServeUnavailable("RUN_CANCELLED", "任务已取消", sent=True, outcome_unknown=True)
+                value = deadline - loop.time()
+                if value <= 0:
+                    raise TelaServeUnavailable("TELA_SERVE_TIMEOUT", "Tela 视频超时", sent=True, outcome_unknown=True)
+                return value
+
+            async def cleanup_job() -> None:
+                nonlocal job_id
+                if job_id is not None and self._base_url:
+                    cleanup_id, job_id = job_id, None
+                    try:
+                        await self._request("DELETE", f"/v1/videos/{cleanup_id}", timeout_seconds=5)
+                    except Exception as err:
+                        log("warn", "tela.serve.video_cleanup_failed", errorType=type(err).__name__)
+
+            try:
+                if upload_field is not None and upload_path is not None:
+                    # 超分/带输入：multipart 上传文件 + 其余字段作 form。实测字段名为 `ref`。
+                    file_bytes = Path(upload_path).read_bytes()
+                    form = {k: str(v) for k, v in payload.items()}
+                    response = await self._request(
+                        "POST", "/v1/videos", form_data=form,
+                        files=[(upload_field, ("input.mp4", file_bytes, "video/mp4"))],
+                        timeout_seconds=remaining(), cancel_event=cancel_event,
+                    )
+                else:
+                    response = await self._request("POST", "/v1/videos", json_body=payload,
+                                                   timeout_seconds=remaining(), cancel_event=cancel_event)
+                # 实测 v0.5.19：application/json 提交返回 202，form 提交返回 200；两者都可能，统一接受。
+                if response.status_code not in (200, 202):
+                    raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", f"Tela 视频提交返回 {response.status_code}",
+                                               sent=True, outcome_unknown=True)
+                body = json.loads(response.content)
+                job_id = body.get("id") if isinstance(body, dict) else None
+                if not isinstance(job_id, str) or not re.fullmatch(r"vid_[A-Za-z0-9_-]{1,128}", job_id):
+                    job_id = None
+                    raise ValueError("无效视频 job ID")
+                status = body.get("status")
+                while True:
+                    if status == "completed":
+                        break
+                    if status == "failed":
+                        raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", "Tela 视频 job 失败",
+                                                   sent=True, outcome_unknown=True)
+                    if status not in ("queued", "in_progress"):
+                        raise ValueError("未知视频 job 状态")
+                    response = await self._request("GET", f"/v1/videos/{job_id}",
+                                                   timeout_seconds=remaining(), cancel_event=cancel_event)
+                    if response.status_code != 200:
+                        raise ValueError(f"视频轮询返回 {response.status_code}")
+                    body = json.loads(response.content)
+                    status = body.get("status") if isinstance(body, dict) else None
+                    if status == "completed":
+                        break
+                    if status == "failed":
+                        raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", "Tela 视频 job 失败",
+                                                   sent=True, outcome_unknown=True)
+                    if status not in ("queued", "in_progress"):
+                        raise ValueError("未知视频 job 状态")
+                    await asyncio.sleep(min(self._poll_interval, remaining()))
+                client = await self._get_client()
+                response = await client.request(
+                    "GET", f"{self._base_url}/v1/videos/{job_id}/content",
+                    headers={"Authorization": f"Bearer {self._api_key}"}, allow_loopback=True,
+                    cancel_event=cancel_event, timeout_seconds=remaining(), max_response_bytes=max_video_bytes,
+                )
+                data = response.content
+                if response.status_code != 200 or len(data) < 12 or data[4:8] != b"ftyp":
+                    raise ValueError("Tela 视频内容不是 MP4")
+                return data
+            except asyncio.CancelledError:
+                await cleanup_job()
+                await self._stop_process_locked()
+                if cancel_event is not None and cancel_event.is_set():
+                    raise TelaServeUnavailable("RUN_CANCELLED", "任务已取消，视频结果未知",
+                                               sent=True, outcome_unknown=True) from None
+                raise
+            except Exception as err:
+                # 先尽力 DELETE，再终止自身进程；停止后 base URL 会被清空。
+                await cleanup_job()
+                await self._stop_process_locked()
+                if isinstance(err, TelaServeUnavailable):
+                    raise
+                raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", _safe_message(err),
+                                           sent=True, outcome_unknown=True) from err
+            finally:
+                await cleanup_job()
 
     async def _free_locked(self) -> None:
         if not self._base_url:
@@ -329,48 +481,82 @@ class TelaServeManager:
             response = await self._request("POST", "/free", json_body={}, timeout_seconds=5.0)
             if response.status_code >= 400:
                 log("warn", "tela.serve.free_rejected", status=response.status_code)
+            else:
+                self._parked = True
         except asyncio.CancelledError:
             raise
         except Exception as err:
-            # /free 是让渡显存的最佳努力；engine 未加载时 502 也只告警。
+            # 切换角色前的 /free 若失败，调用方仍会重建进程。
             log("warn", "tela.serve.free_failed", errorType=type(err).__name__)
 
     async def free_if_idle(self) -> bool:
-        """忙时跳过 /free；失败只告警不抛给调用方，供计时器与其他 GPU 步骤前调用。"""
-        if self._process is None or self._process.poll() is not None or not self._base_url:
+        """渲染/排队时不释放。自动释放失败保留进程并重试，不冒充 GPU 已让渡。"""
+        if self._pending or self._lock.locked():
             return False
-        try:
-            health = await self._health(timeout_seconds=5.0)
-            if int(health.get("jobs_in_progress") or 0) > 0:
-                log("debug", "tela.serve.free_skipped_busy")
+        async with self._lock:
+            if self._process is None or self._process.poll() is not None or not self._base_url:
                 return False
-            response = await self._request("POST", "/free", json_body={}, timeout_seconds=10.0)
-            if response.status_code >= 400:
-                log("warn", "tela.serve.free_rejected", status=response.status_code)
+            if self._parked:
+                return True
+            try:
+                health = await self._health(timeout_seconds=5.0)
+                if any(int(health.get(key) or 0) > 0 for key in ("jobs_in_progress", "jobs_queued")):
+                    return False
+                response = await self._request("POST", "/free", json_body={}, timeout_seconds=10.0)
+                if response.status_code != 200:
+                    log("warn", "tela.serve.free_rejected", status=response.status_code)
+                    return False
+                body = json.loads(response.content)
+                if not isinstance(body, dict) or body.get("ok") is not True:
+                    return False
+                self._parked = True
+                return True
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                log("warn", "tela.serve.free_failed", errorType=type(err).__name__)
                 return False
-            return True
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            log("warn", "tela.serve.free_failed", errorType=type(err).__name__)
-            return False
+
+    async def yield_gpu(self) -> None:
+        """其他 GPU provider 开始前必须确认释放，失败则停止自己的进程。"""
+        if self._pending:
+            raise TelaServeUnavailable("TELA_SERVE_BUSY", "Tela 正在执行，不能让渡 GPU")
+        if await self.free_if_idle():
+            return
+        async with self._lock:
+            await self._stop_process_locked()
 
     def arm_idle_timer(self, seconds: float) -> None:
         """重新武装空闲计时器；不阻塞事件循环，可被 stop 或下一次 render 取消。"""
-        if self._idle_task is not None and not self._idle_task.done():
-            self._idle_task.cancel()
-        self._idle_task = None
+        self._cancel_idle_timer()
         self._idle_seconds = max(0.0, float(seconds or 0))
-        if self._idle_seconds <= 0 or self._process is None:
+        self._last_activity = asyncio.get_running_loop().time()
+        if self._idle_seconds <= 0 or self._process is None or self._pending:
             return
         self._idle_task = asyncio.create_task(self._idle_loop(self._idle_seconds))
 
     async def _idle_loop(self, seconds: float) -> None:
+        """从最后一次活动计时；忙、排队或失败后按有界间隔重试，不永久跳过。"""
+        retry = min(max(seconds, 0.05), 60.0)
         try:
-            await self._sleep(seconds)
-            if self._process is None:
-                return
-            await self.free_if_idle()
+            while True:
+                await self._sleep(seconds)
+                if self._process is None or self._pending or self._lock.locked():
+                    return
+                if self._is_run_active is not None:
+                    try:
+                        if await self._is_run_active():
+                            seconds = retry
+                            continue
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as err:
+                        log("warn", "tela.serve.activity_check_failed", errorType=type(err).__name__)
+                        seconds = retry
+                        continue
+                if await self.free_if_idle():
+                    return
+                seconds = retry
         except asyncio.CancelledError:
             raise
         except Exception as err:
@@ -410,6 +596,7 @@ class TelaServeManager:
         self._base_url = ""
         self._api_key = ""
         self._identity = None
+        self._parked = False
 
     async def stop(self) -> None:
         """幂等关闭：取消计时器、终止进程、关闭 HTTP 客户端并清理全部句柄。"""

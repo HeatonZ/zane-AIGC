@@ -23,6 +23,7 @@ from backend.domains.settings.system_service import SystemSettingsService, TelaU
 from backend.engine.contracts import ProviderContext
 from backend.engine.http_client import SafeHttpClient
 from backend.engine.providers.core import TelaProvider
+from backend.engine.providers.video_postproc import VideoPostprocessHost
 from backend.engine.tela_serve import TelaServeManager, TelaServeUnavailable
 
 
@@ -64,6 +65,7 @@ class _FakeProcess:
 def _transport(order: list[str], payloads: list[dict[str, object]], *, ready_after: int = 0,
                jobs_in_progress: int = 0, free_status: int = 200) -> httpx.MockTransport:
     health_calls = {"n": 0}
+    video_polls = {"n": 0}
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -82,7 +84,19 @@ def _transport(order: list[str], payloads: list[dict[str, object]], *, ready_aft
         if path == "/free":
             order.append("free")
             return httpx.Response(free_status, json={"ok": free_status < 400})
-        if path == "/v1/images/generations":
+        if path == "/v1/videos" and request.method == "POST":
+            payloads.append(json.loads(request.content))
+            order.append("video-submit")
+            return httpx.Response(200, json={"id": "vid_00000004_b253f95d", "object": "video", "status": "queued"})
+        if path == "/v1/videos/vid_00000004_b253f95d/content":
+            order.append("video-content")
+            return httpx.Response(200, content=MP4)
+        if path == "/v1/videos/vid_00000004_b253f95d":
+            order.append("video-delete" if request.method == "DELETE" else "video-poll")
+            video_polls["n"] += 1
+            status = "queued" if video_polls["n"] == 1 else "completed"
+            return httpx.Response(200, json={"id": "vid_00000004_b253f95d", "status": status})
+        if path in ("/v1/images/generations", "/v1/images/edits"):
             body = json.loads(request.content)
             payloads.append(body)
             order.append("render")
@@ -171,6 +185,212 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         elapsed.set()
         await asyncio.wait_for(manager._idle_task, timeout=1)
         self.assertEqual(order.count("free"), 1)
+
+    async def test_video_job_download_and_cleanup(self) -> None:
+        manager, order, payloads, _spawned = self._manager()
+        await self._started(manager)
+        fields = {"refs": ["C:/ref.png:1.0mp"], "prompt_neg": "blur", "seed": 7, "frames": 5}
+        data = await manager.render_video("cat", fields=fields, idle_seconds=0)
+        self.assertEqual(data, MP4)
+        self.assertEqual(payloads[-1], {"prompt": "cat", **fields})
+        self.assertEqual(order[-5:], ["video-submit", "video-poll", "video-poll", "video-content", "video-delete"])
+
+    async def test_upscale_job_omits_prompt(self) -> None:
+        manager, order, payloads, _spawned = self._manager()
+        await self._started(manager)
+        fields = {"input": "C:/input.mp4", "upscaler": "relayvsr_x2_lightx2v_int8_convrot.safetensors"}
+        self.assertEqual(await manager.render_video(fields=fields, idle_seconds=0), MP4)
+        self.assertEqual(payloads[-1], fields)
+        self.assertEqual(order[-1], "video-delete")
+
+    async def test_video_submission_status_completed_skips_poll(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def completed(method: str, path: str, **kwargs: object) -> httpx.Response:
+            response = await original(method, path, **kwargs)
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(200, json={"id": "vid_00000004_b253f95d", "status": "completed"})
+            return response
+
+        manager._request = completed
+        self.assertEqual(await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0), MP4)
+        self.assertNotIn("video-poll", order)
+        self.assertEqual(order[-2:], ["video-content", "video-delete"])
+
+    async def test_video_cancel_and_timeout_after_submit_clean_up(self) -> None:
+        for cancelled in (True, False):
+            manager, order, _payloads, _spawned = self._manager()
+            await self._started(manager)
+            original = manager._request
+            cancel = asyncio.Event()
+
+            async def interrupt(method: str, path: str, **kwargs: object) -> httpx.Response:
+                response = await original(method, path, **kwargs)
+                if method == "POST" and path == "/v1/videos":
+                    if cancelled:
+                        cancel.set()
+                    else:
+                        await asyncio.sleep(0.02)
+                return response
+
+            manager._request = interrupt
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0,
+                                           cancel_event=cancel, timeout_seconds=0.01 if not cancelled else 10)
+            self.assertEqual(raised.exception.code, "RUN_CANCELLED" if cancelled else "TELA_SERVE_TIMEOUT")
+            self.assertTrue(raised.exception.outcome_unknown)
+            self.assertEqual(order[-1], "video-delete")
+            self.assertIsNone(manager._process)
+
+    async def test_video_202_is_accepted_like_200(self) -> None:
+        # 实测 v0.5.19：application/json 提交返回 202，form 返回 200；两者都要接受。
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def accepted(method: str, path: str, **kwargs: object) -> httpx.Response:
+            response = await original(method, path, **kwargs)
+            if method == "POST" and path == "/v1/videos":
+                # 原假实现返回 200，这里改成 202 走同一套 poll/content/delete。
+                return httpx.Response(202, json=response.json() if hasattr(response, "json") else {"id": "vid_00000004_b253f95d", "status": "queued"})
+            return response
+
+        manager._request = accepted
+        data = await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertEqual(data, MP4)
+        self.assertEqual(order[-1], "video-delete")
+
+    async def test_video_submit_not_200_or_202_is_unknown(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def rejected(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(400, json={"error": {"message": "bad"}})
+            return await original(method, path, **kwargs)
+
+        manager._request = rejected
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertTrue(raised.exception.outcome_unknown)
+
+    async def test_video_post_send_poll_failure_is_unknown_and_cleans_job(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def failed(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "GET" and path == "/v1/videos/vid_00000004_b253f95d":
+                raise httpx.ReadError("connection lost")
+            return await original(method, path, **kwargs)
+
+        manager._request = failed
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertTrue(raised.exception.sent)
+        self.assertTrue(raised.exception.outcome_unknown)
+        self.assertIn("video-delete", order)
+        self.assertIsNone(manager._process)
+
+    async def test_local_path_rejection_is_unknown_without_replay(self) -> None:
+        manager, _order, _payloads, spawned = self._manager()
+        await self._started(manager)
+        self.assertNotIn("--allow-local-paths", spawned[0])
+        original = manager._request
+
+        async def rejected(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(400, json={"error": "local paths forbidden"})
+            return await original(method, path, **kwargs)
+
+        manager._request = rejected
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video(fields={"input": "C:/input.mp4", "upscaler": "relayvsr:x2"}, idle_seconds=0)
+        self.assertTrue(raised.exception.outcome_unknown)
+
+    async def test_idle_free_retries_after_http_failure(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+        attempts = 0
+
+        async def flaky(method: str, path: str, **kwargs: object) -> httpx.Response:
+            nonlocal attempts
+            if path == "/free":
+                attempts += 1
+                if attempts == 1:
+                    return httpx.Response(503)
+            return await original(method, path, **kwargs)
+
+        manager._request = flaky
+        manager.arm_idle_timer(0.01)
+        await asyncio.wait_for(manager._idle_task, timeout=1)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(order.count("free"), 1)
+
+    async def test_yield_gpu_frees_without_startup_parameters(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def checked(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if path == "/free":
+                self.assertEqual(kwargs.get("json_body"), {})
+            return await original(method, path, **kwargs)
+
+        manager._request = checked
+        await manager.yield_gpu()
+        self.assertEqual(order.count("free"), 1)
+        self.assertTrue(manager._parked)
+
+    async def test_free_refuses_queued_jobs_and_retries(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        health = {"ready": True, "status": "ok", "jobs_queued": 1, "jobs_in_progress": 0}
+
+        async def check(**_kwargs: object) -> dict[str, object]:
+            return health
+
+        manager._health = check
+        self.assertFalse(await manager.free_if_idle())
+        self.assertNotIn("free", order)
+        manager.arm_idle_timer(0.01)
+        await asyncio.sleep(0.03)
+        health["jobs_queued"] = 0
+        await asyncio.wait_for(manager._idle_task, timeout=1)
+        self.assertEqual(order.count("free"), 1)
+
+    async def test_active_render_cancels_old_idle_timer(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def delayed(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if path == "/v1/images/generations":
+                entered.set()
+                await finish.wait()
+            return await original(method, path, **kwargs)
+
+        manager._request = delayed
+        manager.arm_idle_timer(0.02)
+        task = asyncio.create_task(manager.render_image("cat", idle_seconds=0))
+        await entered.wait()
+        await asyncio.sleep(0.05)
+        self.assertNotIn("free", order)
+        self.assertFalse(await manager.free_if_idle())
+        finish.set()
+        await task
+
+    async def test_free_parks_and_next_ensure_restarts(self) -> None:
+        manager, _order, _payloads, spawned = self._manager()
+        await self._started(manager)
+        self.assertTrue(await manager.free_if_idle())
+        await self._started(manager)
+        self.assertEqual(len(spawned), 2)
 
     async def test_idle_free_skips_when_gpu_busy(self) -> None:
         manager, order, _payloads, _spawned = self._manager(jobs_in_progress=1)
@@ -292,11 +512,21 @@ class _FakeServeManager:
         if self.start_error is not None:
             raise self.start_error
 
+    async def yield_gpu(self) -> None:
+        self.calls.append(("yield",))
+
     async def render_image(self, prompt: str, **kwargs: object) -> bytes:
         self.calls.append(("render", prompt, kwargs))
         if self.render_error is not None:
             raise self.render_error
         return PNG
+
+
+    async def render_video(self, prompt: str | None = None, **kwargs: object) -> bytes:
+        self.calls.append(("video", prompt, kwargs))
+        if self.render_error is not None:
+            raise self.render_error
+        return MP4
 
 
 class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
@@ -384,7 +614,7 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         result = await provider.execute(self._ctx("image"))
         self.assertEqual(result.status, "completed", result.error_message)
         self.assertEqual(len(self.runner_calls), 1)
-        self.assertEqual([call[0] for call in manager.calls], ["ensure"])
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "yield"])
         self.assertEqual(self._media_path("png").read_bytes(), PNG)
         self.assertEqual(self._marker()["state"], "completed")
 
@@ -400,22 +630,115 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runner_calls, [])
         self.assertEqual(self._marker()["state"], "submitting")
 
-    async def test_video_role_always_uses_one_shot(self) -> None:
+    async def test_video_missing_frames_keeps_cli_and_yields_gpu(self) -> None:
         manager = _FakeServeManager()
         provider = await self._provider(manager=manager)
         result = await provider.execute(self._ctx("fl2va"))
         self.assertEqual(result.status, "completed", result.error_message)
-        self.assertEqual(manager.calls, [])
+        self.assertEqual([call[0] for call in manager.calls], ["yield"])
         self.assertEqual(len(self.runner_calls), 1)
-        self.assertTrue(self._media_path("mp4").read_bytes().startswith(b"\x00\x00\x00\x18ftyp"))
+
+    async def test_video_failure_does_not_replay_and_marker_blocks_retry(self) -> None:
+        manager = _FakeServeManager(render_error=TelaServeUnavailable(
+            "TELA_SERVE_RENDER_FAILED", "poll failed", sent=True, outcome_unknown=True,
+        ))
+        provider = await self._provider(manager=manager)
+        ctx = self._ctx("ref2va", inputs={"frames": 49})
+        first = await provider.execute(ctx)
+        again = await provider.execute(ctx)
+        self.assertTrue(first.outcome_unknown)
+        self.assertTrue(again.outcome_unknown)
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+        self.assertEqual(self.runner_calls, [])
+        self.assertEqual(self._marker()["state"], "submitting")
+
+    async def test_video_roles_use_managed_serve(self) -> None:
+        for role in ("fl2va", "ref2va"):
+            self.run_id = uuid4()
+            manager = _FakeServeManager()
+            provider = await self._provider(manager=manager)
+            result = await provider.execute(self._ctx(role, inputs={"frames": 49}))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertEqual(self.runner_calls, [])
+            self.assertEqual(self._media_path("mp4").read_bytes(), MP4)
+
+    async def test_image_preserves_reference_negative_seed_size_and_sampling(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        ref = self._media_path("png").with_name("ref.png")
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(PNG)
+        result = await provider.execute(self._ctx("image", inputs={
+            "references": [{"kind": "image", "path": str(ref)}],
+            "prompt_neg": "blur", "seed": 42, "size": "0.92mp",
+        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4", "referenceMegapixels": 0.5}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        fields = manager.calls[1][2]["fields"]
+        self.assertEqual(fields["refs"], [f"{ref}:0.5mp"])
+        self.assertEqual(fields["prompt_neg"], "blur")
+        self.assertEqual(fields["seed"], 42)
+        self.assertEqual(fields["size"], "0.92mp")
+        self.assertIn("sampler=lcm", fields["options"])
+        self.assertEqual(manager.calls[0][1]["startup_options"]["quant"], "attn=fp4")
+        self.assertIn("text-encoder", manager.calls[0][1]["startup_options"])
+        again = await provider.execute(self._ctx("image", inputs={
+            "references": [{"kind": "image", "path": str(ref)}],
+            "prompt_neg": "blur", "seed": 42, "size": "0.92mp",
+        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4", "referenceMegapixels": 0.5}))
+        self.assertEqual(again.status, "completed")
+        self.assertEqual(len(manager.calls), 2)
 
     async def test_disabled_switch_keeps_one_shot_path(self) -> None:
         manager = _FakeServeManager()
         provider = await self._provider(serve_enabled=False, manager=manager)
         result = await provider.execute(self._ctx("image"))
         self.assertEqual(result.status, "completed", result.error_message)
-        self.assertEqual(manager.calls, [])
+        self.assertEqual([call[0] for call in manager.calls], ["yield"])
         self.assertEqual(len(self.runner_calls), 1)
+
+
+class TelaUpscaleServeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_upscale_failure_preserves_unknown_without_cli_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weight = root / "diffusion_models" / "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+            weight.parent.mkdir()
+            weight.write_bytes(b"model")
+            manager = _FakeServeManager(render_error=TelaServeUnavailable(
+                "TELA_SERVE_RENDER_FAILED", "content unavailable", sent=True, outcome_unknown=True,
+            ))
+            host = VideoPostprocessHost(serve_manager=manager)
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await host._upscale(tela={"modelsPath": str(root), "executablePath": "tela.exe", "serveEnabled": True,
+                                          "checkpoints": {"ref2va": "base_video.safetensors"}},
+                                    interpolated=root / "input.mp4", raw=root / "raw.mp4",
+                                    timeout_seconds=10, cancel_event=None)
+            self.assertTrue(raised.exception.outcome_unknown)
+            self.assertTrue(raised.exception.sent)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertFalse((root / "raw.mp4").exists())
+
+    async def test_standalone_upscale_uses_same_manager_without_prompt_or_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weight = root / "diffusion_models" / "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+            weight.parent.mkdir()
+            weight.write_bytes(b"model")
+            manager = _FakeServeManager()
+            host = VideoPostprocessHost(serve_manager=manager)
+            raw = root / "raw.mp4"
+            await host._upscale(tela={"modelsPath": str(root), "executablePath": "tela.exe",
+                                      "serveEnabled": True, "serveIdleFreeSeconds": 1800,
+                                      "checkpoints": {"ref2va": "base_video.safetensors"}},
+                                interpolated=root / "input.mp4", raw=raw, timeout_seconds=10, cancel_event=None)
+            self.assertEqual(raw.read_bytes(), MP4)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertIsNone(manager.calls[1][1])
+            # 超分：multipart 上传输入视频到 ref 字段 + upscaler 表单字段（实测契约）。
+            self.assertEqual(manager.calls[1][2]["upload_field"], "ref")
+            self.assertEqual(manager.calls[1][2]["upload_path"], str(root / "input.mp4"))
+            self.assertEqual(manager.calls[1][2]["fields"], {"upscaler": weight.name})
 
 
 class TelaServeSettingsTests(unittest.TestCase):

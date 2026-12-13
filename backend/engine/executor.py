@@ -257,7 +257,9 @@ class WorkflowExecutor:
         providers: ProviderRegistry,
         scheduler: ResourceScheduler,
         cancel_registry: CancelRegistry | None = None,
+        tela_serve_manager: Any | None = None,
     ) -> None:
+        self._tela_serve_manager = tela_serve_manager
         self._store = store
         self._providers = providers
         self._scheduler = scheduler
@@ -351,6 +353,8 @@ class WorkflowExecutor:
                     async with self._scheduler.acquire_general():
                         return await provider.execute(pctx)
                 async with self._scheduler.acquire_gpu(gpu_mode, base_url=base_url):
+                    if self._tela_serve_manager is not None and cap_id != "core.tela":
+                        await self._tela_serve_manager.yield_gpu()
                     return await provider.execute(pctx)
 
             if not getattr(provider, "external_receipt_required", True):
@@ -577,6 +581,8 @@ class WorkflowExecutor:
                     pass
             self._active_cancels.pop(claimed_run.run_id, None)
             self._cancel_registry.clear(claimed_run.run_id)
+            if self._tela_serve_manager is not None:
+                self._tela_serve_manager.task_finished()
 
     async def _execute_claimed(
         self,

@@ -106,8 +106,20 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         bun_executable=context.bun_executable,
         file_access_root=context.settings.source_root,
     )
-    # serve 默认关闭且不启动进程；只有 image 角色 + serveEnabled 才懒启动。
-    tela_serve_manager = TelaServeManager()
+
+    async def is_run_active() -> bool:
+        # 查整个共享队列，不仅看本 generation 已 claim 的任务；查询失败由 timer 重试。
+        for status in ("queued", "running", "cancelling", "waiting"):
+            rows = await context.run_store.list_runs(
+                project_key=None, owner_user_id=None, status=status, limit=1,
+                after_created_at=None, after_run_id=None,
+            )
+            if rows:
+                return True
+        return False
+
+    # 默认关闭；图片/视频/超分共用本 generation 的单一受管实例。
+    tela_serve_manager = TelaServeManager(is_run_active=is_run_active)
     providers = build_default_provider_registry(
         js_worker=js_worker,
         settings_repo=settings_repo,
@@ -116,7 +128,8 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         tela_serve_manager=tela_serve_manager,
     )
     executor = WorkflowExecutor(
-        context.run_store, providers, scheduler, cancel_registry=context.cancel_registry
+        context.run_store, providers, scheduler, cancel_registry=context.cancel_registry,
+        tela_serve_manager=tela_serve_manager,
     )
     run_svc = RunService(
         context.run_store,
