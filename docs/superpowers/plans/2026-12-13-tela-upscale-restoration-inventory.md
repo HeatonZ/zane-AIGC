@@ -3,7 +3,8 @@
 > 盘点日期：2026-12-13
 > 基线：本地 `main` @ `92d20b5`
 > 范围：视频后处理 / RIFE 补帧 + Tela RelayVSR x2 超分（旧称 `video_postprocess` v2）
-> 性质：只读盘点 + 实施草案，**未改任何生产代码、未部署、未在真机验证**
+> 性质：只读盘点 + 实施草案，**未改任何生产代码、未部署**
+> 口径更新（2026-12-13，用户口述确认）：**蓝屏由旧 Python/ComfyUI custom-node 版 RelayVSR 导致；Tela 0.5.19 自带的 C++/CUDA 版 `relayvsr:x2` 在本机真机可用。** 仓库文档（incident 归档 / runner 指南 / 设计文档）写于该确认之前，仍称新 Tela 路径"未在真机验证"，以本条用户口径为准。
 
 ---
 
@@ -11,9 +12,9 @@
 
 **当前 main 上这条能力"只剩半条腿"：RIFE runner 完好，但超分宿主实现随 `server/` 一起被删，前端零残留，新后端零实现，文档却仍在宣称三个不存在的工具。**
 
-- 生产环境此刻**用不了**超分。
-- 新旧两条 RelayVSR 路径**都从未在真机成功跑过一次**；旧 v1 有两次 Windows BugCheck（蓝屏）记录，根因至今未查（`!analyze -v` 从未执行）。
-- 恢复的重点不是重写 RIFE（它是好的），而是**先把硬件风险摸清**，再补"超分宿主 + 设置接口 + config 级 GPU 池 + 前端 + 真机验证"。
+- 生产环境此刻**用不了**超分——障碍是**代码链路被删**，不是 Tela 超分能力本身不可用。
+- **Tela C++/CUDA 版 RelayVSR 已在本机真机确认可用**（用户 2026-12-13 口述）；2026-12-06 的两次蓝屏归咎于旧的 Python/ComfyUI custom-node 版 RelayVSR，与 Tela 版是不同实现。
+- 恢复的重点是**把链路搬回新后端**：超分宿主 + 设置接口 + config 级 GPU 池判定 + 前端 + 端到端验收。硬件风险不再是前置阻塞项，但 GPU 并发仍须受控。
 
 ---
 
@@ -122,10 +123,10 @@ core.code 步骤
 
 **推荐 (A)**，理由：旧设计本来就是宿主操作，改动面小得多。
 
-### 决策 B：GPU 池判定（最高风险项，两个决策共用）
+### 决策 B：GPU 池判定（必做项，两个决策共用）
 
 - 当前 `executor.py:331-336` 只看 `provider.gpu_mode`，`core.code` 是 `"none"` → 走 `acquire_general()`（并发 8）。
-- 若不补 config 级判定，多个 8 GiB 级 RelayVSR 推理会并发上 GPU，**直接复现蓝屏场景**（5070 Ti 16 GB）。
+- 若不补 config 级判定，多个 8 GiB 级 RelayVSR 推理会并发上 GPU，在 5070 Ti 16 GB 上会 OOM/显存争抢导致运行失败（Tela 版本身可用，风险来自并发不受控，而非旧路径的蓝屏）。
 - 必须照旧 `server/domain/runPool.ts:29` 语义移植：`core.code` 且 `capabilityConfig.videoPostprocess` 合法 → 计入 GPU 独占池。
 
 ### 决策 C：serve 优先 vs 只做 CLI
@@ -161,27 +162,28 @@ core.code 步骤
 
 ⚠️ 新后端 `check_tela()`（`system_service.py:329-347`）**只查文件存在性，`version: None`，不跑 `tela --version`** → 无法判定 0.5.19。必须补 `--version` 探测（10s 超时，只放在 check，不放 read/list）。
 
-### 4.4 蓝屏事件（未解决）
+### 4.4 蓝屏事件（已定性，不再是 Tela 版的前置阻塞）
 
 `docs/archive/video-postproc-incident-2026-12-06.md`：
 - 2026-12-06 两次 Windows BugCheck：`0x00020001`、`0x0000005c`，伴随 `Kernel-Power 41` + WHEA 硬件事件。
-- 当时用的是**非量化原生权重** `wan_x2.safetensors` / `flash_x2.safetensors`，与现在计划的 lightx2v **不是同一份**，不能用"权重不同"论证安全。
+- 当时走的是 **Python/ComfyUI custom-node 版 RelayVSR**（非量化原生权重 `wan_x2.safetensors` / `flash_x2.safetensors`），与 Tela 0.5.19 自带的 C++/CUDA `relayvsr:x2` **不是同一条实现**。
 - RIFE 独立通过、峰值显存约 771 MiB，明确排除 RIFE 和 core.code。
-- **根因未定**：需对 minidump 跑 `!analyze -v`，至今未做。
-- 新 Tela 0.5.19 C++/CUDA 路径与蓝屏的 Python/ComfyUI custom-node 路径不同，**但不解除 v1 阻断**，且同样从未真机验证。
+- **用户 2026-12-13 口述确认**：蓝屏由旧版 RelayVSR 导致，**Tela C++/CUDA 版本机真机可用**。仓库归档写于该确认前，其"新路径未真机验证""不解除 v1 阻断"的措辞对 Tela 版已不成立（但 v1 计划因指向旧路径，仍应保持停用）。
+- 归档里的 `!analyze -v` 从"必须做的前置"降为"可选取证"——它解释的是旧路径的历史事故，不阻塞 Tela 版恢复。
+- 仍要注意的是**并发显存**：无论哪条路径，多路 8 GiB 级推理同时上 16 GB 显卡都有 OOM/不稳定风险，所以 config 级 GPU 独占仍是必做项。
 
 ---
 
-## 5. 实施步骤草案（顺序不可交换）
+## 5. 实施步骤草案
 
-> 最大风险不是代码量，而是**这条路径从未在真机成功跑过**。所以硬件取证排在代码前面。
+> 风险前提（已按用户 2026-12-13 口径修正）：Tela C++/CUDA 版 RelayVSR 已在本机真机可用，蓝屏属旧 Python/ComfyUI 路径的历史事故。因此**硬件取证不再是前置阻塞项**，恢复工作本质是"把已验证的能力重新接线"。真正必须守住的是 **config 级 GPU 独占**（否则多路并发会 OOM/不稳定），以及**端到端真实验收**（接完线要证明新链路真能跑通）。
 
 ### 阶段 0：决策与前置（不改代码）
 
 1. **定架构路线**：推荐 (A) `core.code` 宿主操作。
-2. **做硬件取证**：对两份 minidump 跑 `!analyze -v`；检查 621.40 驱动、12VHPWR 供电、PCIe、电源余量。🔴 跳过 = 把已发生的 BugCheck 当作已解决。
-3. **确认权重存在**：按 §4.1 六个文件名 × 四个目录逐个 `stat`。🟡 缺权重时 readiness 必须明确 fail。
-4. **（可选）先只恢复 RIFE 补帧**，把两阶段拆成独立开关，降低一次性风险面。🟢 RIFE 有实测证据（24→30 fps、771 MiB、音画差 ~0.7ms）。
+2. **确认权重存在**：按 §4.1 六个文件名 × 四个目录逐个 `stat`。🟡 缺权重时 readiness 必须明确 fail（Tela 版可用 ≠ 权重已在机）。
+3. **（可选）做硬件取证**：对两份 minidump 跑 `!analyze -v`，仅为厘清旧路径事故根因，不阻塞 Tela 版恢复。🟢
+4. **（可选）先只恢复 RIFE 补帧**，把两阶段拆成独立开关，降低一次性接线面。🟢 RIFE 有实测证据（24→30 fps、771 MiB、音画差 ~0.7ms）。
 
 ### 阶段 1：契约与设置接口（纯 Python，零 GPU 风险）
 
@@ -192,7 +194,7 @@ core.code 步骤
 ### 阶段 2：执行面（GPU 风险开始出现）
 
 8. **在 core.code provider 实现 `videoPostprocess` 宿主操作**：校验 `{type:"video_postprocess",version:2}`；v1 直接 409 block（**不放开**）；plan 拒绝任何路径/URL/可执行/模型字段；端口校验 video 输入 + plan/interpolated/upscaled 输出。
-9. **给 executor 加 config 级 GPU 池判定**。🔴🔴 最高风险：漏掉 = 并发 8 路 8 GiB 推理上 GPU，直接复现蓝屏。
+9. **给 executor 加 config 级 GPU 池判定**。🔴 必做：漏掉 = 超分在 `acquire_general()`（并发 8）下跑，多路 8 GiB 级推理同时上 16 GB 卡会 OOM/显存争抢（Tela 版本身可用，但并发不受控仍会失败；旧路径的蓝屏另有其因）。照 `runPool.ts:29` 语义移植。
 10. **实现 RIFE 阶段**：spawn runner，env 白名单**必须含** `CUDA_PATH/CUDA_HOME/NVIDIA_VISIBLE_DEVICES/LD_LIBRARY_PATH`（旧 TS 专门加了这四个）；`cwd=workDirectory`；stdin 单 JSON 一次性写入；回执严格校验。
 11. **实现超分阶段：先只做 CLI**：`tela render --upscaler relayvsr:x2`，复用 `TelaProvider._default_runner`。🟡 `--upscaler relayvsr:x2` 是固定值，绝不可从 config 读取。
 12. **尺寸归一化 + 双次校验 + 归档**：移植 ffmpeg `scale` CRF14/slow（先剥音轨再 copy 回）；两阶段帧数/时长期望相同但尺寸期望不同；link 失败要回滚。
@@ -205,13 +207,14 @@ core.code 步骤
 16. **修文档矛盾（当前就必须做）**：`backend/contracts/guide/foundation.md:833-841`、`operator.md:66-70`、`docs/guides/video-postproc-runner.md`「隔离回归」节；重生成 `docs/ai-*.md`。🔴 建议顺手加守卫：断言手册里每个 op_id 都在活 registry 里，防止再次飘移。
 17. **恢复测试**：`git show 6493a8a^:scripts/test_video_postproc_runner.py > scripts/test_video_postproc_runner.py`；加 provider 测试（v1 blocked、未知字段、缺权重 fail、双次 validate）。
 
-### 阶段 4：真机验证（顺序不可交换）
+### 阶段 4：端到端验收（新链路接线后必须走）
 
-18. **空载 GPU 下跑单帧/极短低分辨率样片**，监控功耗、温度、WHEA。🔴 唯一能证明新路径安全的一步。
-19. **短合成片全链路**（64×96 → 逐步放大），校验尺寸/帧数/FPS/音轨/时长。
-20. **真实音频样片音轨回封装验证**。
-21. **显存/稳定性长片压测**（1080p 短边分段）。🔴 蓝屏最可能复现的场景。
-22. **发布场景样例 / 迁移已发布场景** —— 最后一步，需单独业务授权。
+> Tela 超分能力本身已真机可用，这里验的是**新后端接线是否正确**，不是重新验证 Tela 安全性。按项目惯例，必须走浏览器真实「运行流程」，不能只用手写测试替代。
+
+18. **短合成片全链路**（64×96 → 逐步放大），校验尺寸/帧数/FPS/音轨/时长。
+19. **真实音频样片音轨回封装验证**（ffmpeg 剥音轨 → RelayVSR → 缩放 → 回封装 → 时长校验）。
+20. **显存/稳定性长片压测**（1080p 短边分段），同时确认 GPU 独占锁生效、无多路并发。
+21. **发布场景样例 / 迁移已发布场景** —— 最后一步，需单独业务授权；v1 计划仍保持停用。
 
 ---
 
@@ -227,19 +230,18 @@ core.code 步骤
 | runner 调用方 | **零** |
 | runner 测试 | **已删除**，test:python 不覆盖 |
 | 手册 vs 工具目录一致性守卫 | **不存在**，3 个 op_id 悬空 |
-| 真实 GPU 验证 | **从未发生**（新旧两条路径都是） |
-| 蓝屏根因 | **未确定**，`!analyze -v` 从未执行 |
-| RelayVSR 权重是否在本机 | **未知**，设计期记录为"不存在" |
+| Tela C++/CUDA 版 RelayVSR 真机 | ✅ **用户 2026-12-13 口述确认可用**（仓库文档此前写"未验证"，已按用户口径修正） |
+| 蓝屏 | 归咎旧 Python/ComfyUI 路径；`!analyze -v` 从未执行，但不再阻塞 Tela 版恢复 |
+| RelayVSR 权重是否在本机 | **未知**，设计期记录为"不存在"，需 stat 确认 |
 | `scripts/video_postproc_runner.py` | ✅ 完整无损，RIFE 腿是好的 |
 
 ---
 
 ## 7. 建议的最小第一步
 
-在动任何生产代码之前，先做三件零风险的事：
+Tela 版已真机可用，障碍是链路被删，所以最小起点是两件零风险的事：
 
-1. 对两份 minidump 跑 `!analyze -v`，把蓝屏根因从"未知"变成"已知或已排除硬件"。
-2. `stat` 六个 RelayVSR 权重文件名，确认本机到底有没有。
-3. 在 worktree 里恢复 `scripts/test_video_postproc_runner.py`（322 行）并跑一遍，确认 RIFE 这条腿在 Python 侧仍然健康。
+1. `stat` 六个 RelayVSR 权重文件名，确认本机到底有没有（Tela 可用 ≠ 权重在机）。
+2. 在 worktree 里恢复 `scripts/test_video_postproc_runner.py`（322 行）并跑一遍，确认 RIFE 这条腿在 Python 侧仍然健康。
 
-这三件事都过了，再决定要不要按阶段 1 往下走。
+这两件过了，就可以按阶段 1 开始把设置接口和执行面搬回新后端。硬件取证（`!analyze -v`）留作厘清旧路径历史事故的可选动作，不阻塞。
