@@ -282,6 +282,12 @@ class LogWriter:
         conn.commit()
         return conn
 
+    @staticmethod
+    def _identity(value: Any, limit: int = 128) -> str | None:
+        """Bound identity columns so one long field can never poison a whole batch."""
+        text = str(value or "").strip()
+        return text[:limit] if text else None
+
     def _insert(self, conn: Any, batch: list[LogRecord]) -> None:
         from psycopg.types.json import Jsonb
 
@@ -294,11 +300,11 @@ class LogWriter:
                 record.level,
                 record.event,
                 Jsonb(record.fields),
-                str(record.fields.get("requestId") or "") or None,
-                str(record.fields.get("runId") or "") or None,
-                str(record.fields.get("stepId") or "") or None,
-                str(record.fields.get("sceneId") or "") or None,
-                str(record.fields.get("packageRunId") or "") or None,
+                self._identity(record.fields.get("requestId")),
+                self._identity(record.fields.get("runId")),
+                self._identity(record.fields.get("stepId")),
+                self._identity(record.fields.get("sceneId")),
+                self._identity(record.fields.get("packageRunId")),
                 str(record.fields.get("releaseId") or release_id)[:96],
                 self._process_id,
                 bool(record.truncated),

@@ -365,6 +365,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"backend-v2: invalid configuration: {exc}", file=sys.stderr)
             return 2
 
+        # Install the process logger before the host/generation logs anything, so
+        # hot-update startup events reach the same durable writer as request logs.
+        from backend.core.logging import configure_logging
+
+        configure_logging(settings)
+
         db = Database(dsn) if dsn else None
 
         async def _open_database() -> None:
