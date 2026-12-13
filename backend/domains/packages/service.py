@@ -12,6 +12,7 @@ from typing import Any
 import uuid
 
 from backend.core.errors import ApiError, redact_error_text
+from backend.core.logging import log
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
 from backend.domains.credits.units import from_units, to_units
@@ -495,6 +496,15 @@ class CodePackageService:
 
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
+        log(
+            "info",
+            "package.run.started",
+            packageId=package_id,
+            packageRunId=pkg_run_id,
+            billable=billable,
+            executorCount=len(executors),
+            reservedCredits=reserved_units,
+        )
         cb = self._build_worker_callbacks(
             package_id=package_id,
             executors=executors,
@@ -524,6 +534,14 @@ class CodePackageService:
                 actual_charged_credits=charged_acc[0],
                 snapshot={"inputs": deepcopy(merged_inputs), "result": out.get("result"), "logs": logs},
             )
+            log(
+                "info",
+                "package.run.completed",
+                packageId=package_id,
+                packageRunId=pkg_run_id,
+                chargedUnits=charged_acc[0],
+                workerLogCount=len(logs),
+            )
             return _to_run_response(fin, billable=billable, title=man.title)
         except (JsWorkerError, ApiError, Exception) as exc:
             fin = await self._repo.finalize_package_run(
@@ -539,6 +557,15 @@ class CodePackageService:
                     },
                     "logs": logs,
                 },
+            )
+            log(
+                "error",
+                "package.run.failed",
+                packageId=package_id,
+                packageRunId=pkg_run_id,
+                errorType=type(exc).__name__,
+                code=getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
+                chargedUnits=charged_acc[0],
             )
             return _to_run_response(fin, billable=billable, title=man.title)
 

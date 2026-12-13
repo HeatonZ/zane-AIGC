@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError
+from backend.core.logging import bind_context, log
 from backend.core.media import serve_media_file
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
@@ -275,6 +276,15 @@ class RunService:
             snapshot=snapshot,
             max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
         )
+        log(
+            "info",
+            "run.submitted",
+            runId=str(row.run_id),
+            sceneId=row.scene_id,
+            stepCount=row.step_count,
+            resumedFromRunId=str(resumed_uuid) if resumed_uuid else None,
+            maxReservedCredits=row.max_reserved_credits,
+        )
         return _to_run_response(row)
 
     async def list_runs(
@@ -339,6 +349,13 @@ class RunService:
     ) -> RunDetailResponse:
         existing = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         updated = await self._store.request_cancel(existing.run_id, reason=req.reason.strip())
+        log(
+            "warn",
+            "run.cancel_requested",
+            runId=str(existing.run_id),
+            status=str(updated.status),
+            reasonPresent=bool(req.reason.strip()),
+        )
         if self._cancel_registry is not None:
             self._cancel_registry.signal(existing.run_id)
         elif self._executor is not None:
@@ -376,6 +393,15 @@ class RunService:
             actor_user_id=actor_id,
             note=req.note,
             overrides=merged_overrides,
+        )
+        log(
+            "info",
+            "run.review_resolved",
+            runId=str(existing.run_id),
+            reviewId=req.reviewId.strip(),
+            decision=decision,
+            status=str(updated.status),
+            actorId=actor_id,
         )
         return _to_run_response(updated)
 
@@ -531,6 +557,14 @@ class RunService:
             snapshot=snap_doc,
             max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,
         )
+        with bind_context(runId=str(created.run_id), sceneId=created.scene_id, packageRunId=created.package_run_id):
+            log(
+                "info",
+                "run.rerun_submitted",
+                sourceRunId=str(src.run_id),
+                reusedStepCount=len(plan.reusedStepIds),
+                stepCount=len(steps),
+            )
         return _to_run_response(created)
 
     async def list_events(self, run_id_raw: str, *, owner_scope: str | None = None, after_sequence: int = -1, limit: int = 200) -> RunEventListResponse:

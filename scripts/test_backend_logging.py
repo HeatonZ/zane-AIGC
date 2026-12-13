@@ -1,0 +1,294 @@
+"""Security, filter, cursor, and lifecycle regression tests for diagnostic logging."""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.core.log_buffer import (
+    LogBuffer,
+    LogCursorError,
+    LogCursorStale,
+    LogFilter,
+    LogQueryError,
+    build_filter,
+    encode_cursor,
+)
+from backend.core.logging import (
+    LogRuntime,
+    LogWriter,
+    bind_context,
+    configure_logging,
+    current_context,
+    get_runtime,
+    log,
+    normalize_event,
+    reset_logging_for_tests,
+)
+from backend.core.redaction import redact_error_text, redact_fields, redact_log_text
+
+
+class RedactionTests(unittest.TestCase):
+    def test_secret_key_variants_and_nested_are_redacted(self):
+        fields, _ = redact_fields(
+            {
+                "apiKey": "sensitive-a",
+                "api_key": "sensitive-b",
+                "accessToken": "sensitive-c",
+                "nested": {"privateKey": "sensitive-d", "cookie": "sensitive-e"},
+                "Authorization": "Bearer sensitive-f",
+            }
+        )
+        rendered = json.dumps(fields)
+        for secret in ("sensitive-a", "sensitive-b", "sensitive-c", "sensitive-d", "sensitive-e", "sensitive-f"):
+            self.assertNotIn(secret, rendered)
+
+    def test_prompt_conversation_and_body_never_logged(self):
+        fields, _ = redact_fields(
+            {
+                "prompt": "draw a private thing",
+                "messages": [{"role": "user", "content": "private conversation"}],
+                "responseBody": "private response body",
+                "errorMessage": "private upstream body",
+                "inputs": {"text": "private input"},
+            }
+        )
+        rendered = json.dumps(fields)
+        for secret in ("private thing", "private conversation", "private response body", "private upstream body", "private input"):
+            self.assertNotIn(secret, rendered)
+
+    def test_json_operational_line_is_redacted_before_truncation(self):
+        line = json.dumps(
+            {"level": "error", "password": "secret value", "prompt": "private words", "note": "中" * 10000}
+        )
+        text, truncated = redact_log_text(line, limit=120)
+        self.assertNotIn("secret value", text)
+        self.assertNotIn("private words", text)
+        self.assertTrue(truncated)
+        self.assertLessEqual(len(text.encode("utf-8")), 120)
+
+    def test_free_text_secret_and_urls_are_scrubbed(self):
+        text, _ = redact_log_text(
+            'connect failed password=hunter2 dsn=postgresql://user:pw@db.internal:5432/zane?token=abc '
+            'Authorization: Bearer eyJhbGciOi.abc.def'
+        )
+        for secret in ("hunter2", "user:pw", "token=abc", "eyJhbGciOi"):
+            self.assertNotIn(secret, text)
+
+    def test_malformed_url_port_never_raises(self):
+        text, _ = redact_log_text("postgresql://username:password@host:bad/db?token=abc")
+        self.assertNotIn("username", text)
+        self.assertNotIn("password", text)
+
+    def test_budget_is_utf8_bytes_and_keeps_correlation(self):
+        fields, truncated = redact_fields(
+            {"big": ["中" * 3000] * 2000, "requestId": "req-1", "runId": "run-1"},
+            max_bytes=600,
+        )
+        self.assertEqual(fields.get("requestId"), "req-1")
+        self.assertEqual(fields.get("runId"), "run-1")
+        self.assertLessEqual(
+            len(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8")), 600
+        )
+        self.assertTrue(truncated)
+
+    def test_client_error_text_still_hides_paths(self):
+        cleaned = redact_error_text(r"failed at C:\Users\someone\secret\file.txt on 127.0.0.1:8799")
+        self.assertNotIn("someone", cleaned)
+        self.assertNotIn("127.0.0.1:8799", cleaned)
+
+
+class EventAndContextTests(unittest.TestCase):
+    def tearDown(self):
+        reset_logging_for_tests()
+
+    def test_event_is_bounded_and_validated(self):
+        self.assertEqual(normalize_event("run.step.completed"), "run.step.completed")
+        self.assertEqual(normalize_event("bad\nevent Bearer abc"), "bad_event_Bearer_abc")
+        self.assertTrue(normalize_event("9" + "x" * 500).startswith("9"))
+        self.assertLessEqual(len(normalize_event("x" * 500)), 96)
+        self.assertEqual(normalize_event("   "), "log.invalid_event")
+        self.assertEqual(normalize_event("!!!"), "log.invalid_event")
+
+    def test_level_named_field_does_not_collide(self):
+        runtime = configure_logging(db_enabled=False, stderr=False)
+        log("info", "test.field", level="kept-as-field", value=1)
+        entries = runtime.buffer.query(LogFilter(), limit=10).entries
+        self.assertEqual(entries[-1].fields.get("level"), "kept-as-field")
+
+    def test_context_fields_are_attached_and_reset(self):
+        runtime = configure_logging(db_enabled=False, stderr=False)
+        with bind_context(requestId="req-1", runId="run-1", stepId="step-1", sceneId="scene-1", packageRunId="pkg-1"):
+            log("warn", "run.step.started")
+        log("warn", "after.context")
+        entries = runtime.buffer.query(LogFilter(), limit=10).entries
+        inside = next(item for item in entries if item.event == "run.step.started")
+        outside = next(item for item in entries if item.event == "after.context")
+        self.assertEqual(inside.fields["requestId"], "req-1")
+        self.assertEqual(inside.fields["stepId"], "step-1")
+        self.assertEqual(inside.fields["packageRunId"], "pkg-1")
+        self.assertNotIn("runId", outside.fields)
+        self.assertEqual(current_context(), {})
+
+    def test_configure_is_reused_across_listeners(self):
+        first = configure_logging(db_enabled=False, stderr=False)
+        second = configure_logging(db_enabled=False, stderr=False)
+        self.assertIs(first, second)
+        self.assertIs(get_runtime(), first)
+
+
+class FilterAndCursorTests(unittest.TestCase):
+    def _buffer(self) -> LogBuffer:
+        buffer = LogBuffer(capacity=50, epoch="epoch1")
+        for index in range(10):
+            buffer.append(
+                time=f"2026-01-01T00:00:{index:02d}.000Z",
+                level="error" if index % 2 else "info",
+                event="run.step.completed" if index < 5 else "http.request",
+                fields={
+                    "requestId": f"req-{index}",
+                    "runId": f"run-{index}",
+                    "sceneId": "scene-a" if index < 5 else "scene-b",
+                    "packageRunId": "pkg-1" if index < 5 else "pkg-2",
+                },
+            )
+        return buffer
+
+    def test_level_filter_is_a_floor(self):
+        buffer = self._buffer()
+        result = buffer.query(LogFilter(level="error"), limit=50)
+        self.assertTrue(result.entries)
+        self.assertTrue(all(entry.level == "error" for entry in result.entries))
+
+    def test_filters_cover_identity_and_prefix(self):
+        buffer = self._buffer()
+        self.assertEqual(len(buffer.query(LogFilter(run_id="run-3"), limit=50).entries), 1)
+        self.assertEqual(len(buffer.query(LogFilter(scene_id="scene-a"), limit=50).entries), 5)
+        self.assertEqual(len(buffer.query(LogFilter(package_run_id="pkg-2"), limit=50).entries), 5)
+        self.assertEqual(len(buffer.query(LogFilter(request_id="req-7"), limit=50).entries), 1)
+        self.assertEqual(len(buffer.query(LogFilter(event="http."), limit=50).entries), 5)
+        self.assertEqual(len(buffer.query(LogFilter(exclude_event="http."), limit=50).entries), 5)
+        self.assertEqual(len(buffer.query(LogFilter(q="req-9"), limit=50).entries), 1)
+
+    def test_cursor_pagination_does_not_duplicate_or_skip(self):
+        buffer = self._buffer()
+        seen: list[int] = []
+        cursor = None
+        while True:
+            page = buffer.query(LogFilter(), limit=3, cursor=cursor)
+            seen.extend(entry.sequence for entry in page.entries)
+            if not page.has_more:
+                break
+            cursor = page.next_cursor
+        self.assertEqual(sorted(seen, reverse=True), list(range(10, 0, -1)))
+
+    def test_cursor_rejects_other_filter_and_other_store(self):
+        buffer = self._buffer()
+        page = buffer.query(LogFilter(), limit=3)
+        with self.assertRaises(LogCursorError):
+            buffer.query(LogFilter(level="error"), limit=3, cursor=page.next_cursor)
+        foreign = encode_cursor(5, LogFilter().fingerprint(), "other-epoch")
+        with self.assertRaises(LogCursorError):
+            buffer.query(LogFilter(), limit=3, cursor=foreign)
+        with self.assertRaises(LogCursorError):
+            buffer.query(LogFilter(), limit=3, cursor="not-a-cursor")
+
+    def test_purged_anchor_reports_stale(self):
+        buffer = LogBuffer(capacity=5, epoch="epoch1")
+        for index in range(10):
+            buffer.append(time="2026-01-01T00:00:00.000Z", level="info", event="x", fields={"n": index})
+        with self.assertRaises(LogCursorStale) as caught:
+            buffer.query(LogFilter(), limit=2, cursor=encode_cursor(2, LogFilter().fingerprint(), "epoch1"))
+        self.assertEqual(caught.exception.retained_from_sequence, 6)
+
+    def test_invalid_filters_are_rejected(self):
+        for params in (
+            {"level": "debug"},
+            {"event": "bad event"},
+            {"runId": "x" * 300},
+            {"since": "yesterday"},
+            {"since": "2026-01-01T00:00:00"},
+            {"q": "x" * 500},
+        ):
+            with self.assertRaises(LogQueryError):
+                build_filter(params)
+        self.assertIsNone(build_filter({}).level)
+
+
+class WriterTests(unittest.TestCase):
+    def test_offline_database_is_bounded_and_counted(self):
+        writer = LogWriter(
+            "postgresql://postgres@127.0.0.1:1/absent",
+            max_rows=100,
+            retention_days=1,
+            release_id="test",
+            max_pending=10,
+        )
+        runtime = LogRuntime(
+            capacity=10,
+            level_floor="info",
+            dsn=None,
+            db_enabled=False,
+            max_rows=10,
+            retention_days=1,
+            release_id="test",
+            stderr=False,
+        )
+        for index in range(40):
+            log_record = runtime.buffer.append(
+                time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={"n": index}
+            )
+            writer.enqueue(log_record)
+        self.assertEqual(writer.pending, 10)
+        self.assertEqual(writer.dropped, 30)
+        started = time.monotonic()
+        writer.close(timeout=0.5)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertFalse(writer._thread.is_alive())
+        self.assertGreaterEqual(writer.dropped, 40)
+        # The writer must never print its DSN or password.
+        self.assertNotIn("postgresql://", writer.last_error)
+        self.assertIn("log insert failed", writer.last_error)
+
+    def test_flush_returns_false_when_nothing_can_be_written(self):
+        writer = LogWriter(
+            "postgresql://postgres@127.0.0.1:1/absent",
+            max_rows=100,
+            retention_days=1,
+            release_id="test",
+        )
+        runtime = LogRuntime(
+            capacity=10, level_floor="info", dsn=None, db_enabled=False,
+            max_rows=10, retention_days=1, release_id="test", stderr=False,
+        )
+        writer.enqueue(runtime.buffer.append(time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={}))
+        self.assertFalse(writer.flush(timeout=0.3))
+        writer.close(timeout=0.5)
+
+
+class OpsFileTests(unittest.TestCase):
+    def test_bounded_tail_reads_only_window(self):
+        from backend.domains.ops.routes import _bounded_tail
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "server.stdout.log"
+            with path.open("wb") as handle:
+                handle.write(b"\xef\xbb\xbf")
+                for index in range(5000):
+                    handle.write(f"line {index}\n".encode("utf-8"))
+            lines, scanned_bytes, whole_file, file_bytes = _bounded_tail(path, max_bytes=4096, max_lines=20)
+        self.assertFalse(whole_file)
+        self.assertEqual(len(lines), 20)
+        self.assertLessEqual(scanned_bytes, 4096)
+        self.assertGreater(file_bytes, scanned_bytes)
+        self.assertEqual(lines[-1], "line 4999")
+        self.assertFalse(lines[0].startswith("\ufeff"))
+
+
+if __name__ == "__main__":
+    unittest.main()

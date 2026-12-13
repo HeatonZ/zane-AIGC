@@ -1,7 +1,8 @@
 """Unified API error envelope, secret/path redaction, and FastAPI exception handlers."""
 from __future__ import annotations
 
-import re
+import sys
+import time
 from typing import Any
 import uuid
 
@@ -10,15 +11,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-_DSN_RE = re.compile(r"\b(?:postgres(?:ql)?|mysql|redis|amqp|https?)://[^\s\"']+", re.IGNORECASE)
-_BEARER_RE = re.compile(r"\b(Bearer\s+)(?!Bearer\b)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
-_SECRET_KV_RE = re.compile(
-    r"((?:password|passwd|secret|token|api[_-]?key|authorization)\s*[=:]\s*)([^\s,;\"']+)",
-    re.IGNORECASE,
-)
-_WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\(?:[^\\\s\"'<>|]+\\)*[^\\\s\"'<>|]*")
-_POSIX_SENSITIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/(?:home|Users|var|etc|opt|srv|root|tmp|mnt|Volumes)/[^\s\"']+")
-_INTERNAL_HOST_PORT_RE = re.compile(r"\b(?:127\.0\.0\.1|0\.0\.0\.0|localhost|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+):\d+\b")
+from backend.core.logging import log
+from backend.core.redaction import redact_error_text
 
 
 class ApiError(Exception):
@@ -43,17 +37,6 @@ class ApiError(Exception):
         self.retry_after = retry_after
         self.outcome = outcome
         self.recovery = recovery
-
-
-def redact_error_text(text: str) -> str:
-    """Scrub credentials, DSNs, local filesystem paths, and internal host:port strings."""
-    cleaned = _BEARER_RE.sub(r"\1[REDACTED]", text)
-    cleaned = _SECRET_KV_RE.sub(r"\1[REDACTED]", cleaned)
-    cleaned = _DSN_RE.sub("[REDACTED_URL]", cleaned)
-    cleaned = _WIN_PATH_RE.sub("[REDACTED_PATH]", cleaned)
-    cleaned = _POSIX_SENSITIVE_PATH_RE.sub("[REDACTED_PATH]", cleaned)
-    cleaned = _INTERNAL_HOST_PORT_RE.sub("[REDACTED_ADDR]", cleaned)
-    return cleaned
 
 
 def error_payload(
@@ -110,12 +93,49 @@ def _error_response(
     )
 
 
+def _error_origin() -> str:
+    """Return the failing frame as ``module:function:line`` without locals or source text.
+
+    A traceback can carry prompt text, response bodies, and credentials in its
+    formatted string; the origin coordinate is what a maintainer needs.
+    """
+    try:
+        exc_type, _exc, tb = sys.exc_info()
+        if tb is None:
+            return "unknown"
+        frame = tb
+        while frame.tb_next is not None:
+            frame = frame.tb_next
+        code = frame.tb_frame.f_code
+        return f"{code.co_filename.rsplit('/', 1)[-1].rsplit(chr(92), 1)[-1]}:{code.co_name}:{frame.tb_lineno}"
+    except Exception:
+        return "unknown"
+
+
+def _duration_ms(request: Request) -> float:
+    started = getattr(request.state, "log_started_at", None)
+    if not isinstance(started, (int, float)):
+        return 0.0
+    return round((time.perf_counter() - float(started)) * 1000, 2)
+
+
 def install_error_handlers(app: FastAPI, *, redact_errors: bool) -> None:
     """Register unified exception handlers preserving the canonical error contract."""
 
     @app.exception_handler(ApiError)
     async def _handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
         rid = request_id_from(request)
+        log(
+            "error" if exc.status_code >= 500 else "warn",
+            "http.error",
+            requestId=rid,
+            method=request.method,
+            path=request.url.path,
+            status=exc.status_code,
+            code=exc.code,
+            error=exc.message,
+            durationMs=_duration_ms(request),
+        )
         msg = "服务暂时不可用，请稍后重试" if redact_errors and exc.status_code >= 500 else exc.message
         return _error_response(
             exc.status_code,
@@ -130,6 +150,17 @@ def install_error_handlers(app: FastAPI, *, redact_errors: bool) -> None:
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         rid = request_id_from(request)
+        log(
+            "warn",
+            "http.error",
+            requestId=rid,
+            method=request.method,
+            path=request.url.path,
+            status=400,
+            code="INVALID_REQUEST",
+            error="请求参数校验失败",
+            durationMs=_duration_ms(request),
+        )
         details = None if redact_errors else {"issues": exc.errors()}
         return _error_response(
             400,
@@ -144,12 +175,37 @@ def install_error_handlers(app: FastAPI, *, redact_errors: bool) -> None:
     async def _handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         rid = request_id_from(request)
         code = "OBJECT_NOT_FOUND" if exc.status_code == 404 else f"HTTP_{exc.status_code}"
+        log(
+            "error" if exc.status_code >= 500 else "warn",
+            "http.error",
+            requestId=rid,
+            method=request.method,
+            path=request.url.path,
+            status=exc.status_code,
+            code=code,
+            error=str(exc.detail),
+            durationMs=_duration_ms(request),
+        )
         msg = "服务内部错误" if redact_errors and exc.status_code >= 500 else str(exc.detail)
         return _error_response(exc.status_code, code, msg, rid, redact=redact_errors)
 
     @app.exception_handler(Exception)
-    async def _handle_unhandled_error(request: Request, _exc: Exception) -> JSONResponse:
+    async def _handle_unhandled_error(request: Request, exc: Exception) -> JSONResponse:
         rid = request_id_from(request)
+        log(
+            "error",
+            "http.error",
+            requestId=rid,
+            method=request.method,
+            path=request.url.path,
+            status=500,
+            code="INTERNAL_ERROR",
+            errorType=type(exc).__name__,
+            # Never log str(exc) or a formatted traceback here: both can carry prompt
+            # text, response bodies, or DSNs. The frame coordinate is enough to locate it.
+            origin=_error_origin(),
+            durationMs=_duration_ms(request),
+        )
         return _error_response(
             500,
             "INTERNAL_ERROR",
