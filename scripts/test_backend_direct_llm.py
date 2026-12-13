@@ -228,3 +228,33 @@ class SkillRefIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(user, "用户想画: 一只猫")
         finally:
             await client.aclose()
+
+
+class FactoryWiringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_registry_factory_wiring_creates_client(self):
+        """Production passes only http_client_factory (no client); core.llm must still call the model."""
+        calls = {"n": 0}
+
+        def handle(request):
+            calls["n"] += 1
+            return httpx.Response(200, json={"choices": [{"message": {"content": "from factory"}}]})
+
+        repo = await settings()
+        # build via registry with factory only, mirroring backend/runtime/build.py
+        registry = build_default_provider_registry(
+            js_worker=None, settings_repo=repo,
+            http_client_factory=lambda: SafeHttpClient(
+                transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"]
+            ),
+        )
+        provider = registry.get("core.llm")
+        try:
+            result = await provider.execute(
+                context({"providerId": PID, "outputMode": "text"}, {"prompt": "猫"},
+                        output_ports=({"key": "prompt", "type": "text"},))
+            )
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs.get("prompt"), "from factory")
+            self.assertEqual(calls["n"], 1)
+        finally:
+            pass

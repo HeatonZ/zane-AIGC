@@ -450,9 +450,16 @@ class DirectLlmProvider:
     gpu_mode: GpuMode = "none"
     external_receipt_required = True
 
-    def __init__(self, http_client: SafeHttpClient | None = None, *, settings_repo: Any | None = None) -> None:
+    def __init__(
+        self,
+        http_client: SafeHttpClient | None = None,
+        *,
+        settings_repo: Any | None = None,
+        http_client_factory: Callable[[], SafeHttpClient] | None = None,
+    ) -> None:
         self._http = http_client
         self._settings = settings_repo
+        self._http_factory = http_client_factory
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         retries = config.get("retries", 0)
@@ -528,10 +535,15 @@ class DirectLlmProvider:
             if ctx.existing_receipt.state == ExternalReceiptState.COMPLETED and isinstance(ctx.existing_receipt.payload.get("outputs"), dict):
                 return ProviderOutcome(status="completed", outputs=ctx.existing_receipt.payload["outputs"], external_id=ctx.existing_receipt.external_id)
             return _provider_failure("EXTERNAL_OUTCOME_UNKNOWN", "已有模型提交回执，禁止盲目重发", outcome_unknown=True)
-        if self._http is None:
-            return _provider_failure("HTTP_CLIENT_UNAVAILABLE", "HTTP transport 未装配，无法调用直连模型")
+        client = self._http
+        owned_client = False
         try:
             await self.validate_config(ctx.config)
+            if client is None and self._http_factory is not None:
+                client = self._http_factory()
+                owned_client = True
+            if client is None:
+                return _provider_failure("HTTP_CLIENT_UNAVAILABLE", "HTTP transport 未装配，无法调用直连模型")
             base, protocol, token, model = await self._provider_settings(ctx.config)
             if protocol == "anthropic":
                 endpoint = base if base.endswith("/messages") else f"{base}/messages"
@@ -555,7 +567,7 @@ class DirectLlmProvider:
             retries = int(ctx.config.get("retries", 0))
             response = None
             for attempt in range(retries + 1):
-                response = await self._http.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0)
+                response = await client.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0)
                 if response.status_code in {408, 429, 500, 502, 503, 504, 524} and attempt < retries:
                     await asyncio.sleep(0.25 * (attempt + 1))
                     continue
@@ -601,6 +613,9 @@ class DirectLlmProvider:
             return _provider_failure(str(err.code), _safe_provider_message(err.message))
         except (OSError, ValueError, TypeError, httpx.HTTPError) as err:
             return _provider_failure("LLM_REQUEST_FAILED", _safe_provider_message(err))
+        finally:
+            if owned_client and client is not None:
+                await client.aclose()
 
 
 class HttpRequestProvider:
@@ -1749,7 +1764,7 @@ def build_default_provider_registry(
     """Register all 7 canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
     reg.register(ComfyUiProvider(http_client))
-    reg.register(DirectLlmProvider(http_client, settings_repo=settings_repo))
+    reg.register(DirectLlmProvider(http_client, settings_repo=settings_repo, http_client_factory=http_client_factory))
     reg.register(HttpRequestProvider(http_client, artifacts_root=artifacts_root, http_client_factory=http_client_factory))
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
