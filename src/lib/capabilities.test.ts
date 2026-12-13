@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { builtinCapabilities } from "./contracts/capabilities";
+import { builtinCapabilities, type CapabilityDefinition } from "./contracts/capabilities";
 import { withBuiltinCapabilityUsage } from "./capabilities";
 
 const CORE_CAPABILITY_IDS = [
@@ -12,37 +12,64 @@ const CORE_CAPABILITY_IDS = [
   "core.qwen_tts",
   "core.code",
 ] as const;
+const SCHEMA_IDS = ["core.llm", "core.tela", "core.code"] as const;
+
+function backendCatalog(): CapabilityDefinition[] {
+  return builtinCapabilities
+    .filter((item) => CORE_CAPABILITY_IDS.includes(item.id as (typeof CORE_CAPABILITY_IDS)[number]))
+    .map((item) => ({
+      ...item,
+      usage: undefined,
+      inputs: [],
+      outputs: [],
+      config: [],
+      editor: { inputs: "ports", outputs: "ports" },
+      result: { renderer: "auto" },
+    }));
+}
 
 test("first-paint builtin catalog covers every core execution capability", () => {
   const ids = new Set(builtinCapabilities.map((item) => item.id));
   for (const id of CORE_CAPABILITY_IDS) assert.ok(ids.has(id), `missing builtin definition: ${id}`);
 });
 
-test("first-paint catalog survives usage hydration with edit schema intact", () => {
-  const hydrated = withBuiltinCapabilityUsage(builtinCapabilities.map((item) => ({ ...item })));
-  assert.equal(hydrated.length, builtinCapabilities.length);
-  for (const id of ["core.llm", "core.tela", "core.code"]) {
-    const item = hydrated.find((entry) => entry.id === id);
-    assert.ok(item, `missing hydrated definition: ${id}`);
-    assert.ok(item.usage?.whenToUse, `usage missing: ${id}`);
-    assert.ok(item.config.length > 0, `config must survive hydration: ${id}`);
-    assert.equal(item.editor.inputs, "ports");
-    assert.equal(item.editor.outputs, "ports");
+test("loaded backend catalog keeps first-paint edit schema for known capabilities", () => {
+  const loaded = withBuiltinCapabilityUsage(backendCatalog());
+  assert.deepEqual(loaded.map((item) => item.id), backendCatalog().map((item) => item.id));
+  for (const id of SCHEMA_IDS) {
+    const remote = backendCatalog().find((item) => item.id === id)!;
+    const builtin = builtinCapabilities.find((item) => item.id === id)!;
+    const merged = loaded.find((item) => item.id === id);
+    assert.ok(merged, `missing loaded definition: ${id}`);
+    assert.ok(merged.usage?.whenToUse, `usage missing: ${id}`);
+    assert.deepEqual(merged.inputs, builtin.inputs, `inputs lost after load: ${id}`);
+    assert.deepEqual(merged.outputs, builtin.outputs, `outputs lost after load: ${id}`);
+    assert.deepEqual(merged.config, builtin.config, `config controls lost after load: ${id}`);
+    assert.deepEqual(merged.editor, builtin.editor, `editor lost after load: ${id}`);
+    assert.deepEqual(merged.result, builtin.result, `result renderer lost after load: ${id}`);
+    assert.deepEqual(merged.dependencyMode, builtin.dependencyMode, `dependencyMode lost after load: ${id}`);
+    assert.deepEqual(remote.config, [], `fixture must reproduce backend empty config: ${id}`);
   }
-  const llm = hydrated.find((item) => item.id === "core.llm")!;
-  assert.ok(llm.editor.prompt);
-  assert.deepEqual(llm.config.map((field) => field.key), [
-    "systemPrompt", "skillRef", "outputMode", "retries", "providerId", "model",
-  ]);
-  const code = hydrated.find((item) => item.id === "core.code")!;
-  assert.deepEqual(code.config.map((field) => field.key), [
-    "videoPostprocess", "code", "timeoutMs", "localExport", "fileAccess",
-  ]);
-  assert.equal(code.editor.editableOutputs, true);
-  const tela = hydrated.find((item) => item.id === "core.tela")!;
-  assert.deepEqual(tela.config.map((field) => field.key), [
-    "role", "sampler", "steps", "cfg", "shift", "spark", "stepCache", "stepCacheThreshold",
-    "windowFrames", "windowOverlap", "windowBlend", "refTokens", "refCache", "attnQuant",
-    "referenceMegapixels", "vramBudget", "knots",
-  ]);
+});
+
+test("loaded catalog keeps backend authority for visibility, metadata, and unknown capabilities", () => {
+  const unknown: CapabilityDefinition = {
+    id: "extension.custom", version: "3", label: "Remote label", description: "Remote description",
+    category: "Remote", usage: { whenToUse: "remote usage" }, legacy: { kind: "capability" },
+    inputs: [{ key: "remoteIn", label: "Remote in", type: "text" }],
+    outputs: [{ key: "remoteOut", label: "Remote out", type: "json" }],
+    config: [{ key: "remoteConfig", label: "Remote config", type: "text" }],
+    editor: { inputs: "ports", outputs: "ports" }, result: { renderer: "text" },
+  };
+  const remoteLlm = backendCatalog().find((item) => item.id === "core.llm")!;
+  remoteLlm.label = "Backend label";
+  remoteLlm.description = "Backend description";
+  remoteLlm.category = "Backend category";
+  const merged = withBuiltinCapabilityUsage([remoteLlm, unknown]);
+  assert.deepEqual(merged.map((item) => item.id), ["core.llm", "extension.custom"]);
+  assert.equal(merged[0].label, "Backend label");
+  assert.equal(merged[0].description, "Backend description");
+  assert.equal(merged[0].category, "Backend category");
+  assert.deepEqual(merged[0].config, builtinCapabilities.find((item) => item.id === "core.llm")!.config);
+  assert.deepEqual(merged[1], unknown);
 });

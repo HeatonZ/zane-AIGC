@@ -4,11 +4,21 @@ import { capabilityForStep, capabilityUsage, writeCapabilityConfig } from "./con
 import type { WorkflowStepDefinition } from "../types";
 export { capabilityUsage, capabilityForStep, capabilityConfigErrors, readCapabilityConfig, writeCapabilityConfig } from "./contracts/capabilities";
 export type { CapabilityCatalogPage, CapabilityUsage, CapabilityDefinition, CapabilityConfigField } from "./contracts/capabilities";
-/** Old backends may not return usage; only fill exact-version built-ins from their shared declaration. */
+/** Merge a server-authoritative catalog with exact-version builtin edit definitions. */
 export function withBuiltinCapabilityUsage(catalog: readonly CapabilityDefinition[]) {
   return catalog.map((item) => {
-    const known = item.usage ? undefined : builtinCapabilities.find((builtin) => builtin.id === item.id && builtin.version === item.version);
-    return known?.usage ? { ...item, usage: structuredClone(known.usage) } : item;
+    const known = builtinCapabilities.find((builtin) => builtin.id === item.id && builtin.version === item.version);
+    if (!known) return item;
+    return {
+      ...item,
+      usage: item.usage ?? (known.usage ? structuredClone(known.usage) : undefined),
+      inputs: structuredClone(known.inputs),
+      outputs: structuredClone(known.outputs),
+      config: structuredClone(known.config),
+      editor: structuredClone(known.editor),
+      result: structuredClone(known.result),
+      ...(known.dependencyMode ? { dependencyMode: known.dependencyMode } : {}),
+    };
   });
 }
 /** One flat catalog: offer every capability that is not retired (compatibilityOnly), and keep an already selected step visible. */
