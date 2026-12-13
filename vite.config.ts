@@ -1,6 +1,6 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 // esbuild hands inputs larger than 1 MiB to its Go helper through a temp file,
@@ -29,10 +29,12 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const apiProxyTarget = env.VITE_API_PROXY_TARGET ?? `http://127.0.0.1:${env.API_PORT ?? "8798"}`;
   const workbenchRelease = env.VITE_WORKBENCH_RELEASE?.trim() || env.ZANE_RELEASE_ID?.trim() || "unversioned";
+  // UI 版本号直接读 package.json，避免侧边栏手写版本和发布版本脱节。
+  const packageVersion = JSON.parse(readFileSync(path.resolve(process.cwd(), "package.json"), "utf8")).version as string;
 
   return {
     plugins: [react()],
-    define: { __WORKBENCH_RELEASE__: JSON.stringify(workbenchRelease) },
+    define: { __WORKBENCH_RELEASE__: JSON.stringify(workbenchRelease), __APP_VERSION__: JSON.stringify(packageVersion) },
     build: {
       outDir: env.DIST_DIR ?? "dist",
       rollupOptions: {

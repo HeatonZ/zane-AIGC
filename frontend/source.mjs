@@ -17,6 +17,7 @@ export async function compileFrontend(root, release, privateAdmin=false) {
   expect(typeof privateAdmin==="boolean","Invalid frontend profile");
   const entryName=privateAdmin?"private-source-admin.tsx":"main.tsx", entryPath=join(root,"src",entryName);
   const lock=(await Bun.file(join(root,"package-lock.json")).json()).packages, resolve=createRequire(entryPath).resolve;
+  const appVersion=(await Bun.file(join(root,"package.json")).json()).version;
   for (const name of ["react","react-dom","lucide-react","scheduler"]) {
     const local=await Bun.file(resolve(name+"/package.json")).json();
     expect(local.version===lock["node_modules/"+name]?.version,"Preprovisioned frontend dependencies do not match the lock");
@@ -26,7 +27,7 @@ export async function compileFrontend(root, release, privateAdmin=false) {
     root, entrypoints:[entryPath], target:"browser", format:"esm",
     splitting:true, minify:true, sourcemap:"none", env:"disable", metafile:true,
     publicPath:prefix, naming:{entry:"[name]-[hash].[ext]", chunk:"[name]-[hash].[ext]", asset:"[name]-[hash].[ext]"},
-    define:{"process.env.NODE_ENV":'"production"', "__WORKBENCH_RELEASE__":JSON.stringify(release)},
+    define:{"process.env.NODE_ENV":'"production"', "__WORKBENCH_RELEASE__":JSON.stringify(release), "__APP_VERSION__":JSON.stringify(appVersion)},
   });
   expect(success && metafile?.outputs, "Frontend conversion failed; no fallback");
   const files = new Map(), imports = [];

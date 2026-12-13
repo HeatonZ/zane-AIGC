@@ -28,6 +28,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ page, sceneId, scenes, onNavigate, onOpenScene, onSortScenes }: SidebarProps) {
+  const appVersion = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
   return (
     <aside className="sidebar">
       <button className="brand" onClick={() => onNavigate("home")} aria-label="返回工作台">
@@ -86,7 +87,7 @@ export default function Sidebar({ page, sceneId, scenes, onNavigate, onOpenScene
         <div className="sidebar-footer">
           <span className="footer-indicator" />
           <span>服务端统一配置</span>
-          <span className="footer-version">v0.1</span>
+          <span className="footer-version" title={`Zane Studio v${appVersion}`}>v{appVersion}</span>
         </div>
       </div>
     </aside>
