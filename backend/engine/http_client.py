@@ -78,6 +78,7 @@ class SafeHttpClient:
         files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
         timeout_seconds: float | None = None,
         max_response_bytes: int = 4 * 1024 * 1024,
+        connect_retries: int = 2,
     ) -> httpx.Response:
         """Execute an SSRF-guarded HTTP request with redirect blocking and explicit unknown handling."""
         if cancel_event is not None and cancel_event.is_set():
@@ -134,6 +135,13 @@ class SafeHttpClient:
                     resp = req_task.result()
             except asyncio.CancelledError:
                 raise
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # Connection never established: the request was not sent, so retrying is safe for any method.
+                if attempt < connect_retries and not (cancel_event is not None and cancel_event.is_set()):
+                    attempt += 1
+                    await asyncio.sleep(min(0.4 * attempt, 1.5))
+                    continue
+                raise ExternalTransportError("EXTERNAL_CONNECT_ERROR", f"外部服务连接失败: {exc}", outcome_unknown=False) from exc
             except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as exc:
                 # Response may have already been accepted remotely — mark outcome_unknown unless explicitly read-only retryable.
                 if idempotent_retries > attempt and method.upper() in ("GET", "HEAD"):
@@ -145,12 +153,6 @@ class SafeHttpClient:
                     f"外部请求等待结果超时或连接中断，严禁自动重提: {exc}",
                     outcome_unknown=method.upper() not in ("GET", "HEAD"),
                 ) from exc
-            except httpx.ConnectError as exc:
-                if idempotent_retries > attempt:
-                    attempt += 1
-                    await asyncio.sleep(0.05 * attempt)
-                    continue
-                raise ExternalTransportError("EXTERNAL_CONNECT_ERROR", f"外部服务连接失败: {exc}", outcome_unknown=False) from exc
 
             if 300 <= resp.status_code < 400:
                 raise ExternalTransportError("REDIRECT_BLOCKED", "禁止跟踪外部 HTTP 重定向", outcome_unknown=False)
