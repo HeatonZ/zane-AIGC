@@ -57,10 +57,10 @@ GET /api/v1/capabilities
 GET /api/v1/maintenance/logs
 
 - 权限：`admin`
-- MCP：`-`
+- MCP：`get_maintenance_logs`
 - 幂等：`none`
 
-读取进程日志缓冲区（兼容维护控制台日志页）
+读取 PostgreSQL 持久化系统日志（管理员排障）
 
 ## get_maintenance_ops_logs
 
@@ -70,7 +70,17 @@ GET /api/v1/maintenance/logs/ops
 - MCP：`-`
 - 幂等：`none`
 
-读取受限允许列表中的运维日志文件尾部
+读取受限白名单内运维日志文件的有界尾部窗口
+
+## report_client_logs
+
+POST /api/v1/client/logs
+
+- 权限：`authenticated`
+- MCP：`-`
+- 幂等：`none`
+
+浏览器端异常上报（身份取自服务端会话，不接收正文）
 
 ## get_auth_status
 

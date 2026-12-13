@@ -1,4 +1,4 @@
-import type { LogLevelName, SystemLogEntry, SystemLogOpsLine } from "../types";
+import type { LogLevelName, SystemLogEntry, SystemLogOpsLine, SystemLogPage } from "../types";
 import { runDuration } from "./runDetails";
 
 /**
@@ -36,6 +36,9 @@ const categoryTable: Array<[prefix: string, category: LogCategory]> = [
   ["workspace.", { id: "workspace", label: "工作区" }],
   ["local.", { id: "local", label: "本地导出" }],
   ["mcp.", { id: "mcp", label: "MCP" }],
+  ["provider.", { id: "provider", label: "外部服务" }],
+  ["hotupdate.", { id: "hotupdate", label: "热更新" }],
+  ["log.", { id: "log", label: "日志系统" }],
   ["server.", { id: "server", label: "服务" }],
   ["worker.", { id: "worker", label: "工作进程" }],
   ["backend_", { id: "watchdog", label: "看门狗" }],
@@ -79,8 +82,19 @@ export const eventLabels: Record<string, string> = {
   "run.archive_snapshot_failed": "运行快照归档失败",
   "run.event_observer_failed": "运行事件观察失败",
   "run.listener_failed": "运行监听失败",
+  "run.claimed": "运行已被工作进程领取",
+  "run.submitted": "运行已提交",
+  "run.rerun_submitted": "重跑已提交",
+  "run.cancel_requested": "已请求取消运行",
+  "run.review_resolved": "审核已处理",
+  "run.review.waiting": "运行等待审核",
+  "run.review_approved": "审核已批准",
+  "run.lease_renew_failed": "运行租约续期失败",
+  "run.snapshot": "运行快照已写入",
 
   "step.started": "步骤开始",
+  "step.items_resolved": "逐项输入已解析",
+  "step.unsupported": "步骤能力不支持",
   "step.completed": "步骤完成",
   "step.completed_with_errors": "步骤部分成功",
   "step.failed": "步骤失败",
@@ -108,6 +122,9 @@ export const eventLabels: Record<string, string> = {
   "direct_llm.provider_deleted": "直连提供商已删除",
   "direct_llm.models_queried": "直连模型已查询",
 
+  "package.run.started": "场景包运行开始",
+  "package.run.completed": "场景包运行完成",
+  "package.run.failed": "场景包运行失败",
   "package.item_submit_failed": "场景包项提交失败",
   "package.await_failed": "场景包等待失败",
   "package.settle_failed": "场景包结算失败",
@@ -140,6 +157,22 @@ export const eventLabels: Record<string, string> = {
   "mcp.restarted": "MCP 已重启",
   "mcp.catalog_notification_failed": "MCP 目录通知失败",
 
+  "provider.transport_retry": "外部请求重试",
+  "provider.transport_failed": "外部请求传输失败",
+  "provider.outcome_failed": "外部请求结果失败",
+  "provider.receipt_replayed": "外部回执已复用",
+  "provider.retry": "外部请求重试",
+
+  "hotupdate.validated": "热更新已校验",
+  "hotupdate.activated": "热更新已激活",
+  "hotupdate.failed": "热更新失败",
+  "hotupdate.retirement_failed": "热更新旧版本清理失败",
+  "worker.loop_failed": "工作循环异常",
+
+  "log.query_failed": "日志查询失败（已降级到进程缓冲）",
+  "log.invalid_event": "非法事件名已被规范化",
+  "server.logging_configured": "日志系统已配置",
+
   "backend_started": "后端已启动",
   "backend_ready": "后端已就绪",
   "backend_degraded": "后端健康检查失败",
@@ -151,6 +184,34 @@ export const eventLabels: Record<string, string> = {
 
 export function eventLabel(event: string): string {
   return eventLabels[event] ?? event;
+}
+
+/** 服务端降级原因码 → 人话。未登记的原因码原样显示，绝不假装正常。 */
+export function readFailureLabel(reason: string): string {
+  switch (reason) {
+    case "database_not_configured":
+      return "未配置数据库";
+    case "database_closed":
+      return "数据库连接未就绪";
+    default:
+      return `读取失败（${reason}）`;
+  }
+}
+
+/**
+ * 数据来源与落库状态的一句话结论。
+ *
+ * 日志权威存储在 PostgreSQL，进程缓冲只覆盖「还没提交的记录」和「读不到库时的降级视图」，
+ * 所以页面必须说清这三件事：这批数据来自哪里、还有多少没写进去、以及为什么降级。
+ */
+export function describeLogStore(page: SystemLogPage): string {
+  const parts: string[] = [page.source === "database" ? "已持久化到 PostgreSQL" : "仅本进程内存（未落库）"];
+  if (page.pending > 0) parts.push(`待写 ${page.pending} 条`);
+  if (page.dropped > 0) parts.push(`未落库丢弃 ${page.dropped} 条`);
+  if (page.purged > 0) parts.push(`已按保留策略清理 ${page.purged} 条`);
+  if (page.fallback) parts.push("写入降级中");
+  if (page.readFailure) parts.push(`降级原因：${readFailureLabel(page.readFailure)}`);
+  return parts.join(" · ");
 }
 
 /** MCP supervisor 写的是 `{component, event}`，补上命名空间后才能复用同一套分类与文案。 */
@@ -186,7 +247,9 @@ export function shortId(value: unknown): string | undefined {
 }
 
 function errorText(fields: LogFields): string | undefined {
-  return firstText(fields, ["error", "errorMessage", "causeMessage", "message"]);
+  // errorSummary first: it is the scrubbed-and-clipped reason the backend emits for
+  // step/provider failures, so the page never shows only a code or "[REDACTED]".
+  return firstText(fields, ["errorSummary", "error", "errorMessage", "causeMessage", "message"]);
 }
 
 /** 错误原因：页面在折叠状态也要显示它，所以单独导出。 */

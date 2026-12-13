@@ -283,7 +283,7 @@ class WorkflowExecutor:
     ) -> ProviderOutcome:
         cap_id = step_capability_id(step)
         if cap_id is None:
-            log("error", "run.step.unsupported", stepId=str(step.get("id") or ""), itemKey=item_key)
+            log("error", "step.unsupported", stepId=str(step.get("id") or ""), itemKey=item_key)
             return ProviderOutcome(
                 status="failed",
                 error_code="UNSUPPORTED_CAPABILITY",
@@ -513,9 +513,15 @@ class WorkflowExecutor:
                     rerunFromRunId=str(claimed_run.rerun_from_run_id) if claimed_run.rerun_from_run_id else None,
                 )
                 finished = await self._execute_claimed(claimed_run, cancel_event)
+                # Terminal run events reuse the vocabulary the design doc and the admin
+                # page already classify: run.completed / run.failed / run.cancelled.
+                terminal_event = {
+                    "completed": "run.completed",
+                    "cancelled": "run.cancelled",
+                }.get(str(finished.status), "run.failed")
                 log(
                     "info" if finished.status == "completed" else "warn",
-                    "run.finished",
+                    terminal_event,
                     status=str(finished.status),
                     settledCredits=finished.settled_credits,
                     outputCount=finished.output_count,
@@ -650,7 +656,7 @@ class WorkflowExecutor:
                 unit_cost = max(0, int(step.get("unitCredits") or 0))
                 log(
                     "info",
-                    "run.step.started",
+                    "step.started",
                     stepId=sid,
                     stepIndex=idx,
                     capability=step_capability_id(step),
@@ -674,7 +680,7 @@ class WorkflowExecutor:
                         concurrency = 1  # Sequential carry propagation preserves deterministic ordering
                     log(
                         "info",
-                        "run.step.items_resolved",
+                        "step.items_resolved",
                         stepId=sid,
                         itemCount=len(items_list),
                         concurrency=concurrency,
@@ -707,12 +713,15 @@ class WorkflowExecutor:
                         if out.status != "completed":
                             log(
                                 "warn" if out.status == "submitted" else "error",
-                                "run.item.failed",
+                                "step.item.failed",
                                 stepId=str(step["id"]),
                                 itemIndex=item_idx,
                                 itemKey=f"item:{item_idx}",
                                 status=out.status,
                                 errorCode=out.error_code,
+                                # Scrubbed, clipped summary: without it the page can only
+                                # show a code, and "why" is the whole point of the row.
+                                errorSummary=f"步骤执行失败（{out.error_code or 'STEP_FAILED'}）",
                                 outcomeUnknown=bool(out.outcome_unknown),
                             )
                             return {
@@ -757,11 +766,12 @@ class WorkflowExecutor:
                     if failed_it is not None:
                         log(
                             "error",
-                            "run.step.failed",
+                            "step.failed",
                             stepId=sid,
                             stepIndex=idx,
                             status=failed_it["status"],
                             errorCode=failed_it.get("errorCode") or "STEP_FAILED",
+                            errorSummary=f"逐项执行失败（{failed_it.get('errorCode') or 'STEP_FAILED'}）",
                             itemIndex=failed_it.get("index"),
                             outcomeUnknown=bool(failed_it.get("outcomeUnknown")),
                         )
@@ -810,6 +820,7 @@ class WorkflowExecutor:
                             stepIndex=idx,
                             status=out.status,
                             errorCode=out.error_code or "STEP_FAILED",
+                            errorSummary=f"步骤执行失败（{out.error_code or 'STEP_FAILED'}）",
                             outcomeUnknown=bool(out.outcome_unknown),
                         )
                         fb_target = None
@@ -878,7 +889,7 @@ class WorkflowExecutor:
                 snapshot["chargedUnits"] = charged_units
                 log(
                     "info",
-                    "run.step.completed",
+                    "step.completed",
                     stepId=sid,
                     stepIndex=idx,
                     outputKeys=len(step_outputs[sid]),

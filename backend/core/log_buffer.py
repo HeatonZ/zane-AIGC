@@ -219,7 +219,7 @@ def _validate_text(value: str | None, *, field_name: str, limit: int = MAX_IDENT
 def _validate_time(value: str | None, *, field_name: str) -> str | None:
     if value is None or not value.strip():
         return None
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     text = value.strip()
     if len(text) > 40:
@@ -230,7 +230,9 @@ def _validate_time(value: str | None, *, field_name: str) -> str | None:
         raise LogQueryError(f"{field_name} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
         raise LogQueryError(f"{field_name} must include a timezone")
-    return parsed.isoformat()
+    # Normalize to UTC with the same millisecond shape as LogRecord.time so the
+    # memory-mode string comparison and the SQL timestamptz comparison agree.
+    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def build_filter(params: dict[str, str]) -> LogFilter:
@@ -238,6 +240,10 @@ def build_filter(params: dict[str, str]) -> LogFilter:
     query = params.get("q")
     if query is not None and len(query) > MAX_QUERY_LENGTH:
         raise LogQueryError(f"q must be at most {MAX_QUERY_LENGTH} characters")
+    since = _validate_time(params.get("since"), field_name="since")
+    until = _validate_time(params.get("until"), field_name="until")
+    if since is not None and until is not None and since > until:
+        raise LogQueryError("since must be earlier than or equal to until")
     return LogFilter(
         level=validate_level(params.get("level")),
         event=_validate_event(params.get("event"), field_name="event"),
@@ -248,8 +254,8 @@ def build_filter(params: dict[str, str]) -> LogFilter:
         scene_id=_validate_text(params.get("sceneId"), field_name="sceneId"),
         package_run_id=_validate_text(params.get("packageRunId"), field_name="packageRunId"),
         release_id=_validate_text(params.get("releaseId"), field_name="releaseId"),
-        since=_validate_time(params.get("since"), field_name="since"),
-        until=_validate_time(params.get("until"), field_name="until"),
+        since=since,
+        until=until,
     )
 
 

@@ -182,7 +182,7 @@ class LogWriter:
     @property
     def pending(self) -> int:
         with self._cond:
-            return len(self._pending)
+            return len(self._pending) + self._inflight
 
     @property
     def degraded(self) -> bool:
@@ -193,6 +193,16 @@ class LogWriter:
     def last_error(self) -> str:
         with self._cond:
             return self._last_error
+
+    @property
+    def release_id(self) -> str:
+        with self._cond:
+            return self._release_id
+
+    def set_release_id(self, release_id: str) -> None:
+        """Adopt a new release label without interrupting the writer thread."""
+        with self._cond:
+            self._release_id = release_id
 
     # -- producer side -----------------------------------------------------
     def enqueue(self, record: LogRecord) -> None:
@@ -275,6 +285,8 @@ class LogWriter:
     def _insert(self, conn: Any, batch: list[LogRecord]) -> None:
         from psycopg.types.json import Jsonb
 
+        # Snapshot once per batch so one batch never mixes two release labels.
+        release_id = self.release_id
         rows = [
             (
                 record.event_id or uuid4().hex,
@@ -287,7 +299,7 @@ class LogWriter:
                 str(record.fields.get("stepId") or "") or None,
                 str(record.fields.get("sceneId") or "") or None,
                 str(record.fields.get("packageRunId") or "") or None,
-                self._release_id,
+                str(record.fields.get("releaseId") or release_id)[:96],
                 self._process_id,
                 bool(record.truncated),
             )
@@ -363,6 +375,9 @@ class LogWriter:
                     self._dropped += 1
                     continue
                 self._pending.appendleft(record)
+            # The batch moved from in-flight back to pending: waiters must re-evaluate
+            # instead of sleeping until the flush timeout on a retry that may succeed.
+            self._cond.notify_all()
 
     def _wait_backoff(self, seconds: float) -> None:
         """Sleep between retries, but never past the shutdown drain deadline."""
@@ -404,13 +419,17 @@ class LogWriter:
                 self._failed_batches += 1
                 self._note_error(f"log insert failed: {type(exc).__name__}: {exc}")
                 with self._cond:
-                    self._inflight = max(0, self._inflight - len(batch))
-                if self._past_drain_deadline():
-                    with self._cond:
+                    # Transfer the failed batch atomically: flush must never observe
+                    # both an empty queue and zero in-flight before requeue completes.
+                    self._inflight -= len(batch)
+                    expired = self._past_drain_deadline()
+                    if expired:
                         self._dropped += len(batch)
-                        self._cond.notify_all()
+                    else:
+                        self._requeue(batch)
+                    self._cond.notify_all()
+                if expired:
                     break
-                self._requeue(batch)
                 if conn is not None:
                     try:
                         conn.rollback()
@@ -502,6 +521,14 @@ class LogRuntime:
             "degraded": writer.degraded,
             "lastError": writer.last_error,
         }
+
+    def set_release_id(self, release_id: str) -> None:
+        """Relabel in place so a hot update keeps writing to the same table."""
+        if not release_id or release_id == self.release_id:
+            return
+        self.release_id = release_id
+        if self.writer is not None:
+            self.writer.set_release_id(release_id)
 
     def log(self, level: str, event: str, fields: dict[str, Any]) -> None:
         normalized = _normalize_level(level)
@@ -597,6 +624,12 @@ def configure_logging(
     Repeated calls with the same effective configuration return the existing
     runtime instead of closing its writer, so one listener cannot silently stop
     persistence for the other.
+
+    ``release_id`` is deliberately *not* part of the reuse signature: a hot update
+    activates a new generation with a new release label while the process, the
+    connection pool, and the writer thread stay alive. Changing only the release
+    relabels the existing runtime in place; rebuilding the writer would drop the
+    pending window and open a second connection for no reason.
     """
     global _runtime, _atexit_registered
     resolved_dsn = dsn if dsn is not None else (settings.database_dsn if settings is not None else None)
@@ -622,12 +655,12 @@ def configure_logging(
         bool(resolved_db_enabled),
         resolved_max_rows,
         resolved_retention,
-        resolved_release,
         bool(resolved_stderr),
     )
     with _RUNTIME_LOCK:
         existing = _runtime
         if existing is not None and not force and existing.signature == signature:
+            existing.set_release_id(resolved_release)
             return existing
         _runtime = LogRuntime(
             capacity=resolved_capacity,

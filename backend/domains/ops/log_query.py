@@ -98,6 +98,10 @@ async def query_system_logs_db(
         raise LogCursorError("filter")
 
     async with db.read_only_tx() as cur:
+        # One consistent snapshot for meta, stats, count and the page. Without this,
+        # a concurrent retention purge could make `retainedFromSequence`, `total` and
+        # the returned rows describe different moments.
+        await cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         await cur.execute("SELECT store_id::text, purged_count, revision FROM system_log_meta WHERE id = 1")
         meta = await cur.fetchone()
         if meta is None:

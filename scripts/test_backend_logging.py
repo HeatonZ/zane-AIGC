@@ -54,13 +54,29 @@ class RedactionTests(unittest.TestCase):
                 "prompt": "draw a private thing",
                 "messages": [{"role": "user", "content": "private conversation"}],
                 "responseBody": "private response body",
-                "errorMessage": "private upstream body",
+                "content": "private upstream body",
                 "inputs": {"text": "private input"},
             }
         )
         rendered = json.dumps(fields)
         for secret in ("private thing", "private conversation", "private response body", "private upstream body", "private input"):
             self.assertNotIn(secret, rendered)
+
+    def test_failure_text_is_redacted_but_locators_and_summary_survive(self):
+        fields, _ = redact_fields({
+            "errorCode": "EXTERNAL_CONNECT_ERROR", "status": 401,
+            "stepId": "step-1", "runId": "run-1",
+            "error": "private prompt text", "errorMessage": "private upstream body",
+            "stack": "private traceback",
+            "errorSummary": "步骤执行失败（EXTERNAL_CONNECT_ERROR）",
+        })
+        for key in ("error", "errorMessage", "stack"):
+            self.assertEqual(fields[key], "[REDACTED]")
+        self.assertEqual(fields["status"], 401)
+        self.assertEqual(fields["stepId"], "step-1")
+        self.assertEqual(fields["runId"], "run-1")
+        self.assertIn("步骤执行失败", fields["errorSummary"])
+        self.assertIn("EXTERNAL_CONNECT_ERROR", fields["errorSummary"])
 
     def test_json_operational_line_is_redacted_before_truncation(self):
         line = json.dumps(
@@ -118,8 +134,12 @@ class EventAndContextTests(unittest.TestCase):
     def test_level_named_field_does_not_collide(self):
         runtime = configure_logging(db_enabled=False, stderr=False)
         log("info", "test.field", level="kept-as-field", value=1)
-        entries = runtime.buffer.query(LogFilter(), limit=10).entries
-        self.assertEqual(entries[-1].fields.get("level"), "kept-as-field")
+        # Newest first: the record we just emitted is entries[0]. `configure_logging`
+        # also emits `server.logging_configured`, so the tail is not our record.
+        entries = runtime.buffer.query(LogFilter(event="test.field"), limit=10).entries
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].fields.get("level"), "kept-as-field")
+        self.assertEqual(entries[0].level, "info")
 
     def test_context_fields_are_attached_and_reset(self):
         runtime = configure_logging(db_enabled=False, stderr=False)
@@ -140,6 +160,41 @@ class EventAndContextTests(unittest.TestCase):
         second = configure_logging(db_enabled=False, stderr=False)
         self.assertIs(first, second)
         self.assertIs(get_runtime(), first)
+
+    def test_hot_update_release_change_keeps_runtime_and_writer(self):
+        """A new release must relabel in place, not stop and rebuild the writer.
+
+        Admin, public, and hot-updated generations each call ``configure_logging``.
+        If ``release_id`` were part of the reuse signature, activating a generation
+        would close the writer the other listeners are still logging through.
+        """
+        from types import SimpleNamespace
+
+        settings_a = SimpleNamespace(
+            database_dsn="postgresql://postgres@127.0.0.1:1/absent", release_id="rel-a"
+        )
+        settings_b = SimpleNamespace(
+            database_dsn="postgresql://postgres@127.0.0.1:1/absent", release_id="rel-b"
+        )
+        options = {
+            "capacity": 100,
+            "level": "info",
+            "db_enabled": True,
+            "max_rows": 1000,
+            "retention_days": 1,
+            "stderr": False,
+        }
+        first = configure_logging(settings_a, **options)
+        writer_before = first.writer
+        self.assertIsNotNone(writer_before)
+        self.assertEqual(first.release_id, "rel-a")
+
+        second = configure_logging(settings_b, **options)
+        self.assertIs(second, first)
+        self.assertIs(second.writer, writer_before)
+        self.assertEqual(second.release_id, "rel-b")
+        self.assertEqual(writer_before.release_id, "rel-b")
+        self.assertTrue(writer_before._thread.is_alive())
 
 
 class FilterAndCursorTests(unittest.TestCase):
@@ -248,12 +303,69 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(writer.dropped, 30)
         started = time.monotonic()
         writer.close(timeout=0.5)
+        # close() is a *bounded* drain, not a guarantee that the writer thread is gone:
+        # it may still be inside psycopg's connect (connect_timeout=2) when the join
+        # budget expires. Assert the bound it does promise, then that it really exits.
         self.assertLess(time.monotonic() - started, 2.0)
+        writer._thread.join(10.0)
         self.assertFalse(writer._thread.is_alive())
         self.assertGreaterEqual(writer.dropped, 40)
         # The writer must never print its DSN or password.
         self.assertNotIn("postgresql://", writer.last_error)
         self.assertIn("log insert failed", writer.last_error)
+
+    def test_flush_waits_for_the_in_flight_batch_to_commit(self):
+        """``flush()`` must not report success while a popped batch is still uncommitted.
+
+        The writer removes records from ``pending`` before it writes them, so pending
+        alone is not a completion signal: the in-flight count is what makes ``flush``
+        mean "committed", not "handed to the writer thread".
+        """
+        import threading
+
+        insert_started = threading.Event()
+        allow_commit = threading.Event()
+
+        class BlockingWriter(LogWriter):
+            def _connect(self):  # no real database involved
+                return object()
+
+            def _insert(self, conn, batch):
+                insert_started.set()
+                allow_commit.wait(10.0)
+
+        writer = BlockingWriter(
+            "postgresql://postgres@127.0.0.1:1/absent",
+            max_rows=100,
+            retention_days=1,
+            release_id="test",
+        )
+        try:
+            runtime = LogRuntime(
+                capacity=10, level_floor="info", dsn=None, db_enabled=False,
+                max_rows=10, retention_days=1, release_id="test", stderr=False,
+            )
+            writer.enqueue(
+                runtime.buffer.append(
+                    time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={"n": 1}
+                )
+            )
+            self.assertTrue(insert_started.wait(5.0), "writer never started the batch")
+            # Already popped from the queue but not committed. `pending` counts accepted
+            # -not-committed records, so it still reports 1 via the in-flight batch:
+            # flush must not succeed while that batch is uncommitted.
+            self.assertEqual(writer._inflight, 1)
+            self.assertEqual(writer.pending, 1)
+            self.assertFalse(writer.flush(timeout=0.4))
+            self.assertEqual(writer.inserted, 0)
+
+            allow_commit.set()
+            self.assertTrue(writer.flush(timeout=5.0))
+            self.assertEqual(writer._inflight, 0)
+            self.assertEqual(writer.inserted, 1)
+        finally:
+            allow_commit.set()
+            writer.close(timeout=2.0)
 
     def test_flush_returns_false_when_nothing_can_be_written(self):
         writer = LogWriter(
@@ -281,8 +393,11 @@ class OpsFileTests(unittest.TestCase):
                 handle.write(b"\xef\xbb\xbf")
                 for index in range(5000):
                     handle.write(f"line {index}\n".encode("utf-8"))
-            lines, scanned_bytes, whole_file, file_bytes = _bounded_tail(path, max_bytes=4096, max_lines=20)
+            lines, scanned_bytes, whole_file, file_bytes, line_window_truncated = _bounded_tail(
+                path, max_bytes=4096, max_lines=20
+            )
         self.assertFalse(whole_file)
+        self.assertTrue(line_window_truncated)
         self.assertEqual(len(lines), 20)
         self.assertLessEqual(scanned_bytes, 4096)
         self.assertGreater(file_bytes, scanned_bytes)

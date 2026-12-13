@@ -17,7 +17,10 @@ from uuid import uuid4
 
 from backend.core.db import Database
 from backend.core.errors import ApiError
+from backend.core.log_buffer import LogFilter
+from backend.core.logging import LogRuntime, LogWriter
 from backend.core.security import LoginLimiter
+from backend.domains.ops.log_query import query_system_logs_db
 from backend.domains.assets.repo import PostgresAssetRepo
 from backend.domains.auth.models import CreateUserRequest
 from backend.domains.auth.repo import PostgresAuthRepo
@@ -140,7 +143,7 @@ class LivePostgres19IntegrationTests(unittest.TestCase):
             try:
                 async with db.write_tx() as cur:
                     v1 = await apply_migrations(cur)
-                    assert v1 == [1, 2], f"expected initial migrations [1, 2], got {v1}"
+                    assert v1 == [1, 2, 3], f"expected initial migrations [1, 2, 3], got {v1}"
                 # Idempotent second run applies nothing
                 async with db.write_tx() as cur:
                     v2 = await apply_migrations(cur)
@@ -536,6 +539,81 @@ class LivePostgres19IntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(len(filtered_runs), 1)
             finally:
+                await db.close()
+
+        _run_async(scenario())
+
+    def test_system_logs_persist_filter_and_cursor(self) -> None:
+        """Durable log rows survive the writer, filter by identity, and page by keyset."""
+
+        async def scenario() -> None:
+            db = Database(self._dsn, min_size=1, max_size=4)
+            await db.open()
+            runtime = LogRuntime(
+                capacity=50,
+                level_floor="info",
+                dsn=None,
+                db_enabled=False,
+                max_rows=1000,
+                retention_days=1,
+                release_id="pg-test",
+                stderr=False,
+            )
+            writer = LogWriter(
+                self._dsn,
+                max_rows=1000,
+                retention_days=1,
+                release_id="pg-test",
+            )
+            try:
+                stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                for index in range(5):
+                    record = runtime.buffer.append(
+                        time=stamp,
+                        level="error" if index % 2 else "info",
+                        event="test.pg",
+                        fields={
+                            "runId": "run-1",
+                            "sceneId": "scene-1",
+                            "requestId": "req-1",
+                            "n": index,
+                        },
+                    )
+                    writer.enqueue(record)
+                self.assertTrue(writer.flush(timeout=10.0))
+
+                first = await query_system_logs_db(
+                    db, LogFilter(event="test.pg"), limit=2, cursor=None, max_rows=1000
+                )
+                self.assertEqual(first["total"], 5)
+                self.assertEqual(len(first["entries"]), 2)
+                self.assertTrue(first["hasMore"])
+                self.assertIsNotNone(first["nextCursor"])
+
+                second = await query_system_logs_db(
+                    db, LogFilter(event="test.pg"), limit=2, cursor=first["nextCursor"], max_rows=1000
+                )
+                first_sequences = {entry["sequence"] for entry in first["entries"]}
+                second_sequences = {entry["sequence"] for entry in second["entries"]}
+                self.assertFalse(first_sequences & second_sequences)
+
+                errors = await query_system_logs_db(
+                    db, LogFilter(event="test.pg", level="error"), limit=10, cursor=None, max_rows=1000
+                )
+                self.assertTrue(errors["entries"])
+                self.assertTrue(all(entry["level"] == "error" for entry in errors["entries"]))
+
+                by_run = await query_system_logs_db(
+                    db, LogFilter(run_id="run-1"), limit=10, cursor=None, max_rows=1000
+                )
+                self.assertGreaterEqual(by_run["total"], 5)
+
+                by_request = await query_system_logs_db(
+                    db, LogFilter(request_id="req-1"), limit=10, cursor=None, max_rows=1000
+                )
+                self.assertGreaterEqual(by_request["total"], 5)
+            finally:
+                writer.close(timeout=5.0)
                 await db.close()
 
         _run_async(scenario())

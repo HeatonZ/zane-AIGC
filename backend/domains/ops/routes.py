@@ -224,12 +224,14 @@ def _query_dict(ctx: RequestContext) -> dict[str, str]:
     return {key: value for key, value in ctx.query_params}
 
 
-def _bounded_tail(path: Path, *, max_bytes: int, max_lines: int) -> tuple[list[str], int, bool, int]:
+def _bounded_tail(path: Path, *, max_bytes: int, max_lines: int) -> tuple[list[str], int, bool, int, bool]:
     """Read at most ``max_bytes`` from the end of ``path`` without loading the whole file.
 
-    Returns ``(lines, scanned_bytes, scanned_whole_file, file_bytes)``. A partial first
-    line produced by the seek window is dropped so every returned line is complete
-    relative to the window; line numbers are window-relative.
+    Returns ``(lines, scanned_bytes, scanned_whole_file, file_bytes, line_window_truncated)``.
+    A partial first line produced by the seek window is dropped so every returned line
+    is complete relative to the window; line numbers are window-relative. The line
+    window flag is separate from the byte flag: a small file with more than
+    ``max_lines`` lines is fully scanned but not fully returned.
     """
     with path.open("rb") as handle:
         handle.seek(0, 2)
@@ -245,9 +247,10 @@ def _bounded_tail(path: Path, *, max_bytes: int, max_lines: int) -> tuple[list[s
     if not scanned_whole_file and lines:
         # The first line is probably cut in the middle; never present it as complete.
         lines = lines[1:]
-    if len(lines) > max_lines:
+    line_window_truncated = len(lines) > max_lines
+    if line_window_truncated:
         lines = lines[-max_lines:]
-    return lines, len(raw), scanned_whole_file, file_bytes
+    return lines, len(raw), scanned_whole_file, file_bytes, line_window_truncated
 
 
 def _clip_line(text: str) -> tuple[str, bool]:
@@ -392,7 +395,10 @@ def register_ops_routes(
 
         runtime = get_runtime()
         persistence = runtime.persistence
-        if db is not None and db.is_open and persistence["configured"]:
+        # The database is authoritative whenever it is reachable. ``persistence["configured"]``
+        # only says whether *this* process owns a writer; a listener that never configured one
+        # (or a second worker) must still read the durable rows instead of the local ring.
+        if db is not None and db.is_open:
             try:
                 page = await query_system_logs_db(db, filter_spec, limit=limit, cursor=cursor, max_rows=log_max_rows)
             except LogCursorStale as exc:
@@ -414,8 +420,15 @@ def register_ops_routes(
             page["pending"] = persistence["pending"]
             page["dropped"] = persistence["dropped"]
             page["fallback"] = persistence["degraded"]
+            page["readFailure"] = None
             return SystemLogPage(**page)
-        return _buffer_page(runtime, filter_spec, limit, cursor, read_failure=None if db is not None else "database_not_configured")
+        return _buffer_page(
+            runtime,
+            filter_spec,
+            limit,
+            cursor,
+            read_failure="database_not_configured" if db is None else "database_closed",
+        )
 
     def _buffer_page(runtime: Any, filter_spec: Any, limit: int, cursor: str | None, *, read_failure: str | None) -> SystemLogPage:
         """Live window fallback; explicitly marked as not persisted."""
@@ -489,7 +502,7 @@ def register_ops_routes(
         if candidate.parent != data_root or not candidate.is_file():
             return OpsLogPage(file=req_file, tailLines=tail, missing=True, available=available)
         try:
-            raw_lines, scanned_bytes, whole_file, file_bytes = _bounded_tail(
+            raw_lines, scanned_bytes, whole_file, file_bytes, line_window_truncated = _bounded_tail(
                 candidate, max_bytes=_OPS_LOG_SCAN_BYTES, max_lines=_OPS_LOG_MAX_TAIL
             )
         except OSError as exc:
@@ -509,10 +522,12 @@ def register_ops_routes(
             tailLines=len(items),
             scannedWholeFile=whole_file,
             scannedBytes=scanned_bytes,
-            complete=whole_file and file_bytes == scanned_bytes,
+            # `complete` means the returned lines are the whole file. A fully
+            # scanned file can still have a truncated line window.
+            complete=whole_file and not line_window_truncated and file_bytes == scanned_bytes,
             available=available,
             missing=False,
-            truncated=line_truncated or not whole_file,
+            truncated=line_truncated or not whole_file or line_window_truncated,
         )
 
     @registry.operation(
