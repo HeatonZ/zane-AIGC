@@ -1,10 +1,11 @@
 # Zane Drama 工作台
 
-Zane Drama 是本地私有 AIGC 工作台：场景草稿与发布、运行队列、Results 审核、资产/素材库、积分与 AI 接口统一由 Python 后端 + PostgreSQL 提供；浏览器端由 Bun 从源码编译，`src/` 只通过 `src/lib/contracts` 调用后端 HTTP。仓库里没有 `dist-server/`，也不存在第二套业务服务。
+Zane Drama 是本地私有 AIGC 工作台：场景草稿与发布、运行队列、Results 审核、资产/素材库、积分与 AI 接口统一由 Python 后端 + PostgreSQL 提供；浏览器端由 Bun 从源码编译，经 `src/lib/` HTTP 客户端与 `src/lib/contracts` 协议定义调用后端。运行不依赖 `dist-server/`，也不存在第二套业务服务。
 
 ## 环境
 
 - Python 3.13 与项目 Python 依赖（`backend/requirements.txt`），包含 Psycopg 3 与 libpq；项目脚本使用 `-B` 运行，不在源码树写 `.pyc`。
+- Python 虚拟环境留在源码树外，开发沿用现有外部 dev venv；源码整理不创建源码内 venv、不搬生产解释器或外部配置。解释器选择见 [生产更新](docs/guides/production-updates.md#生产四入口与外部解释器)。
 - PostgreSQL 19：数据库、账号与 schema 迁移由宿主离线准备；启动器不建库、不建账号、不授予权限。需要迁移时显式使用 `--auto-migrate`。
 - Bun 1.3.14：源码前端固定版本。若 Bun 不在 PATH，设置 `ZANE_SOURCE_BUN` 为实际可执行文件。
 - 前端依赖由宿主预置，版本必须与 `package-lock.json` 中 `react`、`react-dom`、`lucide-react`、`scheduler` 的锁定版本一致；`frontend/source.mjs` 会在启动时校验。
@@ -59,7 +60,7 @@ HTTP 与 MCP 共用 `backend/contracts/registry.py` 的操作注册表；MCP 是
 - `backend/`：Python + PostgreSQL 唯一主后端，含 `backend/js_worker/` 受限 Bun 沙箱。
 - `frontend/source.mjs`：无构建 Bun 前端编译与白名单静态服务，不接收数据库/身份/代理凭据。
 - `scripts/`：Bun/Python 校验、单测、迁移与运维脚本；`examples/` 放数据、模板与样例。
-- `docs/`：全部文档从 [docs/README.md](docs/README.md) 进入；架构边界见 [source-architecture.md](docs/design/source-architecture.md) 与 [backend-redesign.md](docs/design/backend-redesign.md)。
+- `docs/`：全部文档从 [docs/README.md](docs/README.md) 进入；当前调用链、目录职责与兼容边界以 [source-architecture.md](docs/design/source-architecture.md) 为准，数据模型见 [backend-redesign.md](docs/design/backend-redesign.md)。
 
 ## 业务能力概览
 

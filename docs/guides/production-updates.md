@@ -2,6 +2,19 @@
 
 生产只部署经 PR 合入 `main` 的提交。部署前核对当前分支为 `main`、工作树干净、`HEAD` 与目标提交一致；部署入口限制来源为 `main`。本机操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，不要直接改生产库。
 
+## 生产四入口与外部解释器
+
+| 固定入口 | 职责与调用关系 |
+| --- | --- |
+| `scripts/watchdog-v2-hidden.vbs` | Windows 隐藏启动包装，从源码相对位置找到 `watch_production_v2.py`；读取源码外 JSON 的 `python`，其次使用 `ZANE_V2_PYTHON`，最后回落 `python.exe`。 |
+| `scripts/watch_production_v2.py` | 单实例监督、健康探测与有界重启；通过选定解释器调用 `scripts/start.py`，按外部配置显式传递前端、公共端与热更新参数。 |
+| `scripts/start.py` | 编排 Python admin/public、可选回环热更新控制端及独立 Bun 静态进程；不安装依赖，不创建第二套业务状态。 |
+| `scripts/hot_update.py` | 显式 prepare/validate/apply/status/rollback/gc；控制操作使用源码外 `<data-dir>/runtime/control.json`，不替代 watchdog 启动第二个宿主。 |
+
+监督链为 `watchdog-v2-hidden.vbs → watch_production_v2.py → start.py`；`hot_update.py` 是独立的操作入口。`scripts/cutover_control.py` 另做切换前置核验与 schema 回退兼容检查，不是常驻业务服务。整理源码时保持这些路径和外部配置不变，不移动或重装生产解释器。
+
+开发沿用现有源码外 dev venv；生产解释器由既有外部 JSON/监督配置指定。下列手动命令中的 `ZANE_PYTHON` 应指向相应环境的已有解释器，不等同于 VBS 的 `ZANE_V2_PYTHON` 回退项。`scripts/setup_backend_venv.py` 也要求 venv 位于源码树外；不要在 checkout 内创建 venv。数据、日志、模型与快照目录同样不随源码搬迁。
+
 ## 启动稳定宿主
 
 用项目 Python 启动一次常驻 RuntimeHost；它持有监听端口、数据库连接池、`PostgresRunStore`、`ResourceScheduler`、`CancelRegistry` 与 worker loop，这些对象不随版本切换重建：
@@ -34,7 +47,7 @@
 
 ## 切换、核验和回退
 
-切换前确认没有待审核、在途或准备中的任务，并核验实际进程身份。应用候选会等待在途请求与 worker 排空后提升为新 generation，端口不变：
+切换前由操作者确认没有待审核、在途或准备中的任务，并核验实际进程身份和备份。代码在候选验证通过后立即提升 current，端口不变；旧请求与已领取任务继续引用旧 generation，保留期从旧代 active requests/active workers 均归零时开始计时，随后才释放旧代。不能把旧代排空计时当作提升前自动空闲检查：
 
 ```powershell
 & $env:ZANE_PYTHON -B scripts/hot_update.py apply `
@@ -44,7 +57,7 @@
   --data-dir <受管数据目录>
 ```
 
-`status` 输出 JSON（`current`、`lastValidation`、`snapshotRefs` 等）。只有 current 的 `sourceSha` 与候选 manifest 一致且校验通过才算成功；超时或回执未知时保持原 generation，不换 ID、不重放请求。回退保留原 generation，使用 `status` 返回的 generation id：
+`status` 输出 JSON（`current`、`lastValidation`、`retainedGenerations`、`snapshotRefs` 等）。只有 current 的 `sourceSha` 与候选 manifest 一致且校验通过才算成功。`apply` 在超时时只报错、不自动恢复；回执未知时也必须先停止后续变更，再读取 `status` 核实 current 到底是什么，**不假定仍是旧 generation，不换发布标识重复提交**。如需回退，必须从 `retainedGenerations` 中选一个已确认保留的目标旧 generation id，不能用 current 的 id；command 只接受 retained 目标：
 
 ```powershell
 & $env:ZANE_PYTHON -B scripts/hot_update.py rollback `
@@ -56,7 +69,7 @@
 ## 边界与验证
 
 - 单个 RuntimeHost 进程内以唯一包名加载 generation，不用 `importlib.reload`；受保护模块直接别名到宿主模块，避免类身份和异常类型分裂。
-- 旧 generation 只关闭自己创建的资源（例如 Bun 前端客户端），不关闭共享连接池、队列或调度器。
-- 数据库 schema 变化、候选身份不明、停机/激活回执未知时进入 `needs_attention`：保留原 generation、快照和回执，不自动恢复数据库或重复启动。
+- 旧 generation 只关闭自己拥有的资源，不关闭共享连接池、队列或调度器。Bun 静态进程由启动器单独管理，Python generation 提升不自动重编译或重启前端；生命周期细节见 [源码架构](../design/source-architecture.md#稳定宿主与-generation)。
+- 当前后端没有自动 `needs_attention` 状态实现；遇到数据库 schema 变化、候选身份不明或停机/激活回执未知，按人工停止规则处理：暂停后续部署与配置变更，保存 `status`/日志并人工核查；不自动恢复数据库、不重复提交发布标识、不手工删除仍被快照引用或保留的 generation。
 - 部署验证：`bun run ci:local`、`bun run test:python`、`bun run docs:ai:check`、`bun run ai:doctor` 都在候选提交上执行；结果必须记录提交 SHA，不能沿用历史结果。
 - 真实切换前按 [ai-handover.md](ai-handover.md) 做只读核验，并确认空闲任务和备份。内部机制见 [backend-hot-update-design.md](../superpowers/specs/2026-12-11-backend-hot-update-design.md)。

@@ -1,11 +1,11 @@
 # Python + PostgreSQL 后端总架构
 
-本文定义工作台当前总架构：**Python 主后端 + PostgreSQL 唯一业务库 + Bun 纯前端 + 源码直启**。它是设计与验收依据；进程/启动边界见 [source-architecture.md](./source-architecture.md)，过程记录见 `docs/superpowers/plans/`。
+本文定义工作台总体设计与数据模型：**Python 主后端 + PostgreSQL 唯一业务库 + Bun 静态前端/代码 Worker + 源码直启**。当前真实调用链、目录职责、兼容边界与进程生命周期以 [source-architecture.md](./source-architecture.md) 为准；过程记录见 `docs/superpowers/plans/`。
 
 ## 1. 设计目标与已定架构决策
 
-1. **Web 与数据库底座**：`FastAPI + Uvicorn (ASGI) + Pydantic v2 + psycopg v3 (AsyncConnectionPool) + 显式 SQL 迁移`。同一 Pydantic/`OperationSpec` 单源驱动 HTTP 路由、OpenAPI、MCP 工具与 TS 类型；PostgreSQL 事务、行锁与存储函数直接可用。
-2. **代码步骤沙箱**：`core.code` 与存量 JS 代码步骤由独立受限 Bun Worker（`backend/js_worker/`）执行。Worker 不接数据库、环境变量、网络凭据或业务写权限，只通过 stdio JSON-RPC 向 Python 宿主申请受控文件与能力。
+1. **Web 与数据库底座**：`FastAPI + Uvicorn (ASGI) + Pydantic v2 + psycopg v3 (AsyncConnectionPool) + 显式 SQL 迁移`。同一 Pydantic/`OperationSpec` 单源驱动 HTTP 路由、OpenAPI 与 MCP 工具；TS schema 类型由 OpenAPI 导出器按需生成，不作为运行时常驻产物；PostgreSQL 事务、行锁与存储函数直接可用。
+2. **代码步骤沙箱**：`core.code` 与存量 JS 代码步骤由独立受限 Bun Worker（`backend/js_worker/`）执行。Worker 不接数据库、网络凭据或业务写权限，不继承后端敏感环境变量，但会按小型系统白名单（如 PATH、系统根目录与临时目录）构造子进程环境；只通过 stdio JSON-RPC 向 Python 宿主申请受控文件与能力。
 3. **统一业务模型**：工作区、场景草稿、发布版本、资产目录、运行/步骤/事件、积分账本、回执、身份与会话全部落在规范化 PostgreSQL 表；终态与账本在同一事务提交。运行媒体、输入/输出归档和临时文件落在源码树外的独立数据目录。
 4. **源码直启**：不运行 `tsc`/`vite build` 产出后端服务，不分发应用二进制包。启动器 `scripts/start.py` 只做进程编排与环境校验；前端由 `frontend/source.mjs` 用固定 Bun 1.3.14 在内存编译，生产模式禁 sourcemap、HMR 与磁盘回退。
 
@@ -55,9 +55,9 @@ flowchart TB
 
 ## 5. 前端与 API 契约
 
-- `src/` 只经 `src/lib/contracts` 调用后端 HTTP；浏览器存储仅用于白名单恢复入口，`scripts/architecture-boundaries.mjs` 静态守卫已接入 lint。
+- `src/` 经 `src/lib/` HTTP 客户端调用后端，`src/lib/contracts` 提供类型与协议校验；浏览器存储仅用于白名单恢复入口，`scripts/architecture-boundaries.mjs` 静态守卫已接入 lint。
 - `src/lib/contracts/runStreamDelta.ts` 等纯函数与后端协议同源；前端测试直接读 `backend/` 与生成文档做静态断言，不导入后端实现。
-- `bun run docs:ai` 从完整 admin app 的 `OperationRegistry` 生成 5 个 `docs/ai-*` 文件；`bun run docs:ai:check` 校验漂移，`bun run ai:doctor` 只读核对 188 个操作、144 条 HTTP 路径、92 个 MCP 工具与 4 份指南资源。
+- `bun run docs:ai` 从完整 admin app 的 `OperationRegistry` 生成 5 个 `docs/ai-*` 文件；`bun run docs:ai:check` 校验漂移，`bun run ai:doctor` 只读核对当前注册的操作、HTTP 路径、MCP 工具与指南资源，不以历史数量作为现行契约。
 
 ## 6. 热更新与稳定性
 
