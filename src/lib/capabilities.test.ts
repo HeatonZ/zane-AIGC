@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "bun:test";
 import { builtinCapabilities } from "./contracts/capabilities";
 import { withBuiltinCapabilityUsage } from "./capabilities";
@@ -13,32 +12,37 @@ const CORE_CAPABILITY_IDS = [
   "core.qwen_tts",
   "core.code",
 ] as const;
-const COMPATIBILITY_CORE_IDS = new Set(["core.manual", "core.condition"]);
 
-const routesSource = readFileSync(new URL("../../backend/domains/ops/routes.py", import.meta.url), "utf8");
-
-test("frontend builtin core IDs are either executable core capabilities or declared compatibility entries", () => {
-  const backendIds = new Set<string>(CORE_CAPABILITY_IDS);
-  for (const item of builtinCapabilities.filter((item) => item.id.startsWith("core."))) {
-    assert.ok(backendIds.has(item.id) || COMPATIBILITY_CORE_IDS.has(item.id), `unknown core builtin: ${item.id}`);
-  }
+test("first-paint builtin catalog covers every core execution capability", () => {
+  const ids = new Set(builtinCapabilities.map((item) => item.id));
+  for (const id of CORE_CAPABILITY_IDS) assert.ok(ids.has(id), `missing builtin definition: ${id}`);
 });
 
-test("loaded backend catalog keeps empty edit schema and gets builtin usage only", () => {
-  const loaded = builtinCapabilities
-    .filter((item) => CORE_CAPABILITY_IDS.includes(item.id as (typeof CORE_CAPABILITY_IDS)[number]))
-    .map((item) => ({ ...item, usage: undefined, inputs: [], outputs: [], config: [] }));
-  const merged = withBuiltinCapabilityUsage(loaded);
-  assert.equal(merged.length, loaded.length);
-  for (const item of merged) {
-    assert.ok(item.usage?.whenToUse, `usage was not restored: ${item.id}`);
-    assert.deepEqual(item.inputs, []);
-    assert.deepEqual(item.outputs, []);
-    assert.deepEqual(item.config, []);
+test("first-paint catalog survives usage hydration with edit schema intact", () => {
+  const hydrated = withBuiltinCapabilityUsage(builtinCapabilities.map((item) => ({ ...item })));
+  assert.equal(hydrated.length, builtinCapabilities.length);
+  for (const id of ["core.llm", "core.tela", "core.code"]) {
+    const item = hydrated.find((entry) => entry.id === id);
+    assert.ok(item, `missing hydrated definition: ${id}`);
+    assert.ok(item.usage?.whenToUse, `usage missing: ${id}`);
+    assert.ok(item.config.length > 0, `config must survive hydration: ${id}`);
+    assert.equal(item.editor.inputs, "ports");
+    assert.equal(item.editor.outputs, "ports");
   }
-});
-
-test("backend catalog assembly derives the seven capabilities from one ID source", () => {
-  assert.match(routesSource, /for cap_id in CORE_CAPABILITY_IDS:/);
-  assert.match(routesSource, /"inputs": \[\],\s*"outputs": \[\],\s*"config": \[\],/);
+  const llm = hydrated.find((item) => item.id === "core.llm")!;
+  assert.ok(llm.editor.prompt);
+  assert.deepEqual(llm.config.map((field) => field.key), [
+    "systemPrompt", "skillRef", "outputMode", "retries", "providerId", "model",
+  ]);
+  const code = hydrated.find((item) => item.id === "core.code")!;
+  assert.deepEqual(code.config.map((field) => field.key), [
+    "videoPostprocess", "code", "timeoutMs", "localExport", "fileAccess",
+  ]);
+  assert.equal(code.editor.editableOutputs, true);
+  const tela = hydrated.find((item) => item.id === "core.tela")!;
+  assert.deepEqual(tela.config.map((field) => field.key), [
+    "role", "sampler", "steps", "cfg", "shift", "spark", "stepCache", "stepCacheThreshold",
+    "windowFrames", "windowOverlap", "windowBlend", "refTokens", "refCache", "attnQuant",
+    "referenceMegapixels", "vramBudget", "knots",
+  ]);
 });
