@@ -41,6 +41,7 @@ from .system_service import (
     TaskConcurrencyUpdateRequest,
     TelaUpdateRequest,
 )
+from .models import VideoPostprocUpdateRequest
 
 
 def register_system_settings_routes(registry: OperationRegistry, service: SystemSettingsService) -> None:
@@ -132,6 +133,44 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     )
     async def check_tela_settings(_ctx: RequestContext) -> dict[str, Any]:
         return await service.check_tela()
+
+    @registry.operation(
+        op_id="get_video_postproc_settings",
+        method="GET",
+        path="/api/v1/settings/video-postproc",
+        access="admin",
+        summary="读取视频后处理（RIFE + Tela RelayVSR）配置",
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def get_video_postproc_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.get_video_postproc()
+
+    @registry.operation(
+        op_id="patch_video_postproc_settings",
+        method="PATCH",
+        path="/api/v1/settings/video-postproc",
+        access="admin",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁保存视频后处理配置",
+        request_model=VideoPostprocUpdateRequest,
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def patch_video_postproc_settings(_ctx: RequestContext, body: VideoPostprocUpdateRequest) -> dict[str, Any]:
+        return await service.update_video_postproc(body)
+
+    @registry.operation(
+        op_id="check_video_postproc_readiness",
+        method="POST",
+        path="/api/v1/settings/video-postproc/check",
+        access="admin",
+        summary="只读检查 RIFE、RelayVSR 权重、Tela 可执行文件与版本（不启动推理）",
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def check_video_postproc_readiness(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.check_video_postproc()
 
     @registry.operation(
         op_id="list_tela_models",

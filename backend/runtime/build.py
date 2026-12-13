@@ -48,6 +48,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.domains.settings.repo import MemorySettingsRepo, PostgresSettingsRepo
     from backend.domains.settings.service import QwenTtsSettingsService
     from backend.domains.settings.system_service import SystemSettingsService
+    from backend.domains.settings.video_postproc_service import VideoPostprocSettingsService
     from backend.engine.executor import WorkflowExecutor
     from backend.engine.http_client import SafeHttpClient
     from backend.engine.providers.core import build_default_provider_registry
@@ -84,9 +85,14 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     auth_svc.bind_credits(credit_svc)
     credit_svc.bind_identity(auth_svc)
     settings_svc = QwenTtsSettingsService(settings_repo)
+    # Tela owns the executable/model root, so video-postproc readiness reads that document.
+    video_postproc_svc = VideoPostprocSettingsService(
+        settings_repo, tela_reader=lambda: sys_settings_svc.get_tela()
+    )
     sys_settings_svc = SystemSettingsService(
         settings_repo,
         qwen_service=settings_svc,
+        video_postproc_service=video_postproc_svc,
         scheduler=scheduler,
         data_dir=context.data_dir,
     )

@@ -837,7 +837,7 @@ core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 
 | 工具 | 副作用 |
 | --- | --- |
 | `get_video_postproc_settings` | read |
-| `update_video_postproc_settings` | write |
+| `patch_video_postproc_settings` | write |
 | `check_video_postproc_readiness` | read |
 | `list_capabilities` | read |
 | `get_scene_draft` | read |

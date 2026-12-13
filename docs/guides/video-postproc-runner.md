@@ -8,7 +8,7 @@ Tela 0.5.19 的 RelayVSR 路径已接入代码，但本次迁移没有在真实 
 
 ## 配置与就绪
 
-后处理设置（`get_video_postproc_settings` / `update_video_postproc_settings`）保存启用开关、Python、RIFE runner、RIFE 根目录与权重、ffprobe 和单次超时。Tela 可执行文件、模型根目录、设备与 serve 开关由 `get_tela_settings` / `update_tela_settings` 提供，不复制到后处理设置。场景不能指定 CLI、模型、Python 或权重路径。Windows 默认 Tela CLI 为 `D:\soft\tela\tela.exe`，模型根目录为 `D:\project\comfyui\models`，实际以本机 Tela 设置和模型目录为准。
+后处理设置（`get_video_postproc_settings` / `patch_video_postproc_settings`）保存启用开关、Python、RIFE runner、RIFE 根目录与权重、ffprobe 和单次超时。Tela 可执行文件、模型根目录、设备与 serve 开关由 `get_tela_settings` / `update_tela_settings` 提供，不复制到后处理设置。场景不能指定 CLI、模型、Python 或权重路径。Windows 默认 Tela CLI 为 `D:\soft\tela\tela.exe`，模型根目录为 `D:\project\comfyui\models`，实际以本机 Tela 设置和模型目录为准。
 
 `check_video_postproc_readiness` 只读检查并返回 `relayVsr` 对象：
 

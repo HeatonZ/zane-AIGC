@@ -18,8 +18,10 @@ from backend.core.config import is_loopback_host
 from backend.core.errors import ApiError
 from backend.core.security import is_public_ip, validate_public_http_url
 
+from .models import VideoPostprocUpdateRequest
 from .repo import SettingsRepository
 from .service import QwenTtsSettingsService
+from .video_postproc_service import VideoPostprocSettingsService
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -220,11 +222,13 @@ class SystemSettingsService:
         repo: SettingsRepository,
         *,
         qwen_service: QwenTtsSettingsService | None = None,
+        video_postproc_service: VideoPostprocSettingsService | None = None,
         scheduler: Any | None = None,
         data_dir: Path | None = None,
     ) -> None:
         self._repo = repo
         self._qwen = qwen_service
+        self._video_postproc = video_postproc_service
         self._scheduler = scheduler
         self._data_dir = data_dir
 
@@ -345,6 +349,21 @@ class SystemSettingsService:
             "doctor": None,
             "checks": checks,
         }
+
+    # ---- Video post-processing (RIFE + Tela RelayVSR) ----
+    def _video_postproc_service(self) -> VideoPostprocSettingsService:
+        if self._video_postproc is not None:
+            return self._video_postproc
+        return VideoPostprocSettingsService(self._repo, tela_reader=self.get_tela)
+
+    async def get_video_postproc(self) -> dict[str, Any]:
+        return await self._video_postproc_service().read()
+
+    async def update_video_postproc(self, req: VideoPostprocUpdateRequest) -> dict[str, Any]:
+        return await self._video_postproc_service().update(req)
+
+    async def check_video_postproc(self) -> dict[str, Any]:
+        return await self._video_postproc_service().check()
 
     async def list_tela_models(self, directory: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
         if directory not in _TELA_DIRS:

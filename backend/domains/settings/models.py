@@ -1,4 +1,4 @@
-"""Pydantic models for Qwen3-TTS and general system settings."""
+"""Pydantic models for Qwen3-TTS, video post-processing, and general system settings."""
 from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
@@ -28,3 +28,19 @@ class QwenTtsUpdateRequest(BaseModel):
     modelPath: StrictStr
     device: StrictStr = "cuda:0"
     timeoutSeconds: StrictInt = Field(default=600, ge=1, le=3600)
+
+
+class VideoPostprocUpdateRequest(BaseModel):
+    """Host-owned RIFE/Tela paths only; the Tela executable, model root and device
+    stay in the Tela settings document so the two configurations cannot drift."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision: StrictInt = Field(ge=0, le=2**53 - 1)
+    enabled: StrictBool
+    pythonPath: StrictStr = ""
+    runnerPath: StrictStr = ""
+    rifeRoot: StrictStr = ""
+    rifeModelPath: StrictStr = ""
+    ffprobePath: StrictStr = ""
+    timeoutSeconds: StrictInt = Field(default=3600, ge=1, le=21600)
