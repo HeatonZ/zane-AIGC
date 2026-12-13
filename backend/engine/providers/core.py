@@ -34,6 +34,7 @@ from backend.engine.contracts import (
 )
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
+from .comfyui import ComfyUiProvider
 from .video_postproc import (
     HOST_FILLED_PORTS as _VIDEO_POSTPROC_HOST_PORTS,
     REQUIRED_OUTPUT_PORTS as _VIDEO_POSTPROC_REQUIRED_PORTS,
@@ -399,72 +400,6 @@ class _McpStreamableHttpClient:
         content = [item for item in result.get("content", []) if isinstance(item, dict)]
         structured = result.get("structuredContent") if isinstance(result.get("structuredContent"), dict) else None
         return _McpCallResult(content, structured, result.get("isError") is True)
-
-
-def _handle_existing_receipt(ctx: ProviderContext, hit_outputs: dict[str, Any]) -> ProviderOutcome | None:
-    """Guard all HTTP providers against re-POSTing when an external receipt already exists."""
-    if ctx.existing_receipt is None:
-        return None
-    if ctx.existing_receipt.external_id:
-        return ProviderOutcome(
-            status="completed",
-            outputs=hit_outputs,
-            external_id=ctx.existing_receipt.external_id,
-            receipt_state=ExternalReceiptState.COMPLETED,
-        )
-    return ProviderOutcome(
-        status="failed",
-        outcome_unknown=True,
-        error_code="EXTERNAL_OUTCOME_UNKNOWN",
-        error_message="存在未确认的外部提交回执且缺少外部任务 ID，禁止盲目重发",
-        receipt_state=ExternalReceiptState.UNKNOWN,
-    )
-
-
-class ComfyUiProvider:
-    capability_id = "core.comfyui"
-    gpu_mode: GpuMode = "shared"
-    external_receipt_required = True
-
-    def __init__(self, http_client: SafeHttpClient | None = None) -> None:
-        self._http = http_client
-
-    async def validate_config(self, config: dict[str, Any]) -> None:
-        url = config.get("baseUrl")
-        if url is not None and not isinstance(url, str):
-            raise ApiError(400, "INVALID_CAPABILITY_CONFIG", "baseUrl 必须为字符串")
-
-    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        if ctx.existing_receipt is not None:
-            guarded = _handle_existing_receipt(
-                ctx,
-                {"promptId": ctx.existing_receipt.external_id, "polled": True},
-            )
-            assert guarded is not None
-            return guarded
-        base_url = str(ctx.config.get("baseUrl") or "").rstrip("/")
-        if self._http is not None and base_url:
-            try:
-                resp = await self._http.request(
-                    "POST",
-                    f"{base_url}/prompt",
-                    json_body={"inputs": ctx.inputs, "runId": str(ctx.run_id)},
-                    cancel_event=ctx.cancel_event,
-                    allow_loopback=bool(ctx.config.get("allowLoopback", False)),
-                    idempotent_retries=0,
-                )
-                data = resp.json()
-                ext_id = str(data.get("prompt_id") or "")
-                return ProviderOutcome(status="completed", outputs=data, external_id=ext_id or None)
-            except ExternalTransportError as err:
-                return ProviderOutcome(
-                    status="failed",
-                    outcome_unknown=err.outcome_unknown,
-                    error_code=err.code,
-                    error_message=err.message,
-                    receipt_state=ExternalReceiptState.UNKNOWN if err.outcome_unknown else ExternalReceiptState.FAILED,
-                )
-        return _provider_failure("COMFYUI_NOT_CONFIGURED", "ComfyUI 地址或 HTTP transport 未配置，无法提交任务")
 
 
 class DirectLlmProvider:
@@ -1992,7 +1927,12 @@ def build_default_provider_registry(
 ) -> ProviderRegistry:
     """Register all 7 canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
-    reg.register(ComfyUiProvider(http_client))
+    reg.register(ComfyUiProvider(
+        http_client,
+        settings_repo=settings_repo,
+        artifacts_root=artifacts_root,
+        http_client_factory=http_client_factory,
+    ))
     reg.register(DirectLlmProvider(
         http_client,
         settings_repo=settings_repo,
