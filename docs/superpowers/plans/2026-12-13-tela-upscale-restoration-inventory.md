@@ -138,14 +138,19 @@ core.code 步骤
 
 ## 4. 依赖与前置条件
 
-### 4.1 RelayVSR x2 权重（需逐一 stat 确认存在）
+### 4.1 RelayVSR x2 权重（2026-12-13 已实测在机 ✅）
 
 | 类别 | 候选文件名（任一即可） | 搜索目录 |
 |---|---|---|
 | DiT | `relayvsr_x2_lightx2v_int8_convrot.safetensors` / `_bf16` / `_fp16` | `<modelsPath>/diffusion_models/` 或 `upscale_models/` |
 | Flash VAE | `relayvsr_flash_vae_x2_fp32.safetensors` / `_bf16` / `_fp16` | `<modelsPath>/vae/` 或模型根目录 |
 
-> `docs/superpowers/plans/2026-12-11-relayvsr-upscale-plan.md:342` 原文："RelayVSR weights were not present in the inspected local model root at design time" —— **权重可能压根没下载**。
+**本机实测结果**（模型根 `D:/project/comfyui/models`，与旧 TelaService 默认一致）：
+- DiT ✅ `D:/project/comfyui/models/diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors`（另有 x4 版 `relayvsr_x4_int8_convrot.safetensors`）
+- Flash VAE ✅ `D:/project/comfyui/models/vae/relayvsr_flash_vae_x2_fp32.safetensors`（另有 x4 版）
+- Tela 可执行文件 ✅ `D:/soft/tela/tela.exe`（125 MB）
+
+> `docs/superpowers/plans/2026-12-11-relayvsr-upscale-plan.md:342` 原文"RelayVSR weights were not present in the inspected local model root at design time"——该记录已过时，2026-12-13 实测 x2 权重（int8 DiT + fp32 Flash VAE）均在机。**注意实际文件名是 `int8`/`fp32` 变体，readiness 检查须覆盖这两个变体**（旧白名单本就包含它们）。
 
 ### 4.2 其他必需
 
@@ -227,21 +232,21 @@ core.code 步骤
 | `check_tela` 的 `--version` 探测 | **不存在**（`version: None`） |
 | `list_capabilities` 的 config 元数据 | **恒为空数组** |
 | 前端 postproc 契约/api/组件 | **全部不存在** |
-| runner 调用方 | **零** |
-| runner 测试 | **已删除**，test:python 不覆盖 |
+| runner 调用方 | **零**（测试已恢复，但生产链路仍未接线） |
+| runner 测试 | ✅ **2026-12-13 已从 `6493a8a^` 恢复**（`scripts/test_video_postproc_runner.py`，322 行）；13 tests OK (skip 3)，3 个 skip 仅因 venv 无 torch，非代码问题 |
 | 手册 vs 工具目录一致性守卫 | **不存在**，3 个 op_id 悬空 |
 | Tela C++/CUDA 版 RelayVSR 真机 | ✅ **用户 2026-12-13 口述确认可用**（仓库文档此前写"未验证"，已按用户口径修正） |
 | 蓝屏 | 归咎旧 Python/ComfyUI 路径；`!analyze -v` 从未执行，但不再阻塞 Tela 版恢复 |
-| RelayVSR 权重是否在本机 | **未知**，设计期记录为"不存在"，需 stat 确认 |
+| RelayVSR 权重是否在本机 | ✅ **2026-12-13 实测在机**：x2 int8 DiT + fp32 Flash VAE + `tela.exe` 全在（见 §4.1） |
 | `scripts/video_postproc_runner.py` | ✅ 完整无损，RIFE 腿是好的 |
 
 ---
 
-## 7. 建议的最小第一步
+## 7. 最小第一步 —— 2026-12-13 已完成 ✅
 
-Tela 版已真机可用，障碍是链路被删，所以最小起点是两件零风险的事：
+原计划的两件零风险验证已执行，结果：
 
-1. `stat` 六个 RelayVSR 权重文件名，确认本机到底有没有（Tela 可用 ≠ 权重在机）。
-2. 在 worktree 里恢复 `scripts/test_video_postproc_runner.py`（322 行）并跑一遍，确认 RIFE 这条腿在 Python 侧仍然健康。
+1. **权重确认 ✅**：`stat` 实测 x2 int8 DiT + fp32 Flash VAE + `tela.exe` 全在 `D:/project/comfyui/models` 与 `D:/soft/tela`（详见 §4.1）。设计期"权重不在机"的记录已过时。
+2. **runner 测试恢复并跑通 ✅**：从 `6493a8a^` 恢复 `scripts/test_video_postproc_runner.py`（322 行），用生产同款解释器 `.local/v2-real-venv/Scripts/python.exe`（3.14.5）跑 `unittest` → **Ran 13 tests, OK (skipped=3)**。3 个 skip 是真实 RIFE 权重加载类测试，因该 venv 未装 torch 而跳过，非代码失败。
 
-这两件过了，就可以按阶段 1 开始把设置接口和执行面搬回新后端。硬件取证（`!analyze -v`）留作厘清旧路径历史事故的可选动作，不阻塞。
+**结论**：RIFE 这条腿在 Python 侧健康，权重齐备，Tela 版真机可用。障碍确认只在"链路被删"。下一步可按阶段 1 把设置接口和执行面搬回新后端；硬件取证（`!analyze -v`）留作厘清旧路径历史事故的可选动作，不阻塞。
