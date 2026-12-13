@@ -1706,9 +1706,13 @@ class TelaProvider:
                 args.extend(self._step_option_arguments(ctx.config))
                 timeout = min(int(settings.get("timeoutMinutes") or 30), int(ctx.config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
                 served = False
-                # shots 的 HTTP 契约未确认，显式保持 one-shot，绝不静默丢分镜。
-                if has_shots or (kind == "video" and frames is None):
-                    # 视频 HTTP 默认帧数未实测；缺 frames 保留原 CLI 行为。
+                # serve 只服务纯 prompt（+ 选项）的请求。以下情况显式保持 one-shot，绝不静默丢输入：
+                #  - shots：HTTP 分镜契约未确认；
+                #  - 视频缺 frames：HTTP 默认帧数未实测；
+                #  - 任何本地参考媒体（references/guide/audio/first/last frame）：serve 拒绝本地路径，
+                #    且当前未实测参考上传契约，发送后失败会 outcome_unknown 无法回退，故发送前就排除。
+                has_local_refs = bool(references or guides or sounds or audio_refs or first_frames or last_frames)
+                if has_shots or has_local_refs or (kind == "video" and frames is None):
                     serve = None
                 if serve is not None:
                     startup = {model_args[i][2:]: model_args[i + 1] for i in range(0, len(model_args), 2)}

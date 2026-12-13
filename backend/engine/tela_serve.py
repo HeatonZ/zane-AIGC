@@ -14,6 +14,7 @@ import secrets
 import socket
 import subprocess
 from typing import Any
+import weakref
 
 import httpx
 
@@ -59,6 +60,10 @@ class TelaServeManager:
     共用互斥锁；本地排队计数覆盖等待锁、轮询与下载，不仅覆盖 POST。
     """
 
+    # 跨 generation 的存活实例（弱引用）。热更新换代时旧 generation 的 retain 期内
+    # 仍持有自己的 manager/serve；GPU 让渡必须能触达它们，否则双模型驻留/OOM。
+    _instances: "weakref.WeakSet[TelaServeManager]" = weakref.WeakSet()
+
     def __init__(
         self,
         *,
@@ -94,6 +99,7 @@ class TelaServeManager:
         self._parked = False
         self._is_run_active = is_run_active
         self._last_activity = 0.0
+        self._instances.add(self)
 
     def _cancel_idle_timer(self) -> None:
         if self._idle_task is not None and self._idle_task is not asyncio.current_task():
@@ -518,9 +524,20 @@ class TelaServeManager:
                 return False
 
     async def yield_gpu(self) -> None:
-        """其他 GPU provider 开始前必须确认释放，失败则停止自己的进程。"""
+        """其他 GPU provider 开始前必须确认释放，失败则停止自己的进程。
+
+        遍历所有存活实例（含热更新换代后仍在 retain 期的旧 generation），
+        把空闲的 serve 全部停掉，避免双模型驻留/OOM。忙实例不动——它们
+        会在自己的任务结束后走空闲释放，打断会丢在途结果。
+        """
         if self._pending:
             raise TelaServeUnavailable("TELA_SERVE_BUSY", "Tela 正在执行，不能让渡 GPU")
+        for other in list(type(self)._instances):
+            if other is self or other._pending:
+                continue
+            async with other._lock:
+                if other._process is not None:
+                    await other._stop_process_locked()
         if await self.free_if_idle():
             return
         async with self._lock:

@@ -152,6 +152,27 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
             startup_options=self._options(),
         )
 
+    async def test_yield_gpu_stops_other_idle_generation_serve(self) -> None:
+        # 热更新换代：旧 generation 的 manager 仍存活并持有 serve；新 generation
+        # 让渡 GPU 时必须把旧 serve 也停掉，避免双模型驻留/OOM。
+        old, old_order, _old_payloads, old_spawned = self._manager()
+        await self._started(old)
+        self.assertEqual(len(old_spawned), 1)
+        fresh, _fresh_order, _fresh_payloads, _fresh_spawned = self._manager()
+        await fresh.yield_gpu()
+        self.assertIsNone(old._process)
+        self.assertIsNone(fresh._process)
+
+    async def test_yield_gpu_does_not_interrupt_busy_generation(self) -> None:
+        # 旧 generation 正在渲染（_pending>0）时不能被打断，否则丢在途结果。
+        old, _old_order, _old_payloads, _old_spawned = self._manager()
+        await self._started(old)
+        old._pending = 1
+        fresh, _fresh_order, _fresh_payloads, _fresh_spawned = self._manager()
+        await fresh.yield_gpu()
+        self.assertIsNotNone(old._process)
+        old._pending = 0
+
     async def test_same_signature_reuses_running_serve(self) -> None:
         manager, order, _payloads, spawned = self._manager()
         await self._started(manager)
@@ -618,6 +639,23 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._media_path("png").read_bytes(), PNG)
         self.assertEqual(self._marker()["state"], "completed")
 
+    async def test_local_references_stay_on_one_shot_not_serve(self) -> None:
+        # serve 拒绝本地路径且未实测参考上传契约；带参考输入必须走 one-shot CLI，
+        # 不进入 serve（否则发送后 outcome_unknown 无法回退）。
+        ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(PNG)
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        ctx = self._ctx("image", inputs={"references": {"items": [{"type": "path", "value": str(ref)}]}})
+        result = await provider.execute(ctx)
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertNotIn("ensure", [call[0] for call in manager.calls], "带参考输入不应启动 serve")
+        self.assertNotIn("render", [call[0] for call in manager.calls], "带参考输入不应走 serve 渲染")
+        self.assertEqual(len(self.runner_calls), 1, "应走 one-shot CLI")
+        self.assertIn("--ref", self.runner_calls[0], "one-shot 必须保留参考输入")
+        self.assertEqual(self._media_path("png").read_bytes(), PNG)
+
     async def test_post_send_failure_marks_outcome_unknown_without_replay(self) -> None:
         manager = _FakeServeManager(render_error=TelaServeUnavailable(
             "TELA_SERVE_RENDER_FAILED", "serve 渲染中断", sent=True, outcome_unknown=True,
@@ -663,19 +701,16 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.runner_calls, [])
             self.assertEqual(self._media_path("mp4").read_bytes(), MP4)
 
-    async def test_image_preserves_reference_negative_seed_size_and_sampling(self) -> None:
+    async def test_image_preserves_negative_seed_size_and_sampling_on_serve(self) -> None:
+        # 带本地参考的输入改走 one-shot（见 test_local_references_stay_on_one_shot_not_serve）；
+        # 本测试覆盖纯 prompt 场景下 serve 仍保留 prompt_neg/seed/size/sampler/quant。
         manager = _FakeServeManager()
         provider = await self._provider(manager=manager)
-        ref = self._media_path("png").with_name("ref.png")
-        ref.parent.mkdir(parents=True, exist_ok=True)
-        ref.write_bytes(PNG)
         result = await provider.execute(self._ctx("image", inputs={
-            "references": [{"kind": "image", "path": str(ref)}],
             "prompt_neg": "blur", "seed": 42, "size": "0.92mp",
-        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4", "referenceMegapixels": 0.5}))
+        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4"}))
         self.assertEqual(result.status, "completed", result.error_message)
         fields = manager.calls[1][2]["fields"]
-        self.assertEqual(fields["refs"], [f"{ref}:0.5mp"])
         self.assertEqual(fields["prompt_neg"], "blur")
         self.assertEqual(fields["seed"], 42)
         self.assertEqual(fields["size"], "0.92mp")
@@ -683,9 +718,8 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.calls[0][1]["startup_options"]["quant"], "attn=fp4")
         self.assertIn("text-encoder", manager.calls[0][1]["startup_options"])
         again = await provider.execute(self._ctx("image", inputs={
-            "references": [{"kind": "image", "path": str(ref)}],
             "prompt_neg": "blur", "seed": 42, "size": "0.92mp",
-        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4", "referenceMegapixels": 0.5}))
+        }, config={"steps": 4, "sampler": "lcm", "attnQuant": "fp4"}))
         self.assertEqual(again.status, "completed")
         self.assertEqual(len(manager.calls), 2)
 
