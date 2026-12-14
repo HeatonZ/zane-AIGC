@@ -120,7 +120,7 @@ export default function WorkflowRunPanel({
   const { capabilities } = useCapabilities();
   const cancelled = result.status === "cancelled";
   const snapshotWorkflow = (result as WorkflowRunRecord).workflow ?? workflow;
-  const statuses = [...new Set([...(snapshotWorkflow?.steps.map(step => step.id) ?? []), ...result.steps.map(step => step.stepId)])]
+  const statuses = [...new Set([...(snapshotWorkflow?.steps?.map(step => step.id) ?? []), ...result.steps.map(step => step.stepId)])]
     .map(id => result.steps.find(step => step.stepId === id)?.status ?? "pending");
   const progress = {
     total: statuses.length, completed: statuses.filter(status => status === "completed").length,
@@ -146,7 +146,7 @@ export default function WorkflowRunPanel({
         <div><h3>{result.status === "completed" ? "运行完成" : cancelled ? "已取消运行" : result.status === "queued" ? "正在排队" : result.status === "running" ? "正在运行" : result.status === "cancelling" ? "正在取消" : result.status === "waiting" ? "等待人工确认" : result.status === "stale" ? "等待恢复" : "运行失败"}</h3><span>{result.items?.length ? `${result.items.filter((item) => item.status === "completed").length}/${result.items.length} 项完成` : `${result.steps.filter((step) => step.status === "completed").length} 步完成 · ${result.steps.filter((step) => step.status === "skipped").length} 步跳过${result.steps.some((step) => step.status === "completed_with_errors") ? ` · ${result.steps.filter((step) => step.status === "completed_with_errors").length} 步部分成功` : ""}${iterationCount ? ` · ${iterationSteps.length} 个步骤逐项执行 ${iterationCount} 项` : ""}`}</span></div>
         <small>{result.runId.slice(0, 8)}</small>
       </div>
-      <RunMetrics progress={progress} outputCount={result.outputs.length} expectedOutputCount={snapshotWorkflow?.outputs.length ?? result.outputs.length}
+      <RunMetrics progress={progress} outputCount={result.outputs.length} expectedOutputCount={snapshotWorkflow?.outputs?.length ?? result.outputs.length}
         createdAt={(result as WorkflowRunRecord & {createdAt?: string}).createdAt ?? result.startedAt} finishedAt={result.finishedAt} status={result.status} />
       <details className="run-input-snapshot run-admin-metadata"><summary>任务标识与发布快照</summary><dl><div><dt>任务 ID</dt><dd>{result.runId}</dd></div><div><dt>发布版本</dt><dd>{(snapshotWorkflow as WorkflowDefinition & { publishedScene?: {version?: string; versionId?: string} } | undefined)?.publishedScene?.version ?? "未绑定发布快照"}</dd></div><div><dt>发布版本 ID</dt><dd>{(snapshotWorkflow as WorkflowDefinition & { publishedScene?: {version?: string; versionId?: string} } | undefined)?.publishedScene?.versionId ?? "未记录"}</dd></div><div><dt>创建</dt><dd>{(result as WorkflowRunRecord & {createdAt?: string}).createdAt ?? result.startedAt ?? "未记录"}</dd></div><div><dt>结束</dt><dd>{result.finishedAt ?? "尚未结束"}</dd></div></dl></details>
       {(onCancelRun || onResumeRun || onRerunStep) && <div className="workflow-run-actions">
@@ -173,7 +173,7 @@ export default function WorkflowRunPanel({
       </div> : null}
       <ol className="workflow-run-steps">
         {result.steps.map((step) => {
-          const definition = (result as WorkflowRunRecord).workflow?.steps.find(definition => definition.id === step.stepId) ?? workflow?.steps.find(definition => definition.id === step.stepId);
+          const definition = (result as WorkflowRunRecord).workflow?.steps?.find(definition => definition.id === step.stepId) ?? workflow?.steps?.find(definition => definition.id === step.stepId);
           const inputValues = step.inputs ?? {};
           const outputValues = step.outputs ?? {};
           const outputRenderer = capabilities.find((item) => item.id === step.capabilityId && item.version === step.capabilityVersion)?.result.renderer;
