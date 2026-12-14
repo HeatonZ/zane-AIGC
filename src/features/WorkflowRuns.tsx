@@ -31,6 +31,14 @@ export function formatRunSubmitter(submitter?: WorkflowRunSubmitter) {
   return displayName && displayName !== username ? `${displayName}（${username}）` : username;
 }
 
+/** 旧运行快照可能只落盘了部分 workflow；步骤缺失时不能提供单步重跑入口。 */
+export function canRerunStep(run: WorkflowRunRecord) {
+  const steps = run.workflow?.steps;
+  return !["queued", "running", "cancelling", "waiting"].includes(run.status)
+    && Array.isArray(steps) && steps.length > 0
+    && !run.items?.length;
+}
+
 function formatDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "时间未知" : new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date);
@@ -181,6 +189,11 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
     setNextCursor(undefined);
   }
 
+  // 历史快照可能缺少回执或重算计划里的数组，逐项兜底避免详情页整页崩溃。
+  const receiptReferences = selectedRun?.receipt?.fixedAssets?.references;
+  const receiptReuseSources = selectedRun?.receipt?.reuse?.sources;
+  const rerunPlanSteps = selectedRun?.rerunPlan?.steps;
+
   return (
     <div className="workflow-runs-page">
       <div className="welcome-row">
@@ -237,12 +250,12 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
               {selectedRun.receipt && <details className="run-input-snapshot"><summary>运行回执 · 固定快照与产物入口</summary><dl>
                 <div><dt>场景 / 版本</dt><dd>{selectedRun.receipt.snapshot.sceneId} · {selectedRun.receipt.snapshot.versionId ?? "历史未记录版本"}</dd></div>
                 <div><dt>质检分层</dt><dd>{runQualityLine(selectedRun.receipt.quality)}</dd><dd>执行完成不等于规格/内容/交付已验证；详情走 list_run_critiques/get_run_critique。</dd></div>
-                <div><dt>输入 / 固定素材</dt><dd>{selectedRun.receipt.inputs.total} 字段 · {selectedRun.receipt.fixedAssets.references.length} 项引用</dd></div>
+                <div><dt>输入 / 固定素材</dt><dd>{selectedRun.receipt.inputs.total} 字段 · {receiptReferences?.length ?? 0} 项引用</dd></div>
                 <div><dt>产物入口</dt><dd>{selectedRun.receipt.artifacts.finalOutputs.selector.tool} · {selectedRun.receipt.artifacts.mediaExport.selector.tool}</dd></div>
-                <div><dt>复用来源</dt><dd>{selectedRun.receipt.reuse.sources.length ? selectedRun.receipt.reuse.sources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
+                <div><dt>复用来源</dt><dd>{receiptReuseSources?.length ? receiptReuseSources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
                 <div><dt>回执 revision</dt><dd>{selectedRun.receipt.revision}</dd></div>
               </dl></details>}
-              {selectedRun.rerunPlan && <details className="run-input-snapshot"><summary>查看本次重算范围</summary><ul>{selectedRun.rerunPlan.steps.map((step) => <li key={step.stepId}>{step.name}：{step.action === "reuse" ? "复用" : step.action === "replace" ? "替换" : "重算"} · {step.reason}</li>)}</ul></details>}
+              {selectedRun.rerunPlan && <details className="run-input-snapshot"><summary>查看本次重算范围</summary><ul>{rerunPlanSteps?.map((step) => <li key={step.stepId}>{step.name}：{step.action === "reuse" ? "复用" : step.action === "replace" ? "替换" : "重算"} · {step.reason}</li>)}</ul></details>}
               <WorkflowRunPanel
                 result={selectedRun}
                 inputValues={selectedRun.inputValues}
@@ -251,7 +264,7 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
                 onCancelRun={["queued", "running", "cancelling", "waiting"].includes(selectedRun.status) ? () => onCancelRun(selectedRun.runId) : undefined}
                 onResumeRun={["failed", "cancelled", "stale"].includes(selectedRun.status) && selectedRun.workflow && !selectedRun.items?.length ? () => void resumeRun(selectedRun) : undefined}
                 resumePending={resumingRunIds.has(selectedRun.runId)}
-                onRerunStep={!["queued", "running", "cancelling", "waiting"].includes(selectedRun.status) && selectedRun.workflow?.steps.length && !selectedRun.items?.length ? (stepId, itemIndex, mode) => setRerunTarget({ stepId, itemIndex, mode }) : undefined}
+                onRerunStep={canRerunStep(selectedRun) ? (stepId, itemIndex, mode) => setRerunTarget({ stepId, itemIndex, mode }) : undefined}
               />
             </> : runStartError ? <div className="run-detail-empty">运行未能启动。</div> : <div className="run-detail-empty">选择一条记录查看详情。</div>}
           </section>
