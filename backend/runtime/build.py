@@ -137,6 +137,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         settings_repo=settings_repo,
         cancel_registry=context.cancel_registry,
         data_dir=context.data_dir,
+        asset_service=asset_svc,
     )
     pkg_svc = CodePackageService(pkg_repo, packages_root=context.packages_root, js_worker=js_worker)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)

@@ -63,12 +63,14 @@ class _StubRunService:
         self.submitted: SubmitRunRequest | None = None
         self.owner_user_id: str | None = None
         self.enforce_user_cap: bool | None = None
+        self.principal = None
         self.get_run_calls = 0
 
-    async def submit_run(self, req, *, owner_user_id, enforce_user_cap):
+    async def submit_run(self, req, *, owner_user_id, enforce_user_cap, principal=None):
         self.submitted = req
         self.owner_user_id = owner_user_id
         self.enforce_user_cap = enforce_user_cap
+        self.principal = principal
         return SimpleNamespace(
             runId=req.runId,
             status="queued",
