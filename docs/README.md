@@ -97,6 +97,7 @@
 ## 计划（`superpowers/plans/`）
 
 - 2026-12-14：[本机文件路径上传素材](superpowers/plans/2026-12-14-aigc-local-asset-upload.md) — AIGC 代理的本机上传伴侣。
+- 2026-12-14：[查看视频实际使用的提示词](superpowers/plans/2026-12-14-normalized-video-result.md) — 本人作品的只读展示。
 
 按日期（新文件带日期前缀）：
 
