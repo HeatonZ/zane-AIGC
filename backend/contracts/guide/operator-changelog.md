@@ -4,7 +4,7 @@
 
 由 `bun run docs:ai` 从 `backend/contracts/guide/operator-changelog.md` 生成；不要直接修改生成物。
 
-## 素材库 MCP 上传（未发布）
+## 素材库 MCP 上传（0.2.8）
 upload_asset / upload_own_asset 支持用 createId 和首个文件创建，或用 assetId + revision 为本人素材续版。只接受 fileName + contentBase64（解码最多 8 MiB），不读取路径或 URL。单条 MCP JSON 限 32 MiB；原始 HTTP 上传不变。
 
 ## core.llm 文本模式空回复可重试（当前契约，1.7.31）
