@@ -40,6 +40,7 @@ from .models import (
     SaveClipSelectionRequest,
 )
 from .repo import AssetRepository, StoredAsset, StoredClipSelection
+from .version_bytes import AssetVersionBytes
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SAFE_FILENAME_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -67,6 +68,47 @@ def _sanitize_upload_filename(raw_header: str | None) -> str:
 
 def _asset_media_url(asset_id: str, version: int) -> str:
     return f"/api/v1/assets/{asset_id}/versions/{version}/media"
+
+
+MAX_REFERENCE_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def _find_version_entry(row: StoredAsset, version: int) -> dict[str, Any] | None:
+    for item in row.metadata.get("versions") or []:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("version")
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            continue
+        if raw == version:
+            return item
+    return None
+
+
+def _version_blob_target(blob_root: Path, row: StoredAsset, version_entry: dict[str, Any]) -> Path:
+    relpath = str(version_entry.get("relpath") or "")
+    if relpath:
+        return resolve_contained_path(blob_root, relpath)
+    raw_fn = str(version_entry.get("filename") or "").strip()
+    if not raw_fn or raw_fn in (".", "..") or "/" in raw_fn or "\\" in raw_fn:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "素材二进制文件不存在")
+    cand_blobs = resolve_contained_path(blob_root, f"blobs/{raw_fn}")
+    cand_direct = resolve_contained_path(blob_root, raw_fn)
+    return cand_blobs if cand_blobs.is_file() else cand_direct
+
+
+def _looks_like_image_bytes(data: bytes) -> bool:
+    signatures = (
+        b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
+        b"BM", b"II*\x00", b"MM\x00*",
+    )
+    if any(data.startswith(signature) for signature in signatures):
+        return True
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in {
+        b"avif", b"avis", b"mif1", b"msf1",
+    }
 
 
 def _to_asset_summary(row: StoredAsset) -> AssetSummary:
@@ -409,6 +451,62 @@ class AssetService:
             version=ver_info,
             parameters=params_payload,
             nextAction="save_reference_or_read_parameters",
+        )
+
+    async def read_version_image_bytes(
+        self, asset_id: str, version: int, *, principal: Principal
+    ) -> AssetVersionBytes:
+        """Read exact image bytes under the submitter's authority for run-reference materialization."""
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "素材版本无效")
+        if not isinstance(asset_id, str) or not _SAFE_ID_RE.fullmatch(asset_id):
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "assetId 格式无效")
+        if principal is None:
+            raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
+        row = await self._repo.get_asset(asset_id)
+        if row is None or (principal.role != "admin" and row.owner_user_id != principal.user_id):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "素材不存在")
+        if row.kind != "image":
+            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是图片")
+        version_entry = _find_version_entry(row, version)
+        if version_entry is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "没有找到此素材版本")
+        target = _version_blob_target(self._blob_root, row, version_entry)
+        if not target.is_file():
+            raise ApiError(404, "OBJECT_NOT_FOUND", "素材二进制文件不存在")
+        try:
+            content = target.read_bytes()
+        except OSError as exc:
+            raise ApiError(502, "ASSET_MEDIA_UNREADABLE", "素材字节不可读") from exc
+        if not content:
+            raise ApiError(502, "ASSET_MEDIA_UNREADABLE", "素材字节为空")
+        if len(content) > MAX_REFERENCE_IMAGE_BYTES:
+            raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", "参考图片超过 20MB")
+        mime_type = detect_media_mime_type(
+            str(version_entry.get("mimeType") or ""),
+            str(version_entry.get("originalName") or ""),
+            str(version_entry.get("filename") or ""),
+            target.name,
+        )
+        if not mime_type.startswith("image/") and not _looks_like_image_bytes(content):
+            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是图片")
+        digest = hashlib.sha256(content).hexdigest()
+        expected = str(version_entry.get("sha256") or "").strip().lower()
+        if expected and expected != digest:
+            raise ApiError(502, "ASSET_MEDIA_CORRUPT", "素材字节校验失败")
+        filename = str(
+            version_entry.get("originalName")
+            or version_entry.get("filename")
+            or row.metadata.get("name")
+            or asset_id
+        )
+        return AssetVersionBytes(
+            asset_id=asset_id,
+            version=version,
+            filename=filename,
+            mime_type=mime_type,
+            sha256=digest,
+            content=content,
         )
 
     async def upload_asset(

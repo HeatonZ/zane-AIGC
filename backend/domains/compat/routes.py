@@ -178,7 +178,9 @@ def register_compat_routes(
             maxReservedCreditsUnits=body.maxReservedCreditsUnits,
         )
         # Admin path: no user-scoped run cap and no owner credit reserve.
-        result = await run_service.submit_run(submit_req, owner_user_id=None, enforce_user_cap=False)
+        result = await run_service.submit_run(
+            submit_req, owner_user_id=None, enforce_user_cap=False, principal=ctx.principal
+        )
         return SubmitOwnSceneCompatResponse(
             runId=result.runId,
             status=result.status,
@@ -217,7 +219,10 @@ def register_compat_routes(
             maxReservedCreditsUnits=body.maxReservedCreditsUnits,
         )
         result = await run_service.submit_run(
-            submit_req, owner_user_id=ctx.principal.user_id, enforce_user_cap=True
+            submit_req,
+            owner_user_id=ctx.principal.user_id,
+            enforce_user_cap=True,
+            principal=ctx.principal,
         )
         return SubmitOwnSceneCompatResponse(
             runId=result.runId,

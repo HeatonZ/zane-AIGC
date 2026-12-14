@@ -21,6 +21,7 @@ from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, Store
 from backend.engine.rerun import plan_rerun
 from backend.hotupdate.cancel import CancelRegistry
 
+from .asset_media import AssetMediaReader, contains_asset_references, materialize_asset_references
 from .models import (
     CancelRunRequest,
     CreateSubscriptionEnvelope,
@@ -228,6 +229,7 @@ class RunService:
         settings_repo: Any | None = None,
         cancel_registry: CancelRegistry | None = None,
         data_dir: Path | None = None,
+        asset_service: AssetMediaReader | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
@@ -235,6 +237,7 @@ class RunService:
         self._settings = settings_repo
         self._cancel_registry = cancel_registry
         self._data_dir = data_dir
+        self._asset_service = asset_service
 
     async def _configured_project_directory(self) -> str:
         if self._settings is None:
@@ -251,33 +254,71 @@ class RunService:
         return limit
 
     async def submit_run(
-        self, req: SubmitRunRequest, *, owner_user_id: str | None, enforce_user_cap: bool
+        self, req: SubmitRunRequest, *, owner_user_id: str | None, enforce_user_cap: bool,
+        principal: Principal | None = None,
     ) -> RunDetailResponse:
         run_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
         resumed_uuid = _parse_run_uuid(req.resumeFromRunId) if req.resumeFromRunId else None
         scene_id = req.sceneId.strip() or str(req.workflow.get("sceneId") or "default").strip() or "default"
         steps = _validate_workflow_capabilities(req.workflow)
-        submission: dict[str, Any] = {"inputValues": deepcopy(req.inputValues)}
+        workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
+        submission_values = deepcopy(req.inputValues)
+        materialized_paths: tuple[Path, ...] = ()
+        materialized_dirs: tuple[Path, ...] = ()
+        if contains_asset_references(req.inputValues, workflow_doc):
+            existing = await self._store.get_run(run_uuid) if req.runId.strip() else None
+            if existing is None:
+                if self._asset_service is None:
+                    raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考图")
+                if self._data_dir is None:
+                    raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
+                if principal is None:
+                    raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
+                materialized = await materialize_asset_references(
+                    req.inputValues,
+                    workflow=workflow_doc,
+                    reader=self._asset_service,
+                    principal=principal,
+                    run_id=run_uuid,
+                    data_dir=self._data_dir,
+                )
+                submission_values = materialized.input_values
+                materialized_paths = materialized.created_paths
+                materialized_dirs = materialized.created_dirs
+        submission: dict[str, Any] = {"inputValues": submission_values}
         if req.runTitle:
             submission["runTitle"] = req.runTitle
         snapshot: dict[str, Any] = {"workflow": deepcopy(req.workflow), "stepStates": {}}
         if req.runTitle:
             snapshot["runTitle"] = req.runTitle
-        row = await self._store.submit_run(
-            run_id=run_uuid,
-            project_key=req.projectKey.strip(),
-            scene_id=scene_id,
-            scene_version=req.sceneVersion,
-            owner_user_id=owner_user_id,
-            package_run_id=None,
-            resumed_from_run_id=resumed_uuid,
-            rerun_from_run_id=None,
-            step_count=len(steps),
-            max_reserved_credits=req.maxReservedCreditsUnits,
-            submission=submission,
-            snapshot=snapshot,
-            max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
-        )
+        try:
+            row = await self._store.submit_run(
+                run_id=run_uuid,
+                project_key=req.projectKey.strip(),
+                scene_id=scene_id,
+                scene_version=req.sceneVersion,
+                owner_user_id=owner_user_id,
+                package_run_id=None,
+                resumed_from_run_id=resumed_uuid,
+                rerun_from_run_id=None,
+                step_count=len(steps),
+                max_reserved_credits=req.maxReservedCreditsUnits,
+                submission=submission,
+                snapshot=snapshot,
+                max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
+            )
+        except Exception:
+            for path in materialized_paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            for directory in reversed(materialized_dirs):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            raise
         log(
             "info",
             "run.submitted",

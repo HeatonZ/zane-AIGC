@@ -93,7 +93,9 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
     )
     async def submit_run(ctx: RequestContext, body: SubmitRunRequest) -> RunDetailResponse:
         owner_id = ctx.principal.user_id if ctx.principal else None
-        return await service.submit_run(body, owner_user_id=owner_id, enforce_user_cap=False)
+        return await service.submit_run(
+            body, owner_user_id=owner_id, enforce_user_cap=False, principal=ctx.principal
+        )
 
     @registry.operation(
         op_id="get_run",
@@ -372,7 +374,9 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
     )
     async def submit_own_run(ctx: RequestContext, body: SubmitRunRequest) -> RunDetailResponse:
         assert ctx.principal is not None
-        return await service.submit_run(body, owner_user_id=ctx.principal.user_id, enforce_user_cap=True)
+        return await service.submit_run(
+            body, owner_user_id=ctx.principal.user_id, enforce_user_cap=True, principal=ctx.principal
+        )
 
     @registry.operation(
         op_id="get_own_run",
