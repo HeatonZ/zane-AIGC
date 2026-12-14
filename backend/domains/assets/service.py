@@ -57,6 +57,10 @@ def _sanitize_upload_filename(raw_header: str | None) -> str:
         raise ApiError(400, "INVALID_ASSET_REQUEST", "文件名包含非法路径或控制字符")
     if decoded in ("", ".", ".."):
         return "media.bin"
+    # A non-ASCII stem such as 风景 used to turn 风景.png into "png", losing its MIME hint.
+    stem, ext = os.path.splitext(decoded)
+    if ext and not _SAFE_FILENAME_CHARS_RE.sub("", stem).strip("._"):
+        decoded = "media" + ext
     cleaned = _SAFE_FILENAME_CHARS_RE.sub("_", decoded).strip("._")
     return cleaned[:120] if cleaned else "media.bin"
 
@@ -315,6 +319,13 @@ class AssetService:
                 for g in groups
             ]
         )
+
+    async def find_owned_summary(self, asset_id: str, *, owner_user_id: str) -> AssetSummary | None:
+        """Preflight inline writes without exposing another user's record or expanding version history."""
+        row = await self._repo.get_asset(asset_id)
+        if row is None or row.owner_user_id != owner_user_id:
+            return None
+        return _to_asset_summary(row)
 
     async def get_asset(self, asset_id: str, *, owner_scope: str | None = None) -> AssetDetailResponse:
         row = await self._repo.get_asset(asset_id)

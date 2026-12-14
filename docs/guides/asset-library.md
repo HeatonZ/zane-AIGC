@@ -4,7 +4,7 @@
 
 ## 管理入口
 
-管理员后台 → 素材库。元数据维护、运行收藏、归档及版本管理仅管理员开放。新客户端不提供素材库页面或“从我的素材库选择”入口，普通用户在媒体输入中只上传本次任务所需文件；本人素材目录仍由服务端按登录身份开放给 AI 与 HTTP 调用。AI 可通过 `list_own_assets` 读取同一身份范围的分页目录；上传继续使用 `upload_own_asset`。
+管理员后台 → 素材库。普通用户的媒体输入只上传本次任务所需文件；本人素材目录仍由服务端按登录身份开放给 AI 与 HTTP 调用。
 
 - 上传图片、视频、音频（非空、最多 250MB），或在完成的运行输出中“存入素材库”。导入和检索不触发生成。
 - 分类：角色、场景、道具、音色、普通素材；角色/场景/道具仅图片，音色仅音频。
@@ -18,24 +18,36 @@
 - 新客户端不开放素材库：图片、视频或音频输入只提供上传与已上传文件的预览、排序、移除，没有“从我的素材库选择”入口，也没有素材库页面。
 - 上传返回固定 `assetId` + `assetVersion`，直接作为本次任务输入；多项输入按上传顺序排列。
 - 服务端仍按已验证身份维护本人素材目录（`GET /api/v1/self/assets`、`GET /api/v1/self/assets/{assetId}`），供 AI 的 `list_own_assets` 与后续客户端版本使用；服务端从已验证身份取得 owner，不接受客户端传入的 userId。
-- 普通用户仍不能编辑素材说明、上传新版本、归档素材或浏览管理员素材目录。
+- 普通用户不能浏览其他人的素材；AI 可以通过本人凭证创建素材、上传新版本和读回本人目录。
 
 ## AI 使用
 
-使用管理员本人 AI 凭证，经已有 HTTP MCP 连接工作台；无新增插件或数据库安装要求。普通用户 AI 使用自己的凭证，只能经 `list_own_assets` 读取本人素材目录。
+管理员凭证通过 `upload_asset` 上传，本人凭证通过 `upload_own_asset` 上传。两者都把文件直接存到已有素材库，不会触发生成。本人上传与 HTTP 共用次数和字节配额，不能指定其他所有者。
+
+MCP 的 `tools/call` 示例（演示文本文件，实际调用前替换 ID 和文件）：
+
+```json
+{"name":"upload_own_asset","arguments":{"createId":"sample-text-01","fileName":"hello.txt","kind":"other","contentBase64":"SGVsbG8="}}
+```
+
+- 传标准 Base64，非空、解码后最多 8 MiB。不传路径、URL、`data:` 前缀或身份字段。上传图片、视频或音频时请指定 `kind` 为 `image`、`video` 或 `audio`。
+- 大文件改用原始 HTTP（最多 250 MiB）：`POST /api/v1/assets/upload` 或 `POST /api/v1/self/assets/upload`，传 `?createId=...&kind=...`、编码后的 `X-File-Name` 和二进制正文。
+- 新建必须携带文件与预先保存的 `createId`，没有空壳记录。续版改传 `assetId` 和当前 `revision`，不混用 `createId`。使用返回的 `reference` 固定具体版本。
+
+管理员操作示例：
 
 1. list_assets 分页检索（默认 24 条，最多 100 条）；摘要明确省略版本和大参数。
 2. get_asset 读取说明、revision、versionCount 及当前固定 reference。
 3. list_asset_versions 分页查看历史；get_asset_version 精确读一个版本，参数只按需分段读取。
 4. 给任务提供 {"assetId":"素材ID","assetVersion":2}。不要只传 assetId，也不要自动跟随 currentVersion。
-5. upload_asset/save_asset 新建前保存 createId；已有素材新增版本提供 assetId + 当前 revision，不能混用 createId。
+5. upload_asset 返回固定 reference；续版保留原 project 与 kind。
 6. update_asset 提供当前 revision，未提供的元数据保留，提供 tags 则完整替换。
 
 服务端校验、权限复核、固定版本解析及文件归档均来自同一业务服务；没有“AI自动生成/发布”附带副作用。媒体 GET/HEAD/Range 使用同一身份权限。
 
 ## 并发与回执未知
 
-创建 ID 在发送前保留；同 ID 并发创建只会一个成功，其余 ASSET_ALREADY_EXISTS。新增版本和元数据变更用 revision 防止覆盖。写入后回执丢失先查询原 ID，并核对 revision/currentVersion/source/sha256；404 也不能立即排除原请求仍在落库，不能换 ID 重试。
+同 ID 并发创建只有一个成功。ASSET_ALREADY_EXISTS 或 ASSET_REVISION_CONFLICT 不是幂等成功。回执丢失先用 get_asset / get_own_asset 查询原 ID（参数 `asset_id`），核对 revision、currentVersion 和相应版本的 sha256。404 也不能立即排除原请求仍在落库，不能换 ID 重试。
 
 浏览器防丢 outbox 按登录身份隔离，只保存未确认写入的 ID、操作和基线 revision；重载后不恢复、重放或覆盖业务状态。管理页可显式读取服务端对账、核对后清除提示。失效身份在异步复制结束、元数据落库前会再次被拒绝。
 
@@ -43,7 +55,7 @@
 
 ## 兼容与上线
 
-AI 契约现为 1.5.26；1.5.0 引入的兼容边界继续生效：list_assets/get_asset/写入响应改为素材摘要，不再返回整份 versions；管理员应通过 list_asset_versions/get_asset_version 读取历史和参数。普通用户 `list_own_assets` 返回本人素材摘要及当前固定 reference，不返回历史版本/大参数；其分页游标绑定身份、筛选和目录快照。新建管理员上传/收藏需要 createId。存量素材、内部归档和普通用户本人附件接口保持兼容。
+存量素材、内部归档和普通用户本人附件接口保持兼容。素材列表只返回摘要；详情可读当前固定 reference 和历史版本。
 
 代码更新后须按项目正式升级约定核验进程身份、空闲任务和备份，再正常切换工作台及同步 MCP 编译产物。开发与隔离验收不会重启生产、外部服务或 ComfyUI。
 

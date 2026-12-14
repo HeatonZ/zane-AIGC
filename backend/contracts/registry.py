@@ -64,6 +64,12 @@ class OperationSpec:
     enforce_cookie_csrf: bool = True
     accept_raw_body: bool = False
     max_body_bytes: int = 250 * 1024 * 1024
+    raw_mcp_model: type[BaseModel] | None = None
+
+    @property
+    def mcp_input_model(self) -> type[BaseModel] | None:
+        """Raw HTTP operations can opt in to a separate typed, JSON-only MCP input."""
+        return self.raw_mcp_model or self.request_model
 
 
 def path_parameter_names(path: str) -> tuple[str, ...]:
@@ -196,13 +202,14 @@ class OperationRegistry:
         enforce_cookie_csrf: bool = True,
         accept_raw_body: bool = False,
         max_body_bytes: int = 250 * 1024 * 1024,
+        raw_mcp_model: type[BaseModel] | None = None,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
         """Register an async operation handler as the single source of HTTP + OpenAPI + MCP."""
         normalized_method = method.upper()
         if accept_raw_body and request_model is not None:
             raise ValueError(f"Operation {op_id} cannot combine accept_raw_body with request_model")
-        if accept_raw_body and mcp_tool is not None:
-            raise ValueError(f"Operation {op_id} with accept_raw_body cannot expose mcp_tool")
+        if (accept_raw_body and mcp_tool is not None) != (raw_mcp_model is not None):
+            raise ValueError(f"Operation {op_id} requires raw_mcp_model exactly for raw HTTP with MCP")
         if not path.startswith("/"):
             raise ValueError(f"Operation path must start with '/': {path}")
         if op_id in self._by_id:
@@ -233,6 +240,7 @@ class OperationRegistry:
                 enforce_cookie_csrf=enforce_cookie_csrf,
                 accept_raw_body=accept_raw_body,
                 max_body_bytes=max_body_bytes,
+                raw_mcp_model=raw_mcp_model,
             )
             self._ops.append(spec)
             self._by_id[op_id] = spec
@@ -265,8 +273,8 @@ class OperationRegistry:
             if public_user_only and op.access == "admin":
                 continue
             schema = (
-                op.request_model.model_json_schema()
-                if op.request_model is not None
+                op.mcp_input_model.model_json_schema()
+                if op.mcp_input_model is not None
                 else {"type": "object", "properties": {}, "additionalProperties": False}
             )
             path_params = path_parameter_names(op.path)

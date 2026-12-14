@@ -35,4 +35,4 @@ RuntimeHost 热更新只替换 generation，稳定监听端口、数据库连接
 - `bun run ci:local`：静态门禁 + Bun 单测；`bun run test:python` 检查 Python 侧。
 - 接入健康检查：`/api/health`、`/api/ready`、`get_workbench`、`get_current_user`。
 
-大型素材上传或长时间提交准备可增大客户端工具超时；超时不是任务失败，按原 runId 对账，不自动重放。
+单条 `/mcp` JSON 请求体最多 32 MiB（包括无 Content-Length 的分块请求）。[素材库](asset-library.md) 的 `upload_asset` 和 `upload_own_asset` 另限解码后单个文件 8 MiB，更大文件请用原始 HTTP 上传。超时不代表失败，素材按原 ID、任务按原 runId 对账，不自动重放。
