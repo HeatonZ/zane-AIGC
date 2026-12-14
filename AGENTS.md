@@ -20,6 +20,7 @@
 
 `main` 是唯一长期分支，所有变更通过拉取请求（PR）合入。开始前检查当前分支和工作树，保留用户未提交的改动。**所有实现与验证必须在独立 Git worktree 中的短期分支上进行，并以 `main` 为目标先创建 Draft PR，检查通过后转 Ready for review；禁止直接在 `main` 工作树中改动。**
 
+- **合并前升版**：每个 PR 在合入 `main` 前都必须在该 PR 内升级产品版本号（`package.json` 的 `version`，并同步锁文件）。纯版本升级 PR 已包含升版，无需再次升级。
 - **轻量变更豁免**：单文件修复、文案/文档微调或纯单测补充，只免写 `docs/superpowers/plans/` 计划文档，不免独立 worktree 与 Draft PR 要求。仅当用户明确要求本地快速迭代或当前环境无远程写权限时，才允许先在独立 worktree 的短期分支完成实现与验证，再由用户推送并创建 Draft PR；恢复写权限后应补齐 Draft PR 状态。
 - **常规与跨模块变更**按以下顺序执行：
   1. 只读调研后，写简短计划到 `docs/superpowers/plans/YYYY-MM-DD-<name>.md`，说明范围、做法、验证方式与风险。
