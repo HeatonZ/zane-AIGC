@@ -106,6 +106,9 @@ def managed_bun_frontend(root: Path, release_id: str, bun_exe: str | None = None
     with tempfile.TemporaryDirectory(prefix="zane-v2-fe-") as scratch:
         env = frontend_env(root, release_id, scratch, os.environ)
         assert_clean_frontend_env(env)
+        # On Windows the Bun frontend is a console child. Without this flag the
+        # shell launcher allocates a visible console window (Windows Terminal)
+        # that stays on the user's desktop for the whole production lifetime.
         child = subprocess.Popen(
             [exe, "run", "--no-env-file", "--no-install", str(root / "frontend" / "source.mjs")],
             cwd=scratch,
@@ -113,6 +116,7 @@ def managed_bun_frontend(root: Path, release_id: str, bun_exe: str | None = None
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
         try:
             port = _wait_frontend_ready(child, release_id)
