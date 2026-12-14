@@ -118,6 +118,24 @@ class MaterialMcpTest(unittest.IsolatedAsyncioTestCase):
         await self.call("get_own_asset", {"asset_id": "clip-1"}, "OBJECT_NOT_FOUND")
         self.assertEqual(len([p for p in self.root.rglob("*") if p.is_file()]), 2)
 
+    async def test_own_retry_reconciles_before_spending_quota(self):
+        self.principal = Principal("b", "Bob", "user", True)
+        self.public = True
+        first = await self.call("upload_own_asset", CREATE)
+        await self.call("upload_own_asset", CREATE, "ASSET_REVISION_CONFLICT")
+        recovered = await self.call("get_own_asset", {"asset_id": "clip-1"})
+        self.assertEqual(recovered, first)
+        self.assertEqual((await self.call("list_own_assets", {}))["total"], 1)
+        self.assertEqual(recovered["versionCount"], 1)
+        self.assertEqual((await self.client.get(recovered["previewUrl"])).content, b"sample-1")
+        # Exactly 12 bytes of quota: 8 initial, 2 appended, 2 new. No failed retry can spend it.
+        append = {**FILE, "assetId": "clip-1", "revision": 1, "contentBase64": encoded(b"v2")}
+        await self.call("upload_own_asset", append)
+        await self.call("upload_own_asset", append, "ASSET_REVISION_CONFLICT")
+        last = {**CREATE, "createId": "clip-2", "contentBase64": encoded(b"v1")}
+        await self.call("upload_own_asset", last)
+        await self.call("upload_own_asset", {**last, "createId": "over"}, "UPLOAD_QUOTA_EXCEEDED")
+
     async def test_unicode_file_keeps_extension_mime_and_own_versions(self):
         self.principal = Principal("b", "Bob", "user", True)
         self.public = True

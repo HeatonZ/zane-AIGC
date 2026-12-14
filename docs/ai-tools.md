@@ -1047,10 +1047,10 @@ GET /api/v1/assets
 POST /api/v1/assets/upload
 
 - 权限：`admin`
-- MCP：`-`
+- MCP：`upload_asset`
 - 幂等：`none`
 
-管理端二进制上传素材并持久化至数据目录
+管理端素材库：createId 新建并上传，或 assetId + revision 续版。MCP 传 fileName + contentBase64，解码最多 8 MiB；HTTP 传原始二进制。
 
 ## list_asset_projects
 
@@ -1137,10 +1137,10 @@ GET /api/v1/self/assets
 POST /api/v1/self/assets/upload
 
 - 权限：`authenticated`
-- MCP：`-`
+- MCP：`upload_own_asset`
 - 幂等：`none`
 
-用户门户二进制上传个人素材（含上传频率与字节配额校验）
+本人素材库：createId 新建并上传，或 assetId + revision 续版。MCP 传 fileName + contentBase64，解码最多 8 MiB；HTTP 传原始二进制。受本人上传配额限制。
 
 ## list_own_asset_projects
 

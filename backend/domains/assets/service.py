@@ -320,6 +320,13 @@ class AssetService:
             ]
         )
 
+    async def find_owned_summary(self, asset_id: str, *, owner_user_id: str) -> AssetSummary | None:
+        """Preflight inline writes without exposing another user's record or expanding version history."""
+        row = await self._repo.get_asset(asset_id)
+        if row is None or row.owner_user_id != owner_user_id:
+            return None
+        return _to_asset_summary(row)
+
     async def get_asset(self, asset_id: str, *, owner_scope: str | None = None) -> AssetDetailResponse:
         row = await self._repo.get_asset(asset_id)
         if row is None or (owner_scope is not None and row.owner_user_id != owner_scope):

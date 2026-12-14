@@ -251,7 +251,7 @@ get_asset读取一个摘要和当前固定reference；list_asset_versions分页�
 不要只传 assetId，也不要运行时自动改成 currentVersion。归档不删除历史版本。
 MCP 管理端用 upload_asset，本人用 upload_own_asset。传纯文件名 fileName 和标准 contentBase64（非空、解码最多 8 MiB，不含 data: 前缀）。不接收 filePath、URL 或 owner。指定 kind（image/video/audio/other）与可选 project；省略时新建默认为 other/default。使用结果的 reference 固定版本，解码后的字节数和 SHA-256 在 versions 中。
 新建前生成并保存唯一 createId；新建与首次上传一次完成，不建空记录。续版传本人已有的 assetId 和当前 revision，不传 createId，未给出的名称、标签、说明等保留，kind 和 project 不可借续版变更。普通用户上传按本人限频与字节配额计算。
-回执丢失先用 get_asset 或 get_own_asset 对账（参数 asset_id 填原 createId 或 assetId），核对 revision、currentVersion 和对应版本 sha256。ASSET_ALREADY_EXISTS 或 ASSET_REVISION_CONFLICT 都不是成功回执；不要换 ID 或盲目追加版本。
+回执丢失先用 get_asset 或 get_own_asset 对账（参数 asset_id 填原 createId 或 assetId），核对 revision、currentVersion 和对应版本 sha256。ASSET_ALREADY_EXISTS 或 ASSET_REVISION_CONFLICT 都不是成功回执；不要换 ID 或盲目追加版本。 本人已成功写入后再按原 createId 或旧 revision 重发，不会重复扣上传配额；并发请求仍由数据库判定唯一成功者，不能假定竞争失败的一方不计配额。
 更大文件（最多 250 MiB）用原始 HTTP POST /api/v1/assets/upload 或 /api/v1/self/assets/upload，查询参数如 ?createId=预先保存的UUID&kind=image&category=material，Content-Type: application/octet-stream，X-File-Name 用 encodeURIComponent 编码；请求体是文件字节，不是 JSON 或 multipart。
 MCP 上传支持 name（160 字）、description（2000 字）、group 和 project（各 128 字）、category（64 字）、tags（最多 64 个，每个 128 字）；提供 tags 时完整替换。HTTP 可用 JSON 数组查询参数传 tags。
 素材写入只保留按身份隔离的未确认操作ID/基线revision记录，用于按原ID对账；不缓存或恢复素材快照，重载仍读取服务端。

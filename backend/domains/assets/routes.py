@@ -110,9 +110,14 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             project, kind = body.project or "default", body.kind or "other"
             name, tags = body.name or (filename if body.createId else None), body.tags
             category, group, description = body.category, body.group, body.description
+            assert asset_id is not None
+            # Reject known retries before consuming quota. Concurrent writes still race at repository CAS.
+            current = await service.find_owned_summary(asset_id, owner_user_id=owner)
+            if current is not None and current.revision != revision:
+                raise ApiError(409, "ASSET_REVISION_CONFLICT", "素材已被修改，请刷新后重试")
             if body.assetId:
-                # Keep omitted metadata on append. The repository still enforces ownership and CAS.
-                current = await service.get_asset(body.assetId, owner_scope=owner)
+                if current is None:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "素材不存在")
                 if (body.project and body.project != current.project) or (body.kind and body.kind != current.kind):
                     raise ApiError(400, "INVALID_ASSET_REQUEST", "续版的 project 和 kind 须与原素材一致")
                 project, kind, name = current.project, current.kind, body.name or current.name

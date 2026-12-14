@@ -781,7 +781,7 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 
 ### assets
 
-管理员素材库：本地上传/运行收藏、说明/分组/项目/标签检索与筛选、项目计数、快照分页、固定版本引用、版本分页与生成参数分段、revision写入和稳定createId对账；普通用户另有按身份隔离的本人素材分页目录与项目计数（客户端不开放素材库，仅 AI/HTTP 读取与上传）
+素材库：管理端 upload_asset、本人 upload_own_asset。用 createId 和首个文件新建，用 assetId + revision 续版；MCP 只收 fileName 和 contentBase64（解码单文件最多 8 MiB），不读取路径或 URL。检索、分组、版本和固定引用共用现有素材库；本人目录按登录身份隔离。
 
 | 工具 | 副作用 |
 | --- | --- |
@@ -790,7 +790,7 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 | `get_asset` | read |
 | `list_asset_versions` | read |
 | `get_asset_version` | read |
-| `save_asset` | write |
+| `upload_own_asset` | write |
 | `upload_asset` | write |
 | `update_asset` | write |
 | `list_own_assets` | read |
