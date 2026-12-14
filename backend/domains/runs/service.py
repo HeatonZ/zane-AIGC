@@ -81,6 +81,7 @@ def _extract_run_steps(snap: dict[str, Any]) -> list[dict[str, Any]]:
                 "stepId": sid,
                 "name": str(st.get("name") or sid),
                 "status": str(st_state.get("status") or "pending"),
+                **{key: st_state[key] for key in ("startedAt", "finishedAt", "durationMs") if key in st_state},
                 **({} if "outputs" not in st_state else {"outputs": deepcopy(st_state["outputs"])}),
                 **({} if not isinstance(st_state.get("items"), list) else {"items": deepcopy(st_state["items"])}),
             }
@@ -167,6 +168,7 @@ def _to_wire_shape(r: StoredRun) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "stepId": sid,
             "status": str(st_state.get("status") or "pending"),
+            **{key: st_state[key] for key in ("startedAt", "finishedAt", "durationMs") if key in st_state},
         }
         if "outputs" in st_state:
             entry["outputs"] = deepcopy(st_state["outputs"])
