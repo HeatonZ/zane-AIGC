@@ -220,6 +220,9 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
 }
 
 
+assert set(_CAPABILITY_METADATA) == set(CORE_CAPABILITY_IDS), "capability metadata must cover exactly the executable core IDs"
+
+
 def _query_dict(ctx: RequestContext) -> dict[str, str]:
     return {key: value for key, value in ctx.query_params}
 
