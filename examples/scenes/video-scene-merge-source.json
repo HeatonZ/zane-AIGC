@@ -170,7 +170,7 @@
             0.333333,
             0
           ],
-          "referenceMegapixels": 0.5,
+          "referenceMegapixels": 1,
           "refCache": "auto",
           "attnQuant": "fp4"
         },
