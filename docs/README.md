@@ -96,6 +96,8 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-14：[本机文件路径上传素材](superpowers/plans/2026-12-14-aigc-local-asset-upload.md) — AIGC 代理的本机上传伴侣。
+
 按日期（新文件带日期前缀）：
 
 - 2026-12-04：[tela-cli-provider-plan.md](superpowers/plans/2026-12-04-tela-cli-provider-plan.md) — Tela CLI Provider Implementation Plan

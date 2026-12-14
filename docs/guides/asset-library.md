@@ -34,6 +34,22 @@ MCP 的 `tools/call` 示例（演示文本文件，实际调用前替换 ID 和�
 - 大文件改用原始 HTTP（最多 250 MiB）：`POST /api/v1/assets/upload` 或 `POST /api/v1/self/assets/upload`，传 `?createId=...&kind=...`、编码后的 `X-File-Name` 和二进制正文。
 - 新建必须携带文件与预先保存的 `createId`，没有空壳记录。续版改传 `assetId` 和当前 `revision`，不混用 `createId`。使用返回的 `reference` 固定具体版本。
 
+### 本机文件路径（仅 AIGC 代理）
+
+按 [MCP 运行时](mcp-runtime.md) 在文件所在机器配置本机伴侣。例如投递目录为 `D:\已完成素材`，代理可用相对路径 `分镜/镜头 01.png`，也可使用该目录内的绝对路径。以下为本人模式：
+
+```json
+{"name":"upload_own_asset_file","arguments":{"createId":"scene-01","filePath":"分镜/镜头 01.png","name":"首幅分镜","tags":["开场"]}}
+```
+
+```json
+{"name":"upload_own_asset_file","arguments":{"assetId":"scene-01","revision":1,"filePath":"分镜/修订.png"}}
+```
+
+管理模式仅把工具名换成 `upload_asset_file`。仅传已完成、允许上传的 PNG、JPEG、GIF、BMP、WebP、AVIF、MP4、MOV、M4V、MKV、WebM、MP3、AAC、WAV、FLAC、M4A、Ogg 或 Opus 文件。扩展名和文件头须匹配，文件头仅作粗检，不保证可解码。禁止链接、网络路径、设备名、隐藏路径和上级目录。只发送编码后的文件名及素材参数，不发送投递目录或父路径。
+
+成功后保留 `assetId`、`revision` 与 `reference`。续版省略类型、项目和名称时沿用当前值。若返回 `UPLOAD_OUTCOME_UNKNOWN` 或过程断开，先通过现有 `get_own_asset` 对账该 ID 的版本与摘要，不要重试或换 ID 创建。原 `upload_asset` 和 `upload_own_asset` 仍只接受内联 Base64；不得向远程工具传本机路径。
+
 管理员操作示例：
 
 1. list_assets 分页检索（默认 24 条，最多 100 条）；摘要明确省略版本和大参数。
