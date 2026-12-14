@@ -5,6 +5,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -292,6 +293,7 @@ class WorkflowExecutor:
         resolved_inputs: dict[str, Any],
         cancel_event: asyncio.Event,
         step_outputs: dict[str, dict[str, Any]] | None = None,
+        on_running: Callable[[], Awaitable[None]] | None = None,
     ) -> ProviderOutcome:
         cap_id = step_capability_id(step)
         if cap_id is None:
@@ -351,10 +353,14 @@ class WorkflowExecutor:
                 gpu_mode = resolve_gpu_mode(provider, config)
                 if gpu_mode == "none":
                     async with self._scheduler.acquire_general():
+                        if on_running is not None:
+                            await on_running()
                         return await provider.execute(pctx)
                 async with self._scheduler.acquire_gpu(gpu_mode, base_url=base_url):
                     if self._tela_serve_manager is not None and cap_id != "core.tela":
                         await self._tela_serve_manager.yield_gpu()
+                    if on_running is not None:
+                        await on_running()
                     return await provider.execute(pctx)
 
             if not getattr(provider, "external_receipt_required", True):
@@ -495,6 +501,7 @@ class WorkflowExecutor:
                     item_key=f"{item_key}:fallback",
                     resolved_inputs=resolved_inputs,
                     cancel_event=cancel_event,
+                    on_running=on_running,
                 )
         return outcome
 
@@ -608,16 +615,144 @@ class WorkflowExecutor:
         snapshot["startedAt"] = str(snapshot.get("startedAt") or _iso(started_dt))
         start_monotonic = time.monotonic()
 
-        def stamp_finished() -> None:
-            finished_dt = datetime.now(timezone.utc)
-            snapshot["finishedAt"] = _iso(finished_dt)
-            snapshot["durationMs"] = max(0, int((time.monotonic() - start_monotonic) * 1000))
-
         step_outputs: dict[str, dict[str, Any]] = {
             sid: dict(st.get("outputs") or {}) for sid, st in step_states.items() if st.get("status") == "completed"
         }
         charged_units = int(snapshot.get("chargedUnits") or 0)
         total_output_count = 0
+        step_indices = {
+            str(step["id"]): idx for idx, step in enumerate(steps) if isinstance(step, dict) and step.get("id")
+        }
+
+        def stamp_finished() -> None:
+            finished_dt = datetime.now(timezone.utc)
+            snapshot["finishedAt"] = _iso(finished_dt)
+            snapshot["durationMs"] = max(0, int((time.monotonic() - start_monotonic) * 1000))
+
+        # Step/item timing is persisted through save_progress (the only owned progress
+        # write). A step starts only once the scheduler permit is actually held, so
+        # queue wait time never leaks into its duration. Timing state is local until
+        # the callback fires; interrupted steps are re-timed from a fresh monotonic
+        # start instead of inheriting an older attempt's startedAt.
+        step_timers: dict[str, float] = {}
+        item_timers: dict[tuple[str, int], float] = {}
+        active_item_slots: dict[str, dict[int, dict[str, Any]]] = {}
+        timing_lock = asyncio.Lock()
+
+        def clear_timing(state: dict[str, Any]) -> dict[str, Any]:
+            cleared = dict(state)
+            for key in ("startedAt", "finishedAt", "durationMs"):
+                cleared.pop(key, None)
+            return cleared
+
+        def stamp_start(state: dict[str, Any]) -> tuple[str, float]:
+            monotonic = time.monotonic()
+            started_at = _iso(datetime.now(timezone.utc))
+            state["startedAt"] = started_at
+            state.pop("finishedAt", None)
+            state.pop("durationMs", None)
+            return started_at, monotonic
+
+        def stamp_finish(state: dict[str, Any], monotonic: float) -> None:
+            if "finishedAt" in state and "durationMs" in state:
+                return
+            state["finishedAt"] = _iso(datetime.now(timezone.utc))
+            state["durationMs"] = max(0, int((time.monotonic() - monotonic) * 1000))
+
+        def ordered_items(slots: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+            return [slots[index] for index in sorted(slots)]
+
+        async def persist_step(
+            sid: str,
+            *,
+            step_status: str,
+            event_type: str,
+            event_payload: dict[str, Any],
+        ) -> None:
+            # Caller must hold timing_lock so the persisted snapshot is a coherent
+            # view of the step/item timers at this point in the execution.
+            snapshot["stepStates"] = step_states
+            await self._store.save_progress(
+                claimed_run.run_id,
+                claim_token,
+                step_id=sid,
+                step_index=step_indices.get(sid, 0),
+                step_status=step_status,
+                step_snapshot=deepcopy(step_states.get(sid) or {}),
+                run_snapshot=deepcopy(snapshot),
+                event_type=event_type,
+                event_payload=deepcopy(event_payload),
+            )
+
+        async def start_timers(
+            sid: str,
+            *,
+            item_slots: dict[int, dict[str, Any]] | None = None,
+            item_index: int | None = None,
+        ) -> None:
+            async with timing_lock:
+                if sid not in step_timers:
+                    state = dict(step_states.get(sid) or {"stepId": sid})
+                    state["status"] = "running"
+                    started_at, monotonic = stamp_start(state)
+                    step_states[sid] = state
+                    step_timers[sid] = monotonic
+                    await persist_step(
+                        sid,
+                        step_status="running",
+                        event_type="step.started",
+                        event_payload={"stepId": sid, "startedAt": started_at},
+                    )
+                if item_slots is not None and item_index is not None and (sid, item_index) not in item_timers:
+                    item = dict(item_slots.get(item_index) or {"index": item_index})
+                    item["status"] = "running"
+                    started_at, monotonic = stamp_start(item)
+                    item_slots[item_index] = item
+                    item_timers[(sid, item_index)] = monotonic
+                    active_item_slots[sid] = item_slots
+                    step_states[sid]["items"] = ordered_items(item_slots)
+                    await persist_step(
+                        sid,
+                        step_status="running",
+                        event_type="step.item.started",
+                        event_payload={"stepId": sid, "itemIndex": item_index, "startedAt": started_at},
+                    )
+
+        def freeze_timers(sid: str) -> None:
+            state = step_states.get(sid)
+            if state is not None and sid in step_timers:
+                stamp_finish(state, step_timers[sid])
+            slots = active_item_slots.get(sid) or {}
+            for item_index in sorted(slots):
+                key = (sid, item_index)
+                if key in item_timers:
+                    stamp_finish(slots[item_index], item_timers[key])
+            if slots:
+                step_states.setdefault(sid, {"stepId": sid})["items"] = ordered_items(slots)
+
+        def close_interrupted_step(sid: str, status: str) -> None:
+            step_states[sid]["status"] = status
+            for item in active_item_slots.get(sid, {}).values():
+                if item["status"] == "running":
+                    item["status"] = status
+            freeze_timers(sid)
+
+        async def persist_final(
+            sid: str,
+            *,
+            step_status: str,
+            event_type: str,
+            event_payload: dict[str, Any],
+        ) -> None:
+            async with timing_lock:
+                freeze_timers(sid)
+                snapshot["chargedUnits"] = charged_units
+                await persist_step(
+                    sid,
+                    step_status=step_status,
+                    event_type=event_type,
+                    event_payload=event_payload,
+                )
 
         try:
             for idx, step in enumerate(steps):
@@ -664,7 +799,7 @@ class WorkflowExecutor:
                     if approval and approval.get("decision") == "approve":
                         approved_outs = dict(approval.get("overrides") or {"approved": True})
                         step_outputs[sid] = approved_outs
-                        step_states[sid] = {"stepId": sid, "status": "completed", "outputs": approved_outs}
+                        step_states[sid] = clear_timing({"stepId": sid, "status": "completed", "outputs": approved_outs})
                         snapshot["stepStates"] = step_states
                         await self._store.save_progress(
                             claimed_run.run_id,
@@ -678,7 +813,7 @@ class WorkflowExecutor:
                             event_payload={"stepId": sid, "outputs": approved_outs},
                         )
                         continue
-                    step_states[sid] = {"stepId": sid, "status": "waiting", "reviewId": rev_id}
+                    step_states[sid] = clear_timing({"stepId": sid, "status": "waiting", "reviewId": rev_id})
                     snapshot["stepStates"] = step_states
                     snapshot["chargedUnits"] = charged_units
                     log("info", "run.review.waiting", stepId=sid, reviewId=rev_id, stepIndex=idx)
@@ -694,7 +829,7 @@ class WorkflowExecutor:
 
                 if sid not in fallback_targets and not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
                     log("info", "step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
-                    step_states[sid] = {"stepId": sid, "status": "skipped", "outputs": {}}
+                    step_states[sid] = clear_timing({"stepId": sid, "status": "skipped", "outputs": {}})
                     step_outputs[sid] = {}
                     snapshot["stepStates"] = step_states
                     await self._store.save_progress(
@@ -721,6 +856,10 @@ class WorkflowExecutor:
                     mode=str(exec_cfg.get("mode") or "single"),
                     unitCredits=unit_cost,
                 )
+                # A new execution attempt discards any start/finish previously persisted
+                # for an interrupted step. Reused steps/items were skipped above and keep
+                # their original timings.
+                step_states[sid] = clear_timing(step_states.get(sid) or {"stepId": sid})
                 if exec_cfg.get("mode") == "for_each":
                     raw_items = _resolve_ref(exec_cfg.get("sourceRef"), inputs_map, step_outputs, None, None)
                     items_list = list(raw_items) if isinstance(raw_items, list) else []
@@ -744,13 +883,52 @@ class WorkflowExecutor:
                         concurrency=concurrency,
                         carry=carry_cfg is not None,
                     )
+                    # Completed items from an interrupted run are reused verbatim,
+                    # including their original timing; only fresh attempts get timers.
+                    item_slots: dict[int, dict[str, Any]] = {}
+                    for prior in prior_items:
+                        if not isinstance(prior, dict) or "index" not in prior:
+                            continue
+                        prior_index = int(prior["index"])
+                        if 0 <= prior_index < len(items_list) and prior.get("status") == "completed":
+                            item_slots[prior_index] = deepcopy(prior)
+                    active_item_slots[sid] = item_slots
+                    step_states[sid]["items"] = ordered_items(item_slots)
+
+                    async def finish_item(item_idx: int, result: dict[str, Any]) -> dict[str, Any]:
+                        async with timing_lock:
+                            key = (sid, item_idx)
+                            if key in item_timers:
+                                result["startedAt"] = item_slots[item_idx]["startedAt"]
+                                stamp_finish(result, item_timers[key])
+                            item_slots[item_idx] = result
+                            step_states[sid]["items"] = ordered_items(item_slots)
+                            status = str(result.get("status") or "completed")
+                            event_type = {
+                                "completed": "step.item.completed",
+                                "failed": "step.item.failed",
+                                "cancelled": "step.item.cancelled",
+                                "skipped": "step.item.skipped",
+                            }.get(status, "step.item.completed")
+                            payload: dict[str, Any] = {"stepId": sid, "itemIndex": item_idx, "status": status}
+                            if "durationMs" in result:
+                                payload["durationMs"] = result["durationMs"]
+                            await persist_step(
+                                sid,
+                                step_status="running",
+                                event_type=event_type,
+                                event_payload=payload,
+                            )
+                        return result
 
                     async def run_one(item_idx: int, item_val: Any, cur_carry: Any) -> dict[str, Any]:
                         prev_item = prior_by_idx.get(item_idx)
                         if prev_item and prev_item.get("status") == "completed":
                             return deepcopy(prev_item)
                         if await self._is_cancelled(claimed_run.run_id, cancel_event):
-                            return {"index": item_idx, "status": "cancelled", "outputs": {}}
+                            return await finish_item(
+                                item_idx, {"index": item_idx, "status": "cancelled", "outputs": {}}
+                            )
                         r_in = {
                             inp["key"]: _resolve_ref(
                                 inp.get("sourceRef", inp.get("literalValue")), inputs_map, step_outputs, cur_carry, item_val
@@ -761,6 +939,10 @@ class WorkflowExecutor:
                         r_in.setdefault("item", deepcopy(item_val))
                         if cur_carry is not None:
                             r_in.setdefault("carry", deepcopy(cur_carry))
+
+                        async def on_item_running() -> None:
+                            await start_timers(sid, item_slots=item_slots, item_index=item_idx)
+
                         out = await self._invoke_step_item(
                             run=claimed_run,
                             step=step,
@@ -768,6 +950,7 @@ class WorkflowExecutor:
                             resolved_inputs=r_in,
                             cancel_event=cancel_event,
                             step_outputs=step_outputs,
+                            on_running=on_item_running,
                         )
                         if out.status != "completed":
                             log(
@@ -783,19 +966,19 @@ class WorkflowExecutor:
                                 errorSummary=f"步骤执行失败（{out.error_code or 'STEP_FAILED'}）",
                                 outcomeUnknown=bool(out.outcome_unknown),
                             )
-                            return {
+                            return await finish_item(item_idx, {
                                 "index": item_idx,
                                 "status": "failed",
                                 "errorCode": out.error_code,
                                 "errorMessage": out.error_message,
                                 "outcomeUnknown": out.outcome_unknown,
-                            }
-                        return {
+                            })
+                        return await finish_item(item_idx, {
                             "index": item_idx,
                             "status": "completed",
                             "outputs": out.outputs,
                             "charged": True,
-                        }
+                        })
 
                     if concurrency == 1:
                         for item_idx, item_val in enumerate(items_list):
@@ -815,8 +998,14 @@ class WorkflowExecutor:
                             async with sem:
                                 return await run_one(i, v, None)
 
-                        item_results = list(await asyncio.gather(*(bounded(i, v) for i, v in enumerate(items_list))))
-                        item_results.sort(key=lambda r: int(r["index"]))
+                        tasks = [asyncio.create_task(bounded(i, value)) for i, value in enumerate(items_list)]
+                        try:
+                            item_results = list(await asyncio.gather(*tasks))
+                        except (Exception, asyncio.CancelledError):
+                            for task in tasks:
+                                task.cancel()
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                            raise
                         for r_it in item_results:
                             if r_it.get("status") == "completed" and r_it.get("charged"):
                                 charged_units += unit_cost
@@ -834,10 +1023,24 @@ class WorkflowExecutor:
                             itemIndex=failed_it.get("index"),
                             outcomeUnknown=bool(failed_it.get("outcomeUnknown")),
                         )
-                        step_states[sid] = {"stepId": sid, "status": failed_it["status"], "items": item_results}
+                        current = dict(step_states.get(sid) or {"stepId": sid})
+                        current.update({"status": failed_it["status"], "items": ordered_items(item_slots)})
+                        step_states[sid] = current
                         snapshot["stepStates"] = step_states
                         snapshot["chargedUnits"] = charged_units
                         term_status: Any = "cancelled" if (failed_it["status"] == "cancelled" or cancel_event.is_set()) else "failed"
+                        term_event = "step.cancelled" if term_status == "cancelled" else "step.failed"
+                        await persist_final(
+                            sid,
+                            step_status=str(failed_it["status"]),
+                            event_type=term_event,
+                            event_payload={
+                                "stepId": sid,
+                                "status": failed_it["status"],
+                                "itemIndex": failed_it.get("index"),
+                                "errorCode": failed_it.get("errorCode") or "STEP_FAILED",
+                            },
+                        )
                         stamp_finished()
                         return await self._store.finalize_run(
                             claimed_run.run_id,
@@ -856,7 +1059,9 @@ class WorkflowExecutor:
 
                     agg_outs = {"items": [it.get("outputs") or {} for it in item_results]}
                     step_outputs[sid] = agg_outs
-                    step_states[sid] = {"stepId": sid, "status": "completed", "outputs": agg_outs, "items": item_results}
+                    current = dict(step_states.get(sid) or {"stepId": sid})
+                    current.update({"status": "completed", "outputs": agg_outs, "items": ordered_items(item_slots)})
+                    step_states[sid] = current
                 else:
                     r_in = {
                         inp["key"]: _resolve_ref(
@@ -865,6 +1070,10 @@ class WorkflowExecutor:
                         for inp in (step.get("inputs") or [])
                         if isinstance(inp, dict) and inp.get("key")
                     }
+
+                    async def on_step_running() -> None:
+                        await start_timers(sid)
+
                     out = await self._invoke_step_item(
                         run=claimed_run,
                         step=step,
@@ -872,6 +1081,7 @@ class WorkflowExecutor:
                         resolved_inputs=r_in,
                         cancel_event=cancel_event,
                         step_outputs=step_outputs,
+                        on_running=on_step_running,
                     )
                     if out.status != "completed":
                         log(
@@ -894,26 +1104,21 @@ class WorkflowExecutor:
                                 fb_target = candidate
                         if fb_target is not None:
                             # Keep this step failed with empty outputs, then let the later target run in order.
-                            step_states[sid] = {
-                                "stepId": sid,
+                            current = dict(step_states.get(sid) or {"stepId": sid})
+                            current.update({
                                 "status": "failed",
                                 "fallbackStepId": fb_target,
                                 "outputs": {},
                                 "outcomeUnknown": False,
-                            }
+                            })
+                            step_states[sid] = current
                             step_outputs[sid] = {}
                             fallback_targets.add(fb_target)
                             snapshot["stepStates"] = step_states
                             snapshot["fallbackTargets"] = sorted(fallback_targets)
-                            snapshot["chargedUnits"] = charged_units
-                            await self._store.save_progress(
-                                claimed_run.run_id,
-                                claim_token,
-                                step_id=sid,
-                                step_index=idx,
+                            await persist_final(
+                                sid,
                                 step_status="failed",
-                                step_snapshot=step_states[sid],
-                                run_snapshot=snapshot,
                                 event_type="step.failed",
                                 event_payload={
                                     "stepId": sid,
@@ -923,10 +1128,22 @@ class WorkflowExecutor:
                                 },
                             )
                             continue
-                        step_states[sid] = {"stepId": sid, "status": "failed", "outcomeUnknown": out.outcome_unknown}
-                        snapshot["stepStates"] = step_states
-                        snapshot["chargedUnits"] = charged_units
+                        current = dict(step_states.get(sid) or {"stepId": sid})
                         term = "cancelled" if cancel_event.is_set() else "failed"
+                        current.update({"status": term, "outcomeUnknown": out.outcome_unknown})
+                        step_states[sid] = current
+                        snapshot["stepStates"] = step_states
+                        await persist_final(
+                            sid,
+                            step_status=term,
+                            event_type="step.cancelled" if term == "cancelled" else "step.failed",
+                            event_payload={
+                                "stepId": sid,
+                                "code": out.error_code or "STEP_FAILED",
+                                "message": out.error_message or "步骤执行失败",
+                                "outcomeUnknown": out.outcome_unknown,
+                            },
+                        )
                         stamp_finished()
                         return await self._store.finalize_run(
                             claimed_run.run_id,
@@ -944,7 +1161,9 @@ class WorkflowExecutor:
                         )
                     charged_units += unit_cost
                     step_outputs[sid] = deepcopy(out.outputs)
-                    step_states[sid] = {"stepId": sid, "status": "completed", "outputs": deepcopy(out.outputs)}
+                    current = dict(step_states.get(sid) or {"stepId": sid})
+                    current.update({"status": "completed", "outputs": deepcopy(out.outputs)})
+                    step_states[sid] = current
 
                 total_output_count += len(step_outputs[sid])
                 snapshot["stepStates"] = step_states
@@ -957,14 +1176,9 @@ class WorkflowExecutor:
                     outputKeys=len(step_outputs[sid]),
                     chargedUnits=unit_cost,
                 )
-                await self._store.save_progress(
-                    claimed_run.run_id,
-                    claim_token,
-                    step_id=sid,
-                    step_index=idx,
+                await persist_final(
+                    sid,
                     step_status="completed",
-                    step_snapshot=step_states[sid],
-                    run_snapshot=snapshot,
                     event_type="step.completed",
                     event_payload={"stepId": sid, "outputs": step_outputs[sid]},
                 )
@@ -985,8 +1199,22 @@ class WorkflowExecutor:
             )
         except asyncio.CancelledError:
             log("warn", "run.cancelled", chargedUnits=charged_units)
-            snapshot["stepStates"] = step_states
-            snapshot["chargedUnits"] = charged_units
+            async with timing_lock:
+                open_sids = [s for s in step_timers if "finishedAt" not in (step_states.get(s) or {})]
+                snapshot["chargedUnits"] = charged_units
+                for open_sid in open_sids:
+                    close_interrupted_step(open_sid, "cancelled")
+                    try:
+                        await persist_step(
+                            open_sid,
+                            step_status="cancelled",
+                            event_type="step.cancelled",
+                            event_payload={"stepId": open_sid, "code": "RUN_CANCELLED"},
+                        )
+                    except ApiError:
+                        # A lost lease is reported by finalize_run below; cleanup must
+                        # not mask the cancellation being unwound.
+                        pass
             stamp_finished()
             return await self._store.finalize_run(
                 claimed_run.run_id,
@@ -1005,8 +1233,20 @@ class WorkflowExecutor:
                 code=getattr(exc, "code", None),
                 chargedUnits=charged_units,
             )
-            snapshot["stepStates"] = step_states
-            snapshot["chargedUnits"] = charged_units
+            async with timing_lock:
+                open_sids = [s for s in step_timers if "finishedAt" not in (step_states.get(s) or {})]
+                snapshot["chargedUnits"] = charged_units
+                for open_sid in open_sids:
+                    close_interrupted_step(open_sid, "failed")
+                    try:
+                        await persist_step(
+                            open_sid,
+                            step_status="failed",
+                            event_type="step.failed",
+                            event_payload={"stepId": open_sid, "code": str(getattr(exc, "code", "EXECUTOR_ERROR"))},
+                        )
+                    except ApiError:
+                        pass
             try:
                 stamp_finished()
                 return await self._store.finalize_run(
