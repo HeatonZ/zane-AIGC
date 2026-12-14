@@ -1,6 +1,6 @@
 # MCP 运行时（后端进程内 HTTP）
 
-MCP 不是独立 Node 服务，也没有 stdio 转接层。`backend/app.py` 创建的 FastAPI 应用把 AI 操作注册进进程内 Streamable HTTP `/mcp`，与 HTTP 业务接口共用同一 `OperationRegistry`、身份、PostgreSQL 权威状态和工作区服务。
+工作台的远程 MCP 不是独立 Node 服务，也不通过 stdio 连接。`backend/app.py` 创建的 FastAPI 应用把 AI 操作注册进进程内 Streamable HTTP `/mcp`，与 HTTP 业务接口共用同一 `OperationRegistry`、身份、PostgreSQL 权威状态和工作区服务。
 
 ## 接入
 
@@ -21,6 +21,17 @@ Accept: application/json, text/event-stream
 - 通用 HTTP 客户端：`examples/mcp/http.json`。
 
 普通用户使用管理后台创建的本人 `ZANE_API_TOKEN`；管理操作仍由服务端按角色拒绝，不因 MCP 入口获得额外权限。不要修改客户端全局配置；改地址后在客户端重新加载 MCP。
+
+## AIGC 代理：本机文件直传
+
+只有在文件所在机器上启动的客户端才能打开本机路径。为 **AIGC 代理单独**增加一个 stdio 服务，与原有 HTTP MCP 并用；不为协调者和其他代理启用，不在工作台服务器上挂载代理目录。不支持启动本地 stdio 进程的远程客户端不能直接使用路径；此时继续用原有 Base64 或 HTTP。
+
+- 在代理机器上准备本仓库与已有 Python 环境（需 httpx、Pydantic v2）。工作目录设为仓库根，命令设为该环境的 Python 绝对路径，参数为 `["-B", "-m", "backend.asset_file_mcp"]`。不要在素材目录运行 Python。
+- 启动进程时单独注入 `ZANE_API_TOKEN`（从凭证管理器读取，不能作为工具参数）和 `ZANE_ASSET_ROOT`（绝对路径，只给该身份使用的**专用已完成素材目录**，不要指向盘根、用户目录、源码、配置或凭证目录）。不要通过工具设置环境变量。
+- 可选 `ZANE_ASSET_ORIGIN` 默认 `http://127.0.0.1:8799`；异机部署只用受信任工作台的 HTTPS 源，不带路径、查询或用户名。仅允许数字回环地址使用明文 HTTP。客户端不跟随跳转、不使用环境代理。
+- 默认 `ZANE_ASSET_SCOPE=own` 仅提供 `upload_own_asset_file`，受本人配额限制；按需另选 `admin` 仅提供 `upload_asset_file`，需管理员本人的令牌且仍只续版本人素材。模式选择不会授予权限。
+- 默认每个文件 8 MiB，可用 `ZANE_ASSET_MAX_BYTES` 设定正整数字节数，最高 262144000（250 MiB）。客户端按 64 KiB 分块发送，附明确的 Content-Length；工作台现有原始接口仍将单个请求读入内存。按部署内存和配额设置上限。
+- 文件参数、后续版本和结果不明的处理见[素材库](asset-library.md)。更改本机配置后重启该伴侣，并在 AIGC 代理的实际会话中验证工具可见；远程 `/mcp` 的工具列表不会出现本机工具。
 
 ## 热更新时的连接行为
 
