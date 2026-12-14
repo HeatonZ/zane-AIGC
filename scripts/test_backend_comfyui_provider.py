@@ -139,36 +139,52 @@ class _MockComfyUI(BaseHTTPRequestHandler):
 
 
 class ComfyUiProviderTests(unittest.IsolatedAsyncioTestCase):
+    _state: dict = {}
+    _server: ThreadingHTTPServer
+    _thread: threading.Thread
+    _base_url: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._state = {}
+        handler = type("BoundHandler", (_MockComfyUI,), {"state": cls._state})
+        cls._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        cls._server.daemon_threads = True
+        cls._base_url = f"http://127.0.0.1:{cls._server.server_port}"
+        cls._thread = threading.Thread(target=cls._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        cls._thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._server.shutdown()
+        cls._server.server_close()
+        cls._thread.join(timeout=2)
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="comfyui-test-")
         self.artifacts = Path(self.tmp.name) / "runs"
         self.artifacts.mkdir(parents=True, exist_ok=True)
-        state: dict = {
+        self._state.clear()
+        self._state.update({
             "workflow": _api_workflow(),
             "history_entry": _success_entry(),
             "gets": [],
             "posts": [],
             "history_polls": 0,
             "pending_polls": 0,
-        }
-        handler = type("BoundHandler", (_MockComfyUI,), {"state": state})
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        self.server.daemon_threads = True
-        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.state = state
+        })
+        self.base_url = self._base_url
+        self.state = self._state
         # No injected transport: the provider must build its own loopback-capable client.
         self.provider = ComfyUiProvider(
             artifacts_root=self.artifacts,
             poll_interval_seconds=0.05, poll_max_interval_seconds=0.1,
         )
+        self.provider._poll_interval = 0.005
+        self.provider._poll_max_interval = 0.01
 
     async def asyncTearDown(self) -> None:
         await self.provider.close()
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
         self.tmp.cleanup()
 
     def _ctx(
@@ -294,7 +310,10 @@ class ComfyUiProviderTests(unittest.IsolatedAsyncioTestCase):
         event = asyncio.Event()
 
         async def cancel_soon() -> None:
-            await asyncio.sleep(0.6)
+            for _ in range(100):
+                if self.state["history_polls"] >= 1:
+                    break
+                await asyncio.sleep(0.02)
             event.set()
 
         asyncio.create_task(cancel_soon())

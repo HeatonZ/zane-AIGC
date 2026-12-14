@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -199,15 +200,20 @@ class TestV2RealGenerationProviders(unittest.TestCase):
         async def scenario():
             cancel = asyncio.Event()
             cancel.set()
+            release = threading.Event()
             executor = ThreadPoolExecutor(max_workers=1)
-            executor.submit(time.sleep, 30)
-            with mock.patch("asyncio.to_thread", side_effect=AssertionError("runner must not use the shared default executor")):
-                return await TelaProvider._default_runner(
-                    [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
-                    timeout_seconds=5,
-                    cancel_event=cancel,
-                    cwd=self.root,
-                )
+            executor.submit(release.wait, 30)
+            try:
+                with mock.patch("asyncio.to_thread", side_effect=AssertionError("runner must not use the shared default executor")):
+                    return await TelaProvider._default_runner(
+                        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                        timeout_seconds=5,
+                        cancel_event=cancel,
+                        cwd=self.root,
+                    )
+            finally:
+                release.set()
+                executor.shutdown(wait=True)
 
         with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
             with self.assertRaises(ApiError) as raised:
@@ -297,18 +303,24 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             )
 
             async def scenario() -> None:
-                outcome = await provider.execute(
-                    self._ctx(
-                        inputs={"prompt": "a red panda"},
-                        config={
-                            "connectionId": "magpie-image",
-                            "toolName": "generate_image",
-                            "arguments": {"prompt": "{{prompt}}"},
-                            "connectionRevision": 3,
-                            "pollIntervalSeconds": 1,
-                        },
+                orig_wait_for = asyncio.wait_for
+
+                async def fast_wait_for(awaitable, timeout=None):
+                    return await orig_wait_for(awaitable, timeout=0.001 if timeout else timeout)
+
+                with mock.patch("backend.engine.providers.core.asyncio.wait_for", side_effect=fast_wait_for):
+                    outcome = await provider.execute(
+                        self._ctx(
+                            inputs={"prompt": "a red panda"},
+                            config={
+                                "connectionId": "magpie-image",
+                                "toolName": "generate_image",
+                                "arguments": {"prompt": "{{prompt}}"},
+                                "connectionRevision": 3,
+                                "pollIntervalSeconds": 1,
+                            },
+                        )
                     )
-                )
                 self.assertEqual(outcome.status, "completed", outcome.error_message)
                 self.assertEqual(outcome.external_id, "task-42")
                 self.assertEqual([name for name, _ in seen], ["generate_image", "generation_result", "generation_result"])
@@ -377,13 +389,19 @@ class TestV2RealGenerationProviders(unittest.TestCase):
         )
 
         async def scenario() -> None:
-            outcome = await provider.execute(
-                self._ctx(
-                    inputs={"prompt": "should not submit"},
-                    config={"connectionId": "magpie-image", "toolName": "generate_image", "taskResultTool": "generation_result", "pollIntervalSeconds": 1},
-                    existing_receipt=receipt,
+            orig_wait_for = asyncio.wait_for
+
+            async def fast_wait_for(awaitable, timeout=None):
+                return await orig_wait_for(awaitable, timeout=0.001 if timeout else timeout)
+
+            with mock.patch("backend.engine.providers.core.asyncio.wait_for", side_effect=fast_wait_for):
+                outcome = await provider.execute(
+                    self._ctx(
+                        inputs={"prompt": "should not submit"},
+                        config={"connectionId": "magpie-image", "toolName": "generate_image", "taskResultTool": "generation_result", "pollIntervalSeconds": 1},
+                        existing_receipt=receipt,
+                    )
                 )
-            )
             self.assertEqual(outcome.status, "completed")
             self.assertEqual(seen, ["generation_result"])
 

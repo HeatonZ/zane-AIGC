@@ -66,6 +66,24 @@
 
 `gc` 只删除 `/status` 不再引用的快照；不要手工删除仍被引用的 generation 目录。
 
+## 数据库自动备份与上线前备份
+
+使用 `scripts/backup_pg.py` 在源码树外生成压缩备份（`pg_dump --format=custom`）、执行 `pg_restore --list` 校验、生成 `.sha256` 校验和并按保留策略清理过期自动备份（不会删除 `predeploy` 等独立标签备份）：
+
+```powershell
+# 上线前手动单次备份（读取外部监控配置中的 databaseDsn / dataDir，连接凭据仅通过子进程环境变量传递）
+& $env:ZANE_PYTHON -B scripts/backup_pg.py --config-file <外部配置JSON> --label predeploy
+
+# 注册 Windows 每日自动备份计划任务（默认每天 04:00，保留至少 14 份且至少 14 天）
+powershell -ExecutionPolicy Bypass -File scripts/install-pg-backup-task.ps1 -ConfigFile <外部配置JSON> -Time 04:00 -KeepCount 14 -KeepDays 14
+```
+
+如需从压缩备份恢复（先停服务或确认目标空库）：
+
+```powershell
+pg_restore --clean --if-exists --no-owner --no-privileges --dbname "<目标数据库连接串>" "<备份文件.dump>"
+```
+
 ## 边界与验证
 
 - 单个 RuntimeHost 进程内以唯一包名加载 generation，不用 `importlib.reload`；受保护模块直接别名到宿主模块，避免类身份和异常类型分裂。

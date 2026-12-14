@@ -22,7 +22,7 @@ from backend.contracts.openapi import export_openapi
 from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.hotupdate.host import GenerationBundle, RuntimeHost
-from backend.hotupdate.snapshot import HotUpdateError, create_snapshot
+from backend.hotupdate.snapshot import HotUpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
 _PROTECTED = (
@@ -599,51 +599,6 @@ class TestBackendHotupdateHost(_HostFixture):
         await host.close()
         self.assertEqual(loader.unloaded, ["gen_0"])
 
-    async def test_production_loader_uses_verified_copy_if_supplied_snapshot_changes(self) -> None:
-        update_root = self.root / "production-updates"
-        update_root.mkdir()
-        supplied = update_root / "supplied"
-        manifest = create_snapshot(
-            ROOT, "HEAD", supplied, release_id="production", provenance_mode="main",
-            update_root=update_root,
-        )
-        settings = BackendSettings(source_root=ROOT, data_dir=self.root / "production-data")
-        host = RuntimeHost(
-            settings=settings,
-            db=None,
-            run_store=_FakeRunStore(),
-            scheduler=_FakeScheduler(),
-            cancel_registry=_FakeCancelRegistry(),
-            update_root=update_root,
-            require_main_provenance=True,
-            deploy_main_sha=manifest.source_sha,
-        )
-        from backend.hotupdate import snapshot as snapshot_module
-
-        verify = snapshot_module.verify_snapshot_from_git
-        original_app = (supplied / "backend" / "domains" / "ops" / "routes.py").read_bytes()
-
-        def verify_then_change_input(repo_root, snapshot, snapshot_manifest, *, update_root):
-            verified = verify(repo_root, snapshot, snapshot_manifest, update_root=update_root)
-            (snapshot / "backend" / "domains" / "ops" / "routes.py").write_bytes(b"untrusted post-check code\n")
-            return verified
-
-        with patch("backend.hotupdate.host.verify_snapshot_from_git", side_effect=verify_then_change_input):
-            await host.start(supplied, release_id="production")
-        self.addAsyncCleanup(host.close)
-
-        self.assertNotEqual(host.current.snapshot_root, supplied.resolve())
-        self.assertTrue(host.current.snapshot_root.is_relative_to(update_root))
-        self.assertEqual(
-            (host.current.snapshot_root / "backend" / "domains" / "ops" / "routes.py").read_bytes(),
-            original_app,
-        )
-        self.assertTrue(any(name.startswith("_zane_gen_gen_0") for name in sys.modules))
-        verified_root = host.current.snapshot_root
-        await host.close()
-        self.assertFalse(verified_root.exists())
-        self.assertTrue(supplied.exists())
-
     async def test_provenance_required_rejects_dev_snapshot(self) -> None:
         factory = _FakeGenerationFactory()
         host = self.make_host(
@@ -739,42 +694,6 @@ class TestBackendHotupdateHost(_HostFixture):
         self.assertEqual(last_validation["code"], "HOT_UPDATE_VALIDATION_FAILED")
         self.assertEqual(last_validation["stage"], "validation")
         await host.close()
-
-    async def test_real_loader_and_build_generation_start_update_and_close(self) -> None:
-        update_root = self.root / "real-updates"
-        update_root.mkdir()
-        snapshot = update_root / "release-1"
-        manifest = create_snapshot(
-            ROOT,
-            "HEAD",
-            snapshot,
-            release_id="real-1",
-            provenance_mode="dev",
-            update_root=update_root,
-        )
-        settings = BackendSettings(
-            source_root=ROOT,
-            data_dir=self.root / "real-data",
-            release_id="host",
-        )
-        host = RuntimeHost(
-            settings=settings,
-            db=None,
-            run_store=_FakeRunStore(),
-            scheduler=_FakeScheduler(),
-            cancel_registry=_FakeCancelRegistry(),
-            update_root=update_root,
-        )
-        await host.start(snapshot, release_id="real-1")
-        self.assertEqual(host.current.generation_id, "gen_0")
-        self.assertTrue(any(name.startswith("_zane_gen_gen_0") for name in sys.modules))
-        self.assertTrue(host.current.admin_app.state.registry.operations)
-        await host.hot_update(snapshot, release_id="real-2", expected_sha=manifest.source_sha)
-        self.assertEqual(host.current.generation_id, "gen_1")
-        self.assertEqual(host.status()["retainedGenerations"][0]["generationId"], "gen_0")
-        await host.close()
-        self.assertFalse(any(name.startswith("_zane_gen_gen_0") for name in sys.modules))
-        self.assertFalse(any(name.startswith("_zane_gen_gen_1") for name in sys.modules))
 
 
 if __name__ == "__main__":

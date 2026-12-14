@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.core.log_buffer import (
@@ -184,17 +185,25 @@ class EventAndContextTests(unittest.TestCase):
             "retention_days": 1,
             "stderr": False,
         }
-        first = configure_logging(settings_a, **options)
-        writer_before = first.writer
-        self.assertIsNotNone(writer_before)
-        self.assertEqual(first.release_id, "rel-a")
+        with mock.patch.object(
+            LogWriter,
+            "_connect",
+            side_effect=OSError("connection to postgresql://postgres@127.0.0.1:1/absent refused"),
+        ):
+            try:
+                first = configure_logging(settings_a, **options)
+                writer_before = first.writer
+                self.assertIsNotNone(writer_before)
+                self.assertEqual(first.release_id, "rel-a")
 
-        second = configure_logging(settings_b, **options)
-        self.assertIs(second, first)
-        self.assertIs(second.writer, writer_before)
-        self.assertEqual(second.release_id, "rel-b")
-        self.assertEqual(writer_before.release_id, "rel-b")
-        self.assertTrue(writer_before._thread.is_alive())
+                second = configure_logging(settings_b, **options)
+                self.assertIs(second, first)
+                self.assertIs(second.writer, writer_before)
+                self.assertEqual(second.release_id, "rel-b")
+                self.assertEqual(writer_before.release_id, "rel-b")
+                self.assertTrue(writer_before._thread.is_alive())
+            finally:
+                reset_logging_for_tests()
 
 
 class FilterAndCursorTests(unittest.TestCase):
@@ -277,42 +286,47 @@ class FilterAndCursorTests(unittest.TestCase):
 
 class WriterTests(unittest.TestCase):
     def test_offline_database_is_bounded_and_counted(self):
-        writer = LogWriter(
-            "postgresql://postgres@127.0.0.1:1/absent",
-            max_rows=100,
-            retention_days=1,
-            release_id="test",
-            max_pending=10,
-        )
-        runtime = LogRuntime(
-            capacity=10,
-            level_floor="info",
-            dsn=None,
-            db_enabled=False,
-            max_rows=10,
-            retention_days=1,
-            release_id="test",
-            stderr=False,
-        )
-        for index in range(40):
-            log_record = runtime.buffer.append(
-                time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={"n": index}
+        with mock.patch.object(
+            LogWriter,
+            "_connect",
+            side_effect=OSError("connection to postgresql://postgres@127.0.0.1:1/absent refused"),
+        ):
+            writer = LogWriter(
+                "postgresql://postgres@127.0.0.1:1/absent",
+                max_rows=100,
+                retention_days=1,
+                release_id="test",
+                max_pending=10,
             )
-            writer.enqueue(log_record)
-        self.assertEqual(writer.pending, 10)
-        self.assertEqual(writer.dropped, 30)
-        started = time.monotonic()
-        writer.close(timeout=0.5)
-        # close() is a *bounded* drain, not a guarantee that the writer thread is gone:
-        # it may still be inside psycopg's connect (connect_timeout=2) when the join
-        # budget expires. Assert the bound it does promise, then that it really exits.
-        self.assertLess(time.monotonic() - started, 2.0)
-        writer._thread.join(10.0)
-        self.assertFalse(writer._thread.is_alive())
-        self.assertGreaterEqual(writer.dropped, 40)
-        # The writer must never print its DSN or password.
-        self.assertNotIn("postgresql://", writer.last_error)
-        self.assertIn("log insert failed", writer.last_error)
+            runtime = LogRuntime(
+                capacity=10,
+                level_floor="info",
+                dsn=None,
+                db_enabled=False,
+                max_rows=10,
+                retention_days=1,
+                release_id="test",
+                stderr=False,
+            )
+            for index in range(40):
+                log_record = runtime.buffer.append(
+                    time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={"n": index}
+                )
+                writer.enqueue(log_record)
+            self.assertEqual(writer.pending, 10)
+            self.assertEqual(writer.dropped, 30)
+            started = time.monotonic()
+            writer.close(timeout=0.5)
+            # close() is a *bounded* drain, not a guarantee that the writer thread is gone:
+            # it may still be inside psycopg's connect (connect_timeout=2) when the join
+            # budget expires. Assert the bound it does promise, then that it really exits.
+            self.assertLess(time.monotonic() - started, 2.0)
+            writer._thread.join(10.0)
+            self.assertFalse(writer._thread.is_alive())
+            self.assertGreaterEqual(writer.dropped, 40)
+            # The writer must never print its DSN or password.
+            self.assertNotIn("postgresql://", writer.last_error)
+            self.assertIn("log insert failed", writer.last_error)
 
     def test_flush_waits_for_the_in_flight_batch_to_commit(self):
         """``flush()`` must not report success while a popped batch is still uncommitted.
@@ -368,19 +382,24 @@ class WriterTests(unittest.TestCase):
             writer.close(timeout=2.0)
 
     def test_flush_returns_false_when_nothing_can_be_written(self):
-        writer = LogWriter(
-            "postgresql://postgres@127.0.0.1:1/absent",
-            max_rows=100,
-            retention_days=1,
-            release_id="test",
-        )
-        runtime = LogRuntime(
-            capacity=10, level_floor="info", dsn=None, db_enabled=False,
-            max_rows=10, retention_days=1, release_id="test", stderr=False,
-        )
-        writer.enqueue(runtime.buffer.append(time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={}))
-        self.assertFalse(writer.flush(timeout=0.3))
-        writer.close(timeout=0.5)
+        with mock.patch.object(
+            LogWriter,
+            "_connect",
+            side_effect=OSError("connection to postgresql://postgres@127.0.0.1:1/absent refused"),
+        ):
+            writer = LogWriter(
+                "postgresql://postgres@127.0.0.1:1/absent",
+                max_rows=100,
+                retention_days=1,
+                release_id="test",
+            )
+            runtime = LogRuntime(
+                capacity=10, level_floor="info", dsn=None, db_enabled=False,
+                max_rows=10, retention_days=1, release_id="test", stderr=False,
+            )
+            writer.enqueue(runtime.buffer.append(time="2026-01-01T00:00:00.000Z", level="error", event="x", fields={}))
+            self.assertFalse(writer.flush(timeout=0.3))
+            writer.close(timeout=0.5)
 
 
 class OpsFileTests(unittest.TestCase):
