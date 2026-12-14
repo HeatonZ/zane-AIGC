@@ -4,8 +4,8 @@
 
 ## 三类脚本
 
-- **单元/契约测试**：Bun 侧用 `*.test.ts` / `*.test.mjs`，由 `run-tests.mjs` 扫描 `src/`、`scripts/` 发现并调用 `bun test`；Python 侧用 `test_*.py`，由 `run-python-tests.mjs` 在 `scripts/` 下发现。单文件可用 `bun run test:file -- <path>`。
-- **运维/生命周期（语义名）**：`start.py`、`watch_production_v2.py`、`hot_update.py`、`cutover_control.py`、`migrate_sqlite_to_pg.py`、`setup_backend_venv.py` 等。不参与自动发现，由显式命令或进程监督者调用；业务状态归 Python + PostgreSQL，脚本不承担第二份业务状态。
+- **单元测试**：Bun 侧用 `*.test.ts` / `*.test.mjs`，由 `run-tests.mjs` 扫描 `src/`、`scripts/` 发现并调用 `bun test`；Python 侧用 `test_*.py`，由 `run-python-tests.mjs` 在 `scripts/` 下发现。`src/` 与 `scripts/` 的自动化测试只保留快速纯单元测试，单文件可用 `bun run test:file -- <path>`。
+- **运维/生命周期（语义名）**：`start.py`、`watch_production_v2.py`、`hot_update.py`、`cutover_control.py`、`migrate_sqlite_to_pg.py`、`setup_backend_venv.py`、`backup_pg.py`、`install-pg-backup-task.ps1` 等。不参与自动发现，由显式命令或进程监督者调用；业务状态归 Python + PostgreSQL，脚本不承担第二份业务状态。
 - **构建/检查**：`lint.mjs`、`check.mjs`、`check-docs-structure.mjs`、`architecture-boundaries.mjs`、`export-ai-contract.mjs`、`check-ai-access.mjs`、`run-tests.mjs`、`run-python-tests.mjs`。经 `bun run lint`、`bun run check`、`bun run docs:structure:check`、`bun run docs:ai`、`bun run ai:doctor` 等命令调用。`check-ai-access.mjs` 调用的 `backend/contracts/ai_doctor.py` 只读核对生成物与后端 OperationRegistry，不启动服务。
 
 ## 为什么不建物理子目录

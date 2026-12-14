@@ -14,7 +14,8 @@ _WIN_PATH_RE = re.compile(r'\b[A-Za-z]:\\(?:[^\\\s\"\'<>|]+\\)*[^\\\s\"\'<>|]*')
 _POSIX_PATH_RE = re.compile(r'(?<![A-Za-z0-9_])/(?:home|Users|var|etc|opt|srv|root|tmp|mnt|Volumes)/[^\s\"\']+')
 _ADDR_RE = re.compile(r'\b(?:127\.0\.0\.1|0\.0\.0\.0|localhost|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+):\d+\b')
 # Remove the entire remaining value/line, not a prefix of a multi-word secret.
-_KV_RE = re.compile(r'(?i)([\w.-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|session|dsn|prompt|message|body|content|conversation)[\w.-]*[\"\']?\s*[=:]\s*).*')
+# Use ASCII key chars ([A-Za-z0-9_.-]) so Unicode text (e.g., long Chinese strings) cannot trigger O(N^2) regex backtracking.
+_KV_RE = re.compile(r'(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|session|dsn|prompt|message|body|content|conversation)[A-Za-z0-9_.-]*[\"\']?\s*[=:]\s*).*')
 
 
 def _sensitive(key: str) -> bool:

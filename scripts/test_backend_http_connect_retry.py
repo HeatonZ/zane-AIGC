@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import httpx
 
@@ -22,10 +23,11 @@ class HttpConnectRetryTests(unittest.IsolatedAsyncioTestCase):
 
         client = SafeHttpClient(transport=httpx.MockTransport(handler), resolver=_RESOLVER)
         try:
-            resp = await client.request(
-                "POST", "https://images.example.test/v1/images/generations",
-                json_body={"prompt": "x"}, timeout_seconds=5, connect_retries=2,
-            )
+            with mock.patch("backend.engine.http_client.asyncio.sleep", new=mock.AsyncMock()):
+                resp = await client.request(
+                    "POST", "https://images.example.test/v1/images/generations",
+                    json_body={"prompt": "x"}, timeout_seconds=5, connect_retries=2,
+                )
             self.assertEqual(resp.status_code, 200)
             self.assertEqual(resp.json(), {"ok": True})
             self.assertEqual(calls["n"], 3)  # initial + 2 retries
@@ -41,11 +43,12 @@ class HttpConnectRetryTests(unittest.IsolatedAsyncioTestCase):
 
         client = SafeHttpClient(transport=httpx.MockTransport(handler), resolver=_RESOLVER)
         try:
-            with self.assertRaises(ExternalTransportError) as caught:
-                await client.request(
-                    "POST", "https://images.example.test/v1/images/generations",
-                    json_body={"prompt": "x"}, timeout_seconds=5, connect_retries=1,
-                )
+            with mock.patch("backend.engine.http_client.asyncio.sleep", new=mock.AsyncMock()):
+                with self.assertRaises(ExternalTransportError) as caught:
+                    await client.request(
+                        "POST", "https://images.example.test/v1/images/generations",
+                        json_body={"prompt": "x"}, timeout_seconds=5, connect_retries=1,
+                    )
             self.assertEqual(caught.exception.code, "EXTERNAL_CONNECT_ERROR")
             self.assertFalse(caught.exception.outcome_unknown)
             self.assertEqual(calls["n"], 2)  # initial + 1 retry
