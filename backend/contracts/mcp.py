@@ -18,6 +18,25 @@ from backend.core.security import RequestContext
 from .registry import OperationRegistry, OperationResult, enforce_access, path_parameter_names
 
 PROTOCOL_VERSION = "2025-03-26"
+MAX_MCP_BODY_BYTES = 32 * 1024 * 1024  # Also bounds requests without Content-Length.
+
+
+async def _read_message(request: Request) -> Any:
+    try:
+        length = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        raise ApiError(400, "INVALID_REQUEST", "Content-Length 无效") from None
+    if length > MAX_MCP_BODY_BYTES:
+        raise ApiError(413, "PAYLOAD_TOO_LARGE", "MCP 请求体大小超出限制")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_MCP_BODY_BYTES:
+            raise ApiError(413, "PAYLOAD_TOO_LARGE", "MCP 请求体大小超出限制")
+        body.extend(chunk)
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise ApiError(400, "INVALID_JSON", "MCP 请求体必须为合法 JSON") from None
 
 
 def _guide_directory() -> Path:
@@ -110,10 +129,7 @@ def create_mcp_router(
         if ctx.public_user_only and ctx.principal.role == "admin":
             raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
 
-        try:
-            msg = await request.json()
-        except Exception as exc:
-            raise ApiError(400, "INVALID_JSON", "MCP 请求体必须为合法 JSON") from exc
+        msg = await _read_message(request)
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
             return _jsonrpc_err(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid JSON-RPC 2.0 request", rid)
 
@@ -200,7 +216,7 @@ def create_mcp_router(
                         for k, v in call_args.items()
                         if v is not None and not isinstance(v, (dict, list))
                     )
-                    if op.request_model is None
+                    if op.mcp_input_model is None
                     else ()
                 )
                 # MCP tools/call is a JSON-RPC invocation and expects a structured
@@ -215,8 +231,8 @@ def create_mcp_router(
                     query_params=query_items,
                     accept_header=None,
                 )
-                if op.request_model is not None:
-                    validated_body = op.request_model.model_validate(call_args)
+                if op.mcp_input_model is not None:
+                    validated_body = op.mcp_input_model.model_validate(call_args)
                     raw_result = await op.handler(call_ctx, validated_body)
                 else:
                     raw_result = await op.handler(call_ctx)

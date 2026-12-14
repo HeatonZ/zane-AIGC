@@ -10,6 +10,7 @@ from backend.core.security import RequestContext
 from .models import (
     AssetDetailResponse,
     AssetListResponse,
+    AssetMcpUpload,
     AssetProjectsResponse,
     AssetUpdateRequest,
     AssetVersionEnvelopeResponse,
@@ -89,34 +90,53 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             cursor=q.get("cursor"),
         )
 
+    async def _upload(
+        ctx: RequestContext, body: AssetMcpUpload | None, *, own: bool,
+    ) -> AssetDetailResponse:
+        assert ctx.principal is not None
+        owner = ctx.principal.user_id
+        if body is None:
+            # Existing HTTP upload: binary body, X-File-Name and query metadata.
+            q = dict(ctx.query_params)
+            raw, filename = ctx.raw_body or b"", ctx.file_name_header
+            asset_id = q.get("assetId") or q.get("createId")
+            revision = _parse_int(q, "revision")
+            project, kind = q.get("project", "default"), q.get("kind", "other")
+            name, tags = q.get("name"), _parse_tags_param(q.get("tags"))
+            category, group, description = q.get("category"), q.get("group"), q.get("description")
+        else:
+            raw, filename = body.contentBase64, body.fileName
+            asset_id, revision = body.createId or body.assetId, body.revision
+            project, kind = body.project or "default", body.kind or "other"
+            name, tags = body.name or (filename if body.createId else None), body.tags
+            category, group, description = body.category, body.group, body.description
+            if body.assetId:
+                # Keep omitted metadata on append. The repository still enforces ownership and CAS.
+                current = await service.get_asset(body.assetId, owner_scope=owner)
+                if (body.project and body.project != current.project) or (body.kind and body.kind != current.kind):
+                    raise ApiError(400, "INVALID_ASSET_REQUEST", "续版的 project 和 kind 须与原素材一致")
+                project, kind, name = current.project, current.kind, body.name or current.name
+        return await service.upload_asset(
+            raw_bytes=raw, raw_filename_header=filename, asset_id=asset_id,
+            name=name, kind=kind, project=project, owner_user_id=owner,
+            expected_revision=revision, enforce_quota=own, quota_key=owner if own else None,
+            category=category, group=group, description=description, tags=tags,
+        )
+
     @registry.operation(
         op_id="upload_asset",
         method="POST",
         path="/api/v1/assets/upload",
         access="admin",
         accept_raw_body=True,
-        summary="管理端二进制上传素材并持久化至数据目录",
+        mcp_tool="upload_asset",
+        raw_mcp_model=AssetMcpUpload,
+        summary="管理端素材库：createId 新建并上传，或 assetId + revision 续版。MCP 传 fileName + contentBase64，解码最多 8 MiB；HTTP 传原始二进制。",
         response_model=AssetDetailResponse,
         tags=("assets",),
     )
-    async def upload_asset(ctx: RequestContext) -> AssetDetailResponse:
-        q = dict(ctx.query_params)
-        rev = _parse_int(q, "revision", default=None)
-        return await service.upload_asset(
-            raw_bytes=ctx.raw_body or b"",
-            raw_filename_header=ctx.file_name_header,
-            asset_id=q.get("assetId") or q.get("createId"),
-            name=q.get("name"),
-            kind=q.get("kind", "other"),
-            project=q.get("project", "default"),
-            owner_user_id=ctx.principal.user_id if ctx.principal else None,
-            expected_revision=rev,
-            enforce_quota=False,
-            category=q.get("category"),
-            group=q.get("group"),
-            description=q.get("description"),
-            tags=_parse_tags_param(q.get("tags")),
-        )
+    async def upload_asset(ctx: RequestContext, body: AssetMcpUpload | None = None) -> AssetDetailResponse:
+        return await _upload(ctx, body, own=False)
 
     @registry.operation(
         op_id="list_asset_projects",
@@ -279,30 +299,14 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
         path="/api/v1/self/assets/upload",
         access="authenticated",
         accept_raw_body=True,
-        summary="用户门户二进制上传个人素材（含上传频率与字节配额校验）",
+        mcp_tool="upload_own_asset",
+        raw_mcp_model=AssetMcpUpload,
+        summary="本人素材库：createId 新建并上传，或 assetId + revision 续版。MCP 传 fileName + contentBase64，解码最多 8 MiB；HTTP 传原始二进制。受本人上传配额限制。",
         response_model=AssetDetailResponse,
         tags=("assets",),
     )
-    async def upload_own_asset(ctx: RequestContext) -> AssetDetailResponse:
-        assert ctx.principal is not None
-        q = dict(ctx.query_params)
-        rev = _parse_int(q, "revision", default=None)
-        return await service.upload_asset(
-            raw_bytes=ctx.raw_body or b"",
-            raw_filename_header=ctx.file_name_header,
-            asset_id=q.get("assetId") or q.get("createId"),
-            name=q.get("name"),
-            kind=q.get("kind", "other"),
-            project=q.get("project", "default"),
-            owner_user_id=ctx.principal.user_id,
-            expected_revision=rev,
-            enforce_quota=True,
-            quota_key=ctx.principal.user_id,
-            category=q.get("category"),
-            group=q.get("group"),
-            description=q.get("description"),
-            tags=_parse_tags_param(q.get("tags")),
-        )
+    async def upload_own_asset(ctx: RequestContext, body: AssetMcpUpload | None = None) -> AssetDetailResponse:
+        return await _upload(ctx, body, own=True)
 
     @registry.operation(
         op_id="list_own_asset_projects",
