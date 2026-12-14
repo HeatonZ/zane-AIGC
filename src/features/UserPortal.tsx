@@ -6,11 +6,13 @@ import { operationLabels, packageReceiptStore, receiptStatus } from "../lib/pack
 import { LogOut, MessageCircle, Settings2 } from "lucide-react";
 import UserMediaInput, { type UserMediaKind } from "../components/UserMediaInput";
 import {
-  AccessApiError, accessApi, jsonBody, type Account, type AccessPage,
+  AccessApiError, accessApi, jsonBody, type Account,
   type OwnRun,
 } from "../lib/accessApi";
 import { isDefiniteRunRejection, mediaKindByType, mediaKindLabel, singleDirectoryService, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
 import UserRunDetail from "../components/UserRunDetail";
+import OwnVideoResults from "../components/OwnVideoResults";
+import { ownVideo } from "../lib/ownVideo";
 import PackageRunInputs from "../components/PackageRunInputs";
 import type { ReusableInputs } from "../lib/packageRunInputs";
 import { reusableInputs } from "../lib/packageRunInputs";
@@ -91,9 +93,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  // 用户面不再渲染单场景运行列表；保留加载是为了让既有详情入口仍能工作。
-  const [, setRuns] = useState<OwnRun[]>([]);
-  const [, setRunCursor] = useState<string>();
   const [run, setRun] = useState<OwnRun>();
   const [packages, setPackages] = useState<ServicePackage[]>([]);
   const [packageCursor, setPackageCursor] = useState<string>();
@@ -172,11 +171,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     };
   }
 
-  async function loadRuns(cursor?: string) {
-    const data = await api<AccessPage<OwnRun>>("/api/v1/self/runs" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
-    setRuns(current => cursor ? [...current, ...data.items] : data.items);
-    setRunCursor(data.nextCursor);
-  }
   async function loadPackages(cursor?: string) {
     const scope = catalogueRead.current;
     if (!scope || scope.reading || (cursor && cursor !== scope.cursor)) return;
@@ -600,7 +594,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   }, [entryPackageId]);
   useEffect(() => { void attempt(async () => { await loadCredits(); }); }, []);
   useEffect(() => {
-    if (page === "results") void attempt(() => loadRuns());
     if (page === "account") void attempt(async () => { await loadCredits(); await loadLedger(); });
     if (page !== "services") return;
     const controller = new AbortController();
@@ -608,7 +601,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     void attempt(async () => {
       const data = await loadPackages();
       if (!data) return;
-      await loadPackageRuns(); await loadCredits(); await loadRuns();
+      await loadPackageRuns(); await loadCredits();
       // Only a complete singleton auto-opens, once. Back must still reach its directory.
       const single = singleDirectoryService(data);
       if (single && !controller.signal.aborted && !packageView.current.id && !autoOpenedOnce.current) {
@@ -689,9 +682,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         // 状态或进度有变化时保持紧轮询；长时间无变化则退避到 10 秒，降低长任务请求量。
         const changed = previous?.status !== value.status
           || previous?.steps.some((step, index) => step.status !== value.steps[index]?.status)
-          || previous?.progress.settled !== value.progress.settled;
+          || previous?.progress?.settled !== value.progress?.settled;
         delayMs = changed ? 2500 : Math.min(delayMs * 1.5, 10_000);
-        setRun(value); setRuns(current => current.map(item => item.runId === id ? value : item));
+        setRun(value);
       }).catch(e => {
         delayMs = Math.min(delayMs * 1.5, 10_000);
         if (!stopped && sequence === readSequence.current && runRef.current?.runId === id) setError((e as Error).message);
@@ -732,7 +725,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       if (sequence !== readSequence.current) return;
       runRef.current = value;
       setRun(value);
-      setRuns(current => current.map(item => item.runId === id ? value : item));
     } finally { if (sequence === readSequence.current) selectingRun.current = false; }
   }
   async function action(kind: "cancel" | "review" | "resume", reviewAction?: "approve" | "redo") {
@@ -747,7 +739,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const updated = await api<OwnRun>("/api/v1/self/runs/" + run.runId + "/" + kind, jsonBody(body));
       if (newRunId) clearRunId();
       setRun(updated);
-      await loadRuns();
     } catch (e) {
       if (newRunId && isDefiniteRunRejection(e)) clearRunId();
       setError((e as Error).message + "；请先刷新任务状态或按原提交ID对账。");
@@ -757,6 +748,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   function returnToAdmin() { onAdmin?.(); }
 
   const activeRuns = packageRuns.filter(item => ["queued", "running", "waiting_confirm"].includes(item.status));
+  const selectedVideo = ownVideo(run, user.id);
   // 服务页主题：优先用详情（草稿期刚改过），回退到目录摘要里的配色。
   const themeStyle = serviceThemeStyle(activePackage?.presentation);
 
@@ -982,9 +974,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                   </details>
                 </section>}
 
+                <OwnVideoResults key={user.id} userId={user.id} selected={selectedVideo} />
                 <section className="zclient-card">
-                  <h2>任务记录</h2>
-                  {!packageRuns.length && <div className="zclient-empty"><div>还没有任务</div><div>从「服务」开始第一个。</div></div>}
+                  <h2>服务任务记录</h2>
+                  {!packageRuns.length && <div className="zclient-empty"><div>还没有服务任务</div><div>从「服务」开始第一个。</div></div>}
                   {/* 用户面只列服务运行：单场景运行是服务的内部实现，不在这里单独出现。 */}
                   <ul className="zclient-list">
                     {packageRuns.map(item => <li key={item.packageRunId}>
@@ -1005,7 +998,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                   </ul>
                 </section>
 
-                {run && <UserRunDetail key={run.runId} run={run} userId={user.id} busy={busy} submissionPending={!!pendingRun}
+                {run && !run.progress && !selectedVideo && <p className="zclient-muted">当前任务暂无可显示的详情。</p>}
+                {run?.progress && !selectedVideo && <UserRunDetail key={run.runId} run={run} userId={user.id} busy={busy} submissionPending={!!pendingRun}
                   onRefresh={() => selectRun(run.runId)} onCancel={() => void action("cancel")} onResume={() => void action("resume")}
                   onReview={decision => void action("review", decision)} />}
               </>}

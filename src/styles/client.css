@@ -198,6 +198,9 @@
 
 /* ── 产出网格 ── */
 .zclient-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--c-sp-3); }
+.zclient-video-preview { margin-block: var(--c-sp-3); }
+.zclient-video-preview video { width: 100%; max-height: 55vh; border-radius: 12px; background: #101114; display: block; }
+.zclient-video-prompt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; max-height: 45vh; overflow: auto; }
 .zclient-shot {
   position: relative; margin: 0; overflow: hidden; aspect-ratio: 1;
   border-radius: var(--c-r-md); background: var(--c-bg-sunken);
