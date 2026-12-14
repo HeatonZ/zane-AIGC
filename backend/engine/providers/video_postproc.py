@@ -34,6 +34,8 @@ from backend.core.video_postproc import (
 )
 from backend.engine.tela_serve import TelaServeUnavailable
 from backend.engine.contracts import ProviderContext
+from backend.engine.archived_media import media_collection
+from backend.engine.command_runner import run_tela_command
 
 MAX_RUNNER_REQUEST_BYTES = 16 * 1024
 MAX_RUNNER_STDOUT_BYTES = 256 * 1024
@@ -329,13 +331,7 @@ def _inside(root: Path, candidate: Path) -> bool:
 
 
 def _video_media_value(filename: str, run_id: Any) -> dict[str, Any]:
-    url = f"/api/v1/runs/{run_id}/media/{filename}"
-    return {
-        "kind": "media",
-        "__zaneRuntime": "media",
-        "mediaKind": "video",
-        "items": [{"id": filename, "kind": "video", "locator": {"type": "url", "value": url}, "filename": filename}],
-    }
+    return media_collection("video", [filename], run_id)
 
 
 def _is_mp4(payload: bytes) -> bool:
@@ -363,10 +359,7 @@ class VideoPostprocessHost:
     def _tela_runner(self) -> CommandRunner:
         if self._runner is not None:
             return self._runner
-        # Lazy import keeps this module free of a cycle with the provider package.
-        from backend.engine.providers.core import TelaProvider
-
-        return TelaProvider._default_runner
+        return run_tela_command
 
     async def _load_settings(self) -> tuple[dict[str, Any], dict[str, Any]]:
         if self._settings is None:

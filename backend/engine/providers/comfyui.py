@@ -26,6 +26,7 @@ from uuid import uuid4
 import httpx
 
 from backend.core.errors import ApiError
+from backend.engine.archived_media import media_collection
 from backend.engine.contracts import (
     ExternalReceiptRecord,
     ExternalReceiptState,
@@ -74,17 +75,7 @@ def _image_extension(data: bytes) -> str | None:
 
 
 def _media_collection(kind: str, filenames: list[str], run_id: Any) -> dict[str, Any]:
-    return {
-        "kind": "media", "__zaneRuntime": "media", "mediaKind": kind,
-        "items": [
-            {
-                "id": filename, "kind": kind,
-                "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/{filename}"},
-                "filename": filename,
-            }
-            for filename in filenames
-        ],
-    }
+    return media_collection(kind, filenames, run_id)
 
 
 _COMFY_SOCKET_TYPES = frozenset(
@@ -655,7 +646,7 @@ class ComfyUiProvider:
             name = paths[0].name
         if not data or len(data) > limit:
             raise ApiError(400, "COMFYUI_MEDIA_TOO_LARGE", f"ComfyUI {kind} 媒体为空或超限")
-        from backend.core.media import detect_media_mime_type
+        from backend.core.mime import detect_media_mime_type
 
         return data, name, detect_media_mime_type("", name)
 
