@@ -72,6 +72,7 @@ class StepTimingTests(unittest.IsolatedAsyncioTestCase):
         provider: _TimedProvider,
         step_states: dict[str, Any] | None = None,
         input_values: dict[str, Any] | None = None,
+        reserved_credits: int = 0,
     ) -> tuple[MemoryRunStore, StoredRun]:
         store = MemoryRunStore()
         registry = ProviderRegistry()
@@ -88,7 +89,7 @@ class StepTimingTests(unittest.IsolatedAsyncioTestCase):
             resumed_from_run_id=None,
             rerun_from_run_id=None,
             step_count=len(workflow["steps"]),
-            max_reserved_credits=0,
+            max_reserved_credits=reserved_credits,
             submission={"inputValues": input_values or {}},
             snapshot=snapshot,
         )
@@ -179,6 +180,34 @@ class StepTimingTests(unittest.IsolatedAsyncioTestCase):
         state = self._state(final)
         self.assertTrue(state.get("startedAt"))
         self.assertTrue(state.get("finishedAt"))
+
+    async def test_completed_item_and_credits_are_persisted_together(self) -> None:
+        second_started = asyncio.Event()
+        release = asyncio.Event()
+
+        class SecondItemGate(_TimedProvider):
+            async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+                if ctx.item_key == "item:1":
+                    second_started.set()
+                    await release.wait()
+                return await super().execute(ctx)
+
+        step = _step(execution={"mode": "for_each", "sourceRef": "input.items"})
+        step["unitCredits"] = 3
+        store, claimed = await self._claim(
+            workflow={"steps": [step]}, provider=SecondItemGate(),
+            input_values={"items": [1, 2]}, reserved_credits=6,
+        )
+        task = asyncio.create_task(self.executor.execute_claimed(claimed))
+        try:
+            await asyncio.wait_for(second_started.wait(), 2)
+            pending = await store.get_run(claimed.run_id)
+            self.assertEqual(self._state(pending)["items"][0]["status"], "completed")
+            self.assertEqual(pending.snapshot["chargedUnits"], 3)
+        finally:
+            release.set()
+            final = await asyncio.wait_for(task, 2)
+        self.assertEqual(final.settled_credits, 6)
 
     async def test_concurrent_items_and_reused_item_keep_timing(self) -> None:
         gate, release = asyncio.Event(), asyncio.Event()

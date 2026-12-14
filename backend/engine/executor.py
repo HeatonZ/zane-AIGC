@@ -896,11 +896,15 @@ class WorkflowExecutor:
                     step_states[sid]["items"] = ordered_items(item_slots)
 
                     async def finish_item(item_idx: int, result: dict[str, Any]) -> dict[str, Any]:
+                        nonlocal charged_units
                         async with timing_lock:
                             key = (sid, item_idx)
                             if key in item_timers:
                                 result["startedAt"] = item_slots[item_idx]["startedAt"]
                                 stamp_finish(result, item_timers[key])
+                            if result.get("charged"):
+                                charged_units += unit_cost
+                                snapshot["chargedUnits"] = charged_units
                             item_slots[item_idx] = result
                             step_states[sid]["items"] = ordered_items(item_slots)
                             status = str(result.get("status") or "completed")
@@ -986,8 +990,6 @@ class WorkflowExecutor:
                             item_results.append(res_it)
                             if res_it["status"] != "completed":
                                 break
-                            if res_it.get("charged"):
-                                charged_units += unit_cost
                             if carry_cfg is not None:
                                 carry_key = str(carry_cfg.get("outputKey") or "carry")
                                 carry_val = (res_it.get("outputs") or {}).get(carry_key, res_it.get("outputs"))
@@ -1006,9 +1008,6 @@ class WorkflowExecutor:
                                 task.cancel()
                             await asyncio.gather(*tasks, return_exceptions=True)
                             raise
-                        for r_it in item_results:
-                            if r_it.get("status") == "completed" and r_it.get("charged"):
-                                charged_units += unit_cost
 
                     failed_it = next((r for r in item_results if r["status"] != "completed"), None)
                     if failed_it is not None:
