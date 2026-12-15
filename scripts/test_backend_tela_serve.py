@@ -57,6 +57,24 @@ def _windows_process_alive(pid: int) -> bool:
         k.CloseHandle(handle)
 
 
+def _wait_windows_process_exit(pid: int, timeout_ms: int = 5000) -> bool:
+    """Bounded wait on a fresh SYNCHRONIZE handle; no process/unopenable process means exited."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return True
+    try:
+        return k.WaitForSingleObject(handle, timeout_ms) == 0x00000000  # WAIT_OBJECT_0
+    finally:
+        k.CloseHandle(handle)
+
+
 class _FakeProcess:
     """替代真实 tela 子进程：只实现 serve manager 需要的进程接口。"""
 
@@ -408,6 +426,13 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
             await manager.stop()
             self.assertIsNone(TELA_PROCESS_LEASE.get("holder"))
             # 未追踪窗口关闭：子进程被杀且确认死亡后，租约才被放掉。
+            # Windows TerminateProcess 是异步信号；Popen.poll() 与按 PID 重新 OpenProcess
+            # 的零等待探测存在竞态。这里等待创建时捕获的子进程句柄最多 5s，
+            # 再复核 PID 存活，避免用重复重试掩盖真实未退出。
+            self.assertTrue(
+                _wait_windows_process_exit(created[0].dwProcessId),
+                "Tela 子进程在 stop() 后 5s 内未确认退出",
+            )
             self.assertFalse(_windows_process_alive(created[0].dwProcessId))
         finally:
             await manager.stop()
@@ -1019,6 +1044,110 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self._marker())
         self.assertEqual(self.runner_calls, [])
         self.assertFalse(self._media_path("png").exists())
+
+    async def test_ref2va_reference_media_maps_to_serve_refs(self) -> None:
+        # 只证明字段绑定符合当前 tela serve /v1/videos JSON refs[] 契约，不冒充真实生成验收。
+        ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(PNG)
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        ctx = self._ctx("ref2va", inputs={
+            "frames": 49,
+            "references": {"items": [{"type": "path", "value": str(ref)}]},
+        })
+        result = await provider.execute(ctx)
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+        fields = manager.calls[1][2]["fields"]
+        self.assertEqual(len(fields["refs"]), 1)
+        self.assertTrue(fields["refs"][0].startswith("data:image/png;base64,"))
+        decoded_ref = base64.b64decode(fields["refs"][0].split(",", 1)[1], validate=True)
+        self.assertEqual(decoded_ref, ref.read_bytes())
+        self.assertEqual(sha256(decoded_ref).hexdigest(), sha256(ref.read_bytes()).hexdigest())
+        self.assertEqual(fields["frames"], 49)
+        self.assertNotIn("first_frame", fields)
+        self.assertNotIn("last_frame", fields)
+        self.assertNotIn("audio", fields)
+        self.assertEqual(self._media_path("mp4").read_bytes(), MP4)
+        marker = self._marker()
+        self.assertEqual(marker["state"], "completed")
+        self.assertEqual(marker["sha256"], sha256(MP4).hexdigest())
+        self.assertEqual(self.runner_calls, [])
+
+    async def test_ref2va_reference_reaches_manager_http_body_with_exact_sha(self) -> None:
+        # Provider -> TelaServeManager -> MockTransport 记录的实际 POST /v1/videos JSON body。
+        # 证明解码后的 ref 字节与源参考图逐字节相同；不冒充真实 Tela 生成能力。
+        ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(PNG)
+        order: list[str] = []
+        payloads: list[dict[str, object]] = []
+        client = SafeHttpClient(transport=_transport(order, payloads), allow_loopback_hosts=True)
+        manager = TelaServeManager(
+            client=client,
+            process_factory=lambda command, **kwargs: _FakeProcess(command),
+            port_allocator=lambda: 43130,
+            health_poll_interval=0.01,
+        )
+        provider = await self._provider(manager=manager)
+        ctx = self._ctx("ref2va", inputs={
+            "frames": 49,
+            "references": {"items": [{"type": "path", "value": str(ref)}]},
+        })
+        try:
+            result = await provider.execute(ctx)
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(order.count("video-submit"), 1)
+            self.assertEqual(len(payloads), 1)
+            body = payloads[0]
+            refs = body.get("refs")
+            self.assertIsInstance(refs, list)
+            self.assertEqual(len(refs), 1)
+            header, encoded = refs[0].split(",", 1)
+            self.assertEqual(header, "data:image/png;base64")
+            decoded = base64.b64decode(encoded, validate=True)
+            self.assertEqual(decoded, ref.read_bytes())
+            self.assertEqual(sha256(decoded).hexdigest(), sha256(ref.read_bytes()).hexdigest())
+            self.assertEqual(refs[0], "data:image/png;base64," + base64.b64encode(decoded).decode("ascii"))
+            self.assertEqual(body.get("frames"), 49)
+            for forbidden in ("first_frame", "last_frame", "audio"):
+                self.assertNotIn(forbidden, body)
+            self.assertEqual(self._media_path("mp4").read_bytes(), MP4)
+            marker = self._marker()
+            self.assertEqual(marker["state"], "completed")
+            self.assertEqual(marker["sha256"], sha256(MP4).hexdigest())
+        finally:
+            await manager.stop()
+
+    async def test_unverified_generation_media_still_rejected_before_start(self) -> None:
+        cases = (
+            ("ref2va", "guide", "guide.mp4", b"video", {"audio": "forced"}),
+            ("ref2va", "audio_input", "forced.wav", b"audio", {"audio": "forced"}),
+            ("ref2va", "audio_reference", "voice.wav", b"audio", {"audio": "generate"}),
+            ("fl2va", "first_frame", "first.png", PNG, {}),
+            ("fl2va", "last_frame", "last.png", PNG, {}),
+        )
+        for role, key, filename, payload, extra in cases:
+            with self.subTest(role=role, key=key, extra=extra):
+                self.run_id = uuid4()
+                path = self.root / "runs" / str(self.run_id) / "inputs" / "files" / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+                manager = _FakeServeManager()
+                provider = await self._provider(manager=manager)
+                inputs: dict[str, object] = {"frames": 49, **extra}
+                if key == "references":
+                    inputs[key] = {"items": [{"type": "path", "value": str(path)}]}
+                else:
+                    inputs[key] = {"items": [{"type": "path", "value": str(path)}]}
+                result = await provider.execute(self._ctx(role, inputs=inputs))
+                self.assertEqual(result.status, "failed", result.error_message)
+                self.assertEqual(result.error_code, "TELA_MEDIA_UNVERIFIED")
+                self.assertFalse(result.outcome_unknown)
+                self.assertEqual(manager.calls, [])
+                self.assertIsNone(self._marker())
+                self.assertEqual(self.runner_calls, [])
 
     async def test_post_send_failure_marks_outcome_unknown_without_replay(self) -> None:
         manager = _FakeServeManager(render_error=TelaServeUnavailable(

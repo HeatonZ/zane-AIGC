@@ -418,7 +418,7 @@ class TestV2RealGenerationProviders(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_tela_ref2va_rejects_unverified_archived_reference_before_start(self) -> None:
+    def test_tela_ref2va_archived_reference_uses_contract_verified_field_mapping(self) -> None:
         models = self.root / "models"
         (models / "diffusion_models").mkdir(parents=True)
         checkpoint = "video_model.safetensors"
@@ -455,11 +455,16 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             outcome = await provider.execute(
                 self._ctx(inputs={"prompt": "preserve the character", "references": media, "frames": 124}, config={"role": "ref2va"})
             )
-            self.assertEqual(outcome.status, "failed", outcome.error_message)
-            self.assertEqual(outcome.error_code, "TELA_MEDIA_UNVERIFIED")
-            self.assertFalse(outcome.outcome_unknown)
-            self.assertEqual(manager.calls, [])
-            self.assertEqual(reference_file.read_bytes(), PNG)
+            # 仅证明 ref2va 归档参考图按 /v1/videos JSON refs[] 契约进入 serve 请求；
+            # 使用 fake manager 不代表真实 Tela 生成能力或质量已验收。
+            self.assertEqual(outcome.status, "completed", outcome.error_message)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            fields = manager.calls[1][2]["fields"]
+            self.assertEqual(len(fields["refs"]), 1)
+            self.assertTrue(fields["refs"][0].startswith("data:image/png;base64,"))
+            decoded = base64.b64decode(fields["refs"][0].split(",", 1)[1], validate=True)
+            self.assertEqual(decoded, reference_file.read_bytes())
+            self.assertEqual(decoded, PNG)
 
         asyncio.run(scenario())
 

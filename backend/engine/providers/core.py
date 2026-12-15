@@ -1358,6 +1358,16 @@ class McpToolProvider:
                 await client.close()
 
 
+# Upstream contract status reviewed 2026-12-15: sfumato-ai/tela docs/cli.md
+# ("Persistent Server") documents POST /v1/videos JSON with `refs[]` (including
+# image data URIs) for Ref2VA. This records a verified adapter field mapping,
+# not a claim of an authenticated real-run generation. Every other generation
+# media field stays unverified and must fail closed before startup/submission.
+TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
+    "ref2va": frozenset({"references"}),
+}
+
+
 class TelaProvider:
     capability_id = "core.tela"
     gpu_mode: GpuMode = "exclusive"
@@ -1479,10 +1489,10 @@ class TelaProvider:
             with Image.open(BytesIO(data)) as image:
                 scale = min(1.0, (megapixels * 1_000_000 / (image.width * image.height)) ** 0.5)
                 if scale < 1:
-                    image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.Resampling.LANCZOS)
-                output = BytesIO()
-                image.save(output, format="PNG")
-                data, mime = output.getvalue(), "image/png"
+                    resized = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.Resampling.LANCZOS)
+                    output = BytesIO()
+                    resized.save(output, format="PNG")
+                    data, mime = output.getvalue(), "image/png"
         return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
 
     def _write_tela_marker(self, path: Path, value: dict[str, Any]) -> None:
@@ -1589,10 +1599,22 @@ class TelaProvider:
                     startup[flag] = value
                 else:
                     options.append(f"{flag}={value}")
-            # No trusted real-run evidence for generation media fields. Reject before
-            # startup/submission; binary parsing and mock success are not capabilities.
-            if any((references, guides, sounds, audio_refs, first_frames, last_frames)):
-                raise ApiError(400, "TELA_MEDIA_UNVERIFIED", "Tela serve 生成媒体字段尚未经实测验证，拒绝提交")
+            supplied_media = {
+                "references": bool(references),
+                "guide": bool(guides),
+                "audio_input": bool(sounds),
+                "audio_reference": bool(audio_refs),
+                "first_frame": bool(first_frames),
+                "last_frame": bool(last_frames),
+            }
+            verified_media = TELA_VERIFIED_SERVE_MEDIA.get(role, frozenset())
+            unverified = [name for name, present in supplied_media.items() if present and name not in verified_media]
+            if unverified:
+                raise ApiError(
+                    400,
+                    "TELA_MEDIA_UNVERIFIED",
+                    f"Tela serve 生成媒体字段尚未经实测验证，拒绝提交：{', '.join(unverified)}",
+                )
             fields: dict[str, Any] = {"options": options}
             for key, value in (("prompt_neg", prompt_neg or None), ("seed", seed), ("size", size),
                                ("frames", frames if frames is not None else 1)):

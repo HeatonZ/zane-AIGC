@@ -7,7 +7,7 @@ AI 视频生成场景使用单个视频描述；`h3_rewrite` 单次返回完整 
 1. `tela_video_parameters`（`core.code`）：校验用户描述、3–30 秒时长、画幅和素材编号，输出 `request`（`mode/refs/total_seconds/items`）和 `size/frames/audio/seed`。只有一个 item；帧数使用 `5 + Math.ceil((Math.ceil(totalSeconds * 24) - 5) / 17) * 17`。
 2. `h3_rewrite`（`core.llm`）：无 `for_each`，输入完整 `request`，输出唯一 `text` 端口 `prompt`。
 3. `tela_first_last_video`：`reference_count==0`，读取共享 prompt 与参数。未提供媒体可文生视频；带首尾帧目前被 provider 在启动/发送前拒绝。
-4. `tela_reference_video`：`reference_count>0 && audio_count<=1`，仍保留参考绑定，但生成媒体字段未经可信实测，目前明确返回 `TELA_MEDIA_UNVERIFIED`，不忽略媒体、不自动转其他能力。
+4. `tela_reference_video`：`reference_count>0 && audio_count<=1`，仅 `ref2va` 的 image 类型 `references` 按当前 tela serve `/v1/videos` JSON `refs[]` 契约绑定为 data URI 并提交；这只证明字段映射，不声称真实生成质量已实测。引导视频、音频、首尾帧及其他角色的参考媒体仍在启动/提交前返回 `TELA_MEDIA_UNVERIFIED`，不忽略媒体、不自动转其他能力。
 5. `step_mul09e0j_3`（`core.comfyui`）：`audio_count>1` 时使用既有多音频绑定；输入和 `comfyui.bindings` 的 prompt 同指 `step.h3_rewrite.outputs.prompt`。工程、节点、模型、采样参数不变。
 6. `select_video_output`：收集三个分支的结果；已删除 storyboard 收集分支。
 
@@ -17,7 +17,7 @@ AI 视频生成场景使用单个视频描述；`h3_rewrite` 单次返回完整 
 
 `workflow.inputs.shots` 保留为 **hidden、非必填、默认空数组** 的拒绝专用兼容字段；参数步骤显式绑定 `input.shots`。网页不展示，但旧 HTTP/MCP 客户端提交的非空 shots 仍穿过实际绑定，在 LLM/生成前失败，即使 prompt 有效也不静默忽略。这不是恢复 storyboard 能力，也不对通用 ComfyUI 禁止 shots。
 
-Tela 仅使用受管 serve。关闭 serve、管理器缺失、启动失败、视频缺 frames 都明确失败；不存在 one-shot CLI、`--shots` 或发送失败后的回退。参考图、引导视频、音频、首尾帧的 data URI 生成接口尚未有可信真实验证，因此在启动/提交前拒绝；mock 成功、二进制存在 data URI 解析代码均不能确认能力。独立超分的 multipart 契约见 [视频后处理](video-postproc-runner.md)。
+Tela 仅使用受管 serve。关闭 serve、管理器缺失、启动失败、视频缺 frames 都明确失败；不存在 one-shot CLI、`--shots` 或发送失败后的回退。仅 `ref2va` 的参考图按当前官方 serve 契约放行，这不代表真实生成能力或质量已实测；引导视频、音频、首尾帧及其他角色的参考媒体 data URI 生成接口尚未有可信真实验证，因此在启动/提交前拒绝。mock 成功、二进制存在 data URI 解析代码均不能确认能力。独立超分的 multipart 契约见 [视频后处理](video-postproc-runner.md)。
 
 ## 文件与迁移工具
 
