@@ -3,21 +3,44 @@
 // and only --apply --publish with a pre-saved publicationId publishes it.
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { danglingReferences, transformVideoPromptSnapshot } from './video-prompt-text.mjs';
+import {
+  danglingReferences,
+  transformVideoPromptSnapshot,
+  VIDEO_REWRITE_PROMPT_TEMPLATE,
+  VIDEO_REWRITE_SYSTEM,
+} from './video-prompt-text.mjs';
 
+const PARAMETERS_STEP = 'tela_video_parameters';
+const REWRITE_STEP = 'h3_rewrite';
+const NORMALIZED_STEP = 'normalized_prompt';
+const STORYBOARD_STEP = 'tela_storyboard_video';
+const FIRST_LAST_STEP = 'tela_first_last_video';
+const REFERENCE_STEP = 'tela_reference_video';
+const COMFY_STEP = 'step_mul09e0j_3';
+const SELECT_STEP = 'select_video_output';
+const REQUEST_REF = 'step.tela_video_parameters.outputs.request';
 const PROMPT_REF = 'step.h3_rewrite.outputs.prompt';
-const REMOVED_STEP = 'normalized_prompt';
+const LEGACY_PROMPT_PLACEHOLDER = '与分镜列表二选一；';
+const REWRITE_REQUEST_INPUT = {key: 'request', label: '完整视频描述、时长与素材编号', sourceRef: REQUEST_REF};
+const REWRITE_PROMPT_OUTPUT = {key: 'prompt', type: 'text', label: 'H3 视频提示词', description: ''};
+const SELECT_CODE = 'return { result: [...(inputs.tela ?? []), ...(inputs.comfy ?? []), ...(inputs.firstLast ?? [])] };';
+
+const same = (left, right) => isDeepStrictEqual(left, right);
+
+function deny(detail) {
+  throw new Error('变更超出白名单：' + detail);
+}
+
+function requireSame(actual, expected, detail) {
+  if (!same(actual, expected)) deny(detail);
+}
 
 function changedPaths(before, after, path = '', out = []) {
-  if (JSON.stringify(before) === JSON.stringify(after)) return out;
+  if (same(before, after)) return out;
   if (before && after && typeof before === 'object' && typeof after === 'object' && Array.isArray(before) === Array.isArray(after)) {
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) changedPaths(before[key], after[key], `${path}/${key.replace(/~/g,'~0').replace(/\//g,'~1')}`, out);
   } else out.push(path || '/');
   return out;
-}
-
-function deny(detail) {
-  throw new Error('变更超出白名单：' + detail);
 }
 
 function uniqueStepIds(steps, label) {
@@ -34,31 +57,125 @@ function uniquePortKeys(step, field, list, label) {
   return keys;
 }
 
-const dropShots = inputs =>
-  (Array.isArray(inputs) ? inputs : [])
-    .filter(input => input?.key !== 'shots')
-    .map(input => (input.key === 'prompt' ? {...input, sourceRef: PROMPT_REF} : input));
-
-// Storyboard generation keeps no shots port at all; the single prompt carries
-// every shot, so the derived inputs also gain the missing timing inputs.
-function storyboardInputs(inputs) {
-  const kept = dropShots(inputs);
-  const result = kept.some(input => input.key === 'prompt') ? kept : [{key: 'prompt', label: 'prompt', sourceRef: PROMPT_REF}, ...kept];
-  for (const key of ['size', 'frames', 'audio', 'seed']) {
-    if (!result.some(input => input.key === key)) result.push({key, label: key, sourceRef: `step.tela_video_parameters.outputs.${key}`});
-  }
-  return result;
+function removeExactlyOne(list, key, value, detail) {
+  if (!Array.isArray(list)) deny(detail);
+  const found = list.filter(item => item?.[key] === value);
+  if (found.length !== 1) deny(detail);
+  return list.filter(item => item?.[key] !== value);
 }
 
-function promptBindings(bindings, id) {
-  if (!Array.isArray(bindings)) deny(id + ' 缺少绑定');
+function replaceExactlyOnce(text, from, to, detail) {
+  if (typeof text !== 'string') deny(detail);
+  const at = text.indexOf(from);
+  if (at < 0 || text.indexOf(from, at + from.length) >= 0) deny(detail);
+  return text.slice(0, at) + to + text.slice(at + from.length);
+}
+
+function expectedPromptInputs(inputs) {
+  if (!Array.isArray(inputs)) deny('生成步骤缺少输入端口');
+  return inputs
+    .filter(input => input?.key !== 'shots')
+    .map(input => (input.key === 'prompt' ? {...input, sourceRef: PROMPT_REF} : input));
+}
+
+function expectedPromptBindings(bindings) {
+  if (!Array.isArray(bindings)) deny('ComfyUI 步骤缺少绑定');
   const promptPorts = bindings.filter(binding => binding?.key === 'prompt' && binding.direction === 'input');
-  if (promptPorts.length !== 1) deny(id + ' 缺少唯一的 prompt 输入绑定');
+  if (promptPorts.length !== 1) deny('ComfyUI 步骤缺少唯一的 prompt 输入绑定');
   return bindings.map(binding => (binding?.key === 'prompt' && binding.direction === 'input' ? {...binding, sourceRef: PROMPT_REF} : binding));
 }
 
-// Resolve array positions from the current identities, never from fixed indices.
-// Every changed leaf must belong to an explicitly permitted field before any write.
+function assertParameterCode(code) {
+  if (typeof code !== 'string' || !code) deny(PARAMETERS_STEP + ' 缺少校验代码');
+  if (code.includes('rewrite_items') || code.includes('Math.ceil(inputs.time * 24)')
+    || /\b(?:board|storyboard|shots)\b/.test(code)
+    || !code.includes('frameGrid(totalSeconds)') || !code.includes('total_seconds:totalSeconds')
+    || !code.includes('start_seconds') || !code.includes('end_seconds')) {
+    deny(PARAMETERS_STEP + ' 校验代码不是单次提示词形态');
+  }
+}
+
+function assertOtherFieldsUnchanged(id, beforeStep, afterStep, allowed) {
+  const keys = new Set([...Object.keys(beforeStep), ...Object.keys(afterStep)]);
+  for (const key of keys) {
+    if (allowed.includes(key)) continue;
+    if (!same(beforeStep[key], afterStep[key])) deny('步骤 ' + id + ' 的 ' + key + ' 不允许改变');
+  }
+}
+
+function assertCapabilityConfig(id, beforeStep, afterStep, allowedChangedKeys) {
+  if (!same(Object.keys(beforeStep.capabilityConfig ?? {}), Object.keys(afterStep.capabilityConfig ?? {}))) {
+    deny('步骤 ' + id + ' 的 capabilityConfig 字段集合不允许改变');
+  }
+  for (const [key, value] of Object.entries(beforeStep.capabilityConfig ?? {})) {
+    if (same(value, afterStep.capabilityConfig?.[key])) continue;
+    if (!allowedChangedKeys.includes(key)) deny('步骤 ' + id + ' 的 capabilityConfig.' + key + ' 不允许改变');
+  }
+}
+
+function assertStepChanges(id, beforeStep, afterStep, stages, paths, stepPath) {
+  if (id === PARAMETERS_STEP) {
+    const beforeOutputs = beforeStep.outputs;
+    const expectedOutputs = stages.removesNormalized
+      ? removeExactlyOne(beforeOutputs, 'key', 'rewrite_items', PARAMETERS_STEP + ' 缺少唯一的 rewrite_items 输出')
+      : beforeOutputs;
+    requireSame(afterStep.outputs, expectedOutputs, PARAMETERS_STEP + ' 的 outputs 只允许删除 rewrite_items');
+    const expectedInputs = stages.removesStoryboard
+      ? removeExactlyOne(beforeStep.inputs, 'key', 'shots', PARAMETERS_STEP + ' 缺少唯一的 shots 输入')
+      : beforeStep.inputs;
+    requireSame(afterStep.inputs, expectedInputs, PARAMETERS_STEP + ' 的 inputs 只允许删除 shots');
+    assertCapabilityConfig(id, beforeStep, afterStep, ['code']);
+    assertParameterCode(afterStep.capabilityConfig?.code);
+  } else if (id === REWRITE_STEP) {
+    if (stages.removesNormalized) {
+      if (Object.hasOwn(afterStep, 'execution')) deny(REWRITE_STEP + ' 必须删除 execution');
+      requireSame(afterStep.inputs, [REWRITE_REQUEST_INPUT], REWRITE_STEP + ' 的 inputs 只允许单个完整请求');
+      requireSame(afterStep.outputs, [REWRITE_PROMPT_OUTPUT], REWRITE_STEP + ' 的 outputs 只允许单个 text prompt 端口');
+      requireSame(afterStep.promptTemplate, VIDEO_REWRITE_PROMPT_TEMPLATE, REWRITE_STEP + ' 的 promptTemplate 不允许改变');
+      const expectedConfig = {...beforeStep.capabilityConfig, outputMode: 'text', retries: 0, systemPrompt: VIDEO_REWRITE_SYSTEM, promptTemplate: VIDEO_REWRITE_PROMPT_TEMPLATE};
+      requireSame(afterStep.capabilityConfig, expectedConfig, REWRITE_STEP + ' 的 capabilityConfig 只允许单次文本配置');
+      assertOtherFieldsUnchanged(id, beforeStep, afterStep, ['execution', 'inputs', 'outputs', 'promptTemplate', 'capabilityConfig']);
+    } else {
+      const expectedConfig = {...beforeStep.capabilityConfig, systemPrompt: VIDEO_REWRITE_SYSTEM};
+      requireSame(afterStep.capabilityConfig, expectedConfig, REWRITE_STEP + ' 的 capabilityConfig 只允许 systemPrompt 改变');
+      assertOtherFieldsUnchanged(id, beforeStep, afterStep, ['capabilityConfig']);
+    }
+  } else if (id === FIRST_LAST_STEP || id === REFERENCE_STEP) {
+    const expectedInputs = stages.removesNormalized ? expectedPromptInputs(beforeStep.inputs) : beforeStep.inputs;
+    requireSame(afterStep.inputs, expectedInputs, id + ' 的 inputs 只允许删除 shots 并改绑 h3_rewrite 提示词');
+    const expectedRules = stages.removesStoryboard
+      ? removeExactlyOne(beforeStep.startCondition?.rules, 'id', 'shots_absent', id + ' 缺少唯一的 shots_absent 条件')
+      : beforeStep.startCondition?.rules;
+    requireSame(afterStep.startCondition, {...beforeStep.startCondition, rules: expectedRules}, id + ' 的 startCondition 只允许删除 shots_absent');
+    assertOtherFieldsUnchanged(id, beforeStep, afterStep, ['inputs', 'startCondition']);
+  } else if (id === COMFY_STEP) {
+    if (stages.removesNormalized) {
+      const expectedComfy = {...beforeStep.comfyui, bindings: expectedPromptBindings(beforeStep.comfyui?.bindings)};
+      requireSame(afterStep.inputs, expectedPromptInputs(beforeStep.inputs), COMFY_STEP + ' 的 inputs 只允许改绑 h3_rewrite 提示词');
+      requireSame(afterStep.comfyui, expectedComfy, COMFY_STEP + ' 的 comfyui 只允许改绑 prompt 绑定');
+      assertOtherFieldsUnchanged(id, beforeStep, afterStep, ['inputs', 'comfyui']);
+    } else {
+      requireSame(afterStep, beforeStep, COMFY_STEP + ' 不允许改变');
+    }
+  } else if (id === SELECT_STEP) {
+    if (stages.removesStoryboard) {
+      const expectedInputs = removeExactlyOne(beforeStep.inputs, 'key', 'storyboard', SELECT_STEP + ' 缺少唯一的 storyboard 端口');
+      requireSame(afterStep.inputs, expectedInputs, SELECT_STEP + ' 的 inputs 只允许删除 storyboard 端口');
+      requireSame(afterStep.capabilityConfig, {...beforeStep.capabilityConfig, code: SELECT_CODE}, SELECT_STEP + ' 的代码只允许精确删除 storyboard 聚合');
+      assertOtherFieldsUnchanged(id, beforeStep, afterStep, ['inputs', 'capabilityConfig']);
+    } else {
+      requireSame(afterStep, beforeStep, SELECT_STEP + ' 不允许改变');
+    }
+  } else {
+    requireSame(afterStep, beforeStep, '未列入白名单的步骤 ' + id + ' 不允许改变');
+  }
+  changedPaths(beforeStep, afterStep, stepPath, paths);
+}
+
+// Whitelist for the two migration stages (v15 -> v16 -> v17). The stage that
+// applies is derived from the identities present before the transform; every
+// leaf outside the per-stage whitelist must stay byte-for-byte identical.
+// Returned paths use pre-migration positions.
 export function assertVideoPromptChanges(before, after) {
   const beforeSteps = before?.workflow?.steps;
   const afterSteps = after?.workflow?.steps;
@@ -81,75 +198,54 @@ export function assertVideoPromptChanges(before, after) {
     if (keys.some(key => typeof key !== 'string' || !key)) deny(label + '工作流输入缺少 key');
     if (new Set(keys).size !== keys.length) deny(label + '工作流输入 key 重复');
   }
-  const removedIndex = beforeIds.indexOf(REMOVED_STEP);
-  if (removedIndex < 0) deny('变更前工作流缺少 ' + REMOVED_STEP);
-  const expectedIds = beforeIds.filter(id => id !== REMOVED_STEP);
+
+  const removesNormalized = beforeIds.includes(NORMALIZED_STEP);
+  const removesStoryboard = beforeIds.includes(STORYBOARD_STEP);
+  if (!removesNormalized && !removesStoryboard) deny('变更前工作流不含待迁移的旧重写步骤或分镜步骤');
+  const stages = {removesNormalized, removesStoryboard};
+  const removed = [removesNormalized ? NORMALIZED_STEP : null, removesStoryboard ? STORYBOARD_STEP : null].filter(Boolean);
+  const expectedIds = beforeIds.filter(id => !removed.includes(id));
   if (afterIds.length !== expectedIds.length || afterIds.some((id, i) => id !== expectedIds[i])) deny('步骤集合或顺序变化');
 
-  const paths = [`/workflow/steps/${removedIndex}`];
+  const paths = removed.map(id => `/workflow/steps/${beforeIds.indexOf(id)}`);
   for (const id of expectedIds) {
     const beforeIndex = beforeIds.indexOf(id);
-    const beforeStep = beforeSteps[beforeIndex];
-    const afterStep = afterSteps[afterIds.indexOf(id)];
-    const path = `/workflow/steps/${beforeIndex}`;
-    if (id === 'tela_video_parameters') {
-      const ports = (Array.isArray(beforeStep.outputs) ? beforeStep.outputs : []).filter(output => output?.key === 'rewrite_items');
-      if (ports.length !== 1) deny('tela_video_parameters 缺少唯一的 rewrite_items 输出');
-      const expected = {...beforeStep, outputs: beforeStep.outputs.filter(output => output?.key !== 'rewrite_items')};
-      if (!isDeepStrictEqual(expected.outputs, afterStep.outputs)) deny('tela_video_parameters 只允许删除 rewrite_items 输出');
-      changedPaths(expected, afterStep, path, paths);
-    } else if (id === 'h3_rewrite') {
-      if (Object.hasOwn(afterStep, 'execution')) deny('h3_rewrite 必须删除 execution');
-      changedPaths(beforeStep, afterStep, path, paths);
-    } else if (id === 'tela_storyboard_video' || id === 'tela_reference_video' || id === 'tela_first_last_video' || id === 'step_mul09e0j_3') {
-      const expected = id === 'tela_storyboard_video' ? storyboardInputs(beforeStep.inputs) : dropShots(beforeStep.inputs);
-      if (!isDeepStrictEqual(expected, afterStep.inputs)) deny(id + ' 的输入只允许删除 shots 并改绑 h3_rewrite 提示词');
-      if (id === 'step_mul09e0j_3' && !isDeepStrictEqual(promptBindings(beforeStep.comfyui?.bindings, id), afterStep.comfyui?.bindings)) {
-        deny(id + ' 的绑定只允许改绑 prompt 输入');
-      }
-      changedPaths(beforeStep, afterStep, path, paths);
-    } else {
-      changedPaths(beforeStep, afterStep, path, paths);
-    }
+    assertStepChanges(id, beforeSteps[beforeIndex], afterSteps[afterIds.indexOf(id)], stages, paths, `/workflow/steps/${beforeIndex}`);
   }
 
-  // Everything outside the step list (scene text, workflow inputs and outputs)
-  // still compares leaf by leaf against the current draft.
-  const withoutSteps = snapshot => {
-    const workflow = {...(snapshot?.workflow ?? {})};
-    delete workflow.steps;
-    return {...snapshot, workflow};
-  };
-  changedPaths(withoutSteps(before), withoutSteps(after), '', paths);
-
-  const allowed = ['/scene/description'];
-  beforeInputs.forEach((input, i) => {
-    if (afterInputs[i]?.key === input?.key && (input.key === 'prompt' || input.key === 'shots')) {
-      allowed.push(`/workflow/inputs/${i}/label`, `/workflow/inputs/${i}/placeholder`);
-    }
-  });
-  const beforeOutputs = Array.isArray(before?.workflow?.outputs) ? before.workflow.outputs : [];
-  const afterOutputs = Array.isArray(after?.workflow?.outputs) ? after.workflow.outputs : [];
-  if (!beforeOutputs.some(output => output?.key === REMOVED_STEP)) deny('变更前工作流缺少外部提示词输出');
-  beforeOutputs.forEach((output, i) => {
-    if (output?.key === REMOVED_STEP && afterOutputs[i]?.key === REMOVED_STEP) {
-      allowed.push(`/workflow/outputs/${i}/label`, `/workflow/outputs/${i}/sourceRef`);
-    }
-  });
-  const fields = {
-    tela_video_parameters: ['capabilityConfig/code'],
-    h3_rewrite: ['execution','inputs','outputs','promptTemplate','capabilityConfig/outputMode','capabilityConfig/retries','capabilityConfig/systemPrompt','capabilityConfig/promptTemplate'],
-    tela_storyboard_video: ['inputs'],
-    tela_reference_video: ['inputs'],
-    tela_first_last_video: ['inputs'],
-    step_mul09e0j_3: ['inputs','comfyui/bindings'],
-  };
-  for (const id of expectedIds) {
-    for (const key of fields[id] ?? []) allowed.push(`/workflow/steps/${beforeIds.indexOf(id)}/${key}`);
+  // Everything outside the step list is compared leaf by leaf against the
+  // expected workflow: only the prompt placeholder and shots input may change
+  // when the storyboard stage runs, and only the external prompt output label
+  // and source may change when the legacy normalized_prompt stage runs.
+  const expectedWorkflow = structuredClone(before.workflow);
+  delete expectedWorkflow.steps;
+  if (removesStoryboard) {
+    expectedWorkflow.inputs = removeExactlyOne(expectedWorkflow.inputs, 'key', 'shots', '工作流缺少唯一的 shots 输入');
+    const promptInputs = expectedWorkflow.inputs.filter(input => input?.key === 'prompt');
+    if (promptInputs.length !== 1) deny('工作流缺少唯一的 prompt 输入');
+    promptInputs[0].placeholder = replaceExactlyOnce(promptInputs[0].placeholder, LEGACY_PROMPT_PLACEHOLDER, '', '工作流 prompt 占位说明不匹配');
   }
-  allowed.push(`/workflow/steps/${removedIndex}`);
-  const forbidden = paths.filter(path => !allowed.some(prefix => path === prefix || path.startsWith(prefix + '/')));
-  if (forbidden.length) deny(forbidden.join(', '));
+  if (removesNormalized) {
+    const promptOutputs = expectedWorkflow.outputs.filter(output => output?.key === NORMALIZED_STEP);
+    if (promptOutputs.length !== 1) deny('工作流缺少唯一的提示词输出');
+    promptOutputs[0].label = 'H3 视频提示词';
+    promptOutputs[0].sourceRef = PROMPT_REF;
+  }
+  const beforeWorkflow = structuredClone(before.workflow);
+  delete beforeWorkflow.steps;
+  const actualWorkflow = structuredClone(after.workflow ?? {});
+  delete actualWorkflow.steps;
+  requireSame(actualWorkflow, expectedWorkflow, '工作流步骤以外的字段不允许改变');
+  changedPaths(beforeWorkflow, actualWorkflow, '/workflow', paths);
+
+  const beforeRest = structuredClone(before);
+  const afterRest = structuredClone(after ?? {});
+  delete beforeRest.workflow;
+  delete afterRest.workflow;
+  requireSame(afterRest.scene, beforeRest.scene, '场景说明不允许改变');
+  requireSame({...afterRest, scene: undefined}, {...beforeRest, scene: undefined}, '快照其他字段不允许改变');
+  changedPaths({...beforeRest, scene: undefined}, {...afterRest, scene: undefined}, '', paths);
+
   const dangling = danglingReferences(after);
   if (dangling.length) deny('引用无效：' + dangling.join('；'));
   return paths;

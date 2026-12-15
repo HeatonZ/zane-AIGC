@@ -1,15 +1,18 @@
-"""Isolated Python runtime contract checks for the single-call video prompt rewrite.
+"""Isolated Python runtime contract checks for the six-step video prompt rewrite.
 
 Uses the real WorkflowExecutor with the real restricted Bun code worker; only the
 network LLM and media providers are fixtures. No real model, GPU, database or
 production API is accessed. These are transport-boundary fixtures, not evidence
 of model quality.
 
-New contract: one direct LLM call returns the complete H3 prompt and every
-generation branch consumes that text verbatim. Because the script validator is
-gone, any non-empty model text — including refusal text or JSON-looking text —
-reaches the generation provider unchanged and is no longer blocked by a script.
-The real empty-text boundary stays covered by the DirectLlmProvider tests.
+Current contract: one direct LLM call returns the complete H3 prompt and the
+three remaining generation branches consume that text verbatim. The workflow
+storyboard step, shots input, shots_absent conditions and select storyboard port
+are gone; the H3 system prompt still instructs the model to emit `[Shot N]`
+blocks. Because the script validator is gone, any non-empty model text —
+including refusal text or JSON-looking text — reaches the generation provider
+unchanged. The real empty-text boundary stays covered by the DirectLlmProvider
+tests.
 """
 from __future__ import annotations
 
@@ -102,13 +105,12 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
         cls.rewrite = cls.steps[1]
         cls.ids = [step["id"] for step in cls.steps]
 
-    def test_chain_has_no_normalized_prompt_and_no_for_each(self):
+    def test_chain_has_six_steps_without_shots_or_storyboard(self):
         self.assertEqual(
             self.ids,
             [
                 "tela_video_parameters",
                 "h3_rewrite",
-                "tela_storyboard_video",
                 "tela_first_last_video",
                 "tela_reference_video",
                 "step_mul09e0j_3",
@@ -122,9 +124,20 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.rewrite["outputs"][0]["type"], "text")
         self.assertEqual(self.rewrite["capabilityConfig"]["outputMode"], "text")
-        for step in self.steps[2:6]:
+        for step in self.steps[2:5]:
             self.assertNotIn("shots", [port["key"] for port in step.get("inputs", [])], step["id"])
             self.assertIn("prompt", [port["key"] for port in step.get("inputs", [])], step["id"])
+        self.assertNotIn("shots", [item["key"] for item in self.workflow["inputs"]])
+        self.assertNotIn("storyboard", [item["key"] for item in self.steps[5]["inputs"]])
+        self.assertNotIn("storyboard", self.steps[5]["capabilityConfig"]["code"])
+        self.assertNotIn("shots_absent", [rule["id"] for step in self.steps[2:5] for rule in step["startCondition"]["rules"]])
+        system_prompt = self.rewrite["capabilityConfig"]["systemPrompt"]
+        self.assertIn("[Shot 1]", system_prompt)
+        self.assertIn("[Shot N]", system_prompt)
+        self.assertNotIn("When mode is storyboard,", system_prompt)
+        parameters = self.params["capabilityConfig"]["code"]
+        self.assertNotIn("inputs.shots", parameters)
+        self.assertNotIn("const board", parameters)
 
     async def _run(self, source_inputs: dict, reply: str = H3_PROMPT):
         llm = _FixtureLlm(reply)
@@ -158,38 +171,22 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.rendered), 1)
         self.assertEqual(final.snapshot["stepStates"]["h3_rewrite"]["outputs"]["prompt"], llm.reply)
         statuses = self._statuses(final)
-        for step_id in ("tela_storyboard_video", "tela_first_last_video", "tela_reference_video", "step_mul09e0j_3"):
+        for step_id in ("tela_first_last_video", "tela_reference_video", "step_mul09e0j_3"):
             self.assertEqual(statuses[step_id], "completed" if step_id == branch else "skipped", step_id)
         self.assertEqual(statuses["select_video_output"], "completed")
+        self.assertNotIn("tela_storyboard_video", statuses)
         return tela, comfy
 
-    async def test_storyboard_items_share_one_llm_call_and_one_global_timeline(self):
-        final, llm, tela, comfy = await self._run(
+    async def test_shot_list_cannot_select_a_branch_without_a_single_prompt(self):
+        final, llm, _, _ = await self._run(
             {
                 "prompt": "",
-                "shots": [{"prompt": "A bird lands.", "seconds": 3}, {"prompt": "It flies away.", "seconds": 4}],
+                "shots": [{"prompt": "A bird lands.", "seconds": 3}],
                 "mp": 1, "ratio": "16:9",
             },
         )
-        await self._assert_single_call(final, llm, tela, comfy, branch="tela_storyboard_video")
-        self.assertEqual(len(tela.calls), 1)
-        self.assertEqual(len(comfy.calls), 0)
-        request = json.loads(final.snapshot["stepStates"]["tela_video_parameters"]["outputs"]["request"])
-        self.assertEqual(request["mode"], "storyboard")
-        self.assertEqual(request["total_seconds"], 7)
-        self.assertEqual([item["start_seconds"] for item in request["items"]], [0, 3])
-        self.assertEqual([item["end_seconds"] for item in request["items"]], [3, 7])
-        rendered = llm.rendered[0]
-        self.assertIn("A bird lands.", rendered)
-        self.assertIn("It flies away.", rendered)
-        self.assertIn('"start_seconds":3', rendered.replace(" ", ""))
-        inputs = tela.calls[0].inputs
-        self.assertEqual(inputs["prompt"], H3_PROMPT)
-        self.assertNotIn("shots", inputs)
-        self.assertEqual(inputs["frames"], 175)
-        self.assertEqual(inputs["size"], "1376x768")
-        self.assertEqual(inputs["audio"], "generate")
-        self.assertEqual(inputs["seed"], -1)
+        self.assertEqual(final.status, "failed")
+        self.assertEqual(llm.rendered, [])
 
     async def test_single_prompt_without_media_takes_the_first_last_branch(self):
         final, llm, tela, comfy = await self._run(
