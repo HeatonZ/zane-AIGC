@@ -423,6 +423,19 @@ class RuntimeHost:
 
                         async with self.db.write_tx() as cursor:
                             await apply_migrations(cursor)
+                # Apply saved step caps to the shared scheduler exactly once, before
+                # the worker claims any run. GenerationRouter short-circuits ASGI
+                # lifespan, so the direct-app bootstrap never runs in hot-update mode.
+                from backend.domains.settings.repo import MemorySettingsRepo, PostgresSettingsRepo
+                from backend.domains.settings.system_service import apply_saved_step_limits
+
+                concurrency_repo = PostgresSettingsRepo(self.db) if self.db is not None else MemorySettingsRepo()
+                try:
+                    await apply_saved_step_limits(self.scheduler, concurrency_repo)
+                except Exception as exc:
+                    # The scheduler already holds env/default caps (1/4). A failed
+                    # settings read must not block startup or lose those defaults.
+                    log("warn", "concurrency.bootstrap_skipped", error=str(exc))
                 await _check_health(generation)
             except BaseException:
                 try:
