@@ -2,6 +2,7 @@
 // Dry-run by default. Only explicitly supplied --apply writes the target draft,
 // and only --apply --publish with a pre-saved publicationId publishes it.
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { transformVideoPromptSnapshot } from './video-prompt-text.mjs';
 
 function changedPaths(before, after, path = '', out = []) {
@@ -79,15 +80,15 @@ export async function runVideoPromptRollout(options) {
 
   const updated = await request('PATCH', scenePath, { revision: expectedRevision, scene: next.scene, workflow: next.workflow });
   if (updated.sceneId !== sceneId || !Number.isSafeInteger(updated.revision) || updated.revision === expectedRevision) throw new Error('更新回执缺少新的 revision；停止，不发布');
-  if (JSON.stringify(updated.draft?.workflow) !== JSON.stringify(next.workflow) || JSON.stringify(updated.draft?.scene) !== JSON.stringify(next.scene)) throw new Error('更新回执正文与候选不一致；停止，不发布');
+  if (!isDeepStrictEqual(updated.draft?.workflow, next.workflow) || !isDeepStrictEqual(updated.draft?.scene, next.scene)) throw new Error('更新回执正文与候选不一致；停止，不发布');
   const applied = { ...summary, applied: true, revision: updated.revision, published: false };
   log(JSON.stringify({ stage: 'updated', revision: updated.revision, contentHash: updated.contentHash }));
   if (!publish) return applied;
 
   const published = await request('POST', `${scenePath}/publish`, { revision: updated.revision, publicationId });
   if (published.created !== true || !published.version || !Number.isInteger(published.version.version) || published.version.publicationId !== publicationId
-    || JSON.stringify(published.version.snapshot?.workflow) !== JSON.stringify(updated.draft.workflow)
-    || JSON.stringify(published.version.snapshot?.scene) !== JSON.stringify(updated.draft.scene)) {
+    || !isDeepStrictEqual(published.version.snapshot?.workflow, updated.draft.workflow)
+    || !isDeepStrictEqual(published.version.snapshot?.scene, updated.draft.scene)) {
     throw new Error('发布回执不符合候选或未创建；停止并人工核对，不自动重发');
   }
   log(JSON.stringify({ stage: 'published', revision: updated.revision, version: published.version.version, publicationId }));
