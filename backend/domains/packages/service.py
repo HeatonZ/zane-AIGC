@@ -1,6 +1,7 @@
 """Code scene package discovery, single-tx credit runs, Bun worker mediation, and archive read service."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -11,12 +12,13 @@ import re
 from typing import Any
 import uuid
 
+from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError, redact_error_text
 from backend.core.logging import log
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
 from backend.domains.credits.units import from_units, to_units
-from backend.js_worker.client import BunJsWorkerClient, JsWorkerError, WorkerCallbacks
+from backend.js_worker.client import BunJsWorkerClient, WorkerCallbacks
 
 from .models import (
     ArchiveKind,
@@ -66,8 +68,21 @@ class LoadedPackageManifest:
     loaded_at: str
 
 
-SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], str | None, bool], Awaitable[dict[str, Any]]]
-AssetSaveBridgeFn = Callable[[Any, Any, str | None], Awaitable[dict[str, Any]]]
+@dataclass(frozen=True, slots=True)
+class PackageExecution:
+    package_id: str
+    package_run_id: str | None
+    principal: Principal | None
+    owner_user_id: str | None
+
+
+SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], Awaitable[dict[str, Any]]]
+AssetSaveBridgeFn = Callable[[Any, Any, PackageExecution], Awaitable[dict[str, Any]]]
+PackageExportFn = Callable[[Any, PackageExecution], Awaitable[dict[str, Any]]]
+PackageExportReadFn = Callable[[str, str, Principal], Awaitable[OperationResult]]
+
+_PACKAGE_TIMEOUT_SECONDS = 2400.0
+_USER_STATE_PACKAGES = frozenset({"drama_episode", "story_video"})
 
 
 def _is_private_workbench(presentation: dict[str, Any]) -> bool:
@@ -162,6 +177,8 @@ class CodePackageService:
         js_worker: BunJsWorkerClient | None = None,
         scene_runner: SceneRunBridgeFn | None = None,
         asset_saver: AssetSaveBridgeFn | None = None,
+        export_writer: PackageExportFn | None = None,
+        export_reader: PackageExportReadFn | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repo = repo
@@ -169,6 +186,8 @@ class CodePackageService:
         self._worker = js_worker or BunJsWorkerClient()
         self._scene_runner = scene_runner
         self._asset_saver = asset_saver
+        self._export_writer = export_writer
+        self._export_reader = export_reader
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._manifests: dict[str, LoadedPackageManifest] = {}
         if self._packages_root is not None:
@@ -384,9 +403,9 @@ class CodePackageService:
         *,
         package_id: str,
         executors: list[dict[str, str]],
-        owner_user_id: str | None,
+        execution: PackageExecution,
         is_private_workbench: bool,
-        billable: bool,
+        pricing: dict[str, Any],
         logs: list[dict[str, Any]],
         charged_acc: list[int],
     ) -> WorkerCallbacks:
@@ -397,27 +416,27 @@ class CodePackageService:
             entry = exec_by_key.get(key)
             if entry is None:
                 raise ApiError(400, "PACKAGE_SCENE_NOT_DECLARED", f"场景键未在包中声明: {key}")
-            if self._scene_runner is not None:
-                res = await self._scene_runner(entry, payload, owner_user_id, billable)
-            else:
-                res = {
-                    "sceneId": entry["sceneId"],
-                    "versionId": entry["versionId"],
-                    "outputs": {"ok": True, "scene": key},
-                    "chargedCreditsUnits": int(payload.get("creditCostUnits") or 0),
-                }
-            charged_acc[0] += max(0, int(res.get("chargedCreditsUnits") or 0))
+            if self._scene_runner is None:
+                raise ApiError(503, "SCENE_HOST_UNAVAILABLE", "场景运行宿主未装配")
+            res = await self._scene_runner(entry, payload, execution)
+            if res.get("status") == "completed":
+                charged_acc[0] = _planned_pricing_units(pricing)
             return res
 
         async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:
-            if self._asset_saver is not None:
-                return await self._asset_saver(name_or_input, media_val, owner_user_id)
-            return {"saved": True, "ownerUserId": owner_user_id}
+            if self._asset_saver is None:
+                raise ApiError(503, "ASSET_HOST_UNAVAILABLE", "素材保存宿主未装配")
+            return await self._asset_saver(name_or_input, media_val, execution)
+
+        async def export_plan(plan: Any) -> dict[str, Any]:
+            if self._export_writer is None:
+                raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
+            return await self._export_writer(plan, execution)
 
         async def store_get(key: str) -> dict[str, Any] | None:
             storage_key = _resolve_store_key(
                 is_private=is_private_workbench,
-                owner_user_id=owner_user_id,
+                owner_user_id=execution.owner_user_id,
                 key=key,
             )
             row = await self._repo.kv_get(package_id, storage_key)
@@ -426,7 +445,7 @@ class CodePackageService:
         async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
             storage_key = _resolve_store_key(
                 is_private=is_private_workbench,
-                owner_user_id=owner_user_id,
+                owner_user_id=execution.owner_user_id,
                 key=key,
             )
             serialized = json.dumps(value, ensure_ascii=False)
@@ -451,6 +470,7 @@ class CodePackageService:
             store_get=store_get,
             store_set=store_set,
             log=on_log,
+            local_export=export_plan,
         )
 
     async def start_run(
@@ -480,7 +500,7 @@ class CodePackageService:
         # Billing rule derives strictly from verified server role, never client payload!
         billable = bool(principal is not None and principal.role != "admin")
         owner_id = principal.user_id if principal is not None else None
-        is_private = _is_private_workbench(summ.presentation)
+        is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)
         reserved_units = max(req.maxReservedCreditsUnits, planned_units) if billable else 0
         executors = [e.model_dump(mode="json") for e in summ.executors]
@@ -508,9 +528,9 @@ class CodePackageService:
         cb = self._build_worker_callbacks(
             package_id=package_id,
             executors=executors,
-            owner_user_id=owner_id,
+            execution=PackageExecution(package_id, pkg_run_id, principal, owner_id),
             is_private_workbench=is_private,
-            billable=billable,
+            pricing=summ.pricing,
             logs=logs,
             charged_acc=charged_acc,
         )
@@ -523,8 +543,9 @@ class CodePackageService:
                     "entryPath": str(man.entry_path),
                     "executors": executors,
                     "inputs": deepcopy(merged_inputs),
+                    "timeoutMs": int(_PACKAGE_TIMEOUT_SECONDS * 1000),
                 },
-                timeout_seconds=60.0,
+                timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
                 callbacks=cb,
             )
             fin = await self._repo.finalize_package_run(
@@ -543,7 +564,7 @@ class CodePackageService:
                 workerLogCount=len(logs),
             )
             return _to_run_response(fin, billable=billable, title=man.title)
-        except (JsWorkerError, ApiError, Exception) as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             fin = await self._repo.finalize_package_run(
                 pkg_run_id,
                 status="failed",
@@ -567,6 +588,8 @@ class CodePackageService:
                 code=getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
                 chargedUnits=charged_acc[0],
             )
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return _to_run_response(fin, billable=billable, title=man.title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
@@ -577,16 +600,16 @@ class CodePackageService:
         summ = self._effective_summary(man, cfg)
         if not summ.enabled:
             raise ApiError(409, "PACKAGE_DISABLED", "该场景包已禁用")
-        is_private = _is_private_workbench(summ.presentation)
+        is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         executors = [e.model_dump(mode="json") for e in summ.executors]
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
         cb = self._build_worker_callbacks(
             package_id=package_id,
             executors=executors,
-            owner_user_id=None,
+            execution=PackageExecution(package_id, None, None, None),
             is_private_workbench=is_private,
-            billable=False,
+            pricing={},
             logs=logs,
             charged_acc=charged_acc,
         )
@@ -664,13 +687,19 @@ class CodePackageService:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
         return _to_run_response(row, billable=row.max_reserved_credits > 0)
 
+    async def read_export(self, principal: Principal, package_id: str, package_run_id: str) -> OperationResult:
+        self._authorize_package(principal, package_id)
+        if self._export_reader is None:
+            raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
+        return await self._export_reader(package_id, package_run_id, principal)
+
     async def read_self_store(self, principal: Principal, package_id: str, kv_key: str) -> PackageKvReadResponse:
         self._authorize_package(principal, package_id)
         man = self._require_manifest(package_id)
         cfg = await self._repo.get_config(package_id)
         summ = self._effective_summary(man, cfg)
         storage_key = _resolve_store_key(
-            is_private=_is_private_workbench(summ.presentation),
+            is_private=package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation),
             owner_user_id=principal.user_id,
             key=kv_key,
         )

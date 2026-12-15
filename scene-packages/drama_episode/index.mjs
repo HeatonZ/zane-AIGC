@@ -17,10 +17,6 @@
  * 执行面：两条执行版本（package.json 的 executors）——有稿走只吃 shots 的出片版，
  * 没稿走自带 Writer 的写稿版。包里不做「假装能写」的事。
  */
-import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
-import path from "node:path";
-import crypto from "node:crypto";
-
 const STATE_KEY = "episode-state";
 
 /**
@@ -181,26 +177,8 @@ export default function createPackage(framework) {
     state.mergedAt = episode.mergedAt || null;
   }
 
-  /**
-   * 从场景产出里取出视频的本地文件路径。
-   * 运行产物落在 <项目>/.zane/runs/<runId>/outputs/media/<文件名>，这里只认这种归档地址：
-   * 拿到本地文件才能用 ffmpeg 拼接，拿 URL 拼不了。
-   */
-  function localVideoFiles(outputs, projectDirectory) {
-    const files = [];
-    for (const output of outputs || []) {
-      if (!output || !/^video(_list)?$/.test(String(output.type || ""))) continue;
-      const values = Array.isArray(output.value) ? output.value : [output.value];
-      for (const value of values) {
-        const url = typeof value === "string" ? value : value && typeof value === "object" && typeof value.url === "string" ? value.url : "";
-        const archived = /^\/api\/(?:v1\/runs|workflows\/runs)\/([a-f0-9-]{36})\/media\/([^/?]+)$/i.exec(url);
-        if (!archived) continue;
-        const filename = decodeURIComponent(archived[2]);
-        if (!filename || filename === "." || filename === ".." || /[\\/\x00]/.test(filename)) continue;
-        files.push(path.join(projectDirectory, ".zane", "runs", archived[1], "outputs", "media", filename));
-      }
-    }
-    return files;
+  function videoFiles(outputs) {
+    return outputs.filter(output => output.type === "video_list").flatMap(output => output.value);
   }
 
   /** 场景产出的文本（用于把自动写好的分镜稿回报给用户看）。 */
@@ -219,63 +197,29 @@ export default function createPackage(framework) {
    * 不单独收费、不单独动作：它只是几秒本地拼接，每次都从「账上现有的段」重算，
    * 所以重出中间某段后整集会跟着更新，不会留一个过时的旧文件。
    */
-  async function rebuildEpisode({ key, log }) {
-    const before = await loadState();
-    const target = getEpisode(before.state, key);
-    const segments = target?.segments && typeof target.segments === "object" ? target.segments : {};
-    const ordered = Object.values(segments)
-      .filter(s => s && typeof s.segment === "string")
-      .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
-
-    // 逐段核文件：缺文件就跳过并点名，不拼一个缺段的片子出来。
-    const missing = [];
-    const entries = [];
-    for (const item of ordered) {
-      const files = Array.isArray(item.files) ? item.files : [];
-      if (!files.length) { missing.push(item.segment + " → 没记录文件"); continue; }
-      for (const file of files) {
-        try { await readFile(file); entries.push(file); }
-        catch { missing.push(item.segment + " → " + path.basename(String(file))); }
-      }
+  async function rebuildEpisode(inputs, log) {
+    const key = episodeKey(safeId(inputs.series, "剧集名"), safeId(inputs.episode_no, "集号"));
+    const { state, doc } = await loadState();
+    const target = getEpisode(state, key);
+    if (!target) throw new Error("请先创建这一集");
+    const ordered = Object.values(target.segments).sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
+    if (!ordered.length || ordered.some(segment => segment.status !== "completed" || !segment.sceneRunId)) {
+      throw new Error("所有已登记分段完成后才可拼片");
     }
-    if (!entries.length) return { ok: false, missing, segments: [] };
-
-    // ffmpeg concat：只做顺序拼接，不加转场——转场会在段与段之间插帧，破坏连续性。
-    const slug = String(target?.label || key).replace(/[\\/:*?"<>|\s]+/g, "-");
-    const outDir = path.join(framework.env.projectDirectory, ".zane", "packages", "drama_episode", slug);
-    await mkdir(outDir, { recursive: true });
-    const concatFile = path.join(outDir, "concat-" + Date.now() + ".txt");
-    await writeFile(concatFile, entries.map(f => "file '" + f.replace(/'/g, "'\\''") + "'").join("\n"), "utf8");
-    const output = path.join(outDir, slug + "-整集.mp4");
-
-    try {
-      const { spawn } = await import("node:child_process");
-      await new Promise((resolve, reject) => {
-        const child = spawn("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", concatFile, "-c", "copy", output], { windowsHide: true });
-        let err = "";
-        child.stderr.on("data", chunk => { err += String(chunk); });
-        child.on("error", error => reject(new Error("调不起 ffmpeg：" + error.message)));
-        child.on("close", code => code === 0 ? resolve() : reject(new Error("ffmpeg 拼接失败：" + err.slice(-300))));
-      });
-    } finally {
-      await rm(concatFile, { force: true }).catch(() => {});
-    }
-
-    const segs = ordered.filter(s => (s.files || []).length).map(s => s.segment);
-    // 拼片结果也走 updateState：拼片期间用户可能又提了一段，直接写会 409 把新段冲掉。
-    try {
-      await updateState((state2) => {
-        if (state2.episodes?.[key]) {
-          state2.episodes[key].mergedAt = new Date().toISOString();
-          state2.episodes[key].mergedFile = output;
-          state2.episodes[key].mergedSegments = segs;
-          refreshSummary(state2, key);
-        }
-      }, log);
-    } catch (error) {
-      log("warn", "整集已拼好，但账上没记下拼片时间", { error: String(error) });
-    }
-    return { ok: true, file: output, missing, segments: segs };
+    const result = await framework.localExport.writePlan({
+      kind: "episode-video", title: target.label,
+      segments: ordered.map(segment => ({ runId: segment.sceneRunId, files: segment.files })),
+    });
+    const segments = ordered.map(segment => segment.segment);
+    const current = await loadState();
+    if (current.doc?.revision !== doc?.revision) throw new Error("拼片期间工程账发生变化，请按当前选片重新拼接");
+    Object.assign(current.state.episodes[key], {
+      mergedAt: new Date().toISOString(), mergedFile: result.url, mergedSegments: segments,
+    });
+    refreshSummary(current.state, key);
+    await saveState(current.state, doc.revision);
+    log("info", "整集拼片完成", { episodeKey: key, segments });
+    return { outputs: { action: "rebuild_episode", episodeKey: key, file: result.url, result: [result.url], segments } };
   }
 
   function pruneTakes(takes) {
@@ -288,7 +232,7 @@ export default function createPackage(framework) {
 
   function snapshotTake(segmentRecord, take) {
     segmentRecord.activeTakeId = take.takeId;
-    for (const key of ["segment", "status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "at"]) segmentRecord[key] = take[key];
+    for (const key of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "at"]) segmentRecord[key] = take[key];
   }
 
   function legacyTakes(record) {
@@ -386,43 +330,26 @@ export default function createPackage(framework) {
       snapshotTake(record, take);
       refreshSummary(current, key);
     }, log);
-    const started = await framework.scenes.run({
-      scene: sceneKey,
-      inputValues: sceneInputs,
-      title: label + " " + segment,
-    });
-    await updateState((current) => {
-      const target = getEpisode(current, key);
-      const record = target.segments[segment]; const take = record.takes.find(item => item.takeId === takeId);
-      take.sceneRunId = started.runId; take.packageRunId = runId; snapshotTake(record, take);
-      refreshSummary(current, key);
-    }, log).catch(error => log("warn", "已提交运行，但工程账的运行ID暂未写入", { segment, sceneRunId: started.runId, error: String(error) }));
-    log("info", "已提交出片", { sceneRunId: started.runId });
-
     let finished;
+    let outputs;
+    let files;
     try {
-      finished = await framework.scenes.wait(started.runId);
+      finished = await framework.scenes.run({ scene: sceneKey, inputValues: sceneInputs, title: label + " " + segment });
       if (finished.status !== "completed") throw new Error("这一段没有跑成：" + (finished.error || finished.status));
+      outputs = finished.outputs;
+      files = videoFiles(outputs);
+      if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
     } catch (error) {
       await updateState((current) => {
-        const target = getEpisode(current, key);
-        const record = target.segments[segment]; const take = record.takes.find(item => item.takeId === takeId);
-        Object.assign(take, { status: "failed", sceneRunId: started.runId, error: String(error && error.message ? error.message : error).slice(0, 500), at: new Date().toISOString() }); if (record.activeTakeId === takeId) snapshotTake(record, take);
+        const record = getEpisode(current, key).segments[segment];
+        const take = record.takes.find(item => item.takeId === takeId);
+        Object.assign(take, {
+          status: "failed", sceneRunId: finished?.runId ?? null,
+          error: String(error?.message ?? error).slice(0, 500), at: new Date().toISOString(),
+        });
+        if (record.activeTakeId === takeId) snapshotTake(record, take);
         refreshSummary(current, key);
-      }, log).catch(writeError => log("error", "分段失败且状态写账失败", { segment, sceneRunId: started.runId, error: String(writeError) }));
-      throw error;
-    }
-
-    const { outputs } = await framework.scenes.outputs(started.runId);
-    const files = localVideoFiles(outputs, framework.env.projectDirectory);
-    if (!files.length) {
-      const error = new Error("这一段跑完了但没有视频产出，请到运行记录里看这一步的输出");
-      await updateState((current) => {
-        const target = getEpisode(current, key);
-        const record = target.segments[segment]; const take = record.takes.find(item => item.takeId === takeId);
-        Object.assign(take, { status: "failed", sceneRunId: started.runId, error: error.message, at: new Date().toISOString() }); if (record.activeTakeId === takeId) snapshotTake(record, take);
-        refreshSummary(current, key);
-      }, log).catch(writeError => log("error", "分段缺失输出且状态写账失败", { segment, sceneRunId: started.runId, error: String(writeError) }));
+      }, log).catch(writeError => log("error", "分段失败且状态写账失败", { segment, error: String(writeError) }));
       throw error;
     }
 
@@ -434,7 +361,7 @@ export default function createPackage(framework) {
       else if (!target.bible) { target.bible = bible; target.bibleAt = new Date().toISOString(); }
       const record = target.segments[segment];
       const take = record.takes.find(item => item.takeId === takeId);
-      Object.assign(take, { status: "completed", packageRunId: runId, sceneRunId: started.runId, files, outputs, error: null, wroteScript: !hasShots, at: new Date().toISOString() });
+      Object.assign(take, { status: "completed", packageRunId: runId, sceneRunId: finished.runId, files, outputs, error: null, wroteScript: !hasShots, at: new Date().toISOString() });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
       refreshSummary(state3, key);
       return target;
@@ -458,7 +385,7 @@ export default function createPackage(framework) {
         episodeKey: key,
         segment,
         result: files,
-        sceneRunId: started.runId,
+        sceneRunId: finished.runId,
         packageRunId: runId,
         // 自动写稿时把稿也回传，用户能看见这一段实际按什么拍的。
         ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
@@ -495,6 +422,7 @@ export default function createPackage(framework) {
     async run({ inputs = {}, log = framework.log, runId, action }) {
       if (action === "create_episode") return createEpisode(inputs);
       if (action === "select_take") return selectTake(inputs);
+      if (action === "rebuild_episode") return rebuildEpisode(inputs, log);
       if (action === "run_segment") return runSegment({ inputs, log, runId });
       // Existing package clients retain the original execution behavior.
       return runSegment({ inputs, log, runId });

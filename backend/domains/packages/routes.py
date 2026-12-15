@@ -1,7 +1,9 @@
 """Single-source HTTP + MCP routes for code scene packages, retired config guard (410), and legacy archive."""
 from __future__ import annotations
 
-from backend.contracts.registry import OperationRegistry
+from pydantic import BaseModel
+
+from backend.contracts.registry import OperationRegistry, OperationResult
 from backend.core.errors import ApiError
 from backend.core.security import RequestContext
 
@@ -41,8 +43,22 @@ def _parse_int(q: dict[str, str], name: str, *, default: int) -> int:
         raise ApiError(400, "INVALID_REQUEST", f"{name} 必须为整数") from exc
 
 
+class _PackageExportResponse(BaseModel):
+    """Binary ZIP response, not JSON."""
+
+
 def register_package_routes(registry: OperationRegistry, service: CodePackageService) -> None:
     """Register admin + user-portal code-package routes and retired 410 config-package guards."""
+
+    @registry.operation(
+        op_id="download_own_code_package_export", method="GET",
+        path="/api/v1/self/packages/{package_id}/runs/{package_run_id}/export",
+        access="authenticated", summary="下载本人场景包运行的受控剪辑包",
+        response_model=_PackageExportResponse, tags=("packages",),
+    )
+    async def download_own_export(ctx: RequestContext) -> OperationResult:
+        assert ctx.principal is not None
+        return await service.read_export(ctx.principal, ctx.path_params["package_id"], ctx.path_params["package_run_id"])
 
     # ---- Admin code-package routes ----
     @registry.operation(

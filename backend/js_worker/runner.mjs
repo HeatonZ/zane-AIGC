@@ -402,8 +402,9 @@ Object.defineProperty(Error, "prepareStackTrace", {
 function buildFramework(params) {
   const pkgId = String(params.packageId || "");
   const executors = Array.isArray(params.executors) ? params.executors : [];
+  let lastLog = Promise.resolve();
   const logFn = (level, message, fields = {}) => {
-    hostCall("host.log", { packageId: pkgId, level: String(level), message: String(message), fields }).catch(() => {});
+    lastLog = hostCall("host.log", { packageId: pkgId, level: String(level), message: String(message), fields }).catch(() => {});
   };
   const framework = {
     env: {
@@ -433,7 +434,10 @@ function buildFramework(params) {
     },
     log: logFn,
   };
-  return { framework, logFn };
+  const flushLogs = async () => {
+    await lastLog;
+  };
+  return { framework, logFn, flushLogs };
 }
 
 async function loadPackage(entryPath, framework) {
@@ -451,12 +455,14 @@ async function loadPackage(entryPath, framework) {
 
 async function runPackage(params) {
   const entryPath = String(params.entryPath || "");
-  const { framework, logFn } = buildFramework(params);
+  const { framework, logFn, flushLogs } = buildFramework(params);
   const instance = await loadPackage(entryPath, framework);
   const controller = new AbortController();
-  const timeoutMs = Math.max(200, Math.min(300000, Number(params.timeoutMs ?? 60000)));
+  const timeoutMs = Math.max(200, Math.min(2400000, Number(params.timeoutMs ?? 60000)));
+  const inputs = params.inputs && typeof params.inputs === "object" ? params.inputs : {};
   const runInput = {
-    ...(params.inputs && typeof params.inputs === "object" ? params.inputs : {}),
+    ...inputs,
+    inputs,
     runId: String(params.packageRunId || ""),
     signal: controller.signal,
     log: logFn,
@@ -471,6 +477,7 @@ async function runPackage(params) {
       }, timeoutMs);
     });
     const out = await Promise.race([p, t]);
+    await flushLogs();
     const serialized = JSON.stringify(out ?? {});
     if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
       throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包输出体积超出 1 MiB 限制");
@@ -484,7 +491,7 @@ async function runPackage(params) {
 async function runPackageHook(params) {
   const entryPath = String(params.entryPath || "");
   const hookName = String(params.hook || "");
-  const { framework, logFn } = buildFramework(params);
+  const { framework, logFn, flushLogs } = buildFramework(params);
   const instance = await loadPackage(entryPath, framework);
   const hook = (instance.taskHooks && instance.taskHooks[hookName]) || (instance.task && instance.task[hookName]);
   if (typeof hook !== "function") {
@@ -498,6 +505,7 @@ async function runPackageHook(params) {
     signal: controller.signal,
     log: logFn,
   });
+  await flushLogs();
   const serialized = JSON.stringify(out ?? {});
   if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
     throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包钩子输出体积超出 1 MiB 限制");

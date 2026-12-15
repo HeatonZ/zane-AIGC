@@ -1,14 +1,16 @@
 # scene-packages/legacy
 
-这里的三个代码场景包（`ai_image`、`drama_episode`、`story_video`）按原样归档保存，随仓库版本管理。
+旧版场景包框架的归档说明。
 
-它们写于旧版场景包框架，入口使用了当前受限 Bun Worker 未提供的接口：
+三个代码场景包（`ai_image`、`drama_episode`、`story_video`）已按当前 Python/Bun 架构改写并迁到 `scene-packages/` 根目录，可被 `CodePackageService` 默认发现：
 
-- `framework.scenes.wait` / `framework.scenes.outputs`
-- `framework.env.projectDirectory`
+- 入口通过宿主桥接调用现有发布场景运行链（`SceneService`/`RunService`/`AssetService`）；
+- 不再使用旧框架的 `scenes.wait` / `scenes.outputs` / `env.projectDirectory`；
+- 不访问任意主机文件，不启动任意进程；导出走受控压缩包下载。
 
-当前 `CodePackageService` 只扫描 `scene-packages/` 的直接子目录，因此放在 `legacy/` 下不会被自动发现或对用户启用。适配当前框架（或改写入库的包契约）后再移动到 `scene-packages/` 根目录即可启用。
+本目录只保留未被当前加载器读取的历史 v2 材料：
 
-说明：
-- `story_video/package-v2.json` 是历史 v2 清单，`entry` 仍指向 `index.mjs`，加载器不会读取该文件，原样保留。
-- 原目录中还有本机探测脚本与样例文件，因含本机路径未纳入公开仓库。
+- `story_video/package-v2.json`：历史 v2 清单，`entry` 仍指向 `index.mjs`，原样保留。
+- `story_video/index-v2.mjs`：对应的历史入口文件。
+
+原目录中的本机探测脚本与样例文件因含本机路径未纳入公开仓库。

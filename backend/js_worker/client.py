@@ -132,11 +132,11 @@ class BunJsWorkerClient:
                 raise JsWorkerError("INVALID_FILE_ENCODING", "文件不是有效的 UTF-8 文本") from exc
 
         if method == "host.localExport.writePlan":
-            if self._local_export_root is None:
-                raise JsWorkerError("LOCAL_EXPORT_DISABLED", "未配置本地导出根目录，禁止写出文件")
             plan = params.get("plan")
             if callbacks.local_export is not None:
                 return await callbacks.local_export(plan)
+            if self._local_export_root is None:
+                raise JsWorkerError("LOCAL_EXPORT_DISABLED", "未配置本地导出根目录，禁止写出文件")
             if not isinstance(plan, dict) or not isinstance(plan.get("items"), list):
                 raise JsWorkerError("INVALID_CODE_OUTPUT", "localExport plan 必须包含 items 数组")
             written: list[dict[str, str]] = []

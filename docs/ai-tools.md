@@ -1532,6 +1532,16 @@ DELETE /api/v1/self/run-subscriptions/{subscription_id}
 
 取消当前用户自己的运行唤醒订阅
 
+## download_own_code_package_export
+
+GET /api/v1/self/packages/{package_id}/runs/{package_run_id}/export
+
+- 权限：`authenticated`
+- MCP：`-`
+- 幂等：`none`
+
+下载本人场景包运行的受控剪辑包
+
 ## list_code_packages
 
 GET /api/v1/code-packages

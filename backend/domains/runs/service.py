@@ -256,6 +256,7 @@ class RunService:
     async def submit_run(
         self, req: SubmitRunRequest, *, owner_user_id: str | None, enforce_user_cap: bool,
         principal: Principal | None = None,
+        package_run_id: str | None = None,
     ) -> RunDetailResponse:
         run_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
         resumed_uuid = _parse_run_uuid(req.resumeFromRunId) if req.resumeFromRunId else None
@@ -298,7 +299,7 @@ class RunService:
                 scene_id=scene_id,
                 scene_version=req.sceneVersion,
                 owner_user_id=owner_user_id,
-                package_run_id=None,
+                package_run_id=package_run_id,
                 resumed_from_run_id=resumed_uuid,
                 rerun_from_run_id=None,
                 step_count=len(steps),
