@@ -59,32 +59,33 @@ const COLLAPSE_CHARS = 900;
 const COLLAPSE_LINES = 14;
 
 /** 长文本默认折叠，按真实换行显示；不用内滚动框，避免内容被藏在看不见的地方。 */
-function TextBlock({ text }: { text: string }) {
+function TextBlock({ text, decodeEscapes = false }: { text: string; decodeEscapes?: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  // 嵌套 JSON 里的换行常被转义成字面量 \n，展示时还原成换行。
-  const readable = text.includes("\\n") ? text.replaceAll("\\r\\n", "\n").replaceAll("\\n", "\n") : text;
+  // 只有在字符串来自被再次解析的 JSON（双重转义）时才还原字面量换行，普通文本原样显示。
+  const readable = decodeEscapes && text.includes("\\n") ? text.replaceAll("\\r\\n", "\n").replaceAll("\\n", "\n") : text;
   const lines = readable.split("\n");
   const collapsible = readable.length > COLLAPSE_CHARS || lines.length > COLLAPSE_LINES;
   if (!collapsible) return <span className="run-value-text">{readable}</span>;
-  const preview = lines.length > COLLAPSE_LINES ? lines.slice(0, COLLAPSE_LINES - 2).join("\n") : readable.slice(0, COLLAPSE_CHARS);
+  let preview = readable.slice(0, COLLAPSE_CHARS);
+  const previewLines = preview.split("\n");
+  if (previewLines.length > COLLAPSE_LINES) preview = previewLines.slice(0, COLLAPSE_LINES - 2).join("\n");
   return <span className="run-value-text run-value-text-long">
     <span className="run-value-text-preview">{expanded ? readable : preview + (preview.length < readable.length ? "…" : "")}</span>
     <button type="button" className="run-value-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起" : `展开全文（${readable.length} 字）`}</button>
   </span>;
 }
-
-function scalar(value: unknown): ReactNode {
+function scalar(value: unknown, decodeEscapes: boolean): ReactNode {
   if (value === undefined) return "未提供";
   if (value === null) return "空值";
   if (typeof value === "boolean") return value ? "是" : "否";
-  if (typeof value === "string") return <TextBlock text={value} />;
+  if (typeof value === "string") return <TextBlock text={value} decodeEscapes={decodeEscapes} />;
   if (typeof value === "number") return String(value);
   return String(value);
 }
 
-function ValueNode({ value, depth = 0, source, mediaUserId }: { value: unknown; depth?: number; source?: Omit<AssetSource, "mediaIndex">; mediaUserId?: string }): ReactNode {
+function ValueNode({ value, depth = 0, source, mediaUserId, fromJson = false }: { value: unknown; depth?: number; source?: Omit<AssetSource, "mediaIndex">; mediaUserId?: string; fromJson?: boolean }): ReactNode {
   const structured = typeof value === "string" ? parseStructuredString(value) : value;
-  if (structured !== value) return <ValueNode value={structured} depth={depth} source={source} mediaUserId={mediaUserId} />;
+  if (structured !== value) return <ValueNode value={structured} depth={depth} source={source} mediaUserId={mediaUserId} fromJson />;
   // 可预览媒体优先；但「判断得出是媒体叶子」与「渲染得出图」是两件事。认成媒体却拿不到任何
   // 可预览地址时（例如只剩展示名的固定素材引用）继续往下按原始字段渲染，而不是整块空白。
   const isMediaLeaf = isRunMediaRecord(value as JsonValue) || (typeof value === "string" && runOutputMediaItems(value, undefined, source).length > 0);
@@ -95,17 +96,17 @@ function ValueNode({ value, depth = 0, source, mediaUserId }: { value: unknown; 
     if (!value.length) return <span className="run-value-empty">暂无项目</span>;
     return <div className="run-value-array">
       <small className="run-value-count">共 {value.length} 项</small>
-      <ol>{value.map((item, index) => <li key={index}><ValueNode value={item} depth={depth + 1} source={source} mediaUserId={mediaUserId} /></li>)}</ol>
+      <ol>{value.map((item, index) => <li key={index}><ValueNode value={item} depth={depth + 1} source={source} mediaUserId={mediaUserId} fromJson={fromJson} /></li>)}</ol>
     </div>;
   }
   if (value && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>);
     if (!entries.length) return <span className="run-value-empty">暂无字段</span>;
     return <dl className={`run-value-object${depth ? " nested" : ""}`}>
-      {entries.map(([key, item]) => <div key={key}><dt>{labelForKey(key)}</dt><dd><ValueNode value={item} depth={depth + 1} source={source} mediaUserId={mediaUserId} /></dd></div>)}
+      {entries.map(([key, item]) => <div key={key}><dt>{labelForKey(key)}</dt><dd><ValueNode value={item} depth={depth + 1} source={source} mediaUserId={mediaUserId} fromJson={fromJson} /></dd></div>)}
     </dl>;
   }
-  return scalar(value);
+  return scalar(value, fromJson);
 }
 
 /** Render structured run data as labeled fields and lists instead of a JSON dump. */

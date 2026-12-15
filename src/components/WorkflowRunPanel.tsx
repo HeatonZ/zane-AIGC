@@ -100,7 +100,7 @@ function formatTimestamp(value?: string) {
 }
 
 function defaultTab(status: WorkflowRunResult["status"]): RunDetailTab {
-  return ["failed", "cancelled", "stale", "waiting"].includes(status) ? "steps" : "results";
+  return status === "completed" ? "results" : "steps";
 }
 
 /** 运行详情：按结果、步骤、输入、回执分区展示，默认折叠长内容，避免把整份快照平铺成不可读的文本墙。 */
@@ -140,6 +140,7 @@ export default function WorkflowRunPanel({
   const effectiveInputs = inputValues ?? record.inputValues;
   const receipt = record.receipt;
   const rerunPlan = record.rerunPlan;
+  const outputs = result.outputs ?? [];
   const statuses = [...new Set([...(snapshotWorkflow?.steps?.map(step => step.id) ?? []), ...result.steps.map(step => step.stepId)])]
     .map(id => result.steps.find(step => step.stepId === id)?.status ?? "pending");
   const progress = {
@@ -151,16 +152,16 @@ export default function WorkflowRunPanel({
   };
   const iterationSteps = result.steps.filter((step) => step.items?.length);
   const iterationCount = iterationSteps.reduce((total, step) => total + (step.items?.length ?? 0), 0);
-  const finalOutputs = (result.outputs ?? []).filter((output) => hasContent(output.value)).sort((a, b) => Number(runOutputMediaItems(b.value, b.type).length > 0) - Number(runOutputMediaItems(a.value, a.type).length > 0));
-  const emptyOutputs = (result.outputs ?? []).filter((output) => !hasContent(output.value));
+  const finalOutputs = outputs.filter((output) => hasContent(output.value)).sort((a, b) => Number(runOutputMediaItems(b.value, b.type).length > 0) - Number(runOutputMediaItems(a.value, a.type).length > 0));
+  const emptyOutputs = outputs.filter((output) => !hasContent(output.value));
   const inputFields = (snapshotWorkflow?.inputs ?? []).filter(field => effectiveInputs && Object.prototype.hasOwnProperty.call(effectiveInputs, field.key));
   const declaredInputKeys = new Set(inputFields.map(field => field.key));
   const extraInputKeys = effectiveInputs ? Object.keys(effectiveInputs).filter(key => !declaredInputKeys.has(key)) : [];
   const inputCount = inputFields.length + extraInputKeys.length;
   const canComposeClips = !["queued", "running", "cancelling", "waiting"].includes(result.status) && result.steps.some(step => step.items?.some(item => item.status === "completed") && Object.values(step.outputTypes ?? {}).some(type => /^(video|video_list)$/.test(type)));
-  const hasCommercePack = !["queued", "running", "cancelling"].includes(result.status) && (result.outputs.some((output) => output.key === "commerce_manifest" && Array.isArray(output.value) && output.value.length > 0) || result.steps.some((step) => step.items?.some((item) => item.status === "completed" && item.outputs?.commerce_manifest)));
+  const hasCommercePack = !["queued", "running", "cancelling"].includes(result.status) && (outputs.some((output) => output.key === "commerce_manifest" && Array.isArray(output.value) && output.value.length > 0) || result.steps.some((step) => step.items?.some((item) => item.status === "completed" && item.outputs?.commerce_manifest)));
 
-  useEffect(() => { setTab(defaultTab(result.status)); }, [result.runId]);
+  useEffect(() => { setTab(defaultTab(result.status)); }, [result.runId, result.status]);
 
   const workflowInputLabel = (key: string) => snapshotWorkflow?.inputs?.find(field => field.key === key)?.label?.trim();
   const workflowOutputLabel = (key: string) => snapshotWorkflow?.outputs?.find(field => field.key === key)?.label?.trim();
@@ -174,7 +175,7 @@ export default function WorkflowRunPanel({
   }
 
   const tabs: Array<{ id: RunDetailTab; label: string; count?: number }> = [
-    { id: "results", label: "最终结果", count: (result.outputs ?? []).length },
+    { id: "results", label: "最终结果", count: outputs.length },
     { id: "steps", label: "执行步骤", count: result.steps.length },
     { id: "inputs", label: "输入快照", count: inputCount },
     { id: "receipt", label: "回执与归档" },
@@ -242,7 +243,7 @@ export default function WorkflowRunPanel({
         </div>
         <code className="run-result-id" title={result.runId}>{result.runId.slice(0, 8)}</code>
       </div>
-      <RunMetrics progress={progress} outputCount={result.outputs.length} expectedOutputCount={snapshotWorkflow?.outputs?.length ?? result.outputs.length}
+      <RunMetrics progress={progress} outputCount={outputs.length} expectedOutputCount={snapshotWorkflow?.outputs?.length ?? outputs.length}
         createdAt={(result as WorkflowRunRecord & { createdAt?: string }).createdAt ?? result.startedAt} finishedAt={result.finishedAt} status={result.status} />
 
       {cancelled && <div className="workflow-run-cancellation-reason" role="status"><strong>取消原因</strong><span>{result.cancellationReason ?? (result.error && result.error !== "运行已取消" ? result.error : "这条历史记录没有保存具体取消原因")}</span></div>}
@@ -264,10 +265,10 @@ export default function WorkflowRunPanel({
       </nav>
 
       {tab === "results" && <div className="run-pane run-results-pane">
-        {(canComposeClips || hasCommercePack || (["completed", "failed", "cancelled", "stale"].includes(result.status) && result.outputs.some(output => /^(image|video|audio)(_list)?$/.test(output.type) && runOutputMediaItems(output.value, output.type).length > 0))) && <div className="run-result-actions">
+        {(canComposeClips || hasCommercePack || (["completed", "failed", "cancelled", "stale"].includes(result.status) && outputs.some(output => /^(image|video|audio)(_list)?$/.test(output.type) && runOutputMediaItems(output.value, output.type).length > 0))) && <div className="run-result-actions">
           {canComposeClips && <button className="button button-outline" type="button" onClick={() => setSelectingClips(true)}>镜头选版 / 合成</button>}
           {hasCommercePack && <a className="button button-outline" href={`/api/v1/runs/${encodeURIComponent(result.runId)}/commerce-pack.zip`}><Download size={14} />按平台打包下载{result.status !== "completed" ? "（已完成部分）" : ""}</a>}
-          {["completed", "failed", "cancelled", "stale"].includes(result.status) && result.outputs.filter(output => /^(image|video|audio)(_list)?$/.test(output.type) && runOutputMediaItems(output.value, output.type).length > 0).map(output => <RunMediaDownloadButton key={output.key} runId={result.runId} outputKey={output.key} />)}
+          {["completed", "failed", "cancelled", "stale"].includes(result.status) && outputs.filter(output => /^(image|video|audio)(_list)?$/.test(output.type) && runOutputMediaItems(output.value, output.type).length > 0).map(output => <RunMediaDownloadButton key={output.key} runId={result.runId} outputKey={output.key} />)}
         </div>}
         {selectingClips && <ClipSelectionDialog run={result as WorkflowRunRecord} onClose={() => setSelectingClips(false)} onComposed={runId => { setSelectingClips(false); if (onComposedRun) onComposedRun(runId); else onOpenRuns?.(); }} />}
         {finalOutputs.length ? <div className="run-output-list">
@@ -329,17 +330,7 @@ export default function WorkflowRunPanel({
       </div>}
 
       {tab === "receipt" && <div className="run-pane run-receipt-pane">
-        {receipt && <section className="run-info-card">
-          <h4>运行回执 · 固定快照与产物入口</h4>
-          <dl className="run-kv">
-            <div><dt>场景 / 版本</dt><dd>{receipt.snapshot.sceneId} · {receipt.snapshot.versionId ?? "历史未记录版本"}</dd></div>
-            <div><dt>质检分层</dt><dd>{runQualityLine(receipt.quality)}<small>执行完成不等于规格/内容/交付已验证；详情走 list_run_critiques/get_run_critique。</small></dd></div>
-            <div><dt>输入 / 固定素材</dt><dd>{receipt.inputs.total} 字段 · {receipt.fixedAssets.references?.length ?? 0} 项引用</dd></div>
-            <div><dt>产物入口</dt><dd>{receipt.artifacts.finalOutputs.selector.tool} · {receipt.artifacts.mediaExport.selector.tool}</dd></div>
-            <div><dt>复用来源</dt><dd>{receipt.reuse.sources?.length ? receipt.reuse.sources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
-            <div><dt>回执 revision</dt><dd>{receipt.revision}</dd></div>
-          </dl>
-        </section>}
+        {receipt && <RunReceiptCard receipt={receipt} />}
         {rerunPlan && <section className="run-info-card">
           <h4>本次重算范围</h4>
           <ul className="run-rerun-plan">{rerunPlan.steps?.map((step) => <li key={step.stepId}><strong>{step.name}</strong><span>{step.action === "reuse" ? "复用" : step.action === "replace" ? "替换" : "重算"}</span><small>{step.reason}</small></li>)}</ul>
@@ -374,6 +365,27 @@ export default function WorkflowRunPanel({
   );
 }
 
+/** 历史回执可能缺少固定素材/复用数组或快照字段，逐项可选访问避免详情整页崩溃。 */
+export function RunReceiptCard({ receipt }: { receipt: NonNullable<WorkflowRunRecord["receipt"]> }) {
+  const snapshot = receipt.snapshot;
+  const quality = receipt.quality;
+  const references = receipt.fixedAssets?.references ?? [];
+  const reuseSources = receipt.reuse?.sources ?? [];
+  const finalOutputs = receipt.artifacts?.finalOutputs?.selector?.tool ?? "未记录";
+  const mediaExport = receipt.artifacts?.mediaExport?.selector?.tool ?? "未记录";
+  return <section className="run-info-card">
+    <h4>运行回执 · 固定快照与产物入口</h4>
+    <dl className="run-kv">
+      <div><dt>场景 / 版本</dt><dd>{snapshot?.sceneId ?? "历史未记录"} · {snapshot?.versionId ?? "历史未记录版本"}</dd></div>
+      <div><dt>质检分层</dt><dd>{quality ? runQualityLine(quality) : "未记录"}<small>执行完成不等于规格/内容/交付已验证；详情走 list_run_critiques/get_run_critique。</small></dd></div>
+      <div><dt>输入 / 固定素材</dt><dd>{receipt.inputs?.total ?? 0} 字段 · {references.length} 项引用</dd></div>
+      <div><dt>产物入口</dt><dd>{finalOutputs} · {mediaExport}</dd></div>
+      <div><dt>复用来源</dt><dd>{reuseSources.length ? reuseSources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
+      <div><dt>回执 revision</dt><dd>{receipt.revision ?? "未记录"}</dd></div>
+    </dl>
+  </section>;
+}
+
 function StepItem({ step, item, definitionPrompt, runId, now, liveRun, onRerunStep, workflowInputLabel, workflowOutputLabel, outputRenderer }: {
   step: WorkflowRunStepResult; item: WorkflowRunStepItemResult; definitionPrompt?: string; runId: string;
   now: number; liveRun: boolean; onRerunStep?: (stepId?: string, itemIndex?: number, mode?: "rerun" | "replace") => void;
@@ -382,7 +394,8 @@ function StepItem({ step, item, definitionPrompt, runId, now, liveRun, onRerunSt
   const itemInputs = item.inputs ?? {};
   const itemOutputs = item.outputs ?? {};
   const inputKeys = Object.keys(itemInputs);
-  const outputKeys = Object.keys(itemOutputs);
+  const outputKeys = [...new Set([...Object.keys(step.outputLabels ?? {}), ...Object.keys(itemOutputs)])];
+  const promptTemplate = item.stepSnapshot?.promptTemplate ?? definitionPrompt;
   return <details className="run-step-item" open={item.status === "failed" || undefined}>
     <summary>
       <span className="run-step-title"><strong>第 {item.index + 1} 项</strong><small>{outputValueLabel(item.value)}</small></span>
@@ -398,7 +411,7 @@ function StepItem({ step, item, definitionPrompt, runId, now, liveRun, onRerunSt
       {item.error && <div className="workflow-run-item-error">{item.error}</div>}
       {item.warnings?.length ? <RunWarnings warnings={item.warnings} /> : null}
       {item.agentPrompt && <section className="run-step-section"><div className="run-step-section-heading"><h4>提示词</h4><small>实际发送</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>提示词<small>实际发送</small></dt><dd><StepValue value={item.agentPrompt} type="text" /></dd></div></dl></section>}
-      {!item.agentPrompt && !item.inputs && definitionPrompt && <section className="run-step-section"><div className="run-step-section-heading"><h4>提示词模板</h4><small>旧记录未保存实际文本</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>提示词模板</dt><dd><StepValue value={definitionPrompt} type="text" /></dd></div></dl></section>}
+      {!item.agentPrompt && promptTemplate && <section className="run-step-section"><div className="run-step-section-heading"><h4>提示词模板</h4><small>旧记录未保存实际文本</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>提示词模板</dt><dd><StepValue value={promptTemplate} type="text" /></dd></div></dl></section>}
       {item.agentResponse !== undefined && <section className="run-step-section run-step-agent-response"><div className="run-step-section-heading"><h4>模型原始返回</h4><small>解析失败时保存</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>完整响应</dt><dd><StepValue value={item.agentResponse} type="text" /></dd></div></dl></section>}
       {inputKeys.length > 0 && <section className="run-step-section"><div className="run-step-section-heading"><h4>输入</h4><small>{inputKeys.length} 项</small></div><dl className="run-step-fields">{inputKeys.map((key) => {
         const label = step.inputLabels?.[key] ?? workflowInputLabel(key) ?? labelForKey(key);
@@ -406,7 +419,7 @@ function StepItem({ step, item, definitionPrompt, runId, now, liveRun, onRerunSt
       })}</dl></section>}
       {outputKeys.length > 0 && <section className="run-step-section"><div className="run-step-section-heading"><h4>输出</h4><small>{outputKeys.length} 项</small></div><dl className="run-step-fields">{outputKeys.map((key) => {
         const label = step.outputLabels?.[key] ?? workflowOutputLabel(key) ?? labelForKey(key);
-        return <div className="run-step-field" key={key}><dt>{label}{label !== key && <code>{key}</code>}</dt><dd><StepValue value={itemOutputs[key]} source={item.status === "completed" ? { runId, stepId: step.stepId, itemIndex: item.index, outputKey: key } : undefined} type={outputRenderer === "text" || outputRenderer === "json" ? outputRenderer : step.outputTypes?.[key]} /></dd></div>;
+        return <div className="run-step-field" key={key}><dt>{label}{label !== key && <code>{key}</code>}</dt><dd>{Object.prototype.hasOwnProperty.call(itemOutputs, key) ? <StepValue value={itemOutputs[key]} source={item.status === "completed" ? { runId, stepId: step.stepId, itemIndex: item.index, outputKey: key } : undefined} type={outputRenderer === "text" || outputRenderer === "json" ? outputRenderer : step.outputTypes?.[key]} /> : <p className="run-step-empty">尚未生成</p>}</dd></div>;
       })}</dl></section>}
     </div>
   </details>;

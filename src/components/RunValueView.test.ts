@@ -31,9 +31,26 @@ test("长文本默认折叠并给出字数", () => {
   assert.doesNotMatch(html, /x{1500}/);
 });
 
-test("文本里的字面量换行转义按换行显示", () => {
-  const html = render("第一行\\n第二行", "text");
-  assert.ok(html.includes("第一行\n第二行"));
+test("超长单行加多行文本的预览同时受字符数与行数限制", () => {
+  const text = "x".repeat(3000) + "\n" + Array.from({ length: 20 }, (_, index) => `line${index}`).join("\n");
+  const html = render(text, "text");
+  assert.match(html, /展开全文/);
+  assert.doesNotMatch(html, /x{1500}/);
+  assert.doesNotMatch(html, /line15/);
+});
+
+test("普通文本里的字面量反斜杠与转义序列保持原样", () => {
+  const windowsPath = render("C:\\new\\note.txt", "text");
+  assert.ok(windowsPath.includes("C:\\new\\note.txt"));
+  const literal = render("第一行\\n第二行", "text");
+  assert.ok(literal.includes("第一行\\n第二行"));
+  assert.ok(!literal.includes("第一行\n第二行"));
+});
+
+test("双重转义 JSON 字符串里的换行在解析后还原", () => {
+  const inner = JSON.stringify({ source: "line1\\nline2" });
+  const html = render({ request: inner });
+  assert.ok(html.includes("line1\nline2"));
 });
 
 test("常见字段名有中文标签", () => {

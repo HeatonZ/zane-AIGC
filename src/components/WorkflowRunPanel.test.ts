@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import WorkflowRunPanel from "./WorkflowRunPanel";
+import WorkflowRunPanel, { RunReceiptCard } from "./WorkflowRunPanel";
 import type { WorkflowRunRecord } from "../types";
 
 function renderPanel(run: WorkflowRunRecord) {
@@ -19,7 +19,7 @@ test("旧快照 workflow 为空对象时运行详情面板仍可渲染", () => {
     startedAt: "2026-12-14T03:11:00.000Z",
     inputValues: {},
     steps: [],
-    outputs: [],
+    outputs: undefined,
     workflow: {},
   } as unknown as WorkflowRunRecord;
 
@@ -79,6 +79,25 @@ test("失败运行默认落在执行步骤，未执行步骤不显示成失败",
   assert.match(html, /1 步未执行/);
 });
 
+test("运行中的任务默认展示执行步骤便于实时观察", () => {
+  const run = {
+    runId: "d1d1d1d1-1111-4222-8333-944455556666",
+    sceneId: "demo",
+    workflowName: "AI视频生成",
+    status: "running",
+    startedAt: "2026-12-15T08:00:00.000Z",
+    inputValues: {},
+    workflow: { name: "AI视频生成", inputs: [], steps: [], outputs: [] },
+    steps: [{ stepId: "running-step", name: "正在生成的步骤", status: "running" }],
+    outputs: [],
+  } as unknown as WorkflowRunRecord;
+
+  const html = renderPanel(run);
+  assert.match(html, /正在运行/);
+  assert.match(html, /正在生成的步骤/);
+  assert.match(html, /运行中/);
+});
+
 test("步骤详情单栏渲染，没有输入的步骤不显示空输入区", () => {
   const run = {
     runId: "b1b1b1b1-1111-4222-8333-944455556666",
@@ -100,4 +119,17 @@ test("步骤详情单栏渲染，没有输入的步骤不显示空输入区", ()
   assert.doesNotMatch(html, /未配置步骤输入/);
   assert.match(html, /提示词/);
   assert.match(html, /hello/);
+});
+
+test("历史回执缺嵌套数组时回执卡片仍可渲染", () => {
+  const receipt = {
+    snapshot: { sceneId: "demo" },
+    revision: 3,
+  } as unknown as NonNullable<WorkflowRunRecord["receipt"]>;
+
+  const html = renderToStaticMarkup(createElement(RunReceiptCard, { receipt }));
+  assert.match(html, /运行回执/);
+  assert.match(html, /demo/);
+  assert.match(html, /无记录/);
+  assert.match(html, /未记录/);
 });
