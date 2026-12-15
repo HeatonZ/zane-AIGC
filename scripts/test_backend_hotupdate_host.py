@@ -30,7 +30,7 @@ _PROTECTED = (
     "backend/engine/queue.py", "backend/engine/scheduler.py",
     "backend/engine/contracts.py", "backend/domains/credits/units.py",
 )
-_DEPENDENCY_LOCKS = ("backend/requirements.txt", "package-lock.json")
+_DEPENDENCY_DECLARATIONS = ("package.json", "backend/requirements.txt")
 _DEFAULT_OPS = (
     ("ping", "GET", "/api/ping", "authenticated"),
     ("admin_runs", "GET", "/api/runs", "admin"),
@@ -71,7 +71,7 @@ def _make_snapshot(
 ) -> Path:
     path.mkdir(parents=True)
     (path / "backend").mkdir()
-    for relative in (*_PROTECTED, *_DEPENDENCY_LOCKS):
+    for relative in (*_PROTECTED, *_DEPENDENCY_DECLARATIONS):
         _write(path / relative, "same")
     migrations = path / "backend" / "migrations"
     migrations.mkdir()
@@ -426,6 +426,57 @@ class TestBackendHotupdateHost(_HostFixture):
         self.assertEqual(host.current.generation_id, "gen_0")
         self.assertTrue(self.generation_factory.bundles["gen_1"].closed)
         self.assertIn("gen_1", self.loader_factory.unloaded)
+        await host.close()
+
+    async def test_package_lock_change_does_not_block_hot_update(self) -> None:
+        host = self.make_host()
+        await host.start(self.snapshots["gen0"], release_id="gen0")
+        _write(self.snapshots["gen0"] / "package-lock.json", "old-lock")
+        _write(self.snapshots["gen1"] / "package-lock.json", "new-lock")
+        _refresh_manifest(self.snapshots["gen0"])
+        _refresh_manifest(self.snapshots["gen1"])
+        result = await host.hot_update(
+            self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha"
+        )
+        self.assertEqual(result["current"]["generationId"], "gen_1")
+        await host.close()
+
+    async def test_package_lock_removal_does_not_block_hot_update(self) -> None:
+        host = self.make_host()
+        await host.start(self.snapshots["gen0"], release_id="gen0")
+        _write(self.snapshots["gen0"] / "package-lock.json", "old-lock")
+        _refresh_manifest(self.snapshots["gen0"])
+        _refresh_manifest(self.snapshots["gen1"])
+        result = await host.hot_update(
+            self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha"
+        )
+        self.assertEqual(result["current"]["generationId"], "gen_1")
+        await host.close()
+
+    async def test_package_json_change_blocks_hot_update(self) -> None:
+        host = self.make_host()
+        await host.start(self.snapshots["gen0"], release_id="gen0")
+        _write(self.snapshots["gen1"] / "package.json", "changed")
+        _refresh_manifest(self.snapshots["gen1"])
+        with self.assertRaises(HotUpdateError) as ctx:
+            await host.hot_update(
+                self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha"
+            )
+        self.assertEqual(ctx.exception.code, "HOT_UPDATE_DEPENDENCY_CHANGED")
+        self.assertEqual(host.current.generation_id, "gen_0")
+        await host.close()
+
+    async def test_requirements_change_blocks_hot_update(self) -> None:
+        host = self.make_host()
+        await host.start(self.snapshots["gen0"], release_id="gen0")
+        _write(self.snapshots["gen1"] / "backend/requirements.txt", "changed")
+        _refresh_manifest(self.snapshots["gen1"])
+        with self.assertRaises(HotUpdateError) as ctx:
+            await host.hot_update(
+                self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha"
+            )
+        self.assertEqual(ctx.exception.code, "HOT_UPDATE_DEPENDENCY_CHANGED")
+        self.assertEqual(host.current.generation_id, "gen_0")
         await host.close()
 
     async def test_health_check_failure_keeps_current_generation(self) -> None:

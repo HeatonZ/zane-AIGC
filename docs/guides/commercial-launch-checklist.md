@@ -6,7 +6,7 @@
 
 - [ ] 目标提交已由 PR 合入 `main`；当前分支为 `main`，工作树干净，`HEAD` 与目标提交一致。
 - [ ] PostgreSQL 数据库、受限账号、必要迁移与备份由宿主准备；连接串只通过 `ZANE_DATABASE_DSN` 或 `--database-dsn` 交给 Python。
-- [ ] Bun 1.3.14 与 `package-lock.json` 锁定的前端依赖已预置；源码树保持干净。
+- [ ] Bun 1.3.14 与宿主本地 `package-lock.json`（不纳入 Git/快照）锁定的前端依赖已预置；源码树保持干净。
 - [ ] 数据目录与资产根目录位于源码树之外，且已有可恢复备份。
 - [ ] 管理监听默认回环；非回环绑定显式 `--allow-lan-ingress`，公网入口显式 `--public-host` / `--public-port`，并由防火墙限制来源。
 - [ ] 生产模式加 `--production --secure-cookies`，发布标识使用不含秘密的 `--release-id`。

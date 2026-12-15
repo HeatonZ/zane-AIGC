@@ -8,7 +8,7 @@ Zane Drama 是本地私有 AIGC 工作台：场景草稿与发布、运行队列
 - Python 虚拟环境留在源码树外，开发沿用现有外部 dev venv；源码整理不创建源码内 venv、不搬生产解释器或外部配置。解释器选择见 [生产更新](docs/guides/production-updates.md#生产四入口与外部解释器)。
 - PostgreSQL 19：数据库、账号与 schema 迁移由宿主离线准备；启动器不建库、不建账号、不授予权限。需要迁移时显式使用 `--auto-migrate`。
 - Bun 1.3.14：源码前端固定版本。若 Bun 不在 PATH，设置 `ZANE_SOURCE_BUN` 为实际可执行文件。
-- 前端依赖由宿主预置，版本必须与 `package-lock.json` 中 `react`、`react-dom`、`lucide-react`、`scheduler` 的锁定版本一致；`frontend/source.mjs` 会在启动时校验。
+- 前端依赖由宿主预置；`package-lock.json` 是宿主本地锁文件，不再由 Git 跟踪、不进入热更新快照。本地锁文件中 `react`、`react-dom`、`lucide-react`、`scheduler` 的锁定版本必须与预置依赖一致；`frontend/source.mjs` 会在启动时校验。新克隆或新 worktree 需由宿主按安装流程预置该本地文件。
 
 启动器 `scripts/start.py` 只负责进程编排与配置校验，不安装依赖、不写源码目录。运行数据、日志、媒体与临时文件放在源码树外的独立数据目录。
 

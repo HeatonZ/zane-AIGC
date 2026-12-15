@@ -6,7 +6,7 @@
 
 - 项目 Python 环境（验证版本 3.13.12）与 `backend/requirements.txt`；包含 Psycopg 3.3.10 / libpq。
 - PostgreSQL：数据库与受限账号由宿主离线准备；连接串只通过 `ZANE_DATABASE_DSN` 或 `--database-dsn` 交给 Python，不写入仓库、前端或日志。需要应用待执行迁移时显式加 `--auto-migrate`。
-- Bun 1.3.14；不在 PATH 时设置 `ZANE_SOURCE_BUN`。前端依赖须预置且与 `package-lock.json` 锁定版本一致。
+- Bun 1.3.14；不在 PATH 时设置 `ZANE_SOURCE_BUN`。前端依赖须预置；`package-lock.json` 为宿主本地锁文件（不纳入 Git/快照），其锁定的前端版本须与预置依赖一致。
 - 运行数据目录（`--data-dir`）与资产根目录（`--assets-root`）位于源码树之外；源码树保持只读干净。
 
 ## 管理端与前端
