@@ -1,0 +1,282 @@
+"""Built-in packages through real Bun, published scenes, queue, executor and owner-scoped assets."""
+from __future__ import annotations
+
+import asyncio
+from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from uuid import UUID, uuid4
+from zipfile import ZipFile
+
+from PIL import Image
+
+from backend.core.errors import ApiError
+from backend.core.security import Principal
+from backend.domains.assets.repo import MemoryAssetRepo
+from backend.domains.assets.service import AssetService
+from backend.domains.credits.repo import MemoryCreditRepo
+from backend.domains.packages.models import StartPackageRunRequest
+from backend.domains.packages.repo import MemoryPackageRepo
+from backend.domains.packages.runtime import PackageRuntime
+from backend.domains.packages.service import CodePackageService, PackageExecution
+from backend.domains.runs.service import RunService
+from backend.domains.scenes.models import CreateSceneRequest, PublishSceneRequest, UpdateSceneRequest
+from backend.domains.scenes.repo import MemorySceneRepo
+from backend.domains.scenes.service import SceneService
+from backend.engine.archived_media import media_collection
+from backend.engine.contracts import ProviderOutcome, ProviderRegistry
+from backend.engine.executor import WorkflowExecutor
+from backend.engine.queue import MemoryRunStore
+from backend.engine.scheduler import ResourceScheduler
+
+PACKAGES = Path(__file__).resolve().parents[1] / "scene-packages"
+
+
+def bindings():
+    result = []
+    for package_id in ("ai_image", "drama_episode", "story_video"):
+        spec = json.loads((PACKAGES / package_id / "package.json").read_text(encoding="utf-8"))["zaneScenePackage"]
+        result.extend((package_id, entry) for entry in (spec.get("executors") or [{"key": "default", **spec["executor"]}]))
+    return result
+
+
+class _MediaProvider:
+    capability_id = "core.code"
+    gpu_mode = "none"
+    external_receipt_required = False
+
+    def __init__(self, root):
+        self.root = root
+        self.calls = []
+        self.failure = False
+        self.empty = False
+
+    async def validate_config(self, config):
+        pass
+
+    async def execute(self, ctx):
+        self.calls.append(ctx)
+        if self.failure:
+            return ProviderOutcome(status="failed", error_code="MODEL_FAILED", error_message="model unavailable")
+        if self.empty:
+            return ProviderOutcome(status="completed", outputs={})
+        kind = ctx.config["mediaKind"]
+        name = {"image": "result.png", "video": "result.mp4", "audio": "result.mp3"}[kind]
+        root = self.root / "runs" / str(ctx.run_id) / "outputs" / "media"
+        root.mkdir(parents=True, exist_ok=True)
+        if kind == "image":
+            Image.new("RGB", (12, 12), (10, 20, 30)).save(root / name)
+        else:
+            (root / name).write_bytes(b"fake-provider-media")
+        return ProviderOutcome(status="completed", outputs={"result": media_collection(kind, [name], ctx.run_id)})
+
+
+class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="zane_package_test_")
+        self.root = Path(self.tmp.name)
+        self.credits = MemoryCreditRepo()
+        self.repo = MemoryPackageRepo(credit_repo=self.credits)
+        self.store = MemoryRunStore(credit_repo=self.credits)
+        self.assets = AssetService(MemoryAssetRepo(), blob_root=self.root / "assets", run_store=self.store)
+        self.scenes = SceneService(MemorySceneRepo())
+        self.provider = _MediaProvider(self.root)
+        registry = ProviderRegistry()
+        registry.register(self.provider)
+        self.executor = WorkflowExecutor(self.store, registry, ResourceScheduler())
+        self.runs = RunService(self.store, executor=self.executor, data_dir=self.root, asset_service=self.assets)
+        self.runtime = PackageRuntime(self.scenes, self.runs, self.assets, self.repo, data_dir=self.root)
+        self.service = CodePackageService(
+            self.repo, packages_root=PACKAGES, scene_runner=self.runtime.run_scene,
+            asset_saver=self.runtime.save_asset, export_writer=self.runtime.write_export,
+            export_reader=self.runtime.read_export,
+        )
+        self.user = Principal("user-a", "alice", "user", True, package_ids=("ai_image", "story_video", "drama_episode"))
+        self.other = Principal("user-b", "bob", "user", True, package_ids=self.user.package_ids)
+        for user in (self.user, self.other):
+            await self.credits.apply_delta(user_id=user.user_id, delta_units=10000, kind="adjustment",
+                                          ref_type="test", ref_id=user.user_id, idempotency_key=user.user_id,
+                                          actor_user_id=None, note="fixture")
+        self.pump = asyncio.create_task(self._pump())
+
+    async def asyncTearDown(self):
+        self.pump.cancel()
+        await asyncio.gather(self.pump, return_exceptions=True)
+        self.tmp.cleanup()
+
+    async def _pump(self):
+        while True:
+            claimed = await self.store.claim_next("default", uuid4(), 30)
+            if claimed:
+                await self.executor.execute_claimed(claimed)
+            else:
+                await asyncio.sleep(0.01)
+
+    async def publish(self, package_id, key, *, newer=False):
+        entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
+        scene_id = entry["sceneId"]
+        kind = "video" if package_id == "drama_episode" else "audio" if key == "music" else "image"
+        workflow = {
+            "inputs": [{"key": "images", "type": "image_list"}, {"key": "reference_images", "type": "image_list"}],
+            "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
+                       "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
+                       "inputs": [{"key": "prompt", "sourceRef": "input.prompt"},
+                                  {"key": "reference_images", "sourceRef": "input.reference_images"},
+                                  {"key": "shots", "sourceRef": "input.shots"},
+                                  {"key": "content", "sourceRef": "input.content"}],
+                       "outputs": [{"key": "result", "type": kind + "_list"}]}],
+        }
+        try:
+            row = await self.scenes.create_scene(CreateSceneRequest(sceneId=scene_id, name="fixture", workflow=workflow))
+        except ApiError as error:
+            if error.status_code != 409:
+                raise
+            current = await self.scenes._repo.get_scene(scene_id)
+            row = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=current.revision, workflow=workflow))
+        await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId=entry["versionId"]), actor_id=None)
+        if newer:
+            workflow["steps"][0]["capabilityConfig"]["revisionMarker"] = "NEWER-MUST-NOT-RUN"
+            row = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=row.revision, workflow=workflow))
+            await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId=str(uuid4())), actor_id=None)
+
+    async def run_package(self, package_id, inputs, *, user=None, action=None):
+        return await self.service.start_run(package_id, StartPackageRunRequest(inputs=inputs, action=action),
+                                            principal=user or self.user, enforce_package_acl=True)
+
+    def output(self, result):
+        self.assertEqual(result.status, "completed", result.snapshot)
+        value = result.snapshot["result"]
+        return value.get("outputs", value)
+
+    async def test_default_discovery_and_missing_host_fail_closed(self):
+        service = CodePackageService(MemoryPackageRepo(), packages_root=PACKAGES)
+        self.assertEqual([p.packageId for p in (await service.list_admin_packages()).packages],
+                         ["ai_image", "drama_episode", "story_video"])
+        result = await service.start_run("ai_image", StartPackageRunRequest(inputs={"prompt": "test"}),
+                                         principal=None, enforce_package_acl=False)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
+
+    async def test_missing_fixed_versions_fail_closed(self):
+        self.assertEqual(len(bindings()), 7)
+        for package_id, entry in bindings():
+            with self.subTest(package=package_id, key=entry["key"]):
+                with self.assertRaises(ApiError) as caught:
+                    await self.runtime.run_scene(entry, {"inputValues": {}}, PackageExecution(package_id, "parent", self.user, self.user.user_id))
+                self.assertEqual(caught.exception.code, "SCENE_VERSION_NOT_FOUND")
+        failed = await self.run_package("ai_image", {"prompt": "missing published version"})
+        self.assertEqual(failed.status, "failed")
+        self.assertEqual(failed.snapshot["error"]["code"], "SCENE_VERSION_NOT_FOUND")
+        self.assertEqual(failed.settledCreditsUnits, 0)
+        self.assertEqual((await self.credits.get_balance_summary(self.user.user_id))[0], 10000)
+        self.assertEqual(self.provider.calls, [])
+
+    async def test_ai_image_fixed_publication_archive_and_single_settlement(self):
+        await self.publish("ai_image", "default", newer=True)
+        result = await self.run_package("ai_image", {"prompt": "cat", "billable": False, "creditCostUnits": 999999})
+        output = self.output(result)
+        self.assertEqual(len(output["result"]), 1)
+        child = await self.runs.get_run(output["sceneRunId"], owner_scope=self.user.user_id)
+        self.assertEqual(child.status, "completed")
+        self.assertEqual(child.packageRunId, result.packageRunId)
+        self.assertEqual(child.sceneVersion, 1)
+        self.assertEqual(self.provider.calls[0].config["revisionMarker"], "default")
+        self.assertEqual(child.maxReservedCreditsUnits, 0)
+        self.assertEqual(result.settledCreditsUnits, 5)
+        self.assertEqual((await self.credits.get_balance_summary(self.user.user_id))[0], 9995)
+        media = await self.runs.read_run_media(child.runId, "result.png", owner_scope=self.user.user_id)
+        self.assertTrue(media.raw_body.startswith(b"\x89PNG"))
+        with self.assertRaises(ApiError):
+            await self.runs.read_run_media(child.runId, "result.png", owner_scope=self.other.user_id)
+        for mode in ("failure", "empty"):
+            setattr(self.provider, mode, True)
+            failed = await self.run_package("ai_image", {"prompt": "must fail"})
+            self.assertEqual(failed.status, "failed", failed.snapshot)
+            self.assertEqual(failed.settledCreditsUnits, 0 if mode == "failure" else 5)
+            setattr(self.provider, mode, False)
+
+    async def test_story_project_segment_generate_edit_export_and_owner_isolation(self):
+        for key in ("moss_image", "image_to_image", "music"):
+            await self.publish("story_video", key)
+        base = {"project": "故事", "episode": "1", "segment": "1"}
+        self.output(await self.run_package("story_video", {**base, "action": "create_project"}))
+        self.output(await self.run_package("story_video", {**base, "action": "save_story", "story": "第一段"}))
+        self.output(await self.run_package("story_video", {**base, "action": "add_segment", "story_note": "庭院"}))
+        generated = self.output(await self.run_package("story_video", {**base, "action": "generate_image", "image_prompt": "庭院"}))
+        edited = self.output(await self.run_package("story_video", {**base, "action": "edit_image", "image_prompt": "夜晚"}))
+        self.assertEqual(edited["anchorRunId"], generated["sceneRunId"])
+        self.assertTrue(edited["referenceAsset"]["assetId"])
+        self.assertEqual(edited["referenceAsset"]["assetVersion"], 1)
+        music = self.output(await self.run_package("story_video", {**base, "action": "make_music", "music_caption": "soft"}))
+        self.output(await self.run_package("story_video", {**base, "action": "save_timing", "timing_json": [{"start": 0, "end": 2, "text": "旁白"}]}))
+        export_inputs = {**base, "action": "export_edit_package", "images_json": [{"path": edited["images"][0], "duration": 2}], "audio_path": music["tracks"][0]}
+        exported = await self.run_package("story_video", export_inputs)
+        data = self.output(exported)
+        self.assertIn(exported.packageRunId, data["downloadUrl"])
+        response = await self.service.read_export(self.user, "story_video", exported.packageRunId)
+        with ZipFile(BytesIO(response.raw_body)) as archive:
+            self.assertEqual(set(archive.namelist()), {"subtitles.srt", "timeline.fcpxml", "image-1.png", "narration.mp3"})
+            self.assertIn("image-1.png", archive.read("timeline.fcpxml").decode())
+            self.assertIn("narration.mp3", archive.read("timeline.fcpxml").decode())
+            self.assertIn("00:00:02,000", archive.read("subtitles.srt").decode())
+        with self.assertRaises(ApiError):
+            await self.service.read_export(self.other, "story_video", exported.packageRunId)
+        with self.assertRaises(ApiError):
+            await self.service.read_self_store(self.other, "story_video", "story-video-projects")
+        self.output(await self.run_package("story_video", {**base, "action": "create_project"}, user=self.other))
+        self.output(await self.run_package("story_video", {**base, "action": "save_timing", "timing_json": [{"start": 0, "end": 2, "text": "other"}]}, user=self.other))
+        denied = await self.run_package("story_video", export_inputs, user=self.other)
+        self.assertEqual(denied.status, "failed")
+        self.assertEqual(denied.snapshot["error"]["code"], "OBJECT_NOT_FOUND")
+        denied = await self.run_package("story_video", {**export_inputs, "images_json": [{"path": "F:/private/image.png", "duration": 2}]})
+        self.assertEqual(denied.status, "failed")
+        execution = PackageExecution("story_video", exported.packageRunId, self.other, self.other.user_id)
+        with self.assertRaises(ApiError):
+            await self.runtime.save_asset({"source": {"runId": generated["sceneRunId"], "outputKey": "result"}}, None, execution)
+
+    async def test_drama_new_episode_segment_writer_and_composition_gap(self):
+        for key in ("shots", "write"):
+            await self.publish("drama_episode", key)
+        base = {"series": "短剧", "episode_no": "1", "series_bible": "古代庭院"}
+        self.output(await self.run_package("drama_episode", base, action="create_episode"))
+        shot = self.output(await self.run_package("drama_episode", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4, "characters": "1,2"}]}, action="run_segment"))
+        self.assertEqual(len(shot["result"]), 1)
+        self.assertEqual(self.provider.calls[0].inputs["shots"][0]["selection"]["characters"], [1, 2])
+        self.output(await self.run_package("drama_episode", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
+        self.assertIn("古代庭院", self.provider.calls[-1].inputs["content"])
+        state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+        self.assertEqual(state.value["segments"], ["1", "2"])
+        take = state.value["episodes"]["短剧 #1"]["segments"]["1"]["activeTakeId"]
+        self.output(await self.run_package("drama_episode", {**base, "segment": "1", "take_id": take}, action="select_take"))
+        gap = await self.run_package("drama_episode", base, action="rebuild_episode")
+        self.assertEqual(gap.status, "failed")
+        self.assertEqual(gap.snapshot["error"]["code"], "PACKAGE_COMPOSITION_UNAVAILABLE")
+        self.assertEqual(gap.settledCreditsUnits, 0)
+        state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+        self.assertIsNone(state.value["mergedAt"])
+        self.provider.failure = True
+        failed = await self.run_package("drama_episode", {**base, "segment": "3", "brief": "fail"}, action="run_segment")
+        self.assertEqual(failed.status, "failed")
+        state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+        self.assertEqual(state.value["episodes"]["短剧 #1"]["segments"]["3"]["status"], "failed")
+        with self.assertRaises(ApiError):
+            await self.service.read_self_store(self.other, "drama_episode", "episode-state")
+
+    async def test_raw_media_and_child_host_file_access_rejected(self):
+        await self.publish("ai_image", "default")
+        denied = await self.run_package("ai_image", {"prompt": "cat", "images": ["F:/private.png"]})
+        self.assertEqual(denied.status, "failed")
+        self.assertEqual(denied.snapshot["error"]["code"], "INVALID_ASSET_REFERENCE")
+        entry = next(e for p, e in bindings() if p == "ai_image")
+        current = await self.scenes._repo.get_scene(entry["sceneId"])
+        workflow = current.draft["workflow"]
+        workflow["steps"][0]["capabilityConfig"]["fileAccess"] = {"enabled": True}
+        row = await self.scenes.update_scene(entry["sceneId"], UpdateSceneRequest(revision=current.revision, workflow=workflow))
+        publication = str(uuid4())
+        await self.scenes.publish_scene(entry["sceneId"], PublishSceneRequest(revision=row.revision, publicationId=publication), actor_id=None)
+        with self.assertRaises(ApiError) as caught:
+            await self.runtime.run_scene({**entry, "versionId": publication}, {"inputValues": {}}, PackageExecution("ai_image", "parent", self.user, self.user.user_id))
+        self.assertEqual(caught.exception.code, "PACKAGE_FILE_ACCESS_DENIED")
+        self.assertEqual(self.provider.calls, [])

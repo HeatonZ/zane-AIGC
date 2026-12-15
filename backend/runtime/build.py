@@ -42,6 +42,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.domains.feedback.repo import MemoryFeedbackRepo, PostgresFeedbackRepo
     from backend.domains.feedback.service import FeedbackService
     from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
+    from backend.domains.packages.runtime import PackageRuntime
     from backend.domains.packages.service import CodePackageService
     from backend.domains.runs.service import RunService
     from backend.domains.scenes.repo import MemorySceneRepo, PostgresSceneRepo
@@ -139,7 +140,13 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         data_dir=context.data_dir,
         asset_service=asset_svc,
     )
-    pkg_svc = CodePackageService(pkg_repo, packages_root=context.packages_root, js_worker=js_worker)
+    package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir)
+    pkg_svc = CodePackageService(
+        pkg_repo, packages_root=context.packages_root,
+        js_worker=BunJsWorkerClient(bun_executable=context.bun_executable),
+        scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
+        export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
+    )
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
         "auth_service": auth_svc,

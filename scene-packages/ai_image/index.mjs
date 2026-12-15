@@ -19,18 +19,16 @@ export default function createPackage(framework) {
       // 只把场景契约里存在的字段递进去：没传参考图就不要带空数组，
       // 免得场景把它当成「上传了 0 张图」而不是「没有参考图」。
       const sceneInputs = { prompt, ...(images.length ? { images } : {}) };
-      const started = await framework.scenes.run({
+      const finished = await framework.scenes.run({
         inputValues: sceneInputs,
         title: prompt.slice(0, 20),
       });
-      log("info", "已提交出图", { sceneRunId: started.runId });
-
-      const finished = await framework.scenes.wait(started.runId);
+      log("info", "已取得出图运行终态", { sceneRunId: finished.runId });
       if (finished.status !== "completed") {
         throw new Error("出图未完成：" + (finished.error || finished.status));
       }
 
-      const { outputs } = await framework.scenes.outputs(started.runId);
+      const { outputs } = finished;
       // 场景产出的类型是 image_list（不是 image）：按 type === "image" 过滤会一张都取不到，
       // 表现就是「跑完了但没有图」。这里认列表类型，同时兼容单值。
       const images2 = (outputs || []).flatMap(item => {
@@ -45,12 +43,13 @@ export default function createPackage(framework) {
           return [];
         });
       });
-      log("info", "出图完成", { sceneRunId: started.runId, imageCount: images2.length });
+      if (!images2.length) throw new Error("出图完成但没有已归档图片");
+      log("info", "出图完成", { sceneRunId: finished.runId, imageCount: images2.length });
 
       return {
         outputs: {
           result: images2,
-          sceneRunId: started.runId,
+          sceneRunId: finished.runId,
           packageRunId: runId,
         },
       };

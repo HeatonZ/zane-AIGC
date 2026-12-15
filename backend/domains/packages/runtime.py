@@ -1,0 +1,285 @@
+"""Host capabilities backed by published workflows and owner-scoped archives."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import re
+from typing import Any
+from urllib.parse import quote, unquote
+from uuid import uuid4
+from zipfile import ZipFile
+
+from backend.contracts.registry import OperationResult
+from backend.core.errors import ApiError
+from backend.core.media import SECURITY_MEDIA_HEADERS, detect_media_mime_type
+from backend.core.security import Principal, resolve_contained_path
+from backend.domains.assets.service import AssetService, MAX_REFERENCE_IMAGE_BYTES
+from backend.domains.runs.asset_media import _LEGACY_IMAGE_KEYS
+from backend.domains.runs.models import CancelRunRequest, RunDetailResponse, SubmitRunRequest
+from backend.domains.runs.service import RunService
+from backend.domains.scenes.service import SceneService
+from backend.engine.archived_media import media_items
+
+from .repo import PackageRepository
+from .service import PackageExecution
+
+_ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)")
+_MEDIA_KINDS = {"image", "video", "audio"}
+_SCENE_TIMEOUT_SECONDS = 2100
+_EXPORT_LIMIT_BYTES = 64 * 1024 * 1024
+_EXPORT_MEDIA_LIMIT = 200
+_EXPORT_FILENAME = "story-edit-package.zip"
+_PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
+                   ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
+
+
+def _media_input(value: Any, key: str) -> Any:
+    if value is None or value == "":
+        return value
+    if isinstance(value, list):
+        return [_media_input(item, key) for item in value]
+    if isinstance(value, dict):
+        asset_id, version = value.get("assetId"), value.get("assetVersion")
+        if isinstance(asset_id, str) and asset_id and type(version) is int and version > 0:
+            return {"assetId": asset_id, "assetVersion": version}
+    raise ApiError(400, "INVALID_ASSET_REFERENCE", f"{key} 需要固定版本的素材引用")
+
+
+class PackageRuntime:
+    def __init__(self, scenes: SceneService, runs: RunService, assets: AssetService,
+                 packages: PackageRepository, *, data_dir: Path) -> None:
+        self._scenes = scenes
+        self._runs = runs
+        self._assets = assets
+        self._packages = packages
+        self._run_root = (data_dir / "runs").resolve()
+        self._export_root = (data_dir / "package-exports").resolve()
+
+    async def _workflow(self, entry: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        cursor = None
+        while True:
+            try:
+                page = await self._scenes.list_versions(entry["sceneId"], limit=100, cursor=cursor)
+            except ApiError as error:
+                if error.status_code == 404:
+                    raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "没有找到绑定的发布场景版本") from error
+                raise
+            for version in page.items:
+                if version.publicationId == entry["versionId"]:
+                    detail = await self._scenes.get_version(entry["sceneId"], version.version)
+                    workflow = detail.snapshot.get("workflow")
+                    if not isinstance(workflow, dict) or not workflow.get("steps"):
+                        raise ApiError(409, "INVALID_SCENE_VERSION", "发布快照缺少可执行工作流")
+                    return version.version, workflow
+            cursor = page.nextCursor
+            if cursor is None:
+                raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "没有找到绑定的发布场景版本")
+
+    async def run_scene(self, entry: dict[str, str], payload: dict[str, Any],
+                        execution: PackageExecution) -> dict[str, Any]:
+        if execution.package_run_id is None:
+            raise ApiError(403, "PACKAGE_RUN_REQUIRED", "仅场景包运行可提交子运行")
+        version, workflow = await self._workflow(entry)
+        inputs = payload.get("inputValues")
+        if not isinstance(inputs, dict):
+            raise ApiError(400, "INVALID_REQUEST", "场景输入必须为对象")
+        inputs = dict(inputs)
+        media_keys = set(_LEGACY_IMAGE_KEYS) & inputs.keys()
+        for field in workflow.get("inputs") or []:
+            if isinstance(field, dict) and field.get("key") in inputs:
+                if str(field.get("type", "")).removesuffix("_list") in _MEDIA_KINDS:
+                    media_keys.add(field["key"])
+        for key in media_keys:
+            inputs[key] = _media_input(inputs[key], key)
+        if any(isinstance(step, dict) and isinstance(step.get("capabilityConfig"), dict)
+               and any(step["capabilityConfig"].get(key) for key in ("fileAccess", "localExport"))
+               for step in workflow.get("steps") or []):
+            raise ApiError(403, "PACKAGE_FILE_ACCESS_DENIED", "场景包子运行不得启用主机文件访问或任意导出")
+        run_id = str(uuid4())
+        try:
+            async with asyncio.timeout(_SCENE_TIMEOUT_SECONDS):
+                run = await self._runs.submit_run(
+                    SubmitRunRequest(runId=run_id, sceneId=entry["sceneId"], sceneVersion=version,
+                                     runTitle=str(payload.get("title") or "")[:200],
+                                     workflow=workflow, inputValues=inputs),
+                    owner_user_id=execution.owner_user_id,
+                    enforce_user_cap=bool(execution.principal and execution.principal.role != "admin"),
+                    principal=execution.principal, package_run_id=execution.package_run_id,
+                )
+                while run.status in ("queued", "running", "cancelling"):
+                    await asyncio.sleep(0.25)
+                    run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+                if run.status == "waiting":
+                    await self._cancel(run_id, execution)
+                    raise ApiError(409, "PACKAGE_SCENE_REVIEW_REQUIRED", "绑定场景需要人工审核，已取消子运行")
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            await self._cancel(run_id, execution)
+            if isinstance(exc, TimeoutError):
+                raise ApiError(504, "PACKAGE_SCENE_TIMEOUT", "等待场景子运行超时") from exc
+            raise
+        return {"runId": run.runId, "sceneId": run.sceneId, "versionId": entry["versionId"],
+                "status": run.status, "error": run.error,
+                "outputs": self._outputs(run) if run.status == "completed" else []}
+
+    async def _cancel(self, run_id: str, execution: PackageExecution) -> None:
+        try:
+            await self._runs.cancel_run(run_id, CancelRunRequest(reason="package_execution_stopped"),
+                                        owner_scope=execution.owner_user_id)
+        except ApiError as error:
+            if error.status_code != 404:
+                raise
+
+    def _archive_file(self, value: Any, run_id: str, kind: str) -> Path | None:
+        if isinstance(value, dict):
+            locator = value.get("locator")
+            value = locator.get("value") if isinstance(locator, dict) and locator.get("type") == "url" else value.get("url")
+        match = _ARCHIVE_URL.fullmatch(value) if isinstance(value, str) else None
+        if match is None or match[1] != run_id:
+            return None
+        name = unquote(match[2])
+        if not name or name in {".", ".."} or any(c in name for c in '/\\:\x00'):
+            return None
+        try:
+            root = resolve_contained_path(self._run_root, f"{run_id}/outputs/media")
+            path = resolve_contained_path(root, name)
+        except ApiError:
+            return None
+        return path if path.is_file() and detect_media_mime_type(None, name).startswith(f"{kind}/") else None
+
+    def _outputs(self, run: RunDetailResponse) -> list[dict[str, Any]]:
+        result = []
+        workflow = run.workflow or {}
+        for step in workflow.get("steps", []):
+            if not isinstance(step, dict):
+                continue
+            step_id = step.get("id") or step.get("stepId")
+            values = next((entry["value"] for entry in run.outputs if entry["key"] == step_id), None)
+            if not isinstance(values, dict):
+                continue
+            ports = {p.get("key"): p.get("type") for p in (step.get("outputs") or []) if isinstance(p, dict)}
+            for key, value in values.items():
+                port_type = str(ports.get(key) or "")
+                kind = port_type.removesuffix("_list")
+                if kind not in _MEDIA_KINDS and isinstance(value, dict):
+                    kind = value.get("mediaKind")
+                if kind in _MEDIA_KINDS:
+                    urls = []
+                    for item in media_items(value):
+                        path = self._archive_file(item, run.runId, kind)
+                        if path is not None:
+                            urls.append(f"/api/v1/self/runs/{run.runId}/media/{quote(path.name)}" if run.ownerUserId
+                                        else f"/api/v1/runs/{run.runId}/media/{quote(path.name)}")
+                    if urls:
+                        result.append({"key": key, "stepId": step_id, "type": f"{kind}_list", "value": urls})
+                elif isinstance(value, str) and port_type in {"text", "string", "markdown"}:
+                    result.append({"key": key, "stepId": step_id, "type": "text", "value": value})
+        return result
+
+    async def _source_run(self, run_id: str, execution: PackageExecution) -> RunDetailResponse:
+        run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+        parent = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
+        if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or parent is None
+                or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包产物不存在")
+        return run
+
+    async def save_asset(self, request: Any, _media: Any, execution: PackageExecution) -> dict[str, Any]:
+        source = request.get("source") if isinstance(request, dict) else None
+        if execution.package_id != "story_video" or not isinstance(source, dict):
+            raise ApiError(400, "INVALID_ASSET_REFERENCE", "需要故事视频已归档的来源图片")
+        run_id, key, index = source.get("runId"), source.get("outputKey"), source.get("mediaIndex", 0)
+        if not isinstance(run_id, str) or not isinstance(key, str) or type(index) is not int or index < 0:
+            raise ApiError(400, "INVALID_ASSET_REFERENCE", "来源图片引用无效")
+        run = await self._source_run(run_id, execution)
+        urls = [url for output in self._outputs(run) if output["key"] == key and output["type"] == "image_list"
+                for url in output["value"]]
+        path = self._archive_file(urls[index], run.runId, "image") if index < len(urls) else None
+        if path is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "来源图片不存在")
+        with path.open("rb") as file:
+            content = file.read(MAX_REFERENCE_IMAGE_BYTES + 1)
+        if len(content) > MAX_REFERENCE_IMAGE_BYTES:
+            raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", "来源图片超过 20MB")
+        saved = await self._assets.upload_asset(
+            raw_bytes=content, raw_filename_header=path.name, asset_id=None,
+            name=str(request.get("name") or path.name), kind="image", project=execution.package_id,
+            owner_user_id=execution.owner_user_id, expected_revision=None, enforce_quota=False,
+        )
+        return {"reference": saved.reference}
+
+    async def _export_source(self, source: Any, kind: str, execution: PackageExecution) -> tuple[bytes, str]:
+        match = _ARCHIVE_URL.fullmatch(source) if isinstance(source, str) else None
+        if match is None:
+            raise ApiError(400, "INVALID_EXPORT_SOURCE", "仅接受本人同包归档链接或固定版本图片素材")
+        run = await self._source_run(match[1], execution)
+        path = self._archive_file(source, run.runId, kind)
+        approved = {url for output in self._outputs(run) if output["type"] == f"{kind}_list"
+                    for url in output["value"]}
+        if path is None or not any(self._archive_file(url, run.runId, kind) == path for url in approved):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "导出来源不是已归档产物")
+        if path.stat().st_size > _EXPORT_LIMIT_BYTES:
+            raise ApiError(413, "EXPORT_TOO_LARGE", "导出媒体超过 64MB")
+        return path.read_bytes(), path.suffix.lower()
+
+    def _export_path(self, package_run_id: str) -> Path:
+        if not _PACKAGE_RUN_ID.fullmatch(package_run_id):
+            raise ApiError(400, "INVALID_REQUEST", "场景包运行 ID 无效")
+        return resolve_contained_path(self._export_root, f"{package_run_id}/{_EXPORT_FILENAME}")
+
+    async def write_export(self, plan: Any, execution: PackageExecution) -> dict[str, Any]:
+        if not isinstance(plan, dict) or execution.package_run_id is None:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
+        if plan.get("kind") == "episode-video" and execution.package_id == "drama_episode":
+            raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "当前宿主未提供受控短剧合成能力；分段视频仍可下载")
+        if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
+        parent = await self._packages.get_package_run(execution.package_run_id)
+        if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        sources = plan.get("images")
+        if not isinstance(sources, list) or not 1 <= len(sources) <= _EXPORT_MEDIA_LIMIT:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "需要 1 至 200 张图片")
+        texts = {"subtitles.srt": plan.get("srt"), "timeline.fcpxml": plan.get("fcpxml")}
+        if any(not isinstance(value, str) or not value or len(value.encode("utf-8")) > 1024 * 1024
+               for value in texts.values()):
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "字幕或时间线为空或超过 1MB")
+        entries = {name: value.encode("utf-8") for name, value in texts.items()}
+        total = sum(map(len, entries.values()))
+        for index, source in enumerate(sources):
+            content, suffix = await self._export_source(source, "image", execution)
+            if suffix not in _MEDIA_SUFFIXES:
+                raise ApiError(400, "INVALID_EXPORT_SOURCE", "导出媒体格式不支持")
+            entries[f"image-{index + 1}{suffix}"] = content
+            total += len(content)
+            if total > _EXPORT_LIMIT_BYTES:
+                raise ApiError(413, "EXPORT_TOO_LARGE", "导出总大小超过 64MB")
+        if plan.get("audio"):
+            content, suffix = await self._export_source(plan["audio"], "audio", execution)
+            if suffix not in _MEDIA_SUFFIXES or total + len(content) > _EXPORT_LIMIT_BYTES:
+                raise ApiError(413, "EXPORT_TOO_LARGE", "旁白格式不支持或导出超过 64MB")
+            entries[f"narration{suffix}"] = content
+        target = self._export_path(execution.package_run_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with ZipFile(target, "w") as archive:
+                for name, content in entries.items():
+                    archive.writestr(name, content)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        url = f"/api/v1/self/packages/story_video/runs/{execution.package_run_id}/export"
+        return {"srt": {"path": "subtitles.srt"}, "fcpxml": {"path": "timeline.fcpxml"},
+                "bundle": {"path": url}, "entries": list(entries)}
+
+    async def read_export(self, package_id: str, package_run_id: str, principal: Principal) -> OperationResult:
+        parent = await self._packages.get_package_run(package_run_id)
+        if (parent is None or parent.status != "completed" or parent.package_id != package_id
+                or parent.owner_user_id != principal.user_id):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+        path = self._export_path(package_run_id)
+        if not path.is_file():
+            raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+        return OperationResult(raw_body=path.read_bytes(), media_type="application/zip",
+                               headers={**SECURITY_MEDIA_HEADERS,
+                                        "Content-Disposition": f'attachment; filename="{_EXPORT_FILENAME}"'})
