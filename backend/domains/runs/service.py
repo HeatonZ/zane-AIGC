@@ -237,11 +237,27 @@ def _validate_workflow_capabilities(workflow: dict[str, Any]) -> list[dict[str, 
     return steps
 
 
-def _workflow_min_reserve_units(workflow: dict[str, Any], requested: int) -> int:
+def _resolve_input_value(inputs: dict[str, Any], path: str) -> Any:
+    """Resolve a dotted ``input.*`` path against resolved submission values."""
+    cur: Any = inputs
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            return None
+    return cur
+
+
+def _workflow_min_reserve_units(workflow: dict[str, Any], inputs: dict[str, Any], requested: int) -> int:
     """Server-side minimum credit reserve derived from step unitCredits.
 
     A client cannot make a priced run free by sending maxReservedCreditsUnits=0
-    while embedding positive unitCredits in the workflow document.
+    while embedding positive unitCredits in the workflow document. ``for_each``
+    steps charge per completed item, so their count is read from the resolved
+    input list; priced for_each steps whose item count cannot be known at
+    submission time are rejected (fail-closed) rather than under-reserved.
     """
     requested_units = max(0, int(requested or 0))
     steps = workflow.get("steps") if isinstance(workflow, dict) else None
@@ -258,7 +274,21 @@ def _workflow_min_reserve_units(workflow: dict[str, Any], requested: int) -> int
             units = int(raw or 0)
         except (TypeError, ValueError):
             continue
-        if units > 0:
+        if units <= 0:
+            continue
+        execution = step.get("execution") if isinstance(step.get("execution"), dict) else {}
+        if execution.get("mode") == "for_each":
+            source = execution.get("sourceRef")
+            if not isinstance(source, str) or not source.startswith("input."):
+                raise ApiError(
+                    400,
+                    "INVALID_WORKFLOW",
+                    "计费 for_each 步骤必须引用输入列表，无法在提交时确定预扣项目数",
+                )
+            raw_items = _resolve_input_value(inputs, source[len("input."):])
+            item_count = len(raw_items) if isinstance(raw_items, list) else 0
+            required += units * item_count
+        else:
             required += units
     return max(requested_units, required)
 
@@ -309,8 +339,8 @@ class RunService:
         scene_id = req.sceneId.strip() or str(req.workflow.get("sceneId") or "default").strip() or "default"
         steps = _validate_workflow_capabilities(req.workflow)
         workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
-        reserve_units = _workflow_min_reserve_units(workflow_doc, req.maxReservedCreditsUnits)
         submission_values = _apply_input_defaults(workflow_doc, req.inputValues)
+        reserve_units = _workflow_min_reserve_units(workflow_doc, submission_values, req.maxReservedCreditsUnits)
         materialized_paths: tuple[Path, ...] = ()
         materialized_dirs: tuple[Path, ...] = ()
         if contains_asset_references(submission_values, workflow_doc):
@@ -643,7 +673,7 @@ class RunService:
             resumed_from_run_id=None,
             rerun_from_run_id=src.run_id,
             step_count=len(steps),
-            max_reserved_credits=_workflow_min_reserve_units(wf, req.maxReservedCreditsUnits),
+            max_reserved_credits=_workflow_min_reserve_units(wf, next_inputs, req.maxReservedCreditsUnits),
             submission=sub_doc,
             snapshot=snap_doc,
             max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,

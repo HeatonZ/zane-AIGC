@@ -1,6 +1,7 @@
 """Tests for single-tenant local/LAN access: fixed identity, ingress IP allowlist, no-login app."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 import sys
 import tempfile
@@ -90,7 +91,9 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_ensure_local_owner_is_idempotent(self) -> None:
-        await self.auth.ensure_local_owner()
+        # Concurrent first requests from the two listener apps share one repo;
+        # lose the race must be absorbed, not surfaced as 409.
+        await asyncio.gather(*(self.auth.ensure_local_owner() for _ in range(5)))
         await self.auth.ensure_local_owner()
         user = await self.repo.get_user_by_id(LOCAL_OWNER_USER_ID)
         self.assertIsNotNone(user)
@@ -210,6 +213,67 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(caught.exception.status_code, 402)
         self.assertEqual(caught.exception.code, "CREDIT_INSUFFICIENT")
+
+    async def test_for_each_reserve_multiplies_by_item_count(self) -> None:
+        credit_repo = MemoryCreditRepo()
+        await credit_repo.apply_delta(
+            user_id=LOCAL_OWNER_USER_ID,
+            delta_units=150,  # enough for one item, not for all three
+            kind="adjust",
+            ref_type="",
+            ref_id="",
+            idempotency_key="seed-local-owner",
+            actor_user_id=None,
+            note="seed",
+        )
+        store = MemoryRunStore(credit_repo=credit_repo)
+        svc = RunService(store)
+        body = SubmitRunRequest(
+            workflow={
+                "steps": [
+                    {
+                        "id": "loop",
+                        "unitCredits": 100,
+                        "execution": {"mode": "for_each", "sourceRef": "input.items"},
+                    }
+                ]
+            },
+            inputValues={"items": [1, 2, 3]},
+            maxReservedCreditsUnits=0,
+        )
+        with self.assertRaises(ApiError) as caught:
+            await svc.submit_run(
+                body,
+                owner_user_id=LOCAL_OWNER_USER_ID,
+                enforce_user_cap=False,
+                principal=local_owner_principal(),
+            )
+        self.assertEqual(caught.exception.status_code, 402)
+        self.assertEqual(caught.exception.code, "CREDIT_INSUFFICIENT")
+
+    async def test_priced_for_each_with_step_source_is_rejected(self) -> None:
+        svc = RunService(MemoryRunStore(credit_repo=MemoryCreditRepo()))
+        body = SubmitRunRequest(
+            workflow={
+                "steps": [
+                    {
+                        "id": "loop",
+                        "unitCredits": 10,
+                        "execution": {"mode": "for_each", "sourceRef": "step.prev.outputs.rows"},
+                    }
+                ]
+            },
+            maxReservedCreditsUnits=0,
+        )
+        with self.assertRaises(ApiError) as caught:
+            await svc.submit_run(
+                body,
+                owner_user_id=LOCAL_OWNER_USER_ID,
+                enforce_user_cap=False,
+                principal=local_owner_principal(),
+            )
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(caught.exception.code, "INVALID_WORKFLOW")
 
 
 if __name__ == "__main__":

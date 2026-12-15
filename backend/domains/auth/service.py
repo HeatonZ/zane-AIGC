@@ -121,22 +121,31 @@ class AuthService:
         if await self._repo.get_user_by_username(LOCAL_OWNER_USERNAME) is not None:
             return
         now_s = "1970-01-01T00:00:00Z"
-        await self._repo.create_user(
-            StoredUser(
-                id=LOCAL_OWNER_USER_ID,
-                username=LOCAL_OWNER_USERNAME,
-                display_name=LOCAL_OWNER_DISPLAY_NAME,
-                role="admin",
-                enabled=True,
-                password_hash=LOCAL_OWNER_PASSWORD_HASH,
-                auth_version=1,
-                revision=1,
-                scene_ids=(),
-                package_ids=(),
-                created_at=now_s,
-                updated_at=now_s,
+        try:
+            await self._repo.create_user(
+                StoredUser(
+                    id=LOCAL_OWNER_USER_ID,
+                    username=LOCAL_OWNER_USERNAME,
+                    display_name=LOCAL_OWNER_DISPLAY_NAME,
+                    role="admin",
+                    enabled=True,
+                    password_hash=LOCAL_OWNER_PASSWORD_HASH,
+                    auth_version=1,
+                    revision=1,
+                    scene_ids=(),
+                    package_ids=(),
+                    created_at=now_s,
+                    updated_at=now_s,
+                )
             )
-        )
+        except ApiError as exc:
+            # Two listeners (admin/public apps) share one auth service; each app
+            # has its own lazy-init guard, so the loser of a concurrent first
+            # request gets a duplicate-user conflict. Verify the row exists.
+            if exc.code != "USER_ALREADY_EXISTS":
+                raise
+            if await self._repo.get_user_by_id(LOCAL_OWNER_USER_ID) is None:
+                raise
 
     async def setup_admin(self, req: SetupAdminRequest) -> tuple[PublicUserProjection, str]:
         async with self._setup_lock:
