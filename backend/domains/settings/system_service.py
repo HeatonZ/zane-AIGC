@@ -173,6 +173,7 @@ class DirectLlmCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     protocol: Literal["openai-chat", "anthropic"]
     baseUrl: str = Field(min_length=1, max_length=2048)
+    allowLoopback: bool = False
     apiKey: str | None = Field(default=None, max_length=2048)
     apiKeyEnv: str | None = Field(default=None, max_length=128)
     models: list[str] = Field(default_factory=list, max_length=200)
@@ -185,6 +186,7 @@ class DirectLlmUpdateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     protocol: Literal["openai-chat", "anthropic"]
     baseUrl: str = Field(min_length=1, max_length=2048)
+    allowLoopback: bool = False
     apiKey: str | None = Field(default=None, max_length=2048)
     apiKeyEnv: str | None = Field(default=None, max_length=128)
     models: list[str] | None = Field(default=None, max_length=200)
@@ -601,6 +603,7 @@ class SystemSettingsService:
             "name": str(saved.get("name") or pid),
             "protocol": protocol,
             "baseUrl": base_url,
+            "allowLoopback": bool(saved.get("allowLoopback", False)),
             "apiKeyEnv": api_env,
             "hasApiKey": bool(api_key),
             "credential": {
@@ -672,11 +675,12 @@ class SystemSettingsService:
         api_env = (req.apiKeyEnv or "").strip()
         if api_env and not _ENV_RE.fullmatch(api_env):
             raise ApiError(400, "INVALID_REQUEST", "apiKeyEnv 格式无效")
-        base_url = _validate_outbound_url(req.baseUrl, allow_loopback=False, resolve_dns=False)
+        base_url = _validate_outbound_url(req.baseUrl, allow_loopback=req.allowLoopback, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
             "protocol": req.protocol,
             "baseUrl": base_url,
+            "allowLoopback": req.allowLoopback,
             "apiKey": (req.apiKey or "").strip(),
             "apiKeyEnv": api_env,
             "models": [m.strip() for m in req.models if m.strip()],
@@ -697,11 +701,12 @@ class SystemSettingsService:
         next_env = str(old.get("apiKeyEnv") or "") if req.apiKeyEnv is None else req.apiKeyEnv.strip()
         if next_env and not _ENV_RE.fullmatch(next_env):
             raise ApiError(400, "INVALID_REQUEST", "apiKeyEnv 格式无效")
-        base_url = _validate_outbound_url(req.baseUrl, allow_loopback=False, resolve_dns=False)
+        base_url = _validate_outbound_url(req.baseUrl, allow_loopback=req.allowLoopback, resolve_dns=False)
         payload = {
             "name": req.name.strip(),
             "protocol": req.protocol,
             "baseUrl": base_url,
+            "allowLoopback": req.allowLoopback,
             "apiKey": next_key,
             "apiKeyEnv": next_env,
             "models": list(old.get("models") or []) if req.models is None else [m.strip() for m in req.models if m.strip()],
@@ -727,7 +732,7 @@ class SystemSettingsService:
             raise ApiError(404, "PROVIDER_NOT_FOUND", "模型提供商不存在")
         val = dict(cur.value)
         secret = str(val.get("apiKey") or "") or os.environ.get(str(val.get("apiKeyEnv") or ""), "")
-        base = _validate_outbound_url(str(val.get("baseUrl") or ""), allow_loopback=False, resolve_dns=True)
+        base = _validate_outbound_url(str(val.get("baseUrl") or ""), allow_loopback=bool(val.get("allowLoopback", False)), resolve_dns=True)
         headers = {"Authorization": f"Bearer {secret}"} if secret else {}
         try:
             async with httpx.AsyncClient(follow_redirects=False, timeout=15.0) as client:

@@ -27,11 +27,12 @@ def context(config=None, inputs=None, output_ports=(), run_id=None):
                            output_ports=tuple(output_ports))
 
 
-async def settings(base_url="https://llm.example/v1", protocol="openai-chat", api_key="sk-test-key"):
+async def settings(base_url="https://llm.example/v1", protocol="openai-chat", api_key="sk-test-key", allow_loopback=False):
     repo = MemorySettingsRepo()
     await repo.put_checked(
         f"direct-llm-provider:{PID}", 0,
         {"name": "本机", "protocol": protocol, "baseUrl": base_url,
+         "allowLoopback": allow_loopback,
          "apiKey": api_key, "apiKeyEnv": "", "models": ["group/my-chat"], "enabled": True},
     )
     return repo
@@ -357,3 +358,106 @@ class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(item["type"] == "image_url" for item in content[1:]))
             finally:
                 await client.aclose()
+
+
+class DirectLlmLoopbackTests(unittest.IsolatedAsyncioTestCase):
+    """A provider may be explicitly allowed to target a local http endpoint.
+
+    Loopback stays opt-in via the provider record's ``allowLoopback`` flag; a
+    shared client must never be able to reach loopback for a provider that did
+    not opt in.
+    """
+
+    def _start_server(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                calls.append((self.path, body))
+                payload = json.dumps({"choices": [{"message": {"content": "本地改写"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, calls
+
+    async def test_loopback_allowed_when_opted_in(self):
+        server, calls = self._start_server()
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        client = SafeHttpClient()  # shared transport: loopback blocked by default
+        try:
+            provider = DirectLlmProvider(
+                http_client=client,
+                settings_repo=await settings(base_url=base, allow_loopback=True),
+            )
+            result = await provider.execute(context(
+                {"providerId": PID, "model": "group/my-chat", "outputMode": "text"},
+                {"prompt": "一只橘猫"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs.get("prompt"), "本地改写")
+            self.assertTrue(calls)
+            self.assertEqual(calls[0][0], "/v1/chat/completions")
+        finally:
+            await client.aclose()
+            server.shutdown()
+            server.server_close()
+
+    async def test_loopback_blocked_without_opt_in(self):
+        server, calls = self._start_server()
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        client = SafeHttpClient()
+        try:
+            provider = DirectLlmProvider(
+                http_client=client,
+                settings_repo=await settings(base_url=base, allow_loopback=False),
+            )
+            result = await provider.execute(context(
+                {"providerId": PID, "model": "group/my-chat", "outputMode": "text"},
+                {"prompt": "一只橘猫"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "failed")
+            self.assertFalse(calls, "request must be blocked before reaching loopback")
+            # SSRF guard is surfaced as a provider failure, never a fake success.
+            self.assertNotEqual(result.outputs.get("prompt"), "本地改写")
+        finally:
+            await client.aclose()
+            server.shutdown()
+            server.server_close()
+
+    async def test_loopback_local_no_key_allowed(self):
+        server, calls = self._start_server()
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        client = SafeHttpClient()
+        try:
+            provider = DirectLlmProvider(
+                http_client=client,
+                settings_repo=await settings(base_url=base, api_key="", allow_loopback=True),
+            )
+            result = await provider.execute(context(
+                {"providerId": PID, "model": "group/my-chat", "outputMode": "text"},
+                {"prompt": "一只橘猫"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs.get("prompt"), "本地改写")
+            self.assertTrue(calls)
+        finally:
+            await client.aclose()
+            server.shutdown()
+            server.server_close()
