@@ -16,7 +16,7 @@ from backend.core.media import serve_media_file
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import Principal, resolve_contained_path
 from backend.engine.contracts import step_capability_id
-from backend.engine.executor import WorkflowExecutor, diff_run_wire
+from backend.engine.executor import WorkflowExecutor, _resolve_ref, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
 from backend.hotupdate.cancel import CancelRegistry
@@ -237,6 +237,50 @@ def _validate_workflow_capabilities(workflow: dict[str, Any]) -> list[dict[str, 
     return steps
 
 
+def _workflow_min_reserve_units(workflow: dict[str, Any], inputs: dict[str, Any], requested: int) -> int:
+    """Server-side minimum credit reserve derived from step unitCredits.
+
+    A client cannot make a priced run free by sending maxReservedCreditsUnits=0
+    while embedding positive unitCredits in the workflow document. ``for_each``
+    steps charge per completed item, so their count is resolved with the exact
+    same ``_resolve_ref`` semantics the executor uses (flat input keys, trimmed
+    ref); priced for_each steps whose count cannot be known at submission time
+    (``step.*`` references) are rejected fail-closed rather than under-reserved.
+    """
+    requested_units = max(0, int(requested or 0))
+    steps = workflow.get("steps") if isinstance(workflow, dict) else None
+    if not isinstance(steps, list):
+        return requested_units
+    required = 0
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        raw = step.get("unitCredits")
+        if isinstance(raw, bool):
+            continue
+        try:
+            units = int(raw or 0)
+        except (TypeError, ValueError):
+            continue
+        if units <= 0:
+            continue
+        execution = step.get("execution") if isinstance(step.get("execution"), dict) else {}
+        if execution.get("mode") == "for_each":
+            source = execution.get("sourceRef")
+            if isinstance(source, str) and source.strip().startswith("step."):
+                raise ApiError(
+                    400,
+                    "INVALID_WORKFLOW",
+                    "计费 for_each 步骤必须引用输入列表，无法在提交时确定预扣项目数",
+                )
+            raw_items = _resolve_ref(source, inputs, {}, None, None)
+            item_count = len(raw_items) if isinstance(raw_items, list) else 0
+            required += units * item_count
+        else:
+            required += units
+    return max(requested_units, required)
+
+
 class RunService:
     """High-level run submission, lifecycle control, rerun planning, SSE delta stream, and subscriptions."""
 
@@ -284,6 +328,7 @@ class RunService:
         steps = _validate_workflow_capabilities(req.workflow)
         workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
         submission_values = _apply_input_defaults(workflow_doc, req.inputValues)
+        reserve_units = _workflow_min_reserve_units(workflow_doc, submission_values, req.maxReservedCreditsUnits)
         materialized_paths: tuple[Path, ...] = ()
         materialized_dirs: tuple[Path, ...] = ()
         if contains_asset_references(submission_values, workflow_doc):
@@ -323,7 +368,7 @@ class RunService:
                 resumed_from_run_id=resumed_uuid,
                 rerun_from_run_id=None,
                 step_count=len(steps),
-                max_reserved_credits=req.maxReservedCreditsUnits,
+                max_reserved_credits=reserve_units,
                 submission=submission,
                 snapshot=snapshot,
                 max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
@@ -616,7 +661,7 @@ class RunService:
             resumed_from_run_id=None,
             rerun_from_run_id=src.run_id,
             step_count=len(steps),
-            max_reserved_credits=req.maxReservedCreditsUnits,
+            max_reserved_credits=_workflow_min_reserve_units(wf, next_inputs, req.maxReservedCreditsUnits),
             submission=sub_doc,
             snapshot=snap_doc,
             max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,

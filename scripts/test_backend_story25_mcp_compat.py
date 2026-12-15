@@ -200,7 +200,9 @@ class Story25McpCompatTests(unittest.TestCase):
         result = asyncio.run(op.handler(_Ctx(admin=True), body))
         self.assertEqual(result.version, 2)  # admin accepts a historical version
         self.assertFalse(runs.enforce_user_cap)
-        self.assertIsNone(runs.owner_user_id)  # admin path is not owner-scoped
+        # Single-tenant local mode: every submission bills the fixed owner, so
+        # the compat admin path is owner-scoped too (no free runs).
+        self.assertEqual(runs.owner_user_id, "user-1")
         self.assertEqual(runs.submitted.sceneVersion, 2)
         self.assertEqual(runs.submitted.workflow, scenes.workflow)
 

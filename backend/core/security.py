@@ -57,6 +57,7 @@ class RequestContext:
     content_type: str | None = None
     accept_header: str | None = None
     raw_body: bytes | None = None
+    local_only: bool = False
 
 
 _SCRYPT_VERIFIER_RE = re.compile(r"^scrypt-v1:([0-9a-f]{32}):([0-9a-f]{64})$")

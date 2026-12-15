@@ -21,6 +21,7 @@ from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.core.db import Database
 from backend.core.errors import ApiError, install_error_handlers, request_id_from
+from backend.core.local_access import is_allowed_ingress_ip, local_owner_principal
 from backend.core.logging import bind_context, configure_logging, get_runtime, log
 from backend.core.security import Principal, RequestContext
 from backend.domains.ops.routes import register_ops_routes
@@ -180,8 +181,14 @@ def create_app(
     frontend_ready: bool = False,
     static_proxy: StaticProxyFn | None = None,
     tela_serve_manager: Any | None = None,
+    local_only: bool = True,
 ) -> FastAPI:
-    """Assemble an ASGI FastAPI instance for either the admin or public user listener."""
+    """Assemble an ASGI FastAPI instance for either the admin or public user listener.
+
+    In ``local_only`` mode the workbench is a single-tenant tool: every request
+    is authorized by network location (loopback/private/link-local) and runs as
+    one fixed local owner identity. No account, cookie or token is consulted.
+    """
     # Admin, public, and hot-updated generations share one process logger; repeated
     # calls with the same configuration reuse it instead of stopping persistence.
     configure_logging(settings)
@@ -282,6 +289,24 @@ def create_app(
                 continue
             await asyncio.sleep(0.05)
 
+    local_owner_ensured = False
+    local_owner_lock = asyncio.Lock()
+
+    async def _ensure_local_owner_once() -> None:
+        """Ensure the fixed local-owner row exists, even without running lifespan.
+
+        Hot-updated listeners route lifespan messages without forwarding them to
+        generation apps, so initialization must also happen lazily on first use.
+        """
+        nonlocal local_owner_ensured
+        if local_owner_ensured or auth_service is None:
+            return
+        async with local_owner_lock:
+            if local_owner_ensured:
+                return
+            await auth_service.ensure_local_owner()
+            local_owner_ensured = True
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if db is not None and manage_db_lifecycle:
@@ -297,6 +322,8 @@ def create_app(
             bootstrap = getattr(system_settings_service, "bootstrap_concurrency", None)
             if callable(bootstrap):
                 await bootstrap()
+        if local_only:
+            await _ensure_local_owner_once()
         worker_task: asyncio.Task[None] | None = None
         if manage_worker_lifecycle and run_executor is not None and run_service is not None:
             worker_task = asyncio.create_task(_worker_loop())
@@ -338,6 +365,16 @@ def create_app(
         rid = str(uuid.uuid4())
         request.state.request_id = rid
         request.state.log_started_at = time.perf_counter()
+        if local_only:
+            client_ip = request.client.host if request.client else None
+            if not is_allowed_ingress_ip(client_ip):
+                log("warn", "ingress.denied", requestId=rid, clientIp=client_ip, path=request.url.path)
+                return Response(
+                    content='{"code":"INGRESS_DENIED","message":"仅允许本机或局域网访问"}',
+                    status_code=403,
+                    media_type="application/json; charset=utf-8",
+                    headers={"X-Request-ID": rid, "Cache-Control": "no-store"},
+                )
         with bind_context(request_id=rid):
             response = await call_next(request)
             if "x-request-id" not in response.headers:
@@ -369,6 +406,32 @@ def create_app(
 
     async def resolve_context(request: Request) -> RequestContext:
         rid = request_id_from(request)
+        if local_only:
+            # No account, cookie or token is consulted in single-tenant mode.
+            # Keep the real Origin/Host/Sec-Fetch-Site headers: even without
+            # cookies, browsers can be tricked into cross-site POSTs to localhost.
+            await _ensure_local_owner_once()
+            return RequestContext(
+                request_id=rid,
+                public_user_only=False,
+                actor_header=None,
+                principal=local_owner_principal(),
+                client_ip=request.client.host if request.client else None,
+                method=request.method,
+                auth_source="none",
+                path_params=dict(request.path_params),
+                query_params=tuple(request.query_params.multi_items()),
+                origin=request.headers.get("origin"),
+                host=request.headers.get("host"),
+                sec_fetch_site=request.headers.get("sec-fetch-site"),
+                if_none_match=request.headers.get("if-none-match"),
+                cache_control=request.headers.get("cache-control"),
+                range_header=request.headers.get("range"),
+                file_name_header=request.headers.get("x-file-name"),
+                content_type=request.headers.get("content-type"),
+                accept_header=request.headers.get("accept"),
+                local_only=True,
+            )
         raw_token: str | None = None
         auth_source: Literal["none", "bearer", "cookie"] = "none"
         if custom_resolver is not None:

@@ -111,7 +111,7 @@ class PackageRuntime:
                                      runTitle=str(payload.get("title") or "")[:200],
                                      workflow=workflow, inputValues=inputs),
                     owner_user_id=execution.owner_user_id,
-                    enforce_user_cap=bool(execution.principal and execution.principal.role != "admin"),
+                    enforce_user_cap=bool(execution.principal),
                     principal=execution.principal, package_run_id=execution.package_run_id,
                 )
                 while run.status in ("queued", "running", "cancelling"):

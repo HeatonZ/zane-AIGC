@@ -177,9 +177,12 @@ def register_compat_routes(
             inputValues=body.inputValues,
             maxReservedCreditsUnits=body.maxReservedCreditsUnits,
         )
-        # Admin path: no user-scoped run cap and no owner credit reserve.
+        # Single-tenant local mode: every submission bills the fixed local owner.
         result = await run_service.submit_run(
-            submit_req, owner_user_id=None, enforce_user_cap=False, principal=ctx.principal
+            submit_req,
+            owner_user_id=ctx.principal.user_id if ctx.principal else None,
+            enforce_user_cap=False,
+            principal=ctx.principal,
         )
         return SubmitOwnSceneCompatResponse(
             runId=result.runId,

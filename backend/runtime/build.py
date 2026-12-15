@@ -29,6 +29,9 @@ class GenerationBuildContext:
     frontend_ready: bool
     secure_cookies: bool
     trusted_origin: str | None
+    # Single-tenant local/LAN mode: no accounts/permissions; access is gated by
+    # source IP and every request runs as the fixed local owner. Defaults on.
+    local_only: bool = True
 
 
 def build_services(context: GenerationBuildContext) -> dict[str, Any]:
@@ -180,6 +183,7 @@ def build_apps(
         "static_proxy": context.static_proxy,
         "trusted_origin": context.trusted_origin,
         "manage_worker_lifecycle": manage_worker_lifecycle,
+        "local_only": context.local_only,
     }
     admin_app = create_app(
         context.generation_settings,
@@ -194,7 +198,7 @@ def build_apps(
         public_app = create_app(
             context.generation_settings,
             **common,
-            public_user_only=True,
+            public_user_only=not context.local_only,
             **public_services,
         )
     return admin_app, public_app
