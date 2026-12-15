@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from uuid import UUID, uuid4
 from zipfile import ZipFile
 
@@ -119,13 +120,15 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         scene_id = entry["sceneId"]
         kind = "video" if package_id == "drama_episode" else "audio" if key == "music" else "image"
         workflow = {
-            "inputs": [{"key": "images", "type": "image_list"}, {"key": "reference_images", "type": "image_list"}],
+            "inputs": [{"key": k, "type": t} for k, t in [
+                ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
+                ("shots", "json"), ("content", "textarea"), ("provider", "select"), ("mp", "select"),
+                ("ratio", "select"), ("model", "select"), ("time", "number")]],
             "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
                        "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
-                       "inputs": [{"key": "prompt", "sourceRef": "input.prompt"},
-                                  {"key": "reference_images", "sourceRef": "input.reference_images"},
-                                  {"key": "shots", "sourceRef": "input.shots"},
-                                  {"key": "content", "sourceRef": "input.content"}],
+                       "inputs": [{"key": k, "sourceRef": f"input.{k}"} for k in
+                                  ("prompt", "reference_images", "shots", "content", "provider", "mp",
+                                   "ratio", "model", "time", "images")],
                        "outputs": [{"key": "result", "type": kind + "_list"}]}],
         }
         try:
@@ -135,7 +138,18 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
                 raise
             current = await self.scenes._repo.get_scene(scene_id)
             row = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=current.revision, workflow=workflow))
-        await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId=entry["versionId"]), actor_id=None)
+        published = False
+        cursor = None
+        while True:
+            page = await self.scenes.list_versions(scene_id, limit=100, cursor=cursor)
+            if any(version.publicationId == entry["versionId"] for version in page.items):
+                published = True
+                break
+            cursor = page.nextCursor
+            if cursor is None:
+                break
+        if not published:
+            await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId=entry["versionId"]), actor_id=None)
         if newer:
             workflow["steps"][0]["capabilityConfig"]["revisionMarker"] = "NEWER-MUST-NOT-RUN"
             row = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=row.revision, workflow=workflow))
@@ -183,6 +197,9 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child.packageRunId, result.packageRunId)
         self.assertEqual(child.sceneVersion, 1)
         self.assertEqual(self.provider.calls[0].config["revisionMarker"], "default")
+        sent = self.provider.calls[0].inputs
+        self.assertEqual((sent["provider"], sent["mp"], sent["ratio"], sent["model"]),
+                         ("auto", "1", "1:1 (Square)", "gpt-image-2.6-sunburst"))
         self.assertEqual(child.maxReservedCreditsUnits, 0)
         self.assertEqual(result.settledCreditsUnits, 5)
         self.assertEqual((await self.credits.get_balance_summary(self.user.user_id))[0], 9995)
@@ -236,33 +253,54 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApiError):
             await self.runtime.save_asset({"source": {"runId": generated["sceneRunId"], "outputKey": "result"}}, None, execution)
 
-    async def test_drama_new_episode_segment_writer_and_composition_gap(self):
+    async def test_drama_new_episode_segment_and_composition(self):
         for key in ("shots", "write"):
             await self.publish("drama_episode", key)
-        base = {"series": "短剧", "episode_no": "1", "series_bible": "古代庭院"}
-        self.output(await self.run_package("drama_episode", base, action="create_episode"))
-        shot = self.output(await self.run_package("drama_episode", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4, "characters": "1,2"}]}, action="run_segment"))
-        self.assertEqual(len(shot["result"]), 1)
-        self.assertEqual(self.provider.calls[0].inputs["shots"][0]["selection"]["characters"], [1, 2])
-        self.output(await self.run_package("drama_episode", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
-        self.assertIn("古代庭院", self.provider.calls[-1].inputs["content"])
-        state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
-        self.assertEqual(state.value["segments"], ["1", "2"])
-        take = state.value["episodes"]["短剧 #1"]["segments"]["1"]["activeTakeId"]
-        self.output(await self.run_package("drama_episode", {**base, "segment": "1", "take_id": take}, action="select_take"))
-        gap = await self.run_package("drama_episode", base, action="rebuild_episode")
-        self.assertEqual(gap.status, "failed")
-        self.assertEqual(gap.snapshot["error"]["code"], "PACKAGE_COMPOSITION_UNAVAILABLE")
-        self.assertEqual(gap.settledCreditsUnits, 0)
-        state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
-        self.assertIsNone(state.value["mergedAt"])
-        self.provider.failure = True
-        failed = await self.run_package("drama_episode", {**base, "segment": "3", "brief": "fail"}, action="run_segment")
-        self.assertEqual(failed.status, "failed")
-        state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
-        self.assertEqual(state.value["episodes"]["短剧 #1"]["segments"]["3"]["status"], "failed")
-        with self.assertRaises(ApiError):
-            await self.service.read_self_store(self.other, "drama_episode", "episode-state")
+
+        async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
+            concat = Path(args[args.index("-i") + 1])
+            output = Path(args[-1])
+            data = b""
+            for line in concat.read_text(encoding="utf-8").splitlines():
+                rel = line[len("file '"):-1].replace("'\\''", "'")
+                data += Path(rel).read_bytes()
+            output.write_bytes(b"\x00\x00\x00\x18ftypmp42" + data)
+            return 0, b"", b""
+
+        with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process):
+            base = {"series": "短剧", "episode_no": "1", "series_bible": "古代庭院"}
+            self.output(await self.run_package("drama_episode", base, action="create_episode"))
+            shot = self.output(await self.run_package("drama_episode", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4, "characters": "1,2"}]}, action="run_segment"))
+            self.assertEqual(len(shot["result"]), 1)
+            self.assertEqual(self.provider.calls[0].inputs["shots"], [{"prompt": "走进庭院", "seconds": 4}])
+            self.assertEqual(self.provider.calls[0].inputs["ratio"], "16:9 (Widescreen)")
+            self.assertEqual(self.provider.calls[0].inputs["mp"], "0.98")
+            self.output(await self.run_package("drama_episode", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
+            self.assertIn("古代庭院", self.provider.calls[-1].inputs["prompt"])
+            self.assertEqual(self.provider.calls[-1].inputs["time"], 12)
+            state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+            self.assertEqual(state.value["segments"], ["1", "2"])
+            take = state.value["episodes"]["短剧 #1"]["segments"]["1"]["activeTakeId"]
+            self.output(await self.run_package("drama_episode", {**base, "segment": "1", "take_id": take}, action="select_take"))
+            rebuild = await self.run_package("drama_episode", base, action="rebuild_episode")
+            merged = self.output(rebuild)
+            self.assertEqual(merged["segments"], ["1", "2"])
+            self.assertIn("/export", merged["file"])
+            state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+            self.assertIsNotNone(state.value["mergedAt"])
+            response = await self.service.read_export(self.user, "drama_episode", rebuild.packageRunId)
+            self.assertEqual(response.media_type, "video/mp4")
+            self.assertTrue(response.raw_body.startswith(b"\x00\x00\x00\x18ftypmp42"))
+            self.assertEqual(response.raw_body.count(b"fake-provider-media"), 2)
+            with self.assertRaises(ApiError):
+                await self.service.read_export(self.other, "drama_episode", rebuild.packageRunId)
+            self.provider.failure = True
+            failed = await self.run_package("drama_episode", {**base, "segment": "3", "brief": "fail"}, action="run_segment")
+            self.assertEqual(failed.status, "failed")
+            state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+            self.assertEqual(state.value["episodes"]["短剧 #1"]["segments"]["3"]["status"], "failed")
+            with self.assertRaises(ApiError):
+                await self.service.read_self_store(self.other, "drama_episode", "episode-state")
 
     async def test_raw_media_and_child_host_file_access_rejected(self):
         await self.publish("ai_image", "default")

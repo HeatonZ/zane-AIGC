@@ -7,18 +7,18 @@
     "executors": [
       {
         "key": "moss_image",
-        "sceneId": "scene_bc9235eb-c72e-4a6f-acf3-0a6da7dfcefe",
-        "versionId": "61092bc4-89ed-4bfa-aef7-a875de1ff61d"
+        "sceneId": "image_generation",
+        "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
       },
       {
         "key": "gpt_image",
-        "sceneId": "scene_d6393e30-d8e0-4591-a033-02c586d8c0f8",
-        "versionId": "6a27f9c3-0b57-4048-ad1e-822e5cd54ac2"
+        "sceneId": "image_generation",
+        "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
       },
       {
         "key": "image_to_image",
-        "sceneId": "image_to_image",
-        "versionId": "1b02391b-ef35-4098-9737-70b5266d6efc"
+        "sceneId": "image_generation",
+        "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
       },
       {
         "key": "music",
