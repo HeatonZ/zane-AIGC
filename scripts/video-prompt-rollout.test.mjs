@@ -86,6 +86,20 @@ describe('safe revision-checked rollout tool', () => {
     expect(server.calls[2].url.endsWith('/publish')).toBe(true);
     expect(server.calls[2].body).toEqual({ revision: revision + 1, publicationId: uuid });
   });
+  test('accepts semantically equal responses whose JSON object keys were reordered by storage', async () => {
+    const server = fakeServer();
+    const originalFetch = server.fetchImpl;
+    const reorder = value => Array.isArray(value) ? value.map(reorder) : value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reorder(item)])) : value;
+    server.fetchImpl = async (url, init = {}) => {
+      const res = await originalFetch(url, init);
+      if (init.method === 'PATCH' || init.method === 'POST') return response(reorder(await res.json()), res.status);
+      return res;
+    };
+    const done = await run(server, { apply: true, publish: true, publicationId: uuid });
+    expect(done.published).toBe(true);
+    expect(done.version).toBe(15);
+  });
   test('conflicting revision and failed publish are not retried', async () => {
     const conflict = fakeServer();
     const originalFetch = conflict.fetchImpl;
