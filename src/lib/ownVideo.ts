@@ -15,13 +15,13 @@ function only(list: unknown, field: string, key: string): Fields | undefined {
 
 // Read the two fixed, declared final ports from this run only. Never evaluate an
 // arbitrary sourceRef or search the snapshot, submission or other step outputs.
-function finalPort(run: Fields, workflow: Fields, key: string, id: string, port: string, type: string) {
+function finalPort(run: Fields, workflow: Fields, key: string, id: string, port: string, type: string, capabilityId = "core.code") {
   const output = only(workflow.outputs, "key", key);
   const definition = only(workflow.steps, "id", id);
   const step = only(run.steps, "stepId", id);
   const aggregate = only(run.outputs, "key", id);
   if (output?.type !== type || output.sourceRef !== "step." + id + ".outputs." + port ||
-      definition?.capabilityId !== "core.code" || only(definition.outputs, "key", port)?.type !== type ||
+      definition?.capabilityId !== capabilityId || only(definition.outputs, "key", port)?.type !== type ||
       step?.status !== "completed" || !record(step.outputs) || !record(aggregate?.value)) return;
   return { step: step.outputs[port], final: aggregate.value[port] };
 }
@@ -49,7 +49,11 @@ export function ownVideo(run: unknown, userId: string): OwnVideo | undefined {
       run.status !== "completed" || run.sceneId !== sceneId || !record(run.workflow) ||
       run.workflow.sceneId !== sceneId || typeof run.runId !== "string" ||
       !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(run.runId)) return;
-  const text = finalPort(run, run.workflow, "normalized_prompt", "normalized_prompt", "prompt", "text");
+  // The prompt step is h3_rewrite (core.llm) after the normalized_prompt script
+  // was removed; older run snapshots still use normalized_prompt (core.code).
+  // Read only these two declared final ports, never an arbitrary sourceRef.
+  const text = finalPort(run, run.workflow, "normalized_prompt", "h3_rewrite", "prompt", "text", "core.llm")
+    ?? finalPort(run, run.workflow, "normalized_prompt", "normalized_prompt", "prompt", "text");
   const video = finalPort(run, run.workflow, "result", "select_video_output", "result", "video_list");
   const url = ownedVideo(video?.final, run.runId);
   if (!text || !url || url !== ownedVideo(video?.step, run.runId)) return;

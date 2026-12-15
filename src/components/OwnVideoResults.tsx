@@ -17,12 +17,12 @@ function VideoCard({ video, userId }: { video: OwnVideo; userId: string }) {
     </div>
     <MediaDownloadButton url={video.url} filename={video.url.split("/").at(-1)} kind="video" fallback="生成视频" className="zclient-btn" />
     <details className="zclient-steps" open>
-      <summary>标准化视频提示词</summary>
+      <summary>H3 视频提示词</summary>
       {video.prompt ? <>
         <pre className="zclient-video-prompt">{video.prompt}</pre>
         <button type="button" className="zclient-btn" onClick={() => void copyPrompt()}>复制提示词</button>
         <span role="status">{copy}</span>
-      </> : <p className="zclient-muted">没有可核对的标准化提示词。</p>}
+      </> : <p className="zclient-muted">没有可核对 H3 视频提示词。</p>}
     </details>
   </>;
 }
