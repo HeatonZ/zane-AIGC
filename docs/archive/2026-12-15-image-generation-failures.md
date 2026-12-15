@@ -53,13 +53,16 @@
 
 - `backend/domains/runs/service.py`：建任务时为缺失输入深拷贝固定 workflow 的 defaultValue，先于素材解析和持久化；不覆盖显式 null/空值/0/false，不修改请求、发布快照或历史运行。无默认值不猜测，不硬编码 provider 模型。
 - 同文件恢复结构化错误的脱敏 message 摘要；不改 schema、GPU 调度、重试或 fallback。
-- 新增 `scripts/test_backend_run_submission_defaults.py`：7 个 unittest，含 8 个提交路径/正文格式组合。实际 OperationRegistry handler → RunService → MemoryRunStore → WorkflowExecutor → HttpRequestProvider → httpx.MockTransport → 图片归档；没有真实外部生成。
-- RED：修复前 13 个断言失败，其中 8 个组合分别复现 JSON 422 model 非字符串 / multipart 标量错误。GREEN：同一 mock 输出中两种错误均从 4 次降为 0 次，8/8 完成、各恰好 1 次 HTTP 请求和 1 张归档 PNG。新增 7 测试 + 既有 HTTP 图片、fallback、裁切共 33 测试通过。既有结果未知禁止 fallback 和裁切拒绝仍通过。
+- 新增 `scripts/test_backend_run_submission_defaults.py`：8 个 unittest，含 8 个提交路径/正文格式组合。实际 OperationRegistry handler → RunService → MemoryRunStore → WorkflowExecutor → HttpRequestProvider → httpx.MockTransport → 图片归档；没有真实外部生成。
+- RED：修复前 13 个断言失败，其中 8 个组合分别复现 JSON 422 model 非字符串 / multipart 标量错误。GREEN：同一 mock 输出中两种错误均从 4 次降为 0 次，8/8 完成、各恰好 1 次 HTTP 请求和 1 张归档 PNG。新增/相关 HTTP 图片、fallback、裁切共 33 测试通过；独立审查后补强了 `deepcopy` 别名测试，最终完整 Python 361/361、Bun 129/129 通过。既有结果未知禁止 fallback 和裁切拒绝仍通过。
 - `package.json` 升 0.2.23，本地忽略 package-lock.json 两个根版本字段同步；遵从仓库不跟踪锁文件、不把锁文件纳入热更新快照的规则。
+- `bun run ci:local` 未整体通过：唯一失败是 Bun 启动的 `tsc -b --pretty false` 写 `tsconfig.tsbuildinfo` 返回 TS5033。已确认 TypeScript 类型本身通过（`bunx tsc -p tsconfig.json --noEmit` exit 0）；lint、worktree:check、docs:ai:check、docs:structure:check 与 test:python 均通过。该缓存文件被 git 忽略，node/PowerShell 能写而 Bun 不能，属于本机执行器写入门禁，不是源码错误；未为绕过门禁修改仓库脚本。完整 Python 与 Bun 测试另行全部通过。
 
 ## 交付状态与边界
 
-Draft PR #119：<https://github.com/HeatonZ/zane-AIGC/pull/119>。最终干净候选 SHA、ci:local、独立审查与合并证据记录在 PR Conversation，避免自引用 SHA 导致报告提交不断变化。
+PR #119：<https://github.com/HeatonZ/zane-AIGC/pull/119>，已 Ready for review。独立审阅候选 `82dce80` 结论 APPROVE：0 Critical/0 Important；唯一 Minor 为深拷贝测试鉴别力不足，已在 `5311097` 用直接 helper 别名断言补齐并再次全量测试。GitHub 无强制 checks，远端 HEAD `5311097`。合并状态在本次只读检查中仍显示 UNKNOWN，未擅自绕过；本地未占用 main。
+
+生产部署评估结论 **BLOCKED**：当前为 `ffd0d28` / 0.2.21 / gen_0，候选为 `5311097` / 0.2.23，任务与待审核为空且备份完整，7 个受保护模块和 3 个迁移一致；但 `package.json` 版本变化触发 `HOT_UPDATE_DEPENDENCY_CHANGED`，Python 热更新不会重建/重启 Bun 前端，且候选尚未进入 main。按用户门禁不 apply、不重启、不安装，等待明确授权。诊断、修复、测试与部署状态分离记录；历史失败数未经真实重跑，不宣称已减少。
 
 当前隔离 worktree 的原 node_modules 普通目录已保留在该 workspace 的忽略目录中，正式 setup-worktree 脚本创建共享 junction，worktree:check 通过。使用已有源码外 dev Python，未安装依赖，未动其他 worktree。
 
