@@ -1,0 +1,143 @@
+import { describe, test, expect } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { runVideoPromptRollout, parseRolloutArgs } from './video-prompt-rollout.mjs';
+import { transformVideoPromptSnapshot } from './video-prompt-text.mjs';
+
+const source = JSON.parse(readFileSync(new URL('../examples/scenes/video-prompt-source.json', import.meta.url), 'utf8'));
+const sceneId = source.scene.id;
+const revision = 1957;
+const uuid = '11111111-1111-4111-8111-111111111111';
+const secret = 'do-not-print-sentinel';
+const draft = () => {
+  const value = structuredClone(source);
+  value.workflow.steps.find(s => s.id === 'h3_rewrite').capabilityConfig.providerId = 'fixture-provider-id';
+  return { scene: value.scene, workflow: value.workflow };
+};
+const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+function fakeServer({ currentRevision = revision, changed = false, publishCreated = true } = {}) {
+  const calls = [];
+  let stored = draft();
+  const info = rev => ({ sceneId, revision: rev, contentHash: `hash-${rev}`, draft: stored });
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null, auth: init.headers.Authorization });
+    const u = new URL(url);
+    const path = `/api/v1/scenes/${sceneId}`;
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (init.method === 'GET') return response(info(currentRevision));
+    if (u.pathname === path && init.method === 'PATCH') {
+      if (body.revision !== currentRevision) return response({}, 409);
+      stored = { scene: body.scene, workflow: body.workflow };
+      return response(info(currentRevision + 1));
+    }
+    if (u.pathname === path + '/publish' && init.method === 'POST') {
+      return response({ created: publishCreated, version: { version: 15, publicationId: body.publicationId, snapshot: { ...stored, draftContentHash: 'fixture' } } });
+    }
+    return response({}, 404);
+  };
+  return { fetchImpl, calls };
+}
+
+const logs = [];
+const log = value => logs.push(String(value));
+const run = (server, extras = {}) => runVideoPromptRollout({ fetchImpl: server.fetchImpl, token: secret, sceneId, expectedRevision: revision, log, ...extras });
+
+describe('safe revision-checked rollout tool', () => {
+  test('dry-run is default: GET only, no write, no secret printed', async () => {
+    logs.length = 0;
+    const server = fakeServer();
+    const result = await run(server);
+    expect(result.applied).toBe(false);
+    expect(result.published).toBe(false);
+    expect(server.calls.map(c => c.method)).toEqual(['GET']);
+    expect(server.calls[0].auth).toBe(`Bearer ${secret}`);
+    expect(logs.join('')).not.toContain(secret);
+    expect(logs.join('')).not.toContain('fixture-provider-id');
+    expect(logs.join('')).not.toContain('No subtitles, closed captions');
+  });
+  test('revision and scene identity checks stop before any write', async () => {
+    const wrongRevision = fakeServer({ currentRevision: revision + 1 });
+    await expect(run(wrongRevision)).rejects.toThrow('revision 已变化');
+    expect(wrongRevision.calls.every(c => c.method === 'GET')).toBe(true);
+    const foreign = fakeServer();
+    await expect(run(foreign, { sceneId: 'scene-other' })).rejects.toThrow('场景身份');
+    expect(foreign.calls.every(c => c.method === 'GET')).toBe(true);
+  });
+  test('PATCH is explicit and preserves provider binding while replacing rewrite chain', async () => {
+    const server = fakeServer();
+    const result = await run(server, { apply: true });
+    expect(result.applied).toBe(true);
+    expect(result.revision).toBe(revision + 1);
+    expect(server.calls.map(c => c.method)).toEqual(['GET', 'PATCH']);
+    const body = server.calls[1].body;
+    expect(Object.keys(body).sort()).toEqual(['revision', 'scene', 'workflow']);
+    expect(body.workflow.steps.find(s => s.id === 'h3_rewrite').capabilityConfig.providerId).toBe('fixture-provider-id');
+    expect(body.workflow.steps[3]).toEqual(source.workflow.steps[3]);
+  });
+  test('publish requires explicit apply, pre-saved UUID and uses updated CAS revision', async () => {
+    const dry = fakeServer();
+    await expect(run(dry, { publish: true })).rejects.toThrow('--publish');
+    await expect(run(dry, { apply: true, publish: true })).rejects.toThrow('UUID');
+    expect(dry.calls.length).toBe(0);
+    const server = fakeServer();
+    const done = await run(server, { apply: true, publish: true, publicationId: uuid });
+    expect(done.published).toBe(true);
+    expect(server.calls.map(c => c.method)).toEqual(['GET', 'PATCH', 'POST']);
+    expect(server.calls[2].url.endsWith('/publish')).toBe(true);
+    expect(server.calls[2].body).toEqual({ revision: revision + 1, publicationId: uuid });
+  });
+  test('conflicting revision and failed publish are not retried', async () => {
+    const conflict = fakeServer();
+    const originalFetch = conflict.fetchImpl;
+    conflict.fetchImpl = async (url, init) => init.method === 'PATCH' ? response({}, 409) : originalFetch(url, init);
+    await expect(run(conflict, { apply: true })).rejects.toThrow('HTTP 409');
+    const failedPublish = fakeServer({ publishCreated: false });
+    await expect(run(failedPublish, { apply: true, publish: true, publicationId: uuid })).rejects.toThrow('发布回执');
+    expect(failedPublish.calls.filter(c => c.method === 'POST').length).toBe(1);
+  });
+  test('remote or credential-bearing API URL is refused', async () => {
+    const server = fakeServer();
+    await expect(run(server, { apiUrl: 'https://example.com' })).rejects.toThrow('本机 HTTP');
+    await expect(run(server, { apiUrl: 'http://token@127.0.0.1:8799' })).rejects.toThrow('本机 HTTP');
+    expect(server.calls.length).toBe(0);
+  });
+  test.each([false,true])('out-of-scope changes fail closed before PATCH (apply=%s)', async apply => {
+    const mutations = [
+      next=>{ next.scene.name='unexpected'; },
+      next=>{ next.workflow.inputs.find(i=>i.key==='prompt').type='json'; },
+      next=>{ next.workflow.steps.find(s=>s.id==='h3_rewrite').capabilityConfig.providerId='unexpected'; },
+      next=>{ next.workflow.steps.find(s=>s.id==='normalized_prompt').name='unexpected'; },
+      next=>{ next.workflow.steps.find(s=>s.id==='tela_video_parameters').inputs=[]; },
+      next=>{ next.workflow.steps.find(s=>s.id==='tela_reference_video').inputs=[]; },
+      next=>{ next.workflow.steps.push({id:'extra'}); },
+      next=>{ next.workflow.extra='unexpected'; },
+    ];
+    for (const mutate of mutations) {
+      const server=fakeServer();
+      await expect(run(server,{apply,transformSnapshot:current=>{
+        const next=transformVideoPromptSnapshot(current);
+        mutate(next);
+        return next;
+      }})).rejects.toThrow('白名单');
+      expect(server.calls.map(c=>c.method)).toEqual(['GET']);
+    }
+  });
+  test('step whitelist follows identity, not position', async () => {
+    const server=fakeServer();
+    const original=server.fetchImpl;
+    server.fetchImpl=async (url,init)=>{
+      const res=await original(url,init);
+      const body=await res.json();
+      if (init.method==='GET') body.draft.workflow.steps.reverse();
+      return response(body);
+    };
+    expect((await run(server,{apply:true})).applied).toBe(true);
+  });
+  test('CLI requires explicit values and defaults to dry-run', () => {
+    const args = parseRolloutArgs(['--scene-id', sceneId, '--expected-revision', '1957']);
+    expect(args.apply).toBe(false);
+    expect(args.publish).toBe(false);
+    expect(args.expectedRevision).toBe(1957);
+    expect(() => parseRolloutArgs(['--scene-id', sceneId, '--expected-revision', '1957', '--force'])).toThrow();
+  });
+});

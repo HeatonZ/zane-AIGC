@@ -45,6 +45,7 @@
 - [qwen3-tts.md](guides/qwen3-tts.md) — Qwen3-TTS 本机独立 Python runner 的使用步骤。
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
+- [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述逐镜自然语言：独立验证、revision-CAS 发布步骤。
 - [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
 - [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。
 - [asset-library.md](guides/asset-library.md) — 管理员素材库的存储、去重与使用说明。
@@ -95,6 +96,8 @@
 - [tela-provider-evidence.md](archive/tela-provider-evidence.md) — Tela 与 MiniMax H3 提供方证据对比。
 
 ## 计划（`superpowers/plans/`）
+
+- 2026-12-15：[视频提示词自然语言重写](superpowers/plans/2026-12-15-video-prompt-text.md) — 配置变换、逐镜正文校验与安全发布工具。
 
 - 2026-12-15：[Tela 0.5.21 兼容升级](superpowers/plans/2026-12-15-tela-0521-upgrade.md) — 隔离验证 serve/CLI 兼容，生产切换待批准。
 - 2026-12-15：[package-lock 热更忽略改造](superpowers/plans/2026-12-15-package-lock-hotupdate-ignore.md) — 锁文件不再跟踪，真实依赖声明仍阻断热更。
