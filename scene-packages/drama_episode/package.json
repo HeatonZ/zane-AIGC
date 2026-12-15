@@ -7,13 +7,13 @@
     "executors": [
       {
         "key": "shots",
-        "sceneId": "scene_long_text_to_video",
-        "versionId": "d0536369-5aab-4c15-bc00-fdb968575fbd"
+        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
+        "versionId": "no-subtitles-20261214-50dafedc"
       },
       {
         "key": "write",
-        "sceneId": "scene_long_text_to_video",
-        "versionId": "7821fd52-f1c8-46fd-8e8f-fb9dcc0e76a5"
+        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
+        "versionId": "no-subtitles-20261214-50dafedc"
       }
     ],
     "inputs": [

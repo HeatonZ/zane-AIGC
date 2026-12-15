@@ -286,28 +286,31 @@ export default function createPackage(framework) {
       throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
     }
 
-    // 两条执行版本：出片版只要 shots；写稿版自带 Writer（要 content + target_seconds）。
-    // 有稿走出片版，没稿走写稿版——包里不做「假装能写」的事。
-    const sceneInputs = { ratio: inherited.ratio ?? inputs.ratio, mp: inherited.mp ?? inputs.mp };
-    for (const assetKey of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
+    // 出片走「AI视频生成」：有稿给 shots（每镜 prompt + seconds），没稿把整段描述作为 prompt 直接出片。
+    const sceneInputs = {
+      ratio: inherited.ratio ?? inputs.ratio ?? "16:9 (Widescreen)",
+      mp: inherited.mp ?? inputs.mp ?? "0.98",
+    };
+    const assetRefs = ["character_assets", "scene_assets", "prop_assets"].flatMap(assetKey => {
       const value = inherited[assetKey] ?? inputs[assetKey];
-      if (Array.isArray(value) && value.length) sceneInputs[assetKey] = value;
-    }
+      return Array.isArray(value) ? value : [];
+    });
+    if (assetRefs.length) sceneInputs.references = assetRefs;
     if (hasShots) {
-      // 贴稿这条路径：出片版只吃 shots，没有任何字段能收全局设定。
-      // 不擅自改写用户写的 prompt（他的稿就是定稿），但必须让这件事可见——
-      // 否则用户以为设定生效了，实际这一段的 prompt 里根本没有它。
-      sceneInputs.shots = rawShots;
+      sceneInputs.shots = rawShots.map(shot => {
+        const seconds = Number(shot.seconds);
+        return {
+          prompt: String(shot.prompt ?? "").trim(),
+          seconds: Number.isFinite(seconds) && seconds >= 1 && seconds <= 30 ? seconds : 4,
+        };
+      });
     } else {
-      // 没稿：把「这一集的世界 + 这一段要拍什么 + 上一段结束时是什么状态」一起交给写稿版。
-      // 全局设定写进 content（写稿场景只吃 content），写在这里才真的被读到。
       const parts = ["【这一集的全局设定】\n" + bible, "【这一段要拍什么】\n" + brief];
       if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
-      sceneInputs.content = parts.join("\n\n");
-      // 写稿版必填目标时长。没给就用默认值：一段按 3 镜 × 4 秒 ≈ 12 秒，
-      // 用户想更短/更长就自己填 target_seconds，不替他猜创作节奏。
+      sceneInputs.prompt = parts.join("\n\n");
       const wanted = Number(inputs.target_seconds);
-      sceneInputs.target_seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120 ? Math.round(wanted) : 12;
+      const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120 ? Math.round(wanted) : 12;
+      sceneInputs.time = Math.min(30, Math.max(3, seconds));
     }
 
     const sceneKey = hasShots ? "shots" : "write";

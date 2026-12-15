@@ -18,7 +18,10 @@ export default function createPackage(framework) {
 
       // 只把场景契约里存在的字段递进去：没传参考图就不要带空数组，
       // 免得场景把它当成「上传了 0 张图」而不是「没有参考图」。
-      const sceneInputs = { prompt, ...(images.length ? { images } : {}) };
+      const sceneInputs = {
+        provider: "auto", prompt, mp: "1", ratio: "1:1 (Square)", model: "gpt-image-2.6-sunburst",
+        ...(images.length ? { images } : {}),
+      };
       const finished = await framework.scenes.run({
         inputValues: sceneInputs,
         title: prompt.slice(0, 20),

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 from urllib.parse import quote, unquote
 from uuid import uuid4
@@ -19,6 +21,7 @@ from backend.domains.runs.models import CancelRunRequest, RunDetailResponse, Sub
 from backend.domains.runs.service import RunService
 from backend.domains.scenes.service import SceneService
 from backend.engine.archived_media import media_items
+from backend.engine.providers.video_postproc import run_process
 
 from .repo import PackageRepository
 from .service import PackageExecution
@@ -29,6 +32,9 @@ _SCENE_TIMEOUT_SECONDS = 2100
 _EXPORT_LIMIT_BYTES = 64 * 1024 * 1024
 _EXPORT_MEDIA_LIMIT = 200
 _EXPORT_FILENAME = "story-edit-package.zip"
+_EPISODE_FILENAME = "episode.mp4"
+_COMPOSE_TIMEOUT_SECONDS = 600
+_COMPOSE_SEGMENT_LIMIT = 200
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
@@ -48,11 +54,12 @@ def _media_input(value: Any, key: str) -> Any:
 
 class PackageRuntime:
     def __init__(self, scenes: SceneService, runs: RunService, assets: AssetService,
-                 packages: PackageRepository, *, data_dir: Path) -> None:
+                 packages: PackageRepository, *, data_dir: Path, video_postproc: Any = None) -> None:
         self._scenes = scenes
         self._runs = runs
         self._assets = assets
         self._packages = packages
+        self._video_postproc = video_postproc
         self._run_root = (data_dir / "runs").resolve()
         self._export_root = (data_dir / "package-exports").resolve()
 
@@ -222,16 +229,105 @@ class PackageRuntime:
             raise ApiError(413, "EXPORT_TOO_LARGE", "导出媒体超过 64MB")
         return path.read_bytes(), path.suffix.lower()
 
-    def _export_path(self, package_run_id: str) -> Path:
+    def _export_path(self, package_run_id: str, filename: str = _EXPORT_FILENAME) -> Path:
         if not _PACKAGE_RUN_ID.fullmatch(package_run_id):
             raise ApiError(400, "INVALID_REQUEST", "场景包运行 ID 无效")
-        return resolve_contained_path(self._export_root, f"{package_run_id}/{_EXPORT_FILENAME}")
+        return resolve_contained_path(self._export_root, f"{package_run_id}/{filename}")
+
+    async def _ffmpeg_path(self) -> str:
+        if self._video_postproc is not None:
+            try:
+                settings = await self._video_postproc.read()
+            except Exception:
+                settings = {}
+            probe = str((settings or {}).get("ffprobePath") or "")
+            if probe:
+                for name in ("ffmpeg.exe", "ffmpeg"):
+                    candidate = Path(probe).with_name(name)
+                    if candidate.is_file():
+                        return str(candidate)
+        resolved = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
+        if resolved:
+            return resolved
+        raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "未配置 ffmpeg，无法合成整集")
+
+    async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        parent = await self._packages.get_package_run(execution.package_run_id)
+        if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        segments = plan.get("segments")
+        if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "需要 1 至 200 个已完成分段")
+        paths: list[Path] = []
+        for segment in segments:
+            run_id = segment.get("runId") if isinstance(segment, dict) else None
+            if not isinstance(run_id, str) or not run_id:
+                raise ApiError(400, "INVALID_EXPORT_PLAN", "分段缺少运行 ID")
+            try:
+                run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+            except ApiError as error:
+                if error.status_code == 404:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在") from error
+                raise
+            pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
+            if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
+                    or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
+                raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在")
+            approved: list[Path] = []
+            for output in self._outputs(run):
+                if output["type"] != "video_list":
+                    continue
+                for url in output["value"]:
+                    path = self._archive_file(url, run.runId, "video")
+                    if path is not None and path.suffix.lower() == ".mp4":
+                        approved.append(path)
+            listed = segment.get("files")
+            chosen: list[Path] = []
+            if isinstance(listed, list) and listed:
+                for url in listed:
+                    path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
+                    if path is None or path not in approved:
+                        raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
+                    chosen.append(path)
+            else:
+                chosen = approved
+            if not chosen:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
+            paths.extend(chosen)
+        ffmpeg = await self._ffmpeg_path()
+        target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(target.name + ".part")
+        list_path = target.with_name("concat.txt")
+        list_path.write_text(
+            "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
+            encoding="utf-8",
+        )
+        try:
+            code, _stdout, stderr = await run_process(
+                [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
+                 "-c", "copy", "-movflags", "+faststart", str(temp)],
+                cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+            )
+            if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
+                detail = stderr.decode("utf-8", "replace")[-300:]
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 合成失败：{detail or code}")
+            with temp.open("rb") as handle:
+                head = handle.read(12)
+            if b"ftyp" not in head:
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+            list_path.unlink(missing_ok=True)
+        url = f"/api/v1/self/packages/drama_episode/runs/{execution.package_run_id}/export"
+        return {"url": url, "segments": len(paths)}
 
     async def write_export(self, plan: Any, execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
         if plan.get("kind") == "episode-video" and execution.package_id == "drama_episode":
-            raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "当前宿主未提供受控短剧合成能力；分段视频仍可下载")
+            return await self._compose_episode(plan, execution)
         if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":
             raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
         parent = await self._packages.get_package_run(execution.package_run_id)
@@ -277,6 +373,13 @@ class PackageRuntime:
         if (parent is None or parent.status != "completed" or parent.package_id != package_id
                 or parent.owner_user_id != principal.user_id):
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+        if package_id == "drama_episode":
+            path = self._export_path(package_run_id, _EPISODE_FILENAME)
+            if not path.is_file():
+                raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+            return OperationResult(raw_body=path.read_bytes(), media_type="video/mp4",
+                                   headers={**SECURITY_MEDIA_HEADERS,
+                                            "Content-Disposition": f'inline; filename="{_EPISODE_FILENAME}"'})
         path = self._export_path(package_run_id)
         if not path.is_file():
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")

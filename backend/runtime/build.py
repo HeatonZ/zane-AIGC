@@ -140,7 +140,8 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         data_dir=context.data_dir,
         asset_service=asset_svc,
     )
-    package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir)
+    package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir,
+                                     video_postproc=video_postproc_svc)
     pkg_svc = CodePackageService(
         pkg_repo, packages_root=context.packages_root,
         js_worker=BunJsWorkerClient(bun_executable=context.bun_executable),
