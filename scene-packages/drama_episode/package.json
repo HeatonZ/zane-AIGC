@@ -1,0 +1,271 @@
+{
+  "zaneScenePackage": {
+    "title": "短剧出片",
+    "version": "2.0.0",
+    "summary": "新建一集，逐段配置与出片，全局设定贯穿整集",
+    "description": "按「新建一集 → 一段一段出片」做短剧。\n\n一集只需要建一次：填剧集名、集号，以及这一集的全局设定（时代地点、色调光位、人物站位基准、镜头语言）。设定存在这一集的档案里，之后每段自动带上，不用重抄，也不会因为某段漏填而漂到别的世界去。\n\n然后一段一段往下做：每段填段号、这一段要拍什么、上一段结束时画面是什么状态。出完先看，满意再进下一段。每出一段，整集会按段号自动重拼，你不用另外点「合成」。\n\n段的记录留在这一集的档案里：哪几段出过、各自什么状态都看得见；重出同一段会覆盖它，补中间某段随时可以。",
+    "executors": [
+      {
+        "key": "shots",
+        "sceneId": "scene_long_text_to_video",
+        "versionId": "d0536369-5aab-4c15-bc00-fdb968575fbd"
+      },
+      {
+        "key": "write",
+        "sceneId": "scene_long_text_to_video",
+        "versionId": "7821fd52-f1c8-46fd-8e8f-fb9dcc0e76a5"
+      }
+    ],
+    "inputs": [
+      {
+        "key": "series",
+        "type": "text",
+        "label": "剧集名",
+        "required": true,
+        "placeholder": "例如 我家猫有点大；同一剧集每集都用同一个名字",
+        "maximum": 40
+      },
+      {
+        "key": "episode_no",
+        "type": "text",
+        "label": "集号",
+        "required": true,
+        "placeholder": "例如 1、2；同一集的各段用同一个集号",
+        "maximum": 20
+      },
+      {
+        "key": "series_bible",
+        "type": "textarea",
+        "label": "这一集的全局设定（建集时填一次；留空自动沿用本集已存）",
+        "required": false,
+        "placeholder": "时代与地点｜色调与光位｜人物站位基准（谁常在哪、朝哪）｜镜头语言与景别纪律｜不能变的东西。例：现代都市公寓客厅，午后侧窗光从左后方来；女主常坐沙发左侧靠窗，猫在茶几右侧；全片腰上中景，机位不越轴。首次建集必填一次；之后每段留空即沿用。"
+      },
+      {
+        "key": "segment",
+        "type": "text",
+        "label": "段号",
+        "required": true,
+        "placeholder": "例如 s01、s02；按出片顺序填，不要重复",
+        "maximum": 40
+      },
+      {
+        "key": "shots",
+        "type": "json",
+        "label": "这一段的分镜稿（一镜一行；不填则按下面的剧情自动写稿）",
+        "required": false,
+        "placeholder": "一镜一行：镜号、秒数、提示词，再填这一镜用哪些人物/场景/道具（按上传顺序编号）。默认每镜独立成镜（短剧切法）；要接上一镜尾帧就把「续接上一镜」选 context。也可以留空整段不填，改在下面写剧情让它自动写稿。",
+        "inputMode": "object_array",
+        "itemFields": [
+          {
+            "key": "index",
+            "label": "镜号",
+            "type": "number",
+            "required": true,
+            "minimum": 1,
+            "maximum": 999,
+            "placeholder": "从 1 连续递增"
+          },
+          {
+            "key": "seconds",
+            "label": "这一镜秒数",
+            "type": "number",
+            "required": true,
+            "minimum": 1.3,
+            "maximum": 15,
+            "placeholder": "1.3-15；H3 会吸附到 1.333/2.333/3.333 这类格点"
+          },
+          {
+            "key": "prompt",
+            "label": "H3 提示词",
+            "type": "text",
+            "required": true,
+            "placeholder": "完整六段提示词（summary/detailed_description 等）"
+          },
+          {
+            "key": "characters",
+            "label": "人物（按上传顺序编号，逗号分隔）",
+            "type": "text",
+            "required": false,
+            "placeholder": "如 1,2；留空表示本镜不用人物"
+          },
+          {
+            "key": "scenes",
+            "label": "场景编号",
+            "type": "text",
+            "required": false,
+            "placeholder": "如 1"
+          },
+          {
+            "key": "props",
+            "label": "道具编号",
+            "type": "text",
+            "required": false,
+            "placeholder": "如 1"
+          },
+          {
+            "key": "continuity",
+            "label": "续接上一镜",
+            "type": "select",
+            "required": false,
+            "options": [
+              "",
+              "context"
+            ],
+            "placeholder": "默认独立成镜（短剧切法）；选 context 才接上镜尾帧"
+          }
+        ]
+      },
+      {
+        "key": "brief",
+        "type": "textarea",
+        "label": "这一段要拍什么",
+        "required": false,
+        "placeholder": "例如：拆快递发现猫变大了，先低头看箱子再退半步，结尾留一个僵住的反应。"
+      },
+      {
+        "key": "continuity_note",
+        "type": "textarea",
+        "label": "上一段结束时的画面状态",
+        "required": false,
+        "placeholder": "写清上一段最后一帧：谁站在哪、朝哪、手里什么、周围什么状态。跨段不靠模型记忆，靠这句话。"
+      },
+      {
+        "key": "target_seconds",
+        "type": "number",
+        "label": "这一段大约多长（秒，没稿时用）",
+        "required": false,
+        "defaultValue": 12,
+        "placeholder": "默认 12 秒；想更短或更长就填，范围 1-120"
+      },
+      {
+        "key": "character_assets",
+        "type": "image_list",
+        "label": "人物资产（按顺序上传，和分镜里的人物编号对应）",
+        "required": true,
+        "maximum": 12
+      },
+      {
+        "key": "scene_assets",
+        "type": "image_list",
+        "label": "场景资产",
+        "required": false,
+        "maximum": 12
+      },
+      {
+        "key": "prop_assets",
+        "type": "image_list",
+        "label": "道具资产（没有关键道具可不传）",
+        "required": false,
+        "maximum": 12
+      },
+      {
+        "key": "voice_reference_audio",
+        "type": "audio_list",
+        "label": "参考音色（可选）",
+        "required": false,
+        "maximum": 6
+      },
+      {
+        "key": "ratio",
+        "type": "select",
+        "label": "画幅",
+        "required": true,
+        "options": [
+          "16:9 (Widescreen)",
+          "9:16 (Portrait Widescreen)",
+          "1:1 (Square)",
+          "4:3 (Standard)",
+          "3:4 (Portrait Standard)"
+        ],
+        "defaultValue": "16:9 (Widescreen)"
+      },
+      {
+        "key": "mp",
+        "type": "select",
+        "label": "生成像素（百万像素）",
+        "required": true,
+        "options": [
+          "0.4",
+          "0.7",
+          "0.98",
+          "1"
+        ],
+        "defaultValue": "0.7"
+      }
+    ],
+    "entry": "index.mjs",
+    "pricing": {
+      "version": 1,
+      "base": 0,
+      "items": {
+        "segment": {
+          "unit": "per_call",
+          "credits": 0.5
+        }
+      }
+    },
+    "presentation": {
+      "layout": "workspace",
+      "theme": {
+        "accent": "#7c3aed",
+        "accentSoft": "#f3e8ff",
+        "heroFrom": "#2e1065",
+        "heroTo": "#7c3aed",
+        "dark": true
+      },
+      "hero": {
+        "eyebrow": "短剧",
+        "headline": "一集建一次，一段一段往下做",
+        "subline": "先建一集，填好全局设定与资产；再一段一段排、一段一段出，每段的产出单独留着，不自动拼整集。"
+      },
+      "workspace": {
+        "title": "短剧出片",
+        "subtitle": "左边是剧集，中间是本集分段，右边是所选这一段的参数与产出。",
+        "resultTitle": "这一段产出",
+        "emptyHint": "在中间选中一段，填好这一段要拍什么，点「出这一段」。",
+        "history": true,
+        "stateSummary": {
+          "title": "本集进度",
+          "format": "list",
+          "stateKey": "episode-state"
+        },
+        "multiTurn": {
+          "stateKey": "episode-state",
+          "identityFields": [
+            "series",
+            "episode_no"
+          ],
+          "createFields": [
+            "series",
+            "episode_no",
+            "series_bible",
+            "character_assets",
+            "scene_assets",
+            "prop_assets",
+            "voice_reference_audio",
+            "ratio",
+            "mp"
+          ],
+          "segmentFields": [
+            "segment",
+            "shots",
+            "brief",
+            "continuity_note",
+            "target_seconds"
+          ],
+          "results": {
+            "keyField": "segment",
+            "statusField": "status",
+            "runIdField": "sceneRunId",
+            "outputsField": "outputs"
+          }
+        }
+      },
+      "resultLabels": {
+        "sectionTitle": "这一段产出",
+        "emptyHint": "出片通常需要几分钟到二十几分钟",
+        "cta": "出这一段"
+      }
+    }
+  }
+}
