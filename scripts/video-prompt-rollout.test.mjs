@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { runVideoPromptRollout, parseRolloutArgs } from './video-prompt-rollout.mjs';
+import { assertVideoPromptChanges, runVideoPromptRollout, parseRolloutArgs } from './video-prompt-rollout.mjs';
 import { transformVideoPromptSnapshot } from './video-prompt-text.mjs';
 
 const source = JSON.parse(readFileSync(new URL('../examples/scenes/video-prompt-source.json', import.meta.url), 'utf8'));
@@ -8,11 +8,13 @@ const sceneId = source.scene.id;
 const revision = 1957;
 const uuid = '11111111-1111-4111-8111-111111111111';
 const secret = 'do-not-print-sentinel';
+const step = (draft, id) => draft.workflow.steps.find(item => item.id === id);
 const draft = () => {
   const value = structuredClone(source);
-  value.workflow.steps.find(s => s.id === 'h3_rewrite').capabilityConfig.providerId = 'fixture-provider-id';
+  step(value, 'h3_rewrite').capabilityConfig.providerId = 'fixture-provider-id';
   return { scene: value.scene, workflow: value.workflow };
 };
+const migrated = () => transformVideoPromptSnapshot(draft());
 const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
 function fakeServer({ currentRevision = revision, changed = false, publishCreated = true } = {}) {
@@ -41,6 +43,11 @@ function fakeServer({ currentRevision = revision, changed = false, publishCreate
 const logs = [];
 const log = value => logs.push(String(value));
 const run = (server, extras = {}) => runVideoPromptRollout({ fetchImpl: server.fetchImpl, token: secret, sceneId, expectedRevision: revision, log, ...extras });
+const patched = mutate => {
+  const next = migrated();
+  mutate(next);
+  return next;
+};
 
 describe('safe revision-checked rollout tool', () => {
   test('dry-run is default: GET only, no write, no secret printed', async () => {
@@ -53,8 +60,9 @@ describe('safe revision-checked rollout tool', () => {
     expect(server.calls[0].auth).toBe(`Bearer ${secret}`);
     expect(logs.join('')).not.toContain(secret);
     expect(logs.join('')).not.toContain('fixture-provider-id');
-    expect(logs.join('')).not.toContain('No subtitles, closed captions');
+    expect(logs.join('')).not.toContain('Never call');
   });
+
   test('revision and scene identity checks stop before any write', async () => {
     const wrongRevision = fakeServer({ currentRevision: revision + 1 });
     await expect(run(wrongRevision)).rejects.toThrow('revision 已变化');
@@ -63,7 +71,8 @@ describe('safe revision-checked rollout tool', () => {
     await expect(run(foreign, { sceneId: 'scene-other' })).rejects.toThrow('场景身份');
     expect(foreign.calls.every(c => c.method === 'GET')).toBe(true);
   });
-  test('PATCH is explicit and preserves provider binding while replacing rewrite chain', async () => {
+
+  test('PATCH is explicit and preserves provider binding while replacing the rewrite chain', async () => {
     const server = fakeServer();
     const result = await run(server, { apply: true });
     expect(result.applied).toBe(true);
@@ -71,9 +80,11 @@ describe('safe revision-checked rollout tool', () => {
     expect(server.calls.map(c => c.method)).toEqual(['GET', 'PATCH']);
     const body = server.calls[1].body;
     expect(Object.keys(body).sort()).toEqual(['revision', 'scene', 'workflow']);
-    expect(body.workflow.steps.find(s => s.id === 'h3_rewrite').capabilityConfig.providerId).toBe('fixture-provider-id');
-    expect(body.workflow.steps[3]).toEqual(source.workflow.steps[3]);
+    expect(body.workflow.steps.map(item => item.id)).toEqual(source.workflow.steps.map(item => item.id).filter(id => id !== 'normalized_prompt'));
+    expect(step(body, 'h3_rewrite').capabilityConfig.providerId).toBe('fixture-provider-id');
+    expect(step(body, 'select_video_output')).toEqual(step(source, 'select_video_output'));
   });
+
   test('publish requires explicit apply, pre-saved UUID and uses updated CAS revision', async () => {
     const dry = fakeServer();
     await expect(run(dry, { publish: true })).rejects.toThrow('--publish');
@@ -86,6 +97,7 @@ describe('safe revision-checked rollout tool', () => {
     expect(server.calls[2].url.endsWith('/publish')).toBe(true);
     expect(server.calls[2].body).toEqual({ revision: revision + 1, publicationId: uuid });
   });
+
   test('accepts semantically equal responses whose JSON object keys were reordered by storage', async () => {
     const server = fakeServer();
     const originalFetch = server.fetchImpl;
@@ -100,6 +112,7 @@ describe('safe revision-checked rollout tool', () => {
     expect(done.published).toBe(true);
     expect(done.version).toBe(15);
   });
+
   test('conflicting revision and failed publish are not retried', async () => {
     const conflict = fakeServer();
     const originalFetch = conflict.fetchImpl;
@@ -109,44 +122,125 @@ describe('safe revision-checked rollout tool', () => {
     await expect(run(failedPublish, { apply: true, publish: true, publicationId: uuid })).rejects.toThrow('发布回执');
     expect(failedPublish.calls.filter(c => c.method === 'POST').length).toBe(1);
   });
+
   test('remote or credential-bearing API URL is refused', async () => {
     const server = fakeServer();
     await expect(run(server, { apiUrl: 'https://example.com' })).rejects.toThrow('本机 HTTP');
     await expect(run(server, { apiUrl: 'http://token@127.0.0.1:8799' })).rejects.toThrow('本机 HTTP');
     expect(server.calls.length).toBe(0);
   });
-  test.each([false,true])('out-of-scope changes fail closed before PATCH (apply=%s)', async apply => {
+
+  test('deleting normalized_prompt shifts every later step index without a false alarm', () => {
+    const before = draft();
+    const after = migrated();
+    const paths = assertVideoPromptChanges(before, after);
+    expect(paths).toContain('/workflow/steps/2');
+    const indices = before.workflow.steps.map((_, i) => i);
+    for (const path of paths) {
+      const match = /^\/workflow\/steps\/(\d+)/.exec(path);
+      if (match) expect(indices).toContain(Number(match[1]));
+    }
+    // A guarded field on a step that shifted forward is still refused.
+    expect(() => assertVideoPromptChanges(before, patched(next => { step(next, 'tela_reference_video').capabilityConfig.sampler = 'euler'; })))
+      .toThrow('白名单');
+  });
+
+  test('only whitelisted UI text may change outside the rewrite chain', () => {
+    const after = patched(next => {
+      next.scene.description = '更新后的场景说明。';
+      next.workflow.inputs.find(input => input.key === 'prompt').label = '视频描述（单次整理为 H3 提示词）';
+      next.workflow.inputs.find(input => input.key === 'prompt').placeholder = '新的占位说明。';
+      next.workflow.inputs.find(input => input.key === 'shots').placeholder = '新的分镜占位说明。';
+    });
+    expect(() => assertVideoPromptChanges(draft(), after)).not.toThrow();
+    expect(() => assertVideoPromptChanges(draft(), patched(next => {
+      next.workflow.inputs.find(input => input.key === 'shots').itemFields[0].label = '重命名字段';
+    }))).toThrow('白名单');
+  });
+
+  test.each([false, true])('out-of-scope changes fail closed before PATCH (apply=%s)', async apply => {
     const mutations = [
-      next=>{ next.scene.name='unexpected'; },
-      next=>{ next.workflow.inputs.find(i=>i.key==='prompt').type='json'; },
-      next=>{ next.workflow.steps.find(s=>s.id==='h3_rewrite').capabilityConfig.providerId='unexpected'; },
-      next=>{ next.workflow.steps.find(s=>s.id==='normalized_prompt').name='unexpected'; },
-      next=>{ next.workflow.steps.find(s=>s.id==='tela_video_parameters').inputs=[]; },
-      next=>{ next.workflow.steps.find(s=>s.id==='tela_reference_video').inputs=[]; },
-      next=>{ next.workflow.steps.push({id:'extra'}); },
-      next=>{ next.workflow.extra='unexpected'; },
+      next => { next.scene.name = 'unexpected'; },
+      next => { next.workflow.inputs.find(input => input.key === 'prompt').type = 'json'; },
+      next => { step(next, 'h3_rewrite').capabilityConfig.providerId = 'unexpected'; },
+      next => { step(next, 'h3_rewrite').capabilityConfig.model = 'other/model'; },
+      next => { step(next, 'h3_rewrite').execution = {mode: 'for_each'}; },
+      next => { step(next, 'h3_rewrite').name = 'unexpected'; },
+      next => { step(next, 'tela_video_parameters').inputs = []; },
+      next => { step(next, 'tela_video_parameters').outputs[0].label = 'unexpected'; },
+      next => { step(next, 'tela_video_parameters').outputs.push({key: 'rewrite_items', type: 'json', label: '逐镜整理请求', description: ''}); },
+      next => { step(next, 'tela_storyboard_video').startCondition = {match: 'all', rules: []}; },
+      next => { step(next, 'tela_storyboard_video').capabilityConfig.role = 't2va'; },
+      next => { step(next, 'tela_reference_video').inputs = []; },
+      next => { step(next, 'tela_first_last_video').capabilityConfig.knots = [1, 0]; },
+      next => { step(next, 'step_mul09e0j_3').comfyui.bindings[0].nodeId = '999'; },
+      next => { step(next, 'step_mul09e0j_3').comfyui.bindings[0].property = 'text'; },
+      next => { step(next, 'step_mul09e0j_3').comfyui.workflowFile = 'other.json'; },
+      next => { step(next, 'select_video_output').name = 'unexpected'; },
+      next => { next.workflow.steps.push({id: 'extra'}); },
+      next => { next.workflow.steps = next.workflow.steps.filter(item => item.id !== 'tela_first_last_video'); },
+      next => { next.workflow.steps.splice(2, 0, {id: 'normalized_prompt', kind: 'capability'}); },
+      next => { [next.workflow.steps[3], next.workflow.steps[4]] = [next.workflow.steps[4], next.workflow.steps[3]]; },
+      next => { next.workflow.steps.push(structuredClone(step(next, 'h3_rewrite'))); },
+      next => { step(next, 'tela_reference_video').inputs.push({key: 'references', label: 'dup', sourceRef: 'input.references'}); },
+      next => { next.workflow.outputs.find(output => output.key === 'result').label = 'unexpected'; },
+      next => { next.workflow.outputs.find(output => output.key === 'normalized_prompt').key = 'prompt'; },
+      next => { next.workflow.outputs.find(output => output.key === 'normalized_prompt').type = 'json'; },
+      next => { next.workflow.extra = 'unexpected'; },
+      next => { next.optionPresets = []; },
     ];
     for (const mutate of mutations) {
-      const server=fakeServer();
-      await expect(run(server,{apply,transformSnapshot:current=>{
-        const next=transformVideoPromptSnapshot(current);
-        mutate(next);
-        return next;
-      }})).rejects.toThrow('白名单');
-      expect(server.calls.map(c=>c.method)).toEqual(['GET']);
+      const server = fakeServer();
+      await expect(run(server, {
+        apply,
+        transformSnapshot: current => {
+          const next = transformVideoPromptSnapshot(current);
+          mutate(next);
+          return next;
+        },
+      })).rejects.toThrow('白名单');
+      expect(server.calls.map(c => c.method)).toEqual(['GET']);
     }
   });
-  test('step whitelist follows identity, not position', async () => {
-    const server=fakeServer();
-    const original=server.fetchImpl;
-    server.fetchImpl=async (url,init)=>{
-      const res=await original(url,init);
-      const body=await res.json();
-      if (init.method==='GET') body.draft.workflow.steps.reverse();
+
+  test('duplicate step ids and duplicate ports are refused before any write', () => {
+    const duplicateBefore = draft();
+    duplicateBefore.workflow.steps.push(structuredClone(step(duplicateBefore, 'h3_rewrite')));
+    expect(() => assertVideoPromptChanges(duplicateBefore, migrated())).toThrow('白名单');
+    const duplicateAfter = patched(next => { next.workflow.steps.push(structuredClone(step(next, 'select_video_output'))); });
+    expect(() => assertVideoPromptChanges(draft(), duplicateAfter)).toThrow('白名单');
+    const duplicateOutput = patched(next => { step(next, 'h3_rewrite').outputs.push({key: 'prompt', type: 'text', label: 'dup', description: ''}); });
+    expect(() => assertVideoPromptChanges(draft(), duplicateOutput)).toThrow('白名单');
+    const duplicateInputKey = patched(next => { next.workflow.inputs.push({key: 'prompt', type: 'textarea'}); });
+    expect(() => assertVideoPromptChanges(draft(), duplicateInputKey)).toThrow('白名单');
+  });
+
+  test('a draft that already lost the legacy chain is refused', async () => {
+    const server = fakeServer();
+    const originalFetch = server.fetchImpl;
+    server.fetchImpl = async (url, init) => {
+      const res = await originalFetch(url, init);
+      if (init.method !== 'GET') return res;
+      const body = await res.json();
+      body.draft = migrated();
       return response(body);
     };
-    expect((await run(server,{apply:true})).applied).toBe(true);
+    await expect(run(server, { apply: true })).rejects.toThrow('白名单');
+    expect(server.calls.map(c => c.method)).toEqual(['GET']);
   });
+
+  test('step whitelist follows identity, not position', async () => {
+    const server = fakeServer();
+    const original = server.fetchImpl;
+    server.fetchImpl = async (url, init) => {
+      const res = await original(url, init);
+      const body = await res.json();
+      if (init.method === 'GET') body.draft.workflow.steps.reverse();
+      return response(body);
+    };
+    expect((await run(server, { apply: true })).applied).toBe(true);
+  });
+
   test('CLI requires explicit values and defaults to dry-run', () => {
     const args = parseRolloutArgs(['--scene-id', sceneId, '--expected-revision', '1957']);
     expect(args.apply).toBe(false);
