@@ -251,6 +251,47 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.status_code, 402)
         self.assertEqual(caught.exception.code, "CREDIT_INSUFFICIENT")
 
+    async def test_for_each_reserve_matches_executor_reference_semantics(self) -> None:
+        # Executor resolves input.* as a flat key after strip(); the reserve
+        # calculation must use the same semantics or these two forms under-reserve.
+        for source_ref, inputs in (
+            ("input.batch.items", {"batch.items": [1, 2, 3]}),
+            ("input.items ", {"items": [1, 2, 3]}),
+        ):
+            credit_repo = MemoryCreditRepo()
+            await credit_repo.apply_delta(
+                user_id=LOCAL_OWNER_USER_ID,
+                delta_units=150,
+                kind="adjust",
+                ref_type="",
+                ref_id="",
+                idempotency_key=f"seed-{source_ref.strip()}",
+                actor_user_id=None,
+                note="seed",
+            )
+            svc = RunService(MemoryRunStore(credit_repo=credit_repo))
+            body = SubmitRunRequest(
+                workflow={
+                    "steps": [
+                        {
+                            "id": "loop",
+                            "unitCredits": 100,
+                            "execution": {"mode": "for_each", "sourceRef": source_ref},
+                        }
+                    ]
+                },
+                inputValues=dict(inputs),
+                maxReservedCreditsUnits=0,
+            )
+            with self.assertRaises(ApiError) as caught:
+                await svc.submit_run(
+                    body,
+                    owner_user_id=LOCAL_OWNER_USER_ID,
+                    enforce_user_cap=False,
+                    principal=local_owner_principal(),
+                )
+            self.assertEqual(caught.exception.status_code, 402, source_ref)
+
     async def test_priced_for_each_with_step_source_is_rejected(self) -> None:
         svc = RunService(MemoryRunStore(credit_repo=MemoryCreditRepo()))
         body = SubmitRunRequest(
