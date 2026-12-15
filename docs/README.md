@@ -45,7 +45,7 @@
 - [qwen3-tts.md](guides/qwen3-tts.md) — Qwen3-TTS 本机独立 Python runner 的使用步骤。
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
-- [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述逐镜自然语言：独立验证、revision-CAS 发布步骤。
+- [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述单次整理为完整 H3 提示词：迁移白名单、revision-CAS 发布步骤与风险清单。
 - [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
 - [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。
 - [asset-library.md](guides/asset-library.md) — 管理员素材库的存储、去重与使用说明。
