@@ -1,0 +1,50 @@
+# 生图失败调查与修复（2026-12-15）
+
+范围：仅 HeatonZ/zane-AIGC / zane-drama，生产管理端 8799。通过已配置管理员 Bearer 的正式 GET `/api/v1/runs`（cursor 分页）和 GET `/api/v1/runs/{run_id}` 只读核验。未提交生成、重试或修改用户数据，未删除记录。凭据不进入报告。
+
+## 调查窗口与统计
+
+2026-12-13 00:00:00 至 2026-12-15 11:54:26 UTC，2 页共 114 条窗口内记录。`image_generation` 80 条：completed 52、failed 27、stale 1；另 34 条非生图任务，其中 failed 16，不纳入生图失败统计。4 条 completed 生图包含失败步骤但已通过 fallback 完成，不能计成失败运行。旧导入记录缺少 sceneVersion/finishedAt，按缺失报告，不补造。
+
+生产 `/api/health` 200/ok；`/api/v1/self/account` 200，凭据可用；`/api/v1/self/runtime-release` 显示 releaseId `ffd0d28`。仓库 main 为 `0f29eb6` / 0.2.22，生产加载版本并非仓库 HEAD。指南中的 `/api/v1/ai` 当前为 404；使用实际正式路由，不使用其他项目的 runtime-status。
+
+## 失败分组
+
+| 根因类别 / 步骤 | 数量 | 说明 |
+| --- | ---: | --- |
+| IMAGE_CROP_SUBJECT_CLIPPED / crop916 | 7 | 已生成图片，9:16 裁切无法包含 protectBox；禁止移除保护来伪造成功 |
+| THIRD_PARTY_HTTP_ERROR / gpt_edit | 2 | HTTP 502，provider=gpt，无自动 fallback |
+| MCP_TASK_RESULT_UNAVAILABLE / gpt_edit | 1 | 上游报告参考图附件不可读取 |
+| INVALID_HTTP_REQUEST_INPUT / gpt_edit | 1 | multipart 标量字段为 null，输入未提供 model |
+| EXTERNAL_OUTCOME_UNKNOWN / gpt_edit | 1 | 已发送后超时/断线，必须保留禁止自动重提 |
+| THIRD_PARTY_HTTP_ERROR / gpt_generate | 3 | 各 1 次 HTTP 524、422 model 非字符串、400 内容政策拒绝 |
+| TELA_INVALID_INPUT | 2 | 各 1 次参考媒体不在本次归档、prompt 缺失 |
+| HTTP_CLIENT_UNAVAILABLE / local_prompt | 1 | 旧运行 transport 未装配 |
+| FILE_ACCESS_DISABLED / load_local_prompt_skill | 1 | 旧运行未配置文件根目录 |
+| EXTERNAL_CONNECT_ERROR / gpt_generate | 2 | 旧运行连接失败 |
+| HTTP_REQUEST_FAILED / gpt_generate | 2 | 各 1 次解压 header 错误、HTTP 400 |
+| HTTP_API_KEY_UNAVAILABLE / gpt_generate | 1 | 旧运行环境变量不可用（不披露值） |
+| CODE_EXECUTION_FAILED / result | 3 | 旧运行没有生成图片 |
+
+## 具体样本（UTC）
+
+| runId | sceneVersion | 创建 → 结束 | 步骤 / 错误 |
+| --- | --- | --- | --- |
+| c116bccb-ef54-440a-88b8-0ce50fc288c2 | 89012391 | 12-15 11:44:00 → 11:44:36 | crop916 / IMAGE_CROP_SUBJECT_CLIPPED |
+| 06e3a9b6-974e-47f2-b6d4-3ffae08729e5 | 89012391 | 12-15 11:37:42 → 11:38:51 | crop916 / IMAGE_CROP_SUBJECT_CLIPPED |
+| 7938e837-cf66-4113-ac30-d6b294171005 | 89012390 | 12-15 11:40:01 → 11:40:40 | gpt_edit / HTTP 502 |
+| 1e11430a-b39e-410e-9864-deb8aeeaf235 | 89012390 | 12-15 11:25:32 → 11:26:16 | gpt_edit / HTTP 502 |
+| 6e112c77-efe4-4784-8615-5a9a2d492d08 | 89012390 | 12-15 06:10:57 → 06:10:57 | gpt_edit / multipart 标量字段错误，model 缺失 |
+| fe9148bc-01f8-48ed-a4bf-0d417dc10aba | 89012390 | 12-14 17:13:33 → 17:13:35 | gpt_generate / HTTP 422 model 非字符串，model 缺失 |
+| 77f9906a-b307-4fda-9448-0fbdced18f41 | 89012390 | 12-15 04:08:36 → 04:15:38 | gpt_edit / EXTERNAL_OUTCOME_UNKNOWN |
+| 4f02246f-4328-4b13-9139-ce643feb2913 | 缺失 | 12-13 04:36:15 → 04:36:15 | local_prompt / HTTP_CLIENT_UNAVAILABLE |
+
+## 初步根因证据
+
+两个 model 错误的运行 `inputValues` 都没有 model，但固定 workflow.inputs.model 为 hidden/select/required，声明 defaultValue。compat submit_scene 和 RunService.submit_run 原样保存 inputValues，执行器 input.model 取不到值后传 null：JSON 请求触发 422，multipart 触发标量检查。应在建任务前从固定 workflow 输入声明填充缺失默认值，而不是给 HTTP provider 硬编码模型。
+
+裁切快照 target=941×1672、protectBox={x:0.275,y:0.16,width:0.415,height:0.45}。需进一步只读核对实际源图尺寸，区分真不可行与可行但 anchor 选错；不修改生产场景。
+
+## 交付状态
+
+调查进行中；尚未提交修复、验证或部署。当前隔离分支 `fix-failed-image-generation` 干净，身份正确，但预置 node_modules 为普通目录，不满足仓库 worktree 门禁。先保留原目录后由正式 setup-worktree 脚本初始化，不安装依赖、不碰其他 worktree。
