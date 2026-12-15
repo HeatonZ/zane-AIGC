@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
+from ctypes import wintypes
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
@@ -13,12 +15,13 @@ import re
 import secrets
 import socket
 import subprocess
+import tempfile
 from typing import Any
 
 import httpx
 
 from backend.core.logging import log
-from backend.engine.contracts import TELA_SERVE_YIELDERS
+from backend.engine.contracts import TELA_PROCESS_LEASE, TELA_SERVE_YIELDERS
 from backend.engine.http_client import SafeHttpClient
 
 
@@ -53,6 +56,204 @@ def _option_value(value: Any) -> str:
     raise TelaServeUnavailable("TELA_SERVE_INVALID_OPTION", "Tela serve 启动参数无效")
 
 
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_WAIT_OBJECT_0 = 0
+_WAIT_ABANDONED = 0x80
+_CREATE_SUSPENDED = 0x00000004
+_TH32CS_SNAPTHREAD = 0x00000004
+_TH32CS_SNAPPROCESS = 0x00000002
+_THREAD_SUSPEND_RESUME = 0x0002
+
+
+def _kernel32() -> Any:
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    k.Thread32First.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenThread.restype = wintypes.HANDLE
+    k.ResumeThread.argtypes = [wintypes.HANDLE]
+    k.ResumeThread.restype = wintypes.DWORD
+    return k
+
+
+class _TelaProcessLease:
+    """系统级命名互斥锁 + 进程内保护；持有覆盖真实子进程整个生命周期。"""
+
+    def __init__(self, name: str = "Local\\ZaneAIGC-TelaServe-Singleton") -> None:
+        self._name = name
+        self._handle: Any = None
+        self._fd: int | None = None
+        self._kernel32: Any = None
+
+    def acquire(self) -> bool:
+        if TELA_PROCESS_LEASE.get("holder") not in (None, self):
+            return False
+        if self._handle is not None or self._fd is not None:
+            TELA_PROCESS_LEASE["holder"] = self
+            return True
+        if os.name == "nt":
+            kernel32 = _kernel32()
+            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+            kernel32.CreateMutexW.restype = wintypes.HANDLE
+            handle = kernel32.CreateMutexW(None, False, self._name)
+            if not handle:
+                raise TelaServeUnavailable("TELA_SERVE_LEASE_FAILED", "无法创建 Tela 单例租约")
+            result = kernel32.WaitForSingleObject(handle, 0)
+            if result not in (_WAIT_OBJECT_0, _WAIT_ABANDONED):
+                kernel32.CloseHandle(handle)
+                return False
+            self._kernel32 = kernel32
+            self._handle = handle
+        else:
+            import fcntl
+            lock_path = os.path.join(tempfile.gettempdir(), "zane-tela-serve-singleton.lock")
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                return False
+            self._fd = fd
+        TELA_PROCESS_LEASE["holder"] = self
+        return True
+
+    def release(self) -> None:
+        if TELA_PROCESS_LEASE.get("holder") is self:
+            TELA_PROCESS_LEASE["holder"] = None
+        if self._handle is not None:
+            handle, self._handle = self._handle, None
+            if self._kernel32 is not None:
+                self._kernel32.ReleaseMutex(handle)
+                self._kernel32.CloseHandle(handle)
+            self._kernel32 = None
+        if self._fd is not None:
+            import fcntl
+            fd, self._fd = self._fd, None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64), ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64), ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64), ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION), ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _WindowsJob:
+    """KILL_ON_JOB_CLOSE：父进程崩溃/强杀时内核回收所有子进程。"""
+
+    def __init__(self) -> None:
+        kernel32 = _kernel32()
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        handle = kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法创建 Tela Job Object")
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            kernel32.CloseHandle(handle)
+            raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法设置 Tela Job Object kill-on-close")
+        self._kernel32 = kernel32
+        self._handle = handle
+
+    def assign(self, process_handle: Any) -> None:
+        if not self._kernel32.AssignProcessToJobObject(self._handle, process_handle):
+            raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法将 Tela 进程加入 Job Object")
+
+    def close(self) -> None:
+        if self._handle:
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = None
+
+
+def _resume_suspended_process(pid: int) -> None:
+    class THREADENTRY32(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ThreadID", wintypes.DWORD), ("th32OwnerProcessID", wintypes.DWORD),
+                    ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG), ("dwFlags", wintypes.DWORD)]
+    k = _kernel32()
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snapshot = k.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+    if snapshot in (None, wintypes.HANDLE(-1).value):
+        raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法枚举 Tela 子进程线程")
+    entry = THREADENTRY32()
+    entry.dwSize = ctypes.sizeof(entry)
+    resumed = False
+    try:
+        ok = k.Thread32First(snapshot, ctypes.byref(entry))
+        while ok:
+            if entry.th32OwnerProcessID == pid:
+                thread = k.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                if thread:
+                    k.ResumeThread(thread)
+                    k.CloseHandle(thread)
+                    resumed = True
+            ok = k.Thread32Next(snapshot, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snapshot)
+    if not resumed:
+        raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法恢复暂挂 Tela 子进程")
+
+
+def _default_tela_process_detector() -> list[int]:
+    """只检测非本管理器拥有的 tela 进程，绝不终止未知或孤儿实例。"""
+    if os.name != "nt":
+        return []
+    class PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+    k = _kernel32()
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snapshot = k.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if snapshot in (None, wintypes.HANDLE(-1).value):
+        raise TelaServeUnavailable("TELA_SERVE_LEASE_FAILED", "无法检查现有 Tela 进程")
+    entry = PROCESSENTRY32()
+    entry.dwSize = ctypes.sizeof(entry)
+    found: list[int] = []
+    try:
+        ok = k.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            if entry.szExeFile.lower() == "tela.exe":
+                found.append(int(entry.th32ProcessID))
+            ok = k.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snapshot)
+    return found
+
+
 class TelaServeManager:
     """单个常驻 tela serve：懒启动、健康等待、显式 /free、空闲释放与幂等停止。
 
@@ -75,6 +276,8 @@ class TelaServeManager:
         max_response_bytes: int = 32 * 1024 * 1024,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         is_run_active: Callable[[], Awaitable[bool]] | None = None,
+        existing_process_detector: Callable[[], list[int]] | None = None,
+        lease: _TelaProcessLease | None = None,
     ) -> None:
         self._client = client
         self._owns_client = client is None
@@ -86,6 +289,9 @@ class TelaServeManager:
         self._sleep = sleep
         self._lock = asyncio.Lock()
         self._process: Any | None = None
+        self._job: Any | None = None
+        self._lease = lease or _TelaProcessLease()
+        self._existing_process_detector = existing_process_detector
         self._identity: dict[str, Any] | None = None
         self._base_url = ""
         self._api_key = ""
@@ -171,13 +377,33 @@ class TelaServeManager:
     def _spawn(self, identity: dict[str, Any]) -> Any:
         env = {key: value for key, value in os.environ.items() if key.upper() in _ENV_ALLOWLIST}
         env["TELA_MODELS"] = identity["models"]
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         command = self._command_for(identity)
-        factory = self._process_factory or subprocess.Popen
-        return factory(
-            command, cwd=identity["models"], env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=creationflags,
-        )
+        if self._process_factory is not None:
+            return self._process_factory(command, cwd=identity["models"], env=env,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if os.name != "nt":
+            raise TelaServeUnavailable("TELA_SERVE_PLATFORM_UNSUPPORTED", "Tela 受管生命周期当前仅支持 Windows")
+        job = _WindowsJob()
+        self._job = job
+        process = None
+        try:
+            process = subprocess.Popen(command, cwd=identity["models"], env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       creationflags=subprocess.CREATE_NO_WINDOW | _CREATE_SUSPENDED)
+            job.assign(int(process._handle))
+            _resume_suspended_process(process.pid)
+            return process
+        except BaseException:
+            if process is not None:
+                process.kill()
+                process.wait(timeout=5)
+                for stream in (process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+            job.close()
+            self._job = None
+            raise
 
     async def _drain(self, stream: Any, limit: int, attribute: str) -> None:
         if stream is None or self._executor is None:
@@ -279,7 +505,18 @@ class TelaServeManager:
             self._api_key = secrets.token_urlsafe(32)
             port = self._port_allocator() if self._port_allocator is not None else self._allocate_port()
             self._base_url = f"http://127.0.0.1:{port}"
-            self._process = self._spawn(identity)
+            if not self._lease.acquire():
+                raise TelaServeUnavailable("TELA_SERVE_BUSY", "另一个 Tela 实例仍然持有进程租约")
+            try:
+                detector = self._existing_process_detector
+                if detector is None:
+                    detector = (lambda: []) if self._process_factory is not None else _default_tela_process_detector
+                if detector():
+                    raise TelaServeUnavailable("TELA_SERVE_UNOWNED_PROCESS", "检测到未拥有的 Tela 进程；拒绝启动，不自动清理")
+                self._process = self._spawn(identity)
+            except BaseException:
+                self._lease.release()
+                raise
             self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="tela-serve-io")
             self._drain_tasks = [
                 asyncio.create_task(self._drain(self._process.stdout, _MAX_STDOUT_BYTES, "_stdout_tail")),
@@ -611,6 +848,15 @@ class TelaServeManager:
                     except (asyncio.TimeoutError, OSError):
                         with suppress(OSError):
                             process.kill()
+            if process.poll() is None:
+                with suppress(OSError):
+                    process.kill()
+                try:
+                    await asyncio.to_thread(process.wait, timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    raise TelaServeUnavailable("TELA_SERVE_STOP_FAILED", "Tela 进程未确认退出，保留租约并拒绝第二个实例") from None
+            if process.poll() is None:
+                raise TelaServeUnavailable("TELA_SERVE_STOP_FAILED", "Tela 进程仍存活，保留租约")
             for stream in (process.stdout, process.stderr):
                 if stream is not None:
                     with suppress(OSError, ValueError):
@@ -622,6 +868,10 @@ class TelaServeManager:
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._executor = None
         self._process = None
+        if self._job is not None:
+            self._job.close()
+            self._job = None
+        self._lease.release()
         self._base_url = ""
         self._api_key = ""
         self._identity = None

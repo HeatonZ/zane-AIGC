@@ -35,7 +35,6 @@ from backend.core.video_postproc import (
 from backend.engine.tela_serve import TelaServeUnavailable
 from backend.engine.contracts import ProviderContext
 from backend.engine.archived_media import media_collection
-from backend.engine.command_runner import run_tela_command
 
 MAX_RUNNER_REQUEST_BYTES = 16 * 1024
 MAX_RUNNER_STDOUT_BYTES = 256 * 1024
@@ -64,8 +63,6 @@ _RIFE_ENV_ALLOW = frozenset(
         "CUDA_PATH", "CUDA_HOME", "NVIDIA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
     }
 )
-
-CommandRunner = Callable[..., Awaitable[tuple[int, bytes, bytes]]]
 
 
 def parse_video_postproc_declaration(value: Any) -> dict[str, Any] | None:
@@ -339,27 +336,20 @@ def _is_mp4(payload: bytes) -> bool:
 
 
 class VideoPostprocessHost:
-    """Owns the RIFE runner, the Tela RelayVSR CLI, the resize pass and the archive."""
+    """Owns the RIFE runner, the Tela serve RelayVSR pass, the resize pass and the archive."""
 
     def __init__(
         self,
         *,
         settings_repo: Any | None = None,
         artifacts_root: Path | None = None,
-        command_runner: CommandRunner | None = None,
         version_prober: VersionProber | None = None,
         serve_manager: Any | None = None,
     ) -> None:
         self._settings = settings_repo
         self._artifacts_root = artifacts_root
-        self._runner = command_runner
         self._version_prober = version_prober
         self._serve_manager = serve_manager
-
-    def _tela_runner(self) -> CommandRunner:
-        if self._runner is not None:
-            return self._runner
-        return run_tela_command
 
     async def _load_settings(self) -> tuple[dict[str, Any], dict[str, Any]]:
         if self._settings is None:
@@ -500,60 +490,32 @@ class VideoPostprocessHost:
     ) -> None:
         models_path = str(tela.get("modelsPath") or "")
         executable = str(tela.get("executablePath") or "")
-        if tela.get("serveEnabled") and self._serve_manager is not None:
-            upscaler, _vae = relay_vsr_weights(models_path)
-            if upscaler is None:
-                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "RelayVSR x2 权重缺失")
-            # 超分权重本身不能当 serve 的 checkpoint（tela 会拒绝并退出）；serve 必须加载一个
-            # 基础视频 checkpoint，超分器按请求通过 multipart `ref` + `upscaler` 字段触发。
-            # 优先复用生成阶段已加载的视频权重，签名一致时无需重新加载。实测：输入 128x128 → 输出 256x256。
-            base_checkpoint = (tela.get("checkpoints") or {}).get("ref2va") or (tela.get("checkpoints") or {}).get("fl2va")
-            if not base_checkpoint:
-                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "Tela 尚未配置用于超分的基础视频权重")
-            try:
-                await self._serve_manager.ensure_started(
-                    executable=executable, models=models_path,
-                    checkpoint=str(Path(models_path) / "diffusion_models" / base_checkpoint),
-                    startup_options={"device": int(tela.get("device") or 0), "vram-budget": "auto", "lora": "none"},
-                    cancel_event=cancel_event,
-                )
-                data = await self._serve_manager.render_video(
-                    fields={"upscaler": upscaler.name},
-                    upload_field="ref", upload_path=str(interpolated),
-                    timeout_seconds=timeout_seconds, cancel_event=cancel_event,
-                    idle_seconds=int(tela.get("serveIdleFreeSeconds") if tela.get("serveIdleFreeSeconds") is not None else 1800),
-                    max_video_bytes=MAX_VIDEO_POSTPROC_OUTPUT_BYTES,
-                )
-            except TelaServeUnavailable:
-                # 保留 sent/outcome_unknown 至 provider；禁止发送后重放。
-                raise
-            if not _is_mp4(data):
-                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "Tela serve 超分未返回 MP4")
-            raw.write_bytes(data)
-            return
-        if self._serve_manager is not None:
-            await self._serve_manager.yield_gpu()
-        # `--upscaler relayvsr:x2` is a fixed host constant; it is never read from config.
-        args = [
-            executable, "render",
-            "--models", models_path,
-            "--device", str(int(tela.get("device") or 0)),
-            "--input", str(interpolated),
-            "--upscaler", RELAY_VSR_SELECTOR,
-            "--output", str(raw),
-        ]
-        code, _stdout, stderr = await self._tela_runner()(
-            args,
-            timeout_seconds=timeout_seconds,
+        if not tela.get("serveEnabled", True):
+            raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "Tela serve 已关闭，超分仅支持 serve")
+        if self._serve_manager is None:
+            raise ApiError(503, "VIDEO_POSTPROC_NOT_CONFIGURED", "Tela serve 管理器未装配")
+        upscaler, _vae = relay_vsr_weights(models_path)
+        if upscaler is None:
+            raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "RelayVSR x2 权重缺失")
+        base_checkpoint = (tela.get("checkpoints") or {}).get("ref2va") or (tela.get("checkpoints") or {}).get("fl2va")
+        if not base_checkpoint:
+            raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "Tela 尚未配置用于超分的基础视频权重")
+        await self._serve_manager.ensure_started(
+            executable=executable, models=models_path,
+            checkpoint=str(Path(models_path) / "diffusion_models" / base_checkpoint),
+            startup_options={"device": int(tela.get("device") or 0), "vram-budget": "auto", "lora": "none"},
             cancel_event=cancel_event,
-            cwd=Path(models_path),
         )
-        if code != 0:
-            raise ApiError(
-                502,
-                "VIDEO_POSTPROC_PROCESS_FAILED",
-                f"RelayVSR CLI 失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-500:]}",
-            )
+        data = await self._serve_manager.render_video(
+            fields={"upscaler": upscaler.name},
+            upload_field="ref", upload_path=str(interpolated),
+            timeout_seconds=timeout_seconds, cancel_event=cancel_event,
+            idle_seconds=int(tela.get("serveIdleFreeSeconds") if tela.get("serveIdleFreeSeconds") is not None else 1800),
+            max_video_bytes=MAX_VIDEO_POSTPROC_OUTPUT_BYTES,
+        )
+        if not _is_mp4(data):
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "Tela serve 超分未返回 MP4")
+        raw.write_bytes(data)
 
     async def _resize(
         self,

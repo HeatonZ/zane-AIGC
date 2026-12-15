@@ -27,7 +27,7 @@ from backend.engine.providers.core import McpToolProvider, TelaProvider
 from backend.engine.queue import MemoryRunStore
 
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"fake-image-payload"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 class _MemoryTransport:
@@ -100,6 +100,27 @@ class _FakeMcpSettingsRepo:
         raise AssertionError("provider must not mutate settings")
 
 
+class _FakeTelaServeManager:
+    def __init__(self, *, error: Exception | None = None) -> None:
+        self.calls: list[tuple[object, ...]] = []
+        self.error = error
+
+    async def ensure_started(self, **kwargs: object) -> None:
+        self.calls.append(("ensure", kwargs))
+
+    async def render_image(self, prompt: str, **kwargs: object) -> bytes:
+        self.calls.append(("image", prompt, kwargs))
+        if self.error is not None:
+            raise self.error
+        return PNG
+
+    async def render_video(self, prompt: str | None = None, **kwargs: object) -> bytes:
+        self.calls.append(("video", prompt, kwargs))
+        if self.error is not None:
+            raise self.error
+        return b"\x00\x00\x00\x18ftypmp42" + b"fake-video"
+
+
 class _FakeTelaSettingsRepo:
     def __init__(self, exe: Path, models: Path, checkpoint: str) -> None:
         self._row = type(
@@ -122,6 +143,7 @@ class _FakeTelaSettingsRepo:
                     "device": 0,
                     "vramBudget": "auto",
                     "timeoutMinutes": 1,
+                    "serveEnabled": True,
                 },
             },
         )()
@@ -163,62 +185,9 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             existing_receipt=existing_receipt,
         )
 
-    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
-    def test_tela_default_runner_supports_windows_selector_event_loop(self) -> None:
-        async def scenario():
-            return await TelaProvider._default_runner(
-                [sys.executable, "-I", "-c", "import sys; sys.stdout.write('tela-runner-ok')"],
-                timeout_seconds=5,
-                cancel_event=asyncio.Event(),
-                cwd=self.root,
-            )
-
-        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-            try:
-                code, stdout, stderr = runner.run(scenario())
-            except NotImplementedError:
-                self.fail("Tela runner must spawn child processes with the PostgreSQL-compatible Windows event loop")
-        self.assertEqual((code, stdout, stderr), (0, b"tela-runner-ok", b""))
-
-    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
-    def test_tela_default_runner_timeout_terminates_child_on_selector_event_loop(self) -> None:
-        async def scenario():
-            return await TelaProvider._default_runner(
-                [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
-                timeout_seconds=0.2,
-                cancel_event=asyncio.Event(),
-                cwd=self.root,
-            )
-
-        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-            with self.assertRaises(ApiError) as raised:
-                runner.run(scenario())
-        self.assertEqual(raised.exception.code, "TELA_PROCESS_TIMEOUT")
-
-    @unittest.skipUnless(os.name == "nt", "Windows selector event loop regression")
-    def test_tela_default_runner_cancel_returns_runcancelled_with_busy_default_executor(self) -> None:
-        async def scenario():
-            cancel = asyncio.Event()
-            cancel.set()
-            release = threading.Event()
-            executor = ThreadPoolExecutor(max_workers=1)
-            executor.submit(release.wait, 30)
-            try:
-                with mock.patch("asyncio.to_thread", side_effect=AssertionError("runner must not use the shared default executor")):
-                    return await TelaProvider._default_runner(
-                        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
-                        timeout_seconds=5,
-                        cancel_event=cancel,
-                        cwd=self.root,
-                    )
-            finally:
-                release.set()
-                executor.shutdown(wait=True)
-
-        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-            with self.assertRaises(ApiError) as raised:
-                runner.run(scenario())
-        self.assertEqual(raised.exception.code, "RUN_CANCELLED")
+    def test_tela_provider_has_no_cli_runner_entry(self) -> None:
+        self.assertFalse(hasattr(TelaProvider, "_default_runner"))
+        self.assertFalse(hasattr(TelaProvider, "_runner"))
 
     def test_mcp_connection_accepts_discovered_tool_objects_and_rejects_unknown_names(self) -> None:
         settings = _FakeMcpSettingsRepo(
@@ -418,26 +387,17 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             (models / "vae" / name).write_bytes(b"weights") if name != "text_encoder.safetensors" else (models / "text_encoders" / name).write_bytes(b"weights")
         exe = self.root / "tela.exe"
         exe.write_bytes(b"exe")
-        calls: list[tuple[list[str], str]] = []
-
-        async def fake_run(command: list[str], *, timeout_seconds: float, cancel_event, cwd: Path) -> tuple[int, bytes, bytes]:
-            output = Path(command[command.index("-o") + 1])
-            output.parent.mkdir(parents=True, exist_ok=True)
-            prompt = Path(command[command.index("--prompt") + 1][1:]).read_text(encoding="utf-8")
-            calls.append((command, prompt))
-            output.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"fake-video")
-            return 0, b"", b""
-
+        manager = _FakeTelaServeManager()
         provider = TelaProvider(
             settings_repo=_FakeTelaSettingsRepo(exe, models, checkpoint),
             artifacts_root=self.root,
-            command_runner=fake_run,
+            serve_manager=manager,
         )
 
         async def scenario() -> None:
             outcome = await provider.execute(
                 self._ctx(
-                    inputs={"prompt": "a cat running"},
+                    inputs={"prompt": "a cat running", "frames": 124},
                     config={"role": "fl2va", "vramBudget": "auto", "timeoutMinutes": 1},
                 )
             )
@@ -450,14 +410,15 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             self.assertTrue(filename.endswith(".mp4"))
             target = self.root / str(self.run_id) / "outputs" / "media" / filename
             self.assertTrue(target.is_file())
-            command, prompt = calls[0]
-            self.assertIn("--models", command)
-            self.assertIn(Path(command[command.index("--checkpoint") + 1]).name, checkpoint)
-            self.assertEqual(prompt, "a cat running")
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            self.assertEqual(manager.calls[1][1], "a cat running")
+            fields = manager.calls[1][2]["fields"]
+            self.assertEqual(fields["frames"], 124)
+            self.assertNotIn("shots", fields)
 
         asyncio.run(scenario())
 
-    def test_tela_ref2va_uses_archived_reference_without_inventing_frame_count(self) -> None:
+    def test_tela_ref2va_uses_archived_reference_with_data_uri(self) -> None:
         models = self.root / "models"
         (models / "diffusion_models").mkdir(parents=True)
         checkpoint = "video_model.safetensors"
@@ -472,18 +433,11 @@ class TestV2RealGenerationProviders(unittest.TestCase):
         reference_file = self.root / str(self.run_id) / "outputs" / "media" / "reference.png"
         reference_file.parent.mkdir(parents=True)
         reference_file.write_bytes(PNG)
-        captured: list[list[str]] = []
-
-        async def fake_run(command: list[str], *, timeout_seconds: float, cancel_event, cwd: Path) -> tuple[int, bytes, bytes]:
-            captured.append(command)
-            output = Path(command[command.index("-o") + 1])
-            output.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"video")
-            return 0, b"", b""
-
+        manager = _FakeTelaServeManager()
         provider = TelaProvider(
             settings_repo=_FakeTelaSettingsRepo(exe, models, checkpoint),
             artifacts_root=self.root,
-            command_runner=fake_run,
+            serve_manager=manager,
         )
 
         async def scenario() -> None:
@@ -499,16 +453,15 @@ class TestV2RealGenerationProviders(unittest.TestCase):
                 }],
             }
             outcome = await provider.execute(
-                self._ctx(inputs={"prompt": "preserve the character", "references": media}, config={"role": "ref2va"})
+                self._ctx(inputs={"prompt": "preserve the character", "references": media, "frames": 124}, config={"role": "ref2va"})
             )
             self.assertEqual(outcome.status, "completed", outcome.error_message)
-            command = captured[0]
-            ref_arg = command[command.index("--ref") + 1]
-            self.assertTrue(ref_arg.endswith(":1.0mp"))
-            ref_path = Path(ref_arg[: -len(":1.0mp")])
-            self.assertEqual(ref_path, reference_file)
-            self.assertEqual(ref_path.read_bytes(), PNG)
-            self.assertNotIn("--frames", command)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
+            fields = manager.calls[1][2]["fields"]
+            self.assertEqual(len(fields["refs"]), 1)
+            self.assertTrue(fields["refs"][0].startswith("data:image/png;base64,"))
+            self.assertEqual(reference_file.read_bytes(), PNG)
+            self.assertEqual(fields["frames"], 124)
             result = outcome.outputs["result"]
             self.assertEqual(result["mediaKind"], "video")
 
@@ -526,21 +479,19 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             target.write_bytes(b"weights")
         exe = self.root / "tela.exe"
         exe.write_bytes(b"exe")
-        calls = 0
-
-        async def failing_run(command: list[str], *, timeout_seconds: float, cancel_event, cwd: Path):
-            nonlocal calls
-            calls += 1
-            raise OSError("process result became unavailable")
-
+        from backend.engine.tela_serve import TelaServeUnavailable
+        manager = _FakeTelaServeManager(error=TelaServeUnavailable(
+            "TELA_SERVE_RENDER_FAILED", "process result became unavailable",
+            sent=True, outcome_unknown=True,
+        ))
         provider = TelaProvider(
             settings_repo=_FakeTelaSettingsRepo(exe, models, checkpoint),
             artifacts_root=self.root,
-            command_runner=failing_run,
+            serve_manager=manager,
         )
 
         async def scenario() -> None:
-            first = await provider.execute(self._ctx(inputs={"prompt": "a cat"}, config={"role": "fl2va"}))
+            first = await provider.execute(self._ctx(inputs={"prompt": "a cat", "frames": 124}, config={"role": "fl2va"}))
             self.assertEqual(first.status, "failed")
             self.assertTrue(first.outcome_unknown)
             from backend.engine.contracts import ExternalReceiptRecord, ExternalReceiptState
@@ -554,11 +505,11 @@ class TestV2RealGenerationProviders(unittest.TestCase):
                 payload={},
             )
             second = await provider.execute(
-                self._ctx(inputs={"prompt": "a cat"}, config={"role": "fl2va"}, existing_receipt=receipt)
+                self._ctx(inputs={"prompt": "a cat", "frames": 124}, config={"role": "fl2va"}, existing_receipt=receipt)
             )
             self.assertEqual(second.status, "failed")
             self.assertTrue(second.outcome_unknown)
-            self.assertEqual(calls, 1)
+            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
 
         asyncio.run(scenario())
 

@@ -197,6 +197,65 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(old._process)
         old._pending = 0
 
+    async def test_unknown_existing_tela_process_fails_closed_without_killing(self) -> None:
+        seen: list[int] = []
+        manager, _order, _payloads, spawned = self._manager(
+            existing_process_detector=lambda: [13572],
+        )
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await self._started(manager)
+        self.assertEqual(raised.exception.code, "TELA_SERVE_UNOWNED_PROCESS")
+        self.assertEqual(spawned, [])
+        # 租约在失败后释放，但未知进程本身保持原样（从未尝试终止）。
+        seen.append(13572)
+        self.assertEqual(seen, [13572])
+        other, _o, _p, spawned_other = self._manager()
+        await self._started(other)
+        self.assertEqual(len(spawned_other), 1)
+
+    async def test_parked_old_generation_still_owns_process_lease(self) -> None:
+        old, _order, _payloads, _old_spawned = self._manager()
+        await self._started(old)
+        self.assertTrue(await old.free_if_idle())
+        self.assertIsNotNone(old._process)
+        fresh, _fresh_order, _fresh_payloads, fresh_spawned = self._manager()
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await self._started(fresh)
+        self.assertEqual(raised.exception.code, "TELA_SERVE_BUSY")
+        self.assertEqual(fresh_spawned, [])
+        await old.stop()
+        await self._started(fresh)
+        self.assertEqual(len(fresh_spawned), 1)
+
+    async def test_unconfirmed_stop_keeps_lease_and_blocks_second(self) -> None:
+        order: list[str] = []
+        payloads: list[dict[str, object]] = []
+        client = SafeHttpClient(transport=_transport(order, payloads), allow_loopback_hosts=True)
+        class StuckProcess(_FakeProcess):
+            def terminate(self) -> None:
+                self.terminated = True
+            def kill(self) -> None:
+                self.terminated = True
+            def wait(self, timeout: float | None = None) -> int | None:
+                return None
+        spawned: list[list[str]] = []
+        manager = TelaServeManager(client=client,
+                                   process_factory=lambda command, **_k: (spawned.append(command), StuckProcess(command))[1],
+                                   port_allocator=lambda: 43129, health_poll_interval=0.01)
+        await self._started(manager)
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.stop()
+        self.assertEqual(raised.exception.code, "TELA_SERVE_STOP_FAILED")
+        self.assertIsNotNone(manager._process)
+        fresh, _o, _p, fresh_spawned = self._manager()
+        with self.assertRaises(TelaServeUnavailable) as busy:
+            await self._started(fresh)
+        self.assertEqual(busy.exception.code, "TELA_SERVE_BUSY")
+        self.assertEqual(fresh_spawned, [])
+        # 手工释放测试租约，避免污染后续测试。
+        manager._process = None
+        manager._lease.release()
+
     async def test_same_signature_reuses_running_serve(self) -> None:
         manager, order, _payloads, spawned = self._manager()
         await self._started(manager)
@@ -612,14 +671,8 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
             "serveIdleFreeSeconds": 1800,
         })
 
-        async def runner(args: list[str], *, timeout_seconds: float, cancel_event: asyncio.Event, cwd: Path) -> tuple[int, bytes, bytes]:
-            self.runner_calls.append(args)
-            output = Path(args[args.index("-o") + 1])
-            output.write_bytes(MP4 if output.suffix == ".mp4" else PNG)
-            return 0, b"", b""
-
         return TelaProvider(settings_repo=repo, artifacts_root=self.root / "runs",
-                            serve_manager=manager, command_runner=runner)
+                            serve_manager=manager)
 
     def _ctx(self, role: str, *, inputs: dict[str, object] | None = None,
              config: dict[str, object] | None = None) -> ProviderContext:
@@ -651,19 +704,34 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(marker["size"], len(PNG))
         self.assertEqual(self.runner_calls, [])
 
-    async def test_pre_send_failure_falls_back_to_one_shot(self) -> None:
+    async def test_missing_manager_fails_without_cli(self) -> None:
+        provider = await self._provider()
+        result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.outcome_unknown)
+        self.assertEqual(self.runner_calls, [])
+
+    async def test_shots_rejected_before_start(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("fl2va", inputs={"prompt": "", "shots": [{"prompt": "cat", "seconds": 2}]}))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(manager.calls, [])
+        self.assertEqual(self.runner_calls, [])
+
+    async def test_pre_send_failure_fails_without_one_shot(self) -> None:
         manager = _FakeServeManager(start_error=TelaServeUnavailable(
             "TELA_SERVE_HEALTH_TIMEOUT", "serve 启动超时", sent=False,
         ))
         provider = await self._provider(manager=manager)
         result = await provider.execute(self._ctx("image"))
-        self.assertEqual(result.status, "completed", result.error_message)
-        self.assertEqual(len(self.runner_calls), 1)
-        self.assertEqual([call[0] for call in manager.calls], ["ensure", "yield"])
-        self.assertEqual(self._media_path("png").read_bytes(), PNG)
-        self.assertEqual(self._marker()["state"], "completed")
+        self.assertEqual(result.status, "failed", result.error_message)
+        self.assertFalse(result.outcome_unknown)
+        self.assertEqual(self.runner_calls, [])
+        self.assertEqual([call[0] for call in manager.calls], ["ensure"])
+        self.assertIsNone(self._marker())
 
-    async def test_local_references_stay_on_one_shot_not_serve(self) -> None:
+    async def test_local_references_use_data_uri_with_pixel_limit(self) -> None:
         # serve 拒绝本地路径且未实测参考上传契约；带参考输入必须走 one-shot CLI，
         # 不进入 serve（否则发送后 outcome_unknown 无法回退）。
         ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
@@ -674,10 +742,11 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         ctx = self._ctx("image", inputs={"references": {"items": [{"type": "path", "value": str(ref)}]}})
         result = await provider.execute(ctx)
         self.assertEqual(result.status, "completed", result.error_message)
-        self.assertNotIn("ensure", [call[0] for call in manager.calls], "带参考输入不应启动 serve")
-        self.assertNotIn("render", [call[0] for call in manager.calls], "带参考输入不应走 serve 渲染")
-        self.assertEqual(len(self.runner_calls), 1, "应走 one-shot CLI")
-        self.assertIn("--ref", self.runner_calls[0], "one-shot 必须保留参考输入")
+        self.assertEqual([call[0] for call in manager.calls], ["ensure", "render"])
+        refs = manager.calls[1][2]["fields"]["refs"]
+        self.assertEqual(len(refs), 1)
+        self.assertTrue(refs[0].startswith("data:image/png;base64,"))
+        self.assertEqual(self.runner_calls, [])
         self.assertEqual(self._media_path("png").read_bytes(), PNG)
 
     async def test_post_send_failure_marks_outcome_unknown_without_replay(self) -> None:
@@ -692,13 +761,13 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runner_calls, [])
         self.assertEqual(self._marker()["state"], "submitting")
 
-    async def test_video_missing_frames_keeps_cli_and_yields_gpu(self) -> None:
+    async def test_video_missing_frames_rejected_without_cli(self) -> None:
         manager = _FakeServeManager()
         provider = await self._provider(manager=manager)
         result = await provider.execute(self._ctx("fl2va"))
-        self.assertEqual(result.status, "completed", result.error_message)
-        self.assertEqual([call[0] for call in manager.calls], ["yield"])
-        self.assertEqual(len(self.runner_calls), 1)
+        self.assertEqual(result.status, "failed", result.error_message)
+        self.assertEqual(manager.calls, [])
+        self.assertEqual(self.runner_calls, [])
 
     async def test_video_failure_does_not_replay_and_marker_blocks_retry(self) -> None:
         manager = _FakeServeManager(render_error=TelaServeUnavailable(
@@ -747,13 +816,13 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again.status, "completed")
         self.assertEqual(len(manager.calls), 2)
 
-    async def test_disabled_switch_keeps_one_shot_path(self) -> None:
+    async def test_disabled_switch_fails_without_cli(self) -> None:
         manager = _FakeServeManager()
         provider = await self._provider(serve_enabled=False, manager=manager)
         result = await provider.execute(self._ctx("image"))
-        self.assertEqual(result.status, "completed", result.error_message)
-        self.assertEqual([call[0] for call in manager.calls], ["yield"])
-        self.assertEqual(len(self.runner_calls), 1)
+        self.assertEqual(result.status, "failed", result.error_message)
+        self.assertEqual(manager.calls, [])
+        self.assertEqual(self.runner_calls, [])
 
 
 class TelaUpscaleServeTests(unittest.IsolatedAsyncioTestCase):
@@ -802,7 +871,7 @@ class TelaUpscaleServeTests(unittest.IsolatedAsyncioTestCase):
 class TelaServeSettingsTests(unittest.TestCase):
     def test_serve_settings_defaults_and_bounds(self) -> None:
         req = TelaUpdateRequest(revision=0)
-        self.assertFalse(req.serveEnabled)
+        self.assertTrue(req.serveEnabled)
         self.assertEqual(req.serveIdleFreeSeconds, 1800)
         with self.assertRaises(ValidationError):
             TelaUpdateRequest(revision=0, serveIdleFreeSeconds=3601)

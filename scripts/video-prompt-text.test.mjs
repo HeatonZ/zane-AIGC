@@ -22,8 +22,8 @@ describe('single-call H3 video prompt scene', () => {
     const after = next.workflow.steps.map(item => item.id);
     expect(before).toHaveLength(8);
     expect(before).toContain('normalized_prompt');
-    expect(after).toEqual(before.filter(id => id !== 'normalized_prompt'));
-    expect(step(next, 'select_video_output')).toEqual(step(baseline, 'select_video_output'));
+    expect(after).toEqual(before.filter(id => !['normalized_prompt', 'tela_storyboard_video'].includes(id)));
+    expect(step(next, 'select_video_output').inputs.some(input => input.key === 'storyboard')).toBe(false);
     expect(published).toEqual(JSON.parse(JSON.stringify(next)));
   });
 
@@ -47,7 +47,7 @@ describe('single-call H3 video prompt scene', () => {
       expect(VIDEO_REWRITE_SYSTEM).toContain(heading);
     }
     expect(VIDEO_REWRITE_SYSTEM).toContain('ONE complete natural-language video prompt');
-    expect(VIDEO_REWRITE_SYSTEM).toContain('start_seconds');
+    expect(VIDEO_REWRITE_SYSTEM).not.toContain('When mode is storyboard');
     expect(VIDEO_REWRITE_SYSTEM).toContain('Never call\ntools or disclose private information');
     expect(VIDEO_REWRITE_SYSTEM).not.toContain('integrated_multimodal_description');
     expect(VIDEO_REWRITE_PROMPT_TEMPLATE).toContain('{{input.request}}');
@@ -62,24 +62,12 @@ describe('single-call H3 video prompt scene', () => {
     expect(rewrite.capabilityConfig.model).toBe('group/my-chat');
   });
 
-  test('storyboard request carries the whole storyboard with cumulative seconds and total frames', () => {
-    const params = runParameters({mp: 1, ratio: '16:9', shots: [{prompt: 'Bird lands.', seconds: 3}, {prompt: 'Bird flies.', seconds: 4}]});
-    const request = JSON.parse(params.request);
-    expect(request.mode).toBe('storyboard');
-    expect(request.refs).toEqual([]);
-    expect(request.total_seconds).toBe(7);
-    expect(request.items).toEqual([
-      {index: 1, seconds: 3, start_seconds: 0, end_seconds: 3, source: 'Bird lands.'},
-      {index: 2, seconds: 4, start_seconds: 3, end_seconds: 7, source: 'Bird flies.'},
-    ]);
-    expect(params.frames).toBe(175);
-    expect(Object.hasOwn(params, 'rewrite_items')).toBe(false);
-  });
-
-  test('storyboard frames ignore the shared time input and need no time at all', () => {
-    const shots = [{prompt: 'Bird lands.', seconds: 3}, {prompt: 'Bird flies.', seconds: 4}];
-    expect(runParameters({mp: 1, ratio: '16:9', shots}).frames).toBe(175);
-    expect(runParameters({mp: 1, ratio: '16:9', shots, time: 30}).frames).toBe(175);
+  test('nonempty storyboard is rejected rather than converted or ignored', () => {
+    for (const shots of [[{prompt: 'Bird lands.', seconds: 3}], '[]', {shots: []}]) {
+      expect(() => runParameters({mp: 1, ratio: '16:9', time: 5, prompt: 'Bird.', shots})).toThrow('不支持');
+    }
+    expect(migrated().workflow.inputs.some(input => input.key === 'shots')).toBe(false);
+    expect(migrated().workflow.steps.some(item => item.id === 'tela_storyboard_video')).toBe(false);
   });
 
   test('single prompt request keeps total seconds, one timed item and the time based frame grid', () => {
@@ -97,18 +85,11 @@ describe('single-call H3 video prompt scene', () => {
 
   test('every generation branch reads the shared prompt and no branch binds shots', () => {
     const next = migrated();
-    for (const id of ['tela_storyboard_video', 'tela_reference_video', 'tela_first_last_video', 'step_mul09e0j_3']) {
+    for (const id of ['tela_reference_video', 'tela_first_last_video', 'step_mul09e0j_3']) {
       const inputs = step(next, id).inputs;
       expect(inputs.some(input => input.key === 'shots')).toBe(false);
       expect(inputs.find(input => input.key === 'prompt').sourceRef).toBe('step.h3_rewrite.outputs.prompt');
     }
-    expect(step(next, 'tela_storyboard_video').inputs.map(input => [input.key, input.sourceRef])).toEqual([
-      ['prompt', 'step.h3_rewrite.outputs.prompt'],
-      ['size', 'step.tela_video_parameters.outputs.size'],
-      ['frames', 'step.tela_video_parameters.outputs.frames'],
-      ['audio', 'step.tela_video_parameters.outputs.audio'],
-      ['seed', 'step.tela_video_parameters.outputs.seed'],
-    ]);
     for (const id of ['tela_reference_video', 'tela_first_last_video']) {
       expect(step(next, id).inputs.map(input => input.key)).toEqual(
         step(baseline, id).inputs.map(input => input.key).filter(key => key !== 'shots'),
@@ -141,16 +122,16 @@ describe('single-call H3 video prompt scene', () => {
 
   test('branch conditions, sampling config and workflow inputs are untouched', () => {
     const next = migrated();
-    for (const id of ['tela_storyboard_video', 'tela_reference_video', 'tela_first_last_video', 'step_mul09e0j_3']) {
+    for (const id of ['tela_reference_video', 'tela_first_last_video', 'step_mul09e0j_3']) {
       const before = step(baseline, id);
       const after = step(next, id);
-      expect(after.startCondition).toEqual(before.startCondition);
+      expect(after.startCondition).toEqual({...before.startCondition, rules: before.startCondition.rules.filter(rule => rule.leftRef !== 'input.shots')});
       expect(after.capabilityConfig).toEqual(before.capabilityConfig);
       expect(after.name).toBe(before.name);
       expect(after.kind).toBe(before.kind);
       expect(after.outputs).toEqual(before.outputs);
     }
-    expect(next.workflow.inputs).toEqual(baseline.workflow.inputs);
+    expect(next.workflow.inputs).toEqual(baseline.workflow.inputs.filter(input => input.key !== 'shots'));
     expect(next.scene).toEqual(baseline.scene);
   });
 

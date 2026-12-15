@@ -483,6 +483,21 @@ class GpuPoolTests(unittest.TestCase):
         self.assertEqual(scheduler.calls, ["general"])
 
 
+class _FakeServeManager:
+    def __init__(self, calls: list[dict[str, str]]) -> None:
+        self.calls = calls
+
+    async def ensure_started(self, **_kwargs: object) -> None:
+        pass
+
+    async def yield_gpu(self) -> None:
+        pass
+
+    async def render_video(self, fields: dict[str, str], *, upload_field: str, upload_path: str, **_kwargs: object) -> bytes:
+        self.calls.append({"upload_field": upload_field, "upload_path": upload_path, **fields})
+        return MP4_HEADER + b"raw"
+
+
 class HostOperationTests(unittest.TestCase):
     """End-to-end host orchestration with faked child processes (no GPU, no ffmpeg)."""
 
@@ -502,7 +517,8 @@ class HostOperationTests(unittest.TestCase):
             "ffmpegPath": str(_write(root / "ffmpeg.exe")),
             "timeoutSeconds": 120,
         }
-        tela = {"executablePath": str(_write(root / "tela.exe")), "modelsPath": str(models), "device": 0}
+        tela = {"executablePath": str(_write(root / "tela.exe")), "modelsPath": str(models), "device": 0,
+                "serveEnabled": True, "checkpoints": {"ref2va": DIT_NAME}}
         return tmp, root, models, settings, tela
 
     def _context(self, run_dir: Path, *, plan: dict[str, Any]) -> tuple[ProviderContext, Path]:
@@ -540,7 +556,7 @@ class HostOperationTests(unittest.TestCase):
         settings: dict[str, Any],
         tela: dict[str, Any],
         probes: dict[str, dict[str, Any]],
-        commands: list[list[str]],
+        serve_calls: list[dict[str, str]],
         receipt: dict[str, Any] | None = None,
     ) -> VideoPostprocessHost:
         repo = MemorySettingsRepo()
@@ -569,15 +585,6 @@ class HostOperationTests(unittest.TestCase):
             payload = receipt if receipt is not None else {"ok": True, "interpolated": "interpolated.mp4"}
             return 0, json.dumps(payload).encode("utf-8"), b""
 
-        async def fake_tela_runner(command, *, timeout_seconds, cancel_event, cwd):
-            commands.append([str(part) for part in command])
-            output = Path(command[command.index("--output") + 1])
-            output.write_bytes(MP4_HEADER + b"raw")
-            probes[output.name] = probes["raw.mp4"]
-            return 0, b"", b""
-
-        # ffprobe/ffmpeg/RIFE are child processes; fake them at the module boundary
-        # so the orchestration, validation and archiving logic still runs for real.
         patcher = mock.patch(
             "backend.engine.providers.video_postproc.run_process", fake_run_process
         )
@@ -586,8 +593,8 @@ class HostOperationTests(unittest.TestCase):
         return VideoPostprocessHost(
             settings_repo=repo,
             artifacts_root=root / "runs",
-            command_runner=fake_tela_runner,
             version_prober=_never_version,
+            serve_manager=_FakeServeManager(serve_calls),
         )
 
     def _probes(
@@ -597,6 +604,7 @@ class HostOperationTests(unittest.TestCase):
             "input.mp4": _stream(320, 240, 10, 20, 2.0, audio=True),
             "interpolated.mp4": _stream(320, 240, 20, 40, 2.0, audio=True),
             "raw.mp4": _stream(raw_width, raw_height, 20, 40, 2.0, audio=True),
+            "relayvsr-x2.mp4": _stream(raw_width, raw_height, 20, 40, 2.0, audio=True),
             "resized.mp4": _stream(upscaled[0], upscaled[1], 20, 40, 2.0, audio=True),
             "upscaled.mp4": _stream(upscaled[0], upscaled[1], 20, 40, 2.0, audio=True),
         }
@@ -606,17 +614,17 @@ class HostOperationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         run_dir = root / "runs" / str(uuid4())
         ctx, _source = self._context(run_dir, plan=_plan())
-        commands: list[list[str]] = []
-        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), commands=commands)
+        serve_calls: list[list[str]] = []
+        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), serve_calls=serve_calls)
 
         interpolated, upscaled = asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
 
         media_dir = run_dir / "outputs" / "media"
-        self.assertEqual(len(commands), 1)
-        command = commands[0]
-        self.assertEqual(command[command.index("--upscaler") + 1], "relayvsr:x2")
-        self.assertEqual(command[command.index("--models") + 1], str(models))
-        self.assertEqual(command[command.index("--device") + 1], "0")
+        self.assertEqual(len(serve_calls), 1)
+        call = serve_calls[0]
+        self.assertEqual(call["upload_field"], "ref")
+        self.assertEqual(call["upscaler"], DIT_NAME)
+        self.assertTrue(call["upload_path"].endswith("interpolated.mp4"))
         self.assertEqual(interpolated["items"][0]["filename"], upscaled["items"][0]["filename"].replace("upscaled", "interpolated"))
         for value in (interpolated, upscaled):
             self.assertEqual(value["mediaKind"], "video")
@@ -631,13 +639,13 @@ class HostOperationTests(unittest.TestCase):
         run_dir = root / "runs" / str(uuid4())
         plan = _plan(output={"width": 640, "height": 480})
         ctx, _source = self._context(run_dir, plan=plan)
-        commands: list[list[str]] = []
+        serve_calls: list[list[str]] = []
         host = self._host(
             root,
             settings=settings,
             tela=tela,
             probes=self._probes(upscaled=(640, 480)),
-            commands=commands,
+            serve_calls=serve_calls,
         )
 
         _interpolated, upscaled = asyncio.run(
@@ -656,7 +664,7 @@ class HostOperationTests(unittest.TestCase):
             settings=settings,
             tela=tela,
             probes=self._probes(),
-            commands=[],
+            serve_calls=[],
             receipt={"ok": True, "interpolated": "/etc/passwd"},
         )
         with self.assertRaises(ApiError) as raised:
@@ -668,7 +676,7 @@ class HostOperationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         run_dir = root / "runs" / str(uuid4())
         ctx, _source = self._context(run_dir, plan=_plan(schemaVersion=1))
-        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), commands=[])
+        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), serve_calls=[])
         with self.assertRaises(ApiError) as raised:
             asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
         self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_VALIDATION_BLOCKED")
@@ -681,7 +689,7 @@ class HostOperationTests(unittest.TestCase):
         ctx, _source = self._context(run_dir, plan=_plan())
         outside = _write(root / "elsewhere" / "clip.mp4", MP4_HEADER + b"src")
         ctx.inputs["video"]["items"][0]["locator"] = {"type": "path", "value": str(outside)}
-        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), commands=[])
+        host = self._host(root, settings=settings, tela=tela, probes=self._probes(), serve_calls=[])
         with self.assertRaises(ApiError) as raised:
             asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
         self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_INPUT_INVALID")

@@ -3,13 +3,8 @@
     "title": "短剧出片",
     "version": "2.0.0",
     "summary": "新建一集，逐段配置与出片，全局设定贯穿整集",
-    "description": "按「新建一集 → 一段一段出片」做短剧。\n\n一集只需要建一次：填剧集名、集号，以及这一集的全局设定（时代地点、色调光位、人物站位基准、镜头语言）。设定存在这一集的档案里，之后每段自动带上，不用重抄，也不会因为某段漏填而漂到别的世界去。\n\n然后一段一段往下做：每段填段号、这一段要拍什么、上一段结束时画面是什么状态。出完先看，满意再进下一段。每出一段，整集会按段号自动重拼，你不用另外点「合成」。\n\n段的记录留在这一集的档案里：哪几段出过、各自什么状态都看得见；重出同一段会覆盖它，补中间某段随时可以。",
+    "description": "按「新建一集 → 一段一段出片」做短剧。\n\n一集只需要建一次：填剧集名、集号，以及这一集的全局设定（时代地点、色调光位、人物站位基准、镜头语言）。设定存在这一集的档案里，之后每段自动带上，不用重抄，也不会因为某段漏填而漂到别的世界去。\n\n然后一段一段往下做：每段填段号、这一段要拍什么的剧情描述、上一段结束时画面是什么状态；不接收结构化分镜稿。出完先看，满意再进下一段。每出一段，整集会按段号自动重拼，你不用另外点「合成」。\n\n段的记录留在这一集的档案里：哪几段出过、各自什么状态都看得见；重出同一段会覆盖它，补中间某段随时可以。",
     "executors": [
-      {
-        "key": "shots",
-        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-        "versionId": "no-subtitles-20261214-50dafedc"
-      },
       {
         "key": "write",
         "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
@@ -47,73 +42,6 @@
         "required": true,
         "placeholder": "例如 s01、s02；按出片顺序填，不要重复",
         "maximum": 40
-      },
-      {
-        "key": "shots",
-        "type": "json",
-        "label": "这一段的分镜稿（一镜一行；不填则按下面的剧情自动写稿）",
-        "required": false,
-        "placeholder": "一镜一行：镜号、秒数、提示词，再填这一镜用哪些人物/场景/道具（按上传顺序编号）。默认每镜独立成镜（短剧切法）；要接上一镜尾帧就把「续接上一镜」选 context。也可以留空整段不填，改在下面写剧情让它自动写稿。",
-        "inputMode": "object_array",
-        "itemFields": [
-          {
-            "key": "index",
-            "label": "镜号",
-            "type": "number",
-            "required": true,
-            "minimum": 1,
-            "maximum": 999,
-            "placeholder": "从 1 连续递增"
-          },
-          {
-            "key": "seconds",
-            "label": "这一镜秒数",
-            "type": "number",
-            "required": true,
-            "minimum": 1.3,
-            "maximum": 15,
-            "placeholder": "1.3-15；H3 会吸附到 1.333/2.333/3.333 这类格点"
-          },
-          {
-            "key": "prompt",
-            "label": "H3 提示词",
-            "type": "text",
-            "required": true,
-            "placeholder": "完整六段提示词（summary/detailed_description 等）"
-          },
-          {
-            "key": "characters",
-            "label": "人物（按上传顺序编号，逗号分隔）",
-            "type": "text",
-            "required": false,
-            "placeholder": "如 1,2；留空表示本镜不用人物"
-          },
-          {
-            "key": "scenes",
-            "label": "场景编号",
-            "type": "text",
-            "required": false,
-            "placeholder": "如 1"
-          },
-          {
-            "key": "props",
-            "label": "道具编号",
-            "type": "text",
-            "required": false,
-            "placeholder": "如 1"
-          },
-          {
-            "key": "continuity",
-            "label": "续接上一镜",
-            "type": "select",
-            "required": false,
-            "options": [
-              "",
-              "context"
-            ],
-            "placeholder": "默认独立成镜（短剧切法）；选 context 才接上镜尾帧"
-          }
-        ]
       },
       {
         "key": "brief",
@@ -248,7 +176,6 @@
           ],
           "segmentFields": [
             "segment",
-            "shots",
             "brief",
             "continuity_note",
             "target_seconds"

@@ -14,8 +14,8 @@
  * 状态累积。合片不单独做成一个要付费的动作——拼片只花本地几秒，让它跟着出段自动
  * 发生，用户不必为「把已有的段拼起来」再掏一次钱。
  *
- * 执行面：两条执行版本（package.json 的 executors）——有稿走只吃 shots 的出片版，
- * 没稿走自带 Writer 的写稿版。包里不做「假装能写」的事。
+ * 执行面：只使用 package.json 中 write 版本；结构化 shots 分镜稿已在 Tela 场景移除，
+ * 本包发送前明确拒绝，不把它悄悄改写成另一种生成能力。
  */
 const STATE_KEY = "episode-state";
 
@@ -265,13 +265,13 @@ export default function createPackage(framework) {
     const key = episodeKey(series, episodeNo);
     const label = episodeLabel(series, episodeNo);
 
-    const shots = inputs.shots;
+    if (inputs.shots !== undefined && inputs.shots !== null && inputs.shots !== "") {
+      throw new Error("Tela 不支持 shots/storyboard；请用 brief 提交每段剧情描述");
+    }
     const brief = typeof inputs.brief === "string" ? inputs.brief.trim() : "";
     const continuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
-    const rawShots = normalizeShotRows(shots);
-    const hasShots = rawShots !== undefined;
-    // 两个都没给就没法出片：不猜、不自动编剧情。
-    if (!hasShots && !brief) throw new Error("请至少给一样：分镜稿（shots），或这一段要拍什么的剧情描述（brief）");
+    // 只接受一段剧情描述：不猜、不自动编剧情，也不把结构化分镜另作解释。
+    if (!brief) throw new Error("请填写这一段要拍什么的剧情描述（brief）");
 
     // 全局设定：建集时填一次就够。之后每段留空，自动沿用这一集存下来的那一份；
     // 只有明确给了新内容才覆盖——不让「这一段忘了填」变成「这一段换了世界」。
@@ -286,7 +286,7 @@ export default function createPackage(framework) {
       throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
     }
 
-    // 出片走「AI视频生成」：有稿给 shots（每镜 prompt + seconds），没稿把整段描述作为 prompt 直接出片。
+    // 出片走「AI视频生成」：只把这一段剧情描述作为单个 prompt 送出。
     const sceneInputs = {
       ratio: inherited.ratio ?? inputs.ratio ?? "16:9 (Widescreen)",
       mp: inherited.mp ?? inputs.mp ?? "0.98",
@@ -296,15 +296,7 @@ export default function createPackage(framework) {
       return Array.isArray(value) ? value : [];
     });
     if (assetRefs.length) sceneInputs.references = assetRefs;
-    if (hasShots) {
-      sceneInputs.shots = rawShots.map(shot => {
-        const seconds = Number(shot.seconds);
-        return {
-          prompt: String(shot.prompt ?? "").trim(),
-          seconds: Number.isFinite(seconds) && seconds >= 1 && seconds <= 30 ? seconds : 4,
-        };
-      });
-    } else {
+    {
       const parts = ["【这一集的全局设定】\n" + bible, "【这一段要拍什么】\n" + brief];
       if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
       sceneInputs.prompt = parts.join("\n\n");
@@ -313,7 +305,7 @@ export default function createPackage(framework) {
       sceneInputs.time = Math.min(30, Math.max(3, seconds));
     }
 
-    const sceneKey = hasShots ? "shots" : "write";
+    const sceneKey = "write";
     log("info", "开始出这一段", {
       episode: label,
       segment,
@@ -327,7 +319,7 @@ export default function createPackage(framework) {
       const target = getEpisode(current, key);
       const record = target.segments[segment] ?? { segment };
       const takes = legacyTakes(record);
-      const take = { takeId, at: new Date().toISOString(), status: "running", packageRunId: runId, sceneRunId: null, files: [], outputs: [], error: null, wroteScript: !hasShots };
+      const take = { takeId, at: new Date().toISOString(), status: "running", packageRunId: runId, sceneRunId: null, files: [], outputs: [], error: null, wroteScript: true };
       takes.push(take); pruneTakes(takes); record.takes = takes;
       target.segments[segment] = record;
       snapshotTake(record, take);
@@ -364,7 +356,7 @@ export default function createPackage(framework) {
       else if (!target.bible) { target.bible = bible; target.bibleAt = new Date().toISOString(); }
       const record = target.segments[segment];
       const take = record.takes.find(item => item.takeId === takeId);
-      Object.assign(take, { status: "completed", packageRunId: runId, sceneRunId: finished.runId, files, outputs, error: null, wroteScript: !hasShots, at: new Date().toISOString() });
+      Object.assign(take, { status: "completed", packageRunId: runId, sceneRunId: finished.runId, files, outputs, error: null, wroteScript: true, at: new Date().toISOString() });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
       refreshSummary(state3, key);
       return target;
@@ -393,8 +385,6 @@ export default function createPackage(framework) {
         // 自动写稿时把稿也回传，用户能看见这一段实际按什么拍的。
         ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
         segmentsSoFar,
-        // 贴稿时全局设定进不去（出片版没有这个输入位），必须当面说清楚，不能装没事。
-        ...(hasShots ? { notice: "这一段用的是你自己贴的分镜稿：出片版没有接收全局设定的位置，所以这一集的全局设定没有随这段送进去。要让它生效，请把设定要点写进每镜 prompt。" } : {}),
       },
     };
   }

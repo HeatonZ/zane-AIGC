@@ -12,7 +12,7 @@ const componentFields = [
   ["imageVae", "图片 VAE", "vae", false],
 ] as const;
 
-function formValues({ id: _id, format: _format, configured: _configured, nextAction: _nextAction, ...values }: TelaSettings): TelaSettingsUpdate { return values; }
+function formValues({ id: _id, format: _format, configured: _configured, nextAction: _nextAction, ...values }: TelaSettings): TelaSettingsUpdate { return { ...values, serveEnabled: true }; }
 
 export default function TelaConfig() {
   const [form, setForm] = useState<TelaSettingsUpdate>();
@@ -97,7 +97,7 @@ export default function TelaConfig() {
         <label className="field-group"><span className="field-label">超时分钟</span><input className="text-input" type="number" required min={1} max={24 * 60} value={form.timeoutMinutes} onChange={event => set("timeoutMinutes", event.target.valueAsNumber)} disabled={disabled} /></label>
         <label className="field-group"><span className="field-label">显存预算</span><select className="text-input" value={form.vramBudget} onChange={event => set("vramBudget", telaVramBudget.parse(event.target.value))} disabled={disabled}>{telaVramBudget.options.map(value => <option key={value}>{value}</option>)}</select></label>
         <label className="field-group"><span className="field-label">启用 Tela</span><input type="checkbox" checked={form.enabled} onChange={event => set("enabled", event.target.checked)} disabled={disabled} /></label>
-        <label className="field-group"><span className="field-label">常驻 serve</span><input type="checkbox" checked={form.serveEnabled} onChange={event => set("serveEnabled", event.target.checked)} disabled={disabled} /></label>
+        <div className="field-group"><span className="field-label">生成方式</span><span>常驻 serve（唯一方式）</span></div>
         <label className="field-group"><span className="field-label">空闲释放显存（秒）</span><input className="text-input" type="number" required min={0} max={3600} value={form.serveIdleFreeSeconds} onChange={event => set("serveIdleFreeSeconds", event.target.valueAsNumber)} disabled={disabled} /></label>
       </div>
       {readiness && <div role="status"><strong>{readiness.ready ? "Tela 已就绪" : "Tela 未就绪"}</strong><ul>{readiness.checks.map((check, index) => <li key={`${check.code}-${index}`}>{check.message}</li>)}</ul></div>}

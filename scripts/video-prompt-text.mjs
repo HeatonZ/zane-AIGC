@@ -48,18 +48,8 @@ detailed_description starts with [Shot 1] and its description, with no time
 prefix for the first shot. Use concrete visuals, camera motion, actions
 and synchronized sound.
 
-When mode is storyboard, combine all items into this ONE prompt.
-Produce one [Shot N] block per supplied item, in item order. Never restart
-numbering or emit six sections for every item. Use each item's supplied
-start_seconds as the global cut time for subsequent shots:
-[Shot 2] At 00:03.000, ...
-Preserve each item's duration and boundaries. Do not add or remove shots.
-Treat timing in each item's source as local to that item and express it
-on the complete video's timeline without contradicting the supplied boundaries.
-
-For non-storyboard requests, add extra Shot blocks only for cuts explicitly
-requested by the source. Cut times must increase and remain inside
-total_seconds.
+Add extra Shot blocks only for cuts explicitly requested by the source. Cut
+times must increase and remain inside total_seconds.
 
 For I2VA, state that <Picture 1> is the first frame of [Shot 1] at 0.00 seconds.
 For L2VA, state that <Picture 1> is the final frame of the last Shot at
@@ -68,8 +58,7 @@ For FL2VA, state that <Picture 1> is the first frame of [Shot 1] at 0.00 seconds
 and <Picture 2> is the final frame of the last Shot at total_seconds.
 Place these constraints in retention_analysis and reflect them in the
 relevant shot descriptions. Do not treat endpoint frames as ordinary
-reference images. For T2VA or storyboard with no references, do not invent
-media labels.
+reference images. For T2VA with no references, do not invent media labels.
 
 Use non_diegetic_music: None unless music is explicitly requested.
 Negative music requests and music words inside dialogue or signage are
@@ -80,7 +69,7 @@ dialogue and visible text.`;
 const PARAMETERS_STEP = 'tela_video_parameters';
 const REWRITE_STEP = 'h3_rewrite';
 const NORMALIZED_STEP = 'normalized_prompt';
-const STEP_IDS = [PARAMETERS_STEP, REWRITE_STEP, 'tela_storyboard_video', 'tela_first_last_video', 'tela_reference_video', 'step_mul09e0j_3', 'select_video_output'];
+const STEP_IDS = [PARAMETERS_STEP, REWRITE_STEP, 'tela_first_last_video', 'tela_reference_video', 'step_mul09e0j_3', 'select_video_output'];
 const REQUEST_REF = 'step.tela_video_parameters.outputs.request';
 const PROMPT_REF = 'step.h3_rewrite.outputs.prompt';
 const RESULT_REF = 'step.select_video_output.outputs.result';
@@ -266,10 +255,6 @@ function assertNewWorkflowSnapshot(snapshot) {
   if (config.outputMode !== 'text' || config.retries !== 0 || config.systemPrompt !== VIDEO_REWRITE_SYSTEM) {
     throw new Error('h3_rewrite 直连文本配置不完整');
   }
-  const storyboard = get('tela_storyboard_video');
-  if (!samePairs(storyboard.inputs, [['prompt', PROMPT_REF], ['size', stepRef('size')], ['frames', stepRef('frames')], ['audio', stepRef('audio')], ['seed', stepRef('seed')]])) {
-    throw new Error('多镜头生成步骤必须直接读取 h3_rewrite 的提示词');
-  }
   if (!samePairs(get('tela_reference_video').inputs, [['prompt', PROMPT_REF], ['size', stepRef('size')], ['frames', stepRef('frames')], ['audio', stepRef('audio')], ['seed', stepRef('seed')], ['references', 'input.references'], ['guide', 'input.video_references'], ['audio_reference', 'input.audio_references']])) {
     throw new Error('Tela 视频生成步骤必须直接读取 h3_rewrite 的提示词');
   }
@@ -284,17 +269,14 @@ function assertNewWorkflowSnapshot(snapshot) {
   if (!Array.isArray(bindings)) throw new Error('ComfyUI 步骤缺少绑定');
   const promptBindings = bindings.filter(binding => binding?.key === 'prompt' && binding.direction === 'input');
   if (promptBindings.length !== 1 || promptBindings[0].sourceRef !== PROMPT_REF) throw new Error('ComfyUI 提示词绑定必须直接读取 h3_rewrite 的提示词');
-  for (const step of [storyboard, get('tela_reference_video'), get('tela_first_last_video'), comfy]) {
+  for (const step of [get('tela_reference_video'), get('tela_first_last_video'), comfy]) {
     if (Object.hasOwn(step, 'config')) throw new Error('步骤 ' + step.id + ' 存在 legacy config，停止变换');
   }
-  assertStartCondition(storyboard, [['shots_present', 'input.shots', 'is_not_empty', null]]);
   assertStartCondition(get('tela_reference_video'), [
-    ['shots_absent', 'input.shots', 'is_empty', null],
     ['reference_count_tela', stepRef('reference_count'), 'greater_than', '0'],
     ['audio_count_tela', stepRef('audio_count'), 'less_or_equal', '1'],
   ]);
   assertStartCondition(get('tela_first_last_video'), [
-    ['shots_absent', 'input.shots', 'is_empty', null],
     ['reference_count_fl2va', stepRef('reference_count'), 'equals', '0'],
   ]);
   assertStartCondition(comfy, [['audio_count_comfy', stepRef('audio_count'), 'greater_than', '1']]);
@@ -310,6 +292,40 @@ function assertNewWorkflowSnapshot(snapshot) {
   if (serialized.includes('step.' + REWRITE_STEP + '.outputs.items')) throw new Error('仍残留逐镜聚合引用');
   const dangling = danglingReferences(snapshot);
   if (dangling.length) throw new Error('引用无效：' + dangling.join('；'));
+}
+
+function removeTelaStoryboard(snapshot) {
+  const workflow = snapshot.workflow;
+  const params = workflow.steps.find(step => step.id === PARAMETERS_STEP);
+  const storyboard = workflow.steps.filter(step => step.id === 'tela_storyboard_video');
+  if (!storyboard.length) {
+    if (workflow.inputs.some(input => input.key === 'shots') || !params.capabilityConfig.code.includes('Tela 不支持 shots/storyboard')) throw new Error('半迁移分镜配置');
+    return;
+  }
+  if (storyboard.length !== 1) throw new Error('分镜步骤重复');
+  const changes = [
+    ['const raw = inputs.shots;\nconst board = raw == null || raw === "" ? [] : raw;\nensure(Array.isArray(board) && board.length <= 60, "分镜必须是最多 60 项的列表");', 'ensure(inputs.shots == null || inputs.shots === "" || (Array.isArray(inputs.shots) && inputs.shots.length === 0), "Tela 不支持 shots/storyboard");'],
+    ['ensure(typeof prompt === "string" && (board.length ? !prompt.trim() : prompt.trim()), "请仅填写一种：视频描述或分镜列表");\nensure(!board.length || (!referenceCount && !frameCount), "分镜模式不接收参考素材、首帧或尾帧");', 'ensure(typeof prompt === "string" && prompt.trim(), "请填写视频描述");'],
+    ['const mode = board.length ? "storyboard" : referenceCount ?', 'const mode = referenceCount ?'],
+    ['ensure(board.length || (Number.isFinite(seconds) && seconds >= 3 && seconds <= 30 && Number.isInteger(frames)), "请填写 3–30 秒视频时长");', 'ensure(Number.isFinite(seconds) && seconds >= 3 && seconds <= 30 && Number.isInteger(frames), "请填写 3–30 秒视频时长");'],
+    ['const rows = board.length ? board : [{prompt,seconds}];', 'const rows = [{prompt,seconds}];'],
+    ['  ensure(!board.length || Array.from(source).length<=16000,"单镜描述最多 16000 字符");', ''],
+    ['ensure(totalSeconds <= 300, "分镜总时长最多 300 秒");', 'ensure(totalSeconds <= 30, "视频时长最多 30 秒");'],
+  ];
+  let code = params.capabilityConfig.code;
+  for (const [from, to] of changes) code = replaceOnce(code, from, to);
+  params.capabilityConfig.code = code;
+  workflow.steps.find(step => step.id === REWRITE_STEP).capabilityConfig.systemPrompt = VIDEO_REWRITE_SYSTEM;
+  params.inputs = params.inputs.filter(input => input.key !== 'shots');
+  workflow.inputs = workflow.inputs.filter(input => input.key !== 'shots');
+  workflow.steps = workflow.steps.filter(step => step.id !== 'tela_storyboard_video');
+  for (const id of ['tela_first_last_video', 'tela_reference_video']) {
+    const step = workflow.steps.find(step => step.id === id);
+    step.startCondition.rules = step.startCondition.rules.filter(rule => rule.leftRef !== 'input.shots');
+  }
+  const select = workflow.steps.find(step => step.id === 'select_video_output');
+  select.inputs = select.inputs.filter(input => input.key !== 'storyboard');
+  select.capabilityConfig.code = replaceOnce(select.capabilityConfig.code, ', ...(inputs.storyboard ?? [])', '');
 }
 
 export function transformVideoPromptSnapshot(snapshot) {
@@ -345,6 +361,7 @@ export function transformVideoPromptSnapshot(snapshot) {
     steps.splice(steps.indexOf(legacy), 1);
     rebindConsumers(next.workflow, steps);
   }
+  removeTelaStoryboard(next);
   assertNewWorkflowSnapshot(next);
   return next;
 }

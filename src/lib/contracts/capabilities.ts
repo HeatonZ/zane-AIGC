@@ -156,13 +156,12 @@ const bindings = { inputs: "bindings", outputs: "bindings", bindings: true } as 
 
 const telaCapability: CapabilityDefinition = {
   id: "core.tela", version: "1",
-  usage: { whenToUse: "MiniMax H3 的本地图片、文生视频、参考图视频和首尾帧视频生成；使用管理员配置的 Tela CLI、模型和可选 LoRA。" },
+  usage: { whenToUse: "MiniMax H3 的本地图片、文生视频、参考图视频和首尾帧视频生成；使用管理员配置的常驻 Tela serve、模型和可选 LoRA。" },
   label: "Tela H3",
-  description: "通过本机 tela.exe render CLI 生成一个 PNG 或 MP4。模型和角色 LoRA 由管理员在系统设置中选择。参考图按输入顺序传给 Tela。audio_input 是一条外部强制音轨，配合 forced 使用；audio_reference 是声线/说话人参考，作为 --ref 传入。运行计入 ComfyUI GPU 池，预检不生成媒体。",
+  description: "通过本机受管 tela serve 生成一个 PNG 或 MP4；不提供 one-shot CLI 或 shots/storyboard 分镜。模型和角色 LoRA 由管理员在系统设置中选择。参考图、首尾帧、视频和音频按输入顺序以 data URI 传给 serve。audio_input 是一条外部强制音轨，配合 forced 使用；audio_reference 是声线/说话人参考。运行计入 ComfyUI GPU 池，预检不生成媒体。",
   category: "模型", legacy: { kind: "capability" },
   inputs: [
     { key: "prompt", label: "提示词", type: "text" },
-    { key: "shots", label: "分镜", type: "json", description: "可选；多镜头 storyboard，数组项包含 prompt 和 seconds；与 prompt 互斥。" },
     { key: "prompt_neg", label: "负面提示词", type: "text" },
     { key: "seed", label: "Seed", type: "number" },
     { key: "size", label: "尺寸", type: "text" },
