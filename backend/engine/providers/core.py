@@ -404,7 +404,7 @@ class DirectLlmProvider:
         if mode not in {"json", "text"}:
             raise ApiError(400, "INVALID_LLM_CONFIG", "outputMode 必须为 json 或 text")
 
-    async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str]:
+    async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str, bool]:
         if self._settings is None:
             raise ApiError(503, "LLM_SETTINGS_UNAVAILABLE", "直连模型提供商注册表未装配")
         provider_id = str(config.get("providerId") or "default")
@@ -425,11 +425,17 @@ class DirectLlmProvider:
             token = os.environ.get(env_name, "") if env_name else ""
         models = saved.get("models") if isinstance(saved.get("models"), list) else []
         model = str(config.get("model") or (models[0] if models else ""))
-        if not base or not token or not model:
+        allow_loopback = bool(saved.get("allowLoopback", False))
+        from backend.core.config import is_loopback_host
+
+        # A locally hosted, explicitly allowed endpoint commonly needs no key.
+        # Public providers still require a credential exactly as before.
+        local_no_auth = allow_loopback and is_loopback_host(urlsplit(base).hostname or "")
+        if not base or not model or (not token and not local_no_auth):
             raise ApiError(409, "LLM_PROVIDER_NOT_CONFIGURED", "直连模型提供商缺少地址、密钥或模型")
         if protocol not in {"openai-chat", "anthropic"}:
             raise ApiError(409, "LLM_PROVIDER_PROTOCOL_UNSUPPORTED", "直连模型提供商协议不受支持")
-        return base, protocol, token, model
+        return base, protocol, token, model, allow_loopback
 
     @staticmethod
     def _message_text(data: Any, protocol: str) -> str:
@@ -567,17 +573,28 @@ class DirectLlmProvider:
             return _provider_failure("EXTERNAL_OUTCOME_UNKNOWN", "已有模型提交回执，禁止盲目重发", outcome_unknown=True)
         client = self._http
         owned_client = False
+        request_allow_loopback = False
         try:
             await self.validate_config(ctx.config)
-            if client is None and self._http_factory is not None:
+            base, protocol, token, model, allow_loopback = await self._provider_settings(ctx.config)
+            from backend.core.config import is_loopback_host
+
+            request_allow_loopback = bool(allow_loopback and is_loopback_host(urlsplit(base).hostname or ""))
+            if request_allow_loopback:
+                # A provider explicitly allowed to target loopback gets a dedicated
+                # transport; the shared registry client keeps rejecting loopback.
+                client = SafeHttpClient(allow_loopback_hosts=True, timeout_seconds=120.0)
+                owned_client = True
+            elif client is None and self._http_factory is not None:
                 client = self._http_factory()
                 owned_client = True
             if client is None:
                 return _provider_failure("HTTP_CLIENT_UNAVAILABLE", "HTTP transport 未装配，无法调用直连模型")
-            base, protocol, token, model = await self._provider_settings(ctx.config)
             if protocol == "anthropic":
                 endpoint = base if base.endswith("/messages") else f"{base}/messages"
-                headers = {"x-api-key": token, "anthropic-version": "2023-06-01"}
+                headers = {"anthropic-version": "2023-06-01"}
+                if token:
+                    headers["x-api-key"] = token
                 system_parts = [str(ctx.config.get("systemPrompt") or "")]
                 skill = str(ctx.config.get("_resolvedSkillText") or "")
                 if skill:
@@ -588,7 +605,7 @@ class DirectLlmProvider:
                     body["system"] = "\n\n".join(part for part in system_parts if part)
             else:
                 endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-                headers = {"Authorization": f"Bearer {token}"}
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
                 messages: list[dict[str, str]] = []
                 system_parts = [str(ctx.config.get("systemPrompt") or ""), str(ctx.config.get("_resolvedSkillText") or "")]
                 if any(system_parts):
@@ -602,7 +619,7 @@ class DirectLlmProvider:
             data: dict[str, Any] = {}
             text = ""
             for attempt in range(retries + 1):
-                response = await client.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0)
+                response = await client.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0, allow_loopback=request_allow_loopback)
                 if response.status_code in {408, 429, 500, 502, 503, 504, 524} and attempt < retries:
                     await asyncio.sleep(0.25 * (attempt + 1))
                     continue
