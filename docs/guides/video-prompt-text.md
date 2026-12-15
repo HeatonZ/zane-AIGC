@@ -70,7 +70,7 @@
 4. 显式更新草稿但不发布：相同命令加 `--apply`。PATCH 使用完整当前 scene/workflow 与 CAS revision；任何 HTTP 409/回执不符都停止，绝不自动重试。写后未发布的草稿会保留，需要人工决定回退或继续。
 5. 若审核后需要一步更新并发布：预先生成并保存一个**全新 UUID** publicationId，原 dry-run 命令加 `--apply --publish --publication-id <新UUID>`。发布 POST 使用 PATCH 回执的新 revision；旧 publicationId 会先命中服务端幂等分支，不能复用。该模式是两个非原子请求，发布失败不撤回已更新草稿。工具用结构化比较（`isDeepStrictEqual`）核对 created/ID/快照正文，失败立即停。
 6. 单独发布已审核草稿时，使用真实 HTTP `POST /api/v1/scenes/{id}/publish`，body `{revision:<当前已审核revision>,publicationId:<新UUID>}`；没有 `validate_scene_draft` 注册路由。再次 GET 最新发布版并核对配置、version、publicationId、draftMatchesPublished 和共享预设差异。发布不会执行真实生成。
-7. 发布后核验「本人作品」列表：新运行仍能显示视频并读到提示词（来自 `h3_rewrite`/`core.llm` 快照），旧运行继续按 `normalized_prompt`/`core.code` 快照兼容读取；读取失败时整条运行不会展示。
+7. 发布后核验「本人作品」列表：新运行仍能显示视频并读到提示词（来自 `h3_rewrite`/`core.llm` 快照），旧运行继续按 `normalized_prompt`/`core.code` 快照兼容读取；来源声明不合法时整条运行不展示，文本为空或与步骤值冲突时仍保留视频（仅不展示提示词）。
 
 回滚应基于保存的旧快照、当前 CAS revision 重新决策并发布新唯一 ID，不能覆盖并发修改，也不能删除既有不可变版本。真实生成效果验收由主代理另行授权安排。
 

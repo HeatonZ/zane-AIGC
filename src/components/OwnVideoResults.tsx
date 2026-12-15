@@ -22,7 +22,7 @@ function VideoCard({ video, userId }: { video: OwnVideo; userId: string }) {
         <pre className="zclient-video-prompt">{video.prompt}</pre>
         <button type="button" className="zclient-btn" onClick={() => void copyPrompt()}>复制提示词</button>
         <span role="status">{copy}</span>
-      </> : <p className="zclient-muted">没有可核对 H3 视频提示词。</p>}
+      </> : <p className="zclient-muted">没有可核对的 H3 视频提示词。</p>}
     </details>
   </>;
 }
