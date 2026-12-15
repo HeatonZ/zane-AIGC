@@ -418,7 +418,7 @@ class TestV2RealGenerationProviders(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_tela_ref2va_uses_archived_reference_with_data_uri(self) -> None:
+    def test_tela_ref2va_rejects_unverified_archived_reference_before_start(self) -> None:
         models = self.root / "models"
         (models / "diffusion_models").mkdir(parents=True)
         checkpoint = "video_model.safetensors"
@@ -455,15 +455,11 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             outcome = await provider.execute(
                 self._ctx(inputs={"prompt": "preserve the character", "references": media, "frames": 124}, config={"role": "ref2va"})
             )
-            self.assertEqual(outcome.status, "completed", outcome.error_message)
-            self.assertEqual([call[0] for call in manager.calls], ["ensure", "video"])
-            fields = manager.calls[1][2]["fields"]
-            self.assertEqual(len(fields["refs"]), 1)
-            self.assertTrue(fields["refs"][0].startswith("data:image/png;base64,"))
+            self.assertEqual(outcome.status, "failed", outcome.error_message)
+            self.assertEqual(outcome.error_code, "TELA_MEDIA_UNVERIFIED")
+            self.assertFalse(outcome.outcome_unknown)
+            self.assertEqual(manager.calls, [])
             self.assertEqual(reference_file.read_bytes(), PNG)
-            self.assertEqual(fields["frames"], 124)
-            result = outcome.outputs["result"]
-            self.assertEqual(result["mediaKind"], "video")
 
         asyncio.run(scenario())
 

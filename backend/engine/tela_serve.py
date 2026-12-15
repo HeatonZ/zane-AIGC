@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -59,10 +60,7 @@ def _option_value(value: Any) -> str:
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _WAIT_OBJECT_0 = 0
 _WAIT_ABANDONED = 0x80
-_CREATE_SUSPENDED = 0x00000004
-_TH32CS_SNAPTHREAD = 0x00000004
 _TH32CS_SNAPPROCESS = 0x00000002
-_THREAD_SUSPEND_RESUME = 0x0002
 
 
 def _kernel32() -> Any:
@@ -70,15 +68,14 @@ def _kernel32() -> Any:
     k.CloseHandle.argtypes = [wintypes.HANDLE]
     k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     k.ReleaseMutex.argtypes = [wintypes.HANDLE]
-    k.Thread32First.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-    k.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     k.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-    k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k.OpenThread.restype = wintypes.HANDLE
-    k.ResumeThread.argtypes = [wintypes.HANDLE]
-    k.ResumeThread.restype = wintypes.DWORD
     return k
+
+
+def _posix_lock_path(name: str) -> str:
+    """Map each lease identity to its own lock; POSIX has no named mutexes."""
+    return os.path.join(tempfile.gettempdir(), "zane-tela-" + sha256(name.encode("utf-8")).hexdigest() + ".lock")
 
 
 class _TelaProcessLease:
@@ -111,7 +108,7 @@ class _TelaProcessLease:
             self._handle = handle
         else:
             import fcntl
-            lock_path = os.path.join(tempfile.gettempdir(), "zane-tela-serve-singleton.lock")
+            lock_path = _posix_lock_path(self._name)
             fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -172,7 +169,6 @@ class _WindowsJob:
         kernel32 = _kernel32()
         kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
         handle = kernel32.CreateJobObjectW(None, None)
         if not handle:
@@ -185,44 +181,10 @@ class _WindowsJob:
         self._kernel32 = kernel32
         self._handle = handle
 
-    def assign(self, process_handle: Any) -> None:
-        if not self._kernel32.AssignProcessToJobObject(self._handle, process_handle):
-            raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法将 Tela 进程加入 Job Object")
-
     def close(self) -> None:
         if self._handle:
             self._kernel32.CloseHandle(self._handle)
             self._handle = None
-
-
-def _resume_suspended_process(pid: int) -> None:
-    class THREADENTRY32(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                    ("th32ThreadID", wintypes.DWORD), ("th32OwnerProcessID", wintypes.DWORD),
-                    ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG), ("dwFlags", wintypes.DWORD)]
-    k = _kernel32()
-    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snapshot = k.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
-    if snapshot in (None, wintypes.HANDLE(-1).value):
-        raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法枚举 Tela 子进程线程")
-    entry = THREADENTRY32()
-    entry.dwSize = ctypes.sizeof(entry)
-    resumed = False
-    try:
-        ok = k.Thread32First(snapshot, ctypes.byref(entry))
-        while ok:
-            if entry.th32OwnerProcessID == pid:
-                thread = k.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
-                if thread:
-                    k.ResumeThread(thread)
-                    k.CloseHandle(thread)
-                    resumed = True
-            ok = k.Thread32Next(snapshot, ctypes.byref(entry))
-    finally:
-        k.CloseHandle(snapshot)
-    if not resumed:
-        raise TelaServeUnavailable("TELA_SERVE_JOB_FAILED", "无法恢复暂挂 Tela 子进程")
 
 
 def _default_tela_process_detector() -> list[int]:
@@ -386,21 +348,25 @@ class TelaServeManager:
             raise TelaServeUnavailable("TELA_SERVE_PLATFORM_UNSUPPORTED", "Tela 受管生命周期当前仅支持 Windows")
         job = _WindowsJob()
         self._job = job
-        process = None
+        from backend.engine.tela_windows import JobPopen
         try:
-            process = subprocess.Popen(command, cwd=identity["models"], env=env,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       creationflags=subprocess.CREATE_NO_WINDOW | _CREATE_SUSPENDED)
-            job.assign(int(process._handle))
-            _resume_suspended_process(process.pid)
-            return process
+            return JobPopen(command, job=job, owner=self, cwd=identity["models"], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
         except BaseException:
+            process = self._process
             if process is not None:
-                process.kill()
-                process.wait(timeout=5)
+                with suppress(OSError, subprocess.SubprocessError):
+                    process.kill()
+                    process.wait(timeout=5)
+                if process.poll() is None:
+                    # Keep process, Job and lease. No second creation is safe.
+                    raise TelaServeUnavailable("TELA_SERVE_STOP_FAILED", "启动失败且进程未确认退出，保留租约") from None
                 for stream in (process.stdout, process.stderr):
                     if stream is not None:
-                        stream.close()
+                        with suppress(OSError, ValueError):
+                            stream.close()
+                self._process = None
             job.close()
             self._job = None
             raise
@@ -515,7 +481,13 @@ class TelaServeManager:
                     raise TelaServeUnavailable("TELA_SERVE_UNOWNED_PROCESS", "检测到未拥有的 Tela 进程；拒绝启动，不自动清理")
                 self._process = self._spawn(identity)
             except BaseException:
-                self._lease.release()
+                # A failed spawn may still own a live child. Never unlock or reuse it.
+                self._identity = None
+                if self._process is None:
+                    if self._job is not None:
+                        self._job.close()
+                        self._job = None
+                    self._lease.release()
                 raise
             self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="tela-serve-io")
             self._drain_tasks = [
@@ -532,6 +504,13 @@ class TelaServeManager:
             except BaseException:
                 await self._stop_process_locked()
                 raise
+
+    async def _stop_after_send(self) -> None:
+        """Cleanup cannot turn an uncertain submission into a replayable failure."""
+        try:
+            await self._stop_process_locked()
+        except BaseException as err:
+            log("warn", "tela.serve.sent_stop_failed", errorType=type(err).__name__)
 
     async def render_image(self, prompt: str, *, idle_seconds: int = 1800, **kwargs: Any) -> bytes:
         async with self._operation(idle_seconds):
@@ -583,19 +562,21 @@ class TelaServeManager:
                 raise TelaServeUnavailable("TELA_SERVE_INVALID_OUTPUT", "Tela serve 未返回 PNG", sent=True, outcome_unknown=True)
             return data
         except asyncio.CancelledError:
-            await self._stop_process_locked()
+            await self._stop_after_send()
             if cancel_event is not None and cancel_event.is_set():
-                # 请求已发出后收到运行取消：与 one-shot 的 submitted 语义一致，禁止重放。
+                # 请求已发出后收到运行取消：与未知结果回执语义一致，禁止重放。
                 raise TelaServeUnavailable(
                     "RUN_CANCELLED", "任务已取消，Tela serve 渲染结果未知",
                     sent=True, outcome_unknown=True,
                 ) from None
             raise
-        except TelaServeUnavailable:
+        except TelaServeUnavailable as err:
+            if err.sent or err.outcome_unknown:
+                await self._stop_after_send()
             raise
         except Exception as err:
             # 请求已发出，超时/断连的远端结果不可知，停止自身进程且禁止重放。
-            await self._stop_process_locked()
+            await self._stop_after_send()
             raise TelaServeUnavailable(
                 "TELA_SERVE_RENDER_FAILED", _safe_message(err),
                 sent=True, outcome_unknown=True,
@@ -641,7 +622,7 @@ class TelaServeManager:
                     cleanup_id, job_id = job_id, None
                     try:
                         await self._request("DELETE", f"/v1/videos/{cleanup_id}", timeout_seconds=5)
-                    except Exception as err:
+                    except BaseException as err:
                         log("warn", "tela.serve.video_cleanup_failed", errorType=type(err).__name__)
 
             try:
@@ -701,7 +682,7 @@ class TelaServeManager:
                 return data
             except asyncio.CancelledError:
                 await cleanup_job()
-                await self._stop_process_locked()
+                await self._stop_after_send()
                 if cancel_event is not None and cancel_event.is_set():
                     raise TelaServeUnavailable("RUN_CANCELLED", "任务已取消，视频结果未知",
                                                sent=True, outcome_unknown=True) from None
@@ -709,7 +690,7 @@ class TelaServeManager:
             except Exception as err:
                 # 先尽力 DELETE，再终止自身进程；停止后 base URL 会被清空。
                 await cleanup_job()
-                await self._stop_process_locked()
+                await self._stop_after_send()
                 if isinstance(err, TelaServeUnavailable):
                     raise
                 raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", _safe_message(err),

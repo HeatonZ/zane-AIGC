@@ -51,7 +51,7 @@ flowchart TB
 | `backend/core/` | 配置、DB 连接与事务、安全、日志及共享基础函数 | 不另设业务持久化进程 |
 | `backend/core/mime.py` | 从 `media.py` 拆出的纯 MIME 推断，provider 直接引用 | 不构造 HTTP 响应，不持有 Range/ETag/HEAD 契约 |
 | `backend/core/media.py` | 保留 HTTP Range/ETag/HEAD 媒体响应；继续重导出 `detect_media_mime_type` 保持既有导入兼容 | 不再定义 MIME 扩展映射与推断实现 |
-| `backend/engine/` | RunStore、scheduler、executor、provider interface 与实现；领取、执行、取消恢复、回执及结算。`archived_media.py` 汇总运行归档媒体值与输入路径解析，`command_runner.py` 提供 Tela 命令的受限环境、取消与超时执行 | 不按场景另建执行引擎，不把模型调用放入前端，不承载 HTTP 媒体响应契约 |
+| `backend/engine/` | RunStore、scheduler、executor、provider interface 与实现；领取、执行、取消恢复、回执及结算。`archived_media.py` 汇总运行归档媒体值与输入路径解析，`tela_serve.py` 管理 serve-only HTTP 与跨 generation 进程租约，`tela_windows.py` 用 STARTUPINFOEX JOB_LIST 原子创建归属 kill-on-close Job 的 Windows 子进程 | 不按场景另建执行引擎，不把模型调用放入前端，不承载 HTTP 媒体响应契约 |
 | `backend/hotupdate/` | 稳定 RuntimeHost、GenerationRouter、候选验证、切换与保留回退 | 不在 generation 切换时重建宿主持有的 DB、队列、scheduler 或取消注册表 |
 | `backend/js_worker/` | Python client 监督受限 Bun 代码沙箱，JSON-RPC 代办已授权能力 | 沙箱不直连 DB、网络或任意文件系统；不接收后端凭据 |
 | `backend/migration/` | `sqlite_to_pg.py`：只读旧 SQLite 源、离线导入空 PostgreSQL 并核对；由显式运维命令调用 | 不是在线 SQLite 后端，不双写，不自动迁移历史场景 |

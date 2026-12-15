@@ -1589,8 +1589,10 @@ class TelaProvider:
                     startup[flag] = value
                 else:
                     options.append(f"{flag}={value}")
-            # Data URI parsing exists in Tela's binary. HTTP role/field acceptance is
-            # not GPU-verified here; rejection remains an error, never a CLI retry.
+            # No trusted real-run evidence for generation media fields. Reject before
+            # startup/submission; binary parsing and mock success are not capabilities.
+            if any((references, guides, sounds, audio_refs, first_frames, last_frames)):
+                raise ApiError(400, "TELA_MEDIA_UNVERIFIED", "Tela serve 生成媒体字段尚未经实测验证，拒绝提交")
             fields: dict[str, Any] = {"options": options}
             for key, value in (("prompt_neg", prompt_neg or None), ("seed", seed), ("size", size),
                                ("frames", frames if frames is not None else 1)):

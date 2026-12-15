@@ -165,7 +165,7 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_storyboard_shots_are_rejected_without_a_generation_attempt(self):
         final, llm, tela, comfy = await self._run(
             {
-                "prompt": "",
+                "prompt": "A bird lands.", "time": 5,
                 "shots": [{"prompt": "A bird lands.", "seconds": 3}, {"prompt": "It flies away.", "seconds": 4}],
                 "mp": 1, "ratio": "16:9",
             },
@@ -174,7 +174,7 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.rendered), 0)
         self.assertEqual(len(tela.calls), 0)
         self.assertEqual(len(comfy.calls), 0)
-        self.assertNotIn("shots", [item["key"] for item in self.workflow["inputs"]])
+        self.assertTrue(next(item for item in self.workflow["inputs"] if item["key"] == "shots")["hidden"])
 
     async def test_single_prompt_without_media_takes_the_first_last_branch(self):
         final, llm, tela, comfy = await self._run(

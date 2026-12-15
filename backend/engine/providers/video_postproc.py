@@ -364,7 +364,7 @@ class VideoPostprocessHost:
             "executablePath": str(tela_value.get("executablePath") or ""),
             "modelsPath": str(tela_value.get("modelsPath") or ""),
             "device": int(tela_value.get("device") or 0),
-            "serveEnabled": bool(tela_value.get("serveEnabled", False)),
+            "serveEnabled": bool(tela_value.get("serveEnabled", True)),
             "serveIdleFreeSeconds": tela_value.get("serveIdleFreeSeconds", 1800),
             # 超分走 serve 时需要基础视频 checkpoint 才能起 serve（超分权重本身不能当 checkpoint）。
             "checkpoints": dict(tela_value.get("checkpoints") or {}),

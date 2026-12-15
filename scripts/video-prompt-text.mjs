@@ -299,7 +299,7 @@ function removeTelaStoryboard(snapshot) {
   const params = workflow.steps.find(step => step.id === PARAMETERS_STEP);
   const storyboard = workflow.steps.filter(step => step.id === 'tela_storyboard_video');
   if (!storyboard.length) {
-    if (workflow.inputs.some(input => input.key === 'shots') || !params.capabilityConfig.code.includes('Tela 不支持 shots/storyboard')) throw new Error('半迁移分镜配置');
+    if (!workflow.inputs.some(input => input.key === 'shots' && input.hidden === true) || !params.inputs.some(input => input.key === 'shots' && input.sourceRef === 'input.shots') || !params.capabilityConfig.code.includes('Tela 不支持 shots/storyboard')) throw new Error('半迁移分镜配置');
     return;
   }
   if (storyboard.length !== 1) throw new Error('分镜步骤重复');
@@ -316,8 +316,11 @@ function removeTelaStoryboard(snapshot) {
   for (const [from, to] of changes) code = replaceOnce(code, from, to);
   params.capabilityConfig.code = code;
   workflow.steps.find(step => step.id === REWRITE_STEP).capabilityConfig.systemPrompt = VIDEO_REWRITE_SYSTEM;
-  params.inputs = params.inputs.filter(input => input.key !== 'shots');
-  workflow.inputs = workflow.inputs.filter(input => input.key !== 'shots');
+  // Hidden compatibility binding: old clients must not silently lose shots.
+  if (!params.inputs.some(input => input.key === 'shots')) params.inputs.push({key: 'shots', label: '旧客户端分镜（拒绝）', sourceRef: 'input.shots'});
+  const shots = workflow.inputs.find(input => input.key === 'shots');
+  if (!shots) throw new Error('缺少旧客户端 shots 输入契约');
+  Object.assign(shots, {hidden: true, required: false, defaultValue: [], label: '旧客户端分镜（不支持）'});
   workflow.steps = workflow.steps.filter(step => step.id !== 'tela_storyboard_video');
   for (const id of ['tela_first_last_video', 'tela_reference_video']) {
     const step = workflow.steps.find(step => step.id === id);

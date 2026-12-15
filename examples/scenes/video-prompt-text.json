@@ -70,6 +70,11 @@
             "key": "prompt",
             "label": "视频描述",
             "sourceRef": "input.prompt"
+          },
+          {
+            "key": "shots",
+            "label": "分镜",
+            "sourceRef": "input.shots"
           }
         ],
         "outputs": [
@@ -604,6 +609,32 @@
         "maximum": 1,
         "required": false,
         "placeholder": "可选尾帧；与参考图、参考视频、参考音频互斥。单独使用走 FL2VA，可只传首帧。"
+      },
+      {
+        "key": "shots",
+        "type": "json",
+        "label": "旧客户端分镜（不支持）",
+        "required": false,
+        "inputMode": "object_array",
+        "itemFields": [
+          {
+            "key": "prompt",
+            "type": "text",
+            "label": "镜头描述",
+            "required": true
+          },
+          {
+            "key": "seconds",
+            "type": "number",
+            "label": "秒数",
+            "maximum": 30,
+            "minimum": 1,
+            "required": true
+          }
+        ],
+        "placeholder": "[{\"prompt\":\"镜头描述\",\"seconds\":15},{\"prompt\":\"镜头描述\",\"seconds\":18}]",
+        "hidden": true,
+        "defaultValue": []
       }
     ],
     "outputs": [

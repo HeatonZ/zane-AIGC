@@ -2,9 +2,9 @@
 
 **Goal:** PR117 removes Tela shots/storyboard and all render fallbacks, and enforces a host-wide owned process lifecycle.
 
-**Architecture:** Preserve main's single h3_rewrite and ComfyUI paths. Providers validate before submission; only an owned serve may generate. Windows lifetime ownership uses an exclusive kernel lease and kill-on-close Job Object with suspended creation.
+**Architecture:** Preserve main's single h3_rewrite and ComfyUI paths. Providers validate before submission; only an owned serve may generate. Windows lifetime ownership uses an exclusive kernel lease and kill-on-close Job Object with atomic STARTUPINFOEX JOB_LIST creation.
 
-**Constraints:** No production/GPU/process/DB operations, merge or deployment. Only this worktree changes. Unknown media HTTP capabilities fail closed, never drop inputs. Existing unknown receipts never replay.
+**Constraints:** No production/GPU/DB operations; explicit lightweight lifecycle process tests only, merge or deployment. Only this worktree changes. Unknown media HTTP capabilities fail closed, never drop inputs. Existing unknown receipts never replay.
 
 ## Tasks
 - [ ] Add failing provider tests for disabled/missing serve, startup/send failures, shots and missing frames; remove render execution and preserve hashes.

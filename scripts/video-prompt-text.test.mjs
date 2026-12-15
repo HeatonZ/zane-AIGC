@@ -66,7 +66,7 @@ describe('single-call H3 video prompt scene', () => {
     for (const shots of [[{prompt: 'Bird lands.', seconds: 3}], '[]', {shots: []}]) {
       expect(() => runParameters({mp: 1, ratio: '16:9', time: 5, prompt: 'Bird.', shots})).toThrow('不支持');
     }
-    expect(migrated().workflow.inputs.some(input => input.key === 'shots')).toBe(false);
+    expect(migrated().workflow.inputs.find(input => input.key === 'shots')?.hidden).toBe(true);
     expect(migrated().workflow.steps.some(item => item.id === 'tela_storyboard_video')).toBe(false);
   });
 
@@ -131,7 +131,7 @@ describe('single-call H3 video prompt scene', () => {
       expect(after.kind).toBe(before.kind);
       expect(after.outputs).toEqual(before.outputs);
     }
-    expect(next.workflow.inputs).toEqual(baseline.workflow.inputs.filter(input => input.key !== 'shots'));
+    expect(next.workflow.inputs).toEqual(baseline.workflow.inputs.map(input => input.key === 'shots' ? {...input, hidden: true, required: false, defaultValue: [], label: '旧客户端分镜（不支持）'} : input));
     expect(next.scene).toEqual(baseline.scene);
   });
 
