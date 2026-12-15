@@ -34,10 +34,10 @@
 
 **Interfaces:** 内部 `_apply_input_defaults(workflow: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]`；RunService.submit_run 签名不变。
 
-- [ ] 写 MemoryRunStore + RunService 的默认值缺失失败测试；使用 hidden model 与固定 defaultValue，覆盖显式值/空值及深拷贝。
-- [ ] 通过兼容 MCP handler 与原生 HTTP handler 提交到 MemoryRunStore；WorkflowExecutor + HttpRequestProvider + MockTransport 验证 JSON/multipart 的 model 为默认字符串，原失败样本对应的模型错误不再出现，不调用真实模型。
-- [ ] 运行测试确认预期失败，再实现最小 helper 并放在素材解析之前。
-- [ ] 确认回归转绿；保留既有结果未知、失败 fallback、裁切测试。
+- [x] 写 MemoryRunStore + RunService 的默认值缺失失败测试；使用 hidden model 与固定 defaultValue，覆盖显式值/空值及深拷贝。
+- [x] 通过兼容 MCP handler 与原生 HTTP handler 提交到 MemoryRunStore；WorkflowExecutor + HttpRequestProvider + MockTransport 验证 JSON/multipart 的 model 为默认字符串，原失败样本对应的模型错误不再出现，不调用真实模型。
+- [x] 运行测试确认预期失败，再实现最小 helper 并放在素材解析之前。
+- [x] 确认回归转绿；保留既有结果未知、失败 fallback、裁切测试。
 
 ## Task 2: 恢复既有错误摘要契约
 
@@ -45,16 +45,19 @@
 
 **Interfaces:** `_to_run_response` error 使用 snapshot.error 字符串或对象的 message，经 redact_error_text，保持 str|null。
 
-- [ ] 写结构化错误不应返回 null 的失败测试，覆盖旧字符串、未知结果消息、缺失/无效 message、脱敏。
-- [ ] 运行确认失败，再实现最小兼容投影。
-- [ ] 回归转绿，无 schema 变更，不把对象 repr 返回给客户端。
+- [x] 写结构化错误不应返回 null 的失败测试，覆盖旧字符串、未知结果消息、缺失/无效 message、脱敏。
+- [x] 运行确认失败，再实现最小兼容投影。
+- [x] 回归转绿，无 schema 变更，不把对象 repr 返回给客户端。
+
+任务 1/2 验证：新增 7 测试修复前 13 断言失败；修复后 7 测试通过（含 8 个 JSON/multipart 与提交入口组合）。既有 HTTP image / step fallback / image process 26 测试也通过，总计 33。Ruling：只填缺失 key，不新增完整 schema 校验、不替换显式 null；防止扩大兼容行为范围。真实裁切保护框 693.88 px > 可用宽 530 px，保留拒绝。
+
 
 ## Task 3: 验证、交付与上线评估
 
 **Files:** package.json；本地忽略 package-lock.json；docs/README.md；调查报告与本计划。
 
-- [ ] 先提交计划并创建 Draft PR，之后才实现。
-- [ ] 升 0.2.23 并同步本地锁文件版本；补文档入口和调查/测试证据。
+- [x] 先提交计划并创建 Draft PR，之后才实现。
+- [x] 升 0.2.23 并同步本地锁文件版本；补文档入口和调查/测试证据。
 - [ ] 最终候选干净 HEAD 运行 ci:local、ai:doctor、docs:ai:check；记录 SHA。
 - [ ] 用独立新 alma iab workspace，只读浏览器验收，拒绝所有写方法；清理自己创建的临时镜像。
 - [ ] 独立 reviewer 检查候选 SHA/差异/证据，无阻塞后 Ready + 服务端 squash；核验远端 main 和 PR 状态、源分支清理。

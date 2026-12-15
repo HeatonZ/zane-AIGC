@@ -73,6 +73,8 @@
 
 历史验收与事故记录：
 
+- [2026-12-15-image-generation-failures.md](archive/2026-12-15-image-generation-failures.md) — 近期生图失败分组、默认输入与错误摘要修复、验证和部署边界。
+
 - [production-e2e-2026-10-01.md](archive/production-e2e-2026-10-01.md) — 正式环境端到端测试报告（2026-10-01）。
 - [production-real-e2e-2026-10-01.md](archive/production-real-e2e-2026-10-01.md) — 正式环境真实生成 E2E 测试报告（2026-10-01）。
 - [production-video-retest-2026-10-01.md](archive/production-video-retest-2026-10-01.md) — 文生视频 / 参考生视频修复与正式补测（2026-10-01）。
@@ -97,6 +99,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-15：[生图失败修复](superpowers/plans/2026-12-15-image-generation-failures.md) — 只读生产调查、提交默认值与结构化错误摘要回归。
 - 2026-12-15：[视频提示词自然语言重写](superpowers/plans/2026-12-15-video-prompt-text.md) — 配置变换、逐镜正文校验与安全发布工具。
 
 - 2026-12-15：[Tela 0.5.21 兼容升级](superpowers/plans/2026-12-15-tela-0521-upgrade.md) — 隔离验证 serve/CLI 兼容，生产切换待批准。

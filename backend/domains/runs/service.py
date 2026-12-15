@@ -10,7 +10,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from backend.contracts.registry import OperationResult
-from backend.core.errors import ApiError
+from backend.core.errors import ApiError, redact_error_text
 from backend.core.logging import bind_context, log
 from backend.core.media import serve_media_file
 from backend.core.pagination import decode_cursor, encode_cursor
@@ -90,6 +90,26 @@ def _extract_run_steps(snap: dict[str, Any]) -> list[dict[str, Any]]:
     return synthesized
 
 
+def _run_error_message(value: Any) -> str | None:
+    message = value.get("message") if isinstance(value, dict) else value
+    return redact_error_text(message) if isinstance(message, str) else None
+
+
+def _apply_input_defaults(workflow: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    """Freeze declared defaults at submission without replacing explicit values."""
+    inputs = deepcopy(values)
+    fields = workflow.get("inputs")
+    if not isinstance(fields, list):
+        return inputs
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        key = field.get("key")
+        if isinstance(key, str) and key.strip() and key not in inputs and "defaultValue" in field:
+            inputs[key] = deepcopy(field["defaultValue"])
+    return inputs
+
+
 def _to_run_response(r: StoredRun) -> RunDetailResponse:
     snap = r.snapshot if isinstance(r.snapshot, dict) else {}
     sub = r.submission if isinstance(r.submission, dict) else {}
@@ -139,7 +159,7 @@ def _to_run_response(r: StoredRun) -> RunDetailResponse:
         startedAt=str(snap.get("startedAt") or r.created_at),
         finishedAt=str(snap["finishedAt"]) if isinstance(snap.get("finishedAt"), str) else None,
         durationMs=int(snap["durationMs"]) if isinstance(snap.get("durationMs"), (int, float)) else None,
-        error=str(snap["error"]) if isinstance(snap.get("error"), str) else None,
+        error=_run_error_message(snap.get("error")),
         steps=_extract_run_steps(snap),
         outputs=[
             {"key": key, "value": deepcopy(value)}
@@ -263,10 +283,10 @@ class RunService:
         scene_id = req.sceneId.strip() or str(req.workflow.get("sceneId") or "default").strip() or "default"
         steps = _validate_workflow_capabilities(req.workflow)
         workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
-        submission_values = deepcopy(req.inputValues)
+        submission_values = _apply_input_defaults(workflow_doc, req.inputValues)
         materialized_paths: tuple[Path, ...] = ()
         materialized_dirs: tuple[Path, ...] = ()
-        if contains_asset_references(req.inputValues, workflow_doc):
+        if contains_asset_references(submission_values, workflow_doc):
             existing = await self._store.get_run(run_uuid) if req.runId.strip() else None
             if existing is None:
                 if self._asset_service is None:
@@ -276,7 +296,7 @@ class RunService:
                 if principal is None:
                     raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
                 materialized = await materialize_asset_references(
-                    req.inputValues,
+                    submission_values,
                     workflow=workflow_doc,
                     reader=self._asset_service,
                     principal=principal,
