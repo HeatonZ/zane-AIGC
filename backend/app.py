@@ -181,7 +181,7 @@ def create_app(
     frontend_ready: bool = False,
     static_proxy: StaticProxyFn | None = None,
     tela_serve_manager: Any | None = None,
-    local_only: bool = False,
+    local_only: bool = True,
 ) -> FastAPI:
     """Assemble an ASGI FastAPI instance for either the admin or public user listener.
 
@@ -289,6 +289,24 @@ def create_app(
                 continue
             await asyncio.sleep(0.05)
 
+    local_owner_ensured = False
+    local_owner_lock = asyncio.Lock()
+
+    async def _ensure_local_owner_once() -> None:
+        """Ensure the fixed local-owner row exists, even without running lifespan.
+
+        Hot-updated listeners route lifespan messages without forwarding them to
+        generation apps, so initialization must also happen lazily on first use.
+        """
+        nonlocal local_owner_ensured
+        if local_owner_ensured or auth_service is None:
+            return
+        async with local_owner_lock:
+            if local_owner_ensured:
+                return
+            await auth_service.ensure_local_owner()
+            local_owner_ensured = True
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if db is not None and manage_db_lifecycle:
@@ -304,8 +322,8 @@ def create_app(
             bootstrap = getattr(system_settings_service, "bootstrap_concurrency", None)
             if callable(bootstrap):
                 await bootstrap()
-        if local_only and auth_service is not None:
-            await auth_service.ensure_local_owner()
+        if local_only:
+            await _ensure_local_owner_once()
         worker_task: asyncio.Task[None] | None = None
         if manage_worker_lifecycle and run_executor is not None and run_service is not None:
             worker_task = asyncio.create_task(_worker_loop())
@@ -390,6 +408,9 @@ def create_app(
         rid = request_id_from(request)
         if local_only:
             # No account, cookie or token is consulted in single-tenant mode.
+            # Keep the real Origin/Host/Sec-Fetch-Site headers: even without
+            # cookies, browsers can be tricked into cross-site POSTs to localhost.
+            await _ensure_local_owner_once()
             return RequestContext(
                 request_id=rid,
                 public_user_only=False,
@@ -400,17 +421,16 @@ def create_app(
                 auth_source="none",
                 path_params=dict(request.path_params),
                 query_params=tuple(request.query_params.multi_items()),
-                # No ambient cookie/token exists in local mode, so CSRF/Origin
-                # checks (which only protect cookie auth) are not applicable.
-                origin=None,
+                origin=request.headers.get("origin"),
                 host=request.headers.get("host"),
-                sec_fetch_site=None,
+                sec_fetch_site=request.headers.get("sec-fetch-site"),
                 if_none_match=request.headers.get("if-none-match"),
                 cache_control=request.headers.get("cache-control"),
                 range_header=request.headers.get("range"),
                 file_name_header=request.headers.get("x-file-name"),
                 content_type=request.headers.get("content-type"),
                 accept_header=request.headers.get("accept"),
+                local_only=True,
             )
         raw_token: str | None = None
         auth_source: Literal["none", "bearer", "cookie"] = "none"

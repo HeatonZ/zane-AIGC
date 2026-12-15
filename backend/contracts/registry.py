@@ -6,12 +6,14 @@ from dataclasses import dataclass, replace
 import inspect
 import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from backend.core.errors import ApiError, request_id_from
+from backend.core.local_access import LOCAL_ONLY_BLOCKED_OP_IDS
 from backend.core.security import RequestContext, validate_actor_header, validate_same_origin
 
 AccessLevel = Literal["public", "authenticated", "admin"]
@@ -79,6 +81,9 @@ def path_parameter_names(path: str) -> tuple[str, ...]:
 
 async def enforce_access(op: OperationSpec, ctx: RequestContext, *, trusted_origin: str | None = None) -> None:
     """Enforce audience, role, actor consistency, and cookie CSRF before running a handler."""
+    if ctx.local_only and op.op_id in LOCAL_ONLY_BLOCKED_OP_IDS:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "本机局域网模式不提供该接口")
+
     if ctx.public_user_only:
         if op.access == "admin":
             raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "此入口不提供该功能")
@@ -98,7 +103,15 @@ async def enforce_access(op: OperationSpec, ctx: RequestContext, *, trusted_orig
     if op.method in ("POST", "PUT", "PATCH", "DELETE") and op.enforce_cookie_csrf:
         if ctx.sec_fetch_site == "cross-site":
             raise ApiError(403, "INVALID_REQUEST_ORIGIN", "禁止跨站请求")
-        if trusted_origin is not None:
+        if ctx.local_only:
+            # No cookies exist in local mode, but a browser on the LAN can still
+            # be tricked into cross-site POSTs to localhost. Require the Origin
+            # (when present) to match the request Host (same-origin).
+            if ctx.origin is not None:
+                origin_host = urlsplit(ctx.origin).netloc
+                if not ctx.host or origin_host.lower() != ctx.host.lower():
+                    raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求 Origin 无效")
+        elif trusted_origin is not None:
             if ctx.auth_source == "cookie":
                 validate_same_origin(
                     origin=ctx.origin,

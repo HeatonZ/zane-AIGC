@@ -13,14 +13,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.app import create_app
+from backend.contracts.registry import enforce_access
 from backend.core.config import BackendSettings
+from backend.core.errors import ApiError
 from backend.core.local_access import (
+    LOCAL_ONLY_BLOCKED_OP_IDS,
     LOCAL_OWNER_USER_ID,
     is_allowed_ingress_ip,
     local_owner_principal,
 )
+from backend.core.security import RequestContext
 from backend.domains.auth.repo import MemoryAuthRepo
 from backend.domains.auth.service import AuthService
+from backend.domains.credits.repo import MemoryCreditRepo
+from backend.domains.runs.models import SubmitRunRequest
+from backend.domains.runs.service import RunService
+from backend.engine.queue import MemoryRunStore
 
 
 class LocalAccessPolicyTests(unittest.TestCase):
@@ -29,6 +37,8 @@ class LocalAccessPolicyTests(unittest.TestCase):
             "127.0.0.1",
             "127.255.255.254",
             "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.2",
             "10.0.0.5",
             "172.16.0.1",
             "172.31.255.254",
@@ -40,7 +50,16 @@ class LocalAccessPolicyTests(unittest.TestCase):
             self.assertTrue(is_allowed_ingress_ip(host), host)
 
     def test_ingress_denies_public_and_invalid_sources(self) -> None:
-        for host in ("8.8.8.8", "1.1.1.1", "203.0.113.10", "2001:4860:4860::8888", "", None, "not-an-ip"):
+        for host in (
+            "8.8.8.8",
+            "1.1.1.1",
+            "203.0.113.10",
+            "::ffff:8.8.8.8",
+            "2001:4860:4860::8888",
+            "",
+            None,
+            "not-an-ip",
+        ):
             self.assertFalse(is_allowed_ingress_ip(host), repr(host))
 
     def test_local_owner_principal_is_fixed_admin(self) -> None:
@@ -57,7 +76,6 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
         self.settings = BackendSettings(data_dir=Path(self._tmp.name), source_root=ROOT)
         self.repo = MemoryAuthRepo()
         self.auth = AuthService(self.repo)
-        await self.auth.ensure_local_owner()
         self.app = create_app(
             self.settings,
             manage_db_lifecycle=False,
@@ -65,13 +83,14 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             local_only=True,
         )
 
-    def _client(self, host: str) -> httpx.AsyncClient:
+    def _client(self, host: str, app: object | None = None) -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app, client=(host, 54321)),
+            transport=httpx.ASGITransport(app=app or self.app, client=(host, 54321)),
             base_url="http://127.0.0.1:8799",
         )
 
     async def test_ensure_local_owner_is_idempotent(self) -> None:
+        await self.auth.ensure_local_owner()
         await self.auth.ensure_local_owner()
         user = await self.repo.get_user_by_id(LOCAL_OWNER_USER_ID)
         self.assertIsNotNone(user)
@@ -79,14 +98,77 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user.role, "admin")
         self.assertTrue(user.enabled)
 
-    async def test_local_only_grants_fixed_identity_without_credentials(self) -> None:
+    async def test_local_only_creates_owner_lazily_without_lifespan(self) -> None:
+        # ASGITransport does not run lifespan (same as the hot-update router),
+        # so the first request must still be able to resolve the local owner.
         async with self._client("127.0.0.1") as ac:
             r = await ac.get("/api/v1/self/account")
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json()["user"]["id"], LOCAL_OWNER_USER_ID)
-            # admin-only operation is reachable without login in single-tenant mode
-            r_admin = await ac.get("/api/v1/users")
-            self.assertEqual(r_admin.status_code, 200, r_admin.text)
+        self.assertIsNotNone(await self.repo.get_user_by_id(LOCAL_OWNER_USER_ID))
+
+    async def test_local_only_blocks_legacy_account_permission_endpoints(self) -> None:
+        registry = self.app.state.registry
+        for op_id in sorted(LOCAL_ONLY_BLOCKED_OP_IDS):
+            op = registry.get_by_id(op_id)
+            self.assertIsNotNone(op, op_id)
+            assert op is not None
+            ctx = RequestContext(
+                request_id="t",
+                principal=local_owner_principal(),
+                local_only=True,
+                method=op.method,
+                host="127.0.0.1:8799",
+            )
+            with self.assertRaises(ApiError) as caught:
+                await enforce_access(op, ctx)
+            self.assertEqual(caught.exception.status_code, 404, op_id)
+        async with self._client("127.0.0.1") as ac:
+            r = await ac.get("/api/v1/users")
+            self.assertEqual(r.status_code, 404, r.text)
+            self.assertEqual(r.json()["code"], "OBJECT_NOT_FOUND")
+
+    async def test_local_only_rejects_cross_site_origin_on_mutation(self) -> None:
+        registry = self.app.state.registry
+        op = next(
+            o
+            for o in registry.operations
+            if o.method == "POST" and o.enforce_cookie_csrf and o.op_id not in LOCAL_ONLY_BLOCKED_OP_IDS
+        )
+        cross = RequestContext(
+            request_id="t",
+            principal=local_owner_principal(),
+            local_only=True,
+            method="POST",
+            host="127.0.0.1:8799",
+            origin="http://evil.example",
+            sec_fetch_site="cross-site",
+        )
+        with self.assertRaises(ApiError) as caught:
+            await enforce_access(op, cross)
+        self.assertEqual(caught.exception.code, "INVALID_REQUEST_ORIGIN")
+        # Origin without matching host (even without sec-fetch-site) is rejected.
+        bad_origin = RequestContext(
+            request_id="t",
+            principal=local_owner_principal(),
+            local_only=True,
+            method="POST",
+            host="127.0.0.1:8799",
+            origin="http://evil.example",
+        )
+        with self.assertRaises(ApiError) as caught2:
+            await enforce_access(op, bad_origin)
+        self.assertEqual(caught2.exception.code, "INVALID_REQUEST_ORIGIN")
+        same = RequestContext(
+            request_id="t",
+            principal=local_owner_principal(),
+            local_only=True,
+            method="POST",
+            host="127.0.0.1:8799",
+            origin="http://127.0.0.1:8799",
+            sec_fetch_site="same-origin",
+        )
+        await enforce_access(op, same)
 
     async def test_local_only_rejects_public_source_ip(self) -> None:
         async with self._client("8.8.8.8") as ac:
@@ -94,18 +176,40 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, 403, r.text)
             self.assertEqual(r.json()["code"], "INGRESS_DENIED")
 
-    async def test_default_mode_still_requires_auth(self) -> None:
+    async def test_create_app_default_enforces_ingress(self) -> None:
+        default_app = create_app(self.settings, manage_db_lifecycle=False)
+        async with self._client("8.8.8.8", default_app) as ac:
+            self.assertEqual((await ac.get("/api/health")).status_code, 403)
+        async with self._client("127.0.0.1", default_app) as ac:
+            self.assertEqual((await ac.get("/api/health")).status_code, 200)
+
+    async def test_legacy_mode_still_requires_auth(self) -> None:
         legacy = create_app(
             self.settings,
             manage_db_lifecycle=False,
             auth_service=self.auth,
+            local_only=False,
         )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=legacy, client=("127.0.0.1", 54321)),
-            base_url="http://127.0.0.1:8799",
-        ) as ac:
+        async with self._client("127.0.0.1", legacy) as ac:
             r = await ac.get("/api/v1/self/account")
             self.assertEqual(r.status_code, 401, r.text)
+
+    async def test_workflow_unit_credits_cannot_be_skipped_with_zero_reserve(self) -> None:
+        store = MemoryRunStore(credit_repo=MemoryCreditRepo())
+        svc = RunService(store)
+        body = SubmitRunRequest(
+            workflow={"steps": [{"id": "s1", "unitCredits": 100}]},
+            maxReservedCreditsUnits=0,
+        )
+        with self.assertRaises(ApiError) as caught:
+            await svc.submit_run(
+                body,
+                owner_user_id=LOCAL_OWNER_USER_ID,
+                enforce_user_cap=False,
+                principal=local_owner_principal(),
+            )
+        self.assertEqual(caught.exception.status_code, 402)
+        self.assertEqual(caught.exception.code, "CREDIT_INSUFFICIENT")
 
 
 if __name__ == "__main__":

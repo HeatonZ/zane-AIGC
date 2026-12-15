@@ -154,6 +154,7 @@ class TestM6dContractParity(unittest.TestCase):
                     asset_service=asset_svc,
                     run_service=run_svc,
                     package_service=pkg_svc,
+                    local_only=False,
                 )
 
                 async with httpx.AsyncClient(

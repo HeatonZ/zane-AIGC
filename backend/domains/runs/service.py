@@ -237,6 +237,32 @@ def _validate_workflow_capabilities(workflow: dict[str, Any]) -> list[dict[str, 
     return steps
 
 
+def _workflow_min_reserve_units(workflow: dict[str, Any], requested: int) -> int:
+    """Server-side minimum credit reserve derived from step unitCredits.
+
+    A client cannot make a priced run free by sending maxReservedCreditsUnits=0
+    while embedding positive unitCredits in the workflow document.
+    """
+    requested_units = max(0, int(requested or 0))
+    steps = workflow.get("steps") if isinstance(workflow, dict) else None
+    if not isinstance(steps, list):
+        return requested_units
+    required = 0
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        raw = step.get("unitCredits")
+        if isinstance(raw, bool):
+            continue
+        try:
+            units = int(raw or 0)
+        except (TypeError, ValueError):
+            continue
+        if units > 0:
+            required += units
+    return max(requested_units, required)
+
+
 class RunService:
     """High-level run submission, lifecycle control, rerun planning, SSE delta stream, and subscriptions."""
 
@@ -283,6 +309,7 @@ class RunService:
         scene_id = req.sceneId.strip() or str(req.workflow.get("sceneId") or "default").strip() or "default"
         steps = _validate_workflow_capabilities(req.workflow)
         workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
+        reserve_units = _workflow_min_reserve_units(workflow_doc, req.maxReservedCreditsUnits)
         submission_values = _apply_input_defaults(workflow_doc, req.inputValues)
         materialized_paths: tuple[Path, ...] = ()
         materialized_dirs: tuple[Path, ...] = ()
@@ -323,7 +350,7 @@ class RunService:
                 resumed_from_run_id=resumed_uuid,
                 rerun_from_run_id=None,
                 step_count=len(steps),
-                max_reserved_credits=req.maxReservedCreditsUnits,
+                max_reserved_credits=reserve_units,
                 submission=submission,
                 snapshot=snapshot,
                 max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
@@ -616,7 +643,7 @@ class RunService:
             resumed_from_run_id=None,
             rerun_from_run_id=src.run_id,
             step_count=len(steps),
-            max_reserved_credits=req.maxReservedCreditsUnits,
+            max_reserved_credits=_workflow_min_reserve_units(wf, req.maxReservedCreditsUnits),
             submission=sub_doc,
             snapshot=snap_doc,
             max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,

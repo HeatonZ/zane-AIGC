@@ -47,6 +47,28 @@ LOCAL_OWNER_PASSWORD_HASH = (
     + "0" * 64
 )
 
+# Legacy account/permission endpoints that must not be reachable in the
+# single-tenant local/LAN workbench. They are hidden as 404 rather than only
+# being removed from the UI, so no LAN caller can create users or mint tokens.
+LOCAL_ONLY_BLOCKED_OP_IDS = frozenset(
+    {
+        "setup_initial_admin",
+        "login_password",
+        "cdk_inspect",
+        "cdk_login",
+        "logout_session",
+        "create_own_api_token",
+        "list_own_tokens_compat",
+        "create_own_token_compat",
+        "revoke_own_token_compat",
+        "list_users",
+        "get_user_detail_compat",
+        "create_user",
+        "update_user",
+        "reset_user_password_compat",
+    }
+)
+
 
 def local_owner_principal() -> Principal:
     """Return the single authoritative identity used for every authorized request."""
@@ -73,4 +95,6 @@ def is_allowed_ingress_ip(ip_text: str | None) -> bool:
         addr = ip_address(ip_text.split("%", 1)[0])
     except ValueError:
         return False
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return any(addr in network for network in _ALLOWED_INGRESS_NETWORKS if addr.version == network.version)
