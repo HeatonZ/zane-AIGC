@@ -96,6 +96,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-15：[Tela 0.5.21 兼容升级](superpowers/plans/2026-12-15-tela-0521-upgrade.md) — 隔离验证 serve/CLI 兼容，生产切换待批准。
 - 2026-12-14：[本机文件路径上传素材](superpowers/plans/2026-12-14-aigc-local-asset-upload.md) — AIGC 代理的本机上传伴侣。
 - 2026-12-14：[查看视频实际使用的提示词](superpowers/plans/2026-12-14-normalized-video-result.md) — 本人作品的只读展示。
 
