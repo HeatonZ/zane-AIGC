@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { runVideoPromptRollout, parseRolloutArgs } from './video-prompt-rollout.mjs';
+import { transformVideoPromptSnapshot } from './video-prompt-text.mjs';
 
 const source = JSON.parse(readFileSync(new URL('../examples/scenes/video-prompt-source.json', import.meta.url), 'utf8'));
 const sceneId = source.scene.id;
@@ -99,6 +100,38 @@ describe('safe revision-checked rollout tool', () => {
     await expect(run(server, { apiUrl: 'https://example.com' })).rejects.toThrow('本机 HTTP');
     await expect(run(server, { apiUrl: 'http://token@127.0.0.1:8799' })).rejects.toThrow('本机 HTTP');
     expect(server.calls.length).toBe(0);
+  });
+  test.each([false,true])('out-of-scope changes fail closed before PATCH (apply=%s)', async apply => {
+    const mutations = [
+      next=>{ next.scene.name='unexpected'; },
+      next=>{ next.workflow.inputs.find(i=>i.key==='prompt').type='json'; },
+      next=>{ next.workflow.steps.find(s=>s.id==='h3_rewrite').capabilityConfig.providerId='unexpected'; },
+      next=>{ next.workflow.steps.find(s=>s.id==='normalized_prompt').name='unexpected'; },
+      next=>{ next.workflow.steps.find(s=>s.id==='tela_video_parameters').inputs=[]; },
+      next=>{ next.workflow.steps.find(s=>s.id==='tela_reference_video').inputs=[]; },
+      next=>{ next.workflow.steps.push({id:'extra'}); },
+      next=>{ next.workflow.extra='unexpected'; },
+    ];
+    for (const mutate of mutations) {
+      const server=fakeServer();
+      await expect(run(server,{apply,transformSnapshot:current=>{
+        const next=transformVideoPromptSnapshot(current);
+        mutate(next);
+        return next;
+      }})).rejects.toThrow('白名单');
+      expect(server.calls.map(c=>c.method)).toEqual(['GET']);
+    }
+  });
+  test('step whitelist follows identity, not position', async () => {
+    const server=fakeServer();
+    const original=server.fetchImpl;
+    server.fetchImpl=async (url,init)=>{
+      const res=await original(url,init);
+      const body=await res.json();
+      if (init.method==='GET') body.draft.workflow.steps.reverse();
+      return response(body);
+    };
+    expect((await run(server,{apply:true})).applied).toBe(true);
   });
   test('CLI requires explicit values and defaults to dry-run', () => {
     const args = parseRolloutArgs(['--scene-id', sceneId, '--expected-revision', '1957']);

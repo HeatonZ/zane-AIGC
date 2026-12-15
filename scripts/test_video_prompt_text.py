@@ -33,7 +33,10 @@ class _FixtureLlm:
         assert config["outputMode"] == "text"
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        self.prompts.append(str(ctx.inputs["item"]["request"]))
+        request = str(ctx.inputs["item"]["request"])
+        rendered = DirectLlmProvider._render_template(ctx.config["promptTemplate"], ctx.inputs)
+        assert request in rendered and "{{" not in rendered and "legacy" not in rendered
+        self.prompts.append(request)
         return ProviderOutcome(
             status="completed",
             outputs={"reply": self.replies[len(self.prompts) - 1]},

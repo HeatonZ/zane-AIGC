@@ -64,6 +64,37 @@ describe('per-item natural-language video prompts', () => {
     expect(()=>normalizeVideoPrompts(request('No music.'),[{reply:prose('A bird lands.','Piano music','None')}])).toThrow();
     expect(()=>normalizeVideoPrompts(request('Play soft piano music.'),[{reply:prose('A bird lands.','None','Soft piano music')}])).not.toThrow();
   });
+  test.each([
+    ['A bird lands.', '<d>A bird lands.</d>'],
+    ['A sign reads “Hello”.', 'He says <d>Hello</d>. A sign reads “Hello”.'],
+    ['<d>Hello</d>. A sign reads “Hello”.', 'He says <d>Hello</d>, then <d>Hello</d>. A sign reads “Hello”.'],
+  ])('rejects invented dialogue for source %s', (source, body) => {
+    expect(()=>normalizeVideoPrompts(request(source),[{reply:prose(body)}])).toThrow();
+  });
+  test('dialogue outside narrative is rejected and identical repetitions remain exact', () => {
+    const source='<d>Hello</d>, then <d>Hello</d>. A sign reads “Hello”.';
+    expect(()=>normalizeVideoPrompts(request(source),[{reply:prose(source)}])).not.toThrow();
+    expect(()=>normalizeVideoPrompts(request(source),[{reply:prose(source,'<d>Hello</d>')}])).toThrow();
+    expect(()=>normalizeVideoPrompts(request('A bird lands.'),[{reply:prose()}])).not.toThrow();
+    expect(()=>normalizeVideoPrompts(request('A sign reads “Hello”.'),[{reply:prose('A sign reads Hello.')}])).toThrow();
+  });
+  test.each(['Add captions.', 'Add caption.', 'No subtitles, add captions.'])('rejects bare caption instruction %s', body => {
+    expect(()=>normalizeVideoPrompts(request(),[{reply:prose(body)}])).toThrow();
+  });
+  test('caption recognition does not match ordinary longer words', () => {
+    expect(()=>normalizeVideoPrompts(request(),[{reply:prose('A captioned book rests on a table.')}])).not.toThrow();
+  });
+  test.each(['Soft piano music plays.', 'A soundtrack plays.', '背景音乐响起。'])('rejects unsolicited narrative music %s', body => {
+    expect(()=>normalizeVideoPrompts(request(),[{reply:prose(body)}])).toThrow();
+  });
+  test('explicit music permission and literal music words remain valid', () => {
+    expect(()=>normalizeVideoPrompts(request('Play soft piano music.'),[{reply:prose('Soft piano music plays.','Piano music','Soft piano music')}])).not.toThrow();
+    for (const source of ['He says <d>I love music</d>.', 'A sign reads “Music shop”.']) {
+      expect(()=>normalizeVideoPrompts(request(source),[{reply:prose(source)}])).not.toThrow();
+      expect(()=>normalizeVideoPrompts(request(source),[{reply:prose(source+' Soft piano music plays.')}])).toThrow();
+    }
+    expect(()=>normalizeVideoPrompts(request('A music shop. Play soft piano music.'),[{reply:prose('A music shop. Soft piano music plays.')}])).not.toThrow();
+  });
   test('storyboard single-cut and 16000 characters; timed cuts are bounded', () => {
     expect(()=>normalizeVideoPrompts(request('Bird.', 'storyboard'),[{reply:prose('Bird.\n[Shot 2] At 00:01.000, flies.')}])).toThrow();
     expect(()=>normalizeVideoPrompts(request('Bird.', 'storyboard'),[{reply:prose('鸟'.repeat(16000))}])).toThrow();
@@ -88,6 +119,21 @@ describe('current published scene transformation', () => {
     expect(rewrite.inputs[0].sourceRef).toBe('item');
     expect(rewrite.promptTemplate).toContain('{{input.item.request}}');
     expect(rewrite.capabilityConfig.providerId).toBeUndefined();
+  });
+  test.each(['tela_video_parameters','h3_rewrite','normalized_prompt'])('rejects own legacy config on %s before transformation', id => {
+    for (const config of [{outputMode:'json',systemPrompt:'legacy',promptTemplate:'legacy'}, {code:'return legacy;'}, {}, null]) {
+      const value=structuredClone(baseline);
+      value.workflow.steps.find(s=>s.id===id).config=config;
+      expect(()=>transformVideoPromptSnapshot(value)).toThrow('config');
+    }
+    expect(baseline.workflow.steps.filter(s=>['tela_video_parameters','h3_rewrite','normalized_prompt'].includes(s.id)).every(s=>!Object.hasOwn(s,'config'))).toBe(true);
+  });
+  test('replaces capability template so runtime cannot render legacy text', () => {
+    const value=structuredClone(baseline);
+    value.workflow.steps.find(s=>s.id==='h3_rewrite').capabilityConfig.promptTemplate='legacy';
+    const rewrite=transformVideoPromptSnapshot(value).workflow.steps.find(s=>s.id==='h3_rewrite');
+    expect(rewrite.capabilityConfig.promptTemplate).toBe(rewrite.promptTemplate);
+    expect(rewrite.capabilityConfig.promptTemplate).toContain('{{input.item.request}}');
   });
   test('embedded parameter and validator code work together for multi-shot text', () => {
     const next=transformVideoPromptSnapshot(baseline);

@@ -7,13 +7,41 @@ import { transformVideoPromptSnapshot } from './video-prompt-text.mjs';
 function changedPaths(before, after, path = '', out = []) {
   if (JSON.stringify(before) === JSON.stringify(after)) return out;
   if (before && after && typeof before === 'object' && typeof after === 'object' && Array.isArray(before) === Array.isArray(after)) {
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) changedPaths(before[key], after[key], `${path}/${key}`, out);
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) changedPaths(before[key], after[key], `${path}/${key.replace(/~/g,'~0').replace(/\//g,'~1')}`, out);
   } else out.push(path || '/');
   return out;
 }
 
+// Resolve array positions from the current identities, never from fixed indices.
+// Every changed leaf must belong to an explicitly permitted field before any write.
+export function assertVideoPromptChanges(before, after) {
+  const paths = changedPaths(before, after);
+  const fields = {
+    tela_video_parameters: ['capabilityConfig/code','outputs'],
+    h3_rewrite: ['execution','inputs','outputs','promptTemplate','capabilityConfig/outputMode','capabilityConfig/retries','capabilityConfig/systemPrompt','capabilityConfig/promptTemplate'],
+    normalized_prompt: ['inputs','capabilityConfig/code'],
+  };
+  const allowed = ['/scene/description'];
+  const inputs = before.workflow?.inputs;
+  const steps = before.workflow?.steps;
+  if (!Array.isArray(inputs) || !Array.isArray(steps)) throw new Error('变更白名单需要现行工作流');
+  inputs.forEach((input,i) => {
+    if (input.key === 'prompt' && after.workflow?.inputs?.[i]?.key === 'prompt') {
+      allowed.push(`/workflow/inputs/${i}/label`, `/workflow/inputs/${i}/placeholder`);
+    }
+  });
+  for (const [id,keys] of Object.entries(fields)) {
+    const indices = steps.flatMap((step,i) => step.id === id ? [i] : []);
+    if (indices.length !== 1 || after.workflow?.steps?.[indices[0]]?.id !== id) throw new Error('步骤身份不符合变更白名单');
+    for (const key of keys) allowed.push(`/workflow/steps/${indices[0]}/${key}`);
+  }
+  const forbidden = paths.filter(path => !allowed.some(prefix => path === prefix || path.startsWith(prefix+'/')));
+  if (forbidden.length) throw new Error('变更超出白名单：'+forbidden.join(', '));
+  return paths;
+}
+
 export async function runVideoPromptRollout(options) {
-  const { fetchImpl = globalThis.fetch, apiUrl = 'http://127.0.0.1:8799', token, sceneId, expectedRevision, apply = false, publish = false, publicationId, log = console.log } = options;
+  const { fetchImpl = globalThis.fetch, transformSnapshot = transformVideoPromptSnapshot, apiUrl = 'http://127.0.0.1:8799', token, sceneId, expectedRevision, apply = false, publish = false, publicationId, log = console.log } = options;
   if (typeof fetchImpl !== 'function' || !token || !sceneId) throw new Error('缺少本地管理凭据或目标场景');
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('必须显式提供正整数 --expected-revision');
   if (publish && !apply) throw new Error('--publish 只能与 --apply 同时使用');
@@ -43,8 +71,8 @@ export async function runVideoPromptRollout(options) {
   const current = await request('GET', scenePath);
   if (current.sceneId !== sceneId || current.draft?.workflow?.sceneId !== sceneId) throw new Error('场景身份不匹配');
   if (current.revision !== expectedRevision) throw new Error(`revision 已变化：期望 ${expectedRevision}，实际 ${current.revision}；停止，不自动重试`);
-  const next = transformVideoPromptSnapshot(current.draft);
-  const paths = changedPaths(current.draft, { scene: next.scene, workflow: next.workflow });
+  const next = transformSnapshot(structuredClone(current.draft));
+  const paths = assertVideoPromptChanges(current.draft, next);
   const summary = { mode: apply ? 'apply' : 'dry-run', sceneId, expectedRevision, publish, changedPaths: paths };
   log(JSON.stringify(summary));
   if (!apply) return { ...summary, applied: false, published: false };

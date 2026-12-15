@@ -54,7 +54,7 @@ export function validateVideoPromptText(request, item, reply) {
   // Program owns the subtitle policy. Accept an exact echo of that policy or a
   // standalone negative sentence, but reject a mixed sentence that adds subtitles.
   // Removing explicit negation first prevents masking positive requests.
-  const subtitleWords = /subtitles?|closed captions?|on[- ]screen (?:dialogue|transcription|translation)|字幕|对白(?:文字|转写|翻译)/i;
+  const subtitleWords = /\b(?:subtitles?|captions?|on[- ]screen (?:dialogue|transcription|translation))\b|字幕|对白(?:文字|转写|翻译)/i;
   const standaloneNo = /(?:^|[.!?。！？\n]\s*)(?:No|Without|Never add|Do not add|Don't add|Avoid)\s+(?:subtitles?|closed captions?|on[- ]screen dialogue text)(?:(?:,\s*(?:or\s+)?|\s+(?:or|and)\s+)(?:subtitles?|closed captions?|on[- ]screen dialogue text))*[.!?]?(?=\s*(?:[.!?。！？\n]|$))|(?:^|[。！？\n]\s*)(?:不要|禁止|无|不显示|不添加)字幕[。！？]?(?=\s*(?:[。！？\n]|$))/gi;
   const policyEcho = /No subtitles, closed captions, or on-screen dialogue text or translations in any frame\. Keep spoken dialogue audible\. Natural in-scene text, such as signs and product labels, may remain\./gi;
   const withoutAllowedPolicy = text.replace(policyEcho, '').replace(standaloneNo, '');
@@ -70,23 +70,19 @@ export function validateVideoPromptText(request, item, reply) {
   }
   const spoken = dialogue(narrative);
   check(dialogue(text).length === spoken.length, '对白须位于镜头描述');
-  cursor = 0;
-  for (const words of spoken) {
-    const at = source.indexOf(words,cursor);
-    check(at >= 0, '出现未提供或顺序不符的对白');
-    cursor = at + words.length;
-  }
   const original = dialogue(source);
-  if (original.length && original.length === literals.length) check(JSON.stringify(original) === JSON.stringify(spoken), '原对白数量改变');
+  check(JSON.stringify(original) === JSON.stringify(spoken), '出现未提供、遗漏、重复或顺序不符的对白');
   const quoted = value => [...value.matchAll(/“([^”\n]+)”|"([^"\n]+)"|「([^」\n]+)」|『([^』\n]+)』/g)].map(m=>m[1]??m[2]??m[3]??m[4]);
   const outputQuotes = quoted(narrative);
+  check(JSON.stringify(quoted(source)) === JSON.stringify(outputQuotes), '引号文字遗漏、改写、重复或顺序改变');
   cursor = 0;
   for (const words of outputQuotes) { const at=source.indexOf(words,cursor); check(at>=0,'新增或重复引用文字'); cursor=at+words.length; }
   // Explicitly requested music only. Negated requests do not grant permission.
   const musicWords = /music|soundtrack|score|音乐|配乐|伴奏/i;
   const musicIntent = source.replace(/<d>[^<>]*<\/d>|“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』/g, '').replace(/\b(?:no|without|never|don't|do not|avoid)\b[^.!?\n。！？]*(?:music|soundtrack|score)[^.!?\n。！？]*|(?:不要|禁止|无|不使用|不添加)[^。！？\n]*(?:音乐|配乐|伴奏)[^。！？\n]*/gi, '');
   const allowedMusic = /\b(?:play|add|use|include|with)\b[^.!?\n。！？]*\b(?:music|soundtrack|score)\b|(?:播放|加入|添加|使用|配上|带有)[^。！？\n]*(?:音乐|配乐|伴奏)/i.test(musicIntent);
-  if (!allowedMusic) check(/^None[.]?$/i.test(sections.non_diegetic_music) && !musicWords.test(sections.overall_soundscape), '不得擅加音乐');
+  const nonLiteralSound = [narrative,sections.overall_soundscape].join('\n').replace(/<d>[^<>]*<\/d>|“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』/g, '');
+  if (!allowedMusic) check(/^None[.]?$/i.test(sections.non_diegetic_music) && !musicWords.test(nonLiteralSound), '不得擅加音乐');
   const alignment = [];
   if (request.mode === 'I2VA' || request.mode === 'FL2VA') alignment.push('<Picture 1> is the first frame of [Shot 1] at 0.00 seconds.');
   if (request.mode === 'L2VA' || request.mode === 'FL2VA') alignment.push((request.mode === 'FL2VA' ? '<Picture 2>' : '<Picture 1>') + ' is the final frame of [Shot ' + shots.length + '] at ' + item.seconds.toFixed(2) + ' seconds.');
@@ -121,6 +117,9 @@ export function transformVideoPromptSnapshot(snapshot) {
   const rewrite = steps?.find(s=>s.id==='h3_rewrite');
   const normalized = steps?.find(s=>s.id==='normalized_prompt');
   if (!params || !rewrite || !normalized || params.capabilityId !== 'core.code' || rewrite.capabilityId !== 'core.llm' || normalized.capabilityId !== 'core.code') throw new Error('需要现行视频提示词重写链快照');
+  for (const step of [params,rewrite,normalized]) {
+    if (Object.hasOwn(step,'config')) throw new Error('步骤 '+step.id+' 存在 legacy config，停止变换');
+  }
   const tail = 'return {...base, seed:-1, audio:"generate", request:JSON.stringify({mode,refs,items})};';
   const code = params.capabilityConfig.code;
   if (!code.includes(tail) && !code.includes('rewrite_items:')) throw new Error('参数校验代码不匹配，停止变换');
@@ -130,7 +129,7 @@ export function transformVideoPromptSnapshot(snapshot) {
   rewrite.inputs = [{key:'item',label:'当前镜头描述与素材编号',sourceRef:'item'}];
   rewrite.outputs = [{key:'reply',type:'text',label:'自然语言视频提示词',description:''}];
   rewrite.promptTemplate = 'Organize this single video item according to the system contract:\n{{input.item.request}}';
-  rewrite.capabilityConfig = {...rewrite.capabilityConfig,outputMode:'text',retries:0,systemPrompt:VIDEO_REWRITE_SYSTEM};
+  rewrite.capabilityConfig = {...rewrite.capabilityConfig,outputMode:'text',retries:0,systemPrompt:VIDEO_REWRITE_SYSTEM,promptTemplate:rewrite.promptTemplate};
   normalized.inputs = [{key:'request',label:'原始请求',sourceRef:'step.tela_video_parameters.outputs.request'},{key:'replies',label:'逐镜自然语言正文',sourceRef:'step.h3_rewrite.outputs.items'}];
   normalized.capabilityConfig.code = validateVideoPromptText.toString()+'\n'+normalizeVideoPrompts.toString()+'\nreturn normalizeVideoPrompts(JSON.parse(inputs.request), inputs.replies);';
   const input = next.workflow.inputs.find(i=>i.key==='prompt');
