@@ -61,8 +61,9 @@ const COLLAPSE_LINES = 14;
 /** 长文本默认折叠，按真实换行显示；不用内滚动框，避免内容被藏在看不见的地方。 */
 function TextBlock({ text, decodeEscapes = false }: { text: string; decodeEscapes?: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  // 只有在字符串来自被再次解析的 JSON（双重转义）时才还原字面量换行，普通文本原样显示。
-  const readable = decodeEscapes && text.includes("\\n") ? text.replaceAll("\\r\\n", "\n").replaceAll("\\n", "\n") : text;
+  // 只有在字符串来自被再次解析的 JSON（双重转义）时才还原字面量换行，普通文本与 Windows 路径原样显示。
+  const looksLikeWindowsPath = /^[A-Za-z]:[\\/]/.test(text);
+  const readable = decodeEscapes && !looksLikeWindowsPath && text.includes("\\n") ? text.replaceAll("\\r\\n", "\n").replaceAll("\\n", "\n") : text;
   const lines = readable.split("\n");
   const collapsible = readable.length > COLLAPSE_CHARS || lines.length > COLLAPSE_LINES;
   if (!collapsible) return <span className="run-value-text">{readable}</span>;
@@ -113,5 +114,5 @@ function ValueNode({ value, depth = 0, source, mediaUserId, fromJson = false }: 
 export default function RunValueView({ value, type, source, mediaUserId, className = "" }: { value: unknown; type?: string; source?: Omit<AssetSource, "mediaIndex">; mediaUserId?: string; className?: string }) {
   const parsed = parseStructuredString(value, type);
   if (isMediaType(type)) return <div className={`run-value-view${className ? ` ${className}` : ""}`}><MediaValue value={parsed as JsonValue} type={type} source={source} mediaUserId={mediaUserId} /></div>;
-  return <div className={`run-value-view${className ? ` ${className}` : ""}`}><ValueNode value={parsed} source={source} mediaUserId={mediaUserId} /></div>;
+  return <div className={`run-value-view${className ? ` ${className}` : ""}`}><ValueNode value={parsed} source={source} mediaUserId={mediaUserId} fromJson={parsed !== value} /></div>;
 }

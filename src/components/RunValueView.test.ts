@@ -31,11 +31,18 @@ test("长文本默认折叠并给出字数", () => {
   assert.doesNotMatch(html, /x{1500}/);
 });
 
-test("超长单行加多行文本的预览同时受字符数与行数限制", () => {
-  const text = "x".repeat(3000) + "\n" + Array.from({ length: 20 }, (_, index) => `line${index}`).join("\n");
+test("超长单行按字符上限截断预览", () => {
+  const html = render("x".repeat(3000), "text");
+  assert.match(html, /展开全文（3000 字）/);
+  assert.doesNotMatch(html, /x{1500}/);
+});
+
+test("多行短文本按行数上限截断预览", () => {
+  const text = Array.from({ length: 20 }, (_, index) => `line${index}`).join("\n");
+  assert.ok(text.length < 900);
   const html = render(text, "text");
   assert.match(html, /展开全文/);
-  assert.doesNotMatch(html, /x{1500}/);
+  assert.match(html, /line11/);
   assert.doesNotMatch(html, /line15/);
 });
 
@@ -51,6 +58,14 @@ test("双重转义 JSON 字符串里的换行在解析后还原", () => {
   const inner = JSON.stringify({ source: "line1\\nline2" });
   const html = render({ request: inner });
   assert.ok(html.includes("line1\nline2"));
+  const topLevel = render(inner, "json");
+  assert.ok(topLevel.includes("line1\nline2"));
+});
+
+test("嵌套 JSON 字符串里的 Windows 路径不被当成转义换行", () => {
+  const inner = JSON.stringify({ source: "C:\\new\\note.txt" });
+  const html = render({ request: inner });
+  assert.ok(html.includes("C:\\new\\note.txt"));
 });
 
 test("常见字段名有中文标签", () => {

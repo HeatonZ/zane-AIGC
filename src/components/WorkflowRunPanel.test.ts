@@ -133,3 +133,19 @@ test("历史回执缺嵌套数组时回执卡片仍可渲染", () => {
   assert.match(html, /无记录/);
   assert.match(html, /未记录/);
 });
+
+test("历史回执缺 quality 子字段或复用来源缺 runId 时仍可渲染", () => {
+  const receipt = {
+    snapshot: {},
+    quality: {},
+    inputs: {},
+    fixedAssets: {},
+    reuse: { sources: [{ kind: "asset" }] },
+    artifacts: { finalOutputs: { selector: {} }, mediaExport: {} },
+    revision: 1,
+  } as unknown as NonNullable<WorkflowRunRecord["receipt"]>;
+
+  const html = renderToStaticMarkup(createElement(RunReceiptCard, { receipt }));
+  assert.match(html, /未记录/);
+  assert.match(html, /asset:未记录/);
+});

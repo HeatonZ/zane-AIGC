@@ -373,14 +373,15 @@ export function RunReceiptCard({ receipt }: { receipt: NonNullable<WorkflowRunRe
   const reuseSources = receipt.reuse?.sources ?? [];
   const finalOutputs = receipt.artifacts?.finalOutputs?.selector?.tool ?? "未记录";
   const mediaExport = receipt.artifacts?.mediaExport?.selector?.tool ?? "未记录";
+  const qualityLine = quality?.spec?.state && quality?.content?.state && quality?.delivery?.state && quality?.overall ? runQualityLine(quality) : "未记录";
   return <section className="run-info-card">
     <h4>运行回执 · 固定快照与产物入口</h4>
     <dl className="run-kv">
       <div><dt>场景 / 版本</dt><dd>{snapshot?.sceneId ?? "历史未记录"} · {snapshot?.versionId ?? "历史未记录版本"}</dd></div>
-      <div><dt>质检分层</dt><dd>{quality ? runQualityLine(quality) : "未记录"}<small>执行完成不等于规格/内容/交付已验证；详情走 list_run_critiques/get_run_critique。</small></dd></div>
+      <div><dt>质检分层</dt><dd>{qualityLine}<small>执行完成不等于规格/内容/交付已验证；详情走 list_run_critiques/get_run_critique。</small></dd></div>
       <div><dt>输入 / 固定素材</dt><dd>{receipt.inputs?.total ?? 0} 字段 · {references.length} 项引用</dd></div>
       <div><dt>产物入口</dt><dd>{finalOutputs} · {mediaExport}</dd></div>
-      <div><dt>复用来源</dt><dd>{reuseSources.length ? reuseSources.map(source => `${source.kind}:${source.runId.slice(0, 8)}`).join(" · ") : "无记录"}</dd></div>
+      <div><dt>复用来源</dt><dd>{reuseSources.length ? reuseSources.map(source => `${source.kind ?? "来源"}:${source.runId ? source.runId.slice(0, 8) : "未记录"}`).join(" · ") : "无记录"}</dd></div>
       <div><dt>回执 revision</dt><dd>{receipt.revision ?? "未记录"}</dd></div>
     </dl>
   </section>;
@@ -410,7 +411,7 @@ function StepItem({ step, item, definitionPrompt, runId, now, liveRun, onRerunSt
       {onRerunStep && <div className="rerun-step-actions"><button className="text-button" type="button" onClick={() => onRerunStep(step.stepId, item.index, "rerun")}>只重做第 {item.index + 1} 项</button>{item.status === "completed" && <button className="text-button" type="button" onClick={() => onRerunStep(step.stepId, item.index, "replace")}>替换此项结果</button>}{item.reusedFromRunId && <small>复用历史结果</small>}</div>}
       {item.error && <div className="workflow-run-item-error">{item.error}</div>}
       {item.warnings?.length ? <RunWarnings warnings={item.warnings} /> : null}
-      {item.agentPrompt && <section className="run-step-section"><div className="run-step-section-heading"><h4>提示词</h4><small>实际发送</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>提示词<small>实际发送</small></dt><dd><StepValue value={item.agentPrompt} type="text" /></dd></div></dl></section>}
+      {item.agentPrompt && <section className="run-step-section"><div className="run-step-section-heading"><h4>提示词</h4><small>实际发送</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>提示词</dt><dd><StepValue value={item.agentPrompt} type="text" /></dd></div></dl></section>}
       {!item.agentPrompt && promptTemplate && <section className="run-step-section"><div className="run-step-section-heading"><h4>提示词模板</h4><small>旧记录未保存实际文本</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>提示词模板</dt><dd><StepValue value={promptTemplate} type="text" /></dd></div></dl></section>}
       {item.agentResponse !== undefined && <section className="run-step-section run-step-agent-response"><div className="run-step-section-heading"><h4>模型原始返回</h4><small>解析失败时保存</small></div><dl className="run-step-fields"><div className="run-step-field"><dt>完整响应</dt><dd><StepValue value={item.agentResponse} type="text" /></dd></div></dl></section>}
       {inputKeys.length > 0 && <section className="run-step-section"><div className="run-step-section-heading"><h4>输入</h4><small>{inputKeys.length} 项</small></div><dl className="run-step-fields">{inputKeys.map((key) => {
