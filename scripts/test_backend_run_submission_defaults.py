@@ -18,7 +18,7 @@ from backend.domains.compat.models import SubmitOwnSceneCompatRequest, SubmitSce
 from backend.domains.compat.routes import register_compat_routes
 from backend.domains.runs.models import SubmitRunRequest
 from backend.domains.runs.routes import register_run_routes
-from backend.domains.runs.service import RunService
+from backend.domains.runs.service import RunService, _apply_input_defaults
 from backend.engine.contracts import ProviderRegistry
 from backend.engine.executor import WorkflowExecutor
 from backend.engine.http_client import SafeHttpClient
@@ -86,6 +86,18 @@ class SubmissionDefaultsTests(unittest.IsolatedAsyncioTestCase):
         resolve.assert_awaited_once()
         self.assertEqual(resolve.call_args.args[0]['images'], workflow['inputs'][0]['defaultValue'])
         self.assertEqual(result.inputValues, {'images': 'archived'})
+
+    def test_helper_defaults_do_not_alias_workflow_or_caller_values(self):
+        workflow = {'inputs': [
+            {'key': 'settings', 'defaultValue': {'nested': ['one']}},
+            {'key': 'explicit', 'defaultValue': {'nested': ['default']}},
+        ]}
+        values = {'explicit': {'nested': ['caller']}}
+        result = _apply_input_defaults(workflow, values)
+        result['settings']['nested'].append('changed')
+        result['explicit']['nested'].append('changed')
+        self.assertEqual(workflow['inputs'][0]['defaultValue'], {'nested': ['one']})
+        self.assertEqual(values, {'explicit': {'nested': ['caller']}})
 
     async def test_http_and_mcp_submit_paths_send_default_model_to_image_provider(self):
         for tool in ('submit_run', 'submit_own_run', 'submit_scene', 'submit_own_scene'):
