@@ -291,6 +291,12 @@ def create_app(
 
                 async with db.write_tx() as cur:
                     await apply_migrations(cur)
+        # Apply the saved (or env-default) step caps before any worker claims a run;
+        # otherwise a restart silently falls back to the scheduler constructor values.
+        if system_settings_service is not None:
+            bootstrap = getattr(system_settings_service, "bootstrap_concurrency", None)
+            if callable(bootstrap):
+                await bootstrap()
         worker_task: asyncio.Task[None] | None = None
         if manage_worker_lifecycle and run_executor is not None and run_service is not None:
             worker_task = asyncio.create_task(_worker_loop())

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.core.config import is_loopback_host
 from backend.core.errors import ApiError
 from backend.core.security import is_public_ip, validate_public_http_url
+from backend.engine.scheduler import resolve_step_limits
 
 from .models import VideoPostprocUpdateRequest
 from .repo import SettingsRepository
@@ -145,9 +146,9 @@ class TelaUpdateRequest(BaseModel):
 class TaskConcurrencyUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
-    maxActiveGpuSteps: int | None = Field(default=None, ge=1, le=16)
+    maxActiveGpuSteps: int | None = Field(default=None, ge=1, le=32)
     maxActiveGeneralSteps: int | None = Field(default=None, ge=1, le=32)
-    maxActiveRuns: int | None = Field(default=None, ge=1, le=16)
+    maxActiveRuns: int | None = Field(default=None, ge=1, le=32)
     generalMaxActiveRuns: int | None = Field(default=None, ge=1, le=32)
 
 
@@ -214,6 +215,24 @@ class McpServerUpdateRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
     tokenEnv: str | None = Field(default=None, max_length=128)
     enabled: bool = True
+
+
+async def apply_saved_step_limits(scheduler: Any | None, repo: Any) -> None:
+    """Apply saved (or env-default) step caps to a host-owned scheduler.
+
+    The scheduler is shared across hot-update generations, so this runs exactly once
+    at host startup against the authoritative settings repo — never per generation
+    build, which would reset an operator's live change to a stale snapshot.
+    """
+    if scheduler is None:
+        return
+    row = await repo.get("task-concurrency")
+    saved = row.value if row else {}
+    gpu, gen = resolve_step_limits()
+    scheduler.configure(
+        gpu_limit=int(saved.get("maxActiveGpuSteps") or gpu),
+        general_limit=int(saved.get("maxActiveGeneralSteps") or gen),
+    )
 
 
 class SystemSettingsService:
@@ -396,27 +415,39 @@ class SystemSettingsService:
     # ---- Task Concurrency ----
     def _project_concurrency(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
         v = saved or {}
-        gpu = int(v.get("maxActiveGpuSteps") or 1)
-        gen = int(v.get("maxActiveGeneralSteps") or 4)
+        gpu, gen = resolve_step_limits()
+        effective_gpu = int(v.get("maxActiveGpuSteps") or gpu)
+        effective_gen = int(v.get("maxActiveGeneralSteps") or gen)
+        metrics = self._scheduler.metrics() if self._scheduler is not None else {}
         return {
             "revision": revision,
-            "maxActiveGpuSteps": gpu,
-            "defaultMaxActiveGpuSteps": 1,
-            "maxActiveGeneralSteps": gen,
-            "defaultMaxActiveGeneralSteps": 4,
-            "maxActiveRuns": gpu,
-            "generalMaxActiveRuns": gen,
+            "maxActiveGpuSteps": effective_gpu,
+            "defaultMaxActiveGpuSteps": gpu,
+            "maxActiveGeneralSteps": effective_gen,
+            "defaultMaxActiveGeneralSteps": gen,
+            "maxActiveRuns": effective_gpu,
+            "generalMaxActiveRuns": effective_gen,
             "source": "saved" if revision > 0 else "environment",
             "scope": "system",
             "applyPolicy": "immediate_without_interrupting_active_steps",
             "worker": {
                 "activeRuns": 0, "queuedRuns": 0, "preparingRuns": 0,
-                "gpuActiveSteps": 0, "gpuQueuedSteps": 0, "generalActiveSteps": 0, "generalQueuedSteps": 0,
+                "gpuActiveSteps": metrics.get("gpuActiveSteps", 0),
+                "gpuQueuedSteps": metrics.get("gpuQueuedSteps", 0),
+                "generalActiveSteps": metrics.get("generalActiveSteps", 0),
+                "generalQueuedSteps": metrics.get("generalQueuedSteps", 0),
                 "active": 0, "queued": 0, "preparing": 0,
-                "comfyuiActive": 0, "comfyuiQueued": 0, "generalActive": 0, "generalQueued": 0,
+                "comfyuiActive": metrics.get("gpuActiveSteps", 0),
+                "comfyuiQueued": metrics.get("gpuQueuedSteps", 0),
+                "generalActive": metrics.get("generalActiveSteps", 0),
+                "generalQueued": metrics.get("generalQueuedSteps", 0),
             },
             "nextAction": "update_with_revision",
         }
+
+    async def bootstrap_concurrency(self) -> None:
+        """Delegate to the shared host-level bootstrap (direct-app listener path)."""
+        await apply_saved_step_limits(self._scheduler, self._repo)
 
     async def get_task_concurrency(self) -> dict[str, Any]:
         row = await self._repo.get("task-concurrency")
@@ -425,12 +456,13 @@ class SystemSettingsService:
     async def update_task_concurrency(self, req: TaskConcurrencyUpdateRequest) -> dict[str, Any]:
         cur = await self._repo.get("task-concurrency")
         cur_val = cur.value if cur else {}
-        gpu = req.maxActiveGpuSteps or req.maxActiveRuns or int(cur_val.get("maxActiveGpuSteps") or 1)
-        gen = req.maxActiveGeneralSteps or req.generalMaxActiveRuns or int(cur_val.get("maxActiveGeneralSteps") or 4)
+        env_gpu, env_gen = resolve_step_limits()
+        gpu = req.maxActiveGpuSteps or req.maxActiveRuns or int(cur_val.get("maxActiveGpuSteps") or env_gpu)
+        gen = req.maxActiveGeneralSteps or req.generalMaxActiveRuns or int(cur_val.get("maxActiveGeneralSteps") or env_gen)
         payload = {"maxActiveGpuSteps": gpu, "maxActiveGeneralSteps": gen}
         stored = await self._repo.put_checked("task-concurrency", req.revision, payload)
         if self._scheduler is not None:
-            self._scheduler.configure(general_limit=gen, comfy_per_base_url_limit=gpu)
+            self._scheduler.configure(gpu_limit=gpu, general_limit=gen)
         return self._project_concurrency(stored.value, stored.revision)
 
     # ---- Local Export ----

@@ -747,5 +747,53 @@ class TestBackendHotupdateHost(_HostFixture):
         await host.close()
 
 
+class TestHostConcurrencyBootstrap(_HostFixture):
+    """The shared scheduler's saved step caps are applied once at host startup.
+
+    In hot-update mode GenerationRouter short-circuits ASGI lifespan, so the
+    create_app bootstrap never runs; host.start() must own this, before workers.
+    """
+
+    async def test_start_applies_saved_caps_to_shared_scheduler(self) -> None:
+        configured: list[tuple[int, int]] = []
+
+        class _SpyScheduler:
+            def configure(self, *, gpu_limit: int | None = None, general_limit: int | None = None, **_: Any) -> None:
+                configured.append((int(gpu_limit or 0), int(general_limit or 0)))
+
+        import backend.domains.settings.system_service as sysmod
+
+        bootstraps: list[Any] = []
+
+        async def spy(scheduler: Any, repo: Any) -> None:
+            bootstraps.append(scheduler)
+            scheduler.configure(gpu_limit=1, general_limit=4)
+
+        host = self.make_host()
+        host.scheduler = _SpyScheduler()
+        with patch.object(sysmod, "apply_saved_step_limits", spy):
+            await host.start(self.snapshots["gen0"], release_id="gen0")
+            self.assertEqual(len(bootstraps), 1, "bootstrap runs once at host start")
+            self.assertIs(bootstraps[0], host.scheduler, "bootstrap targets the shared scheduler")
+            self.assertEqual(configured, [(1, 4)], configured)
+            # Switching generations must not re-bootstrap the shared scheduler.
+            await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+            self.assertEqual(len(bootstraps), 1, "generation switch must not re-bootstrap")
+            self.assertEqual(configured, [(1, 4)], configured)
+        await host.close()
+
+    async def test_start_survives_settings_read_failure(self) -> None:
+        import backend.domains.settings.system_service as sysmod
+
+        async def boom(_scheduler: Any, _repo: Any) -> None:
+            raise RuntimeError("settings unavailable")
+
+        host = self.make_host()
+        with patch.object(sysmod, "apply_saved_step_limits", boom):
+            await host.start(self.snapshots["gen0"], release_id="gen0")
+        self.assertEqual(host.current.generation_id, "gen_0")
+        await host.close()
+
+
 if __name__ == "__main__":
     unittest.main()
