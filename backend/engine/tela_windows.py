@@ -6,6 +6,7 @@ from ctypes import wintypes
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from typing import Any
 
 
@@ -68,7 +69,10 @@ def _create_job_process(command: str, *, executable: str | None, cwd: str,
             raise ctypes.WinError(ctypes.get_last_error())
         return info
     finally:
-        k.DeleteProcThreadAttributeList(storage)
+        # Attribute-list cleanup must never discard a created child: the child
+        # already exists inside the Job and its handle must reach the caller.
+        with suppress(OSError, ctypes.ArgumentError):
+            k.DeleteProcThreadAttributeList(storage)
 
 
 class JobPopen(subprocess.Popen):
@@ -92,12 +96,24 @@ class JobPopen(subprocess.Popen):
                                        env=env if env is not None else dict(os.environ),
                                        flags=creationflags, handles=[int(p2cread), int(c2pwrite), int(errwrite)],
                                        job=self._tela_job._handle)
-            self._handle = subprocess.Handle(info.hProcess)
+            # Publish before wrapping the handle or any other fallible work.
+            # A raw handle is sufficient for Windows Popen poll/kill/wait.
+            self._tela_owner._process = self
+            self._handle = info.hProcess
             self.pid = info.dwProcessId
             self._child_created = True
-            # Track before any subsequent fallible cleanup. Failed cleanup retains
-            # this process and its Job/lease until confirmed dead.
-            self._tela_owner._process = self
-            self._tela_job._kernel32.CloseHandle(info.hThread)
+            try:
+                self._handle = subprocess.Handle(info.hProcess)
+            finally:
+                self._tela_job._kernel32.CloseHandle(info.hThread)
         finally:
             self._close_pipe_fds(p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite)
+
+    def close_process_handle(self) -> None:
+        """Called only after confirmed exit, including failed Handle wrapping."""
+        handle = self._handle
+        if hasattr(handle, "Close"):
+            handle.Close()
+        else:
+            self._tela_job._kernel32.CloseHandle(handle)
+        self._handle = None

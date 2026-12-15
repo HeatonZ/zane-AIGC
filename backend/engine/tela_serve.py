@@ -79,15 +79,23 @@ def _posix_lock_path(name: str) -> str:
 
 
 class _TelaProcessLease:
-    """系统级命名互斥锁 + 进程内保护；持有覆盖真实子进程整个生命周期。"""
+    """系统级命名互斥锁 + 进程内保护；持有覆盖真实子进程整个生命周期。
+
+    acquire/release 记录持有者（owner）：同一个租约对象不能同时交给第二个
+    caller 持有，release 也只有真正持有者才生效，非持有者不得放掉命名互斥锁。
+    """
 
     def __init__(self, name: str = "Local\\ZaneAIGC-TelaServe-Singleton") -> None:
         self._name = name
         self._handle: Any = None
         self._fd: int | None = None
         self._kernel32: Any = None
+        self._owner: Any = None
 
-    def acquire(self) -> bool:
+    def acquire(self, owner: Any = None) -> bool:
+        owner = self if owner is None else owner
+        if self._owner is not None and self._owner is not owner:
+            return False
         if TELA_PROCESS_LEASE.get("holder") not in (None, self):
             return False
         if self._handle is not None or self._fd is not None:
@@ -116,10 +124,14 @@ class _TelaProcessLease:
                 os.close(fd)
                 return False
             self._fd = fd
+        self._owner = owner
         TELA_PROCESS_LEASE["holder"] = self
         return True
 
-    def release(self) -> None:
+    def release(self, owner: Any = None) -> None:
+        owner = self if owner is None else owner
+        if self._owner is not owner:
+            return
         if TELA_PROCESS_LEASE.get("holder") is self:
             TELA_PROCESS_LEASE["holder"] = None
         if self._handle is not None:
@@ -135,6 +147,7 @@ class _TelaProcessLease:
                 fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
                 os.close(fd)
+        self._owner = None
 
 
 class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
@@ -366,6 +379,8 @@ class TelaServeManager:
                     if stream is not None:
                         with suppress(OSError, ValueError):
                             stream.close()
+                if hasattr(process, "close_process_handle"):
+                    process.close_process_handle()
                 self._process = None
             job.close()
             self._job = None
@@ -471,7 +486,7 @@ class TelaServeManager:
             self._api_key = secrets.token_urlsafe(32)
             port = self._port_allocator() if self._port_allocator is not None else self._allocate_port()
             self._base_url = f"http://127.0.0.1:{port}"
-            if not self._lease.acquire():
+            if not self._lease.acquire(self):
                 raise TelaServeUnavailable("TELA_SERVE_BUSY", "另一个 Tela 实例仍然持有进程租约")
             try:
                 detector = self._existing_process_detector
@@ -487,7 +502,7 @@ class TelaServeManager:
                     if self._job is not None:
                         self._job.close()
                         self._job = None
-                    self._lease.release()
+                    self._lease.release(self)
                 raise
             self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="tela-serve-io")
             self._drain_tasks = [
@@ -755,9 +770,12 @@ class TelaServeManager:
         遍历共享注册表（backend.engine.contracts，跨 generation 单一身份），
         把空闲的 serve 全部停掉——包含热更新换代后仍在 retain 期的旧 generation，
         避免双模型驻留/OOM。忙实例不动：它们会在任务结束后走空闲释放，打断会丢结果。
+        任一实例未确认停止（TELA_SERVE_STOP_FAILED）时抛 TelaServeUnavailable，
+        调用方不得把 GPU 视为已让渡并继续下一个 GPU 步骤。
         """
         if self._pending:
             raise TelaServeUnavailable("TELA_SERVE_BUSY", "Tela 正在执行，不能让渡 GPU")
+        peer_failures: list[Exception] = []
         for other in list(TELA_SERVE_YIELDERS):
             if other is self:
                 continue
@@ -766,12 +784,25 @@ class TelaServeManager:
                 continue
             try:
                 await other.yield_own_gpu()
+            except asyncio.CancelledError:
+                raise
             except Exception as err:
+                # 对方未确认停止：继续释放其余实例，但绝不冒充 GPU 已让渡成功。
                 log("warn", "tela.serve.peer_yield_failed", errorType=type(err).__name__)
-        if await self.free_if_idle():
+                peer_failures.append(err)
+        if not await self.free_if_idle():
+            async with self._lock:
+                await self._stop_process_locked()
+        if not peer_failures:
             return
-        async with self._lock:
-            await self._stop_process_locked()
+        first = peer_failures[0]
+        # 让渡失败必须上抛：调用方（executor 等）据此拒绝启动下一个 GPU 步骤。
+        raise TelaServeUnavailable(
+            first.code if isinstance(first, TelaServeUnavailable) else "TELA_SERVE_STOP_FAILED",
+            "其他 Tela 实例未确认停止，拒绝让渡 GPU",
+            sent=bool(getattr(first, "sent", False)),
+            outcome_unknown=bool(getattr(first, "outcome_unknown", False)),
+        ) from first
 
     def arm_idle_timer(self, seconds: float) -> None:
         """重新武装空闲计时器；不阻塞事件循环，可被 stop 或下一次 render 取消。"""
@@ -842,6 +873,8 @@ class TelaServeManager:
                 if stream is not None:
                     with suppress(OSError, ValueError):
                         stream.close()
+            if hasattr(process, "close_process_handle"):
+                process.close_process_handle()
         drains, self._drain_tasks = self._drain_tasks, []
         if drains:
             await asyncio.gather(*drains, return_exceptions=True)
@@ -852,7 +885,7 @@ class TelaServeManager:
         if self._job is not None:
             self._job.close()
             self._job = None
-        self._lease.release()
+        self._lease.release(self)
         self._base_url = ""
         self._api_key = ""
         self._identity = None
