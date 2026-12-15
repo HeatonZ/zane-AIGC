@@ -30,3 +30,6 @@ __pycache__/
 bun.lock
 .alma-snapshots
 .alma/
+
+# Local frontend lockfile: provisioned by the host, never tracked or shipped in snapshots.
+package-lock.json

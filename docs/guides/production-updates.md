@@ -87,6 +87,7 @@ pg_restore --clean --if-exists --no-owner --no-privileges --dbname "<目标数�
 ## 边界与验证
 
 - 单个 RuntimeHost 进程内以唯一包名加载 generation，不用 `importlib.reload`；受保护模块直接别名到宿主模块，避免类身份和异常类型分裂。
+- `package-lock.json` 是宿主本地预置文件，不纳入 Git 跟踪，也不包含在 `git archive` 热更新快照中；它的内容变化、新增或删除不会触发 `HOT_UPDATE_DEPENDENCY_CHANGED`。`package.json`、`backend/requirements.txt` 等真实依赖声明的变化或缺失仍会阻断切换，provenance、受保护模块、迁移与契约门禁不变。
 - 旧 generation 只关闭自己拥有的资源，不关闭共享连接池、队列或调度器。Bun 静态进程由启动器单独管理，Python generation 提升不自动重编译或重启前端；生命周期细节见 [源码架构](../design/source-architecture.md#稳定宿主与-generation)。
 - 当前后端没有自动 `needs_attention` 状态实现；遇到数据库 schema 变化、候选身份不明或停机/激活回执未知，按人工停止规则处理：暂停后续部署与配置变更，保存 `status`/日志并人工核查；不自动恢复数据库、不重复提交发布标识、不手工删除仍被快照引用或保留的 generation。
 - 部署验证：`bun run ci:local`、`bun run test:python`、`bun run docs:ai:check`、`bun run ai:doctor` 都在候选提交上执行；结果必须记录提交 SHA，不能沿用历史结果。

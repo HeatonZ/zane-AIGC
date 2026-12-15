@@ -23,9 +23,9 @@ PROTECTED_BACKEND_FILES: tuple[str, ...] = (
     "backend/domains/credits/units.py",
 )
 
-_DEPENDENCY_LOCK_FILES: tuple[str, ...] = (
+_DEPENDENCY_DECLARATION_FILES: tuple[str, ...] = (
+    "package.json",
     "backend/requirements.txt",
-    "package-lock.json",
 )
 
 _MIGRATIONS_DIR = "backend/migrations"
@@ -90,9 +90,14 @@ def validate_protected_files(current_snapshot: Path, candidate_snapshot: Path) -
 
 
 def validate_dependency_locks(current_snapshot: Path, candidate_snapshot: Path) -> None:
-    """Reject changes to dependency or lock files."""
+    """Reject changes to real dependency declarations.
+
+    ``package-lock.json`` is deliberately excluded: it is a local-only artifact,
+    is not tracked by git, and is not part of hot-update snapshots. Its content,
+    presence or absence must not affect promotion.
+    """
     _compare_hashes(
-        current_snapshot, candidate_snapshot, _DEPENDENCY_LOCK_FILES,
+        current_snapshot, candidate_snapshot, _DEPENDENCY_DECLARATION_FILES,
         "HOT_UPDATE_DEPENDENCY_CHANGED",
     )
 
