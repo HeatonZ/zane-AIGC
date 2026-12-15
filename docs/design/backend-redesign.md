@@ -65,7 +65,13 @@ flowchart TB
 - 运行详情、事件游标、取消/重连语义与媒体归档见 [run-details.md](../guides/run-details.md) 与 [stability.md](../guides/stability.md)。
 - 生产切换先核验进程身份与空闲任务，再备份，只切换工作台；回退流程见 [production-updates.md](../guides/production-updates.md)。
 
-## 7. 验收
+## 7. Tela 进程与提交边界
+
+Tela 图片、视频和独立超分只走一个受管 serve，不存在 one-shot 生成或回退。Windows 系统命名租约覆盖真实进程存活期，CreateProcess 使用 STARTUPINFOEX JOB_LIST 原子分配 kill-on-close Job；POSIX lease 按名称映射锁文件（真实受管 spawn 目前仅 Windows）。未知 Tela 进程不接管、不终止。创建后清理失败或停止未确认死亡时保留 process/Job/lease，禁止第二次 spawn。发送后的停止、DELETE 或取消错误不能把未知提交变为可重放失败，未知回执保留。生成媒体 data URI 未经可信实测先拒绝启动/提交；只有独立超分采用已实测的 multipart ref + upscaler 契约。
+
+AI 视频单描述场景移除 storyboard 生成步骤，保留隐藏拒绝专用 shots 输入和参数绑定，旧客户端有效 prompt + 非空 shots 也在生成前失败；不改变其他 ComfyUI 分镜场景。
+
+## 8. 验收
 
 - 本地：`bun run ci:local`（静态门禁 + Bun 单测）为合并必跑；`bun run check` 另含前端构建；`bun run test:python` 运行 Python 单测。
 - 启动：`python -B scripts/start.py --backend-v2-preview --with-frontend` 返回监听回执，`frontendReady=true` 表示前端受控进程就绪。

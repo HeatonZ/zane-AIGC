@@ -5,8 +5,6 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { danglingReferences, transformVideoPromptSnapshot } from './video-prompt-text.mjs';
 
-const PROMPT_REF = 'step.h3_rewrite.outputs.prompt';
-const REMOVED_STEP = 'normalized_prompt';
 
 function changedPaths(before, after, path = '', out = []) {
   if (JSON.stringify(before) === JSON.stringify(after)) return out;
@@ -27,129 +25,36 @@ function uniqueStepIds(steps, label) {
   return ids;
 }
 
-function uniquePortKeys(step, field, list, label) {
-  const keys = list.map(entry => entry?.key);
-  if (keys.some(key => typeof key !== 'string' || !key)) deny(label + '步骤 ' + step.id + ' 的 ' + field + ' 端口缺少 key');
-  if (new Set(keys).size !== keys.length) deny(label + '步骤 ' + step.id + ' 的 ' + field + ' 端口 key 重复');
-  return keys;
-}
-
-const dropShots = inputs =>
-  (Array.isArray(inputs) ? inputs : [])
-    .filter(input => input?.key !== 'shots')
-    .map(input => (input.key === 'prompt' ? {...input, sourceRef: PROMPT_REF} : input));
-
-// Storyboard generation keeps no shots port at all; the single prompt carries
-// every shot, so the derived inputs also gain the missing timing inputs.
-function storyboardInputs(inputs) {
-  const kept = dropShots(inputs);
-  const result = kept.some(input => input.key === 'prompt') ? kept : [{key: 'prompt', label: 'prompt', sourceRef: PROMPT_REF}, ...kept];
-  for (const key of ['size', 'frames', 'audio', 'seed']) {
-    if (!result.some(input => input.key === key)) result.push({key, label: key, sourceRef: `step.tela_video_parameters.outputs.${key}`});
-  }
-  return result;
-}
-
-function promptBindings(bindings, id) {
-  if (!Array.isArray(bindings)) deny(id + ' 缺少绑定');
-  const promptPorts = bindings.filter(binding => binding?.key === 'prompt' && binding.direction === 'input');
-  if (promptPorts.length !== 1) deny(id + ' 缺少唯一的 prompt 输入绑定');
-  return bindings.map(binding => (binding?.key === 'prompt' && binding.direction === 'input' ? {...binding, sourceRef: PROMPT_REF} : binding));
-}
-
-// Resolve array positions from the current identities, never from fixed indices.
-// Every changed leaf must belong to an explicitly permitted field before any write.
+// The canonical transformation is the allowlist, not a broad workflow write grant.
+// Compare steps by identity and preserve their current order, including reordered drafts.
 export function assertVideoPromptChanges(before, after) {
   const beforeSteps = before?.workflow?.steps;
   const afterSteps = after?.workflow?.steps;
-  const beforeInputs = before?.workflow?.inputs;
-  const afterInputs = after?.workflow?.inputs;
-  if (!Array.isArray(beforeSteps) || !Array.isArray(afterSteps) || !Array.isArray(beforeInputs) || !Array.isArray(afterInputs)) {
-    throw new Error('变更白名单需要现行工作流');
-  }
+  if (!Array.isArray(beforeSteps) || !Array.isArray(afterSteps)) deny('需要现行工作流');
   const beforeIds = uniqueStepIds(beforeSteps, '变更前');
   const afterIds = uniqueStepIds(afterSteps, '变更后');
-  for (const [label, steps] of [['变更前', beforeSteps], ['变更后', afterSteps]]) {
-    for (const step of steps) {
-      uniquePortKeys(step, 'inputs', Array.isArray(step.inputs) ? step.inputs : [], label);
-      uniquePortKeys(step, 'outputs', Array.isArray(step.outputs) ? step.outputs : [], label);
-      if (Array.isArray(step.comfyui?.bindings)) uniquePortKeys(step, 'comfyui.bindings', step.comfyui.bindings, label);
+  if (!beforeIds.includes('tela_storyboard_video')) deny('没有待删除的 Tela 分镜步骤');
+  let expected;
+  try { expected = transformVideoPromptSnapshot(before); } catch { deny('源工作流不是受支持的单次迁移结构'); }
+  if (afterIds.length !== expected.workflow.steps.length || afterIds.some((id, i) => id !== expected.workflow.steps[i].id)) deny('步骤集合或顺序变化');
+  // Only scene description and prompt label/placeholder are independently editable.
+  if (expected.scene && after.scene) expected.scene.description = after.scene.description;
+  const expectedPrompt = expected.workflow.inputs.find(input => input.key === 'prompt');
+  const afterPrompt = after.workflow?.inputs?.find(input => input.key === 'prompt');
+  if (expectedPrompt && afterPrompt) {
+    for (const key of ['label', 'placeholder']) {
+      if (Object.hasOwn(afterPrompt, key)) expectedPrompt[key] = afterPrompt[key];
+      else delete expectedPrompt[key];
     }
   }
-  for (const [label, inputs] of [['变更前', beforeInputs], ['变更后', afterInputs]]) {
-    const keys = inputs.map(input => input?.key);
-    if (keys.some(key => typeof key !== 'string' || !key)) deny(label + '工作流输入缺少 key');
-    if (new Set(keys).size !== keys.length) deny(label + '工作流输入 key 重复');
+  if (!isDeepStrictEqual(expected, after)) deny('只允许确定性的 Tela 分镜删除与单次 LLM 迁移');
+  const paths = [];
+  for (const [index, step] of beforeSteps.entries()) {
+    const next = afterSteps.find(item => item.id === step.id);
+    changedPaths(step, next, '/workflow/steps/' + index, paths);
   }
-  const removedIndex = beforeIds.indexOf(REMOVED_STEP);
-  if (removedIndex < 0) deny('变更前工作流缺少 ' + REMOVED_STEP);
-  const expectedIds = beforeIds.filter(id => id !== REMOVED_STEP);
-  if (afterIds.length !== expectedIds.length || afterIds.some((id, i) => id !== expectedIds[i])) deny('步骤集合或顺序变化');
-
-  const paths = [`/workflow/steps/${removedIndex}`];
-  for (const id of expectedIds) {
-    const beforeIndex = beforeIds.indexOf(id);
-    const beforeStep = beforeSteps[beforeIndex];
-    const afterStep = afterSteps[afterIds.indexOf(id)];
-    const path = `/workflow/steps/${beforeIndex}`;
-    if (id === 'tela_video_parameters') {
-      const ports = (Array.isArray(beforeStep.outputs) ? beforeStep.outputs : []).filter(output => output?.key === 'rewrite_items');
-      if (ports.length !== 1) deny('tela_video_parameters 缺少唯一的 rewrite_items 输出');
-      const expected = {...beforeStep, outputs: beforeStep.outputs.filter(output => output?.key !== 'rewrite_items')};
-      if (!isDeepStrictEqual(expected.outputs, afterStep.outputs)) deny('tela_video_parameters 只允许删除 rewrite_items 输出');
-      changedPaths(expected, afterStep, path, paths);
-    } else if (id === 'h3_rewrite') {
-      if (Object.hasOwn(afterStep, 'execution')) deny('h3_rewrite 必须删除 execution');
-      changedPaths(beforeStep, afterStep, path, paths);
-    } else if (id === 'tela_storyboard_video' || id === 'tela_reference_video' || id === 'tela_first_last_video' || id === 'step_mul09e0j_3') {
-      const expected = id === 'tela_storyboard_video' ? storyboardInputs(beforeStep.inputs) : dropShots(beforeStep.inputs);
-      if (!isDeepStrictEqual(expected, afterStep.inputs)) deny(id + ' 的输入只允许删除 shots 并改绑 h3_rewrite 提示词');
-      if (id === 'step_mul09e0j_3' && !isDeepStrictEqual(promptBindings(beforeStep.comfyui?.bindings, id), afterStep.comfyui?.bindings)) {
-        deny(id + ' 的绑定只允许改绑 prompt 输入');
-      }
-      changedPaths(beforeStep, afterStep, path, paths);
-    } else {
-      changedPaths(beforeStep, afterStep, path, paths);
-    }
-  }
-
-  // Everything outside the step list (scene text, workflow inputs and outputs)
-  // still compares leaf by leaf against the current draft.
-  const withoutSteps = snapshot => {
-    const workflow = {...(snapshot?.workflow ?? {})};
-    delete workflow.steps;
-    return {...snapshot, workflow};
-  };
+  const withoutSteps = snapshot => ({...snapshot, workflow: {...snapshot.workflow, steps: []}});
   changedPaths(withoutSteps(before), withoutSteps(after), '', paths);
-
-  const allowed = ['/scene/description'];
-  beforeInputs.forEach((input, i) => {
-    if (afterInputs[i]?.key === input?.key && (input.key === 'prompt' || input.key === 'shots')) {
-      allowed.push(`/workflow/inputs/${i}/label`, `/workflow/inputs/${i}/placeholder`);
-    }
-  });
-  const beforeOutputs = Array.isArray(before?.workflow?.outputs) ? before.workflow.outputs : [];
-  const afterOutputs = Array.isArray(after?.workflow?.outputs) ? after.workflow.outputs : [];
-  if (!beforeOutputs.some(output => output?.key === REMOVED_STEP)) deny('变更前工作流缺少外部提示词输出');
-  beforeOutputs.forEach((output, i) => {
-    if (output?.key === REMOVED_STEP && afterOutputs[i]?.key === REMOVED_STEP) {
-      allowed.push(`/workflow/outputs/${i}/label`, `/workflow/outputs/${i}/sourceRef`);
-    }
-  });
-  const fields = {
-    tela_video_parameters: ['capabilityConfig/code'],
-    h3_rewrite: ['execution','inputs','outputs','promptTemplate','capabilityConfig/outputMode','capabilityConfig/retries','capabilityConfig/systemPrompt','capabilityConfig/promptTemplate'],
-    tela_storyboard_video: ['inputs'],
-    tela_reference_video: ['inputs'],
-    tela_first_last_video: ['inputs'],
-    step_mul09e0j_3: ['inputs','comfyui/bindings'],
-  };
-  for (const id of expectedIds) {
-    for (const key of fields[id] ?? []) allowed.push(`/workflow/steps/${beforeIds.indexOf(id)}/${key}`);
-  }
-  allowed.push(`/workflow/steps/${removedIndex}`);
-  const forbidden = paths.filter(path => !allowed.some(prefix => path === prefix || path.startsWith(prefix + '/')));
-  if (forbidden.length) deny(forbidden.join(', '));
   const dangling = danglingReferences(after);
   if (dangling.length) deny('引用无效：' + dangling.join('；'));
   return paths;

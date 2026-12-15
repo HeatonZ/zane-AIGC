@@ -21,11 +21,11 @@ Tela 0.5.19 的 RelayVSR 路径已接入代码，但本次迁移没有在真实 
 
 ## 执行与输出
 
-RIFE 由固定 Python runner 完成裁头与补帧，只产出 `interpolated.mp4`；Python 宿主随后调用 Tela 完成超分。`serveEnabled` 开启且 manager 已装配时，与 image、fl2va/ref2va 共用同一个受管 serve。超分向 `POST /v1/videos` 发送顶层 `input`（单个已授权视频绝对路径）与 `upscaler`（宿主找到的 RelayVSR 权重文件名），不发送 prompt 或 model；不再将视频伪装为 `refs` 或把 upscaler 放进 `options`。超分失败不会静默降级；发送后失败保留 `outcome_unknown`。关闭 serve 或未装配 manager 时，使用固定 CLI 参数 `render --models <modelsPath> --device <device> --input <input> --upscaler relayvsr:x2 --output <output>`，先让渡受管 serve 的 GPU。
+RIFE 由固定 Python runner 完成裁头与补帧，只产出 `interpolated.mp4`；宿主随后通过与 image、fl2va/ref2va 共用的受管 serve 完成超分。`serveEnabled` 缺省为 true；关闭或 manager 未装配都明确失败，不回退 `render` CLI。
 
-用户对 Tela 0.5.19 的真实 serve 实测：视频 POST 返回 **200** 和直接的 job 对象（初始 `queued`），超分只带 upscaler、不带 prompt 也可 queued。适配器处理提交状态，再轮询 `queued/in_progress/completed/failed`，下载 `/v1/videos/<id>/content` 并尽力 DELETE 清理。content 下载及完整推理链路目前只用 mock 验证。视频 serve 调用要求显式 frames；未带 frames 或分镜 shots 时保留既有 CLI 行为，不猜默认帧数。
+超分向 `POST /v1/videos` **multipart** 上传已授权视频到 `ref` 文件字段，并发送表单 `upscaler=<权重文件名>`，不发 prompt/model、不传本地路径。已有真实 Tela 0.5.19 实测证据：128×128 输入生成 256×256 MP4。提交接受 200/202，读取 job，轮询 queued/in_progress/completed/failed，下载 `/v1/videos/<id>/content` 并尽力 DELETE。此证据只确认独立超分契约，不能推广到生成用参考图/视频/音频或首尾帧 data URI；这些未知媒体字段在启动/发送前拒绝。视频生成必须显式 frames，非空 shots 明确失败。
 
-`render --help` 已只读核对列出 `-i/--input <path>`、`--canvas <image|video|latent.safetensors>` 和 `--upscaler`，但 **HTTP 的 input 路径尚未端到端验证**，当前仅实现单个输入视频路径，不覆盖 canvas/latent 或 multipart。启动不依赖 `--allow-local-paths`（serve help 未列出；用户实测传入不报错，但未验证生效）。本地视频、图片参考、首尾帧或音频路径可能被 serve 拒绝；此时明确失败且禁止发送后自动重放，不能据 mock 宣称上传已通过。模型完整启动签名变化时先 free 再重建；free 请求不带旧模型参数。默认空闲释放为最后一次活动/任务结束后 **1800 秒**，忙或释放失败时重试；既有生产 DB 中的 1200 秒不在本次修改范围。
+所有发送后断连、取消及停止失败保持 `outcome_unknown`，不得重复提交；清理错误不能覆盖成 sent=False。未确认进程退出时保留进程、Job 与系统租约，禁止第二个实例。Windows 使用 STARTUPINFOEX JOB_LIST 在 CreateProcess 内原子加入 kill-on-close Job，没有晚分配窗口。未知 Tela 进程只检测，不自动终止。启动签名改变时先 free 再重建；空闲默认最后活动/任务结束后 **1800 秒**，既有 DB 设置不在本轮修改范围。
 
 RelayVSR x2 的原始输出是 RIFE 输入的 2 倍尺寸。若与计划目标宽高不同，宿主使用与 ffprobe 同目录的 ffmpeg 确定性缩放到目标宽高（libx264 CRF 14 / slow，先移除音轨），再从 RelayVSR 原始输出复制原音轨回封装；尺寸已匹配时不缩放，无音轨时不做回封装。最终由宿主用 ffprobe 校验宽高、帧率、帧数、时长和音轨，任一不符即失败。RelayVSR 原始输出与宿主后处理单文件输出上限均为 8 GiB。
 
@@ -42,4 +42,4 @@ bun run ci:local
 bun run test:python
 ```
 
-Python 测试覆盖宿主计划校验、RIFE 与 RelayVSR 阶段拆分、serve/CLI 适配与归档；HTTP MCP 读写仍由 `bun run ai:doctor` 核对同源契约。MCP 测试用临时工作区发布草稿，并在配置响应断开后按原设置 ID 和 revision 对账。`test:python` 已接入 `bun run ci:local`：它用短合成片段和确定性假 RIFE 检查补帧输出、帧率、帧数、音轨存在与音轨时长；本机存在 CUDA、RIFE 源码与权重时，还会加载真实训练检查点验证 RIFE 的加载与末帧边界，否则跳过该集成用例。RelayVSR 的真实 GPU 推理、真实音频样片的音轨回封装和稳定性仍需在 GPU 空闲时单独验收；不要在 Tela 或 ComfyUI 占用 GPU 时测试。
+Python 测试覆盖宿主计划校验、RIFE 与 RelayVSR 阶段拆分、serve-only 适配与归档；HTTP MCP 读写仍由 `bun run ai:doctor` 核对同源契约。MCP 测试用临时工作区发布草稿，并在配置响应断开后按原设置 ID 和 revision 对账。`test:python` 已接入 `bun run ci:local`：它用短合成片段和确定性假 RIFE 检查补帧输出、帧率、帧数、音轨存在与音轨时长；本机存在 CUDA、RIFE 源码与权重时，还会加载真实训练检查点验证 RIFE 的加载与末帧边界，否则跳过该集成用例。RelayVSR 的真实 GPU 推理、真实音频样片的音轨回封装和稳定性仍需在 GPU 空闲时单独验收；不要在 Tela 或 ComfyUI 占用 GPU 时测试。

@@ -174,7 +174,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 7)
+        self.assertEqual(len(bindings()), 6)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:
@@ -254,8 +254,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             await self.runtime.save_asset({"source": {"runId": generated["sceneRunId"], "outputKey": "result"}}, None, execution)
 
     async def test_drama_new_episode_segment_and_composition(self):
-        for key in ("shots", "write"):
-            await self.publish("drama_episode", key)
+        await self.publish("drama_episode", "write")
 
         async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
             concat = Path(args[args.index("-i") + 1])
@@ -270,11 +269,14 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process):
             base = {"series": "短剧", "episode_no": "1", "series_bible": "古代庭院"}
             self.output(await self.run_package("drama_episode", base, action="create_episode"))
-            shot = self.output(await self.run_package("drama_episode", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4, "characters": "1,2"}]}, action="run_segment"))
-            self.assertEqual(len(shot["result"]), 1)
-            self.assertEqual(self.provider.calls[0].inputs["shots"], [{"prompt": "走进庭院", "seconds": 4}])
-            self.assertEqual(self.provider.calls[0].inputs["ratio"], "16:9 (Widescreen)")
-            self.assertEqual(self.provider.calls[0].inputs["mp"], "0.98")
+            rejected = await self.run_package("drama_episode", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4}]}, action="run_segment")
+            self.assertEqual(rejected.status, "failed")
+            self.assertIn("Tela 不支持 shots/storyboard", str(rejected.snapshot["error"]))
+            self.assertEqual(self.provider.calls, [])
+            self.output(await self.run_package("drama_episode", {**base, "segment": "1", "brief": "走进庭院", "target_seconds": "4"}, action="run_segment"))
+            self.assertIn("古代庭院", self.provider.calls[0].inputs["prompt"])
+            self.assertEqual(self.provider.calls[0].inputs["time"], 4)
+            self.assertFalse(self.provider.calls[0].inputs.get("shots"))
             self.output(await self.run_package("drama_episode", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
             self.assertIn("古代庭院", self.provider.calls[-1].inputs["prompt"])
             self.assertEqual(self.provider.calls[-1].inputs["time"], 12)

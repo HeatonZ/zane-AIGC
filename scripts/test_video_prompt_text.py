@@ -108,7 +108,6 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
             [
                 "tela_video_parameters",
                 "h3_rewrite",
-                "tela_storyboard_video",
                 "tela_first_last_video",
                 "tela_reference_video",
                 "step_mul09e0j_3",
@@ -122,7 +121,7 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.rewrite["outputs"][0]["type"], "text")
         self.assertEqual(self.rewrite["capabilityConfig"]["outputMode"], "text")
-        for step in self.steps[2:6]:
+        for step in self.steps[2:5]:
             self.assertNotIn("shots", [port["key"] for port in step.get("inputs", [])], step["id"])
             self.assertIn("prompt", [port["key"] for port in step.get("inputs", [])], step["id"])
 
@@ -158,38 +157,24 @@ class VideoPromptTextRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.rendered), 1)
         self.assertEqual(final.snapshot["stepStates"]["h3_rewrite"]["outputs"]["prompt"], llm.reply)
         statuses = self._statuses(final)
-        for step_id in ("tela_storyboard_video", "tela_first_last_video", "tela_reference_video", "step_mul09e0j_3"):
+        for step_id in ("tela_first_last_video", "tela_reference_video", "step_mul09e0j_3"):
             self.assertEqual(statuses[step_id], "completed" if step_id == branch else "skipped", step_id)
         self.assertEqual(statuses["select_video_output"], "completed")
         return tela, comfy
 
-    async def test_storyboard_items_share_one_llm_call_and_one_global_timeline(self):
+    async def test_storyboard_shots_are_rejected_without_a_generation_attempt(self):
         final, llm, tela, comfy = await self._run(
             {
-                "prompt": "",
+                "prompt": "A bird lands.", "time": 5,
                 "shots": [{"prompt": "A bird lands.", "seconds": 3}, {"prompt": "It flies away.", "seconds": 4}],
                 "mp": 1, "ratio": "16:9",
             },
         )
-        await self._assert_single_call(final, llm, tela, comfy, branch="tela_storyboard_video")
-        self.assertEqual(len(tela.calls), 1)
+        self.assertEqual(final.status, "failed")
+        self.assertEqual(len(llm.rendered), 0)
+        self.assertEqual(len(tela.calls), 0)
         self.assertEqual(len(comfy.calls), 0)
-        request = json.loads(final.snapshot["stepStates"]["tela_video_parameters"]["outputs"]["request"])
-        self.assertEqual(request["mode"], "storyboard")
-        self.assertEqual(request["total_seconds"], 7)
-        self.assertEqual([item["start_seconds"] for item in request["items"]], [0, 3])
-        self.assertEqual([item["end_seconds"] for item in request["items"]], [3, 7])
-        rendered = llm.rendered[0]
-        self.assertIn("A bird lands.", rendered)
-        self.assertIn("It flies away.", rendered)
-        self.assertIn('"start_seconds":3', rendered.replace(" ", ""))
-        inputs = tela.calls[0].inputs
-        self.assertEqual(inputs["prompt"], H3_PROMPT)
-        self.assertNotIn("shots", inputs)
-        self.assertEqual(inputs["frames"], 175)
-        self.assertEqual(inputs["size"], "1376x768")
-        self.assertEqual(inputs["audio"], "generate")
-        self.assertEqual(inputs["seed"], -1)
+        self.assertTrue(next(item for item in self.workflow["inputs"] if item["key"] == "shots")["hidden"])
 
     async def test_single_prompt_without_media_takes_the_first_last_branch(self):
         final, llm, tela, comfy = await self._run(

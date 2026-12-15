@@ -4,6 +4,9 @@
 
 由 `bun run docs:ai` 从 `backend/contracts/guide/operator-changelog.md` 生成；不要直接修改生成物。
 
+## Tela 仅 serve、单实例与移除分镜（当前契约，0.2.23）
+Tela 生成与视频超分只走工作台托管的常驻 serve；one-shot render CLI 与 Tela --shots/storyboard 分镜能力删除。serveEnabled 保留为兼容字段但默认 true，UI 不能选择 one-shot；关闭、管理器缺失或启动失败都明确失败。非空 shots 在发送前拒绝，drama_episode 包也拒绝结构化分镜稿，不把它改写成另一种生成能力。AI 视频生成场景保留 h3_rewrite 单次 text 直出、ComfyUI 多音频兜底与 H3 输出；Tela 分镜步骤、输入、绑定与 select 分支移除，其他 ComfyUI 长文分镜场景不变。工作台用 Windows 命名 mutex 加 Job Object 保证跨进程/跨 generation 同时最多一个受管 Tela；检测到非自身进程、租约忙、旧进程未确认退出时不启动第二个，也不自动终止未知进程。已发送请求失败仍保持未知结果标记，绝不重放，不存明文 API key。
+
 ## 素材库 MCP 上传（0.2.8）
 upload_asset / upload_own_asset 支持用 createId 和首个文件创建，或用 assetId + revision 为本人素材续版。只接受 fileName + contentBase64（解码最多 8 MiB），不读取路径或 URL。单条 MCP JSON 限 32 MiB；原始 HTTP 上传不变。
 

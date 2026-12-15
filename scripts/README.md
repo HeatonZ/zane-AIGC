@@ -8,6 +8,16 @@
 - **运维/生命周期（语义名）**：`start.py`、`watch_production_v2.py`、`hot_update.py`、`cutover_control.py`、`migrate_sqlite_to_pg.py`、`setup_backend_venv.py`、`backup_pg.py`、`install-pg-backup-task.ps1` 等。不参与自动发现，由显式命令或进程监督者调用；业务状态归 Python + PostgreSQL，脚本不承担第二份业务状态。
 - **构建/检查**：`lint.mjs`、`check.mjs`、`check-docs-structure.mjs`、`architecture-boundaries.mjs`、`export-ai-contract.mjs`、`check-ai-access.mjs`、`run-tests.mjs`、`run-python-tests.mjs`。经 `bun run lint`、`bun run check`、`bun run docs:structure:check`、`bun run docs:ai`、`bun run ai:doctor` 等命令调用。`check-ai-access.mjs` 调用的 `backend/contracts/ai_doctor.py` 只读核对生成物与后端 OperationRegistry，不启动服务。
 
+## Tela 显式生命周期集成
+
+`test_*.py` 自动发现仅运行快速单元回归；`tela_lease_lifecycle.py` 不参与自动发现。显式运行：
+
+```bash
+<python> -B -m unittest scripts.tela_lease_lifecycle -v
+```
+
+该集成不启动 Tela/GPU/生产服务，只生成轻量 Python 子进程；覆盖系统租约争用、不同 name 隔离、释放重获和 Windows 父进程死亡（包括 CreateProcess 已创建但尚未返回的窗口）。事件文件同步全部带单调时钟截止，kill/wait/清理在 finally 中且有界。Windows Job 用例在其他平台跳过。
+
 ## 为什么不建物理子目录
 
 `package.json` 的命令直接写死 `scripts/<文件名>`，`run-tests.mjs` 与 `run-python-tests.mjs` 依赖固定扫描路径。把脚本按类移入子目录会打断这些入口，收益低于成本，因此维持平铺。

@@ -138,7 +138,7 @@ class TelaUpdateRequest(BaseModel):
     device: int = Field(default=0, ge=0, le=32)
     vramBudget: Literal["auto", "6gb", "8gb", "12gb", "16gb"] = "auto"
     timeoutMinutes: int = Field(default=30, ge=1, le=240)
-    serveEnabled: bool = False
+    serveEnabled: bool = True
     serveIdleFreeSeconds: int = Field(default=1800, ge=0, le=3600)
 
 
@@ -320,7 +320,7 @@ class SystemSettingsService:
             "device": int(v.get("device") or 0),
             "vramBudget": str(v.get("vramBudget") or "auto"),
             "timeoutMinutes": int(v.get("timeoutMinutes") or 30),
-            "serveEnabled": bool(v.get("serveEnabled", False)),
+            "serveEnabled": bool(v.get("serveEnabled", True)),
             "serveIdleFreeSeconds": int(raw_idle_seconds) if raw_idle_seconds is not None else 1800,
         }
 

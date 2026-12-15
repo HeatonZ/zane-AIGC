@@ -80,9 +80,9 @@ describe('safe revision-checked rollout tool', () => {
     expect(server.calls.map(c => c.method)).toEqual(['GET', 'PATCH']);
     const body = server.calls[1].body;
     expect(Object.keys(body).sort()).toEqual(['revision', 'scene', 'workflow']);
-    expect(body.workflow.steps.map(item => item.id)).toEqual(source.workflow.steps.map(item => item.id).filter(id => id !== 'normalized_prompt'));
+    expect(body.workflow.steps.map(item => item.id)).toEqual(source.workflow.steps.map(item => item.id).filter(id => !['normalized_prompt', 'tela_storyboard_video'].includes(id)));
     expect(step(body, 'h3_rewrite').capabilityConfig.providerId).toBe('fixture-provider-id');
-    expect(step(body, 'select_video_output')).toEqual(step(source, 'select_video_output'));
+    expect(step(body, 'select_video_output').inputs.some(input => input.key === 'storyboard')).toBe(false);
   });
 
   test('publish requires explicit apply, pre-saved UUID and uses updated CAS revision', async () => {
@@ -150,11 +150,11 @@ describe('safe revision-checked rollout tool', () => {
       next.scene.description = '更新后的场景说明。';
       next.workflow.inputs.find(input => input.key === 'prompt').label = '视频描述（单次整理为 H3 提示词）';
       next.workflow.inputs.find(input => input.key === 'prompt').placeholder = '新的占位说明。';
-      next.workflow.inputs.find(input => input.key === 'shots').placeholder = '新的分镜占位说明。';
+
     });
     expect(() => assertVideoPromptChanges(draft(), after)).not.toThrow();
     expect(() => assertVideoPromptChanges(draft(), patched(next => {
-      next.workflow.inputs.find(input => input.key === 'shots').itemFields[0].label = '重命名字段';
+      next.workflow.inputs.push({key: 'shots', type: 'json'});
     }))).toThrow('白名单');
   });
 
@@ -169,8 +169,8 @@ describe('safe revision-checked rollout tool', () => {
       next => { step(next, 'tela_video_parameters').inputs = []; },
       next => { step(next, 'tela_video_parameters').outputs[0].label = 'unexpected'; },
       next => { step(next, 'tela_video_parameters').outputs.push({key: 'rewrite_items', type: 'json', label: '逐镜整理请求', description: ''}); },
-      next => { step(next, 'tela_storyboard_video').startCondition = {match: 'all', rules: []}; },
-      next => { step(next, 'tela_storyboard_video').capabilityConfig.role = 't2va'; },
+      next => { next.workflow.steps.push({id: 'tela_storyboard_video', capabilityId: 'core.tela'}); },
+      next => { step(next, 'tela_reference_video').startCondition = {match: 'all', rules: []}; },
       next => { step(next, 'tela_reference_video').inputs = []; },
       next => { step(next, 'tela_first_last_video').capabilityConfig.knots = [1, 0]; },
       next => { step(next, 'step_mul09e0j_3').comfyui.bindings[0].nodeId = '999'; },

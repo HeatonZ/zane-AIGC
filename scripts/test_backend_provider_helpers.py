@@ -143,12 +143,12 @@ class ProviderBoundaryTests(unittest.TestCase):
                     forbidden.extend(alias.name for alias in node.names if alias.name == "core")
         self.assertEqual(forbidden, [], "core -> video_postproc must not have a reverse import, including lazy imports")
 
-    def test_default_video_runner_does_not_load_core(self):
+    def test_video_postproc_has_no_tela_cli_runner(self):
         code = """
 import sys
 from backend.engine.providers.video_postproc import VideoPostprocessHost
-runner = VideoPostprocessHost()._tela_runner()
-assert callable(runner)
+assert not hasattr(VideoPostprocessHost(), '_tela_runner')
+assert 'backend.engine.command_runner' not in sys.modules
 assert 'backend.engine.providers.core' not in sys.modules
 """
         result = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=30)
