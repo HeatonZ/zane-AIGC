@@ -98,6 +98,7 @@
 
 - 2026-12-15：[Tela 0.5.21 兼容升级](superpowers/plans/2026-12-15-tela-0521-upgrade.md) — 隔离验证 serve/CLI 兼容，生产切换待批准。
 - 2026-12-15：[package-lock 热更忽略改造](superpowers/plans/2026-12-15-package-lock-hotupdate-ignore.md) — 锁文件不再跟踪，真实依赖声明仍阻断热更。
+- 2026-12-15：[代码场景包纳入仓库版本管理](superpowers/plans/2026-12-15-scene-packages-in-repo.md) — 三个代码场景包入库 `scene-packages/`。
 - 2026-12-14：[本机文件路径上传素材](superpowers/plans/2026-12-14-aigc-local-asset-upload.md) — AIGC 代理的本机上传伴侣。
 - 2026-12-14：[查看视频实际使用的提示词](superpowers/plans/2026-12-14-normalized-video-result.md) — 本人作品的只读展示。
 
