@@ -28,7 +28,6 @@ const WorkflowRuns = lazy(() => import("./features/WorkflowRuns"));
 const Library = lazy(() => import("./features/Library"));
 const PackageManagement = lazy(() => import("./features/PackageManagement"));
 const AdminSceneReview = lazy(() => import("./features/AdminSceneReview"));
-const UserManagement = lazy(() => import("./features/UserManagement"));
 const CreditManagement = lazy(() => import("./features/CreditManagement"));
 const SystemFeedback = lazy(() => import("./features/SystemFeedback"));
 const Logs = lazy(() => import("./features/Logs"));
@@ -41,7 +40,6 @@ import type { RerunRequest } from "./lib/contracts/domainTypes";
 
 const navLabels: Record<PageId, string> = {
   home: "管理概览",
-  users: "用户管理",
   credits: "积分与卡密",
   feedback: "系统反馈",
   logs: "运行日志",
@@ -61,7 +59,7 @@ const initialConnectors: ConnectorState[] = [
   { id: "comfyui", name: "ComfyUI", status: "not_configured", message: "等待检查" },
 ];
 
-export default function App({ userId, displayName, onLogout, onOpenUserView }: { userId: string; displayName: string; onLogout: () => void; onOpenUserView: () => void }) {
+export default function App({ userId, onLogout, onOpenUserView }: { userId: string; onLogout: () => void; onOpenUserView: () => void }) {
   // 浏览器不再保存待提交副本；旧版本留下的 outbox 只是占着配额，启动时清掉。
   useEffect(() => {
     try {
@@ -653,7 +651,6 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
           <div className="topbar-actions">
             <span className="topbar-date">{dateLabel}</span>
             <button className="button button-outline" onClick={onOpenUserView}>用户端预览</button>
-            <button className="button button-outline" disabled={workspacePendingCount > 0} onClick={onLogout}>退出 {displayName}</button>
             <span className="workspace-authority-status" title={`来源：${window.location.origin} · PostgreSQL 权威配置。目录/流程配置为草稿，创作为发布快照。轻量revision同步。${workspacePendingCount ? "修改尚未取得服务端保存回执。" : ""}`}>
               {workspacePendingCount ? `编辑待同步 · 服务端 r${workspaceRevision ?? "—"}` : `共享配置 r${workspaceRevision ?? "—"}`}
             </span>
@@ -694,7 +691,6 @@ export default function App({ userId, displayName, onLogout, onOpenUserView }: {
             {page === "packages" && <PackageManagement scenes={scenes} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} />}
             {page === "sceneReview" && <AdminSceneReview onBack={() => setPage("home")} onLogout={onLogout} />}
             {page === "assets" && <Library drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onOpenRun={runId => { selectRun(runId); setPage("runs"); }} />}
-            {page === "users" && <UserManagement />}
             {page === "credits" && <CreditManagement />}
             {page === "feedback" && <SystemFeedback key={userId} userId={userId} admin />}
             {page === "logs" && <Logs />}

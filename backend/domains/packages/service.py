@@ -497,8 +497,9 @@ class CodePackageService:
         if req.action and "action" not in merged_inputs:
             merged_inputs["action"] = req.action
 
-        # Billing rule derives strictly from verified server role, never client payload!
-        billable = bool(principal is not None and principal.role != "admin")
+        # Single-tenant local mode: the fixed local owner is an admin identity but
+        # still pays. Bill every verified principal; never exempt on role.
+        billable = principal is not None
         owner_id = principal.user_id if principal is not None else None
         is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)

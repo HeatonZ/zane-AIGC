@@ -21,6 +21,7 @@ from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.core.db import Database
 from backend.core.errors import ApiError, install_error_handlers, request_id_from
+from backend.core.local_access import is_allowed_ingress_ip, local_owner_principal
 from backend.core.logging import bind_context, configure_logging, get_runtime, log
 from backend.core.security import Principal, RequestContext
 from backend.domains.ops.routes import register_ops_routes
@@ -180,8 +181,14 @@ def create_app(
     frontend_ready: bool = False,
     static_proxy: StaticProxyFn | None = None,
     tela_serve_manager: Any | None = None,
+    local_only: bool = False,
 ) -> FastAPI:
-    """Assemble an ASGI FastAPI instance for either the admin or public user listener."""
+    """Assemble an ASGI FastAPI instance for either the admin or public user listener.
+
+    In ``local_only`` mode the workbench is a single-tenant tool: every request
+    is authorized by network location (loopback/private/link-local) and runs as
+    one fixed local owner identity. No account, cookie or token is consulted.
+    """
     # Admin, public, and hot-updated generations share one process logger; repeated
     # calls with the same configuration reuse it instead of stopping persistence.
     configure_logging(settings)
@@ -297,6 +304,8 @@ def create_app(
             bootstrap = getattr(system_settings_service, "bootstrap_concurrency", None)
             if callable(bootstrap):
                 await bootstrap()
+        if local_only and auth_service is not None:
+            await auth_service.ensure_local_owner()
         worker_task: asyncio.Task[None] | None = None
         if manage_worker_lifecycle and run_executor is not None and run_service is not None:
             worker_task = asyncio.create_task(_worker_loop())
@@ -338,6 +347,16 @@ def create_app(
         rid = str(uuid.uuid4())
         request.state.request_id = rid
         request.state.log_started_at = time.perf_counter()
+        if local_only:
+            client_ip = request.client.host if request.client else None
+            if not is_allowed_ingress_ip(client_ip):
+                log("warn", "ingress.denied", requestId=rid, clientIp=client_ip, path=request.url.path)
+                return Response(
+                    content='{"code":"INGRESS_DENIED","message":"仅允许本机或局域网访问"}',
+                    status_code=403,
+                    media_type="application/json; charset=utf-8",
+                    headers={"X-Request-ID": rid, "Cache-Control": "no-store"},
+                )
         with bind_context(request_id=rid):
             response = await call_next(request)
             if "x-request-id" not in response.headers:
@@ -369,6 +388,30 @@ def create_app(
 
     async def resolve_context(request: Request) -> RequestContext:
         rid = request_id_from(request)
+        if local_only:
+            # No account, cookie or token is consulted in single-tenant mode.
+            return RequestContext(
+                request_id=rid,
+                public_user_only=False,
+                actor_header=None,
+                principal=local_owner_principal(),
+                client_ip=request.client.host if request.client else None,
+                method=request.method,
+                auth_source="none",
+                path_params=dict(request.path_params),
+                query_params=tuple(request.query_params.multi_items()),
+                # No ambient cookie/token exists in local mode, so CSRF/Origin
+                # checks (which only protect cookie auth) are not applicable.
+                origin=None,
+                host=request.headers.get("host"),
+                sec_fetch_site=None,
+                if_none_match=request.headers.get("if-none-match"),
+                cache_control=request.headers.get("cache-control"),
+                range_header=request.headers.get("range"),
+                file_name_header=request.headers.get("x-file-name"),
+                content_type=request.headers.get("content-type"),
+                accept_header=request.headers.get("accept"),
+            )
         raw_token: str | None = None
         auth_source: Literal["none", "bearer", "cookie"] = "none"
         if custom_resolver is not None:

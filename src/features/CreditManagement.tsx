@@ -27,6 +27,7 @@ export default function CreditManagement() {
   const [pendingBatchId, setPendingBatchId] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ batchId: string; codes: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [redeemInput, setRedeemInput] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [detail, setDetail] = useState<BatchDetail | null>(null);
@@ -63,6 +64,20 @@ export default function CreditManagement() {
   useEffect(() => { void attempt(loadBatches); void attempt(loadServices); }, []);
   async function loadReconciliation() { setReconciliation(await accessApi<typeof reconciliation>("/api/v1/settings/credits/reconciliation")); }
   useEffect(() => { void attempt(loadReconciliation); }, []);
+
+  async function redeemCard() {
+    const code = redeemInput.trim();
+    if (!code) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const result = await accessApi<{ redeemed: boolean; alreadyRedeemed: boolean; faceValue: number; balance: { balance: number; reserved: number; available: number } }>("/api/v1/self/credits/redeem", jsonBody({ code }));
+      setNotice(result.alreadyRedeemed
+        ? "这张卡密已经兑换过，余额未重复增加。"
+        : "已兑换 " + formatPoints(result.faceValue) + " 积分，当前余额 " + formatPoints(result.balance.balance) + "。");
+      setRedeemInput("");
+      await loadReconciliation();
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
 
   async function openDetail(target: string) {
     setError(""); setNotice("");
@@ -156,6 +171,15 @@ export default function CreditManagement() {
     <header className="access-heading"><div><h1>积分与卡密</h1><p>卡密明文保存在本机数据库，可随时在批次明细里回读或导出；请只在发放与核对时查看，不要外传。</p></div><button className="button button-outline" onClick={() => void attempt(loadBatches)}>刷新批次</button></header>
     {error && <p role="alert" className="access-error">{error}</p>}
     {notice && <p role="status" className="access-success">{notice}</p>}
+
+    <section className="access-card">
+      <h2>兑换卡密</h2>
+      <p className="access-muted">本机/局域网工作台只有一个共用账户，卡密兑换的积分直接充入该账户。</p>
+      <div className="credit-form">
+        <label>卡密<input className="text-input" value={redeemInput} onChange={e => setRedeemInput(e.target.value)} placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autoComplete="off" spellCheck={false} /></label>
+      </div>
+      <button className="button button-dark" disabled={busy || !redeemInput.trim()} onClick={() => void redeemCard()}>兑换充值</button>
+    </section>
 
     <section className="access-card">
       <h2>生成卡密批次</h2>

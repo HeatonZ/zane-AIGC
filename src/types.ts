@@ -32,7 +32,7 @@ export type { WorkflowMediaRole };
 
 export type SceneId = string;
 
-export type PageId = "home" | "history" | "runs" | "assets" | "packages" | "sceneReview" | "connections" | "studio" | "flows" | "users" | "credits" | "feedback" | "logs";
+export type PageId = "home" | "history" | "runs" | "assets" | "packages" | "sceneReview" | "connections" | "studio" | "flows" | "credits" | "feedback" | "logs";
 
 export interface SceneModule {
   id: SceneId;

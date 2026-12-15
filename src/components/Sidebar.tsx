@@ -12,7 +12,6 @@ import {
   ScrollText,
   Sparkles,
   Workflow,
-  Users,
   Ticket,
   MessageSquare,
 } from "lucide-react";
@@ -69,7 +68,6 @@ export default function Sidebar({ page, sceneId, scenes, onNavigate, onOpenScene
           <Workflow size={17} /><span>流程配置</span>
         </button>
 
-        <button className={`nav-item ${page === "users" ? "active" : ""}`} onClick={() => onNavigate("users")} aria-label="用户管理" title="用户管理"><Users size={17} /><span>用户管理</span></button>
         <button className={`nav-item ${page === "credits" ? "active" : ""}`} onClick={() => onNavigate("credits")} aria-label="积分与卡密" title="积分与卡密"><Ticket size={17} /><span>积分与卡密</span></button>
         <button className={`nav-item ${page === "feedback" ? "active" : ""}`} onClick={() => onNavigate("feedback")} aria-label="系统反馈" title="系统反馈"><MessageSquare size={17} /><span>系统反馈</span></button>
         <button className={`nav-item ${page === "logs" ? "active" : ""}`} onClick={() => onNavigate("logs")} aria-label="运行日志" title="运行日志"><ScrollText size={17} /><span>运行日志</span></button>

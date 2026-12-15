@@ -102,6 +102,42 @@ class AuthService:
         initialized = (await self._repo.count_admins()) > 0
         return AuthStatusResponse(initialized=initialized, entryMode="full", selfSignup=False)
 
+    async def ensure_local_owner(self) -> None:
+        """Idempotently create the fixed single-tenant local owner user.
+
+        In local/LAN mode there is no account login, but the fixed owner still
+        needs a row in ``users`` so credit accounts and owned resources satisfy
+        their foreign keys.
+        """
+        from backend.core.local_access import (
+            LOCAL_OWNER_DISPLAY_NAME,
+            LOCAL_OWNER_PASSWORD_HASH,
+            LOCAL_OWNER_USER_ID,
+            LOCAL_OWNER_USERNAME,
+        )
+
+        if await self._repo.get_user_by_id(LOCAL_OWNER_USER_ID) is not None:
+            return
+        if await self._repo.get_user_by_username(LOCAL_OWNER_USERNAME) is not None:
+            return
+        now_s = "1970-01-01T00:00:00Z"
+        await self._repo.create_user(
+            StoredUser(
+                id=LOCAL_OWNER_USER_ID,
+                username=LOCAL_OWNER_USERNAME,
+                display_name=LOCAL_OWNER_DISPLAY_NAME,
+                role="admin",
+                enabled=True,
+                password_hash=LOCAL_OWNER_PASSWORD_HASH,
+                auth_version=1,
+                revision=1,
+                scene_ids=(),
+                package_ids=(),
+                created_at=now_s,
+                updated_at=now_s,
+            )
+        )
+
     async def setup_admin(self, req: SetupAdminRequest) -> tuple[PublicUserProjection, str]:
         async with self._setup_lock:
             if (await self._repo.count_admins()) > 0:
