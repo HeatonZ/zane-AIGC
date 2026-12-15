@@ -1,0 +1,65 @@
+{
+  "zaneScenePackage": {
+    "title": "生图",
+    "version": "1.0.0",
+    "summary": "写描述出图，也可以传参考图改图",
+    "description": "写一段描述生成图片；上传参考图时按描述编辑这张图。",
+    "executor": {
+      "sceneId": "scene_d6393e30-d8e0-4591-a033-02c586d8c0f8",
+      "versionId": "6a27f9c3-0b57-4048-ad1e-822e5cd54ac2"
+    },
+    "inputs": [
+      {
+        "key": "prompt",
+        "type": "textarea",
+        "label": "描述",
+        "required": true,
+        "placeholder": "例如：一只橘猫坐在窗台上，午后阳光，浅景深"
+      },
+      {
+        "key": "images",
+        "type": "image_list",
+        "label": "参考图",
+        "required": false,
+        "maximum": 4
+      }
+    ],
+    "entry": "index.mjs",
+    "pricing": {
+      "version": 1,
+      "base": 0,
+      "items": {
+        "generate": {
+          "unit": "per_call",
+          "credits": 0.05
+        }
+      }
+    },
+    "presentation": {
+      "layout": "workspace",
+      "theme": {
+        "surface": "dark",
+        "accent": "#22d3ee",
+        "accentSoft": "#0e2a33",
+        "heroFrom": "#081016",
+        "heroTo": "#0e3a44",
+        "dark": true
+      },
+      "workspace": {
+        "title": "生图",
+        "subtitle": "写一句描述，或传一张参考图按描述改它。",
+        "resultTitle": "生成结果",
+        "emptyHint": "填好左侧描述后点「生成图片」，结果会直接出现在这里，不用跳页。",
+        "history": true,
+        "historyPlacement": "rail",
+        "historyTitle": "任务历史",
+        "showQuickStarts": false
+      },
+      "resultLabels": {
+        "sectionTitle": "生成结果",
+        "emptyHint": "第一次生成通常需要几十秒",
+        "cta": "生成图片"
+      }
+    }
+  }
+}
