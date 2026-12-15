@@ -37,6 +37,12 @@ from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 from backend.engine.tela_serve import TelaServeUnavailable
 
 from .comfyui import ComfyUiProvider
+from .image_process import (
+    HOST_FILLED_PORTS as _IMAGE_PROCESS_HOST_PORTS,
+    REQUIRED_OUTPUT_PORTS as _IMAGE_PROCESS_REQUIRED_PORTS,
+    ImageProcessHost,
+    parse_image_process_declaration,
+)
 from .video_postproc import (
     HOST_FILLED_PORTS as _VIDEO_POSTPROC_HOST_PORTS,
     REQUIRED_OUTPUT_PORTS as _VIDEO_POSTPROC_REQUIRED_PORTS,
@@ -1748,9 +1754,9 @@ class QwenTtsProvider:
 class CodeWorkerProvider:
     """Adapter hosting inline code execution via isolated restricted Bun JS Worker.
 
-    A step that declares the `video_postprocess` host operation still runs its
-    sandbox code to produce the plan, but the host then owns both media stages
-    and fills the `interpolated`/`upscaled` ports itself.
+    A step that declares the `video_postprocess` or `image_process` host
+    operation still runs its sandbox code to produce the plan, but the host
+    then owns the media outputs and fills the declared ports itself.
     """
 
     capability_id = "core.code"
@@ -1763,24 +1769,35 @@ class CodeWorkerProvider:
         *,
         js_worker: Any | None = None,
         video_postprocess: VideoPostprocessHost | None = None,
+        image_process: ImageProcessHost | None = None,
     ) -> None:
         self._runner = runner
         self._js_worker = js_worker
         self._video_postprocess = video_postprocess
+        self._image_process = image_process
 
     def gpu_mode_for(self, config: dict[str, Any]) -> GpuMode:
-        """RelayVSR x2 inference must hold the exclusive GPU lock even though the
-        sandbox itself is CPU-only; a malformed declaration stays on the CPU pool
-        and fails validation before any process starts."""
+        """Only RelayVSR inference escalates to the exclusive GPU lock.
+
+        Plain code and host-side image processing stay on the CPU pool; a
+        malformed or conflicting declaration stays on the CPU pool and fails
+        validation before any process starts.
+        """
         try:
-            declaration = parse_video_postproc_declaration(config.get("videoPostprocess"))
+            video_declaration = parse_video_postproc_declaration(config.get("videoPostprocess"))
+            image_declaration = parse_image_process_declaration(config.get("imageProcess"))
         except ApiError:
             return self.gpu_mode
-        return "exclusive" if declaration is not None else self.gpu_mode
+        if image_declaration is not None or video_declaration is None:
+            return self.gpu_mode
+        return "exclusive"
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         # Rejects a malformed declaration before the step reaches the GPU queue.
-        parse_video_postproc_declaration(config.get("videoPostprocess"))
+        video_declaration = parse_video_postproc_declaration(config.get("videoPostprocess"))
+        image_declaration = parse_image_process_declaration(config.get("imageProcess"))
+        if video_declaration is not None and image_declaration is not None:
+            raise ApiError(400, "INVALID_CODE_CONFIG", "videoPostprocess 与 imageProcess 不可同时声明")
         if self._js_worker is not None:
             code = config.get("code")
             if not isinstance(code, str) or not code.strip():
@@ -1788,11 +1805,16 @@ class CodeWorkerProvider:
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         try:
-            declaration = parse_video_postproc_declaration(ctx.config.get("videoPostprocess"))
+            video_declaration = parse_video_postproc_declaration(ctx.config.get("videoPostprocess"))
+            image_declaration = parse_image_process_declaration(ctx.config.get("imageProcess"))
         except ApiError as err:
             return _provider_failure(str(err.code), str(err.message))
-        if declaration is not None:
-            return await self._execute_video_postprocess(ctx, declaration)
+        if video_declaration is not None and image_declaration is not None:
+            return _provider_failure("INVALID_CODE_CONFIG", "videoPostprocess 与 imageProcess 不可同时声明")
+        if image_declaration is not None:
+            return await self._execute_image_process(ctx, image_declaration)
+        if video_declaration is not None:
+            return await self._execute_video_postprocess(ctx, video_declaration)
         if self._runner is not None:
             return await self._runner(ctx)
         if self._js_worker is not None and isinstance(ctx.config.get("code"), str):
@@ -1833,7 +1855,7 @@ class CodeWorkerProvider:
         if self._video_postprocess is None:
             return _provider_failure("VIDEO_POSTPROC_NOT_CONFIGURED", "视频后处理宿主未装配")
         try:
-            outputs = await self._invoke_code(ctx)
+            outputs = await self._invoke_code(ctx, host_filled_ports=_VIDEO_POSTPROC_HOST_PORTS)
             if "plan" not in outputs:
                 raise JsWorkerError("INVALID_CODE_OUTPUT", "video_postprocess 代码必须返回 plan")
             interpolated, upscaled = await self._video_postprocess.execute(ctx, declaration, outputs["plan"])
@@ -1854,7 +1876,42 @@ class CodeWorkerProvider:
         outputs["upscaled"] = upscaled
         return ProviderOutcome(status="completed", outputs=outputs)
 
-    async def _invoke_code(self, ctx: ProviderContext) -> dict[str, Any]:
+    async def _execute_image_process(self, ctx: ProviderContext, declaration: dict[str, Any]) -> ProviderOutcome:
+        from backend.js_worker.client import JsWorkerError
+
+        ports = {
+            str(port.get("key")): str(port.get("type"))
+            for port in ctx.output_ports
+            if isinstance(port, dict) and port.get("key")
+        }
+        for key, expected in _IMAGE_PROCESS_REQUIRED_PORTS:
+            if ports.get(key) != expected:
+                return _provider_failure("INVALID_CODE_CONFIG", f"imageProcess 需要声明 {key}（{expected}）输出端口")
+        if self._js_worker is None or not isinstance(ctx.config.get("code"), str):
+            return _provider_failure("CODE_WORKER_UNAVAILABLE", "JS worker 未装配，无法执行代码步骤")
+        if self._image_process is None:
+            return _provider_failure("IMAGE_PROCESS_NOT_CONFIGURED", "图片处理宿主未装配")
+        try:
+            outputs = await self._invoke_code(ctx, host_filled_ports=_IMAGE_PROCESS_HOST_PORTS)
+            if "plan" not in outputs:
+                raise JsWorkerError("INVALID_CODE_OUTPUT", "imageProcess 代码必须返回 plan")
+            outputs["images"] = await self._image_process.execute(ctx, declaration, outputs["plan"])
+        except JsWorkerError as werr:
+            return ProviderOutcome(
+                status="failed",
+                outcome_unknown=False,
+                error_code=werr.code,
+                error_message=werr.message,
+            )
+        except ApiError as err:
+            return _provider_failure(str(err.code), str(err.message), outcome_unknown=err.outcome == "unknown")
+        except (OSError, ValueError, TypeError) as err:
+            return _provider_failure("IMAGE_PROCESS_FAILED", _safe_provider_message(err))
+        return ProviderOutcome(status="completed", outputs=outputs)
+
+    async def _invoke_code(
+        self, ctx: ProviderContext, *, host_filled_ports: frozenset[str] = frozenset()
+    ) -> dict[str, Any]:
         """Run the sandbox and normalize its media selections back into runtime media."""
         from backend.js_worker.client import JsWorkerError
 
@@ -1913,9 +1970,9 @@ class CodeWorkerProvider:
                 "kind": "media", "__zaneRuntime": "media", "mediaKind": kind,
                 "items": [media_by_filename[name][1] for name in names],
             }
-        # interpolated/upscaled are host-filled ports, so the sandbox never owes them.
+        # Declared host operations fill their own media ports; the sandbox never owes them.
         for key in media_ports:
-            if key not in outputs and key not in _VIDEO_POSTPROC_HOST_PORTS:
+            if key not in outputs and key not in host_filled_ports:
                 raise JsWorkerError("INVALID_CODE_OUTPUT", "缺少声明的媒体输出")
         return outputs
 
@@ -1956,6 +2013,7 @@ def build_default_provider_registry(
                 command_runner=TelaProvider._default_runner,
                 serve_manager=tela_serve_manager,
             ),
+            image_process=ImageProcessHost(artifacts_root=artifacts_root),
         )
     )
     return reg
