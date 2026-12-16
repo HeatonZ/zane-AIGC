@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 from typing import Any
@@ -868,8 +870,246 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         manager._startup_timeout_seconds = 0.05
         with self.assertRaises(TelaServeUnavailable) as raised:
             await self._started(manager)
+        self.assertEqual(raised.exception.code, "TELA_SERVE_HEALTH_TIMEOUT")
         self.assertFalse(raised.exception.sent)
         self.assertFalse(raised.exception.outcome_unknown)
+
+    async def test_startup_health_timeout_reports_last_state_and_stderr_tail(self) -> None:
+        class _Stream:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def read(self, _size: int = -1) -> bytes:
+                data, self._data = self._data, b""
+                return data
+
+            def close(self) -> None:
+                pass
+
+        class _NoisyProcess(_FakeProcess):
+            def __init__(self, command: list[str]) -> None:
+                super().__init__(command)
+                self.stderr = _Stream(b"dit_load 36/50 stalled")
+
+        order: list[str] = []
+        payloads: list[dict[str, object]] = []
+        client = SafeHttpClient(transport=_transport(order, payloads, ready_after=10000),
+                                allow_loopback_hosts=True)
+        manager = TelaServeManager(
+            client=client, process_factory=lambda command, **_kwargs: _NoisyProcess(command),
+            port_allocator=lambda: 43127, health_poll_interval=0.01,
+        )
+        self.addAsyncCleanup(manager.stop)
+        manager._startup_timeout_seconds = 0.2
+        events: list[tuple[str, str, dict[str, object]]] = []
+        with patch("backend.engine.tela_serve.log",
+                   side_effect=lambda level, event, **fields: events.append((level, event, fields))):
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await self._started(manager)
+        self.assertEqual(raised.exception.code, "TELA_SERVE_HEALTH_TIMEOUT")
+        self.assertIn("loading", str(raised.exception))
+        self.assertIn("ready=False", str(raised.exception))
+        timeouts = [entry for entry in events if entry[1] == "tela.serve.health_timeout"]
+        self.assertEqual(len(timeouts), 1)
+        level, _event, fields = timeouts[0]
+        self.assertEqual(level, "warn")
+        self.assertIn("loading", str(fields.get("lastState")))
+        self.assertIn("dit_load 36/50 stalled", str(fields.get("stderrTail")))
+        self.assertGreater(int(fields.get("probes") or 0), 1)
+
+    async def test_startup_diagnostics_redact_short_key_aliases_across_output_tails(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "k9"
+        manager._stdout_tail = b"normal output k9 trailing\n"
+        manager._stderr_tail = b"wrong api key k9\n"
+        events: list[dict[str, Any]] = []
+        with patch.object(manager, "_health", return_value={"status": "loading", "ready": False}), patch(
+            "backend.engine.tela_serve.log", side_effect=lambda _level, _event, **fields: events.append(fields),
+        ):
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager._wait_ready()
+        self.assertIn("normal output", events[-1]["stdoutTail"])
+        self.assertNotIn("k9", events[-1]["stderrTail"])
+        self.assertNotIn("k9", str(raised.exception))
+
+    async def test_drain_short_real_pipe_before_process_exit(self) -> None:
+        manager, *_ = self._manager()
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-u", "-c",
+             "import sys; print('short stdout', flush=True); "
+             "print('short stderr', file=sys.stderr, flush=True); sys.stdin.buffer.read(1)"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        executor = ThreadPoolExecutor(max_workers=2)
+        manager._executor = executor
+        tasks = [asyncio.create_task(manager._drain(process.stdout, 8192, "_stdout_tail")),
+                 asyncio.create_task(manager._drain(process.stderr, 8192, "_stderr_tail"))]
+        try:
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while (not manager._stdout_tail or not manager._stderr_tail) and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+            self.assertIsNone(process.poll())
+            self.assertIn(b"short stdout", manager._stdout_tail)
+            self.assertIn(b"short stderr", manager._stderr_tail)
+        finally:
+            process.communicate(b"x", timeout=5)
+            await asyncio.gather(*tasks)
+            executor.shutdown(wait=True)
+            manager._executor = None
+
+    async def test_startup_diagnostics_redact_credentials_before_tail_clipping(self) -> None:
+        manager, *_ = self._manager()
+        manager._api_key = "dynamic-managed-test-key"
+        manager._startup_timeout_seconds = 0
+        secret_text = (
+            "prefix " + "x" * 900 + "\n"
+            "dynamic-managed-test-key\nAuthorization: Basic basic-secret\n"
+            "Bearer bearer-secret\napi_key=json-secret\npassword=multi word secret\n"
+            "--api-key cli-secret\nhttps://user:url-secret@example.test/path\n"
+            "dit_load 36/50 stalled\n"
+        )
+        manager._stdout_tail = secret_text.encode()
+        manager._stderr_tail = secret_text.encode()
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch.object(manager, "_health", return_value={"status": "loading", "ready": False}), patch(
+            "backend.engine.tela_serve.log", side_effect=lambda level, event, **fields: events.append((level, event, fields)),
+        ):
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager._wait_ready()
+        fields = next(fields for _, event, fields in events if event == "tela.serve.health_timeout")
+        self.assertIn("dit_load 36/50 stalled", fields["stdoutTail"])
+        self.assertIn("dit_load 36/50 stalled", fields["stderrTail"])
+        for tail in (fields["stdoutTail"], fields["stderrTail"]):
+            self.assertLessEqual(len(tail.encode()), 800)
+            self.assertIn("[REDACTED]", tail)
+        output = str(events) + str(raised.exception)
+        for secret in (manager._api_key, "basic-secret", "bearer-secret", "json-secret", "multi word secret", "cli-secret", "url-secret"):
+            self.assertNotIn(secret, output)
+
+    async def test_startup_diagnostics_redact_extended_credential_forms(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "dyn-key-42"
+        secret_text = (
+            "Authorization: Digest digest-secret\n"
+            "Authorization: raw-token-value\n"
+            "{\"password\":\"json-password\",\"api_key\":\"json-key\"}\n"
+            "https://token-only@host.example/path\n"
+            "dyn-key-42\nload progressed\n"
+        )
+        manager._stderr_tail = secret_text.encode()
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch.object(manager, "_health", return_value={"status": "loading", "ready": False}), patch(
+            "backend.engine.tela_serve.log", side_effect=lambda level, event, **fields: events.append((level, event, fields)),
+        ):
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager._wait_ready()
+        fields = next(fields for _, event, fields in events if event == "tela.serve.health_timeout")
+        self.assertIn("load progressed", fields["stderrTail"])
+        output = str(events) + str(raised.exception)
+        for secret in ("digest-secret", "raw-token-value", "json-password", "json-key", "token-only", "dyn-key-42"):
+            self.assertNotIn(secret, output)
+
+    async def test_drain_redacts_before_unbounded_line_clipping(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "split-key-12345"
+        manager._executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            # No newline at all and a key split across read chunks: the cached tail
+            # must never keep a plaintext credential suffix after clipping.
+            data = b"password=" + b"S" * 9000 + b" split-key-" + b"12345\n"
+            await manager._drain(BytesIO(data), 8192, "_stderr_tail")
+            self.assertLessEqual(len(manager._stderr_tail), 8192)
+            self.assertNotIn(b"SSSS", manager._stderr_tail)
+            self.assertNotIn(b"split-key", manager._stderr_tail)
+        finally:
+            manager._executor.shutdown(wait=True)
+            manager._executor = None
+
+    async def test_startup_health_state_rejects_untrusted_fields(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "health-test-secret"
+        events: list[dict[str, Any]] = []
+        for health in ({"status": "health-test-secret\nforged", "ready": "health-test-secret"},
+                       {"status": {"password": "health-test-secret"}, "ready": ["health-test-secret"]}):
+            with patch.object(manager, "_health", return_value=health), patch(
+                "backend.engine.tela_serve.log", side_effect=lambda _level, _event, **fields: events.append(fields),
+            ):
+                with self.assertRaises(TelaServeUnavailable) as raised:
+                    await manager._wait_ready()
+            self.assertIn("status=unknown ready=unknown", str(raised.exception))
+            self.assertEqual(events[-1]["lastState"], "status=unknown ready=unknown")
+            self.assertNotIn(manager._api_key, str(events) + str(raised.exception))
+
+    async def test_startup_ready_records_elapsed_and_exact_probe_count(self) -> None:
+        manager, *_ = self._manager()
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch.object(manager, "_health", side_effect=[{"status": "loading", "ready": False},
+                                                         {"status": "ok", "ready": True}]), patch(
+            "backend.engine.tela_serve.log", side_effect=lambda level, event, **fields: events.append((level, event, fields)),
+        ):
+            await manager._wait_ready()
+        level, _, fields = next(entry for entry in events if entry[1] == "tela.serve.ready")
+        self.assertEqual(level, "info")
+        self.assertEqual(fields["probes"], 2)
+        self.assertGreaterEqual(fields["elapsedSeconds"], 0)
+        self.assertEqual(manager._startup_timeout_seconds, 180)
+
+    async def test_startup_timeout_records_safe_error_type_and_elapsed(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        for error in (httpx.ConnectError("password=exception-secret"),
+                      type("exception-secret", (Exception,), {})("private message")):
+            with patch.object(manager, "_health", side_effect=error), patch(
+                "backend.engine.tela_serve.log", side_effect=lambda level, event, **fields: events.append((level, event, fields)),
+            ):
+                with self.assertRaises(TelaServeUnavailable) as raised:
+                    await manager._wait_ready()
+            self.assertFalse(raised.exception.sent)
+            self.assertFalse(raised.exception.outcome_unknown)
+        timeouts = [fields for _, event, fields in events if event == "tela.serve.health_timeout"]
+        self.assertEqual([fields["lastState"] for fields in timeouts], ["error=ConnectError", "error=Exception"])
+        self.assertTrue(all(fields["probes"] == 1 and fields["elapsedSeconds"] >= 0 for fields in timeouts))
+        self.assertNotIn("exception-secret", str(events))
+
+    async def test_startup_exit_diagnostics_redact_dynamic_key(self) -> None:
+        manager, *_ = self._manager()
+        manager._api_key = "exit-test-secret"
+        manager._stderr_tail = b"exit-test-secret\npassword=exit-password\nload failed"
+        manager._process = _FakeProcess([])
+        manager._process.returncode = 7
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch("backend.engine.tela_serve.log",
+                   side_effect=lambda level, event, **fields: events.append((level, event, fields))):
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager._wait_ready()
+        self.assertEqual(raised.exception.code, "TELA_SERVE_START_FAILED")
+        self.assertIn("load failed", str(raised.exception))
+        fields = next(fields for _, event, fields in events if event == "tela.serve.start_failed")
+        self.assertEqual(fields["returnCode"], 7)
+        self.assertEqual(fields["probes"], 0)
+        self.assertGreaterEqual(fields["elapsedSeconds"], 0)
+        self.assertNotIn("exit-test-secret", str(events) + str(raised.exception))
+        self.assertNotIn("exit-password", str(events) + str(raised.exception))
+
+    async def test_drain_bounded_tail_drops_partial_leading_credentials(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "split-test-secret"
+        manager._executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            await manager._drain(BytesIO(b"password=" + b"s" * 9000 + b"\nload progress\n"), 8192, "_stderr_tail")
+            self.assertLessEqual(len(manager._stderr_tail), 8192)
+            # A clipped credential line cannot lose its label and become plaintext.
+            self.assertNotIn(b"sss", manager._stderr_tail)
+            self.assertIn(b"load progress", manager._stderr_tail)
+        finally:
+            manager._executor.shutdown(wait=True)
+            manager._executor = None
 
     async def test_cancel_during_startup_is_pre_send_failure(self) -> None:
         manager, _order, _payloads, _spawned = self._manager()
