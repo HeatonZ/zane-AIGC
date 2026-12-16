@@ -11,7 +11,7 @@ from backend.core.errors import ApiError
 
 
 async def run_tela_command(command: list[str], *, timeout_seconds: float, cancel_event: asyncio.Event, cwd: Path) -> tuple[int, bytes, bytes]:
-    allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG", "LC_ALL", "TELA_MODELS"}
+    allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG", "LC_ALL", "TELA_MODELS", "TELA_CACHE"}
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     env["TELA_MODELS"] = str(cwd)
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tela-process")
