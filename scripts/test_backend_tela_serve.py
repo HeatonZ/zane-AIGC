@@ -1056,7 +1056,7 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(level, "info")
         self.assertEqual(fields["probes"], 2)
         self.assertGreaterEqual(fields["elapsedSeconds"], 0)
-        self.assertEqual(manager._startup_timeout_seconds, 180)
+        self.assertEqual(manager._startup_timeout_seconds, 300)
 
     async def test_startup_timeout_records_safe_error_type_and_elapsed(self) -> None:
         manager, *_ = self._manager()

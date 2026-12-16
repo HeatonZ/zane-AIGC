@@ -95,10 +95,11 @@
 
 - [ai-usability.md](archive/ai-usability.md) — AI 接口响应体积测量（2026-10-02）。
 - [tela-image-research.md](archive/tela-image-research.md) — Tela v0.4.4 图像生成的一手资料调研。
-- [tela-provider-evidence.md](archive/tela-provider-evidence.md) — Tela 与 MiniMax H3 提供方证据对比。
+- [tela-provider-evidence.md](archive/tela-provider-evidence.md) — Tela 与 MiniMax H3 提供方证据对比，含 0.5.21/0.5.22 隔离兼容验证。
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-16：[Tela 0.5.22 兼容升级](superpowers/plans/2026-12-16-tela-0522-upgrade.md) — 隔离验证 serve/CLI 兼容，生产切换待批准。
 - 2026-12-16：[Tela 托管启动诊断日志](superpowers/plans/2026-12-16-tela-managed-startup-diagnostics.md) — 有界脱敏 stdout/stderr、健康状态白名单与启动计时。
 - 2026-12-15：[生图失败修复](superpowers/plans/2026-12-15-image-generation-failures.md) — 只读生产调查、提交默认值与结构化错误摘要回归。
 - 2026-12-15：[视频提示词自然语言重写](superpowers/plans/2026-12-15-video-prompt-text.md) — 配置变换、逐镜正文校验与安全发布工具。
