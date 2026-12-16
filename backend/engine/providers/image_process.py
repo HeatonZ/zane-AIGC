@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from hashlib import sha256
+import math
 import os
 from pathlib import Path
 import re
@@ -144,6 +145,7 @@ def parse_image_crop_plan(value: Any) -> dict[str, Any]:
         "targetHeight": height,
         "ratioTolerance": float(tolerance_value),
         "anchor": _anchor(value.get("anchor")),
+        "anchorExplicit": value.get("anchor") is not None,
         "protectBox": _protect_box(value.get("protectBox")),
         "skipIfAspectMatches": skip,
     }
@@ -251,6 +253,17 @@ class ImageProcessHost:
         return white
 
     @staticmethod
+    def _containment_range(
+        subject_start: float,
+        subject_end: float,
+        crop_size: int,
+        source_size: int,
+    ) -> tuple[int, int] | None:
+        lower = max(0, math.ceil(subject_end - crop_size - 0.5))
+        upper = min(source_size - crop_size, math.floor(subject_start + 0.5))
+        return None if lower > upper else (lower, upper)
+
+    @staticmethod
     def _crop_box(width: int, height: int, plan: dict[str, Any]) -> tuple[int, int, int, int]:
         target_ratio = plan["targetWidth"] / plan["targetHeight"]
         current_ratio = width / height
@@ -277,6 +290,17 @@ class ImageProcessHost:
                 (protect["x"] + protect["width"]) * width,
                 (protect["y"] + protect["height"]) * height,
             )
+            if not plan.get("anchorExplicit", "anchor" in plan):
+                x_range = ImageProcessHost._containment_range(
+                    subject[0], subject[2], crop_width, width
+                )
+                y_range = ImageProcessHost._containment_range(
+                    subject[1], subject[3], crop_height, height
+                )
+                if x_range is not None and y_range is not None:
+                    left = min(max(left, x_range[0]), x_range[1])
+                    top = min(max(top, y_range[0]), y_range[1])
+                    box = (left, top, left + crop_width, top + crop_height)
             if (
                 subject[0] < box[0] - 0.5 or subject[1] < box[1] - 0.5
                 or subject[2] > box[2] + 0.5 or subject[3] > box[3] + 0.5

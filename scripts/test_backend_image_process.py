@@ -13,7 +13,7 @@ import unittest
 from typing import Any
 from uuid import uuid4
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import sys
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,13 +135,93 @@ class ImageProcessHostTests(unittest.TestCase):
         output = self._published(ctx, Path(host._artifacts_root), result)
         self.assertEqual(sha256(output.read_bytes()).digest(), sha256(source.read_bytes()).digest())
 
-    def test_protect_box_outside_crop_window_fails_explicitly(self) -> None:
-        ctx, host, _source, _root = self._fixture((1211, 1299))
+    def test_default_crop_moves_minimally_to_include_feasible_protect_box(self) -> None:
+        def framed(size: tuple[int, int]) -> Image.Image:
+            width, height = size
+            image = Image.new("RGB", size, (255, 255, 255))
+            ImageDraw.Draw(image).rectangle(
+                (round(0.78 * width), round(0.1 * height), round(0.96 * width), round(0.3 * height)),
+                fill=(0, 0, 0),
+            )
+            return image
+
+        ctx, host, _source, _root = self._fixture((1211, 1299), image_factory=framed)
         plan = _plan(
             protectBox={"x": 0.78, "y": 0.1, "width": 0.18, "height": 0.2}
         )
+        result = self._run(ctx, host, plan)
+        with Image.open(self._published(ctx, Path(host._artifacts_root), result)) as output:
+            self.assertEqual(output.size, (941, 1672))
+            self.assertEqual(output.getpixel((850, 300)), (0, 0, 0))
+            self.assertEqual(output.getpixel((100, 300)), (255, 255, 255))
+
+    def test_default_crop_box_contains_protect_box_without_unnecessary_shift(self) -> None:
+        parsed = parse_image_crop_plan(
+            _plan(protectBox={"x": 0.78, "y": 0.1, "width": 0.18, "height": 0.2})
+        )
+        self.assertEqual(ImageProcessHost._crop_box(1211, 1299, parsed), (432, 0, 1163, 1299))
+
+        centered = parse_image_crop_plan(
+            {
+                "operation": "image_crop",
+                "targetWidth": 1000,
+                "targetHeight": 1000,
+                "protectBox": {"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
+            }
+        )
+        self.assertEqual(ImageProcessHost._crop_box(2000, 1000, centered), (500, 0, 1500, 1000))
+
+    def test_default_crop_stays_inside_source_at_both_edges(self) -> None:
+        for protect_box, expected in (
+            ({"x": 0.02, "y": 0.4, "width": 0.1, "height": 0.2}, (40, 0, 1040, 1000)),
+            ({"x": 0.9, "y": 0.4, "width": 0.05, "height": 0.2}, (900, 0, 1900, 1000)),
+        ):
+            with self.subTest(protect_box=protect_box):
+                parsed = parse_image_crop_plan(
+                    {
+                        "operation": "image_crop",
+                        "targetWidth": 1000,
+                        "targetHeight": 1000,
+                        "protectBox": protect_box,
+                    }
+                )
+                self.assertEqual(ImageProcessHost._crop_box(2000, 1000, parsed), expected)
+
+    def test_explicit_anchor_remains_strict_when_protect_box_is_clipped(self) -> None:
+        ctx, host, _source, _root = self._fixture((1211, 1299))
+        plan = _plan(
+            anchor={"x": 0.0, "y": 0.0},
+            protectBox={"x": 0.78, "y": 0.1, "width": 0.18, "height": 0.2},
+        )
         with self.assertRaises(ApiError) as raised:
             self._run(ctx, host, plan)
+        self.assertEqual(raised.exception.code, "IMAGE_CROP_SUBJECT_CLIPPED")
+
+    def test_protect_box_wider_than_target_crop_window_fails(self) -> None:
+        ctx, host, _source, _root = self._fixture((1672, 941))
+        plan = _plan(
+            targetWidth=941,
+            targetHeight=1672,
+            protectBox={"x": 0.275, "y": 0.16, "width": 0.415, "height": 0.45},
+        )
+        with self.assertRaises(ApiError) as raised:
+            self._run(ctx, host, plan)
+        self.assertEqual(raised.exception.code, "IMAGE_CROP_SUBJECT_CLIPPED")
+        run_dir = Path(host._artifacts_root) / str(ctx.run_id)
+        self.assertEqual([item.name for item in (run_dir / "outputs" / "media").iterdir()], ["source.png"])
+        self.assertEqual(list((run_dir / "image-process").iterdir()), [])
+
+    def test_protect_box_too_tall_for_target_crop_window_fails(self) -> None:
+        parsed = parse_image_crop_plan(
+            {
+                "operation": "image_crop",
+                "targetWidth": 1000,
+                "targetHeight": 1000,
+                "protectBox": {"x": 0.2, "y": 0.2, "width": 0.2, "height": 0.6},
+            }
+        )
+        with self.assertRaises(ApiError) as raised:
+            ImageProcessHost._crop_box(800, 1600, parsed)
         self.assertEqual(raised.exception.code, "IMAGE_CROP_SUBJECT_CLIPPED")
 
     def test_solid_source_has_no_black_border_or_overlay(self) -> None:
