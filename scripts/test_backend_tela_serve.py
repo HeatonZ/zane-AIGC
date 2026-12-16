@@ -824,6 +824,45 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order.count("render"), 1)
         self.assertNotIn("unauthorized", order)
 
+    async def test_default_startup_deadline_allows_slow_ready_and_fails_at_300_seconds(self) -> None:
+        from types import SimpleNamespace
+
+        for ready_after, expected_time in ((7, 210), (10000, 300)):
+            with self.subTest(ready_after=ready_after):
+                manager, order, _payloads, _spawned = self._manager(ready_after=ready_after)
+                elapsed = 0
+
+                async def advance_clock(_interval: float) -> None:
+                    nonlocal elapsed
+                    elapsed += 30
+
+                # Only the manager uses virtual time; mock HTTP keeps its real loop.
+                class VirtualAsyncio:
+                    sleep = staticmethod(advance_clock)
+
+                    def get_running_loop(self) -> SimpleNamespace:
+                        return SimpleNamespace(
+                            time=lambda: elapsed,
+                            run_in_executor=asyncio.get_running_loop().run_in_executor,
+                        )
+
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(asyncio, name)
+
+                with patch("backend.engine.tela_serve.asyncio", VirtualAsyncio()):
+                    if ready_after == 7:
+                        await self._started(manager)
+                    else:
+                        with self.assertRaises(TelaServeUnavailable) as raised:
+                            await self._started(manager)
+                        self.assertEqual(raised.exception.code, "TELA_SERVE_HEALTH_TIMEOUT")
+                        self.assertFalse(raised.exception.sent)
+                        self.assertFalse(raised.exception.outcome_unknown)
+                        self.assertIsNone(manager._process)
+                self.assertEqual(elapsed, expected_time)
+                self.assertNotIn("render", order)
+                await manager.stop()
+
     async def test_startup_health_timeout_is_pre_send_failure(self) -> None:
         manager, _order, _payloads, _spawned = self._manager(ready_after=10000)
         manager._startup_timeout_seconds = 0.05

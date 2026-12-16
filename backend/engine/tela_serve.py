@@ -247,7 +247,7 @@ class TelaServeManager:
         process_factory: Callable[..., Any] | None = None,
         port_allocator: Callable[[], int] | None = None,
         health_poll_interval: float = 0.25,
-        startup_timeout_seconds: float = 180.0,
+        startup_timeout_seconds: float = 300.0,
         max_response_bytes: int = 32 * 1024 * 1024,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         is_run_active: Callable[[], Awaitable[bool]] | None = None,
