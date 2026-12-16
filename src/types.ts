@@ -107,6 +107,9 @@ export interface WorkflowMediaItem {
   locator: WorkflowMediaLocator;
   filename?: string;
   mimeType?: string;
+  /** Actual pixel dimensions of the archived image when the producer records them. */
+  width?: number;
+  height?: number;
 }
 
 export interface WorkflowMediaValue {

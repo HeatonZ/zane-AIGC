@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from hashlib import sha256
 import math
 import os
@@ -44,6 +45,7 @@ HOST_FILLED_PORTS = frozenset({"images"})
 _PLAN_FIELDS = frozenset(
     {
         "operation",
+        "strategy",
         "targetWidth",
         "targetHeight",
         "ratioTolerance",
@@ -52,6 +54,7 @@ _PLAN_FIELDS = frozenset(
         "skipIfAspectMatches",
     }
 )
+_CROP_STRATEGIES = frozenset({"strict", "subject_first"})
 _ANCHOR_FIELDS = frozenset({"x", "y"})
 _PROTECT_BOX_FIELDS = frozenset({"x", "y", "width", "height"})
 _IMAGE_EXTENSIONS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP", ".bmp": "BMP"}
@@ -133,6 +136,9 @@ def parse_image_crop_plan(value: Any) -> dict[str, Any]:
         raise _invalid_plan("operation 必须是 image_crop")
     width = _integer(value.get("targetWidth"), "targetWidth", 1, MAX_IMAGE_PROCESS_DIMENSION)
     height = _integer(value.get("targetHeight"), "targetHeight", 1, MAX_IMAGE_PROCESS_DIMENSION)
+    strategy = value.get("strategy", "strict")
+    if strategy not in _CROP_STRATEGIES:
+        raise _invalid_plan("strategy 必须是 strict 或 subject_first")
     tolerance_value = value.get("ratioTolerance", DEFAULT_RATIO_TOLERANCE)
     if isinstance(tolerance_value, bool) or not isinstance(tolerance_value, (int, float)) or not 0 <= float(tolerance_value) <= 0.1:
         raise _invalid_plan("ratioTolerance 必须是 0–0.1 的数字")
@@ -141,6 +147,7 @@ def parse_image_crop_plan(value: Any) -> dict[str, Any]:
         raise _invalid_plan("skipIfAspectMatches 必须是布尔值")
     return {
         "operation": IMAGE_CROP_OPERATION,
+        "strategy": strategy,
         "targetWidth": width,
         "targetHeight": height,
         "ratioTolerance": float(tolerance_value),
@@ -264,7 +271,101 @@ class ImageProcessHost:
         return None if lower > upper else (lower, upper)
 
     @staticmethod
+    def _floor_decimal(value: Decimal) -> int:
+        return int(value.to_integral_value(rounding=ROUND_FLOOR))
+
+    @staticmethod
+    def _ceil_decimal(value: Decimal) -> int:
+        return int(value.to_integral_value(rounding=ROUND_CEILING))
+
+    @classmethod
+    def _subject_edges(
+        cls, width: int, height: int, protect: dict[str, float]
+    ) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+        """Return exact decimal pixel edges for the normalized protectBox.
+
+        ``JSON`` normalizes the box as float, so converting the original decimal
+        text back with ``str`` avoids float noise at exact pixel boundaries such
+        as ``0.1 + 0.2``.  Subject-first crops must contain those edges without
+        relying on the strict mode's half-pixel tolerance.
+        """
+        x = Decimal(str(protect["x"]))
+        y = Decimal(str(protect["y"]))
+        return (
+            x * width,
+            (x + Decimal(str(protect["width"]))) * width,
+            y * height,
+            (y + Decimal(str(protect["height"]))) * height,
+        )
+
+    @classmethod
+    def _subject_first_crop_box(
+        cls, width: int, height: int, plan: dict[str, Any]
+    ) -> tuple[int, int, int, int]:
+        """Crop the largest window with the closest achievable target ratio.
+
+        The optimization is lexicographic: first minimize the aspect-ratio error
+        (``abs(w/h - target)``), then maximize pixel area for that same ratio.
+        When the exact target ratio is reachable this therefore selects its
+        largest integer multiple, rather than falling back to a larger but less
+        accurate window.  The protectBox is contained on exact integer pixel
+        edges, not with the legacy half-pixel tolerance.
+        """
+        target_ratio = plan["targetWidth"] / plan["targetHeight"]
+        current_ratio = width / height
+        if abs(current_ratio - target_ratio) / target_ratio <= plan["ratioTolerance"] and plan["skipIfAspectMatches"]:
+            return (0, 0, width, height)
+
+        protect = plan.get("protectBox")
+        if protect is not None:
+            subject_left, subject_right, subject_top, subject_bottom = cls._subject_edges(width, height, protect)
+            min_width = max(1, cls._ceil_decimal(subject_right) - cls._floor_decimal(subject_left))
+            min_height = max(1, cls._ceil_decimal(subject_bottom) - cls._floor_decimal(subject_top))
+        else:
+            subject_left = subject_right = subject_top = subject_bottom = Decimal(0)
+            min_width = min_height = 1
+        # Containment always leaves at least the in-bounds protectBox reachable.
+        min_width = min(width, min_width)
+        min_height = min(height, min_height)
+
+        target_width = plan["targetWidth"]
+        target_height = plan["targetHeight"]
+        best: tuple[int, int, int, int] | None = None  # (width, height, |cross product|, area)
+        for crop_width in range(min_width, width + 1):
+            quotient, remainder = divmod(crop_width * target_height, target_width)
+            candidate_heights = (quotient,) if remainder == 0 else (quotient, quotient + 1)
+            for raw_height in candidate_heights:
+                crop_height = min(height, max(min_height, raw_height))
+                diff = abs(crop_width * target_height - crop_height * target_width)
+                area = crop_width * crop_height
+                if best is None:
+                    best = (crop_width, crop_height, diff, area)
+                    continue
+                best_width, best_height, best_diff, best_area = best
+                # Compare |w/h - target| without floats: diff/h, where h > 0.
+                left = diff * best_height
+                right = best_diff * crop_height
+                if left < right or (
+                    left == right
+                    and (area > best_area or (area == best_area and (crop_width, crop_height) > (best_width, best_height)))
+                ):
+                    best = (crop_width, crop_height, diff, area)
+        assert best is not None
+        crop_width, crop_height = best[0], best[1]
+
+        max_left = width - crop_width
+        max_top = height - crop_height
+        left = max(0, min(max_left, int(max_left * plan["anchor"]["x"])))
+        top = max(0, min(max_top, int(max_top * plan["anchor"]["y"])))
+        if protect is not None:
+            left = min(max(left, max(0, cls._ceil_decimal(subject_right - crop_width))), min(max_left, cls._floor_decimal(subject_left)))
+            top = min(max(top, max(0, cls._ceil_decimal(subject_bottom - crop_height))), min(max_top, cls._floor_decimal(subject_top)))
+        return (left, top, left + crop_width, top + crop_height)
+
+    @staticmethod
     def _crop_box(width: int, height: int, plan: dict[str, Any]) -> tuple[int, int, int, int]:
+        if plan["strategy"] == "subject_first":
+            return ImageProcessHost._subject_first_crop_box(width, height, plan)
         target_ratio = plan["targetWidth"] / plan["targetHeight"]
         current_ratio = width / height
         if abs(current_ratio - target_ratio) / target_ratio <= plan["ratioTolerance"] and plan["skipIfAspectMatches"]:
@@ -309,17 +410,19 @@ class ImageProcessHost:
         return box
 
     @classmethod
-    def _process_one(cls, source: Path, destination: Path, plan: dict[str, Any]) -> None:
+    def _process_one(cls, source: Path, destination: Path, plan: dict[str, Any]) -> tuple[int, int]:
         suffix = source.suffix.lower()
         base, image_format, icc_profile = cls._open_base(source)
         width, height = base.size
         box = cls._crop_box(width, height, plan)
         if box == (0, 0, width, height) and plan["skipIfAspectMatches"]:
             shutil.copyfile(source, destination)
-            return
+            return base.size
         image = cls._flatten_alpha(base)
         cropped = image.crop(box)
-        if cropped.size != (plan["targetWidth"], plan["targetHeight"]):
+        # Subject-first returns the real crop size. Resizing would stretch it and
+        # make the stored dimensions disagree with the pixels actually delivered.
+        if plan["strategy"] != "subject_first" and cropped.size != (plan["targetWidth"], plan["targetHeight"]):
             cropped = cropped.resize((plan["targetWidth"], plan["targetHeight"]), Image.Resampling.LANCZOS)
         if image_format == "JPEG" and cropped.mode not in {"RGB", "L"}:
             cropped = cropped.convert("RGB")
@@ -335,6 +438,7 @@ class ImageProcessHost:
         size = destination.stat().st_size
         if size <= 0 or size > MAX_IMAGE_PROCESS_OUTPUT_BYTES:
             raise ApiError(400, "IMAGE_CROP_OUTPUT_INVALID", "裁切输出超过 64MB 上限")
+        return cropped.size
 
     @staticmethod
     def _publish(source: Path, destination: Path) -> None:
@@ -363,24 +467,30 @@ class ImageProcessHost:
         work_directory = Path(tempfile.mkdtemp(prefix=f"{slot}-", dir=str(work_root)))
         try:
             media_dir.mkdir(parents=True, exist_ok=True)
-            filenames: list[str] = []
+            published: list[tuple[str, int, int]] = []
             for index, source in enumerate(sources):
                 if ctx.cancel_event.is_set():
                     raise asyncio.CancelledError("Run cancelled during image processing")
                 suffix = source.suffix.lower()
                 temporary = work_directory / f"{index:02d}-source{suffix}"
-                await asyncio.to_thread(self._process_one, source, temporary, plan)
+                dimensions = await asyncio.to_thread(self._process_one, source, temporary, plan)
                 if ctx.cancel_event.is_set():
                     raise asyncio.CancelledError("Run cancelled during image processing")
                 name = f"image-process-{_safe_name(ctx.step_id)}-{slot}-{index:02d}{suffix}"
                 try:
                     self._publish(temporary, media_dir / name)
                 except OSError as exc:
-                    for published in filenames:
+                    for published_name, _width, _height in published:
                         with contextlib.suppress(OSError):
-                            (media_dir / published).unlink()
+                            (media_dir / published_name).unlink()
                     raise ApiError(400, "IMAGE_CROP_OUTPUT_INVALID", "无法发布裁切后的图片") from exc
-                filenames.append(name)
-            return media_collection("image", filenames, ctx.run_id)
+                published.append((name, dimensions[0], dimensions[1]))
+            value = media_collection("image", [name for name, _width, _height in published], ctx.run_id)
+            for item, (_name, item_width, item_height) in zip(value["items"], published):
+                # Persist real pixel dimensions next to the archived file; the
+                # plan's targetWidth/targetHeight can be a request, not the crop.
+                item["width"] = item_width
+                item["height"] = item_height
+            return value
         finally:
             shutil.rmtree(work_directory, ignore_errors=True)

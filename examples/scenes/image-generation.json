@@ -117,9 +117,19 @@
           { "key": "local", "sourceRef": "step.local_image.outputs.result", "referenceType": "image_list" }
         ],
         "outputs": [{ "key": "images", "label": "生成结果", "type": "image_list" }]
+      },
+      {
+        "id": "crop916", "name": "主体优先裁切为 9:16", "kind": "capability", "capabilityId": "core.code", "capabilityVersion": "1",
+        "capabilityConfig": {
+          "code": "const plan = {\n  operation: \"image_crop\",\n  strategy: \"subject_first\",\n  targetWidth: 941,\n  targetHeight: 1672,\n  ratioTolerance: 0.005,\n  anchor: { x: 0.5, y: 0.5 },\n  skipIfAspectMatches: true,\n  protectBox: { x: 0.275, y: 0.16, width: 0.415, height: 0.45 }\n};\nreturn { plan };",
+          "timeoutMs": 5000,
+          "imageProcess": { "type": "image_process", "version": 1 }
+        },
+        "inputs": [{ "key": "images", "sourceRef": "step.result.outputs.images", "referenceType": "image_list" }],
+        "outputs": [{ "key": "plan", "label": "裁切计划", "type": "json" }, { "key": "images", "label": "裁切结果", "type": "image_list" }]
       }
     ],
-    "outputs": [{ "key": "result", "label": "生成结果", "type": "image_list", "sourceRef": "step.result.outputs.images" }]
+    "outputs": [{ "key": "result", "label": "生成结果", "type": "image_list", "sourceRef": "step.crop916.outputs.images" }]
   },
   "optionPresets": []
 }

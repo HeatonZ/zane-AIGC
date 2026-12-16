@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from hashlib import sha256
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -68,6 +69,15 @@ class PlanValidationTests(unittest.TestCase):
         self.assertEqual(parsed["anchor"], {"x": 0.5, "y": 0.5})
         self.assertEqual(parsed["ratioTolerance"], 0.005)
         self.assertTrue(parsed["skipIfAspectMatches"])
+        self.assertEqual(parsed["strategy"], "strict")
+
+    def test_subject_first_strategy_is_explicit_and_unknown_values_fail(self) -> None:
+        parsed = parse_image_crop_plan({**PLAN, "strategy": "subject_first"})
+        self.assertEqual(parsed["strategy"], "subject_first")
+        for invalid in ("best_effort", "", None, True):
+            with self.subTest(strategy=invalid), self.assertRaises(ApiError) as raised:
+                parse_image_crop_plan({**PLAN, "strategy": invalid})
+            self.assertEqual(raised.exception.code, "INVALID_CODE_OUTPUT")
 
     def test_plan_field_whitelist_rejects_path_and_url_fields(self) -> None:
         for extra in ("sourcePath", "path", "url", "sourceUrl", "file"):
@@ -223,6 +233,70 @@ class ImageProcessHostTests(unittest.TestCase):
         with self.assertRaises(ApiError) as raised:
             ImageProcessHost._crop_box(800, 1600, parsed)
         self.assertEqual(raised.exception.code, "IMAGE_CROP_SUBJECT_CLIPPED")
+
+    def test_subject_first_crops_infeasible_ratio_without_clipping_sample(self) -> None:
+        def subject(size: tuple[int, int]) -> Image.Image:
+            width, height = size
+            image = Image.new("RGB", size, (255, 255, 255))
+            left = math.ceil(0.275 * width)
+            top = math.ceil(0.16 * height)
+            right = math.ceil((0.275 + 0.415) * width) - 1
+            bottom = math.ceil((0.16 + 0.45) * height) - 1
+            ImageDraw.Draw(image).rectangle((left, top, right, bottom), fill=(210, 30, 40))
+            return image
+
+        ctx, host, _source, _root = self._fixture((1672, 941), image_factory=subject)
+        plan = _plan(
+            strategy="subject_first",
+            anchor={"x": 0.5, "y": 0.5},
+            protectBox={"x": 0.275, "y": 0.16, "width": 0.415, "height": 0.45},
+        )
+        result = self._run(ctx, host, plan)
+        item = result["items"][0]
+        self.assertEqual((item["width"], item["height"]), (695, 941))
+        published = self._published(ctx, Path(host._artifacts_root), result)
+        with Image.open(published) as output:
+            self.assertEqual(output.size, (695, 941))
+            self.assertEqual(output.getpixel((0, 200)), (255, 255, 255))
+            self.assertEqual(output.getpixel((1, 200)), (210, 30, 40))
+            self.assertEqual(output.getpixel((694, 200)), (210, 30, 40))
+            self.assertEqual(output.getpixel((300, 151)), (210, 30, 40))
+
+    def test_subject_first_crops_largest_exact_target_ratio_without_resize(self) -> None:
+        ctx, host, _source, _root = self._fixture((1000, 1000))
+        plan = _plan(strategy="subject_first", targetWidth=300, targetHeight=200)
+        result = self._run(ctx, host, plan)
+        with Image.open(self._published(ctx, Path(host._artifacts_root), result)) as output:
+            self.assertEqual(output.size, (999, 666))
+        self.assertEqual((result["items"][0]["width"], result["items"][0]["height"]), (999, 666))
+
+    def test_subject_first_clamps_explicit_anchor_to_feasible_target_crop(self) -> None:
+        ctx, host, _source, _root = self._fixture((2000, 1000))
+        plan = _plan(
+            strategy="subject_first",
+            targetWidth=1000,
+            targetHeight=1000,
+            anchor={"x": 0.5, "y": 0.5},
+            protectBox={"x": 0.78, "y": 0.1, "width": 0.18, "height": 0.2},
+        )
+        parsed = parse_image_crop_plan(plan)
+        self.assertEqual(ImageProcessHost._crop_box(2000, 1000, parsed), (920, 0, 1920, 1000))
+        result = self._run(ctx, host, plan)
+        with Image.open(self._published(ctx, Path(host._artifacts_root), result)) as output:
+            self.assertEqual(output.size, (1000, 1000))
+
+    def test_subject_first_handles_exact_integer_subject_edges(self) -> None:
+        parsed = parse_image_crop_plan(
+            {
+                "operation": "image_crop",
+                "strategy": "subject_first",
+                "targetWidth": 1,
+                "targetHeight": 5,
+                "anchor": {"x": 0.5, "y": 0.5},
+                "protectBox": {"x": 0.1, "y": 0.5, "width": 0.2, "height": 0.01},
+            }
+        )
+        self.assertEqual(ImageProcessHost._crop_box(1000, 1000, parsed), (100, 0, 300, 1000))
 
     def test_solid_source_has_no_black_border_or_overlay(self) -> None:
         ctx, host, _source, _root = self._fixture((1211, 1299), color=(200, 120, 80))
