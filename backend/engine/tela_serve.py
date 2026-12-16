@@ -34,6 +34,40 @@ _OPTION_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 _RESERVED_OPTIONS = frozenset({"models", "checkpoint", "listen", "api-key", "preset", "key"})
 _MAX_STDOUT_BYTES = 256 * 1024
 _MAX_STDERR_BYTES = 8 * 1024
+_REDACTED = "[REDACTED]"
+_CREDENTIAL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)(\bauthorization\s*:\s*basic\s+)\S+"), r"\1" + _REDACTED),
+    (re.compile(r"(?i)(\bbearer\s+)\S+"), r"\1" + _REDACTED),
+    (re.compile(r"(?i)(--api-key\s+)\S+"), r"\1" + _REDACTED),
+    (re.compile(r"(?i)(\b(?:api[_-]?key|token|secret|password|passwd)\s*[=:]\s*)[^\r\n]+"), r"\1" + _REDACTED),
+    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)"), r"\1" + _REDACTED + r"\2"),
+)
+_ERROR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_HEALTH_STATUS_ALLOWLIST = frozenset({"loading", "ok"})
+
+
+def _redact_text(text: str, api_key: str = "") -> str:
+    for pattern, replacement in _CREDENTIAL_PATTERNS:
+        text = pattern.sub(replacement, text)
+    if api_key:
+        text = text.replace(api_key, _REDACTED)
+    return text
+
+
+def _safe_error_name(err: BaseException) -> str:
+    for cls in type(err).__mro__:
+        name = getattr(cls, "__name__", "")
+        if isinstance(name, str) and _ERROR_NAME_RE.fullmatch(name):
+            return name
+    return "Exception"
+
+
+def _health_state(health: dict[str, Any]) -> str:
+    status = health.get("status")
+    status_text = status if isinstance(status, str) and status in _HEALTH_STATUS_ALLOWLIST else "unknown"
+    ready = health.get("ready")
+    ready_text = "True" if ready is True else "False" if ready is False else "unknown"
+    return f"status={status_text} ready={ready_text}"
 
 
 class TelaServeUnavailable(RuntimeError):
@@ -390,12 +424,19 @@ class TelaServeManager:
         if stream is None or self._executor is None:
             return
         loop = asyncio.get_running_loop()
+        read = getattr(stream, "read1", None) or stream.read
         try:
             while True:
-                chunk = await loop.run_in_executor(self._executor, stream.read, 4096)
+                chunk = await loop.run_in_executor(self._executor, read, 4096)
                 if not chunk:
                     return
-                setattr(self, attribute, (getattr(self, attribute) + chunk)[-limit:])
+                combined = getattr(self, attribute) + chunk
+                if len(combined) > limit:
+                    combined = combined[-limit:]
+                    newline = combined.find(b"\n")
+                    if newline != -1:
+                        combined = combined[newline + 1:]
+                setattr(self, attribute, combined)
         except (OSError, ValueError):
             return
 
@@ -438,25 +479,53 @@ class TelaServeManager:
             raise TelaServeUnavailable("TELA_SERVE_HEALTH_INVALID", "Tela serve /health 响应无效")
         return body
 
+    def _diagnostic_tail(self, data: bytes, limit: int = 800) -> str:
+        text = _redact_text(data.decode("utf-8", "replace"), getattr(self, "_api_key", ""))
+        encoded = text.encode("utf-8")
+        if len(encoded) > limit:
+            text = encoded[-limit:].decode("utf-8", "ignore")
+        return text
+
     async def _wait_ready(self, cancel_event: asyncio.Event | None = None) -> None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._startup_timeout_seconds
+        started = loop.time()
+        deadline = started + self._startup_timeout_seconds
+        probes = 0
+        last_state = "no_health_response"
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise TelaServeUnavailable("RUN_CANCELLED", "Tela serve 启动已取消")
             if self._process is not None and self._process.poll() is not None:
-                detail = self._stderr_tail.decode("utf-8", "replace")[-400:]
+                detail = self._diagnostic_tail(self._stderr_tail, 400)
+                log("warn", "tela.serve.start_failed", returnCode=self._process.poll(),
+                    probes=probes, elapsedSeconds=round(loop.time() - started, 3),
+                    stderrTail=self._diagnostic_tail(self._stderr_tail),
+                    stdoutTail=self._diagnostic_tail(self._stdout_tail))
                 raise TelaServeUnavailable("TELA_SERVE_START_FAILED", f"Tela serve 进程退出: {detail}")
             try:
                 health = await self._health(timeout_seconds=3.0)
+                probes += 1
+                last_state = _health_state(health)
                 if health.get("ready") is True and health.get("status") == "ok":
+                    log("info", "tela.serve.ready", probes=probes,
+                        elapsedSeconds=round(loop.time() - started, 3))
                     return
             except asyncio.CancelledError:
                 raise
             except Exception as err:
-                log("debug", "tela.serve.health_pending", errorType=type(err).__name__)
+                probes += 1
+                last_state = f"error={_safe_error_name(err)}"
+                log("debug", "tela.serve.health_pending", errorType=_safe_error_name(err))
             if loop.time() >= deadline:
-                raise TelaServeUnavailable("TELA_SERVE_HEALTH_TIMEOUT", "Tela serve 健康检查超时")
+                log("warn", "tela.serve.health_timeout", probes=probes, lastState=last_state,
+                    elapsedSeconds=round(loop.time() - started, 3),
+                    startupTimeoutSeconds=self._startup_timeout_seconds,
+                    stderrTail=self._diagnostic_tail(self._stderr_tail),
+                    stdoutTail=self._diagnostic_tail(self._stdout_tail))
+                raise TelaServeUnavailable(
+                    "TELA_SERVE_HEALTH_TIMEOUT",
+                    f"Tela serve 健康检查超时（探测 {probes} 次，最后 {last_state}）",
+                )
             await asyncio.sleep(self._poll_interval)
 
     async def ensure_started(
