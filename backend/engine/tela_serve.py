@@ -29,7 +29,7 @@ from backend.engine.http_client import SafeHttpClient
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _ENV_ALLOWLIST = frozenset(
-    {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG", "LC_ALL", "TELA_MODELS"}
+    {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG", "LC_ALL", "TELA_MODELS", "TELA_CACHE"}
 )
 _OPTION_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 _RESERVED_OPTIONS = frozenset({"models", "checkpoint", "listen", "api-key", "preset", "key"})
