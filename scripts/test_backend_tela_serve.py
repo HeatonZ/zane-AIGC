@@ -948,6 +948,47 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         for secret in (manager._api_key, "basic-secret", "bearer-secret", "json-secret", "multi word secret", "cli-secret", "url-secret"):
             self.assertNotIn(secret, output)
 
+    async def test_startup_diagnostics_redact_extended_credential_forms(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "dyn-key-42"
+        secret_text = (
+            "Authorization: Digest digest-secret\n"
+            "Authorization: raw-token-value\n"
+            "{\"password\":\"json-password\",\"api_key\":\"json-key\"}\n"
+            "https://token-only@host.example/path\n"
+            "dyn-key-42\nload progressed\n"
+        )
+        manager._stderr_tail = secret_text.encode()
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch.object(manager, "_health", return_value={"status": "loading", "ready": False}), patch(
+            "backend.engine.tela_serve.log", side_effect=lambda level, event, **fields: events.append((level, event, fields)),
+        ):
+            with self.assertRaises(TelaServeUnavailable) as raised:
+                await manager._wait_ready()
+        fields = next(fields for _, event, fields in events if event == "tela.serve.health_timeout")
+        self.assertIn("load progressed", fields["stderrTail"])
+        output = str(events) + str(raised.exception)
+        for secret in ("digest-secret", "raw-token-value", "json-password", "json-key", "token-only", "dyn-key-42"):
+            self.assertNotIn(secret, output)
+
+    async def test_drain_redacts_before_unbounded_line_clipping(self) -> None:
+        manager, *_ = self._manager()
+        manager._startup_timeout_seconds = 0
+        manager._api_key = "split-key-12345"
+        manager._executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            # No newline at all and a key split across read chunks: the cached tail
+            # must never keep a plaintext credential suffix after clipping.
+            data = b"password=" + b"S" * 9000 + b" split-key-" + b"12345\n"
+            await manager._drain(BytesIO(data), 8192, "_stderr_tail")
+            self.assertLessEqual(len(manager._stderr_tail), 8192)
+            self.assertNotIn(b"SSSS", manager._stderr_tail)
+            self.assertNotIn(b"split-key", manager._stderr_tail)
+        finally:
+            manager._executor.shutdown(wait=True)
+            manager._executor = None
+
     async def test_startup_health_state_rejects_untrusted_fields(self) -> None:
         manager, *_ = self._manager()
         manager._startup_timeout_seconds = 0

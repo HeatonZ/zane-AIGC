@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from backend.core.logging import log
+from backend.core.redaction import redact_error_text
 from backend.engine.contracts import TELA_PROCESS_LEASE, TELA_SERVE_YIELDERS
 from backend.engine.http_client import SafeHttpClient
 
@@ -34,24 +35,19 @@ _OPTION_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 _RESERVED_OPTIONS = frozenset({"models", "checkpoint", "listen", "api-key", "preset", "key"})
 _MAX_STDOUT_BYTES = 256 * 1024
 _MAX_STDERR_BYTES = 8 * 1024
-_REDACTED = "[REDACTED]"
-_CREDENTIAL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(\bauthorization\s*:\s*basic\s+)\S+"), r"\1" + _REDACTED),
-    (re.compile(r"(?i)(\bbearer\s+)\S+"), r"\1" + _REDACTED),
-    (re.compile(r"(?i)(--api-key\s+)\S+"), r"\1" + _REDACTED),
-    (re.compile(r"(?i)(\b(?:api[_-]?key|token|secret|password|passwd)\s*[=:]\s*)[^\r\n]+"), r"\1" + _REDACTED),
-    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)"), r"\1" + _REDACTED + r"\2"),
-)
 _ERROR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _HEALTH_STATUS_ALLOWLIST = frozenset({"loading", "ok"})
 
 
 def _redact_text(text: str, api_key: str = "") -> str:
-    for pattern, replacement in _CREDENTIAL_PATTERNS:
-        text = pattern.sub(replacement, text)
-    if api_key:
-        text = text.replace(api_key, _REDACTED)
-    return text
+    # Reuse the app-wide fail-closed sanitizer (URLs, Authorization variants,
+    # quoted JSON keys, paths, KV secrets) instead of a weaker local copy.
+    cleaned = redact_error_text(text)
+    # CLI flags (--api-key value) are not KV-shaped; cover them here.
+    cleaned = re.sub(r"(?i)(--api-key\s+)\S+", r"\1[REDACTED]", cleaned)
+    if api_key and api_key in cleaned:
+        cleaned = cleaned.replace(api_key, "[REDACTED]")
+    return cleaned
 
 
 def _safe_error_name(err: BaseException) -> str:
@@ -430,7 +426,11 @@ class TelaServeManager:
                 chunk = await loop.run_in_executor(self._executor, read, 4096)
                 if not chunk:
                     return
-                combined = getattr(self, attribute) + chunk
+                # Sanitize before clipping: a truncated credential line must never
+                # leave a label-less plaintext suffix in the cached tail.
+                existing = getattr(self, attribute).decode("utf-8", "replace")
+                combined = _redact_text(existing + chunk.decode("utf-8", "replace"),
+                                        getattr(self, "_api_key", "")).encode("utf-8")
                 if len(combined) > limit:
                     combined = combined[-limit:]
                     newline = combined.find(b"\n")
