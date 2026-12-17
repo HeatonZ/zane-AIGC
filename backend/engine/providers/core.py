@@ -1392,7 +1392,7 @@ TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
 
 
 _TELA_SPECTRAL_RE = re.compile(r"^(?:off|on(?::\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)?|fixed:[A-Za-z0-9_.,:@+-]+)$")
-_TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency"})
+_TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency", "cuda-graph"})
 
 
 class TelaProvider:

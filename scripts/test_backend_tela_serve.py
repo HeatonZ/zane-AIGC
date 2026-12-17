@@ -1509,16 +1509,16 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         startup = manager.calls[0][1]["startup_options"]
         options = manager.calls[1][2]["fields"]["options"]
         self.assertEqual(startup["refiner-residency"], "host")
+        self.assertEqual(startup["cuda-graph"], "auto")
         self.assertNotIn("refiner-residency=host", options)
+        self.assertNotIn("cuda-graph=auto", options)
         for expected in (
             "spark=on",
             "spark-reblock-reuse=on",
             "spectral=fixed:0.65@0,1.0@2",
             "swiglu-quant=on",
-            "cuda-graph=auto",
         ):
             self.assertIn(expected, options)
-
         for bad_cfg in (
             {"spectral": "on;rm -rf /"},
             {"sparkReblockReuse": "yes"},
