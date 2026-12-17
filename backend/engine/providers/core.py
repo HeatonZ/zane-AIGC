@@ -1393,6 +1393,9 @@ TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
 
 
 _TELA_SPECTRAL_RE = re.compile(r"^(?:off|on(?::\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)?|fixed:[A-Za-z0-9_.,:@+-]+)$")
+_TELA_LATENT_UPSCALER_RE = re.compile(
+    r"^(?:off|[A-Za-z0-9_.-]+(?::(?:[1-9]\d*\+[1-9]\d*|split=0?\.\d+|denoise=(?:1(?:\.0+)?|0?\.\d+)|x\d+(?:\.\d+)?|size=[1-9]\d*x[1-9]\d*))*)$"
+)
 _TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency", "cuda-graph"})
 
 
@@ -1433,6 +1436,12 @@ class TelaProvider:
         crf = config.get("crf")
         if crf is not None and (isinstance(crf, bool) or not isinstance(crf, int) or not 0 <= crf <= 51):
             raise ApiError(400, "TELA_INVALID_CONFIG", "Tela crf 必须为 0 到 51 的整数")
+        latent_upscaler = config.get("latentUpscaler")
+        if latent_upscaler is not None:
+            if not isinstance(latent_upscaler, str) or ".." in latent_upscaler or not _TELA_LATENT_UPSCALER_RE.fullmatch(latent_upscaler):
+                raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscaler 无效")
+            if latent_upscaler != "off" and spectral not in (None, False, "off"):
+                raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscaler 不能与 spectral 同时启用")
     async def _settings_snapshot(self) -> dict[str, Any]:
         if self._settings is None:
             raise ApiError(503, "TELA_NOT_CONFIGURED", "Tela 设置仓库未装配")
@@ -1507,6 +1516,7 @@ class TelaProvider:
             "spark": "spark",
             "sparkReblockReuse": "spark-reblock-reuse",
             "spectral": "spectral",
+            "latentUpscaler": "latent-upscaler",
             "swigluQuant": "swiglu-quant",
             "cudaGraph": "cuda-graph",
             "refinerResidency": "refiner-residency",

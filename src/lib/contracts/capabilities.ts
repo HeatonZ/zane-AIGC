@@ -185,6 +185,7 @@ const telaCapability: CapabilityDefinition = {
     { key: "spark", label: "Spark", type: "boolean" },
     { key: "sparkReblockReuse", label: "Spark 分块复用", type: "boolean", description: "需 Tela >=0.5.20 且配合 Spark；复用稀疏注意力分块以提速。" },
     { key: "spectral", label: "Spectral 粗到细扩散", type: "text", description: "需 Tela >=0.5.23；支持 off / on / on:delta:min_scale / fixed:schedule（如 fixed:0.65@0,1.0@2）。" },
+    { key: "latentUpscaler", label: "潜空间二采（SelfLift）", type: "text", description: "需 Tela >=0.5.20；映射 --latent-upscaler（如 h3_upscaler_lms_v0.1_fp32.safetensors:4+2:x2 或 :denoise=0.2），与 spectral 互斥。" },
     { key: "swigluQuant", label: "SwiGLU 量化", type: "boolean", description: "开启或关闭 SwiGLU 量化算子（映射 --swiglu-quant on/off）。" },
     { key: "cudaGraph", label: "CUDA Graph", type: "select", options: ["auto", "on", "off"], description: "CUDA Graph 执行模式（映射 --cuda-graph）。" },
     { key: "refinerResidency", label: "Refiner 常驻位置", type: "select", options: ["auto", "host"], description: "H3 专用；host 将约 1.5 GiB refiner 放进主机内存以腾出显存（随 serve 启动生效）。" },
