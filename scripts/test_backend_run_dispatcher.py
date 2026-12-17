@@ -231,19 +231,21 @@ class StepLevelRuntimeTests(unittest.IsolatedAsyncioTestCase):
         service = RunService(store, executor=executor)
 
         a_id = await self._submit(service, (_capability_step("a-gpu", "core.comfyui", "a-gpu"),))
-        b_id = await self._submit(
-            service,
-            (
-                _capability_step("b-general", "core.llm", "b-general"),
-                _capability_step("b-gpu", "core.comfyui", "b-gpu"),
-            ),
-        )
         dispatcher = RunDispatcher(
             store, lambda: RunTarget(executor=executor), project_key="dispatch-test", poll_interval=0.01
         )
         await dispatcher.start()
         try:
             await asyncio.wait_for(events["a-gpu"]["entered"].wait(), 2)
+            # Submit B only after A holds the GPU permit: claim order must not
+            # depend on identical created_at timestamps in the memory store.
+            b_id = await self._submit(
+                service,
+                (
+                    _capability_step("b-general", "core.llm", "b-general"),
+                    _capability_step("b-gpu", "core.comfyui", "b-gpu"),
+                ),
+            )
             # Run B's general step enters the general pool while run A holds the only GPU permit.
             await asyncio.wait_for(events["b-general"]["entered"].wait(), 2)
             events["b-general"]["release"].set()
@@ -282,13 +284,13 @@ class StepLevelRuntimeTests(unittest.IsolatedAsyncioTestCase):
         service = RunService(store, executor=executor, cancel_registry=cancel_registry)
 
         a_id = await self._submit(service, (_capability_step("a-gpu", "core.comfyui", "a-gpu"),))
-        b_id = await self._submit(service, (_capability_step("b-gpu", "core.comfyui", "b-gpu"),))
         dispatcher = RunDispatcher(
             store, lambda: RunTarget(executor=executor), project_key="dispatch-test", poll_interval=0.01
         )
         await dispatcher.start()
         try:
             await asyncio.wait_for(events["a-gpu"]["entered"].wait(), 2)
+            b_id = await self._submit(service, (_capability_step("b-gpu", "core.comfyui", "b-gpu"),))
             await _wait_until(lambda: scheduler.metrics()["gpuQueuedSteps"] == 1)
             self.assertNotIn("b-gpu", started)
 
@@ -330,13 +332,13 @@ class StepLevelRuntimeTests(unittest.IsolatedAsyncioTestCase):
         a_id = await self._submit(service, (_capability_step("a-gpu", "core.comfyui", "a-gpu"),))
         b_step = _capability_step("b-primary", "core.comfyui", "b-primary")
         b_step["fallback"] = {"capability": "core.llm", "config": {"case": "fb-llm"}}
-        b_id = await self._submit(service, (b_step,))
         dispatcher = RunDispatcher(
             store, lambda: RunTarget(executor=executor), project_key="dispatch-test", poll_interval=0.01
         )
         await dispatcher.start()
         try:
             await asyncio.wait_for(events["a-gpu"]["entered"].wait(), 2)
+            b_id = await self._submit(service, (b_step,))
             await _wait_until(lambda: scheduler.metrics()["gpuQueuedSteps"] == 1)
             await service.cancel_run(b_id, CancelRunRequest(reason="cancel before fallback"))
             await _wait_until_async(lambda: self._run_status(store, b_id), "cancelled")
@@ -367,23 +369,23 @@ class StepLevelRuntimeTests(unittest.IsolatedAsyncioTestCase):
         a_id = await self._submit(service, (_capability_step("a-gpu", "core.comfyui", "a-gpu"),))
         item_step = _capability_step("b-items", "core.comfyui", "b-item")
         item_step["execution"] = {"mode": "for_each", "sourceRef": "input.items"}
-        submitted = await service.submit_run(
-            SubmitRunRequest(
-                projectKey="dispatch-test",
-                sceneId="test-scene",
-                workflow=_workflow(item_step),
-                inputValues={"items": [1]},
-            ),
-            owner_user_id=None,
-            enforce_user_cap=False,
-        )
-        b_id = str(submitted.runId)
         dispatcher = RunDispatcher(
             store, lambda: RunTarget(executor=executor), project_key="dispatch-test", poll_interval=0.01
         )
         await dispatcher.start()
         try:
             await asyncio.wait_for(events["a-gpu"]["entered"].wait(), 2)
+            submitted = await service.submit_run(
+                SubmitRunRequest(
+                    projectKey="dispatch-test",
+                    sceneId="test-scene",
+                    workflow=_workflow(item_step),
+                    inputValues={"items": [1]},
+                ),
+                owner_user_id=None,
+                enforce_user_cap=False,
+            )
+            b_id = str(submitted.runId)
             await _wait_until(lambda: scheduler.metrics()["gpuQueuedSteps"] == 1)
             await service.cancel_run(b_id, CancelRunRequest(reason="cancel for_each wait"))
             await _wait_until_async(lambda: self._run_status(store, b_id), "cancelled")
