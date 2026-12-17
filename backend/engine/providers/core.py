@@ -1391,6 +1391,10 @@ TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
 }
 
 
+_TELA_SPECTRAL_RE = re.compile(r"^(?:off|on(?::\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)?|fixed:[A-Za-z0-9_.,:@+-]+)$")
+_TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency"})
+
+
 class TelaProvider:
     capability_id = "core.tela"
     gpu_mode: GpuMode = "exclusive"
@@ -1411,6 +1415,20 @@ class TelaProvider:
         role = str(config.get("role") or "fl2va")
         if role not in {"image", "fl2va", "ref2va"}:
             raise ApiError(400, "TELA_INVALID_CONFIG", "Tela role 无效")
+        spectral = config.get("spectral")
+        if spectral is not None:
+            if not isinstance(spectral, bool) and (not isinstance(spectral, str) or not _TELA_SPECTRAL_RE.fullmatch(spectral)):
+                raise ApiError(400, "TELA_INVALID_CONFIG", "Tela spectral 无效")
+        for key in ("sparkReblockReuse", "swigluQuant"):
+            value = config.get(key)
+            if value is not None and not isinstance(value, bool):
+                raise ApiError(400, "TELA_INVALID_CONFIG", f"Tela {key} 必须为布尔值")
+        cuda_graph = config.get("cudaGraph")
+        if cuda_graph is not None and cuda_graph not in {"off", "on", "auto"}:
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela cudaGraph 无效")
+        refiner_residency = config.get("refinerResidency")
+        if refiner_residency is not None and refiner_residency not in {"auto", "host"}:
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela refinerResidency 无效")
 
     async def _settings_snapshot(self) -> dict[str, Any]:
         if self._settings is None:
@@ -1478,6 +1496,11 @@ class TelaProvider:
             "cfg": "cfg",
             "shift": "shift",
             "spark": "spark",
+            "sparkReblockReuse": "spark-reblock-reuse",
+            "spectral": "spectral",
+            "swigluQuant": "swiglu-quant",
+            "cudaGraph": "cuda-graph",
+            "refinerResidency": "refiner-residency",
             "stepCache": "step-cache",
             "stepCacheThreshold": "step-cache-thresh",
             "windowFrames": "window-frames",
@@ -1618,7 +1641,7 @@ class TelaProvider:
             options = []
             for i in range(0, len(step_args), 2):
                 flag, value = step_args[i][2:], step_args[i + 1]
-                if flag == "quant":
+                if flag in _TELA_STARTUP_STEP_FLAGS:
                     startup[flag] = value
                 else:
                     options.append(f"{flag}={value}")
