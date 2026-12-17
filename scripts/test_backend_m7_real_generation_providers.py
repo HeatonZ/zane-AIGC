@@ -583,12 +583,107 @@ class TestV2RealGenerationProviders(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_mcp_inline_image_above_default_transport_cap_archives(self) -> None:
+        """Inline base64 MCP images up to the 20MB business cap must not be
+        rejected by SafeHttpClient's 4MB default response limit."""
+        from backend.engine.http_client import SafeHttpClient
+
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * (4 * 1024 * 1024 + 1024)
+        big_image = {"type": "image", "data": base64.b64encode(png).decode("ascii"), "mimeType": "image/png"}
+
+        async def handler(request):
+            payload = json.loads(bytes(request.content))
+            method = payload.get("method")
+            if method == "initialize":
+                return httpx.Response(200, json=_rpc_result(payload["id"], {"protocolVersion": "2025-03-26", "capabilities": {}}))
+            if method == "notifications/initialized":
+                return httpx.Response(202)
+            if method == "tools/call":
+                return httpx.Response(200, json=_rpc_result(payload["id"], {"content": [big_image], "structuredContent": {"status": "completed"}}))
+            return httpx.Response(202)
+
+        transport = httpx.MockTransport(handler)
+        provider = McpToolProvider(
+            settings_repo=_FakeMcpSettingsRepo("http://127.0.0.1:3425/mcp/magpie/image"),
+            artifacts_root=self.root,
+            http_client=SafeHttpClient(transport=transport, allow_loopback_hosts=True),
+        )
+
+        async def scenario() -> None:
+            outcome = await provider.execute(
+                self._ctx(
+                    inputs={"prompt": "a red panda"},
+                    config={"connectionId": "magpie-image", "toolName": "generate_image", "arguments": {"prompt": "{{prompt}}"}, "connectionRevision": 3},
+                )
+            )
+            self.assertEqual(outcome.status, "completed", outcome.error_message)
+            images = outcome.outputs["images"]
+            filename = images["items"][0]["filename"]
+            self.assertEqual((self.root / str(self.run_id) / "outputs" / "media" / filename).read_bytes(), png)
+
+        asyncio.run(scenario())
+
+    def test_mcp_download_image_above_default_transport_cap_succeeds(self) -> None:
+        """A downloadable MCP image larger than 4MB but within the 20MB
+        business cap must not be rejected by SafeHttpClient's default limit."""
+        from backend.engine.http_client import SafeHttpClient
+
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * (4 * 1024 * 1024 + 1024)
+
+        def handler(request):
+            return httpx.Response(200, content=png, headers={"content-type": "image/png"})
+
+        provider = McpToolProvider(
+            settings_repo=None,
+            artifacts_root=self.root,
+            http_client=SafeHttpClient(transport=httpx.MockTransport(handler), allow_loopback_hosts=True),
+        )
+
+        async def scenario() -> None:
+            data = await provider._download_image(
+                "http://127.0.0.1:3425/img.png",
+                connection={"url": "http://127.0.0.1:3425/mcp/magpie/image"},
+                cancel_event=asyncio.Event(),
+                allowed_hosts=[],
+            )
+            self.assertEqual(data, png)
+
+        asyncio.run(scenario())
+
+    def test_mcp_download_image_over_contract_cap_still_rejected(self) -> None:
+        """Widening the transport cap must not weaken the 20MB business cap."""
+        from backend.core.errors import ApiError
+        from backend.engine.http_client import SafeHttpClient
+
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * (20 * 1024 * 1024 + 1024)
+
+        def handler(request):
+            return httpx.Response(200, content=png, headers={"content-type": "image/png"})
+
+        provider = McpToolProvider(
+            settings_repo=None,
+            artifacts_root=self.root,
+            http_client=SafeHttpClient(transport=httpx.MockTransport(handler), allow_loopback_hosts=True),
+        )
+
+        async def scenario() -> None:
+            with self.assertRaises(ApiError) as caught:
+                await provider._download_image(
+                    "http://127.0.0.1:3425/img.png",
+                    connection={"url": "http://127.0.0.1:3425/mcp/magpie/image"},
+                    cancel_event=asyncio.Event(),
+                    allowed_hosts=[],
+                )
+            self.assertEqual(caught.exception.code, "MCP_IMAGE_INVALID")
+
+        asyncio.run(scenario())
+
 
 class _HttpClientStub:
     def __init__(self, transport):
         self._transport = transport
 
-    async def request(self, method, url, *, json_body=None, headers=None, cancel_event=None, allow_loopback=False, idempotent_retries=0):
+    async def request(self, method, url, *, json_body=None, headers=None, cancel_event=None, allow_loopback=False, idempotent_retries=0, max_response_bytes=None):
         async with httpx.AsyncClient(transport=self._transport, follow_redirects=False) as client:
             request = client.build_request(method.upper(), url, json=json_body, headers=headers)
             return await client.send(request)

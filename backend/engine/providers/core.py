@@ -51,6 +51,15 @@ from .video_postproc import (
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
+# MCP image contract: a single archived image may be up to 20MB and a result up
+# to 64MB total (see _archive_images). Inline results carry base64, which expands
+# raw bytes by ~4/3, so the JSON-RPC response needs enough headroom for a 64MB
+# image set. SafeHttpClient.request defaults to 4MB, which used to reject these
+# legitimate responses before the business checks ever ran; callers on this path
+# must pass an explicit cap aligned with the contract.
+_MCP_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+_MCP_TOTAL_IMAGE_MAX_BYTES = 64 * 1024 * 1024
+_MCP_RESPONSE_MAX_BYTES = 96 * 1024 * 1024
 _IMAGE_SIGNATURES = (
     (b"\x89PNG\r\n\x1a\n", ".png"),
     (b"\xff\xd8\xff", ".jpg"),
@@ -235,12 +244,22 @@ class _McpCallResult:
 class _McpStreamableHttpClient:
     """Small JSON-RPC Streamable HTTP client bounded to one configured endpoint."""
 
-    def __init__(self, client: Any, url: str, token: str, timeout_seconds: float, cancel_event: asyncio.Event) -> None:
+    def __init__(
+        self,
+        client: Any,
+        url: str,
+        token: str,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event,
+        *,
+        max_response_bytes: int = _MCP_RESPONSE_MAX_BYTES,
+    ) -> None:
         self._client = client
         self._url = url
         self._token = token
         self._timeout = timeout_seconds
         self._cancel = cancel_event
+        self._max_response_bytes = max_response_bytes
         self._next_id = 1
         self._session_id = ""
         self._protocol = MCP_PROTOCOL_VERSION
@@ -269,6 +288,7 @@ class _McpStreamableHttpClient:
             headers=self._headers(),
             cancel_event=self._cancel,
             allow_loopback=True,
+            max_response_bytes=self._max_response_bytes,
         )
         session = resp.headers.get("mcp-session-id")
         if session:
@@ -1126,14 +1146,17 @@ class McpToolProvider:
             cancel_event=cancel_event,
             allow_loopback=True,
             idempotent_retries=1,
+            # Hard transport ceiling; the 20MB/64MB image contract below stays
+            # authoritative so an oversized image reports MCP_IMAGE_INVALID.
+            max_response_bytes=_MCP_RESPONSE_MAX_BYTES,
         )
         if response.status_code >= 400:
             raise ApiError(502, "MCP_IMAGE_INVALID", f"下载 MCP 图片失败：HTTP {response.status_code}")
         length = response.headers.get("content-length")
-        if length and length.isdigit() and int(length) > 20 * 1024 * 1024:
+        if length and length.isdigit() and int(length) > _MCP_IMAGE_MAX_BYTES:
             raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片超过 20MB")
         data = response.content
-        if not data or len(data) > 20 * 1024 * 1024:
+        if not data or len(data) > _MCP_IMAGE_MAX_BYTES:
             raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片为空或超过 20MB")
         if not _image_extension(data):
             raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片格式不受支持")
@@ -1174,10 +1197,10 @@ class McpToolProvider:
                         data = await self._download_image(url, connection=connection, cancel_event=ctx.cancel_event, allowed_hosts=image_hosts)
                 else:
                     continue
-            if not data or len(data) > 20 * 1024 * 1024:
+            if not data or len(data) > _MCP_IMAGE_MAX_BYTES:
                 raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片为空或超过 20MB")
             total_size += len(data)
-            if total_size > 64 * 1024 * 1024:
+            if total_size > _MCP_TOTAL_IMAGE_MAX_BYTES:
                 raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 图片总大小超过 64MB")
             digest = sha256(data).digest()
             if digest in seen:
