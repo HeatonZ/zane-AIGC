@@ -1504,10 +1504,13 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
             "swigluQuant": True,
             "cudaGraph": "auto",
             "refinerResidency": "host",
+            "crf": 12,
         }))
         self.assertEqual(result.status, "completed", result.error_message)
         startup = manager.calls[0][1]["startup_options"]
-        options = manager.calls[1][2]["fields"]["options"]
+        fields = manager.calls[1][2]["fields"]
+        options = fields["options"]
+        self.assertEqual(fields["crf"], 12)
         self.assertEqual(startup["refiner-residency"], "host")
         self.assertEqual(startup["cuda-graph"], "auto")
         self.assertNotIn("refiner-residency=host", options)
@@ -1525,6 +1528,9 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
             {"swigluQuant": 1},
             {"cudaGraph": "fast"},
             {"refinerResidency": "disk"},
+            {"crf": 52},
+            {"crf": -1},
+            {"crf": True},
         ):
             self.run_id = uuid4()
             bad_res = await provider.execute(self._ctx("fl2va", inputs={"frames": 49}, config=bad_cfg))

@@ -188,6 +188,7 @@ const telaCapability: CapabilityDefinition = {
     { key: "swigluQuant", label: "SwiGLU 量化", type: "boolean", description: "开启或关闭 SwiGLU 量化算子（映射 --swiglu-quant on/off）。" },
     { key: "cudaGraph", label: "CUDA Graph", type: "select", options: ["auto", "on", "off"], description: "CUDA Graph 执行模式（映射 --cuda-graph）。" },
     { key: "refinerResidency", label: "Refiner 常驻位置", type: "select", options: ["auto", "host"], description: "H3 专用；host 将约 1.5 GiB refiner 放进主机内存以腾出显存（随 serve 启动生效）。" },
+    { key: "crf", label: "输出 CRF", type: "number", description: "H.264 压缩质量（0–51，0 无损，默认 16）；超分底片建议 10–12。" },
     { key: "stepCacheThreshold", label: "Step Cache 阈值", type: "number" },
     { key: "windowFrames", label: "窗口帧数", type: "number" },
     { key: "windowOverlap", label: "窗口重叠", type: "number" },
