@@ -12,9 +12,9 @@ import shutil
 import subprocess
 import time
 from typing import Any, Callable
-import uuid
 
 from backend.core.logging import log
+from backend.engine.dispatcher import RunDispatcher, RunTarget
 from backend.hotupdate.contracts import validate_contracts
 from backend.hotupdate.policy import (
     protected_alias_modules,
@@ -171,7 +171,7 @@ class RuntimeHost:
         self._retirement_timer: asyncio.TimerHandle | None = None
         self._lifecycle_lock = asyncio.Lock()
         self._last_validation: dict[str, Any] | None = None
-        self._worker_task: asyncio.Task[None] | None = None
+        self._dispatcher: RunDispatcher | None = None
         self._closed = False
         self._generation_counter = 0
 
@@ -449,7 +449,10 @@ class RuntimeHost:
             self._generation_counter = 0
             generation.activated_at = time.time()
             self._current = generation
-            self._worker_task = asyncio.create_task(self._worker_loop(), name="hotupdate-worker")
+            self._dispatcher = RunDispatcher(
+                self.run_store, self._run_target, project_key=_PROJECT_KEY
+            )
+            await self._dispatcher.start()
 
     async def _close_database(self) -> None:
         if self._db_needs_close:
@@ -664,41 +667,39 @@ class RuntimeHost:
             if generation in self._retained:
                 self._retained.remove(generation)
 
-    async def _worker_loop(self) -> None:
-        while True:
-            generation_id: str | None = None
-            run_id: Any = None
-            try:
-                claimed = await self.run_store.claim_next(_PROJECT_KEY, uuid.uuid4(), 30)
-                if claimed is not None:
-                    generation = self.current
-                    generation_id = generation.generation_id
-                    run_id = getattr(claimed, "run_id", None)
-                    generation.active_workers += 1
-                    try:
-                        await generation.executor.execute_claimed(claimed)
-                    finally:
-                        generation.active_workers -= 1
-                        del generation
-                    continue
-                await self.run_store.recover_expired(_PROJECT_KEY, limit=32)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                _logger.exception(
-                    "hot-update worker failed generation=%s run=%s",
-                    generation_id,
-                    run_id,
-                )
-                log(
-                    "error",
-                    "worker.loop_failed",
-                    generationId=generation_id,
-                    runId=str(run_id) if run_id is not None else None,
-                    errorType=type(exc).__name__,
-                    code=getattr(exc, "code", None),
-                )
-            await asyncio.sleep(0.05)
+    def _run_target(self) -> RunTarget:
+        """Bind a claimed run to the generation that is current at claim time."""
+        generation = self.current
+        generation_id = generation.generation_id
+
+        def _start() -> None:
+            generation.active_workers += 1
+
+        def _finish() -> None:
+            generation.active_workers -= 1
+
+        def _error(claimed: Any, exc: BaseException) -> None:
+            run_id = getattr(claimed, "run_id", None)
+            _logger.exception(
+                "hot-update worker failed generation=%s run=%s",
+                generation_id,
+                run_id,
+            )
+            log(
+                "error",
+                "worker.loop_failed",
+                generationId=generation_id,
+                runId=str(run_id) if run_id is not None else None,
+                errorType=type(exc).__name__,
+                code=getattr(exc, "code", None),
+            )
+
+        return RunTarget(
+            executor=generation.executor,
+            on_start=_start,
+            on_finish=_finish,
+            on_error=_error,
+        )
 
     async def close(self) -> None:
         async with self._lifecycle_lock:
@@ -709,11 +710,9 @@ class RuntimeHost:
                 self._retirement_timer.cancel()
                 self._retirement_timer = None
             try:
-                if self._worker_task is not None:
-                    self._worker_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await self._worker_task
-                    self._worker_task = None
+                if self._dispatcher is not None:
+                    await self._dispatcher.stop()
+                    self._dispatcher = None
                 for generation in (self._current, *self._retained):
                     if generation is not None:
                         try:

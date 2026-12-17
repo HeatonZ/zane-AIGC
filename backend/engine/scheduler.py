@@ -13,6 +13,37 @@ DEFAULT_MAX_ACTIVE_GPU_STEPS = 1
 DEFAULT_MAX_ACTIVE_GENERAL_STEPS = 4
 DEFAULT_COMFY_PER_BASE_URL = 2
 MAX_STEP_LIMIT = 32
+# How often a waiting step re-checks its cancel event while queued for a permit.
+CANCEL_POLL_SECONDS = 0.2
+
+
+class StepWaitCancelled(Exception):
+    """A run was cancelled while its step was waiting for a pool permit."""
+
+
+async def _wait_for_slot(
+    cond: asyncio.Condition,
+    predicate: Callable[[], bool],
+    cancel_event: asyncio.Event | None,
+) -> None:
+    """Wait for ``predicate`` while the caller holds ``cond``'s lock.
+
+    Without a cancel event this is the original pure condition wait. With one,
+    the wait is bounded by short timeouts so a cancel can interrupt a queued
+    step without waiting for another holder to release and notify. Raises
+    ``StepWaitCancelled`` without consuming a permit when cancelled.
+    """
+    if cancel_event is None:
+        await cond.wait_for(predicate)
+        return
+    while True:
+        if cancel_event.is_set():
+            raise StepWaitCancelled("run cancelled while waiting for step permit")
+        try:
+            await asyncio.wait_for(cond.wait_for(predicate), timeout=CANCEL_POLL_SECONDS)
+            return
+        except asyncio.TimeoutError:
+            continue
 
 
 def _env_limit(*names: str, default: int) -> int:
@@ -117,11 +148,15 @@ class ResourceScheduler:
             loop.create_task(_notify())
 
     @asynccontextmanager
-    async def acquire_general(self) -> AsyncIterator[None]:
+    async def acquire_general(self, *, cancel_event: asyncio.Event | None = None) -> AsyncIterator[None]:
         async with self._general_cond:
             self._general_waiting += 1
             try:
-                await self._general_cond.wait_for(lambda: self._general_active < self._general_limit)
+                await _wait_for_slot(
+                    self._general_cond,
+                    lambda: self._general_active < self._general_limit,
+                    cancel_event,
+                )
                 self._general_active += 1
             finally:
                 self._general_waiting -= 1
@@ -138,7 +173,13 @@ class ResourceScheduler:
         return self._base_url_limits.get(base_url, self._comfy_limit)
 
     @asynccontextmanager
-    async def acquire_gpu(self, mode: GpuMode, *, base_url: str | None = None) -> AsyncIterator[None]:
+    async def acquire_gpu(
+        self,
+        mode: GpuMode,
+        *,
+        base_url: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[None]:
         """Acquire one fleet-wide GPU step permit, then the mode-specific barrier."""
         if mode == "none":
             yield
@@ -149,13 +190,15 @@ class ResourceScheduler:
             async with self._gpu_cond:
                 self._gpu_waiting_shared += 1
                 try:
-                    await self._gpu_cond.wait_for(
+                    await _wait_for_slot(
+                        self._gpu_cond,
                         lambda: (
                             not self._exclusive_active
                             and self._waiting_writers == 0
                             and self._gpu_active < self._gpu_limit
                             and self._base_url_active.get(key, 0) < self._limit_for_url(base_url)
-                        )
+                        ),
+                        cancel_event,
                     )
                     self._gpu_active += 1
                     self._shared_readers += 1
@@ -183,12 +226,14 @@ class ResourceScheduler:
             self._waiting_writers += 1
             self._gpu_waiting_exclusive += 1
             try:
-                await self._gpu_cond.wait_for(
+                await _wait_for_slot(
+                    self._gpu_cond,
                     lambda: (
                         not self._exclusive_active
                         and self._shared_readers == 0
                         and self._gpu_active < self._gpu_limit
-                    )
+                    ),
+                    cancel_event,
                 )
                 self._gpu_active += 1
                 self._exclusive_active = True

@@ -177,6 +177,7 @@
 - 2026-12-07：[video-scene-merge-design.md](superpowers/specs/2026-12-07-video-scene-merge-design.md) — 合并 AI 视频生成场景
 - 2026-12-11：[docs-files-governance-design.md](superpowers/specs/2026-12-11-docs-files-governance-design.md) — 文档与文件治理设计
 - 2026-12-11：[backend-hot-update-design.md](superpowers/specs/2026-12-11-backend-hot-update-design.md) — 后端热更新设计
+- 2026-12-17：[step-level-concurrency-runtime-design.md](superpowers/specs/2026-12-17-step-level-concurrency-runtime-design.md) — 步骤级并发运行时设计（Python 后端）
 
 ## 生成物（不要手编）
 

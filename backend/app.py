@@ -254,41 +254,6 @@ def create_app(
             release_id=settings.release_id,
         )
 
-    stop_event = asyncio.Event()
-
-    async def _worker_loop() -> None:
-        assert run_service is not None and run_executor is not None
-        backoff_seconds = 0.05
-        while not stop_event.is_set():
-            try:
-                claim_token = uuid.uuid4()
-                claimed = await run_service._store.claim_next("default", claim_token, 30)
-                if claimed is not None:
-                    await run_executor.execute_claimed(claimed)
-                    if stop_event.is_set():
-                        break
-                    backoff_seconds = 0.05
-                    continue
-                await run_service._store.recover_expired("default", limit=32)
-                backoff_seconds = 0.05
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # Never swallow the worker failure again: this is the loop that
-                # claims and recovers runs, so a silent failure means tasks stop
-                # moving with no trace anywhere.
-                log(
-                    "error",
-                    "worker.loop_failed",
-                    errorType=type(exc).__name__,
-                    code=getattr(exc, "code", None),
-                    backoffMs=round(backoff_seconds * 1000, 1),
-                )
-                await asyncio.sleep(backoff_seconds)
-                backoff_seconds = min(backoff_seconds * 2, 5.0)
-                continue
-            await asyncio.sleep(0.05)
-
     local_owner_ensured = False
     local_owner_lock = asyncio.Lock()
 
@@ -324,17 +289,22 @@ def create_app(
                 await bootstrap()
         if local_only:
             await _ensure_local_owner_once()
-        worker_task: asyncio.Task[None] | None = None
+        dispatcher: Any = None
         if manage_worker_lifecycle and run_executor is not None and run_service is not None:
-            worker_task = asyncio.create_task(_worker_loop())
+            from backend.engine.dispatcher import RunDispatcher, RunTarget
+
+            # One task per claimed run; the shared ResourceScheduler throttles steps.
+            dispatcher = RunDispatcher(
+                run_service._store,
+                lambda: RunTarget(executor=run_executor),
+                project_key="default",
+            )
+            await dispatcher.start()
         try:
             yield
         finally:
-            stop_event.set()
-            if worker_task is not None:
-                worker_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await worker_task
+            if dispatcher is not None:
+                await dispatcher.stop()
             if tela_serve_manager is not None:
                 # 关闭常驻 serve：取消空闲计时器并终止子进程；幂等，未启动也安全。
                 with suppress(Exception):
