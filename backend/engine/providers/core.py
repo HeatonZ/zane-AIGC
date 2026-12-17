@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -428,6 +429,10 @@ class DirectLlmProvider:
         mode = config.get("outputMode", "json")
         if mode not in {"json", "text"}:
             raise ApiError(400, "INVALID_LLM_CONFIG", "outputMode 必须为 json 或 text")
+        raw_mp = config.get("maxImageMegapixels")
+        if raw_mp not in (None, ""):
+            if isinstance(raw_mp, bool) or not isinstance(raw_mp, (int, float)) or not math.isfinite(raw_mp) or raw_mp < 0.05 or raw_mp > 16:
+                raise ApiError(400, "INVALID_LLM_CONFIG", "maxImageMegapixels 必须为 0.05–16 的数字")
 
     async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str, bool]:
         if self._settings is None:
@@ -542,6 +547,12 @@ class DirectLlmProvider:
             raise ApiError(400, "ARTIFACTS_UNAVAILABLE", "多模态附件归档路径越界")
         encoded_images: list[tuple[str, str]] = []
         total_bytes = 0
+        raw_mp = ctx.config.get("maxImageMegapixels")
+        max_image_pixels = (
+            int(round(float(raw_mp) * 1_000_000))
+            if not isinstance(raw_mp, bool) and isinstance(raw_mp, (int, float)) and math.isfinite(raw_mp) and raw_mp > 0
+            else None
+        )
         for value in image_values:
             paths = resolve_media_files(value, kind="image", run_dir=run_dir, max_items=16)
             for path in paths:
@@ -549,6 +560,12 @@ class DirectLlmProvider:
                     with Image.open(path) as source:
                         source.load()
                         image = source.convert("RGB")
+                        if max_image_pixels is not None and image.width * image.height > max_image_pixels:
+                            scale = math.sqrt(max_image_pixels / (image.width * image.height))
+                            image = image.resize(
+                                (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+                                Image.Resampling.LANCZOS,
+                            )
                         image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
                         buffer = BytesIO()
                         quality = 88

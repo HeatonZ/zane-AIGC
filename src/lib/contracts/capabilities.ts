@@ -375,6 +375,7 @@ export const builtinCapabilities: CapabilityDefinition[] = [
       { key: "retries", label: "重试次数", type: "number", defaultValue: 0, description: "临时失败后的额外请求次数，0–2 的整数，默认 0。仅重试 HTTP 408/429/500/502/503/504/524，以及 text 模式返回空白文本；鉴权、其他 4xx、网络故障、超时与 JSON 输出解析失败不重试。524 是边缘节点等待源站超时，重发可能取回结果，也可能重复生成并重复计费。重试共用本步骤超时预算。" },
       { key: "providerId", label: "直连提供商", type: "text", placeholder: "留空则用保留的默认提供商", description: "填写 list_direct_llm_providers 返回的 providerId（稳定 ID）。留空表示保留的默认提供商：1.5.39 单例或环境默认值 ZANE_DIRECT_LLM_BASE_URL/ZANE_DIRECT_LLM_API_KEY_ENV/ZANE_DIRECT_LLM_MODEL。" },
       { key: "model", label: "直连模型（可选）", type: "text", placeholder: "留空则用提供商的第一个模型", description: "覆盖该提供商的模型名；留空时用提供商 models 列表的第一个。提供商没有模型且这里也为空时，执行前明确失败，不会猜一个默认模型。" },
+      { key: "maxImageMegapixels", label: "图片附件最大像素（MP）", type: "number", placeholder: "留空默认长边 ≤ 2048px", description: "可选（0.05–16）。按原比例把发给大模型的图片附件缩放到不超过该总像素（如 0.5 表示 ≤ 0.5MP），不影响下游生图/生视频节点使用的原图；留空保持默认长边 ≤ 2048px。" },
     ],
     editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: true, prompt: true },
     result: { renderer: "auto" },
