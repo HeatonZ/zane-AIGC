@@ -182,7 +182,6 @@ const telaCapability: CapabilityDefinition = {
     { key: "cfg", label: "CFG", type: "number" },
     { key: "shift", label: "Shift", type: "text" },
     { key: "spark", label: "Spark", type: "boolean" },
-    { key: "spark", label: "Spark", type: "boolean" },
     { key: "sparkReblockReuse", label: "Spark 分块复用", type: "boolean", description: "需 Tela >=0.5.20 且配合 Spark；复用稀疏注意力分块以提速。" },
     { key: "spectral", label: "Spectral 粗到细扩散", type: "text", description: "需 Tela >=0.5.23；支持 off / on / on:delta:min_scale / fixed:schedule（如 fixed:0.65@0,1.0@2）。" },
     { key: "latentUpscaler", label: "潜空间二采（SelfLift）", type: "text", description: "需 Tela >=0.5.20；映射 --latent-upscaler（如 h3_upscaler_lms_v0.1_fp32.safetensors:4+2:x2 或 :denoise=0.2），与 spectral 互斥。" },
