@@ -106,12 +106,14 @@ class _SpyScheduler:
         self.calls: list[str] = []
 
     @asynccontextmanager
-    async def acquire_general(self):
+    async def acquire_general(self, *, cancel_event: Any | None = None):
         self.calls.append("general")
         yield
 
     @asynccontextmanager
-    async def acquire_gpu(self, mode: str, *, base_url: str | None = None):
+    async def acquire_gpu(
+        self, mode: str, *, base_url: str | None = None, cancel_event: Any | None = None
+    ):
         self.calls.append(f"gpu:{mode}")
         yield
 

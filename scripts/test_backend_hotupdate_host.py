@@ -584,6 +584,46 @@ class TestBackendHotupdateHost(_HostFixture):
         self.assertEqual(host.status()["retainedGenerations"][0]["activeWorkers"], 0)
         await host.close()
 
+    async def test_worker_claims_concurrently_and_binds_generation_at_claim(self) -> None:
+        seen: list[tuple[str, str]] = []
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        second_started = asyncio.Event()
+
+        class _Executor:
+            def __init__(self, generation_id: str) -> None:
+                self.generation_id = generation_id
+
+            async def execute_claimed(self, claimed: Any) -> None:
+                seen.append((claimed.run_id, self.generation_id))
+                if self.generation_id == "gen_0":
+                    entered.set()
+                    await release.wait()
+                else:
+                    second_started.set()
+
+        factory = _FakeGenerationFactory()
+        factory.executor_factory = lambda generation_id, _release_id: _Executor(generation_id)
+        run_store = _FakeRunStore([types.SimpleNamespace(run_id="1")])
+        host = self.make_host(run_store=run_store, generation_factory=factory)
+        await host.start(self.snapshots["gen0"], release_id="gen0")
+        await asyncio.wait_for(entered.wait(), 2)
+        self.assertEqual(host.current.active_workers, 1)
+        await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+        run_store.runs.append(types.SimpleNamespace(run_id="2"))
+        # Run 2 starts in gen_1 while run 1 is still executing in gen_0.
+        await asyncio.wait_for(second_started.wait(), 2)
+        self.assertEqual(seen, [("1", "gen_0"), ("2", "gen_1")])
+        self.assertEqual(host.current.active_workers, 0)
+        self.assertEqual(host.status()["retainedGenerations"][0]["activeWorkers"], 1)
+        release.set()
+        for _ in range(200):
+            if host.status()["retainedGenerations"][0]["activeWorkers"] == 0:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(host.status()["retainedGenerations"][0]["activeWorkers"], 0)
+        await host.close()
+
     async def test_worker_loop_logs_executor_failure(self) -> None:
         class _FailingExecutor:
             async def execute_claimed(self, _claimed: Any) -> None:

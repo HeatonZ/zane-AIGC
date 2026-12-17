@@ -23,13 +23,26 @@ from .contracts import (
     step_capability_id,
 )
 from .queue import RunStore, StoredRun, _iso
-from .scheduler import ResourceScheduler
+from .scheduler import ResourceScheduler, StepWaitCancelled
 
 from backend.hotupdate.cancel import CancelRegistry
 
 
 LEASE_RENEW_INTERVAL_SECONDS = 10.0
 LEASE_RENEW_LEASE_SECONDS = 30
+
+
+def _cancelled_wait_outcome() -> ProviderOutcome:
+    """Run was cancelled while its step waited for a pool permit; nothing ran."""
+    return ProviderOutcome(
+        status="failed",
+        outputs={},
+        outcome_unknown=False,
+        error_code="RUN_CANCELLED",
+        error_message="运行已取消",
+        receipt_state=ExternalReceiptState.FAILED,
+    )
+
 
 logger = logging.getLogger(__name__)
 
@@ -352,11 +365,13 @@ class WorkflowExecutor:
                 # adapter itself is a CPU sandbox.
                 gpu_mode = resolve_gpu_mode(provider, config)
                 if gpu_mode == "none":
-                    async with self._scheduler.acquire_general():
+                    async with self._scheduler.acquire_general(cancel_event=cancel_event):
                         if on_running is not None:
                             await on_running()
                         return await provider.execute(pctx)
-                async with self._scheduler.acquire_gpu(gpu_mode, base_url=base_url):
+                async with self._scheduler.acquire_gpu(
+                    gpu_mode, base_url=base_url, cancel_event=cancel_event
+                ):
                     if self._tela_serve_manager is not None and cap_id != "core.tela":
                         await self._tela_serve_manager.yield_gpu()
                     if on_running is not None:
@@ -364,7 +379,10 @@ class WorkflowExecutor:
                     return await provider.execute(pctx)
 
             if not getattr(provider, "external_receipt_required", True):
-                return await run_under_pool()
+                try:
+                    return await run_under_pool()
+                except StepWaitCancelled:
+                    return _cancelled_wait_outcome()
 
             won, receipt = await self._store.begin_external_submit(
                 run.run_id,
@@ -401,7 +419,11 @@ class WorkflowExecutor:
                         receipt_state=ExternalReceiptState.FAILED,
                     )
                 # SUBMITTED / UNKNOWN / SUBMITTING -> poll read-only via existing_receipt, NEVER re-submit blindly
-                polled = await run_under_pool(receipt)
+                try:
+                    polled = await run_under_pool(receipt)
+                except StepWaitCancelled:
+                    # Nothing was polled: keep the existing receipt untouched.
+                    return _cancelled_wait_outcome()
                 polled_state = (
                     ExternalReceiptState.COMPLETED
                     if polled.status == "completed"
@@ -422,7 +444,11 @@ class WorkflowExecutor:
                 return polled
 
             # Winner of begin_external_submit
-            outcome = await run_under_pool()
+            try:
+                outcome = await run_under_pool()
+            except StepWaitCancelled:
+                # Cancelled while queued for a permit: the external call never started.
+                outcome = _cancelled_wait_outcome()
             next_state = (
                 ExternalReceiptState.COMPLETED
                 if outcome.status == "completed"
@@ -474,9 +500,10 @@ class WorkflowExecutor:
                 continue
             break
 
-        # Unambiguous failure -> consider optional fallback step (never allowed on outcome_unknown)
+        # Unambiguous failure -> consider optional fallback step (never allowed on
+        # outcome_unknown or after the run was cancelled while waiting for a permit).
         fallback = step.get("fallback") if isinstance(step.get("fallback"), dict) else None
-        if fallback and fallback.get("capability"):
+        if not cancel_event.is_set() and fallback and fallback.get("capability"):
             fb_cond = fallback.get("condition") if isinstance(fallback.get("condition"), dict) else None
             if fb_cond is None or _evaluate_condition(fb_cond, resolved_inputs, {}, None, None):
                 log(
@@ -972,7 +999,7 @@ class WorkflowExecutor:
                             )
                             return await finish_item(item_idx, {
                                 "index": item_idx,
-                                "status": "failed",
+                                "status": "cancelled" if cancel_event.is_set() else "failed",
                                 "errorCode": out.error_code,
                                 "errorMessage": out.error_message,
                                 "outcomeUnknown": out.outcome_unknown,

@@ -16,7 +16,7 @@ from backend.domains.settings.system_service import (
     SystemSettingsService,
     TaskConcurrencyUpdateRequest,
 )
-from backend.engine.scheduler import ResourceScheduler, resolve_step_limits
+from backend.engine.scheduler import ResourceScheduler, StepWaitCancelled, resolve_step_limits
 
 
 def _fresh_scheduler(**kwargs: object) -> ResourceScheduler:
@@ -179,6 +179,147 @@ class GeneralCapTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         await asyncio.gather(*tasks, tex)
         self.assertEqual(scheduler.metrics()["generalActiveSteps"], 0)
+
+
+class CancelWhileWaitingTest(unittest.IsolatedAsyncioTestCase):
+    """Cancelling a run must interrupt its step-pool wait and leak no permits."""
+
+    async def test_cancel_interrupts_general_wait_without_leaking_permit(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            scheduler = ResourceScheduler(general_limit=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def holder() -> None:
+            async with scheduler.acquire_general():
+                entered.set()
+                await release.wait()
+
+        hold = asyncio.create_task(holder())
+        await asyncio.wait_for(entered.wait(), 1)
+        cancel = asyncio.Event()
+
+        async def waiter() -> None:
+            async with scheduler.acquire_general(cancel_event=cancel):
+                self.fail("cancelled waiter must never enter the pool")
+
+        waiting = asyncio.create_task(waiter())
+        await asyncio.sleep(0.05)
+        self.assertEqual(scheduler.metrics()["generalQueuedSteps"], 1)
+        cancel.set()
+        with self.assertRaises(StepWaitCancelled):
+            await asyncio.wait_for(waiting, 1)
+        self.assertEqual(scheduler.metrics()["generalActiveSteps"], 1)
+        self.assertEqual(scheduler.metrics()["generalQueuedSteps"], 0)
+        release.set()
+        await hold
+        self.assertEqual(scheduler.metrics()["generalActiveSteps"], 0)
+        async with scheduler.acquire_general():
+            pass
+
+    async def test_cancel_interrupts_shared_gpu_wait(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            scheduler = ResourceScheduler(gpu_limit=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def holder() -> None:
+            async with scheduler.acquire_gpu("exclusive"):
+                entered.set()
+                await release.wait()
+
+        hold = asyncio.create_task(holder())
+        await asyncio.wait_for(entered.wait(), 1)
+        cancel = asyncio.Event()
+
+        async def waiter() -> None:
+            async with scheduler.acquire_gpu("shared", base_url="http://u:8188", cancel_event=cancel):
+                self.fail("cancelled waiter must never enter the GPU pool")
+
+        waiting = asyncio.create_task(waiter())
+        await asyncio.sleep(0.05)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 1)
+        cancel.set()
+        with self.assertRaises(StepWaitCancelled):
+            await asyncio.wait_for(waiting, 1)
+        self.assertEqual(scheduler.metrics()["gpuActiveSteps"], 1)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 0)
+        release.set()
+        await hold
+        self.assertEqual(scheduler.metrics()["gpuActiveSteps"], 0)
+
+    async def test_cancel_wins_when_release_happens_in_same_poll_window(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            scheduler = ResourceScheduler(gpu_limit=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def holder() -> None:
+            async with scheduler.acquire_gpu("exclusive"):
+                entered.set()
+                await release.wait()
+
+        hold = asyncio.create_task(holder())
+        await asyncio.wait_for(entered.wait(), 1)
+        cancel = asyncio.Event()
+
+        async def waiter() -> None:
+            async with scheduler.acquire_gpu("shared", base_url="http://u:8188", cancel_event=cancel):
+                self.fail("cancelled waiter must not consume the released permit")
+
+        waiting = asyncio.create_task(waiter())
+        await asyncio.sleep(0.05)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 1)
+        # Cancel and release in the same tick: the notify must not beat the cancel.
+        cancel.set()
+        release.set()
+        with self.assertRaises(StepWaitCancelled):
+            await asyncio.wait_for(waiting, 1)
+        await hold
+        self.assertEqual(scheduler.metrics()["gpuActiveSteps"], 0)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 0)
+        async with scheduler.acquire_gpu("shared", base_url="http://u:8188"):
+            pass
+
+    async def test_cancel_interrupts_exclusive_wait_and_releases_writer_gate(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            scheduler = ResourceScheduler(gpu_limit=2)
+        shared_in, shared_release = asyncio.Event(), asyncio.Event()
+
+        async def shared_holder() -> None:
+            async with scheduler.acquire_gpu("shared", base_url="http://u:8188"):
+                shared_in.set()
+                await shared_release.wait()
+
+        hold = asyncio.create_task(shared_holder())
+        await asyncio.wait_for(shared_in.wait(), 1)
+        cancel = asyncio.Event()
+
+        async def writer() -> None:
+            async with scheduler.acquire_gpu("exclusive", cancel_event=cancel):
+                self.fail("cancelled writer must never enter the GPU pool")
+
+        waiting = asyncio.create_task(writer())
+        await asyncio.sleep(0.05)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 1)
+        late_in = asyncio.Event()
+
+        async def late_shared() -> None:
+            async with scheduler.acquire_gpu("shared", base_url="http://u2:8188"):
+                late_in.set()
+
+        late = asyncio.create_task(late_shared())
+        await asyncio.sleep(0.05)
+        self.assertFalse(late_in.is_set(), "writer priority must hold a new shared step while a writer waits")
+        cancel.set()
+        with self.assertRaises(StepWaitCancelled):
+            await asyncio.wait_for(waiting, 1)
+        # The cancelled writer must release the writer gate so shared waiters proceed.
+        await asyncio.wait_for(late_in.wait(), 1)
+        await late
+        shared_release.set()
+        await hold
+        self.assertEqual(scheduler.metrics(), {
+            "gpuActiveSteps": 0, "gpuQueuedSteps": 0,
+            "generalActiveSteps": 0, "generalQueuedSteps": 0,
+        })
 
 
 class SettingsWiringTest(unittest.IsolatedAsyncioTestCase):
