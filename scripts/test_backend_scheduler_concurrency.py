@@ -246,6 +246,38 @@ class CancelWhileWaitingTest(unittest.IsolatedAsyncioTestCase):
         await hold
         self.assertEqual(scheduler.metrics()["gpuActiveSteps"], 0)
 
+    async def test_cancel_wins_when_release_happens_in_same_poll_window(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            scheduler = ResourceScheduler(gpu_limit=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def holder() -> None:
+            async with scheduler.acquire_gpu("exclusive"):
+                entered.set()
+                await release.wait()
+
+        hold = asyncio.create_task(holder())
+        await asyncio.wait_for(entered.wait(), 1)
+        cancel = asyncio.Event()
+
+        async def waiter() -> None:
+            async with scheduler.acquire_gpu("shared", base_url="http://u:8188", cancel_event=cancel):
+                self.fail("cancelled waiter must not consume the released permit")
+
+        waiting = asyncio.create_task(waiter())
+        await asyncio.sleep(0.05)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 1)
+        # Cancel and release in the same tick: the notify must not beat the cancel.
+        cancel.set()
+        release.set()
+        with self.assertRaises(StepWaitCancelled):
+            await asyncio.wait_for(waiting, 1)
+        await hold
+        self.assertEqual(scheduler.metrics()["gpuActiveSteps"], 0)
+        self.assertEqual(scheduler.metrics()["gpuQueuedSteps"], 0)
+        async with scheduler.acquire_gpu("shared", base_url="http://u:8188"):
+            pass
+
     async def test_cancel_interrupts_exclusive_wait_and_releases_writer_gate(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             scheduler = ResourceScheduler(gpu_limit=2)

@@ -183,8 +183,10 @@ class _SwitchableProvider:
         self.gpu_mode = gpu_mode
         self._events = events
         self._started = started
+        self.validated: list[str] = []
 
     async def validate_config(self, config: dict[str, Any]) -> None:
+        self.validated.append(str(config.get("case")))
         return None
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
@@ -306,6 +308,90 @@ class StepLevelRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(events["c-gpu"]["entered"].wait(), 2)
             events["c-gpu"]["release"].set()
             await _wait_until_async(lambda: self._run_status(store, c_id), "completed")
+        finally:
+            await dispatcher.stop()
+
+    async def test_cancel_while_waiting_does_not_run_capability_fallback(self) -> None:
+        store = MemoryRunStore()
+        registry = ProviderRegistry()
+        events = {
+            name: {"entered": asyncio.Event(), "release": asyncio.Event()}
+            for name in ("a-gpu", "b-primary", "fb-llm")
+        }
+        started: dict[str, float] = {}
+        registry.register(_SwitchableProvider("core.comfyui", "shared", events, started))
+        fallback_provider = _SwitchableProvider("core.llm", "none", events, started)
+        registry.register(fallback_provider)
+        cancel_registry = CancelRegistry()
+        scheduler = ResourceScheduler(gpu_limit=1, general_limit=4)
+        executor = WorkflowExecutor(store, registry, scheduler, cancel_registry=cancel_registry)
+        service = RunService(store, executor=executor, cancel_registry=cancel_registry)
+
+        a_id = await self._submit(service, (_capability_step("a-gpu", "core.comfyui", "a-gpu"),))
+        b_step = _capability_step("b-primary", "core.comfyui", "b-primary")
+        b_step["fallback"] = {"capability": "core.llm", "config": {"case": "fb-llm"}}
+        b_id = await self._submit(service, (b_step,))
+        dispatcher = RunDispatcher(
+            store, lambda: RunTarget(executor=executor), project_key="dispatch-test", poll_interval=0.01
+        )
+        await dispatcher.start()
+        try:
+            await asyncio.wait_for(events["a-gpu"]["entered"].wait(), 2)
+            await _wait_until(lambda: scheduler.metrics()["gpuQueuedSteps"] == 1)
+            await service.cancel_run(b_id, CancelRunRequest(reason="cancel before fallback"))
+            await _wait_until_async(lambda: self._run_status(store, b_id), "cancelled")
+            self.assertNotIn("fb-llm", started, "cancelled run must not invoke capability fallback")
+            self.assertNotIn(
+                "fb-llm", fallback_provider.validated,
+                "cancelled run must not even validate a capability fallback",
+            )
+            events["a-gpu"]["release"].set()
+            await _wait_until_async(lambda: self._run_status(store, a_id), "completed")
+        finally:
+            await dispatcher.stop()
+
+    async def test_cancelled_for_each_item_is_recorded_as_cancelled(self) -> None:
+        store = MemoryRunStore()
+        registry = ProviderRegistry()
+        events = {
+            name: {"entered": asyncio.Event(), "release": asyncio.Event()}
+            for name in ("a-gpu", "b-item")
+        }
+        started: dict[str, float] = {}
+        registry.register(_SwitchableProvider("core.comfyui", "shared", events, started))
+        cancel_registry = CancelRegistry()
+        scheduler = ResourceScheduler(gpu_limit=1, general_limit=4)
+        executor = WorkflowExecutor(store, registry, scheduler, cancel_registry=cancel_registry)
+        service = RunService(store, executor=executor, cancel_registry=cancel_registry)
+
+        a_id = await self._submit(service, (_capability_step("a-gpu", "core.comfyui", "a-gpu"),))
+        item_step = _capability_step("b-items", "core.comfyui", "b-item")
+        item_step["execution"] = {"mode": "for_each", "sourceRef": "input.items"}
+        submitted = await service.submit_run(
+            SubmitRunRequest(
+                projectKey="dispatch-test",
+                sceneId="test-scene",
+                workflow=_workflow(item_step),
+                inputValues={"items": [1]},
+            ),
+            owner_user_id=None,
+            enforce_user_cap=False,
+        )
+        b_id = str(submitted.runId)
+        dispatcher = RunDispatcher(
+            store, lambda: RunTarget(executor=executor), project_key="dispatch-test", poll_interval=0.01
+        )
+        await dispatcher.start()
+        try:
+            await asyncio.wait_for(events["a-gpu"]["entered"].wait(), 2)
+            await _wait_until(lambda: scheduler.metrics()["gpuQueuedSteps"] == 1)
+            await service.cancel_run(b_id, CancelRunRequest(reason="cancel for_each wait"))
+            await _wait_until_async(lambda: self._run_status(store, b_id), "cancelled")
+            self.assertEqual(await self._step_status(store, b_id, "b-items"), "cancelled")
+            state = (await store.get_run(UUID(b_id))).snapshot["stepStates"]["b-items"]
+            self.assertEqual((state.get("items") or [{}])[0].get("status"), "cancelled")
+            events["a-gpu"]["release"].set()
+            await _wait_until_async(lambda: self._run_status(store, a_id), "completed")
         finally:
             await dispatcher.stop()
 

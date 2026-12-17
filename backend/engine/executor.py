@@ -500,9 +500,10 @@ class WorkflowExecutor:
                 continue
             break
 
-        # Unambiguous failure -> consider optional fallback step (never allowed on outcome_unknown)
+        # Unambiguous failure -> consider optional fallback step (never allowed on
+        # outcome_unknown or after the run was cancelled while waiting for a permit).
         fallback = step.get("fallback") if isinstance(step.get("fallback"), dict) else None
-        if fallback and fallback.get("capability"):
+        if not cancel_event.is_set() and fallback and fallback.get("capability"):
             fb_cond = fallback.get("condition") if isinstance(fallback.get("condition"), dict) else None
             if fb_cond is None or _evaluate_condition(fb_cond, resolved_inputs, {}, None, None):
                 log(
@@ -998,7 +999,7 @@ class WorkflowExecutor:
                             )
                             return await finish_item(item_idx, {
                                 "index": item_idx,
-                                "status": "failed",
+                                "status": "cancelled" if cancel_event.is_set() else "failed",
                                 "errorCode": out.error_code,
                                 "errorMessage": out.error_message,
                                 "outcomeUnknown": out.outcome_unknown,

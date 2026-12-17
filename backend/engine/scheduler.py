@@ -41,9 +41,13 @@ async def _wait_for_slot(
             raise StepWaitCancelled("run cancelled while waiting for step permit")
         try:
             await asyncio.wait_for(cond.wait_for(predicate), timeout=CANCEL_POLL_SECONDS)
-            return
         except asyncio.TimeoutError:
             continue
+        # A holder can release and notify in the same poll window as the cancel.
+        # Re-check after waking so a cancelled run never consumes a permit.
+        if cancel_event.is_set():
+            raise StepWaitCancelled("run cancelled while waiting for step permit")
+        return
 
 
 def _env_limit(*names: str, default: int) -> int:
