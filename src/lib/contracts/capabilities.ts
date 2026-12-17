@@ -395,5 +395,17 @@ export const builtinCapabilities: CapabilityDefinition[] = [
     ],
     editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: true }, result: { renderer: "auto" },
   },
+  {
+    id: "core.scene", version: "1",
+    usage: { whenToUse: "把已发布的其他场景作为单个步骤复用（例如统一复用生图场景或后处理场景）；默认自动跟踪目标场景最新已发布版本，也可手动钉住固定版本号。在当前父运行内直接内联执行，媒体零拷贝，内置循环引用检测与最大嵌套深度限制。" },
+    label: "嵌套场景", category: "流程",
+    description: "在当前运行内直接内联执行另一个已发布场景：按子场景的输入契约传入参数（未传项自动回填子场景 defaultValue），输出按子场景最终 outputs 投影返回。默认跟踪目标场景最新已发布版，也可以指定固定版本号；拒绝调用未发布场景、循环引用或超过最大嵌套深度（5 层）。",
+    dependencyMode: "declared", legacy: { kind: "capability" }, inputs: [], outputs: [],
+    config: [
+      { key: "sceneId", label: "目标场景 ID", type: "text", required: true, placeholder: "image_generation", description: "要调用的子场景 ID；该场景必须至少发布过一个版本。" },
+      { key: "version", label: "固定版本号（可选）", type: "number", placeholder: "留空则自动跟踪最新已发布版", description: "可选正整数；留空时每次执行自动使用目标场景的最新已发布版本，填写后钉住指定历史发布版本。" },
+    ],
+    editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: true }, result: { renderer: "auto" },
+  },
   telaCapability,
 ];

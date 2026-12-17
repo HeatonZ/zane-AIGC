@@ -18,7 +18,7 @@ TELA_SERVE_YIELDERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
 # 进程内跨 generation 的单例租约持有者；跨进程由操作系统命名互斥锁约束。
 TELA_PROCESS_LEASE: dict[str, Any] = {"holder": None}
 
-# Only the 7 active core capabilities exist in the redesigned backend.
+# Only the 8 active core capabilities exist in the redesigned backend.
 # The 11 retired legacy capabilities are restricted to read-only historical archive migration.
 CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.comfyui",
@@ -28,6 +28,7 @@ CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.tela",
     "core.qwen_tts",
     "core.code",
+    "core.scene",
 )
 
 RETIRED_CAPABILITY_PREFIXES: tuple[str, ...] = (
@@ -100,7 +101,7 @@ class ProviderContext:
     cancel_event: asyncio.Event
     existing_receipt: ExternalReceiptRecord | None = None
     output_ports: tuple[dict[str, Any], ...] = ()
-
+    call_stack: tuple[str, ...] = ()
 
 class CapabilityProvider(Protocol):
     """Unified interface implemented by all 7 core capability executors."""
@@ -141,7 +142,7 @@ class RunQueuePort(Protocol):
 
 
 def validate_capability_id(capability_id: str) -> str:
-    """Ensure only the 7 canonical core capabilities can run on the new backend."""
+    """Ensure only the canonical core capabilities can run on the new backend."""
     if capability_id in CORE_CAPABILITY_IDS:
         return capability_id
     if any(capability_id == p or capability_id.startswith(p) for p in RETIRED_CAPABILITY_PREFIXES):
@@ -178,8 +179,7 @@ def step_capability_id(step: dict[str, Any]) -> str | None:
 
 
 class ProviderRegistry:
-    """Registry strictly limited to the 7 CORE_CAPABILITY_IDS."""
-
+    """Registry strictly limited to the canonical CORE_CAPABILITY_IDS."""
     def __init__(self) -> None:
         self._providers: dict[str, CapabilityProvider] = {}
 

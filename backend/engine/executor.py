@@ -279,6 +279,13 @@ class WorkflowExecutor:
         self._scheduler = scheduler
         self._cancel_registry = cancel_registry or CancelRegistry()
         self._active_cancels: dict[UUID, asyncio.Event] = {}
+        try:
+            scene_provider = self._providers.get("core.scene")
+            bind = getattr(scene_provider, "bind", None)
+            if callable(bind):
+                bind(subworkflow_runner=self.execute_inline_subworkflow)
+        except ApiError:
+            pass
 
     def signal_cancel(self, run_id: UUID) -> None:
         self._cancel_registry.signal(run_id)
@@ -300,13 +307,14 @@ class WorkflowExecutor:
     async def _invoke_step_item(
         self,
         *,
-        run: StoredRun,
+        run: Any,
         step: dict[str, Any],
         item_key: str,
         resolved_inputs: dict[str, Any],
         cancel_event: asyncio.Event,
         step_outputs: dict[str, dict[str, Any]] | None = None,
         on_running: Callable[[], Awaitable[None]] | None = None,
+        call_stack: tuple[str, ...] = (),
     ) -> ProviderOutcome:
         cap_id = step_capability_id(step)
         if cap_id is None:
@@ -358,7 +366,15 @@ class WorkflowExecutor:
                     cancel_event=cancel_event,
                     existing_receipt=existing_rec,
                     output_ports=tuple(step.get("outputs") or []),
+                    call_stack=call_stack,
                 )
+                # Composite nested-scene steps orchestrate child steps inline; each
+                # leaf child step acquires its own scheduler permit, so the outer
+                # scene wrapper must NOT hold a general permit (prevents deadlock).
+                if cap_id == "core.scene":
+                    if on_running is not None:
+                        await on_running()
+                    return await provider.execute(pctx)
                 base_url = config.get("baseUrl") if isinstance(config.get("baseUrl"), str) else None
                 # The pool is resolved per invocation: a core.code step that declares
                 # video_postprocess must hold the exclusive GPU lock even though the
@@ -377,8 +393,6 @@ class WorkflowExecutor:
                     if on_running is not None:
                         await on_running()
                     return await provider.execute(pctx)
-
-            if not getattr(provider, "external_receipt_required", True):
                 try:
                     return await run_under_pool()
                 except StepWaitCancelled:
@@ -528,10 +542,210 @@ class WorkflowExecutor:
                     item_key=f"{item_key}:fallback",
                     resolved_inputs=resolved_inputs,
                     cancel_event=cancel_event,
+                    step_outputs=step_outputs,
                     on_running=on_running,
+                    call_stack=call_stack,
                 )
         return outcome
 
+    async def execute_inline_subworkflow(
+        self,
+        *,
+        run_id: UUID,
+        parent_step_id: str,
+        parent_item_key: str,
+        target_scene_id: str,
+        target_version: int,
+        workflow: dict[str, Any],
+        child_inputs: dict[str, Any],
+        cancel_event: asyncio.Event,
+        call_stack: tuple[str, ...],
+    ) -> ProviderOutcome:
+        """Execute a published child scene inline within the parent run's archive and scheduler."""
+        from types import SimpleNamespace
+
+        run_ref = SimpleNamespace(run_id=run_id)
+        child_steps = workflow.get("steps") if isinstance(workflow.get("steps"), list) else []
+        child_outputs: dict[str, dict[str, Any]] = {}
+        child_fallback_targets: set[str] = set()
+        safe_item = re.sub(r"[^A-Za-z0-9_.-]", "_", parent_item_key)[:40] or "single"
+        log(
+            "info",
+            "scene.nested.started",
+            runId=str(run_id),
+            parentStepId=parent_step_id,
+            itemKey=parent_item_key,
+            targetSceneId=target_scene_id,
+            targetVersion=target_version,
+            depth=len(call_stack),
+        )
+        for idx, raw_step in enumerate(child_steps):
+            if not isinstance(raw_step, dict) or not raw_step.get("id"):
+                continue
+            child_sid = str(raw_step["id"])
+            if await self._is_cancelled(run_id, cancel_event):
+                return ProviderOutcome(
+                    status="failed",
+                    error_code="RUN_CANCELLED",
+                    error_message="任务已取消",
+                    receipt_state=ExternalReceiptState.FAILED,
+                )
+            if child_sid not in child_fallback_targets and not _evaluate_condition(
+                raw_step.get("startCondition"), child_inputs, child_outputs, None, None
+            ):
+                child_outputs[child_sid] = {}
+                continue
+
+            scoped_step = {**raw_step, "id": f"{parent_step_id}__{safe_item}__{child_sid}"}
+            exec_cfg = raw_step.get("execution") if isinstance(raw_step.get("execution"), dict) else {}
+            if exec_cfg.get("mode") == "for_each":
+                raw_items = _resolve_ref(exec_cfg.get("sourceRef"), child_inputs, child_outputs, None, None)
+                items_list = list(raw_items) if isinstance(raw_items, list) else []
+                carry_cfg = exec_cfg.get("carry") if isinstance(exec_cfg.get("carry"), dict) else None
+                carry_val = (
+                    _resolve_ref(carry_cfg.get("initialSourceRef"), child_inputs, child_outputs, None, None)
+                    if carry_cfg
+                    else None
+                )
+                item_outputs_list: list[dict[str, Any]] = []
+                for item_idx, item_val in enumerate(items_list):
+                    if await self._is_cancelled(run_id, cancel_event):
+                        return ProviderOutcome(
+                            status="failed",
+                            error_code="RUN_CANCELLED",
+                            error_message="任务已取消",
+                            receipt_state=ExternalReceiptState.FAILED,
+                        )
+                    r_in = {
+                        inp["key"]: _resolve_ref(
+                            inp.get("sourceRef", inp.get("literalValue")), child_inputs, child_outputs, carry_val, item_val
+                        )
+                        for inp in (raw_step.get("inputs") or [])
+                        if isinstance(inp, dict) and inp.get("key")
+                    }
+                    r_in.setdefault("item", deepcopy(item_val))
+                    if carry_val is not None:
+                        r_in.setdefault("carry", deepcopy(carry_val))
+                    out = await self._invoke_step_item(
+                        run=run_ref,
+                        step=scoped_step,
+                        item_key=f"item:{item_idx}",
+                        resolved_inputs=r_in,
+                        cancel_event=cancel_event,
+                        step_outputs=child_outputs,
+                        call_stack=call_stack,
+                    )
+                    if out.status != "completed":
+                        log(
+                            "error",
+                            "scene.nested.failed",
+                            runId=str(run_id),
+                            parentStepId=parent_step_id,
+                            targetSceneId=target_scene_id,
+                            childStepId=child_sid,
+                            errorCode=out.error_code or "STEP_FAILED",
+                        )
+                        return out
+                    item_outputs_list.append(deepcopy(out.outputs))
+                    if carry_cfg is not None:
+                        carry_key = str(carry_cfg.get("outputKey") or "carry")
+                        carry_val = out.outputs.get(carry_key, out.outputs)
+                child_outputs[child_sid] = {"items": item_outputs_list}
+            else:
+                r_in = {
+                    inp["key"]: _resolve_ref(
+                        inp.get("sourceRef", inp.get("literalValue")), child_inputs, child_outputs, None, None
+                    )
+                    for inp in (raw_step.get("inputs") or [])
+                    if isinstance(inp, dict) and inp.get("key")
+                }
+                out = await self._invoke_step_item(
+                    run=run_ref,
+                    step=scoped_step,
+                    item_key="single",
+                    resolved_inputs=r_in,
+                    cancel_event=cancel_event,
+                    step_outputs=child_outputs,
+                    call_stack=call_stack,
+                )
+                if out.status != "completed":
+                    fb_target = None
+                    if not out.outcome_unknown and not cancel_event.is_set():
+                        candidate = _match_step_fallback(raw_step, out, child_inputs, child_outputs)
+                        if candidate is not None and any(
+                            isinstance(later, dict) and str(later.get("id")) == candidate
+                            for later in child_steps[idx + 1:]
+                        ):
+                            fb_target = candidate
+                    if fb_target is not None:
+                        child_outputs[child_sid] = {}
+                        child_fallback_targets.add(fb_target)
+                        continue
+                    log(
+                        "error",
+                        "scene.nested.failed",
+                        runId=str(run_id),
+                        parentStepId=parent_step_id,
+                        targetSceneId=target_scene_id,
+                        childStepId=child_sid,
+                        errorCode=out.error_code or "STEP_FAILED",
+                    )
+                    return out
+                child_outputs[child_sid] = deepcopy(out.outputs)
+
+        projected: dict[str, Any] = {}
+        declared_outputs = [o for o in (workflow.get("outputs") or []) if isinstance(o, dict) and o.get("key")]
+        for out_def in declared_outputs:
+            out_key = str(out_def["key"])
+            source_ref = out_def.get("sourceRef")
+            val = _resolve_ref(source_ref, child_inputs, child_outputs, None, None)
+            if val is None and isinstance(source_ref, str) and source_ref.startswith("step."):
+                parts = source_ref.split(".")
+                if len(parts) >= 4 and parts[2] == "outputs":
+                    ref_sid, ref_key = parts[1], parts[3]
+                    ref_outs = child_outputs.get(ref_sid) or {}
+                    if isinstance(ref_outs.get("items"), list):
+                        collected: list[Any] = []
+                        media_kind: str | None = None
+                        media_items_flat: list[dict[str, Any]] = []
+                        all_media = True
+                        for it in ref_outs["items"]:
+                            if not isinstance(it, dict) or ref_key not in it:
+                                continue
+                            iv = it[ref_key]
+                            collected.append(deepcopy(iv))
+                            if isinstance(iv, dict) and iv.get("__zaneRuntime") == "media" and isinstance(iv.get("items"), list):
+                                media_kind = str(iv.get("mediaKind") or media_kind or "image")
+                                media_items_flat.extend(deepcopy(iv["items"]))
+                            else:
+                                all_media = False
+                        if collected and all_media and media_kind:
+                            val = {
+                                "kind": "media",
+                                "__zaneRuntime": "media",
+                                "mediaKind": media_kind,
+                                "items": media_items_flat,
+                            }
+                        elif collected:
+                            val = collected
+            if val is not None:
+                projected[out_key] = val
+
+        log(
+            "info",
+            "scene.nested.completed",
+            runId=str(run_id),
+            parentStepId=parent_step_id,
+            itemKey=parent_item_key,
+            targetSceneId=target_scene_id,
+            targetVersion=target_version,
+            outputKeys=len(projected),
+        )
+        return ProviderOutcome(
+            status="completed",
+            outputs=projected,
+            receipt_state=ExternalReceiptState.COMPLETED,
+        )
     async def _keep_lease_alive(
         self,
         run_id: UUID,
@@ -630,6 +844,8 @@ class WorkflowExecutor:
         workflow = snapshot.get("workflow") if isinstance(snapshot.get("workflow"), dict) else {}
         steps = workflow.get("steps") if isinstance(workflow.get("steps"), list) else []
         inputs_map = dict((claimed_run.submission.get("inputValues") or {}))
+        root_scene_id = str(claimed_run.scene_id or workflow.get("sceneId") or "").strip()
+        root_call_stack: tuple[str, ...] = (root_scene_id,) if root_scene_id else ()
         step_states: dict[str, dict[str, Any]] = dict(snapshot.get("stepStates") or {})
         reused_step_ids = set(str(x) for x in (snapshot.get("reusedStepIds") or []))
         resolved_reviews = dict(snapshot.get("resolvedReviews") or {})
@@ -982,6 +1198,7 @@ class WorkflowExecutor:
                             cancel_event=cancel_event,
                             step_outputs=step_outputs,
                             on_running=on_item_running,
+                            call_stack=root_call_stack,
                         )
                         if out.status != "completed":
                             log(
@@ -1108,6 +1325,7 @@ class WorkflowExecutor:
                         cancel_event=cancel_event,
                         step_outputs=step_outputs,
                         on_running=on_step_running,
+                        call_stack=root_call_stack,
                     )
                     if out.status != "completed":
                         log(

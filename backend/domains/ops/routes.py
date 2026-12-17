@@ -217,6 +217,14 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True},
         "result": {"renderer": "auto"},
     },
+    "core.scene": {
+        "label": "调用已发布场景",
+        "description": "在当前运行内联复用另一个已发布场景，默认跟踪最新已发布版本，也支持固定版本号。",
+        "category": "流程",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": True},
+        "result": {"renderer": "auto"},
+    },
 }
 
 
