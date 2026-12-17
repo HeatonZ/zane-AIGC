@@ -1629,6 +1629,38 @@ class TelaServeSettingsTests(unittest.TestCase):
         service = SystemSettingsService(MemorySettingsRepo())
         self.assertEqual(service._project_tela(None, 0)["serveIdleFreeSeconds"], 1800)
 
+    def test_nvfp4_checkpoint_uses_branch_lora_mode(self) -> None:
+        provider = TelaProvider()
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            for rel in (
+                "diffusion_models/minimax-h3-fl2va-nvfp4.safetensors",
+                "diffusion_models/minimax_h3_hybrid-int8.safetensors",
+                "text_encoders/qwen.safetensors",
+                "vae/video.safetensors",
+                "vae/audio.safetensors",
+                "loras/h3/pika.safetensors",
+            ):
+                target = models / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"ok")
+            base = {
+                "textEncoder": "qwen.safetensors",
+                "videoVae": "video.safetensors",
+                "audioVae": "audio.safetensors",
+                "loras": {"fl2va": {"file": "h3/pika.safetensors", "strength": 1.0}},
+            }
+            nvfp4_flags = provider._model_arguments({**base, "checkpoints": {"fl2va": "minimax-h3-fl2va-nvfp4.safetensors"}}, "fl2va", models)
+            int8_flags = provider._model_arguments({**base, "checkpoints": {"fl2va": "minimax_h3_hybrid-int8.safetensors"}}, "fl2va", models)
+            explicit_flags = provider._model_arguments(
+                {**base, "checkpoints": {"fl2va": "minimax_h3_hybrid-int8.safetensors"}, "loras": {"fl2va": {"file": "h3/pika.safetensors", "strength": 0.8, "mode": "branch"}}},
+                "fl2va",
+                models,
+            )
+            self.assertTrue(nvfp4_flags[nvfp4_flags.index("--lora") + 1].endswith(":1.0:branch"))
+            self.assertTrue(int8_flags[int8_flags.index("--lora") + 1].endswith(":1.0"))
+            self.assertTrue(explicit_flags[explicit_flags.index("--lora") + 1].endswith(":0.8:branch"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1478,7 +1478,13 @@ class TelaProvider:
             lora_path = (models / "loras" / str(lora["file"])).resolve()
             if not lora_path.is_file() or not lora_path.is_relative_to(models.resolve()):
                 raise ApiError(409, "TELA_MODEL_FILE_MISSING", "Tela LoRA 缺失")
-            flags.extend(["--lora", f"{lora_path}:{float(lora.get('strength') or 1)}"])
+            lora_spec = f"{lora_path}:{float(lora.get('strength') or 1)}"
+            lora_mode = str(lora.get("mode") or "").strip().lower()
+            if not lora_mode and "nvfp4" in checkpoint.lower():
+                lora_mode = "branch"
+            if lora_mode in {"fold", "branch", "ref"}:
+                lora_spec = f"{lora_spec}:{lora_mode}"
+            flags.extend(["--lora", lora_spec])
         else:
             flags.extend(["--lora", "none"])
         return flags
