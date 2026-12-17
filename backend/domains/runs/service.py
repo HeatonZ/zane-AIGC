@@ -19,6 +19,7 @@ from backend.engine.contracts import step_capability_id
 from backend.engine.executor import WorkflowExecutor, _resolve_ref, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
+from backend.engine.scene_expand import expand_workflow_scenes
 from backend.hotupdate.cancel import CancelRegistry
 
 from .asset_media import AssetMediaReader, contains_asset_references, materialize_asset_references
@@ -294,6 +295,7 @@ class RunService:
         cancel_registry: CancelRegistry | None = None,
         data_dir: Path | None = None,
         asset_service: AssetMediaReader | None = None,
+        scene_service: Any | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
@@ -302,6 +304,7 @@ class RunService:
         self._cancel_registry = cancel_registry
         self._data_dir = data_dir
         self._asset_service = asset_service
+        self._scene_service = scene_service
 
     async def _configured_project_directory(self) -> str:
         if self._settings is None:
@@ -325,8 +328,20 @@ class RunService:
         run_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
         resumed_uuid = _parse_run_uuid(req.resumeFromRunId) if req.resumeFromRunId else None
         scene_id = req.sceneId.strip() or str(req.workflow.get("sceneId") or "default").strip() or "default"
-        steps = _validate_workflow_capabilities(req.workflow)
-        workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
+        raw_workflow_doc = req.workflow if isinstance(req.workflow, dict) else {}
+        has_kind_scene = any(
+            isinstance(s, dict) and s.get("kind") == "scene"
+            for s in (raw_workflow_doc.get("steps") or [])
+        )
+        if self._scene_service is not None or has_kind_scene:
+            workflow_doc = await expand_workflow_scenes(
+                raw_workflow_doc,
+                scene_service=self._scene_service,
+                parent_scene_id=scene_id,
+            )
+        else:
+            workflow_doc = raw_workflow_doc
+        steps = _validate_workflow_capabilities(workflow_doc)
         submission_values = _apply_input_defaults(workflow_doc, req.inputValues)
         reserve_units = _workflow_min_reserve_units(workflow_doc, submission_values, req.maxReservedCreditsUnits)
         materialized_paths: tuple[Path, ...] = ()
@@ -354,7 +369,7 @@ class RunService:
         submission: dict[str, Any] = {"inputValues": submission_values}
         if req.runTitle:
             submission["runTitle"] = req.runTitle
-        snapshot: dict[str, Any] = {"workflow": deepcopy(req.workflow), "stepStates": {}}
+        snapshot: dict[str, Any] = {"workflow": deepcopy(workflow_doc), "stepStates": {}}
         if req.runTitle:
             snapshot["runTitle"] = req.runTitle
         try:

@@ -143,6 +143,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         cancel_registry=context.cancel_registry,
         data_dir=context.data_dir,
         asset_service=asset_svc,
+        scene_service=scene_svc,
     )
     package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir,
                                      video_postproc=video_postproc_svc)
