@@ -38,7 +38,7 @@ function defaultLiteralForInput(value: JsonValue | undefined): string {
   return JSON.stringify(value);
 }
 
-/** core.scene 的子场景与版本选择：直接读写 capabilityConfig.sceneId / version，并支持一键同步子场景端口。 */
+/** 嵌套场景步骤（kind: "scene"）的子场景与版本选择：读写 step.scene，并在运行时展开为子场景的具体步骤。 */
 export default function SceneStepConfig({
   currentSceneId,
   step,
@@ -56,8 +56,8 @@ export default function SceneStepConfig({
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState("");
 
-  const targetSceneId = String(step.capabilityConfig?.sceneId ?? "").trim();
-  const rawVersion = step.capabilityConfig?.version;
+  const targetSceneId = String(step.scene?.sceneId ?? step.capabilityConfig?.sceneId ?? "").trim();
+  const rawVersion = step.scene?.version ?? step.capabilityConfig?.version;
   const pinnedVersion =
     typeof rawVersion === "number" && Number.isInteger(rawVersion) && rawVersion > 0
       ? String(rawVersion)
@@ -104,13 +104,15 @@ export default function SceneStepConfig({
     return () => controller.abort();
   }, [targetSceneId, refresh]);
 
-  function writeConfig(patch: Record<string, JsonValue | undefined>) {
-    const nextConfig: Record<string, JsonValue> = { ...step.capabilityConfig };
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === undefined) delete nextConfig[key];
-      else nextConfig[key] = value;
-    }
-    onChange({ ...step, capabilityConfig: nextConfig });
+  function writeConfig(patch: { sceneId?: string; version?: number | undefined }) {
+    const nextSceneId = patch.sceneId !== undefined ? patch.sceneId : targetSceneId;
+    const nextVersion = "version" in patch ? patch.version : (pinnedVersion ? Number(pinnedVersion) : undefined);
+    const { capabilityId: _capId, capabilityVersion: _capVer, capabilityConfig: _capCfg, ...rest } = step;
+    onChange({
+      ...rest,
+      kind: "scene",
+      scene: nextVersion !== undefined ? { sceneId: nextSceneId, version: nextVersion } : { sceneId: nextSceneId },
+    });
   }
 
   async function syncPortsFromChild() {
@@ -164,7 +166,7 @@ export default function SceneStepConfig({
       <div className="designer-subsection-heading">
         <div>
           <h3>嵌套子场景</h3>
-          <p>选择要复用的已发布场景；默认自动跟踪最新已发布版，也可钉住指定版本。在父运行内直接内联执行，媒体零拷贝。</p>
+          <p>选择要复用的已发布场景；默认自动跟踪最新已发布版，也可钉住指定版本。实际运行时会自动展开为子场景的真实步骤，运行详情中不显示嵌套壳步骤。</p>
         </div>
         <button
           className="text-button"

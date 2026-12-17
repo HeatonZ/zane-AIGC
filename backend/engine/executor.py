@@ -209,9 +209,27 @@ def _compare_condition(left: Any, canonical_op: str, right: Any) -> bool:
     return left == right
 
 
+def _resolve_input_entry(
+    inp: dict[str, Any],
+    inputs_map: dict[str, Any],
+    step_outputs: dict[str, dict[str, Any]],
+    carry: Any,
+    item_val: Any,
+) -> Any:
+    if inp.get("valueSource") == "literal":
+        return inp.get("literalValue")
+    src = inp.get("sourceRef")
+    if src is None or src == "":
+        return inp.get("literalValue")
+    return _resolve_ref(src, inputs_map, step_outputs, carry, item_val)
+
+
 def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any], step_outputs: dict[str, dict[str, Any]], carry: Any, item_val: Any) -> bool:
     if not isinstance(cond, dict):
         return True
+    all_of = cond.get("allOf")
+    if isinstance(all_of, list) and all_of:
+        return all(_evaluate_condition(sub, inputs_map, step_outputs, carry, item_val) for sub in all_of)
     rules = cond.get("rules")
     if not isinstance(rules, list) or not rules:
         return True
@@ -220,7 +238,11 @@ def _evaluate_condition(cond: dict[str, Any] | None, inputs_map: dict[str, Any],
     for rule in rules:
         if not isinstance(rule, dict):
             continue
-        left = _resolve_ref(rule.get("leftRef"), inputs_map, step_outputs, carry, item_val)
+        left = (
+            rule.get("leftValue")
+            if rule.get("leftValueSource") == "literal"
+            else _resolve_ref(rule.get("leftRef"), inputs_map, step_outputs, carry, item_val)
+        )
         raw_op = str(rule.get("operator", "eq"))
         canonical_op = _CONDITION_OPERATOR_ALIASES.get(raw_op, raw_op)
         right = (
@@ -851,6 +873,29 @@ class WorkflowExecutor:
         resolved_reviews = dict(snapshot.get("resolvedReviews") or {})
         # Steps promoted by a stepId fallback run regardless of their normal startCondition.
         fallback_targets: set[str] = set(str(x) for x in (snapshot.get("fallbackTargets") or []))
+        item_fallback_targets: set[tuple[str, int]] = {
+            (str(pair[0]), int(pair[1]))
+            for pair in (snapshot.get("itemFallbackTargets") or [])
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+        }
+        scope_steps: dict[str, set[str]] = {}
+        for st_def in steps:
+            if not isinstance(st_def, dict) or not st_def.get("id"):
+                continue
+            ex = st_def.get("execution") if isinstance(st_def.get("execution"), dict) else {}
+            sc = ex.get("itemScope")
+            if isinstance(sc, str) and sc.strip():
+                scope_steps.setdefault(sc.strip(), set()).add(str(st_def["id"]))
+        item_step_outputs: dict[str, dict[int, dict[str, Any]]] = {}
+        for prev_sid, prev_st in step_states.items():
+            if not isinstance(prev_st, dict) or not isinstance(prev_st.get("items"), list):
+                continue
+            per_item: dict[int, dict[str, Any]] = {}
+            for it in prev_st["items"]:
+                if isinstance(it, dict) and "index" in it:
+                    per_item[int(it["index"])] = dict(it.get("outputs") or {})
+            if per_item:
+                item_step_outputs[prev_sid] = per_item
 
         # Run timing: startedAt is written once on the first claim and preserved across
         # review pauses/resumes; duration is measured with a monotonic clock.
@@ -1070,7 +1115,9 @@ class WorkflowExecutor:
                         run_snapshot=snapshot,
                     )
 
-                if sid not in fallback_targets and not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
+                exec_cfg = step.get("execution") if isinstance(step.get("execution"), dict) else {}
+                item_scope = str(exec_cfg.get("itemScope") or "").strip() if exec_cfg.get("mode") == "for_each" else ""
+                if not item_scope and sid not in fallback_targets and not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
                     log("info", "step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
                     step_states[sid] = clear_timing({"stepId": sid, "status": "skipped", "outputs": {}})
                     step_outputs[sid] = {}
@@ -1087,8 +1134,6 @@ class WorkflowExecutor:
                         event_payload={"stepId": sid},
                     )
                     continue
-
-                exec_cfg = step.get("execution") if isinstance(step.get("execution"), dict) else {}
                 unit_cost = max(0, int(step.get("unitCredits") or 0))
                 log(
                     "info",
@@ -1176,10 +1221,22 @@ class WorkflowExecutor:
                             return await finish_item(
                                 item_idx, {"index": item_idx, "status": "cancelled", "outputs": {}}
                             )
+                        if prev_item and (prev_item.get("status") == "skipped" or prev_item.get("fallbackStepId")):
+                            if prev_item.get("fallbackStepId"):
+                                item_fallback_targets.add((str(prev_item["fallbackStepId"]), item_idx))
+                            return deepcopy(prev_item)
+                        local_step_outputs = step_outputs
+                        if item_scope:
+                            local_step_outputs = dict(step_outputs)
+                            for peer_sid in scope_steps.get(item_scope, ()):
+                                if peer_sid in item_step_outputs:
+                                    local_step_outputs[peer_sid] = item_step_outputs[peer_sid].get(item_idx, {})
+                            if (sid, item_idx) not in item_fallback_targets and not _evaluate_condition(
+                                step.get("startCondition"), inputs_map, local_step_outputs, cur_carry, item_val
+                            ):
+                                return await finish_item(item_idx, {"index": item_idx, "status": "skipped", "outputs": {}})
                         r_in = {
-                            inp["key"]: _resolve_ref(
-                                inp.get("sourceRef", inp.get("literalValue")), inputs_map, step_outputs, cur_carry, item_val
-                            )
+                            inp["key"]: _resolve_input_entry(inp, inputs_map, local_step_outputs, cur_carry, item_val)
                             for inp in (step.get("inputs") or [])
                             if isinstance(inp, dict) and inp.get("key")
                         }
@@ -1196,11 +1253,35 @@ class WorkflowExecutor:
                             item_key=f"item:{item_idx}",
                             resolved_inputs=r_in,
                             cancel_event=cancel_event,
-                            step_outputs=step_outputs,
+                            step_outputs=local_step_outputs,
                             on_running=on_item_running,
                             call_stack=root_call_stack,
                         )
                         if out.status != "completed":
+                            fb_target: str | None = None
+                            if item_scope and not cancel_event.is_set():
+                                candidate = _match_step_fallback(step, out, inputs_map, local_step_outputs)
+                                if candidate and candidate in step_indices and step_indices[candidate] > idx:
+                                    fb_target = candidate
+                            if fb_target is not None:
+                                item_fallback_targets.add((fb_target, item_idx))
+                                snapshot["itemFallbackTargets"] = sorted([list(p) for p in item_fallback_targets])
+                                log(
+                                    "warn",
+                                    "step.item.fallback",
+                                    stepId=str(step["id"]),
+                                    itemIndex=item_idx,
+                                    errorCode=out.error_code,
+                                    fallbackStepId=fb_target,
+                                )
+                                return await finish_item(item_idx, {
+                                    "index": item_idx,
+                                    "status": "failed",
+                                    "fallbackStepId": fb_target,
+                                    "errorCode": out.error_code,
+                                    "errorMessage": out.error_message,
+                                    "outputs": {},
+                                })
                             log(
                                 "warn" if out.status == "submitted" else "error",
                                 "step.item.failed",
@@ -1232,9 +1313,9 @@ class WorkflowExecutor:
                         for item_idx, item_val in enumerate(items_list):
                             res_it = await run_one(item_idx, item_val, carry_val)
                             item_results.append(res_it)
-                            if res_it["status"] != "completed":
+                            if res_it["status"] not in ("completed", "skipped") and not res_it.get("fallbackStepId"):
                                 break
-                            if carry_cfg is not None:
+                            if carry_cfg is not None and res_it["status"] == "completed":
                                 carry_key = str(carry_cfg.get("outputKey") or "carry")
                                 carry_val = (res_it.get("outputs") or {}).get(carry_key, res_it.get("outputs"))
                     else:
@@ -1253,7 +1334,16 @@ class WorkflowExecutor:
                             await asyncio.gather(*tasks, return_exceptions=True)
                             raise
 
-                    failed_it = next((r for r in item_results if r["status"] != "completed"), None)
+                    if item_scope:
+                        item_step_outputs[sid] = {
+                            int(it["index"]): dict(it.get("outputs") or {})
+                            for it in item_results
+                            if isinstance(it, dict) and "index" in it
+                        }
+                    failed_it = next(
+                        (r for r in item_results if r["status"] not in ("completed", "skipped") and not r.get("fallbackStepId")),
+                        None,
+                    )
                     if failed_it is not None:
                         log(
                             "error",
@@ -1300,6 +1390,23 @@ class WorkflowExecutor:
                             },
                         )
 
+                    all_skipped = bool(item_results) and all(it.get("status") == "skipped" for it in item_results)
+                    if all_skipped:
+                        step_outputs[sid] = {}
+                        step_states[sid] = clear_timing({"stepId": sid, "status": "skipped", "outputs": {}, "items": ordered_items(item_slots)})
+                        snapshot["stepStates"] = step_states
+                        await self._store.save_progress(
+                            claimed_run.run_id,
+                            claim_token,
+                            step_id=sid,
+                            step_index=idx,
+                            step_status="skipped",
+                            step_snapshot=step_states[sid],
+                            run_snapshot=snapshot,
+                            event_type="step.skipped",
+                            event_payload={"stepId": sid},
+                        )
+                        continue
                     agg_outs = {"items": [it.get("outputs") or {} for it in item_results]}
                     step_outputs[sid] = agg_outs
                     current = dict(step_states.get(sid) or {"stepId": sid})
@@ -1307,9 +1414,7 @@ class WorkflowExecutor:
                     step_states[sid] = current
                 else:
                     r_in = {
-                        inp["key"]: _resolve_ref(
-                            inp.get("sourceRef", inp.get("literalValue")), inputs_map, step_outputs, None, None
-                        )
+                        inp["key"]: _resolve_input_entry(inp, inputs_map, step_outputs, None, None)
                         for inp in (step.get("inputs") or [])
                         if isinstance(inp, dict) and inp.get("key")
                     }

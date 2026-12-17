@@ -173,6 +173,7 @@ const stepKindLabels: Record<WorkflowStepKind, string> = {
   manual: "人工处理",
   control: "控制节点",
   capability: "能力包",
+  scene: "嵌套场景",
 };
 
 const MAX_STEP_CONCURRENCY = 32;
@@ -281,6 +282,18 @@ function newStep(index: number): WorkflowStepDefinition {
     capabilityId: "core.llm",
     inputs: [],
     outputs: [{ key: "result", label: "结构化结果", type: "json" }],
+    promptTemplate: "",
+  };
+}
+
+function newSceneStep(index: number): WorkflowStepDefinition {
+  return {
+    id: `scene_${Date.now().toString(36)}_${index}`,
+    name: `嵌套场景 ${index}`,
+    kind: "scene",
+    scene: { sceneId: "" },
+    inputs: [],
+    outputs: [],
     promptTemplate: "",
   };
 }
@@ -695,6 +708,12 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
 
   function addStep() {
     const step = newStep(workflow.steps.length + 1);
+    update({ ...workflow, steps: [...workflow.steps, step] });
+    setSelection({ kind: "step", stepId: step.id });
+  }
+
+  function addSceneStep() {
+    const step = newSceneStep(workflow.steps.length + 1);
     update({ ...workflow, steps: [...workflow.steps, step] });
     setSelection({ kind: "step", stepId: step.id });
   }
@@ -1237,6 +1256,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
             </button>)}
           </div>
           <button className="designer-add-step" onClick={addStep}><Plus size={15} />添加步骤</button>
+          <button className="designer-add-step" onClick={addSceneStep}><Plus size={15} />添加嵌套场景</button>
           <div className="designer-index-divider" />
           <button className={`designer-index-item ${selection.kind === "outputs" ? "active" : ""}`} onClick={() => setSelection({ kind: "outputs" })}>
             <span className="designer-index-icon output-index-icon"><FileOutput size={16} /></span><span className="designer-index-copy"><strong>最终输出</strong><small>{workflow.outputs.length} 个字段</small></span>
@@ -1337,12 +1357,17 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
           {selection.kind === "step" && selectedStep && <section className="step-editor">
             <div className="designer-form-row">
               <div className="field-group"><label className="field-label">步骤名称</label><DeferredInput className="text-input" value={selectedStep.name} onCommit={(value) => updateStep(selectedStep.id, (step) => ({ ...step, name: value }))} /></div>
-              <StepCapabilityPicker key={selectedStep.id} step={selectedStep} capabilities={capabilities} onChange={(id) => changeStepCapability(selectedStep.id, id)} />
+              {selectedStep.kind === "scene" || selectedStep.capabilityId === "core.scene"
+                ? <div className="field-group"><label className="field-label">步骤类型</label><div className="text-input" style={{ display: "flex", alignItems: "center", opacity: 0.85 }}>嵌套场景（运行时展开为子步骤）</div></div>
+                : <StepCapabilityPicker key={selectedStep.id} step={selectedStep} capabilities={capabilities.filter((c) => c.id !== "core.scene")} onChange={(id) => changeStepCapability(selectedStep.id, id)} />}
             </div>
-            {capabilityError && <div className="notice" role="status">能力目录未连接，暂时显示内置能力。{capabilityError}</div>}
-            {selectedCapability && selectedStep.capabilityId === "core.mcp_tool" ? <McpToolStepConfig step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} onOpenConnections={onOpenConnections} /> : null}
-            {selectedCapability && selectedStep.capabilityId === "core.scene" ? <SceneStepConfig currentSceneId={sceneId} step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} /> : null}
-            {selectedCapability ? (selectedStep.capabilityId === "core.scene" ? null : <CapabilityConfigEditor step={selectedStep} definition={selectedStep.capabilityId === "core.mcp_tool" ? { ...selectedCapability, label: "参数与输出映射", description: "工具参数、参考图映射、异步轮询与输出路径；服务和工具在上方选择。", config: selectedCapability.config.filter((field) => field.key !== "connectionId" && field.key !== "toolName") } : selectedDirect ? { ...selectedCapability, config: selectedCapability.config.filter(field => field.key !== "providerId" && field.key !== "model") } : selectedCapability} references={selectedStepReferenceOptions} onChange={(next) => updateStep(selectedStep.id, () => next)} onDraftPending={(key, flush) => { if (flush) pendingConfigFlushRef.current.set(key, flush); else pendingConfigFlushRef.current.delete(key); }} />) : <div className="notice error" role="alert">此能力包未安装，现有配置保留；请安装对应能力后再运行。</div>}
+            {capabilityError && selectedStep.kind !== "scene" && <div className="notice" role="status">能力目录未连接，暂时显示内置能力。{capabilityError}</div>}
+            {selectedStep.kind === "scene" || selectedStep.capabilityId === "core.scene"
+              ? <SceneStepConfig currentSceneId={sceneId} step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} />
+              : <>
+                {selectedCapability && selectedStep.capabilityId === "core.mcp_tool" ? <McpToolStepConfig step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} onOpenConnections={onOpenConnections} /> : null}
+                {selectedCapability ? <CapabilityConfigEditor step={selectedStep} definition={selectedStep.capabilityId === "core.mcp_tool" ? { ...selectedCapability, label: "参数与输出映射", description: "工具参数、参考图映射、异步轮询与输出路径；服务和工具在上方选择。", config: selectedCapability.config.filter((field) => field.key !== "connectionId" && field.key !== "toolName") } : selectedDirect ? { ...selectedCapability, config: selectedCapability.config.filter(field => field.key !== "providerId" && field.key !== "model") } : selectedCapability} references={selectedStepReferenceOptions} onChange={(next) => updateStep(selectedStep.id, () => next)} onDraftPending={(key, flush) => { if (flush) pendingConfigFlushRef.current.set(key, flush); else pendingConfigFlushRef.current.delete(key); }} /> : <div className="notice error" role="alert">此能力包未安装，现有配置保留；请安装对应能力后再运行。</div>}
+              </>}
             <div className="designer-subsection execution-config-section step-execution-section">
               <div className="field-group"><label className="field-label"><input type="checkbox" checked={selectedStep.review?.enabled ?? false} onChange={event => updateStep(selectedStep.id, step => ({ ...step, review: { ...step.review, enabled: event.target.checked } }))} /> 完成后等待人工确认</label><p className="studio-field-hint">结果确认或修改后才执行后续步骤。逐项执行时，整批完成后确认。</p>{selectedStep.review?.enabled && <input className="text-input" placeholder="确认说明，例如：核对人物设定、对白和镜头顺序" value={selectedStep.review.instruction ?? ""} onChange={event => updateStep(selectedStep.id, step => ({ ...step, review: { enabled: true, instruction: event.target.value } }))} />}</div>
               <div className="designer-subsection-heading"><div><h3>步骤执行</h3><p>只让当前步骤按列表逐项运行，前后步骤仍按一次执行</p></div></div>

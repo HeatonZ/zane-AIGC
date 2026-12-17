@@ -38,7 +38,7 @@ const workflowFieldTypes: WorkflowFieldType[] = ["text", "textarea", "number", "
 const workflowVariableTypes: WorkflowVariableType[] = ["text", "number", "boolean", "image_list", "video_list", "audio_list", "json"];
 const workflowExecutionModes = ["once", "for_each"] as const;
 const workflowIterationErrorPolicies = ["continue", "stop"] as const;
-const workflowStepKinds: WorkflowStepDefinition["kind"][] = ["comfyui", "manual", "control", "capability"];
+const workflowStepKinds: WorkflowStepDefinition["kind"][] = ["comfyui", "manual", "control", "capability", "scene"];
 const workflowConditionOperators: NonNullable<WorkflowStepDefinition["control"]>["rules"][number]["operator"][] = [
   "equals", "not_equals", "greater_than", "greater_or_equal", "less_than", "less_or_equal",
   "contains", "not_contains", "is_empty", "is_not_empty",
@@ -311,6 +311,19 @@ function normalizeWorkflowStep(value: unknown, index: number): WorkflowStepDefin
     step.capabilityConfig = structuredClone(value.capabilityConfig) as NonNullable<WorkflowStepDefinition["capabilityConfig"]>;
   }
   if (kind === "capability" && !step.capabilityId) throw new Error("能力步骤缺少能力包 ID");
+  if (value.scene !== undefined) {
+    if (!isRecord(value.scene)) throw new Error("场景包中的嵌套场景配置无效");
+    const sceneId = requiredString(value.scene.sceneId, "嵌套场景 ID");
+    const rawVer = value.scene.version;
+    const version =
+      rawVer === undefined || rawVer === "" || rawVer === "latest"
+        ? undefined
+        : typeof rawVer === "number" && Number.isInteger(rawVer) && rawVer >= 1
+          ? rawVer
+          : (() => { throw new Error("嵌套场景版本必须为正整数或留空"); })();
+    step.scene = version === undefined ? { sceneId } : { sceneId, version };
+  }
+  if (kind === "scene" && !step.scene?.sceneId) throw new Error("嵌套场景步骤缺少目标场景 ID");
   const rawExecution = isRecord(value.execution) ? value.execution : undefined;
   if (rawExecution) {
     const mode = enumValue(rawExecution.mode, [...workflowExecutionModes], `第 ${index + 1} 个步骤执行方式`);

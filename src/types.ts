@@ -153,7 +153,7 @@ export interface WorkflowObjectArrayItemField {
   placeholder?: string;
   options?: string[];
 }
-export type WorkflowStepKind = "comfyui" | "manual" | "control" | "capability";
+export type WorkflowStepKind = "comfyui" | "manual" | "control" | "capability" | "scene";
 export type WorkflowVariableType = Exclude<WorkflowFieldType, "textarea" | "select">;
 export type WorkflowValueSource = "literal" | "reference";
 
@@ -252,6 +252,11 @@ export interface WorkflowStepOutput {
   type: WorkflowVariableType;
 }
 
+export interface WorkflowSceneConfig {
+  sceneId: string;
+  version?: number | "latest";
+}
+
 export interface WorkflowStepDefinition {
   id: string;
   name: string;
@@ -259,6 +264,7 @@ export interface WorkflowStepDefinition {
   capabilityId?: string;
   capabilityVersion?: string;
   capabilityConfig?: Record<string, JsonValue>;
+  scene?: WorkflowSceneConfig;
   inputs: WorkflowStepInput[];
   outputs: WorkflowStepOutput[];
   promptTemplate: string;
