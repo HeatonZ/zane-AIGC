@@ -206,6 +206,7 @@ def _prepare_initial_snapshot(
         return subprocess.run(
             ["git", "-C", str(HERE), *words], check=True,
             capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         ).stdout.strip()
 
     root = require_update_root(args.update_root.expanduser() if args.update_root is not None else None)
@@ -287,6 +288,7 @@ if (-not $actual.AreAccessRulesProtected -or $actual.GetOwner($sidType) -ne $use
             [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
             check=True, capture_output=True, timeout=10,
             env={"SystemRoot": system_root, "ZANE_ACL_TARGET": str(target)},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise LauncherUnavailable("could not enforce restrictive Windows permissions") from exc

@@ -74,7 +74,8 @@ class TelaLeaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 signal = root / suffix
                 process = subprocess.Popen([sys.executable, "-B", "-c", script, lease_name, str(signal)],
                                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                           stderr=subprocess.DEVNULL, env=env)
+                                           stderr=subprocess.DEVNULL, env=env,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,)
                 processes.append(process)
                 return process, signal
             try:
@@ -145,7 +146,8 @@ class TelaLeaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                            "before-return" if before_create_returns else "started",
                                            f"ZaneJobTest-{os.getpid()}-{time.time_ns()}"],
                                           env={**os.environ, "PYTHONPATH": str(Path.cwd())},
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,)
                 await _until(pid_file.exists, process=parent)
                 child_pid = int(pid_file.read_text())
                 self.assertTrue(_windows_process_alive(child_pid))
@@ -158,7 +160,10 @@ class TelaLeaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 if child_pid is None and pid_file.exists():
                     child_pid = int(pid_file.read_text())
                 if child_pid is not None and _windows_process_alive(child_pid):
-                    subprocess.run(["taskkill", "/PID", str(child_pid), "/F"], capture_output=True, timeout=10)
+                    subprocess.run(
+                        ["taskkill", "/PID", str(child_pid), "/F"], capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                    )
                     await _until(lambda: not _windows_process_alive(child_pid), timeout=10)
 
     async def test_parent_death_kills_started_child(self) -> None:

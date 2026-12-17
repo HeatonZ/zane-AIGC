@@ -5,6 +5,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 import logging
+import os
 from functools import partial
 from pathlib import Path
 import shutil
@@ -227,6 +228,7 @@ class RuntimeHost:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=GIT_TIMEOUT_SECONDS,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except subprocess.TimeoutExpired as exc:
             raise HotUpdateError(

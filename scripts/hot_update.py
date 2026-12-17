@@ -177,6 +177,7 @@ def _resolve_commit(repo_root: Path, ref: str) -> str | None:
             stderr=subprocess.PIPE,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
@@ -211,6 +212,7 @@ def _require_main_provenance(repo_root: Path, commit: str, deploy_main_sha: str 
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=GIT_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CliError(

@@ -512,6 +512,7 @@ class DirectLlmProvider:
                      "-frames:v", "4", "-q:v", "5", "-f", "image2", pattern],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                     timeout=12, check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise ApiError(502, "LLM_VIDEO_FRAME_EXTRACTION_FAILED", "视频抽帧失败或超时") from exc
