@@ -130,6 +130,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         artifacts_root=context.data_dir / "runs",
         http_client_factory=SafeHttpClient,
         tela_serve_manager=tela_serve_manager,
+        scene_service=scene_svc,
     )
     executor = WorkflowExecutor(
         context.run_store, providers, scheduler, cancel_registry=context.cancel_registry,

@@ -555,3 +555,48 @@ export function loadOpsLog(query: { file: string; tailLines?: number; level?: st
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
   return request<import("../types").OpsLogPage>("/api/v1/maintenance/logs/ops?" + params, { signal, cache: "no-store" });
 }
+
+export interface AdminSceneSummary {
+  sceneId: string;
+  name: string;
+  sortOrder: number;
+  revision: number;
+  contentHash: string;
+  publishedVersion: number | null;
+  updatedAt: string;
+}
+
+export interface AdminSceneVersionSummary {
+  sceneId: string;
+  version: number;
+  publicationId: string;
+  contentHash: string;
+  publishedBy?: string | null;
+  publishedAt: string;
+}
+
+export interface AdminSceneDetail extends AdminSceneSummary {
+  draft: Record<string, unknown>;
+  versions: AdminSceneVersionSummary[];
+}
+
+export interface AdminSceneVersionDetail extends AdminSceneVersionSummary {
+  snapshot: {
+    scene?: Record<string, unknown>;
+    workflow?: WorkflowDefinition;
+  };
+}
+
+export function loadAdminScenes(query: { limit?: number; cursor?: string } = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
+  const suffix = params.size ? "?" + params : "";
+  return request<{ items: AdminSceneSummary[]; nextCursor?: string | null; hasMore: boolean }>("/api/v1/scenes" + suffix, { signal, cache: "no-store" });
+}
+
+export function loadAdminSceneDetail(sceneId: string, signal?: AbortSignal) {
+  return request<AdminSceneDetail>("/api/v1/scenes/" + encodeURIComponent(sceneId), { signal, cache: "no-store" });
+}
+
+export function loadAdminSceneVersion(sceneId: string, version: number, signal?: AbortSignal) {
+  return request<AdminSceneVersionDetail>("/api/v1/scenes/" + encodeURIComponent(sceneId) + "/versions/" + version, { signal, cache: "no-store" });
+}

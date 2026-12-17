@@ -100,6 +100,7 @@
 ## 计划（`superpowers/plans/`）
 
 - 2026-12-16：[Tela 0.5.23 CU134 隔离验证](superpowers/plans/2026-12-16-tela-0523-upgrade.md) — 单进程 serve 验证与文档 Draft PR；不部署、不合并。
+- 2026-12-17：[嵌套场景能力（core.scene）](superpowers/plans/2026-12-17-nested-scene.md) — 场景内联复用已发布场景，默认跟踪最新已发布版并支持固定版本。
 
 - 2026-12-16：[Tela 0.5.22 兼容升级](superpowers/plans/2026-12-16-tela-0522-upgrade.md) — 隔离验证 serve/CLI 兼容，生产切换待批准。
 - 2026-12-16：[Tela 托管启动诊断日志](superpowers/plans/2026-12-16-tela-managed-startup-diagnostics.md) — 有界脱敏 stdout/stderr、健康状态白名单与启动计时。
