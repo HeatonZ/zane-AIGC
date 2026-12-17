@@ -1429,7 +1429,9 @@ class TelaProvider:
         refiner_residency = config.get("refinerResidency")
         if refiner_residency is not None and refiner_residency not in {"auto", "host"}:
             raise ApiError(400, "TELA_INVALID_CONFIG", "Tela refinerResidency 无效")
-
+        crf = config.get("crf")
+        if crf is not None and (isinstance(crf, bool) or not isinstance(crf, int) or not 0 <= crf <= 51):
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela crf 必须为 0 到 51 的整数")
     async def _settings_snapshot(self) -> dict[str, Any]:
         if self._settings is None:
             raise ApiError(503, "TELA_NOT_CONFIGURED", "Tela 设置仓库未装配")
@@ -1663,7 +1665,7 @@ class TelaProvider:
                 )
             fields: dict[str, Any] = {"options": options}
             for key, value in (("prompt_neg", prompt_neg or None), ("seed", seed), ("size", size),
-                               ("frames", frames if frames is not None else 1)):
+                               ("frames", frames if frames is not None else 1), ("crf", ctx.config.get("crf"))):
                 if value is not None:
                     fields[key] = value
             mp = float(ctx.config.get("referenceMegapixels") or 1)
