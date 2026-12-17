@@ -99,7 +99,10 @@ def _ffmpeg_for(ffprobe: Path) -> Path:
 
 def _run(command: list[str], cwd: Path, timeout: float = 600) -> subprocess.CompletedProcess[str]:
     try:
-        completed = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=timeout, shell=False)
+        completed = subprocess.run(
+            command, cwd=cwd, text=True, capture_output=True, timeout=timeout, shell=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         _fail("VIDEO_POSTPROC_PROCESS_FAILED", "无法运行 " + Path(command[0]).name + "：" + str(error))
     if completed.returncode != 0:
