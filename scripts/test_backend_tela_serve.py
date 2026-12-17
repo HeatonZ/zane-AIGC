@@ -1531,11 +1531,22 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
             {"crf": 52},
             {"crf": -1},
             {"crf": True},
+            {"latentUpscaler": "../evil.safetensors"},
+            {"latentUpscaler": "lms.safetensors;rm -rf /"},
+            {"latentUpscaler": "h3_upscaler_lms_v0.1_fp32.safetensors:4+2:x2", "spectral": "on"},
         ):
             self.run_id = uuid4()
             bad_res = await provider.execute(self._ctx("fl2va", inputs={"frames": 49}, config=bad_cfg))
             self.assertEqual(bad_res.status, "failed")
             self.assertEqual(bad_res.error_code, "TELA_INVALID_CONFIG")
+
+        self.run_id = uuid4()
+        lu_res = await provider.execute(self._ctx("fl2va", inputs={"frames": 49}, config={
+            "latentUpscaler": "h3_upscaler_lms_v0.1_fp32.safetensors:4+2:x2",
+            "spectral": "off",
+        }))
+        self.assertEqual(lu_res.status, "completed", lu_res.error_message)
+        self.assertIn("latent-upscaler=h3_upscaler_lms_v0.1_fp32.safetensors:4+2:x2", manager.calls[-1][2]["fields"]["options"])
 
     async def test_disabled_switch_fails_without_cli(self) -> None:
         manager = _FakeServeManager()
