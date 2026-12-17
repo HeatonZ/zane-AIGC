@@ -1494,6 +1494,43 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again.status, "completed")
         self.assertEqual(len(manager.calls), 2)
 
+    async def test_speed_and_residency_options_forward_and_validate(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(self._ctx("fl2va", inputs={"frames": 49}, config={
+            "spark": True,
+            "sparkReblockReuse": True,
+            "spectral": "fixed:0.65@0,1.0@2",
+            "swigluQuant": True,
+            "cudaGraph": "auto",
+            "refinerResidency": "host",
+        }))
+        self.assertEqual(result.status, "completed", result.error_message)
+        startup = manager.calls[0][1]["startup_options"]
+        options = manager.calls[1][2]["fields"]["options"]
+        self.assertEqual(startup["refiner-residency"], "host")
+        self.assertNotIn("refiner-residency=host", options)
+        for expected in (
+            "spark=on",
+            "spark-reblock-reuse=on",
+            "spectral=fixed:0.65@0,1.0@2",
+            "swiglu-quant=on",
+            "cuda-graph=auto",
+        ):
+            self.assertIn(expected, options)
+
+        for bad_cfg in (
+            {"spectral": "on;rm -rf /"},
+            {"sparkReblockReuse": "yes"},
+            {"swigluQuant": 1},
+            {"cudaGraph": "fast"},
+            {"refinerResidency": "disk"},
+        ):
+            self.run_id = uuid4()
+            bad_res = await provider.execute(self._ctx("fl2va", inputs={"frames": 49}, config=bad_cfg))
+            self.assertEqual(bad_res.status, "failed")
+            self.assertEqual(bad_res.error_code, "TELA_INVALID_CONFIG")
+
     async def test_disabled_switch_fails_without_cli(self) -> None:
         manager = _FakeServeManager()
         provider = await self._provider(serve_enabled=False, manager=manager)
