@@ -1332,6 +1332,8 @@ function HistoryThumb({ packageRunId, label }: { packageRunId: string; label: st
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let stopped = false;
+    setUrl("");
+    setFailed(false);
     void (async () => {
       try {
         const data = await accessApi<{ items?: Array<{ media: Array<{ url: string; kind: string }> }> }>(
@@ -1344,7 +1346,7 @@ function HistoryThumb({ packageRunId, label }: { packageRunId: string; label: st
     return () => { stopped = true; };
   }, [packageRunId]);
   if (failed) return <span className="sws-history-placeholder" aria-hidden="true">·</span>;
-  if (!url) return <span className="sws-history-placeholder" aria-hidden="true">…</span>;
+  if (!url) return <span className="sws-history-placeholder is-loading" role="status" aria-label="正在加载缩略图"><span className="zclient-spinner is-sm" aria-hidden="true" /></span>;
   return <RecentShot url={url} kind="image" label={label} className="zclient-shot" zoomable />;
 }
 
@@ -1354,6 +1356,7 @@ function HistoryThumb({ packageRunId, label }: { packageRunId: string; label: st
  */
 function ServiceResultGallery({ packageRunId, emptyHint, live }: { packageRunId: string; emptyHint?: string; live?: boolean }) {
   const [shots, setShots] = useState<Shot[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const loaded = useRef("");
   useEffect(() => {
@@ -1372,14 +1375,37 @@ function ServiceResultGallery({ packageRunId, emptyHint, live }: { packageRunId:
         if (cancelled) return;
         setShots(next);
         setError("");
+        setLoading(false);
         if (!next.length && live) timer = setTimeout(pull, 3000);
-      } catch { if (!cancelled) setError("结果暂时读取不到"); }
+      } catch {
+        if (!cancelled) { setError("结果暂时读取不到"); setLoading(false); }
+      }
     };
-    if (loaded.current !== packageRunId) { loaded.current = packageRunId; setShots([]); }
+    if (loaded.current !== packageRunId) {
+      loaded.current = packageRunId;
+      setShots([]);
+      setError("");
+      setLoading(true);
+    }
     void pull();
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [packageRunId, live]);
   if (error) return <div className="zclient-empty"><div>{error}</div></div>;
-  if (!shots.length) return <div className="zclient-empty"><div>{emptyHint ?? "还在生成中，稍后刷新"}</div></div>;
+  if (loading && !shots.length) {
+    return (
+      <div className="zclient-empty zclient-empty-loading" role="status" aria-live="polite">
+        <span className="zclient-spinner" aria-hidden="true" />
+        <div>正在加载结果…</div>
+      </div>
+    );
+  }
+  if (!shots.length) {
+    return (
+      <div className={live ? "zclient-empty zclient-empty-loading" : "zclient-empty"} role={live ? "status" : undefined} aria-live={live ? "polite" : undefined}>
+        {live && <span className="zclient-spinner" aria-hidden="true" />}
+        <div>{emptyHint ?? "还在生成中，稍后刷新"}</div>
+      </div>
+    );
+  }
   return <div className="zclient-gallery">{shots.map(shot => <RecentShot key={shot.key} url={shot.url} kind={shot.kind} label={shot.label} className="zclient-shot" zoomable />)}</div>;
 }

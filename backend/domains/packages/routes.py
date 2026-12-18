@@ -19,13 +19,13 @@ from .models import (
     RetiredConfigPackageResponse,
     RunTaskHookRequest,
     RunTaskHookResponse,
-    SceneReviewAccessResponse,
     SelfPackageDetailResponse,
     SelfPackagePrepareRequest,
     SelfPackagePrepareResponse,
     SelfPackageRunDetailResponse,
     SelfPackageRunInputsResponse,
     SelfPackageRunListCompatResponse,
+    SelfPackageRunOutputsResponse,
     SelfPackageStateResponse,
     StartPackageRunRequest,
     UpdatePackageConfigRequest,
@@ -188,35 +188,6 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
     )
     async def run_code_package_task_hook(ctx: RequestContext, body: RunTaskHookRequest) -> RunTaskHookResponse:
         return await service.run_task_hook(ctx.path_params["package_id"], ctx.path_params["hook"], body)
-
-    # ---- Admin scene review workbench access ----
-    @registry.operation(
-        op_id="get_scene_review_access",
-        method="GET",
-        path="/api/v1/admin/scene-review/access",
-        access="admin",
-        mcp_tool="get_scene_review_access",
-        summary="管理面板场景包审核台只读会话核验（仅认服务端 role=admin）",
-        response_model=SceneReviewAccessResponse,
-        tags=("packages",),
-    )
-    async def get_scene_review_access(ctx: RequestContext) -> SceneReviewAccessResponse:
-        assert ctx.principal is not None
-        return SceneReviewAccessResponse(allowed=True, userId=ctx.principal.user_id, role=ctx.principal.role)
-
-    @registry.operation(
-        op_id="post_scene_review_access",
-        method="POST",
-        path="/api/v1/admin/scene-review/access",
-        access="admin",
-        summary="管理面板场景包审核台 POST 会话核验",
-        response_model=SceneReviewAccessResponse,
-        tags=("packages",),
-    )
-    async def post_scene_review_access(ctx: RequestContext) -> SceneReviewAccessResponse:
-        assert ctx.principal is not None
-        return SceneReviewAccessResponse(allowed=True, userId=ctx.principal.user_id, role=ctx.principal.role)
-
     # ---- Retired config-package write rejection (410 CONFIG_PACKAGE_RETIRED) ----
     def _retired() -> None:
         raise ApiError(410, "CONFIG_PACKAGE_RETIRED", "配置型场景包已下线：请改用磁盘上的代码子工程（scene-packages/<包ID>/）")
@@ -468,6 +439,18 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
     async def get_own_package_run_inputs_compat(ctx: RequestContext) -> SelfPackageRunInputsResponse:
         assert ctx.principal is not None
         return await service.get_self_run_inputs(ctx.principal, ctx.path_params["package_run_id"])
+    @registry.operation(
+        op_id="get_own_package_run_outputs_compat",
+        method="GET",
+        path="/api/v1/self/package-runs/{package_run_id}/outputs",
+        access="authenticated",
+        summary="用户门户读取场景包运行的产出媒体列表",
+        response_model=SelfPackageRunOutputsResponse,
+        tags=("packages",),
+    )
+    async def get_own_package_run_outputs_compat(ctx: RequestContext) -> SelfPackageRunOutputsResponse:
+        assert ctx.principal is not None
+        return await service.get_self_run_outputs(ctx.principal, ctx.path_params["package_run_id"])
 
     @registry.operation(
         op_id="get_own_package_detail_compat",
