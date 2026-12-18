@@ -1,0 +1,280 @@
+import { describe, expect, test } from "bun:test";
+import createPackage from "../index.mjs";
+import { episodeStoreKey } from "../lib/state.mjs";
+import { createMockFramework } from "./mock-framework.mjs";
+
+function makeStandardHandlers() {
+  return {
+    topic: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "topics_markdown", type: "text", value: "# 选题清单" },
+        { key: "top_idea", type: "text", value: "雨夜外卖员收到十年前自己寄出的求救包裹" },
+        { key: "topics_json", type: "json", value: [{ rank: 1, title_candidates: ["雨夜来件"] }] },
+      ],
+    }),
+    story: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "story_markdown", type: "text", value: "# 雨夜来件 第1集" },
+        { key: "downstream_story", type: "text", value: "林深在雨夜拆开包裹，里面是一部正在倒计时的旧手机。" },
+        { key: "series_bible", type: "text", value: "赛博霓虹雨夜都市；主角林深穿深灰反光雨衣、短黑发。" },
+        { key: "story_json", type: "json", value: { blueprint: { episode_outlines: [{ episode_no: 1, episode_title: "倒计时包裹" }] } } },
+      ],
+    }),
+    adapt: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "adaptation_markdown", type: "text", value: "# 改编总稿" },
+        { key: "episode_1_ready", type: "text", value: "第1集改编正文：开场直接切入旧手机倒计时。" },
+        {
+          key: "episodes_json",
+          type: "json",
+          value: {
+            style_suggestion: "冷蓝霓虹雨夜电影感",
+            shared_assets: [{ asset_type: "character", name: "林深", visual_anchors: "深灰反光雨衣" }],
+            episodes: [{ episode_no: 1, episode_title: "倒计时", opening_hook: "旧手机响了", cliffhanger: "屏幕亮起他的名字" }],
+          },
+        },
+      ],
+    }),
+    plan: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "plan_markdown", type: "text", value: "# 短视频策划案" },
+        { key: "storyboard_story", type: "text", value: "第1段【前3秒钩子｜8秒】林深撕开雨夜包裹。" },
+        { key: "style_brief", type: "text", value: "3D漫剧电影感，高对比冷蓝霓虹雨夜光影" },
+        { key: "plan_json", type: "json", value: { recommended_max_sheets: 2 } },
+      ],
+    }),
+    visual_assets: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "visual_bible", type: "text", value: "视觉总表：林深 + 雨夜巷口" },
+        {
+          key: "assets",
+          type: "json",
+          value: [
+            { asset_index: 1, asset_type: "character", name: "林深" },
+            { asset_index: 2, asset_type: "scene", name: "雨夜巷口" },
+          ],
+        },
+        { key: "images", type: "image_list", value: ["/media/char1.png", "/media/scene1.png"] },
+      ],
+    }),
+    storyboard: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "# 分镜脚本" },
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            {
+              sheet_index: 1,
+              duration_sec: 8,
+              speakers: ["林深"],
+              panel_count: 2,
+              summary: "林深在雨夜撕开神秘包裹",
+              panels: [{ panel_no: "S1-1", shot_type: "特写", visual: "雨滴砸在包裹上", dialogue: "这地址怎么是十年前的？" }],
+              image_prompt: "2-panel storyboard",
+            },
+            {
+              sheet_index: 2,
+              duration_sec: 10,
+              speakers: ["林深"],
+              panel_count: 1,
+              summary: "旧手机亮起倒计时",
+              panels: [{ panel_no: "S2-1", shot_type: "大特写", visual: "屏幕倒计时 00:10", dialogue: "" }],
+              image_prompt: "1-panel dramatic close-up",
+            },
+          ],
+        },
+        { key: "images", type: "image_list", value: ["/media/board1.png", "/media/board2.png"] },
+      ],
+    }),
+    video: ({ runId, inputValues }) => {
+      if (String(inputValues.prompt || "").includes("FORCE_FAIL")) {
+        return { runId, status: "failed", error: "模拟上游出片失败", outputs: [] };
+      }
+      return {
+        runId,
+        status: "completed",
+        outputs: [{ key: "result", type: "video_list", value: [`/media/${runId}.mp4`] }],
+      };
+    },
+    postproc: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "upscaled", type: "video_list", value: [`/media/${runId}-1080p.mp4`] }],
+    }),
+  };
+}
+
+describe("drama_studio full pipeline", () => {
+  test("runs end-to-end: ideate -> story -> plan -> assets -> storyboard -> segments -> upscale -> assemble", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    const topics = await pkg.run({ action: "ideate_topics", inputs: { idea: "赛博悬疑短剧" }, runId: "p-1" });
+    expect(topics.outputs.top_idea).toContain("雨夜外卖员");
+
+    const story = await pkg.run({
+      action: "create_story",
+      inputs: { series: "雨夜来件", episode_no: "1", idea: topics.outputs.top_idea },
+      runId: "p-2",
+    });
+    expect(story.outputs.series_bible).toContain("林深");
+
+    const plan = await pkg.run({
+      action: "design_plan",
+      inputs: { series: "雨夜来件", episode_no: "1" },
+      runId: "p-3",
+    });
+    expect(plan.outputs.storyboard_story).toContain("前3秒钩子");
+
+    const assets = await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "雨夜来件", episode_no: "1" },
+      runId: "p-4",
+    });
+    expect(assets.outputs.images.length).toBe(2);
+    expect(mock.savedAssets.length).toBe(2);
+
+    const sb = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "雨夜来件", episode_no: "1" },
+      runId: "p-5",
+    });
+    expect(sb.outputs.segmentsPlanned).toEqual(["s01", "s02"]);
+    // Storyboard call inherited saved character + scene assets automatically
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.reference_images.length).toBe(2);
+    expect(sbCall.inputValues.max_sheets).toBe(2);
+
+    // Run s01 without passing brief: auto-uses storyboard planned brief & duration
+    const seg1 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "雨夜来件", episode_no: "1", segment: "s01" },
+      runId: "p-6",
+    });
+    expect(seg1.outputs.result.length).toBe(1);
+    const vCall1 = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall1.inputValues.time).toBe(8);
+    expect(vCall1.inputValues.prompt).toContain("林深在雨夜撕开神秘包裹");
+    // Includes character, scene, and storyboard image reference
+    expect(vCall1.inputValues.references.length).toBe(3);
+
+    const seg2 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "雨夜来件", episode_no: "1", segment: "s02" },
+      runId: "p-7",
+    });
+    expect(seg2.outputs.segmentsSoFar).toEqual(["s01", "s02"]);
+
+    // Upscale s01
+    const up1 = await pkg.run({
+      action: "upscale_segment",
+      inputs: { series: "雨夜来件", episode_no: "1", segment: "s01" },
+      runId: "p-8",
+    });
+    expect(up1.outputs.result[0]).toContain("1080p.mp4");
+
+    // Assemble episode
+    const merged = await pkg.run({
+      action: "rebuild_episode",
+      inputs: { series: "雨夜来件", episode_no: "1" },
+      runId: "p-9",
+    });
+    expect(merged.outputs.segments).toEqual(["s01", "s02"]);
+    expect(mock.exportPlans[0].segments[0].files[0]).toContain("1080p.mp4");
+
+    // Cross-episode asset & bible inheritance for episode 2!
+    const ep2 = await pkg.run({
+      action: "create_episode",
+      inputs: { series: "雨夜来件", episode_no: "2" },
+      runId: "p-10",
+    });
+    expect(ep2.episodeKey).toBe("雨夜来件 #2");
+    const ep2Doc = await mock.framework.store.get(episodeStoreKey("雨夜来件", "2"));
+    expect(ep2Doc.value.series_bible).toContain("林深");
+    expect(ep2Doc.value.character_assets.length).toBe(1);
+    expect(ep2Doc.value.scene_assets.length).toBe(1);
+  });
+
+  test("rejects structured shots, handles CAS 409 retry, take selection, and failure isolation", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "古风短剧", episode_no: "1", series_bible: "古代庭院，午后斜阳" },
+      runId: "r-1",
+    });
+
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: { series: "古风短剧", episode_no: "1", segment: "1", shots: [{ prompt: "走进庭院", seconds: 4 }] },
+        runId: "r-2",
+      }),
+    ).rejects.toThrow("Tela 不支持 shots/storyboard");
+    expect(mock.sceneCalls.length).toBe(0);
+
+    // Inject CAS 409 conflict on episode ledger write and verify automatic retry succeeds
+    mock.injectConflictOnce(episodeStoreKey("古风短剧", "1"));
+    const first = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "古风短剧", episode_no: "1", segment: "1", brief: "推开木门", target_seconds: 6 },
+      runId: "r-3",
+    });
+    expect(first.outputs.result.length).toBe(1);
+
+    // Re-shoot same segment and select first take back
+    const second = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "古风短剧", episode_no: "1", segment: "1", brief: "推开木门（重拍）", target_seconds: 6 },
+      runId: "r-4",
+    });
+    expect(second.outputs.takeId).not.toBe(first.outputs.takeId);
+
+    const sel = await pkg.run({
+      action: "select_take",
+      inputs: { series: "古风短剧", episode_no: "1", segment: "1", take_id: first.outputs.takeId },
+      runId: "r-5",
+    });
+    expect(sel.takeId).toBe(first.outputs.takeId);
+
+    // Segment failure marks only segment 2 failed and leaves summary synced
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: { series: "古风短剧", episode_no: "1", segment: "2", brief: "FORCE_FAIL" },
+        runId: "r-6",
+      }),
+    ).rejects.toThrow("模拟上游出片失败");
+    const summary = await mock.framework.store.get("episode-state");
+    expect(summary.value.episodes["古风短剧 #1"].segments["1"].status).toBe("completed");
+    expect(summary.value.episodes["古风短剧 #1"].segments["2"].status).toBe("failed");
+  });
+
+  test("supports long text adaptation into episode 1", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    const res = await pkg.run({
+      action: "adapt_source",
+      inputs: { series: "小说漫剧", episode_no: "1", idea: "这是一段很长的悬疑小说正文……", target_episodes: 3 },
+      runId: "a-1",
+    });
+    expect(res.outputs.episode_1_ready).toContain("旧手机倒计时");
+    const ep1 = await mock.framework.store.get(episodeStoreKey("小说漫剧", "1"));
+    expect(ep1.value.story.downstream_story).toContain("旧手机倒计时");
+  });
+});

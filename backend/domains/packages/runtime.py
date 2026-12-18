@@ -320,13 +320,13 @@ class PackageRuntime:
         finally:
             temp.unlink(missing_ok=True)
             list_path.unlink(missing_ok=True)
-        url = f"/api/v1/self/packages/drama_episode/runs/{execution.package_run_id}/export"
+        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
         return {"url": url, "segments": len(paths)}
 
     async def write_export(self, plan: Any, execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
-        if plan.get("kind") == "episode-video" and execution.package_id == "drama_episode":
+        if plan.get("kind") == "episode-video" and execution.package_id in ("drama_studio", "drama_episode"):
             return await self._compose_episode(plan, execution)
         if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":
             raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
@@ -373,7 +373,7 @@ class PackageRuntime:
         if (parent is None or parent.status != "completed" or parent.package_id != package_id
                 or parent.owner_user_id != principal.user_id):
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
-        if package_id == "drama_episode":
+        if package_id in ("drama_studio", "drama_episode"):
             path = self._export_path(package_run_id, _EPISODE_FILENAME)
             if not path.is_file():
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")

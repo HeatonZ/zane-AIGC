@@ -1,0 +1,130 @@
+import { runBoundScene } from "../sdk.mjs";
+import {
+  createEmptyEpisode,
+  createEmptySeries,
+  episodeKey,
+  episodeLabel,
+  episodeStoreKey,
+  loadDoc,
+  resolveInheritedContext,
+  safeId,
+  seriesStoreKey,
+  syncSummary,
+  updateDoc,
+} from "../state.mjs";
+
+function formatSegmentId(index) {
+  return "s" + String(index).padStart(2, "0");
+}
+
+function buildBriefFromBoard(board) {
+  const parts = [];
+  if (board.summary) parts.push(board.summary);
+  if (Array.isArray(board.panels) && board.panels.length) {
+    for (const p of board.panels) {
+      const line = [p.panel_no, p.shot_type, p.visual, p.dialogue ? `台词：${p.dialogue}` : ""]
+        .filter(Boolean)
+        .join("｜");
+      if (line) parts.push(line);
+    }
+  }
+  return parts.join("\n").trim() || board.image_prompt || "";
+}
+
+export async function generateStoryboard({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧集名");
+  const episodeNo = safeId(inputs.episode_no || "1", "集号");
+  const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const { value: epBefore } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
+  const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
+
+  const story = String(
+    inputs.story
+      || inputs.idea
+      || epBefore.plan?.storyboard_story
+      || epBefore.story?.downstream_story
+      || "",
+  ).trim();
+  if (!story) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
+
+  const referenceImages = [
+    ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
+    ...inherited.character_assets,
+    ...inherited.scene_assets,
+  ].slice(0, 4);
+
+  const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
+  const maxSheets = Math.min(20, Math.max(1, Number(inputs.max_sheets || recommendedSheets || 6)));
+
+  const sceneInputs = {
+    story,
+    ...(inherited.style ? { style: inherited.style } : {}),
+    ...(referenceImages.length ? { reference_images: referenceImages } : {}),
+    ratio: inherited.ratio,
+    max_sheets: maxSheets,
+    show_labels: inputs.show_labels || "纯画面（无文字气泡）",
+    ...(inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "" ? { seed: Number(inputs.seed) } : {}),
+  };
+
+  log("info", "开始生成分镜脚本与分镜图", { series, episodeNo, maxSheets, refCount: referenceImages.length });
+  const res = await runBoundScene(framework, {
+    scene: "storyboard",
+    inputValues: sceneInputs,
+    title: episodeLabel(series, episodeNo) + " 分镜设计",
+  });
+
+  const storyboardText = String(res.get("storyboard") || "").trim();
+  const boards = Array.isArray(res.get("boards")) ? res.get("boards") : [];
+  const images = res.images;
+
+  const { value: epDoc } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      if (!ep.series_bible && inherited.bible) {
+        ep.series_bible = inherited.bible;
+        ep.bible = inherited.bible;
+      }
+      ep.ratio = inherited.ratio;
+      ep.mp = inherited.mp;
+      ep.storyboard = {
+        sceneRunId: res.runId,
+        storyboard: storyboardText,
+        boards,
+        images,
+        at: new Date().toISOString(),
+      };
+      if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
+      boards.forEach((board, idx) => {
+        const segId = formatSegmentId(board.sheet_index || idx + 1);
+        const existing = ep.segments[segId];
+        // 已出片的分段保留历史 takes，只补齐分镜参考信息；未出片的自动初始化草稿分段。
+        ep.segments[segId] = {
+          ...(existing || { segment: segId, status: "draft", takes: [] }),
+          segment: segId,
+          brief: existing?.brief || buildBriefFromBoard(board),
+          target_seconds: existing?.target_seconds || board.duration_sec || 10,
+          panel_count: board.panel_count || null,
+          speakers: Array.isArray(board.speakers) ? board.speakers : [],
+          storyboard_image: images[idx] || existing?.storyboard_image || null,
+        };
+      });
+    },
+    log,
+  );
+  await syncSummary(framework, epDoc, log);
+
+  return {
+    outputs: {
+      action: "generate_storyboard",
+      episode: episodeLabel(series, episodeNo),
+      episodeKey: episodeKey(series, episodeNo),
+      sceneRunId: res.runId,
+      storyboard: storyboardText,
+      boards,
+      images,
+      segmentsPlanned: boards.map((b, i) => formatSegmentId(b.sheet_index || i + 1)),
+    },
+  };
+}
