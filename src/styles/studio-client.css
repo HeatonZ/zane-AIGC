@@ -271,3 +271,14 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .studio-shot-fallback { display: grid; place-items: center; width: 100%; height: 100%; padding: var(--s-sp-3); color: var(--s-text-faint); font-size: var(--s-fs-xs); text-align: center; cursor: pointer; }
+.studio-shot-loading {
+  display: grid; align-content: center; justify-items: center; gap: 8px;
+  width: 100%; height: 100%; padding: var(--s-sp-3);
+  color: var(--s-text-faint); font-size: var(--s-fs-xs); text-align: center;
+}
+.studio-shot-spinner {
+  display: inline-block; width: 20px; height: 20px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: var(--s-accent, currentColor);
+  animation: zclient-spin .75s linear infinite;
+}
