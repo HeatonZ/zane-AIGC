@@ -497,9 +497,9 @@ class CodePackageService:
         if req.action and "action" not in merged_inputs:
             merged_inputs["action"] = req.action
 
-        # Single-tenant local mode: the fixed local owner is an admin identity but
-        # still pays. Bill every verified principal; never exempt on role.
-        billable = principal is not None
+        # Admins (including the fixed local-owner in single-tenant local mode) have
+        # unlimited credits and are exempt from package billing/reservation.
+        billable = principal is not None and getattr(principal, "role", None) != "admin"
         owner_id = principal.user_id if principal is not None else None
         is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)
@@ -819,7 +819,7 @@ class CodePackageService:
         summ = self._effective_summary(man, cfg)
         if not summ.enabled:
             raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包未启用或不存在: {package_id}")
-        units = _planned_pricing_units(summ.pricing)
+        units = 0 if getattr(principal, "role", None) == "admin" else _planned_pricing_units(summ.pricing)
         return SelfPackagePrepareResponse(costPlan={"total": float(from_units(units))}, billable=units > 0)
 
     async def list_self_runs_all(
