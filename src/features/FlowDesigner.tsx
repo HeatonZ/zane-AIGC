@@ -1130,9 +1130,16 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
           });
         }
       }
-      const capability = capabilityForStep(step, capabilities);
-      if (!capability) messages.push(step.name + " 的能力包未安装");
-      else messages.push(...capabilityConfigErrors(step, capability).map((error) => step.name + "：" + error));
+      const isSceneStep = step.kind === "scene" || step.capabilityId === "core.scene";
+      const capability = isSceneStep ? undefined : capabilityForStep(step, capabilities);
+      if (isSceneStep) {
+        const targetSceneId = (step.scene?.sceneId ?? (typeof step.capabilityConfig?.sceneId === "string" ? step.capabilityConfig.sceneId : "")).trim();
+        if (!targetSceneId) messages.push(step.name + " 还没有选择嵌套场景");
+      } else if (!capability) {
+        messages.push(step.name + " 的能力包未安装");
+      } else {
+        messages.push(...capabilityConfigErrors(step, capability).map((error) => step.name + "：" + error));
+      }
       if (capability?.editor.bindings) {
         const bindings = comfyBindings(step);
         if (!step.comfyui?.workflowFile) messages.push(`${step.name} 还没有选择 ComfyUI 工作流`);
