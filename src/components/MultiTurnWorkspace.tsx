@@ -61,10 +61,11 @@ export function readStatePath(record: Record<string, unknown> | undefined, path:
  * - 建集与出段是两个独立动作：建集按钮只建档案并写明后果，不与出片共用一个按钮。
  * - 右侧不留空白：没选段时显示本集进度与「先选一段」引导，而不是一片空画布。
  */
-export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, unlimited, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage, seriesMode, seriesList, selectedSeries, seriesFormMode = "none", seriesGroups, episodeCreateFields, seriesInherited, onNewSeries, onSelectSeries, onEditSeries, onSaveSeries, onCancelSeriesForm, onNewEpisodeForSeries }: {
+export function MultiTurnWorkspace({ title, subtitle, onBack, accountBar, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, unlimited, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage, seriesMode, seriesList, selectedSeries, seriesFormMode = "none", seriesGroups, episodeCreateFields, seriesInherited, onNewSeries, onSelectSeries, onEditSeries, onSaveSeries, onCancelSeriesForm, onNewEpisodeForSeries }: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
+  accountBar?: ReactNode;
   episodes: Record<string, Episode>;
   selectedEpisode: string;
   selectedSegment: string;
@@ -138,6 +139,7 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
         <h1>{title}</h1>
         {subtitle && <p>{subtitle}</p>}
       </div>
+      {accountBar && <div className="mtw-head-meta">{accountBar}</div>}
     </header>
 
     <div className="mtw-body">

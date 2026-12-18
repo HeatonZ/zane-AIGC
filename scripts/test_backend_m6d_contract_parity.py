@@ -218,7 +218,7 @@ class TestM6dContractParity(unittest.TestCase):
                     # 3. Credits batches counts + reconciliation totals/accounts
                     batch_id = "batch-m6d"
                     await credit_svc.create_batch(
-                        CreateRedeemBatchRequest(batchId=batch_id, name="Test Batch", faceValue=50, count=2),
+                        CreateRedeemBatchRequest(batchId=batch_id, name="Test Batch", faceValue=50, count=2, packageId="alpha_pkg"),
                         actor_id=admin.id,
                     )
                     r_batches = await ac.get("/api/v1/redeem-batches", headers=adm_h)

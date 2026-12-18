@@ -95,7 +95,13 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_cdk_login_credits_origin_guard_and_logout(self) -> None:
         batch = await self.services["credit_service"].create_batch(
-            CreateRedeemBatchRequest(batchId="ext-cdk-batch-1", name="外网测试卡", faceValue=50, count=1),
+            CreateRedeemBatchRequest(
+                batchId="ext-cdk-batch-1",
+                name="外网测试卡",
+                faceValue=50,
+                count=1,
+                packageId="ai_image",
+            ),
             actor_id="local-owner",
         )
         raw_code = batch.codes[0]
@@ -105,6 +111,7 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(insp.status_code, 200, insp.text)
             self.assertFalse(insp.json()["known"])
             self.assertEqual(insp.json()["faceValue"], 50.0)
+            self.assertEqual(insp.json()["packageId"], "ai_image")
 
             login = await pub.post(
                 "/api/auth/cdk/login",
@@ -113,6 +120,7 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(login.status_code, 200, login.text)
             self.assertTrue(login.json()["created"])
+            self.assertEqual(login.json()["packageId"], "ai_image")
             set_cookie = login.headers.get("set-cookie", "")
             self.assertIn("HttpOnly", set_cookie)
             self.assertIn("Secure", set_cookie)
@@ -122,9 +130,8 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             user = acct.json()["user"]
             self.assertEqual(user["role"], "user")
             self.assertEqual(user["displayName"], "外网创作者")
-            # Universal CDK card inherits loaded packages from CodePackageService.
-            expected_pkgs = self.services["package_service"].loaded_package_ids()
-            self.assertEqual(user["packageIds"], expected_pkgs)
+            # Each CDK strictly maps to its single bound service package.
+            self.assertEqual(user["packageIds"], ["ai_image"])
 
             credits_resp = await pub.get("/api/v1/self/credits")
             self.assertEqual(credits_resp.status_code, 200)
@@ -148,6 +155,54 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             after = await pub.get("/api/v1/self/account")
             self.assertEqual(after.status_code, 401)
 
+    async def test_cdk_requires_single_bound_package(self) -> None:
+        from pydantic import ValidationError
+        from backend.core.errors import ApiError
+        from backend.domains.credits.repo import StoredBatch
+        from backend.domains.credits.units import hash_redeem_code
+
+        with self.assertRaises(ValidationError):
+            CreateRedeemBatchRequest(batchId="no-pkg-batch", name="无服务卡", faceValue=10, count=1)  # type: ignore[call-arg]
+
+        with self.assertRaises(ApiError) as missing_pkg:
+            await self.services["credit_service"].create_batch(
+                CreateRedeemBatchRequest(
+                    batchId="unknown-pkg-batch",
+                    name="不存在服务卡",
+                    faceValue=10,
+                    count=1,
+                    packageId="nonexistent_pkg",
+                ),
+                actor_id="local-owner",
+            )
+        self.assertEqual(missing_pkg.exception.code, "PACKAGE_NOT_FOUND")
+
+        # Legacy unbound code in storage must be rejected at CDK inspect and login.
+        raw_legacy = "LEGACY-UNBND-00001-AAAAA"
+        await self.services["credit_service"]._repo.create_batch(
+            StoredBatch(
+                batch_id="legacy-unbound",
+                name="旧版未绑定卡",
+                face_value_units=1000,
+                code_count=1,
+                package_id=None,
+                expires_at=None,
+                created_by="local-owner",
+                created_at="2026-12-01T00:00:00Z",
+            ),
+            [("legacy-unbound-0001", hash_redeem_code(raw_legacy), raw_legacy)],
+        )
+        async with self._client(self.public_app, host="198.51.100.8", base_url="https://studio.example.com") as pub:
+            r_insp = await pub.post("/api/auth/cdk/inspect", json={"code": raw_legacy})
+            self.assertEqual(r_insp.status_code, 409, r_insp.text)
+            self.assertEqual(r_insp.json()["code"], "REDEEM_CODE_UNBOUND")
+            r_login = await pub.post(
+                "/api/auth/cdk/login",
+                json={"code": raw_legacy},
+                headers={"Origin": "https://studio.example.com"},
+            )
+            self.assertEqual(r_login.status_code, 409, r_login.text)
+            self.assertEqual(r_login.json()["code"], "REDEEM_CODE_UNBOUND")
     async def test_cdk_inspect_rate_limit_blocks_brute_force(self) -> None:
         async with self._client(self.public_app, host="198.51.100.7") as pub:
             statuses: list[int] = []

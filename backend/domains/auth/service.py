@@ -84,23 +84,17 @@ class AuthService:
         credit_port: CdkCreditPort | None = None,
         login_limiter: LoginLimiter | None = None,
         session_cookie_name: str = "zane_v2_session",
-        default_package_ids: Callable[[], list[str]] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repo = repo
         self._credits = credit_port
         self._limiter = login_limiter or LoginLimiter()
         self.session_cookie_name = session_cookie_name
-        self._default_package_ids = default_package_ids or (lambda: [])
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._setup_lock = asyncio.Lock()
 
     def bind_credits(self, credit_port: CdkCreditPort) -> None:
         self._credits = credit_port
-
-    def bind_default_packages(self, provider: Callable[[], list[str]]) -> None:
-        self._default_package_ids = provider
-
     async def status(self, *, entry_mode: str = "full") -> AuthStatusResponse:
         initialized = (await self._repo.count_admins()) > 0
         resolved = entry_mode if entry_mode in ("full", "user-only", "cdk_only") else "full"
@@ -382,6 +376,8 @@ class AuthService:
         self._limiter.enter(limiter_key)
         try:
             code, known = await self._credits.inspect_code_for_cdk(raw_code)
+            if not code.package_id:
+                raise ApiError(409, "REDEEM_CODE_UNBOUND", "该卡密未绑定服务，请联系管理员重新发放")
             return CdkInspectResponse(
                 known=known,
                 faceValue=code.face_value_units / 100.0,
@@ -410,6 +406,9 @@ class AuthService:
     async def _cdk_login_inner(self, raw_code: str, *, display_name: str | None = None) -> tuple[CdkLoginResponse, str]:
         assert self._credits is not None
         code, known = await self._credits.inspect_code_for_cdk(raw_code)
+        if not code.package_id:
+            raise ApiError(409, "REDEEM_CODE_UNBOUND", "该卡密未绑定服务，请联系管理员重新发放")
+        bound_pkg = code.package_id
         if known:
             if not code.redeemed_by:
                 raise ApiError(409, "REDEEM_CODE_STATE_INVALID", "卡密状态异常，请联系管理员")
@@ -418,9 +417,15 @@ class AuthService:
                 raise ApiError(409, "REDEEM_CODE_STATE_INVALID", "卡密绑定账号不存在")
             if not user.enabled:
                 if await self._credits.has_active_redeemed_code(user.id):
-                    user = await self._repo.update_user(user.id, expected_revision=user.revision, enabled=True)
+                    user = await self._repo.update_user(
+                        user.id, expected_revision=user.revision, enabled=True, package_ids=(bound_pkg,)
+                    )
                 else:
                     raise ApiError(401, "ACCOUNT_DISABLED", "账号已停用")
+            elif user.package_ids != (bound_pkg,):
+                user = await self._repo.update_user(
+                    user.id, expected_revision=user.revision, package_ids=(bound_pkg,)
+                )
             raw_token, _ = await self._issue_token(user, kind="session", label="cdk-session")
             return (
                 CdkLoginResponse(
@@ -429,7 +434,7 @@ class AuthService:
                     created=False,
                     faceValue=code.face_value_units / 100.0,
                     notice="欢迎回来",
-                    packageId=code.package_id,
+                    packageId=bound_pkg,
                     user=_to_public_user(user),
                 ),
                 raw_token,
@@ -437,8 +442,7 @@ class AuthService:
 
         now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         user_id = str(uuid.uuid4())
-        pkg_ids = tuple([code.package_id] if code.package_id else self._default_package_ids())
-        hint = code.code_plain[-4:] if code.code_plain else "user"
+        pkg_ids = (bound_pkg,)
         clean_name = (display_name or "").strip()[:40] or f"创作者 {hint}"
         new_user = StoredUser(
             id=user_id,

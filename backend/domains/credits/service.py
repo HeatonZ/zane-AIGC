@@ -77,14 +77,19 @@ class CreditService:
         repo: CreditRepository,
         *,
         identity_hook: IdentityHook | None = None,
+        package_validator: Callable[[str], Awaitable[None]] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repo = repo
         self._identity = identity_hook
+        self._package_validator = package_validator
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def bind_identity(self, identity_hook: IdentityHook) -> None:
         self._identity = identity_hook
+
+    def bind_package_validator(self, validator: Callable[[str], Awaitable[None]]) -> None:
+        self._package_validator = validator
 
     async def balance(self, user_id: str) -> CreditBalanceResponse:
         bal_u, res_u, rev = await self._repo.get_balance_summary(user_id)
@@ -184,6 +189,11 @@ class CreditService:
         return CreditLedgerResponse(items=[_to_entry_item(r) for r in page_rows], nextCursor=next_cursor, hasMore=has_more)
 
     async def create_batch(self, req: CreateRedeemBatchRequest, actor_id: str | None) -> CreateRedeemBatchResponse:
+        package_id = req.packageId.strip()
+        if not package_id:
+            raise ApiError(400, "INVALID_REQUEST", "请为卡密批次绑定一个服务")
+        if self._package_validator is not None:
+            await self._package_validator(package_id)
         if req.expiresAt is not None:
             try:
                 exp_dt = datetime.fromisoformat(req.expiresAt.replace("Z", "+00:00"))
@@ -200,7 +210,7 @@ class CreditService:
             name=req.name.strip(),
             face_value_units=face_u,
             code_count=req.count,
-            package_id=req.packageId,
+            package_id=package_id,
             expires_at=req.expiresAt,
             created_by=actor_id,
             created_at=now_s,
@@ -220,8 +230,10 @@ class CreditService:
             diffs = []
             if stored_batch.name != req.name.strip():
                 diffs.append("名称")
-            if stored_batch.face_value_units != face_u:
-                diffs.append("面值")
+            if stored_batch.code_count != req.count:
+                diffs.append("数量")
+            if stored_batch.package_id != package_id:
+                diffs.append("绑定服务")
             if stored_batch.code_count != req.count:
                 diffs.append("数量")
             warning = f"批次 {stored_batch.batch_id} 已存在，返回原批次结果（未新建）。" + (

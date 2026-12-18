@@ -24,16 +24,18 @@
   transition: background .12s ease;
 }
 .spage-back:hover { background: rgba(255, 255, 255, .3); }
+.spage-account-corner {
+  position: absolute; top: 14px; right: 16px; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+}
 .spage { position: relative; }
 
 /* ── 区块容器：全幅，内容居中限宽，靠上下留白分节 ── */
 .spage-block {
   width: 100%;
   padding: clamp(40px, 6vw, 80px) clamp(20px, 5vw, 56px);
-  /* 顶栏是 sticky 的：锚点跳转要留出它的高度，否则标题被压在导航下面。 */
-  scroll-margin-top: 76px;
+  scroll-margin-top: 20px;
 }
-.spage-block > * { width: min(1120px, 100%); margin-inline: auto; }
 .spage-block.is-active { animation: spage-flash 1.4s ease; }
 @keyframes spage-flash {
   0%, 100% { background: transparent; }
@@ -278,7 +280,7 @@
  * ───────────────────────────────────────────────────────────── */
 .sws {
   display: flex; flex-direction: column;
-  min-height: calc(100vh - 60px);
+  min-height: 100vh;
   background: #f3f4f1;
 }
 .sws-head {
@@ -314,8 +316,8 @@
   border-right: 1px solid #e2e3dd;
   background: #fff;
   overflow-y: auto;
-  max-height: calc(100vh - 60px);
-  position: sticky; top: 60px;
+  max-height: 100vh;
+  position: sticky; top: 0;
 }
 .sws-fields { display: grid; gap: 14px; }
 .sws-submit {
@@ -437,8 +439,8 @@
   display: flex; flex-direction: column; gap: 10px;
   min-width: 0; padding: 18px 14px;
   border-left: 1px solid #e2e3dd; background: #fff;
-  overflow-y: auto; max-height: calc(100vh - 60px);
-  position: sticky; top: 60px;
+  overflow-y: auto; max-height: 100vh;
+  position: sticky; top: 0;
 }
 .sws-history-rail h2 { margin: 0; font-size: 11px; font-weight: 620; letter-spacing: .12em; color: #6b736b; text-transform: uppercase; }
 .sws-history-filter { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -748,7 +750,7 @@
    右边是当前这一段的参数与产出——把九个集级字段塞进一条窄栏，
    用户既看不出多集多段，也分不清哪次提交在建集、哪次在出段。
    ───────────────────────────────────────────────────────────── */
-.mtw { display: flex; flex-direction: column; min-height: calc(100vh - 60px); background: #f3f4f1; }
+.mtw { display: flex; flex-direction: column; min-height: 100vh; background: #f3f4f1; }
 .mtw-head {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 16px clamp(16px, 3vw, 28px);
@@ -762,6 +764,7 @@
 .mtw-head-copy { flex: 1 1 260px; min-width: 0; display: grid; gap: 3px; }
 .mtw-head-copy h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
 .mtw-head-copy p { margin: 0; color: #6b736b; font-size: 12.5px; line-height: 1.5; }
+.mtw-head-meta { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 
 /* 三栏：结构两栏固定宽度，工作区吃掉剩余宽度 */
 .mtw-body {
@@ -774,7 +777,7 @@
   min-width: 0; min-height: 0;
   padding: 16px 14px;
   border-right: 1px solid #e2e3dd; background: #fff;
-  overflow-y: auto; max-height: calc(100vh - 60px);
+  overflow-y: auto; max-height: 100vh;
 }
 .mtw-stage { border-right: 0; background: #f6f7f4; padding: 18px clamp(16px, 2.2vw, 26px); }
 .mtw-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
