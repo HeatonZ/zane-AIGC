@@ -13,23 +13,29 @@ import { createEpisode } from "./lib/actions/episode.mjs";
 import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
+import { createSeries, updateSeries } from "./lib/actions/series.mjs";
 import { generateStoryboard } from "./lib/actions/storyboard.mjs";
 
 export default function createPackage(framework) {
   const handlers = {
+    create_series: (ctx) => createSeries(ctx),
+    update_series: (ctx) => updateSeries(ctx),
     ideate_topics: (ctx) => ideateTopics(ctx),
     create_story: (ctx) => createStory(ctx),
     adapt_source: (ctx) => adaptSource(ctx),
+    adapt_long_text: (ctx) => adaptSource(ctx),
     create_episode: (ctx) => createEpisode(ctx),
     design_plan: (ctx) => designPlan(ctx),
+    design_short_video: (ctx) => designPlan(ctx),
     generate_assets: (ctx) => generateAssets(ctx),
+    design_visual_assets: (ctx) => generateAssets(ctx),
     generate_storyboard: (ctx) => generateStoryboard(ctx),
     run_segment: (ctx) => runSegment(ctx),
     select_take: (ctx) => selectTake(ctx),
     upscale_segment: (ctx) => upscaleSegment(ctx),
     rebuild_episode: (ctx) => rebuildEpisode(ctx),
+    assemble_episode: (ctx) => rebuildEpisode(ctx),
   };
-
   return {
     async run({ inputs = {}, log = framework.log, runId, action } = {}) {
       const effectiveAction = action || inputs.action || "run_segment";

@@ -51,3 +51,82 @@ export function inheritedItems<T extends MultiTurnFieldShape>(fields: T[], recor
     return [{ label: field.label, value: short(String(value)) }];
   });
 }
+/** 建剧字段按语义分块：剧名、全局设定（整剧只配一次）、画面参数、资产素材。 */
+export function groupSeriesFields<T extends MultiTurnFieldShape>(fields: T[]): MultiTurnCreateGroup<T>[] {
+  const identity = fields.filter(field => !MEDIA_TYPE.test(field.type) && !["textarea", "json", "select", "boolean"].includes(field.type));
+  const bible = fields.filter(field => field.type === "textarea" || field.type === "json");
+  const look = fields.filter(field => field.type === "select" || field.type === "boolean");
+  const assets = fields.filter(field => MEDIA_TYPE.test(field.type));
+  return [
+    { id: "identity", title: "剧名", hint: "先给这部剧起个名字；后续新建每一集都会归属在这部剧下。", fields: identity },
+    { id: "bible", title: "全局设定（全剧只配一次）", hint: "世界观、画风与核心角色设定写一次即可，后续新建集与各分段自动继承。", fields: bible },
+    { id: "look", title: "默认画面与题材", hint: "整部剧统一的画幅、像素与题材模板，新建集时自动沿用。", fields: look },
+    { id: "assets", title: "全剧资产素材", hint: "角色/场景/道具参考图与音色；一次上传，整部剧各集通用。", fields: assets },
+  ].filter(group => group.fields.length > 0);
+}
+
+export type SeriesEpisodeEntry = {
+  key: string;
+  episodeNo: string;
+  label: string;
+  record: Record<string, unknown>;
+};
+
+export type SeriesGroup = {
+  series: string;
+  record?: Record<string, unknown>;
+  episodes: SeriesEpisodeEntry[];
+};
+
+/** 将剧级档案与分集记录归组为「剧 → 集」两层树，兼容旧数据里只有 episodes 没有 series 字典的场景。 */
+export function groupEpisodesBySeries(
+  seriesMap: Record<string, Record<string, unknown>> | undefined,
+  episodes: Record<string, Record<string, unknown>> | undefined,
+): SeriesGroup[] {
+  const order: string[] = [];
+  const bySeries = new Map<string, SeriesGroup>();
+  const ensure = (name: string, record?: Record<string, unknown>) => {
+    if (!bySeries.has(name)) {
+      order.push(name);
+      bySeries.set(name, { series: name, record, episodes: [] });
+    } else if (record && !bySeries.get(name)!.record) {
+      bySeries.get(name)!.record = record;
+    }
+    return bySeries.get(name)!;
+  };
+
+  for (const [name, rec] of Object.entries(seriesMap ?? {})) {
+    if (!name.trim()) continue;
+    ensure(name, rec);
+  }
+  for (const [key, ep] of Object.entries(episodes ?? {})) {
+    const rawSeries = typeof ep?.series === "string" && ep.series.trim()
+      ? ep.series.trim()
+      : key.includes(" #") ? key.slice(0, key.lastIndexOf(" #")).trim() : key;
+    const rawNo = ep?.episode_no !== undefined && ep?.episode_no !== null && String(ep.episode_no).trim()
+      ? String(ep.episode_no).trim()
+      : key.includes(" #") ? key.slice(key.lastIndexOf(" #") + 2).trim() : "1";
+    const group = ensure(rawSeries);
+    group.episodes.push({
+      key,
+      episodeNo: rawNo,
+      label: typeof ep?.label === "string" && ep.label.trim() ? ep.label.trim() : `第 ${rawNo} 集`,
+      record: ep,
+    });
+  }
+  for (const group of bySeries.values()) {
+    group.episodes.sort((a, b) => a.episodeNo.localeCompare(b.episodeNo, "en", { numeric: true }));
+  }
+  return order.map(name => bySeries.get(name)!);
+}
+
+/** 根据某部剧已有的集号，自动推算下一集默认集号（例如已有 1、2 → 返回 "3"）。 */
+export function nextEpisodeNumber(episodes: SeriesEpisodeEntry[]): string {
+  let max = 0;
+  for (const ep of episodes) {
+    const num = Number.parseInt(ep.episodeNo, 10);
+    if (Number.isFinite(num) && num > max) max = num;
+  }
+  return String(max + 1);
+}
+

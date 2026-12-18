@@ -316,6 +316,12 @@ export interface PackagePresentation {
       stateKey: string;
       identityFields: string[];
       createFields: string[];
+      /** 声明了 seriesFields 时启用「先建剧（全局设定只配一次）→ 再在剧下建集」三层工作流。 */
+      seriesFields?: string[];
+      /** 在已有剧下新建集时只需填写的字段（如 episode_no、idea）。 */
+      episodeCreateFields?: string[];
+      seriesAction?: string;
+      seriesUpdateAction?: string;
       segmentFields: string[];
       results?: { keyField: string; statusField: string; runIdField: string; outputsField: string };
       stageActions?: MultiTurnStageAction[];

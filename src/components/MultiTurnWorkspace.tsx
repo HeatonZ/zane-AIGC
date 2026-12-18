@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { formatPoints } from "../lib/contracts/creditUnits";
 import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
-
+import { groupEpisodesBySeries } from "../lib/multiTurnLayout";
 type Take = { takeId: string; at?: string; status?: string; error?: string; packageRunId?: string; files?: string[] };
 type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string; [key: string]: unknown };
 type Episode = Record<string, unknown> & { segments?: Record<string, Segment> };
@@ -61,14 +61,14 @@ export function readStatePath(record: Record<string, unknown> | undefined, path:
  * - 建集与出段是两个独立动作：建集按钮只建档案并写明后果，不与出片共用一个按钮。
  * - 右侧不留空白：没选段时显示本集进度与「先选一段」引导，而不是一片空画布。
  */
-export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, unlimited, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage }: {
+export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, unlimited, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage, seriesMode, seriesList, selectedSeries, seriesFormMode = "none", seriesGroups, episodeCreateFields, seriesInherited, onNewSeries, onSelectSeries, onEditSeries, onSaveSeries, onCancelSeriesForm, onNewEpisodeForSeries }: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
   episodes: Record<string, Episode>;
   selectedEpisode: string;
   selectedSegment: string;
-  /** 正在建集（无剧集时恒为 true：首屏就是建集向导）。 */
+  /** 正在建集（非剧集分层模式下无剧集时恒为 true）。 */
   creating: boolean;
   createGroups: MultiTurnCreateGroup[];
   onCreate: () => void;
@@ -99,8 +99,25 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   /** 当前正在执行的阶段 action 名称。 */
   runningStage?: string;
   onRunStage?: (stage: MultiTurnStageAction) => void;
+  /** 启用「先新建剧（配一次全局设定）→ 再在剧下新建集」三层工作流。 */
+  seriesMode?: boolean;
+  seriesList?: Record<string, Record<string, unknown>>;
+  selectedSeries?: string;
+  seriesFormMode?: "none" | "create" | "edit";
+  seriesGroups?: MultiTurnCreateGroup[];
+  episodeCreateFields?: ReactNode;
+  seriesInherited?: MultiTurnInheritedItem[];
+  onNewSeries?: () => void;
+  onSelectSeries?: (series: string) => void;
+  onEditSeries?: (series: string) => void;
+  onSaveSeries?: () => void;
+  onCancelSeriesForm?: () => void;
+  onNewEpisodeForSeries?: (series: string) => void;
 }) {
   const keys = Object.keys(episodes);
+  const seriesTree = seriesMode ? groupEpisodesBySeries(seriesList, episodes) : [];
+  const activeSeries = selectedSeries && seriesTree.some(g => g.series === selectedSeries) ? selectedSeries : "";
+  const activeSeriesGroup = activeSeries ? seriesTree.find(g => g.series === activeSeries) : undefined;
   const activeEpisode = selectedEpisode && episodes[selectedEpisode] ? selectedEpisode : "";
   const activeEpisodeRecord = activeEpisode ? episodes[activeEpisode] : undefined;
   const segments = activeEpisode ? Object.entries(activeEpisodeRecord?.segments ?? {}) : [];
@@ -110,6 +127,9 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   const wizardStages = (stageActions ?? []).filter(item => item.scope === "wizard");
   const episodeStages = (stageActions ?? []).filter(item => item.scope === "episode");
   const segmentStages = (stageActions ?? []).filter(item => item.scope === "segment");
+  const showSeriesCreate = Boolean(seriesMode && (seriesFormMode === "create" || (seriesFormMode === "none" && !creating && seriesTree.length === 0)));
+  const showSeriesEdit = Boolean(seriesMode && seriesFormMode === "edit" && activeSeries);
+  const showSeriesEpisodeCreate = Boolean(seriesMode && !showSeriesCreate && !showSeriesEdit && creating && activeSeries);
 
   return <div className="mtw">
     <header className="mtw-head">
@@ -121,22 +141,55 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
     </header>
 
     <div className="mtw-body">
-      {/* 第一栏：剧集（常驻结构区） */}
-      <section className="mtw-col mtw-episodes" aria-label="剧集" data-mtw="episodes">
+      {/* 第一栏：剧与集（常驻结构区） */}
+      <section className="mtw-col mtw-episodes" aria-label={seriesMode ? "剧与集" : "剧集"} data-mtw="episodes">
         <header className="mtw-col-head">
-          <h2>剧集</h2>
-          <button type="button" className="mtw-new" disabled={busy} onClick={onNewEpisode}>+ 新建剧集</button>
+          <h2>{seriesMode ? "剧与集" : "剧集"}</h2>
+          {seriesMode
+            ? <button type="button" className="mtw-new" disabled={busy} onClick={onNewSeries}>+ 新建剧</button>
+            : <button type="button" className="mtw-new" disabled={busy} onClick={onNewEpisode}>+ 新建剧集</button>}
         </header>
-        {keys.length ? <ul className="mtw-list">{keys.map(key => {
-          const list = Object.values(episodes[key]?.segments ?? {});
-          const done = list.filter(item => item?.status === "completed").length;
-          return <li key={key}>
-            <button type="button" className="mtw-item" aria-pressed={activeEpisode === key} data-episode-key={key} disabled={busy} onClick={() => onSelectEpisode(key)}>
-              <span className="mtw-item-title">{key}</span>
-              <span className="mtw-item-meta">{list.length ? `${done}/${list.length} 段已出片` : "还没有分段"}</span>
-            </button>
-          </li>;
-        })}</ul> : <p className="mtw-empty">还没有剧集。先建一集，再一段一段往下出。</p>}
+        {seriesMode
+          ? (seriesTree.length ? <div className="mtw-series-groups">{seriesTree.map(group => (
+            <div key={group.series} className="mtw-series-group" data-series-name={group.series}>
+              <div className="mtw-series-head">
+                <button
+                  type="button"
+                  className="mtw-series-name"
+                  aria-pressed={activeSeries === group.series && !activeEpisode}
+                  disabled={busy}
+                  onClick={() => onSelectSeries?.(group.series)}
+                >
+                  <span>{group.series}</span>
+                  <small>{group.episodes.length} 集</small>
+                </button>
+                <div className="mtw-series-actions">
+                  <button type="button" className="mtw-mini-btn" disabled={busy} title="修改本剧全局设定" onClick={() => onEditSeries?.(group.series)}>设定</button>
+                  <button type="button" className="mtw-mini-btn is-accent" disabled={busy} title={`在「${group.series}」下新建一集`} onClick={() => onNewEpisodeForSeries?.(group.series)}>+ 集</button>
+                </div>
+              </div>
+              {group.episodes.length ? <ul className="mtw-list mtw-episode-sublist">{group.episodes.map(ep => {
+                const list = Object.values((ep.record as Episode)?.segments ?? {});
+                const done = list.filter(item => item?.status === "completed").length;
+                return <li key={ep.key}>
+                  <button type="button" className="mtw-item" aria-pressed={activeEpisode === ep.key} data-episode-key={ep.key} disabled={busy} onClick={() => onSelectEpisode(ep.key)}>
+                    <span className="mtw-item-title">第 {ep.episodeNo} 集</span>
+                    <span className="mtw-item-meta">{list.length ? `${done}/${list.length} 段已出片` : "还没有分段"}</span>
+                  </button>
+                </li>;
+              })}</ul> : <p className="mtw-series-empty">还没有集，点「+ 集」新建</p>}
+            </div>
+          ))}</div> : <p className="mtw-empty">还没有剧。先新建一部剧并配置全局设定，再在剧下逐集创作。</p>)
+          : (keys.length ? <ul className="mtw-list">{keys.map(key => {
+            const list = Object.values(episodes[key]?.segments ?? {});
+            const done = list.filter(item => item?.status === "completed").length;
+            return <li key={key}>
+              <button type="button" className="mtw-item" aria-pressed={activeEpisode === key} data-episode-key={key} disabled={busy} onClick={() => onSelectEpisode(key)}>
+                <span className="mtw-item-title">{key}</span>
+                <span className="mtw-item-meta">{list.length ? `${done}/${list.length} 段已出片` : "还没有分段"}</span>
+              </button>
+            </li>;
+          })}</ul> : <p className="mtw-empty">还没有剧集。先建一集，再一段一段往下出。</p>)}
       </section>
 
       {/* 第二栏：本集分段（常驻结构区） */}
@@ -164,9 +217,67 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
             : <p className="mtw-empty">本集还没有分段。点「+ 新建分段」开始第一段。</p>}
       </section>
 
-      {/* 第三栏：所选段的工作区 / 建集向导 / 引导 */}
+      {/* 第三栏：所选段的工作区 / 建剧向导 / 建集向导 / 引导 */}
       <section className="mtw-col mtw-stage" aria-label="所选段工作区" data-mtw="stage">
-        {creating
+        {showSeriesCreate || showSeriesEdit
+          ? <div className="mtw-wizard" data-mtw-stage={showSeriesEdit ? "series-edit" : "series-create"}>
+            <header className="mtw-stage-head">
+              <div>
+                <h2>{showSeriesEdit ? `编辑「${activeSeries}」全局设定` : "新建一部剧"}</h2>
+                <p>{showSeriesEdit
+                  ? "更新本剧的世界观、画风、画幅与默认资产；后续新建集与出片会自动继承最新设定。"
+                  : "全局设定、画风、画幅与人物/场景/道具资产只需要在建剧时配置一次，后续这部剧下的每一集都会自动继承。建剧不出片，不消耗积分。"}</p>
+              </div>
+            </header>
+            <div className="mtw-create-grid">
+              {(seriesGroups ?? []).map(group => <section className="mtw-card" key={group.id} data-create-group={group.id}>
+                <h3>{group.title}</h3>
+                {group.hint && <p className="mtw-hint">{group.hint}</p>}
+                <div className="mtw-card-fields">{group.fields}</div>
+              </section>)}
+            </div>
+            <div className="mtw-stage-actions is-sticky">
+              <button type="button" className="mtw-primary" disabled={busy} onClick={onSaveSeries}>
+                {busy && !runningStage ? "保存中…" : showSeriesEdit ? "保存全局设定" : "创建剧"}
+              </button>
+              {!showSeriesEdit && wizardStages.map(stage => (
+                <button key={stage.action} type="button" className="mtw-ghost" data-stage-action={stage.action} disabled={busy} title={stage.description} onClick={() => onRunStage?.(stage)}>
+                  {runningStage === stage.action ? "执行中…" : stage.label}
+                </button>
+              ))}
+              {(showSeriesEdit || seriesTree.length > 0) && <button type="button" className="mtw-ghost" disabled={busy} onClick={onCancelSeriesForm}>取消</button>}
+              <span className="mtw-hint">{showSeriesEdit ? "保存全局设定不消耗积分。" : "点「创建剧」后即可在这部剧下快速新建第 1 集、第 2 集，无需重填全局设定。"}</span>
+            </div>
+          </div>
+
+          : showSeriesEpisodeCreate
+            ? <div className="mtw-wizard" data-mtw-stage="episode-create">
+              <header className="mtw-stage-head">
+                <div>
+                  <h2>在「{activeSeries}」下新建一集</h2>
+                  <p>全局设定、画风、画幅与资产自动继承自本剧，无需重复配置；只需填写集号即可建集（不出片，不消耗积分）。</p>
+                </div>
+              </header>
+              <div className="mtw-create-grid">
+                <section className="mtw-card" data-create-group="episode-meta">
+                  <h3>本集信息</h3>
+                  <p className="mtw-hint">填集号（已自动推荐下一集号）与可选本集剧情方向。</p>
+                  <div className="mtw-card-fields">{episodeCreateFields}</div>
+                </section>
+                {seriesInherited && seriesInherited.length > 0 && <section className="mtw-inherit" aria-label="本剧全局设定">
+                  <h3>自动继承「{activeSeries}」全局设定</h3>
+                  <p className="mtw-hint">如需修改全剧设定，可点左侧本剧旁的「设定」。</p>
+                  <dl>{seriesInherited.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+                </section>}
+              </div>
+              <div className="mtw-stage-actions is-sticky">
+                <button type="button" className="mtw-primary" disabled={busy} onClick={onCreate}>{busy && !runningStage ? "创建中…" : "创建这一集"}</button>
+                <button type="button" className="mtw-ghost" disabled={busy} onClick={onCancelCreate}>取消</button>
+                <span className="mtw-hint">建集只初始化本集档案并继承全剧设定，不消耗积分。</span>
+              </div>
+            </div>
+
+          : creating
           ? <div className="mtw-wizard" data-mtw-stage="wizard">
             <header className="mtw-stage-head">
               <div>
@@ -192,6 +303,36 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
               <span className="mtw-hint">点「创建剧集」只建档案；也可直接点 AI 起稿按钮生成故事或改编拆集。</span>
             </div>
           </div>
+
+          : !activeEpisode && seriesMode && activeSeriesGroup
+            ? <div className="mtw-overview" data-mtw-stage="series" data-series={activeSeries}>
+              <header className="mtw-stage-head">
+                <div>
+                  <h2>{activeSeries}</h2>
+                  <p>全局设定已保存在本剧档案中；新建每一集时会自动继承，无需重复填写。</p>
+                </div>
+                <div className="mtw-head-btns">
+                  <button type="button" className="mtw-ghost" disabled={busy} onClick={() => onEditSeries?.(activeSeries)}>编辑全局设定</button>
+                  <button type="button" className="mtw-primary" disabled={busy} onClick={() => onNewEpisodeForSeries?.(activeSeries)}>+ 新建一集</button>
+                </div>
+              </header>
+              {activeSeriesGroup.episodes.length
+                ? <ul className="mtw-segment-states">{activeSeriesGroup.episodes.map(ep => {
+                  const list = Object.values((ep.record as Episode)?.segments ?? {});
+                  const done = list.filter(item => item?.status === "completed").length;
+                  return <li key={ep.key}>
+                    <button type="button" className="mtw-ep-card-btn" disabled={busy} onClick={() => onSelectEpisode(ep.key)}>
+                      <strong>第 {ep.episodeNo} 集</strong>
+                      <span>{list.length ? `${done}/${list.length} 段已出片` : "待建分段"}</span>
+                    </button>
+                  </li>;
+                })}</ul>
+                : <p className="mtw-empty">这部剧还没有集。点右上角「+ 新建一集」开始第 1 集。</p>}
+              {seriesInherited && seriesInherited.length > 0 && <section className="mtw-inherit" aria-label="本剧全局设定">
+                <h3>本剧全局设定（全剧各集自动继承）</h3>
+                <dl>{seriesInherited.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+              </section>}
+            </div>
 
           : !activeEpisode
             ? <div className="mtw-overview" data-mtw-stage="pick-episode">
@@ -237,14 +378,13 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
                   </div>
                   <button type="button" className="mtw-primary" disabled={busy} onClick={onNewSegment}>+ 新建分段</button>
                 </header>
-                {stateSummary && <div className="mtw-state">{stateSummary}</div>}
                 {segments.length
                   ? <ul className="mtw-segment-states">{segments.map(([key, value]) => <li key={key} data-status={value.status ?? "pending"}>
                     <strong>{key}</strong><span>{segmentStatusLabel(value.status)}</span>
                   </li>)}</ul>
                   : <p className="mtw-empty">本集还没有分段：先新建一段，填好这一段要拍什么，再点「出这一段」。</p>}
                 {inherited.length > 0 && <section className="mtw-inherit" aria-label="本集设定">
-                  <h3>本集设定（每一段都继承）</h3>
+                  <h3>本集设定（继承自本剧，每一段都沿用）</h3>
                   <dl>{inherited.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
                 </section>}
               </div>

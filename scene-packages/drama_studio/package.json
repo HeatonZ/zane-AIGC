@@ -50,25 +50,25 @@
       {
         "key": "series",
         "type": "text",
-        "label": "剧集名",
+        "label": "剧名",
         "required": true,
-        "placeholder": "例如 我家猫有点大；同一剧集每集使用同一个名字",
+        "placeholder": "例如 我家猫有点大；先新建一部剧，后续各集归属在这部剧下",
         "maximum": 40
       },
       {
         "key": "episode_no",
         "type": "text",
         "label": "集号",
-        "required": true,
-        "placeholder": "例如 1、2；同一集的各阶段与分段用同一个集号",
+        "required": false,
+        "placeholder": "例如 1、2；在已建好的剧下逐集创建",
         "maximum": 20
       },
       {
         "key": "series_bible",
         "type": "textarea",
-        "label": "全局设定（建集时填一次；留空自动沿用剧集/本集已存设定）",
+        "label": "全局设定（建剧时配置一次，全剧各集自动继承）",
         "required": false,
-        "placeholder": "时代地点｜画风色调与光位｜核心角色固定外观｜镜头语言纪律。若已通过故事/策划步骤生成，留空自动沿用。"
+        "placeholder": "时代地点｜画风色调与光位｜核心角色固定外观｜镜头语言纪律。建剧时填一次即可，后续新建集无需重填。"
       },
       {
         "key": "idea",
@@ -212,9 +212,9 @@
       },
       "workspace": {
         "title": "短剧工坊",
-        "subtitle": "左边是剧集，中间是本集阶段与分段，右边是当前参数与产出。",
+        "subtitle": "先新建一部剧并配置一次全局设定，再在剧下逐集、逐段创作。",
         "resultTitle": "当前产出",
-        "emptyHint": "建集或跑完策划/分镜后，选中任意分段点「出这一段」。",
+        "emptyHint": "建好剧和集、或跑完策划/分镜后，选中任意分段点「出这一段」。",
         "history": true,
         "stateSummary": {
           "title": "本集进度",
@@ -226,6 +226,24 @@
           "identityFields": [
             "series",
             "episode_no"
+          ],
+          "seriesAction": "create_series",
+          "seriesUpdateAction": "update_series",
+          "seriesFields": [
+            "series",
+            "series_bible",
+            "genre",
+            "style",
+            "ratio",
+            "mp",
+            "character_assets",
+            "scene_assets",
+            "prop_assets",
+            "voice_reference_audio"
+          ],
+          "episodeCreateFields": [
+            "episode_no",
+            "idea"
           ],
           "createFields": [
             "series",
