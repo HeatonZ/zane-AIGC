@@ -1,5 +1,6 @@
 import { canonicalWorkflowMediaType } from "./workflowMigration";
-import type { PageId, SceneId, SceneModule, WorkflowDraft, WorkflowInputField, WorkflowRunHistoryItem, WorkflowStepDefinition } from "../types";
+import { publishedSceneVersion, sceneDraftMatchesVersion } from "./sceneVersions";
+import type { ConnectorState, PageId, SceneId, SceneModule, SceneVersionRecord, WorkflowDefinition, WorkflowDraft, WorkflowInputField, WorkflowOptionPreset, WorkflowRunHistoryItem, WorkflowStepDefinition } from "../types";
 
 export interface StudioFieldGroups {
   coreFields: WorkflowInputField[];
@@ -207,6 +208,105 @@ export function filterCommandItems(items: CommandPaletteItem[], query: string): 
   if (!tokens.length) return items;
   return items.filter((item) => {
     const haystack = `${item.title} ${item.subtitle} ${item.keywords}`.toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
+export type DraftFilterOptions = {
+  keyword: string;
+  sceneId: string;
+  favoriteOnly: boolean;
+};
+
+/**
+ * 任务草稿多条件筛选：支持按关键词（标题/摘要/场景名）、所属场景与仅看收藏组合过滤。
+ */
+export function filterDrafts(
+  drafts: WorkflowDraft[],
+  scenes: SceneModule[],
+  options: DraftFilterOptions,
+): WorkflowDraft[] {
+  const tokens = options.keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const sceneMap = new Map(scenes.map((scene) => [scene.id, scene]));
+  return drafts.filter((draft) => {
+    if (options.favoriteOnly && !draft.isFavorite) return false;
+    if (options.sceneId && draft.sceneId !== options.sceneId) return false;
+    if (!tokens.length) return true;
+    const scene = sceneMap.get(draft.sceneId);
+    const haystack = `${draft.title} ${draft.summary} ${scene?.title ?? ""} ${scene?.shortTitle ?? ""}`.toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
+
+export type SceneReleaseFilter = "all" | "published" | "pending";
+
+export interface DashboardStats {
+  totalScenes: number;
+  publishedScenes: number;
+  stagedScenes: number;
+  unpublishedScenes: number;
+  totalDrafts: number;
+  favoriteDrafts: number;
+  connectedCount: number;
+  totalConnectors: number;
+}
+
+export function getSceneReleaseKind(
+  scene: SceneModule,
+  workflow: WorkflowDefinition | undefined,
+  optionPresets: WorkflowOptionPreset[],
+  versionRecord: SceneVersionRecord | undefined,
+): "published" | "staged" | "unpublished" {
+  const published = publishedSceneVersion(versionRecord);
+  if (!published) return "unpublished";
+  if (!workflow) return "staged";
+  return sceneDraftMatchesVersion(scene, workflow, optionPresets, published) ? "published" : "staged";
+}
+
+export function summarizeDashboardStats(
+  scenes: SceneModule[],
+  workflows: Record<SceneId, WorkflowDefinition>,
+  optionPresets: WorkflowOptionPreset[],
+  sceneVersions: Record<SceneId, SceneVersionRecord>,
+  drafts: WorkflowDraft[],
+  connectors: ConnectorState[],
+): DashboardStats {
+  let publishedScenes = 0;
+  let stagedScenes = 0;
+  let unpublishedScenes = 0;
+  for (const scene of scenes) {
+    const kind = getSceneReleaseKind(scene, workflows[scene.id], optionPresets, sceneVersions[scene.id]);
+    if (kind === "published") publishedScenes += 1;
+    else if (kind === "staged") stagedScenes += 1;
+    else unpublishedScenes += 1;
+  }
+  const favoriteDrafts = drafts.filter((draft) => Boolean(draft.isFavorite)).length;
+  const connectedCount = connectors.filter((item) => item.status === "connected").length;
+  return {
+    totalScenes: scenes.length,
+    publishedScenes,
+    stagedScenes,
+    unpublishedScenes,
+    totalDrafts: drafts.length,
+    favoriteDrafts,
+    connectedCount,
+    totalConnectors: connectors.length,
+  };
+}
+
+export function filterDashboardScenes(
+  scenes: SceneModule[],
+  workflows: Record<SceneId, WorkflowDefinition>,
+  optionPresets: WorkflowOptionPreset[],
+  sceneVersions: Record<SceneId, SceneVersionRecord>,
+  options: { keyword: string; releaseFilter: SceneReleaseFilter },
+): SceneModule[] {
+  const tokens = options.keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return scenes.filter((scene) => {
+    const kind = getSceneReleaseKind(scene, workflows[scene.id], optionPresets, sceneVersions[scene.id]);
+    if (options.releaseFilter === "published" && kind !== "published") return false;
+    if (options.releaseFilter === "pending" && kind === "published") return false;
+    if (!tokens.length) return true;
+    const haystack = `${scene.title} ${scene.shortTitle} ${scene.summary} ${scene.stages.join(" ")} ${scene.id}`.toLowerCase();
     return tokens.every((token) => haystack.includes(token));
   });
 }

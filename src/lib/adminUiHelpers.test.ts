@@ -4,10 +4,13 @@ import {
   classifyValidationIssues,
   countRunsByStatus,
   filterCommandItems,
+  filterDashboardScenes,
+  filterDrafts,
   filterRunsByStatus,
   splitStudioFields,
+  summarizeDashboardStats,
 } from "./adminUiHelpers";
-import type { SceneModule, WorkflowDraft, WorkflowInputField, WorkflowRunHistoryItem, WorkflowStepDefinition } from "../types";
+import type { ConnectorState, SceneId, SceneModule, SceneVersionRecord, WorkflowDefinition, WorkflowDraft, WorkflowInputField, WorkflowRunHistoryItem, WorkflowStepDefinition } from "../types";
 
 describe("splitStudioFields", () => {
   test("keeps all fields in core when total fields <= 4", () => {
@@ -108,5 +111,62 @@ describe("command palette search", () => {
     expect(filterCommandItems(items, "ai视频 流程")[0].id).toBe("flow:video");
     expect(filterCommandItems(items, "第一集")).toHaveLength(1);
     expect(filterCommandItems(items, "运行")).toHaveLength(1);
+  });
+});
+
+describe("filterDrafts", () => {
+  const scenes: SceneModule[] = [
+    { id: "video", title: "AI视频生成", shortTitle: "AI视频", summary: "", description: "", accent: "green", cover: "", stages: [] },
+    { id: "image", title: "文生图", shortTitle: "文生图", summary: "", description: "", accent: "coral", cover: "", stages: [] },
+  ];
+  const drafts: WorkflowDraft[] = [
+    { id: "d1", sceneId: "video", title: "雨夜镜头", summary: "女主回头", inputValues: {}, createdAt: "2026-12-18T00:00:00Z", status: "completed", isFavorite: true },
+    { id: "d2", sceneId: "video", title: "晴天镜头", summary: "街景", inputValues: {}, createdAt: "2026-12-18T00:01:00Z", status: "draft", isFavorite: false },
+    { id: "d3", sceneId: "image", title: "角色立绘", summary: "雨夜氛围", inputValues: {}, createdAt: "2026-12-18T00:02:00Z", status: "draft", isFavorite: true },
+  ];
+
+  test("filters by keyword, sceneId, and favoriteOnly", () => {
+    expect(filterDrafts(drafts, scenes, { keyword: "雨夜", sceneId: "", favoriteOnly: false }).map((d) => d.id)).toEqual(["d1", "d3"]);
+    expect(filterDrafts(drafts, scenes, { keyword: "", sceneId: "video", favoriteOnly: true }).map((d) => d.id)).toEqual(["d1"]);
+    expect(filterDrafts(drafts, scenes, { keyword: "文生图 立绘", sceneId: "", favoriteOnly: false }).map((d) => d.id)).toEqual(["d3"]);
+  });
+});
+
+describe("dashboard stats and scene filters", () => {
+  const s1: SceneModule = { id: "s1", title: "AI视频生成", shortTitle: "AI视频", summary: "成片", description: "", accent: "green", cover: "", stages: ["剧本", "成片"] };
+  const s2: SceneModule = { id: "s2", title: "角色设计", shortTitle: "角色", summary: "立绘", description: "", accent: "coral", cover: "", stages: ["设定"] };
+  const wf1: WorkflowDefinition = { sceneId: "s1", name: "WF1", inputs: [], steps: [], outputs: [] };
+  const wf2: WorkflowDefinition = { sceneId: "s2", name: "WF2", inputs: [], steps: [], outputs: [] };
+  const workflows: Record<SceneId, WorkflowDefinition> = { s1: wf1, s2: wf2 };
+  const sceneVersions: Record<SceneId, SceneVersionRecord> = {
+    s1: {
+      publishedVersionId: "v1",
+      versions: [{ id: "v1", version: "1", publishedAt: "2026-12-18T00:00:00Z", scene: s1, workflow: wf1, optionPresets: [] }],
+    },
+    s2: { publishedVersionId: null, versions: [] },
+  };
+  const drafts: WorkflowDraft[] = [
+    { id: "d1", sceneId: "s1", title: "草稿A", summary: "", inputValues: {}, createdAt: "2026-12-18T00:00:00Z", status: "draft", isFavorite: true },
+    { id: "d2", sceneId: "s2", title: "草稿B", summary: "", inputValues: {}, createdAt: "2026-12-18T00:00:00Z", status: "draft", isFavorite: false },
+  ];
+  const connectors: ConnectorState[] = [
+    { id: "comfyui", name: "ComfyUI", status: "connected", message: "ok" },
+  ];
+
+  test("summarizes counts and filters scenes by release state and keyword", () => {
+    const stats = summarizeDashboardStats([s1, s2], workflows, [], sceneVersions, drafts, connectors);
+    expect(stats).toEqual({
+      totalScenes: 2,
+      publishedScenes: 1,
+      stagedScenes: 0,
+      unpublishedScenes: 1,
+      totalDrafts: 2,
+      favoriteDrafts: 1,
+      connectedCount: 1,
+      totalConnectors: 1,
+    });
+    expect(filterDashboardScenes([s1, s2], workflows, [], sceneVersions, { keyword: "", releaseFilter: "published" }).map((s) => s.id)).toEqual(["s1"]);
+    expect(filterDashboardScenes([s1, s2], workflows, [], sceneVersions, { keyword: "", releaseFilter: "pending" }).map((s) => s.id)).toEqual(["s2"]);
+    expect(filterDashboardScenes([s1, s2], workflows, [], sceneVersions, { keyword: "剧本", releaseFilter: "all" }).map((s) => s.id)).toEqual(["s1"]);
   });
 });
