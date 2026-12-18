@@ -348,3 +348,79 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             [m.url for m in rewritten.items[0].media],
             ["/api/v1/self/runs/50c859f5-faae-417c-9678-68b22788a32a/media/sample.png"],
         )
+
+    async def test_runtime_outputs_json_nested_media_save_asset_and_archive_media_input(self):
+        await self.publish("drama_studio", "video")
+        base = {"series": "结构化测试", "episode_no": "1", "series_bible": "赛博天台"}
+        self.output(await self.run_package("drama_studio", base, action="create_episode"))
+        seg_run = await self.run_package(
+            "drama_studio",
+            {**base, "segment": "s01", "brief": "雨夜镜头", "target_seconds": "4"},
+            action="run_segment",
+        )
+        seg_out = self.output(seg_run)
+        src_run_id = seg_out["sceneRunId"]
+        src_video_url = seg_out["result"][0]
+
+        # 1. _outputs extracts structured JSON and nested batched items[].images
+        media_dir = self.runtime._run_root / src_run_id / "outputs" / "media"
+        (media_dir / "board-1.png").write_bytes(b"\x89PNG\r\n\x1a\nfake-png-1")
+        (media_dir / "board-2.png").write_bytes(b"\x89PNG\r\n\x1a\nfake-png-2")
+        fake_detail = await self.runs.get_run(src_run_id, owner_scope=self.user.user_id)
+        fake_detail.workflow = {
+            "steps": [
+                {"id": "prep", "outputs": [{"key": "boards", "type": "json"}]},
+                {"id": "gen_final", "outputs": []},
+            ]
+        }
+        fake_detail.outputs = [
+            {"key": "prep", "value": {"boards": [{"sheet_index": 1, "summary": "S1"}]}},
+            {
+                "key": "gen_final",
+                "value": {
+                    "items": [
+                        {"images": {"__zaneRuntime": "media", "mediaKind": "image", "items": [
+                            {"kind": "image", "locator": {"type": "url", "value": f"/api/v1/runs/{src_run_id}/media/board-1.png"}}
+                        ]}},
+                        {"images": {"__zaneRuntime": "media", "mediaKind": "image", "items": [
+                            {"kind": "image", "locator": {"type": "url", "value": f"/api/v1/runs/{src_run_id}/media/board-2.png"}}
+                        ]}},
+                    ]
+                },
+            },
+        ]
+        extracted = self.runtime._outputs(fake_detail)
+        self.assertTrue(any(o["key"] == "boards" and o["type"] == "json" and o["value"][0]["sheet_index"] == 1 for o in extracted))
+        img_out = next(o for o in extracted if o["key"] == "images" and o["type"] == "image_list")
+        self.assertEqual(len(img_out["value"]), 2)
+
+        # 2. _resolve_media_input accepts own-package archive video URL and materializes it for target run
+        own_exec = PackageExecution("drama_studio", seg_run.packageRunId, self.user, self.user.user_id)
+        target_run_id = str(uuid4())
+        resolved = await self.runtime._resolve_media_input(
+            [src_video_url], key="video", expected_kind="video",
+            target_run_id=target_run_id, execution=own_exec,
+        )
+        self.assertEqual(len(resolved), 1)
+        self.assertIn(f"/api/v1/runs/{target_run_id}/media/", resolved[0]["locator"]["value"])
+        self.assertTrue((self.runtime._run_root / target_run_id / "outputs" / "media" / resolved[0]["filename"]).is_file())
+
+        # Cross-user archive URL must still be rejected
+        other_exec = PackageExecution("drama_studio", seg_run.packageRunId, self.other, self.other.user_id)
+        with self.assertRaises(ApiError):
+            await self.runtime._resolve_media_input(
+                [src_video_url], key="video", expected_kind="video",
+                target_run_id=str(uuid4()), execution=other_exec,
+            )
+
+        # 3. save_asset allows drama_studio (and still rejects other users)
+        await self.publish("drama_studio", "visual_assets")
+        va_exec = PackageExecution("drama_studio", seg_run.packageRunId, self.user, self.user.user_id)
+        with mock.patch.object(self.runtime, "_source_run", return_value=fake_detail):
+            saved = await self.runtime.save_asset(
+                {"name": "定妆角色1", "source": {"runId": src_run_id, "outputKey": "images", "mediaIndex": 1}},
+                None,
+                va_exec,
+            )
+        self.assertIn("assetId", saved["reference"])
+        self.assertEqual(saved["reference"]["assetVersion"], 1)

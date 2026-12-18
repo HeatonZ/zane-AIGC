@@ -274,6 +274,52 @@ def _rife_env() -> dict[str, str]:
     return env
 
 
+async def _run_process_sync_fallback(
+    args: list[str],
+    *,
+    cwd: Path,
+    timeout_seconds: float,
+    cancel_event: asyncio.Event | None = None,
+    stdin_bytes: bytes | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Thread-backed Popen fallback for Windows SelectorEventLoop where asyncio subprocesses are unsupported."""
+    proc = subprocess.Popen(
+        args,
+        cwd=str(cwd),
+        env=env,
+        stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+    communicate = asyncio.ensure_future(asyncio.to_thread(proc.communicate, stdin_bytes))
+    cancelled = asyncio.ensure_future(cancel_event.wait()) if cancel_event is not None else None
+    waiters = {communicate, cancelled} - {None}
+    try:
+        done, _pending = await asyncio.wait(
+            waiters,
+            timeout=max(0.001, float(timeout_seconds)),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if communicate not in done:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            if cancelled is not None and cancelled in done:
+                raise ApiError(409, "RUN_CANCELLED", "视频后处理已取消")
+            raise ApiError(504, "VIDEO_POSTPROC_PROCESS_TIMEOUT", "视频后处理执行超时")
+        stdout, stderr = communicate.result()
+        return proc.returncode or 0, stdout or b"", (stderr or b"")[-MAX_STDERR_BYTES:]
+    finally:
+        for task in waiters:
+            if not task.done():
+                task.cancel()
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+        await asyncio.gather(*waiters, return_exceptions=True)
+
+
 async def run_process(
     args: list[str],
     *,
@@ -284,16 +330,25 @@ async def run_process(
     env: dict[str, str] | None = None,
 ) -> tuple[int, bytes, bytes]:
     """Run one child process with a timeout and a cancellation branch, never leaking it."""
-    process = await asyncio.create_subprocess_exec(
-        *args,
-        cwd=str(cwd),
-        env=env,
-        stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=_CREATE_NO_WINDOW,
-    )
-    communicate = asyncio.ensure_future(process.communicate(stdin_bytes))
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=str(cwd),
+            env=env,
+            stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except NotImplementedError:
+        return await _run_process_sync_fallback(
+            args,
+            cwd=cwd,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+            stdin_bytes=stdin_bytes,
+            env=env,
+        )
     cancelled = asyncio.ensure_future(cancel_event.wait()) if cancel_event is not None else None
     waiters = {communicate, cancelled} - {None}
     try:
@@ -374,9 +429,14 @@ class VideoPostprocessHost:
     def _resolve_source(self, ctx: ProviderContext, run_dir: Path) -> Path:
         """Accept exactly one archived video of this run; nothing else is readable."""
         value = ctx.inputs.get("video")
-        items = value.get("items") if isinstance(value, dict) and isinstance(value.get("items"), list) else []
+        if isinstance(value, list):
+            items = value
+        elif isinstance(value, dict) and isinstance(value.get("items"), list):
+            items = value.get("items")
+        else:
+            items = []
         if len(items) != 1:
-            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理需要且只接受一个视频输入")
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理输入必须是单个归档视频")
         item = items[0]
         candidate: Path | None = None
         if isinstance(item, dict):
@@ -386,7 +446,7 @@ class VideoPostprocessHost:
             locator = item.get("locator") if isinstance(item.get("locator"), dict) else {}
             locator_type = locator.get("type")
             if locator_type == "url" and isinstance(locator.get("value"), str):
-                match = re.fullmatch(r"/api/(?:v1|workflows)/runs/([^/]+)/media/([A-Za-z0-9_.%-]+)", locator["value"])
+                match = re.fullmatch(r"/api/(?:v1(?:/self)?|workflows)/runs/([^/]+)/media/([A-Za-z0-9_.%-]+)", locator["value"])
                 if match is None or match.group(1) != str(ctx.run_id):
                     raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "视频后处理只接受本次运行归档的视频")
                 candidate = run_dir / "outputs" / "media" / match.group(2)

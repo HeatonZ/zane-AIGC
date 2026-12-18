@@ -344,5 +344,46 @@ describe("drama_studio full pipeline", () => {
     });
     const ep3Doc = await mock.framework.store.get(episodeStoreKey("我家猫有点大", "3"));
     expect(ep3Doc.value.series_bible).toContain("学会了开冰箱");
+
+    // design_short_video reads ep.idea saved during create_episode and inherits series genre
+    const planned = await pkg.run({
+      action: "design_short_video",
+      inputs: { series: "我家猫有点大", episode_no: "1", target_seconds: 20 },
+      runId: "s-6",
+    });
+    expect(planned.outputs.action).toBe("design_plan");
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.idea).toContain("橘猫卡在房门口");
+    expect(planCall.inputValues.genre).toBe("强反转短剧 / 漫剧");
+  });
+
+  test("deduplicates duplicate segment video URLs and filters skill docs from script", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.video = ({ inputValues }) => ({
+      runId: "run-vid-dup",
+      status: "completed",
+      outputs: [
+        { key: "video", type: "video_list", value: ["/api/v1/self/runs/run-vid-dup/media/clip.mp4"] },
+        { key: "result", type: "video_list", value: ["/api/v1/self/runs/run-vid-dup/media/clip.mp4"] },
+        { key: "skill", type: "text", value: "---\nname: h3-prompt-writing\n---\ninternal skill" },
+        { key: "prompt", type: "text", value: "最终镜头提示词：" + inputValues.prompt.slice(0, 20) },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "去重测试剧", episode_no: "1", series_bible: "测试全局设定" },
+      runId: "d-1",
+    });
+    const seg = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "去重测试剧", episode_no: "1", segment: "s01", brief: "测试去重", target_seconds: 4 },
+      runId: "d-2",
+    });
+    expect(seg.outputs.result).toEqual(["/api/v1/self/runs/run-vid-dup/media/clip.mp4"]);
+    expect(seg.outputs.script).toContain("最终镜头提示词");
+    expect(seg.outputs.script).not.toContain("h3-prompt-writing");
   });
 });

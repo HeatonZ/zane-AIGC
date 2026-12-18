@@ -20,7 +20,7 @@ from backend.domains.runs.asset_media import _LEGACY_IMAGE_KEYS
 from backend.domains.runs.models import CancelRunRequest, RunDetailResponse, SubmitRunRequest
 from backend.domains.runs.service import RunService
 from backend.domains.scenes.service import SceneService
-from backend.engine.archived_media import media_items
+from backend.engine.archived_media import media_collection, media_items
 from backend.engine.providers.video_postproc import run_process
 
 from .repo import PackageRepository
@@ -38,6 +38,9 @@ _COMPOSE_SEGMENT_LIMIT = 200
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
+
+
+_ASSET_SAVE_PACKAGES = frozenset({"story_video", "drama_studio", "drama_episode"})
 
 
 def _flag_enabled(value: Any) -> bool:
@@ -96,19 +99,23 @@ class PackageRuntime:
         if not isinstance(inputs, dict):
             raise ApiError(400, "INVALID_REQUEST", "场景输入必须为对象")
         inputs = dict(inputs)
-        media_keys = set(_LEGACY_IMAGE_KEYS) & inputs.keys()
+        media_keys: dict[str, str | None] = {key: "image" for key in set(_LEGACY_IMAGE_KEYS) & inputs.keys()}
         for field in workflow.get("inputs") or []:
             if isinstance(field, dict) and field.get("key") in inputs:
-                if str(field.get("type", "")).removesuffix("_list") in _MEDIA_KINDS:
-                    media_keys.add(field["key"])
-        for key in media_keys:
-            inputs[key] = _media_input(inputs[key], key)
+                kind = str(field.get("type", "")).removesuffix("_list")
+                if kind in _MEDIA_KINDS:
+                    media_keys[field["key"]] = kind
+        run_id = str(uuid4())
+        for key, expected_kind in media_keys.items():
+            inputs[key] = await self._resolve_media_input(
+                inputs[key], key=key, expected_kind=expected_kind,
+                target_run_id=run_id, execution=execution,
+            )
         # 只读 fileAccess 已受限于源码根（用于读取 skills/ 等提示词技能），仅拦截任意本地导出。
         if any(isinstance(step, dict) and isinstance(step.get("capabilityConfig"), dict)
                and _flag_enabled(step["capabilityConfig"].get("localExport"))
                for step in workflow.get("steps") or []):
             raise ApiError(403, "PACKAGE_FILE_ACCESS_DENIED", "场景包子运行不得启用主机任意导出")
-        run_id = str(uuid4())
         try:
             async with asyncio.timeout(_SCENE_TIMEOUT_SECONDS):
                 run = await self._runs.submit_run(
@@ -159,6 +166,64 @@ class PackageRuntime:
             return None
         return path if path.is_file() and detect_media_mime_type(None, name).startswith(f"{kind}/") else None
 
+    async def _resolve_media_input(
+        self,
+        value: Any,
+        *,
+        key: str,
+        expected_kind: str | None,
+        target_run_id: str,
+        execution: PackageExecution,
+    ) -> Any:
+        if value is None or value == "":
+            return value
+        if isinstance(value, list):
+            return [
+                await self._resolve_media_input(
+                    item, key=key, expected_kind=expected_kind,
+                    target_run_id=target_run_id, execution=execution,
+                )
+                for item in value
+            ]
+        if isinstance(value, dict):
+            asset_id, version = value.get("assetId"), value.get("assetVersion")
+            if isinstance(asset_id, str) and asset_id and type(version) is int and version > 0:
+                return {"assetId": asset_id, "assetVersion": version}
+        if isinstance(value, str):
+            match = _ARCHIVE_URL.fullmatch(value)
+            if match is not None:
+                src_run = await self._source_run(match[1], execution)
+                kinds = [expected_kind] if expected_kind in _MEDIA_KINDS else ["image", "video", "audio"]
+                src_path: Path | None = None
+                actual_kind: str | None = None
+                for candidate_kind in kinds:
+                    found = self._archive_file(value, src_run.runId, candidate_kind)
+                    if found is not None:
+                        src_path = found
+                        actual_kind = candidate_kind
+                        break
+                if src_path is None or actual_kind is None:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", f"{key} 指向的归档媒体不存在")
+                approved = {
+                    self._archive_file(url, src_run.runId, actual_kind)
+                    for output in self._outputs(src_run)
+                    if output["type"] == f"{actual_kind}_list"
+                    for url in output["value"]
+                }
+                if src_path not in approved:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", f"{key} 指向的归档媒体未授权")
+                target_dir = resolve_contained_path(self._run_root, f"{target_run_id}/outputs/media")
+                target_dir.mkdir(parents=True, exist_ok=True)
+                dest_path = resolve_contained_path(target_dir, src_path.name)
+                if not dest_path.exists():
+                    shutil.copy2(src_path, dest_path)
+                return media_collection(actual_kind, [dest_path.name], target_run_id)["items"][0]
+        return _media_input(value, key)
+
+    def _archive_url_for(self, run: RunDetailResponse, path: Path) -> str:
+        prefix = f"/api/v1/self/runs/{run.runId}/media/" if run.ownerUserId else f"/api/v1/runs/{run.runId}/media/"
+        return f"{prefix}{quote(path.name)}"
+
     def _outputs(self, run: RunDetailResponse) -> list[dict[str, Any]]:
         result = []
         workflow = run.workflow or {}
@@ -176,16 +241,44 @@ class PackageRuntime:
                 if kind not in _MEDIA_KINDS and isinstance(value, dict):
                     kind = value.get("mediaKind")
                 if kind in _MEDIA_KINDS:
-                    urls = []
+                    urls: list[str] = []
                     for item in media_items(value):
                         path = self._archive_file(item, run.runId, kind)
                         if path is not None:
-                            urls.append(f"/api/v1/self/runs/{run.runId}/media/{quote(path.name)}" if run.ownerUserId
-                                        else f"/api/v1/runs/{run.runId}/media/{quote(path.name)}")
+                            url = self._archive_url_for(run, path)
+                            if url not in urls:
+                                urls.append(url)
                     if urls:
                         result.append({"key": key, "stepId": step_id, "type": f"{kind}_list", "value": urls})
-                elif isinstance(value, str) and port_type in {"text", "string", "markdown"}:
+                    continue
+                if isinstance(value, list) and value and all(isinstance(entry, dict) for entry in value):
+                    grouped: dict[tuple[str, str], list[str]] = {}
+                    for entry in value:
+                        for inner_key, inner_val in entry.items():
+                            if not isinstance(inner_val, dict):
+                                continue
+                            inner_kind = inner_val.get("mediaKind")
+                            if inner_kind not in _MEDIA_KINDS:
+                                continue
+                            bucket = grouped.setdefault((inner_key, inner_kind), [])
+                            for item in media_items(inner_val):
+                                path = self._archive_file(item, run.runId, inner_kind)
+                                if path is not None:
+                                    url = self._archive_url_for(run, path)
+                                    if url not in bucket:
+                                        bucket.append(url)
+                    if grouped:
+                        for (inner_key, inner_kind), urls in grouped.items():
+                            if urls:
+                                result.append({"key": inner_key, "stepId": step_id, "type": f"{inner_kind}_list", "value": urls})
+                        continue
+                if isinstance(value, str) and port_type in {"text", "string", "markdown"}:
                     result.append({"key": key, "stepId": step_id, "type": "text", "value": value})
+                elif isinstance(value, (dict, list)) and (
+                    port_type in {"json", "object", "array"}
+                    or (not port_type and not (isinstance(value, dict) and value.get("__zaneRuntime") == "media"))
+                ):
+                    result.append({"key": key, "stepId": step_id, "type": "json", "value": value})
         return result
 
     async def _source_run(self, run_id: str, execution: PackageExecution) -> RunDetailResponse:
@@ -195,17 +288,24 @@ class PackageRuntime:
                 or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id):
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包产物不存在")
         return run
-
     async def save_asset(self, request: Any, _media: Any, execution: PackageExecution) -> dict[str, Any]:
         source = request.get("source") if isinstance(request, dict) else None
-        if execution.package_id != "story_video" or not isinstance(source, dict):
-            raise ApiError(400, "INVALID_ASSET_REFERENCE", "需要故事视频已归档的来源图片")
+        if execution.package_id not in _ASSET_SAVE_PACKAGES or not isinstance(source, dict):
+            raise ApiError(400, "INVALID_ASSET_REFERENCE", "需要已归档的来源图片")
         run_id, key, index = source.get("runId"), source.get("outputKey"), source.get("mediaIndex", 0)
         if not isinstance(run_id, str) or not isinstance(key, str) or type(index) is not int or index < 0:
             raise ApiError(400, "INVALID_ASSET_REFERENCE", "来源图片引用无效")
         run = await self._source_run(run_id, execution)
-        urls = [url for output in self._outputs(run) if output["key"] == key and output["type"] == "image_list"
-                for url in output["value"]]
+        outputs = self._outputs(run)
+        urls = list(dict.fromkeys(
+            url for output in outputs if output["key"] == key and output["type"] == "image_list"
+            for url in output["value"]
+        ))
+        if not urls:
+            urls = list(dict.fromkeys(
+                url for output in outputs if output["type"] == "image_list"
+                for url in output["value"]
+            ))
         path = self._archive_file(urls[index], run.runId, "image") if index < len(urls) else None
         if path is None:
             raise ApiError(404, "OBJECT_NOT_FOUND", "来源图片不存在")
@@ -293,9 +393,10 @@ class PackageRuntime:
                     path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
                     if path is None or path not in approved:
                         raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
-                    chosen.append(path)
+                    if path not in chosen:
+                        chosen.append(path)
             else:
-                chosen = approved
+                chosen = list(dict.fromkeys(approved))
             if not chosen:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
             paths.extend(chosen)

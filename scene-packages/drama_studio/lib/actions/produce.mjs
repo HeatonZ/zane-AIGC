@@ -178,7 +178,12 @@ export async function runSegment({ framework, inputs, log, runId }) {
     await syncSummary(framework, updated.value, log).catch(() => {});
   }
 
-  const texts = extractTexts(outputs);
+  const texts = extractTexts(outputs).filter((item) => {
+    const keyName = String(item.key || "");
+    if (/^(size|mode|action|plan|skill|params)$/i.test(keyName)) return false;
+    if (/^---\s*\r?\nname:/i.test(item.text.trim())) return false;
+    return true;
+  });
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
 
   return {
