@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
 import { accessApi, jsonBody } from "../lib/accessApi";
+import { countCodePackageStatuses, filterCodePackages, type PackageStatusFilter } from "../lib/adminUiHelpers";
 import type { SceneModule } from "../types";
 import type { SceneVersionRecord } from "../types";
 import type { PackagePresentation } from "../lib/contracts/domainTypes";
@@ -59,6 +61,8 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [pkgQuery, setPkgQuery] = useState("");
+  const [pkgStatusFilter, setPkgStatusFilter] = useState<PackageStatusFilter>("all");
   /** 正在提交运行的包（null = 未打开运行面板）。 */
   const [runPackageId, setRunPackageId] = useState<string | null>(null);
   const [runInputs, setRunInputs] = useState<Record<string, string>>({});
@@ -89,6 +93,28 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
       executor: item.executor ?? null,
     })),
   );
+  const codeRows = useMemo(
+    () => catalog
+      .filter(row => row.source === "code")
+      .map(row => {
+        const entry = codePackages.find(item => item.packageId === row.packageId)!;
+        return {
+          packageId: entry.packageId,
+          title: entry.manifest?.title ?? entry.packageId,
+          directory: entry.directory,
+          status: entry.status,
+          executorSceneId: entry.executor?.sceneId,
+          entry,
+        };
+      }),
+    [catalog, codePackages],
+  );
+  const packageStatusCounts = useMemo(() => countCodePackageStatuses(codeRows), [codeRows]);
+  const visibleCodeRows = useMemo(
+    () => filterCodePackages(codeRows, { keyword: pkgQuery, status: pkgStatusFilter }),
+    [codeRows, pkgQuery, pkgStatusFilter],
+  );
+  const hasPkgFilters = Boolean(pkgQuery.trim() || pkgStatusFilter !== "all");
 
   const publishedVersionOf = (sceneId: string) => {
     const record = sceneVersions[sceneId];
@@ -217,10 +243,47 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
     <section className="access-card">
       <h2>代码子工程</h2>
       <p className="access-hint">放在项目目录的 <code>scene-packages/</code> 下，一个子目录一个包。这里显示加载状态；改完磁盘上的代码点「重新加载此包」即可生效，不必重启工作台。</p>
-      <ul className="access-list">{catalog.filter(row => row.source === "code").map(row => {
-        const entry = codePackages.find(item => item.packageId === row.packageId)!;
+      {codeRows.length >= 2 && (
+        <div className="dashboard-scene-filterbar package-filterbar">
+          <div className="dashboard-scene-search">
+            <Search size={14} />
+            <input
+              type="search"
+              value={pkgQuery}
+              onChange={(event) => setPkgQuery(event.target.value)}
+              placeholder="搜索包名、ID、路径或执行场景…"
+              aria-label="筛选代码场景包"
+            />
+            {pkgQuery && (
+              <button type="button" className="icon-button" onClick={() => setPkgQuery("")} aria-label="清空包搜索">
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <div className="dashboard-scene-chips" role="group" aria-label="按加载状态筛选场景包">
+            {([
+              ["all", `全部 (${packageStatusCounts.all})`],
+              ["ok", `正常 (${packageStatusCounts.ok})`],
+              ["error", `异常 (${packageStatusCounts.error})`],
+              ["disabled", `已禁用 (${packageStatusCounts.disabled})`],
+            ] as Array<[PackageStatusFilter, string]>).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`runs-status-chip ${pkgStatusFilter === key ? "active" : ""}`}
+                aria-pressed={pkgStatusFilter === key}
+                onClick={() => setPkgStatusFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <ul className="access-list">{visibleCodeRows.map(({ entry }) => {
         const status = describeCodePackageStatus(entry.status, entry.error);
-        return <li key={entry.packageId} data-code-package={entry.packageId} data-status={entry.status}>
+        const isFocused = selectedCodeId === entry.packageId || runPackageId === entry.packageId;
+        return <li key={entry.packageId} className={isFocused ? "package-row-focused" : undefined} data-code-package={entry.packageId} data-status={entry.status}>
           <div>
             <strong>{entry.manifest?.title ?? entry.packageId}</strong>
             <small>来源：代码型 · 包 ID {entry.packageId} · 版本 v{entry.manifest?.version ?? "-"} · <span className={"run-status-label " + (status.tone === "ok" ? "completed" : status.tone === "error" ? "failed" : "cancelled")}>{status.label}</span>{status.detail ? " · " + status.detail : ""}</small>
@@ -228,18 +291,24 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
             <small>执行场景：{entry.executor ? entry.executor.sceneId + " · " + entry.executor.versionId : "未配置（配置后才能运行）"}</small>
           </div>
           <div className="access-inline">
-            <button className="button button-outline" onClick={() => setSelectedCodeId(entry.packageId)}>配置</button>
+            <button className="button button-outline" onClick={() => { setRunPackageId(null); setSelectedCodeId(entry.packageId); }}>配置</button>
             <button className="button button-outline" disabled={busy} onClick={() => void toggleCode(entry)}>{entry.enabled ? "禁用" : "启用"}</button>
             <button className="button button-outline" disabled={busy || !entry.enabled} onClick={() => void reloadCode(entry)}>重新加载此包</button>
             {/* 用户面入口：真正把一次场景包跑起来（走管理员路由 + RunService 队列）。 */}
             <button className="button button-dark" data-run-package={entry.packageId}
               disabled={busy || entry.status !== "ok" || !entry.executor?.sceneId}
               title={entry.status !== "ok" ? "这个包没有加载成功，先「重新加载此包」" : !entry.executor?.sceneId ? "先配置执行场景" : "提交一次运行"}
-              onClick={() => { runTicket.current += 1; setRunPackageId(entry.packageId); setRunRecord(undefined); setRunInputs({}); setError(""); setNotice(""); }}>运行</button>
+              onClick={() => { runTicket.current += 1; setSelectedCodeId(null); setRunPackageId(entry.packageId); setRunRecord(undefined); setRunInputs({}); setError(""); setNotice(""); }}>运行</button>
             <button className="button button-outline" disabled={!entry.executor?.sceneId || !onOpenRuns} onClick={() => entry.executor?.sceneId && onOpenRuns?.(entry.executor.sceneId)}>查看运行记录</button>
           </div>
         </li>;
       })}</ul>
+      {codePackages.length > 0 && visibleCodeRows.length === 0 && hasPkgFilters && (
+        <p className="access-muted">
+          没有匹配的场景包。
+          <button type="button" className="text-button" onClick={() => { setPkgQuery(""); setPkgStatusFilter("all"); }}>重置筛选</button>
+        </p>
+      )}
       {!codePackages.length && <p>还没有代码子工程。在项目目录的 <code>scene-packages/&lt;包ID&gt;/</code> 放 <code>package.json</code> 与入口文件，然后刷新本页。</p>}
     </section>
 

@@ -1,5 +1,6 @@
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, CircleHelp, Film, FolderOpen, Image as ImageIcon, LoaderCircle, Music2, Package, Play, Plus, Save, Sparkles, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { Archive, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Film, FolderOpen, Image as ImageIcon, LoaderCircle, Music2, Play, Plus, Save, SlidersHorizontal, Sparkles, Trash2, Workflow } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { splitStudioFields } from "../lib/adminUiHelpers";
 import { loadConnectionSettings, pickLocalMediaFile, uploadComfyUIAudio, uploadComfyUIImage } from "../lib/api";
 import { createId } from "../lib/ids";
 import { AssetPickerDialog } from "../components/AssetBrowser";
@@ -19,6 +20,9 @@ interface StudioProps {
   publication?: { id: string; version: string };
   workflow: WorkflowDefinition;
   draft?: WorkflowDraft;
+  sceneDrafts?: WorkflowDraft[];
+  onApplyDraft?: (draft: WorkflowDraft) => void;
+  onEditFlow?: () => void;
   onNavigate: (page: PageId) => void;
   onBack: () => void;
   onSaveDraft: (draft: WorkflowDraft) => void | Promise<void>;
@@ -164,19 +168,28 @@ function DynamicField({
   );
 }
 
-export default function Studio({ sceneId, scene, workflow, publication, draft, onNavigate, onBack, onSaveDraft, onStartRun, onCancelRun }: StudioProps) {
+export default function Studio({ sceneId, scene, workflow, publication, draft, sceneDrafts = [], onApplyDraft, onEditFlow, onNavigate, onBack, onSaveDraft, onStartRun, onCancelRun }: StudioProps) {
   const studioWorkflow = workflow;
   const [values, setValues] = useState<Record<string, string>>(() => draftInputValues(studioWorkflow, draft));
   const [runTitle, setRunTitle] = useState(() => draft?.runTitle ?? "");
   const [saved, setSaved] = useState(false);
+  const [appliedDraftId, setAppliedDraftId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
   const [running, setRunning] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [canvasTab, setCanvasTab] = useState<"results" | "drafts" | "pipeline">("results");
   const [projectDirectory, setProjectDirectory] = useState<string | null>(null);
   const [pickingField, setPickingField] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<WorkflowRunResult | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const currentRunIdRef = useRef<string | null>(null);
   const draftIdRef = useRef<string | null>(draft?.id ?? null);
+
+  const visibleFields = useMemo(() => visibleInputFields(studioWorkflow.inputs), [studioWorkflow.inputs]);
+  const { coreFields, advancedFields, modifiedAdvancedCount } = useMemo(
+    () => splitStudioFields(visibleFields, values),
+    [visibleFields, values],
+  );
 
   useEffect(() => {
     draftIdRef.current = draft?.id ?? null;
@@ -277,12 +290,13 @@ export default function Studio({ sceneId, scene, workflow, publication, draft, o
     }
   }
 
-  async function run(event: MouseEvent<HTMLButtonElement>) {
-    event.preventDefault();
+  async function executeRun() {
+    if (running || !projectDirectory) return;
     if (!formRef.current?.reportValidity()) return;
     setFormError("");
     setRunning(true);
     setRunResult(null);
+    setCanvasTab("results");
     try {
       const inputValues = collectInputValues();
       await onSaveDraft(draftFor(inputValues));
@@ -297,6 +311,28 @@ export default function Studio({ sceneId, scene, workflow, publication, draft, o
       currentRunIdRef.current = null;
       setRunning(false);
     }
+  }
+
+  async function run(event: MouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    await executeRun();
+  }
+
+  function handleFormKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      void executeRun();
+    }
+  }
+
+  function applySceneDraft(target: WorkflowDraft) {
+    setValues(draftInputValues(studioWorkflow, target));
+    setRunTitle(target.runTitle ?? "");
+    setRunResult(target.runResult ?? null);
+    setFormError("");
+    setAppliedDraftId(target.id);
+    onApplyDraft?.(target);
+    window.setTimeout(() => setAppliedDraftId((current) => (current === target.id ? null : current)), 2200);
   }
 
   async function pickFile(key: string, type: "image" | "video") {
@@ -346,66 +382,189 @@ export default function Studio({ sceneId, scene, workflow, publication, draft, o
     }
   }
 
+  function formatDraftTime(value: string) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "时间未知";
+    return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date);
+  }
+
   return (
-    <div className="studio-page">
-      <button className="back-link" onClick={onBack}><ArrowLeft size={15} />返回工作台</button>
+    <div className="studio-page studio-workbench-page">
+      <div className="studio-topbar-row">
+        <button className="back-link" onClick={onBack}><ArrowLeft size={15} />返回工作台</button>
+        <div className="studio-topbar-actions">
+          {publication && <span className="studio-version-pill" title={`发布快照 ID：${publication.id}，与 MCP get_scene 一致。`}>发布版 v{publication.version}</span>}
+          {onEditFlow && <button type="button" className="button button-outline studio-edit-flow-btn" onClick={onEditFlow}><Workflow size={14} />编辑流程</button>}
+        </div>
+      </div>
+
       <div className="studio-heading">
         <div>
-          <div className={`eyebrow`}><span className={`eyebrow-line ${scene.accent === "coral" ? "coral-line" : ""}`} />{scene.title.toUpperCase()}</div>
+          <div className="eyebrow"><span className={`eyebrow-line ${scene.accent === "coral" ? "coral-line" : ""}`} />{scene.title.toUpperCase()}</div>
           <h1>{scene.title}</h1>
-          {publication && <p className="workspace-view-label" title={`发布快照 ID：${publication.id}，与 MCP get_scene 一致。`}>当前发布版 · v{publication.version}（不是流程草稿）</p>}
           <p className="page-subtitle">{scene.description}</p>
         </div>
         <span className={`studio-heading-mark ${scene.accent}`}><Sparkles size={20} /></span>
       </div>
-      <div className="studio-layout">
-        <form ref={formRef} className="studio-form" onSubmit={submit}>
-          <div className="form-intro">
-            <span className={`scene-icon-box ${scene.accent}`}>{sceneId === "comic" ? <Film size={18} /> : sceneId === "commerce" ? <Package size={18} /> : <ImageIcon size={18} />}</span>
-            <div><h2>{scene.title}</h2><p>{scene.description}</p></div>
-          </div>
 
-          <div className="studio-input-grid">
-            <div className="studio-dynamic-field wide-field">
-              <label className="field-label" htmlFor="studio-run-title">作品标题（可选）</label>
-              <input id="studio-run-title" className="text-input studio-dynamic-control" type="text" maxLength={120} value={runTitle} onChange={(event) => { setRunTitle(event.target.value); setFormError(""); setRunResult(null); }} placeholder="方便在运行记录中查找" />
+      <div className="studio-layout studio-split-layout">
+        <form ref={formRef} className="studio-form studio-composer" onSubmit={submit} onKeyDown={handleFormKeyDown}>
+          <div className="studio-composer-scroll">
+            <div className="studio-input-grid">
+              <div className="studio-dynamic-field wide-field">
+                <label className="field-label" htmlFor="studio-run-title">作品标题<span>可选 · 便于运行记录检索</span></label>
+                <input id="studio-run-title" className="text-input studio-dynamic-control" type="text" maxLength={120} value={runTitle} onChange={(event) => { setRunTitle(event.target.value); setFormError(""); setRunResult(null); }} placeholder="留空则按场景自动命名" />
+              </div>
+              {coreFields.map((field) => <DynamicField key={field.key} field={field} value={values[field.key] ?? ""} onChange={(value) => updateValue(field.key, value)} onPickFile={(type) => void pickFile(field.key, type)} onPickImage={(files) => void addImage(field.key, files)} onPickAudio={(file) => void addAudio(field.key, file)} picking={pickingField === field.key} pickerBusy={pickingField !== null} />)}
             </div>
-            {visibleInputFields(studioWorkflow.inputs).map((field) => <DynamicField key={field.key} field={field} value={values[field.key] ?? ""} onChange={(value) => updateValue(field.key, value)} onPickFile={(type) => void pickFile(field.key, type)} onPickImage={(files) => void addImage(field.key, files)} onPickAudio={(file) => void addAudio(field.key, file)} picking={pickingField === field.key} pickerBusy={pickingField !== null} />)}
+
+            {advancedFields.length > 0 && (
+              <div className={`studio-advanced-section ${advancedOpen ? "is-open" : ""}`}>
+                <button
+                  type="button"
+                  className="studio-advanced-toggle"
+                  onClick={() => setAdvancedOpen((open) => !open)}
+                  aria-expanded={advancedOpen}
+                >
+                  <SlidersHorizontal size={14} />
+                  <span>高级参数</span>
+                  <small>{advancedFields.length} 项{modifiedAdvancedCount > 0 ? ` · 已自定义 ${modifiedAdvancedCount} 项` : ""}</small>
+                  {advancedOpen ? <ChevronDown size={15} className="studio-advanced-caret" /> : <ChevronRight size={15} className="studio-advanced-caret" />}
+                </button>
+                {advancedOpen && (
+                  <div className="studio-input-grid studio-advanced-grid">
+                    {advancedFields.map((field) => <DynamicField key={field.key} field={field} value={values[field.key] ?? ""} onChange={(value) => updateValue(field.key, value)} onPickFile={(type) => void pickFile(field.key, type)} onPickImage={(files) => void addImage(field.key, files)} onPickAudio={(file) => void addAudio(field.key, file)} picking={pickingField === field.key} pickerBusy={pickingField !== null} />)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          <div className="workflow-preview">
-            <div className="workflow-preview-heading"><div><span className={`eyebrow-line ${scene.accent === "coral" ? "coral-line" : ""}`} /><h3>工作流程</h3></div><span>{studioWorkflow.steps.length} 个步骤</span></div>
-            <div className="workflow-steps">
-              {studioWorkflow.steps.map((step, index) => (
-                <div className={`workflow-step ${index === 0 ? `current ${scene.accent === "coral" ? "coral-current" : ""}` : ""}`} key={step.id}>
-                  <span className="step-index">{String(index + 1).padStart(2, "0")}</span><strong>{step.name}</strong>
-                  {index < studioWorkflow.steps.length - 1 && <span className="step-line" />}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="form-actions">
+          <div className="form-actions studio-sticky-actions">
             {formError && <div className="studio-form-error" role="alert">{formError}</div>}
             {projectDirectory === "" && <div className="studio-project-notice">运行前需要设置项目目录。<button type="button" className="text-button" onClick={() => onNavigate("connections")}>前往集成连接 <FolderOpen size={13} /></button></div>}
             {projectDirectory === null && <div className="studio-project-notice">正在读取项目目录设置…</div>}
-            <span className="form-save-hint">草稿保存到服务端</span>
+            <span className="form-save-hint">快捷键 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 直接运行</span>
             <div className="studio-action-buttons">
               <button className="button button-outline" type="submit" disabled={running}><Save size={15} />{saved ? <><Check size={15} />已保存</> : "保存草稿"}</button>
-              <button className="button button-dark" type="button" onClick={running ? cancelRun : run} disabled={!running && !projectDirectory}><>{running ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />}{running ? "取消运行" : "运行流程"}</></button>
+              <button className="button button-dark" type="button" onClick={running ? cancelRun : run} disabled={!running && !projectDirectory}>{running ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />}{running ? "取消运行" : "运行流程"}</button>
             </div>
           </div>
-          {runResult && <WorkflowRunPanel result={runResult} workflow={workflow} inputValues={runResult.artifacts ? undefined : draft?.inputValues} onOpenRuns={() => onNavigate("runs")} />}
         </form>
-        <aside className="studio-aside">
-          <div className={`studio-aside-image ${scene.accent}`}><img src={scene.cover} alt="" style={{ objectPosition: scene.coverPosition }} /><span>{scene.shortTitle}制作</span></div>
-          <div className="aside-section">
-            <span className="aside-label">最终输出</span>
-            {studioWorkflow.outputs.length ? <ul className="output-list">
-              {studioWorkflow.outputs.map((output) => <li key={output.key}><Check size={14} /><span>{output.label}</span></li>)}
-            </ul> : <div className="studio-empty-outputs"><CircleHelp size={14} />尚未定义最终输出</div>}
+
+        <aside className="studio-canvas" aria-label="创作结果与上下文">
+          <div className="studio-canvas-tabs" role="tablist" aria-label="画布视图">
+            <button type="button" role="tab" aria-selected={canvasTab === "results"} className={canvasTab === "results" ? "active" : ""} onClick={() => setCanvasTab("results")}>
+              <span>运行结果</span>
+              {running && <LoaderCircle size={13} className="spin" />}
+            </button>
+            <button type="button" role="tab" aria-selected={canvasTab === "drafts"} className={canvasTab === "drafts" ? "active" : ""} onClick={() => setCanvasTab("drafts")}>
+              <Archive size={13} />
+              <span>本场景草稿</span>
+              {sceneDrafts.length > 0 && <small>{sceneDrafts.length}</small>}
+            </button>
+            <button type="button" role="tab" aria-selected={canvasTab === "pipeline"} className={canvasTab === "pipeline" ? "active" : ""} onClick={() => setCanvasTab("pipeline")}>
+              <Workflow size={13} />
+              <span>流程与输出</span>
+              <small>{studioWorkflow.steps.length}步</small>
+            </button>
           </div>
-          <div className="aside-note"><CircleHelp size={15} /><span>保存后同步到共享工作区。</span></div>
+
+          <div className="studio-canvas-body">
+            {canvasTab === "results" && (
+              runResult ? (
+                <WorkflowRunPanel
+                  result={runResult}
+                  workflow={workflow}
+                  inputValues={runResult.artifacts ? undefined : draft?.inputValues}
+                  onOpenRuns={() => onNavigate("runs")}
+                />
+              ) : running ? (
+                <div className="studio-canvas-empty is-running">
+                  <LoaderCircle size={26} className="spin" />
+                  <h3>正在执行「{scene.title}」</h3>
+                  <p>共 {studioWorkflow.steps.length} 个步骤，结果生成后会自动呈现在右侧画布，期间可继续核对左侧参数。</p>
+                  <button type="button" className="button button-outline" onClick={cancelRun}>取消运行</button>
+                </div>
+              ) : (
+                <div className="studio-canvas-empty">
+                  <div className={`studio-canvas-badge ${scene.accent}`}><Sparkles size={20} /></div>
+                  <h3>准备就绪</h3>
+                  <p>在左侧填写核心参数后点击「运行流程」或按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd>，结果将直接在此处同屏展示。</p>
+                  {studioWorkflow.outputs.length > 0 && (
+                    <div className="studio-expected-outputs">
+                      <span>本次预期产出</span>
+                      <ul>
+                        {studioWorkflow.outputs.map((output) => <li key={output.key}><Check size={13} />{output.label}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {sceneDrafts.length > 0 && (
+                    <button type="button" className="text-button" onClick={() => setCanvasTab("drafts")}>
+                      查看 {sceneDrafts.length} 份本场景草稿并一键套用 →
+                    </button>
+                  )}
+                </div>
+              )
+            )}
+
+            {canvasTab === "drafts" && (
+              sceneDrafts.length > 0 ? (
+                <div className="studio-draft-list">
+                  {sceneDrafts.slice(0, 12).map((item) => (
+                    <article className={`studio-draft-card ${draft?.id === item.id ? "is-current" : ""}`} key={item.id}>
+                      <div className="studio-draft-card-head">
+                        <strong>{item.title}</strong>
+                        <span className={`draft-status ${item.status}`}>
+                          {item.status === "completed" ? "已完成" : item.status === "failed" ? "失败" : "草稿"}
+                        </span>
+                      </div>
+                      <p className="studio-draft-summary">{item.summary}</p>
+                      <div className="studio-draft-card-foot">
+                        <span><Clock3 size={12} />{formatDraftTime(item.createdAt)}</span>
+                        <button type="button" className="button button-outline studio-apply-draft-btn" onClick={() => applySceneDraft(item)}>
+                          {appliedDraftId === item.id ? <><Check size={13} />已套用</> : "套用参数"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="studio-canvas-empty">
+                  <Archive size={22} />
+                  <h3>还没有本场景草稿</h3>
+                  <p>保存草稿或完成运行后，参数会自动留存，方便下次一键套用微调。</p>
+                </div>
+              )
+            )}
+
+            {canvasTab === "pipeline" && (
+              <div className="studio-pipeline-pane">
+                <div className="workflow-preview">
+                  <div className="workflow-preview-heading"><div><span className={`eyebrow-line ${scene.accent === "coral" ? "coral-line" : ""}`} /><h3>执行步骤</h3></div><span>{studioWorkflow.steps.length} 个步骤</span></div>
+                  <ol className="studio-pipeline-list">
+                    {studioWorkflow.steps.map((step, index) => (
+                      <li key={step.id}>
+                        <span className="step-index">{String(index + 1).padStart(2, "0")}</span>
+                        <strong>{step.name}</strong>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+                <div className="aside-section">
+                  <span className="aside-label">最终输出</span>
+                  {studioWorkflow.outputs.length ? <ul className="output-list">
+                    {studioWorkflow.outputs.map((output) => <li key={output.key}><Check size={14} /><span>{output.label}</span></li>)}
+                  </ul> : <div className="studio-empty-outputs"><CircleHelp size={14} />尚未定义最终输出</div>}
+                </div>
+                {onEditFlow && (
+                  <button type="button" className="button button-outline studio-pipeline-edit-btn" onClick={onEditFlow}>
+                    <Workflow size={14} />前往流程配置编辑此场景
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </aside>
       </div>
     </div>
