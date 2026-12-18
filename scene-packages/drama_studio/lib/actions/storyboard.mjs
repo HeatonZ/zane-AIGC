@@ -43,6 +43,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || inputs.idea
       || epBefore.plan?.storyboard_story
       || epBefore.story?.downstream_story
+      || epBefore.idea
       || "",
   ).trim();
   if (!story) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");

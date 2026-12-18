@@ -20,7 +20,7 @@ export async function designPlan({ framework, inputs, log }) {
   const { value: epBefore } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
 
-  const idea = String(inputs.idea || inputs.brief || epBefore.story?.downstream_story || "").trim();
+  const idea = String(inputs.idea || inputs.brief || epBefore.idea || epBefore.story?.downstream_story || "").trim();
   if (!idea) throw new Error("请填写创意想法/剧情，或先运行故事/长文改编步骤");
 
   const targetSecRaw = Number(inputs.target_seconds);
@@ -30,7 +30,7 @@ export async function designPlan({ framework, inputs, log }) {
 
   const sceneInputs = {
     idea,
-    genre: inputs.genre || "强反转短剧 / 漫剧",
+    genre: inputs.genre || inherited.genre || "强反转短剧 / 漫剧",
     target_seconds: targetSeconds,
     ratio: inherited.ratio,
     ...(inherited.style ? { style: inherited.style } : {}),

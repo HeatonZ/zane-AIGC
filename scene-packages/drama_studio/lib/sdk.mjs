@@ -3,14 +3,27 @@
  */
 
 export function extractByType(outputs, targetType) {
-  return (outputs || [])
-    .filter(item => item && item.type === targetType)
-    .flatMap(item => (Array.isArray(item.value) ? item.value : item.value ? [item.value] : []));
+  const seen = new Set();
+  const list = [];
+  for (const item of outputs || []) {
+    if (!item || item.type !== targetType) continue;
+    const values = Array.isArray(item.value) ? item.value : item.value ? [item.value] : [];
+    for (const value of values) {
+      const dedupeKey = typeof value === "string" ? value : JSON.stringify(value);
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      list.push(value);
+    }
+  }
+  return list;
 }
 
 export function extractOutput(outputs, key) {
-  const hit = (outputs || []).find(item => item && item.key === key);
-  return hit ? hit.value : undefined;
+  let hit = undefined;
+  for (const item of outputs || []) {
+    if (item && item.key === key) hit = item.value;
+  }
+  return hit;
 }
 
 export function extractTexts(outputs) {
@@ -42,17 +55,17 @@ export async function runBoundScene(framework, { scene, inputValues, title }) {
     get: (key) => extractOutput(outputs, key),
   };
 }
-
-export async function saveMediaAsset(framework, { name, runId, outputKey, mediaValue, log }) {
+export async function saveMediaAsset(framework, { name, runId, outputKey, mediaIndex = 0, mediaValue, log }) {
   if (!framework.assets || typeof framework.assets.save !== "function") {
     return mediaValue;
   }
   try {
     const saved = await framework.assets.save(
-      { name, source: { runId, outputKey } },
+      { name, source: { runId, outputKey, mediaIndex } },
       mediaValue,
     );
     if (saved && typeof saved === "object") {
+      if (saved.reference && typeof saved.reference === "object") return saved.reference;
       if (saved.assetId) return saved;
       if (saved.url) return saved.url;
     }

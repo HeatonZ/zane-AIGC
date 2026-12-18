@@ -25,6 +25,7 @@ export async function generateAssets({ framework, inputs, log }) {
       || inputs.idea
       || epBefore.plan?.storyboard_story
       || epBefore.story?.downstream_story
+      || epBefore.idea
       || inherited.bible
       || "",
   ).trim();
@@ -68,6 +69,7 @@ export async function generateAssets({ framework, inputs, log }) {
       name: `${series}-${meta.name || `资产${i + 1}`}`,
       runId: res.runId,
       outputKey: "images",
+      mediaIndex: i,
       mediaValue: images[i],
       log,
     });
