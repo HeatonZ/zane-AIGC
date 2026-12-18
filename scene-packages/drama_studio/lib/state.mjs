@@ -72,7 +72,7 @@ export async function updateDoc(framework, key, fallbackFactory, mutate, log) {
 }
 
 export function createEmptySummary() {
-  return { schemaVersion: 3, seriesList: [], episodes: {} };
+  return { schemaVersion: 3, seriesList: [], series: {}, episodes: {} };
 }
 
 export function createEmptySeries(series) {
@@ -80,7 +80,10 @@ export function createEmptySeries(series) {
     schemaVersion: 3,
     series,
     series_bible: "",
+    genre: "",
     style: "",
+    ratio: "9:16 (Portrait Widescreen)",
+    mp: "0.98",
     outlines: [],
     character_assets: [],
     scene_assets: [],
@@ -89,6 +92,40 @@ export function createEmptySeries(series) {
     generated_assets: [],
     createdAt: new Date().toISOString(),
   };
+}
+
+function compactSeriesRecord(sDoc) {
+  return {
+    series: sDoc.series,
+    series_bible: String(sDoc.series_bible || "").slice(0, 1200),
+    genre: sDoc.genre || "",
+    style: sDoc.style || "",
+    ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
+    mp: sDoc.mp || "0.98",
+    character_assets: Array.isArray(sDoc.character_assets) ? sDoc.character_assets : [],
+    scene_assets: Array.isArray(sDoc.scene_assets) ? sDoc.scene_assets : [],
+    prop_assets: Array.isArray(sDoc.prop_assets) ? sDoc.prop_assets : [],
+    voice_reference_audio: Array.isArray(sDoc.voice_reference_audio) ? sDoc.voice_reference_audio : [],
+    outlinesCount: Array.isArray(sDoc.outlines) ? sDoc.outlines.length : 0,
+    createdAt: sDoc.createdAt || null,
+    updatedAt: sDoc.updatedAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * 将剧集级档案同步到轻量总览 episode-state（建剧/修改全局设定后立即可见，无需等建集）。
+ */
+export async function syncSeriesSummary(framework, seriesDoc, log) {
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (!summary.episodes || typeof summary.episodes !== "object") summary.episodes = {};
+    if (!summary.series || typeof summary.series !== "object") summary.series = {};
+    if (!Array.isArray(summary.seriesList)) summary.seriesList = [];
+    if (seriesDoc.series && !summary.seriesList.includes(seriesDoc.series)) {
+      summary.seriesList.push(seriesDoc.series);
+    }
+    summary.series[seriesDoc.series] = compactSeriesRecord(seriesDoc);
+    summary.activeSeries = seriesDoc.series;
+  }, log);
 }
 
 export function createEmptyEpisode(series, episodeNo) {
@@ -152,10 +189,7 @@ export function sortSegmentIds(segmentsObj) {
     .map(s => s.segment);
 }
 
-/**
- * 将单集明细投影为轻量总览写入 episode-state，既防止单文档超 1MB，又兼容多轮工作台前端展示。
- */
-export async function syncSummary(framework, episodeDoc, log) {
+export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) {
   const key = episodeDoc.key;
   const segments = sortSegmentIds(episodeDoc.segments);
   const compactSegments = {};
@@ -201,9 +235,27 @@ export async function syncSummary(framework, episodeDoc, log) {
 
   await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
     if (!summary.episodes || typeof summary.episodes !== "object") summary.episodes = {};
+    if (!summary.series || typeof summary.series !== "object") summary.series = {};
     if (!Array.isArray(summary.seriesList)) summary.seriesList = [];
     if (episodeDoc.series && !summary.seriesList.includes(episodeDoc.series)) {
       summary.seriesList.push(episodeDoc.series);
+    }
+    if (seriesDoc && seriesDoc.series) {
+      summary.series[seriesDoc.series] = compactSeriesRecord(seriesDoc);
+    } else if (episodeDoc.series && !summary.series[episodeDoc.series]) {
+      summary.series[episodeDoc.series] = compactSeriesRecord({
+        series: episodeDoc.series,
+        series_bible: episodeDoc.series_bible || episodeDoc.bible || "",
+        genre: episodeDoc.genre || "",
+        style: episodeDoc.style || "",
+        ratio: episodeDoc.ratio,
+        mp: episodeDoc.mp,
+        character_assets: episodeDoc.character_assets || [],
+        scene_assets: episodeDoc.scene_assets || [],
+        prop_assets: episodeDoc.prop_assets || [],
+        voice_reference_audio: episodeDoc.voice_reference_audio || [],
+        createdAt: episodeDoc.createdAt,
+      });
     }
     summary.episodes[key] = {
       key,
@@ -211,8 +263,15 @@ export async function syncSummary(framework, episodeDoc, log) {
       series: episodeDoc.series,
       episode_no: episodeDoc.episode_no,
       series_bible: (episodeDoc.series_bible || episodeDoc.bible || "").slice(0, 1200),
+      genre: episodeDoc.genre || "",
+      style: episodeDoc.style || "",
+      idea: typeof episodeDoc.idea === "string" ? episodeDoc.idea.slice(0, 400) : "",
       ratio: episodeDoc.ratio,
       mp: episodeDoc.mp,
+      character_assets: Array.isArray(episodeDoc.character_assets) ? episodeDoc.character_assets : [],
+      scene_assets: Array.isArray(episodeDoc.scene_assets) ? episodeDoc.scene_assets : [],
+      prop_assets: Array.isArray(episodeDoc.prop_assets) ? episodeDoc.prop_assets : [],
+      voice_reference_audio: Array.isArray(episodeDoc.voice_reference_audio) ? episodeDoc.voice_reference_audio : [],
       stages,
       segments: compactSegments,
       mergedAt: episodeDoc.mergedAt || null,
@@ -220,6 +279,7 @@ export async function syncSummary(framework, episodeDoc, log) {
       mergedSegments: episodeDoc.mergedSegments || [],
       updatedAt: new Date().toISOString(),
     };
+    summary.activeSeries = episodeDoc.series;
     summary.activeEpisode = key;
     summary.activeEpisodeLabel = episodeDoc.label;
     summary.segments = segments;
@@ -249,11 +309,17 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     || (typeof seriesDoc?.style === "string" && seriesDoc.style.trim())
     || "";
 
+  const genre = (typeof inputs.genre === "string" && inputs.genre.trim())
+    || (typeof episodeDoc?.genre === "string" && episodeDoc.genre.trim())
+    || (typeof seriesDoc?.genre === "string" && seriesDoc.genre.trim())
+    || "";
+
   return {
     bible: inputBible || epBible || seriesBible,
+    genre,
     style,
-    ratio: inputs.ratio || episodeDoc?.ratio || "9:16 (Portrait Widescreen)",
-    mp: inputs.mp || episodeDoc?.mp || "0.98",
+    ratio: inputs.ratio || episodeDoc?.ratio || seriesDoc?.ratio || "9:16 (Portrait Widescreen)",
+    mp: inputs.mp || episodeDoc?.mp || seriesDoc?.mp || "0.98",
     character_assets: pickList("character_assets"),
     scene_assets: pickList("scene_assets"),
     prop_assets: pickList("prop_assets"),

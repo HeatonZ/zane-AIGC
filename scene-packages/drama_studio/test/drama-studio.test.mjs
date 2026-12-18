@@ -277,4 +277,72 @@ describe("drama_studio full pipeline", () => {
     const ep1 = await mock.framework.store.get(episodeStoreKey("小说漫剧", "1"));
     expect(ep1.value.story.downstream_story).toContain("旧手机倒计时");
   });
+  test("supports series-first workflow: create_series once, then create episodes inheriting global settings, and update_series", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    const created = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "我家猫有点大",
+        series_bible: "现代都市公寓；主角是一只三米高的橘猫，画风温暖电影感。",
+        genre: "强反转短剧 / 漫剧",
+        style: "日系胶片暖光",
+        ratio: "9:16 (Portrait Widescreen)",
+        mp: "0.98",
+        character_assets: ["asset://cat-01"],
+      },
+      runId: "s-1",
+    });
+    expect(created.series).toBe("我家猫有点大");
+
+    const summaryAfterSeries = await mock.framework.store.get("episode-state");
+    expect(summaryAfterSeries.value.series["我家猫有点大"].series_bible).toContain("三米高的橘猫");
+    expect(summaryAfterSeries.value.series["我家猫有点大"].character_assets).toEqual(["asset://cat-01"]);
+
+    // Duplicate series creation is rejected
+    await expect(
+      pkg.run({
+        action: "create_series",
+        inputs: { series: "我家猫有点大", series_bible: "重复" },
+        runId: "s-dup",
+      }),
+    ).rejects.toThrow("这部剧已存在");
+
+    // Create episode 1 and episode 2 without re-sending global settings
+    const ep1 = await pkg.run({
+      action: "create_episode",
+      inputs: { series: "我家猫有点大", episode_no: "1", idea: "第一集：橘猫卡在房门口" },
+      runId: "s-2",
+    });
+    expect(ep1.episodeKey).toBe("我家猫有点大 #1");
+    const ep1Doc = await mock.framework.store.get(episodeStoreKey("我家猫有点大", "1"));
+    expect(ep1Doc.value.series_bible).toContain("三米高的橘猫");
+    expect(ep1Doc.value.style).toBe("日系胶片暖光");
+    expect(ep1Doc.value.character_assets).toEqual(["asset://cat-01"]);
+
+    const ep2 = await pkg.run({
+      action: "create_episode",
+      inputs: { series: "我家猫有点大", episode_no: "2" },
+      runId: "s-3",
+    });
+    expect(ep2.episodeKey).toBe("我家猫有点大 #2");
+    const ep2Doc = await mock.framework.store.get(episodeStoreKey("我家猫有点大", "2"));
+    expect(ep2Doc.value.series_bible).toContain("三米高的橘猫");
+    expect(ep2Doc.value.character_assets).toEqual(["asset://cat-01"]);
+
+    // Update series global settings once and verify episode 3 inherits updated bible
+    await pkg.run({
+      action: "update_series",
+      inputs: { series: "我家猫有点大", series_bible: "更新后的世界观：橘猫学会了开冰箱。" },
+      runId: "s-4",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "我家猫有点大", episode_no: "3" },
+      runId: "s-5",
+    });
+    const ep3Doc = await mock.framework.store.get(episodeStoreKey("我家猫有点大", "3"));
+    expect(ep3Doc.value.series_bible).toContain("学会了开冰箱");
+  });
 });

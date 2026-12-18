@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { groupEpisodesBySeries, nextEpisodeNumber } from "../lib/multiTurnLayout";
 import { readStatePath, segmentScopeValues } from "./MultiTurnWorkspace";
 
 describe("MultiTurnWorkspace helpers", () => {
@@ -35,5 +36,24 @@ describe("MultiTurnWorkspace helpers", () => {
       brief: "开场镜头",
       target_seconds: 8,
     });
+  });
+  test("groupEpisodesBySeries groups series and episodes and computes nextEpisodeNumber", () => {
+    const groups = groupEpisodesBySeries(
+      {
+        新剧A: { series: "新剧A", series_bible: "世界观 A" },
+        旧剧B: { series: "旧剧B", series_bible: "世界观 B" },
+      },
+      {
+        "旧剧B #2": { series: "旧剧B", episode_no: "2" },
+        "旧剧B #1": { series: "旧剧B", episode_no: "1" },
+        "历史剧C #1": { series: "历史剧C", episode_no: "1" },
+      },
+    );
+    expect(groups.map(g => g.series)).toEqual(["新剧A", "旧剧B", "历史剧C"]);
+    expect(groups[0].episodes).toEqual([]);
+    expect(nextEpisodeNumber(groups[0].episodes)).toBe("1");
+    expect(groups[1].episodes.map(e => e.episodeNo)).toEqual(["1", "2"]);
+    expect(nextEpisodeNumber(groups[1].episodes)).toBe("3");
+    expect(groups[2].episodes.map(e => e.episodeNo)).toEqual(["1"]);
   });
 });

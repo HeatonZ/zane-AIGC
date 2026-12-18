@@ -1,0 +1,87 @@
+import {
+  createEmptySeries,
+  loadDoc,
+  safeId,
+  seriesStoreKey,
+  syncSeriesSummary,
+  updateDoc,
+} from "../state.mjs";
+
+const ASSET_FIELDS = ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"];
+
+export async function createSeries({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧名");
+  const bible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
+  if (!bible) throw new Error("请填写这部剧的全局设定（series_bible）");
+
+  const { doc: existingSeriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+  if (existingSeriesDoc && existingSeriesDoc.value) {
+    throw new Error("这部剧已存在，请在左侧选择该剧或修改剧名");
+  }
+
+  const { value: sDoc } = await updateDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+    (doc) => {
+      doc.series_bible = bible;
+      if (typeof inputs.genre === "string" && inputs.genre.trim()) doc.genre = inputs.genre.trim();
+      if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
+      if (inputs.ratio) doc.ratio = inputs.ratio;
+      if (inputs.mp) doc.mp = inputs.mp;
+      for (const assetKey of ASSET_FIELDS) {
+        if (Array.isArray(inputs[assetKey]) && inputs[assetKey].length) {
+          doc[assetKey] = inputs[assetKey];
+        }
+      }
+      doc.updatedAt = new Date().toISOString();
+    },
+    log,
+  );
+
+  await syncSeriesSummary(framework, sDoc, log);
+  log?.("info", "剧集档案已创建", { series });
+  return { action: "create_series", series, outputs: { action: "create_series", series } };
+}
+
+export async function updateSeries({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧名");
+  const { doc: existingSeriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+  if (!existingSeriesDoc || !existingSeriesDoc.value) {
+    throw new Error("未找到这部剧，请先新建剧");
+  }
+
+  const { value: sDoc } = await updateDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+    (doc) => {
+      if (typeof inputs.series_bible === "string" && inputs.series_bible.trim()) {
+        doc.series_bible = inputs.series_bible.trim();
+      }
+      if (typeof inputs.genre === "string") doc.genre = inputs.genre.trim();
+      if (typeof inputs.style === "string") doc.style = inputs.style.trim();
+      if (inputs.ratio) doc.ratio = inputs.ratio;
+      if (inputs.mp) doc.mp = inputs.mp;
+      for (const assetKey of ASSET_FIELDS) {
+        if (Array.isArray(inputs[assetKey])) {
+          doc[assetKey] = inputs[assetKey];
+        }
+      }
+      doc.updatedAt = new Date().toISOString();
+    },
+    log,
+  );
+
+  await syncSeriesSummary(framework, sDoc, log);
+  log?.("info", "剧集全局设定已更新", { series });
+  return { action: "update_series", series, outputs: { action: "update_series", series } };
+}

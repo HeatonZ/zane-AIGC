@@ -12,24 +12,35 @@ import {
 } from "../state.mjs";
 
 export async function createEpisode({ framework, inputs, log }) {
-  const series = safeId(inputs.series, "剧集名");
+  const series = safeId(inputs.series, "剧名");
   const episodeNo = safeId(inputs.episode_no, "集号");
   const key = episodeKey(series, episodeNo);
   const label = episodeLabel(series, episodeNo);
 
-  const { value: existingSeries } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const { doc: existingSeriesDoc, value: existingSeries } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
   const inputBible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
   const bible = inputBible || String(existingSeries.series_bible || "").trim();
-  if (!bible) throw new Error("请填写这一集的全局设定（或先通过故事/策划步骤生成）");
+  if (!bible) throw new Error("请先新建这部剧并配置全局设定（或在本次建集时填写全局设定）");
 
   const { doc: existingEpDoc } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
   if (existingEpDoc && existingEpDoc.value) {
     throw new Error("这一集已存在，请选择现有集");
   }
 
-  await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
+  const { value: updatedSeries } = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (inputBible || !sDoc.series_bible) sDoc.series_bible = bible;
-    if (inputs.style) sDoc.style = String(inputs.style).trim();
+    if (typeof inputs.genre === "string" && inputs.genre.trim()) sDoc.genre = inputs.genre.trim();
+    if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
+    if (!existingSeriesDoc?.value || !sDoc.ratio) {
+      if (inputs.ratio) sDoc.ratio = inputs.ratio;
+    }
+    if (!existingSeriesDoc?.value || !sDoc.mp) {
+      if (inputs.mp) sDoc.mp = inputs.mp;
+    }
     for (const assetKey of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
       if (Array.isArray(inputs[assetKey]) && inputs[assetKey].length) {
         sDoc[assetKey] = inputs[assetKey];
@@ -45,20 +56,24 @@ export async function createEpisode({ framework, inputs, log }) {
     (ep) => {
       ep.series_bible = bible;
       ep.bible = bible;
-      ep.style = String(inputs.style || existingSeries.style || "").trim();
+      ep.genre = String(inputs.genre || updatedSeries.genre || "").trim();
+      ep.style = String(inputs.style || updatedSeries.style || "").trim();
+      if (typeof inputs.idea === "string" && inputs.idea.trim()) {
+        ep.idea = inputs.idea.trim();
+      }
       for (const field of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
         if (Array.isArray(inputs[field]) && inputs[field].length) {
           ep[field] = inputs[field];
-        } else if (Array.isArray(existingSeries[field]) && existingSeries[field].length) {
-          ep[field] = existingSeries[field];
+        } else if (Array.isArray(updatedSeries[field]) && updatedSeries[field].length) {
+          ep[field] = updatedSeries[field];
         }
       }
-      if (inputs.ratio) ep.ratio = inputs.ratio;
-      if (inputs.mp) ep.mp = inputs.mp;
+      ep.ratio = inputs.ratio || updatedSeries.ratio || "9:16 (Portrait Widescreen)";
+      ep.mp = inputs.mp || updatedSeries.mp || "0.98";
     },
     log,
   );
 
-  await syncSummary(framework, epDoc, log);
-  return { action: "create_episode", episodeKey: key, episode: label };
+  await syncSummary(framework, epDoc, log, updatedSeries);
+  return { action: "create_episode", episodeKey: key, episode: label, series };
 }
