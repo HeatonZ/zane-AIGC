@@ -310,3 +310,34 @@ export function filterDashboardScenes(
     return tokens.every((token) => haystack.includes(token));
   });
 }
+
+export type PackageStatusFilter = "all" | "ok" | "error" | "disabled";
+
+export interface PackageFilterCandidate {
+  packageId: string;
+  title: string;
+  directory: string;
+  status: "ok" | "error" | "disabled";
+  executorSceneId?: string;
+}
+
+export function countCodePackageStatuses(items: PackageFilterCandidate[]): Record<PackageStatusFilter, number> {
+  const counts: Record<PackageStatusFilter, number> = { all: items.length, ok: 0, error: 0, disabled: 0 };
+  for (const item of items) {
+    counts[item.status] += 1;
+  }
+  return counts;
+}
+
+export function filterCodePackages<T extends PackageFilterCandidate>(
+  items: T[],
+  options: { keyword: string; status: PackageStatusFilter },
+): T[] {
+  const tokens = options.keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return items.filter((item) => {
+    if (options.status !== "all" && item.status !== options.status) return false;
+    if (!tokens.length) return true;
+    const haystack = `${item.title} ${item.packageId} ${item.directory} ${item.executorSceneId ?? ""}`.toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+}

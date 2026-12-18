@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   buildCommandItems,
   classifyValidationIssues,
+  countCodePackageStatuses,
   countRunsByStatus,
+  filterCodePackages,
   filterCommandItems,
   filterDashboardScenes,
   filterDrafts,
@@ -168,5 +170,19 @@ describe("dashboard stats and scene filters", () => {
     expect(filterDashboardScenes([s1, s2], workflows, [], sceneVersions, { keyword: "", releaseFilter: "published" }).map((s) => s.id)).toEqual(["s1"]);
     expect(filterDashboardScenes([s1, s2], workflows, [], sceneVersions, { keyword: "", releaseFilter: "pending" }).map((s) => s.id)).toEqual(["s2"]);
     expect(filterDashboardScenes([s1, s2], workflows, [], sceneVersions, { keyword: "剧本", releaseFilter: "all" }).map((s) => s.id)).toEqual(["s1"]);
+  });
+});
+
+describe("code package status counts and filters", () => {
+  const items = [
+    { packageId: "short-drama", title: "短剧出片包", directory: "scene-packages/short-drama", status: "ok" as const, executorSceneId: "comic" },
+    { packageId: "broken-pkg", title: "异常测试包", directory: "scene-packages/broken", status: "error" as const },
+    { packageId: "old-pkg", title: "旧版归档", directory: "scene-packages/old", status: "disabled" as const },
+  ];
+
+  test("counts statuses and filters by status and keyword", () => {
+    expect(countCodePackageStatuses(items)).toEqual({ all: 3, ok: 1, error: 1, disabled: 1 });
+    expect(filterCodePackages(items, { keyword: "", status: "error" }).map((i) => i.packageId)).toEqual(["broken-pkg"]);
+    expect(filterCodePackages(items, { keyword: "短剧 comic", status: "all" }).map((i) => i.packageId)).toEqual(["short-drama"]);
   });
 });

@@ -2837,3 +2837,25 @@ fieldset.rerun-dialog-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ── Phase 3: 集成连接分组页签与场景包筛选高亮 ── */
+.connections-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0 18px;
+  padding: 4px;
+  width: fit-content;
+  max-width: 100%;
+  background: #f0f2ec;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.package-filterbar {
+  margin: 10px 0 12px;
+}
+.package-row-focused {
+  background: #f6f9f4;
+  border-color: #b7ccb0 !important;
+}
