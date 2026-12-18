@@ -42,8 +42,9 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         response_model=AuthStatusResponse,
         tags=("auth",),
     )
-    async def get_auth_status(_ctx: RequestContext) -> AuthStatusResponse:
-        return await service.status()
+    async def get_auth_status(ctx: RequestContext) -> AuthStatusResponse:
+        entry_mode = "user-only" if (ctx.is_public_entry or ctx.public_user_only) else "full"
+        return await service.status(entry_mode=entry_mode)
 
     @registry.operation(
         op_id="setup_initial_admin",

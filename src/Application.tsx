@@ -21,10 +21,12 @@ export default function Application() {
   // 卡密绑定的服务：登录后直接进入，不再让用户挑选。
   const [entryPackageId, setEntryPackageId] = useState<string | undefined>();
 
-  function accept(account: Account) {
-    const mode = account.role === "admin" && window.location.pathname !== "/app" ? "admin" : "user";
-    setError(""); setCurrentActor(account.id); setUser(account); setMode(mode);
-    window.history.replaceState(null, "", mode === "admin" ? "/admin" : "/app");
+  function accept(account: Account, forceUserOnly = publicOnly) {
+    const nextMode = forceUserOnly
+      ? "user"
+      : (account.role === "admin" && window.location.pathname !== "/app" ? "admin" : "user");
+    setError(""); setCurrentActor(account.id); setUser(account); setMode(nextMode);
+    window.history.replaceState(null, "", nextMode === "admin" ? "/admin" : "/app");
   }
 
   // 会话恢复：hash 里带着绑定服务时继续直达（刷新不丢）。
@@ -43,9 +45,10 @@ export default function Application() {
         setInitialized(status.initialized);
         setPublicOnly(status.entryMode === "user-only");
         if (status.entryMode === "cdk_only") setPublicOnly(true);
+        const isUserOnly = status.entryMode === "user-only" || status.entryMode === "cdk_only";
         setCdkAvailable(Boolean(status.cdkLogin ?? status.entryMode === "cdk_only"));
         if (status.initialized) {
-          try { const result = await accessApi<{ user: Account }>("/api/v1/self/account"); if (!stopped) accept(result.user); }
+          try { const result = await accessApi<{ user: Account }>("/api/v1/self/account"); if (!stopped) accept(result.user, isUserOnly); }
           catch (e) { if (!stopped && (e as { status?: number }).status !== 401) setError((e as Error).message); }
         }
       } catch (e) { if (!stopped) setError((e as Error).message); }
@@ -75,7 +78,7 @@ export default function Application() {
   if (user) return <>
     {error && <p role="alert" className="studio-notice" data-tone="bad">{error}</p>}
     {user.role === "admin" && mode === "admin"
-      ? <ErrorBoundary label="管理后台"><App key={user.id} userId={user.id} onLogout={logout} onOpenUserView={() => { setMode("user"); window.history.replaceState(null, "", "/app"); }} /></ErrorBoundary>
+      ? <ErrorBoundary label="管理后台"><App key={user.id} userId={user.id} onLogout={logout} /></ErrorBoundary>
       : <ErrorBoundary label="用户工作台">
           <Suspense fallback={<div className="studio-app studio-app-centered"><div className="studio-muted">正在加载…</div></div>}>
             <UserPortal key={user.id} user={user} entryPackageId={entryPackageId} onLogout={() => void logout()} onAdmin={user.role === "admin" && !publicOnly ? () => { setMode("admin"); window.history.replaceState(null, "", "/admin"); } : undefined} />

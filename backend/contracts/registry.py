@@ -343,6 +343,7 @@ class OperationRegistry:
                     ctx = RequestContext(
                         request_id=request_id_from(request),
                         public_user_only=bool(getattr(request.app.state, "public_user_only", False)),
+                        is_public_entry=bool(getattr(request.app.state, "is_public_entry", False)),
                         client_ip=request.client.host if request.client else None,
                         method=request.method,
                         path_params=dict(request.path_params),

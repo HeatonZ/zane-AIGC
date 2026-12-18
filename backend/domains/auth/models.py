@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class AuthStatusResponse(BaseModel):
     initialized: bool
-    entryMode: Literal["full", "cdk_only"] = "full"
+    entryMode: Literal["full", "user-only", "cdk_only"] = "full"
     selfSignup: bool = False
 
 

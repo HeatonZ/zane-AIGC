@@ -39,6 +39,7 @@ class RequestContext:
 
     request_id: str
     public_user_only: bool = False
+    is_public_entry: bool = False
     actor_header: str | None = None
     principal: Principal | None = None
     client_ip: str | None = None

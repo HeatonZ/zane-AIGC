@@ -75,7 +75,7 @@ const initialConnectors: ConnectorState[] = [
   { id: "comfyui", name: "ComfyUI", status: "not_configured", message: "等待检查" },
 ];
 
-export default function App({ userId, onLogout, onOpenUserView }: { userId: string; onLogout: () => void; onOpenUserView: () => void }) {
+export default function App({ userId, onLogout }: { userId: string; onLogout: () => void }) {
   // 浏览器不再保存待提交副本；旧版本留下的 outbox 只是占着配额，启动时清掉。
   useEffect(() => {
     try {
@@ -698,7 +698,6 @@ export default function App({ userId, onLogout, onOpenUserView }: { userId: stri
               <kbd>Ctrl K</kbd>
             </button>
             <span className="topbar-date">{dateLabel}</span>
-            <button className="button button-outline topbar-compact-btn" onClick={onOpenUserView}>用户端预览</button>
             <span
               className={`workspace-authority-status ${needsSyncAttention ? "is-attention" : ""}`}
               title={`来源：${window.location.origin} · PostgreSQL 权威配置。目录/流程配置为草稿，创作为发布快照。轻量revision同步。${workspacePendingCount ? "修改尚未取得服务端保存回执。" : ""}`}
