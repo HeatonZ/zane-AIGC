@@ -235,6 +235,44 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
+  function packageMcpUrl(packageId: string): string {
+    const origin = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "http://127.0.0.1:8799";
+    return origin + "/mcp/packages/" + encodeURIComponent(packageId);
+  }
+
+  function buildPackageMcpSnippet(packageId: string): string {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          ["zane-" + packageId]: {
+            url: packageMcpUrl(packageId),
+            headers: {
+              Authorization: "Bearer <替换为账号 AI Token>",
+            },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+
+  async function copyPackageMcpConfig(entry: CodePackageEntry) {
+    const snippet = buildPackageMcpSnippet(entry.packageId);
+    const endpoint = packageMcpUrl(entry.packageId);
+    setError("");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(snippet);
+        setNotice("已复制「" + (entry.manifest?.title ?? entry.packageId) + "」MCP 客户端配置 JSON（地址：" + endpoint + "）");
+        return;
+      }
+    } catch {
+      // 剪贴板不可用时退回状态提示展示地址
+    }
+    setNotice("当前环境无法自动写入剪贴板，请手动使用 MCP 地址：" + endpoint);
+  }
+
   return <div className="access-stack">
     <header className="access-heading"><div><h1>场景包</h1><p>场景包来自磁盘上的代码子工程：工作台启动时加载，代码由用户或 agent 维护。这一页只做配置，不写代码。</p></div><button className="button button-outline" onClick={() => void attempt(load)}>刷新</button></header>
     {error && <p role="alert" className="access-error">{error}</p>}
@@ -289,9 +327,11 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
             <small>来源：代码型 · 包 ID {entry.packageId} · 版本 v{entry.manifest?.version ?? "-"} · <span className={"run-status-label " + (status.tone === "ok" ? "completed" : status.tone === "error" ? "failed" : "cancelled")}>{status.label}</span>{status.detail ? " · " + status.detail : ""}</small>
             <small>代码路径：<code>{entry.directory}</code>{entry.entryPath ? " · 入口：" + entry.entryPath.slice(entry.directory.length + 1) : ""}</small>
             <small>执行场景：{entry.executor ? entry.executor.sceneId + " · " + entry.executor.versionId : "未配置（配置后才能运行）"}</small>
+            <small>MCP 端点：<code>/mcp/packages/{entry.packageId}</code></small>
           </div>
           <div className="access-inline">
             <button className="button button-outline" onClick={() => { setRunPackageId(null); setSelectedCodeId(entry.packageId); }}>配置</button>
+            <button className="button button-outline" disabled={!entry.enabled || entry.status !== "ok"} onClick={() => void copyPackageMcpConfig(entry)}>复制 MCP 配置</button>
             <button className="button button-outline" disabled={busy} onClick={() => void toggleCode(entry)}>{entry.enabled ? "禁用" : "启用"}</button>
             <button className="button button-outline" disabled={busy || !entry.enabled} onClick={() => void reloadCode(entry)}>重新加载此包</button>
             {/* 用户面入口：真正把一次场景包跑起来（走管理员路由 + RunService 队列）。 */}
@@ -358,6 +398,12 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
         const base = Number(raw);
         patchCode({ pricing: raw === "" || !Number.isFinite(base) ? undefined : { version: 1, base, items: selectedCode.config?.pricing?.items ?? {} } });
       }} /></label>
+      <h3>MCP 接入</h3>
+      <p className="access-hint">面向用户与外部 Agent 的独立业务 MCP 服务（仅暴露当前场景包工具与状态资源，不包含管理端接口）：<code>{packageMcpUrl(selectedCode.packageId)}</code></p>
+      <div className="access-inline">
+        <button className="button button-outline" disabled={!selectedCode.enabled || selectedCode.status !== "ok"} onClick={() => void copyPackageMcpConfig(selectedCode)}>复制客户端配置 JSON</button>
+        <small className="access-muted">公开用户入口单包卡密也可直接连 <code>/mcp</code>。</small>
+      </div>
 
       <div className="access-inline">
         <button className="button button-dark" disabled={busy} onClick={() => void saveCode()}>保存配置</button>

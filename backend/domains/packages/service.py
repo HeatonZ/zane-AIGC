@@ -67,6 +67,7 @@ class LoadedPackageManifest:
     inputs: list[dict[str, Any]]
     pricing: dict[str, Any]
     presentation: dict[str, Any]
+    mcp: dict[str, Any]
     has_task_hooks: bool
     loaded_at: str
 
@@ -239,6 +240,7 @@ class CodePackageService:
         inputs = [deepcopy(i) for i in (spec.get("inputs") or []) if isinstance(i, dict)]
         pricing = deepcopy(spec.get("pricing")) if isinstance(spec.get("pricing"), dict) else {}
         presentation = deepcopy(spec.get("presentation")) if isinstance(spec.get("presentation"), dict) else {}
+        mcp = deepcopy(spec.get("mcp")) if isinstance(spec.get("mcp"), dict) else {}
         return LoadedPackageManifest(
             package_id=pkg_id,
             title=title,
@@ -250,6 +252,7 @@ class CodePackageService:
             inputs=inputs,
             pricing=pricing,
             presentation=presentation,
+            mcp=mcp,
             has_task_hooks=bool(spec.get("executionPolicy")),
             loaded_at=self._now_iso(),
         )
@@ -297,6 +300,7 @@ class CodePackageService:
             "inputs": deepcopy(man.inputs),
             "executors": deepcopy(man.executors),
             **({"executor": man_executor} if man_executor is not None else {}),
+            **({"mcp": deepcopy(man.mcp)} if man.mcp else {}),
         }
         config_view: dict[str, Any] = {
             "revision": rev,
@@ -323,6 +327,7 @@ class CodePackageService:
             inputs=deepcopy(man.inputs),
             pricing=pricing,
             presentation=pres,
+            mcp=deepcopy(man.mcp),
             manifest=manifest_view,
             config=config_view,
             hasTaskHooks=man.has_task_hooks,
@@ -360,6 +365,15 @@ class CodePackageService:
             for pid, man in sorted(self._manifests.items())
         ]
         return CodePackageListResponse(packages=items, codePackages=items)
+
+    async def get_authorized_package_summary(self, principal: Principal, package_id: str) -> CodePackageSummary:
+        self._authorize_package(principal, package_id)
+        man = self._require_manifest(package_id)
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        if not summ.enabled:
+            raise ApiError(404, "PACKAGE_NOT_FOUND", f"场景包未启用或不存在: {package_id}")
+        return summ
 
     async def list_self_packages(self, principal: Principal) -> CodePackageListResponse:
         configs = await self._repo.list_configs()
