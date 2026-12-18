@@ -366,15 +366,13 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "select_take")
         self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["take_id"], "take-abc")
 
-    async def test_story_video_action_projection_without_media_upload(self) -> None:
+    async def test_story_video_single_tool_with_media_upload(self) -> None:
         self.active_principal = self.user_multi
         path = "/mcp/packages/story_video"
         tools = {t["name"]: t for t in (await self.rpc(self.pub_client, path, "tools/list"))["tools"]}
-        for expected in ("create_project", "save_story", "generate_image", "make_music", "export_edit_package"):
-            self.assertIn(expected, tools)
-        # story_video has no *_list media inputs, so upload_media is omitted
-        self.assertNotIn("upload_media", tools)
-
+        self.assertIn("create_story_video", tools)
+        # story_video declares image_list/audio_list inputs, so upload_media is projected
+        self.assertIn("upload_media", tools)
     async def test_acl_isolation_and_protocol_guards(self) -> None:
         # Unauthenticated -> 401
         self.active_principal = None

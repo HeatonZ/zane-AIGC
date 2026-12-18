@@ -49,6 +49,7 @@ from .video_postproc import (
     REQUIRED_OUTPUT_PORTS as _VIDEO_POSTPROC_REQUIRED_PORTS,
     VideoPostprocessHost,
     parse_video_postproc_declaration,
+    run_process,
 )
 
 
@@ -1991,17 +1992,245 @@ class TelaProvider:
             )
 
 
+_QWEN_TTS_MODES = {"auto", "custom_voice", "voice_design", "voice_clone"}
+_QWEN_TTS_ALLOWED_ENV = {
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "CUDA_VISIBLE_DEVICES",
+    "HF_HOME",
+    "HUGGINGFACE_HUB_CACHE",
+    "TORCH_HOME",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "PYTHONHOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+}
+
+
 class QwenTtsProvider:
     capability_id = "core.qwen_tts"
     gpu_mode: GpuMode = "exclusive"
     external_receipt_required = False
 
+    def __init__(
+        self,
+        *,
+        settings_repo: Any | None = None,
+        artifacts_root: Path | None = None,
+    ) -> None:
+        self._settings = settings_repo
+        self._artifacts_root = artifacts_root
+
     async def validate_config(self, config: dict[str, Any]) -> None:
-        pass
+        raw_mode = config.get("mode")
+        if raw_mode is not None and str(raw_mode).strip() != "":
+            if str(raw_mode).strip().lower() not in _QWEN_TTS_MODES:
+                raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS mode 无效")
+        seed = config.get("seed")
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+            raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS seed 必须为整数")
+        top_k = config.get("topK")
+        if top_k is not None and (isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= 100):
+            raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS topK 必须为 1 到 100 的整数")
+        top_p = config.get("topP")
+        if top_p is not None and (isinstance(top_p, bool) or not isinstance(top_p, (int, float)) or not 0.01 <= float(top_p) <= 1.0):
+            raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS topP 必须在 0.01 到 1 之间")
+        temperature = config.get("temperature")
+        if temperature is not None and (isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0.1 <= float(temperature) <= 2.0):
+            raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS temperature 必须在 0.1 到 2 之间")
+        repetition_penalty = config.get("repetitionPenalty")
+        if repetition_penalty is not None and (
+            isinstance(repetition_penalty, bool) or not isinstance(repetition_penalty, (int, float)) or not 1.0 <= float(repetition_penalty) <= 2.0
+        ):
+            raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS repetitionPenalty 必须在 1 到 2 之间")
+        max_new_tokens = config.get("maxNewTokens")
+        if max_new_tokens is not None and (isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 256 <= max_new_tokens <= 8192):
+            raise ApiError(400, "QWEN_TTS_INVALID_CONFIG", "Qwen3-TTS maxNewTokens 必须为 256 到 8192 的整数")
+
+    async def _settings_snapshot(self) -> dict[str, Any]:
+        if self._settings is None:
+            raise ApiError(503, "QWEN_TTS_NOT_CONFIGURED", "Qwen3-TTS 设置仓库未装配")
+        row = await self._settings.get("qwen-tts")
+        if row is None or not isinstance(row.value, dict):
+            raise ApiError(409, "QWEN_TTS_NOT_CONFIGURED", "Qwen3-TTS 尚未配置")
+        value = row.value
+        if not value.get("enabled"):
+            raise ApiError(409, "QWEN_TTS_DISABLED", "Qwen3-TTS 未启用")
+        return value
+
+    @staticmethod
+    def _resolve_output_key(output_ports: tuple[dict[str, Any], ...]) -> str:
+        for port in output_ports:
+            if isinstance(port, dict) and port.get("type") == "audio_list":
+                key = str(port.get("key") or "").strip()
+                if key:
+                    return key
+        return "audio"
+
+    @staticmethod
+    def _is_valid_wav(data: bytes) -> bool:
+        return len(data) > 44 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
-        return _provider_failure("QWEN_TTS_NOT_IMPLEMENTED", "Qwen TTS 能力尚未实现，无法生成音频")
+        try:
+            await self.validate_config(ctx.config)
+            settings = await self._settings_snapshot()
+            if self._artifacts_root is None:
+                raise ApiError(503, "QWEN_TTS_NOT_CONFIGURED", "Qwen3-TTS 归档目录未装配")
 
+            python_raw = str(settings.get("pythonPath") or "").strip()
+            runner_raw = str(settings.get("runnerPath") or "").strip()
+            model_raw = str(settings.get("modelPath") or "").strip()
+            if not python_raw or not runner_raw or not model_raw:
+                raise ApiError(409, "QWEN_TTS_NOT_CONFIGURED", "Qwen3-TTS 运行路径或模型路径未配置")
+            python_path = Path(python_raw).resolve()
+            runner_path = Path(runner_raw).resolve()
+            model_path = Path(model_raw).resolve()
+            if not python_path.is_file():
+                raise ApiError(409, "QWEN_TTS_NOT_CONFIGURED", "未找到 Qwen3-TTS Python 解释器")
+            if not runner_path.is_file():
+                raise ApiError(409, "QWEN_TTS_NOT_CONFIGURED", "未找到 Qwen3-TTS Runner 脚本")
+            if not model_path.exists():
+                raise ApiError(409, "QWEN_TTS_NOT_CONFIGURED", "未找到 Qwen3-TTS 模型路径")
+
+            text = str(ctx.inputs.get("text") or "").strip()
+            if not text:
+                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "Qwen3-TTS 缺少合成文本 text")
+
+            raw_mode = str(ctx.inputs.get("mode") or ctx.config.get("mode") or "auto").strip().lower()
+            if raw_mode not in _QWEN_TTS_MODES:
+                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", f"不支持的 Qwen3-TTS 模式：{raw_mode}")
+
+            run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
+            ref_audio_raw = ctx.inputs.get("reference_audio")
+            ref_audio_path: Path | None = None
+            if ref_audio_raw not in (None, "", []):
+                try:
+                    ref_files = resolve_media_files(ref_audio_raw, kind="audio", run_dir=run_dir, max_items=1)
+                except ApiError as err:
+                    raise ApiError(400, "QWEN_TTS_INVALID_INPUT", f"Qwen3-TTS 参考音频无效：{err.message}") from err
+                ref_audio_path = ref_files[0] if ref_files else None
+
+            voice = str(ctx.inputs.get("voice") or "").strip()
+            voice_description = str(ctx.inputs.get("voice_description") or "").strip()
+            reference_text = str(ctx.inputs.get("reference_text") or "").strip()
+
+            if raw_mode == "auto":
+                if ref_audio_path is not None:
+                    mode = "voice_clone"
+                elif voice_description:
+                    mode = "voice_design"
+                else:
+                    mode = "custom_voice"
+            else:
+                mode = raw_mode
+
+            if mode == "voice_clone" and ref_audio_path is None:
+                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "voice_clone 模式需要提供当前运行已归档的 reference_audio")
+
+            config_instruct = str(ctx.config.get("instruct") or "").strip()
+            if mode == "voice_design":
+                instruct = voice_description or config_instruct or None
+            elif mode == "custom_voice":
+                instruct = config_instruct or voice_description or None
+            else:
+                instruct = config_instruct or None
+
+            media_dir = run_dir / "outputs" / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            safe_slot = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{ctx.step_id}_{ctx.item_key}")[:48] or "tts"
+            filename = f"qwen_tts_{safe_slot}_{uuid4().hex[:8]}.wav"
+            final_path = media_dir / filename
+
+            env = {k: v for k, v in os.environ.items() if k.upper() in _QWEN_TTS_ALLOWED_ENV}
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            timeout_seconds = max(10.0, float(settings.get("timeoutSeconds") or 600))
+
+            with tempfile.TemporaryDirectory(prefix="qwen-tts-", dir=str(media_dir)) as scratch:
+                temp_output = (Path(scratch) / filename).resolve()
+                payload: dict[str, Any] = {
+                    "text": text,
+                    "mode": mode,
+                    "modelPath": str(model_path),
+                    "outputPath": str(temp_output),
+                    "device": str(settings.get("device") or "cuda:0"),
+                }
+                if ctx.config.get("model"):
+                    payload["model"] = str(ctx.config["model"]).strip()
+                if ctx.config.get("language"):
+                    payload["language"] = str(ctx.config["language"]).strip()
+                if voice:
+                    payload["voice"] = voice
+                if instruct:
+                    payload["instruct"] = instruct
+                if ref_audio_path is not None:
+                    payload["referenceAudioPath"] = str(ref_audio_path)
+                if reference_text:
+                    payload["referenceText"] = reference_text
+                for opt in ("seed", "topK", "topP", "temperature", "repetitionPenalty", "maxNewTokens"):
+                    if ctx.config.get(opt) is not None:
+                        payload[opt] = ctx.config[opt]
+
+                try:
+                    returncode, stdout, stderr = await run_process(
+                        [str(python_path), str(runner_path)],
+                        cwd=runner_path.parent,
+                        timeout_seconds=timeout_seconds,
+                        cancel_event=ctx.cancel_event,
+                        stdin_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                        env=env,
+                    )
+                except ApiError as err:
+                    if err.code == "RUN_CANCELLED":
+                        return _provider_failure("RUN_CANCELLED", "Qwen3-TTS 任务已取消")
+                    if err.code == "VIDEO_POSTPROC_PROCESS_TIMEOUT":
+                        return _provider_failure("QWEN_TTS_TIMEOUT", "Qwen3-TTS 执行超时")
+                    return _provider_failure(str(err.code), _safe_provider_message(err.message))
+
+                if returncode != 0:
+                    detail = _safe_provider_message(stderr.decode("utf-8", "replace").strip())
+                    return _provider_failure(
+                        "QWEN_TTS_PROCESS_FAILED",
+                        f"Qwen3-TTS 执行失败（exit {returncode}）{f'：{detail}' if detail else ''}",
+                    )
+
+                stdout_text = stdout.decode("utf-8", "replace").strip()
+                receipt_line = next((line.strip() for line in reversed(stdout_text.splitlines()) if line.strip()), "")
+                try:
+                    receipt = json.loads(receipt_line) if receipt_line else {}
+                except json.JSONDecodeError as err:
+                    raise ApiError(502, "QWEN_TTS_INVALID_OUTPUT", "Qwen3-TTS runner 返回了无效 JSON 回执") from err
+                if not isinstance(receipt, dict) or not isinstance(receipt.get("audioPath"), str):
+                    raise ApiError(502, "QWEN_TTS_INVALID_OUTPUT", "Qwen3-TTS runner 回执缺少 audioPath")
+                reported_path = Path(receipt["audioPath"]).resolve()
+                if reported_path != temp_output or not temp_output.is_file():
+                    raise ApiError(502, "QWEN_TTS_INVALID_OUTPUT", "Qwen3-TTS 未在预期路径生成音频文件")
+                wav_bytes = temp_output.read_bytes()
+                if not self._is_valid_wav(wav_bytes):
+                    raise ApiError(502, "QWEN_TTS_INVALID_OUTPUT", "Qwen3-TTS 输出不是有效的 WAV 音频")
+                temp_output.replace(final_path)
+
+            output_key = self._resolve_output_key(ctx.output_ports)
+            return ProviderOutcome(
+                status="completed",
+                outputs={output_key: _media_value("audio", filename, ctx.run_id)},
+            )
+        except ApiError as err:
+            return _provider_failure(str(err.code), _safe_provider_message(err.message))
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            return _provider_failure("QWEN_TTS_PROCESS_FAILED", _safe_provider_message(err))
 
 class CodeWorkerProvider:
     """Adapter hosting inline code execution via isolated restricted Bun JS Worker.
@@ -2390,7 +2619,7 @@ def build_default_provider_registry(
     reg.register(HttpRequestProvider(http_client, artifacts_root=artifacts_root, http_client_factory=http_client_factory))
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root, serve_manager=tela_serve_manager))
-    reg.register(QwenTtsProvider())
+    reg.register(QwenTtsProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(
         CodeWorkerProvider(
             js_worker=js_worker,

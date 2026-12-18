@@ -1,0 +1,327 @@
+"""Pure helpers for story-video ASS subtitle generation and FFmpeg filtergraph construction."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_RATIO_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+    "3:4": (1080, 1440),
+    "4:3": (1440, 1080),
+    "2:3": (1080, 1620),
+    "3:2": (1620, 1080),
+}
+
+_SUBTITLE_ALIGNMENTS: dict[str, int] = {
+    "center": 5,
+    "bottom": 2,
+    "top": 8,
+}
+
+_SUBTITLE_SIZE_RATIOS: dict[str, float] = {
+    "small": 0.044,
+    "medium": 0.056,
+    "large": 0.072,
+    "xlarge": 0.088,
+}
+
+_SUBTITLE_STYLES: dict[str, dict[str, Any]] = {
+    "white_outline": {
+        "primary": "&H00FFFFFF",
+        "outline_color": "&H00000000",
+        "back_color": "&H80000000",
+        "border_style": 1,
+        "outline": 4,
+        "shadow": 2,
+    },
+    "yellow_outline": {
+        "primary": "&H0000E5FF",
+        "outline_color": "&H00000000",
+        "back_color": "&H80000000",
+        "border_style": 1,
+        "outline": 4,
+        "shadow": 2,
+    },
+    "white_box": {
+        "primary": "&H00FFFFFF",
+        "outline_color": "&H96000000",
+        "back_color": "&H96000000",
+        "border_style": 3,
+        "outline": 14,
+        "shadow": 0,
+    },
+}
+
+
+@dataclass(frozen=True)
+class SubtitleCue:
+    start: float
+    end: float
+    text: str
+
+
+def resolve_canvas_dimensions(ratio: str | None) -> tuple[int, int]:
+    raw = str(ratio or "9:16").strip()
+    token = raw.split(" ", 1)[0]
+    return _RATIO_DIMENSIONS.get(token, (1080, 1920))
+
+
+def _format_ass_time(seconds: float) -> str:
+    total_cs = max(0, int(round(seconds * 100)))
+    h = total_cs // 360000
+    m = (total_cs % 360000) // 6000
+    s = (total_cs % 6000) // 100
+    cs = total_cs % 100
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _escape_ass_text(text: str) -> str:
+    return (
+        text.replace("\\", r"\\")
+        .replace("{", r"\{")
+        .replace("}", r"\}")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+
+
+def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
+    """Wrap subtitle text by visual width (CJK=1.0, ASCII=0.55) to prevent overflow."""
+    cleaned = _escape_ass_text(text.strip())
+    if not cleaned:
+        return ""
+    max_units = max(8.0, (width * 0.84) / max(font_size, 24))
+    out_lines: list[str] = []
+    for paragraph in cleaned.split("\n"):
+        para = paragraph.strip()
+        if not para:
+            continue
+        buf: list[str] = []
+        units = 0.0
+        for ch in para:
+            ch_units = 0.55 if ord(ch) < 128 else 1.0
+            if buf and units + ch_units > max_units:
+                out_lines.append("".join(buf).strip())
+                buf = [ch]
+                units = ch_units
+            else:
+                buf.append(ch)
+                units += ch_units
+        if buf:
+            out_lines.append("".join(buf).strip())
+    return r"\N".join(out_lines)
+
+
+def build_story_ass(
+    cues: list[SubtitleCue],
+    *,
+    width: int,
+    height: int,
+    subtitle_cfg: dict[str, Any] | None = None,
+) -> str:
+    """Build an ASS subtitle script. Defaults to centered large white-outline subtitles."""
+    cfg = subtitle_cfg if isinstance(subtitle_cfg, dict) else {}
+    position = str(cfg.get("position") or "center").strip().lower()
+    if position == "none" or not cues:
+        return ""
+    alignment = _SUBTITLE_ALIGNMENTS.get(position, 5)
+
+    raw_size = cfg.get("size", "large")
+    base = min(width, height)
+    if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool):
+        font_size = max(24, min(140, int(round(raw_size))))
+    else:
+        ratio = _SUBTITLE_SIZE_RATIOS.get(str(raw_size or "large").strip().lower(), 0.072)
+        font_size = max(28, min(140, int(round(base * ratio))))
+
+    style_key = str(cfg.get("color") or cfg.get("style") or "white_outline").strip().lower()
+    style = _SUBTITLE_STYLES.get(style_key, _SUBTITLE_STYLES["white_outline"])
+    margin_v = 0 if position == "center" else int(round(height * 0.10))
+    margin_lr = max(40, int(round(width * 0.06)))
+
+    header = "\n".join([
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {width}",
+        f"PlayResY: {height}",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Default,Microsoft YaHei,{font_size},{style['primary']},&H000000FF,"
+        f"{style['outline_color']},{style['back_color']},-1,0,0,0,100,100,0,0,"
+        f"{style['border_style']},{style['outline']},{style['shadow']},{alignment},"
+        f"{margin_lr},{margin_lr},{margin_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ])
+    lines = [header]
+    for cue in cues:
+        wrapped = wrap_subtitle_text(cue.text, width=width, font_size=font_size)
+        if not wrapped or cue.end <= cue.start:
+            continue
+        lines.append(
+            f"Dialogue: 0,{_format_ass_time(cue.start)},{_format_ass_time(cue.end)},Default,,0,0,0,,{wrapped}"
+        )
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def distribute_cue_timings(texts: list[str], total_duration: float) -> list[SubtitleCue]:
+    """Distribute subtitle cues across total_duration proportionally by non-space length."""
+    cleaned = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
+    if not cleaned or total_duration <= 0:
+        return []
+    weights = [max(1, len("".join(t.split()))) for t in cleaned]
+    total_w = sum(weights)
+    cues: list[SubtitleCue] = []
+    cursor = 0.0
+    for idx, (text, w) in enumerate(zip(cleaned, weights)):
+        dur = (total_duration - cursor) if idx == len(cleaned) - 1 else (total_duration * w / total_w)
+        end = min(total_duration, cursor + max(0.2, dur))
+        cues.append(SubtitleCue(start=round(cursor, 3), end=round(end, 3), text=text))
+        cursor = end
+    return cues
+
+
+def build_story_ffmpeg_args(
+    *,
+    ffmpeg: str,
+    image_paths: list[Path],
+    image_durations: list[float],
+    narration_paths: list[Path],
+    bgm_path: Path | None,
+    bgm_volume: float,
+    total_duration: float,
+    width: int,
+    height: int,
+    fps: int,
+    motion: str,
+    transition: str,
+    ass_filename: str | None,
+    output_path: Path,
+) -> list[str]:
+    """Construct the FFmpeg CLI arguments for composing images + voiceover + BGM + ASS subtitles."""
+    n_imgs = len(image_paths)
+    n_narr = len(narration_paths)
+    use_fade = transition == "crossfade" and n_imgs >= 2
+    min_dur = min(image_durations)
+    fade_dur = round(min(0.4, min_dur * 0.3), 3) if use_fade else 0.0
+    if fade_dur < 0.05:
+        use_fade = False
+        fade_dur = 0.0
+
+    args: list[str] = [ffmpeg, "-nostdin", "-v", "error", "-y"]
+    clip_durs: list[float] = []
+    for i, (img_path, dur) in enumerate(zip(image_paths, image_durations)):
+        # Extend non-last clips by fade_dur so xfade overlap preserves exact total duration
+        eff_dur = dur + (fade_dur if (use_fade and i < n_imgs - 1) else 0.0)
+        clip_durs.append(eff_dur)
+        args.extend(["-loop", "1", "-framerate", str(fps), "-t", f"{eff_dur:.3f}", "-i", str(img_path)])
+
+    for narr_path in narration_paths:
+        args.extend(["-i", str(narr_path)])
+
+    bgm_idx: int | None = None
+    if bgm_path is not None:
+        bgm_idx = n_imgs + n_narr
+        args.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
+
+    filters: list[str] = []
+    up_w = int(round(width * 1.12))
+    up_h = int(round(height * 1.12))
+    for i, eff_dur in enumerate(clip_durs):
+        frames = max(1, int(round(eff_dur * fps)))
+        if motion == "ken_burns":
+            zoom_expr = (
+                f"1+0.08*(on/{frames})" if i % 2 == 0 else f"1.08-0.08*(on/{frames})"
+            )
+            filters.append(
+                f"[{i}:v]scale={up_w}:{up_h}:force_original_aspect_ratio=increase,"
+                f"crop={up_w}:{up_h},"
+                f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"d=1:s={width}x{height}:fps={fps},format=yuv420p,setsar=1[v{i}]"
+            )
+        else:
+            filters.append(
+                f"[{i}:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},fps={fps},format=yuv420p,setsar=1[v{i}]"
+            )
+
+    if n_imgs == 1:
+        v_chain = "[v0]"
+    elif use_fade:
+        prev = "[v0]"
+        offset = 0.0
+        for i in range(1, n_imgs):
+            offset += image_durations[i - 1]
+            nxt = f"[vx{i}]"
+            filters.append(
+                f"{prev}[v{i}]xfade=transition=fade:duration={fade_dur:.3f}:offset={offset:.3f}{nxt}"
+            )
+            prev = nxt
+        v_chain = prev
+    else:
+        concat_in = "".join(f"[v{i}]" for i in range(n_imgs))
+        filters.append(f"{concat_in}concat=n={n_imgs}:v=1:a=0[vcat]")
+        v_chain = "[vcat]"
+
+    if ass_filename:
+        filters.append(f"{v_chain}ass={ass_filename}[vout]")
+        v_map = "[vout]"
+    else:
+        v_map = v_chain
+
+    if n_narr == 1:
+        filters.append(
+            f"[{n_imgs}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[voice]"
+        )
+    else:
+        a_parts: list[str] = []
+        for j in range(n_narr):
+            idx = n_imgs + j
+            filters.append(
+                f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[va{j}]"
+            )
+            a_parts.append(f"[va{j}]")
+        filters.append(f"{''.join(a_parts)}concat=n={n_narr}:v=0:a=1[voice]")
+
+    if bgm_idx is not None:
+        fade_out_start = max(0.0, total_duration - 1.5)
+        vol = max(0.02, min(0.8, float(bgm_volume)))
+        filters.append(
+            f"[{bgm_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"atrim=0:{total_duration:.3f},asetpts=PTS-STARTPTS,"
+            f"volume={vol:.3f},afade=t=in:st=0:d=0.6,"
+            f"afade=t=out:st={fade_out_start:.3f}:d=1.5[bgm]"
+        )
+        filters.append(
+            "[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+        a_map = "[aout]"
+    else:
+        a_map = "[voice]"
+
+    args.extend([
+        "-filter_complex", ";".join(filters),
+        "-map", v_map,
+        "-map", a_map,
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "20",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-movflags", "+faststart",
+        "-shortest",
+        str(output_path),
+    ])
+    return args

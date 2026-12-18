@@ -457,6 +457,22 @@ class AssetService:
         self, asset_id: str, version: int, *, principal: Principal
     ) -> AssetVersionBytes:
         """Read exact image bytes under the submitter's authority for run-reference materialization."""
+        return await self.read_version_media_bytes(
+            asset_id, version, expected_kind="image", principal=principal
+        )
+
+    async def read_version_media_bytes(
+        self,
+        asset_id: str,
+        version: int,
+        *,
+        expected_kind: str,
+        principal: Principal,
+        max_bytes: int | None = None,
+    ) -> AssetVersionBytes:
+        """Read exact image/audio bytes under the submitter's authority."""
+        if expected_kind not in ("image", "audio"):
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "仅支持读取图片或音频素材")
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise ApiError(400, "INVALID_ASSET_REQUEST", "素材版本无效")
         if not isinstance(asset_id, str) or not _SAFE_ID_RE.fullmatch(asset_id):
@@ -466,8 +482,9 @@ class AssetService:
         row = await self._repo.get_asset(asset_id)
         if row is None or (principal.role != "admin" and row.owner_user_id != principal.user_id):
             raise ApiError(404, "OBJECT_NOT_FOUND", "素材不存在")
-        if row.kind != "image":
-            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是图片")
+        kind_label = "图片" if expected_kind == "image" else "音频"
+        if row.kind != expected_kind:
+            raise ApiError(400, "INVALID_ASSET_MEDIA", f"参考素材不是{kind_label}")
         version_entry = _find_version_entry(row, version)
         if version_entry is None:
             raise ApiError(404, "OBJECT_NOT_FOUND", "没有找到此素材版本")
@@ -480,16 +497,23 @@ class AssetService:
             raise ApiError(502, "ASSET_MEDIA_UNREADABLE", "素材字节不可读") from exc
         if not content:
             raise ApiError(502, "ASSET_MEDIA_UNREADABLE", "素材字节为空")
-        if len(content) > MAX_REFERENCE_IMAGE_BYTES:
-            raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", "参考图片超过 20MB")
+        limit = max_bytes if max_bytes is not None else (
+            MAX_REFERENCE_IMAGE_BYTES if expected_kind == "image" else 64 * 1024 * 1024
+        )
+        if len(content) > limit:
+            mb = max(1, limit // (1024 * 1024))
+            raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", f"参考{kind_label}超过 {mb}MB")
         mime_type = detect_media_mime_type(
             str(version_entry.get("mimeType") or ""),
             str(version_entry.get("originalName") or ""),
             str(version_entry.get("filename") or ""),
             target.name,
         )
-        if not mime_type.startswith("image/") and not _looks_like_image_bytes(content):
-            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是图片")
+        if expected_kind == "image":
+            if not mime_type.startswith("image/") and not _looks_like_image_bytes(content):
+                raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是图片")
+        elif not mime_type.startswith("audio/"):
+            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是音频")
         digest = hashlib.sha256(content).hexdigest()
         expected = str(version_entry.get("sha256") or "").strip().lower()
         if expected and expected != digest:

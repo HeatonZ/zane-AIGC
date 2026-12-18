@@ -1,22 +1,12 @@
 {
   "zaneScenePackage": {
-    "title": "故事视频（基础包）",
-    "version": "0.3.0",
-    "summary": "故事项目/分集管理、工作台场景配图（文生图+图生图）、场景生音乐、真实音频时间戳字幕及可编辑时间线导出。",
-    "description": "故事稿与分集登记；配图与图生图、生音乐全部通过工作台场景执行（moss_image / image_to_image / music），本包不直连 ComfyUI；导入实际配音转录时间戳，导出 SRT 与 FCPXML 时间线。TTS 需外部本机 IndexTTS/Qwen TTS；FCPXML 需导入达芬奇后另存原生工程。未实测环节不作完成承诺。",
+    "title": "故事视频",
+    "version": "2.0.0",
+    "summary": "配音 + 多图片 + 居中大字幕 + 配套音乐，一键直出故事 MP4 视频。",
+    "description": "面向短故事的极简单页出片工具：粘贴故事文案（或上传现成配音）、上传多张配图（或自动生图），默认叠加居中大号字幕与自动配套音乐，后端直接合成可播放下载的 MP4。",
     "executors": [
       {
-        "key": "moss_image",
-        "sceneId": "image_generation",
-        "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
-      },
-      {
-        "key": "gpt_image",
-        "sceneId": "image_generation",
-        "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
-      },
-      {
-        "key": "image_to_image",
+        "key": "image",
         "sceneId": "image_generation",
         "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
       },
@@ -24,312 +14,219 @@
         "key": "music",
         "sceneId": "music_minimax_music3",
         "versionId": "9a4c1f7e-3b52-4c8a-9d61-2f8e7b0a5c34"
+      },
+      {
+        "key": "tts",
+        "sceneId": "qwen3_tts",
+        "versionId": "pub-qwen3-tts-v1"
       }
     ],
     "inputs": [
       {
-        "key": "action",
-        "type": "select",
-        "label": "操作",
-        "required": true,
-        "options": [
-          "create_project",
-          "save_story",
-          "add_segment",
-          "generate_image",
-          "edit_image",
-          "make_music",
-          "save_timing",
-          "export_edit_package"
-        ]
-      },
-      {
-        "key": "project",
-        "type": "text",
-        "label": "故事项目名",
-        "required": true,
-        "maximum": 60
-      },
-      {
-        "key": "episode",
-        "type": "text",
-        "label": "分集编号",
-        "required": false,
-        "maximum": 30
-      },
-      {
-        "key": "segment",
-        "type": "text",
-        "label": "段落编号",
-        "required": false,
-        "maximum": 30
-      },
-      {
         "key": "story",
         "type": "textarea",
-        "label": "故事稿/分集稿",
-        "required": false
-      },
-      {
-        "key": "story_note",
-        "type": "textarea",
-        "label": "段落说明",
-        "required": false
-      },
-      {
-        "key": "image_prompt",
-        "type": "textarea",
-        "label": "已确认配图提示词",
-        "required": false
-      },
-      {
-        "key": "image_engine",
-        "type": "select",
-        "label": "配图引擎",
+        "label": "故事文案 / 旁白字幕",
         "required": false,
-        "options": [
-          "moss_image",
-          "gpt_image"
-        ],
-        "defaultValue": "moss_image"
+        "placeholder": "粘贴短故事文案，按行或句号自动切分为多条居中大字幕；未传现成配音时自动按文案配音。"
+      },
+      {
+        "key": "images",
+        "type": "image_list",
+        "label": "配图（多张，按顺序拼成视频）",
+        "required": false,
+        "maximum": 24
+      },
+      {
+        "key": "voice_audio",
+        "type": "audio_list",
+        "label": "现成配音音频（可选；不传则按文案自动配音）",
+        "required": false,
+        "maximum": 1
       },
       {
         "key": "ratio",
         "type": "select",
-        "label": "画幅",
+        "label": "视频画幅",
         "required": false,
         "options": [
-          "1:1 (Square)",
-          "2:3 (Portrait Photo)",
-          "3:2 (Photo)",
-          "3:4 (Portrait Standard)",
-          "4:3 (Standard)",
           "9:16 (Portrait Widescreen)",
           "16:9 (Widescreen)",
-          "21:9 (Ultrawide)"
+          "1:1 (Square)",
+          "3:4 (Portrait Standard)",
+          "4:3 (Standard)"
         ],
-        "defaultValue": "16:9 (Widescreen)"
+        "defaultValue": "9:16 (Portrait Widescreen)"
       },
       {
-        "key": "mp",
+        "key": "subtitle_position",
         "type": "select",
-        "label": "生成像素（MP）",
+        "label": "字幕位置",
         "required": false,
         "options": [
-          "1",
-          "2"
+          "center",
+          "bottom",
+          "top",
+          "none"
         ],
-        "defaultValue": "1"
+        "defaultValue": "center"
       },
       {
-        "key": "seed",
-        "type": "number",
-        "label": "种子",
-        "required": false,
-        "defaultValue": 0
-      },
-      {
-        "key": "gpt_model",
+        "key": "subtitle_size",
         "type": "select",
-        "label": "GPT Image 模型",
+        "label": "字幕字号",
         "required": false,
         "options": [
-          "gpt-image-2.5-sunburst",
-          "gpt-image-2.5-flare",
-          "gpt-image-2.5",
-          "gpt-image-2"
+          "large",
+          "xlarge",
+          "medium",
+          "small"
         ],
-        "defaultValue": "gpt-image-2.5-sunburst"
+        "defaultValue": "large"
       },
       {
-        "key": "anchor_run_id",
-        "type": "text",
-        "label": "锚图来源运行 ID（图生图用）",
+        "key": "subtitle_color",
+        "type": "select",
+        "label": "字幕样式",
         "required": false,
-        "maximum": 64
+        "options": [
+          "white_outline",
+          "yellow_outline",
+          "white_box"
+        ],
+        "defaultValue": "white_outline"
       },
       {
-        "key": "anchor_output_key",
-        "type": "text",
-        "label": "锚图输出键",
+        "key": "bgm_mode",
+        "type": "select",
+        "label": "配套音乐",
         "required": false,
-        "defaultValue": "result"
+        "options": [
+          "auto",
+          "upload",
+          "none"
+        ],
+        "defaultValue": "auto"
       },
       {
-        "key": "anchor_media_index",
-        "type": "number",
-        "label": "锚图序号",
-        "required": false,
-        "defaultValue": 0
-      },
-      {
-        "key": "reference_asset_id",
-        "type": "text",
-        "label": "参考图素材 ID（可选，优先于锚图运行）",
-        "required": false,
-        "maximum": 64
-      },
-      {
-        "key": "reference_asset_version",
-        "type": "number",
-        "label": "参考图素材版本",
-        "required": false,
-        "defaultValue": 1
-      },
-      {
-        "key": "music_caption",
+        "key": "bgm_prompt",
         "type": "textarea",
-        "label": "音乐描述（原样送模型）",
-        "required": false
-      },
-      {
-        "key": "music_lyrics",
-        "type": "textarea",
-        "label": "歌词（纯器乐填 [Instrumental]）",
+        "label": "配乐风格描述（可选，留空自动匹配故事氛围）",
         "required": false,
-        "defaultValue": "[Instrumental]"
+        "placeholder": "例如：温暖治愈的钢琴与轻弦乐，舒缓叙事感，纯器乐"
       },
       {
-        "key": "music_seconds",
+        "key": "bgm_audio",
+        "type": "audio_list",
+        "label": "自备配乐（选择 upload 时生效）",
+        "required": false,
+        "maximum": 1
+      },
+      {
+        "key": "bgm_volume",
         "type": "number",
-        "label": "配乐时长（秒）",
+        "label": "配乐音量（0.05–0.5，不压人声）",
         "required": false,
-        "defaultValue": 18
+        "defaultValue": 0.18
       },
       {
-        "key": "timing_json",
-        "type": "textarea",
-        "label": "实际音频时间戳 JSON",
-        "required": false
+        "key": "motion",
+        "type": "select",
+        "label": "画面动效",
+        "required": false,
+        "options": [
+          "ken_burns",
+          "static"
+        ],
+        "defaultValue": "ken_burns"
       },
       {
-        "key": "images_json",
-        "type": "textarea",
-        "label": "时间线图片 JSON [{name,path,duration}]",
-        "required": false
+        "key": "transition",
+        "type": "select",
+        "label": "转场方式",
+        "required": false,
+        "options": [
+          "crossfade",
+          "cut"
+        ],
+        "defaultValue": "crossfade"
       },
       {
-        "key": "audio_path",
+        "key": "voice",
         "type": "text",
-        "label": "旁白本机路径（可选）",
-        "required": false
-      },
-      {
-        "key": "duration",
-        "type": "number",
-        "label": "时长秒数（可选）",
-        "required": false
-      },
-      {
-        "key": "fps",
-        "type": "number",
-        "label": "帧率",
+        "label": "自动配音音色（未传配音时生效）",
         "required": false,
-        "defaultValue": 25
+        "defaultValue": "vivian",
+        "maximum": 60
+      },
+      {
+        "key": "voice_reference",
+        "type": "audio_list",
+        "label": "参考音色音频（可选，用于音色克隆）",
+        "required": false,
+        "maximum": 1
+      },
+      {
+        "key": "image_prompts",
+        "type": "textarea",
+        "label": "自动配图描述（可选，每行一张；已传图可留空）",
+        "required": false,
+        "placeholder": "如果不上传配图，可按行填写每张图画面描述；留空则按故事段落自动生图。"
+      },
+      {
+        "key": "image_style",
+        "type": "text",
+        "label": "自动配图画风（仅自动生图时生效）",
+        "required": false,
+        "defaultValue": "电影感插画，柔和光影，细腻构图，画面无文字",
+        "maximum": 160
       }
     ],
     "entry": "index.mjs",
     "pricing": {
       "version": 1,
       "base": 0,
-      "items": {}
+      "items": {
+        "story_video": {
+          "unit": "per_call",
+          "credits": 0.2
+        }
+      }
     },
     "presentation": {
       "layout": "workspace",
       "theme": {
+        "surface": "dark",
         "accent": "#0f766e",
-        "accentSoft": "#e6fffb",
-        "heroFrom": "#0b3b3a",
+        "accentSoft": "#134e4a",
+        "heroFrom": "#072222",
         "heroTo": "#0f766e",
         "dark": true
       },
       "hero": {
         "eyebrow": "故事视频",
-        "headline": "故事稿、配图、字幕与编辑时间线",
-        "subline": "时间码按真实音频时间戳生成；TTS 与达芬奇需本机实测。"
+        "headline": "配音 + 多图 + 居中大字幕，一键成片",
+        "subline": "支持直接上传图片/配音或自动生成，自带配套音乐与居中大号字幕。"
       },
       "workspace": {
         "title": "故事视频",
-        "subtitle": "一个故事一个项目，按分集管理；配图提示词由用户确认。",
-        "resultTitle": "本次结果",
-        "emptyHint": "选择操作并填写字段。",
-        "history": true
+        "subtitle": "粘贴短故事文案、上传多张图（或自动生图），点一次直接合成 MP4。",
+        "resultTitle": "成片预览",
+        "emptyHint": "填好左侧故事文案和配图后点「生成故事视频」，成片会直接出现在这里。",
+        "history": true,
+        "historyPlacement": "rail",
+        "historyTitle": "成片记录",
+        "showQuickStarts": false
       },
       "resultLabels": {
-        "sectionTitle": "生成结果",
-        "emptyHint": "执行后显示结果。",
-        "cta": "执行操作"
+        "sectionTitle": "成片预览",
+        "emptyHint": "配音、配乐与视频合成通常需要几十秒",
+        "cta": "生成故事视频"
       }
     },
     "mcp": {
       "enabled": true,
-      "description": "故事视频工作流工具集：项目管理、故事稿保存、分镜配图/改图、配乐、音频时间戳对齐与时间线导出。",
-      "actions": [
-        {
-          "action": "create_project",
-          "toolName": "create_project",
-          "description": "创建或初始化故事视频项目。",
-          "inputFields": ["project", "episode", "story"],
-          "requiredFields": ["project"],
-          "billable": false
-        },
-        {
-          "action": "save_story",
-          "toolName": "save_story",
-          "description": "保存故事稿或分集稿。",
-          "inputFields": ["project", "episode", "story"],
-          "requiredFields": ["project", "story"],
-          "billable": false
-        },
-        {
-          "action": "add_segment",
-          "toolName": "add_segment",
-          "description": "为指定项目分集新增段落及说明。",
-          "inputFields": ["project", "episode", "segment", "story_note", "image_prompt"],
-          "requiredFields": ["project", "segment"],
-          "billable": false
-        },
-        {
-          "action": "generate_image",
-          "toolName": "generate_image",
-          "description": "按已确认提示词为指定段落生成配图。",
-          "inputFields": ["project", "episode", "segment", "image_prompt", "image_engine", "ratio", "mp", "seed", "gpt_model"],
-          "requiredFields": ["project", "image_prompt"],
-          "billable": true
-        },
-        {
-          "action": "edit_image",
-          "toolName": "edit_image",
-          "description": "基于锚图或参考素材 ID 对配图进行图生图编辑。",
-          "inputFields": ["project", "episode", "segment", "image_prompt", "ratio", "mp", "seed", "anchor_run_id", "anchor_output_key", "anchor_media_index", "reference_asset_id", "reference_asset_version"],
-          "requiredFields": ["project", "image_prompt"],
-          "billable": true
-        },
-        {
-          "action": "make_music",
-          "toolName": "make_music",
-          "description": "为故事视频项目生成背景配乐。",
-          "inputFields": ["project", "episode", "music_caption", "music_lyrics", "music_seconds"],
-          "requiredFields": ["project", "music_caption"],
-          "billable": true
-        },
-        {
-          "action": "save_timing",
-          "toolName": "save_timing",
-          "description": "导入实际配音音频时间戳 JSON。",
-          "inputFields": ["project", "episode", "timing_json", "audio_path", "duration", "fps"],
-          "requiredFields": ["project", "timing_json"],
-          "billable": false
-        },
-        {
-          "action": "export_edit_package",
-          "toolName": "export_edit_package",
-          "description": "导出包含 SRT 字幕与 FCPXML 时间线的受控剪辑包。",
-          "inputFields": ["project", "episode", "images_json", "audio_path", "duration", "fps"],
-          "requiredFields": ["project"],
-          "billable": false
-        }
-      ]
+      "toolName": "create_story_video",
+      "description": "一键生成短故事视频 MP4：支持上传或自动生成配音、多张配图、居中大号可配置字幕以及配套背景音乐。"
     }
   }
 }

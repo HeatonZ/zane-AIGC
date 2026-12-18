@@ -25,6 +25,13 @@ from backend.engine.providers.video_postproc import run_process
 
 from .repo import PackageRepository
 from .service import PackageExecution
+from .story_video_compose import (
+    SubtitleCue,
+    build_story_ass,
+    build_story_ffmpeg_args,
+    distribute_cue_timings,
+    resolve_canvas_dimensions,
+)
 
 _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)")
 _MEDIA_KINDS = {"image", "video", "audio"}
@@ -33,8 +40,10 @@ _EXPORT_LIMIT_BYTES = 64 * 1024 * 1024
 _EXPORT_MEDIA_LIMIT = 200
 _EXPORT_FILENAME = "story-edit-package.zip"
 _EPISODE_FILENAME = "episode.mp4"
+_STORY_VIDEO_FILENAME = "story.mp4"
 _COMPOSE_TIMEOUT_SECONDS = 600
 _COMPOSE_SEGMENT_LIMIT = 200
+_STORY_MEDIA_LIMIT = 60
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
@@ -429,11 +438,240 @@ class PackageRuntime:
         url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
         return {"url": url, "segments": len(paths)}
 
+    async def _ffprobe_path(self) -> str:
+        if self._video_postproc is not None:
+            try:
+                settings = await self._video_postproc.read()
+            except Exception:
+                settings = {}
+            probe = str((settings or {}).get("ffprobePath") or "")
+            if probe and Path(probe).is_file():
+                return probe
+        resolved = os.environ.get("FFPROBE_PATH") or shutil.which("ffprobe")
+        if resolved:
+            return resolved
+        ffmpeg = await self._ffmpeg_path()
+        for name in ("ffprobe.exe", "ffprobe"):
+            candidate = Path(ffmpeg).with_name(name)
+            if candidate.is_file():
+                return str(candidate)
+        raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "未配置 ffprobe，无法读取配音时长")
+
+    async def _probe_audio_duration(self, audio_path: Path) -> float:
+        ffprobe = await self._ffprobe_path()
+        code, stdout, stderr = await run_process(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(audio_path),
+            ],
+            cwd=audio_path.parent,
+            timeout_seconds=30,
+        )
+        if code != 0:
+            detail = stderr.decode("utf-8", "replace")[-200:]
+            raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"读取配音时长失败：{detail or code}")
+        raw = stdout.decode("utf-8", "replace").strip().splitlines()
+        try:
+            dur = float(raw[0].strip()) if raw else 0.0
+        except ValueError as exc:
+            raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "无法解析配音时长") from exc
+        if not (dur > 0 and dur < 36000):
+            raise ApiError(400, "INVALID_EXPORT_SOURCE", "配音音频时长无效")
+        return dur
+
+    async def _materialize_story_media(
+        self,
+        source: Any,
+        kind: str,
+        execution: PackageExecution,
+        work_dir: Path,
+        stem: str,
+    ) -> Path:
+        if isinstance(source, dict):
+            asset_id, version = source.get("assetId"), source.get("assetVersion")
+            if isinstance(asset_id, str) and asset_id and type(version) is int and version > 0:
+                principal = execution.principal
+                if principal is None:
+                    raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少用户身份，无法读取素材")
+                loaded = await self._assets.read_version_media_bytes(
+                    asset_id, version, expected_kind=kind, principal=principal
+                )
+                suffix = Path(loaded.filename).suffix.lower()
+                if suffix not in _MEDIA_SUFFIXES:
+                    suffix = ".png" if kind == "image" else ".wav"
+                dest = resolve_contained_path(work_dir, f"{stem}{suffix}")
+                dest.write_bytes(loaded.content)
+                return dest
+        content, suffix = await self._export_source(source, kind, execution)
+        if suffix not in _MEDIA_SUFFIXES:
+            raise ApiError(400, "INVALID_EXPORT_SOURCE", "导出媒体格式不支持")
+        dest = resolve_contained_path(work_dir, f"{stem}{suffix}")
+        dest.write_bytes(content)
+        return dest
+
+    async def _compose_story_video(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        parent = await self._packages.get_package_run(execution.package_run_id)
+        if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        raw_images = plan.get("images")
+        if not isinstance(raw_images, list) or not 1 <= len(raw_images) <= _STORY_MEDIA_LIMIT:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", f"需要 1 至 {_STORY_MEDIA_LIMIT} 张图片")
+        raw_narrations = plan.get("narrationAudios")
+        if not isinstance(raw_narrations, list) or not 1 <= len(raw_narrations) <= _STORY_MEDIA_LIMIT:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "至少需要 1 条配音音频")
+
+        width, height = resolve_canvas_dimensions(plan.get("ratio"))
+        fps = int(plan.get("fps") or 30)
+        if fps < 12 or fps > 60:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "帧率需在 12 至 60 之间")
+        motion = str(plan.get("motion") or "ken_burns").strip().lower()
+        if motion not in ("ken_burns", "static"):
+            motion = "ken_burns"
+        transition = str(plan.get("transition") or "crossfade").strip().lower()
+        if transition not in ("crossfade", "cut"):
+            transition = "crossfade"
+        try:
+            bgm_volume = float(plan.get("bgmVolume") if plan.get("bgmVolume") is not None else 0.18)
+        except (TypeError, ValueError):
+            bgm_volume = 0.18
+        bgm_volume = max(0.02, min(0.8, bgm_volume))
+
+        ffmpeg = await self._ffmpeg_path()
+        target = self._export_path(execution.package_run_id, _STORY_VIDEO_FILENAME)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        work_dir = target.parent / f".work-{uuid4().hex[:8]}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(target.name + ".part")
+        try:
+            image_paths: list[Path] = []
+            for idx, src in enumerate(raw_images):
+                image_paths.append(
+                    await self._materialize_story_media(src, "image", execution, work_dir, f"img-{idx + 1}")
+                )
+
+            narration_paths: list[Path] = []
+            narration_durs: list[float] = []
+            for idx, src in enumerate(raw_narrations):
+                narr_path = await self._materialize_story_media(
+                    src, "audio", execution, work_dir, f"narr-{idx + 1}"
+                )
+                narration_paths.append(narr_path)
+                narration_durs.append(await self._probe_audio_duration(narr_path))
+
+            total_duration = sum(narration_durs)
+            if total_duration <= 0:
+                raise ApiError(400, "INVALID_EXPORT_PLAN", "配音总时长无效")
+
+            bgm_path: Path | None = None
+            if plan.get("bgmAudio"):
+                bgm_path = await self._materialize_story_media(
+                    plan["bgmAudio"], "audio", execution, work_dir, "bgm"
+                )
+
+            # Build subtitle cues
+            raw_cues = plan.get("cues")
+            cues: list[SubtitleCue] = []
+            if isinstance(raw_cues, list) and raw_cues:
+                if len(raw_cues) == len(narration_durs) and len(narration_durs) > 1:
+                    cursor = 0.0
+                    for entry, dur in zip(raw_cues, narration_durs):
+                        text = str(entry.get("text") if isinstance(entry, dict) else entry or "").strip()
+                        end = cursor + dur
+                        if text:
+                            cues.append(SubtitleCue(start=round(cursor, 3), end=round(end, 3), text=text))
+                        cursor = end
+                else:
+                    explicit: list[SubtitleCue] = []
+                    texts: list[str] = []
+                    for entry in raw_cues:
+                        if isinstance(entry, dict):
+                            text = str(entry.get("text") or "").strip()
+                            start = entry.get("start")
+                            end = entry.get("end")
+                            if text and isinstance(start, (int, float)) and isinstance(end, (int, float)) and end > start:
+                                explicit.append(SubtitleCue(start=float(start), end=float(end), text=text))
+                            elif text:
+                                texts.append(text)
+                        elif isinstance(entry, str) and entry.strip():
+                            texts.append(entry.strip())
+                    cues = explicit if explicit else distribute_cue_timings(texts, total_duration)
+
+            subtitle_cfg = plan.get("subtitle") if isinstance(plan.get("subtitle"), dict) else {}
+            ass_content = build_story_ass(cues, width=width, height=height, subtitle_cfg=subtitle_cfg)
+            ass_filename: str | None = None
+            if ass_content:
+                ass_filename = "subtitles.ass"
+                (work_dir / ass_filename).write_text(ass_content, encoding="utf-8")
+
+            # Compute per-image durations
+            raw_weights = plan.get("imageWeights")
+            if isinstance(raw_weights, list) and len(raw_weights) == len(image_paths) and all(
+                isinstance(w, (int, float)) and w > 0 for w in raw_weights
+            ):
+                w_sum = sum(float(w) for w in raw_weights)
+                image_durations = [max(0.4, total_duration * float(w) / w_sum) for w in raw_weights]
+            elif len(image_paths) == len(narration_durs) and len(narration_durs) > 1:
+                image_durations = list(narration_durs)
+            else:
+                per = total_duration / len(image_paths)
+                image_durations = [per for _ in image_paths]
+
+            cmd = build_story_ffmpeg_args(
+                ffmpeg=ffmpeg,
+                image_paths=image_paths,
+                image_durations=image_durations,
+                narration_paths=narration_paths,
+                bgm_path=bgm_path,
+                bgm_volume=bgm_volume,
+                total_duration=total_duration,
+                width=width,
+                height=height,
+                fps=fps,
+                motion=motion,
+                transition=transition,
+                ass_filename=ass_filename,
+                output_path=temp,
+            )
+            code, _stdout, stderr = await run_process(
+                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS
+            )
+            if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
+                detail = stderr.decode("utf-8", "replace")[-400:]
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 合成故事视频失败：{detail or code}")
+            with temp.open("rb") as handle:
+                head = handle.read(12)
+            if b"ftyp" not in head:
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+        return {
+            "url": url,
+            "duration": round(total_duration, 2),
+            "width": width,
+            "height": height,
+            "imageCount": len(image_paths),
+            "narrationCount": len(narration_paths),
+            "subtitleCount": len(cues),
+            "hasBgm": bgm_path is not None,
+        }
+
     async def write_export(self, plan: Any, execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
         if plan.get("kind") == "episode-video" and execution.package_id in ("drama_studio", "drama_episode"):
             return await self._compose_episode(plan, execution)
+        if plan.get("kind") == "story-video" and execution.package_id == "story_video":
+            return await self._compose_story_video(plan, execution)
         if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":
             raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
         parent = await self._packages.get_package_run(execution.package_run_id)
@@ -486,6 +724,17 @@ class PackageRuntime:
             return OperationResult(raw_body=path.read_bytes(), media_type="video/mp4",
                                    headers={**SECURITY_MEDIA_HEADERS,
                                             "Content-Disposition": f'inline; filename="{_EPISODE_FILENAME}"'})
+        if package_id == "story_video":
+            video_path = self._export_path(package_run_id, _STORY_VIDEO_FILENAME)
+            if video_path.is_file():
+                return OperationResult(
+                    raw_body=video_path.read_bytes(),
+                    media_type="video/mp4",
+                    headers={
+                        **SECURITY_MEDIA_HEADERS,
+                        "Content-Disposition": f'inline; filename="{_STORY_VIDEO_FILENAME}"',
+                    },
+                )
         path = self._export_path(package_run_id)
         if not path.is_file():
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")

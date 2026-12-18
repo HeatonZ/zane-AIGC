@@ -1,0 +1,182 @@
+/**
+ * 故事视频一键直出编排：配音 + 多图片 + 居中大字幕 + 配套音乐 → MP4。
+ */
+import {
+  buildDefaultBgmCaption,
+  estimateBgmSeconds,
+  parseImagePrompts,
+  splitStoryIntoLines,
+} from "./script.mjs";
+import { normalizeMediaList, runBoundScene } from "./sdk.mjs";
+
+const VALID_POSITIONS = new Set(["center", "bottom", "top", "none"]);
+const VALID_SIZES = new Set(["small", "medium", "large", "xlarge"]);
+const VALID_COLORS = new Set(["white_outline", "yellow_outline", "white_box"]);
+const VALID_BGM_MODES = new Set(["auto", "upload", "none"]);
+const VALID_MOTIONS = new Set(["ken_burns", "static"]);
+const VALID_TRANSITIONS = new Set(["crossfade", "cut"]);
+
+function clampBgmVolume(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0.18;
+  return Math.max(0.05, Math.min(0.5, num));
+}
+
+export async function createStoryVideo({ framework, inputs = {}, log = framework.log }) {
+  const storyLines = splitStoryIntoLines(inputs.story);
+  const uploadedImages = normalizeMediaList(inputs.images);
+  const uploadedVoice = normalizeMediaList(inputs.voice_audio);
+  const voiceRef = normalizeMediaList(inputs.voice_reference);
+  const uploadedBgm = normalizeMediaList(inputs.bgm_audio);
+
+  const ratio = String(inputs.ratio || "9:16 (Portrait Widescreen)").trim();
+  const subtitlePosition = VALID_POSITIONS.has(String(inputs.subtitle_position || "center"))
+    ? String(inputs.subtitle_position || "center")
+    : "center";
+  const subtitleSize = VALID_SIZES.has(String(inputs.subtitle_size || "large"))
+    ? String(inputs.subtitle_size || "large")
+    : "large";
+  const subtitleColor = VALID_COLORS.has(String(inputs.subtitle_color || "white_outline"))
+    ? String(inputs.subtitle_color || "white_outline")
+    : "white_outline";
+  const bgmMode = VALID_BGM_MODES.has(String(inputs.bgm_mode || "auto"))
+    ? String(inputs.bgm_mode || "auto")
+    : "auto";
+  const motion = VALID_MOTIONS.has(String(inputs.motion || "ken_burns"))
+    ? String(inputs.motion || "ken_burns")
+    : "ken_burns";
+  const transition = VALID_TRANSITIONS.has(String(inputs.transition || "crossfade"))
+    ? String(inputs.transition || "crossfade")
+    : "crossfade";
+  const bgmVolume = clampBgmVolume(inputs.bgm_volume);
+
+  if (!uploadedVoice.length && !storyLines.length) {
+    throw new Error("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
+  }
+
+  // 1. 准备配音（优先使用上传的配音音频；否则按故事文案逐句调 TTS 生成）
+  const narrationAudios = [];
+  const ttsRunIds = [];
+  if (uploadedVoice.length) {
+    narrationAudios.push(uploadedVoice[0]);
+  } else {
+    const voiceName = String(inputs.voice || "vivian").trim() || "vivian";
+    for (let i = 0; i < storyLines.length; i++) {
+      const line = storyLines[i];
+      const ttsInput = {
+        text: line,
+        mode: voiceRef.length ? "voice_clone" : "custom_voice",
+        voice: voiceName,
+        ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
+      };
+      const res = await runBoundScene(framework, {
+        scene: "tts",
+        inputValues: ttsInput,
+        title: `故事配音 ${i + 1}/${storyLines.length}`,
+        expectType: "audio_list",
+        log,
+      });
+      narrationAudios.push(res.media[0]);
+      ttsRunIds.push(res.runId);
+    }
+  }
+
+  // 2. 准备多张配图（优先使用上传的图片；未上传时按配图描述或故事段落自动生图）
+  const images = [...uploadedImages];
+  const imageRunIds = [];
+  if (!images.length) {
+    const prompts = parseImagePrompts(inputs.image_prompts, storyLines, inputs.image_style);
+    if (!prompts.length) {
+      throw new Error("请上传至少 1 张配图，或填写「自动配图描述」/「故事文案」以自动生图");
+    }
+    for (let i = 0; i < prompts.length; i++) {
+      const res = await runBoundScene(framework, {
+        scene: "image",
+        inputValues: {
+          provider: "auto",
+          prompt: prompts[i],
+          ratio,
+          mp: "1",
+        },
+        title: `故事配图 ${i + 1}/${prompts.length}`,
+        expectType: "image_list",
+        log,
+      });
+      images.push(res.media[0]);
+      imageRunIds.push(res.runId);
+    }
+  }
+
+  // 3. 准备配套音乐（auto 自动生成 / upload 使用上传 / none 不加配乐）
+  let bgmAudio = null;
+  let bgmRunId = null;
+  if (bgmMode === "upload") {
+    if (!uploadedBgm.length) {
+      throw new Error("已选择使用自备配乐（upload），请上传「自备配乐」音频");
+    }
+    bgmAudio = uploadedBgm[0];
+  } else if (bgmMode === "auto") {
+    const caption = buildDefaultBgmCaption(inputs.bgm_prompt, storyLines);
+    const durationSeconds = estimateBgmSeconds(storyLines);
+    const res = await runBoundScene(framework, {
+      scene: "music",
+      inputValues: {
+        caption,
+        lyrics: "[Instrumental]",
+        duration_seconds: durationSeconds,
+        seed: 0,
+      },
+      title: "故事配套音乐",
+      expectType: "audio_list",
+      log,
+    });
+    bgmAudio = res.media[0];
+    bgmRunId = res.runId;
+  }
+
+  // 4. 调用后端受控 ffmpeg 合成完整 MP4（按真实音频时长对齐图片、居中大字幕与 BGM）
+  const composed = await framework.localExport.writePlan({
+    kind: "story-video",
+    images,
+    narrationAudios,
+    ...(bgmAudio ? { bgmAudio, bgmVolume } : {}),
+    cues: storyLines.map((text) => ({ text })),
+    ratio,
+    motion,
+    transition,
+    subtitle: {
+      position: subtitlePosition,
+      size: subtitleSize,
+      color: subtitleColor,
+    },
+    fps: 30,
+  });
+
+  log?.("info", "故事视频合成完成", {
+    url: composed.url,
+    duration: composed.duration,
+    imageCount: composed.imageCount,
+    hasBgm: composed.hasBgm,
+  });
+
+  return {
+    outputs: {
+      video: composed.url,
+      result: [composed.url],
+      duration: composed.duration,
+      width: composed.width,
+      height: composed.height,
+      imageCount: composed.imageCount,
+      subtitleCount: composed.subtitleCount,
+      hasBgm: Boolean(composed.hasBgm),
+      subtitle: {
+        position: subtitlePosition,
+        size: subtitleSize,
+        color: subtitleColor,
+      },
+      ...(ttsRunIds.length ? { ttsRunIds } : {}),
+      ...(imageRunIds.length ? { imageRunIds } : {}),
+      ...(bgmRunId ? { bgmRunId } : {}),
+    },
+  };
+}
