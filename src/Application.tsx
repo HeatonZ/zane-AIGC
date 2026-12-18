@@ -68,17 +68,22 @@ export default function Application() {
     finally { setBusy(false); }
   }
 
-  function logout() {
+  async function logout() {
+    if (publicOnly) {
+      try { await accessApi("/api/v1/self/logout", { method: "POST" }); } catch { /* 会话失效时同样清理前端状态 */ }
+      setUser(undefined); setCurrentActor(""); setEntryPackageId(undefined); setError("");
+      window.history.replaceState(null, "", "/app");
+      return;
+    }
     // 单机/局域网模式没有账号可退：只重新进入本地工作台。
     window.location.reload();
   }
 
   if (loading) return <div className="studio-app studio-app-centered"><div className="studio-muted">正在连接…</div></div>;
-
   if (user) return <>
     {error && <p role="alert" className="studio-notice" data-tone="bad">{error}</p>}
     {user.role === "admin" && mode === "admin"
-      ? <ErrorBoundary label="管理后台"><App key={user.id} userId={user.id} onLogout={logout} /></ErrorBoundary>
+      ? <ErrorBoundary label="管理后台"><App key={user.id} userId={user.id} onLogout={() => void logout()} /></ErrorBoundary>
       : <ErrorBoundary label="用户工作台">
           <Suspense fallback={<div className="studio-app studio-app-centered"><div className="studio-muted">正在加载…</div></div>}>
             <UserPortal key={user.id} user={user} entryPackageId={entryPackageId} onLogout={() => void logout()} onAdmin={user.role === "admin" && !publicOnly ? () => { setMode("admin"); window.history.replaceState(null, "", "/admin"); } : undefined} />

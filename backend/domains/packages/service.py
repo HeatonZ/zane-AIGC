@@ -341,6 +341,9 @@ class CodePackageService:
         if principal is not None and principal.role != "admin" and package_id not in principal.package_ids:
             raise ApiError(403, "PACKAGE_ACCESS_DENIED", "当前账号未被授权使用该场景包")
 
+    def loaded_package_ids(self) -> list[str]:
+        return sorted(self._manifests.keys())
+
     async def list_admin_packages(self) -> CodePackageListResponse:
         configs = await self._repo.list_configs()
         items = [
