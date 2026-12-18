@@ -367,3 +367,18 @@ class TestSceneExpand(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IterationItemRefTests(unittest.TestCase):
+    def test_resolve_ref_supports_iteration_item_and_nested_path(self) -> None:
+        from backend.engine.executor import _resolve_ref
+
+        self.assertEqual(_resolve_ref("iteration.item", {}, {}, None, "hello"), "hello")
+        self.assertEqual(_resolve_ref("item", {}, {}, None, "hello"), "hello")
+        self.assertEqual(
+            _resolve_ref("iteration.item.prompt", {}, {}, None, {"prompt": "p1"}),
+            "p1",
+        )
+        self.assertEqual(_resolve_ref("iteration.previous", {}, {}, "prev", None), "prev")
+        self.assertTrue(_resolve_ref("iteration.hasPrevious", {}, {}, "prev", None))
+        self.assertFalse(_resolve_ref("iteration.hasPrevious", {}, {}, None, None))

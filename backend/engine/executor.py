@@ -105,10 +105,21 @@ def _resolve_ref(expr: Any, inputs_map: dict[str, Any], step_outputs: dict[str, 
     if not isinstance(expr, str):
         return expr
     text = expr.strip()
-    if text == "item":
+    if text in ("item", "iteration.item"):
         return deepcopy(item_val)
-    if text == "carry":
+    if text.startswith("iteration.item.") or text.startswith("item."):
+        rel = text[len("iteration.item."):] if text.startswith("iteration.item.") else text[len("item."):]
+        cur: Any = item_val
+        for seg in rel.split("."):
+            if isinstance(cur, dict) and seg in cur:
+                cur = cur[seg]
+            else:
+                return None
+        return deepcopy(cur)
+    if text in ("carry", "iteration.previous"):
         return deepcopy(carry)
+    if text == "iteration.hasPrevious":
+        return carry is not None
     if text.startswith("input."):
         return deepcopy(inputs_map.get(text[6:]))
     if text.startswith("step."):
