@@ -2,11 +2,20 @@
  * 故事视频（story_video v2.0.0）工作台 SDK 适配层。
  */
 
+function canonicalMediaType(type) {
+  const raw = String(type || "").trim().toLowerCase();
+  if (raw === "audio" || raw === "audio_list") return "audio";
+  if (raw === "image" || raw === "image_list") return "image";
+  if (raw === "video" || raw === "video_list") return "video";
+  return raw;
+}
+
 export function extractMedia(outputs, targetType) {
   const seen = new Set();
   const list = [];
+  const want = canonicalMediaType(targetType);
   for (const item of outputs || []) {
-    if (!item || item.type !== targetType) continue;
+    if (!item || canonicalMediaType(item.type) !== want) continue;
     const values = Array.isArray(item.value) ? item.value : item.value ? [item.value] : [];
     for (const value of values) {
       const key = typeof value === "string" ? value : JSON.stringify(value);

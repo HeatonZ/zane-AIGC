@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "summary": "配音 + 多图片 + 居中大字幕 + 配套音乐，一键直出故事 MP4 视频。",
     "description": "面向短故事的极简单页出片工具：粘贴故事文案（或上传现成配音）、上传多张配图（或自动生图），默认叠加居中大号字幕与自动配套音乐，后端直接合成可播放下载的 MP4。",
     "executors": [
@@ -17,8 +17,8 @@
       },
       {
         "key": "tts",
-        "sceneId": "qwen3_tts",
-        "versionId": "pub-qwen3-tts-v1"
+        "sceneId": "voice_qwen3_tts",
+        "versionId": "850eab48-0c14-4811-8783-f33a08009d48"
       }
     ],
     "inputs": [
@@ -152,11 +152,21 @@
       },
       {
         "key": "voice",
-        "type": "text",
+        "type": "select",
         "label": "自动配音音色（未传配音时生效）",
         "required": false,
-        "defaultValue": "vivian",
-        "maximum": 60
+        "options": [
+          "vivian",
+          "serena",
+          "uncle_fu",
+          "dylan",
+          "eric",
+          "ryan",
+          "aiden",
+          "ono_anna",
+          "sohee"
+        ],
+        "defaultValue": "vivian"
       },
       {
         "key": "voice_reference",

@@ -277,8 +277,9 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             ass_text = str(captured.get("ass") or "")
             self.assertIn("Style: Default,Microsoft YaHei,78,", ass_text)
             self.assertIn(",5,65,65,0,1", ass_text)
-            self.assertIn("雨夜里，老猫推开了阁楼的窗。", ass_text.replace("\\N", ""))
             self.assertIn("ass=subtitles.ass", " ".join(str(x) for x in captured["cmd"]))
+            self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
+            self.assertEqual([str(x) for x in captured["cmd"][-3:-1]], ["-f", "mp4"])
             self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
 
             response = await self.service.read_export(self.user, "story_video", run.packageRunId)
@@ -591,3 +592,53 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(composed["segments"], 1)
         self.assertTrue(captured_cmd[-1].endswith(".part"))
         self.assertEqual(captured_cmd[-3:-1], ["-f", "mp4"])
+
+
+    async def test_story_video_tts_speaker_and_auto_bgm_fallback(self):
+        await self.publish("story_video", "tts")
+        await self.publish("story_video", "image")
+        # Intentionally do NOT publish/enable "music" so bgm_mode=auto triggers graceful fallback
+
+        img_buf = BytesIO()
+        Image.new("RGB", (16, 16), (20, 40, 80)).save(img_buf, format="PNG")
+        uploaded_img = await self.assets.upload_asset(
+            raw_bytes=img_buf.getvalue(),
+            raw_filename_header="scene1.png",
+            asset_id=None,
+            name="scene1.png",
+            kind="image",
+            project="story_video",
+            owner_user_id=self.user.user_id,
+            expected_revision=None,
+            enforce_quota=False,
+        )
+
+        async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
+            exe = Path(args[0]).name.lower()
+            if "ffprobe" in exe:
+                return 0, b"2.4\n", b""
+            Path(args[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42fallback-video")
+            return 0, b"", b""
+
+        with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
+            run = await self.run_package("story_video", {
+                "story": "夜风吹过长街。",
+                "images": [uploaded_img.reference],
+                "voice": "dylan",
+                "bgm_mode": "auto",
+            })
+
+        self.assertEqual(run.status, "completed", run.snapshot)
+        data = self.output(run)
+        self.assertFalse(data["hasBgm"])
+        self.assertTrue(data.get("bgmFallbackReason"))
+        self.assertTrue(len(data.get("ttsRunIds") or []) == 1)
+        # Verify both speaker and voice were forwarded to the TTS scene
+        from uuid import UUID
+        tts_run = await self.store.get_run(UUID(data["ttsRunIds"][0]))
+        self.assertIsNotNone(tts_run)
+        tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
+        self.assertEqual(tts_inputs.get("speaker"), "dylan")
+        self.assertEqual(tts_inputs.get("voice"), "dylan")

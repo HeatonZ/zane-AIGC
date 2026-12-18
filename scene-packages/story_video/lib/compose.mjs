@@ -66,6 +66,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       const ttsInput = {
         text: line,
         mode: voiceRef.length ? "voice_clone" : "custom_voice",
+        speaker: voiceName,
         voice: voiceName,
         ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
       };
@@ -110,6 +111,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   // 3. 准备配套音乐（auto 自动生成 / upload 使用上传 / none 不加配乐）
   let bgmAudio = null;
   let bgmRunId = null;
+  let bgmFallbackReason = null;
   if (bgmMode === "upload") {
     if (!uploadedBgm.length) {
       throw new Error("已选择使用自备配乐（upload），请上传「自备配乐」音频");
@@ -118,20 +120,27 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   } else if (bgmMode === "auto") {
     const caption = buildDefaultBgmCaption(inputs.bgm_prompt, storyLines);
     const durationSeconds = estimateBgmSeconds(storyLines);
-    const res = await runBoundScene(framework, {
-      scene: "music",
-      inputValues: {
-        caption,
-        lyrics: "[Instrumental]",
-        duration_seconds: durationSeconds,
-        seed: 0,
-      },
-      title: "故事配套音乐",
-      expectType: "audio_list",
-      log,
-    });
-    bgmAudio = res.media[0];
-    bgmRunId = res.runId;
+    try {
+      const res = await runBoundScene(framework, {
+        scene: "music",
+        inputValues: {
+          caption,
+          lyrics: "[Instrumental]",
+          duration_seconds: durationSeconds,
+          seed: 0,
+        },
+        title: "故事配套音乐",
+        expectType: "audio_list",
+        log,
+      });
+      bgmAudio = res.media[0];
+      bgmRunId = res.runId;
+    } catch (err) {
+      bgmFallbackReason = err instanceof Error ? err.message : String(err);
+      log?.("warn", "自动配套音乐暂不可用，已降级为无背景音乐继续合成", {
+        reason: bgmFallbackReason,
+      });
+    }
   }
 
   // 4. 调用后端受控 ffmpeg 合成完整 MP4（按真实音频时长对齐图片、居中大字幕与 BGM）
@@ -177,6 +186,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       ...(ttsRunIds.length ? { ttsRunIds } : {}),
       ...(imageRunIds.length ? { imageRunIds } : {}),
       ...(bgmRunId ? { bgmRunId } : {}),
+      ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
     },
   };
 }
