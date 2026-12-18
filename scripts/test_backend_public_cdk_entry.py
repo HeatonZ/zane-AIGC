@@ -210,6 +210,62 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
                 r = await pub.post("/api/auth/cdk/inspect", json={"code": f"FAKE-CODE-{i:04d}"})
                 statuses.append(r.status_code)
             self.assertIn(429, statuses)
+    async def test_stale_admin_cookie_does_not_block_cdk_login_or_logout(self) -> None:
+        auth_svc = self.services["auth_service"]
+        await auth_svc.ensure_local_owner()
+        owner = await auth_svc._repo.get_user_by_id("local-owner")
+        assert owner is not None
+        admin_token, _ = await auth_svc._issue_token(owner, kind="session", label="stale-admin")
+        cookie_name = auth_svc.session_cookie_name
+
+        batch = await self.services["credit_service"].create_batch(
+            CreateRedeemBatchRequest(
+                batchId="ext-cdk-stale-admin-1",
+                name="旧管理员Cookie覆盖测试卡",
+                faceValue=30,
+                count=1,
+                packageId="ai_image",
+            ),
+            actor_id="local-owner",
+        )
+        raw_code = batch.codes[0]
+
+        async with self._client(self.public_app, host="198.51.100.9", base_url="https://studio.example.com") as pub:
+            pub.cookies.set(cookie_name, admin_token)
+
+            # Authenticated endpoints still reject stale admin credentials.
+            blocked = await pub.get("/api/v1/self/account")
+            self.assertEqual(blocked.status_code, 403, blocked.text)
+            self.assertEqual(blocked.json()["code"], "PUBLIC_USER_ONLY")
+
+            # Logout clears the stale admin cookie instead of deadlocking with 403.
+            cleared = await pub.post(
+                "/api/v1/self/logout",
+                headers={"Origin": "https://studio.example.com"},
+            )
+            self.assertEqual(cleared.status_code, 200, cleared.text)
+            after_clear = await pub.get("/api/v1/self/account")
+            self.assertEqual(after_clear.status_code, 401)
+
+            # Even without logging out first, CDK inspect + login succeeds and replaces the cookie.
+            admin_token_2, _ = await auth_svc._issue_token(owner, kind="session", label="stale-admin-2")
+            pub.cookies.set(cookie_name, admin_token_2)
+
+            insp = await pub.post("/api/auth/cdk/inspect", json={"code": raw_code})
+            self.assertEqual(insp.status_code, 200, insp.text)
+
+            login = await pub.post(
+                "/api/auth/cdk/login",
+                json={"code": raw_code, "displayName": "新卡用户"},
+                headers={"Origin": "https://studio.example.com"},
+            )
+            self.assertEqual(login.status_code, 200, login.text)
+
+            acct = await pub.get("/api/v1/self/account")
+            self.assertEqual(acct.status_code, 200, acct.text)
+            self.assertEqual(acct.json()["user"]["role"], "user")
+            self.assertEqual(acct.json()["user"]["displayName"], "新卡用户")
+
 
 
 if __name__ == "__main__":

@@ -87,7 +87,12 @@ async def enforce_access(op: OperationSpec, ctx: RequestContext, *, trusted_orig
     if ctx.public_user_only:
         if op.access == "admin":
             raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "此入口不提供该功能")
-        if ctx.principal is not None and ctx.principal.role == "admin":
+        if (
+            op.access != "public"
+            and op.op_id != "logout_session"
+            and ctx.principal is not None
+            and ctx.principal.role == "admin"
+        ):
             raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
 
     if op.access in ("authenticated", "admin"):
