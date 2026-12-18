@@ -1406,7 +1406,7 @@ class McpToolProvider:
 # not a claim of an authenticated real-run generation. Every other generation
 # media field stays unverified and must fail closed before startup/submission.
 TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
-    "ref2va": frozenset({"references"}),
+    "ref2va": frozenset({"references", "audio_reference"}),
 }
 
 
@@ -1624,7 +1624,7 @@ class TelaProvider:
             references = self._resolve_media_files(ctx.inputs.get("references"), kind="image", run_dir=run_dir, max_items=9)
             guides = self._resolve_media_files(ctx.inputs.get("guide"), kind="video", run_dir=run_dir, max_items=1)
             sounds = self._resolve_media_files(ctx.inputs.get("audio_input"), kind="audio", run_dir=run_dir, max_items=1)
-            audio_refs = self._resolve_media_files(ctx.inputs.get("audio_reference"), kind="audio", run_dir=run_dir, max_items=1)
+            audio_refs = self._resolve_media_files(ctx.inputs.get("audio_reference"), kind="audio", run_dir=run_dir, max_items=16)
             first_frames = self._resolve_media_files(ctx.inputs.get("first_frame"), kind="image", run_dir=run_dir, max_items=1)
             last_frames = self._resolve_media_files(ctx.inputs.get("last_frame"), kind="image", run_dir=run_dir, max_items=1)
             prompt_neg = ctx.inputs.get("prompt_neg")
