@@ -106,7 +106,6 @@ async def enforce_access(op: OperationSpec, ctx: RequestContext, *, trusted_orig
         if ctx.local_only:
             # No cookies exist in local mode, but a browser on the LAN can still
             # be tricked into cross-site POSTs to localhost. Require the Origin
-            # (when present) to match the request Host (same-origin).
             if ctx.origin is not None:
                 origin_host = urlsplit(ctx.origin).netloc
                 if not ctx.host or origin_host.lower() != ctx.host.lower():
@@ -120,6 +119,12 @@ async def enforce_access(op: OperationSpec, ctx: RequestContext, *, trusted_orig
                     trusted_origin=trusted_origin,
                 )
             elif ctx.origin is not None and ctx.origin != trusted_origin:
+                raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求 Origin 无效")
+        elif ctx.origin is not None:
+            # Public reverse-proxy / tunnel mode without a pinned trusted_origin:
+            # still reject cross-origin browser mutations where Origin != Host.
+            origin_host = urlsplit(ctx.origin).netloc
+            if not ctx.host or origin_host.lower() != ctx.host.lower():
                 raise ApiError(403, "INVALID_REQUEST_ORIGIN", "请求 Origin 无效")
 
 

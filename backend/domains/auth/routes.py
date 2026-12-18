@@ -43,7 +43,12 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         tags=("auth",),
     )
     async def get_auth_status(ctx: RequestContext) -> AuthStatusResponse:
-        entry_mode = "user-only" if (ctx.is_public_entry or ctx.public_user_only) else "full"
+        if ctx.public_user_only:
+            entry_mode = "cdk_only"
+        elif ctx.is_public_entry:
+            entry_mode = "user-only"
+        else:
+            entry_mode = "full"
         return await service.status(entry_mode=entry_mode)
 
     @registry.operation(
@@ -87,6 +92,8 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         tags=("auth",),
     )
     async def login_password(ctx: RequestContext, body: LoginRequest) -> OperationResult:
+        if ctx.public_user_only:
+            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", "公共入口仅支持卡密登录")
         user, raw_token = await service.login(body.username, body.password, client_ip=ctx.client_ip)
         return OperationResult(
             data=SessionUserResponse(user=user),
@@ -113,8 +120,8 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         response_model=CdkInspectResponse,
         tags=("auth", "cdk"),
     )
-    async def cdk_inspect(_ctx: RequestContext, body: CdkInspectRequest) -> CdkInspectResponse:
-        return await service.cdk_inspect(body.code)
+    async def cdk_inspect(ctx: RequestContext, body: CdkInspectRequest) -> CdkInspectResponse:
+        return await service.cdk_inspect(body.code, client_ip=ctx.client_ip)
 
     @registry.operation(
         op_id="cdk_login",
@@ -127,8 +134,10 @@ def register_auth_routes(registry: OperationRegistry, service: AuthService, *, s
         response_model=CdkLoginResponse,
         tags=("auth", "cdk"),
     )
-    async def cdk_login(_ctx: RequestContext, body: CdkLoginRequest) -> OperationResult:
-        receipt, raw_token = await service.cdk_login(body.code, display_name=body.displayName)
+    async def cdk_login(ctx: RequestContext, body: CdkLoginRequest) -> OperationResult:
+        receipt, raw_token = await service.cdk_login(
+            body.code, display_name=body.displayName, client_ip=ctx.client_ip
+        )
         return OperationResult(
             data=receipt,
             cookies=(

@@ -133,8 +133,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bun-exe", default=os.environ.get("ZANE_SOURCE_BUN", ""))
     parser.add_argument("--with-frontend", action="store_true")
     parser.add_argument("--allow-lan-ingress", action="store_true")
+    parser.add_argument("--secure-cookies", action="store_true")
     parser.add_argument("--auto-migrate", action="store_true")
-    # Hot-update host passthrough. Defaults keep the legacy plain-mode behaviour;
     # the production JSON opts in explicitly. Control port 0 lets start.py bind an
     # ephemeral loopback port and publish `<data-dir>/runtime/control.json`.
     parser.add_argument("--hot-update-enabled", action="store_true")
@@ -177,10 +177,10 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "bindAdminHost": "bind_admin_host",
     "dataDir": "data_dir",
     "databaseDsn": "database_dsn",
-    "packagesRoot": "packages_root",
-    "assetsRoot": "assets_root",
-    "python": "python",
-    "bunExe": "bun_exe",
+    "withFrontend": "with_frontend",
+    "allowLanIngress": "allow_lan_ingress",
+    "secureCookies": "secure_cookies",
+    "autoMigrate": "auto_migrate",
     "envFile": "env_file",
     "withFrontend": "with_frontend",
     "allowLanIngress": "allow_lan_ingress",
@@ -320,10 +320,10 @@ def main(argv: list[str] | None = None) -> int:
             cmd.extend(["--public-host", args.public_host, "--public-port", str(args.public_port)])
         if packages_root is not None:
             cmd.extend(["--packages-root", str(packages_root)])
-        if assets_root is not None:
-            cmd.extend(["--assets-root", str(assets_root)])
         if args.allow_lan_ingress:
             cmd.append("--allow-lan-ingress")
+        if args.secure_cookies:
+            cmd.append("--secure-cookies")
         if args.with_frontend:
             cmd.append("--with-frontend")
         if args.auto_migrate:
