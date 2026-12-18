@@ -15,7 +15,6 @@ import zlib
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from backend.contracts.mcp import create_mcp_router
 from backend.contracts.openapi import export_openapi
 from backend.contracts.package_mcp import create_package_mcp_router
 from backend.contracts.registry import OperationRegistry
@@ -455,16 +454,8 @@ def create_app(
                 run_service=run_service,
                 credit_service=credit_service,
                 asset_service=asset_service,
-                mount_root_mcp=public_user_only,
-            )
-        )
-    if not (public_user_only and package_service is not None):
-        app.include_router(
-            create_mcp_router(
-                registry,
-                resolve_context,
                 release_id=settings.release_id,
-                trusted_origin=trusted_origin,
+                mount_root_mcp=True,
             )
         )
 

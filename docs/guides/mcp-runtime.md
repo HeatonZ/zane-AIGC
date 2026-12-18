@@ -1,6 +1,6 @@
 # MCP 运行时（后端进程内 HTTP）
 
-工作台的远程 MCP 不是独立 Node 服务，也不通过 stdio 连接。`backend/app.py` 创建的 FastAPI 应用把 AI 操作注册进进程内 Streamable HTTP `/mcp`，与 HTTP 业务接口共用同一 `OperationRegistry`、身份、PostgreSQL 权威状态和工作区服务。
+工作台的远程 MCP 不是独立 Node 服务，也不通过 stdio 连接。`backend/app.py` 仅提供**基础 MCP（`/mcp`）**与**场景包 MCP（`/mcp/packages/<package_id>`）**，不对外暴露管理端操作工具、管理指南或历史退役归档。
 
 ## 场景包 MCP（面向用户与外部 Agent）
 
@@ -13,24 +13,25 @@ Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-- **公开用户入口 `/mcp` 单包直达**：在公开用户端口（`public_user_only`）上，`POST /mcp` 会自动绑定当前账号卡密/凭证对应的唯一场景包；多包授权账号请直接连接 `/mcp/packages/<package_id>`。
-- **动态强类型工具**：由 `scene-packages/<package_id>/package.json` 的 `zaneScenePackage.mcp` 与 `inputs` 生成 JSON Schema（如 `ai_image` 投影为 `generate_image`，`drama_studio` 按阶段拆分为 `create_series`、`design_short_video`、`produce_segment`、`assemble_episode` 等），自动附带可选幂等键 `clientRequestId` 与积分上限提示。
+- **基础 MCP（`POST /mcp`）与单包直达**：无论公开端口还是私有端口，当账号只授权了唯一场景包时，`POST /mcp` 自动直达该场景包；当账号授权了多个场景包（或未绑定单包）时，`POST /mcp` 提供基础用户服务（`get_current_user`、`list_packages`、`get_account_credits`、`get_run_status`、`view_run_image`、`upload_media`、`list_my_assets` 以及 `zane://packages` 目录资源），帮助客户端发现并切换到对应 `/mcp/packages/<package_id>`。
 - **动态强类型工具**：由 `scene-packages/<package_id>/package.json` 的 `zaneScenePackage.mcp` 与 `inputs` 生成 JSON Schema（如 `ai_image` 投影为 `generate_image`，`drama_studio` 按阶段拆分为 `create_series`、`design_short_video`、`produce_segment`、`select_take`、`assemble_episode` 等），自动附带可选幂等键 `clientRequestId` 与积分上限提示。
 - **内置用户辅助工具**：每个场景包 MCP 自动附带 `get_run_status`、`list_runs`、`estimate_cost`，按装配情况提供 `view_run_image`（返回标准 MCP `image` 多模态内容块，上限 4 MiB）、`get_account_credits` 与 `upload_media`（仅当包包含媒体列表输入时）。
+- **包级资源（Resources）**：暴露 `pkg://<package_id>/info`（包说明与参数规格）以及声明的工程状态 `pkg://<package_id>/state/<key>`（例如 `pkg://drama_studio/state/episode-state`），不暴露管理端 `zane://guide/*`。
 - 客户端配置示例：`examples/mcp/package-http.json`。
 
-## 接入（私有管理端口）
+## 接入方式
 
-后端启动后用管理员本人凭证访问：
+后端启动后使用账号 `ZANE_API_TOKEN` 访问基础 MCP 或具体场景包 MCP：
 
 ```text
 POST http://127.0.0.1:8799/mcp
+POST http://127.0.0.1:8799/mcp/packages/<package_id>
 Authorization: Bearer <ZANE_API_TOKEN>
 Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-响应可以是 JSON 或 SSE；没有服务端 MCP 会话，GET/DELETE 会话操作返回 405。工具、资源和提示词目录来自 `backend/contracts/registry.py`，指南资源来自 `backend/contracts/guide/`。`/api/v1/ai` 只是业务发现接口，不是 MCP transport URL。
+响应可以是 JSON 或 SSE；没有服务端 MCP 会话，GET/DELETE 会话操作返回 405。管理端配置（场景编辑、发卡密、账号管理、Provider 配置、系统日志等）均不通过 MCP 暴露。
 
 客户端配置：
 
