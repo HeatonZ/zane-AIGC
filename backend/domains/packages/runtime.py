@@ -306,16 +306,28 @@ class PackageRuntime:
             raise ApiError(400, "INVALID_ASSET_REFERENCE", "来源图片引用无效")
         run = await self._source_run(run_id, execution)
         outputs = self._outputs(run)
-        urls = list(dict.fromkeys(
-            url for output in outputs if output["key"] == key and output["type"] == "image_list"
+        all_approved = list(dict.fromkeys(
+            url for output in outputs if output["type"] == "image_list"
             for url in output["value"]
         ))
-        if not urls:
-            urls = list(dict.fromkeys(
-                url for output in outputs if output["type"] == "image_list"
-                for url in output["value"]
-            ))
-        path = self._archive_file(urls[index], run.runId, "image") if index < len(urls) else None
+        chosen_url: str | None = None
+        if isinstance(_media, str) and _media in all_approved:
+            chosen_url = _media
+        else:
+            key_batches = [
+                list(dict.fromkeys(output["value"]))
+                for output in outputs
+                if output["key"] == key and output["type"] == "image_list" and output["value"]
+            ]
+            if not key_batches:
+                key_batches = [
+                    list(dict.fromkeys(output["value"]))
+                    for output in outputs
+                    if output["type"] == "image_list" and output["value"]
+                ]
+            urls = key_batches[-1] if key_batches else []
+            chosen_url = urls[index] if index < len(urls) else None
+        path = self._archive_file(chosen_url, run.runId, "image") if chosen_url else None
         if path is None:
             raise ApiError(404, "OBJECT_NOT_FOUND", "来源图片不存在")
         with path.open("rb") as file:
@@ -421,7 +433,7 @@ class PackageRuntime:
         try:
             code, _stdout, stderr = await run_process(
                 [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
-                 "-c", "copy", "-movflags", "+faststart", str(temp)],
+                 "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
                 cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
             )
             if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:

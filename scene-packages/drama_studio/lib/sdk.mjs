@@ -17,6 +17,24 @@ export function extractByType(outputs, targetType) {
   }
   return list;
 }
+export function extractFinalByType(outputs, targetType) {
+  let latest = [];
+  for (const item of outputs || []) {
+    if (!item || item.type !== targetType) continue;
+    const values = Array.isArray(item.value) ? item.value : item.value ? [item.value] : [];
+    const deduped = [];
+    const seen = new Set();
+    for (const value of values) {
+      const dedupeKey = typeof value === "string" ? value : JSON.stringify(value);
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      deduped.push(value);
+    }
+    if (deduped.length) latest = deduped;
+  }
+  return latest;
+}
+
 
 export function extractOutput(outputs, key) {
   let hit = undefined;
@@ -49,8 +67,8 @@ export async function runBoundScene(framework, { scene, inputValues, title }) {
   return {
     runId: finished.runId,
     outputs,
-    images: extractByType(outputs, "image_list"),
-    videos: extractByType(outputs, "video_list"),
+    images: extractFinalByType(outputs, "image_list"),
+    videos: extractFinalByType(outputs, "video_list"),
     texts: extractTexts(outputs),
     get: (key) => extractOutput(outputs, key),
   };
