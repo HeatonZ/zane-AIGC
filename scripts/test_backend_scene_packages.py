@@ -483,6 +483,117 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("assetId", saved["reference"])
         self.assertEqual(saved["reference"]["assetVersion"], 1)
 
+    async def test_save_asset_prefers_final_step_and_compose_passes_explicit_mp4_muxer(self):
+        from backend.domains.packages.story_video_compose import build_story_ffmpeg_args
+
+        # 1. story_video ffmpeg args explicitly pass -f mp4 before .part output
+        story_cmd = build_story_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            image_paths=[self.root / "img1.png"],
+            image_durations=[3.0],
+            narration_paths=[self.root / "narr1.wav"],
+            bgm_path=None,
+            bgm_volume=0.18,
+            total_duration=3.0,
+            width=720,
+            height=1280,
+            fps=30,
+            motion="none",
+            transition="none",
+            ass_filename=None,
+            output_path=self.root / "story.mp4.part",
+        )
+        self.assertIn("-f", story_cmd)
+        f_idx = story_cmd.index("-f")
+        self.assertEqual(story_cmd[f_idx + 1], "mp4")
+
+        # 2. save_asset resolves final step's image_list (not intermediate raw step)
+        src_run_id = str(uuid4())
+        raw_path = self.runtime._run_root / src_run_id / "outputs" / "media" / "raw.png"
+        final_path = self.runtime._run_root / src_run_id / "outputs" / "media" / "final.png"
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path.write_bytes(b"\x89PNG\r\n\x1a\nRAW_IMAGE")
+        final_path.write_bytes(b"\x89PNG\r\n\x1a\nFINAL_IMAGE")
+        raw_url = f"/api/v1/runs/{src_run_id}/media/raw.png"
+        final_url = f"/api/v1/runs/{src_run_id}/media/final.png"
+        fake_detail = mock.Mock(
+            runId=src_run_id,
+            status="completed",
+            ownerUserId=self.user.user_id,
+            packageRunId="pkg-run-final",
+            outputs=[
+                {"key": "gen_assets__result", "value": {"items": [{"images": {"__zaneRuntime": "media", "mediaKind": "image", "items": [{"kind": "image", "locator": {"type": "url", "value": raw_url}}]}}]}},
+                {"key": "gen_assets__final_result", "value": {"items": [{"images": {"__zaneRuntime": "media", "mediaKind": "image", "items": [{"kind": "image", "locator": {"type": "url", "value": final_url}}]}}]}},
+            ],
+            steps=[],
+            workflow={"steps": [{"id": "gen_assets__result", "outputs": []}, {"id": "gen_assets__final_result", "outputs": []}]},
+        )
+        await self.publish("drama_studio", "visual_assets")
+        va_exec = PackageExecution("drama_studio", "pkg-run-final", self.user, self.user.user_id)
+        with mock.patch.object(self.runtime, "_source_run", return_value=fake_detail):
+            saved = await self.runtime.save_asset(
+                {"name": "终态角色", "source": {"runId": src_run_id, "outputKey": "images", "mediaIndex": 0}},
+                None,
+                va_exec,
+            )
+        self.assertIn("assetId", saved["reference"])
+        uploaded = await self.assets.read_version_image_bytes(
+            saved["reference"]["assetId"], saved["reference"]["assetVersion"], principal=self.user
+        )
+        self.assertIn(b"FINAL_IMAGE", uploaded.content)
+
+        # Explicit media URL in source also resolves directly when approved
+        with mock.patch.object(self.runtime, "_source_run", return_value=fake_detail):
+            saved_explicit = await self.runtime.save_asset(
+                {"name": "指定链接", "source": {"runId": src_run_id, "outputKey": "images", "media": final_url}},
+                None,
+                va_exec,
+            )
+        uploaded_explicit = await self.assets.read_version_image_bytes(
+            saved_explicit["reference"]["assetId"], saved_explicit["reference"]["assetVersion"], principal=self.user
+        )
+        self.assertIn(b"FINAL_IMAGE", uploaded_explicit.content)
+
+        # 3. _compose_episode passes -f mp4 before episode.mp4.part
+        seg_run_id = str(uuid4())
+        seg_mp4 = self.runtime._run_root / seg_run_id / "outputs" / "media" / "clip.mp4"
+        seg_mp4.parent.mkdir(parents=True, exist_ok=True)
+        seg_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00")
+        seg_url = f"/api/v1/runs/{seg_run_id}/media/clip.mp4"
+        seg_detail = mock.Mock(
+            runId=seg_run_id,
+            status="completed",
+            ownerUserId=self.user.user_id,
+            packageRunId="pkg-run-seg",
+            outputs=[{"key": "select_video_output", "value": {"result": {"__zaneRuntime": "media", "mediaKind": "video", "items": [{"kind": "video", "locator": {"type": "url", "value": seg_url}}]}}}],
+            steps=[],
+            workflow={"steps": [{"id": "select_video_output", "outputs": []}]},
+        )
+        captured_cmd: list[str] = []
+
+        async def fake_run_process(cmd, **_kwargs):
+            captured_cmd.extend(cmd)
+            out = Path(cmd[-1])
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00")
+            return 0, b"", b""
+
+        fake_pkg_run = mock.Mock(package_id="drama_studio", owner_user_id=self.user.user_id)
+        ep_exec = PackageExecution("drama_studio", "pkg-run-assemble", self.user, self.user.user_id)
+        with (
+            mock.patch.object(self.runtime._packages, "get_package_run", return_value=fake_pkg_run),
+            mock.patch.object(self.runs, "get_run", return_value=seg_detail),
+            mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"),
+            mock.patch("backend.domains.packages.runtime.run_process", side_effect=fake_run_process),
+        ):
+            composed = await self.runtime._compose_episode(
+                {"kind": "episode-video", "segments": [{"runId": seg_run_id, "files": [seg_url]}]},
+                ep_exec,
+            )
+        self.assertEqual(composed["segments"], 1)
+        self.assertTrue(captured_cmd[-1].endswith(".part"))
+        self.assertEqual(captured_cmd[-3:-1], ["-f", "mp4"])
+
+
     async def test_story_video_tts_speaker_and_auto_bgm_fallback(self):
         await self.publish("story_video", "tts")
         await self.publish("story_video", "image")

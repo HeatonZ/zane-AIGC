@@ -13,7 +13,7 @@
       {
         "key": "story",
         "sceneId": "story_creation",
-        "versionId": "pub-story-creation-v1-20261218"
+        "versionId": "pub-story_creation-8a946845-eeb3-40a0-9673-4e5a317d107a"
       },
       {
         "key": "adapt",
@@ -23,12 +23,12 @@
       {
         "key": "plan",
         "sceneId": "short_video_design",
-        "versionId": "pub-short-video-design-v1-20261218"
+        "versionId": "pub-short_video_design-71638b7d-0861-4ce5-bf11-da66f175fe05"
       },
       {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
-        "versionId": "pub-visual-asset-design-v1-20261218"
+        "versionId": "pub-visual_asset_design-ef66275c-fbe8-45c9-9e90-af46ab0d5385"
       },
       {
         "key": "storyboard",

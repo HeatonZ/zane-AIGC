@@ -386,4 +386,71 @@ describe("drama_studio full pipeline", () => {
     expect(seg.outputs.script).toContain("最终镜头提示词");
     expect(seg.outputs.script).not.toContain("h3-prompt-writing");
   });
+  test("keeps only final image_list step when nested scene emits intermediate and cropped images", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.visual_assets = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "visual_bible", type: "text", value: "视觉总表" },
+        {
+          key: "assets",
+          type: "json",
+          value: [
+            { asset_index: 1, asset_type: "character", name: "陈默" },
+            { asset_index: 2, asset_type: "scene", name: "便利店" },
+          ],
+        },
+        { key: "images", stepId: "gen_assets__result", type: "image_list", value: ["/media/raw1.png", "/media/raw2.png"] },
+        { key: "images", stepId: "gen_assets__final_result", type: "image_list", value: ["/media/final1.png", "/media/final2.png"] },
+      ],
+    });
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "# 分镜" },
+        {
+          key: "boards",
+          type: "json",
+          value: [{ sheet_index: 1, duration_sec: 6, speakers: ["陈默"], summary: "开场" }],
+        },
+        { key: "images", stepId: "gen_boards__result", type: "image_list", value: ["/media/raw-board1.png"] },
+        { key: "images", stepId: "gen_boards__final_result", type: "image_list", value: ["/media/final-board1.png"] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "终态筛选测试", episode_no: "1", series_bible: "暴雨夜便利店" },
+      runId: "f-1",
+    });
+    const assets = await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "终态筛选测试", episode_no: "1", script: "暴雨夜便利店" },
+      runId: "f-2",
+    });
+    expect(assets.outputs.images).toEqual(["/media/final1.png", "/media/final2.png"]);
+    expect(mock.savedAssets.length).toBe(2);
+
+    const sb = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "终态筛选测试", episode_no: "1", story: "暴雨夜便利店" },
+      runId: "f-3",
+    });
+    expect(sb.outputs.images).toEqual(["/media/final-board1.png"]);
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.reference_images.length).toBe(2);
+
+    await pkg.run({
+      action: "run_segment",
+      inputs: { series: "终态筛选测试", episode_no: "1", segment: "s01", brief: "开场镜头", target_seconds: 6 },
+      runId: "f-4",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.references.length).toBe(3);
+    expect(vCall.inputValues.references[2]).toBe("/media/final-board1.png");
+  });
 });
