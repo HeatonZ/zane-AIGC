@@ -312,13 +312,30 @@ export interface PackagePresentation {
     historyTitle?: string;
     showQuickStarts?: boolean;
     stateSummary?: { title?: string; format?: "list" | "text"; stateKey?: string };
-    multiTurn?: { stateKey: string; identityFields: string[]; createFields: string[]; segmentFields: string[]; results?: { keyField: string; statusField: string; runIdField: string; outputsField: string } };
+    multiTurn?: {
+      stateKey: string;
+      identityFields: string[];
+      createFields: string[];
+      segmentFields: string[];
+      results?: { keyField: string; statusField: string; runIdField: string; outputsField: string };
+      stageActions?: MultiTurnStageAction[];
+    };
     reviewWorkbench?: ReviewWorkbenchContract;
   };
   page?: PackagePageBlock[];
   navLabel?: string;
   footer?: { text?: string; links?: Array<{ label: string; href: string }> };
 }
+export interface MultiTurnStageAction {
+  action: string;
+  label: string;
+  description?: string;
+  scope: "wizard" | "episode" | "segment";
+  stateField?: string;
+  inputFields?: string[];
+  requiresCompletedSegment?: boolean;
+}
+
 
 // ---- Access & Business Run Projections ----
 export interface UserAccount {

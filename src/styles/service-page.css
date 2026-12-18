@@ -855,6 +855,23 @@
 .mtw-segment-states strong { font-size: 12.5px; font-weight: 600; color: #232823; }
 .mtw-segment-states span { font-size: 11.5px; color: #7c837b; }
 .mtw-segment-states li[data-status="completed"] span { color: #4d7c52; }
+/* 短剧工坊流水线卡片 */
+.mtw-pipeline { display: grid; gap: 8px; }
+.mtw-pipeline h3 { margin: 0; font-size: 13px; font-weight: 620; color: #3f4740; }
+.mtw-pipeline-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
+.mtw-pipeline-card {
+  display: grid; gap: 8px; align-content: space-between;
+  padding: 12px 14px; border: 1px solid #e2e5de; border-radius: 12px; background: #fff;
+}
+.mtw-pipeline-card[data-done="true"] { border-color: #c5dec9; background: #fafdfb; }
+.mtw-pipeline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mtw-pipeline-head strong { font-size: 13px; font-weight: 620; color: #232823; }
+.mtw-pipeline-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  background: #f0f2ed; color: #6b736b;
+}
+.mtw-pipeline-card[data-done="true"] .mtw-pipeline-badge { background: #e3f2e6; color: #366a3f; }
+
 .mtw-segment-states li[data-status="failed"] span { color: #a2554e; }
 .mtw-segment-states li[data-status="running"] span { color: #8a6a2f; }
 

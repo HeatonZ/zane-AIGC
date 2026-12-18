@@ -252,7 +252,69 @@
             "statusField": "status",
             "runIdField": "sceneRunId",
             "outputsField": "outputs"
-          }
+          },
+          "stageActions": [
+            {
+              "action": "ideate_topics",
+              "label": "爆款选题孵化",
+              "description": "根据灵感与题材生成 3–5 个高完播率短剧选题方向",
+              "scope": "wizard",
+              "inputFields": ["series", "idea", "genre"]
+            },
+            {
+              "action": "create_story",
+              "label": "AI 创作故事并建集",
+              "description": "生成世界观、角色小传与分集大纲，并自动初始化本集档案",
+              "scope": "wizard",
+              "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"]
+            },
+            {
+              "action": "adapt_long_text",
+              "label": "长文 / 小说改编拆集",
+              "description": "将粘贴的长文或小说拆解为短剧分集，并初始化本集档案",
+              "scope": "wizard",
+              "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"]
+            },
+            {
+              "action": "design_short_video",
+              "label": "1. 短视频策划",
+              "description": "设计前 3 秒双钩子、冲突弧线、名场面与 4–15 秒节拍脚本",
+              "scope": "episode",
+              "stateField": "stages.plan",
+              "inputFields": ["idea", "genre", "style", "target_seconds"]
+            },
+            {
+              "action": "design_visual_assets",
+              "label": "2. 视觉资产定妆",
+              "description": "生成角色与场景参考图并沉淀至剧集，后续分集自动继承",
+              "scope": "episode",
+              "stateField": "stages.assets",
+              "inputFields": ["style", "ratio"]
+            },
+            {
+              "action": "generate_storyboard",
+              "label": "3. 分镜拆段",
+              "description": "生成 1–4 格分镜图并自动派生本集待拍分段队列",
+              "scope": "episode",
+              "stateField": "stages.storyboard",
+              "inputFields": ["style", "ratio"]
+            },
+            {
+              "action": "assemble_episode",
+              "label": "4. 整集合片",
+              "description": "将本集所有已出片分段本地无损拼接为完整 MP4",
+              "scope": "episode",
+              "stateField": "stages.merged",
+              "requiresCompletedSegment": true
+            },
+            {
+              "action": "upscale_segment",
+              "label": "超分补帧",
+              "description": "对当前已出片分段执行画质超分与帧率平滑后处理",
+              "scope": "segment",
+              "requiresCompletedSegment": true
+            }
+          ]
         }
       },
       "resultLabels": {

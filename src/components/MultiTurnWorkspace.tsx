@@ -1,5 +1,6 @@
 import { type ReactNode } from "react";
 import { formatPoints } from "../lib/contracts/creditUnits";
+import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
 
 type Take = { takeId: string; at?: string; status?: string; error?: string; packageRunId?: string; files?: string[] };
 type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string; [key: string]: unknown };
@@ -36,6 +37,17 @@ function segmentStatusLabel(status?: string) {
   if (status === "failed") return "没成功";
   return "待出片";
 }
+/** 读取点分状态路径（如 "stages.plan"），用于声明式流水线卡片的完成态判断。 */
+export function readStatePath(record: Record<string, unknown> | undefined, path: string | undefined): unknown {
+  if (!record || !path) return undefined;
+  let cur: unknown = record;
+  for (const part of path.split(".")) {
+    if (!cur || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
 
 /**
  * 多轮（短剧）工作台骨架：剧集 → 本集分段 → 所选段的工作区，三栏常驻。
@@ -49,7 +61,7 @@ function segmentStatusLabel(status?: string) {
  * - 建集与出段是两个独立动作：建集按钮只建档案并写明后果，不与出片共用一个按钮。
  * - 右侧不留空白：没选段时显示本集进度与「先选一段」引导，而不是一片空画布。
  */
-export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stateSummary, cost, available, busy, onSubmit, onSelectTake }: {
+export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage }: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
@@ -72,6 +84,8 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   segmentStatus?: string;
   /** 所选这一段的产出；未选段时调用方传 undefined。 */
   result?: ReactNode;
+  /** 阶段动作（策划/定妆/分镜/合片）的产出。 */
+  stageResult?: ReactNode;
   /** 本集进度（包写进工程账的摘要）。 */
   stateSummary?: ReactNode;
   cost?: number | null;
@@ -79,12 +93,22 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   busy: boolean;
   onSubmit: () => void;
   onSelectTake?: (takeId: string, setCurrent: boolean) => void;
+  /** 声明式流水线阶段动作（由包的 presentation.workspace.multiTurn.stageActions 下发）。 */
+  stageActions?: MultiTurnStageAction[];
+  /** 当前正在执行的阶段 action 名称。 */
+  runningStage?: string;
+  onRunStage?: (stage: MultiTurnStageAction) => void;
 }) {
   const keys = Object.keys(episodes);
   const activeEpisode = selectedEpisode && episodes[selectedEpisode] ? selectedEpisode : "";
-  const segments = activeEpisode ? Object.entries(episodes[activeEpisode]?.segments ?? {}) : [];
+  const activeEpisodeRecord = activeEpisode ? episodes[activeEpisode] : undefined;
+  const segments = activeEpisode ? Object.entries(activeEpisodeRecord?.segments ?? {}) : [];
+  const completedCount = segments.filter(([, item]) => item?.status === "completed").length;
   const draft = selectedSegment === "__new__";
   const short = available !== undefined && typeof cost === "number" && available < cost;
+  const wizardStages = (stageActions ?? []).filter(item => item.scope === "wizard");
+  const episodeStages = (stageActions ?? []).filter(item => item.scope === "episode");
+  const segmentStages = (stageActions ?? []).filter(item => item.scope === "segment");
 
   return <div className="mtw">
     <header className="mtw-head">
@@ -157,9 +181,14 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
               </section>)}
             </div>
             <div className="mtw-stage-actions is-sticky">
-              <button type="button" className="mtw-primary" disabled={busy} onClick={onCreate}>{busy ? "提交中…" : "创建剧集"}</button>
+              <button type="button" className="mtw-primary" disabled={busy} onClick={onCreate}>{busy && !runningStage ? "提交中…" : "创建剧集"}</button>
+              {wizardStages.map(stage => (
+                <button key={stage.action} type="button" className="mtw-ghost" data-stage-action={stage.action} disabled={busy} title={stage.description} onClick={() => onRunStage?.(stage)}>
+                  {runningStage === stage.action ? "执行中…" : stage.label}
+                </button>
+              ))}
               {keys.length > 0 && <button type="button" className="mtw-ghost" disabled={busy} onClick={onCancelCreate}>取消</button>}
-              <span className="mtw-hint">点「创建剧集」只会生成这一集的档案；之后在中间栏逐段出片。</span>
+              <span className="mtw-hint">点「创建剧集」只建档案；也可直接点 AI 起稿按钮生成故事或改编拆集。</span>
             </div>
           </div>
 
@@ -180,7 +209,30 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
                 <header className="mtw-stage-head">
                   <div>
                     <h2>{activeEpisode}</h2>
-                    <p>这一集已建好。在中间栏选中一段开始配置，或新建一段；选中后这里才会出现「出这一段」。</p>
+                {stateSummary && <div className="mtw-state">{stateSummary}</div>}
+                {episodeStages.length > 0 && <section className="mtw-pipeline" aria-label="本集流水线" data-mtw-pipeline>
+                  <h3>本集流水线</h3>
+                  <div className="mtw-pipeline-grid">
+                    {episodeStages.map(stage => {
+                      const done = Boolean(readStatePath(activeEpisodeRecord, stage.stateField));
+                      const blocked = Boolean(stage.requiresCompletedSegment && completedCount === 0);
+                      return <article key={stage.action} className="mtw-pipeline-card" data-stage-action={stage.action} data-done={done ? "true" : "false"}>
+                        <div className="mtw-pipeline-head">
+                          <strong>{stage.label}</strong>
+                          <span className="mtw-pipeline-badge">{done ? "已完成" : "待执行"}</span>
+                        </div>
+                        {stage.description && <p className="mtw-hint">{stage.description}</p>}
+                        <button type="button" className="mtw-ghost" disabled={busy || blocked} onClick={() => onRunStage?.(stage)}>
+                          {runningStage === stage.action ? "执行中…" : done ? "重新执行" : "执行"}
+                        </button>
+                      </article>;
+                    })}
+                  </div>
+                </section>}
+                {stageResult && <section className="mtw-output" aria-label="阶段产出">
+                  <h3>最近阶段产出</h3>
+                  <div className="mtw-result">{stageResult}</div>
+                </section>}
                   </div>
                   <button type="button" className="mtw-primary" disabled={busy} onClick={onNewSegment}>+ 新建分段</button>
                 </header>
@@ -231,7 +283,13 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
                 </section>
                 {/* 出片按钮贴底常驻：段级字段与产出都可能很长，按钮跟着内容滚走会让人找不到怎么提交。 */}
                 <div className="mtw-stage-actions is-sticky">
-                  <button type="button" className="mtw-primary" disabled={busy} onClick={onSubmit}>{busy ? "提交中…" : "出这一段"}</button>
+                  <button type="button" className="mtw-primary" disabled={busy} onClick={onSubmit}>{busy && !runningStage ? "提交中…" : "出这一段"}</button>
+                  {!draft && segmentStages.map(stage => {
+                    const blocked = Boolean(stage.requiresCompletedSegment && segmentStatus !== "completed");
+                    return <button key={stage.action} type="button" className="mtw-ghost" data-stage-action={stage.action} disabled={busy || blocked} title={stage.description} onClick={() => onRunStage?.(stage)}>
+                      {runningStage === stage.action ? "执行中…" : stage.label}
+                    </button>;
+                  })}
                   <span className="mtw-hint">{short ? "余额不足，请先充值或兑换。" : "按上限预扣，按成功项结算并退还差额；未生成的部分自动退回。"}</span>
                 </div>
               </div>}

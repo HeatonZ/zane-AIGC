@@ -165,6 +165,15 @@ export async function syncSummary(framework, episodeDoc, log) {
       segment: rec.segment,
       status: rec.status || "draft",
       activeTakeId: rec.activeTakeId || null,
+      takes: Array.isArray(rec.takes)
+        ? rec.takes.map(t => ({
+            takeId: t.takeId,
+            at: t.at || null,
+            status: t.status || "completed",
+            error: t.error || null,
+            packageRunId: t.packageRunId || null,
+          }))
+        : [],
       sceneRunId: rec.sceneRunId || null,
       files: Array.isArray(rec.files) ? rec.files : [],
       outputs: Array.isArray(rec.outputs) ? rec.outputs : [],
@@ -179,6 +188,11 @@ export async function syncSummary(framework, episodeDoc, log) {
   const stages = {
     story: Boolean(episodeDoc.story),
     plan: Boolean(episodeDoc.plan),
+    assets: Boolean(
+      episodeDoc.visual_assets
+      || (Array.isArray(episodeDoc.character_assets) && episodeDoc.character_assets.length > 0)
+      || (Array.isArray(episodeDoc.scene_assets) && episodeDoc.scene_assets.length > 0)
+    ),
     storyboard: Boolean(episodeDoc.storyboard),
     segmentsTotal: segments.length,
     segmentsCompleted: segments.filter(id => episodeDoc.segments[id]?.status === "completed").length,

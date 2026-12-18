@@ -1,7 +1,7 @@
 import { AccessApiError, accessApi, jsonBody } from "./accessApi";
 
 export const operationLabels = {
-  submit: "提交服务", create_episode: "创建剧集", run_segment: "生成分段", select_take: "切换版本",
+  submit: "提交服务", create_episode: "创建剧集", run_segment: "生成分段", select_take: "切换版本", run_stage: "执行阶段",
 } as const;
 export type PackageOperation = keyof typeof operationLabels;
 export interface PackageIntent { packageId: string; operation: PackageOperation; runId: string }
