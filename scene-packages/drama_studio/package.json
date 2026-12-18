@@ -1,0 +1,327 @@
+{
+  "zaneScenePackage": {
+    "title": "短剧工坊（全链路）",
+    "version": "3.0.0",
+    "summary": "从选题/故事/改编、短视频策划、视觉定妆、分镜图到逐段出片与整集拼片的模块化短剧工坊。",
+    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。",
+    "executors": [
+      {
+        "key": "topic",
+        "sceneId": "topic_ideation",
+        "versionId": "pub-topic-ideation-v1-20261218"
+      },
+      {
+        "key": "story",
+        "sceneId": "story_creation",
+        "versionId": "pub-story-creation-v1-20261218"
+      },
+      {
+        "key": "adapt",
+        "sceneId": "long_text_adaptation",
+        "versionId": "pub-long-text-adaptation-v1-20261218"
+      },
+      {
+        "key": "plan",
+        "sceneId": "short_video_design",
+        "versionId": "pub-short-video-design-v1-20261218"
+      },
+      {
+        "key": "visual_assets",
+        "sceneId": "visual_asset_design",
+        "versionId": "pub-visual-asset-design-v1-20261218"
+      },
+      {
+        "key": "storyboard",
+        "sceneId": "story_storyboard",
+        "versionId": "68ae8f1e-611c-4e53-a8f0-b30dcd28dcfd"
+      },
+      {
+        "key": "video",
+        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
+        "versionId": "pub_592a84bca691"
+      },
+      {
+        "key": "postproc",
+        "sceneId": "video_postproc",
+        "versionId": "52ececef-67e6-4010-8f72-9532660f1a55"
+      }
+    ],
+    "inputs": [
+      {
+        "key": "series",
+        "type": "text",
+        "label": "剧集名",
+        "required": true,
+        "placeholder": "例如 我家猫有点大；同一剧集每集使用同一个名字",
+        "maximum": 40
+      },
+      {
+        "key": "episode_no",
+        "type": "text",
+        "label": "集号",
+        "required": true,
+        "placeholder": "例如 1、2；同一集的各阶段与分段用同一个集号",
+        "maximum": 20
+      },
+      {
+        "key": "series_bible",
+        "type": "textarea",
+        "label": "全局设定（建集时填一次；留空自动沿用剧集/本集已存设定）",
+        "required": false,
+        "placeholder": "时代地点｜画风色调与光位｜核心角色固定外观｜镜头语言纪律。若已通过故事/策划步骤生成，留空自动沿用。"
+      },
+      {
+        "key": "idea",
+        "type": "textarea",
+        "label": "创意灵感 / 故事梗概 / 原始长文（选题、故事、改编、策划阶段用）",
+        "required": false,
+        "placeholder": "输入赛道关键词、一句话脑洞或待改编长文。"
+      },
+      {
+        "key": "genre",
+        "type": "select",
+        "label": "题材与节奏模板",
+        "required": false,
+        "defaultValue": "强反转短剧 / 漫剧",
+        "options": [
+          "强反转短剧 / 漫剧",
+          "视觉奇观 / 情绪氛围片",
+          "悬疑惊悚 / 怪谈",
+          "信息差 / 知识爆款",
+          "产品种草 / 广告短片",
+          "通用剧情短视频"
+        ]
+      },
+      {
+        "key": "style",
+        "type": "textarea",
+        "label": "统一画面风格（可选）",
+        "required": false,
+        "defaultValue": "3D漫剧电影感，高对比戏剧光影，强构图张力，角色外貌与服装跨镜头保持一致。"
+      },
+      {
+        "key": "segment",
+        "type": "text",
+        "label": "段号",
+        "required": false,
+        "placeholder": "例如 s01、s02；分镜完成后会自动生成对应段号",
+        "maximum": 40
+      },
+      {
+        "key": "brief",
+        "type": "textarea",
+        "label": "这一段要拍什么（出片阶段用；若已跑分镜可留空自动读取）",
+        "required": false,
+        "placeholder": "描述本段镜头动作、情绪与对白；不接收结构化 shots 分镜稿。"
+      },
+      {
+        "key": "continuity_note",
+        "type": "textarea",
+        "label": "上一段结束时的画面状态（可选）",
+        "required": false,
+        "placeholder": "写清上一段最后一帧：人物站位、朝向、手持物与环境状态。"
+      },
+      {
+        "key": "target_seconds",
+        "type": "number",
+        "label": "目标时长（秒）",
+        "required": false,
+        "defaultValue": 12,
+        "placeholder": "分段默认 12 秒（范围 3–30）；短视频策划阶段默认 45 秒"
+      },
+      {
+        "key": "character_assets",
+        "type": "image_list",
+        "label": "人物资产（可选；定妆步骤会自动沉淀到剧集）",
+        "required": false,
+        "maximum": 12
+      },
+      {
+        "key": "scene_assets",
+        "type": "image_list",
+        "label": "场景资产（可选）",
+        "required": false,
+        "maximum": 12
+      },
+      {
+        "key": "prop_assets",
+        "type": "image_list",
+        "label": "道具资产（可选）",
+        "required": false,
+        "maximum": 12
+      },
+      {
+        "key": "voice_reference_audio",
+        "type": "audio_list",
+        "label": "参考音色（可选）",
+        "required": false,
+        "maximum": 6
+      },
+      {
+        "key": "ratio",
+        "type": "select",
+        "label": "画幅",
+        "required": true,
+        "options": [
+          "16:9 (Widescreen)",
+          "9:16 (Portrait Widescreen)",
+          "1:1 (Square)",
+          "4:3 (Standard)",
+          "3:4 (Portrait Standard)"
+        ],
+        "defaultValue": "9:16 (Portrait Widescreen)"
+      },
+      {
+        "key": "mp",
+        "type": "select",
+        "label": "视频生成像素（百万像素）",
+        "required": true,
+        "options": [
+          "0.4",
+          "0.7",
+          "0.98",
+          "1"
+        ],
+        "defaultValue": "0.98"
+      }
+    ],
+    "entry": "index.mjs",
+    "pricing": {
+      "version": 1,
+      "base": 0,
+      "items": {
+        "segment": {
+          "unit": "per_call",
+          "credits": 0.5
+        }
+      }
+    },
+    "presentation": {
+      "layout": "workspace",
+      "theme": {
+        "accent": "#7c3aed",
+        "accentSoft": "#f3e8ff",
+        "heroFrom": "#2e1065",
+        "heroTo": "#7c3aed",
+        "dark": true
+      },
+      "hero": {
+        "eyebrow": "短剧工坊",
+        "headline": "从选题故事、策划定妆到分镜出片的一体化短剧工作台",
+        "subline": "跨集自动继承世界观与定妆资产，分镜直连分段队列，逐段审片选片后一键无损合片。"
+      },
+      "workspace": {
+        "title": "短剧工坊",
+        "subtitle": "左边是剧集，中间是本集阶段与分段，右边是当前参数与产出。",
+        "resultTitle": "当前产出",
+        "emptyHint": "建集或跑完策划/分镜后，选中任意分段点「出这一段」。",
+        "history": true,
+        "stateSummary": {
+          "title": "本集进度",
+          "format": "list",
+          "stateKey": "episode-state"
+        },
+        "multiTurn": {
+          "stateKey": "episode-state",
+          "identityFields": [
+            "series",
+            "episode_no"
+          ],
+          "createFields": [
+            "series",
+            "episode_no",
+            "series_bible",
+            "idea",
+            "genre",
+            "style",
+            "character_assets",
+            "scene_assets",
+            "prop_assets",
+            "voice_reference_audio",
+            "ratio",
+            "mp"
+          ],
+          "segmentFields": [
+            "segment",
+            "brief",
+            "continuity_note",
+            "target_seconds"
+          ],
+          "results": {
+            "keyField": "segment",
+            "statusField": "status",
+            "runIdField": "sceneRunId",
+            "outputsField": "outputs"
+          },
+          "stageActions": [
+            {
+              "action": "ideate_topics",
+              "label": "爆款选题孵化",
+              "description": "根据灵感与题材生成 3–5 个高完播率短剧选题方向",
+              "scope": "wizard",
+              "inputFields": ["series", "idea", "genre"]
+            },
+            {
+              "action": "create_story",
+              "label": "AI 创作故事并建集",
+              "description": "生成世界观、角色小传与分集大纲，并自动初始化本集档案",
+              "scope": "wizard",
+              "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"]
+            },
+            {
+              "action": "adapt_long_text",
+              "label": "长文 / 小说改编拆集",
+              "description": "将粘贴的长文或小说拆解为短剧分集，并初始化本集档案",
+              "scope": "wizard",
+              "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"]
+            },
+            {
+              "action": "design_short_video",
+              "label": "1. 短视频策划",
+              "description": "设计前 3 秒双钩子、冲突弧线、名场面与 4–15 秒节拍脚本",
+              "scope": "episode",
+              "stateField": "stages.plan",
+              "inputFields": ["idea", "genre", "style", "target_seconds"]
+            },
+            {
+              "action": "design_visual_assets",
+              "label": "2. 视觉资产定妆",
+              "description": "生成角色与场景参考图并沉淀至剧集，后续分集自动继承",
+              "scope": "episode",
+              "stateField": "stages.assets",
+              "inputFields": ["style", "ratio"]
+            },
+            {
+              "action": "generate_storyboard",
+              "label": "3. 分镜拆段",
+              "description": "生成 1–4 格分镜图并自动派生本集待拍分段队列",
+              "scope": "episode",
+              "stateField": "stages.storyboard",
+              "inputFields": ["style", "ratio"]
+            },
+            {
+              "action": "assemble_episode",
+              "label": "4. 整集合片",
+              "description": "将本集所有已出片分段本地无损拼接为完整 MP4",
+              "scope": "episode",
+              "stateField": "stages.merged",
+              "requiresCompletedSegment": true
+            },
+            {
+              "action": "upscale_segment",
+              "label": "超分补帧",
+              "description": "对当前已出片分段执行画质超分与帧率平滑后处理",
+              "scope": "segment",
+              "requiresCompletedSegment": true
+            }
+          ]
+        }
+      },
+      "resultLabels": {
+        "sectionTitle": "当前产出",
+        "emptyHint": "出片通常需要几分钟到十几分钟，纯文本策划只需十几秒",
+        "cta": "出这一段"
+      }
+    }
+  }
+}

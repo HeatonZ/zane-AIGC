@@ -82,7 +82,7 @@ PackageExportFn = Callable[[Any, PackageExecution], Awaitable[dict[str, Any]]]
 PackageExportReadFn = Callable[[str, str, Principal], Awaitable[OperationResult]]
 
 _PACKAGE_TIMEOUT_SECONDS = 2400.0
-_USER_STATE_PACKAGES = frozenset({"drama_episode", "story_video"})
+_USER_STATE_PACKAGES = frozenset({"drama_studio", "drama_episode", "story_video"})
 
 
 def _is_private_workbench(presentation: dict[str, Any]) -> bool:

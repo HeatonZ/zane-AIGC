@@ -26,6 +26,7 @@ import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceCard, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, useScrolled, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { formatPoints } from "../lib/contracts/creditUnits";
+import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
 import "../styles/client.css";
 import "../styles/service-page.css";
 
@@ -109,6 +110,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 剧集工作区当前显示「新建剧集」表单，还是显示选中剧集的设定与分段。 */
   const [episodeFormOpen, setEpisodeFormOpen] = useState(false);
   const [packageValues, setPackageValues] = useState<Record<string, unknown>>({});
+  const [runningStage, setRunningStage] = useState("");
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
   const [packageRuns, setPackageRuns] = useState<ServiceRunSummary[]>([]);
   const [packageRun, setPackageRun] = useState<ServiceRunDetail>();
@@ -452,6 +454,74 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       setPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
     } catch (cause) { if (work.current()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { work.end(); }
+  }
+  async function runMultiTurnStage(stage: MultiTurnStageAction) {
+    if (!activePackage) return;
+    const multiTurn = activePackage.presentation?.workspace?.multiTurn;
+    if (!multiTurn) return;
+    const work = beginPackageAction();
+    if (!work) return;
+    setRunningStage(stage.action);
+    try {
+      receipts.check(activePackage.packageId, "run_stage");
+      const episode = multiTurnEpisodes()[selectedEpisode] as Record<string, unknown> | undefined;
+      let inputValues: Record<string, unknown> = { action: stage.action };
+      if (stage.scope === "wizard") {
+        const keys = stage.inputFields?.length ? stage.inputFields : [...new Set([...multiTurn.identityFields, ...multiTurn.createFields])];
+        inputValues = {
+          action: stage.action,
+          ...Object.fromEntries(keys.map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== "")),
+        };
+      } else {
+        const identity = Object.fromEntries(multiTurn.identityFields.map(key => [key, episode?.[key]]).filter(([, value]) => value !== undefined));
+        const extraKeys = stage.inputFields ?? [];
+        const extras = Object.fromEntries(extraKeys.map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
+        inputValues = {
+          ...identity,
+          ...extras,
+          ...(stage.scope === "segment" && selectedSegment && selectedSegment !== "__new__" ? { [multiTurnSegmentKey()]: selectedSegment } : {}),
+          action: stage.action,
+        };
+      }
+      const runPlan = { versionId: activePackage.versionId, inputValues };
+      const submitted = await receipts.submit(activePackage.packageId, "run_stage", runPlan);
+      if (!submitted || !work.current()) return;
+      setPackageRun(submitted);
+      setNotice(`「${stage.label}」已提交，正在等待结果并同步工程账。`);
+      let settled = submitted;
+      for (let attempt = 0; attempt < 240 && ["queued", "running"].includes(settled.status); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        if (!work.current()) return;
+        settled = await receipts.readKnown(activePackage.packageId, submitted.packageRunId);
+      }
+      if (!work.current()) return;
+      setPackageRun(settled);
+      if (settled.status !== "completed") {
+        throw new Error(`「${stage.label}」未完成，当前状态：${receiptStatus(settled)}。请按编号核对：${submitted.packageRunId}`);
+      }
+      const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+        `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
+      );
+      if (!work.current()) return;
+      setPackageState(state);
+      if (stage.scope === "wizard" && inputValues.series && inputValues.episode_no) {
+        const episodeKey = `${String(inputValues.series).trim()} #${String(inputValues.episode_no).trim()}`;
+        const episodes = state.value && typeof state.value === "object" ? (state.value as { episodes?: Record<string, unknown> }).episodes : undefined;
+        if (episodes?.[episodeKey]) {
+          setSelectedEpisode(episodeKey);
+          setSelectedSegment("");
+          setSelectedSegmentRunId("");
+          setEpisodeFormOpen(false);
+        }
+      }
+      setNotice(`「${stage.label}」已完成，工程账已更新。`);
+      try { await loadPackageRuns(); if (receipts.isActive()) await loadCredits(); } catch { /* best effort */ }
+    } catch (cause) {
+      if (work.current()) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setRunningStage("");
+      work.end();
+    }
   }
   async function submitPackage() {
     if (!activePackage) return;
@@ -827,12 +897,16 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               inherited={multiTurnInherited()}
               segmentStatus={typeof multiTurnSegmentRecord()?.status === "string" ? multiTurnSegmentRecord()!.status as string : undefined}
               result={selectedSegment ? workspaceResult() : undefined}
+              stageResult={!selectedSegment && packageRun ? workspaceResult() : undefined}
               stateSummary={workspaceStateSummary()}
               cost={estimatedCost}
               available={credits?.available}
               busy={busy}
               onSubmit={primaryPackageAction}
               onSelectTake={(takeId, setCurrent) => void selectTake(takeId, setCurrent)}
+              stageActions={activePackage.presentation.workspace?.multiTurn?.stageActions}
+              runningStage={runningStage}
+              onRunStage={stage => void runMultiTurnStage(stage)}
             />
           </div>
         : page === "services" && activePackage && activePackage.presentation?.layout === "workspace"

@@ -1,0 +1,98 @@
+import { runBoundScene } from "../sdk.mjs";
+import {
+  createEmptyEpisode,
+  createEmptySeries,
+  episodeKey,
+  episodeLabel,
+  episodeStoreKey,
+  loadDoc,
+  resolveInheritedContext,
+  safeId,
+  seriesStoreKey,
+  syncSummary,
+  updateDoc,
+} from "../state.mjs";
+
+export async function designPlan({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧集名");
+  const episodeNo = safeId(inputs.episode_no || "1", "集号");
+  const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const { value: epBefore } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
+  const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
+
+  const idea = String(inputs.idea || inputs.brief || epBefore.story?.downstream_story || "").trim();
+  if (!idea) throw new Error("请填写创意想法/剧情，或先运行故事/长文改编步骤");
+
+  const targetSecRaw = Number(inputs.target_seconds);
+  const targetSeconds = Number.isFinite(targetSecRaw) && targetSecRaw >= 15 && targetSecRaw <= 180
+    ? Math.round(targetSecRaw)
+    : 45;
+
+  const sceneInputs = {
+    idea,
+    genre: inputs.genre || "强反转短剧 / 漫剧",
+    target_seconds: targetSeconds,
+    ratio: inherited.ratio,
+    ...(inherited.style ? { style: inherited.style } : {}),
+    ...(inputs.constraints ? { constraints: String(inputs.constraints).trim() } : {}),
+  };
+
+  log("info", "开始短视频节奏与视觉冲击策划", { series, episodeNo, targetSeconds });
+  const res = await runBoundScene(framework, {
+    scene: "plan",
+    inputValues: sceneInputs,
+    title: episodeLabel(series, episodeNo) + " 短视频策划",
+  });
+
+  const planMarkdown = String(res.get("plan_markdown") || "").trim();
+  const storyboardStory = String(res.get("storyboard_story") || "").trim();
+  const styleBrief = String(res.get("style_brief") || inherited.style || "").trim();
+  const planJson = res.get("plan_json") || null;
+
+  const derivedBible = inherited.bible || styleBrief;
+  if (styleBrief || derivedBible) {
+    await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
+      if (styleBrief) sDoc.style = styleBrief;
+      if (!sDoc.series_bible && derivedBible) sDoc.series_bible = derivedBible;
+      sDoc.updatedAt = new Date().toISOString();
+    }, log);
+  }
+
+  const { value: epDoc } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      if (!ep.series_bible && derivedBible) {
+        ep.series_bible = derivedBible;
+        ep.bible = derivedBible;
+      }
+      if (styleBrief) ep.style = styleBrief;
+      ep.ratio = inherited.ratio;
+      ep.mp = inherited.mp;
+      ep.plan = {
+        sceneRunId: res.runId,
+        plan_markdown: planMarkdown,
+        storyboard_story: storyboardStory,
+        style_brief: styleBrief,
+        plan_json: planJson,
+        at: new Date().toISOString(),
+      };
+    },
+    log,
+  );
+  await syncSummary(framework, epDoc, log);
+
+  return {
+    outputs: {
+      action: "design_plan",
+      episode: episodeLabel(series, episodeNo),
+      episodeKey: episodeKey(series, episodeNo),
+      sceneRunId: res.runId,
+      plan_markdown: planMarkdown,
+      storyboard_story: storyboardStory,
+      style_brief: styleBrief,
+      plan_json: planJson,
+    },
+  };
+}

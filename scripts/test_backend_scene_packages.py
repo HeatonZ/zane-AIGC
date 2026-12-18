@@ -37,7 +37,7 @@ PACKAGES = Path(__file__).resolve().parents[1] / "scene-packages"
 
 def bindings():
     result = []
-    for package_id in ("ai_image", "drama_episode", "story_video"):
+    for package_id in ("ai_image", "drama_studio", "story_video"):
         spec = json.loads((PACKAGES / package_id / "package.json").read_text(encoding="utf-8"))["zaneScenePackage"]
         result.extend((package_id, entry) for entry in (spec.get("executors") or [{"key": "default", **spec["executor"]}]))
     return result
@@ -94,7 +94,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             asset_saver=self.runtime.save_asset, export_writer=self.runtime.write_export,
             export_reader=self.runtime.read_export,
         )
-        self.user = Principal("user-a", "alice", "user", True, package_ids=("ai_image", "story_video", "drama_episode"))
+        self.user = Principal("user-a", "alice", "user", True, package_ids=("ai_image", "story_video", "drama_studio"))
         self.other = Principal("user-b", "bob", "user", True, package_ids=self.user.package_ids)
         for user in (self.user, self.other):
             await self.credits.apply_delta(user_id=user.user_id, delta_units=10000, kind="adjustment",
@@ -118,7 +118,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, package_id, key, *, newer=False):
         entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
         scene_id = entry["sceneId"]
-        kind = "video" if package_id == "drama_episode" else "audio" if key == "music" else "image"
+        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key == "music" else "image"
         workflow = {
             "inputs": [{"key": k, "type": t} for k, t in [
                 ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
@@ -167,14 +167,14 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_discovery_and_missing_host_fail_closed(self):
         service = CodePackageService(MemoryPackageRepo(), packages_root=PACKAGES)
         self.assertEqual([p.packageId for p in (await service.list_admin_packages()).packages],
-                         ["ai_image", "drama_episode", "story_video"])
+                         ["ai_image", "drama_studio", "story_video"])
         result = await service.start_run("ai_image", StartPackageRunRequest(inputs={"prompt": "test"}),
                                          principal=None, enforce_package_acl=False)
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 6)
+        self.assertEqual(len(bindings()), 13)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:
@@ -254,7 +254,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             await self.runtime.save_asset({"source": {"runId": generated["sceneRunId"], "outputKey": "result"}}, None, execution)
 
     async def test_drama_new_episode_segment_and_composition(self):
-        await self.publish("drama_episode", "write")
+        await self.publish("drama_studio", "video")
 
         async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
             concat = Path(args[args.index("-i") + 1])
@@ -268,42 +268,41 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process):
             base = {"series": "短剧", "episode_no": "1", "series_bible": "古代庭院"}
-            self.output(await self.run_package("drama_episode", base, action="create_episode"))
-            rejected = await self.run_package("drama_episode", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4}]}, action="run_segment")
+            self.output(await self.run_package("drama_studio", base, action="create_episode"))
+            rejected = await self.run_package("drama_studio", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4}]}, action="run_segment")
             self.assertEqual(rejected.status, "failed")
             self.assertIn("Tela 不支持 shots/storyboard", str(rejected.snapshot["error"]))
             self.assertEqual(self.provider.calls, [])
-            self.output(await self.run_package("drama_episode", {**base, "segment": "1", "brief": "走进庭院", "target_seconds": "4"}, action="run_segment"))
+            self.output(await self.run_package("drama_studio", {**base, "segment": "1", "brief": "走进庭院", "target_seconds": "4"}, action="run_segment"))
             self.assertIn("古代庭院", self.provider.calls[0].inputs["prompt"])
             self.assertEqual(self.provider.calls[0].inputs["time"], 4)
             self.assertFalse(self.provider.calls[0].inputs.get("shots"))
-            self.output(await self.run_package("drama_episode", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
+            self.output(await self.run_package("drama_studio", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
             self.assertIn("古代庭院", self.provider.calls[-1].inputs["prompt"])
             self.assertEqual(self.provider.calls[-1].inputs["time"], 12)
-            state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+            state = await self.service.read_self_store(self.user, "drama_studio", "episode-state")
             self.assertEqual(state.value["segments"], ["1", "2"])
             take = state.value["episodes"]["短剧 #1"]["segments"]["1"]["activeTakeId"]
-            self.output(await self.run_package("drama_episode", {**base, "segment": "1", "take_id": take}, action="select_take"))
-            rebuild = await self.run_package("drama_episode", base, action="rebuild_episode")
+            self.output(await self.run_package("drama_studio", {**base, "segment": "1", "take_id": take}, action="select_take"))
+            rebuild = await self.run_package("drama_studio", base, action="rebuild_episode")
             merged = self.output(rebuild)
             self.assertEqual(merged["segments"], ["1", "2"])
             self.assertIn("/export", merged["file"])
-            state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+            state = await self.service.read_self_store(self.user, "drama_studio", "episode-state")
             self.assertIsNotNone(state.value["mergedAt"])
-            response = await self.service.read_export(self.user, "drama_episode", rebuild.packageRunId)
+            response = await self.service.read_export(self.user, "drama_studio", rebuild.packageRunId)
             self.assertEqual(response.media_type, "video/mp4")
             self.assertTrue(response.raw_body.startswith(b"\x00\x00\x00\x18ftypmp42"))
             self.assertEqual(response.raw_body.count(b"fake-provider-media"), 2)
             with self.assertRaises(ApiError):
-                await self.service.read_export(self.other, "drama_episode", rebuild.packageRunId)
+                await self.service.read_export(self.other, "drama_studio", rebuild.packageRunId)
             self.provider.failure = True
-            failed = await self.run_package("drama_episode", {**base, "segment": "3", "brief": "fail"}, action="run_segment")
+            failed = await self.run_package("drama_studio", {**base, "segment": "3", "brief": "fail"}, action="run_segment")
             self.assertEqual(failed.status, "failed")
-            state = await self.service.read_self_store(self.user, "drama_episode", "episode-state")
+            state = await self.service.read_self_store(self.user, "drama_studio", "episode-state")
             self.assertEqual(state.value["episodes"]["短剧 #1"]["segments"]["3"]["status"], "failed")
             with self.assertRaises(ApiError):
-                await self.service.read_self_store(self.other, "drama_episode", "episode-state")
-
+                await self.service.read_self_store(self.other, "drama_studio", "episode-state")
     async def test_raw_media_and_child_host_file_access_rejected(self):
         await self.publish("ai_image", "default")
         denied = await self.run_package("ai_image", {"prompt": "cat", "images": ["F:/private.png"]})

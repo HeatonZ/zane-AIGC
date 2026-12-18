@@ -1,0 +1,295 @@
+import { extractByType, extractTexts, runBoundScene } from "../sdk.mjs";
+import {
+  createEmptyEpisode,
+  createEmptySeries,
+  episodeKey,
+  episodeLabel,
+  episodeStoreKey,
+  legacyTakes,
+  loadDoc,
+  pruneTakes,
+  resolveInheritedContext,
+  safeId,
+  seriesStoreKey,
+  snapshotTake,
+  sortSegmentIds,
+  syncSummary,
+  updateDoc,
+} from "../state.mjs";
+
+export async function runSegment({ framework, inputs, log, runId }) {
+  const series = safeId(inputs.series, "剧集名");
+  const episodeNo = safeId(inputs.episode_no, "集号");
+  const segment = safeId(inputs.segment, "段号");
+  const key = episodeKey(series, episodeNo);
+  const label = episodeLabel(series, episodeNo);
+
+  if (inputs.shots !== undefined && inputs.shots !== null && inputs.shots !== "") {
+    throw new Error("Tela 不支持 shots/storyboard；请用 brief 提交每段剧情描述");
+  }
+
+  const { doc: existingEpDoc, value: epBefore } = await loadDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+  );
+  if (!existingEpDoc || !existingEpDoc.value) {
+    throw new Error("请先在工作台创建这一集，再提交分段");
+  }
+  const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
+
+  const plannedSeg = epBefore.segments?.[segment];
+  const brief = (typeof inputs.brief === "string" && inputs.brief.trim())
+    || (typeof plannedSeg?.brief === "string" ? plannedSeg.brief.trim() : "");
+  if (!brief) throw new Error("请填写这一段要拍什么的剧情描述（brief）");
+
+  if (!inherited.bible) {
+    throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
+  }
+
+  const continuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
+  const sceneInputs = {
+    ratio: inherited.ratio,
+    mp: inherited.mp,
+  };
+  const assetRefs = [
+    ...inherited.character_assets,
+    ...inherited.scene_assets,
+    ...inherited.prop_assets,
+    ...(plannedSeg?.storyboard_image ? [plannedSeg.storyboard_image] : []),
+  ];
+  if (assetRefs.length) sceneInputs.references = assetRefs;
+
+  const parts = ["【这一集的全局设定】\n" + inherited.bible, "【这一段要拍什么】\n" + brief];
+  if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
+  sceneInputs.prompt = parts.join("\n\n");
+
+  const wanted = Number(inputs.target_seconds ?? plannedSeg?.target_seconds);
+  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120 ? Math.round(wanted) : 12;
+  sceneInputs.time = Math.min(30, Math.max(3, seconds));
+
+  log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, refCount: assetRefs.length });
+
+  const takeId = crypto.randomUUID();
+  const { value: runningEp } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      const record = ep.segments[segment] ?? { segment };
+      const takes = legacyTakes(record);
+      const take = {
+        takeId,
+        at: new Date().toISOString(),
+        status: "running",
+        packageRunId: runId,
+        sceneRunId: null,
+        files: [],
+        outputs: [],
+        error: null,
+        wroteScript: true,
+      };
+      takes.push(take);
+      pruneTakes(takes);
+      record.takes = takes;
+      record.brief = brief;
+      record.target_seconds = seconds;
+      ep.segments[segment] = record;
+      snapshotTake(record, take);
+    },
+    log,
+  );
+  await syncSummary(framework, runningEp, log);
+
+  let finishedRunId = null;
+  let outputs = [];
+  let files = [];
+  try {
+    const res = await runBoundScene(framework, {
+      scene: "video",
+      inputValues: sceneInputs,
+      title: label + " " + segment,
+    });
+    finishedRunId = res.runId;
+    outputs = res.outputs;
+    files = extractByType(outputs, "video_list");
+    if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
+  } catch (error) {
+    const failedRes = await updateDoc(
+      framework,
+      episodeStoreKey(series, episodeNo),
+      () => createEmptyEpisode(series, episodeNo),
+      (ep) => {
+        const record = ep.segments[segment];
+        const take = record?.takes?.find(item => item.takeId === takeId);
+        if (take) {
+          Object.assign(take, {
+            status: "failed",
+            sceneRunId: finishedRunId,
+            error: String(error?.message ?? error).slice(0, 500),
+            at: new Date().toISOString(),
+          });
+          if (record.activeTakeId === takeId) snapshotTake(record, take);
+        }
+      },
+      log,
+    ).catch(writeError => {
+      log("error", "分段失败且状态写账失败", { segment, error: String(writeError) });
+      return null;
+    });
+    if (failedRes?.value) {
+      await syncSummary(framework, failedRes.value, log).catch(() => {});
+    }
+    throw error;
+  }
+
+  const inputBible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
+  const updated = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      if (inputBible) {
+        ep.series_bible = inputBible;
+        ep.bible = inputBible;
+      }
+      const record = ep.segments[segment];
+      const take = record.takes.find(item => item.takeId === takeId);
+      Object.assign(take, {
+        status: "completed",
+        packageRunId: runId,
+        sceneRunId: finishedRunId,
+        files,
+        outputs,
+        error: null,
+        wroteScript: true,
+        at: new Date().toISOString(),
+      });
+      if (record.activeTakeId === takeId) snapshotTake(record, take);
+    },
+    log,
+  ).catch((error) => {
+    log("warn", "段已出片，但没记进工程账（下次合集会找不到这一段）", { segment, error: String(error?.message ?? error) });
+    return null;
+  });
+
+  if (updated?.value) {
+    await syncSummary(framework, updated.value, log).catch(() => {});
+  }
+
+  const texts = extractTexts(outputs);
+  const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
+
+  return {
+    outputs: {
+      action: "出这一段",
+      episode: label,
+      episodeKey: key,
+      segment,
+      takeId,
+      result: files,
+      sceneRunId: finishedRunId,
+      packageRunId: runId,
+      ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
+      segmentsSoFar,
+    },
+  };
+}
+
+export async function selectTake({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧集名");
+  const episodeNo = safeId(inputs.episode_no, "集号");
+  const segment = safeId(inputs.segment, "段号");
+
+  const { value: epDoc, result } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      const record = ep.segments?.[segment];
+      if (!record) throw new Error("分段不存在：" + segment);
+      const takes = legacyTakes(record);
+      const take = takes.find(item => item.takeId === inputs.take_id);
+      if (!take) throw new Error("历史版本不存在：" + inputs.take_id);
+      if (take.status !== "completed") throw new Error("只能选择已完成的历史版本");
+      record.takes = takes;
+      snapshotTake(record, take);
+      return { action: "select_take", takeId: take.takeId };
+    },
+    log,
+  );
+  await syncSummary(framework, epDoc, log);
+  return result;
+}
+
+export async function upscaleSegment({ framework, inputs, log, runId }) {
+  const series = safeId(inputs.series, "剧集名");
+  const episodeNo = safeId(inputs.episode_no, "集号");
+  const segment = safeId(inputs.segment, "段号");
+  const label = episodeLabel(series, episodeNo);
+
+  const { value: epBefore } = await loadDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+  );
+  const record = epBefore.segments?.[segment];
+  if (!record || record.status !== "completed" || !Array.isArray(record.files) || !record.files.length) {
+    throw new Error("请先完成该分段的视频生成，再执行后处理超分：" + segment);
+  }
+
+  log("info", "开始分段视频补帧超分", { episode: label, segment });
+  const res = await runBoundScene(framework, {
+    scene: "postproc",
+    inputValues: {
+      video: [record.files[0]],
+      ...(inputs.target_fps ? { target_fps: Number(inputs.target_fps) } : {}),
+    },
+    title: label + " " + segment + " 超分补帧",
+  });
+
+  const upscaled = res.get("upscaled") || res.videos;
+  const upscaledList = Array.isArray(upscaled) ? upscaled : upscaled ? [upscaled] : [];
+  if (!upscaledList.length) throw new Error("视频后处理完成但未返回超分视频");
+
+  const { value: epDoc } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      const seg = ep.segments[segment];
+      const takeId = crypto.randomUUID();
+      const takes = legacyTakes(seg);
+      const take = {
+        takeId,
+        at: new Date().toISOString(),
+        status: "completed",
+        packageRunId: runId,
+        sceneRunId: res.runId,
+        files: upscaledList,
+        outputs: res.outputs,
+        upscaledFile: upscaledList[0],
+        error: null,
+        wroteScript: false,
+      };
+      takes.push(take);
+      pruneTakes(takes);
+      seg.takes = takes;
+      snapshotTake(seg, take);
+    },
+    log,
+  );
+  await syncSummary(framework, epDoc, log);
+
+  return {
+    outputs: {
+      action: "upscale_segment",
+      episode: label,
+      episodeKey: episodeKey(series, episodeNo),
+      segment,
+      sceneRunId: res.runId,
+      result: upscaledList,
+    },
+  };
+}

@@ -1,0 +1,64 @@
+/**
+ * AIGC 工作台 SDK 适配层：统一封装 scenes.run、assets.save 与产物提取。
+ */
+
+export function extractByType(outputs, targetType) {
+  return (outputs || [])
+    .filter(item => item && item.type === targetType)
+    .flatMap(item => (Array.isArray(item.value) ? item.value : item.value ? [item.value] : []));
+}
+
+export function extractOutput(outputs, key) {
+  const hit = (outputs || []).find(item => item && item.key === key);
+  return hit ? hit.value : undefined;
+}
+
+export function extractTexts(outputs) {
+  const list = [];
+  for (const output of outputs || []) {
+    if (!output || !/^(text|json)$/.test(String(output.type || ""))) continue;
+    const values = Array.isArray(output.value) ? output.value : [output.value];
+    for (const value of values) {
+      if (typeof value === "string" && value.trim()) {
+        list.push({ key: output.key, text: value });
+      }
+    }
+  }
+  return list;
+}
+
+export async function runBoundScene(framework, { scene, inputValues, title }) {
+  const finished = await framework.scenes.run({ scene, inputValues, title });
+  if (!finished || finished.status !== "completed") {
+    throw new Error("工作台场景「" + scene + "」执行失败：" + (finished?.error || finished?.status || "unknown"));
+  }
+  const outputs = Array.isArray(finished.outputs) ? finished.outputs : [];
+  return {
+    runId: finished.runId,
+    outputs,
+    images: extractByType(outputs, "image_list"),
+    videos: extractByType(outputs, "video_list"),
+    texts: extractTexts(outputs),
+    get: (key) => extractOutput(outputs, key),
+  };
+}
+
+export async function saveMediaAsset(framework, { name, runId, outputKey, mediaValue, log }) {
+  if (!framework.assets || typeof framework.assets.save !== "function") {
+    return mediaValue;
+  }
+  try {
+    const saved = await framework.assets.save(
+      { name, source: { runId, outputKey } },
+      mediaValue,
+    );
+    if (saved && typeof saved === "object") {
+      if (saved.assetId) return saved;
+      if (saved.url) return saved.url;
+    }
+    return saved || mediaValue;
+  } catch (error) {
+    log?.("warn", "素材入库失败，回退使用本次运行归档引用", { name, error: String(error?.message ?? error) });
+    return mediaValue;
+  }
+}

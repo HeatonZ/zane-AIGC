@@ -1,0 +1,43 @@
+/**
+ * 短剧工坊（drama_studio v3.0.0）入口与动作路由器。
+ *
+ * 100% 基于 AIGC 工作台 SDK（framework.*）运行的纯 ESM 独立代码子工程：
+ * - 源头起稿：ideate_topics / create_story / adapt_source / create_episode
+ * - 节奏策划与定妆：design_plan / generate_assets
+ * - 分镜与分段出片：generate_storyboard / run_segment / select_take / upscale_segment
+ * - 整集拼片：rebuild_episode
+ */
+import { generateAssets } from "./lib/actions/assets.mjs";
+import { rebuildEpisode } from "./lib/actions/assemble.mjs";
+import { createEpisode } from "./lib/actions/episode.mjs";
+import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
+import { designPlan } from "./lib/actions/plan.mjs";
+import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
+import { generateStoryboard } from "./lib/actions/storyboard.mjs";
+
+export default function createPackage(framework) {
+  const handlers = {
+    ideate_topics: (ctx) => ideateTopics(ctx),
+    create_story: (ctx) => createStory(ctx),
+    adapt_source: (ctx) => adaptSource(ctx),
+    create_episode: (ctx) => createEpisode(ctx),
+    design_plan: (ctx) => designPlan(ctx),
+    generate_assets: (ctx) => generateAssets(ctx),
+    generate_storyboard: (ctx) => generateStoryboard(ctx),
+    run_segment: (ctx) => runSegment(ctx),
+    select_take: (ctx) => selectTake(ctx),
+    upscale_segment: (ctx) => upscaleSegment(ctx),
+    rebuild_episode: (ctx) => rebuildEpisode(ctx),
+  };
+
+  return {
+    async run({ inputs = {}, log = framework.log, runId, action } = {}) {
+      const effectiveAction = action || inputs.action || "run_segment";
+      const handler = handlers[effectiveAction];
+      if (!handler) {
+        throw new Error("不支持的短剧工坊操作：" + String(effectiveAction));
+      }
+      return handler({ framework, inputs, log, runId, action: effectiveAction });
+    },
+  };
+}

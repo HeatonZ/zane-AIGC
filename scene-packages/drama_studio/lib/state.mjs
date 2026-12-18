@@ -1,0 +1,262 @@
+/**
+ * 短剧工坊分片状态账本（基于 framework.store 乐观锁）。
+ *
+ * 文档分片策略：
+ * - episode-state：轻量总览投影（兼容多轮工作台 stateSummary 与旧读法，控制在几十 KB 内）。
+ * - series:<series>：剧集级档案（世界观圣经、画风、系列分集大纲、跨集继承的定妆资产与音色）。
+ * - episode:<series>#<epNo>：单集详细档案（故事、策划、分镜结构、分段与 takes 历史）。
+ */
+export const SUMMARY_KEY = "episode-state";
+const MAX_TAKES_PER_SEGMENT = 20;
+
+export function safeId(value, label) {
+  const text = String(value ?? "").trim();
+  if (!text) throw new Error(label + "不能为空");
+  if (text.length > 40) throw new Error(label + "最多 40 个字符");
+  if (/[\\/\x00-\x1f:*?"<>|]/.test(text) || text.includes("..") || /^\./.test(text) || /\.$/.test(text)) {
+    throw new Error(label + "里不能有斜杠、冒号、问号、星号、竖线、引号或连续的点");
+  }
+  return text;
+}
+
+export function episodeKey(series, episodeNo) {
+  return series + " #" + episodeNo;
+}
+
+export function episodeLabel(series, episodeNo) {
+  return series + " 第" + episodeNo + "集";
+}
+
+function hashStoreToken(input) {
+  const bytes = new TextEncoder().encode(String(input ?? ""));
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+export function seriesStoreKey(series) {
+  return "series_" + hashStoreToken(series);
+}
+
+export function episodeStoreKey(series, episodeNo) {
+  return "ep_" + hashStoreToken(series + "\0" + episodeNo);
+}
+
+export async function loadDoc(framework, key, fallbackFactory) {
+  const doc = await framework.store.get(key);
+  const value = doc && doc.value && typeof doc.value === "object"
+    ? structuredClone(doc.value)
+    : fallbackFactory();
+  return { doc, value, revision: doc?.revision ?? 0 };
+}
+
+export async function updateDoc(framework, key, fallbackFactory, mutate, log) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { value, revision } = await loadDoc(framework, key, fallbackFactory);
+    const result = await mutate(value, revision);
+    try {
+      await framework.store.set(key, value, { expectedRevision: revision });
+      return { value, result };
+    } catch (error) {
+      const conflict = /CONFLICT|409|已被修改/.test(String(error && error.message ? error.message : error));
+      if (!conflict || attempt === 2) throw error;
+      log?.("warn", "账本写入遇到并发冲突，重读最新 revision 后重试", { key, attempt: attempt + 1 });
+    }
+  }
+  throw new Error("账本写入失败：" + key);
+}
+
+export function createEmptySummary() {
+  return { schemaVersion: 3, seriesList: [], episodes: {} };
+}
+
+export function createEmptySeries(series) {
+  return {
+    schemaVersion: 3,
+    series,
+    series_bible: "",
+    style: "",
+    outlines: [],
+    character_assets: [],
+    scene_assets: [],
+    prop_assets: [],
+    voice_reference_audio: [],
+    generated_assets: [],
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function createEmptyEpisode(series, episodeNo) {
+  return {
+    schemaVersion: 3,
+    key: episodeKey(series, episodeNo),
+    label: episodeLabel(series, episodeNo),
+    series,
+    episode_no: episodeNo,
+    series_bible: "",
+    bible: "",
+    style: "",
+    ratio: "9:16 (Portrait Widescreen)",
+    mp: "0.98",
+    story: null,
+    plan: null,
+    storyboard: null,
+    segments: {},
+    mergedAt: null,
+    mergedFile: null,
+    mergedSegments: [],
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function pruneTakes(takes) {
+  while (takes.length > MAX_TAKES_PER_SEGMENT) {
+    const index = takes.findIndex(take => take.status === "completed");
+    if (index < 0) break;
+    takes.splice(index, 1);
+  }
+}
+
+export function snapshotTake(segmentRecord, take) {
+  segmentRecord.activeTakeId = take.takeId;
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "upscaledFile", "at"]) {
+    if (take[field] !== undefined) segmentRecord[field] = take[field];
+  }
+}
+
+export function legacyTakes(record) {
+  if (Array.isArray(record.takes)) return record.takes;
+  if (!Array.isArray(record.files)) return [];
+  return [{
+    takeId: record.packageRunId || "legacy",
+    at: record.at || record.startedAt || new Date(0).toISOString(),
+    status: record.status || "completed",
+    packageRunId: record.packageRunId,
+    sceneRunId: record.sceneRunId,
+    files: record.files,
+    outputs: record.outputs || [],
+    error: record.error || null,
+    wroteScript: Boolean(record.wroteScript),
+  }];
+}
+
+export function sortSegmentIds(segmentsObj) {
+  return Object.values(segmentsObj || {})
+    .filter(s => s && typeof s.segment === "string")
+    .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }))
+    .map(s => s.segment);
+}
+
+/**
+ * 将单集明细投影为轻量总览写入 episode-state，既防止单文档超 1MB，又兼容多轮工作台前端展示。
+ */
+export async function syncSummary(framework, episodeDoc, log) {
+  const key = episodeDoc.key;
+  const segments = sortSegmentIds(episodeDoc.segments);
+  const compactSegments = {};
+  for (const segId of segments) {
+    const rec = episodeDoc.segments[segId];
+    compactSegments[segId] = {
+      segment: rec.segment,
+      status: rec.status || "draft",
+      activeTakeId: rec.activeTakeId || null,
+      takes: Array.isArray(rec.takes)
+        ? rec.takes.map(t => ({
+            takeId: t.takeId,
+            at: t.at || null,
+            status: t.status || "completed",
+            error: t.error || null,
+            packageRunId: t.packageRunId || null,
+          }))
+        : [],
+      sceneRunId: rec.sceneRunId || null,
+      files: Array.isArray(rec.files) ? rec.files : [],
+      outputs: Array.isArray(rec.outputs) ? rec.outputs : [],
+      upscaledFile: rec.upscaledFile || null,
+      brief: typeof rec.brief === "string" ? rec.brief.slice(0, 240) : "",
+      target_seconds: rec.target_seconds ?? null,
+      storyboard_image: rec.storyboard_image || null,
+      error: rec.error || null,
+      at: rec.at || null,
+    };
+  }
+  const stages = {
+    story: Boolean(episodeDoc.story),
+    plan: Boolean(episodeDoc.plan),
+    assets: Boolean(
+      episodeDoc.visual_assets
+      || (Array.isArray(episodeDoc.character_assets) && episodeDoc.character_assets.length > 0)
+      || (Array.isArray(episodeDoc.scene_assets) && episodeDoc.scene_assets.length > 0)
+    ),
+    storyboard: Boolean(episodeDoc.storyboard),
+    segmentsTotal: segments.length,
+    segmentsCompleted: segments.filter(id => episodeDoc.segments[id]?.status === "completed").length,
+    merged: Boolean(episodeDoc.mergedAt),
+  };
+
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (!summary.episodes || typeof summary.episodes !== "object") summary.episodes = {};
+    if (!Array.isArray(summary.seriesList)) summary.seriesList = [];
+    if (episodeDoc.series && !summary.seriesList.includes(episodeDoc.series)) {
+      summary.seriesList.push(episodeDoc.series);
+    }
+    summary.episodes[key] = {
+      key,
+      label: episodeDoc.label,
+      series: episodeDoc.series,
+      episode_no: episodeDoc.episode_no,
+      series_bible: (episodeDoc.series_bible || episodeDoc.bible || "").slice(0, 1200),
+      ratio: episodeDoc.ratio,
+      mp: episodeDoc.mp,
+      stages,
+      segments: compactSegments,
+      mergedAt: episodeDoc.mergedAt || null,
+      mergedFile: episodeDoc.mergedFile || null,
+      mergedSegments: episodeDoc.mergedSegments || [],
+      updatedAt: new Date().toISOString(),
+    };
+    summary.activeEpisode = key;
+    summary.activeEpisodeLabel = episodeDoc.label;
+    summary.segments = segments;
+    summary.bibleReady = Boolean(episodeDoc.series_bible || episodeDoc.bible);
+    summary.stages = stages;
+    summary.mergedAt = episodeDoc.mergedAt || null;
+  }, log);
+}
+
+/**
+ * 解析当前生效的全局设定与资产（优先级：本次显式入参 > 本集记录 > 剧集级档案）。
+ */
+export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
+  const inputBible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
+  const epBible = typeof episodeDoc?.series_bible === "string" ? episodeDoc.series_bible.trim() : (typeof episodeDoc?.bible === "string" ? episodeDoc.bible.trim() : "");
+  const seriesBible = typeof seriesDoc?.series_bible === "string" ? seriesDoc.series_bible.trim() : "";
+
+  const pickList = (field) => {
+    if (Array.isArray(inputs[field]) && inputs[field].length) return inputs[field];
+    if (Array.isArray(episodeDoc?.[field]) && episodeDoc[field].length) return episodeDoc[field];
+    if (Array.isArray(seriesDoc?.[field]) && seriesDoc[field].length) return seriesDoc[field];
+    return [];
+  };
+
+  const style = (typeof inputs.style === "string" && inputs.style.trim())
+    || (typeof episodeDoc?.style === "string" && episodeDoc.style.trim())
+    || (typeof seriesDoc?.style === "string" && seriesDoc.style.trim())
+    || "";
+
+  return {
+    bible: inputBible || epBible || seriesBible,
+    style,
+    ratio: inputs.ratio || episodeDoc?.ratio || "9:16 (Portrait Widescreen)",
+    mp: inputs.mp || episodeDoc?.mp || "0.98",
+    character_assets: pickList("character_assets"),
+    scene_assets: pickList("scene_assets"),
+    prop_assets: pickList("prop_assets"),
+    voice_reference_audio: pickList("voice_reference_audio"),
+  };
+}
