@@ -39,6 +39,9 @@ from .models import (
     SelfPackageRunDetailResponse,
     SelfPackageRunInputsResponse,
     SelfPackageRunListCompatResponse,
+    SelfPackageRunOutputItem,
+    SelfPackageRunOutputMedia,
+    SelfPackageRunOutputsResponse,
     SelfPackageRunSummaryItem,
     SelfPackageStateResponse,
     StartPackageRunRequest,
@@ -956,3 +959,88 @@ class CodePackageService:
             total=len(projected),
             hasMore=False,
         )
+    async def get_self_run_outputs(self, principal: Principal, package_run_id: str) -> SelfPackageRunOutputsResponse:
+        row = await self._repo.get_package_run(package_run_id)
+        if row is None or row.owner_user_id != principal.user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+        self._authorize_package(principal, row.package_id)
+        media = _extract_self_output_media(row.snapshot)
+        items = [SelfPackageRunOutputItem(index=0, media=media)] if media else []
+        return SelfPackageRunOutputsResponse(
+            packageId=row.package_id,
+            packageRunId=row.package_run_id,
+            items=items,
+        )
+
+
+_SELF_MEDIA_URL_RE = re.compile(r"^/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)$")
+_SELF_EXPORT_URL_RE = re.compile(r"^/api/v1/self/packages/[^/]+/runs/[^/]+/export(?:\?.*)?$")
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff"}
+_VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v"}
+_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
+
+
+def _infer_media_kind(url: str, hint: Any = None) -> str | None:
+    if hint in ("image", "video", "audio"):
+        return str(hint)
+    if _SELF_EXPORT_URL_RE.match(url):
+        return "video"
+    ext = Path(url.split("?", 1)[0]).suffix.lower()
+    if ext in _IMAGE_EXTS:
+        return "image"
+    if ext in _VIDEO_EXTS:
+        return "video"
+    if ext in _AUDIO_EXTS:
+        return "audio"
+    return None
+
+
+def _normalize_self_media_url(raw: str) -> str | None:
+    match = _SELF_MEDIA_URL_RE.match(raw)
+    if match is not None:
+        return f"/api/v1/self/runs/{match.group(1)}/media/{match.group(2)}"
+    if _SELF_EXPORT_URL_RE.match(raw):
+        return raw
+    return None
+
+
+def _extract_self_output_media(snapshot: dict[str, Any]) -> list[SelfPackageRunOutputMedia]:
+    result = snapshot.get("result")
+    root = result.get("outputs") if isinstance(result, dict) and "outputs" in result else snapshot.get("outputs")
+    if root is None:
+        return []
+    found: list[SelfPackageRunOutputMedia] = []
+    seen: set[str] = set()
+
+    def _add(raw_url: Any, hint: Any = None) -> None:
+        if not isinstance(raw_url, str):
+            return
+        normalized = _normalize_self_media_url(raw_url.strip())
+        if not normalized or normalized in seen:
+            return
+        kind = _infer_media_kind(normalized, hint)
+        if kind not in ("image", "video", "audio"):
+            return
+        seen.add(normalized)
+        found.append(SelfPackageRunOutputMedia(url=normalized, kind=kind))  # type: ignore[arg-type]
+
+    def _walk(value: Any, hint: Any = None) -> None:
+        if isinstance(value, str):
+            _add(value, hint)
+        elif isinstance(value, list):
+            for entry in value:
+                _walk(entry, hint)
+        elif isinstance(value, dict):
+            next_hint = value.get("kind") or value.get("type") or hint
+            if isinstance(value.get("url"), str):
+                _add(value["url"], next_hint)
+            locator = value.get("locator")
+            if isinstance(locator, dict) and locator.get("type") == "url" and isinstance(locator.get("value"), str):
+                _add(locator["value"], next_hint)
+            for key, child in value.items():
+                if key in ("url", "locator"):
+                    continue
+                _walk(child, next_hint if key in ("value", "items", "media") else None)
+
+    _walk(root)
+    return found

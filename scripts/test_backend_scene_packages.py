@@ -327,3 +327,24 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             await self.runtime.run_scene({**entry, "versionId": publication}, {"inputValues": {}}, PackageExecution("ai_image", "parent", self.user, self.user.user_id))
         self.assertEqual(caught.exception.code, "PACKAGE_FILE_ACCESS_DENIED")
         self.assertEqual(len(self.provider.calls), 1)
+    async def test_self_package_run_outputs_and_legacy_url_rewrite(self):
+        await self.publish("ai_image", "default")
+        run = await self.run_package("ai_image", {"prompt": "cat"})
+        self.assertEqual(run.status, "completed")
+        outputs = await self.service.get_self_run_outputs(self.user, run.packageRunId)
+        self.assertEqual(len(outputs.items), 1)
+        self.assertEqual(len(outputs.items[0].media), 1)
+        self.assertTrue(outputs.items[0].media[0].url.startswith("/api/v1/self/runs/"))
+        self.assertEqual(outputs.items[0].media[0].kind, "image")
+        with self.assertRaises(ApiError) as caught:
+            await self.service.get_self_run_outputs(self.other, run.packageRunId)
+        self.assertEqual(caught.exception.code, "OBJECT_NOT_FOUND")
+        # Legacy admin media URLs and duplicates are rewritten & deduplicated for self portal.
+        stored = self.repo._runs[run.packageRunId]
+        legacy_url = "/api/v1/runs/50c859f5-faae-417c-9678-68b22788a32a/media/sample.png"
+        stored.snapshot["result"] = {"outputs": {"result": [legacy_url, legacy_url]}}
+        rewritten = await self.service.get_self_run_outputs(self.user, run.packageRunId)
+        self.assertEqual(
+            [m.url for m in rewritten.items[0].media],
+            ["/api/v1/self/runs/50c859f5-faae-417c-9678-68b22788a32a/media/sample.png"],
+        )
