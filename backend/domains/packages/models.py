@@ -202,3 +202,17 @@ class SelfPackageRunInputsResponse(BaseModel):
     inputs: list[dict[str, Any]] = Field(default_factory=list)
     total: int = 0
     hasMore: bool = False
+class SelfPackageRunOutputMedia(BaseModel):
+    url: str
+    kind: Literal["image", "video", "audio"]
+
+
+class SelfPackageRunOutputItem(BaseModel):
+    index: int
+    media: list[SelfPackageRunOutputMedia] = Field(default_factory=list)
+
+
+class SelfPackageRunOutputsResponse(BaseModel):
+    packageId: str
+    packageRunId: str
+    items: list[SelfPackageRunOutputItem] = Field(default_factory=list)

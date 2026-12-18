@@ -26,6 +26,7 @@ from .models import (
     SelfPackageRunDetailResponse,
     SelfPackageRunInputsResponse,
     SelfPackageRunListCompatResponse,
+    SelfPackageRunOutputsResponse,
     SelfPackageStateResponse,
     StartPackageRunRequest,
     UpdatePackageConfigRequest,
@@ -468,6 +469,18 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
     async def get_own_package_run_inputs_compat(ctx: RequestContext) -> SelfPackageRunInputsResponse:
         assert ctx.principal is not None
         return await service.get_self_run_inputs(ctx.principal, ctx.path_params["package_run_id"])
+    @registry.operation(
+        op_id="get_own_package_run_outputs_compat",
+        method="GET",
+        path="/api/v1/self/package-runs/{package_run_id}/outputs",
+        access="authenticated",
+        summary="用户门户读取场景包运行的产出媒体列表",
+        response_model=SelfPackageRunOutputsResponse,
+        tags=("packages",),
+    )
+    async def get_own_package_run_outputs_compat(ctx: RequestContext) -> SelfPackageRunOutputsResponse:
+        assert ctx.principal is not None
+        return await service.get_self_run_outputs(ctx.principal, ctx.path_params["package_run_id"])
 
     @registry.operation(
         op_id="get_own_package_detail_compat",
