@@ -153,7 +153,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
     )
-    auth_svc.bind_default_packages(pkg_svc.loaded_package_ids)
+    credit_svc.bind_package_validator(pkg_svc.require_bindable_package)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
         "auth_service": auth_svc,

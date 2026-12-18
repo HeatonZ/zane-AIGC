@@ -65,7 +65,15 @@ class CreateRedeemBatchRequest(BaseModel):
     faceValue: float = Field(ge=0.01, le=1_000_000)
     count: int = Field(ge=1, le=500)
     expiresAt: str | None = None
-    packageId: str | None = Field(default=None, min_length=1, max_length=128)
+    packageId: str = Field(min_length=1, max_length=128)
+
+    @field_validator("packageId")
+    @classmethod
+    def _strip_package_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("请为卡密批次绑定一个服务")
+        return cleaned
 
     @field_validator("faceValue")
     @classmethod

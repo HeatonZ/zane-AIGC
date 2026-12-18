@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ReviewWorkbenchContract } from "../lib/contracts/domainTypes";
 
 export type ItemDetail = { body?: string; context?: string; url?: string; candidates?: string[] };
@@ -24,12 +24,12 @@ type Api = <T>(path: string, options?: RequestInit) => Promise<T>;
  * 宿主通用审查壳。只读包写下的 JSON 状态，按钮只提交包在 presentation 中声明过的输入；
  * 详情字段同样来自受限声明映射，正文一律按文本渲染，不解释 HTML、不执行包提供的脚本。
  */
-export default function PackageReviewWorkbench({ packageId, contract, api, onBack, initialView }: {
+export default function PackageReviewWorkbench({ packageId, contract, api, onBack, accountBar, initialView }: {
   packageId: string;
   contract: ReviewWorkbenchContract;
   api: Api;
-  onBack: () => void;
-  /** 测试与宿主预渲染可传入首屏快照；生产路径仍以接口刷新为准。 */
+  onBack?: () => void;
+  accountBar?: ReactNode;
   initialView?: WorkbenchView;
 }) {
   const [view, setView] = useState<WorkbenchView | undefined>(initialView);
@@ -93,10 +93,11 @@ export default function PackageReviewWorkbench({ packageId, contract, api, onBac
 
   return <section className="zclient-shell is-wide" data-workbench="review">
     <header className="zclient-page-head">
-      <button type="button" className="zclient-btn zclient-btn-ghost" onClick={onBack}>← 返回</button>
+      {onBack && <button type="button" className="zclient-btn zclient-btn-ghost" onClick={onBack}>← 返回</button>}
       <h1>{view?.title ?? "审查工作台"}</h1>
       {view?.subtitle && <p>{view.subtitle}</p>}
       <button type="button" className="zclient-btn" disabled={busyTask} onClick={() => void refresh().catch((cause: unknown) => setError(String(cause)))}>刷新</button>
+      {accountBar}
     </header>
     {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
     <div className="review-workbench-grid">

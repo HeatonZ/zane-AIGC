@@ -343,6 +343,12 @@ class CodePackageService:
 
     def loaded_package_ids(self) -> list[str]:
         return sorted(self._manifests.keys())
+    async def require_bindable_package(self, package_id: str) -> None:
+        man = self._require_manifest(package_id)
+        cfg = await self._repo.get_config(package_id)
+        summ = self._effective_summary(man, cfg)
+        if not summ.enabled:
+            raise ApiError(409, "PACKAGE_DISABLED", f"该场景包已禁用，无法绑定卡密: {package_id}")
 
     async def list_admin_packages(self) -> CodePackageListResponse:
         configs = await self._repo.list_configs()

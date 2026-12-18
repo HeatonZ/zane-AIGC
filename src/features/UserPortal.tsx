@@ -1,19 +1,11 @@
-import SystemFeedback from "./SystemFeedback";
-import { useConfirmDialog } from "../components/ConfirmDialog";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePackageReceipts } from "../hooks/usePackageReceipts";
 import { operationLabels, packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
-import { LogOut, MessageCircle, Settings2 } from "lucide-react";
+import { LogOut, Settings2, X } from "lucide-react";
 import UserMediaInput, { type UserMediaKind } from "../components/UserMediaInput";
-import {
-  AccessApiError, accessApi, jsonBody, type Account,
-  type OwnRun,
-} from "../lib/accessApi";
-import { isDefiniteRunRejection, mediaKindByType, mediaKindLabel, singleDirectoryService, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
-import UserRunDetail from "../components/UserRunDetail";
-import OwnVideoResults from "../components/OwnVideoResults";
-import { ownVideo } from "../lib/ownVideo";
-import PackageRunInputs from "../components/PackageRunInputs";
+import { AccessApiError, accessApi, jsonBody, type Account } from "../lib/accessApi";
+import { mediaKindByType, mediaKindLabel, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
 import type { ReusableInputs } from "../lib/packageRunInputs";
 import { reusableInputs } from "../lib/packageRunInputs";
 import CopyableId from "../components/CopyableId";
@@ -23,7 +15,7 @@ import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
 import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnWorkspace";
 import { groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, nextEpisodeNumber } from "../lib/multiTurnLayout";
 import { RecentShot } from "../components/RecentShot";
-import { ServicePage, ServiceCard, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, useScrolled, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
+import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { formatPoints } from "../lib/contracts/creditUnits";
 import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
@@ -61,7 +53,6 @@ type ActivePackage = ServicePackage & {
   steps: Array<{ itemId: string; name: string; confirmAfter?: boolean }>;
   presentation?: ServicePresentation;
 };
-type ClientPage = "services" | "results" | "account" | "feedback";
 /** 历史侧栏的本地筛选：只改展示，不重新请求接口。 */
 type HistoryFilter = "all" | "active" | "completed" | "failed";
 type Shot = { key: string; label: string; kind: "image" | "video"; url: string };
@@ -74,31 +65,21 @@ function serviceStageLabel(stage?: string) {
   if (stage === "cancelled") return "已取消";
   return "进行中";
 }
-/** 状态颜色与文案同一处定义，避免详情卡和列表各写一套导致颜色缺失。 */
-function serviceStageTone(stage?: string): "good" | "warn" | "bad" | undefined {
-  if (stage === "completed") return "good";
-  if (stage === "waiting_confirm") return "warn";
-  if (stage === "failed") return "bad";
-  return undefined;
-}
-
-// 没有独立首页：打开客户端直接落在服务页，服务就是产品本身。
-const navItems: Array<[ClientPage, string]> = [["services", "服务"], ["results", "作品"]];
-
+/**
+ * 场景包独立运行核心：不提供全局导航栏，也不提供「全部服务」目录或返回入口。
+ * 每张卡密对应唯一一个服务，登录后直接以完整独立项目的形态进入该场景包。
+ */
 export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: {
-  user: Account; /** 卡密绑定的服务：有值时直接进入该服务，跳过目录。 */ entryPackageId?: string; onLogout: () => void; onAdmin?: () => void;
+  user: Account; /** 卡密绑定的唯一服务 ID。 */ entryPackageId?: string; onLogout: () => void; onAdmin?: () => void;
 }) {
   const api = <T,>(path: string, options?: RequestInit) => accessApi<T>(path, options, user.id);
-  const [page, setPage] = useState<ClientPage>("services");
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [run, setRun] = useState<OwnRun>();
-  const [packages, setPackages] = useState<ServicePackage[]>([]);
-  const [packageCursor, setPackageCursor] = useState<string>();
-  const [loadingPackages, setLoadingPackages] = useState(true);
-  const catalogueRead = useRef<{ controller: AbortController; reading: boolean; cursor?: string } | null>(null);
+  const [loadingPackage, setLoadingPackage] = useState(true);
+  const [packageError, setPackageError] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
   const [activePackage, setActivePackage] = useState<ActivePackage>();
   /** 包的只读工程账（「这一集已出了哪几段」这类）——包自己写的，宿主原样投影。 */
   const [packageState, setPackageState] = useState<{ key: string; value: unknown; revision: number } | null>(null);
@@ -128,25 +109,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [reuseBusy, setReuseBusy] = useState("");
   /** 「再做一次」带过来的参数：打开服务页时覆盖默认值，并在页面上说明带了什么。 */
   const [prefill, setPrefill] = useState<{ packageId: string; values: Record<string, unknown>; notice: ReusableInputs }>();
-  const pendingKey = "zane-studio:run-intent:v1:" + user.id;
-  const [pendingRun, setPendingRun] = useState(() => {
-    try { return localStorage.getItem(pendingKey) ?? ""; } catch { return ""; }
-  });
-  const runRef = useRef(run);
-  runRef.current = run;
   /**
    * 「打开服务」里异步回填的时序判据：每次打开服务递增一次，回填时只有仍是最新那次才落地。
-   * 不能用 activePackage state 判等——它在 openPackage 的闭包里是打开**之前**的值，
-   * 首次打开时恒为 undefined，判等永远不成立，工程账就再也不回填：剧集列表、分段进度
-   * 全是空的，明明有剧集也会被当成「还没有剧集」而强制进建集向导。
    */
   const openSequence = useRef(0);
-  const readSequence = useRef(0);
-  const selectingRun = useRef(false);
-  /** 只被授权一个服务时自动进入一次；之后点「服务」仍能回到目录。 */
-  const autoOpenedOnce = useRef(false);
   const { formRef, resultsRef } = useBlockAnchor(pageAction);
-  const scrolled = useScrolled();
   /** 当前服务是否还有进行中的任务：侧栏历史要跟着刷新，哪怕当前选中的已经完成。 */
   const hasActiveRailRuns = packageRuns.some(item => item.packageId === activePackage?.packageId && ["queued", "running", "waiting_confirm"].includes(item.status));
 
@@ -158,8 +125,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     return api<T>(path, { ...options, signal: receipts.accountSignal() });
   }
   const packageActionLock = useRef(false);
-  const packageView = useRef({ page, id: activePackage?.packageId, selectedEpisode, selectedSegment });
-  packageView.current = { page, id: activePackage?.packageId, selectedEpisode, selectedSegment };
+  const packageView = useRef({ id: activePackage?.packageId, selectedEpisode, selectedSegment });
+  packageView.current = { id: activePackage?.packageId, selectedEpisode, selectedSegment };
   function beginPackageAction() {
     if (busy || packageActionLock.current || !activePackage) return;
     packageActionLock.current = true;
@@ -167,7 +134,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     const opened = openSequence.current;
     const start = packageView.current;
     const sameService = () => receipts.isActive() && openSequence.current === opened &&
-      packageView.current.page === "services" && packageView.current.id === start.id;
+      packageView.current.id === start.id;
     return {
       sameService,
       current: () => sameService() && packageView.current.selectedEpisode === start.selectedEpisode && packageView.current.selectedSegment === start.selectedSegment,
@@ -175,25 +142,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     };
   }
 
-  async function loadPackages(cursor?: string) {
-    const scope = catalogueRead.current;
-    if (!scope || scope.reading || (cursor && cursor !== scope.cursor)) return;
-    scope.reading = true; setLoadingPackages(true);
-    const { signal } = scope.controller;
-    try {
-      const data = await api<ServiceDirectoryPage<ServicePackage>>(
-        "/api/v1/self/packages" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { signal });
-      if (signal.aborted) return;
-      // Offset pages can overlap after a catalogue edit. Keep server order and one card per ID.
-      setPackages(current => cursor
-        ? [...new Map([...current, ...data.packages].map(item => [item.packageId, item])).values()]
-        : data.packages);
-      scope.cursor = data.hasMore ? data.nextCursor : undefined;
-      setPackageCursor(scope.cursor);
-      return data;
-    } catch (error) { if (!signal.aborted) throw error; }
-    finally { scope.reading = false; if (!signal.aborted) setLoadingPackages(false); }
-  }
   async function openPackage(packageId: string, options: { silentMissing?: boolean; carried?: typeof prefill; signal?: AbortSignal } = {}) {
     const detail = await api<ActivePackage>("/api/v1/self/packages/" + encodeURIComponent(packageId), { signal: options.signal })
       .catch(error => { if (options.silentMissing) return undefined; throw error; });
@@ -204,17 +152,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setActivePackage(detail);
     setPackageValues(values);
     setEstimatedCost(null);
-    // 切换服务时清空上一次的结果与筛选：packageRuns 是整个账号的运行列表，
-    // 不清空会让新服务的结果区短暂显示上一个服务的历史。
     setPackageRun(undefined);
     setHistoryFilter("all");
-    setPage("services");
     setPageAction(undefined);
     // 工程账：读不到就当没有（新包/没出过片），不阻断打开服务。
-    // 包声明了 stateKey 就按它取那条账；不传 key 服务端会回落「最近更新的一条」，可能与包声明的不一致。
     setPackageState(null);
     const stateKey = detail.presentation?.workspace?.multiTurn?.stateKey ?? detail.presentation?.workspace?.stateSummary?.stateKey;
-    // 打开序号：只有最后一次「打开服务」的异步回填能落地，避免连点两个服务时互相覆盖。
     const openToken = ++openSequence.current;
     setSelectedSeries("");
     setSeriesFormMode("none");
@@ -232,14 +175,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       setEstimatedCost(prepared.costPlan?.total ?? 0);
       if (prepared.credits) setCredits(prepared.credits);
     } catch { /* 预检失败不阻断打开服务；提交时仍会再算一次 */ }
-  }
-  /** 用历史运行的原始输入重开创建页：仍是新的一次运行，照常预检、确认与计费。 */
-  async function reusePackageInputs(packageId: string, values: Record<string, unknown>, notice: ReusableInputs) {
-    if (!packageId) { setError("无法确定这条运行属于哪个服务，请从服务目录重新打开。"); return; }
-    const carried = { packageId, values, notice };
-    setPrefill(carried);
-    setError("");
-    await openPackage(packageId, { carried });
+    return detail;
   }
   /** 输入变化后重新预估（防抖），让价格跟着参数走。 */
   async function refreshEstimate(nextValues: Record<string, unknown>) {
@@ -558,8 +494,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     if (multiTurnCreating()) return "创建剧集";
     return "出这一段";
   }
-  async function loadPackageRuns() {
-    const data = await api<{ items: ServiceRunSummary[] }>("/api/v1/self/package-runs");
+  async function loadPackageRuns(packageIdOverride?: string) {
+    const targetId = packageIdOverride ?? activePackage?.packageId ?? entryPackageId ?? user.packageIds?.[0];
+    const query = targetId ? "?packageId=" + encodeURIComponent(targetId) : "";
+    const data = await api<{ items: ServiceRunSummary[] }>("/api/v1/self/package-runs" + query);
     setPackageRuns(data.items);
     return data.items;
   }
@@ -757,9 +695,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         void refresh();
       }
       if (!inWorkspace) {
-        setActivePackage(undefined);
-        setPage("results");
-        setPageAction(undefined);
+        setPageAction("results");
       }
       // List/credit refresh is best effort, never a rejection of an accepted run.
       try { await loadPackageRuns(); if (receipts.isActive()) await loadCredits(); }
@@ -834,37 +770,53 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     try { await action(); } catch (e) { setError((e as Error).message); }
   }
 
-  // 卡密绑定了服务：登录后直接进那个服务，用户不需要在目录里挑。
+  // 独立场景包入口：每张卡密对应唯一一个服务，进入即直达该服务，不展示目录页。
+  const boundPackageKey = entryPackageId ?? user.packageIds?.[0] ?? "";
   useEffect(() => {
-    const bound = entryPackageId ?? (/(?:^#|&)service=([^&]+)/.exec(window.location.hash)?.[1]
-      ? decodeURIComponent(/(?:^#|&)service=([^&]+)/.exec(window.location.hash)![1]) : undefined);
-    if (!bound) return;
     const controller = new AbortController();
-    void attempt(async () => {
-      await openPackage(bound, { silentMissing: true, signal: controller.signal });
-      if (!controller.signal.aborted) setPage("services");
-    });
-    return () => controller.abort();
-  }, [entryPackageId]);
-  useEffect(() => { void attempt(async () => { await loadCredits(); }); }, []);
-  useEffect(() => {
-    if (page === "account") void attempt(async () => { await loadCredits(); await loadLedger(); });
-    if (page !== "services") return;
-    const controller = new AbortController();
-    catalogueRead.current = { controller, reading: false };
-    void attempt(async () => {
-      const data = await loadPackages();
-      if (!data) return;
-      await loadPackageRuns(); await loadCredits();
-      // Only a complete singleton auto-opens, once. Back must still reach its directory.
-      const single = singleDirectoryService(data);
-      if (single && !controller.signal.aborted && !packageView.current.id && !autoOpenedOnce.current) {
-        autoOpenedOnce.current = true;
-        await openPackage(single.packageId, { silentMissing: true, signal: controller.signal });
+    const hashMatch = /(?:^#|&)service=([^&]+)/.exec(window.location.hash);
+    const hashPackage = hashMatch ? decodeURIComponent(hashMatch[1]) : undefined;
+    const directId = entryPackageId ?? hashPackage ?? user.packageIds?.[0];
+    setLoadingPackage(true);
+    setPackageError("");
+    void (async () => {
+      try {
+        let targetId = directId;
+        if (!targetId) {
+          const data = await api<ServiceDirectoryPage<ServicePackage>>("/api/v1/self/packages", { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          targetId = data.packages[0]?.packageId;
+        }
+        if (!targetId) {
+          if (!controller.signal.aborted) {
+            setActivePackage(undefined);
+            setPackageError("当前卡密未绑定可用服务，请联系管理员核对卡密或重新发放。");
+          }
+          return;
+        }
+        const detail = await openPackage(targetId, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!detail) {
+          setActivePackage(undefined);
+          setPackageError("绑定的服务当前不可用或已停用，请联系管理员。");
+          return;
+        }
+        await Promise.all([loadPackageRuns(targetId), loadCredits()]);
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setActivePackage(undefined);
+          setPackageError((e as Error).message || "无法加载绑定的服务，请稍后重试。");
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoadingPackage(false);
       }
-    });
-    return () => { controller.abort(); catalogueRead.current = null; };
-  }, [page, user.id]);
+    })();
+    return () => controller.abort();
+  }, [boundPackageKey, user.id]);
+  useEffect(() => {
+    if (!accountOpen) return;
+    void attempt(async () => { await Promise.all([loadCredits(), loadLedger()]); });
+  }, [accountOpen]);
   /**
    * 选中一段就把该段自己的那次运行读进来：产出属于具体分段，用户不该为了看见本段
    * 已经出过的片再点一次「查看本段结果」。只在确实有运行ID、且当前持有的不是它时才发。
@@ -918,122 +870,38 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     }, 3000);
     return () => window.clearInterval(timer);
   }, [activePackage?.packageId, activePackage?.presentation?.workspace?.historyPlacement, hasActiveRailRuns]);
-  useEffect(() => {
-    if (!run || busy || !["queued", "running", "cancelling", "waiting"].includes(run.status)) return;
-    let stopped = false;
-    let timer: number | undefined;
-    let delayMs = 2500;
-    const id = run.runId;
-    const schedule = () => { timer = window.setTimeout(tick, delayMs); };
-    const tick = () => {
-      if (stopped) return;
-      // 页面隐藏时暂停轮询，回到前台由 visibilitychange 立即补一次。
-      if (document.hidden || selectingRun.current) { schedule(); return; }
-      const sequence = ++readSequence.current;
-      void api<OwnRun>("/api/v1/self/runs/" + id).then(value => {
-        if (stopped || sequence !== readSequence.current || runRef.current?.runId !== id) return;
-        const previous = runRef.current;
-        // 状态或进度有变化时保持紧轮询；长时间无变化则退避到 10 秒，降低长任务请求量。
-        const changed = previous?.status !== value.status
-          || previous?.steps.some((step, index) => step.status !== value.steps[index]?.status)
-          || previous?.progress?.settled !== value.progress?.settled;
-        delayMs = changed ? 2500 : Math.min(delayMs * 1.5, 10_000);
-        setRun(value);
-      }).catch(e => {
-        delayMs = Math.min(delayMs * 1.5, 10_000);
-        if (!stopped && sequence === readSequence.current && runRef.current?.runId === id) setError((e as Error).message);
-      }).finally(() => { if (!stopped) schedule(); });
-    };
-    const onVisibility = () => { if (!document.hidden && !stopped && timer !== undefined) { window.clearTimeout(timer); timer = undefined; delayMs = 2500; void tick(); } };
-    document.addEventListener("visibilitychange", onVisibility);
-    schedule();
-    return () => { stopped = true; if (timer !== undefined) window.clearTimeout(timer); document.removeEventListener("visibilitychange", onVisibility); };
-  }, [run?.runId, run?.status, busy]);
-
-  async function navigateToPage(nextPage: ClientPage) {
-    setPage(nextPage);
-    setPageAction(undefined);
-    // 点顶部「服务」= 回到服务目录；否则已打开的服务页会一直占着，导航看起来没反应。
-    if (nextPage === "services") setActivePackage(undefined);
-    setError("");
-  }
-  function retainRunId(id: string) {
-    // Save before the request. If browser storage is unavailable, do not submit.
-    localStorage.setItem(pendingKey, id);
-    setPendingRun(id);
-  }
-  function clearRunId() {
-    localStorage.removeItem(pendingKey);
-    setPendingRun("");
-  }
-  async function reconcileRun() {
-    const current = await api<OwnRun>("/api/v1/self/runs/" + pendingRun);
-    setRun(current); clearRunId(); setPage("results");
-    setNotice("已确认原任务，无需重复提交");
-  }
-  async function selectRun(id: string) {
-    const sequence = ++readSequence.current;
-    selectingRun.current = true;
-    try {
-      const value = await api<OwnRun>("/api/v1/self/runs/" + id);
-      if (sequence !== readSequence.current) return;
-      runRef.current = value;
-      setRun(value);
-    } finally { if (sequence === readSequence.current) selectingRun.current = false; }
-  }
-  async function action(kind: "cancel" | "review" | "resume", reviewAction?: "approve" | "redo") {
-    if (!run) return;
-    setBusy(true); setError("");
-    let newRunId = "";
-    try {
-      if (kind !== "cancel" && !(await confirm({ message: "此操作可能继续外部生成，确认执行？" }))) return;
-      if (kind === "resume") { newRunId = crypto.randomUUID(); retainRunId(newRunId); }
-      const body = kind === "review" ? { reviewId: run.pendingReview?.id, action: reviewAction }
-        : kind === "resume" ? { newRunId } : {};
-      const updated = await api<OwnRun>("/api/v1/self/runs/" + run.runId + "/" + kind, jsonBody(body));
-      if (newRunId) clearRunId();
-      setRun(updated);
-    } catch (e) {
-      if (newRunId && isDefiniteRunRejection(e)) clearRunId();
-      setError((e as Error).message + "；请先刷新任务状态或按原提交ID对账。");
-    } finally { setBusy(false); }
-  }
   function logout() { onLogout(); }
   function returnToAdmin() { onAdmin?.(); }
 
-  const activeRuns = packageRuns.filter(item => ["queued", "running", "waiting_confirm"].includes(item.status));
-  const selectedVideo = ownVideo(run, user.id);
-  // 服务页主题：优先用详情（草稿期刚改过），回退到目录摘要里的配色。
+  // 服务页主题：优先用详情配色。
   const themeStyle = serviceThemeStyle(activePackage?.presentation);
+  const isDarkSurface = activePackage?.presentation?.theme?.surface === "dark";
 
-  /** 结果画廊：结果区块与「作品」页共用，避免两处渲染逻辑不一致。 */
+  /** 结果画廊：在当前场景包内直接展示产出。 */
   function resultGallery(packageRunId: string, emptyHint?: string, live?: boolean) {
     return <ServiceResultGallery packageRunId={packageRunId} emptyHint={emptyHint} live={live} />;
   }
 
-  return <div className="zclient">
-    <header className="zclient-topbar" data-scrolled={scrolled}>
-      <div className="zclient-brand">
-        <span className="zclient-brand-mark">Z</span>
-        <span className="zclient-brand-name">Zane Studio</span>
-      </div>
-      <nav className="zclient-tabs" aria-label="主导航">
-        {navItems.map(([id, label]) => <button key={id} aria-current={page === id || (page === "services" && id === "services") ? "page" : undefined} disabled={busy} onClick={() => void attempt(() => navigateToPage(id))}>{label}</button>)}
-      </nav>
-      <div className="zclient-topbar-right">
-        <span className="zclient-credit" title={credits?.unlimited ? "管理员无限额度" : "可用积分 · 进行中占用 · 总余额"}>
-          {credits?.unlimited ? <>无限<small>额度</small></> : <>{credits ? formatPoints(credits.available) : "—"}<small>积分</small></>}
-        </span>
-        <button type="button" className="zclient-icon-button" aria-label="账户" title="账户" onClick={() => void attempt(() => navigateToPage("account"))}><Settings2 size={18} /></button>
-        <button type="button" className="zclient-icon-button" aria-label="帮助与反馈" title="帮助与反馈" onClick={() => void attempt(() => navigateToPage("feedback"))}><MessageCircle size={18} /></button>
-      </div>
-    </header>
+  /** 嵌入各场景包自身头部的轻量积分/账号胶囊：不占独立导航栏。 */
+  const accountBar = (
+    <button
+      type="button"
+      className="zclient-account-pill"
+      aria-label="账户与积分"
+      title={credits?.unlimited ? "管理员无限额度 · 点击查看账户" : "点击查看积分明细与退出登录"}
+      onClick={() => setAccountOpen(true)}
+    >
+      <span>{credits?.unlimited ? <>无限 <small>额度</small></> : <>{credits ? formatPoints(credits.available) : "—"} <small>积分</small></>}</span>
+      <Settings2 size={14} aria-hidden="true" />
+    </button>
+  );
 
+  return <div className="zclient" data-surface={isDarkSurface ? "dark" : "light"}>
     <main className="zclient-main">
-      {(receipts.pending.length > 0 || receipts.recovered.length > 0 || receipts.storageWarning) && <section className="zclient-card" aria-label="服务提交回执" aria-live="polite">
+      {(receipts.pending.length > 0 || receipts.recovered.length > 0 || receipts.storageWarning) && <section className="zclient-card zclient-receipt-bar" aria-label="服务提交回执" aria-live="polite">
         {receipts.storageWarning && <p role="alert">{receipts.storageWarning}</p>}
         {receipts.pending.map(intent => <div key={intent.runId} className="zclient-row">
-          <span>「{operationLabels[intent.operation]}」回执待确认。此服务的同类操作须先查询原编号；其他服务或操作仍可用。</span>
+          <span>「{operationLabels[intent.operation]}」回执待确认。此服务的同类操作须先查询原编号；其他操作仍可用。</span>
           <CopyableId id={intent.runId} label="提交编号" compact />
           <button type="button" className="zclient-btn zclient-btn-ghost" disabled={receipts.checking.includes(intent.runId)}
             onClick={() => void receipts.reconcile(intent)}>{receipts.checking.includes(intent.runId) ? "查询中…" : "查询原提交"}</button>
@@ -1041,12 +909,20 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         {receipts.recovered.map(item => <div key={item.packageRunId} className="zclient-row"><span>原提交已核对：{item.title} · {receiptStatus(item)}</span>
           <CopyableId id={item.packageRunId} label="编号" compact />
           <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => {
-            setPackageRun(item); setPage("results"); setPageAction(undefined); receipts.dismiss(item.packageRunId);
+            setPackageRun(item); setPageAction("results"); receipts.dismiss(item.packageRunId);
           }}>查看这次运行</button>
           <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => receipts.dismiss(item.packageRunId)}>关闭提示</button>
         </div>)}
       </section>}
-      {page === "services" && activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.reviewWorkbench
+
+      {uploadUnknown.length > 0 && <section className="zclient-card zclient-receipt-bar" aria-label="待核验上传">
+        <div className="zclient-row">
+          <span>有 {uploadUnknown.length} 个上传待核验。</span>
+          <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(reconcileUploads)}>核对上传</button>
+        </div>
+      </section>}
+
+      {activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.reviewWorkbench
         ? <div style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
             {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
@@ -1055,17 +931,17 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               packageId={activePackage.packageId}
               contract={activePackage.presentation.workspace.reviewWorkbench}
               api={api}
-              onBack={() => { setActivePackage(undefined); setPageAction(undefined); }}
+              accountBar={accountBar}
             />
           </div>
-        : page === "services" && activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.multiTurn
+        : activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.multiTurn
         ? <div style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
             {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
             <MultiTurnWorkspace
               title={activePackage.presentation.workspace?.title ?? activePackage.title}
               subtitle={activePackage.presentation.workspace?.subtitle ?? activePackage.summary}
-              onBack={() => { setActivePackage(undefined); setPageAction(undefined); }}
+              accountBar={accountBar}
               episodes={multiTurnEpisodes() as Record<string, { segments?: Record<string, { status?: string }>; [key: string]: unknown }>}
               selectedEpisode={selectedEpisode}
               selectedSegment={selectedSegment}
@@ -1107,7 +983,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               onNewEpisodeForSeries={openNewEpisodeForSeries}
             />
           </div>
-        : page === "services" && activePackage && activePackage.presentation?.layout === "workspace"
+        : activePackage && activePackage.presentation?.layout === "workspace"
         ? <div style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
             {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
@@ -1118,7 +994,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               cost={estimatedCost}
               busy={busy}
               onSubmit={primaryPackageAction}
-              onBack={() => { setActivePackage(undefined); setPageAction(undefined); }}
+              accountBar={accountBar}
               form={serviceFields()}
               result={workspaceResult()}
               stateSummary={workspaceStateSummary()}
@@ -1126,7 +1002,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               resultActions={workspaceResultActions()}
             />
           </div>
-        : page === "services" && activePackage
+        : activePackage
         ? <div className="zclient-shell is-wide" style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
             {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
@@ -1136,7 +1012,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               summary={activePackage.summary}
               activeAction={pageAction}
               onAction={setPageAction}
-              onBack={() => { setActivePackage(undefined); setPageAction(undefined); }}
+              accountBar={accountBar}
               formRef={formRef}
               resultsRef={resultsRef}
               results={latestResult()}
@@ -1157,168 +1033,61 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               </form>}
             />
           </div>
-        : <div className="zclient-shell">
-            <div className="zclient-stack">
-              {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
-              {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
-
-              {(pendingRun || uploadUnknown.length > 0) && <section className="zclient-card">
-                <h2>待核验</h2>
-                {pendingRun && <p className="zclient-muted">有一条提交尚未取得回执，请不要重复提交。<button className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(reconcileRun)}>查询原任务</button></p>}
-                {uploadUnknown.length > 0 && <p className="zclient-muted">有 {uploadUnknown.length} 个上传待核验。<button className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(reconcileUploads)}>核对上传</button></p>}
-              </section>}
-
-              {page === "services" && <>
-                <div className="zclient-heading">
-                  <div>
-                    <span className="zclient-eyebrow">服务</span>
-                    <h1>全部服务</h1>
-                    <p>每个服务有自己的页面与流程，打开就能用。</p>
-                  </div>
-                </div>
-                {activeRuns.length > 0 && <section className="zclient-section">
-                  <div className="zclient-section-head"><h2>进行中</h2></div>
-                  <div className="zclient-card zclient-card-flat">
-                    <ul className="zclient-list">{activeRuns.map(item => <li key={item.packageRunId}>
-                      <div className="zclient-list-item" role="button" tabIndex={busy ? -1 : 0}
-                        aria-label={`查看 ${item.title}`}
-                        onClick={() => { if (!busy) { setPackageRun(item); setPage("results"); } }}
-                        onKeyDown={event => { if (!busy && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setPackageRun(item); setPage("results"); } }}>
-                        <span className="zclient-list-main">
-                          <strong className="zclient-list-title">{item.title}</strong>
-                          <CopyableId id={item.packageRunId} label="编号" compact />
-                        </span>
-                        <span className="zclient-pill" data-tone={serviceStageTone(item.stage)}>{serviceStageLabel(item.stage)}</span>
-                        <span className="zclient-list-chevron" aria-hidden="true">›</span>
-                      </div>
-                    </li>)}</ul>
-                  </div>
-                </section>}
-
-                <div className="zclient-services" aria-busy={loadingPackages}>
-                  {packages.map(item => <ServiceCard key={item.packageId}
-                    title={item.headline ?? item.title}
-                    summary={item.summary}
-                    accent={item.accent}
-                    cover={item.showcase?.[0]?.url}
-                    itemCount={item.itemCount}
-                    disabled={busy}
-                    onOpen={() => void attempt(() => openPackage(item.packageId))} />)}
-                </div>
-                {packageCursor && <button type="button" className="zclient-btn" disabled={busy || loadingPackages}
-                  onClick={() => void attempt(() => loadPackages(packageCursor))}>加载更多服务</button>}
-                {!packages.length && (loadingPackages ? <p role="status">正在加载服务…</p>
-                  : <div className="zclient-card zclient-empty"><div>暂无可用的服务</div><div>请联系管理员开通并发布。</div></div>)}
-              </>}
-
-              {page === "results" && <>
-                <div className="zclient-heading">
-                  <div>
-                    <span className="zclient-eyebrow">我的作品</span>
-                    <h1>作品</h1>
-                    <p>每次任务的产出都在这里，按任务分组。</p>
-                  </div>
-                </div>
-
-                {packageRun && <section className="zclient-card">
-                  <div className="zclient-row" style={{ justifyContent: "space-between" }}>
-                    <h2 style={{ margin: 0 }}>{packageRun.title}</h2>
+        : <div className="zclient-standalone-state">
+            <section className="zclient-card">
+              {loadingPackage
+                ? <p role="status" className="zclient-muted">正在加载项目…</p>
+                : <>
+                    <h2>{packageError ? "无法进入项目" : "暂无可用项目"}</h2>
+                    <p className="zclient-muted">{packageError || "当前卡密未绑定可用服务，请联系管理员核对卡密或重新发放。"}</p>
                     <div className="zclient-row">
-                      <span className="zclient-pill" data-tone={packageRun.status === "completed_with_errors" ? "warn" : serviceStageTone(packageRun.stage)}>{receiptStatus(packageRun)}</span>
-                      <button className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(async () => { const latest = await api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(packageRun.packageRunId)); setPackageRun(latest); })}>刷新</button>
+                      <button type="button" className="zclient-btn" onClick={() => void attempt(async () => logout())}><LogOut size={15} />退出登录</button>
+                      {onAdmin && <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(async () => returnToAdmin())}>返回管理后台</button>}
                     </div>
-                  </div>
-                  <CopyableId id={packageRun.packageRunId} />
-                  {packageRun.progress && packageRun.progress.completed > 0 && resultGallery(packageRun.packageRunId)}
-                  {packageRun.progress && packageRun.progress.total > 1 && <p className="zclient-muted">已完成 {packageRun.progress.completed} / {packageRun.progress.total} 步</p>}
-                  {packageRun.stage === "failed" && <div className="zclient-notice" data-tone="bad">
-                    <span>这一步没有成功。已消耗的积分会自动退回。</span>
-                    {packageRun.retry && <button className="zclient-btn zclient-btn-primary" disabled={busy} onClick={() => void confirmPackageItem(packageRun.retry!.itemId, "retry")}>重试</button>}
-                  </div>}
-                  {packageRun.confirmation && <div className="zclient-row">
-                    <span className="zclient-muted">第 {packageRun.confirmation.step} 步已完成，满意就继续。</span>
-                    <button className="zclient-btn zclient-btn-primary" disabled={busy} onClick={() => void confirmPackageItem(packageRun.confirmation!.itemId, "approve")}>满意，继续</button>
-                    <button className="zclient-btn" disabled={busy} onClick={() => void confirmPackageItem(packageRun.confirmation!.itemId, "redo")}>重做这一步</button>
-                  </div>}
-                  <details className="zclient-steps">
-                    <summary>本次提交的原始输入</summary>
-                    <PackageRunInputs packageRunId={packageRun.packageRunId} userId={user.id} busy={busy}
-                      onReuse={(values, reusable) => void attempt(() => reusePackageInputs(packageRun.packageId ?? "", values, reusable))} />
-                  </details>
-                </section>}
-
-                <OwnVideoResults key={user.id} userId={user.id} selected={selectedVideo} />
-                <section className="zclient-card">
-                  <h2>服务任务记录</h2>
-                  {!packageRuns.length && <div className="zclient-empty"><div>还没有服务任务</div><div>从「服务」开始第一个。</div></div>}
-                  {/* 用户面只列服务运行：单场景运行是服务的内部实现，不在这里单独出现。 */}
-                  <ul className="zclient-list">
-                    {packageRuns.map(item => <li key={item.packageRunId}>
-                      {/* 整行可点：用可聚焦容器而不是 <button>，因为行内有「复制」按钮，按钮不能嵌套。 */}
-                      <div className="zclient-list-item" role="button" tabIndex={busy ? -1 : 0}
-                        aria-label={`查看 ${item.title} 的结果`}
-                        aria-disabled={busy || undefined}
-                        onClick={() => { if (!busy) setPackageRun(item); }}
-                        onKeyDown={event => { if (!busy && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setPackageRun(item); } }}>
-                        <span className="zclient-list-main">
-                          <strong className="zclient-list-title">{item.title}</strong>
-                          <CopyableId id={item.packageRunId} />
-                        </span>
-                        <span className="zclient-pill" data-tone={serviceStageTone(item.stage)}>{serviceStageLabel(item.stage)}{item.progress && item.progress.total > 1 ? ` · ${item.progress.completed}/${item.progress.total}` : ""}</span>
-                        <span className="zclient-list-chevron" aria-hidden="true">›</span>
-                      </div>
-                    </li>)}
-                  </ul>
-                </section>
-
-                {run && !run.progress && !selectedVideo && <p className="zclient-muted">当前任务暂无可显示的详情。</p>}
-                {run?.progress && !selectedVideo && <UserRunDetail key={run.runId} run={run} userId={user.id} busy={busy} submissionPending={!!pendingRun}
-                  onRefresh={() => selectRun(run.runId)} onCancel={() => void action("cancel")} onResume={() => void action("resume")}
-                  onReview={decision => void action("review", decision)} />}
-              </>}
-
-              {page === "account" && <>
-                <div className="zclient-heading">
-                  <div>
-                    <span className="zclient-eyebrow">账户</span>
-                    <h1>{user.displayName}</h1>
-                    <p>{user.username}</p>
-                  </div>
-                  <div className="zclient-row">
-                    <button className="zclient-btn" onClick={() => void attempt(async () => logout())}><LogOut size={15} />退出登录</button>
-                    {onAdmin && <button className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(async () => returnToAdmin())}>返回管理后台</button>}
-                  </div>
-                </div>
-
-                <section className="zclient-card">
-                  <h2>积分</h2>
-                  {credits?.unlimited ? <div className="zclient-metrics">
-                    <div className="zclient-metric"><strong>无限</strong><small>管理员额度</small></div>
-                  </div> : <div className="zclient-metrics">
-                    {/* 「可用」与「总余额」现在是同一个值（预扣已直接扣进余额），两栏并列就成了重复数字。
-                        这里只留总余额与进行中占用：前者是能花的钱，后者是正在跑、还没结算的部分。 */}
-                    <div className="zclient-metric"><strong>{credits ? formatPoints(credits.balance) : "—"}</strong><small>总余额</small></div>
-                    <div className="zclient-metric"><strong>{credits ? formatPoints(credits.reserved) : "—"}</strong><small>进行中占用</small></div>
-                  </div>}
-                  <p className="zclient-muted">{credits?.unlimited ? "管理员账号享有无限额度，运行场景与场景包不扣除积分。" : "按上限预扣、按成功产出结算；失败、跳过与取消的部分自动退回，不会事后补扣。进行中占用已含在总余额内，仅用于显示尚未结算的部分。"}</p>
-                </section>
-
-                {ledger.length > 0 && <section className="zclient-card">
-                  <h2>积分记录</h2>
-                  <ul className="zclient-list">{ledger.map(entry => <li key={entry.entryId} className="zclient-list-item" style={{ cursor: "default" }}>
-                    <span className="zclient-list-main">
-                      <strong className="zclient-list-title">{entry.note || ledgerKindLabel(entry.kind)}</strong>
-                      <small>{new Date(entry.createdAt).toLocaleString("zh-CN")}</small>
-                    </span>
-                    <span className="zclient-pill" data-tone={entry.delta >= 0 ? "good" : undefined}>{entry.delta >= 0 ? "+" : ""}{formatPoints(entry.delta)}</span>
-                  </li>)}</ul>
-                </section>}
-              </>}
-
-              {page === "feedback" && <SystemFeedback key={user.id} userId={user.id} />}
-            </div>
+                  </>}
+            </section>
           </div>}
     </main>
+
+    {accountOpen && <div className="zclient-modal-backdrop" role="dialog" aria-modal="true" aria-label="账户与积分" onClick={() => setAccountOpen(false)}>
+      <div className="zclient-modal" onClick={event => event.stopPropagation()}>
+        <div className="zclient-row" style={{ justifyContent: "space-between" }}>
+          <div>
+            <h2 style={{ margin: 0 }}>{user.displayName}</h2>
+            <small>{user.username}</small>
+          </div>
+          <button type="button" className="zclient-icon-button" aria-label="关闭" onClick={() => setAccountOpen(false)}><X size={18} /></button>
+        </div>
+
+        <section className="zclient-section">
+          <h3>积分</h3>
+          {credits?.unlimited ? <div className="zclient-metrics">
+            <div className="zclient-metric"><strong>无限</strong><small>管理员额度</small></div>
+          </div> : <div className="zclient-metrics">
+            <div className="zclient-metric"><strong>{credits ? formatPoints(credits.balance) : "—"}</strong><small>总余额</small></div>
+            <div className="zclient-metric"><strong>{credits ? formatPoints(credits.reserved) : "—"}</strong><small>进行中占用</small></div>
+          </div>}
+          <p className="zclient-muted">{credits?.unlimited ? "管理员账号享有无限额度，运行场景与场景包不扣除积分。" : "按上限预扣、按成功产出结算；失败、跳过与取消的部分自动退回，不会事后补扣。"}</p>
+        </section>
+
+        {ledger.length > 0 && <section className="zclient-section">
+          <h3>积分记录</h3>
+          <ul className="zclient-list">{ledger.map(entry => <li key={entry.entryId} className="zclient-list-item" style={{ cursor: "default" }}>
+            <span className="zclient-list-main">
+              <strong className="zclient-list-title">{entry.note || ledgerKindLabel(entry.kind)}</strong>
+              <small>{new Date(entry.createdAt).toLocaleString("zh-CN")}</small>
+            </span>
+            <span className="zclient-pill" data-tone={entry.delta >= 0 ? "good" : undefined}>{entry.delta >= 0 ? "+" : ""}{formatPoints(entry.delta)}</span>
+          </li>)}</ul>
+        </section>}
+
+        <div className="zclient-row" style={{ justifyContent: "flex-end" }}>
+          {onAdmin && <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => { setAccountOpen(false); returnToAdmin(); }}>返回管理后台</button>}
+          <button type="button" className="zclient-btn" onClick={() => { setAccountOpen(false); logout(); }}><LogOut size={15} />退出登录</button>
+        </div>
+      </div>
+    </div>}
+
     {confirmDialog}
   </div>;
 
@@ -1464,9 +1233,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
           </li>;
         })}</ul>
         : <p className="sws-history-empty">{historyFilter === "all" ? "这个服务还没有任务；生成后进度会出现在这里。" : "没有符合筛选的任务。"}</p>}
-      <button type="button" className="sws-history-more" onClick={() => void attempt(() => navigateToPage("results"))}>
-        <span>查看全部作品</span><span aria-hidden="true">→</span>
-      </button>
     </>;
   }
 

@@ -36,7 +36,7 @@ function BlockHeading({ title, subtitle, center }: { title?: string; subtitle?: 
  * 每个包可以有完全不同的页面结构，但都只用这一套基础组件；
  * 没有配置 page 的旧包按 hero + 卖点 + 表单 + 结果合成默认页，不会变成空白。
  */
-export function ServicePage({ presentation, title, summary, form, results, activeAction, onAction, onBack, formRef, resultsRef }: {
+export function ServicePage({ presentation, title, summary, form, results, activeAction, onAction, onBack, accountBar, formRef, resultsRef }: {
   presentation?: ServicePresentation;
   title: string;
   summary?: string;
@@ -48,6 +48,8 @@ export function ServicePage({ presentation, title, summary, form, results, activ
   onAction?: (action: ServicePageAction) => void;
   /** 返回目录：有值时在页面左上角显示返回入口。 */
   onBack?: () => void;
+  /** 独立项目内嵌的积分与账号胶囊（无外层导航栏）。 */
+  accountBar?: ReactNode;
   formRef?: React.RefObject<HTMLElement | null>;
   resultsRef?: React.RefObject<HTMLElement | null>;
 }) {
@@ -114,6 +116,7 @@ export function ServicePage({ presentation, title, summary, form, results, activ
   });
   return <div className="spage" data-surface={presentation?.theme?.surface ?? "light"}>
     {onBack && <button type="button" className="spage-back" onClick={onBack} aria-label="返回全部服务">← 全部服务</button>}
+    {accountBar && <div className="spage-account-corner">{accountBar}</div>}
     {rendered}
   </div>;
 }

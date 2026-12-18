@@ -59,6 +59,7 @@ export default function CreditManagement() {
     }
     options.sort((left, right) => left.title.localeCompare(right.title, "zh-Hans-CN") || left.id.localeCompare(right.id));
     setServiceOptions(options);
+    setPackageId(current => (current && options.some(o => o.id === current)) ? current : (options[0]?.id ?? ""));
     setServicesLoaded(true);
   }
   useEffect(() => { void attempt(loadBatches); void attempt(loadServices); }, []);
@@ -85,6 +86,10 @@ export default function CreditManagement() {
     catch (e) { setError((e as Error).message); }
   }
   async function createBatch() {
+    if (!packageId.trim()) {
+      setError("请先为该批次绑定一个服务（每张卡密对应一个服务）。");
+      return;
+    }
     setBusy(true); setError(""); setNotice("");
     // 批次ID是幂等键：同ID重复提交由服务端返回原批次（created=false），不会多建一批。
     // 成功后轮换新ID，下一批才是新的一批；失败重试沿用同一ID，避免把「已建成但回执丢失」变成重复批次。
@@ -93,8 +98,8 @@ export default function CreditManagement() {
     try {
       const result = await accessApi<{ batch: Batch; codes: string[]; created: boolean; warning: string }>("/api/v1/redeem-batches", jsonBody({
         batchId: targetBatchId, name: name.trim() || "卡密批次", faceValue: Number(faceValue), count: Number(count),
+        packageId: packageId.trim(),
         ...(expiresAt ? { expiresAt: new Date(expiresAt).toISOString() } : {}),
-        ...(packageId ? { packageId } : {}),
       }));
       setIssued({ batchId: result.batch.batchId, codes: result.codes });
       setNotice((result.created ? "已生成批次 " : "该批次ID已存在，已返回原批次结果（未新建）") + result.batch.batchId + "。" + result.warning);
@@ -188,14 +193,14 @@ export default function CreditManagement() {
         <label>面值（积分）<input className="text-input" type="number" min={1} value={faceValue} onChange={e => setFaceValue(e.target.value)} /></label>
         <label>数量<input className="text-input" type="number" min={1} max={500} value={count} onChange={e => setCount(e.target.value)} /></label>
         <label>有效期（可选）<input className="text-input" type="datetime-local" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} /></label>
-        <label>绑定服务（用户登录后直接进入）<select className="text-input" value={packageId} onChange={e => setPackageId(e.target.value)}>
-          <option value="">不绑定（登录后自己挑）</option>
+        <label>绑定服务（必选，每张卡密对应一个服务）<select className="text-input" value={packageId} onChange={e => setPackageId(e.target.value)} required>
+          {!serviceOptions.length && <option value="">暂无可绑定的服务</option>}
           {serviceOptions.map(option => <option key={option.id} value={option.id}>{option.title}（{option.id}）</option>)}
         </select>
         {servicesLoaded && !serviceOptions.length && <small className="access-muted">当前没有可绑定的服务：场景包未加载成功或尚未部署。</small>}
         </label>
       </div>
-      <button className="button button-dark" disabled={busy || Number(faceValue) < 1 || Number(count) < 1 || Number(count) > 500} onClick={() => void createBatch()}>生成</button>
+      <button className="button button-dark" disabled={busy || !packageId || Number(faceValue) < 1 || Number(count) < 1 || Number(count) > 500} onClick={() => void createBatch()}>生成</button>
       <small>下一个批次ID：{batchId}{pendingBatchId ? "（上次提交未确认，重试会沿用这个ID，避免重复建批）" : ""}</small>
       {issued && <div className="credit-issued">
         <div className="access-inline"><strong>本批明文</strong><button className="button button-outline" onClick={download}>下载 .txt</button><button className="button button-outline" onClick={() => setIssued(null)}>收起</button></div>
