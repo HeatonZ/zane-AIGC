@@ -1,0 +1,353 @@
+"""Package-scoped Streamable HTTP MCP tests covering single-action, multi-stage stateful packages, and ACL isolation."""
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from typing import Any
+
+import httpx
+
+from backend.app import create_app
+from backend.core.config import BackendSettings
+from backend.core.security import Principal
+from backend.domains.assets.repo import MemoryAssetRepo
+from backend.domains.assets.service import AssetService
+from backend.domains.credits.repo import MemoryCreditRepo
+from backend.domains.credits.service import CreditService
+from backend.domains.packages.repo import MemoryPackageRepo
+from backend.domains.packages.service import CodePackageService
+
+PACKAGES_ROOT = Path(__file__).resolve().parents[1] / "scene-packages"
+
+
+class _StubJsWorker:
+    """In-memory worker recording package invocations without spawning external providers."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def invoke(self, method: str, params: dict[str, Any], *, timeout_seconds: float, callbacks: Any) -> dict[str, Any]:
+        self.calls.append({"method": method, "params": params, "timeout": timeout_seconds})
+        pkg_id = params["packageId"]
+        inputs = params.get("inputs") or {}
+        action = params.get("action") or inputs.get("action")
+        if pkg_id == "drama_studio" and action == "create_series":
+            await callbacks.store_set(
+                "episode-state",
+                {"series": {inputs.get("series", "demo"): {"bible": inputs.get("series_bible", "")}}},
+                {},
+            )
+            return {"result": {"outputs": {"series": inputs.get("series"), "action": action}}}
+        return {
+            "result": {
+                "outputs": {
+                    "result": ["/api/v1/self/runs/run-123/media/out.png"],
+                    "action": action,
+                    "echoInputs": inputs,
+                }
+            }
+        }
+
+
+class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="zane_pkg_mcp_")))
+        self.credit_repo = MemoryCreditRepo()
+        self.credit_service = CreditService(self.credit_repo)
+        self.asset_service = AssetService(MemoryAssetRepo(), blob_root=self.root / "assets")
+        self.pkg_repo = MemoryPackageRepo(credit_repo=self.credit_repo)
+        self.worker = _StubJsWorker()
+        self.pkg_service = CodePackageService(
+            self.pkg_repo,
+            packages_root=PACKAGES_ROOT,
+            js_worker=self.worker,  # type: ignore[arg-type]
+        )
+
+        self.user_ai = Principal("u-ai", "Alice", "user", True, package_ids=("ai_image",))
+        self.user_multi = Principal(
+            "u-multi", "Bob", "user", True, package_ids=("ai_image", "drama_studio", "story_video")
+        )
+        self.user_disabled = Principal("u-off", "Disabled", "user", False, package_ids=("ai_image",))
+        self.admin = Principal("u-admin", "Admin", "admin", True)
+
+        for uid in ("u-ai", "u-multi"):
+            await self.credit_repo.apply_delta(
+                user_id=uid,
+                delta_units=5000,
+                kind="adjustment",
+                ref_type="test",
+                ref_id=uid,
+                idempotency_key=f"init-{uid}",
+                actor_user_id=None,
+                note="seed",
+            )
+
+        self.active_principal: Principal | None = self.user_ai
+        settings = BackendSettings(source_root=PACKAGES_ROOT.parent, data_dir=self.root, release_id="test-rel")
+
+        async def resolve_principal(_request: Any) -> Principal | None:
+            return self.active_principal
+
+        self.public_app = create_app(
+            settings,
+            auth_resolver=resolve_principal,
+            credit_service=self.credit_service,
+            asset_service=self.asset_service,
+            package_service=self.pkg_service,
+            public_user_only=True,
+            is_public_entry=True,
+            local_only=False,
+        )
+        self.admin_app = create_app(
+            settings,
+            auth_resolver=resolve_principal,
+            credit_service=self.credit_service,
+            asset_service=self.asset_service,
+            package_service=self.pkg_service,
+            public_user_only=False,
+            is_public_entry=False,
+            local_only=False,
+        )
+        self.pub_client = await self.enterAsyncContext(
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=self.public_app), base_url="http://public.test")
+        )
+        self.adm_client = await self.enterAsyncContext(
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=self.admin_app), base_url="http://admin.test")
+        )
+
+    async def rpc(self, client: httpx.AsyncClient, path: str, method: str, **params: Any) -> dict[str, Any]:
+        resp = await client.post(path, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertIn("result", body, body)
+        return body["result"]
+
+    async def call_tool(
+        self, client: httpx.AsyncClient, path: str, name: str, arguments: dict[str, Any], *, expect_error: str | None = None
+    ) -> dict[str, Any]:
+        result = await self.rpc(client, path, "tools/call", name=name, arguments=arguments)
+        payload = result["structuredContent"]
+        if expect_error is not None:
+            self.assertTrue(result["isError"], payload)
+            self.assertEqual(payload["error"]["code"], expect_error)
+            return payload["error"]
+        self.assertFalse(result["isError"], payload)
+        return payload["data"]
+
+    async def test_ai_image_single_action_mcp_and_public_root_binding(self) -> None:
+        self.active_principal = self.user_ai
+
+        # Public root /mcp auto-binds to the user's single CDK package (ai_image)
+        init = await self.rpc(self.pub_client, "/mcp", "initialize")
+        self.assertEqual(init["serverInfo"]["name"], "zane-package-ai_image")
+
+        tools = {t["name"]: t for t in (await self.rpc(self.pub_client, "/mcp", "tools/list"))["tools"]}
+        self.assertIn("generate_image", tools)
+        self.assertIn("get_run_status", tools)
+        self.assertIn("list_runs", tools)
+        self.assertIn("estimate_cost", tools)
+        self.assertIn("get_account_credits", tools)
+        self.assertIn("upload_media", tools)
+
+        # Strictly no admin or generic registry meta-tools exposed
+        for forbidden in (
+            "list_code_packages",
+            "update_code_package_config",
+            "reload_code_package",
+            "list_assets",
+            "list_own_packages",
+            "start_own_package_run",
+            "list_legacy_archive",
+        ):
+            self.assertNotIn(forbidden, tools)
+
+        schema = tools["generate_image"]["inputSchema"]
+        self.assertEqual(schema["required"], ["prompt"])
+        self.assertFalse(schema["additionalProperties"])
+        self.assertIn("clientRequestId", schema["properties"])
+        self.assertIn("images", schema["properties"])
+        self.assertEqual(schema["properties"]["images"]["type"], "array")
+        self.assertIn("0.05", tools["generate_image"]["description"])
+
+        # Resources only expose package-scoped URIs, never admin zane://guide/*
+        resources = (await self.rpc(self.pub_client, "/mcp", "resources/list"))["resources"]
+        uris = [r["uri"] for r in resources]
+        self.assertEqual(uris, ["pkg://ai_image/info"])
+        info_read = await self.rpc(self.pub_client, "/mcp", "resources/read", uri="pkg://ai_image/info")
+        info_doc = json.loads(info_read["contents"][0]["text"])
+        self.assertEqual(info_doc["packageId"], "ai_image")
+        self.assertEqual(info_doc["tools"], ["generate_image"])
+
+        # Auxiliary tools: estimate_cost, get_account_credits, upload_media
+        cost = await self.call_tool(self.pub_client, "/mcp", "estimate_cost", {})
+        self.assertTrue(cost["billable"])
+        self.assertAlmostEqual(cost["costPlan"]["total"], 0.05)
+
+        credits = await self.call_tool(self.pub_client, "/mcp", "get_account_credits", {})
+        self.assertGreater(credits["available"], 0)
+
+        uploaded = await self.call_tool(
+            self.pub_client,
+            "/mcp",
+            "upload_media",
+            {"fileName": "ref.png", "contentBase64": base64.b64encode(b"fake-png").decode("ascii"), "kind": "image"},
+        )
+        self.assertTrue(uploaded["previewUrl"])
+
+        # Execute generate_image with idempotency key & check status + list_runs
+        run = await self.call_tool(
+            self.pub_client,
+            "/mcp",
+            "generate_image",
+            {"prompt": "orange cat on windowsill", "images": [uploaded["previewUrl"]], "clientRequestId": "req-cat-1"},
+        )
+        self.assertEqual(run["packageRunId"], "req-cat-1")
+        self.assertEqual(run["status"], "completed")
+        # Idempotent replay rejects duplicate execution and does not invoke worker a second time
+        await self.call_tool(
+            self.pub_client,
+            "/mcp",
+            "generate_image",
+            {"prompt": "orange cat on windowsill", "clientRequestId": "req-cat-1"},
+            expect_error="PACKAGE_RUN_ALREADY_EXISTS",
+        )
+        self.assertEqual(len(self.worker.calls), 1)
+        status = await self.call_tool(self.pub_client, "/mcp", "get_run_status", {"packageRunId": "req-cat-1"})
+        self.assertEqual(status["status"], "completed")
+        self.assertEqual(len(status["mediaOutputs"]), 1)
+        self.assertEqual(status["mediaOutputs"][0]["media"][0]["url"], "/api/v1/self/runs/run-123/media/out.png")
+
+        listed = await self.call_tool(self.pub_client, "/mcp", "list_runs", {"limit": 10})
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(listed["items"][0]["packageRunId"], "req-cat-1")
+
+        # Unknown argument & missing required argument rejected cleanly
+        await self.call_tool(
+            self.pub_client, "/mcp", "generate_image", {"prompt": "hi", "extraField": 1}, expect_error="INVALID_REQUEST"
+        )
+        await self.call_tool(self.pub_client, "/mcp", "generate_image", {}, expect_error="INVALID_REQUEST")
+
+    async def test_drama_studio_multi_stage_actions_and_state_resource(self) -> None:
+        self.active_principal = self.user_multi
+        path = "/mcp/packages/drama_studio"
+
+        init = await self.rpc(self.pub_client, path, "initialize")
+        self.assertEqual(init["serverInfo"]["name"], "zane-package-drama_studio")
+
+        tools = {t["name"]: t for t in (await self.rpc(self.pub_client, path, "tools/list"))["tools"]}
+        for expected in (
+            "create_series",
+            "ideate_topics",
+            "design_short_video",
+            "design_visual_assets",
+            "generate_storyboard",
+            "produce_segment",
+            "upscale_segment",
+            "assemble_episode",
+            "upload_media",
+        ):
+            self.assertIn(expected, tools)
+        # Non-billable planning action should not advertise generation fee; produce_segment should
+        self.assertNotIn("0.5", tools["create_series"]["description"])
+        self.assertIn("0.5", tools["produce_segment"]["description"])
+
+        # State resource before initialization returns initialized=False gracefully
+        res_list = (await self.rpc(self.pub_client, path, "resources/list"))["resources"]
+        self.assertIn("pkg://drama_studio/state/episode-state", [r["uri"] for r in res_list])
+        before = await self.rpc(
+            self.pub_client, path, "resources/read", uri="pkg://drama_studio/state/episode-state"
+        )
+        before_doc = json.loads(before["contents"][0]["text"])
+        self.assertFalse(before_doc["initialized"])
+
+        # Calling create_series writes state; reading resource reflects it
+        await self.call_tool(
+            self.pub_client,
+            path,
+            "create_series",
+            {"series": "猫老板", "series_bible": "赛博都市轻喜剧"},
+        )
+        after = await self.rpc(
+            self.pub_client, path, "resources/read", uri="pkg://drama_studio/state/episode-state"
+        )
+        after_doc = json.loads(after["contents"][0]["text"])
+        self.assertTrue(after_doc["initialized"])
+        self.assertIn("猫老板", after_doc["value"]["series"])
+
+        # Calling produce_segment routes to action="run_segment"
+        await self.call_tool(
+            self.pub_client,
+            path,
+            "produce_segment",
+            {"series": "猫老板", "episode_no": "1", "segment": "s01", "brief": "开场特写"},
+        )
+        self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "run_segment")
+    async def test_story_video_action_projection_without_media_upload(self) -> None:
+        self.active_principal = self.user_multi
+        path = "/mcp/packages/story_video"
+        tools = {t["name"]: t for t in (await self.rpc(self.pub_client, path, "tools/list"))["tools"]}
+        for expected in ("create_project", "save_story", "generate_image", "make_music", "export_edit_package"):
+            self.assertIn(expected, tools)
+        # story_video has no *_list media inputs, so upload_media is omitted
+        self.assertNotIn("upload_media", tools)
+
+    async def test_acl_isolation_and_protocol_guards(self) -> None:
+        # Unauthenticated -> 401
+        self.active_principal = None
+        r401 = await self.pub_client.post(
+            "/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+        )
+        self.assertEqual(r401.status_code, 401)
+
+        # Disabled account -> 401
+        self.active_principal = self.user_disabled
+        r_dis = await self.pub_client.post(
+            "/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+        )
+        self.assertEqual(r_dis.status_code, 401)
+
+        # Cross-package access denied -> 403
+        self.active_principal = self.user_ai
+        r403 = await self.pub_client.post(
+            "/mcp/packages/drama_studio", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+        )
+        self.assertEqual(r403.status_code, 403)
+        self.assertEqual(r403.json()["code"], "PACKAGE_ACCESS_DENIED")
+
+        # Multi-package user hitting public /mcp without package_id gets clear 400 guidance
+        self.active_principal = self.user_multi
+        r400 = await self.pub_client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        self.assertEqual(r400.status_code, 400)
+        self.assertEqual(r400.json()["code"], "PACKAGE_ID_REQUIRED")
+
+        # Admin credential rejected on public entry -> 403 PUBLIC_USER_ONLY
+        self.active_principal = self.admin
+        r_pub_admin = await self.pub_client.post(
+            "/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+        )
+        self.assertEqual(r_pub_admin.status_code, 403)
+        self.assertEqual(r_pub_admin.json()["code"], "PUBLIC_USER_ONLY")
+
+        # Admin on private admin listener CAN debug /mcp/packages/ai_image and still sees zero admin tools there
+        adm_tools = {t["name"]: t for t in (await self.rpc(self.adm_client, "/mcp/packages/ai_image", "tools/list"))["tools"]}
+        self.assertIn("generate_image", adm_tools)
+        self.assertNotIn("list_code_packages", adm_tools)
+
+        # Unknown package -> 404
+        r404 = await self.adm_client.post(
+            "/mcp/packages/nonexistent_pkg", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+        )
+        self.assertEqual(r404.status_code, 404)
+
+        # GET / DELETE -> 405
+        for method in ("GET", "DELETE"):
+            r405 = await self.pub_client.request(method, "/mcp/packages/ai_image")
+            self.assertEqual(r405.status_code, 405)
+            self.assertEqual(r405.headers.get("allow"), "POST")
+
+
+if __name__ == "__main__":
+    unittest.main()

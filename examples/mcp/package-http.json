@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "zane-ai-image": {
+      "type": "http",
+      "url": "http://127.0.0.1:8799/mcp/packages/ai_image",
+      "headers": {
+        "Authorization": "Bearer ${ZANE_API_TOKEN}"
+      }
+    }
+  }
+}

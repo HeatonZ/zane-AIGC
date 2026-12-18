@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from backend.contracts.mcp import create_mcp_router
 from backend.contracts.openapi import export_openapi
+from backend.contracts.package_mcp import create_package_mcp_router
 from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.core.db import Database
@@ -446,14 +447,25 @@ def create_app(
         from backend.domains.runs.routes import mount_run_sse_routes
 
         mount_run_sse_routes(app, run_service, resolve_context, trusted_origin=trusted_origin)
-    app.include_router(
-        create_mcp_router(
-            registry,
-            resolve_context,
-            release_id=settings.release_id,
-            trusted_origin=trusted_origin,
+    if package_service is not None:
+        app.include_router(
+            create_package_mcp_router(
+                package_service,
+                resolve_context,
+                credit_service=credit_service,
+                asset_service=asset_service,
+                mount_root_mcp=public_user_only,
+            )
         )
-    )
+    if not (public_user_only and package_service is not None):
+        app.include_router(
+            create_mcp_router(
+                registry,
+                resolve_context,
+                release_id=settings.release_id,
+                trusted_origin=trusted_origin,
+            )
+        )
 
     @app.get("/api/v1/openapi.json", include_in_schema=False)
     async def get_openapi_schema(request: Request) -> JSONResponse:

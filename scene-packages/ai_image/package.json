@@ -60,6 +60,11 @@
         "emptyHint": "第一次生成通常需要几十秒",
         "cta": "生成图片"
       }
+    },
+    "mcp": {
+      "enabled": true,
+      "toolName": "generate_image",
+      "description": "根据文字描述生成图片；若传入已上传的参考图链接（images），则按描述编辑或融合参考图。"
     }
   }
 }

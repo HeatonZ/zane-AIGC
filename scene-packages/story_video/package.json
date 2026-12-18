@@ -260,6 +260,76 @@
         "emptyHint": "执行后显示结果。",
         "cta": "执行操作"
       }
+    },
+    "mcp": {
+      "enabled": true,
+      "description": "故事视频工作流工具集：项目管理、故事稿保存、分镜配图/改图、配乐、音频时间戳对齐与时间线导出。",
+      "actions": [
+        {
+          "action": "create_project",
+          "toolName": "create_project",
+          "description": "创建或初始化故事视频项目。",
+          "inputFields": ["project", "episode", "story"],
+          "requiredFields": ["project"],
+          "billable": false
+        },
+        {
+          "action": "save_story",
+          "toolName": "save_story",
+          "description": "保存故事稿或分集稿。",
+          "inputFields": ["project", "episode", "story"],
+          "requiredFields": ["project", "story"],
+          "billable": false
+        },
+        {
+          "action": "add_segment",
+          "toolName": "add_segment",
+          "description": "为指定项目分集新增段落及说明。",
+          "inputFields": ["project", "episode", "segment", "story_note", "image_prompt"],
+          "requiredFields": ["project", "segment"],
+          "billable": false
+        },
+        {
+          "action": "generate_image",
+          "toolName": "generate_image",
+          "description": "按已确认提示词为指定段落生成配图。",
+          "inputFields": ["project", "episode", "segment", "image_prompt", "image_engine", "ratio", "mp", "seed", "gpt_model"],
+          "requiredFields": ["project", "image_prompt"],
+          "billable": true
+        },
+        {
+          "action": "edit_image",
+          "toolName": "edit_image",
+          "description": "基于锚图或参考素材 ID 对配图进行图生图编辑。",
+          "inputFields": ["project", "episode", "segment", "image_prompt", "ratio", "mp", "seed", "anchor_run_id", "anchor_output_key", "anchor_media_index", "reference_asset_id", "reference_asset_version"],
+          "requiredFields": ["project", "image_prompt"],
+          "billable": true
+        },
+        {
+          "action": "make_music",
+          "toolName": "make_music",
+          "description": "为故事视频项目生成背景配乐。",
+          "inputFields": ["project", "episode", "music_caption", "music_lyrics", "music_seconds"],
+          "requiredFields": ["project", "music_caption"],
+          "billable": true
+        },
+        {
+          "action": "save_timing",
+          "toolName": "save_timing",
+          "description": "导入实际配音音频时间戳 JSON。",
+          "inputFields": ["project", "episode", "timing_json", "audio_path", "duration", "fps"],
+          "requiredFields": ["project", "timing_json"],
+          "billable": false
+        },
+        {
+          "action": "export_edit_package",
+          "toolName": "export_edit_package",
+          "description": "导出包含 SRT 字幕与 FCPXML 时间线的受控剪辑包。",
+          "inputFields": ["project", "episode", "images_json", "audio_path", "duration", "fps"],
+          "requiredFields": ["project"],
+          "billable": false
+        }
+      ]
     }
   }
 }

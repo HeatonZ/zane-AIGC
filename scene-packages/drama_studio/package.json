@@ -340,6 +340,115 @@
         "emptyHint": "出片通常需要几分钟到十几分钟，纯文本策划只需十几秒",
         "cta": "出这一段"
       }
+    },
+    "mcp": {
+      "enabled": true,
+      "description": "短剧工坊全链路工具集：建剧、选题/故事/改编、短视频策划、视觉定妆、分镜拆段、逐段出片、选片、超分补帧与整集合片。",
+      "resources": [
+        {
+          "key": "episode-state",
+          "name": "短剧工坊剧集与分集进度状态",
+          "description": "读取当前账号在短剧工坊中的剧集设定、角色/场景资产、各分集策划/分镜进度与分段产出。"
+        }
+      ],
+      "actions": [
+        {
+          "action": "create_series",
+          "toolName": "create_series",
+          "description": "新建一部剧并保存全局设定（世界观、画风、默认画幅与固定角色/场景参考资产），后续分集自动继承。",
+          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "requiredFields": ["series"],
+          "billable": false
+        },
+        {
+          "action": "update_series",
+          "toolName": "update_series",
+          "description": "更新已有剧集的全局设定、画风或视觉参考资产。",
+          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "requiredFields": ["series"],
+          "billable": false
+        },
+        {
+          "action": "ideate_topics",
+          "toolName": "ideate_topics",
+          "description": "根据灵感与题材孵化 3–5 个高完播率短剧选题方向。",
+          "inputFields": ["series", "idea", "genre"],
+          "requiredFields": ["series", "idea"],
+          "billable": false
+        },
+        {
+          "action": "create_story",
+          "toolName": "create_story",
+          "description": "基于灵感生成世界观、角色小传与分集大纲，并自动初始化对应分集档案。",
+          "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"],
+          "requiredFields": ["series", "idea"],
+          "billable": false
+        },
+        {
+          "action": "adapt_long_text",
+          "toolName": "adapt_long_text",
+          "description": "将长文或小说拆解改编为短剧分集并初始化分集档案。",
+          "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"],
+          "requiredFields": ["series", "idea"],
+          "billable": false
+        },
+        {
+          "action": "create_episode",
+          "toolName": "create_episode",
+          "description": "在已有剧集下手动新建一集并记录梗概。",
+          "inputFields": ["series", "episode_no", "idea", "series_bible", "genre", "style", "ratio", "mp"],
+          "requiredFields": ["series", "episode_no"],
+          "billable": false
+        },
+        {
+          "action": "design_short_video",
+          "toolName": "design_short_video",
+          "description": "为指定剧集与集号生成短视频策划（前 3 秒双钩子、冲突弧线、名场面与节拍脚本）。",
+          "inputFields": ["series", "episode_no", "idea", "genre", "style", "target_seconds"],
+          "requiredFields": ["series", "episode_no"],
+          "billable": false
+        },
+        {
+          "action": "design_visual_assets",
+          "toolName": "design_visual_assets",
+          "description": "生成本集角色与场景视觉定妆参考图并沉淀到剧集。",
+          "inputFields": ["series", "episode_no", "style", "ratio"],
+          "requiredFields": ["series", "episode_no"],
+          "billable": false
+        },
+        {
+          "action": "generate_storyboard",
+          "toolName": "generate_storyboard",
+          "description": "生成分镜图并自动派生本集待拍分段队列。",
+          "inputFields": ["series", "episode_no", "style", "ratio"],
+          "requiredFields": ["series", "episode_no"],
+          "billable": false
+        },
+        {
+          "action": "run_segment",
+          "toolName": "produce_segment",
+          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承）。",
+          "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp"],
+          "requiredFields": ["series", "episode_no", "segment"],
+          "billable": true
+        },
+        {
+          "action": "upscale_segment",
+          "toolName": "upscale_segment",
+          "description": "对已出片分段执行画质超分与帧率平滑后处理。",
+          "inputFields": ["series", "episode_no", "segment"],
+          "requiredFields": ["series", "episode_no", "segment"],
+          "billable": true
+        },
+        {
+          "action": "assemble_episode",
+          "toolName": "assemble_episode",
+          "description": "将本集所有已出片分段本地无损拼接为完整 MP4。",
+          "inputFields": ["series", "episode_no"],
+          "requiredFields": ["series", "episode_no"],
+          "billable": false
+        }
+      ]
     }
   }
 }

@@ -32,6 +32,7 @@ class CodePackageSummary(BaseModel):
     inputs: list[dict[str, Any]] = Field(default_factory=list)
     pricing: dict[str, Any] = Field(default_factory=dict)
     presentation: dict[str, Any] = Field(default_factory=dict)
+    mcp: dict[str, Any] = Field(default_factory=dict)
     manifest: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] = Field(default_factory=dict)
     hasTaskHooks: bool = False
