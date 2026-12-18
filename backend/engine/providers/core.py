@@ -434,6 +434,14 @@ class DirectLlmProvider:
         if raw_mp not in (None, ""):
             if isinstance(raw_mp, bool) or not isinstance(raw_mp, (int, float)) or not math.isfinite(raw_mp) or raw_mp < 0.05 or raw_mp > 16:
                 raise ApiError(400, "INVALID_LLM_CONFIG", "maxImageMegapixels 必须为 0.05–16 的数字")
+        raw_max_tokens = config.get("maxTokens")
+        if raw_max_tokens not in (None, ""):
+            if isinstance(raw_max_tokens, bool) or not isinstance(raw_max_tokens, int) or raw_max_tokens < 1 or raw_max_tokens > 200000:
+                raise ApiError(400, "INVALID_LLM_CONFIG", "maxTokens 必须为 1–200000 的整数")
+        raw_schema = config.get("jsonSchema")
+        if raw_schema not in (None, ""):
+            if self._parse_json_schema_config(raw_schema) is None:
+                raise ApiError(400, "INVALID_LLM_CONFIG", "jsonSchema 必须为非空 JSON 对象")
 
     async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str, bool]:
         if self._settings is None:
@@ -487,6 +495,137 @@ class DirectLlmProvider:
         if isinstance(content, list):
             return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
         return ""
+
+    @staticmethod
+    def _finish_reason(data: Any, protocol: str) -> str:
+        if not isinstance(data, dict):
+            return ""
+        if protocol == "anthropic":
+            return str(data.get("stop_reason") or "")
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            return str(choices[0].get("finish_reason") or "")
+        return ""
+
+    @staticmethod
+    def _parse_json_schema_config(raw: Any) -> dict[str, Any] | None:
+        if isinstance(raw, dict):
+            return raw if raw else None
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return None
+            return parsed if isinstance(parsed, dict) and parsed else None
+        return None
+
+    @staticmethod
+    def _build_response_format(json_schema: dict[str, Any] | None) -> dict[str, Any]:
+        if json_schema:
+            if isinstance(json_schema.get("schema"), dict):
+                return {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": str(json_schema.get("name") or "step_output"),
+                        "strict": bool(json_schema.get("strict", True)),
+                        "schema": json_schema["schema"],
+                    },
+                }
+            return {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "step_output",
+                    "strict": True,
+                    "schema": json_schema,
+                },
+            }
+        return {"type": "json_object"}
+
+    @staticmethod
+    def _extract_json_object(text: str, declared: set[str]) -> tuple[dict[str, Any] | None, str]:
+        stripped = (text or "").strip()
+        if not stripped:
+            return None, "empty"
+        try:
+            direct = json.loads(stripped)
+            if isinstance(direct, dict):
+                return direct, ""
+            return None, "not_object"
+        except (ValueError, TypeError):
+            pass
+
+        best: dict[str, Any] | None = None
+        for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", stripped, re.IGNORECASE):
+            inner = match.group(1).strip()
+            if not inner:
+                continue
+            try:
+                candidate = json.loads(inner)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(candidate, dict):
+                if not declared or set(candidate) == declared:
+                    return candidate, ""
+                if best is None:
+                    best = candidate
+        if best is not None:
+            return best, ""
+
+        decoder = json.JSONDecoder()
+        pos = 0
+        attempts = 0
+        while attempts < 32:
+            idx = stripped.find("{", pos)
+            if idx < 0:
+                break
+            attempts += 1
+            try:
+                candidate, end = decoder.raw_decode(stripped, idx)
+            except ValueError:
+                pos = idx + 1
+                continue
+            pos = max(end, idx + 1)
+            if isinstance(candidate, dict):
+                if not declared or set(candidate) == declared:
+                    return candidate, ""
+                if best is None:
+                    best = candidate
+        if best is not None:
+            return best, ""
+        return None, "invalid_json"
+
+    @staticmethod
+    def _format_json_error(
+        reason: str,
+        finish_reason: str,
+        text: str,
+        token: str,
+        *,
+        missing: list[str] | None = None,
+        extra: list[str] | None = None,
+    ) -> tuple[str, str]:
+        if reason == "schema_mismatch":
+            parts: list[str] = []
+            if missing:
+                parts.append(f"缺少：{', '.join(missing)}")
+            if extra:
+                parts.append(f"多余：{', '.join(extra)}")
+            suffix = f"（{'；'.join(parts)}）" if parts else ""
+            return "LLM_OUTPUT_SCHEMA_MISMATCH", f"JSON 输出字段必须与声明的输出端口完全一致{suffix}"
+        if finish_reason in {"length", "max_tokens"}:
+            return (
+                "LLM_OUTPUT_PARSE_FAILED",
+                "直连模型输出因达到 max_tokens 上限被截断，无法解析完整 JSON（可调大 maxTokens 或精简输出）",
+            )
+        if reason == "not_object":
+            return "LLM_OUTPUT_PARSE_FAILED", "JSON 模式要求对象输出"
+        if reason == "empty":
+            return "LLM_OUTPUT_PARSE_FAILED", "直连模型返回了空内容，无法解析 JSON"
+        preview = re.sub(r"\s+", " ", (text or "").strip())[:160]
+        if preview:
+            preview = _safe_provider_message(preview, token)
+            return "LLM_OUTPUT_PARSE_FAILED", f"直连模型输出不是有效 JSON（回复片段：{preview}）"
+        return "LLM_OUTPUT_PARSE_FAILED", "直连模型输出不是有效 JSON"
 
     @staticmethod
     def _render_template(template: str, inputs: dict[str, Any]) -> str:
@@ -634,36 +773,94 @@ class DirectLlmProvider:
                 owned_client = True
             if client is None:
                 return _provider_failure("HTTP_CLIENT_UNAVAILABLE", "HTTP transport 未装配，无法调用直连模型")
+            retries = int(ctx.config.get("retries", 0))
+            mode = ctx.config.get("outputMode", "json")
+            declared_keys = [
+                str(port["key"])
+                for port in ctx.output_ports
+                if isinstance(port, dict) and isinstance(port.get("key"), str)
+            ]
+            declared = set(declared_keys)
+            json_schema = self._parse_json_schema_config(ctx.config.get("jsonSchema")) if mode == "json" else None
+            system_parts = [
+                part for part in (
+                    str(ctx.config.get("systemPrompt") or ""),
+                    str(ctx.config.get("_resolvedSkillText") or ""),
+                ) if part
+            ]
+            user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
+            if mode == "json" and "json" not in ("\n".join(system_parts) + "\n" + user_prompt).lower():
+                if declared_keys:
+                    system_parts.append(
+                        f"请严格只输出一个合法的 JSON 对象（不要使用 Markdown 代码围栏或额外说明），顶层字段必须且仅包含：{', '.join(declared_keys)}。"
+                    )
+                else:
+                    system_parts.append("请严格只输出一个合法的 JSON 对象（不要使用 Markdown 代码围栏或额外说明）。")
+
+            user_content = await self._multimodal_content(ctx, user_prompt, protocol)
+            active_response_format: dict[str, Any] | None = None
             if protocol == "anthropic":
                 endpoint = base if base.endswith("/messages") else f"{base}/messages"
                 headers = {"anthropic-version": "2023-06-01"}
                 if token:
                     headers["x-api-key"] = token
-                system_parts = [str(ctx.config.get("systemPrompt") or "")]
-                skill = str(ctx.config.get("_resolvedSkillText") or "")
-                if skill:
-                    system_parts.append(skill)
-                user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
-                body: dict[str, Any] = {"model": model, "max_tokens": int(ctx.config.get("maxTokens") or 4096), "messages": [{"role": "user", "content": await self._multimodal_content(ctx, user_prompt, protocol)}]}
-                if any(system_parts):
-                    body["system"] = "\n\n".join(part for part in system_parts if part)
+                base_body: dict[str, Any] = {
+                    "model": model,
+                    "max_tokens": int(ctx.config.get("maxTokens") or 4096),
+                    "messages": [{"role": "user", "content": user_content}],
+                }
+                if system_parts:
+                    base_body["system"] = "\n\n".join(system_parts)
             else:
                 endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
                 headers = {"Authorization": f"Bearer {token}"} if token else {}
-                messages: list[dict[str, str]] = []
-                system_parts = [str(ctx.config.get("systemPrompt") or ""), str(ctx.config.get("_resolvedSkillText") or "")]
-                if any(system_parts):
-                    messages.append({"role": "system", "content": "\n\n".join(part for part in system_parts if part)})
-                user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
-                messages.append({"role": "user", "content": await self._multimodal_content(ctx, user_prompt, protocol)})
-                body = {"model": model, "messages": messages}
-            retries = int(ctx.config.get("retries", 0))
-            mode = ctx.config.get("outputMode", "json")
+                messages: list[dict[str, Any]] = []
+                if system_parts:
+                    messages.append({"role": "system", "content": "\n\n".join(system_parts)})
+                messages.append({"role": "user", "content": user_content})
+                base_body = {"model": model, "messages": messages}
+                if ctx.config.get("maxTokens") not in (None, ""):
+                    base_body["max_tokens"] = int(ctx.config["maxTokens"])
+                if mode == "json":
+                    active_response_format = self._build_response_format(json_schema)
+
             response = None
             data: dict[str, Any] = {}
             text = ""
+            finish_reason = ""
+            parsed_json_outputs: dict[str, Any] | None = None
+            json_error: tuple[str, list[str], list[str]] | None = None
+            repair_messages: list[dict[str, str]] = []
+
             for attempt in range(retries + 1):
-                response = await client.request("POST", endpoint, json_body=body, headers=headers, cancel_event=ctx.cancel_event, timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)), max_response_bytes=4 * 1024 * 1024, idempotent_retries=0, allow_loopback=request_allow_loopback)
+                request_body = deepcopy(base_body)
+                if repair_messages:
+                    request_body["messages"] = list(request_body["messages"]) + repair_messages
+                if protocol == "openai-chat" and active_response_format is not None:
+                    request_body["response_format"] = active_response_format
+
+                while True:
+                    response = await client.request(
+                        "POST", endpoint, json_body=request_body, headers=headers,
+                        cancel_event=ctx.cancel_event,
+                        timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)),
+                        max_response_bytes=4 * 1024 * 1024, idempotent_retries=0,
+                        allow_loopback=request_allow_loopback,
+                    )
+                    if (
+                        protocol == "openai-chat"
+                        and response.status_code in {400, 422}
+                        and "response_format" in request_body
+                    ):
+                        if request_body["response_format"].get("type") == "json_schema":
+                            active_response_format = {"type": "json_object"}
+                            request_body["response_format"] = active_response_format
+                            continue
+                        active_response_format = None
+                        request_body.pop("response_format", None)
+                        continue
+                    break
+
                 if response.status_code in {408, 429, 500, 502, 503, 504, 524} and attempt < retries:
                     await asyncio.sleep(0.25 * (attempt + 1))
                     continue
@@ -675,7 +872,36 @@ class DirectLlmProvider:
                     if isinstance(parsed_response, dict):
                         data = parsed_response
                         text = self._message_text(data, protocol)
-                        if mode == "text" and not text.strip() and attempt < retries:
+                        finish_reason = self._finish_reason(data, protocol)
+                        if mode == "text":
+                            if not text.strip() and attempt < retries:
+                                await asyncio.sleep(0.25 * (attempt + 1))
+                                continue
+                            break
+                        parsed, reason = self._extract_json_object(text, declared)
+                        if parsed is not None:
+                            if not declared or set(parsed) == declared:
+                                parsed_json_outputs = parsed
+                                json_error = None
+                                break
+                            missing = sorted(declared - set(parsed))
+                            extra = sorted(set(parsed) - declared)
+                            json_error = ("schema_mismatch", missing, extra)
+                        else:
+                            json_error = (reason, [], [])
+                        if attempt < retries and finish_reason not in {"length", "max_tokens"}:
+                            _, err_msg = self._format_json_error(
+                                json_error[0], finish_reason, text, token,
+                                missing=json_error[1], extra=json_error[2],
+                            )
+                            fields_hint = f"顶层字段必须且仅包含：{', '.join(declared_keys)}。" if declared_keys else ""
+                            repair_messages = [
+                                {"role": "assistant", "content": (text or "")[:2000] or "(empty)"},
+                                {
+                                    "role": "user",
+                                    "content": f"上一次输出未通过校验（{err_msg}）。请重新输出：只返回一个合法的 JSON 对象，不要包含 Markdown 代码围栏或任何额外解释。{fields_hint}",
+                                },
+                            ]
                             await asyncio.sleep(0.25 * (attempt + 1))
                             continue
                 break
@@ -702,16 +928,13 @@ class DirectLlmProvider:
                     return _provider_failure("LLM_OUTPUT_PORT_INVALID", "text 模式要求恰好一个文本输出端口")
                 outputs = {str(ports[0]["key"]): text}
             else:
-                try:
-                    parsed = json.loads(text)
-                except (ValueError, TypeError):
-                    return _provider_failure("LLM_OUTPUT_PARSE_FAILED", "直连模型输出不是有效 JSON")
-                if not isinstance(parsed, dict):
-                    return _provider_failure("LLM_OUTPUT_PARSE_FAILED", "JSON 模式要求对象输出")
-                declared = {str(port["key"]) for port in ctx.output_ports if isinstance(port, dict) and isinstance(port.get("key"), str)}
-                if declared and set(parsed) != declared:
-                    return _provider_failure("LLM_OUTPUT_SCHEMA_MISMATCH", "JSON 输出字段必须与声明的输出端口完全一致")
-                outputs = parsed
+                if parsed_json_outputs is None:
+                    reason, missing, extra = json_error or ("invalid_json", [], [])
+                    err_code, err_msg = self._format_json_error(
+                        reason, finish_reason, text, token, missing=missing, extra=extra,
+                    )
+                    return _provider_failure(err_code, err_msg)
+                outputs = parsed_json_outputs
             return ProviderOutcome(status="completed", outputs=outputs, external_id=str(data.get("id") or "") or None)
         except ExternalTransportError as err:
             return _provider_failure(err.code, _safe_provider_message(err.message), outcome_unknown=err.outcome_unknown)

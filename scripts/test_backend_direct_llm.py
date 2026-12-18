@@ -461,3 +461,144 @@ class DirectLlmLoopbackTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
             server.shutdown()
             server.server_close()
+
+
+class JsonOutputConstraintTests(unittest.IsolatedAsyncioTestCase):
+    async def test_openai_json_mode_sends_response_format_and_injects_hint(self):
+        captured = {}
+
+        def handle(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"title": "hello"}'}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "maxTokens": 8192},
+                {"prompt": "起个标题"},
+                output_ports=({"key": "title", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs, {"title": "hello"})
+            self.assertEqual(captured["body"]["response_format"], {"type": "json_object"})
+            self.assertEqual(captured["body"]["max_tokens"], 8192)
+            system = next(m["content"] for m in captured["body"]["messages"] if m["role"] == "system")
+            self.assertIn("JSON", system)
+            self.assertIn("title", system)
+        finally:
+            await client.aclose()
+
+    async def test_json_schema_downgrades_gracefully_on_400(self):
+        seen_formats = []
+
+        def handle(request):
+            body = json.loads(request.content)
+            seen_formats.append(body.get("response_format"))
+            if "response_format" in body:
+                return httpx.Response(400, json={"error": {"message": "response_format unsupported"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"a": 1}'}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            schema = {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"], "additionalProperties": False}
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "jsonSchema": schema},
+                {"prompt": "返回 JSON"},
+                output_ports=({"key": "a", "type": "json"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs, {"a": 1})
+            self.assertEqual(len(seen_formats), 3)
+            self.assertEqual(seen_formats[0]["type"], "json_schema")
+            self.assertEqual(seen_formats[1], {"type": "json_object"})
+            self.assertIsNone(seen_formats[2])
+        finally:
+            await client.aclose()
+
+    async def test_fenced_and_prose_wrapped_json_extracted(self):
+        replies = [
+            '当然可以，下面是结果：\n```json\n{"storyboard": "脚本", "boards": [1]}\n```\n祝好！',
+            '说明文字：{"storyboard": "脚本2", "boards": [2]} 以上完毕。',
+        ]
+        idx = {"i": 0}
+
+        def handle(request):
+            content = replies[idx["i"]]
+            idx["i"] += 1
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        ports = ({"key": "storyboard", "type": "text"}, {"key": "boards", "type": "json"})
+        try:
+            r1 = await provider.execute(context({"providerId": PID, "outputMode": "json"}, {"prompt": "json"}, output_ports=ports))
+            r2 = await provider.execute(context({"providerId": PID, "outputMode": "json"}, {"prompt": "json"}, output_ports=ports))
+            self.assertEqual(r1.status, "completed", r1.error_message)
+            self.assertEqual(r1.outputs, {"storyboard": "脚本", "boards": [1]})
+            self.assertEqual(r2.status, "completed", r2.error_message)
+            self.assertEqual(r2.outputs, {"storyboard": "脚本2", "boards": [2]})
+        finally:
+            await client.aclose()
+
+    async def test_json_parse_failure_and_schema_mismatch_retry_with_repair_message(self):
+        calls = []
+
+        def handle(request):
+            body = json.loads(request.content)
+            calls.append(body)
+            if len(calls) == 1:
+                return httpx.Response(200, json={"choices": [{"message": {"content": "这里完全不是JSON"}}]})
+            if len(calls) == 2:
+                return httpx.Response(200, json={"choices": [{"message": {"content": '{"storyboard": "缺字段"}'}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"storyboard": "完整", "boards": []}'}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        ports = ({"key": "storyboard", "type": "text"}, {"key": "boards", "type": "json"})
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "retries": 2},
+                {"prompt": "输出 JSON"},
+                output_ports=ports,
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs, {"storyboard": "完整", "boards": []})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[1]["messages"][-1]["role"], "user")
+            self.assertIn("上一次输出未通过校验", calls[1]["messages"][-1]["content"])
+            self.assertIn("缺少：boards", calls[2]["messages"][-1]["content"])
+        finally:
+            await client.aclose()
+
+    async def test_truncated_length_reports_clear_error_without_retry(self):
+        calls = {"n": 0}
+
+        def handle(request):
+            calls["n"] += 1
+            return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": '{"storyboard": "截断了...'}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "retries": 2},
+                {"prompt": "输出 JSON"},
+                output_ports=({"key": "storyboard", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error_code, "LLM_OUTPUT_PARSE_FAILED")
+            self.assertIn("max_tokens", str(result.error_message))
+            self.assertEqual(calls["n"], 1)
+        finally:
+            await client.aclose()
+
+    async def test_invalid_config_rejects_bad_max_tokens_and_json_schema(self):
+        provider = DirectLlmProvider()
+        with self.assertRaises(Exception):
+            await provider.validate_config({"maxTokens": 0})
+        with self.assertRaises(Exception):
+            await provider.validate_config({"jsonSchema": "not-json"})
+        with self.assertRaises(Exception):
+            await provider.validate_config({"jsonSchema": []})
