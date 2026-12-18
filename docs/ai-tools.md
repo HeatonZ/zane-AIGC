@@ -1622,26 +1622,6 @@ POST /api/v1/code-packages/{package_id}/tasks/{hook}
 
 触发代码场景包周期/审阅任务钩子（start/pause/tick/dispose）
 
-## get_scene_review_access
-
-GET /api/v1/admin/scene-review/access
-
-- 权限：`admin`
-- MCP：`get_scene_review_access`
-- 幂等：`none`
-
-管理面板场景包审核台只读会话核验（仅认服务端 role=admin）
-
-## post_scene_review_access
-
-POST /api/v1/admin/scene-review/access
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`none`
-
-管理面板场景包审核台 POST 会话核验
-
 ## retired_create_config_package
 
 POST /api/v1/packages

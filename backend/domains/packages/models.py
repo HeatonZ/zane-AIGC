@@ -110,14 +110,6 @@ class PackageKvReadResponse(BaseModel):
     value: Any = None
     updatedAt: str
 
-
-class SceneReviewAccessResponse(BaseModel):
-    allowed: bool = True
-    userId: str
-    role: Literal["admin", "user"]
-    nextAction: str = "open_scene_review_workbench"
-
-
 class LegacyArchiveItem(BaseModel):
     kind: ArchiveKind
     archiveId: str

@@ -29,7 +29,6 @@ const History = lazy(() => import("./features/History"));
 const WorkflowRuns = lazy(() => import("./features/WorkflowRuns"));
 const Library = lazy(() => import("./features/Library"));
 const PackageManagement = lazy(() => import("./features/PackageManagement"));
-const AdminSceneReview = lazy(() => import("./features/AdminSceneReview"));
 const CreditManagement = lazy(() => import("./features/CreditManagement"));
 const SystemFeedback = lazy(() => import("./features/SystemFeedback"));
 const Logs = lazy(() => import("./features/Logs"));
@@ -49,7 +48,6 @@ const navLabels: Record<PageId, string> = {
   runs: "运行记录",
   assets: "素材库",
   packages: "场景包",
-  sceneReview: "场景包审核台",
   connections: "集成连接",
   studio: "创作场景",
   flows: "流程配置",
@@ -62,7 +60,6 @@ const commandPageDescriptors: PageCommandDescriptor[] = [
   { id: "assets", label: "素材库", groupLabel: "创作与执行", keywords: "assets library 图片 视频 音频" },
   { id: "flows", label: "流程配置", groupLabel: "编排与发布", keywords: "flow designer 工作流 节点 步骤 发布" },
   { id: "packages", label: "场景包", groupLabel: "编排与发布", keywords: "packages 服务 商业化" },
-  { id: "sceneReview", label: "场景包审核台", groupLabel: "编排与发布", keywords: "review 审核" },
   { id: "credits", label: "积分与卡密", groupLabel: "运营与系统", keywords: "credits cdk 兑换" },
   { id: "feedback", label: "系统反馈", groupLabel: "运营与系统", keywords: "feedback 建议 工单" },
   { id: "logs", label: "运行日志", groupLabel: "运营与系统", keywords: "logs 诊断 错误" },
@@ -75,7 +72,7 @@ const initialConnectors: ConnectorState[] = [
   { id: "comfyui", name: "ComfyUI", status: "not_configured", message: "等待检查" },
 ];
 
-export default function App({ userId, onLogout }: { userId: string; onLogout: () => void }) {
+export default function App({ userId }: { userId: string }) {
   // 浏览器不再保存待提交副本；旧版本留下的 outbox 只是占着配额，启动时清掉。
   useEffect(() => {
     try {
@@ -740,7 +737,6 @@ export default function App({ userId, onLogout }: { userId: string; onLogout: ()
             {page === "history" && <History drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onSetFavorite={changeDraftFavorite} favoriteBusy={draftFavoriteBusy} favoriteUnknown={draftFavoriteUnknown} onReconcileFavorites={reconcileDraftFavorites} />}
             {page === "runs" && <WorkflowRuns scenes={scenes} onNavigate={setPage} initialSceneFilter={runsSceneFilter} onSceneFilterChange={setRunsSceneFilter} selectedRunId={selectedRunId} onSelectRun={selectRun} onCancelRun={cancelWorkflowRun} onResumeRun={resumeWorkflowRun} onRerunRun={rerunWorkflowRun} activeRunId={selectedRunId !== null && activeRunIds.includes(selectedRunId) ? selectedRunId : null} submissionPending={selectedRunId !== null && pendingSubmissionIds.includes(selectedRunId)} runStartError={selectedRunId ? runStartErrors[selectedRunId] : undefined} />}
             {page === "packages" && <PackageManagement scenes={scenes} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} />}
-            {page === "sceneReview" && <AdminSceneReview onBack={() => setPage("home")} onLogout={onLogout} />}
             {page === "assets" && <Library drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onOpenRun={runId => { selectRun(runId); setPage("runs"); }} />}
             {page === "credits" && <CreditManagement />}
             {page === "feedback" && <SystemFeedback key={userId} userId={userId} admin />}
