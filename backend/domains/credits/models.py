@@ -13,6 +13,7 @@ class CreditBalanceResponse(BaseModel):
     reserved: float
     available: float
     revision: int
+    unlimited: bool = False
 
 
 class CreditEntryItem(BaseModel):

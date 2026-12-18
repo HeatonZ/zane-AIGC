@@ -344,6 +344,8 @@ class RunService:
         steps = _validate_workflow_capabilities(workflow_doc)
         submission_values = _apply_input_defaults(workflow_doc, req.inputValues)
         reserve_units = _workflow_min_reserve_units(workflow_doc, submission_values, req.maxReservedCreditsUnits)
+        if getattr(principal, "role", None) == "admin":
+            reserve_units = 0
         materialized_paths: tuple[Path, ...] = ()
         materialized_dirs: tuple[Path, ...] = ()
         if contains_asset_references(submission_values, workflow_doc):
@@ -621,6 +623,7 @@ class RunService:
         *,
         owner_user_id: str | None,
         owner_scope: str | None = None,
+        principal: Principal | None = None,
     ) -> RunDetailResponse:
         src = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         new_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
@@ -666,6 +669,9 @@ class RunService:
         if req.runTitle:
             sub_doc["runTitle"] = req.runTitle
             snap_doc["runTitle"] = req.runTitle
+        rerun_reserve_units = _workflow_min_reserve_units(wf, next_inputs, req.maxReservedCreditsUnits)
+        if getattr(principal, "role", None) == "admin":
+            rerun_reserve_units = 0
         created = await self._store.submit_run(
             run_id=new_uuid,
             project_key=src.project_key,
@@ -676,7 +682,7 @@ class RunService:
             resumed_from_run_id=None,
             rerun_from_run_id=src.run_id,
             step_count=len(steps),
-            max_reserved_credits=_workflow_min_reserve_units(wf, next_inputs, req.maxReservedCreditsUnits),
+            max_reserved_credits=rerun_reserve_units,
             submission=sub_doc,
             snapshot=snap_doc,
             max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,

@@ -40,7 +40,10 @@ def register_credit_routes(registry: OperationRegistry, service: CreditService) 
     )
     async def get_own_credits(ctx: RequestContext) -> CreditBalanceResponse:
         assert ctx.principal is not None
-        return await service.balance(ctx.principal.user_id)
+        bal = await service.balance(ctx.principal.user_id)
+        if ctx.principal.role == "admin":
+            return bal.model_copy(update={"unlimited": True})
+        return bal
 
     @registry.operation(
         op_id="list_own_credit_ledger",

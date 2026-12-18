@@ -114,7 +114,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
   const [packageRuns, setPackageRuns] = useState<ServiceRunSummary[]>([]);
   const [packageRun, setPackageRun] = useState<ServiceRunDetail>();
-  const [credits, setCredits] = useState<{ balance: number; reserved: number; available: number } | null>(null);
+  const [credits, setCredits] = useState<{ balance: number; reserved: number; available: number; unlimited?: boolean } | null>(null);
   const [uploadUnknown, setUploadUnknown] = useState<PendingUpload[]>([]);
   const [uploadingKey, setUploadingKey] = useState("");
   const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number }>();
@@ -594,7 +594,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function loadCredits() {
-    const data = await api<{ balance: number; reserved: number; available: number }>("/api/v1/self/credits");
+    const data = await api<{ balance: number; reserved: number; available: number; unlimited?: boolean }>("/api/v1/self/credits");
     setCredits(data);
     return data;
   }
@@ -837,8 +837,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         {navItems.map(([id, label]) => <button key={id} aria-current={page === id || (page === "services" && id === "services") ? "page" : undefined} disabled={busy} onClick={() => void attempt(() => navigateToPage(id))}>{label}</button>)}
       </nav>
       <div className="zclient-topbar-right">
-        <span className="zclient-credit" title="可用积分 · 进行中占用 · 总余额">
-          {credits ? formatPoints(credits.available) : "—"}<small>积分</small>
+        <span className="zclient-credit" title={credits?.unlimited ? "管理员无限额度" : "可用积分 · 进行中占用 · 总余额"}>
+          {credits?.unlimited ? <>无限<small>额度</small></> : <>{credits ? formatPoints(credits.available) : "—"}<small>积分</small></>}
         </span>
         <button type="button" className="zclient-icon-button" aria-label="账户" title="账户" onClick={() => void attempt(() => navigateToPage("account"))}><Settings2 size={18} /></button>
         <button type="button" className="zclient-icon-button" aria-label="帮助与反馈" title="帮助与反馈" onClick={() => void attempt(() => navigateToPage("feedback"))}><MessageCircle size={18} /></button>
@@ -901,6 +901,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               stateSummary={workspaceStateSummary()}
               cost={estimatedCost}
               available={credits?.available}
+              unlimited={credits?.unlimited}
               busy={busy}
               onSubmit={primaryPackageAction}
               onSelectTake={(takeId, setCurrent) => void selectTake(takeId, setCurrent)}
@@ -951,6 +952,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                 <ServiceActionBar
                   cost={estimatedCost}
                   available={credits?.available}
+                  unlimited={credits?.unlimited}
                   busy={busy}
                   cta={primaryPackageLabel() ?? activePackage.presentation?.resultLabels?.cta}
                   onSubmit={primaryPackageAction}
@@ -1093,13 +1095,15 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
 
                 <section className="zclient-card">
                   <h2>积分</h2>
-                  <div className="zclient-metrics">
+                  {credits?.unlimited ? <div className="zclient-metrics">
+                    <div className="zclient-metric"><strong>无限</strong><small>管理员额度</small></div>
+                  </div> : <div className="zclient-metrics">
                     {/* 「可用」与「总余额」现在是同一个值（预扣已直接扣进余额），两栏并列就成了重复数字。
                         这里只留总余额与进行中占用：前者是能花的钱，后者是正在跑、还没结算的部分。 */}
                     <div className="zclient-metric"><strong>{credits ? formatPoints(credits.balance) : "—"}</strong><small>总余额</small></div>
                     <div className="zclient-metric"><strong>{credits ? formatPoints(credits.reserved) : "—"}</strong><small>进行中占用</small></div>
-                  </div>
-                  <p className="zclient-muted">按上限预扣、按成功产出结算；失败、跳过与取消的部分自动退回，不会事后补扣。进行中占用已含在总余额内，仅用于显示尚未结算的部分。</p>
+                  </div>}
+                  <p className="zclient-muted">{credits?.unlimited ? "管理员账号享有无限额度，运行场景与场景包不扣除积分。" : "按上限预扣、按成功产出结算；失败、跳过与取消的部分自动退回，不会事后补扣。进行中占用已含在总余额内，仅用于显示尚未结算的部分。"}</p>
                 </section>
 
                 {ledger.length > 0 && <section className="zclient-card">
