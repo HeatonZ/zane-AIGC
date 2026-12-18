@@ -83,7 +83,7 @@ export default function Application() {
   if (user) return <>
     {error && <p role="alert" className="studio-notice" data-tone="bad">{error}</p>}
     {user.role === "admin" && mode === "admin"
-      ? <ErrorBoundary label="管理后台"><App key={user.id} userId={user.id} onLogout={() => void logout()} /></ErrorBoundary>
+      ? <ErrorBoundary label="管理后台"><App key={user.id} userId={user.id} /></ErrorBoundary>
       : <ErrorBoundary label="用户工作台">
           <Suspense fallback={<div className="studio-app studio-app-centered"><div className="studio-muted">正在加载…</div></div>}>
             <UserPortal key={user.id} user={user} entryPackageId={entryPackageId} onLogout={() => void logout()} onAdmin={user.role === "admin" && !publicOnly ? () => { setMode("admin"); window.history.replaceState(null, "", "/admin"); } : undefined} />
