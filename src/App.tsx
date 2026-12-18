@@ -5,8 +5,10 @@ import { useConfirmDialog } from "./components/ConfirmDialog";
 import { RetainedSaveQueue } from "./lib/retainedSaveQueue";
 import { saveWaitTimeoutMs, workspaceSaveStallTimeoutMs, type SaveStatus } from "./lib/saveGate";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, Command, Database, LoaderCircle, RotateCw, Rocket } from "lucide-react";
+import { ChevronRight, Command, Database, LoaderCircle, RotateCw, Rocket, Search } from "lucide-react";
 import Sidebar from "./components/Sidebar";
+import CommandPalette from "./components/CommandPalette";
+import type { PageCommandDescriptor } from "./lib/adminUiHelpers";
 import Dashboard from "./features/Dashboard";
 import { getScene } from "./data/scenes";
 import { createSceneWorkflow } from "./data/workflows";
@@ -53,6 +55,20 @@ const navLabels: Record<PageId, string> = {
   flows: "流程配置",
 };
 
+const commandPageDescriptors: PageCommandDescriptor[] = [
+  { id: "home", label: "管理概览", groupLabel: "工作区", keywords: "dashboard home 首页 工作台" },
+  { id: "runs", label: "运行记录", groupLabel: "创作与执行", keywords: "runs history 执行 历史 结果" },
+  { id: "history", label: "任务草稿", groupLabel: "创作与执行", keywords: "drafts 草稿 收藏" },
+  { id: "assets", label: "素材库", groupLabel: "创作与执行", keywords: "assets library 图片 视频 音频" },
+  { id: "flows", label: "流程配置", groupLabel: "编排与发布", keywords: "flow designer 工作流 节点 步骤 发布" },
+  { id: "packages", label: "场景包", groupLabel: "编排与发布", keywords: "packages 服务 商业化" },
+  { id: "sceneReview", label: "场景包审核台", groupLabel: "编排与发布", keywords: "review 审核" },
+  { id: "credits", label: "积分与卡密", groupLabel: "运营与系统", keywords: "credits cdk 兑换" },
+  { id: "feedback", label: "系统反馈", groupLabel: "运营与系统", keywords: "feedback 建议 工单" },
+  { id: "logs", label: "运行日志", groupLabel: "运营与系统", keywords: "logs 诊断 错误" },
+  { id: "connections", label: "集成连接", groupLabel: "运营与系统", keywords: "connections comfyui tela llm 模型 目录" },
+];
+
 
 
 const initialConnectors: ConnectorState[] = [
@@ -87,6 +103,18 @@ export default function App({ userId, onLogout, onOpenUserView }: { userId: stri
     };
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
+  }, []);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
   const pageRef = useRef(page);
   pageRef.current = page;
@@ -641,20 +669,44 @@ export default function App({ userId, onLogout, onOpenUserView }: { userId: stri
       </section>
     </main>;
   }
+  const needsSyncAttention = Boolean(workspaceSyncError || workspaceSaveStalled || workspacePendingCount > 0 || workspaceReadError || (workspaceRemoteRevision !== null && workspaceRemoteRevision !== workspaceRevision));
 
   return (
-    <div className="app-shell" onInputCapture={() => { workspaceEditorEpochRef.current += 1; }} onChangeCapture={() => { workspaceEditorEpochRef.current += 1; }}>
-      <Sidebar page={page} sceneId={sceneId} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onSortScenes={() => setShowSceneOrder(true)} />
+    <div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`} onInputCapture={() => { workspaceEditorEpochRef.current += 1; }} onChangeCapture={() => { workspaceEditorEpochRef.current += 1; }}>
+      <Sidebar
+        page={page}
+        sceneId={sceneId}
+        scenes={scenes}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
+        onNavigate={setPage}
+        onOpenScene={openScene}
+        onSortScenes={() => setShowSceneOrder(true)}
+      />
       <main className="main-column">
         <header className="topbar">
-          <div className="topbar-context"><span className="topbar-workspace"><span className="workspace-dot" />管理后台</span><ChevronRight size={14} /><span>{title}</span></div>
+          <div className="topbar-context"><span className="topbar-workspace"><span className="workspace-dot" />管理后台</span><ChevronRight size={14} /><strong>{title}</strong></div>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="topbar-command-trigger"
+              onClick={() => setCommandPaletteOpen(true)}
+              title="快速搜索并跳转页面、创作场景、流程或草稿 (Ctrl+K)"
+            >
+              <Search size={14} />
+              <span>搜索页面、场景、草稿…</span>
+              <kbd>Ctrl K</kbd>
+            </button>
             <span className="topbar-date">{dateLabel}</span>
-            <button className="button button-outline" onClick={onOpenUserView}>用户端预览</button>
-            <span className="workspace-authority-status" title={`来源：${window.location.origin} · PostgreSQL 权威配置。目录/流程配置为草稿，创作为发布快照。轻量revision同步。${workspacePendingCount ? "修改尚未取得服务端保存回执。" : ""}`}>
-              {workspacePendingCount ? `编辑待同步 · 服务端 r${workspaceRevision ?? "—"}` : `共享配置 r${workspaceRevision ?? "—"}`}
+            <button className="button button-outline topbar-compact-btn" onClick={onOpenUserView}>用户端预览</button>
+            <span
+              className={`workspace-authority-status ${needsSyncAttention ? "is-attention" : ""}`}
+              title={`来源：${window.location.origin} · PostgreSQL 权威配置。目录/流程配置为草稿，创作为发布快照。轻量revision同步。${workspacePendingCount ? "修改尚未取得服务端保存回执。" : ""}`}
+            >
+              <span className={`sync-dot ${workspaceSyncError || workspaceSaveStalled ? "bad" : workspacePendingCount ? "warn" : "ok"}`} />
+              {workspacePendingCount ? `待同步 r${workspaceRevision ?? "—"}` : `已同步 r${workspaceRevision ?? "—"}`}
             </span>
-            {workspaceRemoteRevision !== null && workspaceRemoteRevision !== workspaceRevision && <span className="workspace-update-notice" role="status">配置有更新 · 待同步 r{workspaceRemoteRevision}</span>}
+            {workspaceRemoteRevision !== null && workspaceRemoteRevision !== workspaceRevision && <span className="workspace-update-notice" role="status">配置有更新 · r{workspaceRemoteRevision}</span>}
             {studioPublicationChanged && <span className="workspace-update-notice" role="status">发布版有更新 · 当前创作保留原版</span>}
             {workspaceReadError && <span className="workspace-update-notice" role="status" title={workspaceReadError}>同步读取失败 · 请刷新</span>}
             {workspaceSyncError && <>
@@ -665,13 +717,13 @@ export default function App({ userId, onLogout, onOpenUserView }: { userId: stri
               <button className="button button-outline workspace-sync-status" title="本机编辑已等待超过 30 秒仍未取得保存回执；重新提交，不会跳过原基线" onClick={() => void retryPendingWorkspace()}>保存未确认 · 重试</button>
               <button className="button button-outline workspace-sync-status" title="放弃本机未同步配置，读取正式配置" onClick={() => void loadLatestWorkspace(true)}>读取正式配置</button>
             </>}
-            {/* 有待提交编辑但没有错误时，旧界面只有一个不可点的状态文字：请求丢失或排队时
-                用户没有任何出口，只能刷新页面。这里补上重试与对账入口。 */}
             {!workspaceSyncError && !workspaceSaveStalled && workspacePendingCount > 0 && <>
               <button className="button button-outline workspace-sync-status" title="重新提交本机待确认的配置编辑" onClick={() => void retryPendingWorkspace()}>配置待同步 · 重试</button>
               <button className="button button-outline workspace-sync-status" title="放弃本机未同步配置，读取正式配置" onClick={() => void loadLatestWorkspace(true)}>读取正式配置</button>
             </>}
-            <button className="button button-outline workspace-refresh-button" title="从当前后台读取权威配置；有未同步编辑时不会自动覆盖" onClick={() => void loadLatestWorkspace(false)}>刷新配置</button>
+            <button className="icon-button workspace-refresh-icon" title="从当前后台读取权威配置；有未同步编辑时不会自动覆盖" aria-label="刷新配置" onClick={() => void loadLatestWorkspace(false)}>
+              <Database size={15} />
+            </button>
             <button className="icon-button refresh-button" title="刷新连接状态" aria-label="刷新连接状态" onClick={() => refreshConnections().catch(() => undefined)} disabled={refreshing}>
               <RotateCw className={refreshing ? "spin" : ""} size={15} />
             </button>
@@ -684,7 +736,7 @@ export default function App({ userId, onLogout, onOpenUserView }: { userId: stri
           <div className="page-content" key={page === "studio" ? `${page}-${sceneId}` : page}>
             <Suspense fallback={pageLoading("正在加载页面…")}>
             {page === "home" && <Dashboard drafts={drafts} scenes={scenes} workflows={workflows} optionPresets={optionPresets} sceneVersions={sceneVersions} connectors={connectors} onNavigate={setPage} onOpenScene={openScene} onCreateScene={createWorkspaceScene} onUpdateScene={updateScene} onDeleteScene={deleteScene} onExportScene={exportWorkspaceScene} onImportScene={importWorkspaceScene} onSortScenes={() => setShowSceneOrder(true)} />}
-            {page === "studio" && activeStudioPublication && <Studio sceneId={sceneId} scene={activeStudioPublication.scene} workflow={activeStudioPublication.workflow} publication={activeStudioPublication} draft={activeDraft} onNavigate={setPage} onBack={() => setPage("home")} onSaveDraft={saveDraft} onStartRun={startWorkflowRun} onCancelRun={cancelWorkflowRun} onRerunRun={rerunWorkflowRun} />}
+            {page === "studio" && activeStudioPublication && <Studio sceneId={sceneId} scene={activeStudioPublication.scene} workflow={activeStudioPublication.workflow} publication={activeStudioPublication} draft={activeDraft} sceneDrafts={drafts.filter((item) => item.sceneId === sceneId)} onApplyDraft={(draftToApply) => { setActiveDraftId(draftToApply.id); }} onEditFlow={() => { setSceneId(sceneId); setPage("flows"); }} onNavigate={setPage} onBack={() => setPage("home")} onSaveDraft={saveDraft} onStartRun={startWorkflowRun} onCancelRun={cancelWorkflowRun} onRerunRun={rerunWorkflowRun} />}
             {page === "studio" && !activeStudioPublication && <section className="scene-unpublished"><span className="scene-unpublished-icon"><Rocket size={17} /></span><div><h2>这个场景还没有发布版本</h2><p>暂存配置不会用于创作。完成流程配置并发布后，场景才可使用。</p></div><button className="button button-dark" onClick={() => setPage("flows")}>前往流程配置</button></section>}
             {page === "history" && <History drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onSetFavorite={changeDraftFavorite} favoriteBusy={draftFavoriteBusy} favoriteUnknown={draftFavoriteUnknown} onReconcileFavorites={reconcileDraftFavorites} />}
             {page === "runs" && <WorkflowRuns scenes={scenes} onNavigate={setPage} initialSceneFilter={runsSceneFilter} onSceneFilterChange={setRunsSceneFilter} selectedRunId={selectedRunId} onSelectRun={selectRun} onCancelRun={cancelWorkflowRun} onResumeRun={resumeWorkflowRun} onRerunRun={rerunWorkflowRun} activeRunId={selectedRunId !== null && activeRunIds.includes(selectedRunId) ? selectedRunId : null} submissionPending={selectedRunId !== null && pendingSubmissionIds.includes(selectedRunId)} runStartError={selectedRunId ? runStartErrors[selectedRunId] : undefined} />}
@@ -702,6 +754,17 @@ export default function App({ userId, onLogout, onOpenUserView }: { userId: stri
         </div>
       </main>
       {showSceneOrder && <Suspense fallback={null}><SceneOrderDialog scenes={scenes} onMoveScene={moveWorkspaceScene} onClose={() => setShowSceneOrder(false)} /></Suspense>}
+      <CommandPalette
+        open={commandPaletteOpen}
+        pages={commandPageDescriptors}
+        scenes={scenes}
+        drafts={drafts}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectPage={setPage}
+        onSelectScene={openScene}
+        onSelectSceneFlow={(targetSceneId) => { setSceneId(targetSceneId); setPage("flows"); }}
+      />
+      {confirmDialog}
       {confirmDialog}
     </div>
   );

@@ -17,9 +17,11 @@ import {
   Plus,
   RefreshCw,
   Rocket,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { classifyValidationIssues, type ValidationTarget } from "../lib/adminUiHelpers";
 import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import type { InputHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { loadComfyUINodeInfo, loadComfyUIWorkflow, loadComfyUIWorkflows, loadDirectLlmProviders } from "../lib/api";
@@ -1173,9 +1175,32 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
 
   // 校验只在工作流或能力目录变化时重算，不在每次输入渲染时全量扫描。
   const validation = useMemo(() => validationMessages(), [workflow, capabilities]);
+  const validationSummary = useMemo(
+    () => classifyValidationIssues(validation, workflow.steps),
+    [validation, workflow.steps],
+  );
+  const [validationExpanded, setValidationExpanded] = useState(false);
+  const [stepFilter, setStepFilter] = useState("");
   const currentPublishedVersion = publishedSceneVersion(versionRecord);
   const hasUnpublishedChanges = !sceneDraftMatchesVersion(scene, workflow, optionPresets, currentPublishedVersion);
   const canPublish = validation.length === 0 && hasUnpublishedChanges && saveStatus === "saved";
+
+  function jumpToValidationTarget(target: ValidationTarget) {
+    if (target.kind === "inputs") setSelection({ kind: "inputs" });
+    else if (target.kind === "outputs") setSelection({ kind: "outputs" });
+    else setSelection({ kind: "step", stepId: target.stepId });
+  }
+
+  const filteredSteps = useMemo(() => {
+    const keyword = stepFilter.trim().toLowerCase();
+    return workflow.steps
+      .map((step, index) => ({ step, index }))
+      .filter(({ step }) => {
+        if (!keyword) return true;
+        const capLabel = capabilityForStep(step, capabilities)?.label ?? stepKindLabels[step.kind];
+        return `${step.name} ${capLabel}`.toLowerCase().includes(keyword);
+      });
+  }, [workflow.steps, stepFilter, capabilities]);
 
   async function publish() {
     // 先把焦点里的草稿落到工作流：否则点第一次时按钮仍是 disabled，点击被改派、不进入本函数。
@@ -1255,18 +1280,37 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
           <div className="designer-index-heading"><span>流程结构</span><span>{workflow.steps.length} 步</span></div>
           <button className={`designer-index-item ${selection.kind === "inputs" ? "active" : ""}`} onClick={() => setSelection({ kind: "inputs" })}>
             <span className="designer-index-icon input-index-icon"><FileInput size={16} /></span><span className="designer-index-copy"><strong>场景输入</strong><small>{workflow.inputs.length} 个字段</small></span>
+            {validationSummary.inputErrorCount > 0 && <span className="designer-error-badge" title={`${validationSummary.inputErrorCount} 项待修复`}>{validationSummary.inputErrorCount}</span>}
           </button>
           <div className="designer-index-divider" />
+          {workflow.steps.length >= 4 && (
+            <div className="designer-step-search">
+              <Search size={13} aria-hidden="true" />
+              <input
+                type="text"
+                value={stepFilter}
+                onChange={(event) => setStepFilter(event.target.value)}
+                placeholder="筛选步骤…"
+                aria-label="筛选步骤"
+              />
+            </div>
+          )}
           <div className="designer-step-index-list">
-            {workflow.steps.map((step, index) => <button className={`designer-index-item designer-step-index ${selection.kind === "step" && selection.stepId === step.id ? "active" : ""}`} key={step.id} onClick={() => setSelection({ kind: "step", stepId: step.id })}>
-              <span className="designer-step-number">{String(index + 1).padStart(2, "0")}</span><span className="designer-index-copy"><strong>{step.name || "未命名步骤"}</strong><small>{capabilityForStep(step, capabilities)?.label ?? stepKindLabels[step.kind]}</small></span><ArrowRight size={13} className="designer-index-arrow" />
-            </button>)}
+            {filteredSteps.map(({ step, index }) => {
+              const stepErrors = validationSummary.stepErrorCounts[step.id] ?? 0;
+              return <button className={`designer-index-item designer-step-index ${selection.kind === "step" && selection.stepId === step.id ? "active" : ""} ${stepErrors > 0 ? "has-issue" : ""}`} key={step.id} onClick={() => setSelection({ kind: "step", stepId: step.id })}>
+                <span className="designer-step-number">{String(index + 1).padStart(2, "0")}</span><span className="designer-index-copy"><strong>{step.name || "未命名步骤"}</strong><small>{capabilityForStep(step, capabilities)?.label ?? stepKindLabels[step.kind]}</small></span>
+                {stepErrors > 0 ? <span className="designer-error-badge" title={`${stepErrors} 项待修复`}>{stepErrors}</span> : <ArrowRight size={13} className="designer-index-arrow" />}
+              </button>;
+            })}
+            {filteredSteps.length === 0 && stepFilter.trim() && <div className="designer-step-filter-empty">没有匹配「{stepFilter.trim()}」的步骤</div>}
           </div>
           <button className="designer-add-step" onClick={addStep}><Plus size={15} />添加步骤</button>
           <button className="designer-add-step" onClick={addSceneStep}><Plus size={15} />添加嵌套场景</button>
           <div className="designer-index-divider" />
           <button className={`designer-index-item ${selection.kind === "outputs" ? "active" : ""}`} onClick={() => setSelection({ kind: "outputs" })}>
             <span className="designer-index-icon output-index-icon"><FileOutput size={16} /></span><span className="designer-index-copy"><strong>最终输出</strong><small>{workflow.outputs.length} 个字段</small></span>
+            {validationSummary.outputErrorCount > 0 && <span className="designer-error-badge" title={`${validationSummary.outputErrorCount} 项待修复`}>{validationSummary.outputErrorCount}</span>}
           </button>
            <div className="designer-index-footer"><CircleHelp size={14} /><span>步骤按列表顺序执行；输入可引用变量或使用固定值。</span></div>
         </aside>
@@ -1605,7 +1649,42 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
             </div>}
           </section>}
 
-           <div className={`designer-validation ${validation.length ? "has-errors" : ""}`}><span className="validation-mark">{validation.length ? "!" : <Check size={12} />}</span><span>{validation.length ? validation[0] : "输入配置完整"}</span><span>{validation.length ? `${validation.length} 个待处理` : saveStatus === "saving" ? "保存中 · 等待服务端" : saveStatus === "failed" ? "保存未确认" : "服务端已保存"}</span></div>
+          {validation.length > 0 && validationExpanded && (
+            <div className="designer-validation-drawer" role="region" aria-label="校验问题清单">
+              <div className="designer-validation-drawer-head">
+                <strong>共 {validation.length} 项待处理（点击定位）</strong>
+                <button type="button" className="text-button" onClick={() => setValidationExpanded(false)}>收起</button>
+              </div>
+              <ul className="designer-validation-list">
+                {validationSummary.issues.map((issue, index) => (
+                  <li key={`${issue.message}-${index}`}>
+                    <button type="button" onClick={() => jumpToValidationTarget(issue.target)}>
+                      <span className="designer-validation-tag">
+                        {issue.target.kind === "inputs" ? "场景输入" : issue.target.kind === "outputs" ? "最终输出" : issue.target.stepName}
+                      </span>
+                      <span className="designer-validation-text">{issue.message}</span>
+                      <ArrowRight size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div
+            className={`designer-validation ${validation.length ? "has-errors is-clickable" : ""}`}
+            role={validation.length ? "button" : undefined}
+            tabIndex={validation.length ? 0 : undefined}
+            aria-expanded={validation.length ? validationExpanded : undefined}
+            onClick={() => { if (validation.length) setValidationExpanded((open) => !open); }}
+            onKeyDown={(event) => {
+              if (!validation.length) return;
+              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setValidationExpanded((open) => !open); }
+            }}
+          >
+            <span className="validation-mark">{validation.length ? "!" : <Check size={12} />}</span>
+            <span>{validation.length ? validation[0] : "输入配置完整"}</span>
+            <span>{validation.length ? `${validation.length} 个待处理 · ${validationExpanded ? "收起清单" : "展开排查"}` : saveStatus === "saving" ? "保存中 · 等待服务端" : saveStatus === "failed" ? "保存未确认" : "服务端已保存"}</span>
+          </div>
         </main>
       </div>
       {showDiff && <SceneDiffDialog sceneId={sceneId} sceneTitle={scene.title} contentHash={sceneVersionHash(scene, workflow, optionPresets)} saveStatus={saveStatus} onClose={() => setShowDiff(false)} />}

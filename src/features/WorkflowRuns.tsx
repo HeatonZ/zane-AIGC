@@ -1,5 +1,6 @@
 import { Clock3, FolderOpen, LoaderCircle, RefreshCw, Search, Workflow, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { countRunsByStatus, filterRunsByStatus, type RunStatusFilter } from "../lib/adminUiHelpers";
 import { getScene } from "../data/scenes";
 import { loadWorkflowRuns, loadWorkflowRun, subscribeWorkflowRun } from "../lib/api";
 import RerunDialog, { type RerunTarget } from "../components/RerunDialog";
@@ -78,11 +79,34 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
   const [error, setError] = useState("");
   const [searchText, setSearchText] = useState("");
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<RunStatusFilter>("all");
+  const statusCounts = useMemo(() => countRunsByStatus(runs), [runs]);
+  const visibleRuns = useMemo(() => filterRunsByStatus(runs, statusFilter), [runs, statusFilter]);
   const [sceneFilter, setSceneFilter] = useState(initialSceneFilter);
   const [rerunTarget, setRerunTarget] = useState<RerunTarget | null>(null);
   const [comparison, setComparison] = useState<WorkflowRunRecord | null>(null);
   const [comparing, setComparing] = useState(false);
   useEffect(() => { setRerunTarget(null); setComparison(null); }, [selectedRunId]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (rerunTarget || comparison || !visibleRuns.length) return;
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (event.target as HTMLElement | null)?.isContentEditable) return;
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const currentIndex = visibleRuns.findIndex((item) => item.runId === selectedRunIdRef.current);
+      const nextIndex = event.key === "ArrowDown"
+        ? (currentIndex < 0 ? 0 : Math.min(visibleRuns.length - 1, currentIndex + 1))
+        : (currentIndex <= 0 ? 0 : currentIndex - 1);
+      const nextRun = visibleRuns[nextIndex];
+      if (nextRun && nextRun.runId !== selectedRunIdRef.current) {
+        setError("");
+        onSelectRun(nextRun.runId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visibleRuns, rerunTarget, comparison, onSelectRun]);
   async function compareOriginal() {
     if (!selectedRun?.rerunFromRunId) return;
     const targetRunId = selectedRun.runId; setComparing(true);
@@ -209,7 +233,27 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
       ) : (
         <div className="runs-layout">
           <section className="runs-list" aria-label="运行记录列表">
-            <div className="runs-list-heading"><strong>最近运行</strong><span>{runs.length}</span></div>
+            <div className="runs-list-heading"><strong>最近运行</strong><span>{visibleRuns.length}{statusFilter !== "all" ? ` / ${runs.length}` : ""}</span></div>
+            <div className="runs-status-filters" role="group" aria-label="按状态筛选运行记录">
+              {([
+                ["all", "全部"],
+                ["active", "进行中"],
+                ["completed", "已完成"],
+                ["failed", "失败"],
+                ["cancelled", "已取消"],
+              ] as Array<[RunStatusFilter, string]>).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`runs-status-chip ${statusFilter === key ? "active" : ""}`}
+                  aria-pressed={statusFilter === key}
+                  onClick={() => setStatusFilter(key)}
+                >
+                  <span>{label}</span>
+                  <small>{statusCounts[key]}</small>
+                </button>
+              ))}
+            </div>
             <div className="runs-scene-filter">
               <label>场景<select value={sceneFilter} onChange={(event) => changeSceneFilter(event.target.value)} aria-label="按场景筛选运行记录">
                 <option value="">全部场景</option>
@@ -223,10 +267,10 @@ export default function WorkflowRuns({ scenes, onNavigate, initialSceneFilter = 
               {searchText && <button className="runs-search-clear" onClick={() => { setSearchText(""); if (query) { setQuery(""); setNextCursor(undefined); } }} aria-label="清空搜索" type="button"><X size={13} /></button>}
               <button className="runs-search-submit" onClick={submitSearch} disabled={loading} type="button">搜索</button>
             </div>
-            {query && <div className="runs-search-active">筛选「{query}」· {runs.length} 条匹配</div>}
+            {query && <div className="runs-search-active">筛选「{query}」· {visibleRuns.length} 条匹配</div>}
             <div className="runs-list-items">
-              {!runs.length && <div className="run-detail-empty">{activeRunId ? "正在创建运行记录…" : query ? `没有匹配「${query}」的运行记录。` : "暂无运行记录。"}</div>}
-              {runs.map((run) => {
+              {!visibleRuns.length && <div className="run-detail-empty">{activeRunId ? "正在创建运行记录…" : statusFilter !== "all" ? "当前状态筛选下暂无运行记录。" : query ? `没有匹配「${query}」的运行记录。` : "暂无运行记录。"}</div>}
+              {visibleRuns.map((run) => {
                 const scene = getScene(run.sceneId, scenes);
                 return <button className={`run-history-item ${selectedRunId === run.runId ? "active" : ""}`} key={run.runId} onClick={() => { setError(""); onSelectRun(run.runId); }}>
                   <span className={`run-history-mark ${scene.accent}`}><Workflow size={16} /></span>
