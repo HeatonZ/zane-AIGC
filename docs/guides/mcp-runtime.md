@@ -15,8 +15,8 @@ Accept: application/json, text/event-stream
 
 - **公开用户入口 `/mcp` 单包直达**：在公开用户端口（`public_user_only`）上，`POST /mcp` 会自动绑定当前账号卡密/凭证对应的唯一场景包；多包授权账号请直接连接 `/mcp/packages/<package_id>`。
 - **动态强类型工具**：由 `scene-packages/<package_id>/package.json` 的 `zaneScenePackage.mcp` 与 `inputs` 生成 JSON Schema（如 `ai_image` 投影为 `generate_image`，`drama_studio` 按阶段拆分为 `create_series`、`design_short_video`、`produce_segment`、`assemble_episode` 等），自动附带可选幂等键 `clientRequestId` 与积分上限提示。
-- **内置用户辅助工具**：每个场景包 MCP 自动附带 `get_run_status`、`list_runs`、`estimate_cost`，按装配情况提供 `get_account_credits` 与 `upload_media`（仅当包包含媒体列表输入时）。
-- **包级资源（Resources）**：暴露 `pkg://<package_id>/info`（包说明与参数规格）以及声明的工程状态 `pkg://<package_id>/state/<key>`（例如 `pkg://drama_studio/state/episode-state`），不暴露管理端 `zane://guide/*`。
+- **动态强类型工具**：由 `scene-packages/<package_id>/package.json` 的 `zaneScenePackage.mcp` 与 `inputs` 生成 JSON Schema（如 `ai_image` 投影为 `generate_image`，`drama_studio` 按阶段拆分为 `create_series`、`design_short_video`、`produce_segment`、`select_take`、`assemble_episode` 等），自动附带可选幂等键 `clientRequestId` 与积分上限提示。
+- **内置用户辅助工具**：每个场景包 MCP 自动附带 `get_run_status`、`list_runs`、`estimate_cost`，按装配情况提供 `view_run_image`（返回标准 MCP `image` 多模态内容块，上限 4 MiB）、`get_account_credits` 与 `upload_media`（仅当包包含媒体列表输入时）。
 - 客户端配置示例：`examples/mcp/package-http.json`。
 
 ## 接入（私有管理端口）

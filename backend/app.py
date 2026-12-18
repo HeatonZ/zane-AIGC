@@ -452,6 +452,7 @@ def create_app(
             create_package_mcp_router(
                 package_service,
                 resolve_context,
+                run_service=run_service,
                 credit_service=credit_service,
                 asset_service=asset_service,
                 mount_root_mcp=public_user_only,

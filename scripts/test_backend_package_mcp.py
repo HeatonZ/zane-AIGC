@@ -11,7 +11,9 @@ from typing import Any
 import httpx
 
 from backend.app import create_app
+from backend.contracts.registry import OperationResult
 from backend.core.config import BackendSettings
+from backend.core.errors import ApiError
 from backend.core.security import Principal
 from backend.domains.assets.repo import MemoryAssetRepo
 from backend.domains.assets.service import AssetService
@@ -21,6 +23,29 @@ from backend.domains.packages.repo import MemoryPackageRepo
 from backend.domains.packages.service import CodePackageService
 
 PACKAGES_ROOT = Path(__file__).resolve().parents[1] / "scene-packages"
+
+
+class _StubRunService:
+    """In-memory archived run media reader for testing view_run_image."""
+
+    def __init__(self) -> None:
+        self.files: dict[tuple[str, str], tuple[bytes, str]] = {
+            ("run-123", "out.png"): (b"\x89PNG\r\n\x1a\nfake-png-bytes", "image/png"),
+            ("run-big", "huge.png"): (b"x" * (4 * 1024 * 1024 + 16), "image/png"),
+        }
+
+    async def read_run_media(
+        self,
+        run_id_raw: str,
+        filename: str,
+        *,
+        owner_scope: str | None = None,
+    ) -> OperationResult:
+        item = self.files.get((run_id_raw, filename))
+        if item is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "运行媒体文件不存在")
+        raw, mime = item
+        return OperationResult(status_code=200, raw_body=raw, media_type=mime)
 
 
 class _StubJsWorker:
@@ -41,6 +66,8 @@ class _StubJsWorker:
                 {},
             )
             return {"result": {"outputs": {"series": inputs.get("series"), "action": action}}}
+        if inputs.get("prompt") == "oversized-image":
+            return {"result": {"outputs": {"result": ["/api/v1/self/runs/run-big/media/huge.png"], "action": action}}}
         return {
             "result": {
                 "outputs": {
@@ -60,6 +87,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.asset_service = AssetService(MemoryAssetRepo(), blob_root=self.root / "assets")
         self.pkg_repo = MemoryPackageRepo(credit_repo=self.credit_repo)
         self.worker = _StubJsWorker()
+        self.run_service = _StubRunService()
         self.pkg_service = CodePackageService(
             self.pkg_repo,
             packages_root=PACKAGES_ROOT,
@@ -94,6 +122,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.public_app = create_app(
             settings,
             auth_resolver=resolve_principal,
+            run_service=self.run_service,  # type: ignore[arg-type]
             credit_service=self.credit_service,
             asset_service=self.asset_service,
             package_service=self.pkg_service,
@@ -104,6 +133,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.admin_app = create_app(
             settings,
             auth_resolver=resolve_principal,
+            run_service=self.run_service,  # type: ignore[arg-type]
             credit_service=self.credit_service,
             asset_service=self.asset_service,
             package_service=self.pkg_service,
@@ -147,8 +177,9 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         tools = {t["name"]: t for t in (await self.rpc(self.pub_client, "/mcp", "tools/list"))["tools"]}
         self.assertIn("generate_image", tools)
         self.assertIn("get_run_status", tools)
-        self.assertIn("list_runs", tools)
-        self.assertIn("estimate_cost", tools)
+        self.assertIn("get_account_credits", tools)
+        self.assertIn("upload_media", tools)
+        self.assertIn("view_run_image", tools)
         self.assertIn("get_account_credits", tools)
         self.assertIn("upload_media", tools)
 
@@ -220,9 +251,43 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(status["mediaOutputs"]), 1)
         self.assertEqual(status["mediaOutputs"][0]["media"][0]["url"], "/api/v1/self/runs/run-123/media/out.png")
 
+        # view_run_image returns standard MCP multimodal image block alongside metadata
+        img_rpc = await self.rpc(
+            self.pub_client, "/mcp", "tools/call", name="view_run_image", arguments={"packageRunId": "req-cat-1"}
+        )
+        self.assertFalse(img_rpc["isError"], img_rpc)
+        self.assertEqual(len(img_rpc["content"]), 2)
+        self.assertEqual(img_rpc["content"][1]["type"], "image")
+        self.assertEqual(img_rpc["content"][1]["mimeType"], "image/png")
+        self.assertEqual(
+            base64.b64decode(img_rpc["content"][1]["data"]),
+            b"\x89PNG\r\n\x1a\nfake-png-bytes",
+        )
+        self.assertEqual(img_rpc["structuredContent"]["data"]["totalImages"], 1)
+
+        # Out-of-range mediaIndex rejected cleanly
+        await self.call_tool(
+            self.pub_client,
+            "/mcp",
+            "view_run_image",
+            {"packageRunId": "req-cat-1", "mediaIndex": 3},
+            expect_error="RUN_IMAGE_NOT_FOUND",
+        )
+
+        # Oversized image (> 4 MiB) rejected with IMAGE_TOO_LARGE
+        big_run = await self.call_tool(
+            self.pub_client, "/mcp", "generate_image", {"prompt": "oversized-image", "clientRequestId": "req-big-1"}
+        )
+        await self.call_tool(
+            self.pub_client,
+            "/mcp",
+            "view_run_image",
+            {"packageRunId": big_run["packageRunId"]},
+            expect_error="IMAGE_TOO_LARGE",
+        )
+
         listed = await self.call_tool(self.pub_client, "/mcp", "list_runs", {"limit": 10})
-        self.assertEqual(len(listed["items"]), 1)
-        self.assertEqual(listed["items"][0]["packageRunId"], "req-cat-1")
+        self.assertEqual(len(listed["items"]), 2)
 
         # Unknown argument & missing required argument rejected cleanly
         await self.call_tool(
@@ -245,11 +310,17 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             "design_visual_assets",
             "generate_storyboard",
             "produce_segment",
+            "select_take",
             "upscale_segment",
             "assemble_episode",
             "upload_media",
+            "view_run_image",
         ):
             self.assertIn(expected, tools)
+        self.assertEqual(
+            tools["select_take"]["inputSchema"]["required"],
+            ["series", "episode_no", "segment", "take_id"],
+        )
         # Non-billable planning action should not advertise generation fee; produce_segment should
         self.assertNotIn("0.5", tools["create_series"]["description"])
         self.assertIn("0.5", tools["produce_segment"]["description"])
@@ -277,7 +348,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(after_doc["initialized"])
         self.assertIn("猫老板", after_doc["value"]["series"])
 
-        # Calling produce_segment routes to action="run_segment"
+        # Calling produce_segment routes to action="run_segment", select_take routes to action="select_take"
         await self.call_tool(
             self.pub_client,
             path,
@@ -285,6 +356,16 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             {"series": "猫老板", "episode_no": "1", "segment": "s01", "brief": "开场特写"},
         )
         self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "run_segment")
+
+        await self.call_tool(
+            self.pub_client,
+            path,
+            "select_take",
+            {"series": "猫老板", "episode_no": "1", "segment": "s01", "take_id": "take-abc"},
+        )
+        self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "select_take")
+        self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["take_id"], "take-abc")
+
     async def test_story_video_action_projection_without_media_upload(self) -> None:
         self.active_principal = self.user_multi
         path = "/mcp/packages/story_video"

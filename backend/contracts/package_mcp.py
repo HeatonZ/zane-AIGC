@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import json
 import re
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 import uuid
 
 from fastapi import APIRouter, Request
@@ -35,13 +36,16 @@ if TYPE_CHECKING:
     from backend.domains.assets.service import AssetService
     from backend.domains.credits.service import CreditService
     from backend.domains.packages.service import CodePackageService
+    from backend.domains.runs.service import RunService
 
 _TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _MEDIA_INPUT_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 _RESERVED_TOOL_NAMES = frozenset(
-    {"get_run_status", "list_runs", "estimate_cost", "get_account_credits", "upload_media"}
+    {"get_run_status", "list_runs", "estimate_cost", "get_account_credits", "upload_media", "view_run_image"}
 )
 _MAX_MCP_UPLOAD_BYTES = 8 * 1024 * 1024
+_MAX_MCP_VIEW_IMAGE_BYTES = 4 * 1024 * 1024
+_RUN_MEDIA_URL_RE = re.compile(r"^/api/v1/self/runs/([^/]+)/media/([^/?#]+)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,13 +378,12 @@ def _package_has_media_inputs(pkg: CodePackageSummary) -> bool:
         isinstance(item, dict) and str(item.get("type") or "") in _MEDIA_INPUT_TYPES
         for item in pkg.inputs
     )
-
-
 def _auxiliary_tool_definitions(
     pkg: CodePackageSummary,
     *,
     has_credits: bool,
     has_assets: bool,
+    has_runs: bool,
 ) -> list[dict[str, Any]]:
     tools: list[dict[str, Any]] = [
         {
@@ -460,6 +463,31 @@ def _auxiliary_tool_definitions(
                 "annotations": {"readOnlyHint": False, "idempotentHint": True},
             }
         )
+    if has_runs:
+        tools.append(
+            {
+                "name": "view_run_image",
+                "description": (
+                    f"查看「{pkg.title}」运行生成的图片产物，返回标准 MCP image 内容块"
+                    "供支持多模态视觉的客户端直接审图（单张上限 4 MiB）。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "packageRunId": {"type": "string", "minLength": 1, "description": "提交运行返回的 packageRunId"},
+                        "mediaIndex": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0,
+                            "description": "图片产物序号（按 0 起算，仅计入图片类产物）",
+                        },
+                    },
+                    "required": ["packageRunId"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            }
+        )
     return tools
 
 
@@ -493,12 +521,11 @@ async def _resolve_default_package_id(
         "PACKAGE_ID_REQUIRED",
         "请连接具体场景包地址 /mcp/packages/{package_id}",
     )
-
-
 def create_package_mcp_router(
     package_service: CodePackageService,
     resolve_context: Callable[[Request], Awaitable[RequestContext]],
     *,
+    run_service: RunService | None = None,
     credit_service: CreditService | None = None,
     asset_service: AssetService | None = None,
     mount_root_mcp: bool = False,
@@ -569,6 +596,7 @@ def create_package_mcp_router(
         resources_by_uri = {r.uri: r for r in resources}
         has_credits = credit_service is not None
         has_assets = asset_service is not None
+        has_runs = run_service is not None
 
         if method == "tools/list":
             action_tools = [
@@ -580,7 +608,12 @@ def create_package_mcp_router(
                 }
                 for act in actions
             ]
-            aux_tools = _auxiliary_tool_definitions(pkg, has_credits=has_credits, has_assets=has_assets)
+            aux_tools = _auxiliary_tool_definitions(
+                pkg,
+                has_credits=has_credits,
+                has_assets=has_assets,
+                has_runs=has_runs,
+            )
             return _jsonrpc_ok(rpc_id, {"tools": [*action_tools, *aux_tools]}, rid)
 
         if method == "resources/list":
@@ -666,17 +699,21 @@ def create_package_mcp_router(
             if not isinstance(tool_name, str) or not isinstance(arguments, dict):
                 return _jsonrpc_err(rpc_id, -32602, "tools/call requires name and object arguments", rid)
             try:
-                data = await _dispatch_tool_call(
+                data, extra_content = await _dispatch_tool_call(
                     tool_name=tool_name,
                     arguments=arguments,
                     pkg=pkg,
                     actions_by_name=actions_by_name,
                     principal=ctx.principal,
                     package_service=package_service,
+                    run_service=run_service,
                     credit_service=credit_service,
                     asset_service=asset_service,
                 )
-                return _jsonrpc_ok(rpc_id, _tool_text_result({"ok": True, "data": data, "requestId": rid}), rid)
+                result = _tool_text_result({"ok": True, "data": data, "requestId": rid})
+                if extra_content:
+                    result["content"].extend(extra_content)
+                return _jsonrpc_ok(rpc_id, result, rid)
             except ApiError as err:
                 msg_text = redact_error_text(err.message) if ctx.public_user_only else err.message
                 return _jsonrpc_ok(
@@ -760,9 +797,10 @@ async def _dispatch_tool_call(
     actions_by_name: dict[str, _ProjectedAction],
     principal: Principal,
     package_service: CodePackageService,
+    run_service: RunService | None,
     credit_service: CreditService | None,
     asset_service: AssetService | None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if tool_name in actions_by_name:
         act = actions_by_name[tool_name]
         allowed_set = set(act.allowed_fields) | {"clientRequestId"}
@@ -797,7 +835,7 @@ async def _dispatch_tool_call(
             principal=principal,
             enforce_package_acl=True,
         )
-        return res.model_dump(mode="json")
+        return res.model_dump(mode="json"), []
 
     if tool_name == "get_run_status":
         run_id = arguments.get("packageRunId")
@@ -810,7 +848,66 @@ async def _dispatch_tool_call(
         return {
             **detail.model_dump(mode="json"),
             "mediaOutputs": [item.model_dump(mode="json") for item in outputs.items],
-        }
+        }, []
+
+    if tool_name == "view_run_image" and run_service is not None:
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        media_index = arguments.get("mediaIndex", 0)
+        if not isinstance(media_index, int) or isinstance(media_index, bool) or media_index < 0:
+            raise ApiError(400, "INVALID_REQUEST", "mediaIndex 必须为非负整数")
+        detail = await package_service.get_self_run_by_id(principal, run_id.strip())
+        if detail.packageId != pkg.packageId:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "当前场景包下不存在该运行记录")
+        outputs = await package_service.get_self_run_outputs(principal, run_id.strip())
+        image_items = [m for group in outputs.items for m in group.media if m.kind == "image"]
+        if not image_items:
+            raise ApiError(404, "RUN_IMAGE_NOT_FOUND", "该运行暂无可查看的图片产物")
+        if media_index >= len(image_items):
+            raise ApiError(
+                404,
+                "RUN_IMAGE_NOT_FOUND",
+                f"图片索引越界（共 {len(image_items)} 张，索引范围 0–{len(image_items) - 1}）",
+            )
+        target_item = image_items[media_index]
+        match = _RUN_MEDIA_URL_RE.match(target_item.url)
+        if match is None:
+            raise ApiError(400, "UNSUPPORTED_MEDIA_URL", "该图片产物不支持直接读取")
+        child_run_id = match.group(1)
+        filename = unquote(match.group(2))
+        op_res = await run_service.read_run_media(
+            child_run_id,
+            filename,
+            owner_scope=None if principal.role == "admin" else principal.user_id,
+        )
+        raw = op_res.raw_body or b""
+        mime_type = str(op_res.media_type or "application/octet-stream")
+        if not mime_type.startswith("image/"):
+            raise ApiError(400, "NOT_AN_IMAGE", "目标产物不是图片类型")
+        if not raw or len(raw) > _MAX_MCP_VIEW_IMAGE_BYTES:
+            raise ApiError(
+                413,
+                "IMAGE_TOO_LARGE",
+                "图片超过 4 MiB MCP 预览上限，请使用 mediaOutputs 中的下载链接查看",
+            )
+        return (
+            {
+                "packageRunId": detail.packageRunId,
+                "mediaIndex": media_index,
+                "totalImages": len(image_items),
+                "url": target_item.url,
+                "mimeType": mime_type,
+                "byteLength": len(raw),
+            },
+            [
+                {
+                    "type": "image",
+                    "data": base64.b64encode(raw).decode("ascii"),
+                    "mimeType": mime_type,
+                }
+            ],
+        )
 
     if tool_name == "list_runs":
         status = arguments.get("status")
@@ -830,7 +927,7 @@ async def _dispatch_tool_call(
             limit=limit,
             cursor=cursor,
         )
-        return page.model_dump(mode="json")
+        return page.model_dump(mode="json"), []
 
     if tool_name == "estimate_cost":
         raw_vals = arguments.get("inputValues")
@@ -841,13 +938,13 @@ async def _dispatch_tool_call(
             pkg.packageId,
             SelfPackagePrepareRequest(inputValues=raw_vals or {}),
         )
-        return prep.model_dump(mode="json")
+        return prep.model_dump(mode="json"), []
 
     if tool_name == "get_account_credits" and credit_service is not None:
         bal = await credit_service.balance(principal.user_id)
         if principal.role == "admin":
             bal = bal.model_copy(update={"unlimited": True})
-        return bal.model_dump(mode="json")
+        return bal.model_dump(mode="json"), []
 
     if tool_name == "upload_media" and asset_service is not None and _package_has_media_inputs(pkg):
         file_name = arguments.get("fileName")
@@ -882,7 +979,7 @@ async def _dispatch_tool_call(
             enforce_quota=principal.role != "admin",
             quota_key=principal.user_id if principal.role != "admin" else None,
         )
-        return uploaded.model_dump(mode="json")
+        return uploaded.model_dump(mode="json"), []
 
     raise ApiError(
         404,

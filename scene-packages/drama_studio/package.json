@@ -108,6 +108,14 @@
         "maximum": 40
       },
       {
+        "key": "take_id",
+        "type": "text",
+        "label": "历史版本 ID（选片阶段用）",
+        "required": false,
+        "placeholder": "从 episode-state 资源的 segment.takes 中获取已完成版本的 takeId",
+        "maximum": 80
+      },
+      {
         "key": "brief",
         "type": "textarea",
         "label": "这一段要拍什么（出片阶段用；若已跑分镜可留空自动读取）",
@@ -431,6 +439,14 @@
           "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp"],
           "requiredFields": ["series", "episode_no", "segment"],
           "billable": true
+        },
+        {
+          "action": "select_take",
+          "toolName": "select_take",
+          "description": "从指定分段的多次抽卡历史版本（takes）中切换并锁定一个已完成版本作为当前采用版本。",
+          "inputFields": ["series", "episode_no", "segment", "take_id"],
+          "requiredFields": ["series", "episode_no", "segment", "take_id"],
+          "billable": false
         },
         {
           "action": "upscale_segment",
