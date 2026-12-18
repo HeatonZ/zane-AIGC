@@ -98,6 +98,9 @@ class AuthService:
     def bind_credits(self, credit_port: CdkCreditPort) -> None:
         self._credits = credit_port
 
+    def bind_default_packages(self, provider: Callable[[], list[str]]) -> None:
+        self._default_package_ids = provider
+
     async def status(self, *, entry_mode: str = "full") -> AuthStatusResponse:
         initialized = (await self._repo.count_admins()) > 0
         resolved = entry_mode if entry_mode in ("full", "user-only", "cdk_only") else "full"
@@ -372,20 +375,40 @@ class AuthService:
         await self._repo.write_audit(user_id, "user.reactivate_card_redeemed", "user", user_id, {})
         return True
 
-    async def cdk_inspect(self, raw_code: str) -> CdkInspectResponse:
+    async def cdk_inspect(self, raw_code: str, *, client_ip: str | None = None) -> CdkInspectResponse:
         if self._credits is None:
             raise ApiError(503, "SERVICE_UNAVAILABLE", "积分卡密服务未就绪")
-        code, known = await self._credits.inspect_code_for_cdk(raw_code)
-        return CdkInspectResponse(
-            known=known,
-            faceValue=code.face_value_units / 100.0,
-            hint=code.code_plain[-4:] if code.code_plain else "",
-            packageId=code.package_id,
-        )
+        limiter_key = f"cdk:{client_ip or 'unknown'}"
+        self._limiter.enter(limiter_key)
+        try:
+            code, known = await self._credits.inspect_code_for_cdk(raw_code)
+            return CdkInspectResponse(
+                known=known,
+                faceValue=code.face_value_units / 100.0,
+                hint=code.code_plain[-4:] if code.code_plain else "",
+                packageId=code.package_id,
+            )
+        finally:
+            self._limiter.leave(limiter_key)
 
-    async def cdk_login(self, raw_code: str, *, display_name: str | None = None) -> tuple[CdkLoginResponse, str]:
+    async def cdk_login(
+        self,
+        raw_code: str,
+        *,
+        display_name: str | None = None,
+        client_ip: str | None = None,
+    ) -> tuple[CdkLoginResponse, str]:
         if self._credits is None:
             raise ApiError(503, "SERVICE_UNAVAILABLE", "积分卡密服务未就绪")
+        limiter_key = f"cdk:{client_ip or 'unknown'}"
+        self._limiter.enter(limiter_key)
+        try:
+            return await self._cdk_login_inner(raw_code, display_name=display_name)
+        finally:
+            self._limiter.leave(limiter_key)
+
+    async def _cdk_login_inner(self, raw_code: str, *, display_name: str | None = None) -> tuple[CdkLoginResponse, str]:
+        assert self._credits is not None
         code, known = await self._credits.inspect_code_for_cdk(raw_code)
         if known:
             if not code.redeemed_by:

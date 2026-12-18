@@ -233,19 +233,19 @@ export function ServiceQuickStarts({ presentation, onApplyPrompt, onApplyPreset 
 }
 
 /** 提交栏：价格、余额与主行动按钮，放在表单最后一步。 */
-export function ServiceActionBar({ cost, available, busy, cta, onSubmit }: {
-  cost: number | null; available: number | undefined; busy: boolean; cta?: string; onSubmit: () => void;
+export function ServiceActionBar({ cost, available, unlimited, busy, cta, onSubmit }: {
+  cost: number | null; available: number | undefined; unlimited?: boolean; busy: boolean; cta?: string; onSubmit: () => void;
 }) {
   // 积分余额只在最顶部导航栏显示一处：这里再写一遍「可用 X 积分」会和顶栏重复。
   // 余额是不是够，由提交时的服务端校验负责；这里只说明计费方式。
-  const short = available !== undefined && cost !== null && available < cost;
+  const short = !unlimited && available !== undefined && cost !== null && available < cost;
   return <div className="zclient-actionbar">
     <div className="zclient-price">
-      <strong>{cost === null ? "…" : formatPoints(cost)}</strong>
-      <span>积分 / 次</span>
+      <strong>{unlimited ? "无限" : cost === null ? "…" : formatPoints(cost)}</strong>
+      <span>{unlimited ? "管理员额度" : "积分 / 次"}</span>
     </div>
     <div className="zclient-actionbar-meta">
-      {short ? "余额不足，请先充值或兑换" : "按实际生成量计费 · 未消耗自动退回"}
+      {unlimited ? "管理员不扣积分" : short ? "余额不足，请先充值或兑换" : "按实际生成量计费 · 未消耗自动退回"}
     </div>
     <button type="button" className="zclient-cta" disabled={busy} onClick={onSubmit}>{busy ? "提交中…" : cta ?? "开始生成"}</button>
   </div>;

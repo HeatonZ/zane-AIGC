@@ -1,30 +1,42 @@
-# 公共用户入口部署
+# 公共用户入口部署（外网卡密登录 `cdk_only`）
 
-公共用户入口不是第二套服务或场景库。`scripts/start.py` 在同一 Python 主后端进程内挂一个 `audience="public"` 的 FastAPI 应用，复用 PostgreSQL、身份服务、工作区服务、运行状态机、MCP 工具注册与同一 Bun 前端；管理端与用户端只是 OperationRegistry 白名单不同。
+公共用户入口不是第二套服务或场景库。`scripts/start.py` 在同一 Python 主后端进程内分别挂载：
+
+- **管理端（默认 `8799`）**：`local_only=True`，仅允许本机/局域网入站 IP 免登录访问完整工作台，**严禁暴露到公网或加入反代规则**。
+- **用户端（默认 `8800`）**：`local_only=False` + `public_user_only=True`，放行外网/反代来源，仅开放**卡密登录（`cdk_only`）**，所有管理 API、密码登录与初始化接口返回 `404 PUBLIC_ENDPOINT_UNAVAILABLE`，管理员凭证返回 `403 PUBLIC_USER_ONLY`。
 
 ## 显式开启
 
-默认只启动管理监听器（回环）。需要用户入口时必须显式指定：
+默认只启动管理监听器。需要同时开启用户入口时显式指定 `--public-host` / `--public-port`；走 HTTPS 反代或内网穿透时推荐把两个监听器都留在回环，并加上 `--production --secure-cookies`：
 
 ```powershell
 & $env:ZANE_PYTHON -B scripts/start.py --backend-v2-preview --with-frontend `
+  --production --secure-cookies `
   --host 127.0.0.1 --port 8799 `
   --public-host 127.0.0.1 --public-port 8800
 ```
 
-非回环绑定还需显式 `--allow-lan-ingress`；不设置时配置校验失败（fail closed）。生产另加 `--production --secure-cookies`。启动回执中的 `publicHost` / `publicPort` 是实际监听地址。两个监听器共享同一个 RuntimeHost；管理入口默认只绑定回环，用户入口不提供初始化或管理员 API。
+若使用 `scripts/watch_production_v2.py` 与外部配置 JSON，可在配置中设置 `"secureCookies": true`（命令行对应 `--secure-cookies`）。需要局域网直连时才将绑定地址设为非回环并显式加 `--allow-lan-ingress`。
 
-## 权限边界
+## 反向代理 / 内网穿透配置要点
 
-- 用户通过管理后台创建的本人 `ZANE_API_TOKEN` 或账户登录访问入口；管理工具与管理员凭证在用户 audience 下不可达。
-- HTTP 与 MCP 共用同一注册表和身份解析：管理工具在用户入口得到明确拒绝，不是换入口获得管理权限。
-- MCP 客户端指向 `<用户入口>/mcp`，凭证仍用本人 token；配置示例见 `examples/mcp/http.json`。
-- 错误响应保留稳定的 `code` / `requestId`（生产模式脱敏）；不要把失去回执或 5xx 当成确定没有写入，按原 ID 读取对账，不自动换 ID 或重放运行/发布。
-- 源码启动器不固定外部 Origin；TLS 终止、来源白名单和网络隔离由部署方在反向代理层配置。不要把后端凭据或代理变量传给 Bun 前端进程。
+- **只转发用户端 `8800`**：绝对不要把管理端 `8799`、热更新控制端口或数据库端口加入隧道/反代。
+- **保留原始 `Host` 头**：写请求会校验 `Origin` 与 `Host` 同源。
+  - **Cloudflare Tunnel**：ingress 指向 `http://127.0.0.1:8800`，默认透传 `Host`，无需覆盖 `httpHostHeader`。
+  - **Nginx**：配置 `proxy_set_header Host $host;` 与 `proxy_set_header X-Forwarded-Proto $scheme;`；SSE 接口关闭缓冲（`proxy_buffering off;`）。
+  - **Caddy**：`reverse_proxy 127.0.0.1:8800` 默认透传 `Host` 并支持 SSE。
+  - **frp**：HTTPS/HTTP 代理指向本机 `127.0.0.1:8800`，保持域名 `Host` 不变。
+- **启用 HTTPS + `--secure-cookies`**：外网通过 HTTPS 终止后，会话 Cookie 带 `HttpOnly; SameSite=Strict; Secure`。
+
+## 权限与安全边界
+
+- 外部用户只能凭管理员在 8799 管理端生成的卡密登录（`/api/auth/cdk/inspect`、`/api/auth/cdk/login`），自带独立账号与积分账本，并受来源 IP 限流保护。
+- 绑有 `packageId` 的卡密仅授权对应场景包；未绑定 `packageId` 的通用卡密自动授权当前已启用的代码场景包。
+- 管理员在 8799 作废已兑换卡密时，会自动收回积分并在该账号无其他有效卡密时停用账号。
+- 错误响应保留稳定的 `code` / `requestId`（生产与公共入口自动脱敏）。不要把后端凭据或代理变量传给 Bun 前端进程。
 
 ## 验证与升级
 
 - `bun run ci:local`、`bun run test:python`：静态门禁与单测。
 - `bun run ai:doctor` 只读核对 HTTP 路径、MCP 工具和指南资源同源。
-- 隔离验收只使用临时端口、独立数据目录与测试数据库；不得连接正式数据或调用真实模型生成。
 - 升级与回退只通过 RuntimeHost 热更新完成，两个监听入口同时保持不变；见 [production-updates.md](production-updates.md)。

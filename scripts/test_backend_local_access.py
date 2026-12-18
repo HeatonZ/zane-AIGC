@@ -23,10 +23,11 @@ from backend.core.local_access import (
     is_allowed_ingress_ip,
     local_owner_principal,
 )
-from backend.core.security import RequestContext
+from backend.core.security import Principal, RequestContext
 from backend.domains.auth.repo import MemoryAuthRepo
 from backend.domains.auth.service import AuthService
 from backend.domains.credits.repo import MemoryCreditRepo
+from backend.domains.credits.service import CreditService
 from backend.domains.runs.models import SubmitRunRequest
 from backend.domains.runs.service import RunService
 from backend.engine.queue import MemoryRunStore
@@ -197,6 +198,14 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             r = await ac.get("/api/v1/self/account")
             self.assertEqual(r.status_code, 401, r.text)
 
+    def _regular_user(self) -> Principal:
+        return Principal(
+            user_id="regular-user-1",
+            username="regular-user",
+            role="user",
+            enabled=True,
+        )
+
     async def test_workflow_unit_credits_cannot_be_skipped_with_zero_reserve(self) -> None:
         store = MemoryRunStore(credit_repo=MemoryCreditRepo())
         svc = RunService(store)
@@ -204,25 +213,53 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             workflow={"steps": [{"id": "s1", "unitCredits": 100}]},
             maxReservedCreditsUnits=0,
         )
+        user = self._regular_user()
         with self.assertRaises(ApiError) as caught:
             await svc.submit_run(
                 body,
-                owner_user_id=LOCAL_OWNER_USER_ID,
+                owner_user_id=user.user_id,
                 enforce_user_cap=False,
-                principal=local_owner_principal(),
+                principal=user,
             )
         self.assertEqual(caught.exception.status_code, 402)
         self.assertEqual(caught.exception.code, "CREDIT_INSUFFICIENT")
 
+    async def test_admin_has_unlimited_credits_on_run_and_self_credits_endpoint(self) -> None:
+        store = MemoryRunStore(credit_repo=MemoryCreditRepo())
+        svc = RunService(store)
+        body = SubmitRunRequest(
+            workflow={"steps": [{"id": "s1", "unitCredits": 100}]},
+            maxReservedCreditsUnits=0,
+        )
+        created = await svc.submit_run(
+            body,
+            owner_user_id=LOCAL_OWNER_USER_ID,
+            enforce_user_cap=False,
+            principal=local_owner_principal(),
+        )
+        self.assertEqual(created.status, "queued")
+        credit_app = create_app(
+            self.settings,
+            manage_db_lifecycle=False,
+            auth_service=self.auth,
+            credit_service=CreditService(MemoryCreditRepo()),
+            local_only=True,
+        )
+        async with self._client("127.0.0.1", credit_app) as ac:
+            r = await ac.get("/api/v1/self/credits")
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertTrue(r.json().get("unlimited"))
+
     async def test_for_each_reserve_multiplies_by_item_count(self) -> None:
+        user = self._regular_user()
         credit_repo = MemoryCreditRepo()
         await credit_repo.apply_delta(
-            user_id=LOCAL_OWNER_USER_ID,
+            user_id=user.user_id,
             delta_units=150,  # enough for one item, not for all three
             kind="adjust",
             ref_type="",
             ref_id="",
-            idempotency_key="seed-local-owner",
+            idempotency_key="seed-regular-user",
             actor_user_id=None,
             note="seed",
         )
@@ -244,9 +281,9 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApiError) as caught:
             await svc.submit_run(
                 body,
-                owner_user_id=LOCAL_OWNER_USER_ID,
+                owner_user_id=user.user_id,
                 enforce_user_cap=False,
-                principal=local_owner_principal(),
+                principal=user,
             )
         self.assertEqual(caught.exception.status_code, 402)
         self.assertEqual(caught.exception.code, "CREDIT_INSUFFICIENT")
@@ -254,13 +291,14 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_for_each_reserve_matches_executor_reference_semantics(self) -> None:
         # Executor resolves input.* as a flat key after strip(); the reserve
         # calculation must use the same semantics or these two forms under-reserve.
+        user = self._regular_user()
         for source_ref, inputs in (
             ("input.batch.items", {"batch.items": [1, 2, 3]}),
             ("input.items ", {"items": [1, 2, 3]}),
         ):
             credit_repo = MemoryCreditRepo()
             await credit_repo.apply_delta(
-                user_id=LOCAL_OWNER_USER_ID,
+                user_id=user.user_id,
                 delta_units=150,
                 kind="adjust",
                 ref_type="",
@@ -286,12 +324,11 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ApiError) as caught:
                 await svc.submit_run(
                     body,
-                    owner_user_id=LOCAL_OWNER_USER_ID,
+                    owner_user_id=user.user_id,
                     enforce_user_cap=False,
-                    principal=local_owner_principal(),
+                    principal=user,
                 )
             self.assertEqual(caught.exception.status_code, 402, source_ref)
-
     async def test_priced_for_each_with_step_source_is_rejected(self) -> None:
         svc = RunService(MemoryRunStore(credit_repo=MemoryCreditRepo()))
         body = SubmitRunRequest(

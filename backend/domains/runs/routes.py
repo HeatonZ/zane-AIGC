@@ -181,7 +181,7 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
     async def execute_run_rerun(ctx: RequestContext, body: ExecuteRerunRequest) -> RunDetailResponse:
         actor = ctx.principal.user_id if ctx.principal else None
         return await service.execute_rerun(ctx.path_params["run_id"], body, owner_user_id=actor)
-
+        return await service.execute_rerun(ctx.path_params["run_id"], body, owner_user_id=actor, principal=ctx.principal)
     @registry.operation(
         op_id="list_run_events",
         method="GET",

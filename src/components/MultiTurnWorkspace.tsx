@@ -61,7 +61,7 @@ export function readStatePath(record: Record<string, unknown> | undefined, path:
  * - 建集与出段是两个独立动作：建集按钮只建档案并写明后果，不与出片共用一个按钮。
  * - 右侧不留空白：没选段时显示本集进度与「先选一段」引导，而不是一片空画布。
  */
-export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage, seriesMode, seriesList, selectedSeries, seriesFormMode = "none", seriesGroups, episodeCreateFields, seriesInherited, onNewSeries, onSelectSeries, onEditSeries, onSaveSeries, onCancelSeriesForm, onNewEpisodeForSeries }: {
+export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selectedEpisode, selectedSegment, creating, createGroups, onCreate, onCancelCreate, onNewEpisode, onSelectEpisode, onSelectSegment, onNewSegment, segmentFields, inherited, segmentStatus, result, stageResult, stateSummary, cost, available, unlimited, busy, onSubmit, onSelectTake, stageActions, runningStage, onRunStage, seriesMode, seriesList, selectedSeries, seriesFormMode = "none", seriesGroups, episodeCreateFields, seriesInherited, onNewSeries, onSelectSeries, onEditSeries, onSaveSeries, onCancelSeriesForm, onNewEpisodeForSeries }: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
@@ -90,6 +90,7 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   stateSummary?: ReactNode;
   cost?: number | null;
   available?: number;
+  unlimited?: boolean;
   busy: boolean;
   onSubmit: () => void;
   onSelectTake?: (takeId: string, setCurrent: boolean) => void;
@@ -122,7 +123,7 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
   const segments = activeEpisode ? Object.entries(activeEpisodeRecord?.segments ?? {}) : [];
   const completedCount = segments.filter(([, item]) => item?.status === "completed").length;
   const draft = selectedSegment === "__new__";
-  const short = available !== undefined && typeof cost === "number" && available < cost;
+  const short = !unlimited && available !== undefined && typeof cost === "number" && available < cost;
   const wizardStages = (stageActions ?? []).filter(item => item.scope === "wizard");
   const episodeStages = (stageActions ?? []).filter(item => item.scope === "episode");
   const segmentStages = (stageActions ?? []).filter(item => item.scope === "segment");
@@ -430,7 +431,7 @@ export function MultiTurnWorkspace({ title, subtitle, onBack, episodes, selected
                       {runningStage === stage.action ? "执行中…" : stage.label}
                     </button>;
                   })}
-                  <span className="mtw-hint">{short ? "余额不足，请先充值或兑换。" : "按上限预扣，按成功项结算并退还差额；未生成的部分自动退回。"}</span>
+                  <span className="mtw-hint">{unlimited ? "管理员无限额度，运行不扣积分。" : short ? "余额不足，请先充值或兑换。" : "按上限预扣，按成功项结算并退还差额；未生成的部分自动退回。"}</span>
                 </div>
               </div>}
       </section>

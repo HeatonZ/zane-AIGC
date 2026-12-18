@@ -153,6 +153,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
     )
+    auth_svc.bind_default_packages(pkg_svc.loaded_package_ids)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
     return {
         "auth_service": auth_svc,
@@ -195,12 +196,14 @@ def build_apps(
     )
     public_app = None
     if public_enabled:
-        # 只在 admin app 的 lifespan 关闭常驻 serve，public app 不重复停同一个实例。
+        # 公共用户入口面向外网反代/穿透：固定关闭 local_only 并开启 public_user_only（仅卡密登录），
+        # 封禁全部管理 API；只在 admin app 的 lifespan 关闭常驻 serve，public app 不重复停同一个实例。
         public_services = {**services, "run_executor": None, "tela_serve_manager": None}
+        public_common = {**common, "local_only": False}
         public_app = create_app(
             context.generation_settings,
-            **common,
-            public_user_only=not context.local_only,
+            **public_common,
+            public_user_only=True,
             is_public_entry=True,
             **public_services,
         )
