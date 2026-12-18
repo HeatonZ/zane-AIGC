@@ -262,6 +262,20 @@ class ImageProcessHostTests(unittest.TestCase):
             self.assertEqual(output.getpixel((694, 200)), (210, 30, 40))
             self.assertEqual(output.getpixel((300, 151)), (210, 30, 40))
 
+    def test_subject_first_resize_to_target_unifies_exact_ratio_without_stretching(self) -> None:
+        ctx, host, _source, _root = self._fixture((1024, 1043))
+        plan = _plan(
+            strategy="subject_first",
+            targetWidth=941,
+            targetHeight=1672,
+            resizeToTarget=True,
+            protectBox={"x": 0.275, "y": 0.16, "width": 0.415, "height": 0.45},
+        )
+        result = self._run(ctx, host, plan)
+        with Image.open(self._published(ctx, Path(host._artifacts_root), result)) as output:
+            self.assertEqual(output.size, (941, 1672))
+        self.assertEqual((result["items"][0]["width"], result["items"][0]["height"]), (941, 1672))
+
     def test_subject_first_crops_largest_exact_target_ratio_without_resize(self) -> None:
         ctx, host, _source, _root = self._fixture((1000, 1000))
         plan = _plan(strategy="subject_first", targetWidth=300, targetHeight=200)

@@ -28,15 +28,20 @@ export async function designPlan({ framework, inputs, log }) {
     ? Math.round(targetSecRaw)
     : 45;
 
+  const targetBeatsRaw = Number(inputs.target_beats);
+  const targetBeats = Number.isFinite(targetBeatsRaw) && targetBeatsRaw >= 2 && targetBeatsRaw <= 20
+    ? Math.round(targetBeatsRaw)
+    : undefined;
+
   const sceneInputs = {
     idea,
     genre: inputs.genre || inherited.genre || "强反转短剧 / 漫剧",
     target_seconds: targetSeconds,
+    ...(targetBeats ? { target_beats: targetBeats } : {}),
     ratio: inherited.ratio,
     ...(inherited.style ? { style: inherited.style } : {}),
     ...(inputs.constraints ? { constraints: String(inputs.constraints).trim() } : {}),
   };
-
   log("info", "开始短视频节奏与视觉冲击策划", { series, episodeNo, targetSeconds });
   const res = await runBoundScene(framework, {
     scene: "plan",

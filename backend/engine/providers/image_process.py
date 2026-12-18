@@ -52,6 +52,7 @@ _PLAN_FIELDS = frozenset(
         "anchor",
         "protectBox",
         "skipIfAspectMatches",
+        "resizeToTarget",
     }
 )
 _CROP_STRATEGIES = frozenset({"strict", "subject_first"})
@@ -145,6 +146,10 @@ def parse_image_crop_plan(value: Any) -> dict[str, Any]:
     skip = value.get("skipIfAspectMatches", True)
     if not isinstance(skip, bool):
         raise _invalid_plan("skipIfAspectMatches 必须是布尔值")
+    resize_raw = value.get("resizeToTarget")
+    if resize_raw is not None and not isinstance(resize_raw, bool):
+        raise _invalid_plan("resizeToTarget 必须是布尔值")
+    resize_to_target = (strategy != "subject_first") if resize_raw is None else resize_raw
     return {
         "operation": IMAGE_CROP_OPERATION,
         "strategy": strategy,
@@ -155,6 +160,7 @@ def parse_image_crop_plan(value: Any) -> dict[str, Any]:
         "anchorExplicit": value.get("anchor") is not None,
         "protectBox": _protect_box(value.get("protectBox")),
         "skipIfAspectMatches": skip,
+        "resizeToTarget": resize_to_target,
     }
 
 
@@ -420,11 +426,16 @@ class ImageProcessHost:
             return base.size
         image = cls._flatten_alpha(base)
         cropped = image.crop(box)
-        # Subject-first returns the real crop size. Resizing would stretch it and
-        # make the stored dimensions disagree with the pixels actually delivered.
-        if plan["strategy"] != "subject_first" and cropped.size != (plan["targetWidth"], plan["targetHeight"]):
-            cropped = cropped.resize((plan["targetWidth"], plan["targetHeight"]), Image.Resampling.LANCZOS)
-        if image_format == "JPEG" and cropped.mode not in {"RGB", "L"}:
+        # Subject-first preserves real crop dimensions by default. When resizeToTarget
+        # is explicitly opted in, only scale proportionally if the crop matches target
+        # aspect ratio within ratioTolerance so subjects are never stretched.
+        should_resize = plan.get("resizeToTarget", plan["strategy"] != "subject_first")
+        if should_resize and cropped.size != (plan["targetWidth"], plan["targetHeight"]):
+            target_ratio = plan["targetWidth"] / plan["targetHeight"]
+            cropped_ratio = cropped.size[0] / cropped.size[1]
+            if plan["strategy"] != "subject_first" or abs(cropped_ratio - target_ratio) / target_ratio <= plan["ratioTolerance"]:
+                cropped = cropped.resize((plan["targetWidth"], plan["targetHeight"]), Image.Resampling.LANCZOS)
+        if image_format == "JPEG" and cropped.mode != "RGB":
             cropped = cropped.convert("RGB")
         save_kwargs: dict[str, Any] = {}
         if icc_profile is not None:
