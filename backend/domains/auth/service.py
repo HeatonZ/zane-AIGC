@@ -443,6 +443,7 @@ class AuthService:
         now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         user_id = str(uuid.uuid4())
         pkg_ids = (bound_pkg,)
+        hint = code.code_plain[-4:] if code.code_plain else code.code_id[-4:]
         clean_name = (display_name or "").strip()[:40] or f"创作者 {hint}"
         new_user = StoredUser(
             id=user_id,
