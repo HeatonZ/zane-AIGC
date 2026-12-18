@@ -1772,6 +1772,16 @@ GET /api/v1/self/package-runs/{package_run_id}/inputs
 
 用户门户读取场景包运行的原始输入快照
 
+## get_own_package_run_outputs_compat
+
+GET /api/v1/self/package-runs/{package_run_id}/outputs
+
+- 权限：`authenticated`
+- MCP：`-`
+- 幂等：`none`
+
+用户门户读取场景包运行的产出媒体列表
+
 ## get_own_package_detail_compat
 
 GET /api/v1/self/packages/{package_id}
