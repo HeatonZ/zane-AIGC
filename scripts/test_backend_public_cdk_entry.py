@@ -253,10 +253,9 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
 
             insp = await pub.post("/api/auth/cdk/inspect", json={"code": raw_code})
             self.assertEqual(insp.status_code, 200, insp.text)
-
             login = await pub.post(
                 "/api/auth/cdk/login",
-                json={"code": raw_code, "displayName": "新卡用户"},
+                json={"code": raw_code},
                 headers={"Origin": "https://studio.example.com"},
             )
             self.assertEqual(login.status_code, 200, login.text)
@@ -264,7 +263,7 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             acct = await pub.get("/api/v1/self/account")
             self.assertEqual(acct.status_code, 200, acct.text)
             self.assertEqual(acct.json()["user"]["role"], "user")
-            self.assertEqual(acct.json()["user"]["displayName"], "新卡用户")
+            self.assertTrue(acct.json()["user"]["displayName"].startswith("创作者 "))
 
 
 
