@@ -499,28 +499,259 @@ def _ensure_package_mcp_enabled(pkg: CodePackageSummary) -> None:
 
 async def _resolve_default_package_id(
     package_service: CodePackageService, principal: Principal
-) -> str:
+) -> str | None:
     if principal.role != "admin":
         if len(principal.package_ids) == 1:
             return principal.package_ids[0]
         if not principal.package_ids:
-            raise ApiError(403, "PACKAGE_ACCESS_DENIED", "当前账号未绑定任何可用场景包")
+            return None
         own = await package_service.list_self_packages(principal)
         if len(own.packages) == 1:
             return own.packages[0].packageId
-        raise ApiError(
-            400,
-            "PACKAGE_ID_REQUIRED",
-            "当前账号授权了多个场景包，请连接具体场景包地址 /mcp/packages/{package_id}",
-        )
+        return None
     own = await package_service.list_self_packages(principal)
     if len(own.packages) == 1:
         return own.packages[0].packageId
-    raise ApiError(
-        400,
-        "PACKAGE_ID_REQUIRED",
-        "请连接具体场景包地址 /mcp/packages/{package_id}",
+    return None
+
+
+def _base_tool_definitions(
+    *,
+    has_credits: bool,
+    has_assets: bool,
+    has_runs: bool,
+) -> list[dict[str, Any]]:
+    tools: list[dict[str, Any]] = [
+        {
+            "name": "get_current_user",
+            "description": "查询当前凭证对应的账号身份与已授权的场景包 ID 列表。",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "idempotentHint": True},
+        },
+        {
+            "name": "list_packages",
+            "description": "列出当前账号可用且已启用 MCP 的场景包，以及各自的专属接入路径 /mcp/packages/{package_id} 与工具列表。",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "idempotentHint": True},
+        },
+        {
+            "name": "get_run_status",
+            "description": "按 packageRunId 查询当前账号的单次场景包运行状态、媒体产出链接与积分结算。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "packageRunId": {"type": "string", "minLength": 1, "description": "提交运行返回的 packageRunId"},
+                },
+                "required": ["packageRunId"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "idempotentHint": True},
+        },
+    ]
+    if has_runs:
+        tools.append(
+            {
+                "name": "view_run_image",
+                "description": "按 packageRunId 查看本人运行生成的图片产物，返回标准 MCP image 多模态内容块（单张上限 4 MiB）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "packageRunId": {"type": "string", "minLength": 1, "description": "提交运行返回的 packageRunId"},
+                        "mediaIndex": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0,
+                            "description": "图片产物序号（按 0 起算，仅计入图片类产物）",
+                        },
+                    },
+                    "required": ["packageRunId"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            }
+        )
+    if has_credits:
+        tools.append(
+            {
+                "name": "get_account_credits",
+                "description": "查询当前账号的可用积分余额与未结算预扣额度。",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            }
+        )
+    if has_assets:
+        tools.append(
+            {
+                "name": "upload_media",
+                "description": "上传参考图片/音频/视频供场景包参数使用（Base64 解码上限 8 MiB），返回 previewUrl 与素材引用。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "fileName": {"type": "string", "minLength": 1, "maxLength": 200, "description": "纯文件名，例如 ref.png"},
+                        "contentBase64": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 11_500_000,
+                            "description": "标准 Base64 编码内容（不含 data: 前缀，解码后不超过 8 MiB）",
+                        },
+                        "kind": {"type": "string", "enum": ["image", "audio", "video"], "default": "image"},
+                        "createId": {"type": "string", "minLength": 1, "maxLength": 128, "description": "可选幂等素材 ID"},
+                        "name": {"type": "string", "maxLength": 160, "description": "可选素材显示名称"},
+                    },
+                    "required": ["fileName", "contentBase64"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            }
+        )
+        tools.append(
+            {
+                "name": "list_my_assets",
+                "description": "分页查询当前账号已上传的参考素材列表。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["image", "audio", "video", "other"]},
+                        "q": {"type": "string", "maxLength": 120, "description": "按名称关键词筛选"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+                        "cursor": {"type": "string", "minLength": 1},
+                    },
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            }
+        )
+    return tools
+
+
+async def _list_accessible_mcp_packages(
+    package_service: CodePackageService, principal: Principal
+) -> list[dict[str, Any]]:
+    own = await package_service.list_self_packages(principal)
+    items: list[dict[str, Any]] = []
+    for pkg in own.packages:
+        mcp_cfg = pkg.mcp if isinstance(pkg.mcp, dict) else {}
+        if mcp_cfg.get("enabled") is False:
+            continue
+        actions = _project_package_actions(pkg)
+        items.append(
+            {
+                "packageId": pkg.packageId,
+                "title": pkg.title,
+                "version": pkg.version,
+                "summary": pkg.summary,
+                "mcpPath": f"/mcp/packages/{pkg.packageId}",
+                "tools": [act.tool_name for act in actions],
+            }
+        )
+    return items
+
+
+async def _read_run_image_payload(
+    *,
+    run_id: str,
+    media_index: int,
+    expected_package_id: str | None,
+    principal: Principal,
+    package_service: CodePackageService,
+    run_service: RunService,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    detail = await package_service.get_self_run_by_id(principal, run_id)
+    if expected_package_id is not None and detail.packageId != expected_package_id:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "当前场景包下不存在该运行记录")
+    outputs = await package_service.get_self_run_outputs(principal, run_id)
+    image_items = [m for group in outputs.items for m in group.media if m.kind == "image"]
+    if not image_items:
+        raise ApiError(404, "RUN_IMAGE_NOT_FOUND", "该运行暂无可查看的图片产物")
+    if media_index >= len(image_items):
+        raise ApiError(
+            404,
+            "RUN_IMAGE_NOT_FOUND",
+            f"图片索引越界（共 {len(image_items)} 张，索引范围 0–{len(image_items) - 1}）",
+        )
+    target_item = image_items[media_index]
+    match = _RUN_MEDIA_URL_RE.match(target_item.url)
+    if match is None:
+        raise ApiError(400, "UNSUPPORTED_MEDIA_URL", "该图片产物不支持直接读取")
+    child_run_id = match.group(1)
+    filename = unquote(match.group(2))
+    op_res = await run_service.read_run_media(
+        child_run_id,
+        filename,
+        owner_scope=None if principal.role == "admin" else principal.user_id,
     )
+    raw = op_res.raw_body or b""
+    mime_type = str(op_res.media_type or "application/octet-stream")
+    if not mime_type.startswith("image/"):
+        raise ApiError(400, "NOT_AN_IMAGE", "目标产物不是图片类型")
+    if not raw or len(raw) > _MAX_MCP_VIEW_IMAGE_BYTES:
+        raise ApiError(
+            413,
+            "IMAGE_TOO_LARGE",
+            "图片超过 4 MiB MCP 预览上限，请使用 mediaOutputs 中的下载链接查看",
+        )
+    return (
+        {
+            "packageId": detail.packageId,
+            "packageRunId": detail.packageRunId,
+            "mediaIndex": media_index,
+            "totalImages": len(image_items),
+            "url": target_item.url,
+            "mimeType": mime_type,
+            "byteLength": len(raw),
+        },
+        [
+            {
+                "type": "image",
+                "data": base64.b64encode(raw).decode("ascii"),
+                "mimeType": mime_type,
+            }
+        ],
+    )
+
+
+async def _upload_mcp_media(
+    *,
+    arguments: dict[str, Any],
+    project: str,
+    principal: Principal,
+    asset_service: AssetService,
+) -> dict[str, Any]:
+    file_name = arguments.get("fileName")
+    content_b64 = arguments.get("contentBase64")
+    if not isinstance(file_name, str) or not file_name.strip():
+        raise ApiError(400, "INVALID_REQUEST", "fileName 必须为非空字符串")
+    if not isinstance(content_b64, str) or not content_b64.strip():
+        raise ApiError(400, "INVALID_REQUEST", "contentBase64 必须为非空字符串")
+    kind = str(arguments.get("kind") or "image")
+    if kind not in ("image", "audio", "video"):
+        raise ApiError(400, "INVALID_REQUEST", "kind 必须为 image / audio / video")
+    try:
+        raw_bytes = base64.b64decode(content_b64, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ApiError(400, "INVALID_REQUEST", "contentBase64 不是合法的 Base64 编码") from exc
+    if not raw_bytes or len(raw_bytes) > _MAX_MCP_UPLOAD_BYTES:
+        raise ApiError(400, "INVALID_REQUEST", "上传文件为空或超过 8 MiB 限制")
+    create_id = arguments.get("createId")
+    asset_id = create_id.strip() if isinstance(create_id, str) and create_id.strip() else f"mcp-{uuid.uuid4().hex[:16]}"
+    name = arguments.get("name")
+    if name is not None and not isinstance(name, str):
+        raise ApiError(400, "INVALID_REQUEST", "name 必须为字符串")
+    uploaded = await asset_service.upload_asset(
+        raw_bytes=raw_bytes,
+        raw_filename_header=file_name.strip(),
+        asset_id=asset_id,
+        name=name.strip() if isinstance(name, str) and name.strip() else file_name.strip(),
+        kind=kind,
+        project=project,
+        owner_user_id=principal.user_id,
+        expected_revision=None,
+        enforce_quota=principal.role != "admin",
+        quota_key=principal.user_id if principal.role != "admin" else None,
+    )
+    return uploaded.model_dump(mode="json")
+
+
 def create_package_mcp_router(
     package_service: CodePackageService,
     resolve_context: Callable[[Request], Awaitable[RequestContext]],
@@ -528,10 +759,156 @@ def create_package_mcp_router(
     run_service: RunService | None = None,
     credit_service: CreditService | None = None,
     asset_service: AssetService | None = None,
+    release_id: str = "1.0.0",
     mount_root_mcp: bool = False,
 ) -> APIRouter:
-    """Create package-scoped Streamable HTTP MCP router for end-users and external agents."""
+    """Create base + package-scoped Streamable HTTP MCP router for end-users and external agents."""
     router = APIRouter()
+
+    async def _handle_base_mcp(request: Request, ctx: RequestContext, rid: str) -> JSONResponse:
+        assert ctx.principal is not None
+        msg = await _read_message(request)
+        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+            return _jsonrpc_err(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid JSON-RPC 2.0 request", rid)
+
+        rpc_id = msg.get("id")
+        method = msg["method"]
+        params = msg.get("params") or {}
+        if not isinstance(params, dict):
+            return _jsonrpc_err(rpc_id, -32602, "params must be an object", rid)
+
+        log(
+            "info",
+            "base_mcp.request",
+            requestId=rid,
+            rpcMethod=str(method)[:64],
+            tool=str(params.get("name"))[:96] if isinstance(params.get("name"), str) else None,
+            actorId=ctx.principal.user_id,
+            publicEntry=bool(ctx.public_user_only),
+        )
+
+        if method == "initialize":
+            return _jsonrpc_ok(
+                rpc_id,
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": "zane-base-mcp", "version": release_id},
+                },
+                rid,
+            )
+
+        if method == "notifications/initialized":
+            return _jsonrpc_ok(rpc_id, {}, rid)
+
+        if method == "tools/list":
+            return _jsonrpc_ok(
+                rpc_id,
+                {
+                    "tools": _base_tool_definitions(
+                        has_credits=credit_service is not None,
+                        has_assets=asset_service is not None,
+                        has_runs=run_service is not None,
+                    )
+                },
+                rid,
+            )
+
+        if method == "resources/list":
+            return _jsonrpc_ok(
+                rpc_id,
+                {
+                    "resources": [
+                        {
+                            "uri": "zane://packages",
+                            "name": "可用场景包目录",
+                            "description": "列出当前账号已授权的场景包及其专属 MCP 接入路径（/mcp/packages/{package_id}）。",
+                            "mimeType": "application/json",
+                        }
+                    ]
+                },
+                rid,
+            )
+
+        if method == "resources/read":
+            uri = params.get("uri")
+            if not isinstance(uri, str):
+                return _jsonrpc_err(rpc_id, -32602, "uri must be a string", rid)
+            if uri != "zane://packages":
+                return _jsonrpc_err(rpc_id, -32004, f"请求的资源不存在: {uri}", rid)
+            packages = await _list_accessible_mcp_packages(package_service, ctx.principal)
+            return _jsonrpc_ok(
+                rpc_id,
+                {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": json.dumps({"packages": packages}, ensure_ascii=False, indent=2),
+                        }
+                    ]
+                },
+                rid,
+            )
+
+        if method == "tools/call":
+            tool_name = params.get("name")
+            arguments = params.get("arguments") or {}
+            if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+                return _jsonrpc_err(rpc_id, -32602, "tools/call requires name and object arguments", rid)
+            try:
+                data, extra_content = await _dispatch_base_tool_call(
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    principal=ctx.principal,
+                    package_service=package_service,
+                    run_service=run_service,
+                    credit_service=credit_service,
+                    asset_service=asset_service,
+                )
+                result = _tool_text_result({"ok": True, "data": data, "requestId": rid})
+                if extra_content:
+                    result["content"].extend(extra_content)
+                return _jsonrpc_ok(rpc_id, result, rid)
+            except ApiError as err:
+                msg_text = redact_error_text(err.message) if ctx.public_user_only else err.message
+                return _jsonrpc_ok(
+                    rpc_id,
+                    _tool_text_result(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": err.code,
+                                "message": msg_text,
+                                "outcome": err.outcome or "rejected",
+                                "recovery": err.recovery or "fix_and_retry",
+                            },
+                            "requestId": rid,
+                        },
+                        is_error=True,
+                    ),
+                    rid,
+                )
+            except ValidationError:
+                return _jsonrpc_ok(
+                    rpc_id,
+                    _tool_text_result(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "INVALID_REQUEST",
+                                "message": "工具参数校验失败",
+                                "outcome": "not_executed",
+                                "recovery": "fix_arguments",
+                            },
+                            "requestId": rid,
+                        },
+                        is_error=True,
+                    ),
+                    rid,
+                )
+
+        return _jsonrpc_err(rpc_id, -32601, f"Method not found: {method}", rid)
 
     async def _handle_package_mcp(request: Request, explicit_package_id: str | None) -> JSONResponse:
         rid = request_id_from(request)
@@ -544,11 +921,13 @@ def create_package_mcp_router(
         if ctx.public_user_only and ctx.principal.role == "admin":
             raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
 
-        package_id = (
-            explicit_package_id
-            if explicit_package_id is not None
-            else await _resolve_default_package_id(package_service, ctx.principal)
-        )
+        if explicit_package_id is None:
+            default_pkg_id = await _resolve_default_package_id(package_service, ctx.principal)
+            if default_pkg_id is None:
+                return await _handle_base_mcp(request, ctx, rid)
+            package_id = default_pkg_id
+        else:
+            package_id = explicit_package_id
         pkg = await package_service.get_authorized_package_summary(ctx.principal, package_id)
         _ensure_package_mcp_enabled(pkg)
 
@@ -857,56 +1236,13 @@ async def _dispatch_tool_call(
         media_index = arguments.get("mediaIndex", 0)
         if not isinstance(media_index, int) or isinstance(media_index, bool) or media_index < 0:
             raise ApiError(400, "INVALID_REQUEST", "mediaIndex 必须为非负整数")
-        detail = await package_service.get_self_run_by_id(principal, run_id.strip())
-        if detail.packageId != pkg.packageId:
-            raise ApiError(404, "OBJECT_NOT_FOUND", "当前场景包下不存在该运行记录")
-        outputs = await package_service.get_self_run_outputs(principal, run_id.strip())
-        image_items = [m for group in outputs.items for m in group.media if m.kind == "image"]
-        if not image_items:
-            raise ApiError(404, "RUN_IMAGE_NOT_FOUND", "该运行暂无可查看的图片产物")
-        if media_index >= len(image_items):
-            raise ApiError(
-                404,
-                "RUN_IMAGE_NOT_FOUND",
-                f"图片索引越界（共 {len(image_items)} 张，索引范围 0–{len(image_items) - 1}）",
-            )
-        target_item = image_items[media_index]
-        match = _RUN_MEDIA_URL_RE.match(target_item.url)
-        if match is None:
-            raise ApiError(400, "UNSUPPORTED_MEDIA_URL", "该图片产物不支持直接读取")
-        child_run_id = match.group(1)
-        filename = unquote(match.group(2))
-        op_res = await run_service.read_run_media(
-            child_run_id,
-            filename,
-            owner_scope=None if principal.role == "admin" else principal.user_id,
-        )
-        raw = op_res.raw_body or b""
-        mime_type = str(op_res.media_type or "application/octet-stream")
-        if not mime_type.startswith("image/"):
-            raise ApiError(400, "NOT_AN_IMAGE", "目标产物不是图片类型")
-        if not raw or len(raw) > _MAX_MCP_VIEW_IMAGE_BYTES:
-            raise ApiError(
-                413,
-                "IMAGE_TOO_LARGE",
-                "图片超过 4 MiB MCP 预览上限，请使用 mediaOutputs 中的下载链接查看",
-            )
-        return (
-            {
-                "packageRunId": detail.packageRunId,
-                "mediaIndex": media_index,
-                "totalImages": len(image_items),
-                "url": target_item.url,
-                "mimeType": mime_type,
-                "byteLength": len(raw),
-            },
-            [
-                {
-                    "type": "image",
-                    "data": base64.b64encode(raw).decode("ascii"),
-                    "mimeType": mime_type,
-                }
-            ],
+        return await _read_run_image_payload(
+            run_id=run_id.strip(),
+            media_index=media_index,
+            expected_package_id=pkg.packageId,
+            principal=principal,
+            package_service=package_service,
+            run_service=run_service,
         )
 
     if tool_name == "list_runs":
@@ -947,44 +1283,117 @@ async def _dispatch_tool_call(
         return bal.model_dump(mode="json"), []
 
     if tool_name == "upload_media" and asset_service is not None and _package_has_media_inputs(pkg):
-        file_name = arguments.get("fileName")
-        content_b64 = arguments.get("contentBase64")
-        if not isinstance(file_name, str) or not file_name.strip():
-            raise ApiError(400, "INVALID_REQUEST", "fileName 必须为非空字符串")
-        if not isinstance(content_b64, str) or not content_b64.strip():
-            raise ApiError(400, "INVALID_REQUEST", "contentBase64 必须为非空字符串")
-        kind = str(arguments.get("kind") or "image")
-        if kind not in ("image", "audio", "video"):
-            raise ApiError(400, "INVALID_REQUEST", "kind 必须为 image / audio / video")
-        try:
-            raw_bytes = base64.b64decode(content_b64, validate=True)
-        except (ValueError, TypeError) as exc:
-            raise ApiError(400, "INVALID_REQUEST", "contentBase64 不是合法的 Base64 编码") from exc
-        if not raw_bytes or len(raw_bytes) > _MAX_MCP_UPLOAD_BYTES:
-            raise ApiError(400, "INVALID_REQUEST", "上传文件为空或超过 8 MiB 限制")
-        create_id = arguments.get("createId")
-        asset_id = create_id.strip() if isinstance(create_id, str) and create_id.strip() else f"mcp-{uuid.uuid4().hex[:16]}"
-        name = arguments.get("name")
-        if name is not None and not isinstance(name, str):
-            raise ApiError(400, "INVALID_REQUEST", "name 必须为字符串")
-        uploaded = await asset_service.upload_asset(
-            raw_bytes=raw_bytes,
-            raw_filename_header=file_name.strip(),
-            asset_id=asset_id,
-            name=name.strip() if isinstance(name, str) and name.strip() else file_name.strip(),
-            kind=kind,
-            project=f"pkg:{pkg.packageId}",
-            owner_user_id=principal.user_id,
-            expected_revision=None,
-            enforce_quota=principal.role != "admin",
-            quota_key=principal.user_id if principal.role != "admin" else None,
+        return (
+            await _upload_mcp_media(
+                arguments=arguments,
+                project=f"pkg:{pkg.packageId}",
+                principal=principal,
+                asset_service=asset_service,
+            ),
+            [],
         )
-        return uploaded.model_dump(mode="json"), []
 
     raise ApiError(
         404,
         "TOOL_UNAVAILABLE",
         f"当前场景包未开放该工具: {tool_name}",
+        outcome="not_executed",
+        recovery="check_tool_catalog",
+    )
+
+
+async def _dispatch_base_tool_call(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    principal: Principal,
+    package_service: CodePackageService,
+    run_service: RunService | None,
+    credit_service: CreditService | None,
+    asset_service: AssetService | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if tool_name == "get_current_user":
+        return {
+            "userId": principal.user_id,
+            "username": principal.username,
+            "role": principal.role,
+            "packageIds": list(principal.package_ids),
+        }, []
+
+    if tool_name == "list_packages":
+        packages = await _list_accessible_mcp_packages(package_service, principal)
+        return {"packages": packages}, []
+
+    if tool_name == "get_run_status":
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        detail = await package_service.get_self_run_by_id(principal, run_id.strip())
+        outputs = await package_service.get_self_run_outputs(principal, run_id.strip())
+        return {
+            **detail.model_dump(mode="json"),
+            "mediaOutputs": [item.model_dump(mode="json") for item in outputs.items],
+        }, []
+
+    if tool_name == "view_run_image" and run_service is not None:
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        media_index = arguments.get("mediaIndex", 0)
+        if not isinstance(media_index, int) or isinstance(media_index, bool) or media_index < 0:
+            raise ApiError(400, "INVALID_REQUEST", "mediaIndex 必须为非负整数")
+        return await _read_run_image_payload(
+            run_id=run_id.strip(),
+            media_index=media_index,
+            expected_package_id=None,
+            principal=principal,
+            package_service=package_service,
+            run_service=run_service,
+        )
+
+    if tool_name == "get_account_credits" and credit_service is not None:
+        bal = await credit_service.balance(principal.user_id)
+        if principal.role == "admin":
+            bal = bal.model_copy(update={"unlimited": True})
+        return bal.model_dump(mode="json"), []
+
+    if tool_name == "upload_media" and asset_service is not None:
+        return (
+            await _upload_mcp_media(
+                arguments=arguments,
+                project="mcp:base",
+                principal=principal,
+                asset_service=asset_service,
+            ),
+            [],
+        )
+
+    if tool_name == "list_my_assets" and asset_service is not None:
+        kind = arguments.get("kind")
+        if kind is not None and not isinstance(kind, str):
+            raise ApiError(400, "INVALID_REQUEST", "kind 必须为字符串")
+        q = arguments.get("q")
+        if q is not None and not isinstance(q, str):
+            raise ApiError(400, "INVALID_REQUEST", "q 必须为字符串")
+        limit = arguments.get("limit", 20)
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise ApiError(400, "INVALID_REQUEST", "limit 必须为整数")
+        cursor = arguments.get("cursor")
+        if cursor is not None and not isinstance(cursor, str):
+            raise ApiError(400, "INVALID_REQUEST", "cursor 必须为字符串")
+        listed = await asset_service.list_assets(
+            owner_user_id=principal.user_id,
+            kind=kind,
+            q=q,
+            limit=limit,
+            cursor=cursor,
+        )
+        return listed.model_dump(mode="json"), []
+
+    raise ApiError(
+        404,
+        "TOOL_UNAVAILABLE",
+        f"基础 MCP 未开放该工具: {tool_name}",
         outcome="not_executed",
         recovery="check_tool_catalog",
     )

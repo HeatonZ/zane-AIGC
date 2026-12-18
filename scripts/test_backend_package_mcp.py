@@ -398,11 +398,45 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r403.status_code, 403)
         self.assertEqual(r403.json()["code"], "PACKAGE_ACCESS_DENIED")
 
-        # Multi-package user hitting public /mcp without package_id gets clear 400 guidance
+        # Multi-package user hitting /mcp receives Base MCP (zero admin tools)
         self.active_principal = self.user_multi
-        r400 = await self.pub_client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-        self.assertEqual(r400.status_code, 400)
-        self.assertEqual(r400.json()["code"], "PACKAGE_ID_REQUIRED")
+        base_init = await self.rpc(self.pub_client, "/mcp", "initialize")
+        self.assertEqual(base_init["serverInfo"]["name"], "zane-base-mcp")
+        base_tools = {t["name"]: t for t in (await self.rpc(self.pub_client, "/mcp", "tools/list"))["tools"]}
+        for expected in (
+            "get_current_user",
+            "list_packages",
+            "get_run_status",
+            "view_run_image",
+            "get_account_credits",
+            "upload_media",
+            "list_my_assets",
+        ):
+            self.assertIn(expected, base_tools)
+        for forbidden in ("list_code_packages", "update_code_package_config", "get_workbench", "list_assets"):
+            self.assertNotIn(forbidden, base_tools)
+
+        me = await self.call_tool(self.pub_client, "/mcp", "get_current_user", {})
+        self.assertEqual(me["userId"], "u-multi")
+        pkgs = await self.call_tool(self.pub_client, "/mcp", "list_packages", {})
+        pkg_ids = {p["packageId"] for p in pkgs["packages"]}
+        self.assertTrue({"ai_image", "drama_studio", "story_video"}.issubset(pkg_ids))
+        self.assertIn("/mcp/packages/ai_image", {p["mcpPath"] for p in pkgs["packages"]})
+
+        base_res = (await self.rpc(self.pub_client, "/mcp", "resources/list"))["resources"]
+        self.assertEqual([r["uri"] for r in base_res], ["zane://packages"])
+        pkg_res = await self.rpc(self.pub_client, "/mcp", "resources/read", uri="zane://packages")
+        self.assertIn("ai_image", pkg_res["contents"][0]["text"])
+
+        up = await self.call_tool(
+            self.pub_client,
+            "/mcp",
+            "upload_media",
+            {"fileName": "base.png", "contentBase64": base64.b64encode(b"base-img").decode("ascii"), "kind": "image"},
+        )
+        self.assertTrue(up["assetId"])
+        my_assets = await self.call_tool(self.pub_client, "/mcp", "list_my_assets", {"limit": 10})
+        self.assertTrue(any(item["assetId"] == up["assetId"] for item in my_assets["items"]))
 
         # Admin credential rejected on public entry -> 403 PUBLIC_USER_ONLY
         self.active_principal = self.admin
@@ -411,6 +445,14 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(r_pub_admin.status_code, 403)
         self.assertEqual(r_pub_admin.json()["code"], "PUBLIC_USER_ONLY")
+
+        # Private listener /mcp ALSO serves Base MCP with zero admin tools (admin MCP removed)
+        adm_root_init = await self.rpc(self.adm_client, "/mcp", "initialize")
+        self.assertEqual(adm_root_init["serverInfo"]["name"], "zane-base-mcp")
+        adm_root_tools = {t["name"]: t for t in (await self.rpc(self.adm_client, "/mcp", "tools/list"))["tools"]}
+        self.assertIn("list_packages", adm_root_tools)
+        for forbidden in ("list_code_packages", "get_workbench", "list_users", "list_assets", "list_legacy_archive"):
+            self.assertNotIn(forbidden, adm_root_tools)
 
         # Admin on private admin listener CAN debug /mcp/packages/ai_image and still sees zero admin tools there
         adm_tools = {t["name"]: t for t in (await self.rpc(self.adm_client, "/mcp/packages/ai_image", "tools/list"))["tools"]}
