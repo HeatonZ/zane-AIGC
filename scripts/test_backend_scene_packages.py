@@ -312,10 +312,18 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         current = await self.scenes._repo.get_scene(entry["sceneId"])
         workflow = current.draft["workflow"]
         workflow["steps"][0]["capabilityConfig"]["fileAccess"] = {"enabled": True}
+        workflow["steps"][0]["capabilityConfig"]["localExport"] = {"enabled": False}
         row = await self.scenes.update_scene(entry["sceneId"], UpdateSceneRequest(revision=current.revision, workflow=workflow))
+        allowed_pub = str(uuid4())
+        await self.scenes.publish_scene(entry["sceneId"], PublishSceneRequest(revision=row.revision, publicationId=allowed_pub), actor_id=None)
+        allowed = await self.runtime.run_scene({**entry, "versionId": allowed_pub}, {"inputValues": {"prompt": "cat"}}, PackageExecution("ai_image", "parent", self.user, self.user.user_id))
+        self.assertEqual(allowed["status"], "completed")
+        self.assertEqual(len(self.provider.calls), 1)
+        workflow["steps"][0]["capabilityConfig"]["localExport"] = {"enabled": True}
+        row2 = await self.scenes.update_scene(entry["sceneId"], UpdateSceneRequest(revision=row.revision, workflow=workflow))
         publication = str(uuid4())
-        await self.scenes.publish_scene(entry["sceneId"], PublishSceneRequest(revision=row.revision, publicationId=publication), actor_id=None)
+        await self.scenes.publish_scene(entry["sceneId"], PublishSceneRequest(revision=row2.revision, publicationId=publication), actor_id=None)
         with self.assertRaises(ApiError) as caught:
             await self.runtime.run_scene({**entry, "versionId": publication}, {"inputValues": {}}, PackageExecution("ai_image", "parent", self.user, self.user.user_id))
         self.assertEqual(caught.exception.code, "PACKAGE_FILE_ACCESS_DENIED")
-        self.assertEqual(self.provider.calls, [])
+        self.assertEqual(len(self.provider.calls), 1)

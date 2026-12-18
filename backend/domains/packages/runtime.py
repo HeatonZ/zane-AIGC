@@ -40,6 +40,10 @@ _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
 
 
+def _flag_enabled(value: Any) -> bool:
+    return bool(value.get("enabled")) if isinstance(value, dict) else bool(value)
+
+
 def _media_input(value: Any, key: str) -> Any:
     if value is None or value == "":
         return value
@@ -99,10 +103,11 @@ class PackageRuntime:
                     media_keys.add(field["key"])
         for key in media_keys:
             inputs[key] = _media_input(inputs[key], key)
+        # 只读 fileAccess 已受限于源码根（用于读取 skills/ 等提示词技能），仅拦截任意本地导出。
         if any(isinstance(step, dict) and isinstance(step.get("capabilityConfig"), dict)
-               and any(step["capabilityConfig"].get(key) for key in ("fileAccess", "localExport"))
+               and _flag_enabled(step["capabilityConfig"].get("localExport"))
                for step in workflow.get("steps") or []):
-            raise ApiError(403, "PACKAGE_FILE_ACCESS_DENIED", "场景包子运行不得启用主机文件访问或任意导出")
+            raise ApiError(403, "PACKAGE_FILE_ACCESS_DENIED", "场景包子运行不得启用主机任意导出")
         run_id = str(uuid4())
         try:
             async with asyncio.timeout(_SCENE_TIMEOUT_SECONDS):
