@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePackageReceipts } from "../hooks/usePackageReceipts";
-import { operationLabels, packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
+import { packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
 import { LogOut, Settings2, X } from "lucide-react";
 import UserMediaInput, { type UserMediaKind } from "../components/UserMediaInput";
 import { AccessApiError, accessApi, jsonBody, type Account } from "../lib/accessApi";
 import { mediaKindByType, mediaKindLabel, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
 import type { ReusableInputs } from "../lib/packageRunInputs";
 import { reusableInputs } from "../lib/packageRunInputs";
-import CopyableId from "../components/CopyableId";
 import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/ServiceJsonField";
 import { stateSummaryNode } from "../components/ServiceStateSummary";
 import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
@@ -898,23 +897,6 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
 
   return <div className="zclient" data-surface={isDarkSurface ? "dark" : "light"}>
     <main className="zclient-main">
-      {(receipts.pending.length > 0 || receipts.recovered.length > 0 || receipts.storageWarning) && <section className="zclient-card zclient-receipt-bar" aria-label="服务提交回执" aria-live="polite">
-        {receipts.storageWarning && <p role="alert">{receipts.storageWarning}</p>}
-        {receipts.pending.map(intent => <div key={intent.runId} className="zclient-row">
-          <span>「{operationLabels[intent.operation]}」回执待确认。此服务的同类操作须先查询原编号；其他操作仍可用。</span>
-          <CopyableId id={intent.runId} label="提交编号" compact />
-          <button type="button" className="zclient-btn zclient-btn-ghost" disabled={receipts.checking.includes(intent.runId)}
-            onClick={() => void receipts.reconcile(intent)}>{receipts.checking.includes(intent.runId) ? "查询中…" : "查询原提交"}</button>
-        </div>)}
-        {receipts.recovered.map(item => <div key={item.packageRunId} className="zclient-row"><span>原提交已核对：{item.title} · {receiptStatus(item)}</span>
-          <CopyableId id={item.packageRunId} label="编号" compact />
-          <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => {
-            setPackageRun(item); setPageAction("results"); receipts.dismiss(item.packageRunId);
-          }}>查看这次运行</button>
-          <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => receipts.dismiss(item.packageRunId)}>关闭提示</button>
-        </div>)}
-      </section>}
-
       {uploadUnknown.length > 0 && <section className="zclient-card zclient-receipt-bar" aria-label="待核验上传">
         <div className="zclient-row">
           <span>有 {uploadUnknown.length} 个上传待核验。</span>
