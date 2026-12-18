@@ -209,5 +209,20 @@ class RunErrorSummaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(_to_run_response(row).error)
 
 
+    def test_select_prefix_shorthand_is_canonicalized(self):
+        workflow = {'inputs': [
+            {
+                'key': 'ratio',
+                'type': 'select',
+                'options': ['1:1 (Square)', '9:16 (Portrait Widescreen)', '16:9 (Widescreen)'],
+                'defaultValue': '9:16 (Portrait Widescreen)',
+            },
+        ]}
+        self.assertEqual(_apply_input_defaults(workflow, {'ratio': '9:16'})['ratio'], '9:16 (Portrait Widescreen)')
+        self.assertEqual(_apply_input_defaults(workflow, {'ratio': '16:9'})['ratio'], '16:9 (Widescreen)')
+        self.assertEqual(_apply_input_defaults(workflow, {'ratio': '16:9 (Widescreen)'})['ratio'], '16:9 (Widescreen)')
+        self.assertEqual(_apply_input_defaults(workflow, {'ratio': 'unknown'})['ratio'], 'unknown')
+
+
 if __name__ == '__main__':
     unittest.main()

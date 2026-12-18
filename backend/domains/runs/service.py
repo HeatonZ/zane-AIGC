@@ -97,7 +97,11 @@ def _run_error_message(value: Any) -> str | None:
 
 
 def _apply_input_defaults(workflow: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
-    """Freeze declared defaults at submission without replacing explicit values."""
+    """Freeze declared defaults at submission without replacing explicit values.
+
+    Also canonicalizes unique prefix shorthands for select fields (e.g. "9:16" ->
+    "9:16 (Portrait Widescreen)") so callers do not have to pass verbose labels.
+    """
     inputs = deepcopy(values)
     fields = workflow.get("inputs")
     if not isinstance(fields, list):
@@ -106,8 +110,20 @@ def _apply_input_defaults(workflow: dict[str, Any], values: dict[str, Any]) -> d
         if not isinstance(field, dict):
             continue
         key = field.get("key")
-        if isinstance(key, str) and key.strip() and key not in inputs and "defaultValue" in field:
+        if not (isinstance(key, str) and key.strip()):
+            continue
+        if key not in inputs and "defaultValue" in field:
             inputs[key] = deepcopy(field["defaultValue"])
+        elif key in inputs and field.get("type") == "select" and isinstance(inputs[key], str):
+            raw_val = inputs[key].strip()
+            options = field.get("options")
+            if isinstance(options, list) and raw_val and raw_val not in options:
+                matches = [
+                    opt for opt in options
+                    if isinstance(opt, str) and (opt.startswith(raw_val + " ") or opt.startswith(raw_val + "("))
+                ]
+                if len(matches) == 1:
+                    inputs[key] = matches[0]
     return inputs
 
 

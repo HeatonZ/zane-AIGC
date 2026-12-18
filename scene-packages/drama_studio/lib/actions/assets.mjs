@@ -42,7 +42,7 @@ export async function generateAssets({ framework, inputs, log }) {
     asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
     character_layout: inputs.character_layout || "角色三视图 / 定妆设定页",
     max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || 4))),
-    ratio: inputs.asset_ratio || "16:9 (Widescreen)",
+    ratio: inputs.asset_ratio || inherited.ratio || "9:16 (Portrait Widescreen)",
     ...(refImages.length ? { reference_images: refImages } : {}),
     ...(inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "" ? { seed: Number(inputs.seed) } : {}),
   };
