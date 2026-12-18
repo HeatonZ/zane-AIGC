@@ -160,6 +160,20 @@ class TelaLeaseNamingTests(unittest.TestCase):
         self.assertEqual(first, _posix_lock_path("ZaneAIGC-Tela-A"))
         self.assertTrue(first.endswith(".lock"))
 
+    def test_default_lease_name_override_isolates_from_singleton(self) -> None:
+        from backend.engine.tela_serve import DEFAULT_LEASE_NAME, _TelaProcessLease
+        custom = f"Local\\ZaneAIGC-TelaServe-Test-{uuid4().hex}"
+        with patch("backend.engine.tela_serve.DEFAULT_LEASE_NAME", custom):
+            lease = _TelaProcessLease()
+            self.assertEqual(lease._name, custom)
+            self.assertNotEqual(lease._name, DEFAULT_LEASE_NAME)
+            self.assertTrue(lease.acquire())
+            try:
+                peer = _TelaProcessLease()
+                self.assertFalse(peer.acquire())
+            finally:
+                lease.release()
+
 
 class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -167,6 +181,9 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.checkpoint = self.root / "models" / "diffusion_models" / "image.safetensors"
+        lease_patch = patch("backend.engine.tela_serve.DEFAULT_LEASE_NAME", f"Local\\ZaneAIGC-TelaServe-Test-{uuid4().hex}")
+        lease_patch.start()
+        self.addCleanup(lease_patch.stop)
 
     def _manager(self, *, ready_after: int = 0, jobs_in_progress: int = 0,
                  free_status: int = 200, **manager_options: object) -> tuple[TelaServeManager, list[str], list[dict[str, object]], list[list[str]]]:
@@ -1181,6 +1198,9 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.run_id = uuid4()
         self.runner_calls: list[list[str]] = []
         self.slot = sha256(json.dumps(["gen", "single"], ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+        lease_patch = patch("backend.engine.tela_serve.DEFAULT_LEASE_NAME", f"Local\\ZaneAIGC-TelaServe-Test-{uuid4().hex}")
+        lease_patch.start()
+        self.addCleanup(lease_patch.stop)
 
     async def _provider(self, *, serve_enabled: bool = True, manager: object | None = None) -> TelaProvider:
         models = self.root / "models"

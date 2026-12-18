@@ -108,6 +108,9 @@ def _posix_lock_path(name: str) -> str:
     return os.path.join(tempfile.gettempdir(), "zane-tela-" + sha256(name.encode("utf-8")).hexdigest() + ".lock")
 
 
+DEFAULT_LEASE_NAME = "Local\\ZaneAIGC-TelaServe-Singleton"
+
+
 class _TelaProcessLease:
     """系统级命名互斥锁 + 进程内保护；持有覆盖真实子进程整个生命周期。
 
@@ -115,8 +118,8 @@ class _TelaProcessLease:
     caller 持有，release 也只有真正持有者才生效，非持有者不得放掉命名互斥锁。
     """
 
-    def __init__(self, name: str = "Local\\ZaneAIGC-TelaServe-Singleton") -> None:
-        self._name = name
+    def __init__(self, name: str | None = None) -> None:
+        self._name = DEFAULT_LEASE_NAME if name is None else name
         self._handle: Any = None
         self._fd: int | None = None
         self._kernel32: Any = None
