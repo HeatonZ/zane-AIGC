@@ -322,6 +322,7 @@ def build_story_ffmpeg_args(
         "-b:a", "192k",
         "-movflags", "+faststart",
         "-shortest",
+        "-f", "mp4",
         str(output_path),
     ])
     return args

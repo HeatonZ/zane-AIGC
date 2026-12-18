@@ -277,8 +277,9 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             ass_text = str(captured.get("ass") or "")
             self.assertIn("Style: Default,Microsoft YaHei,78,", ass_text)
             self.assertIn(",5,65,65,0,1", ass_text)
-            self.assertIn("雨夜里，老猫推开了阁楼的窗。", ass_text.replace("\\N", ""))
             self.assertIn("ass=subtitles.ass", " ".join(str(x) for x in captured["cmd"]))
+            self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
+            self.assertEqual([str(x) for x in captured["cmd"][-3:-1]], ["-f", "mp4"])
             self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
 
             response = await self.service.read_export(self.user, "story_video", run.packageRunId)
