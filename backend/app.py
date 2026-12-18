@@ -178,6 +178,7 @@ def create_app(
     trusted_origin: str | None = None,
     secure_cookies: bool = False,
     public_user_only: bool = False,
+    is_public_entry: bool = False,
     frontend_ready: bool = False,
     static_proxy: StaticProxyFn | None = None,
     tela_serve_manager: Any | None = None,
@@ -327,6 +328,7 @@ def create_app(
     app.state.db = db
     app.state.registry = registry
     app.state.public_user_only = public_user_only
+    app.state.is_public_entry = is_public_entry or public_user_only
 
     install_error_handlers(app, redact_errors=settings.is_production or public_user_only)
 
@@ -384,6 +386,7 @@ def create_app(
             return RequestContext(
                 request_id=rid,
                 public_user_only=False,
+                is_public_entry=is_public_entry or public_user_only,
                 actor_header=None,
                 principal=local_owner_principal(),
                 client_ip=request.client.host if request.client else None,
@@ -418,6 +421,7 @@ def create_app(
         return RequestContext(
             request_id=rid,
             public_user_only=public_user_only,
+            is_public_entry=is_public_entry or public_user_only,
             actor_header=request.headers.get("x-zane-actor"),
             principal=principal,
             client_ip=request.client.host if request.client else None,

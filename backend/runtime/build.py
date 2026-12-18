@@ -201,6 +201,7 @@ def build_apps(
             context.generation_settings,
             **common,
             public_user_only=not context.local_only,
+            is_public_entry=True,
             **public_services,
         )
     return admin_app, public_app

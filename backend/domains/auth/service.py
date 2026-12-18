@@ -98,9 +98,10 @@ class AuthService:
     def bind_credits(self, credit_port: CdkCreditPort) -> None:
         self._credits = credit_port
 
-    async def status(self) -> AuthStatusResponse:
+    async def status(self, *, entry_mode: str = "full") -> AuthStatusResponse:
         initialized = (await self._repo.count_admins()) > 0
-        return AuthStatusResponse(initialized=initialized, entryMode="full", selfSignup=False)
+        resolved = entry_mode if entry_mode in ("full", "user-only", "cdk_only") else "full"
+        return AuthStatusResponse(initialized=initialized, entryMode=resolved, selfSignup=False)
 
     async def ensure_local_owner(self) -> None:
         """Idempotently create the fixed single-tenant local owner user.
