@@ -349,6 +349,7 @@ async def run_process(
             stdin_bytes=stdin_bytes,
             env=env,
         )
+    communicate = asyncio.ensure_future(process.communicate(stdin_bytes))
     cancelled = asyncio.ensure_future(cancel_event.wait()) if cancel_event is not None else None
     waiters = {communicate, cancelled} - {None}
     try:
