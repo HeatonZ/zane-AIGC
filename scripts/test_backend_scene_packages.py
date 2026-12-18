@@ -22,6 +22,7 @@ from backend.domains.packages.models import StartPackageRunRequest
 from backend.domains.packages.repo import MemoryPackageRepo
 from backend.domains.packages.runtime import PackageRuntime
 from backend.domains.packages.service import CodePackageService, PackageExecution
+from backend.domains.packages.story_video_compose import SubtitleCue, build_story_ass
 from backend.domains.runs.service import RunService
 from backend.domains.scenes.models import CreateSceneRequest, PublishSceneRequest, UpdateSceneRequest
 from backend.domains.scenes.repo import MemorySceneRepo
@@ -118,12 +119,13 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, package_id, key, *, newer=False):
         entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
         scene_id = entry["sceneId"]
-        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key == "music" else "image"
+        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "image"
         workflow = {
             "inputs": [{"key": k, "type": t} for k, t in [
                 ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
                 ("shots", "json"), ("content", "textarea"), ("provider", "select"), ("mp", "select"),
-                ("ratio", "select"), ("model", "select"), ("time", "number")]],
+                ("ratio", "select"), ("model", "select"), ("time", "number"),
+                ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list")]],
             "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
                        "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
                        "inputs": [{"key": k, "sourceRef": f"input.{k}"} for k in
@@ -174,7 +176,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 13)
+        self.assertEqual(len(bindings()), 12)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:
@@ -214,46 +216,101 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failed.settledCreditsUnits, 0 if mode == "failure" else 5)
             setattr(self.provider, mode, False)
 
-    async def test_story_project_segment_generate_edit_export_and_owner_isolation(self):
-        for key in ("moss_image", "image_to_image", "music"):
+    async def test_story_video_compose_subtitles_bgm_and_owner_isolation(self):
+        for key in ("image", "music", "tts"):
             await self.publish("story_video", key)
-        base = {"project": "故事", "episode": "1", "segment": "1"}
-        self.output(await self.run_package("story_video", {**base, "action": "create_project"}))
-        self.output(await self.run_package("story_video", {**base, "action": "save_story", "story": "第一段"}))
-        self.output(await self.run_package("story_video", {**base, "action": "add_segment", "story_note": "庭院"}))
-        generated = self.output(await self.run_package("story_video", {**base, "action": "generate_image", "image_prompt": "庭院"}))
-        edited = self.output(await self.run_package("story_video", {**base, "action": "edit_image", "image_prompt": "夜晚"}))
-        self.assertEqual(edited["anchorRunId"], generated["sceneRunId"])
-        self.assertTrue(edited["referenceAsset"]["assetId"])
-        self.assertEqual(edited["referenceAsset"]["assetVersion"], 1)
-        music = self.output(await self.run_package("story_video", {**base, "action": "make_music", "music_caption": "soft"}))
-        self.output(await self.run_package("story_video", {**base, "action": "save_timing", "timing_json": [{"start": 0, "end": 2, "text": "旁白"}]}))
-        export_inputs = {**base, "action": "export_edit_package", "images_json": [{"path": edited["images"][0], "duration": 2}], "audio_path": music["tracks"][0]}
-        exported = await self.run_package("story_video", export_inputs)
-        data = self.output(exported)
-        self.assertIn(exported.packageRunId, data["downloadUrl"])
-        response = await self.service.read_export(self.user, "story_video", exported.packageRunId)
-        with ZipFile(BytesIO(response.raw_body)) as archive:
-            self.assertEqual(set(archive.namelist()), {"subtitles.srt", "timeline.fcpxml", "image-1.png", "narration.mp3"})
-            self.assertIn("image-1.png", archive.read("timeline.fcpxml").decode())
-            self.assertIn("narration.mp3", archive.read("timeline.fcpxml").decode())
-            self.assertIn("00:00:02,000", archive.read("subtitles.srt").decode())
-        with self.assertRaises(ApiError):
-            await self.service.read_export(self.other, "story_video", exported.packageRunId)
-        with self.assertRaises(ApiError):
-            await self.service.read_self_store(self.other, "story_video", "story-video-projects")
-        self.output(await self.run_package("story_video", {**base, "action": "create_project"}, user=self.other))
-        self.output(await self.run_package("story_video", {**base, "action": "save_timing", "timing_json": [{"start": 0, "end": 2, "text": "other"}]}, user=self.other))
-        denied = await self.run_package("story_video", export_inputs, user=self.other)
-        self.assertEqual(denied.status, "failed")
-        self.assertEqual(denied.snapshot["error"]["code"], "OBJECT_NOT_FOUND")
-        denied = await self.run_package("story_video", {**export_inputs, "images_json": [{"path": "F:/private/image.png", "duration": 2}]})
-        self.assertEqual(denied.status, "failed")
-        execution = PackageExecution("story_video", exported.packageRunId, self.other, self.other.user_id)
-        with self.assertRaises(ApiError):
-            await self.runtime.save_asset({"source": {"runId": generated["sceneRunId"], "outputKey": "result"}}, None, execution)
 
-    async def test_drama_new_episode_segment_and_composition(self):
+        captured: dict[str, object] = {}
+
+        async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
+            exe = Path(args[0]).name.lower()
+            if "ffprobe" in exe:
+                return 0, b"3.5\n", b""
+            captured["cmd"] = list(args)
+            ass_path = Path(cwd) / "subtitles.ass"
+            if ass_path.is_file():
+                captured["ass"] = ass_path.read_text(encoding="utf-8")
+            Path(args[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42story-video")
+            return 0, b"", b""
+
+        img_buf = BytesIO()
+        Image.new("RGB", (16, 16), (40, 80, 120)).save(img_buf, format="PNG")
+        uploaded_img = await self.assets.upload_asset(
+            raw_bytes=img_buf.getvalue(),
+            raw_filename_header="scene1.png",
+            asset_id=None,
+            name="scene1.png",
+            kind="image",
+            project="story_video",
+            owner_user_id=self.user.user_id,
+            expected_revision=None,
+            enforce_quota=False,
+        )
+        uploaded_audio = await self.assets.upload_asset(
+            raw_bytes=b"ID3fake-narration-mp3",
+            raw_filename_header="voice.mp3",
+            asset_id=None,
+            name="voice.mp3",
+            kind="audio",
+            project="story_video",
+            owner_user_id=self.user.user_id,
+            expected_revision=None,
+            enforce_quota=False,
+        )
+
+        with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
+            run = await self.run_package("story_video", {
+                "story": "雨夜里，老猫推开了阁楼的窗。\n它看见桌上放着一封旧信。",
+                "images": [uploaded_img.reference],
+                "voice_audio": [uploaded_audio.reference],
+                "bgm_mode": "auto",
+            })
+            data = self.output(run)
+            self.assertIn(run.packageRunId, data["video"])
+            self.assertEqual(data["result"], [data["video"]])
+            self.assertTrue(data["hasBgm"])
+            self.assertEqual(data["subtitle"], {"position": "center", "size": "large", "color": "white_outline"})
+            self.assertEqual(data["subtitleCount"], 2)
+
+            ass_text = str(captured.get("ass") or "")
+            self.assertIn("Style: Default,Microsoft YaHei,78,", ass_text)
+            self.assertIn(",5,65,65,0,1", ass_text)
+            self.assertIn("雨夜里，老猫推开了阁楼的窗。", ass_text.replace("\\N", ""))
+            self.assertIn("ass=subtitles.ass", " ".join(str(x) for x in captured["cmd"]))
+            self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
+
+            response = await self.service.read_export(self.user, "story_video", run.packageRunId)
+            self.assertEqual(response.media_type, "video/mp4")
+            self.assertIn(b"ftypmp42story-video", response.raw_body)
+
+            with self.assertRaises(ApiError):
+                await self.service.read_export(self.other, "story_video", run.packageRunId)
+
+            denied = await self.run_package("story_video", {
+                "story": "偷用他人素材",
+                "images": [uploaded_img.reference],
+                "voice_audio": [uploaded_audio.reference],
+                "bgm_mode": "none",
+            }, user=self.other)
+            self.assertEqual(denied.status, "failed")
+            self.assertEqual(denied.snapshot["error"]["code"], "OBJECT_NOT_FOUND")
+
+        # Verify ASS subtitle builder configurability (bottom + xlarge + yellow)
+        custom_ass = build_story_ass(
+            [SubtitleCue(start=0.0, end=2.0, text="自定义底部超大字幕")],
+            width=1080,
+            height=1920,
+            subtitle_cfg={"position": "bottom", "size": "xlarge", "color": "yellow_outline"},
+        )
+        self.assertIn("Style: Default,Microsoft YaHei,95,&H0000E5FF,", custom_ass)
+        self.assertIn(",2,65,65,192,1", custom_ass)
+        self.assertEqual(
+            build_story_ass([SubtitleCue(0.0, 1.0, "隐藏")], width=1080, height=1920, subtitle_cfg={"position": "none"}),
+            "",
+        )
+        self.provider.calls.clear()
         await self.publish("drama_studio", "video")
 
         async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
