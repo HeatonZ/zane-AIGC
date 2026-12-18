@@ -1399,11 +1399,45 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await manager.stop()
 
+
+    async def test_ref2va_multiple_audio_references_pass_through_to_serve(self) -> None:
+        self.run_id = uuid4()
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        a1 = files_dir / "voice1.wav"
+        a2 = files_dir / "voice2.wav"
+        a1.write_bytes(b"RIFF1111WAVEfmt ")
+        a2.write_bytes(b"RIFF2222WAVEfmt ")
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(
+            self._ctx(
+                "ref2va",
+                inputs={
+                    "frames": 49,
+                    "audio": "generate",
+                    "audio_reference": {
+                        "items": [
+                            {"type": "path", "value": str(a1)},
+                            {"type": "path", "value": str(a2)},
+                        ]
+                    },
+                },
+            )
+        )
+        self.assertEqual(result.status, "completed", result.error_message)
+        render_calls = [c for c in manager.calls if c[0] == "video"]
+        self.assertEqual(len(render_calls), 1)
+        call_fields = render_calls[0][2]["fields"]
+        self.assertEqual(call_fields.get("audio"), "generate")
+        refs = call_fields.get("refs") or []
+        self.assertEqual(len(refs), 2)
+        self.assertTrue(all(str(r).startswith("data:audio/wav;base64,") for r in refs))
+
     async def test_unverified_generation_media_still_rejected_before_start(self) -> None:
         cases = (
             ("ref2va", "guide", "guide.mp4", b"video", {"audio": "forced"}),
             ("ref2va", "audio_input", "forced.wav", b"audio", {"audio": "forced"}),
-            ("ref2va", "audio_reference", "voice.wav", b"audio", {"audio": "generate"}),
             ("fl2va", "first_frame", "first.png", PNG, {}),
             ("fl2va", "last_frame", "last.png", PNG, {}),
         )

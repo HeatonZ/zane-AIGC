@@ -170,7 +170,7 @@ const telaCapability: CapabilityDefinition = {
     { key: "references", label: "参考图", type: "image_list" },
     { key: "guide", label: "引导视频", type: "video_list" },
     { key: "audio_input", label: "强制音轨", type: "audio_list" },
-    { key: "audio_reference", label: "参考音频（<Audio 1>）", type: "audio_list", description: "Ref2VA 音频参考，最多一项；作为 --ref 传入，提示词需写 <Audio 1>。与强制音轨 audio_input 不同。" },
+    { key: "audio_reference", label: "参考音频（<Audio 1..N>）", type: "audio_list", description: "Ref2VA 音频参考，最多 16 项；按顺序作为 --ref 传入，提示词写 <Audio 1>、<Audio 2>…（仅配合 generate 模式，与强制音轨 audio_input 不同）。" },
     { key: "first_frame", label: "首帧", type: "image_list" },
     { key: "last_frame", label: "尾帧", type: "image_list" },
   ],
