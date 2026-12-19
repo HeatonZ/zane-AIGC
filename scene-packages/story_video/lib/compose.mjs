@@ -15,6 +15,8 @@ const VALID_COLORS = new Set(["white_outline", "yellow_outline", "white_box"]);
 const VALID_BGM_MODES = new Set(["auto", "upload", "none"]);
 const VALID_MOTIONS = new Set(["ken_burns", "static"]);
 const VALID_TRANSITIONS = new Set(["crossfade", "cut"]);
+const VALID_IMAGE_MP = new Set(["1", "2", "4"]);
+const DEFAULT_VOICE_INSTRUCT = "像跟身边人聊天一样自然地说，语速稍慢，不播音腔，句尾自然落下";
 
 function clampBgmVolume(value) {
   const num = Number(value);
@@ -49,37 +51,40 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     ? String(inputs.transition || "crossfade")
     : "crossfade";
   const bgmVolume = clampBgmVolume(inputs.bgm_volume);
+  const rawImageMp = String(inputs.image_mp ?? "2").trim();
+  const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "2";
+  const voiceInstruct =
+    String(inputs.voice_instruct ?? "").trim() || DEFAULT_VOICE_INSTRUCT;
 
   if (!uploadedVoice.length && !storyLines.length) {
     throw new Error("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
   }
 
-  // 1. 准备配音（优先使用上传的配音音频；否则按故事文案逐句调 TTS 生成）
+  // 1. 准备配音（优先使用上传的配音音频；否则整段一次调用 TTS 生成以保持自然语速与语调连贯）
   const narrationAudios = [];
   const ttsRunIds = [];
   if (uploadedVoice.length) {
     narrationAudios.push(uploadedVoice[0]);
   } else {
     const voiceName = String(inputs.voice || "vivian").trim() || "vivian";
-    for (let i = 0; i < storyLines.length; i++) {
-      const line = storyLines[i];
-      const ttsInput = {
-        text: line,
-        mode: voiceRef.length ? "voice_clone" : "custom_voice",
-        speaker: voiceName,
-        voice: voiceName,
-        ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
-      };
-      const res = await runBoundScene(framework, {
-        scene: "tts",
-        inputValues: ttsInput,
-        title: `故事配音 ${i + 1}/${storyLines.length}`,
-        expectType: "audio_list",
-        log,
-      });
-      narrationAudios.push(res.media[0]);
-      ttsRunIds.push(res.runId);
-    }
+    const fullNarrationText = storyLines.join("\n");
+    const ttsInput = {
+      text: fullNarrationText,
+      mode: voiceRef.length ? "voice_clone" : "custom_voice",
+      speaker: voiceName,
+      voice: voiceName,
+      instruct: voiceInstruct,
+      ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
+    };
+    const res = await runBoundScene(framework, {
+      scene: "tts",
+      inputValues: ttsInput,
+      title: "故事旁白配音",
+      expectType: "audio_list",
+      log,
+    });
+    narrationAudios.push(res.media[0]);
+    ttsRunIds.push(res.runId);
   }
 
   // 2. 准备多张配图（优先使用上传的图片；未上传时按配图描述或故事段落自动生图）
@@ -90,14 +95,14 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     if (!prompts.length) {
       throw new Error("请上传至少 1 张配图，或填写「自动配图描述」/「故事文案」以自动生图");
     }
-    for (let i = 0; i < prompts.length; i++) {
+    for (let i = 0; i < prompts.length; i += 1) {
       const res = await runBoundScene(framework, {
         scene: "image",
         inputValues: {
           provider: "auto",
           prompt: prompts[i],
           ratio,
-          mp: "1",
+          mp: imageMp,
         },
         title: `故事配图 ${i + 1}/${prompts.length}`,
         expectType: "image_list",
@@ -168,6 +173,13 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     hasBgm: composed.hasBgm,
   });
 
+  const totalChars = storyLines.reduce(
+    (sum, line) => sum + line.replace(/\s+/g, "").length,
+    0,
+  );
+  const charsPerSec =
+    composed.duration > 0 ? Number((totalChars / composed.duration).toFixed(2)) : 0;
+
   return {
     outputs: {
       video: composed.url,
@@ -183,9 +195,16 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         size: subtitleSize,
         color: subtitleColor,
       },
+      ...(Array.isArray(composed.cues) && composed.cues.length
+        ? { cues: composed.cues }
+        : {}),
+      speechRate: {
+        totalChars,
+        duration: composed.duration,
+        charsPerSec,
+      },
       ...(ttsRunIds.length ? { ttsRunIds } : {}),
       ...(imageRunIds.length ? { imageRunIds } : {}),
-      ...(bgmRunId ? { bgmRunId } : {}),
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
     },
   };

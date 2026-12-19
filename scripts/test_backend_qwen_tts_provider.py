@@ -288,6 +288,35 @@ class QwenTtsProviderTests(unittest.IsolatedAsyncioTestCase):
         leftovers = list(media_dir.glob("*.wav")) if media_dir.exists() else []
         self.assertEqual(leftovers, [])
 
+    async def test_inputs_forward_instruct_and_sampling_params_over_config(self) -> None:
+        run_id = uuid4()
+        res = await self.provider.execute(
+            self._ctx(
+                run_id=run_id,
+                config={"mode": "custom_voice", "temperature": 1.2, "instruct": "旧配置语气"},
+                inputs={
+                    "text": "整段自然旁白测试。",
+                    "voice": "dylan",
+                    "instruct": "像跟身边人聊天一样自然地说，语速稍慢，不播音腔",
+                    "seed": 20261108,
+                    "top_k": 20,
+                    "top_p": 0.95,
+                    "temperature": 0.7,
+                    "repetition_penalty": 1.05,
+                    "max_new_tokens": 4096,
+                },
+            )
+        )
+        self.assertEqual(res.status, "completed", res.error_message)
+        req = self._last_request()
+        self.assertEqual(req["instruct"], "像跟身边人聊天一样自然地说，语速稍慢，不播音腔")
+        self.assertEqual(req["seed"], 20261108)
+        self.assertEqual(req["topK"], 20)
+        self.assertEqual(req["topP"], 0.95)
+        self.assertEqual(req["temperature"], 0.7)
+        self.assertEqual(req["repetitionPenalty"], 1.05)
+        self.assertEqual(req["maxNewTokens"], 4096)
+
 
 if __name__ == "__main__":
     unittest.main()

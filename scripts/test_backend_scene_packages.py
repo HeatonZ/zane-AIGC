@@ -306,7 +306,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             subtitle_cfg={"position": "bottom", "size": "xlarge", "color": "yellow_outline"},
         )
         self.assertIn("Style: Default,Microsoft YaHei,95,&H0000E5FF,", custom_ass)
-        self.assertIn(",2,65,65,192,1", custom_ass)
+        self.assertIn(",2,65,65,307,1", custom_ass)
         self.assertEqual(
             build_story_ass([SubtitleCue(0.0, 1.0, "隐藏")], width=1080, height=1920, subtitle_cfg={"position": "none"}),
             "",
@@ -642,6 +642,64 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
         self.assertEqual(tts_inputs.get("speaker"), "dylan")
         self.assertEqual(tts_inputs.get("voice"), "dylan")
+
+    async def test_story_video_single_pass_tts_instruct_highres_mp_and_bottom_safe_margin(self):
+        from uuid import UUID
+        from backend.domains.packages.story_video_compose import SubtitleCue, build_story_ass
+
+        # 1. Bottom subtitle leaves 16% vertical safe zone (307px on 1920h)
+        ass_bottom = build_story_ass(
+            [SubtitleCue(start=0.0, end=2.0, text="底边安全区测试")],
+            width=1080,
+            height=1920,
+            subtitle_cfg={"position": "bottom", "size": "large", "color": "white_outline"},
+        )
+        self.assertIn(",2,65,65,307,1", ass_bottom)
+
+        # 2. Multi-sentence story invokes TTS once (full narration + instruct) and image with mp=2
+        await self.publish("story_video", "tts")
+        await self.publish("story_video", "image")
+        await self.publish("story_video", "music")
+
+        async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
+            exe = Path(args[0]).name.lower()
+            if "ffprobe" in exe:
+                return 0, b"6.0\n", b""
+            Path(args[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42single-pass")
+            return 0, b"", b""
+
+        with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
+            run = await self.run_package("story_video", {
+                "story": "夜风吹过长街。远处的灯火渐渐亮起。",
+                "voice": "dylan",
+                "voice_instruct": "像聊天一样娓娓道来，语速偏慢",
+                "bgm_mode": "none",
+            })
+
+        self.assertEqual(run.status, "completed", run.snapshot)
+        data = self.output(run)
+        # Single-pass TTS for 2 sentences (1 run, not 2)
+        self.assertEqual(len(data.get("ttsRunIds") or []), 1)
+        tts_run = await self.store.get_run(UUID(data["ttsRunIds"][0]))
+        tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
+        self.assertIn("夜风吹过长街", tts_inputs.get("text") or "")
+        self.assertIn("远处的灯火渐渐亮起", tts_inputs.get("text") or "")
+        self.assertEqual(tts_inputs.get("speaker"), "dylan")
+        self.assertEqual(tts_inputs.get("instruct"), "像聊天一样娓娓道来，语速偏慢")
+
+        # Default image_mp="2" forwarded to image_generation
+        self.assertEqual(len(data.get("imageRunIds") or []), 2)
+        img_run = await self.store.get_run(UUID(data["imageRunIds"][0]))
+        img_inputs = (img_run.submission or {}).get("inputValues") or {}
+        self.assertEqual(img_inputs.get("mp"), "2")
+
+        # Speech rate & cues diagnostics returned
+        self.assertEqual(len(data.get("cues") or []), 2)
+        sr = data.get("speechRate") or {}
+        self.assertGreater(sr.get("totalChars", 0), 10)
+        self.assertGreater(sr.get("charsPerSec", 0), 0)
 
 
 class PackageRunTitleTests(unittest.TestCase):

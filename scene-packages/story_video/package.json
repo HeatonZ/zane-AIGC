@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "summary": "配音 + 多图片 + 居中大字幕 + 配套音乐，一键直出故事 MP4 视频。",
     "description": "面向短故事的极简单页出片工具：粘贴故事文案（或上传现成配音）、上传多张配图（或自动生图），默认叠加居中大号字幕与自动配套音乐，后端直接合成可播放下载的 MP4。",
     "executors": [
@@ -169,11 +169,31 @@
         "defaultValue": "vivian"
       },
       {
+        "key": "voice_instruct",
+        "type": "textarea",
+        "label": "配音语气与语速（未传配音时生效）",
+        "required": false,
+        "defaultValue": "像跟身边人聊天一样自然地说，语速稍慢，不播音腔，句尾自然落下",
+        "placeholder": "控制旁白语速与情绪，例如：像跟身边人聊天一样自然地说，语速稍慢，不播音腔，句尾自然落下"
+      },
+      {
         "key": "voice_reference",
         "type": "audio_list",
         "label": "参考音色音频（可选，用于音色克隆）",
         "required": false,
         "maximum": 1
+      },
+      {
+        "key": "image_mp",
+        "type": "select",
+        "label": "自动配图分辨率（MP；2 约原生 1080P，>1 走本地生图）",
+        "required": false,
+        "options": [
+          "2",
+          "1",
+          "4"
+        ],
+        "defaultValue": "2"
       },
       {
         "key": "image_prompts",

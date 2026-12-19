@@ -665,7 +665,7 @@ class PackageRuntime:
             temp.unlink(missing_ok=True)
             shutil.rmtree(work_dir, ignore_errors=True)
 
-        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+        url = f"/api/v1/self/packages/story_video/runs/{execution.package_run_id}/export"
         return {
             "url": url,
             "duration": round(total_duration, 2),
@@ -674,6 +674,7 @@ class PackageRuntime:
             "imageCount": len(image_paths),
             "narrationCount": len(narration_paths),
             "subtitleCount": len(cues),
+            "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in cues],
             "hasBgm": bgm_path is not None,
         }
 
