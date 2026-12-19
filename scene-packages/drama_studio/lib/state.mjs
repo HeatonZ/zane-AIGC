@@ -164,7 +164,7 @@ export function pruneTakes(takes) {
 
 export function snapshotTake(segmentRecord, take) {
   segmentRecord.activeTakeId = take.takeId;
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "upscaledFile", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
   }
 }
@@ -215,6 +215,8 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       files: Array.isArray(rec.files) ? rec.files : [],
       outputs: Array.isArray(rec.outputs) ? rec.outputs : [],
       upscaledFile: rec.upscaledFile || null,
+      previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames : [],
+      lastFrame: rec.lastFrame || null,
       brief: typeof rec.brief === "string" ? rec.brief.slice(0, 240) : "",
       target_seconds: rec.target_seconds ?? null,
       storyboard_image: rec.storyboard_image || null,
