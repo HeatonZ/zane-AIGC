@@ -3,7 +3,7 @@
     "title": "短剧工坊（全链路）",
     "version": "3.0.0",
     "summary": "从选题/故事/改编、短视频策划、视觉定妆、分镜图到逐段出片与整集拼片的模块化短剧工坊。",
-    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界与降级指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件：耳环、戒指、徽章等需与人物头肩或手部同框提供比例参照，避免孤立特写退化。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
+    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "executors": [
       {
         "key": "topic",
@@ -33,7 +33,7 @@
       {
         "key": "storyboard",
         "sceneId": "story_storyboard",
-        "versionId": "pub-story-storyboard-v11-d15d47a8"
+        "versionId": "pub-story-storyboard-v12-52371cd4"
       },
       {
         "key": "video",
@@ -198,6 +198,13 @@
         "label": "文字道具符号化保底（金额/印章/招牌改用大号图标与色彩标识，避免文字乱码）",
         "required": false,
         "defaultValue": false
+      },
+      {
+        "key": "inherit_prev_last_frame",
+        "type": "boolean",
+        "label": "承接上一段尾帧（出片时自动把上一段抽取的尾帧加入参考图，增强跨段一致性）",
+        "required": false,
+        "defaultValue": false
       }
     ],
     "entry": "index.mjs",
@@ -280,7 +287,8 @@
             "segment",
             "brief",
             "continuity_note",
-            "target_seconds"
+            "target_seconds",
+            "inherit_prev_last_frame"
           ],
           "results": {
             "keyField": "segment",
@@ -444,10 +452,9 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；返回含 mode 与参考图挂载明细的自检 receipt）。边界：文字/金额易乱码请开 symbolic_prop_mode；小物件需带人物参照；强情绪写具体五官肌肉动作。",
-          "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp", "symbolic_prop_mode"],
-          "requiredFields": ["series", "episode_no", "segment"],
-          "billable": true
+          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；自动抽首/中/尾关键帧返回 previewFrames 与 lastFrame）。可开 inherit_prev_last_frame 承接上一段尾帧增强跨段一致性。注意：receipt.visualVerified 恒为 false，script 仅是生成前提示词而非成片证据，验收须看视频或 previewFrames。",
+          "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame"],
+          "requiredFields": ["series", "episode_no", "segment"]
         },
         {
           "action": "select_take",

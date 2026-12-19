@@ -678,11 +678,114 @@ class PackageRuntime:
             "hasBgm": bgm_path is not None,
         }
 
+    async def _extract_video_keyframes(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        parent = await self._packages.get_package_run(execution.package_run_id) if execution.package_run_id else None
+        if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        run_id = plan.get("runId")
+        if not isinstance(run_id, str) or not run_id:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "抽帧缺少运行 ID")
+        try:
+            run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+        except ApiError as error:
+            if error.status_code == 404:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在") from error
+            raise
+        pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
+        if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
+                or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在")
+        approved: list[Path] = []
+        for output in self._outputs(run):
+            if output["type"] != "video_list":
+                continue
+            for url in output["value"]:
+                path = self._archive_file(url, run.runId, "video")
+                if path is not None and path.suffix.lower() == ".mp4":
+                    approved.append(path)
+        listed = plan.get("files")
+        chosen: list[Path] = []
+        if isinstance(listed, list) and listed:
+            for url in listed:
+                path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
+                if path is None or path not in approved:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
+                if path not in chosen:
+                    chosen.append(path)
+        else:
+            chosen = list(dict.fromkeys(approved))
+        if not chosen:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
+        video_path = chosen[0]
+        ffmpeg = await self._ffmpeg_path()
+        duration = 0.0
+        try:
+            duration = await self._probe_audio_duration(video_path)
+        except Exception:
+            duration = 0.0
+        if duration > 0.4:
+            specs = [
+                ("start", round(min(0.2, duration * 0.1), 3)),
+                ("mid", round(duration * 0.5, 3)),
+                ("end", round(max(0.0, duration - 0.15), 3)),
+            ]
+        else:
+            specs = [("start", 0.0)]
+        title = str(plan.get("title") or run.runId[:8]).strip() or run.runId[:8]
+        work_dir = self._export_path(execution.package_run_id, f".keyframes-{uuid4().hex[:8]}")
+        work_dir.mkdir(parents=True, exist_ok=True)
+        frames: list[dict[str, Any]] = []
+        try:
+            for pos, ts in specs:
+                out_file = work_dir / f"frame-{pos}.png"
+                code, _stdout, _stderr = await run_process(
+                    [
+                        ffmpeg, "-nostdin", "-v", "error", "-y",
+                        "-ss", f"{ts:.3f}", "-i", str(video_path),
+                        "-frames:v", "1", str(out_file),
+                    ],
+                    cwd=work_dir,
+                    timeout_seconds=30,
+                )
+                if code != 0 or not out_file.is_file() or out_file.stat().st_size <= 0:
+                    continue
+                raw_bytes = out_file.read_bytes()
+                saved = await self._assets.upload_asset(
+                    raw_bytes=raw_bytes,
+                    raw_filename_header=f"{pos}.png",
+                    asset_id=None,
+                    name=f"{title}-{pos}",
+                    kind="image",
+                    project=execution.package_id,
+                    owner_user_id=execution.owner_user_id,
+                    expected_revision=None,
+                    enforce_quota=False,
+                )
+                ref = saved.reference
+                frames.append({
+                    "position": pos,
+                    "timestampSec": ts,
+                    "ref": ref,
+                    "assetId": ref.get("assetId") if isinstance(ref, dict) else None,
+                    "assetVersion": ref.get("assetVersion") if isinstance(ref, dict) else None,
+                    "previewUrl": ref.get("previewUrl") if isinstance(ref, dict) else None,
+                })
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        end_frame = next((f["ref"] for f in reversed(frames) if f.get("ref")), None)
+        return {
+            "frames": frames,
+            "lastFrame": end_frame,
+            "durationSec": round(duration, 2),
+        }
+
     async def write_export(self, plan: Any, execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
         if plan.get("kind") == "episode-video" and execution.package_id in ("drama_studio", "drama_episode"):
             return await self._compose_episode(plan, execution)
+        if plan.get("kind") == "video-keyframes" and execution.package_id in ("drama_studio", "drama_episode"):
+            return await self._extract_video_keyframes(plan, execution)
         if plan.get("kind") == "story-video" and execution.package_id == "story_video":
             return await self._compose_story_video(plan, execution)
         if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":

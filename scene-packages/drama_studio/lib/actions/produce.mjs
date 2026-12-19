@@ -67,6 +67,21 @@ function resolveRefDisplayName(ref, fallbackLabel, series, generatedAssets) {
   return fallbackLabel;
 }
 
+function resolvePreviousSegmentLastFrame(episodeDoc, currentSegment) {
+  const segmentsMap = episodeDoc?.segments || {};
+  const ordered = sortSegmentIds({ ...segmentsMap, [currentSegment]: { segment: currentSegment } });
+  const currentIdx = ordered.indexOf(currentSegment);
+  if (currentIdx <= 0) return null;
+  for (let i = currentIdx - 1; i >= 0; i--) {
+    const prevId = ordered[i];
+    const rec = segmentsMap[prevId];
+    if (rec && rec.status === "completed" && rec.lastFrame) {
+      return { prevSegment: prevId, lastFrame: rec.lastFrame };
+    }
+  }
+  return null;
+}
+
 export async function runSegment({ framework, inputs, log, runId }) {
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
@@ -105,7 +120,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
     mp: inherited.mp,
   };
   const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
-  const refEntries = [
+  const inheritPrevLastFrame = Boolean(inputs.inherit_prev_last_frame);
+  const prevLastFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
+  const rawRefEntries = [
     ...inherited.character_assets.map((ref, idx) => ({
       ref,
       role: "character",
@@ -124,7 +141,15 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ...(plannedSeg?.storyboard_image
       ? [{ ref: plannedSeg.storyboard_image, role: "storyboard", label: `本段分镜参考图（${segment}）` }]
       : []),
+    ...(prevLastFrame
+      ? [{
+          ref: prevLastFrame.lastFrame,
+          role: "prev_last_frame",
+          label: `上一段（${prevLastFrame.prevSegment}）尾帧衔接参考图（延续该帧的主体结构、服装、姿态与场景光影）`,
+        }]
+      : []),
   ];
+  const refEntries = rawRefEntries.slice(0, 9);
   const assetRefs = refEntries.map((item) => item.ref);
   if (assetRefs.length) sceneInputs.references = assetRefs;
 
@@ -224,6 +249,26 @@ export async function runSegment({ framework, inputs, log, runId }) {
     throw error;
   }
 
+  let previewFrames = [];
+  let lastFrame = null;
+  if (typeof framework?.localExport?.writePlan === "function") {
+    try {
+      const kf = await framework.localExport.writePlan({
+        kind: "video-keyframes",
+        runId: finishedRunId,
+        files,
+        title: label + " " + segment,
+      });
+      if (kf && Array.isArray(kf.frames)) previewFrames = kf.frames;
+      if (kf && kf.lastFrame) lastFrame = kf.lastFrame;
+    } catch (kfError) {
+      log?.("warn", "成片抽帧预览失败（不影响主视频交付）", {
+        segment,
+        error: String(kfError?.message ?? kfError).slice(0, 240),
+      });
+    }
+  }
+
   const inputBible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
   const updated = await updateDoc(
     framework,
@@ -242,6 +287,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
         sceneRunId: finishedRunId,
         files,
         outputs,
+        previewFrames,
+        lastFrame,
         error: null,
         wroteScript: true,
         at: new Date().toISOString(),
@@ -279,6 +326,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
     hasSceneRef: refEntries.some((entry) => entry.role === "scene"),
     hasPropRef: refEntries.some((entry) => entry.role === "prop"),
     hasStoryboardRef: refEntries.some((entry) => entry.role === "storyboard"),
+    hasPrevLastFrameRef: refEntries.some((entry) => entry.role === "prev_last_frame"),
+    prevLastFrameSegment: prevLastFrame?.prevSegment || null,
+    previewFrameCount: previewFrames.length,
+    visualVerified: false,
+    verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频或 previewFrames 抽帧。",
     refMapping: refEntries.map((entry, idx) => ({
       picture: `<Picture ${idx + 1}>`,
       role: entry.role,
@@ -296,6 +348,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
       sceneRunId: finishedRunId,
       packageRunId: runId,
       receipt,
+      ...(previewFrames.length ? { previewFrames } : {}),
+      ...(lastFrame ? { lastFrame } : {}),
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
       segmentsSoFar,
     },

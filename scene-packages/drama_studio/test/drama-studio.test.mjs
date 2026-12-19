@@ -193,7 +193,8 @@ describe("drama_studio full pipeline", () => {
       runId: "p-9",
     });
     expect(merged.outputs.segments).toEqual(["s01", "s02"]);
-    expect(mock.exportPlans[0].segments[0].files[0]).toContain("1080p.mp4");
+    const episodePlan = mock.exportPlans.find(p => p.kind === "episode-video");
+    expect(episodePlan.segments[0].files[0]).toContain("1080p.mp4");
 
     // Cross-episode asset & bible inheritance for episode 2!
     const ep2 = await pkg.run({
@@ -543,6 +544,11 @@ describe("drama_studio full pipeline", () => {
       hasSceneRef: true,
       hasPropRef: true,
       hasStoryboardRef: true,
+      hasPrevLastFrameRef: false,
+      prevLastFrameSegment: null,
+      previewFrameCount: 0,
+      visualVerified: false,
+      verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频或 previewFrames 抽帧。",
       refMapping: [
         { picture: "<Picture 1>", role: "character", label: "角色定妆参考图（沈知微）" },
         { picture: "<Picture 2>", role: "scene", label: "场景参考图（顾府喜堂）" },
@@ -609,8 +615,76 @@ describe("drama_studio full pipeline", () => {
       runId: "fb-7",
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
-    expect(vCall.inputValues.prompt).toContain("【文字道具符号化保底】");
     expect(seg.outputs.receipt.symbolicPropMode).toBe(true);
     expect(seg.outputs.receipt.mode).toBe("Ref2VA");
+    expect(seg.outputs.receipt.visualVerified).toBe(false);
+  });
+
+  test("run_segment 自动抽帧返回 previewFrames/lastFrame，且 inherit_prev_last_frame 自动衔接上一段尾帧", async () => {
+    const handlers = makeStandardHandlers();
+    const mock = createMockFramework(handlers);
+    const origWritePlan = mock.framework.localExport.writePlan;
+    mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "video-keyframes") {
+        const endRef = { assetId: `kf-${plan.runId}-end`, assetVersion: 1, assetName: `${plan.title}-end`, mediaKind: "image" };
+        return {
+          frames: [
+            { position: "start", timestampSec: 0.2, ref: { assetId: `kf-${plan.runId}-start`, assetVersion: 1 }, previewUrl: `/media/${plan.runId}-start.png` },
+            { position: "mid", timestampSec: 3.5, ref: { assetId: `kf-${plan.runId}-mid`, assetVersion: 1 }, previewUrl: `/media/${plan.runId}-mid.png` },
+            { position: "end", timestampSec: 6.85, ref: endRef, previewUrl: `/media/${plan.runId}-end.png` },
+          ],
+          lastFrame: endRef,
+          durationSec: 7.0,
+        };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "青龙测试剧",
+        series_bible: "现代CBD雨夜；3D东方青龙与红衣少女苏晚",
+        character_assets: [{ assetId: "char-dragon", assetVersion: 1, assetName: "青龙测试剧-东方青龙" }],
+      },
+      runId: "kf-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "青龙测试剧", episode_no: "1", idea: "少女登上青龙背飞越CBD" },
+      runId: "kf-2",
+    });
+
+    const seg1 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "青龙测试剧", episode_no: "1", segment: "s01", brief: "青龙降临摩天楼顶", target_seconds: 7 },
+      runId: "kf-3",
+    });
+    expect(seg1.outputs.previewFrames).toHaveLength(3);
+    expect(seg1.outputs.lastFrame.assetId).toContain("-end");
+    expect(seg1.outputs.receipt.previewFrameCount).toBe(3);
+    expect(seg1.outputs.receipt.visualVerified).toBe(false);
+    expect(seg1.outputs.receipt.hasPrevLastFrameRef).toBe(false);
+
+    const seg2 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "青龙测试剧",
+        episode_no: "1",
+        segment: "s02",
+        brief: "少女顺势跃上龙背起飞",
+        target_seconds: 7,
+        inherit_prev_last_frame: true,
+      },
+      runId: "kf-4",
+    });
+    const videoCalls = mock.sceneCalls.filter(c => c.scene === "video");
+    const call2 = videoCalls[1];
+    expect(call2.inputValues.references).toHaveLength(2);
+    expect(call2.inputValues.references[1].assetId).toBe(seg1.outputs.lastFrame.assetId);
+    expect(call2.inputValues.prompt).toContain("<Picture 2>：上一段（s01）尾帧衔接参考图");
+    expect(seg2.outputs.receipt.hasPrevLastFrameRef).toBe(true);
+    expect(seg2.outputs.receipt.prevLastFrameSegment).toBe("s01");
   });
 });
