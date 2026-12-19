@@ -139,7 +139,15 @@ def build_story_ass(
 
     style_key = str(cfg.get("color") or cfg.get("style") or "white_outline").strip().lower()
     style = _SUBTITLE_STYLES.get(style_key, _SUBTITLE_STYLES["white_outline"])
-    margin_v = 0 if position == "center" else int(round(height * 0.10))
+    raw_margin_ratio = cfg.get("margin_v_ratio")
+    if position == "center":
+        margin_v = 0
+    elif isinstance(raw_margin_ratio, (int, float)) and not isinstance(raw_margin_ratio, bool):
+        margin_v = int(round(height * max(0.04, min(0.35, float(raw_margin_ratio)))))
+    elif position == "bottom":
+        margin_v = int(round(height * 0.16))
+    else:
+        margin_v = int(round(height * 0.10))
     margin_lr = max(40, int(round(width * 0.06)))
 
     header = "\n".join([

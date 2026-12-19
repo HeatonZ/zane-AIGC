@@ -2172,13 +2172,14 @@ class QwenTtsProvider:
             if mode == "voice_clone" and ref_audio_path is None:
                 raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "voice_clone 模式需要提供当前运行已归档的 reference_audio")
 
+            input_instruct = str(ctx.inputs.get("instruct") or "").strip()
             config_instruct = str(ctx.config.get("instruct") or "").strip()
             if mode == "voice_design":
-                instruct = voice_description or config_instruct or None
+                instruct = voice_description or input_instruct or config_instruct or None
             elif mode == "custom_voice":
-                instruct = config_instruct or voice_description or None
+                instruct = input_instruct or config_instruct or voice_description or None
             else:
-                instruct = config_instruct or None
+                instruct = input_instruct or config_instruct or None
 
             media_dir = run_dir / "outputs" / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
@@ -2212,10 +2213,46 @@ class QwenTtsProvider:
                     payload["referenceAudioPath"] = str(ref_audio_path)
                 if reference_text:
                     payload["referenceText"] = reference_text
-                for opt in ("seed", "topK", "topP", "temperature", "repetitionPenalty", "maxNewTokens"):
-                    if ctx.config.get(opt) is not None:
-                        payload[opt] = ctx.config[opt]
-
+                for opt, input_alias in (
+                    ("seed", "seed"),
+                    ("topK", "top_k"),
+                    ("topP", "top_p"),
+                    ("temperature", "temperature"),
+                    ("repetitionPenalty", "repetition_penalty"),
+                    ("maxNewTokens", "max_new_tokens"),
+                ):
+                    raw_val = ctx.inputs.get(input_alias)
+                    if raw_val is None or raw_val == "":
+                        raw_val = ctx.inputs.get(opt)
+                    if raw_val is None or raw_val == "":
+                        raw_val = ctx.config.get(opt)
+                    if raw_val is not None and raw_val != "":
+                        if opt in ("seed", "topK", "maxNewTokens"):
+                            if isinstance(raw_val, bool):
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", f"Qwen3-TTS {opt} 必须为整数")
+                            try:
+                                val_int = int(raw_val)
+                            except (TypeError, ValueError) as err:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", f"Qwen3-TTS {opt} 必须为整数") from err
+                            if opt == "topK" and not 1 <= val_int <= 100:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "Qwen3-TTS topK 必须为 1 到 100 的整数")
+                            if opt == "maxNewTokens" and not 256 <= val_int <= 8192:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "Qwen3-TTS maxNewTokens 必须为 256 到 8192 的整数")
+                            payload[opt] = val_int
+                        else:
+                            if isinstance(raw_val, bool):
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", f"Qwen3-TTS {opt} 必须为数字")
+                            try:
+                                val_float = float(raw_val)
+                            except (TypeError, ValueError) as err:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", f"Qwen3-TTS {opt} 必须为数字") from err
+                            if opt == "topP" and not 0.01 <= val_float <= 1.0:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "Qwen3-TTS topP 必须在 0.01 到 1 之间")
+                            if opt == "temperature" and not 0.1 <= val_float <= 2.0:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "Qwen3-TTS temperature 必须在 0.1 到 2 之间")
+                            if opt == "repetitionPenalty" and not 1.0 <= val_float <= 2.0:
+                                raise ApiError(400, "QWEN_TTS_INVALID_INPUT", "Qwen3-TTS repetitionPenalty 必须在 1 到 2 之间")
+                            payload[opt] = val_float
                 try:
                     returncode, stdout, stderr = await run_process(
                         [str(python_path), str(runner_path)],
