@@ -453,4 +453,85 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.references.length).toBe(3);
     expect(vCall.inputValues.references[2]).toBe("/media/final-board1.png");
   });
+
+  test("透传 series_bible 到策划、分镜纳入道具参考图、视频注入参考图编号对照并过滤底层 JSON", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.visual_assets = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "visual_bible", type: "text", value: "视觉总表" },
+        {
+          key: "assets",
+          type: "json",
+          value: [
+            { asset_index: 1, asset_type: "character", name: "沈知微" },
+            { asset_index: 2, asset_type: "scene", name: "顾府喜堂" },
+            { asset_index: 3, asset_type: "prop", name: "深蓝军火账本" },
+          ],
+        },
+        { key: "images", type: "image_list", value: ["/media/char.png", "/media/scene.png", "/media/prop.png"] },
+      ],
+    });
+    handlers.video = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "audio", type: "text", value: "generate" },
+        { key: "request", type: "text", value: '{"mode":"Ref2VA","refs":["<Picture 1>"]}' },
+        { key: "prompt", type: "text", value: "可读的视频描述正文" },
+        { key: "result", type: "video_list", value: [`/media/${runId}.mp4`] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "血色账本测试", series_bible: "沈知微右手腕旧烫疤；顾景琛白手套金丝眼镜。" },
+      runId: "a-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "血色账本测试", episode_no: "1", idea: "洞房夜亮出账本反杀" },
+      runId: "a-2",
+    });
+    expect(mock.logs.some(l => l.message === "分集档案已创建")).toBe(true);
+
+    await pkg.run({
+      action: "design_plan",
+      inputs: { series: "血色账本测试", episode_no: "1", constraints: "前3秒强钩子" },
+      runId: "a-3",
+    });
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.constraints).toContain("沈知微右手腕旧烫疤");
+    expect(planCall.inputValues.constraints).toContain("前3秒强钩子");
+
+    await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "血色账本测试", episode_no: "1" },
+      runId: "a-4",
+    });
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "血色账本测试", episode_no: "1" },
+      runId: "a-5",
+    });
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.reference_images.length).toBe(3);
+
+    const seg = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "血色账本测试", episode_no: "1", segment: "s01" },
+      runId: "a-6",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.prompt).toContain("【参考图编号对照");
+    expect(vCall.inputValues.prompt).toContain("<Picture 1>：角色定妆参考图（沈知微）");
+    expect(vCall.inputValues.prompt).toContain("<Picture 2>：场景参考图（顾府喜堂）");
+    expect(vCall.inputValues.prompt).toContain("<Picture 3>：核心道具参考图（深蓝军火账本）");
+    expect(vCall.inputValues.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
+    expect(seg.outputs.action).toBe("run_segment");
+    expect(seg.outputs.script).toBe("可读的视频描述正文");
+  });
 });

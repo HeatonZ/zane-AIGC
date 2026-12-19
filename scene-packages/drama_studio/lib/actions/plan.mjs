@@ -32,6 +32,16 @@ export async function designPlan({ framework, inputs, log }) {
   const targetBeats = Number.isFinite(targetBeatsRaw) && targetBeatsRaw >= 2 && targetBeatsRaw <= 20
     ? Math.round(targetBeatsRaw)
     : undefined;
+  const constraintParts = [];
+  if (inherited.bible) {
+    constraintParts.push(
+      "【全局设定（角色外观、服装、标志性特征与核心道具必须严格遵守，不得擅自更改）】\n" + inherited.bible,
+    );
+  }
+  if (typeof inputs.constraints === "string" && inputs.constraints.trim()) {
+    constraintParts.push(inputs.constraints.trim());
+  }
+  const mergedConstraints = constraintParts.join("\n\n");
 
   const sceneInputs = {
     idea,
@@ -40,7 +50,7 @@ export async function designPlan({ framework, inputs, log }) {
     ...(targetBeats ? { target_beats: targetBeats } : {}),
     ratio: inherited.ratio,
     ...(inherited.style ? { style: inherited.style } : {}),
-    ...(inputs.constraints ? { constraints: String(inputs.constraints).trim() } : {}),
+    ...(mergedConstraints ? { constraints: mergedConstraints } : {}),
   };
   log("info", "开始短视频节奏与视觉冲击策划", { series, episodeNo, targetSeconds });
   const res = await runBoundScene(framework, {

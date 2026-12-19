@@ -47,13 +47,12 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!story) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
-
   const referenceImages = [
     ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
     ...inherited.character_assets,
     ...inherited.scene_assets,
+    ...inherited.prop_assets,
   ].slice(0, 4);
-
   const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
   const maxSheets = Math.min(20, Math.max(1, Number(inputs.max_sheets || recommendedSheets || 6)));
 

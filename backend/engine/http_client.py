@@ -169,9 +169,10 @@ class SafeHttpClient:
                     attempt += 1
                     await asyncio.sleep(0.05 * attempt)
                     continue
+                detail = str(exc).strip() or type(exc).__name__
                 raise ExternalTransportError(
                     "EXTERNAL_OUTCOME_UNKNOWN",
-                    f"外部请求等待结果超时或连接中断，严禁自动重提: {exc}",
+                    f"外部请求等待结果超时或连接中断，严禁自动重提: {detail}",
                     outcome_unknown=method.upper() not in ("GET", "HEAD"),
                 ) from exc
 
