@@ -41,6 +41,9 @@ export async function createEpisode({ framework, inputs, log }) {
     if (!existingSeriesDoc?.value || !sDoc.mp) {
       if (inputs.mp) sDoc.mp = inputs.mp;
     }
+    if (typeof inputs.symbolic_prop_mode === "boolean") {
+      sDoc.symbolic_prop_mode = inputs.symbolic_prop_mode;
+    }
     for (const assetKey of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
       if (Array.isArray(inputs[assetKey]) && inputs[assetKey].length) {
         sDoc[assetKey] = inputs[assetKey];
@@ -70,6 +73,9 @@ export async function createEpisode({ framework, inputs, log }) {
       }
       ep.ratio = inputs.ratio || updatedSeries.ratio || "9:16 (Portrait Widescreen)";
       ep.mp = inputs.mp || updatedSeries.mp || "0.98";
+      ep.symbolic_prop_mode = typeof inputs.symbolic_prop_mode === "boolean"
+        ? inputs.symbolic_prop_mode
+        : Boolean(updatedSeries.symbolic_prop_mode);
     },
     log,
   );

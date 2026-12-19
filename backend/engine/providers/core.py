@@ -575,6 +575,7 @@ class DirectLlmProvider:
         decoder = json.JSONDecoder()
         pos = 0
         attempts = 0
+        outer_parse_failed = False
         while attempts < 32:
             idx = stripped.find("{", pos)
             if idx < 0:
@@ -583,16 +584,19 @@ class DirectLlmProvider:
             try:
                 candidate, end = decoder.raw_decode(stripped, idx)
             except ValueError:
+                outer_parse_failed = True
                 pos = idx + 1
                 continue
             pos = max(end, idx + 1)
             if isinstance(candidate, dict):
                 if not declared or set(candidate) == declared:
                     return candidate, ""
-                if best is None:
+                if best is None and not outer_parse_failed:
                     best = candidate
         if best is not None:
             return best, ""
+        if outer_parse_failed:
+            return None, "outer_json_broken"
         return None, "invalid_json"
 
     @staticmethod
@@ -604,19 +608,33 @@ class DirectLlmProvider:
         *,
         missing: list[str] | None = None,
         extra: list[str] | None = None,
+        expected: list[str] | None = None,
+        repeated: bool = False,
     ) -> tuple[str, str]:
         if reason == "schema_mismatch":
             parts: list[str] = []
+            if expected:
+                parts.append(f"期望顶层字段：{', '.join(expected)}")
             if missing:
                 parts.append(f"缺少：{', '.join(missing)}")
             if extra:
                 parts.append(f"多余：{', '.join(extra)}")
             suffix = f"（{'；'.join(parts)}）" if parts else ""
+            if repeated:
+                suffix += "；连续两次出现相同字段错配，已停止重试（属已知契约故障，请检查场景提示词或使用降级路径）"
             return "LLM_OUTPUT_SCHEMA_MISMATCH", f"JSON 输出字段必须与声明的输出端口完全一致{suffix}"
         if finish_reason in {"length", "max_tokens"}:
             return (
                 "LLM_OUTPUT_PARSE_FAILED",
                 "直连模型输出因达到 max_tokens 上限被截断，无法解析完整 JSON（可调大 maxTokens 或精简输出）",
+            )
+        if reason == "outer_json_broken":
+            expected_hint = f"；期望顶层字段：{', '.join(expected)}" if expected else ""
+            preview = re.sub(r"\s+", " ", (text or "").strip())[:160]
+            preview_part = f"（回复片段：{_safe_provider_message(preview, token)}）" if preview else ""
+            return (
+                "LLM_OUTPUT_PARSE_FAILED",
+                f"直连模型外层 JSON 解析失败（可能包含未转义引号或输出被截断）{expected_hint}{preview_part}",
             )
         if reason == "not_object":
             return "LLM_OUTPUT_PARSE_FAILED", "JSON 模式要求对象输出"
@@ -831,6 +849,8 @@ class DirectLlmProvider:
             finish_reason = ""
             parsed_json_outputs: dict[str, Any] | None = None
             json_error: tuple[str, list[str], list[str]] | None = None
+            prev_schema_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+            repeated_schema_mismatch = False
             repair_messages: list[dict[str, str]] = []
 
             for attempt in range(retries + 1):
@@ -888,12 +908,18 @@ class DirectLlmProvider:
                             missing = sorted(declared - set(parsed))
                             extra = sorted(set(parsed) - declared)
                             json_error = ("schema_mismatch", missing, extra)
+                            current_sig = (tuple(missing), tuple(extra))
+                            if prev_schema_sig == current_sig:
+                                repeated_schema_mismatch = True
+                                break
+                            prev_schema_sig = current_sig
                         else:
                             json_error = (reason, [], [])
+                            prev_schema_sig = None
                         if attempt < retries and finish_reason not in {"length", "max_tokens"}:
                             _, err_msg = self._format_json_error(
                                 json_error[0], finish_reason, text, token,
-                                missing=json_error[1], extra=json_error[2],
+                                missing=json_error[1], extra=json_error[2], expected=declared_keys,
                             )
                             fields_hint = f"顶层字段必须且仅包含：{', '.join(declared_keys)}。" if declared_keys else ""
                             repair_messages = [
@@ -932,7 +958,14 @@ class DirectLlmProvider:
                 if parsed_json_outputs is None:
                     reason, missing, extra = json_error or ("invalid_json", [], [])
                     err_code, err_msg = self._format_json_error(
-                        reason, finish_reason, text, token, missing=missing, extra=extra,
+                        reason,
+                        finish_reason,
+                        text,
+                        token,
+                        missing=missing,
+                        extra=extra,
+                        expected=declared_keys,
+                        repeated=repeated_schema_mismatch,
                     )
                     return _provider_failure(err_code, err_msg)
                 outputs = parsed_json_outputs

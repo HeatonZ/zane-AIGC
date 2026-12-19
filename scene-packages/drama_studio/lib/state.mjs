@@ -84,6 +84,7 @@ export function createEmptySeries(series) {
     style: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
+    symbolic_prop_mode: false,
     outlines: [],
     character_assets: [],
     scene_assets: [],
@@ -102,6 +103,7 @@ function compactSeriesRecord(sDoc) {
     style: sDoc.style || "",
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
     mp: sDoc.mp || "0.98",
+    symbolic_prop_mode: Boolean(sDoc.symbolic_prop_mode),
     character_assets: Array.isArray(sDoc.character_assets) ? sDoc.character_assets : [],
     scene_assets: Array.isArray(sDoc.scene_assets) ? sDoc.scene_assets : [],
     prop_assets: Array.isArray(sDoc.prop_assets) ? sDoc.prop_assets : [],
@@ -140,6 +142,7 @@ export function createEmptyEpisode(series, episodeNo) {
     style: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
+    symbolic_prop_mode: false,
     story: null,
     plan: null,
     storyboard: null,
@@ -268,6 +271,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       idea: typeof episodeDoc.idea === "string" ? episodeDoc.idea.slice(0, 400) : "",
       ratio: episodeDoc.ratio,
       mp: episodeDoc.mp,
+      symbolic_prop_mode: Boolean(episodeDoc.symbolic_prop_mode),
       character_assets: Array.isArray(episodeDoc.character_assets) ? episodeDoc.character_assets : [],
       scene_assets: Array.isArray(episodeDoc.scene_assets) ? episodeDoc.scene_assets : [],
       prop_assets: Array.isArray(episodeDoc.prop_assets) ? episodeDoc.prop_assets : [],
@@ -314,12 +318,19 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     || (typeof seriesDoc?.genre === "string" && seriesDoc.genre.trim())
     || "";
 
+  const symbolicPropMode = typeof inputs.symbolic_prop_mode === "boolean"
+    ? inputs.symbolic_prop_mode
+    : typeof episodeDoc?.symbolic_prop_mode === "boolean"
+      ? episodeDoc.symbolic_prop_mode
+      : Boolean(seriesDoc?.symbolic_prop_mode);
+
   return {
     bible: inputBible || epBible || seriesBible,
     genre,
     style,
     ratio: inputs.ratio || episodeDoc?.ratio || seriesDoc?.ratio || "9:16 (Portrait Widescreen)",
     mp: inputs.mp || episodeDoc?.mp || seriesDoc?.mp || "0.98",
+    symbolic_prop_mode: symbolicPropMode,
     character_assets: pickList("character_assets"),
     scene_assets: pickList("scene_assets"),
     prop_assets: pickList("prop_assets"),

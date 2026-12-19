@@ -36,8 +36,12 @@ export async function generateAssets({ framework, inputs, log }) {
     ...inherited.scene_assets,
   ].slice(0, 4);
 
+  const symbolicPropGuidance = inherited.symbolic_prop_mode
+    ? "\n\n【文字道具符号化保底要求】当前已开启文字道具符号化模式：避免在道具/牌匾/账本/印章/票据上生成具体金额数字（如三亿）或复杂中文印文；请一律改用大号高辨识度图标、几何徽记、醒目色块/红章轮廓或留白封面表达其戏剧含义。"
+    : "";
+
   const sceneInputs = {
-    script,
+    script: script + symbolicPropGuidance,
     ...(inherited.style ? { style: inherited.style } : {}),
     asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
     character_layout: inputs.character_layout || "角色三视图 / 定妆设定页",

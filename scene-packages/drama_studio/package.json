@@ -3,7 +3,7 @@
     "title": "短剧工坊（全链路）",
     "version": "3.0.0",
     "summary": "从选题/故事/改编、短视频策划、视觉定妆、分镜图到逐段出片与整集拼片的模块化短剧工坊。",
-    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。",
+    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界与降级指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件：耳环、戒指、徽章等需与人物头肩或手部同框提供比例参照，避免孤立特写退化。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "executors": [
       {
         "key": "topic",
@@ -13,7 +13,7 @@
       {
         "key": "story",
         "sceneId": "story_creation",
-        "versionId": "pub-story_creation-8a946845-eeb3-40a0-9673-4e5a317d107a"
+        "versionId": "pub-story-creation-timeout-758a3c6e"
       },
       {
         "key": "adapt",
@@ -28,12 +28,12 @@
       {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
-        "versionId": "pub-visual_asset_design-902a1a86-5fe1-4746-b132-3adeb7b351e2"
+        "versionId": "pub-visual-asset-receipt-8f2e5498"
       },
       {
         "key": "storyboard",
         "sceneId": "story_storyboard",
-        "versionId": "pub-story_storyboard-71e25b2e-08a7-4f3b-a17a-63ff8ae1dde3"
+        "versionId": "pub-story-storyboard-v11-d15d47a8"
       },
       {
         "key": "video",
@@ -191,6 +191,13 @@
           "1"
         ],
         "defaultValue": "0.98"
+      },
+      {
+        "key": "symbolic_prop_mode",
+        "type": "boolean",
+        "label": "文字道具符号化保底（金额/印章/招牌改用大号图标与色彩标识，避免文字乱码）",
+        "required": false,
+        "defaultValue": false
       }
     ],
     "entry": "index.mjs",
@@ -244,6 +251,7 @@
             "style",
             "ratio",
             "mp",
+            "symbolic_prop_mode",
             "character_assets",
             "scene_assets",
             "prop_assets",
@@ -265,7 +273,8 @@
             "prop_assets",
             "voice_reference_audio",
             "ratio",
-            "mp"
+            "mp",
+            "symbolic_prop_mode"
           ],
           "segmentFields": [
             "segment",
@@ -315,7 +324,7 @@
               "description": "生成角色与场景参考图并沉淀至剧集，后续分集自动继承",
               "scope": "episode",
               "stateField": "stages.assets",
-              "inputFields": ["style", "ratio"]
+              "inputFields": ["style", "ratio", "symbolic_prop_mode"]
             },
             {
               "action": "generate_storyboard",
@@ -351,7 +360,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "短剧工坊全链路工具集：建剧、选题/故事/改编、短视频策划、视觉定妆、分镜拆段、逐段出片、选片、超分补帧与整集合片。",
+      "description": "短剧工坊全链路工具集：建剧、选题/故事/改编、短视频策划、视觉定妆、分镜拆段、逐段出片、选片、超分补帧与整集合片。边界提示：文字/金额/印章易乱码请开 symbolic_prop_mode；小物件需带人物同框；强情绪写具体五官动作；create_story/generate_storyboard 失败可分别降级至 create_episode / produce_segment(brief)。",
       "resources": [
         {
           "key": "episode-state",
@@ -363,8 +372,8 @@
         {
           "action": "create_series",
           "toolName": "create_series",
-          "description": "新建一部剧并保存全局设定（世界观、画风、默认画幅与固定角色/场景参考资产），后续分集自动继承。",
-          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "description": "新建一部剧并保存全局设定（世界观、画风、默认画幅、symbolic_prop_mode 与固定角色/场景参考资产），后续分集自动继承。",
+          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
           "requiredFields": ["series"],
           "billable": false
         },
@@ -372,7 +381,7 @@
           "action": "update_series",
           "toolName": "update_series",
           "description": "更新已有剧集的全局设定、画风或视觉参考资产。",
-          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
           "requiredFields": ["series"],
           "billable": false
         },
@@ -387,7 +396,7 @@
         {
           "action": "create_story",
           "toolName": "create_story",
-          "description": "基于灵感生成世界观、角色小传与分集大纲，并自动初始化对应分集档案。",
+          "description": "基于灵感生成世界观、角色小传与分集大纲，并自动初始化对应分集档案。若上游超时或失败，可降级改用 create_episode 手动建集。",
           "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"],
           "requiredFields": ["series", "idea"],
           "billable": false
@@ -404,7 +413,7 @@
           "action": "create_episode",
           "toolName": "create_episode",
           "description": "在已有剧集下手动新建一集并记录梗概。",
-          "inputFields": ["series", "episode_no", "idea", "series_bible", "genre", "style", "ratio", "mp"],
+          "inputFields": ["series", "episode_no", "idea", "series_bible", "genre", "style", "ratio", "mp", "symbolic_prop_mode"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
@@ -419,15 +428,15 @@
         {
           "action": "design_visual_assets",
           "toolName": "design_visual_assets",
-          "description": "生成本集角色与场景视觉定妆参考图并沉淀到剧集。",
-          "inputFields": ["series", "episode_no", "style", "ratio"],
+          "description": "生成本集角色与场景视觉定妆参考图并沉淀到剧集。含文字/金额/印章类道具建议开启 symbolic_prop_mode 避免乱码。",
+          "inputFields": ["series", "episode_no", "style", "ratio", "symbolic_prop_mode"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜图并自动派生本集待拍分段队列。",
+          "description": "生成分镜图并自动派生本集待拍分段队列。若失败可直接降级用 produce_segment 传 brief 逐段出片。",
           "inputFields": ["series", "episode_no", "style", "ratio"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
@@ -435,8 +444,8 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承）。",
-          "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp"],
+          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；返回含 mode 与参考图挂载明细的自检 receipt）。边界：文字/金额易乱码请开 symbolic_prop_mode；小物件需带人物参照；强情绪写具体五官肌肉动作。",
+          "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp", "symbolic_prop_mode"],
           "requiredFields": ["series", "episode_no", "segment"],
           "billable": true
         },

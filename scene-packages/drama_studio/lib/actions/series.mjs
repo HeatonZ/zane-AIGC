@@ -33,6 +33,7 @@ export async function createSeries({ framework, inputs, log }) {
       if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
       if (inputs.ratio) doc.ratio = inputs.ratio;
       if (inputs.mp) doc.mp = inputs.mp;
+      if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
         if (Array.isArray(inputs[assetKey]) && inputs[assetKey].length) {
           doc[assetKey] = inputs[assetKey];
@@ -71,6 +72,7 @@ export async function updateSeries({ framework, inputs, log }) {
       if (typeof inputs.style === "string") doc.style = inputs.style.trim();
       if (inputs.ratio) doc.ratio = inputs.ratio;
       if (inputs.mp) doc.mp = inputs.mp;
+      if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
         if (Array.isArray(inputs[assetKey])) {
           doc[assetKey] = inputs[assetKey];

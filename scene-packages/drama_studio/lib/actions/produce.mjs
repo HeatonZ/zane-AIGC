@@ -17,6 +17,33 @@ import {
   updateDoc,
 } from "../state.mjs";
 
+function extractGenerationMode(outputs) {
+  for (const item of outputs || []) {
+    if (!item) continue;
+    const key = String(item.key || "").toLowerCase();
+    if (key === "mode" && typeof item.value === "string" && item.value.trim()) {
+      return item.value.trim();
+    }
+    if (key === "request") {
+      const raw = item.value;
+      if (raw && typeof raw === "object" && typeof raw.mode === "string" && raw.mode.trim()) {
+        return raw.mode.trim();
+      }
+      if (typeof raw === "string" && raw.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.mode === "string" && parsed.mode.trim()) {
+            return parsed.mode.trim();
+          }
+        } catch {
+          // ignore malformed request text
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function resolveRefDisplayName(ref, fallbackLabel, series, generatedAssets) {
   const prefix = series ? `${series}-` : "";
   const stripPrefix = (name) => {
@@ -81,18 +108,21 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const refEntries = [
     ...inherited.character_assets.map((ref, idx) => ({
       ref,
+      role: "character",
       label: `角色定妆参考图（${resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets)}）`,
     })),
     ...inherited.scene_assets.map((ref, idx) => ({
       ref,
+      role: "scene",
       label: `场景参考图（${resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets)}）`,
     })),
     ...inherited.prop_assets.map((ref, idx) => ({
       ref,
+      role: "prop",
       label: `核心道具参考图（${resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets)}）`,
     })),
     ...(plannedSeg?.storyboard_image
-      ? [{ ref: plannedSeg.storyboard_image, label: `本段分镜参考图（${segment}）` }]
+      ? [{ ref: plannedSeg.storyboard_image, role: "storyboard", label: `本段分镜参考图（${segment}）` }]
       : []),
   ];
   const assetRefs = refEntries.map((item) => item.ref);
@@ -104,6 +134,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
     parts.push(
       "【参考图编号对照（严格按编号引用对应角色、场景、道具与分镜，不得错配或调换）】\n"
       + mappingLines.join("\n"),
+    );
+  }
+  if (inherited.symbolic_prop_mode) {
+    parts.push(
+      "【文字道具符号化保底】避免在画面中特写渲染具体金额数字、复杂中文印章或长文字牌匾，改用大号高辨识度图标、醒目红章轮廓、色彩纹理或无字道具本体表达。",
     );
   }
   parts.push("【这一段要拍什么】\n" + brief);
@@ -234,6 +269,22 @@ export async function runSegment({ framework, inputs, log, runId }) {
     return true;
   });
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
+  const receipt = {
+    mode: extractGenerationMode(outputs) || (assetRefs.length ? "Ref2VA" : "T2VA"),
+    targetSeconds: sceneInputs.time,
+    fileCount: files.length,
+    symbolicPropMode: Boolean(inherited.symbolic_prop_mode),
+    refCount: refEntries.length,
+    hasCharacterRef: refEntries.some((entry) => entry.role === "character"),
+    hasSceneRef: refEntries.some((entry) => entry.role === "scene"),
+    hasPropRef: refEntries.some((entry) => entry.role === "prop"),
+    hasStoryboardRef: refEntries.some((entry) => entry.role === "storyboard"),
+    refMapping: refEntries.map((entry, idx) => ({
+      picture: `<Picture ${idx + 1}>`,
+      role: entry.role,
+      label: entry.label,
+    })),
+  };
 
   return {
     outputs: {
@@ -244,6 +295,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
       result: files,
       sceneRunId: finishedRunId,
       packageRunId: runId,
+      receipt,
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
       segmentsSoFar,
     },

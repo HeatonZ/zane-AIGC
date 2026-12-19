@@ -602,3 +602,52 @@ class JsonOutputConstraintTests(unittest.IsolatedAsyncioTestCase):
             await provider.validate_config({"jsonSchema": "not-json"})
         with self.assertRaises(Exception):
             await provider.validate_config({"jsonSchema": []})
+
+    async def test_broken_outer_json_does_not_misreport_nested_item_as_schema_mismatch(self):
+        broken_outer = (
+            '{"storyboard": "未转义"引号导致外层破损", '
+            '"boards": [{"sheet_index": 1, "duration_sec": 8, "summary": "嵌套子对象"}]}'
+        )
+        client = SafeHttpClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, json={"choices": [{"message": {"content": broken_outer}}]})
+            ),
+            resolver=lambda *_: ["8.8.8.8"],
+        )
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        ports = ({"key": "storyboard", "type": "text"}, {"key": "boards", "type": "json"})
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "retries": 0},
+                {"prompt": "输出分镜 JSON"},
+                output_ports=ports,
+            ))
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error_code, "LLM_OUTPUT_PARSE_FAILED")
+            self.assertIn("外层 JSON 解析失败", str(result.error_message))
+            self.assertIn("storyboard, boards", str(result.error_message))
+        finally:
+            await client.aclose()
+
+    async def test_repeated_identical_schema_mismatch_stops_retrying_early(self):
+        calls = {"n": 0}
+
+        def handle(_):
+            calls["n"] += 1
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"wrong": 1}'}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        ports = ({"key": "storyboard", "type": "text"}, {"key": "boards", "type": "json"})
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "retries": 2},
+                {"prompt": "输出 JSON"},
+                output_ports=ports,
+            ))
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error_code, "LLM_OUTPUT_SCHEMA_MISMATCH")
+            self.assertEqual(calls["n"], 2)
+            self.assertIn("连续两次出现相同字段错配", str(result.error_message))
+        finally:
+            await client.aclose()
