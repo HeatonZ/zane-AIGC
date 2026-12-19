@@ -55,6 +55,24 @@ class HttpConnectRetryTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_read_timeout_with_empty_message_includes_exception_type(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("", request=request)
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handler), resolver=_RESOLVER)
+        try:
+            with self.assertRaises(ExternalTransportError) as caught:
+                await client.request(
+                    "POST", "https://llm.example.test/v1/chat/completions",
+                    json_body={"model": "x"}, timeout_seconds=5,
+                )
+            self.assertEqual(caught.exception.code, "EXTERNAL_OUTCOME_UNKNOWN")
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertIn("ReadTimeout", str(caught.exception))
+            self.assertFalse(str(caught.exception).rstrip().endswith(":"))
+        finally:
+            await client.aclose()
+
 
 if __name__ == "__main__":
     unittest.main()

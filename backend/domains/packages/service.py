@@ -132,13 +132,65 @@ def _extract_cursor_pair(cursor: str, *, expected_filter_hash: str) -> tuple[str
         raise ApiError(400, "INVALID_CURSOR", "分页游标缺少必要定位字段")
     return at, cid
 
+_ACTION_TITLE_LABELS: dict[str, str] = {
+    "create_series": "建剧",
+    "update_series": "更新全局设定",
+    "ideate_topics": "爆款选题",
+    "create_story": "故事创作",
+    "adapt_source": "长文改编",
+    "adapt_long_text": "长文改编",
+    "create_episode": "建集",
+    "design_plan": "短视频策划",
+    "design_short_video": "短视频策划",
+    "generate_assets": "视觉定妆",
+    "design_visual_assets": "视觉定妆",
+    "generate_storyboard": "分镜设计",
+    "run_segment": "分段出片",
+    "select_take": "选片",
+    "upscale_segment": "超分增强",
+    "rebuild_episode": "整集拼片",
+    "assemble_episode": "整集拼片",
+}
+
+
+def _derive_package_run_title(
+    snapshot: dict[str, Any] | None,
+    *,
+    package_id: str,
+    fallback: str = "",
+) -> str:
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    explicit = str(snap.get("title") or "").strip()
+    if explicit and explicit != package_id:
+        return explicit[:200]
+    inputs = snap.get("inputs") if isinstance(snap.get("inputs"), dict) else {}
+    series = str(inputs.get("series") or "").strip()
+    episode_no = str(inputs.get("episode_no") or "").strip()
+    segment = str(inputs.get("segment") or "").strip()
+    action = str(inputs.get("action") or "").strip()
+    action_label = _ACTION_TITLE_LABELS.get(action, action)
+    if series:
+        head = f"{series} 第{episode_no}集" if episode_no else series
+        tail_parts = [p for p in (segment, action_label) if p]
+        if tail_parts:
+            return f"{head} · {' '.join(tail_parts)}"[:200]
+        return head[:200]
+    if action_label and fallback:
+        return f"{fallback} · {action_label}"[:200]
+    return (fallback or explicit or package_id)[:200]
+
 
 def _to_run_response(r: StoredPackageRun, *, billable: bool, title: str = "") -> CodePackageRunResponse:
     stage = r.status if r.status in ("completed", "failed") else "running"
+    resolved_title = _derive_package_run_title(
+        r.snapshot,
+        package_id=r.package_id,
+        fallback=title or r.package_id,
+    )
     proj = {
         "packageRunId": r.package_run_id,
         "packageId": r.package_id,
-        "title": title or str(r.snapshot.get("title") or r.package_id),
+        "title": resolved_title,
         "status": r.status,
         "stage": stage,
         "createdAt": r.created_at,
@@ -532,15 +584,19 @@ class CodePackageService:
         reserved_units = max(req.maxReservedCreditsUnits, planned_units) if billable else 0
         executors = [e.model_dump(mode="json") for e in summ.executors]
 
+        run_title = _derive_package_run_title(
+            {"inputs": merged_inputs},
+            package_id=package_id,
+            fallback=man.title or package_id,
+        )
         await self._repo.create_package_run(
             package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
             max_reserved_credits=reserved_units,
-            snapshot={"inputs": deepcopy(merged_inputs), "logs": []},
+            snapshot={"title": run_title, "inputs": deepcopy(merged_inputs), "logs": []},
         )
-
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
         log(
@@ -580,7 +636,12 @@ class CodePackageService:
                 status="completed",
                 billable=billable,
                 actual_charged_credits=charged_acc[0],
-                snapshot={"inputs": deepcopy(merged_inputs), "result": out.get("result"), "logs": logs},
+                snapshot={
+                    "title": run_title,
+                    "inputs": deepcopy(merged_inputs),
+                    "result": out.get("result"),
+                    "logs": logs,
+                },
             )
             log(
                 "info",
@@ -598,6 +659,7 @@ class CodePackageService:
                 billable=billable,
                 actual_charged_credits=charged_acc[0],
                 snapshot={
+                    "title": run_title,
                     "inputs": deepcopy(merged_inputs),
                     "error": {
                         "code": getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
@@ -886,7 +948,11 @@ class CodePackageService:
         items: list[SelfPackageRunSummaryItem] = []
         for r in page:
             man = self._manifests.get(r.package_id)
-            title = str(r.snapshot.get("title") or (man.title if man else r.package_id))
+            title = _derive_package_run_title(
+                r.snapshot,
+                package_id=r.package_id,
+                fallback=man.title if man else r.package_id,
+            )
             stage = r.status if r.status in ("completed", "failed") else "running"
             items.append(
                 SelfPackageRunSummaryItem(
@@ -906,7 +972,11 @@ class CodePackageService:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
         self._authorize_package(principal, row.package_id)
         man = self._manifests.get(row.package_id)
-        title = str(row.snapshot.get("title") or (man.title if man else row.package_id))
+        title = _derive_package_run_title(
+            row.snapshot,
+            package_id=row.package_id,
+            fallback=man.title if man else row.package_id,
+        )
         stage = row.status if row.status in ("completed", "failed") else "running"
         credit_info = (
             {

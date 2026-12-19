@@ -17,6 +17,29 @@ import {
   updateDoc,
 } from "../state.mjs";
 
+function resolveRefDisplayName(ref, fallbackLabel, series, generatedAssets) {
+  const prefix = series ? `${series}-` : "";
+  const stripPrefix = (name) => {
+    const s = String(name || "").trim();
+    if (!s) return "";
+    return prefix && s.startsWith(prefix) ? s.slice(prefix.length).trim() : s;
+  };
+  if (ref && typeof ref === "object") {
+    const direct = stripPrefix(ref.assetName || ref.name || ref.label);
+    if (direct) return direct;
+    if (ref.assetId && Array.isArray(generatedAssets)) {
+      const matched = generatedAssets.find((item) => item?.ref?.assetId === ref.assetId);
+      const matchedName = stripPrefix(matched?.name || matched?.ref?.assetName);
+      if (matchedName) return matchedName;
+    }
+  } else if (typeof ref === "string" && Array.isArray(generatedAssets)) {
+    const matched = generatedAssets.find((item) => item?.url === ref || item?.ref === ref);
+    const matchedName = stripPrefix(matched?.name || matched?.ref?.assetName);
+    if (matchedName) return matchedName;
+  }
+  return fallbackLabel;
+}
+
 export async function runSegment({ framework, inputs, log, runId }) {
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
@@ -48,20 +71,42 @@ export async function runSegment({ framework, inputs, log, runId }) {
     throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
   }
 
+
   const continuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
   const sceneInputs = {
     ratio: inherited.ratio,
     mp: inherited.mp,
   };
-  const assetRefs = [
-    ...inherited.character_assets,
-    ...inherited.scene_assets,
-    ...inherited.prop_assets,
-    ...(plannedSeg?.storyboard_image ? [plannedSeg.storyboard_image] : []),
+  const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
+  const refEntries = [
+    ...inherited.character_assets.map((ref, idx) => ({
+      ref,
+      label: `角色定妆参考图（${resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets)}）`,
+    })),
+    ...inherited.scene_assets.map((ref, idx) => ({
+      ref,
+      label: `场景参考图（${resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets)}）`,
+    })),
+    ...inherited.prop_assets.map((ref, idx) => ({
+      ref,
+      label: `核心道具参考图（${resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets)}）`,
+    })),
+    ...(plannedSeg?.storyboard_image
+      ? [{ ref: plannedSeg.storyboard_image, label: `本段分镜参考图（${segment}）` }]
+      : []),
   ];
+  const assetRefs = refEntries.map((item) => item.ref);
   if (assetRefs.length) sceneInputs.references = assetRefs;
 
-  const parts = ["【这一集的全局设定】\n" + inherited.bible, "【这一段要拍什么】\n" + brief];
+  const parts = ["【这一集的全局设定】\n" + inherited.bible];
+  if (refEntries.length) {
+    const mappingLines = refEntries.map((entry, idx) => `<Picture ${idx + 1}>：${entry.label}`);
+    parts.push(
+      "【参考图编号对照（严格按编号引用对应角色、场景、道具与分镜，不得错配或调换）】\n"
+      + mappingLines.join("\n"),
+    );
+  }
+  parts.push("【这一段要拍什么】\n" + brief);
   if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
   sceneInputs.prompt = parts.join("\n\n");
 
@@ -180,17 +225,20 @@ export async function runSegment({ framework, inputs, log, runId }) {
 
   const texts = extractTexts(outputs).filter((item) => {
     const keyName = String(item.key || "");
-    if (/^(size|mode|action|plan|skill|params)$/i.test(keyName)) return false;
-    if (/^---\s*\r?\nname:/i.test(item.text.trim())) return false;
+    const trimmed = String(item.text || "").trim();
+    if (/^(size|mode|action|plan|skill|params|audio|request|parameters|meta|seed|frames)$/i.test(keyName)) return false;
+    if (/^---\s*\r?\nname:/i.test(trimmed)) return false;
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      return false;
+    }
     return true;
   });
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
 
   return {
     outputs: {
-      action: "出这一段",
+      action: "run_segment",
       episode: label,
-      episodeKey: key,
       segment,
       takeId,
       result: files,

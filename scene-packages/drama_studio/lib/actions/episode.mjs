@@ -75,5 +75,6 @@ export async function createEpisode({ framework, inputs, log }) {
   );
 
   await syncSummary(framework, epDoc, log, updatedSeries);
+  log?.("info", "分集档案已创建", { series, episodeNo, episodeKey: key });
   return { action: "create_episode", episodeKey: key, episode: label, series };
 }

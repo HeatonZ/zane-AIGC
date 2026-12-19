@@ -642,3 +642,41 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
         self.assertEqual(tts_inputs.get("speaker"), "dylan")
         self.assertEqual(tts_inputs.get("voice"), "dylan")
+
+
+class PackageRunTitleTests(unittest.TestCase):
+    def test_derive_package_run_title_formats_drama_studio_actions(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"series": "漫剧样例_血色账本", "episode_no": "1", "segment": "s01", "action": "run_segment"}},
+                package_id="drama_studio",
+                fallback="短剧工坊（全链路）",
+            ),
+            "漫剧样例_血色账本 第1集 · s01 分段出片",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"series": "漫剧样例_血色账本", "episode_no": "1", "action": "design_short_video"}},
+                package_id="drama_studio",
+                fallback="短剧工坊（全链路）",
+            ),
+            "漫剧样例_血色账本 第1集 · 短视频策划",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"title": "drama_studio", "inputs": {"series": "漫剧样例_血色账本", "action": "create_series"}},
+                package_id="drama_studio",
+                fallback="短剧工坊（全链路）",
+            ),
+            "漫剧样例_血色账本 · 建剧",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"title": "自定义标题"},
+                package_id="drama_studio",
+                fallback="短剧工坊（全链路）",
+            ),
+            "自定义标题",
+        )
