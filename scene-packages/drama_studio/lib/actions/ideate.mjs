@@ -58,11 +58,19 @@ export async function createStory({ framework, inputs, log }) {
   };
 
   log("info", "开始创作故事与分集档案", { series, episodeNo });
-  const res = await runBoundScene(framework, {
-    scene: "story",
-    inputValues: sceneInputs,
-    title: episodeLabel(series, episodeNo) + " 故事创作",
-  });
+  let res;
+  try {
+    res = await runBoundScene(framework, {
+      scene: "story",
+      inputValues: sceneInputs,
+      title: episodeLabel(series, episodeNo) + " 故事创作",
+    });
+  } catch (error) {
+    const msg = String(error?.message ?? error);
+    throw new Error(
+      `${msg}\n【降级路径】可直接调用 create_episode（传入 series、episode_no、series_bible 与 idea）跳过故事正文生成，随后继续 design_plan / generate_assets / run_segment。`,
+    );
+  }
 
   const seriesBible = String(res.get("series_bible") || existingBible || "").trim();
   const downstreamStory = String(res.get("downstream_story") || "").trim();

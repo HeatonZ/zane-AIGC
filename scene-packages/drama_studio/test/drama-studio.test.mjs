@@ -533,5 +533,84 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
     expect(seg.outputs.action).toBe("run_segment");
     expect(seg.outputs.script).toBe("可读的视频描述正文");
+    expect(seg.outputs.receipt).toEqual({
+      mode: "Ref2VA",
+      targetSeconds: 8,
+      fileCount: 1,
+      symbolicPropMode: false,
+      refCount: 4,
+      hasCharacterRef: true,
+      hasSceneRef: true,
+      hasPropRef: true,
+      hasStoryboardRef: true,
+      refMapping: [
+        { picture: "<Picture 1>", role: "character", label: "角色定妆参考图（沈知微）" },
+        { picture: "<Picture 2>", role: "scene", label: "场景参考图（顾府喜堂）" },
+        { picture: "<Picture 3>", role: "prop", label: "核心道具参考图（深蓝军火账本）" },
+        { picture: "<Picture 4>", role: "storyboard", label: "本段分镜参考图（s01）" },
+      ],
+    });
+  });
+
+  test("create_story 与 generate_storyboard 失败返回降级路径，symbolic_prop_mode 跨步骤继承生效", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.story = ({ runId }) => ({ runId, status: "failed", error: "ReadTimeout", outputs: [] });
+    handlers.storyboard = ({ runId }) => ({ runId, status: "failed", error: "LLM_OUTPUT_PARSE_FAILED", outputs: [] });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await expect(
+      pkg.run({
+        action: "create_story",
+        inputs: { series: "降级与符号测试", episode_no: "1", idea: "三亿拆迁款纠纷" },
+        runId: "fb-1",
+      }),
+    ).rejects.toThrow("create_episode");
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "降级与符号测试",
+        series_bible: "现代都市法庭；女主红大衣",
+        symbolic_prop_mode: true,
+      },
+      runId: "fb-2",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "降级与符号测试", episode_no: "1", idea: "亮出拆迁红章文件" },
+      runId: "fb-3",
+    });
+    await pkg.run({
+      action: "design_plan",
+      inputs: { series: "降级与符号测试", episode_no: "1" },
+      runId: "fb-4",
+    });
+
+    await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "降级与符号测试", episode_no: "1" },
+      runId: "fb-5",
+    });
+    const assetsCall = mock.sceneCalls.find(c => c.scene === "visual_assets");
+    expect(assetsCall.inputValues.script).toContain("【文字道具符号化保底要求】");
+
+    await expect(
+      pkg.run({
+        action: "generate_storyboard",
+        inputs: { series: "降级与符号测试", episode_no: "1" },
+        runId: "fb-6",
+      }),
+    ).rejects.toThrow("run_segment");
+
+    const seg = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "降级与符号测试", episode_no: "1", segment: "s01", brief: "拍桌亮出大红印章文件", target_seconds: 6 },
+      runId: "fb-7",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.prompt).toContain("【文字道具符号化保底】");
+    expect(seg.outputs.receipt.symbolicPropMode).toBe(true);
+    expect(seg.outputs.receipt.mode).toBe("Ref2VA");
   });
 });

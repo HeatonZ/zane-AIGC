@@ -67,11 +67,21 @@ export async function generateStoryboard({ framework, inputs, log }) {
   };
 
   log("info", "开始生成分镜脚本与分镜图", { series, episodeNo, maxSheets, refCount: referenceImages.length });
-  const res = await runBoundScene(framework, {
-    scene: "storyboard",
-    inputValues: sceneInputs,
-    title: episodeLabel(series, episodeNo) + " 分镜设计",
-  });
+  let res;
+  try {
+    res = await runBoundScene(framework, {
+      scene: "storyboard",
+      inputValues: sceneInputs,
+      title: episodeLabel(series, episodeNo) + " 分镜设计",
+    });
+  } catch (error) {
+    const msg = String(error?.message ?? error);
+    const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
+    const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 按段撰写 brief）" : "";
+    throw new Error(
+      `${msg}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与 brief 逐段出片${planHint}。`,
+    );
+  }
 
   const storyboardText = String(res.get("storyboard") || "").trim();
   const boards = Array.isArray(res.get("boards")) ? res.get("boards") : [];
