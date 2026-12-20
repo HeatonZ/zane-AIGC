@@ -642,6 +642,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
         self.assertEqual(tts_inputs.get("speaker"), "dylan")
         self.assertEqual(tts_inputs.get("voice"), "dylan")
+        self.assertIn("第三人称说书人", tts_inputs.get("instruct") or "")
 
     async def test_story_video_single_pass_tts_instruct_highres_mp_and_bottom_safe_margin(self):
         from uuid import UUID
@@ -694,6 +695,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         img_run = await self.store.get_run(UUID(data["imageRunIds"][0]))
         img_inputs = (img_run.submission or {}).get("inputValues") or {}
         self.assertEqual(img_inputs.get("mp"), "2")
+        self.assertIn("第三人称叙事静帧画面", img_inputs.get("prompt") or "")
 
         # Speech rate & cues diagnostics returned
         self.assertEqual(len(data.get("cues") or []), 2)

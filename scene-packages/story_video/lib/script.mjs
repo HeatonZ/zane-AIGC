@@ -43,7 +43,7 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
     const start = Math.floor(i * step);
     const end = Math.max(start + 1, Math.floor((i + 1) * step));
     const excerpt = storyLines.slice(start, end).join(" ");
-    const base = `故事插画场景：${excerpt}`;
+    const base = `第三人称叙事静帧画面，故事插画场景：${excerpt}`;
     prompts.push(styleText ? `${base}，${styleText}` : base);
   }
   return prompts;
@@ -62,5 +62,5 @@ export function buildDefaultBgmCaption(rawPrompt, storyLines) {
   if (!preview) {
     return "温暖舒缓的叙事背景纯音乐，轻钢琴与柔和弦乐，情绪克制不喧宾夺主";
   }
-  return `适配以下短故事氛围的背景纯音乐，情绪自然流畅、不压人声：${preview}`;
+  return `适配以下第三人称说书人短故事氛围的背景纯音乐，情绪克制流畅、不压人声：${preview}`;
 }

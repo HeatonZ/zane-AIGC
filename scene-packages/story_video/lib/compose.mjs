@@ -16,7 +16,8 @@ const VALID_BGM_MODES = new Set(["auto", "upload", "none"]);
 const VALID_MOTIONS = new Set(["ken_burns", "static"]);
 const VALID_TRANSITIONS = new Set(["crossfade", "cut"]);
 const VALID_IMAGE_MP = new Set(["1", "2", "4"]);
-const DEFAULT_VOICE_INSTRUCT = "像跟身边人聊天一样自然地说，语速稍慢，不播音腔，句尾自然落下";
+const DEFAULT_VOICE_INSTRUCT =
+  "第三人称说书人娓娓道来地讲故事，沉稳有画面感，语速稍慢，自然停顿，不播音腔，句尾沉稳落下";
 
 function clampBgmVolume(value) {
   const num = Number(value);
