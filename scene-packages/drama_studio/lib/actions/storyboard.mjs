@@ -5,6 +5,7 @@ import {
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
 import {
+  assertContentGate,
   auditEpisodeContent,
   deriveAutoOverlaysFromEpisode,
   formatStandardPromptBlock,
@@ -47,12 +48,12 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!baseStory) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
-  const formatPreset = resolveFormatPreset(inherited.format_preset);
+  const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
   const directorBlock = formatDirectorTreatmentBlock({
     directorStyle: inherited.director_style || formatPreset.defaultDirectorStyle,
     directorTreatment: inherited.director_treatment,
   });
-  const storyboardStandard = formatStandardPromptBlock(formatPreset.key, "storyboard");
+  const storyboardStandard = formatStandardPromptBlock(formatPreset.key, "storyboard", inherited.format_overrides);
   const prefixBlocks = [];
   if (!baseStory.includes("【内容制作标准：")) {
     prefixBlocks.push(storyboardStandard);
@@ -146,12 +147,17 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const segmentsPlanned = boards.map((b, i) => formatSegmentId(b.sheet_index || i + 1));
   const contentAudit = auditEpisodeContent({
     formatPreset: formatPreset.key,
+    formatOverrides: inherited.format_overrides,
     storyText: storyboardText || baseStory,
     planJson: epDoc.plan?.plan_json || null,
     boards,
     segments: epDoc.segments,
   });
-  const suggestedOverlays = deriveAutoOverlaysFromEpisode(epDoc, segmentsPlanned);
+  assertContentGate(contentAudit, inputs.strict_content_gate === true);
+  const suggestedOverlays = deriveAutoOverlaysFromEpisode(epDoc, segmentsPlanned, [], {
+    formatPreset: formatPreset.key,
+    formatOverrides: inherited.format_overrides,
+  });
 
   return {
     outputs: {

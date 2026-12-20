@@ -1,4 +1,4 @@
-import { resolveFormatPreset } from "../format_standards.mjs";
+import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
 import {
   createEmptyEpisode,
   createEmptySeries,
@@ -37,6 +37,9 @@ export async function createEpisode({ framework, inputs, log }) {
     if (typeof inputs.format_preset === "string" && inputs.format_preset.trim()) {
       sDoc.format_preset = resolveFormatPreset(inputs.format_preset).key;
     }
+    if (inputs.format_overrides !== undefined && inputs.format_overrides !== null && inputs.format_overrides !== "") {
+      sDoc.format_overrides = parseFormatOverrides(inputs.format_overrides);
+    }
     if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
     if (typeof inputs.style_lock === "boolean") sDoc.style_lock = inputs.style_lock;
     if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) sDoc.style_negative = inputs.style_negative.trim();
@@ -66,6 +69,9 @@ export async function createEpisode({ framework, inputs, log }) {
     (ep) => {
       ep.series_bible = bible;
       ep.format_preset = resolveFormatPreset(inputs.format_preset || updatedSeries.format_preset).key;
+      ep.format_overrides = (inputs.format_overrides !== undefined && inputs.format_overrides !== null && inputs.format_overrides !== "")
+        ? parseFormatOverrides(inputs.format_overrides)
+        : (updatedSeries.format_overrides || null);
       ep.style = String(inputs.style || updatedSeries.style || "").trim();
       ep.style_lock = typeof inputs.style_lock === "boolean" ? inputs.style_lock : updatedSeries.style_lock !== false;
       ep.style_negative = String(inputs.style_negative || updatedSeries.style_negative || "").trim();
@@ -82,7 +88,7 @@ export async function createEpisode({ framework, inputs, log }) {
           ep[field] = updatedSeries[field];
         }
       }
-      ep.ratio = inputs.ratio || updatedSeries.ratio || "9:16 (Portrait Widescreen)";
+      ep.ratio = inputs.ratio || updatedSeries.ratio || resolveFormatPreset(ep.format_preset, ep.format_overrides).defaultRatio || "9:16 (Portrait Widescreen)";
       ep.mp = inputs.mp || updatedSeries.mp || "0.98";
       ep.symbolic_prop_mode = typeof inputs.symbolic_prop_mode === "boolean"
         ? inputs.symbolic_prop_mode

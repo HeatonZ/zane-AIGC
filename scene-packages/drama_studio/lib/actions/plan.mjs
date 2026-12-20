@@ -1,5 +1,5 @@
 import { formatDirectorTreatmentBlock } from "../director.mjs";
-import { auditEpisodeContent, formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
+import { assertContentGate, auditEpisodeContent, formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -23,7 +23,7 @@ export async function designPlan({ framework, inputs, log }) {
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
 
   const idea = String(inputs.idea || inputs.brief || epBefore.idea || epBefore.story?.downstream_story || "").trim();
-  const formatPreset = resolveFormatPreset(inherited.format_preset);
+  const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
   const targetSecRaw = Number(inputs.target_seconds);
   const targetSeconds = Number.isFinite(targetSecRaw) && targetSecRaw >= 15 && targetSecRaw <= 180
     ? Math.round(targetSecRaw)
@@ -33,7 +33,7 @@ export async function designPlan({ framework, inputs, log }) {
   const targetBeats = Number.isFinite(targetBeatsRaw) && targetBeatsRaw >= 2 && targetBeatsRaw <= 20
     ? Math.round(targetBeatsRaw)
     : formatPreset.recommendedBeatsCount;
-  const constraintParts = [formatStandardPromptBlock(formatPreset.key, "plan")];
+  const constraintParts = [formatStandardPromptBlock(formatPreset.key, "plan", inherited.format_overrides)];
   if (inherited.bible) {
     constraintParts.push(
       "【全局设定（角色外观、服装、标志性特征与核心道具必须严格遵守，不得擅自更改）】\n" + inherited.bible,
@@ -114,11 +114,14 @@ export async function designPlan({ framework, inputs, log }) {
     },
     log,
   );
+  await syncSummary(framework, epDoc, log);
   const contentAudit = auditEpisodeContent({
     formatPreset: formatPreset.key,
+    formatOverrides: inherited.format_overrides,
     storyText: storyboardStory || planMarkdown,
     planJson,
   });
+  assertContentGate(contentAudit, inputs.strict_content_gate === true);
 
   return {
     outputs: {

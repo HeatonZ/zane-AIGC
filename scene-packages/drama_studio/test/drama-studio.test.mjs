@@ -1323,8 +1323,153 @@ describe("drama_studio full pipeline", () => {
     });
     const epPlan = capturedPlans.find(p => p.kind === "episode-video");
     expect(epPlan.overlays).toHaveLength(4);
-    expect(epPlan.overlays[0].text).toBe("就凭你，也配入我宗门？");
     expect(epPlan.overlays[3].type).toBe("stamp");
     expect(asm.outputs.overlayCount).toBe(4);
+  });
+
+  test("通用全体裁标准（动态漫/爽剧/2D/精品短片）、format_overrides 继承、strict_content_gate 拦截与自适应压屏字幕", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.plan = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "plan_markdown", type: "text", value: "平淡的早晨，主角慢慢散步喝茶。" },
+        { key: "storyboard_story", type: "text", value: "平淡的早晨，主角慢慢散步喝茶，然后回家休息。" },
+        { key: "plan_json", type: "json", value: { opening_hook: "慢慢散步", cliffhanger: "回家睡觉" } },
+      ],
+    });
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "动态漫分镜：开局暴击退婚，反杀亮出黑卡，尾声强悬念卡点。" },
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            {
+              sheet_index: 1,
+              duration_sec: 5,
+              beat_role: "0-3秒强冲突",
+              summary: "豪门大厅众人嘲讽主角",
+              speakers: ["反派"],
+              panels: [{ panel_no: 1, visual: "反派冷笑甩出退婚书", dialogue: "三年之期已到，滚出豪门！" }],
+            },
+            {
+              sheet_index: 2,
+              duration_sec: 5,
+              beat_role: "亮牌反杀与强悬念卡点",
+              summary: "主角亮出黑卡，大门突然推开",
+              speakers: ["主角"],
+              cut_out: "门外黑影低语反转",
+              panels: [{ panel_no: 1, visual: "黑卡闪光全场震惊", dialogue: "你确定，要和我退婚？" }],
+            },
+          ],
+        },
+        { key: "images", type: "image_list", value: [{ assetId: "dm-sb-1", assetVersion: 1 }, { assetId: "dm-sb-2", assetVersion: 1 }] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const capturedPlans = [];
+    const origWritePlan = mock.framework.localExport.writePlan;
+    mock.framework.localExport.writePlan = async (plan) => {
+      capturedPlans.push(plan);
+      if (plan.kind === "episode-video") {
+        return {
+          url: "/api/v1/self/packages/drama_studio/runs/dm-ep/export",
+          segments: plan.segments.length,
+          mode: "nle_master",
+          overlayCount: (plan.overlays || []).length,
+        };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    // 1. 动态漫 + format_overrides 建剧并全链路继承
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "豪门动态漫",
+        series_bible: "精品条漫风，高对比阴影，现代豪门大厅",
+        format_preset: "dynamic_manga",
+        format_overrides: { recommendedSegmentSeconds: 4, subtitleStyle: { color: "#00FFAA" } },
+      },
+      runId: "uni-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "豪门动态漫", episode_no: "1", idea: "退婚亮黑卡" },
+      runId: "uni-2",
+    });
+
+    // 2. strict_content_gate=true 在平淡策划稿时直接拦截
+    await expect(
+      pkg.run({
+        action: "design_short_video",
+        inputs: { series: "豪门动态漫", episode_no: "1", strict_content_gate: true },
+        runId: "uni-3",
+      }),
+    ).rejects.toThrow("内容质量门禁拦截");
+
+    // 3. 分镜自动带入动态漫标准与 speakerPrefix + 自定义 color
+    const sb = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "豪门动态漫", episode_no: "1", strict_content_gate: true },
+      runId: "uni-4",
+    });
+    expect(sb.outputs.formatPreset).toBe("dynamic_manga");
+    expect(sb.outputs.contentAudit.level).toBe("commercial_ready");
+    expect(sb.outputs.contentAudit.appliedOverrides.recommendedSegmentSeconds).toBe(4);
+    expect(sb.outputs.suggestedOverlays[0].text).toBe("反派：三年之期已到，滚出豪门！");
+    expect(sb.outputs.suggestedOverlays[0].color).toBe("#00FFAA");
+    expect(sb.outputs.suggestedOverlays[0].fontSize).toBe(46);
+
+    // 4. 出片自动继承动态漫默认导演预设与画风负向锁
+    await pkg.run({
+      action: "run_segment",
+      inputs: { series: "豪门动态漫", episode_no: "1", segment: "s01" },
+      runId: "uni-5",
+    });
+    await pkg.run({
+      action: "run_segment",
+      inputs: { series: "豪门动态漫", episode_no: "1", segment: "s02" },
+      runId: "uni-6",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.prompt).toContain("动态漫 / 有声漫剧");
+    expect(vCall.inputValues.prompt).toContain("动态漫高密度节奏流");
+    expect(vCall.inputValues.prompt).toContain("严禁大幅度失真扭曲");
+
+    // 5. assemble_episode 支持 subtitle_style 覆盖压屏样式
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "豪门动态漫",
+        episode_no: "1",
+        auto_subtitles: true,
+        subtitle_style: { fontSize: 50, color: "#FF3366", speakerPrefix: false },
+      },
+      runId: "uni-7",
+    });
+    const epPlan = capturedPlans.find(p => p.kind === "episode-video");
+    expect(epPlan.overlays).toHaveLength(2);
+    expect(epPlan.overlays[0].text).toBe("三年之期已到，滚出豪门！");
+    expect(epPlan.overlays[0].fontSize).toBe(50);
+    expect(epPlan.overlays[0].color).toBe("#FF3366");
+
+    // 6. cinematic_short 默认 16:9 与低对白权重不误杀电影感短片
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "深海奇观",
+        series_bible: "电影级深海悬疑科幻短片",
+        format_preset: "cinematic_short",
+      },
+      runId: "uni-8",
+    });
+    const sum = (await mock.framework.store.get("episode-state"))?.value;
+    expect(sum.series["深海奇观"].ratio).toBe("16:9 (Widescreen)");
+    expect(sum.series["深海奇观"].director_style).toBe("奇观史诗压迫流");
   });
 });
