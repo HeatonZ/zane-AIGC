@@ -207,19 +207,34 @@
         "defaultValue": true
       },
       {
+        "key": "format_preset",
+        "type": "select",
+        "label": "内容制作标准（默认优先 3D 漫剧；控制 0–3 秒钩子、4–6 秒快切节奏、对白密度与自动质检标准）",
+        "required": false,
+        "options": [
+          "3d_manju",
+          "vertical_shuangju",
+          "2d_manju",
+          "cinematic_short"
+        ],
+        "defaultValue": "3d_manju"
+      },
+      {
         "key": "director_style",
         "type": "select",
         "label": "导演风格预设（联动控制策划长短句节奏、分镜景别运镜与出片表演/声画调性）",
         "required": false,
         "options": [
-          "自由发挥（由剧情决定）",
+          "3D漫剧国漫爽燃流",
+          "2D漫剧表情反差流",
           "强反转爽剧快切流",
           "冷峻悬疑克制流",
           "东方武侠电影感",
           "细腻情感长镜流",
-          "奇观史诗压迫流"
+          "奇观史诗压迫流",
+          "自由发挥（由剧情决定）"
         ],
-        "defaultValue": "自由发挥（由剧情决定）"
+        "defaultValue": "3D漫剧国漫爽燃流"
       },
       {
         "key": "director_treatment",
@@ -327,6 +342,12 @@
         "key": "audio_limiter",
         "type": "boolean",
         "label": "音频防削波限幅（assemble_episode 可选；开启后限制峰值在 -1.0 dB 以下防止 0.0 dB 破音）",
+        "required": false
+      },
+      {
+        "key": "auto_subtitles",
+        "type": "boolean",
+        "label": "自动生成并叠加精准中文字幕（assemble_episode 可选；自动读取分镜台词生成 drawtext 压屏字幕，避免模型画乱码字）",
         "required": false
       }
     ],
@@ -517,7 +538,7 @@
           "action": "create_series",
           "toolName": "create_series",
           "description": "新建一部剧并保存全局设定（世界观、画风、硬画风锁、导演风格/阐述、默认画幅、symbolic_prop_mode 与固定角色/场景参考资产），后续分集自动继承。",
-          "inputFields": ["series", "series_bible", "genre", "style", "style_lock", "style_negative", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "inputFields": ["series", "series_bible", "format_preset", "genre", "style", "style_lock", "style_negative", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
           "requiredFields": ["series", "series_bible"],
           "billable": false
         },
@@ -525,7 +546,7 @@
           "action": "update_series",
           "toolName": "update_series",
           "description": "更新已有剧集的全局设定、画风、硬画风锁、导演风格/阐述或视觉参考资产。",
-          "inputFields": ["series", "series_bible", "genre", "style", "style_lock", "style_negative", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "inputFields": ["series", "series_bible", "format_preset", "genre", "style", "style_lock", "style_negative", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
           "requiredFields": ["series"],
           "billable": false
         },
@@ -541,7 +562,7 @@
           "action": "create_story",
           "toolName": "create_story",
           "description": "基于灵感生成世界观、角色小传与分集大纲，并自动初始化对应分集档案。若上游超时或失败，可降级改用 create_episode 手动建集。",
-          "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"],
+          "inputFields": ["series", "episode_no", "idea", "format_preset", "genre", "style", "ratio", "mp"],
           "requiredFields": ["series", "idea"],
           "billable": false
         },
@@ -549,7 +570,7 @@
           "action": "adapt_long_text",
           "toolName": "adapt_long_text",
           "description": "将长文或小说拆解改编为短剧分集并初始化分集档案。",
-          "inputFields": ["series", "episode_no", "idea", "genre", "style", "ratio", "mp"],
+          "inputFields": ["series", "episode_no", "idea", "format_preset", "genre", "style", "ratio", "mp"],
           "requiredFields": ["series", "idea"],
           "billable": false
         },
@@ -557,7 +578,7 @@
           "action": "create_episode",
           "toolName": "create_episode",
           "description": "在已有剧集下手动新建一集并记录梗概与导演阐述。",
-          "inputFields": ["series", "episode_no", "idea", "series_bible", "genre", "style", "style_lock", "style_negative", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode"],
+          "inputFields": ["series", "episode_no", "idea", "series_bible", "format_preset", "genre", "style", "style_lock", "style_negative", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
@@ -565,7 +586,7 @@
           "action": "design_short_video",
           "toolName": "design_short_video",
           "description": "为指定剧集与集号生成短视频策划（前 3 秒双钩子、冲突弧线、名场面、导演阐述与节拍脚本）。",
-          "inputFields": ["series", "episode_no", "idea", "genre", "style", "director_style", "director_treatment", "target_seconds"],
+          "inputFields": ["series", "episode_no", "idea", "format_preset", "genre", "style", "director_style", "director_treatment", "target_seconds"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
@@ -581,7 +602,7 @@
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
           "description": "生成分镜图并自动派生本集待拍分段队列（保留每段景别/运镜/表演/声音与剪辑点）。若失败可直接降级用 produce_segment 传 brief 逐段出片。",
-          "inputFields": ["series", "episode_no", "style", "director_style", "director_treatment", "ratio"],
+          "inputFields": ["series", "episode_no", "format_preset", "style", "director_style", "director_treatment", "ratio"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
@@ -589,7 +610,7 @@
           "action": "run_segment",
           "toolName": "produce_segment",
           "description": "为指定剧集、集号与段号生成视频片段（支持传入有序 beats 列表控制 1–3 个单向推进节拍、subject_state 锁定跨段主体形态、style_lock/style_negative 硬画风锁；自动抽首/中/尾帧、1fps 逐秒联系表 contactSheet 与 ffmpeg 自动质检 qc）。默认 inherit_prev_last_frame=true，可通过 prev_frame_mode 选择 reference（参考图软衔接）或 first_frame（首帧像素硬锁定连续镜头），并支持 director_notes 现场讲戏。",
-          "inputFields": ["series", "episode_no", "segment", "brief", "beats", "subject_state", "style", "style_lock", "style_negative", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
+          "inputFields": ["series", "episode_no", "segment", "brief", "beats", "subject_state", "format_preset", "style", "style_lock", "style_negative", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
           "requiredFields": ["series", "episode_no", "segment"],
           "billable": true
         },
@@ -621,7 +642,7 @@
           "action": "assemble_episode",
           "toolName": "assemble_episode",
           "description": "将本集分段合成为完整 MP4：默认无损快拼；传入 clips（精确裁切与节奏重排）、overlays（后期精准叠加中文字幕/金额数字/红章）、keep_original_audio/bgm_audio/sfx_tracks（分轨音频混音）或 audio_limiter（-1.0 dB 防削波限幅）时自动切换至精剪母带管线并返回成片 qc 质检报告。",
-          "inputFields": ["series", "episode_no", "clips", "overlays", "keep_original_audio", "original_volume", "bgm_audio", "bgm_volume", "sfx_tracks", "audio_limiter"],
+          "inputFields": ["series", "episode_no", "clips", "overlays", "auto_subtitles", "keep_original_audio", "original_volume", "bgm_audio", "bgm_volume", "sfx_tracks", "audio_limiter"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         }

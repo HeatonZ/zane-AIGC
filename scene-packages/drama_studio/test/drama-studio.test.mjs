@@ -1198,4 +1198,133 @@ describe("drama_studio full pipeline", () => {
     expect(asm.outputs.audioLimiter).toBe(true);
     expect(asm.outputs.qc.passed).toBe(true);
   });
+
+  test("3D 漫剧商业标准：全链路 0–3 秒钩子与 5 秒快切默认、内容质量自动审计与 auto_subtitles 自动压屏字幕", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "第1段退婚冲突，第2段灵压反杀留悬念。" },
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            {
+              sheet_index: 1,
+              beat_role: "开场退婚羞辱钩子",
+              summary: "大殿当众退婚羞辱，主角冷眼压场",
+              panels: [
+                { panel_no: "1-1", shot_type: "仰拍特写", visual: "退婚书砸在脚边", dialogue: "就凭你，也配入我宗门？" },
+                { panel_no: "1-2", shot_type: "瞳孔微距", visual: "主角瞳孔泛起金芒", dialogue: "三年之期，今日清算。" },
+              ],
+            },
+            {
+              sheet_index: 2,
+              beat_role: "灵压爆发与悬念卡点",
+              summary: "主角抬手震碎大殿石柱，黑影突然现身",
+              cut_out: "殿外一道红光逼近，黑影冷笑定格",
+              panels: [
+                { panel_no: "2-1", shot_type: "全景冲击", visual: "气浪掀飞众人衣摆", dialogue: "这股威压……竟然是剑帝！" },
+              ],
+            },
+          ],
+        },
+        {
+          key: "images",
+          type: "image_list",
+          value: [
+            { assetId: "sb-mj-1", url: "/api/v1/assets/sb-mj-1" },
+            { assetId: "sb-mj-2", url: "/api/v1/assets/sb-mj-2" },
+          ],
+        },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const capturedPlans = [];
+    mock.framework.localExport = {
+      async writePlan(plan) {
+        capturedPlans.push(plan);
+        if (plan.kind === "video-keyframes") {
+          return { frames: [], lastFrame: { assetId: "lf-" + plan.runId, url: "/api/v1/assets/lf-" + plan.runId } };
+        }
+        return {
+          url: "/api/v1/exports/manju-ep1.mp4",
+          mode: "nle_master",
+          durationSec: 10,
+          overlayCount: (plan.overlays || []).length,
+          audioLimiter: true,
+        };
+      },
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "剑帝归来",
+        series_bible: "玄幻宗门大殿，主角黑金长袍佩断剑。",
+        format_preset: "3d_manju",
+      },
+      runId: "mj-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "剑帝归来", episode_no: "1", idea: "退婚现场反杀" },
+      runId: "mj-2",
+    });
+    const planRes = await pkg.run({
+      action: "design_plan",
+      inputs: { series: "剑帝归来", episode_no: "1" },
+      runId: "mj-3",
+    });
+    expect(planRes.outputs.formatPreset).toBe("3d_manju");
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.constraints).toContain("3D 漫剧（国漫竖屏爽燃标准）");
+    expect(planCall.inputValues.constraints).toContain("0–3秒必杀入戏");
+    expect(planCall.inputValues.target_beats).toBe(9);
+
+    const sbRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "剑帝归来", episode_no: "1" },
+      runId: "mj-4",
+    });
+    expect(sbRes.outputs.formatPreset).toBe("3d_manju");
+    expect(sbRes.outputs.contentAudit.level).toBe("commercial_ready");
+    expect(sbRes.outputs.contentAudit.score).toBe(100);
+    expect(sbRes.outputs.suggestedOverlays).toHaveLength(3);
+    expect(sbRes.outputs.suggestedOverlays[0].text).toBe("就凭你，也配入我宗门？");
+
+    const s01 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "剑帝归来", episode_no: "1", segment: "s01" },
+      runId: "mj-5",
+    });
+    const s02 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "剑帝归来", episode_no: "1", segment: "s02" },
+      runId: "mj-6",
+    });
+    expect(s01.outputs.receipt.targetSeconds).toBe(5);
+    expect(s02.outputs.receipt.targetSeconds).toBe(5);
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.prompt).toContain("3D 漫剧（国漫竖屏爽燃标准）");
+    expect(vCall.inputValues.prompt).toContain("拒绝静音 MV 感");
+
+    const asm = await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "剑帝归来",
+        episode_no: "1",
+        auto_subtitles: true,
+        overlays: [{ type: "stamp", text: "退婚书作废", start_sec: 0.5, end_sec: 2.5, position: "top_right" }],
+      },
+      runId: "mj-7",
+    });
+    const epPlan = capturedPlans.find(p => p.kind === "episode-video");
+    expect(epPlan.overlays).toHaveLength(4);
+    expect(epPlan.overlays[0].text).toBe("就凭你，也配入我宗门？");
+    expect(epPlan.overlays[3].type).toBe("stamp");
+    expect(asm.outputs.overlayCount).toBe(4);
+  });
 });

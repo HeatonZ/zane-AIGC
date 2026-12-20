@@ -6,6 +6,7 @@ import {
   formatDirectorTreatmentBlock,
   normalizeOrderedBeats,
 } from "../director.mjs";
+import { formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
 import { extractByType, extractTexts, runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -111,12 +112,12 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
-
+  const formatPreset = resolveFormatPreset(inherited.format_preset);
   const plannedSeg = epBefore.segments?.[segment];
   const orderedBeats = normalizeOrderedBeats(inputs.beats);
   const rawBrief = (typeof inputs.brief === "string" && inputs.brief.trim())
     || (typeof plannedSeg?.brief === "string" ? plannedSeg.brief.trim() : "");
-  const prelimSeconds = Number(inputs.target_seconds ?? plannedSeg?.target_seconds) || 8;
+  const prelimSeconds = Number(inputs.target_seconds ?? plannedSeg?.target_seconds) || formatPreset.recommendedSegmentSeconds;
   const beatsInfo = buildTemporalBeatsBlock(orderedBeats, rawBrief, prelimSeconds);
   const brief = rawBrief || beatsInfo.derivedBrief;
   if (!brief) throw new Error("请填写这一段要拍什么的剧情描述（brief）或有序节拍列表（beats）");
@@ -193,7 +194,10 @@ export async function runSegment({ framework, inputs, log, runId }) {
   if (inherited.voice_reference_audio.length) {
     sceneInputs.audios = inherited.voice_reference_audio.slice(0, 3);
   }
-  const parts = ["【这一集的全局设定】\n" + inherited.bible];
+  const parts = [
+    "【这一集的全局设定】\n" + inherited.bible,
+    formatStandardPromptBlock(formatPreset.key, "segment"),
+  ];
   const styleLockInfo = buildStyleLockBlock({
     style: inherited.style,
     styleLock: inherited.style_lock,
@@ -243,9 +247,10 @@ export async function runSegment({ framework, inputs, log, runId }) {
     parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
   }
   sceneInputs.prompt = parts.join("\n\n");
-
   const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
-  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120 ? Math.round(wanted) : 12;
+  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
+    ? Math.round(wanted)
+    : formatPreset.recommendedSegmentSeconds;
   sceneInputs.time = Math.min(30, Math.max(3, seconds));
 
   log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, refCount: assetRefs.length });

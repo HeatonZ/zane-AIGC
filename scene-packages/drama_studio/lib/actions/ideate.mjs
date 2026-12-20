@@ -1,4 +1,5 @@
 import { classifyUpstreamFailure } from "../director.mjs";
+import { formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -45,16 +46,18 @@ export async function createStory({ framework, inputs, log }) {
   const episodeNo = safeId(inputs.episode_no || "1", "集号");
   const premise = String(inputs.premise || inputs.idea || "").trim();
   if (!premise) throw new Error("请填写故事灵感或本集方向（idea / premise）");
-
   const { value: existingSeries } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const existingBible = String(inputs.existing_bible || inputs.series_bible || existingSeries.series_bible || "").trim();
+  const formatPreset = resolveFormatPreset(inputs.format_preset || existingSeries.format_preset);
+  const storyStandard = formatStandardPromptBlock(formatPreset.key, "story");
+  const baseStyleTone = String(inputs.style || existingSeries.style || formatPreset.defaultStyle).trim();
 
   const sceneInputs = {
-    premise,
+    premise: `${premise}\n\n${storyStandard}`,
     mode: inputs.mode || (existingBible ? "续写下一集（基于已有设定与前情）" : "系列剧 / 漫剧（世界观 + 分集大纲 + 首集正文）"),
     genre: inputs.genre || "悬疑反转",
     ...(inputs.episode_count ? { episode_count: Number(inputs.episode_count) } : { episode_count: 3 }),
-    ...(inputs.style ? { style_tone: String(inputs.style).trim() } : {}),
+    ...(baseStyleTone ? { style_tone: baseStyleTone } : {}),
     ...(existingBible ? { existing_bible: existingBible } : {}),
   };
 
@@ -78,10 +81,12 @@ export async function createStory({ framework, inputs, log }) {
   const downstreamStory = String(res.get("downstream_story") || "").trim();
   const storyMarkdown = String(res.get("story_markdown") || "").trim();
   const storyJson = res.get("story_json") || null;
-
   await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (seriesBible) sDoc.series_bible = seriesBible;
+    sDoc.format_preset = formatPreset.key;
     if (inputs.style) sDoc.style = String(inputs.style).trim();
+    else if (!sDoc.style) sDoc.style = formatPreset.defaultStyle;
+    if (!sDoc.director_style) sDoc.director_style = formatPreset.defaultDirectorStyle;
     const outlines = storyJson?.blueprint?.episode_outlines;
     if (Array.isArray(outlines) && outlines.length) sDoc.outlines = outlines;
     sDoc.updatedAt = new Date().toISOString();
@@ -96,7 +101,10 @@ export async function createStory({ framework, inputs, log }) {
         ep.series_bible = seriesBible;
         ep.bible = seriesBible;
       }
+      ep.format_preset = formatPreset.key;
       if (inputs.style) ep.style = String(inputs.style).trim();
+      else if (!ep.style) ep.style = formatPreset.defaultStyle;
+      if (!ep.director_style) ep.director_style = formatPreset.defaultDirectorStyle;
       if (inputs.ratio) ep.ratio = inputs.ratio;
       if (inputs.mp) ep.mp = inputs.mp;
       ep.story = {
@@ -119,6 +127,7 @@ export async function createStory({ framework, inputs, log }) {
       story_markdown: storyMarkdown,
       downstream_story: downstreamStory,
       series_bible: seriesBible,
+      formatPreset: formatPreset.key,
       story_json: storyJson,
     },
   };
@@ -129,13 +138,17 @@ export async function adaptSource({ framework, inputs, log }) {
   const episodeNo = safeId(inputs.episode_no || "1", "集号");
   const sourceText = String(inputs.source_text || inputs.idea || "").trim();
   if (!sourceText) throw new Error("请粘贴需要改编的原始长文或小说内容（idea / source_text）");
-
+  const formatPreset = resolveFormatPreset(inputs.format_preset);
+  const keepParts = [
+    formatStandardPromptBlock(formatPreset.key, "story"),
+    typeof inputs.keep_requirements === "string" && inputs.keep_requirements.trim() ? inputs.keep_requirements.trim() : "",
+  ].filter(Boolean);
   const sceneInputs = {
     source_text: sourceText,
     target_episodes: Number(inputs.target_episodes || 3),
-    episode_seconds: Number(inputs.episode_seconds || inputs.target_seconds || 60),
-    adaptation_style: inputs.adaptation_style || "强反转短剧 / 漫剧改编",
-    ...(inputs.keep_requirements ? { keep_requirements: String(inputs.keep_requirements).trim() } : {}),
+    episode_seconds: Number(inputs.episode_seconds || inputs.target_seconds || formatPreset.recommendedEpisodeSeconds),
+    adaptation_style: inputs.adaptation_style || `${formatPreset.label}改编`,
+    ...(keepParts.length ? { keep_requirements: keepParts.join("\n\n") } : {}),
   };
 
   log("info", "开始长文改编拆集", { series, targetEpisodes: sceneInputs.target_episodes });
