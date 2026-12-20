@@ -89,10 +89,27 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(Number.isFinite(Number(ov.font_size ?? ov.fontSize)) ? { fontSize: Number(ov.font_size ?? ov.fontSize) } : {}),
       ...(typeof ov.color === "string" && ov.color.trim() ? { color: ov.color.trim() } : {}),
     }));
-
   const autoSubtitlesEnabled = inputs.auto_subtitles === true;
+  let customSubtitleStyle = null;
+  if (inputs.subtitle_style !== undefined && inputs.subtitle_style !== null && inputs.subtitle_style !== "") {
+    if (typeof inputs.subtitle_style === "string") {
+      try {
+        customSubtitleStyle = JSON.parse(inputs.subtitle_style);
+      } catch {
+        throw new Error("subtitle_style 必须为合法 JSON 对象");
+      }
+    } else if (typeof inputs.subtitle_style === "object" && !Array.isArray(inputs.subtitle_style)) {
+      customSubtitleStyle = inputs.subtitle_style;
+    } else {
+      throw new Error("subtitle_style 必须为 JSON 对象");
+    }
+  }
   const autoOverlays = autoSubtitlesEnabled
-    ? deriveAutoOverlaysFromEpisode(target, segments, planSegments)
+    ? deriveAutoOverlaysFromEpisode(target, segments, planSegments, {
+        formatPreset: target.format_preset,
+        formatOverrides: target.format_overrides,
+        subtitleStyle: customSubtitleStyle,
+      })
     : [];
   const normalizedOverlays = [...autoOverlays, ...explicitOverlays];
 

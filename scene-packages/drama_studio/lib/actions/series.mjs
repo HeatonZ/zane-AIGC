@@ -1,4 +1,4 @@
-import { resolveFormatPreset } from "../format_standards.mjs";
+import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
 import {
   createEmptySeries,
   loadDoc,
@@ -30,8 +30,10 @@ export async function createSeries({ framework, inputs, log }) {
     () => createEmptySeries(series),
     (doc) => {
       doc.series_bible = bible;
-      const preset = resolveFormatPreset(inputs.format_preset);
+      const parsedOverrides = parseFormatOverrides(inputs.format_overrides);
+      const preset = resolveFormatPreset(inputs.format_preset, parsedOverrides);
       doc.format_preset = preset.key;
+      if (parsedOverrides) doc.format_overrides = parsedOverrides;
       if (typeof inputs.genre === "string" && inputs.genre.trim()) doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
       else if (!doc.style && inputs.format_preset) doc.style = preset.defaultStyle;
@@ -41,6 +43,7 @@ export async function createSeries({ framework, inputs, log }) {
       else if (!doc.director_style && inputs.format_preset) doc.director_style = preset.defaultDirectorStyle;
       if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) doc.director_treatment = inputs.director_treatment.trim();
       if (inputs.ratio) doc.ratio = inputs.ratio;
+      else if (inputs.format_preset && preset.defaultRatio) doc.ratio = preset.defaultRatio;
       if (inputs.mp) doc.mp = inputs.mp;
       if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
@@ -77,6 +80,9 @@ export async function updateSeries({ framework, inputs, log }) {
       if (typeof inputs.series_bible === "string" && inputs.series_bible.trim()) doc.series_bible = inputs.series_bible.trim();
       if (typeof inputs.format_preset === "string" && inputs.format_preset.trim()) {
         doc.format_preset = resolveFormatPreset(inputs.format_preset).key;
+      }
+      if (inputs.format_overrides !== undefined) {
+        doc.format_overrides = parseFormatOverrides(inputs.format_overrides);
       }
       if (typeof inputs.genre === "string") doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string") doc.style = inputs.style.trim();

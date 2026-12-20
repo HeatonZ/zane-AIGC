@@ -1,11 +1,12 @@
 /**
- * 商业短剧与漫剧内容标准引擎（优先 3D 漫剧，兼顾竖屏爽剧、2D 漫剧与奇观精品短片）。
+ * 商业短剧与漫剧通用内容标准引擎（统一配置驱动，默认优先 3D 漫剧，全覆盖竖屏爽剧、2D 漫剧、动态漫与悬疑奇观精品短片）。
  *
  * 覆盖四件事：
- * 1. 形态标准预设（FORMAT_PRESETS）：定义各形态的黄金开场、爽点密度、快切时长、对白纪律与视听规范。
+ * 1. 统一形态标准预设（FORMAT_PRESETS）+ 通用参数覆盖（format_overrides）：
+ *    所有体裁共享同一套 schema（推荐画幅、快切时长、对白密度、画风负向锁、动态审计权重、自适应压屏字幕样式与分阶段硬约束）。
  * 2. 分阶段标准提示词块（formatStandardPromptBlock）：向 story / plan / storyboard / segment 精准注入对应标准。
- * 3. 内容质量自动审计（auditEpisodeContent）：检测慢热铺垫、单段过长发闷、静音 MV 化与缺卡点收尾并输出整改建议。
- * 4. 后期自动字幕/压屏推导（deriveAutoOverlaysFromEpisode）：从分镜对白与戏剧节点自动生成精准中文叠加层。
+ * 3. 内容质量自动审计与可选硬门禁（auditEpisodeContent / assertContentGate）：按体裁动态加权评估，支持 strict_content_gate 拦截不达标稿件。
+ * 4. 自适应后期字幕/压屏推导（deriveAutoOverlaysFromEpisode）：按体裁、画幅与自定义样式自动生成精准中文叠加层。
  */
 
 export const DEFAULT_FORMAT_PRESET = "3d_manju";
@@ -17,11 +18,15 @@ export const FORMAT_PRESETS = {
     defaultDirectorStyle: "3D漫剧国漫爽燃流",
     defaultStyle:
       "国漫3D高精电影级渲染（虚幻5/追光/若森级PBR材质、发丝与布料微动态），高对比戏剧体积光与冷暖边缘轮廓光，竖屏大特写与极端低机位压迫构图，角色五官服饰跨镜头零漂移。",
+    defaultRatio: "9:16 (Portrait Widescreen)",
+    styleLockNegative: "严禁混入2D平面光环、卡通贴片、过曝白洞、塑料蜡像感或廉价低模锯齿",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 50,
     recommendedBeatsCount: 9,
     minDialogueRatio: 0.45,
+    auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 },
+    subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFFFFF", speakerPrefix: false },
     storyRules: [
       "【0–3秒必杀入戏】严禁世界观旁白和慢热铺垫！首帧直接砸进高冲突/羞辱/退婚/危机/异象名场面（先爆冲突、再在对抗中自然交代身份）。",
       "【10–15秒爽点微循环】单集 45–60 秒必须严格跑完「受压/嘲讽/危机 → 亮出底牌/异能/真实身份反杀 → 更大悬念卡点」三拍闭环，结尾必须断在最吊胃口的强卡点（Cliffhanger）。",
@@ -43,23 +48,30 @@ export const FORMAT_PRESETS = {
     label: "竖屏强反转爽剧（抖音/红果标准）",
     defaultDirectorStyle: "强反转爽剧快切流",
     defaultStyle:
-      "竖屏精品短剧电影感，高对比冷暖戏剧光影，人物面部清晰锐利、景深突出情绪表情，节奏凌厉紧凑。",
+      "竖屏精品写实短剧电影感，高对比冷暖戏剧光影，人脸肤质自然锐利、浅景深突出情绪微表情，构图预留 9:16 底部字幕与右侧交互安全区。",
+    defaultRatio: "9:16 (Portrait Widescreen)",
+    styleLockNegative: "严禁塑料网红磨皮、过曝死白、二次元卡通滤镜或无焦晃动镜头",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 55,
     recommendedBeatsCount: 10,
     minDialogueRatio: 0.55,
+    auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
+    subtitleStyle: { position: "bottom", fontSize: 44, color: "#FFE866", speakerPrefix: false },
     storyRules: [
-      "【0–3秒极端冲突开场】开局即羞辱、背叛、抓奸、逼债或亮出离谱反差，零废话零背景介绍。",
-      "【15秒一次打脸反转】单集至少 2 次情绪反转（反派越嚣张 → 主角底牌越硬），结尾留下一集必须点开的强悬念卡点。",
-      "【高张力对手戏台词】短句对呛、节奏如机关枪，台词直接刺痛痛点或抛出颠覆性身份信息差。",
+      "【0–3秒极端冲突开场】开局即羞辱、背叛、抓奸、逼债、退婚或离谱身份反差，零废话零背景介绍，第一句台词即见血。",
+      "【15秒一次打脸反转】单集至少 2 次情绪反转（反派越嚣张 → 主角底牌越硬），结尾必须断在“身份刚揭半张牌 / 大人物推门入场 / 狠话定格”的强追更卡点。",
+      "【高张力对手戏台词】单句 ≤ 14 字、节奏如机关枪，句句直刺利益或尊严痛点，禁止客套寒暄与长篇说教。",
+      "【强记忆道具与身份锚点】每集绑定 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）推动反转。",
     ],
     storyboardRules: [
-      "【密集正反打与反应特写】单段 4–6 秒，高频切换主角冷眼特写、反派嚣张/呆滞反应脸、关键道具（合同/黑卡/证据）特写。",
-      "【金额/印章/身份标签后期压屏】凡大额金额、红章合同与字幕均由后期 overlays 精确叠加，镜头中仅做物理动作与情绪表达。",
+      "【密集正反打与反应特写】单段 4–6 秒只拍 1–2 个锋利节拍，高频切换「主角冷眼近景 → 反派嚣张/呆滞反应脸 → 关键证据特写 → 全场哗然反打」。",
+      "【9:16 竖屏安全区纪律】人物眼部位于画面上 1/3 黄金线，下方预留 18% 压屏字幕区，核心动作居中不被手机底部遮挡。",
+      "【金额/印章/身份标签后期压屏】凡大额金额、红章合同、身份头衔与字幕均由后期 overlays 精确叠加，镜头中仅做物理动作与情绪表达。",
     ],
     segmentRules: [
-      "【爽剧快切纪律】前 0.5 秒直接入戏，反应特写利落有力，反转瞬间给足表情反差与声效顿点。",
+      "【爽剧快切纪律】前 0.5 秒直接入戏，反应特写利落有力，反转瞬间给足表情反差、眼神骤冷与 0.3 秒声效顿点。",
+      "【表演写实有锋芒】明确抬眼、冷笑、甩出文件、下颌绷紧、后退踉跄等具体动作，杜绝空洞情绪词。",
     ],
   },
   "2d_manju": {
@@ -67,22 +79,58 @@ export const FORMAT_PRESETS = {
     label: "2D 漫剧（国漫/日漫赛璐璐标准）",
     defaultDirectorStyle: "2D漫剧表情反差流",
     defaultStyle:
-      "2D 精致赛璐璐动画平涂，清晰锐利黑色线稿与高饱和情绪色块，夸张表情反差与漫画速度线/黑边特写构图，严禁漂移为3D或厚涂。",
+      "2D 精致赛璐璐动画平涂，清晰锐利黑色线稿与高饱和情绪色块，夸张表情反差与漫画速度线/黑边特写构图，角色五官发型跨镜零漂移。",
+    defaultRatio: "9:16 (Portrait Widescreen)",
+    styleLockNegative: "严禁漂移为3D渲染、写实摄影、油画厚涂或模糊水彩质感",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 45,
     recommendedBeatsCount: 9,
     minDialogueRatio: 0.5,
+    auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
+    subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFF4A3", speakerPrefix: true },
     storyRules: [
-      "【0–3秒反差炸场】开场用强烈人设反差、社死瞬间或爽燃宣言瞬间抓人，节奏轻快毒舌。",
-      "【高频吐槽与情绪反差】每集穿插内心吐槽 OS 与夸张表情反差，10–15 秒一个爆点，结尾强卡点。",
+      "【0–3秒反差炸场】开场用强烈人设反差、社死瞬间、逆天外挂或爽燃宣言瞬间抓人，节奏轻快毒舌。",
+      "【高频吐槽与情绪反差】每 10–15 秒安排一次爆点或内心吐槽 OS 与外在冰山脸的强烈反差，结尾留强悬念/神反转卡点。",
+      "【短促网感金句】台词简短带梗、有记忆点（单句 ≤ 14 字），善用“表面平静 + 内心狂飙”双层表达。",
     ],
     storyboardRules: [
       "【漫画分镜语法】大胆使用斜构图、大特写黑边、速度线冲击、Q版/黑化瞬间反差切镜；单段 4–6 秒保持明快节奏。",
-      "【字幕/吐槽花字后期叠加】对白与内心吐槽交由后期 overlays 叠加，避免模型手绘乱码气泡。",
+      "【清晰色块与情绪背景】紧张/社死/爆发时刻用抽象情绪色块、闪电/暗影压顶强化喜剧或燃感。",
+      "【字幕/吐槽花字后期叠加】对白与内心吐槽交由后期 overlays 叠加，严禁让模型在画面里手绘乱码气泡文字。",
     ],
     segmentRules: [
-      "【2D 漫剧表演张力】表情变化干脆夸张、线稿与平涂色块高度统一，严禁混入 3D 渲染或写实材质。",
+      "【2D 漫剧表演张力】表情变化干脆夸张、线稿与平涂色块高度统一，动作带漫画弹性与停顿抽帧感。",
+      "【声画反差拍点】明确吐槽变调、冷场顿点、叮/咚反差音效与高燃爆发切换。",
+    ],
+  },
+  dynamic_manga: {
+    key: "dynamic_manga",
+    label: "动态漫 / 有声漫剧（高密度花字节奏标准）",
+    defaultDirectorStyle: "动态漫高密度节奏流",
+    defaultStyle:
+      "精品条漫/国漫插画动态化质感，锐利精绘线稿、强对比阴影与局部动态特效（飘发、流光、速度线、镜头推拉摇移），主体清晰稳定。",
+    defaultRatio: "9:16 (Portrait Widescreen)",
+    styleLockNegative: "严禁大幅度失真扭曲、写实3D混入、画面糊成残影或模型手绘乱码对话框",
+    recommendedSegmentSeconds: 5,
+    maxRecommendedSegmentSeconds: 6,
+    recommendedEpisodeSeconds: 50,
+    recommendedBeatsCount: 10,
+    minDialogueRatio: 0.65,
+    auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 30, cliffhanger: 20 },
+    subtitleStyle: { position: "bottom", fontSize: 46, color: "#FFE033", speakerPrefix: true },
+    storyRules: [
+      "【0–3秒强信息量炸开】首句旁白或对白直接抛出核心冲突、奇葩设定或致命悬念，第一时间锁住完播。",
+      "【高密度台词与快进推进】以高密度配音对白 + 关键帧局部动效高速推进剧情，10 秒内必有小反转或金句爆点，结尾强断章卡点。",
+      "【适合动态漫的动作设计】聚焦单镜头强构图冲击与局部动态（眼神骤变、拔刀亮光、气浪震屏、人物闪入），避免要求复杂多体长镜头打斗。",
+    ],
+    storyboardRules: [
+      "【分格推拉与震屏语法】每段 4–6 秒聚焦 1–2 个精绘强构图画面，通过急推眼神、缓慢拉远揭示全貌、局部特效（雷电/血雾/星芒）制造动感。",
+      "【留出压屏花字区】画面下方与人物头侧保持干净低杂乱，所有台词、旁白与吐槽花字交由 assemble_episode overlays 精准压屏。",
+    ],
+    segmentRules: [
+      "【动态漫稳态动效纪律】保持人物脸部与服饰高度稳定不变形，用镜头推拉摇移、眼神/嘴型微动与前景光效粒子体现强烈节奏感。",
+      "【高密度声音驱动】确保每段都有清晰的说话节奏、旁白重音或情绪音效卡点。",
     ],
   },
   cinematic_short: {
@@ -90,46 +138,124 @@ export const FORMAT_PRESETS = {
     label: "悬疑/奇观精品短片（电影感标准）",
     defaultDirectorStyle: "奇观史诗压迫流",
     defaultStyle:
-      "电影级高规格光影质感，大纵深广角与克制推轨运镜，真实物理尺度反差与强沉浸环境声场。",
+      "电影级高规格实拍/CG光影质感，大纵深广角与克制推轨运镜，真实物理尺度反差、丰富暗部细节与强沉浸环境声场。",
+    defaultRatio: "16:9 (Widescreen)",
+    styleLockNegative: "严禁廉价塑料霓虹、过度锐化磨皮、卡通贴片或浮夸短视频剪辑特效",
     recommendedSegmentSeconds: 7,
     maxRecommendedSegmentSeconds: 10,
     recommendedEpisodeSeconds: 60,
     recommendedBeatsCount: 7,
     minDialogueRatio: 0.2,
+    auditWeights: { openingHook: 30, pacing: 25, dialogueDensity: 10, cliffhanger: 35 },
+    subtitleStyle: { position: "bottom", fontSize: 32, color: "#F2F2F2", speakerPrefix: false },
     storyRules: [
-      "【氛围与悬念双钩子】前 5 秒建立强烈视觉奇观或诡异悬念，中段层层递进压迫感，结尾留余韵或细思极恐反转。",
-      "【克制留白】台词惜字如金，以视觉细节、光影变化与环境声推进叙事。",
+      "【氛围与悬念双钩子】前 5 秒建立强烈视觉奇观、异常细节或诡异悬念，中段层层递进压迫感，结尾留余韵或细思极恐反转。",
+      "【克制留白与潜台词】台词惜字如金，优先以视觉线索、光影变化、人物微动作与环境声推进叙事。",
+      "【尺度与质感统一】围绕 1–2 个核心意象或奇观贯穿全片，避免碎片化堆砌。",
     ],
     storyboardRules: [
-      "【动静极端对比】蓄势镜头（6–9 秒缓推）与爆发镜头（4–5 秒急切）交替，突出尺度反差与电影构图。",
+      "【动静极端对比】蓄势镜头（6–9 秒缓推/凝视）与爆发镜头（4–5 秒急切冲击）交替，突出尺度反差与电影构图纵深。",
+      "【前景遮挡与光影叙事】善用雨幕、门框、逆光剪影、雾气景深建立窥视感与沉浸感。",
     ],
     segmentRules: [
-      "【电影感视听纪律】注重镜头呼吸感、光影层次与真实物理重心反应，声场强调环境底噪与低频冲击。",
+      "【电影感视听纪律】注重镜头呼吸感、光影层次与真实物理重心反应，声场强调环境底噪、低频压迫与骤静留白。",
     ],
   },
 };
 
-export function resolveFormatPreset(raw) {
-  const text = String(raw || "").trim().toLowerCase();
-  if (!text) return FORMAT_PRESETS[DEFAULT_FORMAT_PRESET];
-  if (FORMAT_PRESETS[text]) return FORMAT_PRESETS[text];
-  if (/3d|国漫|修仙|玄幻|机甲|漫剧/.test(text) && !/2d|赛璐璐|二次元/.test(text)) {
-    return FORMAT_PRESETS["3d_manju"];
+export function parseFormatOverrides(raw) {
+  if (raw == null || raw === "") return null;
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      throw new Error("format_overrides 必须为合法 JSON 对象");
+    }
   }
-  if (/2d|赛璐璐|二次元|日漫/.test(text)) {
-    return FORMAT_PRESETS["2d_manju"];
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new Error("format_overrides 必须为 JSON 对象");
   }
-  if (/爽剧|竖屏|反转|短剧|霸总|打脸|红果/.test(text)) {
-    return FORMAT_PRESETS.vertical_shuangju;
+  const out = {};
+  const numFields = [
+    ["recommendedSegmentSeconds", 2, 20],
+    ["maxRecommendedSegmentSeconds", 2.5, 25],
+    ["recommendedEpisodeSeconds", 15, 180],
+    ["recommendedBeatsCount", 2, 20],
+    ["minDialogueRatio", 0, 1],
+  ];
+  for (const [key, min, max] of numFields) {
+    if (obj[key] !== undefined && obj[key] !== null && obj[key] !== "") {
+      const n = Number(obj[key]);
+      if (Number.isFinite(n)) out[key] = Math.min(max, Math.max(min, n));
+    }
   }
-  if (/奇观|悬疑|电影|精品|史诗|短片/.test(text)) {
-    return FORMAT_PRESETS.cinematic_short;
+  if (typeof obj.styleLockNegative === "string" && obj.styleLockNegative.trim()) {
+    out.styleLockNegative = obj.styleLockNegative.trim();
   }
-  return FORMAT_PRESETS[DEFAULT_FORMAT_PRESET];
+  if (typeof obj.defaultRatio === "string" && obj.defaultRatio.trim()) {
+    out.defaultRatio = obj.defaultRatio.trim();
+  }
+  if (obj.auditWeights && typeof obj.auditWeights === "object" && !Array.isArray(obj.auditWeights)) {
+    const w = {};
+    for (const k of ["openingHook", "pacing", "dialogueDensity", "cliffhanger"]) {
+      if (obj.auditWeights[k] !== undefined && Number.isFinite(Number(obj.auditWeights[k]))) {
+        w[k] = Math.max(0, Math.min(100, Number(obj.auditWeights[k])));
+      }
+    }
+    if (Object.keys(w).length) out.auditWeights = w;
+  }
+  if (obj.subtitleStyle && typeof obj.subtitleStyle === "object" && !Array.isArray(obj.subtitleStyle)) {
+    const s = {};
+    if (typeof obj.subtitleStyle.position === "string" && obj.subtitleStyle.position.trim()) {
+      s.position = obj.subtitleStyle.position.trim();
+    }
+    if (obj.subtitleStyle.fontSize !== undefined && Number.isFinite(Number(obj.subtitleStyle.fontSize))) {
+      s.fontSize = Math.max(16, Math.min(96, Math.round(Number(obj.subtitleStyle.fontSize))));
+    }
+    if (typeof obj.subtitleStyle.color === "string" && obj.subtitleStyle.color.trim()) {
+      s.color = obj.subtitleStyle.color.trim();
+    }
+    if (typeof obj.subtitleStyle.speakerPrefix === "boolean") {
+      s.speakerPrefix = obj.subtitleStyle.speakerPrefix;
+    }
+    if (Object.keys(s).length) out.subtitleStyle = s;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
-export function formatStandardPromptBlock(formatPresetKey, stage = "plan") {
-  const preset = resolveFormatPreset(formatPresetKey);
+export function resolveFormatPreset(raw, rawOverrides = null) {
+  const text = String(raw || "").trim().toLowerCase();
+  let base = FORMAT_PRESETS[DEFAULT_FORMAT_PRESET];
+  if (text && FORMAT_PRESETS[text]) {
+    base = FORMAT_PRESETS[text];
+  } else if (/动态漫|有声漫|沙雕漫|条漫|dynamic_manga|manga/.test(text)) {
+    base = FORMAT_PRESETS.dynamic_manga;
+  } else if (/2d|赛璐璐|二次元|日漫/.test(text)) {
+    base = FORMAT_PRESETS["2d_manju"];
+  } else if (/3d|国漫|修仙|玄幻|机甲|漫剧/.test(text)) {
+    base = FORMAT_PRESETS["3d_manju"];
+  } else if (/爽剧|竖屏|反转|短剧|霸总|打脸|红果/.test(text)) {
+    base = FORMAT_PRESETS.vertical_shuangju;
+  } else if (/奇观|悬疑|电影|精品|史诗|短片/.test(text)) {
+    base = FORMAT_PRESETS.cinematic_short;
+  }
+
+  const overrides = parseFormatOverrides(rawOverrides);
+  if (!overrides) return base;
+  return {
+    ...base,
+    ...overrides,
+    auditWeights: { ...base.auditWeights, ...(overrides.auditWeights || {}) },
+    subtitleStyle: { ...base.subtitleStyle, ...(overrides.subtitleStyle || {}) },
+    appliedOverrides: overrides,
+  };
+}
+
+export function formatStandardPromptBlock(formatPresetKey, stage = "plan", formatOverrides = null) {
+  const preset = resolveFormatPreset(formatPresetKey, formatOverrides);
   const rules = stage === "story"
     ? preset.storyRules
     : stage === "storyboard"
@@ -137,19 +263,27 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan") {
       : stage === "segment"
         ? preset.segmentRules
         : [...preset.storyRules, ...preset.storyboardRules.slice(0, 1)];
-  return `【内容制作标准：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒）】\n`
+  return `【内容制作标准：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒，上限 ${preset.maxRecommendedSegmentSeconds} 秒）】\n`
     + rules.map((r) => `- ${r}`).join("\n");
 }
 
-const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊/;
-const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁/;
+const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
+const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
 
 /**
- * 商业短剧/漫剧内容质量自动审计：
- * 在策划/分镜完成后立即评估是否符合所选形态的商业完播标准，并输出可执行整改提示。
+ * 商业短剧/漫剧通用内容质量自动审计：
+ * 按体裁动态加载评分权重（auditWeights）与阈值，在策划/分镜完成后立即输出评分、告警与可执行整改建议。
  */
-export function auditEpisodeContent({ formatPreset, storyText = "", planJson = null, boards = [], segments = {} } = {}) {
-  const preset = resolveFormatPreset(formatPreset);
+export function auditEpisodeContent({
+  formatPreset,
+  formatOverrides = null,
+  storyText = "",
+  planJson = null,
+  boards = [],
+  segments = {},
+} = {}) {
+  const preset = resolveFormatPreset(formatPreset, formatOverrides);
+  const weights = preset.auditWeights || { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 };
   const checks = [];
   const warnings = [];
   const recommendations = [];
@@ -169,11 +303,12 @@ export function auditEpisodeContent({ formatPreset, storyText = "", planJson = n
   const hasOpeningHook = HOOK_SIGNAL_RE.test(firstText);
   checks.push({
     dimension: "0–3秒开场钩子",
+    weight: weights.openingHook,
     passed: hasOpeningHook,
     detail: hasOpeningHook ? "首段包含明确冲突/异象/情绪钩子" : "首段偏平淡铺垫，缺少前 3 秒强冲突或视觉奇观钩子",
   });
   if (!hasOpeningHook) {
-    score -= 20;
+    score -= weights.openingHook;
     warnings.push("开场钩子偏弱：前 3 秒未见明确冲突、羞辱、异象或情绪爆发，容易导致观众划走。");
     recommendations.push("把最具冲击力的冲突瞬间或反差画面提到 s01 首帧，删掉世界观旁白铺垫。");
   }
@@ -187,17 +322,18 @@ export function auditEpisodeContent({ formatPreset, storyText = "", planJson = n
     const pacingOk = avgSec <= preset.maxRecommendedSegmentSeconds;
     checks.push({
       dimension: "镜头快切节奏",
+      weight: weights.pacing,
       passed: pacingOk,
       detail: `平均单段 ${avgSec}s（${preset.label}建议 ≤ ${preset.maxRecommendedSegmentSeconds}s）`,
     });
     if (!pacingOk) {
-      score -= 20;
+      score -= weights.pacing;
       warnings.push(`单段平均时长 ${avgSec}s 偏长（${preset.label}建议 ${preset.recommendedSegmentSeconds}s 左右快切），成片容易发闷像慢动作壁纸。`);
       recommendations.push(`将超过 ${preset.maxRecommendedSegmentSeconds}s 的段落拆短，或在 assemble_episode 中用 clips 精确裁切到 2–5s 快切。`);
     }
   }
 
-  // 3. 对白信息密度检查（防静音 MV 化）
+  // 3. 对白信息密度检查（按体裁动态要求，避免误杀电影感奇观短片）
   if (boardList.length) {
     const boardsWithDialogue = boardList.filter((b) => {
       if (Array.isArray(b.speakers) && b.speakers.length) return true;
@@ -208,12 +344,13 @@ export function auditEpisodeContent({ formatPreset, storyText = "", planJson = n
     const dialogueOk = ratio >= preset.minDialogueRatio;
     checks.push({
       dimension: "对白与情绪密度",
+      weight: weights.dialogueDensity,
       passed: dialogueOk,
       detail: `${boardsWithDialogue}/${boardList.length} 段含对白（${Math.round(ratio * 100)}%，标准 ≥ ${Math.round(preset.minDialogueRatio * 100)}%）`,
     });
     if (!dialogueOk) {
-      score -= 20;
-      warnings.push(`对白占比仅 ${Math.round(ratio * 100)}%，存在“静音 MV 拼图感”风险，戏剧推进力不足。`);
+      score -= weights.dialogueDensity;
+      warnings.push(`对白占比仅 ${Math.round(ratio * 100)}%，低于 ${preset.label} 建议的 ${Math.round(preset.minDialogueRatio * 100)}%，存在“静音 MV 拼图感”风险。`);
       recommendations.push("为关键镜头补充 ≤14 字强立场短句台词或反差内心 OS，并在 assemble_episode 开启 auto_subtitles 叠加精准中文字幕。");
     }
   }
@@ -231,35 +368,69 @@ export function auditEpisodeContent({ formatPreset, storyText = "", planJson = n
   const hasCliffhanger = CLIFFHANGER_SIGNAL_RE.test(endingText);
   checks.push({
     dimension: "结尾强卡点",
+    weight: weights.cliffhanger,
     passed: hasCliffhanger,
     detail: hasCliffhanger ? "尾段包含悬念/反转/强定格卡点" : "尾段收束偏平，缺少追更强卡点",
   });
   if (!hasCliffhanger) {
-    score -= 15;
+    score -= weights.cliffhanger;
     warnings.push("结尾缺少强悬念/反转卡点，完播后追更动力弱。");
     recommendations.push("把最后一段结尾改成“新危机逼近 / 底牌刚露半角 / 狠话定格”的强卡点。");
   }
 
-  score = Math.max(0, Math.min(100, score));
+  score = Math.max(0, Math.min(100, Math.round(score)));
   const level = score >= 85 ? "commercial_ready" : score >= 65 ? "needs_polish" : "below_standard";
   return {
     format: preset.key,
     formatLabel: preset.label,
     score,
     level,
+    weights,
+    ...(preset.appliedOverrides ? { appliedOverrides: preset.appliedOverrides } : {}),
     checks,
     warnings,
     recommendations,
   };
 }
 
+export function assertContentGate(contentAudit, strictGate = false) {
+  if (!strictGate || !contentAudit || contentAudit.level !== "below_standard") return;
+  const failed = (contentAudit.checks || [])
+    .filter((c) => !c.passed)
+    .map((c) => `${c.dimension}（${c.detail}）`)
+    .join("；");
+  const fixes = (contentAudit.recommendations || []).join(" ");
+  throw new Error(
+    `内容质量门禁拦截（${contentAudit.formatLabel}，得分 ${contentAudit.score}/100，级别 below_standard）：未通过项：${failed || "综合质量不达标"}。整改建议：${fixes}`,
+  );
+}
+
 /**
  * 从分集分镜（boards / segments.dialogue_lines）自动推导精准中文压屏字幕时间轴，
+ * 按体裁预设与画幅自适应 position / fontSize / color / speakerPrefix，
  * 供 assemble_episode(auto_subtitles=true) 直接送入 ffmpeg drawtext 管线。
  */
-export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = [], clipSpecs = []) {
+export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = [], clipSpecs = [], options = {}) {
   const overlays = [];
   const segMap = episodeDoc?.segments || {};
+  const preset = resolveFormatPreset(
+    options.formatPreset || episodeDoc?.format_preset,
+    options.formatOverrides || episodeDoc?.format_overrides || null,
+  );
+  const customSub = options.subtitleStyle && typeof options.subtitleStyle === "object" ? options.subtitleStyle : {};
+  const isHorizontal = /16:9|4:3|widescreen/i.test(String(episodeDoc?.ratio || "")) && !/9:16|3:4|portrait/i.test(String(episodeDoc?.ratio || ""));
+  const baseFontSize = preset.subtitleStyle?.fontSize ?? 40;
+  const effectiveSubStyle = {
+    position: customSub.position || preset.subtitleStyle?.position || "bottom",
+    fontSize: Number.isFinite(Number(customSub.fontSize))
+      ? Math.max(16, Math.min(96, Math.round(Number(customSub.fontSize))))
+      : (isHorizontal && baseFontSize > 36 ? Math.round(baseFontSize * 0.85) : baseFontSize),
+    color: customSub.color || preset.subtitleStyle?.color || "#FFFFFF",
+    speakerPrefix: typeof customSub.speakerPrefix === "boolean"
+      ? customSub.speakerPrefix
+      : Boolean(preset.subtitleStyle?.speakerPrefix),
+  };
+
   const boardBySeg = new Map();
   const boards = Array.isArray(episodeDoc?.storyboard?.boards) ? episodeDoc.storyboard.boards : [];
   boards.forEach((b, idx) => {
@@ -277,7 +448,7 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
       ? Number(clip.durationSec)
       : (Number.isFinite(Number(clip.trimEnd)) && Number.isFinite(Number(clip.trimStart)) && Number(clip.trimEnd) > Number(clip.trimStart))
         ? Number(clip.trimEnd) - Number(clip.trimStart)
-        : Number(seg.qc?.durationSec || seg.target_seconds || board?.duration_sec || 5);
+        : Number(seg.qc?.durationSec || seg.target_seconds || board?.duration_sec || preset.recommendedSegmentSeconds);
 
     const lines = [];
     if (Array.isArray(seg.dialogue_lines) && seg.dialogue_lines.length) {
@@ -292,18 +463,28 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
       }
     }
 
+    const speakers = Array.isArray(seg.speakers) && seg.speakers.length
+      ? seg.speakers
+      : (Array.isArray(board?.speakers) ? board.speakers : []);
+    const singleSpeaker = speakers.length === 1 ? String(speakers[0] || "").trim() : "";
+
     if (lines.length) {
       const slot = Math.max(0.8, clipDur / lines.length);
       lines.forEach((line, lineIdx) => {
         const startSec = Math.round((cursor + lineIdx * slot) * 100) / 100;
         const endSec = Math.round(Math.min(cursor + clipDur, cursor + (lineIdx + 1) * slot - 0.05) * 100) / 100;
         if (endSec > startSec + 0.1) {
+          const text = effectiveSubStyle.speakerPrefix && singleSpeaker && !/[：:]/.test(line)
+            ? `${singleSpeaker}：${line}`
+            : line;
           overlays.push({
             type: "text",
-            text: line,
+            text,
             startSec,
             endSec,
-            position: "bottom",
+            position: effectiveSubStyle.position,
+            fontSize: effectiveSubStyle.fontSize,
+            color: effectiveSubStyle.color,
           });
         }
       });

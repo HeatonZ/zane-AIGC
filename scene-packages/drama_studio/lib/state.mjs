@@ -79,7 +79,7 @@ export function createEmptySeries(series) {
   return {
     series,
     format_preset: "3d_manju",
-    series_bible: "",
+    format_overrides: null,
     genre: "",
     style: "",
     style_lock: true,
@@ -100,6 +100,7 @@ function compactSeriesRecord(sDoc) {
   return {
     series: sDoc.series,
     format_preset: sDoc.format_preset || "3d_manju",
+    ...(sDoc.format_overrides ? { format_overrides: sDoc.format_overrides } : {}),
     series_bible: String(sDoc.series_bible || "").slice(0, 1200),
     style: sDoc.style || "",
     style_lock: sDoc.style_lock !== false,
@@ -134,6 +135,7 @@ export async function syncSeriesSummary(framework, seriesDoc, log) {
     summary.activeSeries = seriesDoc.series;
   }, log);
 }
+
 export function createEmptyEpisode(series, episodeNo) {
   return {
     schemaVersion: 3,
@@ -141,6 +143,7 @@ export function createEmptyEpisode(series, episodeNo) {
     series,
     episode_no: episodeNo,
     format_preset: "3d_manju",
+    format_overrides: null,
     series_bible: "",
     bible: "",
     style: "",
@@ -350,6 +353,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       label: episodeDoc.label,
       series: episodeDoc.series,
       format_preset: episodeDoc.format_preset || "3d_manju",
+      ...(episodeDoc.format_overrides ? { format_overrides: episodeDoc.format_overrides } : {}),
       genre: episodeDoc.genre || "",
       director_style: episodeDoc.director_style || "",
       director_treatment: String(episodeDoc.director_treatment || "").slice(0, 600),
@@ -398,6 +402,10 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     || (typeof seriesDoc?.format_preset === "string" && seriesDoc.format_preset.trim())
     || "3d_manju";
 
+  const formatOverrides = (inputs.format_overrides !== undefined && inputs.format_overrides !== null && inputs.format_overrides !== "")
+    ? inputs.format_overrides
+    : (episodeDoc?.format_overrides || seriesDoc?.format_overrides || null);
+
   const style = (typeof inputs.style === "string" && inputs.style.trim())
     || (typeof episodeDoc?.style === "string" && episodeDoc.style.trim())
     || (typeof seriesDoc?.style === "string" && seriesDoc.style.trim())
@@ -438,6 +446,7 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
   return {
     bible: inputBible || epBible || seriesBible,
     format_preset: formatPreset,
+    format_overrides: formatOverrides,
     genre,
     style,
     style_lock: styleLock,

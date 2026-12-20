@@ -112,7 +112,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
-  const formatPreset = resolveFormatPreset(inherited.format_preset);
+  const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
   const plannedSeg = epBefore.segments?.[segment];
   const orderedBeats = normalizeOrderedBeats(inputs.beats);
   const rawBrief = (typeof inputs.brief === "string" && inputs.brief.trim())
@@ -131,7 +131,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const dirCtx = buildSegmentDirectorContext(epBefore, segment, sortSegmentIds);
   const continuity = explicitContinuity || dirCtx.autoContinuity;
   const directorBlock = formatDirectorTreatmentBlock({
-    directorStyle: inherited.director_style,
+    directorStyle: inherited.director_style || formatPreset.defaultDirectorStyle,
     directorTreatment: inherited.director_treatment,
   });
   const explicitDirectorNotes = typeof inputs.director_notes === "string" ? inputs.director_notes.trim() : "";
@@ -196,12 +196,12 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   const parts = [
     "【这一集的全局设定】\n" + inherited.bible,
-    formatStandardPromptBlock(formatPreset.key, "segment"),
+    formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides),
   ];
   const styleLockInfo = buildStyleLockBlock({
-    style: inherited.style,
+    style: inherited.style || formatPreset.defaultStyle,
     styleLock: inherited.style_lock,
-    styleNegative: inherited.style_negative,
+    styleNegative: inherited.style_negative || formatPreset.styleLockNegative,
   });
   const subjectStateInfo = buildSubjectStateBlock(inputs.subject_state ?? plannedSeg?.subject_state);
   if (styleLockInfo.applied && styleLockInfo.block) {
@@ -432,7 +432,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
       position: dirCtx.position,
       beatRole: dirCtx.beatRole || null,
       directorStyle: inherited.director_style || null,
-      hasDirectorTreatment: Boolean(directorBlock),
+      hasDirectorTreatment: Boolean(inherited.director_style || inherited.director_treatment),
       usedDirectorNotes: Boolean(directorNotes),
       autoContinuityUsed: !explicitContinuity && Boolean(dirCtx.autoContinuity),
     },
