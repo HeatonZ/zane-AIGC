@@ -25,11 +25,12 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 50,
     recommendedBeatsCount: 9,
     minDialogueRatio: 0.45,
+    allowNarration: false,
     auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFFFFF", speakerPrefix: false },
     storyRules: [
       "【0–3秒必杀入戏】严禁世界观旁白和慢热铺垫！首帧直接砸进高冲突/羞辱/退婚/危机/异象名场面（先爆冲突、再在对抗中自然交代身份）。",
-      "【10–15秒爽点微循环】单集 45–60 秒必须严格跑完「受压/嘲讽/危机 → 亮出底牌/异能/真实身份反杀 → 更大悬念卡点」三拍闭环，结尾必须断在最吊胃口的强卡点（Cliffhanger）。",
+      "【严禁旁白解说腔】禁止第三人称旁白、画外音复述剧情或纪录片式解说！必须由画面内角色直接张口说第一人称台词，用对手戏推进冲突。",
       "【高密度短句金句】单句台词 ≤ 14 字，句句带立场、压迫、嘲讽或信息差；拒绝寒暄与说明书式解释；每集至少安排 1 句强情绪反杀金句与 1 句反差内心 OS。",
       "【3D 漫剧视觉奇观锚点】每集必须有 1–2 个高辨识度 3D 视觉名场面（灵压气浪掀衣、瞳孔变色微距、法宝/神兵出鞘体积光爆发、众人跪压仰拍）。",
     ],
@@ -40,7 +41,7 @@ export const FORMAT_PRESETS = {
     ],
     segmentRules: [
       "【3D 漫剧镜头张力】紧扣 4–6 秒快切节奏：起手即动、情绪反差鲜明、机位带压迫感与纵深层次。",
-      "【拒绝静音 MV 感】明确人物说话情绪与嘴型动作（冷笑、低沉压迫、怒喝、倒吸冷气）及对应声效冲击（气浪低频、金属鸣响、反转 0.3 秒骤停留白）。",
+      "【拒绝静音 MV 感、严禁旁白解说】必须由画面内角色直接张口原声说出第一人称台词（明确说话人、嘴型动作与微表情：冷笑、低沉压迫、怒喝、倒吸冷气），严禁配成第三人称画外音旁白；配对应声效冲击（气浪低频、金属鸣响、反转 0.3 秒骤停留白）。",
     ],
   },
   vertical_shuangju: {
@@ -56,11 +57,12 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 55,
     recommendedBeatsCount: 10,
     minDialogueRatio: 0.55,
+    allowNarration: false,
     auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 44, color: "#FFE866", speakerPrefix: false },
     storyRules: [
       "【0–3秒极端冲突开场】开局即羞辱、背叛、抓奸、逼债、退婚或离谱身份反差，零废话零背景介绍，第一句台词即见血。",
-      "【15秒一次打脸反转】单集至少 2 次情绪反转（反派越嚣张 → 主角底牌越硬），结尾必须断在“身份刚揭半张牌 / 大人物推门入场 / 狠话定格”的强追更卡点。",
+      "【严禁第三人称旁白解说】短剧绝不能拍成“电影解说”或“纪录片旁白”！所有冲突与身份反转必须由剧中角色在画面里当面对呛、张口说出。",
       "【高张力对手戏台词】单句 ≤ 14 字、节奏如机关枪，句句直刺利益或尊严痛点，禁止客套寒暄与长篇说教。",
       "【强记忆道具与身份锚点】每集绑定 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）推动反转。",
     ],
@@ -71,7 +73,7 @@ export const FORMAT_PRESETS = {
     ],
     segmentRules: [
       "【爽剧快切纪律】前 0.5 秒直接入戏，反应特写利落有力，反转瞬间给足表情反差、眼神骤冷与 0.3 秒声效顿点。",
-      "【表演写实有锋芒】明确抬眼、冷笑、甩出文件、下颌绷紧、后退踉跄等具体动作，杜绝空洞情绪词。",
+      "【表演写实有锋芒、角色原声对戏】明确抬眼、冷笑、甩出文件、下颌绷紧与开口说话嘴型，严禁画面静音后改配第三方旁白解说。",
     ],
   },
   "2d_manju": {
@@ -85,13 +87,13 @@ export const FORMAT_PRESETS = {
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 45,
-    recommendedBeatsCount: 9,
     minDialogueRatio: 0.5,
+    allowNarration: false,
     auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFF4A3", speakerPrefix: true },
     storyRules: [
       "【0–3秒反差炸场】开场用强烈人设反差、社死瞬间、逆天外挂或爽燃宣言瞬间抓人，节奏轻快毒舌。",
-      "【高频吐槽与情绪反差】每 10–15 秒安排一次爆点或内心吐槽 OS 与外在冰山脸的强烈反差，结尾留强悬念/神反转卡点。",
+      "【严禁第三人称解说旁白】必须以角色直接对话与第一人称内心吐槽推进，禁止上帝视角旁白复述画面。",
       "【短促网感金句】台词简短带梗、有记忆点（单句 ≤ 14 字），善用“表面平静 + 内心狂飙”双层表达。",
     ],
     storyboardRules: [
@@ -114,8 +116,8 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁大幅度失真扭曲、写实3D混入、画面糊成残影或模型手绘乱码对话框",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6,
-    recommendedEpisodeSeconds: 50,
-    recommendedBeatsCount: 10,
+    minDialogueRatio: 0.65,
+    allowNarration: true,
     minDialogueRatio: 0.65,
     auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 30, cliffhanger: 20 },
     subtitleStyle: { position: "bottom", fontSize: 46, color: "#FFE033", speakerPrefix: true },
@@ -143,8 +145,8 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁廉价塑料霓虹、过度锐化磨皮、卡通贴片或浮夸短视频剪辑特效",
     recommendedSegmentSeconds: 7,
     maxRecommendedSegmentSeconds: 10,
-    recommendedEpisodeSeconds: 60,
-    recommendedBeatsCount: 7,
+    minDialogueRatio: 0.2,
+    allowNarration: false,
     minDialogueRatio: 0.2,
     auditWeights: { openingHook: 30, pacing: 25, dialogueDensity: 10, cliffhanger: 35 },
     subtitleStyle: { position: "bottom", fontSize: 32, color: "#F2F2F2", speakerPrefix: false },
@@ -197,6 +199,9 @@ export function parseFormatOverrides(raw) {
   }
   if (typeof obj.defaultRatio === "string" && obj.defaultRatio.trim()) {
     out.defaultRatio = obj.defaultRatio.trim();
+  }
+  if (typeof obj.allowNarration === "boolean") {
+    out.allowNarration = obj.allowNarration;
   }
   if (obj.auditWeights && typeof obj.auditWeights === "object" && !Array.isArray(obj.auditWeights)) {
     const w = {};
@@ -269,11 +274,97 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
 
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
 const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
+const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
 
-/**
- * 商业短剧/漫剧通用内容质量自动审计：
- * 按体裁动态加载评分权重（auditWeights）与阈值，在策划/分镜完成后立即输出评分、告警与可执行整改建议。
- */
+export function normalizeDialogueEntries(rawDialogue, fallbackLines = [], fallbackSpeakers = []) {
+  const entries = [];
+  let parsed = rawDialogue;
+  if (typeof rawDialogue === "string") {
+    const trimmed = rawDialogue.trim();
+    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = trimmed.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      }
+    } else if (trimmed) {
+      parsed = trimmed.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    } else {
+      parsed = [];
+    }
+  }
+  if (parsed && !Array.isArray(parsed) && typeof parsed === "object") {
+    parsed = [parsed];
+  }
+  const list = Array.isArray(parsed) && parsed.length ? parsed : (Array.isArray(fallbackLines) ? fallbackLines : []);
+  const singleSpeaker = Array.isArray(fallbackSpeakers) && fallbackSpeakers.length === 1
+    ? String(fallbackSpeakers[0] || "").trim()
+    : "";
+
+  for (const item of list) {
+    if (typeof item === "string") {
+      const clean = item.trim();
+      if (!clean) continue;
+      const match = clean.match(/^([^：:]{1,12})[：:]\s*(.+)$/);
+      if (match) {
+        entries.push({ speaker: match[1].trim(), line: match[2].trim(), emotion: "" });
+      } else {
+        entries.push({ speaker: singleSpeaker, line: clean, emotion: "" });
+      }
+    } else if (item && typeof item === "object") {
+      const line = String(item.line ?? item.text ?? item.dialogue ?? "").trim();
+      if (!line) continue;
+      entries.push({
+        speaker: String(item.speaker ?? item.role ?? item.character ?? singleSpeaker).trim(),
+        line,
+        emotion: String(item.emotion ?? item.delivery ?? item.tone ?? "").trim(),
+      });
+    }
+  }
+  return entries;
+}
+
+export function buildCharacterDialogueBlock({
+  dialogueInput = null,
+  plannedDialogueLines = [],
+  plannedSpeakers = [],
+  voiceRefEntries = [],
+  allowNarration = false,
+} = {}) {
+  const blocks = [];
+  if (Array.isArray(voiceRefEntries) && voiceRefEntries.length) {
+    const audioLines = voiceRefEntries.map((entry, idx) => `<Audio ${idx + 1}>：${entry.label}`);
+    blocks.push(
+      "【参考音色编号对照（严格按编号绑定对应角色声线，原声口型同步发声）】\n"
+      + audioLines.join("\n"),
+    );
+  }
+  const entries = normalizeDialogueEntries(dialogueInput, plannedDialogueLines, plannedSpeakers);
+  if (entries.length) {
+    const formatted = entries.map((e, idx) => {
+      const who = e.speaker || `画面内角色${idx + 1}`;
+      const emo = e.emotion ? `（${e.emotion}，张口原声说台词、嘴型清晰同步）` : "（张口原声说台词、嘴型清晰同步）";
+      return `- ${who}${emo}：「${e.line}」`;
+    });
+    blocks.push(
+      "【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】\n"
+      + formatted.join("\n")
+      + (allowNarration
+        ? "\n- 优先由画面内角色直接发声，确保咬字清晰、情绪张力到位。"
+        : "\n- 必须由画面内角色直接张口原声说出上述第一人称台词，嘴型、呼吸与微表情严格同步；严禁改为第三人称画外音旁白或纪录片式解说。"),
+    );
+  } else if (!allowNarration) {
+    blocks.push(
+      "【短剧原声纪律（严禁旁白解说腔）】本段必须保持真实戏剧现场声场与角色原生情绪呼吸/对白表现，严禁生成第三人称画外音旁白或纪录片式解说。",
+    );
+  }
+  return {
+    entries,
+    block: blocks.join("\n\n"),
+    plainLines: entries.map((e) => (e.speaker ? `${e.speaker}：${e.line}` : e.line)),
+  };
+}
+
 export function auditEpisodeContent({
   formatPreset,
   formatOverrides = null,
@@ -376,6 +467,39 @@ export function auditEpisodeContent({
     score -= weights.cliffhanger;
     warnings.push("结尾缺少强悬念/反转卡点，完播后追更动力弱。");
     recommendations.push("把最后一段结尾改成“新危机逼近 / 底牌刚露半角 / 狠话定格”的强卡点。");
+  }
+
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  if (!hasCliffhanger) {
+    score -= weights.cliffhanger;
+    warnings.push("结尾缺少强悬念/反转卡点，完播后追更动力弱。");
+    recommendations.push("把最后一段结尾改成“新危机逼近 / 底牌刚露半角 / 狠话定格”的强卡点。");
+  }
+
+  // 5. 短剧禁旁白/解说腔检测（allowNarration=false 的体裁严禁配成纪录片解说）
+  if (preset.allowNarration === false) {
+    const fullAuditText = [
+      String(storyText || ""),
+      planJson ? JSON.stringify(planJson) : "",
+      ...boardList.map((b) => [
+        b.summary || "",
+        ...(Array.isArray(b.panels) ? b.panels.map((p) => `${p.visual || ""} ${p.dialogue || ""}`) : []),
+      ].join(" ")),
+    ].join("\n");
+    const hasNarrationRisk = NARRATION_SIGNAL_RE.test(fullAuditText);
+    checks.push({
+      dimension: "角色原声对手戏（禁旁白腔）",
+      weight: 20,
+      passed: !hasNarrationRisk,
+      detail: hasNarrationRisk
+        ? "检测到旁白/画外音解说写法，不符合短剧角色原声对手戏标准"
+        : "未见旁白/纪录片解说腔，符合角色直接对戏标准",
+    });
+    if (hasNarrationRisk) {
+      score -= 20;
+      warnings.push(`检测到旁白/第三人称解说写法（${preset.label}严禁拍成电影解说或纪录片旁白）。`);
+      recommendations.push("删掉所有旁白/画外音解说，改为由画面内角色直接张口说第一人称台词，并在 run_segment 传入 dialogue 或由分镜台词驱动原生口型同步发声。");
+    }
   }
 
   score = Math.max(0, Math.min(100, Math.round(score)));

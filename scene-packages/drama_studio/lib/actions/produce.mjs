@@ -6,7 +6,11 @@ import {
   formatDirectorTreatmentBlock,
   normalizeOrderedBeats,
 } from "../director.mjs";
-import { formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
+import {
+  buildCharacterDialogueBlock,
+  formatStandardPromptBlock,
+  resolveFormatPreset,
+} from "../format_standards.mjs";
 import { extractByType, extractTexts, runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -191,9 +195,21 @@ export async function runSegment({ framework, inputs, log, runId }) {
   } else if (assetRefs.length) {
     sceneInputs.references = assetRefs;
   }
-  if (inherited.voice_reference_audio.length) {
-    sceneInputs.audios = inherited.voice_reference_audio.slice(0, 3);
+  const voiceRefEntries = inherited.voice_reference_audio.slice(0, 3).map((ref, idx) => ({
+    ref,
+    label: `角色参考音色（${resolveRefDisplayName(ref, `音色${idx + 1}`, series, generatedAssets)}）`,
+  }));
+  if (voiceRefEntries.length) {
+    sceneInputs.audios = voiceRefEntries.map((entry) => entry.ref);
   }
+  const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
+  const dialogueInfo = buildCharacterDialogueBlock({
+    dialogueInput: inputs.dialogue,
+    plannedDialogueLines: plannedSeg?.dialogue_lines,
+    plannedSpeakers: plannedSeg?.speakers,
+    voiceRefEntries,
+    allowNarration: formatPreset.allowNarration === true,
+  });
   const parts = [
     "【这一集的全局设定】\n" + inherited.bible,
     formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides),
@@ -241,6 +257,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
   if (beatsInfo.block) {
     parts.push(beatsInfo.block);
   }
+  if (dialogueInfo.block) {
+    parts.push(dialogueInfo.block);
+  }
   parts.push("【这一段要拍什么】\n" + brief);
   if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
   if (directorNotes) {
@@ -278,6 +297,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
       pruneTakes(takes);
       record.takes = takes;
       record.brief = brief;
+      if (hasExplicitDialogue && dialogueInfo.entries.length) {
+        record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
+      }
       record.target_seconds = seconds;
       if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
       ep.segments[segment] = record;
@@ -424,6 +446,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
     hasContactSheet: Boolean(contactSheet),
     ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
+    ...(hasExplicitDialogue && dialogueInfo.entries.length ? { dialogueLineCount: dialogueInfo.entries.length } : {}),
+    ...(voiceRefEntries.length ? { audioRefCount: voiceRefEntries.length } : {}),
     ...(styleLockInfo.applied ? { styleLock: { applied: true, profile: styleLockInfo.profile } } : {}),
     ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
     ...(qcReport ? { qc: qcReport } : {}),
