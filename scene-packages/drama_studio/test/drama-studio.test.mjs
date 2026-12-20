@@ -1472,4 +1472,75 @@ describe("drama_studio full pipeline", () => {
     expect(sum.series["深海奇观"].ratio).toBe("16:9 (Widescreen)");
     expect(sum.series["深海奇观"].director_style).toBe("奇观史诗压迫流");
   });
+
+  test("防旁白解说门禁与角色原声对白/音色编号映射直连（v0.4.16）", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.plan = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "plan_markdown", type: "text", value: "纪录片式旁白：婚礼进行到一半，新娘林晚扯下头纱。" },
+        { key: "storyboard_story", type: "text", value: "旁白：婚礼进行到一半，新娘扯下头纱，婆婆冷笑。尾声悬念卡点。" },
+        { key: "plan_json", type: "json", value: { opening_hook: "旁白：退婚冲突", cliffhanger: "大门推开反转" } },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "退婚宴原声版",
+        series_bible: "3D漫剧现代豪门宴会厅，林晚与婆婆正面交锋",
+        format_preset: "3d_manju",
+        voice_reference_audio: [
+          { assetId: "voice-linwan", assetVersion: 1, assetName: "退婚宴原声版-林晚" },
+          { assetId: "voice-popo", assetVersion: 1, assetName: "退婚宴原声版-婆婆" },
+        ],
+      },
+      runId: "an-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "退婚宴原声版", episode_no: "1", idea: "林晚当场手撕退婚书" },
+      runId: "an-2",
+    });
+
+    // 1. 策划含旁白写法时，contentAudit 必须标红扣分并告警
+    const planRes = await pkg.run({
+      action: "design_short_video",
+      inputs: { series: "退婚宴原声版", episode_no: "1" },
+      runId: "an-3",
+    });
+    const narrCheck = planRes.outputs.contentAudit.checks.find(c => c.dimension.includes("禁旁白腔"));
+    expect(narrCheck.passed).toBe(false);
+    expect(planRes.outputs.contentAudit.score).toBeLessThanOrEqual(80);
+    expect(planRes.outputs.contentAudit.warnings.some(w => w.includes("旁白"))).toBe(true);
+
+    // 2. run_segment 传入角色台词与参考音色时，自动注入 <Audio N> 映射与角色原声口型同步纪律
+    const segRes = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "退婚宴原声版",
+        episode_no: "1",
+        segment: "s01",
+        brief: "林晚扯下头纱把结婚证拍在桌上，冷眼直视婆婆",
+        dialogue: [
+          { speaker: "婆婆", line: "房子是我儿子的，你净身出户！", emotion: "傲慢冷笑" },
+          { speaker: "林晚", line: "看清楚，这栋楼写的是我的名字。", emotion: "冷峻压迫" },
+        ],
+        target_seconds: 5,
+      },
+      runId: "an-4",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.audios).toHaveLength(2);
+    expect(vCall.inputValues.prompt).toContain("<Audio 1>：角色参考音色（林晚）");
+    expect(vCall.inputValues.prompt).toContain("<Audio 2>：角色参考音色（婆婆）");
+    expect(vCall.inputValues.prompt).toContain("【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】");
+    expect(vCall.inputValues.prompt).toContain("婆婆（傲慢冷笑，张口原声说台词、嘴型清晰同步）：「房子是我儿子的，你净身出户！」");
+    expect(vCall.inputValues.prompt).toContain("林晚（冷峻压迫，张口原声说台词、嘴型清晰同步）：「看清楚，这栋楼写的是我的名字。」");
+    expect(segRes.outputs.receipt.dialogueLineCount).toBe(2);
+    expect(segRes.outputs.receipt.audioRefCount).toBe(2);
+  });
 });
