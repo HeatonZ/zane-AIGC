@@ -25,6 +25,14 @@ from backend.domains.scenes.service import SceneService
 from backend.engine.archived_media import media_collection, media_items
 from backend.engine.providers.video_postproc import run_process
 
+from .episode_compose import (
+    EpisodeClipSpec,
+    EpisodeOverlaySpec,
+    EpisodeSfxSpec,
+    build_episode_ffmpeg_args,
+    needs_nle_pipeline,
+    resolve_cjk_font_path,
+)
 from .repo import PackageRepository
 from .service import PackageExecution
 from .story_video_compose import (
@@ -491,7 +499,45 @@ class PackageRuntime:
         resolved = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
         if resolved:
             return resolved
-        raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "未配置 ffmpeg，无法合成整集")
+    async def _probe_media_info(self, video_path: Path) -> dict[str, Any]:
+        ffprobe = await self._ffprobe_path()
+        code, stdout, _stderr = await run_process(
+            [
+                ffprobe, "-v", "error", "-print_format", "json",
+                "-show_format", "-show_streams", str(video_path),
+            ],
+            cwd=video_path.parent,
+            timeout_seconds=20,
+        )
+        if code != 0 or not stdout:
+            return {}
+        try:
+            return json.loads(stdout.decode("utf-8", "replace"))
+        except Exception:
+            return {}
+
+    async def _run_video_qc(self, video_path: Path, work_dir: Path) -> dict[str, Any] | None:
+        try:
+            ffmpeg = await self._ffmpeg_path()
+            probe_data: dict[str, Any] | None = None
+            try:
+                probe_data = await self._probe_media_info(video_path) or None
+            except Exception:
+                probe_data = None
+            _q_code, _q_out, q_err = await run_process(
+                [
+                    ffmpeg, "-nostdin", "-hide_banner", "-v", "info",
+                    "-i", str(video_path),
+                    "-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=0.003:d=0.6",
+                    "-af", "volumedetect",
+                    "-f", "null", "-",
+                ],
+                cwd=work_dir,
+                timeout_seconds=45,
+            )
+            return parse_video_qc_output(q_err.decode("utf-8", "replace"), probe_data)
+        except Exception:
+            return None
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
         parent = await self._packages.get_package_run(execution.package_run_id)
@@ -500,7 +546,7 @@ class PackageRuntime:
         segments = plan.get("segments")
         if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "需要 1 至 200 个已完成分段")
-        paths: list[Path] = []
+        clip_entries: list[tuple[Path, dict[str, Any]]] = []
         for segment in segments:
             run_id = segment.get("runId") if isinstance(segment, dict) else None
             if not isinstance(run_id, str) or not run_id:
@@ -536,35 +582,166 @@ class PackageRuntime:
                 chosen = list(dict.fromkeys(approved))
             if not chosen:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
-            paths.extend(chosen)
+            for p in chosen:
+                clip_entries.append((p, segment))
+
+        paths = [p for p, _ in clip_entries]
         ffmpeg = await self._ffmpeg_path()
         target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(target.name + ".part")
-        list_path = target.with_name("concat.txt")
-        list_path.write_text(
-            "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
-            encoding="utf-8",
-        )
+        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+
+        if not needs_nle_pipeline(plan):
+            list_path = target.with_name("concat.txt")
+            list_path.write_text(
+                "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
+                encoding="utf-8",
+            )
+            try:
+                code, _stdout, stderr = await run_process(
+                    [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
+                     "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
+                    cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                )
+                if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
+                    detail = stderr.decode("utf-8", "replace")[-300:]
+                    raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 合成失败：{detail or code}")
+                with temp.open("rb") as handle:
+                    head = handle.read(12)
+                if b"ftyp" not in head:
+                    raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
+                os.replace(temp, target)
+            finally:
+                temp.unlink(missing_ok=True)
+                list_path.unlink(missing_ok=True)
+            return {"url": url, "segments": len(paths), "mode": "concat_copy"}
+
+        work_dir = target.parent / f".nle-{uuid4().hex[:8]}"
+        work_dir.mkdir(parents=True, exist_ok=True)
         try:
+            clip_specs: list[EpisodeClipSpec] = []
+            canvas_w = 720
+            canvas_h = 1280
+            canvas_fps = 24.0
+            first_probed = False
+            for path, meta in clip_entries:
+                probe = await self._probe_media_info(path)
+                qc_probe = parse_video_qc_output("", probe).get("probe", {}) if probe else {}
+                dur = float(qc_probe.get("durationSec") or 0.0)
+                if dur <= 0:
+                    try:
+                        dur = await self._probe_audio_duration(path)
+                    except Exception:
+                        dur = 5.0
+                if not first_probed and qc_probe.get("width") and qc_probe.get("height"):
+                    canvas_w = int(qc_probe["width"])
+                    canvas_h = int(qc_probe["height"])
+                    if qc_probe.get("fps"):
+                        canvas_fps = float(qc_probe["fps"])
+                    first_probed = True
+                trim_start = float(meta["trimStart"]) if isinstance(meta.get("trimStart"), (int, float)) else None
+                trim_end = float(meta["trimEnd"]) if isinstance(meta.get("trimEnd"), (int, float)) else None
+                if trim_end is None and isinstance(meta.get("durationSec"), (int, float)) and float(meta["durationSec"]) > 0:
+                    trim_end = (trim_start or 0.0) + float(meta["durationSec"])
+                clip_specs.append(
+                    EpisodeClipSpec(
+                        path=path,
+                        duration_sec=dur,
+                        has_audio=bool(qc_probe.get("hasAudio", True)),
+                        trim_start=trim_start,
+                        trim_end=trim_end,
+                    )
+                )
+
+            raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
+            overlay_specs: list[EpisodeOverlaySpec] = []
+            for item in raw_overlays[:40]:
+                if not isinstance(item, dict):
+                    continue
+                txt = str(item.get("text") or "").strip()
+                if not txt:
+                    continue
+                st = float(item.get("startSec") or 0.0)
+                en = float(item.get("endSec") or (st + 2.5))
+                overlay_specs.append(
+                    EpisodeOverlaySpec(
+                        kind=str(item.get("type") or "text"),
+                        text=txt,
+                        start_sec=max(0.0, st),
+                        end_sec=max(st + 0.1, en),
+                        position=str(item.get("position") or "bottom"),
+                        font_size=int(item["fontSize"]) if isinstance(item.get("fontSize"), (int, float)) else None,
+                        color=str(item["color"]).strip() if isinstance(item.get("color"), str) and item["color"].strip() else None,
+                    )
+                )
+
+            bgm_path: Path | None = None
+            if plan.get("bgmAudio"):
+                bgm_path = await self._materialize_story_media(plan["bgmAudio"], "audio", execution, work_dir, "bgm")
+
+            sfx_specs: list[EpisodeSfxSpec] = []
+            raw_sfx = plan.get("sfxTracks") if isinstance(plan.get("sfxTracks"), list) else []
+            for idx, item in enumerate(raw_sfx[:20]):
+                if not isinstance(item, dict) or not item.get("audio"):
+                    continue
+                sfx_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"sfx-{idx}")
+                sfx_specs.append(
+                    EpisodeSfxSpec(
+                        path=sfx_file,
+                        start_sec=max(0.0, float(item.get("startSec") or 0.0)),
+                        volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 0.85,
+                    )
+                )
+
+            keep_orig = plan.get("keepOriginalAudio") is not False
+            orig_vol = float(plan.get("originalVolume")) if isinstance(plan.get("originalVolume"), (int, float)) else 1.0
+            bgm_vol = float(plan.get("bgmVolume")) if isinstance(plan.get("bgmVolume"), (int, float)) else 0.22
+            audio_limiter = plan.get("audioLimiter") is not False
+
+            cmd, est_dur = build_episode_ffmpeg_args(
+                ffmpeg=ffmpeg,
+                clips=clip_specs,
+                output_path=temp,
+                width=canvas_w,
+                height=canvas_h,
+                fps=canvas_fps,
+                overlays=overlay_specs,
+                keep_original_audio=keep_orig,
+                original_volume=orig_vol,
+                bgm_path=bgm_path,
+                bgm_volume=bgm_vol,
+                sfx_tracks=sfx_specs,
+                audio_limiter=audio_limiter,
+                font_path=resolve_cjk_font_path(),
+            )
             code, _stdout, stderr = await run_process(
-                [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
-                 "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
-                cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
             )
             if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
-                detail = stderr.decode("utf-8", "replace")[-300:]
-                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 合成失败：{detail or code}")
+                detail = stderr.decode("utf-8", "replace")[-400:]
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 精剪合成失败：{detail or code}")
             with temp.open("rb") as handle:
                 head = handle.read(12)
             if b"ftyp" not in head:
                 raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
             os.replace(temp, target)
+            qc = await self._run_video_qc(target, work_dir)
         finally:
             temp.unlink(missing_ok=True)
-            list_path.unlink(missing_ok=True)
-        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
-        return {"url": url, "segments": len(paths)}
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+        return {
+            "url": url,
+            "segments": len(clip_specs),
+            "mode": "nle_master",
+            "durationSec": est_dur,
+            "overlayCount": len(overlay_specs),
+            "hasBgm": bgm_path is not None,
+            "sfxCount": len(sfx_specs),
+            "audioLimiter": audio_limiter,
+            **({"qc": qc} if qc is not None else {}),
+        }
 
     async def _ffprobe_path(self) -> str:
         if self._video_postproc is not None:

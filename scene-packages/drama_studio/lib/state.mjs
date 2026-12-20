@@ -77,19 +77,17 @@ export function createEmptySummary() {
 
 export function createEmptySeries(series) {
   return {
-    style: "",
-    director_style: "",
-    director_treatment: "",
     series,
     series_bible: "",
     genre: "",
     style: "",
+    style_lock: true,
+    style_negative: "",
+    director_style: "",
+    director_treatment: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
     symbolic_prop_mode: false,
-    outlines: [],
-    character_assets: [],
-    scene_assets: [],
     prop_assets: [],
     voice_reference_audio: [],
     generated_assets: [],
@@ -101,8 +99,9 @@ function compactSeriesRecord(sDoc) {
   return {
     series: sDoc.series,
     series_bible: String(sDoc.series_bible || "").slice(0, 1200),
-    genre: sDoc.genre || "",
     style: sDoc.style || "",
+    style_lock: sDoc.style_lock !== false,
+    style_negative: sDoc.style_negative || "",
     director_style: sDoc.director_style || "",
     director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
@@ -138,18 +137,18 @@ export function createEmptyEpisode(series, episodeNo) {
   return {
     schemaVersion: 3,
     key: episodeKey(series, episodeNo),
-    style: "",
-    director_style: "",
-    director_treatment: "",
     series,
     episode_no: episodeNo,
     series_bible: "",
     bible: "",
     style: "",
+    style_lock: true,
+    style_negative: "",
+    director_style: "",
+    director_treatment: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
     symbolic_prop_mode: false,
-    story: null,
     plan: null,
     storyboard: null,
     segments: {},
@@ -419,11 +418,23 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     : typeof episodeDoc?.symbolic_prop_mode === "boolean"
       ? episodeDoc.symbolic_prop_mode
       : Boolean(seriesDoc?.symbolic_prop_mode);
+  const styleLock = typeof inputs.style_lock === "boolean"
+    ? inputs.style_lock
+    : typeof episodeDoc?.style_lock === "boolean"
+      ? episodeDoc.style_lock
+      : seriesDoc?.style_lock !== false;
+
+  const styleNegative = (typeof inputs.style_negative === "string" && inputs.style_negative.trim())
+    || (typeof episodeDoc?.style_negative === "string" && episodeDoc.style_negative.trim())
+    || (typeof seriesDoc?.style_negative === "string" && seriesDoc.style_negative.trim())
+    || "";
 
   return {
     bible: inputBible || epBible || seriesBible,
     genre,
     style,
+    style_lock: styleLock,
+    style_negative: styleNegative,
     director_style: directorStyle,
     director_treatment: directorTreatment,
     symbolic_prop_mode: symbolicPropMode,

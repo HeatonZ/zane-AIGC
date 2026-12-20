@@ -8,6 +8,24 @@ import {
   syncSummary,
 } from "../state.mjs";
 
+function parseJsonArrayInput(raw, fieldName) {
+  if (raw == null || raw === "") return [];
+  let parsed = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error(`${fieldName} 必须为合法 JSON 数组`);
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(`${fieldName} 必须为数组`);
+  }
+  return parsed;
+}
+
 export async function rebuildEpisode({ framework, inputs, log }) {
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
@@ -17,21 +35,95 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const { doc, value: target, revision } = await loadDoc(framework, storeKey, () => createEmptyEpisode(series, episodeNo));
   if (!doc || !doc.value) throw new Error("请先创建这一集");
 
-  const ordered = Object.values(target.segments || {})
-    .filter(seg => seg && typeof seg.segment === "string")
-    .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
+  const rawClips = parseJsonArrayInput(inputs.clips ?? inputs.edit_list, "clips");
+  const rawOverlays = parseJsonArrayInput(inputs.overlays, "overlays");
+  const rawSfx = parseJsonArrayInput(inputs.sfx_tracks, "sfx_tracks");
 
-  if (!ordered.length || ordered.some(seg => seg.status !== "completed" || !seg.sceneRunId)) {
-    throw new Error("所有已登记分段完成后才可拼片");
+  let planSegments;
+  let segments;
+  if (rawClips.length > 0) {
+    planSegments = [];
+    segments = [];
+    for (const item of rawClips) {
+      if (!item || typeof item !== "object" || typeof item.segment !== "string" || !item.segment.trim()) {
+        throw new Error("clips 每项必须指定有效的 segment 段号");
+      }
+      const segId = item.segment.trim();
+      const seg = target.segments?.[segId];
+      if (!seg || seg.status !== "completed" || !seg.sceneRunId) {
+        throw new Error(`剪辑单引用的分段未完成或不存在：${segId}`);
+      }
+      const entry = { runId: seg.sceneRunId, files: seg.files };
+      const trimStart = item.trim_start ?? item.trimStart ?? item.in_sec;
+      const trimEnd = item.trim_end ?? item.trimEnd ?? item.out_sec;
+      const durationSec = item.duration_sec ?? item.durationSec;
+      if (trimStart != null && Number.isFinite(Number(trimStart))) entry.trimStart = Math.max(0, Number(trimStart));
+      if (trimEnd != null && Number.isFinite(Number(trimEnd))) entry.trimEnd = Math.max(0, Number(trimEnd));
+      if (durationSec != null && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0) {
+        entry.durationSec = Number(durationSec);
+      }
+      planSegments.push(entry);
+      segments.push(segId);
+    }
+  } else {
+    const ordered = Object.values(target.segments || {})
+      .filter(seg => seg && typeof seg.segment === "string")
+      .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
+
+    if (!ordered.length || ordered.some(seg => seg.status !== "completed" || !seg.sceneRunId)) {
+      throw new Error("所有已登记分段完成后才可拼片");
+    }
+    planSegments = ordered.map(seg => ({ runId: seg.sceneRunId, files: seg.files }));
+    segments = ordered.map(seg => seg.segment);
   }
 
-  const result = await framework.localExport.writePlan({
+  const normalizedOverlays = rawOverlays
+    .filter(ov => ov && typeof ov === "object" && typeof ov.text === "string" && ov.text.trim())
+    .map(ov => ({
+      type: String(ov.type || "text").trim().toLowerCase(),
+      text: ov.text.trim(),
+      startSec: Number.isFinite(Number(ov.start_sec ?? ov.startSec)) ? Math.max(0, Number(ov.start_sec ?? ov.startSec)) : 0,
+      endSec: Number.isFinite(Number(ov.end_sec ?? ov.endSec)) ? Math.max(0.1, Number(ov.end_sec ?? ov.endSec)) : 3,
+      position: String(ov.position || "bottom").trim(),
+      ...(Number.isFinite(Number(ov.font_size ?? ov.fontSize)) ? { fontSize: Number(ov.font_size ?? ov.fontSize) } : {}),
+      ...(typeof ov.color === "string" && ov.color.trim() ? { color: ov.color.trim() } : {}),
+    }));
+
+  const normalizedSfx = rawSfx
+    .filter(s => s && typeof s === "object" && s.audio)
+    .map(s => ({
+      audio: s.audio,
+      startSec: Number.isFinite(Number(s.start_sec ?? s.startSec)) ? Math.max(0, Number(s.start_sec ?? s.startSec)) : 0,
+      volume: Number.isFinite(Number(s.volume)) ? Number(s.volume) : 0.85,
+    }));
+
+  const bgmAudio = Array.isArray(inputs.bgm_audio) ? inputs.bgm_audio[0] : (inputs.bgm_audio || null);
+  const keepOriginalAudio = typeof inputs.keep_original_audio === "boolean" ? inputs.keep_original_audio : undefined;
+  const originalVolume = inputs.original_volume != null && Number.isFinite(Number(inputs.original_volume))
+    ? Number(inputs.original_volume)
+    : undefined;
+  const bgmVolume = inputs.bgm_volume != null && Number.isFinite(Number(inputs.bgm_volume))
+    ? Number(inputs.bgm_volume)
+    : undefined;
+  const audioLimiter = typeof inputs.audio_limiter === "boolean"
+    ? inputs.audio_limiter
+    : ((bgmAudio || normalizedSfx.length > 0) ? true : undefined);
+
+  const exportPlan = {
     kind: "episode-video",
     title: target.label || episodeLabel(series, episodeNo),
-    segments: ordered.map(seg => ({ runId: seg.sceneRunId, files: seg.files })),
-  });
+    segments: planSegments,
+    ...(normalizedOverlays.length ? { overlays: normalizedOverlays } : {}),
+    ...(keepOriginalAudio !== undefined ? { keepOriginalAudio } : {}),
+    ...(originalVolume !== undefined ? { originalVolume } : {}),
+    ...(bgmAudio ? { bgmAudio } : {}),
+    ...(bgmVolume !== undefined ? { bgmVolume } : {}),
+    ...(normalizedSfx.length ? { sfxTracks: normalizedSfx } : {}),
+    ...(audioLimiter !== undefined ? { audioLimiter } : {}),
+  };
 
-  const segments = ordered.map(seg => seg.segment);
+  const result = await framework.localExport.writePlan(exportPlan);
+
   const current = await loadDoc(framework, storeKey, () => createEmptyEpisode(series, episodeNo));
   if (current.revision !== revision) {
     throw new Error("拼片期间工程账发生变化，请按当前选片重新拼接");
@@ -41,11 +133,12 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     mergedAt: new Date().toISOString(),
     mergedFile: result.url,
     mergedSegments: segments,
+    ...(result.qc ? { mergedQc: result.qc } : {}),
   });
   await framework.store.set(storeKey, current.value, { expectedRevision: revision });
   await syncSummary(framework, current.value, log);
 
-  log("info", "整集拼片完成", { episodeKey: key, segments });
+  log("info", "整集拼片完成", { episodeKey: key, segments, mode: result.mode || "concat_copy" });
   return {
     outputs: {
       action: "rebuild_episode",
@@ -53,6 +146,13 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       file: result.url,
       result: [result.url],
       segments,
+      ...(result.mode ? { mode: result.mode } : {}),
+      ...(result.durationSec != null ? { durationSec: result.durationSec } : {}),
+      ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
+      ...(result.hasBgm != null ? { hasBgm: result.hasBgm } : {}),
+      ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
+      ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
+      ...(result.qc ? { qc: result.qc } : {}),
     },
   };
 }

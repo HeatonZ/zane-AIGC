@@ -31,9 +31,11 @@ export async function createSeries({ framework, inputs, log }) {
       doc.series_bible = bible;
       if (typeof inputs.genre === "string" && inputs.genre.trim()) doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
-      if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
+      if (typeof inputs.style_lock === "boolean") doc.style_lock = inputs.style_lock;
+      if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string" && inputs.director_style.trim()) doc.director_style = inputs.director_style.trim();
       if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) doc.director_treatment = inputs.director_treatment.trim();
+      if (inputs.ratio) doc.ratio = inputs.ratio;
       if (inputs.mp) doc.mp = inputs.mp;
       if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
@@ -67,11 +69,11 @@ export async function updateSeries({ framework, inputs, log }) {
     seriesStoreKey(series),
     () => createEmptySeries(series),
     (doc) => {
-      if (typeof inputs.series_bible === "string" && inputs.series_bible.trim()) {
-        doc.series_bible = inputs.series_bible.trim();
-      }
+      if (typeof inputs.series_bible === "string" && inputs.series_bible.trim()) doc.series_bible = inputs.series_bible.trim();
       if (typeof inputs.genre === "string") doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string") doc.style = inputs.style.trim();
+      if (typeof inputs.style_lock === "boolean") doc.style_lock = inputs.style_lock;
+      if (typeof inputs.style_negative === "string") doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string") doc.director_style = inputs.director_style.trim();
       if (typeof inputs.director_treatment === "string") doc.director_treatment = inputs.director_treatment.trim();
       if (inputs.ratio) doc.ratio = inputs.ratio;

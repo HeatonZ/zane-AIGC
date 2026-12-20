@@ -1,0 +1,86 @@
+"""Unit tests for NLE episode composition (trimming, overlays, multi-track audio, anti-clipping limiter)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import unittest
+
+from backend.domains.packages.episode_compose import (
+    EpisodeClipSpec,
+    EpisodeOverlaySpec,
+    EpisodeSfxSpec,
+    build_drawtext_filter,
+    build_episode_ffmpeg_args,
+    needs_nle_pipeline,
+)
+
+
+class EpisodeComposeTest(unittest.TestCase):
+    def test_plain_concat_does_not_trigger_nle_pipeline(self) -> None:
+        self.assertFalse(needs_nle_pipeline({
+            "kind": "episode-video",
+            "segments": [{"runId": "r1", "files": ["/a.mp4"]}],
+        }))
+
+    def test_trim_overlay_bgm_sfx_or_limiter_triggers_nle_pipeline(self) -> None:
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1", "trimStart": 0.5}]}))
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1"}], "overlays": [{"text": "¥3亿"}]}))
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1"}], "bgmAudio": {"assetId": "b1", "assetVersion": 1}}))
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1"}], "keepOriginalAudio": False}))
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1"}], "audioLimiter": True}))
+
+    def test_drawtext_filter_escapes_and_styles_number_and_stamp(self) -> None:
+        num_f = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="number", text="金额: ¥300,000,000", start_sec=1.0, end_sec=3.5, position="top_right"),
+            font_path="C:/Windows/Fonts/msyh.ttc",
+            video_height=1280,
+        )
+        self.assertIn("fontfile='C\\:/Windows/Fonts/msyh.ttc'", num_f)
+        self.assertIn("金额\\: ¥300\\,000\\,000", num_f)
+        self.assertIn("fontcolor=#FFD54F", num_f)
+        self.assertIn("enable='between(t,1.000,3.500)'", num_f)
+
+        stamp_f = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="stamp", text="已批准", start_sec=2.0, end_sec=4.0, position="center"),
+            font_path=None,
+            video_height=1280,
+        )
+        self.assertIn("fontcolor=#D91E18", stamp_f)
+        self.assertIn("bordercolor=#D91E18", stamp_f)
+
+    def test_build_episode_ffmpeg_args_full_nle_graph(self) -> None:
+        cmd, total_dur = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[
+                EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=6.0, has_audio=True, trim_start=0.5, trim_end=4.5),
+                EpisodeClipSpec(path=Path("s02.mp4"), duration_sec=5.0, has_audio=False, trim_start=0.0, trim_end=3.0),
+            ],
+            output_path=Path("out.mp4"),
+            width=720,
+            height=1280,
+            fps=24.0,
+            overlays=[EpisodeOverlaySpec(kind="stamp", text="绝密", start_sec=1.0, end_sec=3.0, position="center")],
+            keep_original_audio=True,
+            original_volume=0.85,
+            bgm_path=Path("bgm.mp3"),
+            bgm_volume=0.2,
+            sfx_tracks=[EpisodeSfxSpec(path=Path("whoosh.wav"), start_sec=2.5, volume=0.9)],
+            audio_limiter=True,
+            font_path=None,
+        )
+        self.assertEqual(total_dur, 7.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("trim=start=0.500:end=4.500", fc)
+        self.assertIn("anullsrc=r=48000:cl=stereo", fc)
+        self.assertIn("concat=n=2:v=1:a=1[vcat][acat]", fc)
+        self.assertIn("drawtext=", fc)
+        self.assertIn("[abgm]", fc)
+        self.assertIn("adelay=2500|2500[asfx0]", fc)
+        self.assertIn("amix=inputs=3:duration=first", fc)
+        self.assertIn("alimiter=limit=0.891", fc)
+        self.assertIn("[vout]", cmd)
+        self.assertIn("[aout]", cmd)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,3 +1,4 @@
+import { classifyUpstreamFailure } from "../director.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -67,8 +68,9 @@ export async function createStory({ framework, inputs, log }) {
     });
   } catch (error) {
     const msg = String(error?.message ?? error);
+    const diag = classifyUpstreamFailure(msg);
     throw new Error(
-      `${msg}\n【降级路径】可直接调用 create_episode（传入 series、episode_no、series_bible 与 idea）跳过故事正文生成，随后继续 design_plan / generate_assets / run_segment。`,
+      `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 create_episode（传入 series、episode_no、series_bible 与 idea）跳过故事正文生成，随后继续 design_plan / generate_assets / run_segment。`,
     );
   }
 

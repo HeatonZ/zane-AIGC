@@ -274,7 +274,74 @@ export function buildTemporalBeatsBlock(beats, brief, fallbackSeconds = 8) {
   };
 }
 
-export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord, qc = null) {
+export function buildStyleLockBlock({ style = "", styleLock = true, styleNegative = "" } = {}) {
+  const cleanStyle = String(style || "").trim();
+  const cleanNeg = String(styleNegative || "").trim();
+  if (styleLock === false || (!cleanStyle && !cleanNeg)) {
+    return { applied: false, profile: null, block: "", negativeSummary: "" };
+  }
+  const lower = cleanStyle.toLowerCase();
+  const is2D = /2d|赛璐璐|二次元|日漫|国漫|手绘|平涂|漫画|anime|cel/.test(lower);
+  const is3D = /3d|写实|电影|实拍|cg|仙侠|虚幻|unreal|photoreal|live/.test(lower);
+  let profile = "custom";
+  let autoNeg = "严禁中途切换渲染体系、画风漂移、材质突变或引入不协调的平面贴纸/过曝白洞。";
+  if (is2D && !is3D) {
+    profile = "2d_cel";
+    autoNeg = "严格锁定 2D 赛璐璐平涂画风与清晰闭合轮廓线；严禁漂移为厚涂、油画笔触、3D写实渲染、写实皮肤毛孔或混合画风。";
+  } else if (is3D) {
+    profile = "3d_cinematic";
+    autoNeg = "严格锁定 3D 电影级物理光照与立体材质；严禁混入 2D 平面光环、卡通描边、贴纸式特效、过曝白洞或失控炫光。";
+  }
+  const lines = [];
+  if (cleanStyle) lines.push(`锁定目标画风：${cleanStyle}`);
+  lines.push(`硬性负向画风约束：${autoNeg}`);
+  if (cleanNeg) lines.push(`附加负向禁忌：${cleanNeg}`);
+  return {
+    applied: true,
+    profile,
+    block: "【画风硬锁定与负向约束（跨镜头严禁漂移）】\n" + lines.join("\n"),
+    negativeSummary: cleanNeg ? `${autoNeg} ${cleanNeg}` : autoNeg,
+  };
+}
+
+export function buildSubjectStateBlock(subjectState) {
+  const text = typeof subjectState === "string"
+    ? subjectState.trim()
+    : (subjectState && typeof subjectState === "object"
+      ? Object.entries(subjectState)
+          .filter(([, v]) => v != null && String(v).trim())
+          .map(([k, v]) => `${k}：${String(v).trim()}`)
+          .join("；")
+      : "");
+  if (!text) return { text: "", block: "" };
+  return {
+    text,
+    block: `【跨段主体形态锁定（严禁同段内出现矛盾形态或退回前置阶段）】\n${text}`,
+  };
+}
+
+export function classifyUpstreamFailure(errorMessage) {
+  const raw = String(errorMessage || "");
+  const lower = raw.toLowerCase();
+  if (/policy|safety|content.?filter|blocked|敏感|违规|审核|prohibited|unsafe/.test(lower)) {
+    return {
+      category: "POLICY_OR_SAFETY",
+      advice: "检测到可能的内容安全/策略误杀：请将敏感实体或冲突动词改写为中性视觉描述（如以“金色神禽/古玉灵兽/光影对峙”替代易触发词），或直接调用 produce_segment 并传入结构化有序 beats 数组逐段出片（不要退回裸写整段长 brief）。",
+    };
+  }
+  if (/parse|schema|json|validation|format|结构|解析/.test(lower)) {
+    return {
+      category: "SCHEMA_OR_PARSE",
+      advice: "检测到上游结构化输出解析失败：建议缩减单次 max_sheets（如设为 3–4）重试，或保留策划节奏结构，直接用 produce_segment 配合有序 beats 数组（每段 1–3 个节拍）逐段出片。",
+    };
+  }
+  return {
+    category: "UPSTREAM_ERROR",
+    advice: "可稍后重试，或直接调用 produce_segment 配合有序 beats 数组（每段 1–3 个节拍）逐段出片以保持结构可控。",
+  };
+}
+
+export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord, qc = null, styleLockInfo = null) {
   const director = segmentRecord?.director || {};
   const list = [
     {
@@ -302,6 +369,18 @@ export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord, qc =
         : "核对结尾是否留出干净的剪辑切点、无突然截断台词或画面闪烁。",
     },
   ];
+  if (styleLockInfo?.applied) {
+    list.push({
+      dimension: "画风锁定核验",
+      check: `对照 contactSheet 逐秒检查是否满足画风锁（${styleLockInfo.profile}）：${styleLockInfo.negativeSummary}`,
+    });
+  }
+  if (segmentRecord?.subject_state) {
+    list.push({
+      dimension: "主体形态一致性",
+      check: `核对全段主体形态是否严格符合设定「${segmentRecord.subject_state}」，无倒退或形态分裂。`,
+    });
+  }
   if (qc && Array.isArray(qc.warnings) && qc.warnings.length) {
     list.push({
       dimension: "自动质检告警（ffmpeg）",

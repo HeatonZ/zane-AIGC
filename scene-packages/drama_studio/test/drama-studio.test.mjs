@@ -549,6 +549,7 @@ describe("drama_studio full pipeline", () => {
       prevFrameMode: "reference",
       previewFrameCount: 0,
       hasContactSheet: false,
+      styleLock: { applied: true, profile: "3d_cinematic" },
       visualVerified: false,
       directorContext: {
         position: "第 1/2 段（s01）",
@@ -1072,5 +1073,129 @@ describe("drama_studio full pipeline", () => {
       runId: "tqc-6",
     });
     expect(s03.outputs.receipt.temporalWarnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("P1/P2：硬画风锁、主体形态锁、策略误杀分类降级与 assemble_episode 精剪/叠加层/分轨混音限幅", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.storyboard = ({ runId }) => ({ runId, status: "failed", error: "Content policy safety filter blocked", outputs: [] });
+    handlers.video = ({ runId, inputValues }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "video", type: "video_list", value: [`/media/${runId}.mp4`] },
+        { key: "prompt", type: "text", value: String(inputValues.prompt || "") },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const capturedExportPlans = [];
+    const origWritePlan = mock.framework.localExport.writePlan;
+    mock.framework.localExport.writePlan = async (plan) => {
+      capturedExportPlans.push(plan);
+      if (plan.kind === "episode-video") {
+        return {
+          url: "/api/v1/self/packages/drama_studio/runs/ep-nle/export",
+          segments: plan.segments.length,
+          mode: "nle_master",
+          durationSec: 6.5,
+          overlayCount: (plan.overlays || []).length,
+          hasBgm: Boolean(plan.bgmAudio),
+          sfxCount: (plan.sfxTracks || []).length,
+          audioLimiter: Boolean(plan.audioLimiter),
+          qc: { passed: true, warningCount: 0, warnings: [], audio: { maxVolumeDb: -1.1, clippingRisk: false } },
+        };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "三亿豪门与神禽",
+        series_bible: "3D电影级写实，金红神禽与红章合约",
+        style: "3D写实电影感",
+        style_lock: true,
+        style_negative: "严禁出现卡通2D光环",
+      },
+      runId: "p12-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "三亿豪门与神禽", episode_no: "1", idea: "亮出三亿合约" },
+      runId: "p12-2",
+    });
+
+    // 分镜被内容策略误杀时，返回 POLICY_OR_SAFETY 分类与可操作建议
+    await expect(
+      pkg.run({
+        action: "generate_storyboard",
+        inputs: { series: "三亿豪门与神禽", episode_no: "1" },
+        runId: "p12-sb",
+      }),
+    ).rejects.toThrow("POLICY_OR_SAFETY");
+
+    const s01 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "三亿豪门与神禽",
+        episode_no: "1",
+        segment: "s01",
+        brief: "手举无字空白合约的特写",
+        subject_state: "当前阶段：刚破壳雏凤（湿润金羽）；严禁退回蛋或提前变大凤",
+        target_seconds: 5,
+      },
+      runId: "p12-3",
+    });
+    const vCall1 = mock.sceneCalls.filter(c => c.scene === "video")[0];
+    expect(vCall1.inputValues.prompt).toContain("【画风硬锁定与负向约束");
+    expect(vCall1.inputValues.prompt).toContain("严禁混入 2D 平面光环");
+    expect(vCall1.inputValues.prompt).toContain("严禁出现卡通2D光环");
+    expect(vCall1.inputValues.prompt).toContain("【跨段主体形态锁定");
+    expect(s01.outputs.receipt.styleLock.profile).toBe("3d_cinematic");
+    expect(s01.outputs.receipt.subjectState).toContain("刚破壳雏凤");
+
+    // review_segment 包含画风锁定与主体形态审片项
+    const rev = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "三亿豪门与神禽", episode_no: "1", segment: "s01" },
+      runId: "p12-rev",
+    });
+    expect(rev.outputs.auditChecklist.some(item => item.dimension === "画风锁定核验")).toBe(true);
+    expect(rev.outputs.auditChecklist.some(item => item.dimension === "主体形态一致性")).toBe(true);
+
+    // assemble_episode 传入剪辑裁切、金额/红章后期叠加层、分轨音频与防削波限幅
+    const asm = await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "三亿豪门与神禽",
+        episode_no: "1",
+        clips: [{ segment: "s01", trim_start: 0.5, duration_sec: 4.0 }],
+        overlays: [
+          { type: "number", text: "¥300,000,000", start_sec: 1.0, end_sec: 3.5, position: "top_right" },
+          { type: "stamp", text: "已批准", start_sec: 2.0, end_sec: 4.0, position: "center" },
+        ],
+        keep_original_audio: true,
+        original_volume: 0.9,
+        bgm_audio: [{ assetId: "bgm-1", assetVersion: 1, mediaKind: "audio" }],
+        bgm_volume: 0.2,
+        sfx_tracks: [{ audio: { assetId: "sfx-stamp", assetVersion: 1, mediaKind: "audio" }, start_sec: 2.0, volume: 0.95 }],
+        audio_limiter: true,
+      },
+      runId: "p12-asm",
+    });
+    const epPlan = capturedExportPlans.find(p => p.kind === "episode-video");
+    expect(epPlan.segments).toHaveLength(1);
+    expect(epPlan.segments[0].trimStart).toBe(0.5);
+    expect(epPlan.segments[0].durationSec).toBe(4.0);
+    expect(epPlan.overlays).toHaveLength(2);
+    expect(epPlan.overlays[0].type).toBe("number");
+    expect(epPlan.overlays[1].type).toBe("stamp");
+    expect(epPlan.bgmAudio.assetId).toBe("bgm-1");
+    expect(epPlan.sfxTracks).toHaveLength(1);
+    expect(epPlan.audioLimiter).toBe(true);
+    expect(asm.outputs.mode).toBe("nle_master");
+    expect(asm.outputs.overlayCount).toBe(2);
+    expect(asm.outputs.audioLimiter).toBe(true);
+    expect(asm.outputs.qc.passed).toBe(true);
   });
 });
