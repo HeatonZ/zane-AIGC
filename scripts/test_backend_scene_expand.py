@@ -346,6 +346,56 @@ class TestSceneExpand(unittest.IsolatedAsyncioTestCase):
             {"images": "local:p1_fail"},
         ])
 
+    async def test_for_each_nested_llm_prompt_template_preserves_declared_input(self) -> None:
+        from backend.engine.providers.core import DirectLlmProvider
+
+        child_wf = {
+            "sceneId": "img_gen",
+            "inputs": [{"key": "prompt", "type": "text", "required": True}],
+            "steps": [
+                {
+                    "id": "local_prompt",
+                    "name": "改写提示词",
+                    "kind": "capability",
+                    "capabilityId": "core.llm",
+                    "inputs": [{"key": "prompt", "sourceRef": "input.prompt"}],
+                    "promptTemplate": "用户原始需求：{{input.prompt}}",
+                    "outputs": [{"key": "prompt", "type": "text"}],
+                }
+            ],
+            "outputs": [{"key": "prompt", "type": "text", "sourceRef": "step.local_prompt.outputs.prompt"}],
+        }
+        parent_wf = {
+            "sceneId": "assets",
+            "inputs": [],
+            "steps": [
+                {
+                    "id": "gen_assets",
+                    "name": "批量生图",
+                    "kind": "scene",
+                    "scene": {"sceneId": "img_gen"},
+                    "execution": {"mode": "for_each", "sourceRef": "input.items"},
+                    "inputs": [{"key": "prompt", "sourceRef": "iteration.item.prompt"}],
+                    "outputs": [{"key": "prompt", "type": "text"}],
+                }
+            ],
+            "outputs": [],
+        }
+        svc = _FakeSceneService({"img_gen": (1, {1: child_wf})})
+        expanded = await expand_workflow_scenes(parent_wf, scene_service=svc, parent_scene_id="assets")
+        lp = expanded["steps"][0]
+        self.assertEqual(lp["inputs"][0]["sourceRef"], "iteration.item.prompt")
+        self.assertEqual(lp["promptTemplate"], "用户原始需求：{{input.prompt}}")
+        self.assertEqual(
+            DirectLlmProvider._render_template(lp["promptTemplate"], {"prompt": "宽刃长刀与断刃"}),
+            "用户原始需求：宽刃长刀与断刃",
+        )
+        # Legacy already-expanded snapshot compatibility:
+        self.assertEqual(
+            DirectLlmProvider._render_template("用户原始需求：{{iteration.item.prompt}}", {"prompt": "宽刃长刀与断刃"}),
+            "用户原始需求：宽刃长刀与断刃",
+        )
+
     async def test_cycle_detection(self) -> None:
         wf_a = {
             "sceneId": "a",

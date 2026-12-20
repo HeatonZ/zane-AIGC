@@ -105,7 +105,7 @@
           "upload",
           "none"
         ],
-        "defaultValue": "auto"
+        "defaultValue": "none"
       },
       {
         "key": "bgm_prompt",

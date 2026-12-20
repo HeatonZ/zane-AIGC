@@ -28,7 +28,7 @@
       {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
-        "versionId": "pub-visual-asset-receipt-8f2e5498"
+        "versionId": "pub-visual-asset-receipt-v048-3dd44c50"
       },
       {
         "key": "storyboard",
@@ -38,7 +38,7 @@
       {
         "key": "video",
         "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-        "versionId": "pub_592a84bca691"
+        "versionId": "pub_h3_concise_v048_dbddef95"
       },
       {
         "key": "postproc",
@@ -201,10 +201,9 @@
       },
       {
         "key": "inherit_prev_last_frame",
-        "type": "boolean",
-        "label": "承接上一段尾帧（出片时自动把上一段抽取的尾帧加入参考图，增强跨段一致性）",
+        "label": "承接上一段尾帧（默认开启：自动把上一段抽取的尾帧加入参考图增强跨段一致性；跨场景转场时可设为 false 关闭）",
         "required": false,
-        "defaultValue": false
+        "defaultValue": true
       }
     ],
     "entry": "index.mjs",
@@ -452,7 +451,7 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；自动抽首/中/尾关键帧返回 previewFrames 与 lastFrame）。可开 inherit_prev_last_frame 承接上一段尾帧增强跨段一致性。注意：receipt.visualVerified 恒为 false，script 仅是生成前提示词而非成片证据，验收须看视频或 previewFrames。",
+          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；自动抽首/中/尾关键帧返回 previewFrames 与 lastFrame）。默认开启 inherit_prev_last_frame 自动承接上一段尾帧增强跨段一致性（转场时可显式传 false 关闭）。注意：receipt.visualVerified 恒为 false，script 仅是生成前提示词而非成片证据，验收须看视频或 previewFrames。",
           "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame"],
           "requiredFields": ["series", "episode_no", "segment"]
         },

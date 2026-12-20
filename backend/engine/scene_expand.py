@@ -106,12 +106,18 @@ def _rewrite_template(
     *,
     prefix: str,
     input_bindings: dict[str, dict[str, Any]],
+    declared_input_keys: set[str] | None = None,
 ) -> str:
     if not template or "{{" not in template:
         return template
 
     def repl(match: re.Match[str]) -> str:
         expr = match.group(1).strip()
+        if declared_input_keys:
+            base = expr[6:] if expr.startswith("input.") else expr
+            top_key = base.split(".", 1)[0]
+            if top_key in declared_input_keys:
+                return "{{" + expr + "}}"
         new_ref, lit = _rewrite_ref_str(expr, prefix=prefix, input_bindings=input_bindings)
         if lit is not None:
             return _stringify_literal(lit["value"])
@@ -122,7 +128,6 @@ def _rewrite_template(
         return "{{" + new_ref + "}}"
 
     return _TEMPLATE_REF_RE.sub(repl, template)
-
 
 def _rewrite_condition(
     cond: dict[str, Any] | None,
@@ -403,10 +408,18 @@ def _rewrite_child_step(
         new_inputs.append(item)
     s["inputs"] = new_inputs
 
-    # Rewrite promptTemplate
+    # Rewrite promptTemplate (preserve {{input.<key>}} when <key> is bound in s["inputs"])
+    declared_input_keys = {
+        str(inp.get("key") or "").strip()
+        for inp in new_inputs
+        if isinstance(inp, dict) and str(inp.get("key") or "").strip()
+    }
     if isinstance(s.get("promptTemplate"), str) and s["promptTemplate"]:
         s["promptTemplate"] = _rewrite_template(
-            s["promptTemplate"], prefix=prefix, input_bindings=input_bindings
+            s["promptTemplate"],
+            prefix=prefix,
+            input_bindings=input_bindings,
+            declared_input_keys=declared_input_keys,
         )
 
     # Rewrite capabilityConfig.skillRef
