@@ -34,9 +34,10 @@ export async function createEpisode({ framework, inputs, log }) {
   const { value: updatedSeries } = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (inputBible || !sDoc.series_bible) sDoc.series_bible = bible;
     if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
+    if (typeof inputs.style_lock === "boolean") sDoc.style_lock = inputs.style_lock;
+    if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) sDoc.style_negative = inputs.style_negative.trim();
     if (typeof inputs.director_style === "string" && inputs.director_style.trim()) sDoc.director_style = inputs.director_style.trim();
     if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) sDoc.director_treatment = inputs.director_treatment.trim();
-    if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
     if (!existingSeriesDoc?.value || !sDoc.ratio) {
       if (inputs.ratio) sDoc.ratio = inputs.ratio;
     }
@@ -61,10 +62,11 @@ export async function createEpisode({ framework, inputs, log }) {
     (ep) => {
       ep.series_bible = bible;
       ep.style = String(inputs.style || updatedSeries.style || "").trim();
+      ep.style_lock = typeof inputs.style_lock === "boolean" ? inputs.style_lock : updatedSeries.style_lock !== false;
+      ep.style_negative = String(inputs.style_negative || updatedSeries.style_negative || "").trim();
       ep.director_style = String(inputs.director_style || updatedSeries.director_style || "").trim();
       ep.director_treatment = String(inputs.director_treatment || updatedSeries.director_treatment || "").trim();
       ep.genre = String(inputs.genre || updatedSeries.genre || "").trim();
-      ep.style = String(inputs.style || updatedSeries.style || "").trim();
       if (typeof inputs.idea === "string" && inputs.idea.trim()) {
         ep.idea = inputs.idea.trim();
       }

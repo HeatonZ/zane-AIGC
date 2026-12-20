@@ -1,5 +1,6 @@
 import {
   buildDirectorBriefFromBoard,
+  classifyUpstreamFailure,
   extractBoardDirectorMeta,
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
@@ -67,20 +68,20 @@ export async function generateStoryboard({ framework, inputs, log }) {
     ...(inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "" ? { seed: Number(inputs.seed) } : {}),
   };
 
-  log("info", "开始生成分镜脚本与分镜图", { series, episodeNo, maxSheets, refCount: referenceImages.length });
   let res;
   try {
     res = await runBoundScene(framework, {
       scene: "storyboard",
       inputValues: sceneInputs,
-      title: episodeLabel(series, episodeNo) + " 分镜设计",
+      title: `${episodeLabel(series, episodeNo)} 分镜设计`,
     });
   } catch (error) {
     const msg = String(error?.message ?? error);
+    const diag = classifyUpstreamFailure(msg);
     const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
-    const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 按段撰写 brief）" : "";
+    const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
     throw new Error(
-      `${msg}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与 brief 逐段出片${planHint}。`,
+      `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
     );
   }
 

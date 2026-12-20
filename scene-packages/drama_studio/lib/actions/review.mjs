@@ -1,6 +1,7 @@
 import {
   buildReviewAuditChecklist,
   buildSegmentDirectorContext,
+  buildStyleLockBlock,
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
 import {
@@ -105,7 +106,12 @@ export async function reviewSegment({ framework, inputs, log }) {
   const videoFiles = Array.isArray(targetTake?.files) && targetTake.files.length
     ? targetTake.files
     : (Array.isArray(segRec.files) ? segRec.files : []);
-  const auditChecklist = buildReviewAuditChecklist(segRec, prevRec, qc);
+  const styleLockInfo = buildStyleLockBlock({
+    style: inherited.style,
+    styleLock: inherited.style_lock,
+    styleNegative: inherited.style_negative,
+  });
+  const auditChecklist = buildReviewAuditChecklist(segRec, prevRec, qc, styleLockInfo);
 
   return {
     outputs: {

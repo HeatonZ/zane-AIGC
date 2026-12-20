@@ -1,5 +1,7 @@
 import {
   buildSegmentDirectorContext,
+  buildStyleLockBlock,
+  buildSubjectStateBlock,
   buildTemporalBeatsBlock,
   formatDirectorTreatmentBlock,
   normalizeOrderedBeats,
@@ -192,6 +194,15 @@ export async function runSegment({ framework, inputs, log, runId }) {
     sceneInputs.audios = inherited.voice_reference_audio.slice(0, 3);
   }
   const parts = ["【这一集的全局设定】\n" + inherited.bible];
+  const styleLockInfo = buildStyleLockBlock({
+    style: inherited.style,
+    styleLock: inherited.style_lock,
+    styleNegative: inherited.style_negative,
+  });
+  const subjectStateInfo = buildSubjectStateBlock(inputs.subject_state ?? plannedSeg?.subject_state);
+  if (styleLockInfo.applied && styleLockInfo.block) {
+    parts.push(styleLockInfo.block);
+  }
   if (directorBlock) {
     parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
   }
@@ -217,8 +228,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   if (inherited.symbolic_prop_mode) {
     parts.push(
-      "【文字道具符号化保底】避免在画面中特写渲染具体金额数字、复杂中文印章或长文字牌匾，改用大号高辨识度图标、醒目红章轮廓、色彩纹理或无字道具本体表达。",
+      "【文字道具符号化保底】避免在画面中特写渲染具体金额数字、复杂中文印章或长文字牌匾，改用大号高辨识度图标、醒目红章轮廓、色彩纹理或无字道具本体表达；精确文字、金额数字或红章留待成片阶段由 assemble_episode 的 overlays 后期叠加；精细交互道具建议单独拍特写镜头，不在全景中强求细节。",
     );
+  }
+  if (subjectStateInfo.block) {
+    parts.push(subjectStateInfo.block);
   }
   if (beatsInfo.block) {
     parts.push(beatsInfo.block);
@@ -260,6 +274,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
       record.takes = takes;
       record.brief = brief;
       record.target_seconds = seconds;
+      if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
       ep.segments[segment] = record;
       snapshotTake(record, take);
     },
@@ -404,6 +419,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
     hasContactSheet: Boolean(contactSheet),
     ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
+    ...(styleLockInfo.applied ? { styleLock: { applied: true, profile: styleLockInfo.profile } } : {}),
+    ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
     ...(qcReport ? { qc: qcReport } : {}),
     visualVerified: false,
     directorContext: {
