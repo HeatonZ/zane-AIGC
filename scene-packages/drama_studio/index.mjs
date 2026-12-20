@@ -13,6 +13,7 @@ import { createEpisode } from "./lib/actions/episode.mjs";
 import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
+import { reviewSegment } from "./lib/actions/review.mjs";
 import { createSeries, updateSeries } from "./lib/actions/series.mjs";
 import { generateStoryboard } from "./lib/actions/storyboard.mjs";
 
@@ -28,8 +29,9 @@ export default function createPackage(framework) {
     design_plan: (ctx) => designPlan(ctx),
     design_short_video: (ctx) => designPlan(ctx),
     generate_assets: (ctx) => generateAssets(ctx),
-    design_visual_assets: (ctx) => generateAssets(ctx),
     generate_storyboard: (ctx) => generateStoryboard(ctx),
+    review_segment: (ctx) => reviewSegment(ctx),
+    run_segment: (ctx) => runSegment(ctx),
     run_segment: (ctx) => runSegment(ctx),
     select_take: (ctx) => selectTake(ctx),
     upscale_segment: (ctx) => upscaleSegment(ctx),

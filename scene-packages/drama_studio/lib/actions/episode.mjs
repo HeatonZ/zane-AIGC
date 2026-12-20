@@ -33,7 +33,9 @@ export async function createEpisode({ framework, inputs, log }) {
 
   const { value: updatedSeries } = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (inputBible || !sDoc.series_bible) sDoc.series_bible = bible;
-    if (typeof inputs.genre === "string" && inputs.genre.trim()) sDoc.genre = inputs.genre.trim();
+    if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
+    if (typeof inputs.director_style === "string" && inputs.director_style.trim()) sDoc.director_style = inputs.director_style.trim();
+    if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) sDoc.director_treatment = inputs.director_treatment.trim();
     if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
     if (!existingSeriesDoc?.value || !sDoc.ratio) {
       if (inputs.ratio) sDoc.ratio = inputs.ratio;
@@ -58,7 +60,9 @@ export async function createEpisode({ framework, inputs, log }) {
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
       ep.series_bible = bible;
-      ep.bible = bible;
+      ep.style = String(inputs.style || updatedSeries.style || "").trim();
+      ep.director_style = String(inputs.director_style || updatedSeries.director_style || "").trim();
+      ep.director_treatment = String(inputs.director_treatment || updatedSeries.director_treatment || "").trim();
       ep.genre = String(inputs.genre || updatedSeries.genre || "").trim();
       ep.style = String(inputs.style || updatedSeries.style || "").trim();
       if (typeof inputs.idea === "string" && inputs.idea.trim()) {

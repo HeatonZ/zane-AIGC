@@ -548,6 +548,14 @@ describe("drama_studio full pipeline", () => {
       prevLastFrameSegment: null,
       previewFrameCount: 0,
       visualVerified: false,
+      directorContext: {
+        position: "第 1/2 段（s01）",
+        beatRole: null,
+        directorStyle: null,
+        hasDirectorTreatment: false,
+        usedDirectorNotes: false,
+        autoContinuityUsed: false,
+      },
       verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频或 previewFrames 抽帧。",
       refMapping: [
         { picture: "<Picture 1>", role: "character", label: "角色定妆参考图（沈知微）" },
@@ -699,5 +707,177 @@ describe("drama_studio full pipeline", () => {
     expect(call3.inputValues.references).toHaveLength(1);
     expect(seg3.outputs.receipt.hasPrevLastFrameRef).toBe(false);
     expect(seg3.outputs.receipt.prevLastFrameSegment).toBe(null);
+  });
+  test("导演工作流：director_style/treatment 全链路继承、分镜调度与段间自动衔接、review_segment 讲戏重拍闭环", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.plan = () => ({
+      runId: "run-plan-dir",
+      status: "completed",
+      outputs: [
+        { key: "plan_markdown", type: "text", value: "# 雨夜断刀策划" },
+        { key: "storyboard_story", type: "text", value: "雨夜长巷对峙与拔刀反转" },
+        { key: "style_brief", type: "text", value: "东方武侠电影感，冷蓝雨夜逆光" },
+        {
+          key: "plan_json",
+          type: "json",
+          value: {
+            recommended_max_sheets: 2,
+            director_treatment: "固定低机位冷峻开场，台词前留 0.5 秒呼吸停顿，拔刀瞬间雨声骤停。",
+          },
+        },
+      ],
+    });
+    handlers.storyboard = () => ({
+      runId: "run-sb-dir",
+      status: "completed",
+      outputs: [
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            {
+              sheet_index: 1,
+              duration_sec: 6,
+              speakers: ["沈砚"],
+              panel_count: 1,
+              summary: "沈砚立于雨巷尽头按刀蓄势",
+              beat_role: "开场钩子",
+              emotion_arc: "死寂压抑 → 警觉骤紧",
+              camera_plan: "低机位缓推逼近沈砚眼神",
+              acting_notes: "先垂眼看刀柄，停顿半秒后骤然抬眼",
+              sound_design: "暴雨敲瓦底噪，开口前骤然安静半拍",
+              cut_in: "雨滴砸落刀鞘特写切入",
+              cut_out: "沈砚右手拇指推开刀格半寸，侧身面向画面右侧",
+              panels: [
+                { panel_no: "S1-1", shot_type: "近景", camera: "低机位缓推", visual: "沈砚按刀凝视雨幕", speaker: "沈砚", dialogue: "你来晚了。" },
+              ],
+            },
+            {
+              sheet_index: 2,
+              duration_sec: 8,
+              speakers: ["沈砚"],
+              panel_count: 1,
+              summary: "断刀出鞘劈开雨幕",
+              beat_role: "高潮爆发",
+              emotion_arc: "紧绷 → 瞬间爆发",
+              camera_plan: "快速甩镜跟拍刀光",
+              acting_notes: "眼神骤冷，下颌绷紧",
+              sound_design: "金属出鞘清鸣接低频破风",
+              cut_in: "承接上一段推开刀格的动作顺势拔刀",
+              cut_out: "刀锋定格在镜头前，雨水顺刃滑落",
+              panels: [
+                { panel_no: "S2-1", shot_type: "大特写", camera: "急推", visual: "断刀出鞘寒光划破雨夜", speaker: "沈砚", dialogue: "这一刀，还你。" },
+              ],
+            },
+          ],
+        },
+        {
+          key: "images",
+          type: "image_list",
+          value: [
+            { assetId: "sb-dir-1", assetVersion: 1, mediaKind: "image" },
+            { assetId: "sb-dir-2", assetVersion: 1, mediaKind: "image" },
+          ],
+        },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const origWritePlan = mock.framework.localExport.writePlan;
+    mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "video-keyframes") {
+        const endRef = { assetId: `kf-${plan.runId}-end`, assetVersion: 1, mediaKind: "image" };
+        return {
+          frames: [
+            { position: "start", timestampSec: 0.2, ref: { assetId: `kf-${plan.runId}-start`, assetVersion: 1 } },
+            { position: "end", timestampSec: 5.8, ref: endRef },
+          ],
+          lastFrame: endRef,
+        };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "导演流测试剧",
+        series_bible: "晚明雨夜长巷；黑衣刀客沈砚",
+        director_style: "东方武侠电影感",
+      },
+      runId: "dir-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "导演流测试剧", episode_no: "1", idea: "雨夜断刀复仇" },
+      runId: "dir-2",
+    });
+    const planRes = await pkg.run({
+      action: "design_plan",
+      inputs: { series: "导演流测试剧", episode_no: "1" },
+      runId: "dir-3",
+    });
+    expect(planRes.outputs.director_treatment).toContain("固定低机位冷峻开场");
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.constraints).toContain("东方武侠电影感");
+
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "导演流测试剧", episode_no: "1" },
+      runId: "dir-4",
+    });
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).toContain("导演阐述与视听语言");
+
+    const s01 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "导演流测试剧", episode_no: "1", segment: "s01" },
+      runId: "dir-5",
+    });
+    const vCall1 = mock.sceneCalls.filter(c => c.scene === "video")[0];
+    expect(vCall1.inputValues.prompt).toContain("【导演阐述与视听语言");
+    expect(vCall1.inputValues.prompt).toContain("东方武侠电影感");
+    expect(vCall1.inputValues.prompt).toContain("第 1/2 段（s01）");
+    expect(vCall1.inputValues.prompt).toContain("运镜与动机：低机位缓推逼近沈砚眼神");
+    expect(vCall1.inputValues.prompt).toContain("表演执导：先垂眼看刀柄");
+    expect(s01.outputs.receipt.directorContext.beatRole).toBe("开场钩子");
+
+    // 导演审片并记下返工讲戏意见
+    const rev = await pkg.run({
+      action: "review_segment",
+      inputs: {
+        series: "导演流测试剧",
+        episode_no: "1",
+        segment: "s01",
+        review_verdict: "retake",
+        director_notes: "推镜再放慢一倍，台词前冷场 1 秒只听雨声，抬眼瞬间给冷光反光。",
+      },
+      runId: "dir-6",
+    });
+    expect(rev.outputs.previewFrames).toHaveLength(2);
+    expect(rev.outputs.auditChecklist.length).toBeGreaterThanOrEqual(4);
+    expect(rev.outputs.directorReview.pendingRetake).toBe(true);
+
+    // 不重复传 director_notes，重拍 s01 时自动带入审片返工意见
+    const s01Retake = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "导演流测试剧", episode_no: "1", segment: "s01" },
+      runId: "dir-7",
+    });
+    const vCallRetake = mock.sceneCalls.filter(c => c.scene === "video")[1];
+    expect(vCallRetake.inputValues.prompt).toContain("【导演现场讲戏与返工指令（本条最高优先执行）】");
+    expect(vCallRetake.inputValues.prompt).toContain("推镜再放慢一倍");
+    expect(s01Retake.outputs.receipt.directorContext.usedDirectorNotes).toBe(true);
+
+    // 拍 s02 时自动承接 s01 的 cut_out 作为上一段结束状态
+    const s02 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "导演流测试剧", episode_no: "1", segment: "s02" },
+      runId: "dir-8",
+    });
+    const vCall2 = mock.sceneCalls.filter(c => c.scene === "video")[2];
+    expect(vCall2.inputValues.prompt).toContain("第 2/2 段（s02）");
+    expect(vCall2.inputValues.prompt).toContain("沈砚右手拇指推开刀格半寸");
+    expect(s02.outputs.receipt.directorContext.autoContinuityUsed).toBe(true);
   });
 });

@@ -1,3 +1,8 @@
+import {
+  buildDirectorBriefFromBoard,
+  extractBoardDirectorMeta,
+  formatDirectorTreatmentBlock,
+} from "../director.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -16,19 +21,8 @@ import {
 function formatSegmentId(index) {
   return "s" + String(index).padStart(2, "0");
 }
-
 function buildBriefFromBoard(board) {
-  const parts = [];
-  if (board.summary) parts.push(board.summary);
-  if (Array.isArray(board.panels) && board.panels.length) {
-    for (const p of board.panels) {
-      const line = [p.panel_no, p.shot_type, p.visual, p.dialogue ? `台词：${p.dialogue}` : ""]
-        .filter(Boolean)
-        .join("｜");
-      if (line) parts.push(line);
-    }
-  }
-  return parts.join("\n").trim() || board.image_prompt || "";
+  return buildDirectorBriefFromBoard(board);
 }
 
 export async function generateStoryboard({ framework, inputs, log }) {
@@ -37,8 +31,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const { value: epBefore } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
-
-  const story = String(
+  const baseStory = String(
     inputs.story
       || inputs.idea
       || epBefore.plan?.storyboard_story
@@ -46,6 +39,14 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || epBefore.idea
       || "",
   ).trim();
+  if (!baseStory) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
+  const directorBlock = formatDirectorTreatmentBlock({
+    directorStyle: inherited.director_style,
+    directorTreatment: inherited.director_treatment,
+  });
+  const story = directorBlock && !baseStory.includes("【导演阐述与视听语言")
+    ? `【导演阐述与视听语言（分镜景别、运镜、表演与剪辑点必须严格体现）】\n${directorBlock}\n\n${baseStory}`
+    : baseStory;
   if (!story) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
   const referenceImages = [
     ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
@@ -105,15 +106,15 @@ export async function generateStoryboard({ framework, inputs, log }) {
         images,
         at: new Date().toISOString(),
       };
-      if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
+      ep.segments = ep.segments || {};
       boards.forEach((board, idx) => {
         const segId = formatSegmentId(board.sheet_index || idx + 1);
         const existing = ep.segments[segId];
-        // 已出片的分段保留历史 takes，只补齐分镜参考信息；未出片的自动初始化草稿分段。
         ep.segments[segId] = {
           ...(existing || { segment: segId, status: "draft", takes: [] }),
           segment: segId,
           brief: existing?.brief || buildBriefFromBoard(board),
+          director: extractBoardDirectorMeta(board) || existing?.director || null,
           target_seconds: existing?.target_seconds || board.duration_sec || 10,
           panel_count: board.panel_count || null,
           speakers: Array.isArray(board.speakers) ? board.speakers : [],
