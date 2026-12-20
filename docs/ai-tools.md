@@ -1612,6 +1612,16 @@ GET /api/v1/code-packages/{package_id}/runs/{package_run_id}
 
 读取管理端代码场景包运行详情
 
+## cancel_code_package_run
+
+POST /api/v1/code-packages/{package_id}/runs/{package_run_id}/cancel
+
+- 权限：`admin`
+- MCP：`cancel_code_package_run`
+- 幂等：`none`
+
+取消运行中的代码场景包任务并退回未结算预扣积分
+
 ## run_code_package_task_hook
 
 POST /api/v1/code-packages/{package_id}/tasks/{hook}
@@ -1711,6 +1721,16 @@ GET /api/v1/self/packages/{package_id}/runs/{package_run_id}
 - 幂等：`none`
 
 读取当前用户自己的代码场景包运行详情
+
+## cancel_own_package_run
+
+POST /api/v1/self/packages/{package_id}/runs/{package_run_id}/cancel
+
+- 权限：`authenticated`
+- MCP：`cancel_own_package_run`
+- 幂等：`none`
+
+取消当前用户运行中的代码场景包任务并退回未结算预扣积分
 
 ## read_own_package_store
 

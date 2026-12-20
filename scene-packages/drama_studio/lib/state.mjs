@@ -197,6 +197,69 @@ export function sortSegmentIds(segmentsObj) {
     .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }))
     .map(s => s.segment);
 }
+const SUMMARY_SOFT_BUDGET_BYTES = 700_000;
+
+function compactFileEntry(file) {
+  if (!file || typeof file !== "object") return file;
+  return {
+    ...(file.url ? { url: file.url } : {}),
+    ...(file.kind ? { kind: file.kind } : {}),
+    ...(file.name ? { name: file.name } : {}),
+    ...(file.size != null ? { size: file.size } : {}),
+    ...(file.ref ? { ref: file.ref } : {}),
+  };
+}
+
+function compactPreviewFrame(frame) {
+  if (!frame || typeof frame !== "object") return frame;
+  return {
+    ...(frame.position ? { position: frame.position } : {}),
+    ...(frame.timestampSec != null ? { timestampSec: frame.timestampSec } : {}),
+    ...(frame.previewUrl ? { previewUrl: frame.previewUrl } : {}),
+    ...(frame.ref ? { ref: frame.ref } : {}),
+  };
+}
+
+function compactDirectorReview(rev) {
+  if (!rev || typeof rev !== "object") return null;
+  return {
+    ...(rev.verdict ? { verdict: rev.verdict } : {}),
+    ...(rev.director_notes ? { director_notes: String(rev.director_notes).slice(0, 400) } : {}),
+    pendingRetake: Boolean(rev.pendingRetake),
+    ...(rev.consumedByTakeId ? { consumedByTakeId: rev.consumedByTakeId } : {}),
+    ...(rev.takeId ? { takeId: rev.takeId } : {}),
+    ...(rev.at ? { at: rev.at } : {}),
+  };
+}
+
+function pruneSummaryToBudget(summary, activeKey = null) {
+  if (!summary || typeof summary !== "object" || !summary.episodes || typeof summary.episodes !== "object") {
+    return;
+  }
+  // 1) 顺手清理旧版遗留在历史分集中的大体积 outputs 字段
+  for (const ep of Object.values(summary.episodes)) {
+    if (!ep || typeof ep !== "object" || !ep.segments || typeof ep.segments !== "object") continue;
+    for (const seg of Object.values(ep.segments)) {
+      if (seg && typeof seg === "object" && "outputs" in seg) {
+        delete seg.outputs;
+      }
+    }
+  }
+  const byteSize = () => Buffer.byteLength(JSON.stringify(summary), "utf8");
+  if (byteSize() <= SUMMARY_SOFT_BUDGET_BYTES) return;
+
+  // 2) 若仍超出软上限，按更新时间从旧到新将非当前活跃分集的 segments 明细归档精简（保留阶段状态与合片链接）
+  const entries = Object.entries(summary.episodes)
+    .filter(([k]) => k !== activeKey)
+    .sort((a, b) => String(a[1]?.updatedAt || "").localeCompare(String(b[1]?.updatedAt || "")));
+  for (const [, ep] of entries) {
+    if (byteSize() <= SUMMARY_SOFT_BUDGET_BYTES) break;
+    if (ep && typeof ep === "object" && ep.segments && Object.keys(ep.segments).length > 0) {
+      ep.segments = {};
+      ep.segmentsArchived = true;
+    }
+  }
+}
 
 export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) {
   const key = episodeDoc.key;
@@ -209,26 +272,25 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       status: rec.status || "draft",
       activeTakeId: rec.activeTakeId || null,
       takes: Array.isArray(rec.takes)
-        ? rec.takes.map(t => ({
+        ? rec.takes.slice(-10).map(t => ({
             takeId: t.takeId,
             at: t.at || null,
             status: t.status || "completed",
-            error: t.error || null,
+            error: t.error ? String(t.error).slice(0, 200) : null,
             packageRunId: t.packageRunId || null,
           }))
         : [],
       sceneRunId: rec.sceneRunId || null,
-      files: Array.isArray(rec.files) ? rec.files : [],
-      outputs: Array.isArray(rec.outputs) ? rec.outputs : [],
-      upscaledFile: rec.upscaledFile || null,
-      previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames : [],
+      brief: typeof rec.brief === "string" ? rec.brief.slice(0, 240) : "",
+      files: Array.isArray(rec.files) ? rec.files.map(compactFileEntry) : [],
+      upscaledFile: rec.upscaledFile ? compactFileEntry(rec.upscaledFile) : null,
+      previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames.slice(0, 6).map(compactPreviewFrame) : [],
       lastFrame: rec.lastFrame || null,
       storyboard_image: rec.storyboard_image || null,
       director: rec.director || null,
-      director_review: rec.director_review || null,
+      director_review: compactDirectorReview(rec.director_review),
       target_seconds: rec.target_seconds ?? null,
-      storyboard_image: rec.storyboard_image || null,
-      error: rec.error || null,
+      error: rec.error ? String(rec.error).slice(0, 300) : null,
       at: rec.at || null,
     };
   }
@@ -274,12 +336,11 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       key,
       label: episodeDoc.label,
       series: episodeDoc.series,
+      genre: episodeDoc.genre || "",
       style: episodeDoc.style || "",
       director_style: episodeDoc.director_style || "",
       director_treatment: String(episodeDoc.director_treatment || "").slice(0, 600),
       series_bible: (episodeDoc.series_bible || episodeDoc.bible || "").slice(0, 1200),
-      genre: episodeDoc.genre || "",
-      style: episodeDoc.style || "",
       idea: typeof episodeDoc.idea === "string" ? episodeDoc.idea.slice(0, 400) : "",
       ratio: episodeDoc.ratio,
       mp: episodeDoc.mp,
@@ -299,9 +360,9 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
     summary.activeEpisode = key;
     summary.activeEpisodeLabel = episodeDoc.label;
     summary.segments = segments;
-    summary.bibleReady = Boolean(episodeDoc.series_bible || episodeDoc.bible);
     summary.stages = stages;
     summary.mergedAt = episodeDoc.mergedAt || null;
+    pruneSummaryToBudget(summary, key);
   }, log);
 }
 

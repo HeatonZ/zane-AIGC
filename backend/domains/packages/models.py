@@ -67,6 +67,13 @@ class StartPackageRunRequest(BaseModel):
     versionId: str | None = None
     action: str | None = None
     maxReservedCreditsUnits: int = Field(default=0, ge=0, le=100_000_000)
+    asyncMode: bool = False
+
+
+class CancelPackageRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(default="user_cancelled", max_length=200)
+    maxReservedCreditsUnits: int = Field(default=0, ge=0, le=100_000_000)
 
 
 class CodePackageRunResponse(BaseModel):

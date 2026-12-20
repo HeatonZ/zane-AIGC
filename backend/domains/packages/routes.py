@@ -8,6 +8,7 @@ from backend.core.errors import ApiError
 from backend.core.security import RequestContext
 
 from .models import (
+    CancelPackageRunRequest,
     CodePackageListResponse,
     CodePackageMutationResponse,
     CodePackageRunListResponse,
@@ -174,6 +175,26 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
             principal=ctx.principal,
             owner_scope=None,
         )
+    @registry.operation(
+        op_id="cancel_code_package_run",
+        method="POST",
+        path="/api/v1/code-packages/{package_id}/runs/{package_run_id}/cancel",
+        access="admin",
+        mcp_tool="cancel_code_package_run",
+        summary="取消运行中的代码场景包任务并退回未结算预扣积分",
+        request_model=CancelPackageRunRequest,
+        response_model=CodePackageRunResponse,
+        tags=("packages",),
+    )
+    async def cancel_code_package_run(ctx: RequestContext, body: CancelPackageRunRequest) -> CodePackageRunResponse:
+        return await service.cancel_run(
+            ctx.path_params["package_id"],
+            ctx.path_params["package_run_id"],
+            principal=ctx.principal,
+            owner_scope=None,
+            reason=body.reason,
+        )
+
 
     @registry.operation(
         op_id="run_code_package_task_hook",
@@ -343,6 +364,27 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
             principal=ctx.principal,
             owner_scope=ctx.principal.user_id,
         )
+    @registry.operation(
+        op_id="cancel_own_package_run",
+        method="POST",
+        path="/api/v1/self/packages/{package_id}/runs/{package_run_id}/cancel",
+        access="authenticated",
+        mcp_tool="cancel_own_package_run",
+        summary="取消当前用户运行中的代码场景包任务并退回未结算预扣积分",
+        request_model=CancelPackageRunRequest,
+        response_model=CodePackageRunResponse,
+        tags=("packages",),
+    )
+    async def cancel_own_package_run(ctx: RequestContext, body: CancelPackageRunRequest) -> CodePackageRunResponse:
+        assert ctx.principal is not None
+        return await service.cancel_run(
+            ctx.path_params["package_id"],
+            ctx.path_params["package_run_id"],
+            principal=ctx.principal,
+            owner_scope=ctx.principal.user_id,
+            reason=body.reason,
+        )
+
 
     @registry.operation(
         op_id="read_own_package_store",

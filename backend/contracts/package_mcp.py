@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 _TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _MEDIA_INPUT_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 _RESERVED_TOOL_NAMES = frozenset(
-    {"get_run_status", "list_runs", "estimate_cost", "get_account_credits", "upload_media", "view_run_image"}
+    {"get_run_status", "cancel_run", "list_runs", "estimate_cost", "get_account_credits", "upload_media", "view_run_image"}
 )
 _MAX_MCP_UPLOAD_BYTES = 8 * 1024 * 1024
 _MAX_MCP_VIEW_IMAGE_BYTES = 4 * 1024 * 1024
@@ -164,6 +164,11 @@ def _build_action_schema(
         "minLength": 1,
         "maxLength": 128,
         "description": "可选幂等请求 ID；同一 ID 重试不会重复提交或重复扣减积分。",
+    }
+    properties["asyncMode"] = {
+        "type": "boolean",
+        "default": False,
+        "description": "设为 true 时立即返回 packageRunId（status=running），可配合 get_run_status 轮询结果，避免长耗时任务触发客户端超时。",
     }
     req = [k for k in required_fields if k in properties]
     schema: dict[str, Any] = {
@@ -400,6 +405,20 @@ def _auxiliary_tool_definitions(
             "annotations": {"readOnlyHint": True, "idempotentHint": True},
         },
         {
+            "name": "cancel_run",
+            "description": f"取消当前账号在「{pkg.title}」中仍在运行的任务并退回未结算预扣积分。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "packageRunId": {"type": "string", "minLength": 1, "description": "要取消的 packageRunId"},
+                    "reason": {"type": "string", "maxLength": 200, "description": "可选取消原因"},
+                },
+                "required": ["packageRunId"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "idempotentHint": True},
+        },
+        {
             "name": "list_runs",
             "description": f"分页查询当前账号在「{pkg.title}」中的历史运行记录。",
             "inputSchema": {
@@ -546,6 +565,20 @@ def _base_tool_definitions(
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True, "idempotentHint": True},
+        },
+        {
+            "name": "cancel_run",
+            "description": "按 packageRunId 取消当前账号运行中的场景包任务并退回未结算预扣积分。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "packageRunId": {"type": "string", "minLength": 1, "description": "要取消的 packageRunId"},
+                    "reason": {"type": "string", "maxLength": 200, "description": "可选取消原因"},
+                },
+                "required": ["packageRunId"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "idempotentHint": True},
         },
     ]
     if has_runs:
@@ -1182,7 +1215,7 @@ async def _dispatch_tool_call(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if tool_name in actions_by_name:
         act = actions_by_name[tool_name]
-        allowed_set = set(act.allowed_fields) | {"clientRequestId"}
+        allowed_set = set(act.allowed_fields) | {"clientRequestId", "asyncMode"}
         unknown = [k for k in arguments if k not in allowed_set]
         if unknown:
             raise ApiError(400, "INVALID_REQUEST", f"不支持的参数字段: {', '.join(unknown)}")
@@ -1198,6 +1231,9 @@ async def _dispatch_tool_call(
         client_req_id = arguments.get("clientRequestId")
         if client_req_id is not None and (not isinstance(client_req_id, str) or not client_req_id.strip() or len(client_req_id) > 128):
             raise ApiError(400, "INVALID_REQUEST", "clientRequestId 必须为 1–128 字符的非空字符串")
+        async_mode = arguments.get("asyncMode", False)
+        if not isinstance(async_mode, bool):
+            raise ApiError(400, "INVALID_REQUEST", "asyncMode 必须为布尔值")
         inputs = {k: arguments[k] for k in act.allowed_fields if k in arguments and arguments[k] is not None}
         if act.action is not None and any(
             isinstance(f, dict) and f.get("key") == "action" for f in pkg.inputs
@@ -1207,6 +1243,7 @@ async def _dispatch_tool_call(
             packageRunId=client_req_id.strip() if isinstance(client_req_id, str) else "",
             inputs=inputs,
             action=act.action,
+            asyncMode=async_mode,
         )
         res = await package_service.start_run(
             pkg.packageId,
@@ -1228,6 +1265,22 @@ async def _dispatch_tool_call(
             **detail.model_dump(mode="json"),
             "mediaOutputs": [item.model_dump(mode="json") for item in outputs.items],
         }, []
+
+    if tool_name == "cancel_run":
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        reason = arguments.get("reason", "mcp_cancelled")
+        if not isinstance(reason, str):
+            raise ApiError(400, "INVALID_REQUEST", "reason 必须为字符串")
+        cancelled = await package_service.cancel_run(
+            pkg.packageId,
+            run_id.strip(),
+            principal=principal,
+            owner_scope=principal.user_id,
+            reason=reason,
+        )
+        return cancelled.model_dump(mode="json"), []
 
     if tool_name == "view_run_image" and run_service is not None:
         run_id = arguments.get("packageRunId")
@@ -1334,6 +1387,23 @@ async def _dispatch_base_tool_call(
             **detail.model_dump(mode="json"),
             "mediaOutputs": [item.model_dump(mode="json") for item in outputs.items],
         }, []
+
+    if tool_name == "cancel_run":
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        reason = arguments.get("reason", "mcp_cancelled")
+        if not isinstance(reason, str):
+            raise ApiError(400, "INVALID_REQUEST", "reason 必须为字符串")
+        detail = await package_service.get_self_run_by_id(principal, run_id.strip())
+        cancelled = await package_service.cancel_run(
+            detail.packageId,
+            run_id.strip(),
+            principal=principal,
+            owner_scope=principal.user_id,
+            reason=reason,
+        )
+        return cancelled.model_dump(mode="json"), []
 
     if tool_name == "view_run_image" and run_service is not None:
         run_id = arguments.get("packageRunId")

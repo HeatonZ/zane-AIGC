@@ -246,8 +246,67 @@ class CodePackageService:
         self._export_reader = export_reader
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._manifests: dict[str, LoadedPackageManifest] = {}
+        self._active_tasks: dict[str, asyncio.Task[CodePackageRunResponse]] = {}
+        self._cancel_reasons: dict[str, str] = {}
+        self._orphans_recovered: bool = False
+        self._orphan_lock = asyncio.Lock()
         if self._packages_root is not None:
             self.reload_all()
+
+    async def recover_orphaned_runs(self) -> int:
+        """Mark stale `running` package runs from a previous process as failed and refund reserved credits."""
+        recovered = 0
+        after_at: str | None = None
+        after_id: str | None = None
+        while True:
+            rows = await self._repo.list_package_runs(
+                package_id=None,
+                owner_user_id=None,
+                status="running",
+                limit=100,
+                after_created_at=after_at,
+                after_run_id=after_id,
+            )
+            page = rows[:100]
+            if not page:
+                break
+            for row in page:
+                if row.package_run_id in self._active_tasks:
+                    continue
+                snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
+                snap["error"] = {
+                    "code": "PACKAGE_INTERRUPTED_ON_RESTART",
+                    "message": "服务重启导致场景包运行中断，预扣积分已退回，可重新发起。",
+                }
+                await self._repo.finalize_package_run(
+                    row.package_run_id,
+                    status="failed",
+                    billable=row.max_reserved_credits > 0,
+                    actual_charged_credits=0,
+                    snapshot=snap,
+                )
+                recovered += 1
+                log(
+                    "warn",
+                    "package.run.orphan_recovered",
+                    packageId=row.package_id,
+                    packageRunId=row.package_run_id,
+                    refundedCredits=row.max_reserved_credits,
+                )
+            if len(rows) <= 100:
+                break
+            after_at = page[-1].created_at
+            after_id = page[-1].package_run_id
+        self._orphans_recovered = True
+        return recovered
+
+    async def _ensure_orphans_recovered(self) -> None:
+        if self._orphans_recovered:
+            return
+        async with self._orphan_lock:
+            if self._orphans_recovered:
+                return
+            await self.recover_orphaned_runs()
 
     def _now_iso(self) -> str:
         return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -559,6 +618,7 @@ class CodePackageService:
         principal: Principal | None,
         enforce_package_acl: bool,
     ) -> CodePackageRunResponse:
+        await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
         if enforce_package_acl:
             self._authorize_package(principal, package_id)
@@ -589,7 +649,7 @@ class CodePackageService:
             package_id=package_id,
             fallback=man.title or package_id,
         )
-        await self._repo.create_package_run(
+        created = await self._repo.create_package_run(
             package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
@@ -605,6 +665,7 @@ class CodePackageService:
             packageId=package_id,
             packageRunId=pkg_run_id,
             billable=billable,
+            asyncMode=bool(req.asyncMode),
             executorCount=len(executors),
             reservedCredits=reserved_units,
         )
@@ -617,69 +678,141 @@ class CodePackageService:
             logs=logs,
             charged_acc=charged_acc,
         )
-        try:
-            out = await self._worker.invoke(
-                "run_package",
-                {
-                    "packageId": package_id,
-                    "packageRunId": pkg_run_id,
-                    "entryPath": str(man.entry_path),
-                    "executors": executors,
-                    "inputs": deepcopy(merged_inputs),
-                    "timeoutMs": int(_PACKAGE_TIMEOUT_SECONDS * 1000),
-                },
-                timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
-                callbacks=cb,
-            )
-            fin = await self._repo.finalize_package_run(
-                pkg_run_id,
-                status="completed",
-                billable=billable,
-                actual_charged_credits=charged_acc[0],
-                snapshot={
-                    "title": run_title,
-                    "inputs": deepcopy(merged_inputs),
-                    "result": out.get("result"),
-                    "logs": logs,
-                },
-            )
-            log(
-                "info",
-                "package.run.completed",
-                packageId=package_id,
-                packageRunId=pkg_run_id,
-                chargedUnits=charged_acc[0],
-                workerLogCount=len(logs),
-            )
-            return _to_run_response(fin, billable=billable, title=man.title)
-        except (Exception, asyncio.CancelledError) as exc:
-            fin = await self._repo.finalize_package_run(
-                pkg_run_id,
-                status="failed",
-                billable=billable,
-                actual_charged_credits=charged_acc[0],
-                snapshot={
-                    "title": run_title,
-                    "inputs": deepcopy(merged_inputs),
-                    "error": {
-                        "code": getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
-                        "message": redact_error_text(str(exc)[:500]),
+
+        async def _execute_background() -> CodePackageRunResponse:
+            try:
+                out = await self._worker.invoke(
+                    "run_package",
+                    {
+                        "packageId": package_id,
+                        "packageRunId": pkg_run_id,
+                        "entryPath": str(man.entry_path),
+                        "executors": executors,
+                        "inputs": deepcopy(merged_inputs),
+                        "timeoutMs": int(_PACKAGE_TIMEOUT_SECONDS * 1000),
                     },
-                    "logs": logs,
-                },
-            )
-            log(
-                "error",
-                "package.run.failed",
-                packageId=package_id,
-                packageRunId=pkg_run_id,
-                errorType=type(exc).__name__,
-                code=getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"),
-                chargedUnits=charged_acc[0],
-            )
-            if isinstance(exc, asyncio.CancelledError):
-                raise
-            return _to_run_response(fin, billable=billable, title=man.title)
+                    timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
+                    callbacks=cb,
+                )
+                fin = await self._repo.finalize_package_run(
+                    pkg_run_id,
+                    status="completed",
+                    billable=billable,
+                    actual_charged_credits=charged_acc[0],
+                    snapshot={
+                        "title": run_title,
+                        "inputs": deepcopy(merged_inputs),
+                        "result": out.get("result"),
+                        "logs": logs,
+                    },
+                )
+                log(
+                    "info",
+                    "package.run.completed",
+                    packageId=package_id,
+                    packageRunId=pkg_run_id,
+                    chargedUnits=charged_acc[0],
+                    workerLogCount=len(logs),
+                )
+                return _to_run_response(fin, billable=billable, title=man.title)
+            except (Exception, asyncio.CancelledError) as exc:
+                is_cancelled = isinstance(exc, asyncio.CancelledError)
+                cancel_reason = self._cancel_reasons.pop(pkg_run_id, None)
+                err_code = "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED")
+                err_msg = (
+                    (cancel_reason or "场景包运行已取消")
+                    if is_cancelled
+                    else redact_error_text(str(exc)[:500])
+                )
+                fin = await self._repo.finalize_package_run(
+                    pkg_run_id,
+                    status="failed",
+                    billable=billable,
+                    actual_charged_credits=0 if is_cancelled else charged_acc[0],
+                    snapshot={
+                        "title": run_title,
+                        "inputs": deepcopy(merged_inputs),
+                        "error": {
+                            "code": err_code,
+                            "message": err_msg,
+                        },
+                        "logs": logs,
+                    },
+                )
+                log(
+                    "error",
+                    "package.run.failed",
+                    packageId=package_id,
+                    packageRunId=pkg_run_id,
+                    errorType=type(exc).__name__,
+                    code=err_code,
+                    chargedUnits=0 if is_cancelled else charged_acc[0],
+                )
+                return _to_run_response(fin, billable=billable, title=man.title)
+
+        task = asyncio.create_task(_execute_background(), name=f"pkg-run:{pkg_run_id}")
+        self._active_tasks[pkg_run_id] = task
+
+        def _cleanup_task(_t: asyncio.Task[CodePackageRunResponse]) -> None:
+            self._active_tasks.pop(pkg_run_id, None)
+            self._cancel_reasons.pop(pkg_run_id, None)
+
+        task.add_done_callback(_cleanup_task)
+        if req.asyncMode:
+            return _to_run_response(created, billable=billable, title=man.title)
+        # 使用 shield 保护后台任务：即使 HTTP/MCP 客户端在 300s 超时断连，后台任务仍会完整落库并结算积分
+        return await asyncio.shield(task)
+
+    async def cancel_run(
+        self,
+        package_id: str,
+        package_run_id: str,
+        *,
+        principal: Principal | None,
+        owner_scope: str | None,
+        reason: str = "user_cancelled",
+    ) -> CodePackageRunResponse:
+        await self._ensure_orphans_recovered()
+        if owner_scope is not None:
+            self._authorize_package(principal, package_id)
+        row = await self._repo.get_package_run(package_run_id)
+        if row is None or row.package_id != package_id or (owner_scope is not None and row.owner_user_id != owner_scope):
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+        man = self._manifests.get(package_id)
+        title = man.title if man else package_id
+        if row.status != "running":
+            return _to_run_response(row, billable=row.max_reserved_credits > 0, title=title)
+
+        clean_reason = (reason or "user_cancelled").strip()[:200] or "user_cancelled"
+        task = self._active_tasks.get(package_run_id)
+        if task is not None and not task.done():
+            self._cancel_reasons[package_run_id] = clean_reason
+            task.cancel()
+            try:
+                return await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+            except (TimeoutError, asyncio.CancelledError):
+                pass
+
+        snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
+        snap["error"] = {
+            "code": "PACKAGE_RUN_CANCELLED",
+            "message": clean_reason,
+        }
+        fin = await self._repo.finalize_package_run(
+            package_run_id,
+            status="failed",
+            billable=row.max_reserved_credits > 0,
+            actual_charged_credits=0,
+            snapshot=snap,
+        )
+        log(
+            "warn",
+            "package.run.cancelled",
+            packageId=package_id,
+            packageRunId=package_run_id,
+            reason=clean_reason,
+        )
+        return _to_run_response(fin, billable=row.max_reserved_credits > 0, title=title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         man = self._require_manifest(package_id)
@@ -733,6 +866,7 @@ class CodePackageService:
         limit: int = 20,
         cursor: str | None = None,
     ) -> CodePackageRunListResponse:
+        await self._ensure_orphans_recovered()
         self._require_manifest(package_id)
         if owner_scope is not None:
             self._authorize_package(principal, package_id)
@@ -769,6 +903,7 @@ class CodePackageService:
     async def get_run(
         self, package_id: str, package_run_id: str, *, principal: Principal | None, owner_scope: str | None
     ) -> CodePackageRunResponse:
+        await self._ensure_orphans_recovered()
         if owner_scope is not None:
             self._authorize_package(principal, package_id)
         row = await self._repo.get_package_run(package_run_id)
@@ -919,6 +1054,7 @@ class CodePackageService:
         limit: int = 20,
         cursor: str | None = None,
     ) -> SelfPackageRunListCompatResponse:
+        await self._ensure_orphans_recovered()
         if package_id is not None:
             self._authorize_package(principal, package_id)
         if status is not None and status not in ("running", "completed", "failed"):
@@ -967,6 +1103,7 @@ class CodePackageService:
         return SelfPackageRunListCompatResponse(items=items, nextCursor=next_cur, hasMore=has_more)
 
     async def get_self_run_by_id(self, principal: Principal, package_run_id: str) -> SelfPackageRunDetailResponse:
+        await self._ensure_orphans_recovered()
         row = await self._repo.get_package_run(package_run_id)
         if row is None or row.owner_user_id != principal.user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
