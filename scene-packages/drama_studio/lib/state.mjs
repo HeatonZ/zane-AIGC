@@ -77,7 +77,9 @@ export function createEmptySummary() {
 
 export function createEmptySeries(series) {
   return {
-    schemaVersion: 3,
+    style: "",
+    director_style: "",
+    director_treatment: "",
     series,
     series_bible: "",
     genre: "",
@@ -101,6 +103,8 @@ function compactSeriesRecord(sDoc) {
     series_bible: String(sDoc.series_bible || "").slice(0, 1200),
     genre: sDoc.genre || "",
     style: sDoc.style || "",
+    director_style: sDoc.director_style || "",
+    director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
     mp: sDoc.mp || "0.98",
     symbolic_prop_mode: Boolean(sDoc.symbolic_prop_mode),
@@ -134,7 +138,9 @@ export function createEmptyEpisode(series, episodeNo) {
   return {
     schemaVersion: 3,
     key: episodeKey(series, episodeNo),
-    label: episodeLabel(series, episodeNo),
+    style: "",
+    director_style: "",
+    director_treatment: "",
     series,
     episode_no: episodeNo,
     series_bible: "",
@@ -217,7 +223,9 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       upscaledFile: rec.upscaledFile || null,
       previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames : [],
       lastFrame: rec.lastFrame || null,
-      brief: typeof rec.brief === "string" ? rec.brief.slice(0, 240) : "",
+      storyboard_image: rec.storyboard_image || null,
+      director: rec.director || null,
+      director_review: rec.director_review || null,
       target_seconds: rec.target_seconds ?? null,
       storyboard_image: rec.storyboard_image || null,
       error: rec.error || null,
@@ -266,7 +274,9 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       key,
       label: episodeDoc.label,
       series: episodeDoc.series,
-      episode_no: episodeDoc.episode_no,
+      style: episodeDoc.style || "",
+      director_style: episodeDoc.director_style || "",
+      director_treatment: String(episodeDoc.director_treatment || "").slice(0, 600),
       series_bible: (episodeDoc.series_bible || episodeDoc.bible || "").slice(0, 1200),
       genre: episodeDoc.genre || "",
       style: episodeDoc.style || "",
@@ -320,6 +330,17 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     || (typeof seriesDoc?.genre === "string" && seriesDoc.genre.trim())
     || "";
 
+  const directorStyle = (typeof inputs.director_style === "string" && inputs.director_style.trim())
+    || (typeof episodeDoc?.director_style === "string" && episodeDoc.director_style.trim())
+    || (typeof seriesDoc?.director_style === "string" && seriesDoc.director_style.trim())
+    || "";
+
+  const directorTreatment = (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim())
+    || (typeof episodeDoc?.director_treatment === "string" && episodeDoc.director_treatment.trim())
+    || (typeof episodeDoc?.plan?.plan_json?.director_treatment === "string" && episodeDoc.plan.plan_json.director_treatment.trim())
+    || (typeof seriesDoc?.director_treatment === "string" && seriesDoc.director_treatment.trim())
+    || "";
+
   const symbolicPropMode = typeof inputs.symbolic_prop_mode === "boolean"
     ? inputs.symbolic_prop_mode
     : typeof episodeDoc?.symbolic_prop_mode === "boolean"
@@ -330,8 +351,8 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     bible: inputBible || epBible || seriesBible,
     genre,
     style,
-    ratio: inputs.ratio || episodeDoc?.ratio || seriesDoc?.ratio || "9:16 (Portrait Widescreen)",
-    mp: inputs.mp || episodeDoc?.mp || seriesDoc?.mp || "0.98",
+    director_style: directorStyle,
+    director_treatment: directorTreatment,
     symbolic_prop_mode: symbolicPropMode,
     character_assets: pickList("character_assets"),
     scene_assets: pickList("scene_assets"),

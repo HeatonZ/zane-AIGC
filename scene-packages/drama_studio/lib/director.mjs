@@ -1,0 +1,189 @@
+/**
+ * 导演工作台核心能力：导演风格预设、导演阐述拼装、分镜调度透传与段间自动衔接。
+ */
+
+export const DIRECTOR_STYLE_PRESETS = {
+  "强反转爽剧快切流": {
+    label: "强反转爽剧快切流",
+    pacing: "前 3 秒极速立钩子（5–6 秒），中段紧逼升级（8–10 秒），反转瞬间短切爆发（5–7 秒），句尾留悬念卡点。",
+    camera: "正反打密集切换、急推特写锁定眼神与反应、低机位仰拍强化压迫感，少无意义空镜。",
+    acting: "情绪反差鲜明，台词前留 0.3–0.5 秒冷场蓄力，眼神骤冷或瞳孔骤缩要有明确触发点。",
+    sound: "反转瞬间环境音骤停留白或重低音冲击，台词咬字干脆利落。",
+  },
+  "冷峻悬疑克制流": {
+    label: "冷峻悬疑克制流",
+    pacing: "慢起蓄压（8–12 秒缓推长镜）与突然打破寂静（5–6 秒急切）交替，重视呼吸与悬停感。",
+    camera: "克制固定机位与极缓慢推轨，善用门框/雨幕/阴影前景遮挡制造窥视感与压迫感。",
+    acting: "外冷内紧，禁止夸张表情；用视线游移、呼吸微顿、手指收紧传递心理暗涌。",
+    sound: "环境底噪（雨滴、风声、钟摆、脚步）清晰压迫，对白前留白，以静衬动。",
+  },
+  "东方武侠电影感": {
+    label: "东方武侠电影感",
+    pacing: "动静极端对比：对峙蓄势拉长（8–12 秒），出招交锋极短促凌厉（5–7 秒），收刀后留余韵定格。",
+    camera: "雨夜/逆光剪影、大远景孤影与兵器/眼神大特写强烈对切，动作瞬间微慢镜接利落甩镜。",
+    acting: "沉稳肃杀，身姿有重量感；先看手、再抬眼、最后开口，惜字如金。",
+    sound: "风声雨声、衣袂猎猎、刀锋出鞘金属鸣响与骤然万籁俱寂形成张力。",
+  },
+  "细腻情感长镜流": {
+    label: "细腻情感长镜流",
+    pacing: "自然生活流呼吸感（8–12 秒为主），在情绪破防点放慢节奏给足反应时间，结尾温暖留白。",
+    camera: "贴近人物呼吸的轻微手持跟拍、浅景深暖光特写，尽量不打断表演连贯性。",
+    acting: "真诚克制，重视说不出口的停顿、喉结微动、泛红眼眶与欲言又止的眼神闪躲。",
+    sound: "真实生活环境音托底，轻呼吸与细微动作声清晰可闻，避免生硬煽情配乐。",
+  },
+  "奇观史诗压迫流": {
+    label: "奇观史诗压迫流",
+    pacing: "先立宏大体量（8–10 秒），再切人物渺小仰望（6–8 秒），最后交互奇观爆发（8–12 秒）。",
+    camera: "极端低机位仰拍与大纵深广角突出尺度反差，宏大缓慢摇移与气流震颤镜头结合。",
+    acting: "身体姿态随巨物压迫产生真实重心反应（后退半步、衣发被气流吹乱、仰头凝视）。",
+    sound: "低频轰鸣、狂风呼啸、沉重振翅/脚步震动贯穿声场，凸显物理体量感。",
+  },
+  "自由发挥（由剧情决定）": null,
+};
+
+export function resolveDirectorStylePreset(styleName) {
+  const key = String(styleName || "").trim();
+  if (!key || !Object.prototype.hasOwnProperty.call(DIRECTOR_STYLE_PRESETS, key)) return null;
+  return DIRECTOR_STYLE_PRESETS[key];
+}
+
+export function formatDirectorTreatmentBlock({ directorStyle = "", directorTreatment = "" } = {}) {
+  const preset = resolveDirectorStylePreset(directorStyle);
+  const custom = String(directorTreatment || "").trim();
+  const lines = [];
+  if (preset) {
+    lines.push(`导演风格预设：${preset.label}`);
+    lines.push(`- 节奏与长短句：${preset.pacing}`);
+    lines.push(`- 摄影与运镜：${preset.camera}`);
+    lines.push(`- 表演执导：${preset.acting}`);
+    lines.push(`- 声音与留白：${preset.sound}`);
+  }
+  if (custom) {
+    lines.push(preset ? `本剧/本集导演阐述补充：${custom}` : custom);
+  }
+  return lines.join("\n").trim();
+}
+
+export function extractBoardDirectorMeta(board) {
+  if (!board || typeof board !== "object") return null;
+  const meta = {
+    beat_role: String(board.beat_role || "").trim(),
+    emotion_arc: String(board.emotion_arc || "").trim(),
+    camera_plan: String(board.camera_plan || "").trim(),
+    acting_notes: String(board.acting_notes || "").trim(),
+    sound_design: String(board.sound_design || "").trim(),
+    cut_in: String(board.cut_in || "").trim(),
+    cut_out: String(board.cut_out || "").trim(),
+  };
+  return Object.values(meta).some(Boolean) ? meta : null;
+}
+
+export function buildDirectorBriefFromBoard(board) {
+  if (!board || typeof board !== "object") return "";
+  const parts = [];
+  const meta = extractBoardDirectorMeta(board);
+  if (meta) {
+    const header = [
+      meta.beat_role ? `戏剧功能：${meta.beat_role}` : "",
+      meta.emotion_arc ? `情绪曲线：${meta.emotion_arc}` : "",
+    ].filter(Boolean).join("｜");
+    if (header) parts.push(`【本段导演调度】${header}`);
+    if (meta.camera_plan) parts.push(`运镜与动机：${meta.camera_plan}`);
+    if (meta.acting_notes) parts.push(`表演执导：${meta.acting_notes}`);
+    if (meta.sound_design) parts.push(`声画与静默：${meta.sound_design}`);
+    if (meta.cut_in) parts.push(`入画衔接：${meta.cut_in}`);
+  }
+  if (board.summary) parts.push(`剧情概要：${board.summary}`);
+  if (Array.isArray(board.panels) && board.panels.length) {
+    for (const p of board.panels) {
+      const line = [
+        p.panel_no,
+        p.shot_type,
+        p.camera ? `机位/运镜：${p.camera}` : "",
+        p.visual,
+        p.dialogue ? `台词：${p.dialogue}` : "",
+      ].filter(Boolean).join("｜");
+      if (line) parts.push(line);
+    }
+  }
+  if (meta?.cut_out) parts.push(`出画定格：${meta.cut_out}`);
+  return parts.join("\n").trim() || board.image_prompt || "";
+}
+
+export function buildSegmentDirectorContext(episodeDoc, segmentId, sortSegmentIds) {
+  const segmentsMap = episodeDoc?.segments || {};
+  const ordered = sortSegmentIds({ ...segmentsMap, [segmentId]: segmentsMap[segmentId] || { segment: segmentId } });
+  const idx = ordered.indexOf(segmentId);
+  const total = ordered.length;
+  const current = segmentsMap[segmentId] || {};
+  const prevId = idx > 0 ? ordered[idx - 1] : null;
+  const nextId = idx >= 0 && idx < total - 1 ? ordered[idx + 1] : null;
+  const prevRec = prevId ? segmentsMap[prevId] : null;
+  const nextRec = nextId ? segmentsMap[nextId] : null;
+
+  const position = idx >= 0 ? `第 ${idx + 1}/${total} 段（${segmentId}）` : segmentId;
+  const beatRole = current.director?.beat_role || "";
+  const emotionArc = current.director?.emotion_arc || "";
+
+  let autoContinuity = "";
+  if (prevRec) {
+    if (prevRec.director?.cut_out) {
+      autoContinuity = `紧接上一段（${prevId}）出画定格：${prevRec.director.cut_out}`;
+    } else if (typeof prevRec.brief === "string" && prevRec.brief.trim()) {
+      const tailLine = prevRec.brief.trim().split("\n").filter(Boolean).slice(-1)[0] || "";
+      if (tailLine) autoContinuity = `紧接上一段（${prevId}）结尾：${tailLine.slice(0, 160)}`;
+    }
+  }
+
+  let nextCutHint = "";
+  if (nextRec) {
+    if (nextRec.director?.cut_in) {
+      nextCutHint = `为下一段（${nextId}）预留衔接：${nextRec.director.cut_in}`;
+    } else if (nextRec.director?.beat_role) {
+      nextCutHint = `下一段（${nextId}）将转入「${nextRec.director.beat_role}」，本段结尾请留出呼吸与剪辑切点。`;
+    }
+  }
+
+  return {
+    position,
+    index: idx + 1,
+    total,
+    beatRole,
+    emotionArc,
+    prevSegment: prevId,
+    nextSegment: nextId,
+    autoContinuity,
+    nextCutHint,
+  };
+}
+
+export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord) {
+  const director = segmentRecord?.director || {};
+  const list = [
+    {
+      dimension: "景别与构图",
+      check: director.camera_plan
+        ? `核对是否执行了预定运镜与构图：${director.camera_plan}`
+        : "核对首/中/尾帧景别变化是否清晰、主体构图是否有张力且未裁切关键五官/道具。",
+    },
+    {
+      dimension: "表演与情绪张力",
+      check: director.acting_notes
+        ? `核对微表情、视线落点与表演节奏是否到位：${director.acting_notes}`
+        : "核对人物眼神、嘴型与肢体反应是否符合本段情绪强度，避免呆板站桩。",
+    },
+    {
+      dimension: "跨段视觉连续性",
+      check: prevSegmentRecord?.lastFrame
+        ? `将本段首帧与上一段（${prevSegmentRecord.segment}）尾帧对照：检查服装、发型、主道具与光影色温是否跳变。`
+        : "核对本段首/中/尾帧之间的人物服装、脸部特征与核心道具是否稳定无畸变。",
+    },
+    {
+      dimension: "出画切点与声画节奏",
+      check: director.cut_out || director.sound_design
+        ? `核对尾帧定格与声画节点：${[director.cut_out, director.sound_design].filter(Boolean).join("；")}`
+        : "核对结尾是否留出干净的剪辑切点、无突然截断台词或画面闪烁。",
+    },
+  ];
+  return list;
+}

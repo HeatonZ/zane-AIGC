@@ -1,3 +1,4 @@
+import { buildSegmentDirectorContext, formatDirectorTreatmentBlock } from "../director.mjs";
 import { extractByType, extractTexts, runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -114,7 +115,19 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
 
 
-  const continuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
+  const explicitContinuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
+  const dirCtx = buildSegmentDirectorContext(epBefore, segment, sortSegmentIds);
+  const continuity = explicitContinuity || dirCtx.autoContinuity;
+  const directorBlock = formatDirectorTreatmentBlock({
+    directorStyle: inherited.director_style,
+    directorTreatment: inherited.director_treatment,
+  });
+  const explicitDirectorNotes = typeof inputs.director_notes === "string" ? inputs.director_notes.trim() : "";
+  const pendingReviewNotes = plannedSeg?.director_review?.pendingRetake
+    ? String(plannedSeg.director_review.director_notes || "").trim()
+    : "";
+  const directorNotes = explicitDirectorNotes || pendingReviewNotes;
+  const usedPendingReviewNotes = !explicitDirectorNotes && Boolean(pendingReviewNotes);
   const sceneInputs = {
     ratio: inherited.ratio,
     mp: inherited.mp,
@@ -150,16 +163,30 @@ export async function runSegment({ framework, inputs, log, runId }) {
       : []),
   ];
   const refEntries = rawRefEntries.slice(0, 9);
-  const assetRefs = refEntries.map((item) => item.ref);
+  const assetRefs = refEntries.map((entry) => entry.ref);
   if (assetRefs.length) sceneInputs.references = assetRefs;
-
+  if (inherited.voice_reference_audio.length) {
+    sceneInputs.audios = inherited.voice_reference_audio.slice(0, 3);
+  }
   const parts = ["【这一集的全局设定】\n" + inherited.bible];
+  if (directorBlock) {
+    parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
+  }
   if (refEntries.length) {
     const mappingLines = refEntries.map((entry, idx) => `<Picture ${idx + 1}>：${entry.label}`);
     parts.push(
       "【参考图编号对照（严格按编号引用对应角色、场景、道具与分镜，不得错配或调换）】\n"
       + mappingLines.join("\n"),
     );
+  }
+  const rhythmLines = [
+    `全集位置：${dirCtx.position}`,
+    dirCtx.beatRole ? `本段戏剧功能：${dirCtx.beatRole}` : "",
+    dirCtx.emotionArc ? `情绪曲线：${dirCtx.emotionArc}` : "",
+    dirCtx.nextCutHint ? `下段衔接预留：${dirCtx.nextCutHint}` : "",
+  ].filter(Boolean);
+  if (rhythmLines.length) {
+    parts.push("【本段在全集中的节奏定位】\n" + rhythmLines.join("\n"));
   }
   if (inherited.symbolic_prop_mode) {
     parts.push(
@@ -168,6 +195,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   parts.push("【这一段要拍什么】\n" + brief);
   if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
+  if (directorNotes) {
+    parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
+  }
   sceneInputs.prompt = parts.join("\n\n");
 
   const wanted = Number(inputs.target_seconds ?? plannedSeg?.target_seconds);
@@ -192,8 +222,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
         sceneRunId: null,
         files: [],
         outputs: [],
-        error: null,
         wroteScript: true,
+        ...(directorNotes ? { directorNotes } : {}),
       };
       takes.push(take);
       pruneTakes(takes);
@@ -294,6 +324,13 @@ export async function runSegment({ framework, inputs, log, runId }) {
         at: new Date().toISOString(),
       });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
+      if (usedPendingReviewNotes && record.director_review) {
+        record.director_review = {
+          ...record.director_review,
+          pendingRetake: false,
+          consumedByTakeId: takeId,
+        };
+      }
     },
     log,
   ).catch((error) => {
@@ -326,10 +363,18 @@ export async function runSegment({ framework, inputs, log, runId }) {
     hasSceneRef: refEntries.some((entry) => entry.role === "scene"),
     hasPropRef: refEntries.some((entry) => entry.role === "prop"),
     hasStoryboardRef: refEntries.some((entry) => entry.role === "storyboard"),
-    hasPrevLastFrameRef: refEntries.some((entry) => entry.role === "prev_last_frame"),
+    hasPrevLastFrameRef: Boolean(prevLastFrame),
     prevLastFrameSegment: prevLastFrame?.prevSegment || null,
     previewFrameCount: previewFrames.length,
     visualVerified: false,
+    directorContext: {
+      position: dirCtx.position,
+      beatRole: dirCtx.beatRole || null,
+      directorStyle: inherited.director_style || null,
+      hasDirectorTreatment: Boolean(directorBlock),
+      usedDirectorNotes: Boolean(directorNotes),
+      autoContinuityUsed: !explicitContinuity && Boolean(dirCtx.autoContinuity),
+    },
     verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频或 previewFrames 抽帧。",
     refMapping: refEntries.map((entry, idx) => ({
       picture: `<Picture ${idx + 1}>`,

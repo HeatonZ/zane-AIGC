@@ -1,3 +1,4 @@
+import { formatDirectorTreatmentBlock } from "../director.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -38,6 +39,13 @@ export async function designPlan({ framework, inputs, log }) {
       "【全局设定（角色外观、服装、标志性特征与核心道具必须严格遵守，不得擅自更改）】\n" + inherited.bible,
     );
   }
+  const directorBlock = formatDirectorTreatmentBlock({
+    directorStyle: inherited.director_style,
+    directorTreatment: inherited.director_treatment,
+  });
+  if (directorBlock) {
+    constraintParts.push("【导演风格与视听语言要求（策划与长短句节奏必须严格体现）】\n" + directorBlock);
+  }
   if (typeof inputs.constraints === "string" && inputs.constraints.trim()) {
     constraintParts.push(inputs.constraints.trim());
   }
@@ -63,12 +71,19 @@ export async function designPlan({ framework, inputs, log }) {
   const storyboardStory = String(res.get("storyboard_story") || "").trim();
   const styleBrief = String(res.get("style_brief") || inherited.style || "").trim();
   const planJson = res.get("plan_json") || null;
+  const directorTreatment = String(
+    (planJson && typeof planJson === "object" ? planJson.director_treatment : "")
+      || inherited.director_treatment
+      || "",
+  ).trim();
 
   const derivedBible = inherited.bible || styleBrief;
-  if (styleBrief || derivedBible) {
+  if (styleBrief || derivedBible || directorTreatment || inherited.director_style) {
     await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
       if (styleBrief) sDoc.style = styleBrief;
       if (!sDoc.series_bible && derivedBible) sDoc.series_bible = derivedBible;
+      if (inherited.director_style && !sDoc.director_style) sDoc.director_style = inherited.director_style;
+      if (directorTreatment && !sDoc.director_treatment) sDoc.director_treatment = directorTreatment;
       sDoc.updatedAt = new Date().toISOString();
     }, log);
   }
@@ -83,6 +98,8 @@ export async function designPlan({ framework, inputs, log }) {
         ep.bible = derivedBible;
       }
       if (styleBrief) ep.style = styleBrief;
+      if (inherited.director_style) ep.director_style = inherited.director_style;
+      if (directorTreatment) ep.director_treatment = directorTreatment;
       ep.ratio = inherited.ratio;
       ep.mp = inherited.mp;
       ep.plan = {
@@ -107,6 +124,7 @@ export async function designPlan({ framework, inputs, log }) {
       plan_markdown: planMarkdown,
       storyboard_story: storyboardStory,
       style_brief: styleBrief,
+      director_treatment: directorTreatment,
       plan_json: planJson,
     },
   };

@@ -31,7 +31,9 @@ export async function createSeries({ framework, inputs, log }) {
       doc.series_bible = bible;
       if (typeof inputs.genre === "string" && inputs.genre.trim()) doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
-      if (inputs.ratio) doc.ratio = inputs.ratio;
+      if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
+      if (typeof inputs.director_style === "string" && inputs.director_style.trim()) doc.director_style = inputs.director_style.trim();
+      if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) doc.director_treatment = inputs.director_treatment.trim();
       if (inputs.mp) doc.mp = inputs.mp;
       if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
@@ -70,6 +72,8 @@ export async function updateSeries({ framework, inputs, log }) {
       }
       if (typeof inputs.genre === "string") doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string") doc.style = inputs.style.trim();
+      if (typeof inputs.director_style === "string") doc.director_style = inputs.director_style.trim();
+      if (typeof inputs.director_treatment === "string") doc.director_treatment = inputs.director_treatment.trim();
       if (inputs.ratio) doc.ratio = inputs.ratio;
       if (inputs.mp) doc.mp = inputs.mp;
       if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;

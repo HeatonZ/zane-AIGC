@@ -23,7 +23,7 @@
       {
         "key": "plan",
         "sceneId": "short_video_design",
-        "versionId": "pub-short_video_design-71638b7d-0861-4ce5-bf11-da66f175fe05"
+        "versionId": "pub-short-video-director-v0410-9f6950b2"
       },
       {
         "key": "visual_assets",
@@ -33,12 +33,12 @@
       {
         "key": "storyboard",
         "sceneId": "story_storyboard",
-        "versionId": "pub-story-storyboard-v12-52371cd4"
+        "versionId": "pub-story-storyboard-director-v0410-e7792fe5"
       },
       {
         "key": "video",
         "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-        "versionId": "pub_h3_concise_v048_dbddef95"
+        "versionId": "pub_h3_director_v0410_63ff209f"
       },
       {
         "key": "postproc",
@@ -201,9 +201,49 @@
       },
       {
         "key": "inherit_prev_last_frame",
+        "type": "boolean",
         "label": "承接上一段尾帧（默认开启：自动把上一段抽取的尾帧加入参考图增强跨段一致性；跨场景转场时可设为 false 关闭）",
         "required": false,
         "defaultValue": true
+      },
+      {
+        "key": "director_style",
+        "type": "select",
+        "label": "导演风格预设（联动控制策划长短句节奏、分镜景别运镜与出片表演/声画调性）",
+        "required": false,
+        "options": [
+          "自由发挥（由剧情决定）",
+          "强反转爽剧快切流",
+          "冷峻悬疑克制流",
+          "东方武侠电影感",
+          "细腻情感长镜流",
+          "奇观史诗压迫流"
+        ],
+        "defaultValue": "自由发挥（由剧情决定）"
+      },
+      {
+        "key": "director_treatment",
+        "type": "textarea",
+        "label": "导演阐述 / 视听语言圣经（可选；策划阶段也会自动沉淀并全链路继承）",
+        "required": false,
+        "placeholder": "写清摄影机运动语法、光影色温随情绪的迁移、表演克制/外放调性与声音留白规则。"
+      },
+      {
+        "key": "director_notes",
+        "type": "textarea",
+        "label": "导演现场讲戏 / 返工修改指令（出片或审片重拍时生效，最高优先级）",
+        "required": false,
+        "placeholder": "例如：改为低机位缓推逼近眼神，台词前留 0.8 秒冷场停顿，雨声骤停后冷笑开口。"
+      },
+      {
+        "key": "review_verdict",
+        "type": "select",
+        "label": "审片结论（审片阶段可选）",
+        "required": false,
+        "options": [
+          "retake",
+          "pass"
+        ]
       }
     ],
     "entry": "index.mjs",
@@ -251,8 +291,10 @@
           "seriesAction": "create_series",
           "seriesUpdateAction": "update_series",
           "seriesFields": [
-            "series",
-            "series_bible",
+            "genre",
+            "style",
+            "director_style",
+            "director_treatment",
             "genre",
             "style",
             "ratio",
@@ -269,8 +311,10 @@
           ],
           "createFields": [
             "series",
-            "episode_no",
-            "series_bible",
+            "genre",
+            "style",
+            "director_style",
+            "director_treatment",
             "idea",
             "genre",
             "style",
@@ -285,6 +329,7 @@
           "segmentFields": [
             "segment",
             "brief",
+            "director_notes",
             "continuity_note",
             "target_seconds",
             "inherit_prev_last_frame"
@@ -323,7 +368,7 @@
               "description": "设计前 3 秒双钩子、冲突弧线、名场面与 4–15 秒节拍脚本",
               "scope": "episode",
               "stateField": "stages.plan",
-              "inputFields": ["idea", "genre", "style", "target_seconds"]
+              "inputFields": ["idea", "genre", "style", "director_style", "director_treatment", "target_seconds"]
             },
             {
               "action": "design_visual_assets",
@@ -339,7 +384,7 @@
               "description": "生成 1–4 格分镜图并自动派生本集待拍分段队列",
               "scope": "episode",
               "stateField": "stages.storyboard",
-              "inputFields": ["style", "ratio"]
+              "inputFields": ["style", "director_style", "director_treatment", "ratio"]
             },
             {
               "action": "assemble_episode",
@@ -350,9 +395,17 @@
               "requiresCompletedSegment": true
             },
             {
+              "action": "review_segment",
+              "label": "导演审片 / 记讲戏意见",
+              "description": "回放本段首/中/尾抽帧与导演调度核验清单，可记录返工讲戏指令供下次重拍自动带入",
+              "scope": "segment",
+              "inputFields": ["take_id", "director_notes", "review_verdict"],
+              "requiresCompletedSegment": true
+            },
+            {
               "action": "upscale_segment",
               "label": "超分补帧",
-              "description": "对当前已出片分段执行画质超分与帧率平滑后处理",
+              "description": "对已出片分段执行画质超分与帧率平滑后处理",
               "scope": "segment",
               "requiresCompletedSegment": true
             }
@@ -379,16 +432,16 @@
         {
           "action": "create_series",
           "toolName": "create_series",
-          "description": "新建一部剧并保存全局设定（世界观、画风、默认画幅、symbolic_prop_mode 与固定角色/场景参考资产），后续分集自动继承。",
-          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "description": "新建一部剧并保存全局设定（世界观、画风、导演风格/阐述、默认画幅、symbolic_prop_mode 与固定角色/场景参考资产），后续分集自动继承。",
+          "inputFields": ["series", "series_bible", "genre", "style", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
           "requiredFields": ["series"],
           "billable": false
         },
         {
           "action": "update_series",
           "toolName": "update_series",
-          "description": "更新已有剧集的全局设定、画风或视觉参考资产。",
-          "inputFields": ["series", "series_bible", "genre", "style", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
+          "description": "更新已有剧集的全局设定、画风、导演风格/阐述或视觉参考资产。",
+          "inputFields": ["series", "series_bible", "genre", "style", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio"],
           "requiredFields": ["series"],
           "billable": false
         },
@@ -419,16 +472,16 @@
         {
           "action": "create_episode",
           "toolName": "create_episode",
-          "description": "在已有剧集下手动新建一集并记录梗概。",
-          "inputFields": ["series", "episode_no", "idea", "series_bible", "genre", "style", "ratio", "mp", "symbolic_prop_mode"],
+          "description": "在已有剧集下手动新建一集并记录梗概与导演阐述。",
+          "inputFields": ["series", "episode_no", "idea", "series_bible", "genre", "style", "director_style", "director_treatment", "ratio", "mp", "symbolic_prop_mode"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
         {
           "action": "design_short_video",
           "toolName": "design_short_video",
-          "description": "为指定剧集与集号生成短视频策划（前 3 秒双钩子、冲突弧线、名场面与节拍脚本）。",
-          "inputFields": ["series", "episode_no", "idea", "genre", "style", "target_seconds"],
+          "description": "为指定剧集与集号生成短视频策划（前 3 秒双钩子、冲突弧线、名场面、导演阐述与节拍脚本）。",
+          "inputFields": ["series", "episode_no", "idea", "genre", "style", "director_style", "director_treatment", "target_seconds"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
@@ -443,17 +496,26 @@
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜图并自动派生本集待拍分段队列。若失败可直接降级用 produce_segment 传 brief 逐段出片。",
-          "inputFields": ["series", "episode_no", "style", "ratio"],
+          "description": "生成分镜图并自动派生本集待拍分段队列（保留每段景别/运镜/表演/声音与剪辑点）。若失败可直接降级用 produce_segment 传 brief 逐段出片。",
+          "inputFields": ["series", "episode_no", "style", "director_style", "director_treatment", "ratio"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；自动抽首/中/尾关键帧返回 previewFrames 与 lastFrame）。默认开启 inherit_prev_last_frame 自动承接上一段尾帧增强跨段一致性（转场时可显式传 false 关闭）。注意：receipt.visualVerified 恒为 false，script 仅是生成前提示词而非成片证据，验收须看视频或 previewFrames。",
-          "inputFields": ["series", "episode_no", "segment", "brief", "continuity_note", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame"],
-          "requiredFields": ["series", "episode_no", "segment"]
+          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；自动抽首/中/尾关键帧返回 previewFrames 与 lastFrame）。默认开启 inherit_prev_last_frame 自动承接上一段尾帧增强跨段一致性（转场时可显式传 false 关闭），支持传入 director_notes 覆盖本段现场讲戏意见。注意：receipt.visualVerified 恒为 false，script 仅是生成前提示词而非成片证据，验收须看视频或 previewFrames。",
+          "inputFields": ["series", "episode_no", "segment", "brief", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame"],
+          "requiredFields": ["series", "episode_no", "segment"],
+          "billable": true
+        },
+        {
+          "action": "review_segment",
+          "toolName": "review_segment",
+          "description": "导演审片回放与返工讲戏：返回本段首/中/尾抽帧、上一段尾帧对比、导演调度意图与核验清单；传入 director_notes 可记录返工指令并在下次 produce_segment 重拍时自动生效。",
+          "inputFields": ["series", "episode_no", "segment", "take_id", "director_notes", "review_verdict"],
+          "requiredFields": ["series", "episode_no", "segment"],
+          "billable": false
         },
         {
           "action": "select_take",
