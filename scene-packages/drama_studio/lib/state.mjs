@@ -170,7 +170,7 @@ export function pruneTakes(takes) {
 
 export function snapshotTake(segmentRecord, take) {
   segmentRecord.activeTakeId = take.takeId;
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
   }
 }
@@ -217,6 +217,17 @@ function compactPreviewFrame(frame) {
     ...(frame.timestampSec != null ? { timestampSec: frame.timestampSec } : {}),
     ...(frame.previewUrl ? { previewUrl: frame.previewUrl } : {}),
     ...(frame.ref ? { ref: frame.ref } : {}),
+  };
+}
+
+function compactQcSummary(qc) {
+  if (!qc || typeof qc !== "object") return null;
+  return {
+    passed: Boolean(qc.passed),
+    warningCount: Number(qc.warningCount || 0),
+    warnings: Array.isArray(qc.warnings) ? qc.warnings.slice(0, 5) : [],
+    durationSec: qc.probe?.durationSec ?? null,
+    clippingRisk: Boolean(qc.audio?.clippingRisk),
   };
 }
 
@@ -286,8 +297,9 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       upscaledFile: rec.upscaledFile ? compactFileEntry(rec.upscaledFile) : null,
       previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames.slice(0, 6).map(compactPreviewFrame) : [],
       lastFrame: rec.lastFrame || null,
+      contactSheet: rec.contactSheet ? { ref: rec.contactSheet.ref || null, previewUrl: rec.contactSheet.previewUrl || null } : null,
+      qc: compactQcSummary(rec.qc),
       storyboard_image: rec.storyboard_image || null,
-      director: rec.director || null,
       director_review: compactDirectorReview(rec.director_review),
       target_seconds: rec.target_seconds ?? null,
       error: rec.error ? String(rec.error).slice(0, 300) : null,

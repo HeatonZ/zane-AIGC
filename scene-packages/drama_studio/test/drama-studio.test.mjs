@@ -546,7 +546,9 @@ describe("drama_studio full pipeline", () => {
       hasStoryboardRef: true,
       hasPrevLastFrameRef: false,
       prevLastFrameSegment: null,
+      prevFrameMode: "reference",
       previewFrameCount: 0,
+      hasContactSheet: false,
       visualVerified: false,
       directorContext: {
         position: "第 1/2 段（s01）",
@@ -556,7 +558,7 @@ describe("drama_studio full pipeline", () => {
         usedDirectorNotes: false,
         autoContinuityUsed: false,
       },
-      verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频或 previewFrames 抽帧。",
+      verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频、previewFrames 或 contactSheet 联系表。",
       refMapping: [
         { picture: "<Picture 1>", role: "character", label: "角色定妆参考图（沈知微）" },
         { picture: "<Picture 2>", role: "scene", label: "场景参考图（顾府喜堂）" },
@@ -926,5 +928,149 @@ describe("drama_studio full pipeline", () => {
     expect(summary.episodes["旧剧:ep1"].segments.s01.outputs).toBeUndefined();
     expect(summary.episodes[summary.activeEpisode].segments.s01.outputs).toBeUndefined();
     expect(Buffer.byteLength(JSON.stringify(summary), "utf8")).toBeLessThan(10000);
+  });
+  test("有序 beats 时序控制、first_frame 尾帧锁定模式与 contactSheet/QC 自动质检闭环", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.video = ({ runId, inputValues }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "video", type: "video_list", value: [`/media/${runId}.mp4`] },
+        { key: "prompt", type: "text", value: String(inputValues.prompt || "") },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const origWritePlan = mock.framework.localExport.writePlan;
+    mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "video-keyframes") {
+        const endRef = { assetId: `kf-${plan.runId}-end`, assetVersion: 1, mediaKind: "image" };
+        return {
+          frames: [
+            { position: "start", timestampSec: 0.2, ref: { assetId: `kf-${plan.runId}-start`, assetVersion: 1 } },
+            { position: "end", timestampSec: 5.8, ref: endRef },
+          ],
+          lastFrame: endRef,
+          contactSheet: {
+            fps: 1,
+            columns: 5,
+            rows: 2,
+            frameCount: 6,
+            ref: { assetId: `cs-${plan.runId}`, assetVersion: 1, mediaKind: "image" },
+            previewUrl: `/media/${plan.runId}-contact.png`,
+          },
+          qc: {
+            passed: false,
+            warningCount: 2,
+            warnings: [
+              "检测到近黑帧区间（1 处）：0.0s–0.6s",
+              "检测到音频削波风险（max_volume=0.0 dB ≥ -0.3 dB），建议后期限幅",
+            ],
+            probe: { durationSec: 6.0, width: 720, height: 1280, fps: 24, hasAudio: true },
+            blackFrames: [{ startSec: 0.0, endSec: 0.6, durationSec: 0.6 }],
+            freezeFrames: [],
+            audio: { meanVolumeDb: -12.1, maxVolumeDb: 0.0, clippingRisk: true },
+          },
+        };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "凤凰涅槃测试",
+        series_bible: "3D写实仙侠，金红凤凰蛋与雏凤",
+        character_assets: [{ assetId: "char-phoenix", assetVersion: 1, assetName: "金红凤凰" }],
+      },
+      runId: "tqc-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "凤凰涅槃测试", episode_no: "1", idea: "凤凰破壳" },
+      runId: "tqc-2",
+    });
+
+    // s01: 请求 first_frame 但无上一段尾帧 -> 优雅降级为 reference，同时测试 3 个有序 beats 与超载警告
+    const s01 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "凤凰涅槃测试",
+        episode_no: "1",
+        segment: "s01",
+        brief: "蛋→裂纹→爆裂→金焰→雏凤",
+        beats: ["祭坛上的凤凰蛋微微颤动", "蛋壳绽开金色裂纹", "金焰迸发照亮四周"],
+        target_seconds: 6,
+        prev_frame_mode: "first_frame",
+      },
+      runId: "tqc-3",
+    });
+    const call1 = mock.sceneCalls.filter(c => c.scene === "video")[0];
+    expect(call1.inputValues.prompt).toContain("【本段严格时序节拍（严格按时间顺序单向推进，严禁倒叙、回闪、退回已结束状态或重复前置镜头）】");
+    expect(call1.inputValues.prompt).toContain("- [0s–2s] Beat 1：祭坛上的凤凰蛋微微颤动");
+    expect(call1.inputValues.prompt).toContain("- [4s–6s] Beat 3：金焰迸发照亮四周");
+    expect(call1.inputValues.references).toHaveLength(1);
+    expect(call1.inputValues.first_frame).toBeUndefined();
+    expect(s01.outputs.receipt.prevFrameMode).toBe("reference");
+    expect(s01.outputs.receipt.beatTimeline).toHaveLength(3);
+    expect(s01.outputs.receipt.temporalWarnings).toBeUndefined();
+    expect(s01.outputs.receipt.hasContactSheet).toBe(true);
+    expect(s01.outputs.contactSheet.fps).toBe(1);
+    expect(s01.outputs.qc.passed).toBe(false);
+    expect(s01.outputs.qc.audio.clippingRisk).toBe(true);
+
+    // s02: 使用 first_frame 模式，硬锁上一段尾帧并跳过 references（触发 tela_first_last_video）
+    const s02 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "凤凰涅槃测试",
+        episode_no: "1",
+        segment: "s02",
+        beats: [
+          { action: "雏凤抖落金焰碎壳", duration_sec: 3 },
+          { action: "仰头发出清越凤鸣", duration_sec: 3 },
+        ],
+        target_seconds: 6,
+        prev_frame_mode: "first_frame",
+      },
+      runId: "tqc-4",
+    });
+    const call2 = mock.sceneCalls.filter(c => c.scene === "video")[1];
+    expect(call2.inputValues.first_frame).toHaveLength(1);
+    expect(call2.inputValues.first_frame[0].assetId).toBe(s01.outputs.lastFrame.assetId);
+    expect(call2.inputValues.references).toBeUndefined();
+    expect(s02.outputs.receipt.prevFrameMode).toBe("first_frame");
+    expect(s02.outputs.receipt.mode).toBe("I2VA");
+    expect(s02.outputs.receipt.refCount).toBe(0);
+
+    // review_segment 透出 contactSheet、qc 与自动质检审片项
+    const rev = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "凤凰涅槃测试", episode_no: "1", segment: "s01" },
+      runId: "tqc-5",
+    });
+    expect(rev.outputs.auditChecklist.some(item => item.dimension.includes("自动质检告警") && item.check.includes("削波"))).toBe(true);
+    expect(rev.outputs.qc.warningCount).toBe(2);
+
+    // episode-state 紧凑摘要保留 qc 摘要和 contactSheet，不含大 outputs
+    const summary = (await mock.framework.store.get("episode-state"))?.value;
+    const s01Summary = summary.episodes[summary.activeEpisode].segments.s01;
+    expect(s01Summary.qc.passed).toBe(false);
+    expect(s01Summary.qc.clippingRisk).toBe(true);
+    expect(s01Summary.contactSheet.previewUrl).toContain("contact.png");
+    expect(s01Summary.outputs).toBeUndefined();
+    // s03: 未传 beats 但 brief 含多段箭头跳变 -> 自动触发 temporalWarnings 告警
+    const s03 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "凤凰涅槃测试",
+        episode_no: "1",
+        segment: "s03",
+        brief: "蛋→裂纹→爆裂→金焰→雏凤展翅",
+        target_seconds: 6,
+      },
+      runId: "tqc-6",
+    });
+    expect(s03.outputs.receipt.temporalWarnings.length).toBeGreaterThanOrEqual(1);
   });
 });

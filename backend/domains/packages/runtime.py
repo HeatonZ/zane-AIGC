@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -47,6 +49,120 @@ _STORY_MEDIA_LIMIT = 60
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
+_BLACK_RE = re.compile(
+    r"black_start:(?P<start>[0-9.]+)\s+black_end:(?P<end>[0-9.]+)\s+black_duration:(?P<dur>[0-9.]+)"
+)
+_FREEZE_START_RE = re.compile(r"freeze_start:\s*(?P<start>[0-9.]+)")
+_FREEZE_END_RE = re.compile(r"freeze_end:\s*(?P<end>[0-9.]+)")
+_FREEZE_DUR_RE = re.compile(r"freeze_duration:\s*(?P<dur>[0-9.]+)")
+_MEAN_VOL_RE = re.compile(r"mean_volume:\s*(?P<val>-?[0-9.]+)\s*dB")
+_MAX_VOL_RE = re.compile(r"max_volume:\s*(?P<val>-?[0-9.]+)\s*dB")
+
+
+def _parse_fps(raw: Any) -> float | None:
+    if not isinstance(raw, str) or not raw or raw == "0/0":
+        return None
+    if "/" in raw:
+        num, den = raw.split("/", 1)
+        try:
+            d = float(den)
+            return round(float(num) / d, 2) if d > 0 else None
+        except ValueError:
+            return None
+    try:
+        return round(float(raw), 2)
+    except ValueError:
+        return None
+
+
+def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Parse ffmpeg blackdetect/freezedetect/volumedetect stderr and ffprobe JSON into structured QC metrics."""
+    probe: dict[str, Any] = {}
+    if isinstance(probe_data, dict):
+        fmt = probe_data.get("format") if isinstance(probe_data.get("format"), dict) else {}
+        streams = probe_data.get("streams") if isinstance(probe_data.get("streams"), list) else []
+        v_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
+        a_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"), None)
+        dur_raw = fmt.get("duration") or (v_stream.get("duration") if v_stream else None)
+        try:
+            probe["durationSec"] = round(float(dur_raw), 2) if dur_raw is not None else None
+        except (TypeError, ValueError):
+            probe["durationSec"] = None
+        if v_stream:
+            probe["width"] = v_stream.get("width")
+            probe["height"] = v_stream.get("height")
+            probe["fps"] = _parse_fps(v_stream.get("avg_frame_rate") or v_stream.get("r_frame_rate"))
+            probe["videoCodec"] = v_stream.get("codec_name")
+        probe["hasAudio"] = a_stream is not None
+        if a_stream:
+            probe["audioCodec"] = a_stream.get("codec_name")
+
+    black_frames: list[dict[str, float]] = []
+    for m in _BLACK_RE.finditer(stderr_text or ""):
+        black_frames.append({
+            "startSec": round(float(m.group("start")), 2),
+            "endSec": round(float(m.group("end")), 2),
+            "durationSec": round(float(m.group("dur")), 2),
+        })
+
+    freeze_frames: list[dict[str, float]] = []
+    pending_freeze_start: float | None = None
+    for line in (stderr_text or "").splitlines():
+        ms = _FREEZE_START_RE.search(line)
+        if ms:
+            pending_freeze_start = float(ms.group("start"))
+            continue
+        me = _FREEZE_END_RE.search(line)
+        md = _FREEZE_DUR_RE.search(line)
+        if me and pending_freeze_start is not None:
+            end_val = float(me.group("end"))
+            dur_val = float(md.group("dur")) if md else max(0.0, end_val - pending_freeze_start)
+            freeze_frames.append({
+                "startSec": round(pending_freeze_start, 2),
+                "endSec": round(end_val, 2),
+                "durationSec": round(dur_val, 2),
+            })
+            pending_freeze_start = None
+        elif md and pending_freeze_start is not None:
+            dur_val = float(md.group("dur"))
+            freeze_frames.append({
+                "startSec": round(pending_freeze_start, 2),
+                "endSec": round(pending_freeze_start + dur_val, 2),
+                "durationSec": round(dur_val, 2),
+            })
+            pending_freeze_start = None
+
+    mean_match = _MEAN_VOL_RE.search(stderr_text or "")
+    max_match = _MAX_VOL_RE.search(stderr_text or "")
+    mean_db = round(float(mean_match.group("val")), 2) if mean_match else None
+    max_db = round(float(max_match.group("val")), 2) if max_match else None
+    clipping_risk = max_db is not None and max_db >= -0.3
+
+    warnings: list[str] = []
+    if black_frames:
+        spans = ", ".join(f"{b['startSec']}s–{b['endSec']}s" for b in black_frames[:4])
+        warnings.append(f"检测到近黑帧区间（{len(black_frames)} 处）：{spans}")
+    if freeze_frames:
+        spans = ", ".join(f"{f['startSec']}s–{f['endSec']}s" for f in freeze_frames[:4])
+        warnings.append(f"检测到冻结/重复静帧区间（{len(freeze_frames)} 处）：{spans}")
+    if clipping_risk and max_db is not None:
+        warnings.append(f"检测到音频削波风险（max_volume={max_db} dB ≥ -0.3 dB），建议后期限幅")
+
+    return {
+        "passed": len(warnings) == 0,
+        "warningCount": len(warnings),
+        "warnings": warnings,
+        "probe": probe,
+        "blackFrames": black_frames,
+        "freezeFrames": freeze_frames,
+        "audio": {
+            "meanVolumeDb": mean_db,
+            "maxVolumeDb": max_db,
+            "clippingRisk": clipping_risk,
+        },
+    }
+
+
 
 
 _ASSET_SAVE_PACKAGES = frozenset({"story_video", "drama_studio", "drama_episode"})
@@ -733,8 +849,9 @@ class PackageRuntime:
             specs = [("start", 0.0)]
         title = str(plan.get("title") or run.runId[:8]).strip() or run.runId[:8]
         work_dir = self._export_path(execution.package_run_id, f".keyframes-{uuid4().hex[:8]}")
-        work_dir.mkdir(parents=True, exist_ok=True)
         frames: list[dict[str, Any]] = []
+        contact_sheet: dict[str, Any] | None = None
+        qc_report: dict[str, Any] | None = None
         try:
             for pos, ts in specs:
                 out_file = work_dir / f"frame-{pos}.png"
@@ -770,16 +887,94 @@ class PackageRuntime:
                     "assetVersion": ref.get("assetVersion") if isinstance(ref, dict) else None,
                     "previewUrl": ref.get("previewUrl") if isinstance(ref, dict) else None,
                 })
+
+            # 1fps 逐秒联系表（contact sheet），最多取前 30 秒，5 列排布
+            try:
+                est_secs = max(1, min(30, math.ceil(duration) if duration > 0 else 1))
+                cols = min(5, est_secs)
+                rows = max(1, math.ceil(est_secs / cols))
+                sheet_file = work_dir / "contact-sheet.png"
+                cs_code, _cs_out, _cs_err = await run_process(
+                    [
+                        ffmpeg, "-nostdin", "-v", "error", "-y",
+                        "-i", str(video_path),
+                        "-t", "30",
+                        "-vf", f"fps=1,scale=320:-2,tile={cols}x{rows}",
+                        "-frames:v", "1",
+                        str(sheet_file),
+                    ],
+                    cwd=work_dir,
+                    timeout_seconds=45,
+                )
+                if cs_code == 0 and sheet_file.is_file() and sheet_file.stat().st_size > 0:
+                    cs_saved = await self._assets.upload_asset(
+                        raw_bytes=sheet_file.read_bytes(),
+                        raw_filename_header="contact-sheet.png",
+                        asset_id=None,
+                        name=f"{title}-contact-sheet",
+                        kind="image",
+                        project=execution.package_id,
+                        owner_user_id=execution.owner_user_id,
+                        expected_revision=None,
+                        enforce_quota=False,
+                    )
+                    cs_ref = cs_saved.reference
+                    contact_sheet = {
+                        "ref": cs_ref,
+                        "assetId": cs_ref.get("assetId") if isinstance(cs_ref, dict) else None,
+                        "assetVersion": cs_ref.get("assetVersion") if isinstance(cs_ref, dict) else None,
+                        "previewUrl": cs_ref.get("previewUrl") if isinstance(cs_ref, dict) else None,
+                        "fps": 1,
+                        "columns": cols,
+                        "rows": rows,
+                    }
+            except Exception:
+                contact_sheet = None
+
+            # 零成本自动质检：ffprobe + blackdetect + freezedetect + volumedetect
+            try:
+                probe_data: dict[str, Any] | None = None
+                try:
+                    ffprobe = await self._ffprobe_path()
+                    p_code, p_out, _p_err = await run_process(
+                        [
+                            ffprobe, "-v", "error", "-print_format", "json",
+                            "-show_format", "-show_streams", str(video_path),
+                        ],
+                        cwd=work_dir,
+                        timeout_seconds=20,
+                    )
+                    if p_code == 0 and p_out:
+                        probe_data = json.loads(p_out.decode("utf-8", "replace"))
+                except Exception:
+                    probe_data = None
+
+                _q_code, _q_out, q_err = await run_process(
+                    [
+                        ffmpeg, "-nostdin", "-hide_banner", "-v", "info",
+                        "-i", str(video_path),
+                        "-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=0.003:d=0.6",
+                        "-af", "volumedetect",
+                        "-f", "null", "-",
+                    ],
+                    cwd=work_dir,
+                    timeout_seconds=45,
+                )
+                qc_report = parse_video_qc_output(q_err.decode("utf-8", "replace"), probe_data)
+            except Exception:
+                qc_report = None
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
         end_frame = next((f["ref"] for f in reversed(frames) if f.get("ref")), None)
         return {
             "frames": frames,
             "lastFrame": end_frame,
+            "contactSheet": contact_sheet,
+            "qc": qc_report,
             "durationSec": round(duration, 2),
         }
 
-    async def write_export(self, plan: Any, execution: PackageExecution) -> dict[str, Any]:
+    async def write_export(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
         if plan.get("kind") == "episode-video" and execution.package_id in ("drama_studio", "drama_episode"):

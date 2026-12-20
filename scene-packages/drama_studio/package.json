@@ -244,6 +244,22 @@
           "retake",
           "pass"
         ]
+      },
+      {
+        "key": "beats",
+        "type": "json",
+        "label": "有序时序节拍列表（可选；每段建议 1–3 个，格式 [{action, duration_sec, camera, emotion, sound, transition}]）",
+        "required": false
+      },
+      {
+        "key": "prev_frame_mode",
+        "type": "select",
+        "label": "上一段尾帧衔接模式（reference=参考图软衔接保留角色/场景图；first_frame=首帧像素硬锁定走 I2VA 连续动作）",
+        "required": false,
+        "options": [
+          "reference",
+          "first_frame"
+        ]
       }
     ],
     "entry": "index.mjs",
@@ -504,8 +520,8 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（若已跑分镜可留空 brief 自动继承；自动抽首/中/尾关键帧返回 previewFrames 与 lastFrame）。默认开启 inherit_prev_last_frame 自动承接上一段尾帧增强跨段一致性（转场时可显式传 false 关闭），支持传入 director_notes 覆盖本段现场讲戏意见。注意：receipt.visualVerified 恒为 false，script 仅是生成前提示词而非成片证据，验收须看视频或 previewFrames。",
-          "inputFields": ["series", "episode_no", "segment", "brief", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame"],
+          "description": "为指定剧集、集号与段号生成视频片段（支持传入有序 beats 列表控制 1–3 个单向推进节拍，或留空 brief 自动继承分镜；自动抽首/中/尾帧、1fps 逐秒联系表 contactSheet 与 ffmpeg 自动质检 qc）。默认 inherit_prev_last_frame=true，可通过 prev_frame_mode 选择 reference（参考图软衔接）或 first_frame（首帧像素硬锁定连续镜头），并支持 director_notes 现场讲戏。",
+          "inputFields": ["series", "episode_no", "segment", "brief", "beats", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
           "requiredFields": ["series", "episode_no", "segment"],
           "billable": true
         },

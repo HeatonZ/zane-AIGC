@@ -157,7 +157,124 @@ export function buildSegmentDirectorContext(episodeDoc, segmentId, sortSegmentId
   };
 }
 
-export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord) {
+export function normalizeOrderedBeats(rawBeats) {
+  if (rawBeats == null || rawBeats === "") return [];
+  let parsed = rawBeats;
+  if (typeof rawBeats === "string") {
+    const trimmed = rawBeats.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error("beats 必须为合法 JSON 数组（每项包含 action、可选 duration_sec/camera/emotion/sound/transition）");
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error("beats 必须为有序数组（每段建议 1–3 个连续节拍）");
+  }
+  const normalized = [];
+  parsed.forEach((item, idx) => {
+    if (typeof item === "string" && item.trim()) {
+      normalized.push({
+        order: idx + 1,
+        duration_sec: null,
+        action: item.trim(),
+        camera: "",
+        emotion: "",
+        sound: "",
+        transition: "",
+      });
+      return;
+    }
+    if (!item || typeof item !== "object") {
+      throw new Error(`beats[${idx}] 必须为对象或非空动作描述字符串`);
+    }
+    const action = String(item.action || item.visual || item.description || "").trim();
+    if (!action) {
+      throw new Error(`beats[${idx}] 缺少 action 动作描述`);
+    }
+    const durRaw = Number(item.duration_sec ?? item.durationSec ?? item.seconds);
+    const duration_sec = Number.isFinite(durRaw) && durRaw > 0 && durRaw <= 30 ? Math.round(durRaw * 10) / 10 : null;
+    normalized.push({
+      order: Number.isFinite(Number(item.order)) ? Number(item.order) : idx + 1,
+      duration_sec,
+      action,
+      camera: String(item.camera || item.shot_type || "").trim(),
+      emotion: String(item.emotion || "").trim(),
+      sound: String(item.sound || item.sound_design || "").trim(),
+      transition: String(item.transition || "").trim(),
+    });
+  });
+  normalized.sort((a, b) => a.order - b.order);
+  return normalized.map((b, i) => ({ ...b, order: i + 1 }));
+}
+
+export function buildTemporalBeatsBlock(beats, brief, fallbackSeconds = 8) {
+  const warnings = [];
+  const arrowMatches = typeof brief === "string" ? brief.match(/→|->|=>/g) : null;
+  if (arrowMatches && arrowMatches.length >= 3 && beats.length === 0) {
+    warnings.push(
+      `brief 中包含 ${arrowMatches.length} 次连续阶段跳变（→），单段塞入过多形态/事件极易导致时序回闪或重复帧；建议拆成多段或改用 1–3 个有序 beats。`,
+    );
+  }
+  if (!beats.length) {
+    return {
+      block: "",
+      derivedBrief: "",
+      beatTimeline: [],
+      plannedDurationSec: null,
+      warnings,
+    };
+  }
+  if (beats.length > 3) {
+    warnings.push(`当前分段包含 ${beats.length} 个 beats（建议单段 1–3 个连续节拍），过多事件容易引发时序错乱，建议拆分为多段。`);
+  }
+  const hasExplicitDurs = beats.some((b) => b.duration_sec != null);
+  const defaultPerBeat = Math.max(1.5, Math.round((fallbackSeconds / beats.length) * 10) / 10);
+  let cursor = 0;
+  const timeline = beats.map((b) => {
+    const dur = b.duration_sec != null ? b.duration_sec : defaultPerBeat;
+    const startSec = Math.round(cursor * 10) / 10;
+    const endSec = Math.round((cursor + dur) * 10) / 10;
+    cursor = endSec;
+    return {
+      order: b.order,
+      startSec,
+      endSec,
+      durationSec: dur,
+      action: b.action,
+      ...(b.camera ? { camera: b.camera } : {}),
+      ...(b.emotion ? { emotion: b.emotion } : {}),
+      ...(b.sound ? { sound: b.sound } : {}),
+      ...(b.transition ? { transition: b.transition } : {}),
+    };
+  });
+  const totalSec = Math.round(cursor * 10) / 10;
+  if (totalSec > 12) {
+    warnings.push(`beats 累计时长 ${totalSec}s 偏长（单段建议 4–10s），长单段易出现姿态重复或空镜，建议拆段。`);
+  }
+  const lines = timeline.map((b) => {
+    const extras = [
+      b.camera ? `景别/运镜：${b.camera}` : "",
+      b.emotion ? `情绪：${b.emotion}` : "",
+      b.sound ? `声音：${b.sound}` : "",
+      b.transition ? `过渡：${b.transition}` : "",
+    ].filter(Boolean);
+    return `- [${b.startSec}s–${b.endSec}s] Beat ${b.order}：${b.action}${extras.length ? `（${extras.join("；")}）` : ""}`;
+  });
+  return {
+    block: [
+      "【本段严格时序节拍（严格按时间顺序单向推进，严禁倒叙、回闪、退回已结束状态或重复前置镜头）】",
+      ...lines,
+    ].join("\n"),
+    derivedBrief: timeline.map((b) => `Beat ${b.order}：${b.action}`).join("\n"),
+    beatTimeline: timeline,
+    plannedDurationSec: hasExplicitDurs ? Math.round(totalSec) : null,
+    warnings,
+  };
+}
+
+export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord, qc = null) {
   const director = segmentRecord?.director || {};
   const list = [
     {
@@ -185,5 +302,11 @@ export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord) {
         : "核对结尾是否留出干净的剪辑切点、无突然截断台词或画面闪烁。",
     },
   ];
+  if (qc && Array.isArray(qc.warnings) && qc.warnings.length) {
+    list.push({
+      dimension: "自动质检告警（ffmpeg）",
+      check: qc.warnings.join("；"),
+    });
+  }
   return list;
 }
