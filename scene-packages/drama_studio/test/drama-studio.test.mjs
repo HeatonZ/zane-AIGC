@@ -880,4 +880,51 @@ describe("drama_studio full pipeline", () => {
     expect(vCall2.inputValues.prompt).toContain("沈砚右手拇指推开刀格半寸");
     expect(s02.outputs.receipt.directorContext.autoContinuityUsed).toBe(true);
   });
+  test("episode-state 总览键剔除大体积 outputs 并自动清理历史残留与控制体积预算", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.video = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "video", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/out.mp4`] },
+        { key: "prompt", type: "text", value: "超大文本".repeat(5000) },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    // 预埋一条旧版遗留的带大 outputs 的 episode-state
+    await mock.framework.store.set("episode-state", {
+      episodes: {
+        "旧剧:ep1": {
+          key: "旧剧:ep1",
+          label: "旧剧 第1集",
+          updatedAt: "2025-01-01T00:00:00.000Z",
+          segments: {
+            s01: { segment: "s01", status: "completed", outputs: [{ key: "huge", value: "X".repeat(50000) }] },
+          },
+        },
+      },
+      series: {},
+      seriesList: [],
+    });
+    const pkg = createPackage(mock.framework);
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "瘦身测试剧", series_bible: "现代都市" },
+      runId: "slim-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "瘦身测试剧", episode_no: "1", idea: "开场测试" },
+      runId: "slim-2",
+    });
+    await pkg.run({
+      action: "run_segment",
+      inputs: { series: "瘦身测试剧", episode_no: "1", segment: "s01", brief: "测试镜头", target_seconds: 5 },
+      runId: "slim-3",
+    });
+    const summary = (await mock.framework.store.get("episode-state"))?.value;
+    expect(summary.episodes["旧剧:ep1"].segments.s01.outputs).toBeUndefined();
+    expect(summary.episodes[summary.activeEpisode].segments.s01.outputs).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(summary), "utf8")).toBeLessThan(10000);
+  });
 });

@@ -290,8 +290,11 @@ def create_app(
                 await bootstrap()
         if local_only:
             await _ensure_local_owner_once()
-        dispatcher: Any = None
-        if manage_worker_lifecycle and run_executor is not None and run_service is not None:
+        if local_only:
+            await _ensure_local_owner_once()
+        if package_service is not None:
+            with suppress(Exception):
+                await package_service.recover_orphaned_runs()
             from backend.engine.dispatcher import RunDispatcher, RunTarget
 
             # One task per claimed run; the shared ResourceScheduler throttles steps.
