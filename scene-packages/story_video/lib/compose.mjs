@@ -2,9 +2,12 @@
  * 故事视频一键直出编排：配音 + 多图片 + 居中大字幕 + 配套音乐 → MP4。
  */
 import {
+  buildAnchoredShotPrompt,
+  buildCharacterReferencePrompt,
   buildDefaultBgmCaption,
   estimateBgmSeconds,
   parseImagePrompts,
+  resolveImageStyle,
   splitStoryIntoLines,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene } from "./sdk.mjs";
@@ -28,9 +31,12 @@ function clampBgmVolume(value) {
 export async function createStoryVideo({ framework, inputs = {}, log = framework.log }) {
   const storyLines = splitStoryIntoLines(inputs.story);
   const uploadedImages = normalizeMediaList(inputs.images);
+  const uploadedReferenceImages = normalizeMediaList(inputs.reference_images);
   const uploadedVoice = normalizeMediaList(inputs.voice_audio);
   const voiceRef = normalizeMediaList(inputs.voice_reference);
   const uploadedBgm = normalizeMediaList(inputs.bgm_audio);
+  const characterPrompt = String(inputs.character_prompt ?? "").trim();
+  const imageStyle = resolveImageStyle(inputs.image_style);
 
   const ratio = String(inputs.ratio || "9:16 (Portrait Widescreen)").trim();
   const subtitlePosition = VALID_POSITIONS.has(String(inputs.subtitle_position || "center"))
@@ -87,23 +93,55 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     narrationAudios.push(res.media[0]);
     ttsRunIds.push(res.runId);
   }
-
-  // 2. 准备多张配图（优先使用上传的图片；未上传时按配图描述或故事段落自动生图）
+  // 2. 准备多张配图（优先使用上传的图片；未上传时先锁定人物/画风参考图，再按统一画风自动生图）
   const images = [...uploadedImages];
   const imageRunIds = [];
+  let characterReferenceRunId = null;
+  let characterReferenceImage = null;
   if (!images.length) {
-    const prompts = parseImagePrompts(inputs.image_prompts, storyLines, inputs.image_style);
+    const prompts = parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
     if (!prompts.length) {
       throw new Error("请上传至少 1 张配图，或填写「自动配图描述」/「故事文案」以自动生图");
     }
+
+    let referenceImages = [...uploadedReferenceImages];
+    let hasCharacterRef = referenceImages.length > 0;
+    if (!referenceImages.length && characterPrompt) {
+      const refRes = await runBoundScene(framework, {
+        scene: "image",
+        inputValues: {
+          provider: "auto",
+          prompt: buildCharacterReferencePrompt(characterPrompt, imageStyle),
+          ratio,
+          mp: imageMp,
+        },
+        title: "故事人物与画风参考图",
+        expectType: "image_list",
+        log,
+      });
+      characterReferenceImage = refRes.media[0];
+      characterReferenceRunId = refRes.runId;
+      referenceImages = [characterReferenceImage];
+      hasCharacterRef = true;
+    }
+
     for (let i = 0; i < prompts.length; i += 1) {
+      const activeRefs = referenceImages.length
+        ? referenceImages
+        : images.length
+          ? [images[0]]
+          : [];
+      const finalPrompt = activeRefs.length
+        ? buildAnchoredShotPrompt(prompts[i], imageStyle, { hasCharacterRef })
+        : prompts[i];
       const res = await runBoundScene(framework, {
         scene: "image",
         inputValues: {
           provider: "auto",
-          prompt: prompts[i],
+          prompt: finalPrompt,
           ratio,
           mp: imageMp,
+          ...(activeRefs.length ? { images: activeRefs } : {}),
         },
         title: `故事配图 ${i + 1}/${prompts.length}`,
         expectType: "image_list",
@@ -204,6 +242,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         duration: composed.duration,
         charsPerSec,
       },
+      imageStyle,
+      ...(characterReferenceRunId ? { characterReferenceRunId } : {}),
+      ...(characterReferenceImage ? { characterReferenceImage } : {}),
       ...(ttsRunIds.length ? { ttsRunIds } : {}),
       ...(imageRunIds.length ? { imageRunIds } : {}),
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),

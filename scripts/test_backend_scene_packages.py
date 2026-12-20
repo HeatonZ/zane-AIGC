@@ -690,12 +690,20 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tts_inputs.get("speaker"), "dylan")
         self.assertEqual(tts_inputs.get("instruct"), "像聊天一样娓娓道来，语速偏慢")
 
-        # Default image_mp="2" forwarded to image_generation
+        # Default image_mp="2" and unified default style forwarded; shot 2 anchors to shot 1
         self.assertEqual(len(data.get("imageRunIds") or []), 2)
         img_run = await self.store.get_run(UUID(data["imageRunIds"][0]))
         img_inputs = (img_run.submission or {}).get("inputValues") or {}
         self.assertEqual(img_inputs.get("mp"), "2")
         self.assertIn("第三人称叙事静帧画面", img_inputs.get("prompt") or "")
+        self.assertIn("电影感插画", img_inputs.get("prompt") or "")
+        self.assertFalse(img_inputs.get("images"))
+
+        img_run_2 = await self.store.get_run(UUID(data["imageRunIds"][1]))
+        img_inputs_2 = (img_run_2.submission or {}).get("inputValues") or {}
+        self.assertEqual(len(img_inputs_2.get("images") or []), 1)
+        self.assertIn("以参考图为画风与色调基准", img_inputs_2.get("prompt") or "")
+        self.assertIn("电影感插画", img_inputs_2.get("prompt") or "")
 
         # Speech rate & cues diagnostics returned
         self.assertEqual(len(data.get("cues") or []), 2)
@@ -703,8 +711,50 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(sr.get("totalChars", 0), 10)
         self.assertGreater(sr.get("charsPerSec", 0), 0)
 
+    async def test_story_video_character_reference_locks_all_shots(self):
+        from uuid import UUID
 
-class PackageRunTitleTests(unittest.TestCase):
+        await self.publish("story_video", "tts")
+        await self.publish("story_video", "image")
+        await self.publish("story_video", "music")
+
+        async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
+            exe = Path(args[0]).name.lower()
+            if "ffprobe" in exe:
+                return 0, b"6.0\n", b""
+            Path(args[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42char-ref")
+            return 0, b"", b""
+
+        with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
+            run = await self.run_package("story_video", {
+                "story": "这天，她又多摆一副碗筷。她不说话，把筷子摆正。",
+                "character_prompt": "七十岁银发中国老太太，穿深蓝色棉袄，神情慈祥克制",
+                "image_style": "温暖写实数字插画，暖黄灯光，画面无文字",
+                "bgm_mode": "none",
+            })
+
+        self.assertEqual(run.status, "completed", run.snapshot)
+        data = self.output(run)
+        ref_run_id = data.get("characterReferenceRunId")
+        self.assertTrue(ref_run_id)
+        self.assertTrue(data.get("characterReferenceImage"))
+
+        ref_run = await self.store.get_run(UUID(ref_run_id))
+        ref_inputs = (ref_run.submission or {}).get("inputValues") or {}
+        self.assertIn("角色与画风基准参考图", ref_inputs.get("prompt") or "")
+        self.assertIn("七十岁银发中国老太太", ref_inputs.get("prompt") or "")
+        self.assertIn("温暖写实数字插画", ref_inputs.get("prompt") or "")
+
+        # Every shot receives the generated character reference image and unified style
+        self.assertEqual(len(data.get("imageRunIds") or []), 2)
+        for shot_run_id in data["imageRunIds"]:
+            shot_run = await self.store.get_run(UUID(shot_run_id))
+            shot_inputs = (shot_run.submission or {}).get("inputValues") or {}
+            self.assertEqual(len(shot_inputs.get("images") or []), 1)
+            self.assertIn("以参考图为唯一人物与画风基准", shot_inputs.get("prompt") or "")
+            self.assertIn("温暖写实数字插画", shot_inputs.get("prompt") or "")
     def test_derive_package_run_title_formats_drama_studio_actions(self) -> None:
         from backend.domains.packages.service import _derive_package_run_title
 

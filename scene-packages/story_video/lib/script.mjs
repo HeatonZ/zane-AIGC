@@ -3,6 +3,27 @@
  */
 
 const MAX_AUTO_IMAGES = 8;
+export const DEFAULT_IMAGE_STYLE = "电影感插画，柔和光影，细腻构图，画面无文字";
+
+export function resolveImageStyle(rawStyle) {
+  return String(rawStyle ?? "").trim() || DEFAULT_IMAGE_STYLE;
+}
+
+export function buildCharacterReferencePrompt(characterPrompt, style) {
+  const clean = String(characterPrompt ?? "").trim();
+  const styleText = resolveImageStyle(style);
+  return `角色与画风基准参考图，干净简约纯色背景，人物正面半身定妆照，五官清晰、服装完整，光线柔和自然，用于锁定全片角色外貌与画风一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`;
+}
+
+export function buildAnchoredShotPrompt(shotPrompt, style, { hasCharacterRef = false } = {}) {
+  const styleText = resolveImageStyle(style);
+  const lockScope = hasCharacterRef
+    ? "以参考图为唯一人物与画风基准，严格保持同一主角的五官、发型、服装与相同画风色调，不要照搬参考图的构图与背景"
+    : "以参考图为画风与色调基准，严格保持完全相同的绘画媒介、笔触、光影与色彩氛围，不要照搬参考图的构图与背景";
+  const base = String(shotPrompt ?? "").trim();
+  const withStyle = base.includes(styleText) ? base : `${base}，统一画风：${styleText}`;
+  return `${lockScope}。${withStyle}`;
+}
 
 export function splitStoryIntoLines(rawStory) {
   const text = String(rawStory ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
@@ -24,7 +45,7 @@ export function splitStoryIntoLines(rawStory) {
 }
 
 export function parseImagePrompts(rawPrompts, storyLines, style) {
-  const styleText = String(style ?? "").trim();
+  const styleText = resolveImageStyle(style);
   const explicit = String(rawPrompts ?? "")
     .replace(/\r\n/g, "\n")
     .split("\n")
@@ -32,7 +53,9 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
     .filter(Boolean);
 
   if (explicit.length) {
-    return explicit.slice(0, 24).map((prompt) => (styleText ? `${prompt}，${styleText}` : prompt));
+    return explicit
+      .slice(0, 24)
+      .map((prompt) => (prompt.includes(styleText) ? prompt : `${prompt}，${styleText}`));
   }
   if (!storyLines.length) return [];
 
@@ -44,7 +67,7 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
     const end = Math.max(start + 1, Math.floor((i + 1) * step));
     const excerpt = storyLines.slice(start, end).join(" ");
     const base = `第三人称叙事静帧画面，故事插画场景：${excerpt}`;
-    prompts.push(styleText ? `${base}，${styleText}` : base);
+    prompts.push(`${base}，${styleText}`);
   }
   return prompts;
 }
