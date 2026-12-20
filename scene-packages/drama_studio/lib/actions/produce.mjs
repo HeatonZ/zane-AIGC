@@ -1,4 +1,9 @@
-import { buildSegmentDirectorContext, formatDirectorTreatmentBlock } from "../director.mjs";
+import {
+  buildSegmentDirectorContext,
+  buildTemporalBeatsBlock,
+  formatDirectorTreatmentBlock,
+  normalizeOrderedBeats,
+} from "../director.mjs";
 import { extractByType, extractTexts, runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -106,13 +111,17 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
 
   const plannedSeg = epBefore.segments?.[segment];
-  const brief = (typeof inputs.brief === "string" && inputs.brief.trim())
+  const orderedBeats = normalizeOrderedBeats(inputs.beats);
+  const rawBrief = (typeof inputs.brief === "string" && inputs.brief.trim())
     || (typeof plannedSeg?.brief === "string" ? plannedSeg.brief.trim() : "");
-  if (!brief) throw new Error("请填写这一段要拍什么的剧情描述（brief）");
-
+  const prelimSeconds = Number(inputs.target_seconds ?? plannedSeg?.target_seconds) || 8;
+  const beatsInfo = buildTemporalBeatsBlock(orderedBeats, rawBrief, prelimSeconds);
+  const brief = rawBrief || beatsInfo.derivedBrief;
+  if (!brief) throw new Error("请填写这一段要拍什么的剧情描述（brief）或有序节拍列表（beats）");
   if (!inherited.bible) {
     throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
   }
+  const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
 
 
   const explicitContinuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
@@ -132,39 +141,53 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ratio: inherited.ratio,
     mp: inherited.mp,
   };
-  const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
   const inheritPrevLastFrame = inputs.inherit_prev_last_frame !== false;
   const prevLastFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
-  const rawRefEntries = [
-    ...inherited.character_assets.map((ref, idx) => ({
-      ref,
-      role: "character",
-      label: `角色定妆参考图（${resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets)}）`,
-    })),
-    ...inherited.scene_assets.map((ref, idx) => ({
-      ref,
-      role: "scene",
-      label: `场景参考图（${resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets)}）`,
-    })),
-    ...inherited.prop_assets.map((ref, idx) => ({
-      ref,
-      role: "prop",
-      label: `核心道具参考图（${resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets)}）`,
-    })),
-    ...(plannedSeg?.storyboard_image
-      ? [{ ref: plannedSeg.storyboard_image, role: "storyboard", label: `本段分镜参考图（${segment}）` }]
-      : []),
-    ...(prevLastFrame
-      ? [{
-          ref: prevLastFrame.lastFrame,
-          role: "prev_last_frame",
-          label: `上一段（${prevLastFrame.prevSegment}）尾帧衔接参考图（延续该帧的主体结构、服装、姿态与场景光影）`,
-        }]
-      : []),
-  ];
+  const requestedPrevFrameMode = typeof inputs.prev_frame_mode === "string"
+    ? inputs.prev_frame_mode.trim().toLowerCase()
+    : "reference";
+  const wantsFirstFrameLock = requestedPrevFrameMode === "first_frame";
+  const useFirstFrameLock = wantsFirstFrameLock && Boolean(prevLastFrame);
+  const prevFrameModeUsed = useFirstFrameLock ? "first_frame" : "reference";
+  const prevFrameModeFallback = wantsFirstFrameLock && !prevLastFrame
+    ? "未找到上一段尾帧（例如首段 s01），已自动回退为 reference 模式。"
+    : null;
+  const rawRefEntries = useFirstFrameLock
+    ? []
+    : [
+        ...inherited.character_assets.map((ref, idx) => ({
+          ref,
+          role: "character",
+          label: `角色定妆参考图（${resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets)}）`,
+        })),
+        ...inherited.scene_assets.map((ref, idx) => ({
+          ref,
+          role: "scene",
+          label: `场景参考图（${resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets)}）`,
+        })),
+        ...inherited.prop_assets.map((ref, idx) => ({
+          ref,
+          role: "prop",
+          label: `核心道具参考图（${resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets)}）`,
+        })),
+        ...(plannedSeg?.storyboard_image
+          ? [{ ref: plannedSeg.storyboard_image, role: "storyboard", label: `本段分镜参考图（${segment}）` }]
+          : []),
+        ...(prevLastFrame
+          ? [{
+              ref: prevLastFrame.lastFrame,
+              role: "prev_last_frame",
+              label: `上一段（${prevLastFrame.prevSegment}）尾帧衔接参考图（延续该帧的主体结构、服装、姿态与场景光影）`,
+            }]
+          : []),
+      ];
   const refEntries = rawRefEntries.slice(0, 9);
   const assetRefs = refEntries.map((entry) => entry.ref);
-  if (assetRefs.length) sceneInputs.references = assetRefs;
+  if (useFirstFrameLock && prevLastFrame) {
+    sceneInputs.first_frame = [prevLastFrame.lastFrame];
+  } else if (assetRefs.length) {
+    sceneInputs.references = assetRefs;
+  }
   if (inherited.voice_reference_audio.length) {
     sceneInputs.audios = inherited.voice_reference_audio.slice(0, 3);
   }
@@ -172,7 +195,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
   if (directorBlock) {
     parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
   }
-  if (refEntries.length) {
+  if (useFirstFrameLock && prevLastFrame) {
+    parts.push(
+      `【首帧硬锁定衔接】本段首帧已严格锁定为上一段（${prevLastFrame.prevSegment}）的尾帧画面；请直接从该定格姿态、构图与光影自然延续动作，严禁开场跳切、重构场景或退回前置状态。`,
+    );
+  } else if (refEntries.length) {
     const mappingLines = refEntries.map((entry, idx) => `<Picture ${idx + 1}>：${entry.label}`);
     parts.push(
       "【参考图编号对照（严格按编号引用对应角色、场景、道具与分镜，不得错配或调换）】\n"
@@ -193,6 +220,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
       "【文字道具符号化保底】避免在画面中特写渲染具体金额数字、复杂中文印章或长文字牌匾，改用大号高辨识度图标、醒目红章轮廓、色彩纹理或无字道具本体表达。",
     );
   }
+  if (beatsInfo.block) {
+    parts.push(beatsInfo.block);
+  }
   parts.push("【这一段要拍什么】\n" + brief);
   if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
   if (directorNotes) {
@@ -200,7 +230,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   sceneInputs.prompt = parts.join("\n\n");
 
-  const wanted = Number(inputs.target_seconds ?? plannedSeg?.target_seconds);
+  const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
   const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120 ? Math.round(wanted) : 12;
   sceneInputs.time = Math.min(30, Math.max(3, seconds));
 
@@ -281,6 +311,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
 
   let previewFrames = [];
   let lastFrame = null;
+  let contactSheet = null;
+  let qcReport = null;
   if (typeof framework?.localExport?.writePlan === "function") {
     try {
       const kf = await framework.localExport.writePlan({
@@ -291,6 +323,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
       });
       if (kf && Array.isArray(kf.frames)) previewFrames = kf.frames;
       if (kf && kf.lastFrame) lastFrame = kf.lastFrame;
+      if (kf && kf.contactSheet) contactSheet = kf.contactSheet;
+      if (kf && kf.qc) qcReport = kf.qc;
     } catch (kfError) {
       log?.("warn", "成片抽帧预览失败（不影响主视频交付）", {
         segment,
@@ -298,7 +332,6 @@ export async function runSegment({ framework, inputs, log, runId }) {
       });
     }
   }
-
   const inputBible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
   const updated = await updateDoc(
     framework,
@@ -319,9 +352,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
         outputs,
         previewFrames,
         lastFrame,
+        ...(contactSheet ? { contactSheet } : {}),
+        ...(qcReport ? { qc: qcReport } : {}),
         error: null,
-        wroteScript: true,
-        at: new Date().toISOString(),
       });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
       if (usedPendingReviewNotes && record.director_review) {
@@ -354,7 +387,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   });
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
   const receipt = {
-    mode: extractGenerationMode(outputs) || (assetRefs.length ? "Ref2VA" : "T2VA"),
+    mode: extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA")),
     targetSeconds: sceneInputs.time,
     fileCount: files.length,
     symbolicPropMode: Boolean(inherited.symbolic_prop_mode),
@@ -365,7 +398,13 @@ export async function runSegment({ framework, inputs, log, runId }) {
     hasStoryboardRef: refEntries.some((entry) => entry.role === "storyboard"),
     hasPrevLastFrameRef: Boolean(prevLastFrame),
     prevLastFrameSegment: prevLastFrame?.prevSegment || null,
+    prevFrameMode: prevFrameModeUsed,
+    ...(prevFrameModeFallback ? { prevFrameModeFallback } : {}),
     previewFrameCount: previewFrames.length,
+    hasContactSheet: Boolean(contactSheet),
+    ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
+    ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
+    ...(qcReport ? { qc: qcReport } : {}),
     visualVerified: false,
     directorContext: {
       position: dirCtx.position,
@@ -375,7 +414,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
       usedDirectorNotes: Boolean(directorNotes),
       autoContinuityUsed: !explicitContinuity && Boolean(dirCtx.autoContinuity),
     },
-    verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频或 previewFrames 抽帧。",
+    verificationNote: "script/prompt 仅为生成前改写指令，不代表实际成片画面；验收请查看实际视频、previewFrames 或 contactSheet 联系表。",
     refMapping: refEntries.map((entry, idx) => ({
       picture: `<Picture ${idx + 1}>`,
       role: entry.role,
@@ -395,6 +434,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
       receipt,
       ...(previewFrames.length ? { previewFrames } : {}),
       ...(lastFrame ? { lastFrame } : {}),
+      ...(contactSheet ? { contactSheet } : {}),
+      ...(qcReport ? { qc: qcReport } : {}),
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
       segmentsSoFar,
     },

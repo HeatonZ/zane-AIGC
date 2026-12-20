@@ -100,10 +100,12 @@ export async function reviewSegment({ framework, inputs, log }) {
     ? targetTake.previewFrames
     : (Array.isArray(segRec.previewFrames) ? segRec.previewFrames : []);
   const lastFrame = targetTake?.lastFrame || segRec.lastFrame || null;
+  const contactSheet = targetTake?.contactSheet || segRec.contactSheet || null;
+  const qc = targetTake?.qc || segRec.qc || null;
   const videoFiles = Array.isArray(targetTake?.files) && targetTake.files.length
     ? targetTake.files
     : (Array.isArray(segRec.files) ? segRec.files : []);
-  const auditChecklist = buildReviewAuditChecklist(segRec, prevRec);
+  const auditChecklist = buildReviewAuditChecklist(segRec, prevRec, qc);
 
   return {
     outputs: {
@@ -121,6 +123,8 @@ export async function reviewSegment({ framework, inputs, log }) {
       videoFiles,
       previewFrames,
       lastFrame,
+      ...(contactSheet ? { contactSheet } : {}),
+      ...(qc ? { qc } : {}),
       prevSegment: dirCtx.prevSegment,
       prevLastFrame: prevRec?.lastFrame || null,
       auditChecklist,
