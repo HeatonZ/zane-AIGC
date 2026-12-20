@@ -337,7 +337,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.provider.calls[0].inputs.get("shots"))
             self.output(await self.run_package("drama_studio", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
             self.assertIn("古代庭院", self.provider.calls[-1].inputs["prompt"])
-            self.assertEqual(self.provider.calls[-1].inputs["time"], 12)
+            self.assertEqual(self.provider.calls[-1].inputs["time"], 5)
             state = await self.service.read_self_store(self.user, "drama_studio", "episode-state")
             self.assertEqual(state.value["segments"], ["1", "2"])
             take = state.value["episodes"]["短剧 #1"]["segments"]["1"]["activeTakeId"]

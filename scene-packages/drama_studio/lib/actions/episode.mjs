@@ -1,3 +1,4 @@
+import { resolveFormatPreset } from "../format_standards.mjs";
 import {
   createEmptyEpisode,
   createEmptySeries,
@@ -33,6 +34,9 @@ export async function createEpisode({ framework, inputs, log }) {
 
   const { value: updatedSeries } = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (inputBible || !sDoc.series_bible) sDoc.series_bible = bible;
+    if (typeof inputs.format_preset === "string" && inputs.format_preset.trim()) {
+      sDoc.format_preset = resolveFormatPreset(inputs.format_preset).key;
+    }
     if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
     if (typeof inputs.style_lock === "boolean") sDoc.style_lock = inputs.style_lock;
     if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) sDoc.style_negative = inputs.style_negative.trim();
@@ -61,6 +65,7 @@ export async function createEpisode({ framework, inputs, log }) {
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
       ep.series_bible = bible;
+      ep.format_preset = resolveFormatPreset(inputs.format_preset || updatedSeries.format_preset).key;
       ep.style = String(inputs.style || updatedSeries.style || "").trim();
       ep.style_lock = typeof inputs.style_lock === "boolean" ? inputs.style_lock : updatedSeries.style_lock !== false;
       ep.style_negative = String(inputs.style_negative || updatedSeries.style_negative || "").trim();

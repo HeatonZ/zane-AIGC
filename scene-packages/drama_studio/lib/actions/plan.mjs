@@ -1,4 +1,5 @@
 import { formatDirectorTreatmentBlock } from "../director.mjs";
+import { auditEpisodeContent, formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -22,25 +23,25 @@ export async function designPlan({ framework, inputs, log }) {
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
 
   const idea = String(inputs.idea || inputs.brief || epBefore.idea || epBefore.story?.downstream_story || "").trim();
-  if (!idea) throw new Error("请填写创意想法/剧情，或先运行故事/长文改编步骤");
-
+  const formatPreset = resolveFormatPreset(inherited.format_preset);
   const targetSecRaw = Number(inputs.target_seconds);
   const targetSeconds = Number.isFinite(targetSecRaw) && targetSecRaw >= 15 && targetSecRaw <= 180
     ? Math.round(targetSecRaw)
-    : 45;
+    : formatPreset.recommendedEpisodeSeconds;
 
   const targetBeatsRaw = Number(inputs.target_beats);
   const targetBeats = Number.isFinite(targetBeatsRaw) && targetBeatsRaw >= 2 && targetBeatsRaw <= 20
     ? Math.round(targetBeatsRaw)
-    : undefined;
-  const constraintParts = [];
+    : formatPreset.recommendedBeatsCount;
+  const constraintParts = [formatStandardPromptBlock(formatPreset.key, "plan")];
   if (inherited.bible) {
     constraintParts.push(
       "【全局设定（角色外观、服装、标志性特征与核心道具必须严格遵守，不得擅自更改）】\n" + inherited.bible,
     );
   }
+  const effectiveDirectorStyle = inherited.director_style || formatPreset.defaultDirectorStyle;
   const directorBlock = formatDirectorTreatmentBlock({
-    directorStyle: inherited.director_style,
+    directorStyle: effectiveDirectorStyle,
     directorTreatment: inherited.director_treatment,
   });
   if (directorBlock) {
@@ -113,7 +114,11 @@ export async function designPlan({ framework, inputs, log }) {
     },
     log,
   );
-  await syncSummary(framework, epDoc, log);
+  const contentAudit = auditEpisodeContent({
+    formatPreset: formatPreset.key,
+    storyText: storyboardStory || planMarkdown,
+    planJson,
+  });
 
   return {
     outputs: {
@@ -121,11 +126,13 @@ export async function designPlan({ framework, inputs, log }) {
       episode: episodeLabel(series, episodeNo),
       episodeKey: episodeKey(series, episodeNo),
       sceneRunId: res.runId,
+      formatPreset: formatPreset.key,
       plan_markdown: planMarkdown,
       storyboard_story: storyboardStory,
       style_brief: styleBrief,
       director_treatment: directorTreatment,
       plan_json: planJson,
+      contentAudit,
     },
   };
 }

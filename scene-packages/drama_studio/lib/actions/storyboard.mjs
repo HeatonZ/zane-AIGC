@@ -4,6 +4,12 @@ import {
   extractBoardDirectorMeta,
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
+import {
+  auditEpisodeContent,
+  deriveAutoOverlaysFromEpisode,
+  formatStandardPromptBlock,
+  resolveFormatPreset,
+} from "../format_standards.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -41,13 +47,20 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!baseStory) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
+  const formatPreset = resolveFormatPreset(inherited.format_preset);
   const directorBlock = formatDirectorTreatmentBlock({
-    directorStyle: inherited.director_style,
+    directorStyle: inherited.director_style || formatPreset.defaultDirectorStyle,
     directorTreatment: inherited.director_treatment,
   });
-  const story = directorBlock && !baseStory.includes("【导演阐述与视听语言")
-    ? `【导演阐述与视听语言（分镜景别、运镜、表演与剪辑点必须严格体现）】\n${directorBlock}\n\n${baseStory}`
-    : baseStory;
+  const storyboardStandard = formatStandardPromptBlock(formatPreset.key, "storyboard");
+  const prefixBlocks = [];
+  if (!baseStory.includes("【内容制作标准：")) {
+    prefixBlocks.push(storyboardStandard);
+  }
+  if (directorBlock && !baseStory.includes("【导演阐述与视听语言")) {
+    prefixBlocks.push(`【导演阐述与视听语言（分镜景别、运镜、表演与剪辑点必须严格体现）】\n${directorBlock}`);
+  }
+  const story = prefixBlocks.length ? `${prefixBlocks.join("\n\n")}\n\n${baseStory}` : baseStory;
   if (!story) throw new Error("请提供剧情内容，或先运行故事/短视频策划步骤");
   const referenceImages = [
     ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
@@ -111,14 +124,18 @@ export async function generateStoryboard({ framework, inputs, log }) {
       boards.forEach((board, idx) => {
         const segId = formatSegmentId(board.sheet_index || idx + 1);
         const existing = ep.segments[segId];
+        const dialogueLines = Array.isArray(board.panels)
+          ? board.panels.map((p) => String(p?.dialogue || "").trim()).filter(Boolean)
+          : [];
         ep.segments[segId] = {
           ...(existing || { segment: segId, status: "draft", takes: [] }),
           segment: segId,
           brief: existing?.brief || buildBriefFromBoard(board),
           director: extractBoardDirectorMeta(board) || existing?.director || null,
-          target_seconds: existing?.target_seconds || board.duration_sec || 10,
+          target_seconds: existing?.target_seconds || board.duration_sec || formatPreset.recommendedSegmentSeconds,
           panel_count: board.panel_count || null,
           speakers: Array.isArray(board.speakers) ? board.speakers : [],
+          ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
           storyboard_image: images[idx] || existing?.storyboard_image || null,
         };
       });
@@ -126,6 +143,15 @@ export async function generateStoryboard({ framework, inputs, log }) {
     log,
   );
   await syncSummary(framework, epDoc, log);
+  const segmentsPlanned = boards.map((b, i) => formatSegmentId(b.sheet_index || i + 1));
+  const contentAudit = auditEpisodeContent({
+    formatPreset: formatPreset.key,
+    storyText: storyboardText || baseStory,
+    planJson: epDoc.plan?.plan_json || null,
+    boards,
+    segments: epDoc.segments,
+  });
+  const suggestedOverlays = deriveAutoOverlaysFromEpisode(epDoc, segmentsPlanned);
 
   return {
     outputs: {
@@ -133,10 +159,13 @@ export async function generateStoryboard({ framework, inputs, log }) {
       episode: episodeLabel(series, episodeNo),
       episodeKey: episodeKey(series, episodeNo),
       sceneRunId: res.runId,
+      formatPreset: formatPreset.key,
       storyboard: storyboardText,
       boards,
       images,
-      segmentsPlanned: boards.map((b, i) => formatSegmentId(b.sheet_index || i + 1)),
+      segmentsPlanned,
+      contentAudit,
+      ...(suggestedOverlays.length ? { suggestedOverlays } : {}),
     },
   };
 }

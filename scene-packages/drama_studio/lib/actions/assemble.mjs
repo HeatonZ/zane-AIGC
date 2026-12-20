@@ -1,3 +1,4 @@
+import { deriveAutoOverlaysFromEpisode } from "../format_standards.mjs";
 import {
   createEmptyEpisode,
   episodeKey,
@@ -77,7 +78,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     segments = ordered.map(seg => seg.segment);
   }
 
-  const normalizedOverlays = rawOverlays
+  const explicitOverlays = rawOverlays
     .filter(ov => ov && typeof ov === "object" && typeof ov.text === "string" && ov.text.trim())
     .map(ov => ({
       type: String(ov.type || "text").trim().toLowerCase(),
@@ -88,6 +89,12 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(Number.isFinite(Number(ov.font_size ?? ov.fontSize)) ? { fontSize: Number(ov.font_size ?? ov.fontSize) } : {}),
       ...(typeof ov.color === "string" && ov.color.trim() ? { color: ov.color.trim() } : {}),
     }));
+
+  const autoSubtitlesEnabled = inputs.auto_subtitles === true;
+  const autoOverlays = autoSubtitlesEnabled
+    ? deriveAutoOverlaysFromEpisode(target, segments, planSegments)
+    : [];
+  const normalizedOverlays = [...autoOverlays, ...explicitOverlays];
 
   const normalizedSfx = rawSfx
     .filter(s => s && typeof s === "object" && s.audio)

@@ -1,3 +1,4 @@
+import { resolveFormatPreset } from "../format_standards.mjs";
 import {
   createEmptySeries,
   loadDoc,
@@ -29,11 +30,15 @@ export async function createSeries({ framework, inputs, log }) {
     () => createEmptySeries(series),
     (doc) => {
       doc.series_bible = bible;
+      const preset = resolveFormatPreset(inputs.format_preset);
+      doc.format_preset = preset.key;
       if (typeof inputs.genre === "string" && inputs.genre.trim()) doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string" && inputs.style.trim()) doc.style = inputs.style.trim();
+      else if (!doc.style && inputs.format_preset) doc.style = preset.defaultStyle;
       if (typeof inputs.style_lock === "boolean") doc.style_lock = inputs.style_lock;
       if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string" && inputs.director_style.trim()) doc.director_style = inputs.director_style.trim();
+      else if (!doc.director_style && inputs.format_preset) doc.director_style = preset.defaultDirectorStyle;
       if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) doc.director_treatment = inputs.director_treatment.trim();
       if (inputs.ratio) doc.ratio = inputs.ratio;
       if (inputs.mp) doc.mp = inputs.mp;
@@ -70,6 +75,9 @@ export async function updateSeries({ framework, inputs, log }) {
     () => createEmptySeries(series),
     (doc) => {
       if (typeof inputs.series_bible === "string" && inputs.series_bible.trim()) doc.series_bible = inputs.series_bible.trim();
+      if (typeof inputs.format_preset === "string" && inputs.format_preset.trim()) {
+        doc.format_preset = resolveFormatPreset(inputs.format_preset).key;
+      }
       if (typeof inputs.genre === "string") doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string") doc.style = inputs.style.trim();
       if (typeof inputs.style_lock === "boolean") doc.style_lock = inputs.style_lock;
