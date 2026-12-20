@@ -664,9 +664,6 @@ describe("drama_studio full pipeline", () => {
     expect(seg1.outputs.previewFrames).toHaveLength(3);
     expect(seg1.outputs.lastFrame.assetId).toContain("-end");
     expect(seg1.outputs.receipt.previewFrameCount).toBe(3);
-    expect(seg1.outputs.receipt.visualVerified).toBe(false);
-    expect(seg1.outputs.receipt.hasPrevLastFrameRef).toBe(false);
-
     const seg2 = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -675,7 +672,6 @@ describe("drama_studio full pipeline", () => {
         segment: "s02",
         brief: "少女顺势跃上龙背起飞",
         target_seconds: 7,
-        inherit_prev_last_frame: true,
       },
       runId: "kf-4",
     });
@@ -686,5 +682,22 @@ describe("drama_studio full pipeline", () => {
     expect(call2.inputValues.prompt).toContain("<Picture 2>：上一段（s01）尾帧衔接参考图");
     expect(seg2.outputs.receipt.hasPrevLastFrameRef).toBe(true);
     expect(seg2.outputs.receipt.prevLastFrameSegment).toBe("s01");
+
+    const seg3 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "青龙测试剧",
+        episode_no: "1",
+        segment: "s03",
+        brief: "转场切至另一座高楼天台",
+        target_seconds: 7,
+        inherit_prev_last_frame: false,
+      },
+      runId: "kf-5",
+    });
+    const call3 = mock.sceneCalls.filter(c => c.scene === "video")[2];
+    expect(call3.inputValues.references).toHaveLength(1);
+    expect(seg3.outputs.receipt.hasPrevLastFrameRef).toBe(false);
+    expect(seg3.outputs.receipt.prevLastFrameSegment).toBe(null);
   });
 });

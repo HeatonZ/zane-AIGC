@@ -649,12 +649,18 @@ class DirectLlmProvider:
     @staticmethod
     def _render_template(template: str, inputs: dict[str, Any]) -> str:
         def replace(match: re.Match[str]) -> str:
-            path = match.group(1)
+            path = match.group(1).strip()
             if path.startswith("input."):
                 path = path[6:]
             value: Any = inputs
             for part in path.split("."):
                 value = value.get(part) if isinstance(value, dict) else None
+            if value is None and (path.startswith("iteration.item.") or path.startswith("item.")):
+                rel = path[len("iteration.item."):] if path.startswith("iteration.item.") else path[len("item."):]
+                fallback: Any = inputs
+                for part in rel.split("."):
+                    fallback = fallback.get(part) if isinstance(fallback, dict) else None
+                value = fallback
             if value is None:
                 return ""
             return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)

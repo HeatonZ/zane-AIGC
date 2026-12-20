@@ -120,7 +120,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
     mp: inherited.mp,
   };
   const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
-  const inheritPrevLastFrame = Boolean(inputs.inherit_prev_last_frame);
+  const inheritPrevLastFrame = inputs.inherit_prev_last_frame !== false;
   const prevLastFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
   const rawRefEntries = [
     ...inherited.character_assets.map((ref, idx) => ({
