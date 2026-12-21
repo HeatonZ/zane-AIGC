@@ -14,11 +14,13 @@ class EpisodeClipSpec:
     has_audio: bool
     trim_start: float | None = None
     trim_end: float | None = None
+    j_cut_sec: float = 0.0
+    l_cut_sec: float = 0.0
 
 
 @dataclass(frozen=True)
 class EpisodeOverlaySpec:
-    kind: str  # "text" | "number" | "stamp"
+    kind: str  # "text" | "number" | "stamp" | "inner_monologue"
     text: str
     start_sec: float
     end_sec: float
@@ -34,8 +36,25 @@ class EpisodeSfxSpec:
     volume: float = 0.85
 
 
+@dataclass(frozen=True)
+class EpisodeFxSpec:
+    kind: str  # "shake" | "flash_white" | "flash_black" | "punch_zoom"
+    start_sec: float
+    duration_sec: float = 0.25
+    intensity: float = 1.0
+
+
+@dataclass(frozen=True)
+class EpisodeDubSpec:
+    path: Path
+    start_sec: float
+    duration_sec: float | None = None
+    volume: float = 1.0
+    replace_mode: str = "mute_original"  # "mute_original" | "duck_original" | "mix"
+
+
 def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
-    """Return True when the episode compose plan requests trimming, overlays, audio mixing, or peak limiting."""
+    """Return True when the episode compose plan requests trimming, J/L-cut, FX, dubbing, overlays, audio mixing, or peak limiting."""
     if not isinstance(plan, dict):
         return False
     if plan.get("keepOriginalAudio") is False:
@@ -45,6 +64,10 @@ def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
     if plan.get("bgmAudio"):
         return True
     if isinstance(plan.get("sfxTracks"), list) and len(plan["sfxTracks"]) > 0:
+        return True
+    if isinstance(plan.get("dubTracks"), list) and len(plan["dubTracks"]) > 0:
+        return True
+    if isinstance(plan.get("fxEvents"), list) and len(plan["fxEvents"]) > 0:
         return True
     if isinstance(plan.get("overlays"), list) and len(plan["overlays"]) > 0:
         return True
@@ -56,7 +79,13 @@ def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
         for seg in segments:
             if not isinstance(seg, dict):
                 continue
-            if seg.get("trimStart") is not None or seg.get("trimEnd") is not None or seg.get("durationSec") is not None:
+            if (
+                seg.get("trimStart") is not None
+                or seg.get("trimEnd") is not None
+                or seg.get("durationSec") is not None
+                or (isinstance(seg.get("jCutSec"), (int, float)) and float(seg["jCutSec"]) > 0)
+                or (isinstance(seg.get("lCutSec"), (int, float)) and float(seg["lCutSec"]) > 0)
+            ):
                 return True
     return False
 
@@ -209,6 +238,52 @@ def build_drawtext_filter(
     return "drawtext=" + ":".join(parts)
 
 
+def _even_int(value: float) -> int:
+    n = max(2, int(round(value)))
+    return n if n % 2 == 0 else n + 1
+
+
+def build_fx_filters(
+    fx_events: list[EpisodeFxSpec],
+    width: int,
+    height: int,
+) -> list[str]:
+    """Build FFmpeg video filter chain segments for impact FX (shake, flash_white, flash_black, punch_zoom)."""
+    out: list[str] = []
+    for fx in fx_events:
+        kind = (fx.kind or "").strip().lower()
+        t0 = max(0.0, float(fx.start_sec))
+        dur = max(0.06, min(3.0, float(fx.duration_sec or 0.25)))
+        t1 = t0 + dur
+        intensity = max(0.2, min(2.5, float(fx.intensity if fx.intensity is not None else 1.0)))
+
+        if kind == "shake":
+            pad_w = _even_int(width * 1.06)
+            pad_h = _even_int(height * 1.06)
+            amp_x = max(2, min((pad_w - width) // 2, int(round(width * 0.016 * intensity))))
+            amp_y = max(2, min((pad_h - height) // 2, int(round(height * 0.012 * intensity))))
+            x_expr = f"(iw-ow)/2+if(between(t\\,{t0:.3f}\\,{t1:.3f})\\,{amp_x}*sin(65*(t-{t0:.3f}))*(1-(t-{t0:.3f})/{dur:.3f})\\,0)"
+            y_expr = f"(ih-oh)/2+if(between(t\\,{t0:.3f}\\,{t1:.3f})\\,{amp_y}*cos(82*(t-{t0:.3f}))*(1-(t-{t0:.3f})/{dur:.3f})\\,0)"
+            out.append(f"scale={pad_w}:{pad_h},crop={width}:{height}:x='{x_expr}':y='{y_expr}'")
+        elif kind in ("flash_white", "flash_black"):
+            color = "white" if kind == "flash_white" else "black"
+            alpha = min(0.95, max(0.25, 0.78 * intensity))
+            out.append(
+                f"drawbox=x=0:y=0:w=iw:h=ih:color={color}@{alpha:.2f}:t=fill:enable='between(t,{t0:.3f},{t1:.3f})'"
+            )
+        elif kind == "punch_zoom":
+            # Smooth 1.0 -> (1 + 0.08*intensity) -> 1.0 center zoom pulse via pad/crop-safe scale+crop
+            scale_factor = min(1.22, 1.0 + 0.08 * intensity)
+            zw = _even_int(width * scale_factor)
+            zh = _even_int(height * scale_factor)
+            # Instantaneous punch-in during the impact window using conditional overlay-free crop via scale + enable-safe blend
+            # Use crop on pre-scaled frame with time-gated subtle vertical punch + brightness emphasis
+            amp_y = max(2, min((zh - height) // 2, int(round(height * 0.015 * intensity))))
+            y_expr = f"(ih-oh)/2-if(between(t\\,{t0:.3f}\\,{t1:.3f})\\,{amp_y}*sin(3.14159*(t-{t0:.3f})/{dur:.3f})\\,0)"
+            out.append(f"scale={zw}:{zh},crop={width}:{height}:x='(iw-ow)/2':y='{y_expr}'")
+    return out
+
+
 def build_episode_ffmpeg_args(
     *,
     ffmpeg: str,
@@ -218,11 +293,13 @@ def build_episode_ffmpeg_args(
     height: int,
     fps: float = 24.0,
     overlays: list[EpisodeOverlaySpec] | None = None,
+    fx_events: list[EpisodeFxSpec] | None = None,
     keep_original_audio: bool = True,
     original_volume: float = 1.0,
     bgm_path: Path | None = None,
     bgm_volume: float = 0.22,
     sfx_tracks: list[EpisodeSfxSpec] | None = None,
+    dub_tracks: list[EpisodeDubSpec] | None = None,
     audio_limiter: bool = True,
     font_path: str | None = None,
 ) -> tuple[list[str], float]:
@@ -252,8 +329,22 @@ def build_episode_ffmpeg_args(
         sfx_indices.append((next_idx, sfx))
         next_idx += 1
 
+    dub_list = list(dub_tracks or [])
+    dub_indices: list[tuple[int, EpisodeDubSpec]] = []
+    for dub in dub_list:
+        cmd.extend(["-i", str(dub.path)])
+        dub_indices.append((next_idx, dub))
+        next_idx += 1
+
+    has_jl_cut = any(
+        (float(c.j_cut_sec or 0.0) > 0.0) or (float(c.l_cut_sec or 0.0) > 0.0)
+        for c in clips
+    )
+
     filters: list[str] = []
-    concat_inputs: list[str] = []
+    concat_v_inputs: list[str] = []
+    concat_va_inputs: list[str] = []
+    jl_audio_labels: list[str] = []
     total_duration = 0.0
 
     for idx, clip in enumerate(clips):
@@ -261,6 +352,7 @@ def build_episode_ffmpeg_args(
         raw_end = float(clip.trim_end) if clip.trim_end is not None else clip.duration_sec
         end = max(start + 0.1, min(raw_end, clip.duration_sec)) if clip.duration_sec > 0 else max(start + 0.1, raw_end)
         clip_dur = max(0.1, end - start)
+        v_start = total_duration
         total_duration += clip_dur
 
         v_chain = (
@@ -272,34 +364,103 @@ def build_episode_ffmpeg_args(
             f"[v{idx}]"
         )
         filters.append(v_chain)
+        concat_v_inputs.append(f"[v{idx}]")
 
-        if clip.has_audio and keep_original_audio:
-            vol = max(0.0, min(3.0, float(original_volume)))
-            a_chain = (
-                f"[{idx}:a]"
-                f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
-                f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                f"volume={vol:.3f}"
-                f"[a{idx}]"
+        if not has_jl_cut:
+            if clip.has_audio and keep_original_audio:
+                vol = max(0.0, min(3.0, float(original_volume)))
+                a_chain = (
+                    f"[{idx}:a]"
+                    f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
+                    f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    f"volume={vol:.3f}"
+                    f"[a{idx}]"
+                )
+            else:
+                a_chain = (
+                    f"anullsrc=r=48000:cl=stereo,"
+                    f"atrim=start=0:duration={clip_dur:.3f},asetpts=PTS-STARTPTS"
+                    f"[a{idx}]"
+                )
+            filters.append(a_chain)
+            concat_va_inputs.append(f"[v{idx}][a{idx}]")
+        else:
+            if clip.has_audio and keep_original_audio:
+                vol = max(0.0, min(3.0, float(original_volume)))
+                j_sec = max(0.0, min(2.0, float(clip.j_cut_sec or 0.0)))
+                l_sec = max(0.0, min(2.0, float(clip.l_cut_sec or 0.0)))
+                a_timeline_start = max(0.0, v_start - j_sec)
+                actual_j = v_start - a_timeline_start
+                a_src_start = max(0.0, start - actual_j)
+                a_src_end = (
+                    min(clip.duration_sec, end + l_sec)
+                    if clip.duration_sec > 0
+                    else (end + l_sec)
+                )
+                a_dur = max(0.05, a_src_end - a_src_start)
+                delay_ms = max(0, int(round(a_timeline_start * 1000)))
+                fade_d = min(0.015, a_dur * 0.2)
+                fade_out_st = max(0.0, a_dur - fade_d)
+                a_chain = (
+                    f"[{idx}:a]"
+                    f"atrim=start={a_src_start:.3f}:end={a_src_end:.3f},asetpts=PTS-STARTPTS,"
+                    f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    f"volume={vol:.3f},"
+                    f"afade=t=in:st=0:d={fade_d:.3f},"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
+                    f"adelay={delay_ms}|{delay_ms}"
+                    f"[ajl{idx}]"
+                )
+                filters.append(a_chain)
+                jl_audio_labels.append(f"[ajl{idx}]")
+
+    if not has_jl_cut:
+        filters.append(f"{''.join(concat_va_inputs)}concat=n={len(clips)}:v=1:a=1[vcat][acat]")
+    else:
+        filters.append(f"{''.join(concat_v_inputs)}concat=n={len(clips)}:v=1:a=0[vcat]")
+        filters.append(
+            f"anullsrc=r=48000:cl=stereo,atrim=start=0:duration={total_duration:.3f},asetpts=PTS-STARTPTS[abase]"
+        )
+        if jl_audio_labels:
+            all_jl = ["[abase]", *jl_audio_labels]
+            filters.append(
+                f"{''.join(all_jl)}amix=inputs={len(all_jl)}:duration=first:dropout_transition=0:normalize=0[acat]"
             )
         else:
-            a_chain = (
-                f"anullsrc=r=48000:cl=stereo,"
-                f"atrim=start=0:duration={clip_dur:.3f},asetpts=PTS-STARTPTS"
-                f"[a{idx}]"
-            )
-        filters.append(a_chain)
-        concat_inputs.append(f"[v{idx}][a{idx}]")
-
-    filters.append(f"{''.join(concat_inputs)}concat=n={len(clips)}:v=1:a=1[vcat][acat]")
+            filters.append("[abase]acopy[acat]")
 
     v_label = "vcat"
+    fx_list = list(fx_events or [])
+    if fx_list:
+        fx_chain = build_fx_filters(fx_list, safe_w, safe_h)
+        if fx_chain:
+            filters.append(f"[{v_label}]{','.join(fx_chain)}[vfx]")
+            v_label = "vfx"
+
     overlay_list = list(overlays or [])
     if overlay_list:
         draw_filters = [build_drawtext_filter(ov, font_path, safe_h, video_width=safe_w) for ov in overlay_list]
         filters.append(f"[{v_label}]{','.join(draw_filters)}[vout]")
         v_label = "vout"
-    audio_mix_labels: list[str] = ["[acat]"]
+
+    # Apply original-audio muting/ducking windows for independent dubbing tracks before mixing SFX/dubs
+    orig_a_label = "acat"
+    duck_filters: list[str] = []
+    for dub in dub_list:
+        mode = (dub.replace_mode or "mute_original").strip().lower()
+        if mode not in ("mute_original", "duck_original"):
+            continue
+        if dub.duration_sec is None or float(dub.duration_sec) <= 0:
+            continue
+        t0 = max(0.0, float(dub.start_sec))
+        t1 = t0 + max(0.05, float(dub.duration_sec))
+        target_gain = 0.0 if mode == "mute_original" else 0.12
+        duck_filters.append(f"volume={target_gain:.3f}:enable='between(t,{t0:.3f},{t1:.3f})'")
+    if duck_filters:
+        filters.append(f"[{orig_a_label}]{','.join(duck_filters)}[acat_duck]")
+        orig_a_label = "acat_duck"
+
+    audio_mix_labels: list[str] = [f"[{orig_a_label}]"]
     if bgm_input_idx is not None:
         bgm_vol = max(0.0, min(2.0, float(bgm_volume)))
         fade_dur = min(0.8, max(0.2, total_duration * 0.1))
@@ -326,7 +487,25 @@ def build_episode_ffmpeg_args(
         )
         audio_mix_labels.append(f"[asfx{s_pos}]")
 
-    a_label = "acat"
+    for d_pos, (in_idx, dub) in enumerate(dub_indices):
+        delay_ms = max(0, int(round(max(0.0, dub.start_sec) * 1000)))
+        dub_vol = max(0.0, min(3.0, float(dub.volume)))
+        trim_part = (
+            f"atrim=start=0:duration={float(dub.duration_sec):.3f},asetpts=PTS-STARTPTS,"
+            if dub.duration_sec is not None and float(dub.duration_sec) > 0
+            else ""
+        )
+        filters.append(
+            f"[{in_idx}:a]"
+            f"{trim_part}"
+            f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"volume={dub_vol:.3f},"
+            f"adelay={delay_ms}|{delay_ms}"
+            f"[adub{d_pos}]"
+        )
+        audio_mix_labels.append(f"[adub{d_pos}]")
+
+    a_label = orig_a_label
     if len(audio_mix_labels) > 1:
         filters.append(
             f"{''.join(audio_mix_labels)}"
