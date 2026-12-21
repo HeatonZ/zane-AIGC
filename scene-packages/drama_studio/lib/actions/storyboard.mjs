@@ -79,8 +79,7 @@ function splitStoryIntoBeats(baseStory, maxSheets) {
   }
   return chunks;
 }
-
-function buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible }) {
+export function buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible }) {
   const shotDesc = [
     shotType ? `景别：${shotType}` : "景别：竖屏电影感近景/特写",
     cameraMove ? `运镜构图：${cameraMove}` : "",
