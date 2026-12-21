@@ -314,7 +314,7 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
   }
   if ((stage === "storyboard" || stage === "segment") && preset.characterModelingStandard) {
     rules.push(
-      "【人物建模与精致颜值跨镜锁定】严格保持参考定妆图（<Picture M>）的精致五官骨相、发丝层次、服饰材质与高颜值建模水准，特写/中近景必须人脸清晰立体耐看，严禁崩脸、五官漂移、低模塑料化或画质降级。",
+      "【人物建模与精致颜值跨镜锁定】严格保持参考定妆图中对应角色的精致五官骨相、发丝层次、服饰材质与高颜值建模水准，特写/中近景必须人脸清晰立体耐看，严禁崩脸、五官漂移、低模塑料化或画质降级。",
     );
   }
   if (preset.allowBackgroundMusic === false) {

@@ -671,6 +671,7 @@ class PackageRuntime:
                         l_cut_sec=max(0.0, l_cut),
                     )
                 )
+            raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
             overlay_specs: list[EpisodeOverlaySpec] = []
             for item in raw_overlays[:40]:
                 if not isinstance(item, dict):
