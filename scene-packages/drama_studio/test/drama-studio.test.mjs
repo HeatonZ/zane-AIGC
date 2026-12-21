@@ -452,7 +452,7 @@ describe("drama_studio full pipeline", () => {
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.references.length).toBe(3);
-    expect(vCall.inputValues.references[2]).toBe("/media/final-board1.png");
+    expect(vCall.inputValues.references[2]).toEqual({ assetId: "asset-5", assetVersion: 1, url: "/assets/asset-5.png" });
   });
 
   test("透传 series_bible 到策划、分镜纳入道具参考图、视频注入参考图编号对照并过滤底层 JSON", async () => {
@@ -2013,5 +2013,116 @@ describe("drama_studio full pipeline", () => {
     expect(asm2.outputs.dubTimeline).toEqual([
       { startSec: 2.1, durationSec: 2.5, volume: 1.0, replaceMode: "mute_original", segment: "s02", anchor: "start" },
     ]);
+  });
+
+  test("竖屏 9:16 ratio/mp 全链路强制透传归一化，以及单格全画幅分镜图直出/容错降级与关键帧 I2V 闭环", async () => {
+    const handlers = makeStandardHandlers();
+    let imgIdx = 0;
+    handlers.image = ({ runId, inputValues }) => {
+      imgIdx += 1;
+      return {
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "result", type: "image_list", value: [`/media/sb-keyframe-${imgIdx}.png`] },
+        ],
+      };
+    };
+    // 模拟上游 story_storyboard 触发 max_tokens 截断失败
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "failed",
+      error: "直连模型输出达到 max_tokens 上限被截断，无法解析完整 JSON",
+      outputs: [],
+    });
+
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    // 1. 建剧时故意传简写 ratio: "9:16"，验证归一化与全链路继承
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "竖屏分镜闭环测试",
+        series_bible: "国漫3D高精玄幻；女主苏清晚白玉发簪黑金长裙，男主赵明轩紫金华服",
+        format_preset: "3d_manju",
+        ratio: "9:16",
+        mp: "0.98",
+        character_assets: [{ assetId: "char-su", url: "/assets/su.png" }],
+        scene_assets: [{ assetId: "scene-hall", url: "/assets/hall.png" }],
+      },
+      runId: "r916-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "竖屏分镜闭环测试",
+        episode_no: "1",
+        idea: "赵明轩大殿当众退婚。\n\n苏清晚冷笑掐诀，玄铁退婚书燃起青焰。\n\n全殿震惊，苏清晚压迫逼近。",
+      },
+      runId: "r916-2",
+    });
+
+    // 2. story_storyboard 截断失败时自动降级为单格 9:16 全画幅分镜图逐段直出并持久化入库
+    const sbFallback = await pkg.run({
+      action: "generate_storyboard",
+      inputs: {
+        series: "竖屏分镜闭环测试",
+        episode_no: "1",
+        max_sheets: 3,
+      },
+      runId: "r916-3",
+    });
+    expect(sbFallback.outputs.fallbackUsed).toBe(true);
+    expect(sbFallback.outputs.ratio).toBe("9:16 (Portrait Widescreen)");
+    expect(sbFallback.outputs.storyboardMode).toBe("single_frame");
+    expect(sbFallback.outputs.boards).toHaveLength(3);
+    expect(sbFallback.outputs.images).toHaveLength(3);
+    expect(sbFallback.outputs.savedImages).toHaveLength(3);
+    expect(sbFallback.outputs.segmentsPlanned).toEqual(["s01", "s02", "s03"]);
+    const imgCalls = mock.sceneCalls.filter(c => c.scene === "image");
+    expect(imgCalls).toHaveLength(3);
+    expect(imgCalls[0].inputValues.ratio).toBe("9:16 (Portrait Widescreen)");
+    expect(imgCalls[0].inputValues.images).toHaveLength(2);
+
+    // 3. run_segment 强制透传 9:16 ratio 与 mp，并能以 prev_frame_mode="keyframe" 直接消费刚生成的单格分镜关键帧图
+    const seg1 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "竖屏分镜闭环测试",
+        episode_no: "1",
+        segment: "s01",
+        target_seconds: 3,
+        prev_frame_mode: "keyframe",
+      },
+      runId: "r916-4",
+    });
+    const vCall1 = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall1.inputValues.ratio).toBe("9:16 (Portrait Widescreen)");
+    expect(vCall1.inputValues.mp).toBe("0.98");
+    expect(vCall1.inputValues.first_frame).toHaveLength(1);
+    expect(vCall1.inputValues.first_frame[0].assetId).toBeTruthy();
+    expect(seg1.outputs.receipt.ratio).toBe("9:16 (Portrait Widescreen)");
+    expect(seg1.outputs.receipt.mp).toBe("0.98");
+    expect(seg1.outputs.receipt.prevFrameMode).toBe("keyframe");
+    expect(seg1.outputs.receipt.firstFrameSource).toBe("keyframe");
+
+    // 4. 也支持显式传 storyboard_shots 直接逐段出 9:16 分镜关键帧图（不走易截断的大 JSON）
+    const sbDirect = await pkg.run({
+      action: "generate_storyboard",
+      inputs: {
+        series: "竖屏分镜闭环测试",
+        episode_no: "1",
+        storyboard_shots: [
+          { segment: "s01", summary: "大殿当众退婚", shot_type: "低机位近景", duration_sec: 4, speaker: "赵明轩", dialogue: "你配不上我！" },
+          { segment: "s02", summary: "苏清晚冷笑焚书", shot_type: "面部大特写", duration_sec: 3, speaker: "苏清晚", dialogue: "退婚？你也配。" },
+        ],
+      },
+      runId: "r916-5",
+    });
+    expect(sbDirect.outputs.fallbackUsed).toBe(false);
+    expect(sbDirect.outputs.boards).toHaveLength(2);
+    expect(sbDirect.outputs.images).toHaveLength(2);
+    expect(sbDirect.outputs.ratio).toBe("9:16 (Portrait Widescreen)");
   });
 });
