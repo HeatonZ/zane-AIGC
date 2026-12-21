@@ -1,5 +1,5 @@
-import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import { formatCharacterModelingBlock, resolveFormatPreset } from "../format_standards.mjs";
+import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import {
   createEmptyEpisode,
   createEmptySeries,
@@ -10,9 +10,81 @@ import {
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
+  syncSeriesSummary,
   syncSummary,
   updateDoc,
 } from "../state.mjs";
+
+function normalizeAssetMode(raw, hasExplicitMasters) {
+  const text = String(raw || "").trim().toLowerCase();
+  if (text === "hero_master" || text === "master" || text === "portrait_master") return "hero_master";
+  if (text === "derive_from_masters" || text === "derive" || text === "from_masters") return "derive_from_masters";
+  if (text === "two_stage" || text === "locked_two_stage" || text === "master_then_derive") return "two_stage";
+  if (hasExplicitMasters) return "derive_from_masters";
+  return "standard";
+}
+
+function dedupeAssetRefs(refs = []) {
+  const seen = new Set();
+  const out = [];
+  for (const ref of refs) {
+    if (!ref) continue;
+    const key = typeof ref === "object" ? (ref.assetId || ref.url || JSON.stringify(ref)) : String(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
+  }
+  return out;
+}
+
+async function runVisualAssetBatch({ framework, series, title, sceneInputs, nameSuffix = "", log }) {
+  const res = await runBoundScene(framework, {
+    scene: "visual_assets",
+    inputValues: sceneInputs,
+    title,
+  });
+  const visualBible = String(res.get("visual_bible") || "").trim();
+  const assetsMeta = Array.isArray(res.get("assets")) ? res.get("assets") : [];
+  const images = res.images;
+
+  const savedCharacterRefs = [];
+  const savedSceneRefs = [];
+  const savedPropRefs = [];
+  const generatedRecords = [];
+
+  for (let i = 0; i < images.length; i++) {
+    const meta = assetsMeta[i] || { asset_type: "character", name: `资产${i + 1}` };
+    const assetLabel = `${meta.name || `资产${i + 1}`}${nameSuffix}`;
+    const savedRef = await saveMediaAsset(framework, {
+      name: `${series}-${assetLabel}`,
+      runId: res.runId,
+      outputKey: "images",
+      mediaIndex: i,
+      mediaValue: images[i],
+      log,
+    });
+    generatedRecords.push({
+      asset_index: i + 1,
+      asset_type: meta.asset_type || "character",
+      name: assetLabel,
+      ref: savedRef,
+      url: images[i],
+    });
+    if (meta.asset_type === "scene") savedSceneRefs.push(savedRef);
+    else if (meta.asset_type === "prop") savedPropRefs.push(savedRef);
+    else savedCharacterRefs.push(savedRef);
+  }
+
+  return {
+    runId: res.runId,
+    visualBible,
+    images,
+    savedCharacterRefs,
+    savedSceneRefs,
+    savedPropRefs,
+    generatedRecords,
+  };
+}
 
 export async function generateAssets({ framework, inputs, log }) {
   const series = safeId(inputs.series, "剧集名");
@@ -32,10 +104,10 @@ export async function generateAssets({ framework, inputs, log }) {
   ).trim();
   if (!script) throw new Error("请提供策划案/剧情/设定描述，或先运行故事或短视频策划步骤");
 
-  const refImages = [
-    ...inherited.character_assets,
-    ...inherited.scene_assets,
-  ].slice(0, 4);
+  const explicitMasters = Array.isArray(inputs.character_master_images)
+    ? inputs.character_master_images.filter(Boolean)
+    : [];
+  const assetMode = normalizeAssetMode(inputs.asset_mode, explicitMasters.length > 0);
 
   const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
   const characterModelingGuidance = formatCharacterModelingBlock(
@@ -46,58 +118,103 @@ export async function generateAssets({ framework, inputs, log }) {
     ? "【文字道具符号化保底要求】当前已开启文字道具符号化模式：避免在道具/牌匾/账本/印章/票据上生成具体金额数字（如三亿）或复杂中文印文；请一律改用大号高辨识度图标、几何徽记、醒目色块/红章轮廓或留白封面表达其戏剧含义。"
     : "";
   const effectiveStyle = String(inherited.style || formatPreset.defaultStyle || "").trim();
+  const effectiveRatio = inputs.asset_ratio || inherited.ratio || formatPreset.defaultRatio || "9:16 (Portrait Widescreen)";
+  const seedField = inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== ""
+    ? { seed: Number(inputs.seed) }
+    : {};
 
-  const sceneInputs = {
-    script: [script, characterModelingGuidance, symbolicPropGuidance].filter(Boolean).join("\n\n"),
-    ...(effectiveStyle ? { style: effectiveStyle } : {}),
-    asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
-    character_layout: inputs.character_layout || "角色三视图 / 定妆设定页",
-    max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || 4))),
-    ratio: inputs.asset_ratio || inherited.ratio || formatPreset.defaultRatio || "9:16 (Portrait Widescreen)",
-    ...(refImages.length ? { reference_images: refImages } : {}),
-    ...(inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "" ? { seed: Number(inputs.seed) } : {}),
-  };
+  const heroMasterGuidance =
+    "【主角高精母图定妆专拍标准（锁脸基准图）】本阶段只产出核心主角的高清正面/微侧半身特写定妆母图（严禁拼格、严禁远景小脸、严禁杂乱背景遮挡五官）；五官骨相、瞳孔高光、皮肤质感、发型与代表服饰必须达到剧集封面级高颜值水准，作为后续三视图与全剧跨镜头 100% 锁脸的唯一母本。";
+  const deriveLockGuidance =
+    "【母图锁脸衍生硬约束】参考图中的主角定妆母图是全剧唯一颜值与五官基准：严禁篡改母图的五官骨相、瞳色、发型轮廓、年龄感与服饰主配色；必须 100% 忠实于母图衍生角色三视图、关键微表情设定与统一画风的主场景。";
 
-  log("info", "开始生成剧集视觉定妆资产", { series, maxAssets: sceneInputs.max_assets });
-  const res = await runBoundScene(framework, {
-    scene: "visual_assets",
-    inputValues: sceneInputs,
-    title: series + " 视觉资产定妆",
-  });
+  let masterBatch = null;
+  let finalBatch = null;
 
-  const visualBible = String(res.get("visual_bible") || "").trim();
-  const assetsMeta = Array.isArray(res.get("assets")) ? res.get("assets") : [];
-  const images = res.images;
-
-  const savedCharacterRefs = [];
-  const savedSceneRefs = [];
-  const savedPropRefs = [];
-  const generatedRecords = [];
-
-  for (let i = 0; i < images.length; i++) {
-    const meta = assetsMeta[i] || { asset_type: "character", name: `资产${i + 1}` };
-    const savedRef = await saveMediaAsset(framework, {
-      name: `${series}-${meta.name || `资产${i + 1}`}`,
-      runId: res.runId,
-      outputKey: "images",
-      mediaIndex: i,
-      mediaValue: images[i],
+  if (assetMode === "hero_master" || assetMode === "two_stage") {
+    const masterMax = Math.min(4, Math.max(1, Number(inputs.master_max_assets || (assetMode === "hero_master" ? (inputs.max_assets || 2) : 2))));
+    const masterInputs = {
+      script: [script, characterModelingGuidance, heroMasterGuidance].filter(Boolean).join("\n\n"),
+      ...(effectiveStyle ? { style: effectiveStyle } : {}),
+      asset_scope: "仅核心角色",
+      character_layout: inputs.master_character_layout || "单人高精正面特写定妆母图（无拼格、光照通透、五官经得起大特写检验）",
+      max_assets: masterMax,
+      ratio: effectiveRatio,
+      ...(explicitMasters.length ? { reference_images: explicitMasters.slice(0, 4) } : {}),
+      ...seedField,
+    };
+    log("info", "开始生成主角高精锁脸母图", { series, assetMode, maxAssets: masterInputs.max_assets });
+    masterBatch = await runVisualAssetBatch({
+      framework,
+      series,
+      title: series + " 主角高精母图定妆",
+      sceneInputs: masterInputs,
+      nameSuffix: "-母图",
       log,
     });
-    generatedRecords.push({
-      asset_index: i + 1,
-      asset_type: meta.asset_type || "character",
-      name: meta.name || `资产${i + 1}`,
-      ref: savedRef,
-      url: images[i],
-    });
-    if (meta.asset_type === "scene") savedSceneRefs.push(savedRef);
-    else if (meta.asset_type === "prop") savedPropRefs.push(savedRef);
-    else savedCharacterRefs.push(savedRef);
   }
 
-  await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
+  if (assetMode === "hero_master") {
+    finalBatch = masterBatch;
+  } else {
+    const activeMasters = dedupeAssetRefs([
+      ...(masterBatch ? masterBatch.savedCharacterRefs : []),
+      ...explicitMasters,
+      ...(Array.isArray(inherited.character_masters) ? inherited.character_masters : []),
+    ]);
+    const isDeriveFromMasters = assetMode === "derive_from_masters" || assetMode === "two_stage";
+    if (assetMode === "derive_from_masters" && !activeMasters.length) {
+      throw new Error("derive_from_masters 模式需要先有主角母图：请先运行 asset_mode=hero_master 或传入 character_master_images");
+    }
+    const refImages = dedupeAssetRefs([
+      ...activeMasters,
+      ...inherited.character_assets,
+      ...inherited.scene_assets,
+    ]).slice(0, 4);
+
+    const sceneInputs = {
+      script: [
+        script,
+        characterModelingGuidance,
+        isDeriveFromMasters ? deriveLockGuidance : "",
+        symbolicPropGuidance,
+      ].filter(Boolean).join("\n\n"),
+      ...(effectiveStyle ? { style: effectiveStyle } : {}),
+      asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
+      character_layout: inputs.character_layout || "角色三视图 / 定妆设定页",
+      max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || 4))),
+      ratio: effectiveRatio,
+      ...(refImages.length ? { reference_images: refImages } : {}),
+      ...seedField,
+    };
+    log("info", "开始生成剧集视觉定妆资产", { series, assetMode, maxAssets: sceneInputs.max_assets, masterRefCount: activeMasters.length });
+    finalBatch = await runVisualAssetBatch({
+      framework,
+      series,
+      title: series + (isDeriveFromMasters ? " 锁脸衍生视觉资产" : " 视觉资产定妆"),
+      sceneInputs,
+      log,
+    });
+  }
+
+  const visualBible = finalBatch.visualBible || masterBatch?.visualBible || "";
+  const persistedMasters = dedupeAssetRefs([
+    ...(masterBatch ? masterBatch.savedCharacterRefs : []),
+    ...explicitMasters,
+    ...(Array.isArray(seriesDoc?.character_masters) ? seriesDoc.character_masters : []),
+  ]);
+  const savedCharacterRefs = assetMode === "hero_master"
+    ? dedupeAssetRefs([...masterBatch.savedCharacterRefs, ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : [])])
+    : dedupeAssetRefs([...persistedMasters, ...finalBatch.savedCharacterRefs]);
+  const savedSceneRefs = finalBatch.savedSceneRefs;
+  const savedPropRefs = finalBatch.savedPropRefs;
+  const generatedRecords = masterBatch && assetMode === "two_stage"
+    ? [...masterBatch.generatedRecords, ...finalBatch.generatedRecords]
+    : finalBatch.generatedRecords;
+
+  const { value: updatedSeries } = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (visualBible && !sDoc.series_bible) sDoc.series_bible = visualBible;
+    if (persistedMasters.length) sDoc.character_masters = persistedMasters;
     if (savedCharacterRefs.length) sDoc.character_assets = savedCharacterRefs;
     if (savedSceneRefs.length) sDoc.scene_assets = savedSceneRefs;
     if (savedPropRefs.length) sDoc.prop_assets = savedPropRefs;
@@ -105,6 +222,7 @@ export async function generateAssets({ framework, inputs, log }) {
     sDoc.visual_bible = visualBible;
     sDoc.updatedAt = new Date().toISOString();
   }, log);
+  await syncSeriesSummary(framework, updatedSeries, log);
 
   const { value: epDoc } = await updateDoc(
     framework,
@@ -115,6 +233,7 @@ export async function generateAssets({ framework, inputs, log }) {
         ep.series_bible = visualBible;
         ep.bible = visualBible;
       }
+      if (persistedMasters.length) ep.character_masters = persistedMasters;
       if (savedCharacterRefs.length) ep.character_assets = savedCharacterRefs;
       if (savedSceneRefs.length) ep.scene_assets = savedSceneRefs;
       if (savedPropRefs.length) ep.prop_assets = savedPropRefs;
@@ -126,12 +245,20 @@ export async function generateAssets({ framework, inputs, log }) {
   return {
     outputs: {
       action: "generate_assets",
+      assetMode,
       episode: episodeLabel(series, episodeNo),
       episodeKey: episodeKey(series, episodeNo),
-      sceneRunId: res.runId,
+      sceneRunId: finalBatch.runId,
+      ...(masterBatch && assetMode === "two_stage" ? { masterSceneRunId: masterBatch.runId, twoStage: true } : {}),
       visual_bible: visualBible,
+      ...(masterBatch ? { masterAssets: masterBatch.generatedRecords } : {}),
       assets: generatedRecords,
-      images,
+      images: finalBatch.images,
+      ...(assetMode === "hero_master"
+        ? {
+            nextStepHint: "请先验收主角母图颜值与骨相；满意后调用 generate_assets(asset_mode='derive_from_masters') 锁脸衍生三视图与主场景，不满意可直接重抽母图。",
+          }
+        : {}),
     },
   };
 }

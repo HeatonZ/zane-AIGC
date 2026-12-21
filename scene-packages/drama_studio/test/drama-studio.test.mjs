@@ -1863,4 +1863,118 @@ describe("drama_studio full pipeline", () => {
     const vaCall2 = mock.sceneCalls.filter(c => c.scene === "visual_assets")[1];
     expect(vaCall2.inputValues.script).toContain("仙侠顶配玉质肌肤与银发精模，眉眼凌厉绝美");
   });
+
+  test("精品剧双核升级：角色母图锁脸两阶段定妆 + 2-3秒关键帧快切 I2V + 按段号精准 SFX 卡点", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "精品母图快切测试剧",
+        series_bible: "清冷女主林晚与豪门大殿，高精 3D 国漫风格",
+        format_preset: "3d_manju",
+      },
+      runId: "pro-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "精品母图快切测试剧", episode_no: "1", idea: "退婚宴 2 秒极限正反打反杀" },
+      runId: "pro-2",
+    });
+
+    // 1. two_stage 一键先出母图，再以母图作为 reference_images 锁脸衍生全套定妆与场景
+    const tsRes = await pkg.run({
+      action: "generate_assets",
+      inputs: {
+        series: "精品母图快切测试剧",
+        episode_no: "1",
+        asset_mode: "two_stage",
+      },
+      runId: "pro-3",
+    });
+    const vaCalls = mock.sceneCalls.filter(c => c.scene === "visual_assets");
+    expect(vaCalls).toHaveLength(2);
+    expect(vaCalls[0].inputValues.asset_scope).toBe("仅核心角色");
+    expect(vaCalls[0].inputValues.script).toContain("【主角高精母图定妆专拍标准（锁脸基准图）】");
+    expect(vaCalls[1].inputValues.script).toContain("【母图锁脸衍生硬约束】");
+    expect(vaCalls[1].inputValues.reference_images.length).toBeGreaterThanOrEqual(1);
+    expect(tsRes.outputs.twoStage).toBe(true);
+    expect(tsRes.outputs.masterAssets.length).toBeGreaterThanOrEqual(1);
+
+    // 2. hero_master 单独出母图返回 nextStepHint 并沉淀 character_masters
+    const hmRes = await pkg.run({
+      action: "generate_assets",
+      inputs: {
+        series: "精品母图快切测试剧",
+        episode_no: "1",
+        asset_mode: "hero_master",
+      },
+      runId: "pro-4",
+    });
+    expect(hmRes.outputs.assetMode).toBe("hero_master");
+    expect(hmRes.outputs.nextStepHint).toContain("derive_from_masters");
+
+    // 3. run_segment：s01 用 2 秒单镜头关键帧 I2V 快切，s02 用 3 秒正常出片
+    const s01 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "精品母图快切测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "林晚瞳孔骤缩冷笑特写",
+        keyframe_image: { assetId: "kf-s01", assetVersion: 1, mediaKind: "image" },
+        target_seconds: 2,
+      },
+      runId: "pro-5",
+    });
+    const vCall1 = mock.sceneCalls.filter(c => c.scene === "video")[0];
+    expect(vCall1.inputValues.time).toBe(2);
+    expect(vCall1.inputValues.first_frame).toHaveLength(1);
+    expect(vCall1.inputValues.first_frame[0].assetId).toBe("kf-s01");
+    expect(vCall1.inputValues.references).toBeUndefined();
+    expect(vCall1.inputValues.prompt).toContain("【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】");
+    expect(vCall1.inputValues.prompt).toContain("【2 秒单镜头快切纪律】");
+    expect(s01.outputs.receipt.firstFrameSource).toBe("keyframe");
+    expect(s01.outputs.receipt.shotMode).toBe("fast_cut");
+    expect(s01.outputs.receipt.mode).toBe("I2VA");
+
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "精品母图快切测试剧",
+        episode_no: "1",
+        segment: "s02",
+        brief: "林晚甩出红章黑卡砸在桌面，反派呆滞",
+        target_seconds: 3,
+      },
+      runId: "pro-6",
+    });
+
+    // 4. assemble_episode：按段号与相对偏移精准换算 SFX 成片时间轴（含 clips 裁切）
+    const asm = await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "精品母图快切测试剧",
+        episode_no: "1",
+        clips: [
+          { segment: "s01", trim_start: 0.2, duration_sec: 1.8 },
+          { segment: "s02", trim_start: 0, duration_sec: 2.5 },
+        ],
+        sfx_tracks: [
+          { segment: "s02", at_sec: 0.3, volume: 0.95, audio: { assetId: "sfx-slap", assetVersion: 1, mediaKind: "audio" } },
+          { segment: "s02", anchor: "end", offset_sec: -0.2, volume: 0.9, audio: { assetId: "sfx-boom", assetVersion: 1, mediaKind: "audio" } },
+        ],
+      },
+      runId: "pro-7",
+    });
+    const epPlan = mock.exportPlans.find(p => p.kind === "episode-video");
+    expect(epPlan.sfxTracks).toHaveLength(2);
+    expect(epPlan.sfxTracks[0].startSec).toBe(2.1); // 1.8 + 0.3
+    expect(epPlan.sfxTracks[1].startSec).toBe(4.1); // (1.8 + 2.5) - 0.2
+    expect(asm.outputs.sfxTimeline).toEqual([
+      { startSec: 2.1, volume: 0.95, segment: "s02", anchor: "start" },
+      { startSec: 4.1, volume: 0.9, segment: "s02", anchor: "end" },
+    ]);
+  });
 });
