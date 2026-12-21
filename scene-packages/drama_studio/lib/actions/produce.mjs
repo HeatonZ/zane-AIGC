@@ -377,7 +377,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   if (inherited.symbolic_prop_mode) {
     parts.push(
-      "【文字道具符号化保底】避免在画面中特写渲染具体金额数字、复杂中文印章或长文字牌匾，改用大号高辨识度图标、醒目红章轮廓、色彩纹理或无字道具本体表达；精确文字、金额数字或红章留待成片阶段由 assemble_episode 的 overlays 后期叠加；精细交互道具建议单独拍特写镜头，不在全景中强求细节。",
+      "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、平板屏幕文字、具体金额数字、复杂中文印章或长文字牌匾（AI 生成文字极易出现乱码穿帮）；改用无字发光几何符文、抽象法阵图标、醒目红章轮廓、色彩纹理或无字道具本体表达；精确文字、台词字幕、金额数字或红章一律留待成片阶段由 assemble_episode 的 overlays/auto_subtitles 后期叠加；精细交互道具建议单独拍特写镜头，不在全景中强求细节。",
     );
   }
   if (subjectStateInfo.block) {
@@ -400,6 +400,13 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ? Math.round(wanted)
     : formatPreset.recommendedSegmentSeconds;
   sceneInputs.time = Math.min(30, Math.max(2, seconds));
+  const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
+  const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
+    ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐快切上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议拆分为 4–6s 快切镜头。`
+    : null;
+  if (durationWarning) {
+    log("warn", "单段时长超出体裁推荐快切上限", { episode: label, segment, seconds: sceneInputs.time, maxRecommendedSec });
+  }
   const requestedShotMode = typeof inputs.shot_mode === "string" ? inputs.shot_mode.trim().toLowerCase() : "";
   const shotMode = (requestedShotMode === "fast_cut" || requestedShotMode === "single_shot" || sceneInputs.time <= 3)
     ? "fast_cut"
@@ -583,6 +590,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ratio: sceneInputs.ratio,
     mp: sceneInputs.mp,
     targetSeconds: sceneInputs.time,
+    ...(durationWarning ? { durationWarning } : {}),
     fileCount: files.length,
     symbolicPropMode: Boolean(inherited.symbolic_prop_mode),
     refCount: refEntries.length,

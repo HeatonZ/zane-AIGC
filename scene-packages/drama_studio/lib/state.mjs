@@ -120,7 +120,7 @@ export function createEmptySeries(series) {
     director_treatment: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
-    symbolic_prop_mode: false,
+    symbolic_prop_mode: true,
     character_masters: [],
     prop_assets: [],
     voice_reference_audio: [],
@@ -142,7 +142,7 @@ function compactSeriesRecord(sDoc) {
     director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
     mp: sDoc.mp || "0.98",
-    symbolic_prop_mode: Boolean(sDoc.symbolic_prop_mode),
+    symbolic_prop_mode: sDoc.symbolic_prop_mode !== false,
     character_masters: Array.isArray(sDoc.character_masters) ? sDoc.character_masters : [],
     character_assets: Array.isArray(sDoc.character_assets) ? sDoc.character_assets : [],
     scene_assets: Array.isArray(sDoc.scene_assets) ? sDoc.scene_assets : [],
@@ -187,7 +187,7 @@ export function createEmptyEpisode(series, episodeNo) {
     director_treatment: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
-    symbolic_prop_mode: false,
+    symbolic_prop_mode: true,
     plan: null,
     storyboard: null,
     segments: {},
@@ -396,7 +396,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       idea: typeof episodeDoc.idea === "string" ? episodeDoc.idea.slice(0, 400) : "",
       ratio: episodeDoc.ratio,
       mp: episodeDoc.mp,
-      symbolic_prop_mode: Boolean(episodeDoc.symbolic_prop_mode),
+      symbolic_prop_mode: episodeDoc.symbolic_prop_mode !== false,
       character_assets: Array.isArray(episodeDoc.character_assets) ? episodeDoc.character_assets : [],
       scene_assets: Array.isArray(episodeDoc.scene_assets) ? episodeDoc.scene_assets : [],
       prop_assets: Array.isArray(episodeDoc.prop_assets) ? episodeDoc.prop_assets : [],
@@ -466,7 +466,7 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     ? inputs.symbolic_prop_mode
     : typeof episodeDoc?.symbolic_prop_mode === "boolean"
       ? episodeDoc.symbolic_prop_mode
-      : Boolean(seriesDoc?.symbolic_prop_mode);
+      : seriesDoc?.symbolic_prop_mode !== false;
   const styleLock = typeof inputs.style_lock === "boolean"
     ? inputs.style_lock
     : typeof episodeDoc?.style_lock === "boolean"
