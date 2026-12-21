@@ -241,6 +241,7 @@ class ComfyUiProvider:
         self._artifacts_root = artifacts_root
         self._http_factory = http_client_factory
         self._owned_clients: set[SafeHttpClient] = set()
+        self._dirty_base_urls: dict[str, bool] = {}
         self._poll_interval = max(0.2, min(30.0, float(poll_interval_seconds)))
         self._poll_max_interval = max(self._poll_interval, min(30.0, float(poll_max_interval_seconds)))
 
@@ -359,6 +360,30 @@ class ComfyUiProvider:
             await client.aclose()
         except (Exception, asyncio.CancelledError):
             pass
+
+    async def yield_gpu(self) -> None:
+        """Ask ComfyUI instances used since the last yield to unload models and free VRAM."""
+        if not self._dirty_base_urls:
+            return
+        targets = list(self._dirty_base_urls.items())
+        self._dirty_base_urls.clear()
+        for base_url, allow_loopback in targets:
+            client, owned = self._acquire_client(base_url, allow_loopback=allow_loopback)
+            try:
+                await client.request(
+                    "POST",
+                    f"{base_url}/free",
+                    allow_loopback=allow_loopback,
+                    timeout_seconds=5.0,
+                    idempotent_retries=0,
+                    json_body={"unload_models": True, "free_memory": True},
+                    max_response_bytes=64 * 1024,
+                )
+            except Exception:
+                # Best-effort: ComfyUI may already be stopped or unreachable; never block the next GPU step.
+                pass
+            finally:
+                await self._release_client(client, owned)
 
     async def close(self) -> None:
         """Close transports this provider created so hot updates do not leak pools."""
@@ -790,6 +815,7 @@ class ComfyUiProvider:
         prompt_id = str(body.get("prompt_id") or "") if isinstance(body, dict) else ""
         if not prompt_id:
             raise ApiError(502, "COMFYUI_SUBMIT_FAILED", "ComfyUI 未返回 prompt_id")
+        self._dirty_base_urls[base_url] = allow_loopback
         return prompt_id[:200]
 
     async def _poll_history(
