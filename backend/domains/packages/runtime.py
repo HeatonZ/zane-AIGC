@@ -1291,6 +1291,8 @@ class PackageRuntime:
                 method=method,
             )
             headers = {**(res.headers or {}), "Content-Disposition": f'{disposition}; filename="{filename}"'}
+            if media_type.startswith(("video/", "audio/")):
+                headers["Content-Security-Policy"] = "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'"
             return OperationResult(
                 status_code=res.status_code,
                 headers=headers,
