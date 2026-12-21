@@ -49,7 +49,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const rawDub = parseJsonArrayInput(inputs.dub_tracks, "dub_tracks");
   const autoJCutSec = inputs.auto_j_cut_sec != null && Number.isFinite(Number(inputs.auto_j_cut_sec))
     ? Math.max(0, Math.min(2.0, Number(inputs.auto_j_cut_sec)))
-    : 0;
+    : 0.2;
   let planSegments;
   let segments;
   if (rawClips.length > 0) {
@@ -113,7 +113,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(Number.isFinite(Number(ov.font_size ?? ov.fontSize)) ? { fontSize: Number(ov.font_size ?? ov.fontSize) } : {}),
       ...(typeof ov.color === "string" && ov.color.trim() ? { color: ov.color.trim() } : {}),
     }));
-  const autoSubtitlesEnabled = inputs.auto_subtitles === true;
+  const autoSubtitlesEnabled = inputs.auto_subtitles !== false;
   let customSubtitleStyle = null;
   if (inputs.subtitle_style !== undefined && inputs.subtitle_style !== null && inputs.subtitle_style !== "") {
     if (typeof inputs.subtitle_style === "string") {
@@ -244,7 +244,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     : undefined;
   const audioLimiter = typeof inputs.audio_limiter === "boolean"
     ? inputs.audio_limiter
-    : ((bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0) ? true : undefined);
+    : ((bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
 
   const exportPlan = {
     kind: "episode-video",

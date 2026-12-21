@@ -115,7 +115,7 @@ export async function generateAssets({ framework, inputs, log }) {
     inherited.format_overrides,
   );
   const symbolicPropGuidance = inherited.symbolic_prop_mode
-    ? "【文字道具符号化保底要求】当前已开启文字道具符号化模式：避免在道具/牌匾/账本/印章/票据上生成具体金额数字（如三亿）或复杂中文印文；请一律改用大号高辨识度图标、几何徽记、醒目色块/红章轮廓或留白封面表达其戏剧含义。"
+    ? "【文字道具符号化保底要求】当前已开启文字道具符号化模式：严禁在道具/牌匾/账本/平板屏幕/全息悬浮面板/印章/票据上生成可读中英文文字或具体金额数字（如三亿）；请一律改用大号高辨识度几何符文、抽象发光徽记、醒目色块/红章轮廓或留白表面表达其戏剧含义。"
     : "";
   const effectiveStyle = String(inherited.style || formatPreset.defaultStyle || "").trim();
   const effectiveRatio = inputs.asset_ratio || inherited.ratio || formatPreset.defaultRatio || "9:16 (Portrait Widescreen)";

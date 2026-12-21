@@ -97,7 +97,7 @@ export async function createEpisode({ framework, inputs, log }) {
       ep.mp = normalizeMpOption(inputs.mp ?? updatedSeries.mp, "0.98");
       ep.symbolic_prop_mode = typeof inputs.symbolic_prop_mode === "boolean"
         ? inputs.symbolic_prop_mode
-        : Boolean(updatedSeries.symbolic_prop_mode);
+        : updatedSeries.symbolic_prop_mode !== false;
     },
     log,
   );
