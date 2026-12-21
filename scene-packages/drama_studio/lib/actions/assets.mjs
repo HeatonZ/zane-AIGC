@@ -1,4 +1,5 @@
 import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
+import { formatCharacterModelingBlock, resolveFormatPreset } from "../format_standards.mjs";
 import {
   createEmptyEpisode,
   createEmptySeries,
@@ -36,17 +37,23 @@ export async function generateAssets({ framework, inputs, log }) {
     ...inherited.scene_assets,
   ].slice(0, 4);
 
+  const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
+  const characterModelingGuidance = formatCharacterModelingBlock(
+    inherited.format_preset,
+    inherited.format_overrides,
+  );
   const symbolicPropGuidance = inherited.symbolic_prop_mode
-    ? "\n\n【文字道具符号化保底要求】当前已开启文字道具符号化模式：避免在道具/牌匾/账本/印章/票据上生成具体金额数字（如三亿）或复杂中文印文；请一律改用大号高辨识度图标、几何徽记、醒目色块/红章轮廓或留白封面表达其戏剧含义。"
+    ? "【文字道具符号化保底要求】当前已开启文字道具符号化模式：避免在道具/牌匾/账本/印章/票据上生成具体金额数字（如三亿）或复杂中文印文；请一律改用大号高辨识度图标、几何徽记、醒目色块/红章轮廓或留白封面表达其戏剧含义。"
     : "";
+  const effectiveStyle = String(inherited.style || formatPreset.defaultStyle || "").trim();
 
   const sceneInputs = {
-    script: script + symbolicPropGuidance,
-    ...(inherited.style ? { style: inherited.style } : {}),
+    script: [script, characterModelingGuidance, symbolicPropGuidance].filter(Boolean).join("\n\n"),
+    ...(effectiveStyle ? { style: effectiveStyle } : {}),
     asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
     character_layout: inputs.character_layout || "角色三视图 / 定妆设定页",
     max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || 4))),
-    ratio: inputs.asset_ratio || inherited.ratio || "9:16 (Portrait Widescreen)",
+    ratio: inputs.asset_ratio || inherited.ratio || formatPreset.defaultRatio || "9:16 (Portrait Widescreen)",
     ...(refImages.length ? { reference_images: refImages } : {}),
     ...(inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "" ? { seed: Number(inputs.seed) } : {}),
   };

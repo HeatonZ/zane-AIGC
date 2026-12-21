@@ -1787,4 +1787,80 @@ describe("drama_studio full pipeline", () => {
     expect(check.passed).toBe(false);
     expect(check.detail).toContain("5s–17s");
   });
+
+  test("人物定妆图高精度建模与精致颜值硬标准：generate_assets 注入、默认画风兜底与跨镜保脸锁定", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "精模颜值测试剧",
+        series_bible: "清冷女主林晚与腹黑男主顾沉舟，现代豪门暗流涌动",
+        format_preset: "3d_manju",
+      },
+      runId: "cm-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "精模颜值测试剧", episode_no: "1", idea: "退婚宴惊艳全场" },
+      runId: "cm-2",
+    });
+
+    // 1. generate_assets 自动注入 3D 漫剧高精度角色建模标准，并在未显式传 style 时自动兜底 defaultStyle
+    await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "精模颜值测试剧", episode_no: "1" },
+      runId: "cm-3",
+    });
+    const vaCall = mock.sceneCalls.find(c => c.scene === "visual_assets");
+    expect(vaCall.inputValues.script).toContain("【人物定妆与高精度建模颜值硬标准（3D 漫剧（国漫竖屏爽燃标准））】");
+    expect(vaCall.inputValues.script).toContain("虚幻5/追光/若森/玄机级精模");
+    expect(vaCall.inputValues.script).toContain("严禁畸形崩脸");
+    expect(vaCall.inputValues.style).toContain("国漫3D高精电影级渲染");
+
+    // 2. storyboard 与 run_segment 均自动注入跨镜保脸/精致建模锁定规则
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "精模颜值测试剧", episode_no: "1" },
+      runId: "cm-4",
+    });
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).toContain("【人物建模与精致颜值跨镜锁定】");
+
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "精模颜值测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "林晚抬眼冷笑特写",
+        target_seconds: 5,
+      },
+      runId: "cm-5",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.prompt).toContain("【人物建模与精致颜值跨镜锁定】");
+
+    // 3. format_overrides 支持自定义 characterModelingStandard
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "自定义精模剧",
+        series_bible: "仙侠双强",
+        format_preset: "3d_manju",
+        format_overrides: {
+          characterModelingStandard: "仙侠顶配玉质肌肤与银发精模，眉眼凌厉绝美",
+        },
+      },
+      runId: "cm-6",
+    });
+    await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "自定义精模剧", episode_no: "1", script: "白衣剑仙持剑独立雪巅" },
+      runId: "cm-7",
+    });
+    const vaCall2 = mock.sceneCalls.filter(c => c.scene === "visual_assets")[1];
+    expect(vaCall2.inputValues.script).toContain("仙侠顶配玉质肌肤与银发精模，眉眼凌厉绝美");
+  });
 });
