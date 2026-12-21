@@ -1841,7 +1841,7 @@ describe("drama_studio full pipeline", () => {
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.prompt).toContain("【人物建模与精致颜值跨镜锁定】");
-
+    expect(vCall.inputValues.prompt).not.toMatch(/<(?:Picture|Audio)\s+[A-Za-z]+>/);
     // 3. format_overrides 支持自定义 characterModelingStandard
     await pkg.run({
       action: "create_series",
