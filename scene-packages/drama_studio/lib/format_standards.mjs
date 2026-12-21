@@ -24,6 +24,7 @@ export const FORMAT_PRESETS = {
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 50,
     recommendedBeatsCount: 9,
+    payoffIntervalSeconds: 10,
     minDialogueRatio: 0.45,
     allowNarration: false,
     allowInnerMonologue: true,
@@ -58,6 +59,7 @@ export const FORMAT_PRESETS = {
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 55,
     recommendedBeatsCount: 10,
+    payoffIntervalSeconds: 10,
     minDialogueRatio: 0.55,
     allowNarration: false,
     allowInnerMonologue: true,
@@ -91,6 +93,7 @@ export const FORMAT_PRESETS = {
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 45,
+    payoffIntervalSeconds: 10,
     minDialogueRatio: 0.5,
     allowNarration: false,
     allowInnerMonologue: true,
@@ -124,6 +127,7 @@ export const FORMAT_PRESETS = {
     maxRecommendedSegmentSeconds: 6,
     recommendedEpisodeSeconds: 45,
     recommendedBeatsCount: 9,
+    payoffIntervalSeconds: 10,
     minDialogueRatio: 0.65,
     allowNarration: true,
     allowInnerMonologue: true,
@@ -156,6 +160,7 @@ export const FORMAT_PRESETS = {
     maxRecommendedSegmentSeconds: 10,
     recommendedEpisodeSeconds: 60,
     recommendedBeatsCount: 7,
+    payoffIntervalSeconds: null,
     minDialogueRatio: 0.2,
     allowNarration: false,
     allowInnerMonologue: true,
@@ -198,6 +203,7 @@ export function parseFormatOverrides(raw) {
     ["maxRecommendedSegmentSeconds", 2.5, 25],
     ["recommendedEpisodeSeconds", 15, 180],
     ["recommendedBeatsCount", 2, 20],
+    ["payoffIntervalSeconds", 4, 30],
     ["minDialogueRatio", 0, 1],
   ];
   for (const [key, min, max] of numFields) {
@@ -286,12 +292,18 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
       : stage === "segment"
         ? preset.segmentRules
         : [...preset.storyRules, ...preset.storyboardRules.slice(0, 1)];
-  const rules = preset.allowBackgroundMusic === false
-    ? [
-        ...baseRules,
-        "【严禁背景音乐/配乐（仅保留必要对白与音效）】全程严禁任何背景音乐（BGM）、配乐、旋律、伴奏或乐器演奏；声音轨只保留必要的角色原声对白、呼吸情绪声与贴合画面的真实音效/环境音（SFX）。",
-      ]
-    : baseRules;
+  const rules = [...baseRules];
+  if (Number.isFinite(Number(preset.payoffIntervalSeconds)) && Number(preset.payoffIntervalSeconds) > 0) {
+    const gap = Number(preset.payoffIntervalSeconds);
+    rules.push(
+      `【每 ${gap} 秒必出爽点 + 持续钩子 + 零冗余快节奏】每 ${gap} 秒内必须落地 1 个明确爽点/反转/打脸/信息爆点，并顺势抛下一个微钩子（新压迫、底牌半露、反问或突发异动）；信息密度拉满、切点干脆，严禁寒暄、空镜、慢走背影与重复铺垫，删掉一切不推动冲突或情绪的冗余内容。`,
+    );
+  }
+  if (preset.allowBackgroundMusic === false) {
+    rules.push(
+      "【严禁背景音乐/配乐（仅保留必要对白与音效）】全程严禁任何背景音乐（BGM）、配乐、旋律、伴奏或乐器演奏；声音轨只保留必要的角色原声对白、呼吸情绪声与贴合画面的真实音效/环境音（SFX）。",
+    );
+  }
   return `【内容制作标准：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒，上限 ${preset.maxRecommendedSegmentSeconds} 秒）】\n`
     + rules.map((r) => `- ${r}`).join("\n");
 }
@@ -303,6 +315,7 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
 
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
 const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
+const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|杀意|来袭|门开了|推门|低语|断章|打脸|掀桌|撕碎|爽点|高光|逆转|暴露|底牌|碾压|霸气|反击|拆穿|绝杀|董事长|宗主|首富|身份/;
 const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
 const NARRATOR_SPEAKER_RE = /^(?:旁白|画外旁白|画外音|解说|解说员|narrator|voiceover|vo)$/i;
 const INNER_MODE_VALUE_RE = /^(?:inner_monologue|inner|monologue|os|thought|mind|内心|内心戏|内心独白|心声|心理活动)$/i;
@@ -708,6 +721,50 @@ export function auditEpisodeContent({
       score -= 15;
       warnings.push("检测到背景音乐/BGM/配乐写法（短剧工坊成片严禁携带音乐配乐，只保留必要对白与音效）。");
       recommendations.push("删掉所有 BGM/背景音乐/配乐/乐器旋律提示，只写必要的角色对白与真实动作/环境音效（SFX）。");
+    }
+  }
+
+  // 7. 每 10 秒爽点与持续钩子密度检测（避免中段水戏/冗余铺垫）
+  const maxPayoffGap = Number(preset.payoffIntervalSeconds);
+  if (Number.isFinite(maxPayoffGap) && maxPayoffGap > 0 && boardList.length >= 2) {
+    let cursor = 0;
+    let lastPayoffEnd = 0;
+    const deadWindows = [];
+    for (const b of boardList) {
+      const dur = Number(b?.duration_sec || preset.recommendedSegmentSeconds);
+      const segDur = Number.isFinite(dur) && dur > 0 ? dur : preset.recommendedSegmentSeconds;
+      const segStart = cursor;
+      const segEnd = Math.round((cursor + segDur) * 10) / 10;
+      const bText = [
+        b?.beat_role || "",
+        b?.summary || "",
+        b?.cut_out || "",
+        ...(Array.isArray(b?.panels) ? b.panels.map((p) => `${p?.visual || ""} ${p?.dialogue || ""}`) : []),
+      ].join(" ");
+      if (PAYOFF_HOOK_SIGNAL_RE.test(bText)) {
+        if (segStart - lastPayoffEnd > maxPayoffGap) {
+          deadWindows.push(`${Math.round(lastPayoffEnd)}s–${Math.round(segStart)}s`);
+        }
+        lastPayoffEnd = segEnd;
+      }
+      cursor = segEnd;
+    }
+    if (cursor > maxPayoffGap && cursor - lastPayoffEnd > maxPayoffGap) {
+      deadWindows.push(`${Math.round(lastPayoffEnd)}s–${Math.round(cursor)}s`);
+    }
+    const payoffDense = deadWindows.length === 0;
+    checks.push({
+      dimension: `爽点与持续钩子密度（每 ${maxPayoffGap}s）`,
+      weight: 15,
+      passed: payoffDense,
+      detail: payoffDense
+        ? `全集 ${Math.round(cursor)}s 内每 ${maxPayoffGap}s 均有爽点或钩子推进，无明显冗余空档`
+        : `检测到超过 ${maxPayoffGap}s 无爽点/钩子空档：${deadWindows.join("、")}`,
+    });
+    if (!payoffDense) {
+      score -= 15;
+      warnings.push(`中段存在超过 ${maxPayoffGap}s 的无爽点/无钩子空档（${deadWindows.join("、")}），信息密度不足、容易流失观众。`);
+      recommendations.push(`砍掉空档区间的寒暄、走路背影或重复铺垫镜头，在每个 ${maxPayoffGap}s 窗口内补入至少 1 个打脸/反转/亮牌爽点或微钩子。`);
     }
   }
 
