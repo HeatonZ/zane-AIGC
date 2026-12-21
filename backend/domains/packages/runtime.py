@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError
-from backend.core.media import SECURITY_MEDIA_HEADERS, detect_media_mime_type
+from backend.core.media import SECURITY_MEDIA_HEADERS, detect_media_mime_type, serve_media_file
 from backend.core.security import Principal, resolve_contained_path
 from backend.domains.assets.service import AssetService, MAX_REFERENCE_IMAGE_BYTES
 from backend.domains.runs.asset_media import _LEGACY_IMAGE_KEYS
@@ -1262,32 +1262,52 @@ class PackageRuntime:
         return {"srt": {"path": "subtitles.srt"}, "fcpxml": {"path": "timeline.fcpxml"},
                 "bundle": {"path": url}, "entries": list(entries)}
 
-    async def read_export(self, package_id: str, package_run_id: str, principal: Principal) -> OperationResult:
+    async def read_export(
+        self,
+        package_id: str,
+        package_run_id: str,
+        principal: Principal,
+        *,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+        cache_control: str | None = None,
+        method: str = "GET",
+    ) -> OperationResult:
         parent = await self._packages.get_package_run(package_run_id)
         if (parent is None or parent.status != "completed" or parent.package_id != package_id
                 or parent.owner_user_id != principal.user_id):
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+
+        def _serve(path: Path, media_type: str, filename: str, disposition: str) -> OperationResult:
+            st = path.stat()
+            res = serve_media_file(
+                path,
+                declared_mime=media_type,
+                filename_hints=(filename,),
+                sha256_hint=f"{st.st_mtime_ns:x}{st.st_size:x}".ljust(16, "0"),
+                range_header=range_header,
+                if_none_match=if_none_match,
+                cache_control=cache_control,
+                method=method,
+            )
+            headers = {**(res.headers or {}), "Content-Disposition": f'{disposition}; filename="{filename}"'}
+            return OperationResult(
+                status_code=res.status_code,
+                headers=headers,
+                raw_body=res.raw_body,
+                media_type=res.media_type,
+            )
+
         if package_id in ("drama_studio", "drama_episode"):
             path = self._export_path(package_run_id, _EPISODE_FILENAME)
             if not path.is_file():
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
-            return OperationResult(raw_body=path.read_bytes(), media_type="video/mp4",
-                                   headers={**SECURITY_MEDIA_HEADERS,
-                                            "Content-Disposition": f'inline; filename="{_EPISODE_FILENAME}"'})
+            return _serve(path, "video/mp4", _EPISODE_FILENAME, "inline")
         if package_id == "story_video":
             video_path = self._export_path(package_run_id, _STORY_VIDEO_FILENAME)
             if video_path.is_file():
-                return OperationResult(
-                    raw_body=video_path.read_bytes(),
-                    media_type="video/mp4",
-                    headers={
-                        **SECURITY_MEDIA_HEADERS,
-                        "Content-Disposition": f'inline; filename="{_STORY_VIDEO_FILENAME}"',
-                    },
-                )
+                return _serve(video_path, "video/mp4", _STORY_VIDEO_FILENAME, "inline")
         path = self._export_path(package_run_id)
         if not path.is_file():
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
-        return OperationResult(raw_body=path.read_bytes(), media_type="application/zip",
-                               headers={**SECURITY_MEDIA_HEADERS,
-                                        "Content-Disposition": f'attachment; filename="{_EXPORT_FILENAME}"'})
+        return _serve(path, "application/zip", _EXPORT_FILENAME, "attachment")

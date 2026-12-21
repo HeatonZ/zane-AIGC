@@ -83,7 +83,7 @@ class PackageExecution:
 SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], Awaitable[dict[str, Any]]]
 AssetSaveBridgeFn = Callable[[Any, Any, PackageExecution], Awaitable[dict[str, Any]]]
 PackageExportFn = Callable[[Any, PackageExecution], Awaitable[dict[str, Any]]]
-PackageExportReadFn = Callable[[str, str, Principal], Awaitable[OperationResult]]
+PackageExportReadFn = Callable[..., Awaitable[OperationResult]]
 
 _PACKAGE_TIMEOUT_SECONDS = 2400.0
 _USER_STATE_PACKAGES = frozenset({"drama_studio", "drama_episode", "story_video"})
@@ -911,11 +911,29 @@ class CodePackageService:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
         return _to_run_response(row, billable=row.max_reserved_credits > 0)
 
-    async def read_export(self, principal: Principal, package_id: str, package_run_id: str) -> OperationResult:
+    async def read_export(
+        self,
+        principal: Principal,
+        package_id: str,
+        package_run_id: str,
+        *,
+        range_header: str | None = None,
+        if_none_match: str | None = None,
+        cache_control: str | None = None,
+        method: str = "GET",
+    ) -> OperationResult:
         self._authorize_package(principal, package_id)
         if self._export_reader is None:
             raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
-        return await self._export_reader(package_id, package_run_id, principal)
+        return await self._export_reader(
+            package_id,
+            package_run_id,
+            principal,
+            range_header=range_header,
+            if_none_match=if_none_match,
+            cache_control=cache_control,
+            method=method,
+        )
 
     async def read_self_store(self, principal: Principal, package_id: str, kv_key: str) -> PackageKvReadResponse:
         self._authorize_package(principal, package_id)
