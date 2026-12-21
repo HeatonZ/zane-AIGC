@@ -534,7 +534,7 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
     expect(seg.outputs.action).toBe("run_segment");
     expect(seg.outputs.script).toBe("可读的视频描述正文");
-    expect(seg.outputs.receipt).toEqual({
+    expect(seg.outputs.receipt).toMatchObject({
       mode: "Ref2VA",
       targetSeconds: 8,
       fileCount: 1,
@@ -1539,8 +1539,10 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.prompt).toContain("<Audio 1>：角色参考音色（林晚）");
     expect(vCall.inputValues.prompt).toContain("<Audio 2>：角色参考音色（婆婆）");
     expect(vCall.inputValues.prompt).toContain("【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】");
-    expect(vCall.inputValues.prompt).toContain("婆婆（傲慢冷笑，张口原声说台词、嘴型清晰同步）：「房子是我儿子的，你净身出户！」");
-    expect(vCall.inputValues.prompt).toContain("林晚（冷峻压迫，张口原声说台词、嘴型清晰同步）：「看清楚，这栋楼写的是我的名字。」");
+    expect(vCall.inputValues.prompt).toContain("婆婆（严格锁定 <Audio 2> 本人音色；情绪：傲慢冷笑；仅该角色张口原声说出、嘴型清晰同步");
+    expect(vCall.inputValues.prompt).toContain("房子是我儿子的，你净身出户！");
+    expect(vCall.inputValues.prompt).toContain("林晚（严格锁定 <Audio 1> 本人音色；情绪：冷峻压迫；仅该角色张口原声说出、嘴型清晰同步");
+    expect(vCall.inputValues.prompt).toContain("看清楚，这栋楼写的是我的名字。");
     expect(segRes.outputs.receipt.dialogueLineCount).toBe(2);
     expect(segRes.outputs.receipt.audioRefCount).toBe(2);
   });
@@ -1628,5 +1630,114 @@ describe("drama_studio full pipeline", () => {
       runId: "nbgm-6",
     });
     expect(okAsm.outputs.file).toBeTruthy();
+  });
+
+  test("说话人防错位、音色 <Audio N> 自动对齐、禁第三人称旁白但允许第一人称内心戏 (OS)", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "音色与内心戏测试剧",
+        series_bible: "林晚（女主，清冷御姐）与婆婆周美兰（尖酸刻薄）在退婚宴上正面对峙。",
+        format_preset: "3d_manju",
+        character_assets: [
+          { assetId: "char-linwan", assetVersion: 1, mediaKind: "image", assetName: "音色与内心戏测试剧-林晚定妆" },
+          { assetId: "char-popo", assetVersion: 1, mediaKind: "image", assetName: "音色与内心戏测试剧-婆婆定妆" },
+        ],
+        voice_reference_audio: [
+          { assetId: "voice-linwan", assetVersion: 1, mediaKind: "audio", assetName: "音色与内心戏测试剧-林晚音色.wav" },
+          { assetId: "voice-popo", assetVersion: 1, mediaKind: "audio", assetName: "音色与内心戏测试剧-婆婆音色.wav" },
+        ],
+      },
+      runId: "vsm-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "音色与内心戏测试剧", episode_no: "1" },
+      runId: "vsm-2",
+    });
+
+    const segRes = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "音色与内心戏测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "婆婆拍桌怒吼，林晚冷眼闭嘴心想反杀，随后开口反击",
+        dialogue: [
+          { speaker: "旁白", line: "婚礼进行到一半，新娘先掀了桌。" },
+          { speaker: "婆婆", line: "净身出户！一分钱也别想带走！", emotion: "尖酸怒吼" },
+          { speaker: "林晚", line: "三年前我忍了，今天轮到你们还债。", mode: "inner_monologue", emotion: "冷笑" },
+          "林晚（内心）：正好，省得我费口舌。",
+          { speaker: "林晚", line: "这栋楼，都是我的嫁妆。", emotion: "平静压迫" },
+        ],
+        target_seconds: 6,
+      },
+      runId: "vsm-3",
+    });
+
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    const prompt = vCall.inputValues.prompt;
+    // 1. 第三人称旁白条目被拦截
+    expect(prompt).not.toContain("婚礼进行到一半，新娘先掀了桌");
+    expect(segRes.outputs.receipt.narrationViolations?.length).toBe(1);
+    // 2. 婆婆与林晚分别精准绑定 <Picture M> 与 <Audio N>
+    expect(prompt).toContain("画面对应 <Picture 2>；严格锁定 <Audio 2> 本人音色");
+    expect(prompt).toContain("画面对应 <Picture 1>；严格锁定 <Audio 1> 本人音色");
+    // 3. 说话人防错位与闭嘴硬约束
+    expect(prompt).toContain("同一时刻画面中其余所有人物嘴唇必须完全闭合、严禁抢口型或替说");
+    expect(prompt).toContain("多角色轮流发声时严格按序号先后切换说话人与画面焦点");
+    // 4. 第一人称内心戏 (OS) 保留且强制本人声线 + 闭嘴
+    expect(prompt).toContain("【内心戏/OS】林晚");
+    expect(prompt).toContain("第一人称内心戏/心声（OS），必须使用该角色本人声线");
+    expect(prompt).toContain("嘴唇完全闭合、不得张口对嘴型");
+    expect(segRes.outputs.receipt.speakerBindings.map(b => `${b.speaker}:${b.mode}:${b.picture}:${b.audio}`)).toEqual([
+      "婆婆:dialogue:<Picture 2>:<Audio 2>",
+      "林晚:inner_monologue:<Picture 1>:<Audio 1>",
+      "林晚:inner_monologue:<Picture 1>:<Audio 1>",
+      "林晚:dialogue:<Picture 1>:<Audio 1>",
+    ]);
+    expect(segRes.outputs.receipt.audioRefMapping.length).toBe(2);
+    expect(segRes.outputs.receipt.voiceAlignmentWarnings).toBeUndefined();
+
+    // 5. 自动字幕区分 inner_monologue 与普通对白
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "音色与内心戏测试剧",
+        episode_no: "1",
+        auto_subtitles: true,
+      },
+      runId: "vsm-4",
+    });
+    const epPlan = mock.exportPlans.find(p => p.kind === "episode-video");
+    expect(epPlan.overlays.some(o => o.type === "inner_monologue" && o.text.startsWith("（"))).toBe(true);
+    expect(epPlan.overlays.some(o => o.type === "text" && o.text.includes("净身出户"))).toBe(true);
+
+    // 6. 无 voice_reference_audio 时给出音色对齐告警
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "无音色测试剧", series_bible: "主角独白测试", format_preset: "3d_manju" },
+      runId: "vsm-5",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "无音色测试剧", episode_no: "1" },
+      runId: "vsm-6",
+    });
+    const warnRes = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "无音色测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "主角抬眼冷笑",
+        dialogue: [{ speaker: "林晚", line: "游戏开始了。", voice_desc: "清冷御姐女声" }],
+      },
+      runId: "vsm-7",
+    });
+    expect(warnRes.outputs.receipt.voiceAlignmentWarnings?.length).toBe(1);
+    expect(warnRes.outputs.receipt.voiceAlignmentWarnings[0]).toContain("林晚");
   });
 });

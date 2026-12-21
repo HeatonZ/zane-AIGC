@@ -284,7 +284,7 @@
       {
         "key": "dialogue",
         "type": "json",
-        "label": "本段角色原声台词列表（可选；格式 [{speaker, line, emotion}] 或文本数组，驱动画面内角色口型同步原声对戏，严禁第三人称旁白）",
+        "label": "本段角色原声台词与内心戏列表（可选；格式 [{speaker, line, emotion, mode: \"dialogue\"|\"inner_monologue\", audio_index, voice_desc}] 或文本数组如「林晚（内心）：...」；自动按说话人绑定 <Picture M> 与 <Audio N> 防错位/对齐音色；严禁第三人称旁白，允许第一人称内心戏 OS）",
         "required": false
       },
       {
@@ -636,9 +636,8 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，仅保留必要角色原声对白与音效；支持传入有序 beats 列表控制 1–3 个单向推进节拍、dialogue 角色原声对白与 voice_reference_audio <Audio N> 映射、subject_state 锁定跨段主体形态、style_lock/style_negative 硬画风锁；自动抽首/中/尾帧、1fps 逐秒联系表 contactSheet 与 ffmpeg 自动质检 qc）。默认 inherit_prev_last_frame=true，可通过 prev_frame_mode 选择 reference（参考图软衔接）或 first_frame（首帧像素硬锁定连续镜头），并支持 director_notes 现场讲戏。",
-          "inputFields": ["series", "episode_no", "segment", "brief", "beats", "dialogue", "subject_state", "format_preset", "format_overrides", "style", "style_lock", "style_negative", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
-          "requiredFields": ["series", "episode_no", "segment"],
+          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；自动按说话人绑定 <Picture M> 画面角色与 <Audio N> 参考音色防错位与音色漂移；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
+          "inputFields": ["series", "episode_no", "segment", "brief", "beats", "dialogue", "voice_reference_audio", "subject_state", "format_preset", "format_overrides", "style", "style_lock", "style_negative", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
           "billable": true
         },
         {

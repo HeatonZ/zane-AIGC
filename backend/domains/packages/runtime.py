@@ -65,7 +65,7 @@ _FREEZE_END_RE = re.compile(r"freeze_end:\s*(?P<end>[0-9.]+)")
 _FREEZE_DUR_RE = re.compile(r"freeze_duration:\s*(?P<dur>[0-9.]+)")
 _MEAN_VOL_RE = re.compile(r"mean_volume:\s*(?P<val>-?[0-9.]+)\s*dB")
 _MAX_VOL_RE = re.compile(r"max_volume:\s*(?P<val>-?[0-9.]+)\s*dB")
-
+_SILENCE_END_RE = re.compile(r"silence_end:\s*(?P<end>[0-9.]+)\s*\|\s*silence_duration:\s*(?P<dur>[0-9.]+)")
 
 def _parse_fps(raw: Any) -> float | None:
     if not isinstance(raw, str) or not raw or raw == "0/0":
@@ -139,12 +139,22 @@ def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = 
                 "durationSec": round(dur_val, 2),
             })
             pending_freeze_start = None
-
     mean_match = _MEAN_VOL_RE.search(stderr_text or "")
     max_match = _MAX_VOL_RE.search(stderr_text or "")
     mean_db = round(float(mean_match.group("val")), 2) if mean_match else None
     max_db = round(float(max_match.group("val")), 2) if max_match else None
     clipping_risk = max_db is not None and max_db >= -0.3
+
+    silence_gaps: list[dict[str, float]] = []
+    for m in _SILENCE_END_RE.finditer(stderr_text or ""):
+        end_val = float(m.group("end"))
+        dur_val = float(m.group("dur"))
+        if dur_val >= 1.5:
+            silence_gaps.append({
+                "startSec": round(max(0.0, end_val - dur_val), 2),
+                "endSec": round(end_val, 2),
+                "durationSec": round(dur_val, 2),
+            })
 
     warnings: list[str] = []
     if black_frames:
@@ -155,6 +165,9 @@ def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = 
         warnings.append(f"检测到冻结/重复静帧区间（{len(freeze_frames)} 处）：{spans}")
     if clipping_risk and max_db is not None:
         warnings.append(f"检测到音频削波风险（max_volume={max_db} dB ≥ -0.3 dB），建议后期限幅")
+    if silence_gaps:
+        spans = ", ".join(f"{g['startSec']}s–{g['endSec']}s({g['durationSec']}s)" for g in silence_gaps[:4])
+        warnings.append(f"检测到长静音断层（{len(silence_gaps)} 处 ≥ 1.5s）：{spans}，建议补充现场音效或剪短空尾帧")
 
     return {
         "passed": len(warnings) == 0,
@@ -163,14 +176,13 @@ def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = 
         "probe": probe,
         "blackFrames": black_frames,
         "freezeFrames": freeze_frames,
+        "silenceGaps": silence_gaps,
         "audio": {
             "meanVolumeDb": mean_db,
             "maxVolumeDb": max_db,
             "clippingRisk": clipping_risk,
         },
     }
-
-
 
 
 _ASSET_SAVE_PACKAGES = frozenset({"story_video", "drama_studio", "drama_episode"})
@@ -529,7 +541,7 @@ class PackageRuntime:
                     ffmpeg, "-nostdin", "-hide_banner", "-v", "info",
                     "-i", str(video_path),
                     "-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=0.003:d=0.6",
-                    "-af", "volumedetect",
+                    "-af", "volumedetect,silencedetect=n=-40dB:d=1.5",
                     "-f", "null", "-",
                 ],
                 cwd=work_dir,

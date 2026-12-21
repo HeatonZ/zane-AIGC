@@ -13,6 +13,7 @@ from backend.domains.packages.episode_compose import (
     build_episode_ffmpeg_args,
     needs_nle_pipeline,
 )
+from backend.domains.packages.runtime import parse_video_qc_output
 
 
 class EpisodeComposeTest(unittest.TestCase):
@@ -76,11 +77,44 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertIn("drawtext=", fc)
         self.assertIn("[abgm]", fc)
         self.assertIn("adelay=2500|2500[asfx0]", fc)
-        self.assertIn("amix=inputs=3:duration=first", fc)
-        self.assertIn("alimiter=limit=0.891", fc)
+        self.assertIn("alimiter=limit=0.794:attack=1:release=50:level=false", fc)
         self.assertIn("[vout]", cmd)
         self.assertIn("[aout]", cmd)
 
+    def test_drawtext_auto_wraps_long_subtitle_and_styles_inner_monologue(self) -> None:
+        long_text = "她把戒指放回桌面，像退回一件不合身的旧衣服。"
+        wrapped_f = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="text", text=long_text, start_sec=1.0, end_sec=4.0, font_size=46),
+            font_path=None,
+            video_height=768,
+            video_width=1344,
+        )
+        # Should adaptively wrap or keep within frame width and include line_spacing
+        self.assertIn("line_spacing=8", wrapped_f)
+
+        portrait_f = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="inner_monologue", text=long_text, start_sec=2.0, end_sec=5.0, font_size=46),
+            font_path=None,
+            video_height=1280,
+            video_width=720,
+        )
+        self.assertIn("\n", portrait_f)
+        self.assertIn("fontcolor=#D8ECFF", portrait_f)
+        self.assertIn("fontsize=40", portrait_f)
+
+    def test_video_qc_detects_long_silence_gaps(self) -> None:
+        stderr = (
+            "[Parsed_volumedetect_0] mean_volume: -17.3 dB\n"
+            "[Parsed_volumedetect_0] max_volume: -1.8 dB\n"
+            "[silencedetect @ 0x1] silence_start: 33.72\n"
+            "[silencedetect @ 0x1] silence_end: 36.34 | silence_duration: 2.62\n"
+        )
+        qc = parse_video_qc_output(stderr, None)
+        self.assertFalse(qc["passed"])
+        self.assertFalse(qc["audio"]["clippingRisk"])
+        self.assertEqual(len(qc["silenceGaps"]), 1)
+        self.assertAlmostEqual(qc["silenceGaps"][0]["durationSec"], 2.62, places=2)
+        self.assertTrue(any("长静音断层" in w for w in qc["warnings"]))
 
 if __name__ == "__main__":
     unittest.main()

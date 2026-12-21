@@ -77,8 +77,69 @@ def resolve_cjk_font_path() -> str | None:
     return None
 
 
+def _char_display_width(ch: str) -> float:
+    if ch.isspace():
+        return 0.35
+    code = ord(ch)
+    if code < 128:
+        return 0.56
+    return 1.0
+
+
+def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: str) -> tuple[str, int]:
+    """Auto-wrap long subtitle lines and adaptively cap font size so text never clips off-screen."""
+    normalized = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized or not video_width or video_width <= 0:
+        return normalized, font_size
+
+    effective_size = font_size
+    if kind in ("text", "inner_monologue"):
+        # Cap subtitle font size cleanly relative to frame width so 9:16 and 16:9 both fit 14-18 CJK chars/line
+        max_for_width = max(20, int(round(video_width * (0.056 if video_width <= 800 else 0.036))))
+        total_units = sum(_char_display_width(c) for c in normalized if c != "\n")
+        if total_units > 12 and effective_size > max_for_width:
+            effective_size = max_for_width
+
+    max_line_px = max(120.0, float(video_width) * 0.84)
+    max_units = max(6.0, max_line_px / max(12.0, float(effective_size) * 1.04))
+    break_chars = set("，。！？；：、,.!?;: ）】》」』")
+
+    wrapped_lines: list[str] = []
+    for paragraph in normalized.split("\n"):
+        para = paragraph.strip()
+        if not para:
+            continue
+        cur = ""
+        cur_w = 0.0
+        for ch in para:
+            w = _char_display_width(ch)
+            if cur and cur_w + w > max_units:
+                # Prefer breaking after the last natural punctuation mark in the second half of the line
+                split_idx = -1
+                for i in range(len(cur) - 1, max(0, len(cur) // 2) - 1, -1):
+                    if cur[i] in break_chars:
+                        split_idx = i + 1
+                        break
+                if split_idx > 0 and split_idx < len(cur):
+                    wrapped_lines.append(cur[:split_idx].strip())
+                    rem = cur[split_idx:].lstrip()
+                    cur = rem + ch
+                    cur_w = sum(_char_display_width(c) for c in cur)
+                else:
+                    wrapped_lines.append(cur.strip())
+                    cur = ch.lstrip()
+                    cur_w = sum(_char_display_width(c) for c in cur)
+            else:
+                cur += ch
+                cur_w += w
+        if cur.strip():
+            wrapped_lines.append(cur.strip())
+
+    return "\n".join(wrapped_lines) if wrapped_lines else normalized, effective_size
+
+
 def _escape_drawtext_value(raw: str) -> str:
-    text = str(raw or "").replace("\r\n", " ").replace("\n", " ").strip()
+    text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     text = text.replace("\\", "\\\\")
     text = text.replace(":", "\\:")
     text = text.replace("'", "\\'")
@@ -105,27 +166,37 @@ def _overlay_xy(position: str) -> tuple[str, str]:
     return mapping.get(pos, mapping["bottom"])
 
 
-def build_drawtext_filter(overlay: EpisodeOverlaySpec, font_path: str | None, video_height: int) -> str:
+def build_drawtext_filter(
+    overlay: EpisodeOverlaySpec,
+    font_path: str | None,
+    video_height: int,
+    video_width: int | None = None,
+) -> str:
     kind = (overlay.kind or "text").strip().lower()
     x_expr, y_expr = _overlay_xy(overlay.position)
     default_size = max(24, int(round(video_height * (0.052 if kind in ("number", "stamp") else 0.042))))
     font_size = max(16, min(160, int(overlay.font_size))) if overlay.font_size else default_size
+    wrapped_text, font_size = _wrap_overlay_text(overlay.text, font_size, video_width, kind)
 
     if kind == "stamp":
         font_color = overlay.color or "#D91E18"
         box_color = "#FFFFFF@0.82"
-        extra = "borderw=3:bordercolor=#D91E18:box=1:boxcolor=" + box_color + ":boxborderw=14"
+        extra = "borderw=3:bordercolor=#D91E18:box=1:boxcolor=" + box_color + ":boxborderw=14:line_spacing=6"
     elif kind == "number":
         font_color = overlay.color or "#FFD54F"
         box_color = "#000000@0.78"
-        extra = "borderw=2:bordercolor=#000000:box=1:boxcolor=" + box_color + ":boxborderw=14"
+        extra = "borderw=2:bordercolor=#000000:box=1:boxcolor=" + box_color + ":boxborderw=14:line_spacing=6"
+    elif kind == "inner_monologue":
+        font_color = overlay.color or "#D8ECFF"
+        box_color = "#000000@0.54"
+        extra = "borderw=2:bordercolor=#102030:box=1:boxcolor=" + box_color + ":boxborderw=10:line_spacing=8"
     else:
         font_color = overlay.color or "#FFFFFF"
         box_color = "#000000@0.58"
-        extra = "borderw=2:bordercolor=#000000:box=1:boxcolor=" + box_color + ":boxborderw=10"
+        extra = "borderw=2:bordercolor=#000000:box=1:boxcolor=" + box_color + ":boxborderw=10:line_spacing=8"
 
     parts = [
-        f"text='{_escape_drawtext_value(overlay.text)}'",
+        f"text='{_escape_drawtext_value(wrapped_text)}'",
         f"fontsize={font_size}",
         f"fontcolor={font_color}",
         f"x={x_expr}",
@@ -225,10 +296,9 @@ def build_episode_ffmpeg_args(
     v_label = "vcat"
     overlay_list = list(overlays or [])
     if overlay_list:
-        draw_filters = [build_drawtext_filter(ov, font_path, safe_h) for ov in overlay_list]
+        draw_filters = [build_drawtext_filter(ov, font_path, safe_h, video_width=safe_w) for ov in overlay_list]
         filters.append(f"[{v_label}]{','.join(draw_filters)}[vout]")
         v_label = "vout"
-
     audio_mix_labels: list[str] = ["[acat]"]
     if bgm_input_idx is not None:
         bgm_vol = max(0.0, min(2.0, float(bgm_volume)))
@@ -266,10 +336,9 @@ def build_episode_ffmpeg_args(
         a_label = "amixout"
 
     if audio_limiter:
-        # Hard peak ceiling at -1.0 dB (linear 0.891) to prevent 0.0 dB digital clipping
-        filters.append(f"[{a_label}]alimiter=limit=0.891:attack=5:release=50:level=false[aout]")
+        # Hard peak ceiling at -2.0 dB (linear 0.794) with fast 1ms attack so lossy AAC inter-sample peaks stay cleanly below -0.3 dB
+        filters.append(f"[{a_label}]alimiter=limit=0.794:attack=1:release=50:level=false[aout]")
         a_label = "aout"
-
     cmd.extend([
         "-filter_complex", ";".join(filters),
         "-map", f"[{v_label}]",

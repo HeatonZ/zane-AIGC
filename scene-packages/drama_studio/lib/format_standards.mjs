@@ -26,13 +26,14 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 9,
     minDialogueRatio: 0.45,
     allowNarration: false,
+    allowInnerMonologue: true,
     allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFFFFF", speakerPrefix: false },
     storyRules: [
       "【0–3秒必杀入戏】严禁世界观旁白和慢热铺垫！首帧直接砸进高冲突/羞辱/退婚/危机/异象名场面（先爆冲突、再在对抗中自然交代身份）。",
-      "【严禁旁白解说腔】禁止第三人称旁白、画外音复述剧情或纪录片式解说！必须由画面内角色直接张口说第一人称台词，用对手戏推进冲突。",
-      "【高密度短句金句】单句台词 ≤ 14 字，句句带立场、压迫、嘲讽或信息差；拒绝寒暄与说明书式解释；每集至少安排 1 句强情绪反杀金句与 1 句反差内心 OS。",
+      "【严禁第三人称旁白，允许第一人称内心戏】禁止第三人称上帝视角旁白、画外音复述剧情或纪录片式解说！必须由画面内角色直接张口说第一人称台词，或用该角色本人声线的第一人称内心独白/心声（OS，角色闭嘴、以眼神与微表情配合）推进冲突。",
+      "【高密度短句金句】单句台词 ≤ 14 字，句句带立场、压迫、嘲讽或信息差；拒绝寒暄与说明书式解释；每集至少安排 1 句强情绪反杀金句与 1 句反差第一人称内心 OS。",
       "【3D 漫剧视觉奇观锚点】每集必须有 1–2 个高辨识度 3D 视觉名场面（灵压气浪掀衣、瞳孔变色微距、法宝/神兵出鞘体积光爆发、众人跪压仰拍）。",
     ],
     storyboardRules: [
@@ -42,7 +43,7 @@ export const FORMAT_PRESETS = {
     ],
     segmentRules: [
       "【3D 漫剧镜头张力】紧扣 4–6 秒快切节奏：起手即动、情绪反差鲜明、机位带压迫感与纵深层次。",
-      "【拒绝静音 MV 感、严禁旁白解说】必须由画面内角色直接张口原声说出第一人称台词（明确说话人、嘴型动作与微表情：冷笑、低沉压迫、怒喝、倒吸冷气），严禁配成第三人称画外音旁白；配对应声效冲击（气浪低频、金属鸣响、反转 0.3 秒骤停留白）。",
+      "【拒绝静音 MV 感、严禁第三方旁白、允许第一人称内心戏】对白必须由指定画面内角色张口原声说出（其余入画人物全程闭嘴），内心戏（OS）必须用该角色本人第一人称声线且画面内角色闭嘴配合微表情；严禁第三人称画外音解说；配对应声效冲击（气浪低频、金属鸣响、反转 0.3 秒骤停留白）。",
     ],
   },
   vertical_shuangju: {
@@ -59,12 +60,13 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 10,
     minDialogueRatio: 0.55,
     allowNarration: false,
+    allowInnerMonologue: true,
     allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 44, color: "#FFE866", speakerPrefix: false },
     storyRules: [
       "【0–3秒极端冲突开场】开局即羞辱、背叛、抓奸、逼债、退婚或离谱身份反差，零废话零背景介绍，第一句台词即见血。",
-      "【严禁第三人称旁白解说】短剧绝不能拍成“电影解说”或“纪录片旁白”！所有冲突与身份反转必须由剧中角色在画面里当面对呛、张口说出。",
+      "【严禁第三人称旁白，允许第一人称内心戏】短剧绝不能拍成“电影解说”或“纪录片旁白”！冲突与反转由剧中角色当面对呛说出，必要时可使用角色本人音色的第一人称内心戏/心声（OS，角色闭嘴给眼神特写）。",
       "【高张力对手戏台词】单句 ≤ 14 字、节奏如机关枪，句句直刺利益或尊严痛点，禁止客套寒暄与长篇说教。",
       "【强记忆道具与身份锚点】每集绑定 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）推动反转。",
     ],
@@ -91,6 +93,7 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 45,
     minDialogueRatio: 0.5,
     allowNarration: false,
+    allowInnerMonologue: true,
     allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFF4A3", speakerPrefix: true },
@@ -123,6 +126,7 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 9,
     minDialogueRatio: 0.65,
     allowNarration: true,
+    allowInnerMonologue: true,
     allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 30, cliffhanger: 20 },
     subtitleStyle: { position: "bottom", fontSize: 46, color: "#FFE033", speakerPrefix: true },
@@ -154,6 +158,7 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 7,
     minDialogueRatio: 0.2,
     allowNarration: false,
+    allowInnerMonologue: true,
     allowBackgroundMusic: false,
     auditWeights: { openingHook: 30, pacing: 25, dialogueDensity: 10, cliffhanger: 35 },
     subtitleStyle: { position: "bottom", fontSize: 32, color: "#F2F2F2", speakerPrefix: false },
@@ -209,6 +214,9 @@ export function parseFormatOverrides(raw) {
   }
   if (typeof obj.allowNarration === "boolean") {
     out.allowNarration = obj.allowNarration;
+  }
+  if (typeof obj.allowInnerMonologue === "boolean") {
+    out.allowInnerMonologue = obj.allowInnerMonologue;
   }
   if (typeof obj.allowBackgroundMusic === "boolean") {
     out.allowBackgroundMusic = obj.allowBackgroundMusic;
@@ -296,8 +304,44 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
 const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
 const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
+const NARRATOR_SPEAKER_RE = /^(?:旁白|画外旁白|画外音|解说|解说员|narrator|voiceover|vo)$/i;
+const INNER_MODE_VALUE_RE = /^(?:inner_monologue|inner|monologue|os|thought|mind|内心|内心戏|内心独白|心声|心理活动)$/i;
+const INNER_SPEAKER_MARKER_RE = /[（(\[【]\s*(?:内心戏|内心独白|内心|心声|OS|os)\s*[）)\]】]/;
+const INNER_LINE_PREFIX_RE = /^(?:[（(\[【]\s*(?:内心戏|内心独白|内心|心声|OS|os)\s*[）)\]】]\s*)/;
 const MUSIC_NEGATION_RE = /(?:严禁|禁止|不要|不加|不含|无|拒绝|避免[^，。；\n]{0,8})(?:任何)?(?:(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐)(?:[\/、与和及或（）()\s]+(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐))*)/g;
 const MUSIC_SIGNAL_RE = /背景音乐|BGM|bgm|配乐|插曲|伴奏|交响乐|管弦乐|钢琴曲|吉他配乐|鼓点配乐|燃向配乐|煽情配乐|电音配乐|音乐响起|音乐渐起|配乐响起|配乐起|BGM响起|响起[^，。；\n]{0,6}(?:音乐|旋律|配乐)/;
+
+function cleanEntityToken(raw) {
+  return String(raw || "")
+    .replace(/\.(mp3|wav|m4a|flac|ogg|aac|png|jpg|jpeg|webp)$/i, "")
+    .replace(/角色参考音色|参考音色|角色定妆参考图|定妆参考图|定妆照|定妆|参考图|三视图|设定图|音色|声纹|配音|参考/g, "")
+    .replace(/[（()）【】\[\]\-—_:\s]/g, "")
+    .trim()
+    .toLowerCase();
+}
+
+export function matchSpeakerToIndexedRef(speaker, entries = []) {
+  const target = cleanEntityToken(speaker);
+  if (!target || !Array.isArray(entries) || !entries.length) return null;
+  let best = null;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const candidates = [
+      entry?.name,
+      entry?.speaker,
+      entry?.label,
+    ].map(cleanEntityToken).filter(Boolean);
+    for (const cand of candidates) {
+      if (cand === target) {
+        return { index: i + 1, entry, matchType: "exact" };
+      }
+      if (!best && (cand.includes(target) || target.includes(cand))) {
+        best = { index: i + 1, entry, matchType: "partial" };
+      }
+    }
+  }
+  return best;
+}
 
 export function normalizeDialogueEntries(rawDialogue, fallbackLines = [], fallbackSpeakers = []) {
   const entries = [];
@@ -328,19 +372,46 @@ export function normalizeDialogueEntries(rawDialogue, fallbackLines = [], fallba
     if (typeof item === "string") {
       const clean = item.trim();
       if (!clean) continue;
-      const match = clean.match(/^([^：:]{1,12})[：:]\s*(.+)$/);
+      let speaker = singleSpeaker;
+      let line = clean;
+      let mode = "dialogue";
+      const match = clean.match(/^([^：:]{1,20})[：:]\s*(.+)$/);
       if (match) {
-        entries.push({ speaker: match[1].trim(), line: match[2].trim(), emotion: "" });
-      } else {
-        entries.push({ speaker: singleSpeaker, line: clean, emotion: "" });
+        speaker = match[1].trim();
+        line = match[2].trim();
       }
-    } else if (item && typeof item === "object") {
-      const line = String(item.line ?? item.text ?? item.dialogue ?? "").trim();
+      if (INNER_SPEAKER_MARKER_RE.test(speaker)) {
+        mode = "inner_monologue";
+        speaker = speaker.replace(INNER_SPEAKER_MARKER_RE, "").trim() || singleSpeaker;
+      }
+      if (INNER_LINE_PREFIX_RE.test(line)) {
+        mode = "inner_monologue";
+        line = line.replace(INNER_LINE_PREFIX_RE, "").trim();
+      }
       if (!line) continue;
+      entries.push({ speaker, line, emotion: "", mode, voice_desc: "" });
+    } else if (item && typeof item === "object") {
+      let line = String(item.line ?? item.text ?? item.dialogue ?? "").trim();
+      if (!line) continue;
+      let speaker = String(item.speaker ?? item.role ?? item.character ?? singleSpeaker).trim();
+      const rawMode = String(item.mode ?? item.kind ?? item.type ?? "").trim();
+      let mode = INNER_MODE_VALUE_RE.test(rawMode) ? "inner_monologue" : "dialogue";
+      if (INNER_SPEAKER_MARKER_RE.test(speaker)) {
+        mode = "inner_monologue";
+        speaker = speaker.replace(INNER_SPEAKER_MARKER_RE, "").trim() || singleSpeaker;
+      }
+      if (INNER_LINE_PREFIX_RE.test(line)) {
+        mode = "inner_monologue";
+        line = line.replace(INNER_LINE_PREFIX_RE, "").trim();
+      }
+      const audioIndexRaw = Number(item.audio_index ?? item.audioIndex);
       entries.push({
-        speaker: String(item.speaker ?? item.role ?? item.character ?? singleSpeaker).trim(),
+        speaker,
         line,
         emotion: String(item.emotion ?? item.delivery ?? item.tone ?? "").trim(),
+        mode,
+        voice_desc: String(item.voice_desc ?? item.voiceDesc ?? item.timbre ?? "").trim(),
+        ...(Number.isInteger(audioIndexRaw) && audioIndexRaw >= 1 ? { audio_index: audioIndexRaw } : {}),
       });
     }
   }
@@ -352,42 +423,137 @@ export function buildCharacterDialogueBlock({
   plannedDialogueLines = [],
   plannedSpeakers = [],
   voiceRefEntries = [],
+  characterRefEntries = [],
   allowNarration = false,
+  allowInnerMonologue = true,
 } = {}) {
   const blocks = [];
-  if (Array.isArray(voiceRefEntries) && voiceRefEntries.length) {
-    const audioLines = voiceRefEntries.map((entry, idx) => `<Audio ${idx + 1}>：${entry.label}`);
+  const audioList = Array.isArray(voiceRefEntries) ? voiceRefEntries : [];
+  const charList = Array.isArray(characterRefEntries) ? characterRefEntries : [];
+  const rawEntries = normalizeDialogueEntries(dialogueInput, plannedDialogueLines, plannedSpeakers);
+  const narrationViolations = [];
+  const entries = [];
+
+  for (const e of rawEntries) {
+    if (!allowNarration && NARRATOR_SPEAKER_RE.test(e.speaker || "")) {
+      narrationViolations.push(`已拦截第三人称旁白条目「${e.speaker}：${e.line}」（请改为角色原声对白或第一人称内心戏 mode="inner_monologue"）`);
+      continue;
+    }
+    if (!allowInnerMonologue && e.mode === "inner_monologue") {
+      entries.push({ ...e, mode: "dialogue" });
+    } else {
+      entries.push(e);
+    }
+  }
+
+  if (audioList.length) {
+    const audioLines = audioList.map((entry, idx) => `<Audio ${idx + 1}>：${entry.label}`);
     blocks.push(
-      "【参考音色编号对照（严格按编号绑定对应角色声线，原声口型同步发声）】\n"
+      "【参考音色编号对照（严格按编号锁定对应角色声线，严禁跨镜头漂移或角色串音）】\n"
       + audioLines.join("\n"),
     );
   }
-  const entries = normalizeDialogueEntries(dialogueInput, plannedDialogueLines, plannedSpeakers);
+
+  const speakerBindings = [];
+  const voiceAlignmentWarnings = [];
+  const missingVoiceSpeakers = new Set();
+
   if (entries.length) {
     const formatted = entries.map((e, idx) => {
       const who = e.speaker || `画面内角色${idx + 1}`;
-      const emo = e.emotion ? `（${e.emotion}，张口原声说台词、嘴型清晰同步）` : "（张口原声说台词、嘴型清晰同步）";
-      return `- ${who}${emo}：「${e.line}」`;
+      let audioMatch = null;
+      if (e.audio_index && e.audio_index <= audioList.length) {
+        audioMatch = { index: e.audio_index, entry: audioList[e.audio_index - 1], matchType: "explicit" };
+      } else {
+        audioMatch = matchSpeakerToIndexedRef(e.speaker, audioList);
+      }
+      const picMatch = matchSpeakerToIndexedRef(e.speaker, charList);
+      const audioTag = audioMatch ? `<Audio ${audioMatch.index}>` : null;
+      const picTag = picMatch ? `<Picture ${picMatch.index}>` : null;
+
+      speakerBindings.push({
+        order: idx + 1,
+        speaker: who,
+        mode: e.mode,
+        picture: picTag,
+        audio: audioTag,
+        ...(e.voice_desc ? { voiceDesc: e.voice_desc } : {}),
+      });
+
+      if (!audioTag && e.speaker && !missingVoiceSpeakers.has(e.speaker)) {
+        missingVoiceSpeakers.add(e.speaker);
+      }
+
+      const bindingParts = [
+        picTag ? `画面对应 ${picTag}` : "",
+        audioTag ? `严格锁定 ${audioTag} 本人音色` : (e.voice_desc ? `固定声线：${e.voice_desc}` : ""),
+        e.emotion ? `情绪：${e.emotion}` : "",
+      ].filter(Boolean);
+
+      if (e.mode === "inner_monologue") {
+        const innerSpec = [
+          ...bindingParts,
+          "第一人称内心戏/心声（OS），必须使用该角色本人声线（轻近场私密感），说话期间该角色与画面中所有人物嘴唇完全闭合、不得张口对嘴型，通过眼神与微表情传达心理活动",
+        ].join("；");
+        return `${idx + 1}. 【内心戏/OS】${who}（${innerSpec}）：「${e.line}」`;
+      }
+      const spokenSpec = [
+        ...bindingParts,
+        "仅该角色张口原声说出、嘴型清晰同步，同一时刻画面中其余所有人物嘴唇必须完全闭合、严禁抢口型或替说",
+      ].join("；");
+      return `${idx + 1}. 【角色对白】${who}（${spokenSpec}）：「${e.line}」`;
     });
+
+    if (missingVoiceSpeakers.size > 0) {
+      const names = Array.from(missingVoiceSpeakers).join("、");
+      if (audioList.length === 0) {
+        voiceAlignmentWarnings.push(
+          `本段有台词/内心戏角色（${names}）但未配置 voice_reference_audio，跨段音色可能漂移；建议在剧集或分段传入对应角色的参考音频。`,
+        );
+      } else {
+        voiceAlignmentWarnings.push(
+          `角色（${names}）未匹配到对应 <Audio N> 参考音色，请确保 voice_reference_audio 文件/资产名包含角色名或在 dialogue 中指定 audio_index。`,
+        );
+      }
+    }
+    const distinctSpeakers = new Set(entries.map((e) => e.speaker).filter(Boolean));
+    const multiSpeakerRule = distinctSpeakers.size > 1
+      ? "\n- 多角色轮流发声时严格按序号先后切换说话人与画面焦点，严禁两人同时张口叠声或互换声线。"
+      : "";
+    const hasInner = entries.some((e) => e.mode === "inner_monologue");
+    const innerRule = hasInner
+      ? "\n- 【内心戏（OS）与第三方旁白的严格区分】内心戏必须使用该角色本人第一人称声线（绝不可换成播音腔/第三方旁白音色），且画面中人物全程闭嘴。"
+      : "";
     blocks.push(
       "【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】\n"
+      + "（说话人绑定、音色锁定与口型防错位硬约束）\n"
       + formatted.join("\n")
       + (allowNarration
-        ? "\n- 优先由画面内角色直接发声，确保咬字清晰、情绪张力到位。"
-        : "\n- 必须由画面内角色直接张口原声说出上述第一人称台词，嘴型、呼吸与微表情严格同步；严禁改为第三人称画外音旁白或纪录片式解说。"),
+        ? "\n- 严格按上述角色编号与声线绑定执行，确保咬字清晰、说话人与口型一一对应。"
+        : "\n- 对白必须由指定画面内角色直接张口原声说出，嘴型、呼吸与微表情严格同步；严禁将台词分配给错误角色，严禁改为第三人称上帝视角旁白或纪录片式解说。")
+      + multiSpeakerRule
+      + innerRule,
     );
   } else if (!allowNarration) {
     blocks.push(
-      "【短剧原声纪律（严禁旁白解说腔）】本段必须保持真实戏剧现场声场与角色原生情绪呼吸/对白表现，严禁生成第三人称画外音旁白或纪录片式解说。",
+      "【短剧原声纪律（严禁第三人称旁白解说）】本段保持真实戏剧现场声场与角色原生情绪呼吸表现，严禁生成第三人称画外音旁白或纪录片式解说。",
     );
   }
+
   return {
     entries,
     block: blocks.join("\n\n"),
-    plainLines: entries.map((e) => (e.speaker ? `${e.speaker}：${e.line}` : e.line)),
+    plainLines: entries.map((e) => {
+      if (e.mode === "inner_monologue") {
+        return e.speaker ? `${e.speaker}（内心）：${e.line}` : `（内心）${e.line}`;
+      }
+      return e.speaker ? `${e.speaker}：${e.line}` : e.line;
+    }),
+    speakerBindings,
+    voiceAlignmentWarnings,
+    narrationViolations,
   };
 }
-
 export function auditEpisodeContent({
   formatPreset,
   formatOverrides = null,
@@ -492,14 +658,7 @@ export function auditEpisodeContent({
     recommendations.push("把最后一段结尾改成“新危机逼近 / 底牌刚露半角 / 狠话定格”的强卡点。");
   }
 
-  score = Math.max(0, Math.min(100, Math.round(score)));
-  if (!hasCliffhanger) {
-    score -= weights.cliffhanger;
-    warnings.push("结尾缺少强悬念/反转卡点，完播后追更动力弱。");
-    recommendations.push("把最后一段结尾改成“新危机逼近 / 底牌刚露半角 / 狠话定格”的强卡点。");
-  }
-
-  // 5. 短剧禁旁白/解说腔检测（allowNarration=false 的体裁严禁配成纪录片解说）
+  // 5. 短剧禁旁白/解说腔检测（allowNarration=false 的体裁严禁配成纪录片解说，但允许第一人称内心戏 OS）
   if (preset.allowNarration === false) {
     const fullAuditText = [
       String(storyText || ""),
@@ -623,17 +782,31 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
       : (Number.isFinite(Number(clip.trimEnd)) && Number.isFinite(Number(clip.trimStart)) && Number(clip.trimEnd) > Number(clip.trimStart))
         ? Number(clip.trimEnd) - Number(clip.trimStart)
         : Number(seg.qc?.durationSec || seg.target_seconds || board?.duration_sec || preset.recommendedSegmentSeconds);
-
     const lines = [];
-    if (Array.isArray(seg.dialogue_lines) && seg.dialogue_lines.length) {
+    if (Array.isArray(seg.dialogue_entries) && seg.dialogue_entries.length) {
+      for (const item of seg.dialogue_entries) {
+        const clean = String(item?.line || "").trim();
+        if (clean) {
+          lines.push({
+            text: clean,
+            speaker: String(item?.speaker || "").trim(),
+            mode: item?.mode === "inner_monologue" ? "inner_monologue" : "dialogue",
+          });
+        }
+      }
+    } else if (Array.isArray(seg.dialogue_lines) && seg.dialogue_lines.length) {
       for (const line of seg.dialogue_lines) {
         const clean = String(line || "").trim();
-        if (clean) lines.push(clean);
+        if (!clean) continue;
+        const isInner = INNER_SPEAKER_MARKER_RE.test(clean) || INNER_LINE_PREFIX_RE.test(clean);
+        lines.push({ text: clean, speaker: "", mode: isInner ? "inner_monologue" : "dialogue" });
       }
     } else if (board && Array.isArray(board.panels)) {
       for (const p of board.panels) {
         const clean = String(p?.dialogue || "").trim();
-        if (clean) lines.push(clean);
+        if (!clean) continue;
+        const isInner = INNER_SPEAKER_MARKER_RE.test(clean) || INNER_LINE_PREFIX_RE.test(clean);
+        lines.push({ text: clean, speaker: "", mode: isInner ? "inner_monologue" : "dialogue" });
       }
     }
 
@@ -644,21 +817,26 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
 
     if (lines.length) {
       const slot = Math.max(0.8, clipDur / lines.length);
-      lines.forEach((line, lineIdx) => {
+      lines.forEach((item, lineIdx) => {
         const startSec = Math.round((cursor + lineIdx * slot) * 100) / 100;
         const endSec = Math.round(Math.min(cursor + clipDur, cursor + (lineIdx + 1) * slot - 0.05) * 100) / 100;
         if (endSec > startSec + 0.1) {
-          const text = effectiveSubStyle.speakerPrefix && singleSpeaker && !/[：:]/.test(line)
-            ? `${singleSpeaker}：${line}`
-            : line;
+          const isInner = item.mode === "inner_monologue";
+          const spk = item.speaker || singleSpeaker;
+          let text = item.text;
+          if (isInner) {
+            if (!/^[（(]/.test(text)) text = `（${text}）`;
+          } else if (effectiveSubStyle.speakerPrefix && spk && !/[：:]/.test(text)) {
+            text = `${spk}：${text}`;
+          }
           overlays.push({
-            type: "text",
+            type: isInner ? "inner_monologue" : "text",
             text,
             startSec,
             endSec,
             position: effectiveSubStyle.position,
             fontSize: effectiveSubStyle.fontSize,
-            color: effectiveSubStyle.color,
+            color: isInner ? "#D8ECFF" : effectiveSubStyle.color,
           });
         }
       });
