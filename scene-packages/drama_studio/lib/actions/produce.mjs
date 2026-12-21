@@ -163,28 +163,41 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const rawRefEntries = useFirstFrameLock
     ? []
     : [
-        ...inherited.character_assets.map((ref, idx) => ({
-          ref,
-          role: "character",
-          label: `角色定妆参考图（${resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets)}）`,
-        })),
-        ...inherited.scene_assets.map((ref, idx) => ({
-          ref,
-          role: "scene",
-          label: `场景参考图（${resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets)}）`,
-        })),
-        ...inherited.prop_assets.map((ref, idx) => ({
-          ref,
-          role: "prop",
-          label: `核心道具参考图（${resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets)}）`,
-        })),
+        ...inherited.character_assets.map((ref, idx) => {
+          const displayName = resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets);
+          return {
+            ref,
+            role: "character",
+            name: displayName,
+            label: `角色定妆参考图（${displayName}）`,
+          };
+        }),
+        ...inherited.scene_assets.map((ref, idx) => {
+          const displayName = resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets);
+          return {
+            ref,
+            role: "scene",
+            name: displayName,
+            label: `场景参考图（${displayName}）`,
+          };
+        }),
+        ...inherited.prop_assets.map((ref, idx) => {
+          const displayName = resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets);
+          return {
+            ref,
+            role: "prop",
+            name: displayName,
+            label: `核心道具参考图（${displayName}）`,
+          };
+        }),
         ...(plannedSeg?.storyboard_image
-          ? [{ ref: plannedSeg.storyboard_image, role: "storyboard", label: `本段分镜参考图（${segment}）` }]
+          ? [{ ref: plannedSeg.storyboard_image, role: "storyboard", name: segment, label: `本段分镜参考图（${segment}）` }]
           : []),
         ...(prevLastFrame
           ? [{
               ref: prevLastFrame.lastFrame,
               role: "prev_last_frame",
+              name: prevLastFrame.prevSegment,
               label: `上一段（${prevLastFrame.prevSegment}）尾帧衔接参考图（延续该帧的主体结构、服装、姿态与场景光影）`,
             }]
           : []),
@@ -196,20 +209,27 @@ export async function runSegment({ framework, inputs, log, runId }) {
   } else if (assetRefs.length) {
     sceneInputs.references = assetRefs;
   }
-  const voiceRefEntries = inherited.voice_reference_audio.slice(0, 3).map((ref, idx) => ({
-    ref,
-    label: `角色参考音色（${resolveRefDisplayName(ref, `音色${idx + 1}`, series, generatedAssets)}）`,
-  }));
+  const voiceRefEntries = inherited.voice_reference_audio.slice(0, 3).map((ref, idx) => {
+    const displayName = resolveRefDisplayName(ref, `音色${idx + 1}`, series, generatedAssets);
+    return {
+      ref,
+      name: displayName,
+      label: `角色参考音色（${displayName}）`,
+    };
+  });
   if (voiceRefEntries.length) {
     sceneInputs.audios = voiceRefEntries.map((entry) => entry.ref);
   }
   const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
+  const characterRefEntries = refEntries.filter((entry) => entry.role === "character");
   const dialogueInfo = buildCharacterDialogueBlock({
     dialogueInput: inputs.dialogue,
     plannedDialogueLines: plannedSeg?.dialogue_lines,
     plannedSpeakers: plannedSeg?.speakers,
     voiceRefEntries,
+    characterRefEntries,
     allowNarration: formatPreset.allowNarration === true,
+    allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
   const parts = [
     "【这一集的全局设定】\n" + inherited.bible,
@@ -306,6 +326,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
       record.brief = brief;
       if (hasExplicitDialogue && dialogueInfo.entries.length) {
         record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
+        record.dialogue_entries = dialogueInfo.entries;
+        const spokenSpeakers = Array.from(new Set(dialogueInfo.entries.map((entry) => entry.speaker).filter(Boolean)));
+        if (spokenSpeakers.length) record.speakers = spokenSpeakers;
       }
       record.target_seconds = seconds;
       if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
@@ -454,10 +477,19 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
     ...(hasExplicitDialogue && dialogueInfo.entries.length ? { dialogueLineCount: dialogueInfo.entries.length } : {}),
-    ...(voiceRefEntries.length ? { audioRefCount: voiceRefEntries.length } : {}),
+    ...(dialogueInfo.speakerBindings?.length ? { speakerBindings: dialogueInfo.speakerBindings } : {}),
+    ...(dialogueInfo.voiceAlignmentWarnings?.length ? { voiceAlignmentWarnings: dialogueInfo.voiceAlignmentWarnings } : {}),
+    ...(dialogueInfo.narrationViolations?.length ? { narrationViolations: dialogueInfo.narrationViolations } : {}),
+    ...(voiceRefEntries.length ? {
+      audioRefCount: voiceRefEntries.length,
+      audioRefMapping: voiceRefEntries.map((entry, idx) => ({
+        audio: `<Audio ${idx + 1}>`,
+        name: entry.name,
+        label: entry.label,
+      })),
+    } : {}),
     ...(styleLockInfo.applied ? { styleLock: { applied: true, profile: styleLockInfo.profile } } : {}),
     ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
-    ...(qcReport ? { qc: qcReport } : {}),
     visualVerified: false,
     directorContext: {
       position: dirCtx.position,
