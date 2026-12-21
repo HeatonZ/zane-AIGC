@@ -119,13 +119,55 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     : [];
   const normalizedOverlays = [...autoOverlays, ...explicitOverlays];
 
+  // 计算每个片段在成片时间轴上的起止秒数，供 segment 锚定音效精准卡点
+  const segmentTimeline = new Map();
+  let cursorSec = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const segId = segments[i];
+    const planSeg = planSegments[i] || {};
+    const segDoc = target.segments?.[segId] || {};
+    const rawDuration = Number(segDoc.qc?.durationSec ?? segDoc.target_seconds ?? formatPreset.recommendedSegmentSeconds ?? 5);
+    const baseDur = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 5;
+    let clipDur = baseDur;
+    if (planSeg.durationSec != null && Number.isFinite(Number(planSeg.durationSec)) && Number(planSeg.durationSec) > 0) {
+      clipDur = Number(planSeg.durationSec);
+    } else if (planSeg.trimEnd != null && Number.isFinite(Number(planSeg.trimEnd))) {
+      const start = Number(planSeg.trimStart || 0);
+      clipDur = Math.max(0.1, Number(planSeg.trimEnd) - start);
+    } else if (planSeg.trimStart != null && Number.isFinite(Number(planSeg.trimStart))) {
+      clipDur = Math.max(0.1, baseDur - Number(planSeg.trimStart));
+    }
+    const startSec = Number(cursorSec.toFixed(3));
+    const endSec = Number((cursorSec + clipDur).toFixed(3));
+    if (!segmentTimeline.has(segId)) {
+      segmentTimeline.set(segId, { startSec, endSec, durationSec: Number(clipDur.toFixed(3)) });
+    }
+    cursorSec = endSec;
+  }
+
   const normalizedSfx = rawSfx
     .filter(s => s && typeof s === "object" && s.audio)
-    .map(s => ({
-      audio: s.audio,
-      startSec: Number.isFinite(Number(s.start_sec ?? s.startSec)) ? Math.max(0, Number(s.start_sec ?? s.startSec)) : 0,
-      volume: Number.isFinite(Number(s.volume)) ? Number(s.volume) : 0.85,
-    }));
+    .map(s => {
+      let resolvedStart = Number.isFinite(Number(s.start_sec ?? s.startSec))
+        ? Math.max(0, Number(s.start_sec ?? s.startSec))
+        : 0;
+      const segRef = typeof s.segment === "string" ? s.segment.trim() : "";
+      const anchor = typeof s.anchor === "string" ? s.anchor.trim().toLowerCase() : "start";
+      if (segRef && segmentTimeline.has(segRef)) {
+        const span = segmentTimeline.get(segRef);
+        const rel = Number.isFinite(Number(s.at_sec ?? s.atSec ?? s.offset_sec ?? s.offsetSec))
+          ? Number(s.at_sec ?? s.atSec ?? s.offset_sec ?? s.offsetSec)
+          : 0;
+        const base = anchor === "end" ? span.endSec : span.startSec;
+        resolvedStart = Math.max(0, Number((base + rel).toFixed(3)));
+      }
+      return {
+        audio: s.audio,
+        startSec: resolvedStart,
+        volume: Number.isFinite(Number(s.volume)) ? Number(s.volume) : 0.85,
+        ...(segRef ? { segment: segRef, anchor } : {}),
+      };
+    });
 
   const bgmAudio = Array.isArray(inputs.bgm_audio) ? inputs.bgm_audio[0] : (inputs.bgm_audio || null);
   if (bgmAudio && formatPreset.allowBackgroundMusic === false) {
@@ -153,7 +195,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ...(originalVolume !== undefined ? { originalVolume } : {}),
     ...(bgmAudio ? { bgmAudio } : {}),
     ...(bgmVolume !== undefined ? { bgmVolume } : {}),
-    ...(normalizedSfx.length ? { sfxTracks: normalizedSfx } : {}),
+    ...(normalizedSfx.length ? { sfxTracks: normalizedSfx.map(({ audio, startSec, volume }) => ({ audio, startSec, volume })) } : {}),
     ...(audioLimiter !== undefined ? { audioLimiter } : {}),
   };
 
@@ -184,7 +226,8 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(result.mode ? { mode: result.mode } : {}),
       ...(result.durationSec != null ? { durationSec: result.durationSec } : {}),
       ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
-      ...(result.hasBgm != null ? { hasBgm: result.hasBgm } : {}),
+      ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
+      ...(normalizedSfx.length ? { sfxTimeline: normalizedSfx.map(({ startSec, volume, segment, anchor }) => ({ startSec, volume, ...(segment ? { segment, anchor } : {}) })) } : {}),
       ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
       ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
       ...(result.qc ? { qc: result.qc } : {}),

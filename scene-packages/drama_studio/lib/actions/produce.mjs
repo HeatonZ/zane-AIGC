@@ -154,12 +154,30 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const requestedPrevFrameMode = typeof inputs.prev_frame_mode === "string"
     ? inputs.prev_frame_mode.trim().toLowerCase()
     : "reference";
-  const wantsFirstFrameLock = requestedPrevFrameMode === "first_frame";
-  const useFirstFrameLock = wantsFirstFrameLock && Boolean(prevLastFrame);
-  const prevFrameModeUsed = useFirstFrameLock ? "first_frame" : "reference";
-  const prevFrameModeFallback = wantsFirstFrameLock && !prevLastFrame
-    ? "未找到上一段尾帧（例如首段 s01），已自动回退为 reference 模式。"
+  const explicitKeyframeInput = inputs.keyframe_image ?? inputs.first_frame_image ?? null;
+  const explicitKeyframeRef = Array.isArray(explicitKeyframeInput)
+    ? (explicitKeyframeInput[0] || null)
+    : (explicitKeyframeInput || null);
+  const plannedKeyframeRef = requestedPrevFrameMode === "keyframe"
+    ? (plannedSeg?.keyframe_image || plannedSeg?.storyboard_image || null)
     : null;
+  const activeKeyframeRef = explicitKeyframeRef || plannedKeyframeRef;
+  const wantsFirstFrameLock = requestedPrevFrameMode === "first_frame";
+  const wantsKeyframeLock = Boolean(activeKeyframeRef) || requestedPrevFrameMode === "keyframe";
+  const useKeyframeFirstFrame = Boolean(activeKeyframeRef);
+  const usePrevLastFirstFrame = !useKeyframeFirstFrame && wantsFirstFrameLock && Boolean(prevLastFrame);
+  const useFirstFrameLock = useKeyframeFirstFrame || usePrevLastFirstFrame;
+  const firstFrameSource = useKeyframeFirstFrame
+    ? "keyframe"
+    : (usePrevLastFirstFrame ? "prev_last_frame" : null);
+  const prevFrameModeUsed = useKeyframeFirstFrame
+    ? "keyframe"
+    : (usePrevLastFirstFrame ? "first_frame" : "reference");
+  const prevFrameModeFallback = wantsKeyframeLock && !activeKeyframeRef
+    ? "未找到本段关键帧/分镜参考图，已自动回退为 reference 模式。"
+    : (wantsFirstFrameLock && !prevLastFrame
+      ? "未找到上一段尾帧（例如首段 s01），已自动回退为 reference 模式。"
+      : null);
   const rawRefEntries = useFirstFrameLock
     ? []
     : [
@@ -204,7 +222,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
       ];
   const refEntries = rawRefEntries.slice(0, 9);
   const assetRefs = refEntries.map((entry) => entry.ref);
-  if (useFirstFrameLock && prevLastFrame) {
+  if (useKeyframeFirstFrame && activeKeyframeRef) {
+    sceneInputs.first_frame = [activeKeyframeRef];
+  } else if (usePrevLastFirstFrame && prevLastFrame) {
     sceneInputs.first_frame = [prevLastFrame.lastFrame];
   } else if (assetRefs.length) {
     sceneInputs.references = assetRefs;
@@ -247,7 +267,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
   if (directorBlock) {
     parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
   }
-  if (useFirstFrameLock && prevLastFrame) {
+  if (useKeyframeFirstFrame) {
+    parts.push(
+      "【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】本段首帧已严格锁定为本镜头专属高清关键帧图；请直接从该帧构图、人物精致五官建模与光影自然起势运动，严禁开场跳切、重构背景、换人或脸部降级漂移。",
+    );
+  } else if (usePrevLastFirstFrame && prevLastFrame) {
     parts.push(
       `【首帧硬锁定衔接】本段首帧已严格锁定为上一段（${prevLastFrame.prevSegment}）的尾帧画面；请直接从该定格姿态、构图与光影自然延续动作，严禁开场跳切、重构场景或退回前置状态。`,
     );
@@ -287,17 +311,26 @@ export async function runSegment({ framework, inputs, log, runId }) {
   if (audioConstraintBlock) {
     parts.push(audioConstraintBlock);
   }
+  const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
+  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
+    ? Math.round(wanted)
+    : formatPreset.recommendedSegmentSeconds;
+  sceneInputs.time = Math.min(30, Math.max(2, seconds));
+  const requestedShotMode = typeof inputs.shot_mode === "string" ? inputs.shot_mode.trim().toLowerCase() : "";
+  const shotMode = (requestedShotMode === "fast_cut" || requestedShotMode === "single_shot" || sceneInputs.time <= 3)
+    ? "fast_cut"
+    : "standard";
+  if (shotMode === "fast_cut") {
+    parts.push(
+      `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
+    );
+  }
   parts.push("【这一段要拍什么】\n" + brief);
   if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
   if (directorNotes) {
     parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
   }
   sceneInputs.prompt = parts.join("\n\n");
-  const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
-  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
-    ? Math.round(wanted)
-    : formatPreset.recommendedSegmentSeconds;
-  sceneInputs.time = Math.min(30, Math.max(3, seconds));
 
   log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, refCount: assetRefs.length });
 
@@ -471,6 +504,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
     hasPrevLastFrameRef: Boolean(prevLastFrame),
     prevLastFrameSegment: prevLastFrame?.prevSegment || null,
     prevFrameMode: prevFrameModeUsed,
+    ...(firstFrameSource ? { firstFrameSource } : {}),
+    shotMode,
     ...(prevFrameModeFallback ? { prevFrameModeFallback } : {}),
     previewFrameCount: previewFrames.length,
     hasContactSheet: Boolean(contactSheet),
