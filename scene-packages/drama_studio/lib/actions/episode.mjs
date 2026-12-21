@@ -6,6 +6,8 @@ import {
   episodeLabel,
   episodeStoreKey,
   loadDoc,
+  normalizeMpOption,
+  normalizeRatioOption,
   safeId,
   seriesStoreKey,
   syncSummary,
@@ -46,10 +48,10 @@ export async function createEpisode({ framework, inputs, log }) {
     if (typeof inputs.director_style === "string" && inputs.director_style.trim()) sDoc.director_style = inputs.director_style.trim();
     if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) sDoc.director_treatment = inputs.director_treatment.trim();
     if (!existingSeriesDoc?.value || !sDoc.ratio) {
-      if (inputs.ratio) sDoc.ratio = inputs.ratio;
+      if (inputs.ratio) sDoc.ratio = normalizeRatioOption(inputs.ratio);
     }
     if (!existingSeriesDoc?.value || !sDoc.mp) {
-      if (inputs.mp) sDoc.mp = inputs.mp;
+      if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") sDoc.mp = normalizeMpOption(inputs.mp);
     }
     if (typeof inputs.symbolic_prop_mode === "boolean") {
       sDoc.symbolic_prop_mode = inputs.symbolic_prop_mode;
@@ -88,8 +90,11 @@ export async function createEpisode({ framework, inputs, log }) {
           ep[field] = updatedSeries[field];
         }
       }
-      ep.ratio = inputs.ratio || updatedSeries.ratio || resolveFormatPreset(ep.format_preset, ep.format_overrides).defaultRatio || "9:16 (Portrait Widescreen)";
-      ep.mp = inputs.mp || updatedSeries.mp || "0.98";
+      ep.ratio = normalizeRatioOption(
+        inputs.ratio || updatedSeries.ratio,
+        resolveFormatPreset(ep.format_preset, ep.format_overrides).defaultRatio || "9:16 (Portrait Widescreen)",
+      );
+      ep.mp = normalizeMpOption(inputs.mp ?? updatedSeries.mp, "0.98");
       ep.symbolic_prop_mode = typeof inputs.symbolic_prop_mode === "boolean"
         ? inputs.symbolic_prop_mode
         : Boolean(updatedSeries.symbolic_prop_mode);

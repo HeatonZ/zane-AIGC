@@ -21,6 +21,8 @@ import {
   episodeStoreKey,
   legacyTakes,
   loadDoc,
+  normalizeMpOption,
+  normalizeRatioOption,
   pruneTakes,
   resolveInheritedContext,
   safeId,
@@ -145,9 +147,14 @@ export async function runSegment({ framework, inputs, log, runId }) {
     : "";
   const directorNotes = explicitDirectorNotes || pendingReviewNotes;
   const usedPendingReviewNotes = !explicitDirectorNotes && Boolean(pendingReviewNotes);
+  const effectiveRatio = normalizeRatioOption(
+    inherited.ratio,
+    formatPreset.defaultRatio || "9:16 (Portrait Widescreen)",
+  );
+  const effectiveMp = normalizeMpOption(inherited.mp, "0.98");
   const sceneInputs = {
-    ratio: inherited.ratio,
-    mp: inherited.mp,
+    ratio: effectiveRatio,
+    mp: effectiveMp,
   };
   const inheritPrevLastFrame = inputs.inherit_prev_last_frame !== false;
   const prevLastFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
@@ -332,8 +339,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   sceneInputs.prompt = parts.join("\n\n");
 
-  log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, refCount: assetRefs.length });
-
+  log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, ratio: sceneInputs.ratio, mp: sceneInputs.mp, refCount: assetRefs.length });
   const takeId = crypto.randomUUID();
   const { value: runningEp } = await updateDoc(
     framework,
@@ -493,6 +499,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
   const receipt = {
     mode: extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA")),
+    ratio: sceneInputs.ratio,
+    mp: sceneInputs.mp,
     targetSeconds: sceneInputs.time,
     fileCount: files.length,
     symbolicPropMode: Boolean(inherited.symbolic_prop_mode),

@@ -36,9 +36,14 @@
         "versionId": "pub-story-storyboard-director-v0410-e7792fe5"
       },
       {
-        "key": "video",
-        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-        "versionId": "pub_h3_director_v0410_63ff209f"
+        "key": "storyboard",
+        "sceneId": "story_storyboard",
+        "versionId": "pub-story-storyboard-director-v0410-e7792fe5"
+      },
+      {
+        "key": "image",
+        "sceneId": "image_generation",
+        "versionId": "pub-image-generation-fallback-28f4e0c1"
       },
       {
         "key": "postproc",
@@ -290,12 +295,31 @@
       {
         "key": "prev_frame_mode",
         "type": "select",
-        "label": "上一段尾帧衔接模式（reference=参考图软衔接保留角色/场景图；first_frame=首帧像素硬锁定走 I2VA 连续动作）",
+        "label": "上一段尾帧/关键帧衔接模式（reference=参考图软衔接保留角色/场景图；first_frame=上一段尾帧像素硬锁定走 I2VA；keyframe=本段单格分镜/关键帧图首帧硬锁定走 I2VA）",
         "required": false,
         "options": [
           "reference",
-          "first_frame"
+          "first_frame",
+          "keyframe"
         ]
+      },
+      {
+        "key": "storyboard_mode",
+        "type": "select",
+        "label": "分镜图模式（auto=3D漫剧默认单格9:16全画幅关键帧；single_frame=每段1张全画幅无拼格分镜关键帧，可直接驱动 keyframe I2VA；sheet=传统1–4格分镜表）",
+        "required": false,
+        "options": [
+          "auto",
+          "single_frame",
+          "sheet"
+        ],
+        "defaultValue": "auto"
+      },
+      {
+        "key": "storyboard_shots",
+        "type": "json",
+        "label": "显式分镜镜头表（可选 JSON 数组；格式 [{segment, summary, shot_type, camera_move, action, dialogue, speaker, duration_sec, image_prompt}]；传入后直接逐段渲染全画幅分镜图）",
+        "required": false
       },
       {
         "key": "style_lock",
@@ -513,10 +537,10 @@
             {
               "action": "generate_storyboard",
               "label": "3. 分镜拆段",
-              "description": "生成 1–4 格分镜图并自动派生本集待拍分段队列",
+              "description": "生成分镜脚本与 9:16 分镜关键帧图（支持单格全画幅/多格分镜表，自动容错降级并入库），派生本集待拍分段队列",
               "scope": "episode",
               "stateField": "stages.storyboard",
-              "inputFields": ["style", "director_style", "director_treatment", "ratio"]
+              "inputFields": ["style", "director_style", "director_treatment", "ratio", "storyboard_mode", "storyboard_shots"]
             },
             {
               "action": "assemble_episode",
@@ -628,14 +652,13 @@
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜图并自动派生本集待拍分段队列（保留每段景别/运镜/表演/声音与剪辑点），自动输出 contentAudit 与 suggestedOverlays，支持 strict_content_gate 门禁。若失败可直接降级用 produce_segment 传 brief 逐段出片。",
-          "inputFields": ["series", "episode_no", "format_preset", "format_overrides", "strict_content_gate", "style", "director_style", "director_treatment", "ratio"],
+          "description": "生成分镜脚本与分镜图（3D 漫剧默认 single_frame 单格 9:16 全画幅关键帧图，同时写入 storyboard_image 与 keyframe_image 并持久化入库；支持显式 storyboard_shots 逐段直出；上游 story_storyboard 截断/失败时自动降级逐段出分镜图），自动输出 contentAudit 与 suggestedOverlays。",
+          "inputFields": ["series", "episode_no", "format_preset", "format_overrides", "strict_content_gate", "style", "director_style", "director_treatment", "ratio", "storyboard_mode", "storyboard_shots"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
         {
           "action": "run_segment",
-          "toolName": "produce_segment",
           "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；自动按说话人绑定 <Picture M> 画面角色与 <Audio N> 参考音色防错位与音色漂移；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
           "inputFields": ["series", "episode_no", "segment", "brief", "beats", "dialogue", "voice_reference_audio", "subject_state", "format_preset", "format_overrides", "style", "style_lock", "style_negative", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
           "billable": true

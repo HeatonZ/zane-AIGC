@@ -6,6 +6,38 @@
  * - series:<series>：剧集级档案（世界观圣经、画风、系列分集大纲、跨集继承的定妆资产与音色）。
  * - episode:<series>#<epNo>：单集详细档案（故事、策划、分镜结构、分段与 takes 历史）。
  */
+import { resolveFormatPreset } from "./format_standards.mjs";
+
+const CANONICAL_RATIO_MAP = {
+  "1:1": "1:1 (Square)",
+  "2:3": "2:3 (Portrait Photo)",
+  "3:2": "3:2 (Photo)",
+  "3:4": "3:4 (Portrait Standard)",
+  "4:3": "4:3 (Standard)",
+  "9:16": "9:16 (Portrait Widescreen)",
+  "16:9": "16:9 (Widescreen)",
+  "21:9": "21:9 (Ultrawide)",
+};
+
+export function normalizeRatioOption(value, fallback = "9:16 (Portrait Widescreen)") {
+  const raw = String(value ?? "").trim();
+  if (!raw) return fallback;
+  const token = raw.split(/\s+/)[0];
+  if (CANONICAL_RATIO_MAP[token]) return CANONICAL_RATIO_MAP[token];
+  for (const [k, canonical] of Object.entries(CANONICAL_RATIO_MAP)) {
+    if (raw.toLowerCase() === canonical.toLowerCase() || raw.startsWith(k + " ")) {
+      return canonical;
+    }
+  }
+  return raw;
+}
+
+export function normalizeMpOption(value, fallback = "0.98") {
+  if (value === undefined || value === null || value === "") return fallback;
+  const raw = String(value).trim();
+  return raw || fallback;
+}
+
 export const SUMMARY_KEY = "episode-state";
 const MAX_TAKES_PER_SEGMENT = 20;
 
@@ -306,6 +338,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       contactSheet: rec.contactSheet ? { ref: rec.contactSheet.ref || null, previewUrl: rec.contactSheet.previewUrl || null } : null,
       qc: compactQcSummary(rec.qc),
       storyboard_image: rec.storyboard_image || null,
+      keyframe_image: rec.keyframe_image || null,
       director_review: compactDirectorReview(rec.director_review),
       target_seconds: rec.target_seconds ?? null,
       error: rec.error ? String(rec.error).slice(0, 300) : null,
@@ -445,6 +478,16 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     || (typeof seriesDoc?.style_negative === "string" && seriesDoc.style_negative.trim())
     || "";
 
+  const presetDefaultRatio = resolveFormatPreset(formatPreset, formatOverrides).defaultRatio || "9:16 (Portrait Widescreen)";
+  const ratio = normalizeRatioOption(
+    inputs.ratio || episodeDoc?.ratio || seriesDoc?.ratio,
+    presetDefaultRatio,
+  );
+  const mp = normalizeMpOption(
+    inputs.mp ?? episodeDoc?.mp ?? seriesDoc?.mp,
+    "0.98",
+  );
+
   return {
     bible: inputBible || epBible || seriesBible,
     format_preset: formatPreset,
@@ -455,6 +498,8 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     style_negative: styleNegative,
     director_style: directorStyle,
     director_treatment: directorTreatment,
+    ratio,
+    mp,
     symbolic_prop_mode: symbolicPropMode,
     character_masters: pickList("character_masters"),
     character_assets: pickList("character_assets").length ? pickList("character_assets") : pickList("character_masters"),
