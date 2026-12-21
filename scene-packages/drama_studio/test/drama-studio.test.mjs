@@ -1116,6 +1116,7 @@ describe("drama_studio full pipeline", () => {
         style: "3D写实电影感",
         style_lock: true,
         style_negative: "严禁出现卡通2D光环",
+        format_overrides: { allowBackgroundMusic: true },
       },
       runId: "p12-1",
     });
@@ -1542,5 +1543,90 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.prompt).toContain("林晚（冷峻压迫，张口原声说台词、嘴型清晰同步）：「看清楚，这栋楼写的是我的名字。」");
     expect(segRes.outputs.receipt.dialogueLineCount).toBe(2);
     expect(segRes.outputs.receipt.audioRefCount).toBe(2);
+  });
+
+  test("纯净声场禁配乐门禁：全链路禁 BGM 提示词、审计拦截配乐描述与合片默认拦截 bgm_audio（v0.4.18）", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.plan = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "plan_markdown", type: "text", value: "大殿冲突爆发，此时燃向配乐响起，激昂交响乐把气氛推向高潮。" },
+        { key: "storyboard_story", type: "text", value: "退婚冲突爆发，背景音乐响起，尾声悬念卡点。" },
+        { key: "plan_json", type: "json", value: { opening_hook: "退婚冲突", cliffhanger: "大门推开反转" } },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "无配乐纯对白剧",
+        series_bible: "3D漫剧豪门宴会厅，严禁配乐，仅保留角色原声对白与环境音效",
+        format_preset: "3d_manju",
+      },
+      runId: "nbgm-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "无配乐纯对白剧", episode_no: "1", idea: "当场掀翻酒桌退婚" },
+      runId: "nbgm-2",
+    });
+
+    // 1. 策划含背景音乐/配乐写法时，contentAudit 必须扣分并告警，同时输入给上游的 constraints 带禁配乐规则
+    const planRes = await pkg.run({
+      action: "design_short_video",
+      inputs: { series: "无配乐纯对白剧", episode_no: "1" },
+      runId: "nbgm-3",
+    });
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.constraints).toContain("严禁背景音乐/配乐");
+    const musicCheck = planRes.outputs.contentAudit.checks.find(c => c.dimension.includes("禁背景音乐"));
+    expect(musicCheck.passed).toBe(false);
+    expect(planRes.outputs.contentAudit.warnings.some(w => w.includes("配乐"))).toBe(true);
+
+    // 2. run_segment 强制注入中英双语禁配乐声音轨硬约束
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "无配乐纯对白剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "主角冷笑摔杯，玻璃碎裂声响彻大殿",
+        dialogue: [{ speaker: "林晚", line: "这婚，是我退的。", emotion: "冷峻" }],
+        target_seconds: 5,
+      },
+      runId: "nbgm-4",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.prompt).toContain("【声音轨硬约束（严禁任何音乐与配乐）】");
+    expect(vCall.inputValues.prompt).toContain("No background music, no BGM");
+    expect(vCall.inputValues.prompt).toContain("全程无背景音乐/配乐");
+
+    // 3. assemble_episode 默认拦截 bgm_audio，但放行纯对白原声 + sfx_tracks
+    await expect(
+      pkg.run({
+        action: "assemble_episode",
+        inputs: {
+          series: "无配乐纯对白剧",
+          episode_no: "1",
+          bgm_audio: [{ assetId: "bgm-forbidden", assetVersion: 1, mediaKind: "audio" }],
+        },
+        runId: "nbgm-5",
+      }),
+    ).rejects.toThrow("默认禁止混入背景音乐/配乐");
+
+    const okAsm = await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "无配乐纯对白剧",
+        episode_no: "1",
+        keep_original_audio: true,
+        sfx_tracks: [{ audio: { assetId: "sfx-glass", assetVersion: 1, mediaKind: "audio" }, start_sec: 1.5, volume: 0.9 }],
+      },
+      runId: "nbgm-6",
+    });
+    expect(okAsm.outputs.file).toBeTruthy();
   });
 });
