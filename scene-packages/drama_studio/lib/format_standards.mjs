@@ -26,6 +26,7 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 9,
     minDialogueRatio: 0.45,
     allowNarration: false,
+    allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFFFFF", speakerPrefix: false },
     storyRules: [
@@ -58,6 +59,7 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 10,
     minDialogueRatio: 0.55,
     allowNarration: false,
+    allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 44, color: "#FFE866", speakerPrefix: false },
     storyRules: [
@@ -89,6 +91,7 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 45,
     minDialogueRatio: 0.5,
     allowNarration: false,
+    allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFF4A3", speakerPrefix: true },
     storyRules: [
@@ -116,9 +119,11 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁大幅度失真扭曲、写实3D混入、画面糊成残影或模型手绘乱码对话框",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6,
+    recommendedEpisodeSeconds: 45,
+    recommendedBeatsCount: 9,
     minDialogueRatio: 0.65,
     allowNarration: true,
-    minDialogueRatio: 0.65,
+    allowBackgroundMusic: false,
     auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 30, cliffhanger: 20 },
     subtitleStyle: { position: "bottom", fontSize: 46, color: "#FFE033", speakerPrefix: true },
     storyRules: [
@@ -145,9 +150,11 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁廉价塑料霓虹、过度锐化磨皮、卡通贴片或浮夸短视频剪辑特效",
     recommendedSegmentSeconds: 7,
     maxRecommendedSegmentSeconds: 10,
+    recommendedEpisodeSeconds: 60,
+    recommendedBeatsCount: 7,
     minDialogueRatio: 0.2,
     allowNarration: false,
-    minDialogueRatio: 0.2,
+    allowBackgroundMusic: false,
     auditWeights: { openingHook: 30, pacing: 25, dialogueDensity: 10, cliffhanger: 35 },
     subtitleStyle: { position: "bottom", fontSize: 32, color: "#F2F2F2", speakerPrefix: false },
     storyRules: [
@@ -202,6 +209,9 @@ export function parseFormatOverrides(raw) {
   }
   if (typeof obj.allowNarration === "boolean") {
     out.allowNarration = obj.allowNarration;
+  }
+  if (typeof obj.allowBackgroundMusic === "boolean") {
+    out.allowBackgroundMusic = obj.allowBackgroundMusic;
   }
   if (obj.auditWeights && typeof obj.auditWeights === "object" && !Array.isArray(obj.auditWeights)) {
     const w = {};
@@ -261,20 +271,33 @@ export function resolveFormatPreset(raw, rawOverrides = null) {
 
 export function formatStandardPromptBlock(formatPresetKey, stage = "plan", formatOverrides = null) {
   const preset = resolveFormatPreset(formatPresetKey, formatOverrides);
-  const rules = stage === "story"
+  const baseRules = stage === "story"
     ? preset.storyRules
     : stage === "storyboard"
       ? preset.storyboardRules
       : stage === "segment"
         ? preset.segmentRules
         : [...preset.storyRules, ...preset.storyboardRules.slice(0, 1)];
+  const rules = preset.allowBackgroundMusic === false
+    ? [
+        ...baseRules,
+        "【严禁背景音乐/配乐（仅保留必要对白与音效）】全程严禁任何背景音乐（BGM）、配乐、旋律、伴奏或乐器演奏；声音轨只保留必要的角色原声对白、呼吸情绪声与贴合画面的真实音效/环境音（SFX）。",
+      ]
+    : baseRules;
   return `【内容制作标准：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒，上限 ${preset.maxRecommendedSegmentSeconds} 秒）】\n`
     + rules.map((r) => `- ${r}`).join("\n");
+}
+
+export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {}) {
+  if (allowBackgroundMusic === true) return "";
+  return "【声音轨硬约束（严禁任何音乐与配乐）】本段视频严禁生成任何背景音乐（BGM）、配乐、旋律、鼓点伴奏、乐器演奏或管弦/电子配乐（No background music, no BGM, no soundtrack, no musical score, no instruments）；声音轨只允许保留必要的角色原声对白与贴合画面动作的真实物理/环境音效（Dialogue and diegetic SFX/foley only）。";
 }
 
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
 const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
 const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
+const MUSIC_NEGATION_RE = /(?:严禁|禁止|不要|不加|不含|无|拒绝|避免[^，。；\n]{0,8})(?:任何)?(?:(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐)(?:[\/、与和及或（）()\s]+(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐))*)/g;
+const MUSIC_SIGNAL_RE = /背景音乐|BGM|bgm|配乐|插曲|伴奏|交响乐|管弦乐|钢琴曲|吉他配乐|鼓点配乐|燃向配乐|煽情配乐|电音配乐|音乐响起|音乐渐起|配乐响起|配乐起|BGM响起|响起[^，。；\n]{0,6}(?:音乐|旋律|配乐)/;
 
 export function normalizeDialogueEntries(rawDialogue, fallbackLines = [], fallbackSpeakers = []) {
   const entries = [];
@@ -499,6 +522,33 @@ export function auditEpisodeContent({
       score -= 20;
       warnings.push(`检测到旁白/第三人称解说写法（${preset.label}严禁拍成电影解说或纪录片旁白）。`);
       recommendations.push("删掉所有旁白/画外音解说，改为由画面内角色直接张口说第一人称台词，并在 run_segment 传入 dialogue 或由分镜台词驱动原生口型同步发声。");
+    }
+  }
+
+  // 6. 短剧纯净声场检测（allowBackgroundMusic=false 时严禁出现背景音乐/配乐）
+  if (preset.allowBackgroundMusic === false) {
+    const fullAudioText = [
+      String(storyText || ""),
+      planJson ? JSON.stringify(planJson) : "",
+      ...boardList.map((b) => [
+        b.summary || "",
+        b.sound_design || "",
+        ...(Array.isArray(b.panels) ? b.panels.map((p) => `${p.visual || ""} ${p.dialogue || ""} ${p.sound || ""}`) : []),
+      ].join(" ")),
+    ].join("\n").replace(MUSIC_NEGATION_RE, "");
+    const hasMusicRisk = MUSIC_SIGNAL_RE.test(fullAudioText);
+    checks.push({
+      dimension: "纯净声场（禁背景音乐/配乐）",
+      weight: 15,
+      passed: !hasMusicRisk,
+      detail: hasMusicRisk
+        ? "检测到背景音乐/BGM/配乐描述，不符合短剧工坊“仅保留必要对白与音效”标准"
+        : "未见背景音乐/配乐描述，符合仅保留对白与音效标准",
+    });
+    if (hasMusicRisk) {
+      score -= 15;
+      warnings.push("检测到背景音乐/BGM/配乐写法（短剧工坊成片严禁携带音乐配乐，只保留必要对白与音效）。");
+      recommendations.push("删掉所有 BGM/背景音乐/配乐/乐器旋律提示，只写必要的角色对白与真实动作/环境音效（SFX）。");
     }
   }
 

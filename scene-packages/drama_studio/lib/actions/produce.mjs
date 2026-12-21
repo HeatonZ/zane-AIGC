@@ -7,6 +7,7 @@ import {
   normalizeOrderedBeats,
 } from "../director.mjs";
 import {
+  buildAudioConstraintBlock,
   buildCharacterDialogueBlock,
   formatStandardPromptBlock,
   resolveFormatPreset,
@@ -259,6 +260,12 @@ export async function runSegment({ framework, inputs, log, runId }) {
   }
   if (dialogueInfo.block) {
     parts.push(dialogueInfo.block);
+  }
+  const audioConstraintBlock = buildAudioConstraintBlock({
+    allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
+  });
+  if (audioConstraintBlock) {
+    parts.push(audioConstraintBlock);
   }
   parts.push("【这一段要拍什么】\n" + brief);
   if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);

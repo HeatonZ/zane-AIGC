@@ -1,11 +1,14 @@
-import { deriveAutoOverlaysFromEpisode } from "../format_standards.mjs";
+import { deriveAutoOverlaysFromEpisode, resolveFormatPreset } from "../format_standards.mjs";
 import {
   createEmptyEpisode,
+  createEmptySeries,
   episodeKey,
   episodeLabel,
   episodeStoreKey,
   loadDoc,
+  resolveInheritedContext,
   safeId,
+  seriesStoreKey,
   syncSummary,
 } from "../state.mjs";
 
@@ -35,6 +38,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
 
   const { doc, value: target, revision } = await loadDoc(framework, storeKey, () => createEmptyEpisode(series, episodeNo));
   if (!doc || !doc.value) throw new Error("请先创建这一集");
+  const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const inherited = resolveInheritedContext(inputs, target, seriesDoc);
+  const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
 
   const rawClips = parseJsonArrayInput(inputs.clips ?? inputs.edit_list, "clips");
   const rawOverlays = parseJsonArrayInput(inputs.overlays, "overlays");
@@ -122,6 +128,11 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     }));
 
   const bgmAudio = Array.isArray(inputs.bgm_audio) ? inputs.bgm_audio[0] : (inputs.bgm_audio || null);
+  if (bgmAudio && formatPreset.allowBackgroundMusic === false) {
+    throw new Error(
+      "短剧工坊默认禁止混入背景音乐/配乐（bgm_audio），仅允许保留必要的对白原声与 sfx_tracks 音效；如确需例外，请在剧集或分集显式设置 format_overrides: {\"allowBackgroundMusic\": true}。",
+    );
+  }
   const keepOriginalAudio = typeof inputs.keep_original_audio === "boolean" ? inputs.keep_original_audio : undefined;
   const originalVolume = inputs.original_volume != null && Number.isFinite(Number(inputs.original_volume))
     ? Number(inputs.original_volume)

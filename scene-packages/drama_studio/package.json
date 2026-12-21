@@ -331,7 +331,7 @@
       {
         "key": "keep_original_audio",
         "type": "boolean",
-        "label": "保留视频原声轨（assemble_episode 可选，默认 true；设为 false 可静音原声仅保留 BGM/音效）",
+        "label": "保留视频原声轨（assemble_episode 可选，默认 true；短剧工坊默认严禁配乐/BGM，仅保留必要对白原声与 sfx_tracks 音效）",
         "required": false,
         "defaultValue": true
       },
@@ -344,7 +344,7 @@
       {
         "key": "bgm_audio",
         "type": "audio_list",
-        "label": "独立 BGM 音轨（assemble_episode 可选；自动循环裁切并尾部淡出）",
+        "label": "独立 BGM 音轨（短剧工坊默认禁用；仅在显式配置 format_overrides.allowBackgroundMusic=true 时可用）",
         "required": false
       },
       {
@@ -552,7 +552,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "短剧工坊全链路工具集：建剧、选题/故事/改编、短视频策划、视觉定妆、分镜拆段、逐段出片、选片、超分补帧与整集合片。边界提示：文字/金额/印章易乱码请开 symbolic_prop_mode；小物件需带人物同框；强情绪写具体五官动作；create_story/generate_storyboard 失败可分别降级至 create_episode / produce_segment(brief)。",
+      "description": "短剧工坊全链路工具集：建剧、选题/故事/改编、短视频策划、视觉定妆、分镜拆段、逐段出片、选片、超分补帧与整集合片。硬约束：全程严禁背景音乐/配乐，仅保留必要角色原声对白与音效；文字/金额/印章易乱码请开 symbolic_prop_mode；小物件需带人物同框；强情绪写具体五官动作；create_story/generate_storyboard 失败可分别降级至 create_episode / produce_segment(brief)。",
       "resources": [
         {
           "key": "episode-state",
@@ -636,7 +636,7 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（支持传入有序 beats 列表控制 1–3 个单向推进节拍、dialogue 角色原声对白与 voice_reference_audio <Audio N> 映射、subject_state 锁定跨段主体形态、style_lock/style_negative 硬画风锁；自动抽首/中/尾帧、1fps 逐秒联系表 contactSheet 与 ffmpeg 自动质检 qc）。默认 inherit_prev_last_frame=true，可通过 prev_frame_mode 选择 reference（参考图软衔接）或 first_frame（首帧像素硬锁定连续镜头），并支持 director_notes 现场讲戏。",
+          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，仅保留必要角色原声对白与音效；支持传入有序 beats 列表控制 1–3 个单向推进节拍、dialogue 角色原声对白与 voice_reference_audio <Audio N> 映射、subject_state 锁定跨段主体形态、style_lock/style_negative 硬画风锁；自动抽首/中/尾帧、1fps 逐秒联系表 contactSheet 与 ffmpeg 自动质检 qc）。默认 inherit_prev_last_frame=true，可通过 prev_frame_mode 选择 reference（参考图软衔接）或 first_frame（首帧像素硬锁定连续镜头），并支持 director_notes 现场讲戏。",
           "inputFields": ["series", "episode_no", "segment", "brief", "beats", "dialogue", "subject_state", "format_preset", "format_overrides", "style", "style_lock", "style_negative", "director_notes", "continuity_note", "director_style", "director_treatment", "target_seconds", "ratio", "mp", "symbolic_prop_mode", "inherit_prev_last_frame", "prev_frame_mode"],
           "requiredFields": ["series", "episode_no", "segment"],
           "billable": true
@@ -668,7 +668,7 @@
         {
           "action": "assemble_episode",
           "toolName": "assemble_episode",
-          "description": "将本集分段合成为完整 MP4：默认无损快拼；传入 clips（精确裁切与节奏重排）、overlays / auto_subtitles / subtitle_style（后期精准叠加自适应中文字幕/金额数字/红章）、keep_original_audio/bgm_audio/sfx_tracks（分轨音频混音）或 audio_limiter（-1.0 dB 防削波限幅）时自动切换至精剪母带管线并返回成片 qc 质检报告。",
+          "description": "将本集分段合成为完整 MP4：默认无损快拼；传入 clips（精确裁切与节奏重排）、overlays / auto_subtitles / subtitle_style（后期精准叠加自适应中文字幕/金额数字/红章）、keep_original_audio/sfx_tracks（原声对白与独立音效混音；默认禁止 bgm_audio 配乐）或 audio_limiter（-1.0 dB 防削波限幅）时自动切换至精剪母带管线并返回成片 qc 质检报告。",
           "inputFields": ["series", "episode_no", "clips", "overlays", "auto_subtitles", "subtitle_style", "keep_original_audio", "original_volume", "bgm_audio", "bgm_volume", "sfx_tracks", "audio_limiter"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
