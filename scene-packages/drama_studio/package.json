@@ -36,14 +36,14 @@
         "versionId": "pub-story-storyboard-director-v0410-e7792fe5"
       },
       {
-        "key": "storyboard",
-        "sceneId": "story_storyboard",
-        "versionId": "pub-story-storyboard-director-v0410-e7792fe5"
-      },
-      {
         "key": "image",
         "sceneId": "image_generation",
         "versionId": "pub-image-generation-fallback-28f4e0c1"
+      },
+      {
+        "key": "video",
+        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
+        "versionId": "pub_h3_director_v0410_63ff209f"
       },
       {
         "key": "postproc",
