@@ -4,6 +4,7 @@ import DirectLlmConfig from "../components/DirectLlmConfig";
 import McpServersConfig from "../components/McpServersConfig";
 import TelaConfig from "../components/TelaConfig";
 import QwenTtsConfig from "../components/QwenTtsConfig";
+import MusicConfig from "../components/MusicConfig";
 import VideoPostprocConfig from "../components/VideoPostprocConfig";
 import NotificationWebhookConfig from "../components/NotificationWebhookConfig";
 import { Bell, Check, CircleHelp, Cpu, ExternalLink, Film, FolderOpen, LayoutGrid, LoaderCircle, Save, ServerCog, ShieldCheck, Unplug, X } from "lucide-react";
@@ -177,6 +178,7 @@ export default function Connections({ connectors, onRefresh }: ConnectionsProps)
         <>
           <TelaConfig />
           <QwenTtsConfig />
+          <MusicConfig />
           <VideoPostprocConfig />
         </>
       )}

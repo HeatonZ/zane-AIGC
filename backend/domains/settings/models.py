@@ -44,3 +44,17 @@ class VideoPostprocUpdateRequest(BaseModel):
     rifeModelPath: StrictStr = ""
     ffprobePath: StrictStr = ""
     timeoutSeconds: StrictInt = Field(default=3600, ge=1, le=21600)
+
+
+class MusicUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: StrictInt = Field(ge=0, le=2**53 - 1)
+    enabled: StrictBool
+    executablePath: StrictStr = ""
+    modelPath: StrictStr = ""
+    backend: StrictStr = "cuda"
+    device: StrictInt = Field(default=0, ge=0, le=15)
+    defaultDurationSeconds: StrictInt = Field(default=30, ge=5, le=600)
+    defaultSteps: StrictInt = Field(default=8, ge=1, le=100)
+    timeoutSeconds: StrictInt = Field(default=600, ge=10, le=3600)

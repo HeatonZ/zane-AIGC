@@ -24,8 +24,8 @@ def _builtin_core_ids() -> tuple[str, ...]:
 
 class CapabilityCatalogConsistencyTest(unittest.TestCase):
     def test_core_execution_ids_metadata_and_frontend_builtin_agree(self) -> None:
-        self.assertEqual(len(CORE_CAPABILITY_IDS), 8)
-        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 8)
+        self.assertEqual(len(CORE_CAPABILITY_IDS), 9)
+        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 9)
         self.assertEqual(set(_CAPABILITY_METADATA), set(CORE_CAPABILITY_IDS))
         self.assertEqual(set(_builtin_core_ids()).intersection(CORE_CAPABILITY_IDS), set(CORE_CAPABILITY_IDS))
 

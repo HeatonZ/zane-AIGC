@@ -10,10 +10,11 @@ const CORE_CAPABILITY_IDS = [
   "core.mcp_tool",
   "core.tela",
   "core.qwen_tts",
+  "core.music",
   "core.code",
   "core.scene",
 ] as const;
-const SCHEMA_IDS = ["core.llm", "core.tela", "core.code", "core.scene"] as const;
+const SCHEMA_IDS = ["core.llm", "core.tela", "core.music", "core.code", "core.scene"] as const;
 
 function backendCatalog(): CapabilityDefinition[] {
   return builtinCapabilities

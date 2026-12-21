@@ -209,6 +209,14 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
         "result": {"renderer": "media"},
     },
+    "core.music": {
+        "label": "ACE-Step 音乐生成",
+        "description": "通过本机 audio.cpp CLI 运行 ACE-Step 1.5 生成纯音乐或歌曲，输出已归档 WAV 音频。",
+        "category": "模型",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
+        "result": {"renderer": "media"},
+    },
     "core.code": {
         "label": "自定义代码",
         "description": "在隔离 Bun Worker 沙箱内执行确定性脚本编排、模板拼装与媒体选择计划。",

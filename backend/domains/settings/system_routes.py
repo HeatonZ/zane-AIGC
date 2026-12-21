@@ -41,7 +41,7 @@ from .system_service import (
     TaskConcurrencyUpdateRequest,
     TelaUpdateRequest,
 )
-from .models import VideoPostprocUpdateRequest
+from .models import MusicUpdateRequest, VideoPostprocUpdateRequest
 
 
 def register_system_settings_routes(registry: OperationRegistry, service: SystemSettingsService) -> None:
@@ -95,6 +95,47 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     )
     async def check_qwen_tts_settings(_ctx: RequestContext) -> dict[str, Any]:
         return await service.check_qwen_tts()
+
+    @registry.operation(
+        op_id="get_music_settings",
+        method="GET",
+        path="/api/v1/settings/music",
+        access="admin",
+        mcp_tool="get_music_settings",
+        summary="读取本机 audio.cpp (ACE-Step 1.5) 音乐生成配置",
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def get_music_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.get_music()
+
+    @registry.operation(
+        op_id="patch_music_settings",
+        method="PATCH",
+        path="/api/v1/settings/music",
+        access="admin",
+        mcp_tool="update_music_settings",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁保存本机 audio.cpp 音乐生成配置",
+        request_model=MusicUpdateRequest,
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def patch_music_settings(_ctx: RequestContext, body: MusicUpdateRequest) -> dict[str, Any]:
+        return await service.update_music(body)
+
+    @registry.operation(
+        op_id="check_music_settings",
+        method="POST",
+        path="/api/v1/settings/music/check",
+        access="admin",
+        mcp_tool="check_music_settings",
+        summary="只读检查 audio.cpp CLI 版本与 ACE-Step 模型路径是否就绪（不加载模型）",
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def check_music_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.check_music()
 
     @registry.operation(
         op_id="get_tela_settings",
