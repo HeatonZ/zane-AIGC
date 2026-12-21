@@ -422,6 +422,36 @@ POST /api/v1/settings/qwen-tts/check
 
 校验 Qwen3-TTS 运行器与模型路径是否存在（不加载模型）
 
+## get_music_settings
+
+GET /api/v1/settings/music
+
+- 权限：`admin`
+- MCP：`get_music_settings`
+- 幂等：`none`
+
+读取本机 audio.cpp (ACE-Step 1.5) 音乐生成配置
+
+## patch_music_settings
+
+PATCH /api/v1/settings/music
+
+- 权限：`admin`
+- MCP：`update_music_settings`
+- 幂等：`revision_cas`
+
+按 revision 乐观锁保存本机 audio.cpp 音乐生成配置
+
+## check_music_settings
+
+POST /api/v1/settings/music/check
+
+- 权限：`admin`
+- MCP：`check_music_settings`
+- 幂等：`none`
+
+只读检查 audio.cpp CLI 版本与 ACE-Step 模型路径是否就绪（不加载模型）
+
 ## get_tela_settings
 
 GET /api/v1/settings/tela

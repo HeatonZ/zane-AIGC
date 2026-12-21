@@ -1,6 +1,7 @@
 """Full system settings parity (connections, Tela, concurrency, local-export, webhook, DirectLLM, MCP) & ComfyUI proxy."""
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 from ipaddress import ip_address
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from typing import Any, Literal
 from urllib.parse import quote, unquote, urlsplit
 
@@ -19,7 +21,7 @@ from backend.core.errors import ApiError
 from backend.core.security import is_public_ip, validate_public_http_url
 from backend.engine.scheduler import resolve_step_limits
 
-from .models import VideoPostprocUpdateRequest
+from .models import MusicUpdateRequest, VideoPostprocUpdateRequest
 from .repo import SettingsRepository
 from .service import QwenTtsSettingsService
 from .video_postproc_service import VideoPostprocSettingsService
@@ -315,6 +317,103 @@ class SystemSettingsService:
         }
 
     # ---- Tela H3 ----
+
+    # ---- Music (audio.cpp / ACE-Step 1.5 CLI) ----
+    def _project_music(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
+        v = saved or {}
+        exe = str(v.get("executablePath") or "")
+        model = str(v.get("modelPath") or "")
+        backend = str(v.get("backend") or "cuda").strip().lower() or "cuda"
+        return {
+            "id": "music",
+            "format": "zane-studio.music/v1",
+            "configured": bool(exe and model),
+            "nextAction": "check_music_settings",
+            "revision": int(revision),
+            "enabled": bool(v.get("enabled", False)),
+            "executablePath": exe,
+            "modelPath": model,
+            "backend": backend,
+            "device": int(v.get("device") if v.get("device") is not None else 0),
+            "defaultDurationSeconds": int(v.get("defaultDurationSeconds") or 30),
+            "defaultSteps": int(v.get("defaultSteps") or 8),
+            "timeoutSeconds": int(v.get("timeoutSeconds") or 600),
+        }
+
+    async def get_music(self) -> dict[str, Any]:
+        row = await self._repo.get("music")
+        return self._project_music(row.value if row else None, row.revision if row else 0)
+
+    async def update_music(self, req: MusicUpdateRequest) -> dict[str, Any]:
+        backend = req.backend.strip().lower()
+        if backend not in {"cuda", "cpu", "vulkan", "hip", "best"}:
+            raise ApiError(400, "MUSIC_INVALID_CONFIG", "audio.cpp backend 无效，仅支持 cuda/cpu/vulkan/hip/best")
+        payload = {
+            "enabled": req.enabled,
+            "executablePath": req.executablePath.strip(),
+            "modelPath": req.modelPath.strip(),
+            "backend": backend,
+            "device": int(req.device),
+            "defaultDurationSeconds": int(req.defaultDurationSeconds),
+            "defaultSteps": int(req.defaultSteps),
+            "timeoutSeconds": int(req.timeoutSeconds),
+        }
+        stored = await self._repo.put_checked("music", req.revision, payload)
+        return self._project_music(stored.value, stored.revision)
+
+    async def check_music(self) -> dict[str, Any]:
+        cfg = await self.get_music()
+        exe_path = Path(cfg["executablePath"]) if cfg["executablePath"] else None
+        mod_path = Path(cfg["modelPath"]) if cfg["modelPath"] else None
+        exe_ok = bool(exe_path and exe_path.is_file())
+        mod_ok = bool(mod_path and mod_path.exists())
+        version = ""
+        version_ok = False
+        version_msg = "未找到 audio.cpp CLI，跳过版本探测"
+        if exe_ok and exe_path is not None:
+            try:
+                completed = await asyncio.to_thread(
+                    subprocess.run,
+                    [str(exe_path), "--version"],
+                    cwd=str(exe_path.parent),
+                    capture_output=True,
+                    timeout=10.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+            except subprocess.TimeoutExpired:
+                version_msg = "audio.cpp --version 执行超时"
+            except OSError as exc:
+                version_msg = f"无法执行 audio.cpp CLI：{exc}"
+            else:
+                text = (completed.stdout or b"").decode("utf-8", "replace").strip()
+                err_text = (completed.stderr or b"").decode("utf-8", "replace").strip()
+                if completed.returncode == 0 and text:
+                    first_line = text.splitlines()[0].strip()
+                    version = first_line
+                    version_ok = True
+                    if cfg["backend"] == "cuda" and "cuda" not in text.lower():
+                        version_ok = False
+                        version_msg = f"{first_line}（未检测到 cuda 后端支持）"
+                    else:
+                        version_msg = f"{first_line}（可用）"
+                else:
+                    version_msg = f"audio.cpp --version 返回码 {completed.returncode}{f'：{err_text[:160]}' if err_text else ''}"
+        checks = [
+            {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "audio.cpp CLI 存在" if exe_ok else "未找到 audio.cpp CLI 可执行文件"},
+            {"code": "version", "status": "pass" if version_ok else "fail", "message": version_msg},
+            {"code": "model_path", "status": "pass" if mod_ok else "fail", "message": "ACE-Step 模型文件/目录存在" if mod_ok else "未找到 ACE-Step 模型路径"},
+        ]
+        ready = bool(cfg["enabled"]) and exe_ok and version_ok and mod_ok
+        return {
+            "revision": cfg["revision"],
+            "configured": cfg["configured"],
+            "enabled": cfg["enabled"],
+            "ready": ready,
+            "executableExists": exe_ok,
+            "modelExists": mod_ok,
+            "version": version,
+            "checks": checks,
+        }
     def _project_tela(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
         v = saved or {}
         exe = str(v.get("executablePath") or "")
