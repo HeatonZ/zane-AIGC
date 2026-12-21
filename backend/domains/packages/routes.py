@@ -54,12 +54,20 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
     @registry.operation(
         op_id="download_own_code_package_export", method="GET",
         path="/api/v1/self/packages/{package_id}/runs/{package_run_id}/export",
-        access="authenticated", summary="下载本人场景包运行的受控剪辑包",
+        access="authenticated", allow_head=True, summary="下载本人场景包运行的受控剪辑包",
         response_model=_PackageExportResponse, tags=("packages",),
     )
     async def download_own_export(ctx: RequestContext) -> OperationResult:
         assert ctx.principal is not None
-        return await service.read_export(ctx.principal, ctx.path_params["package_id"], ctx.path_params["package_run_id"])
+        return await service.read_export(
+            ctx.principal,
+            ctx.path_params["package_id"],
+            ctx.path_params["package_run_id"],
+            range_header=ctx.range_header,
+            if_none_match=ctx.if_none_match,
+            cache_control=ctx.cache_control,
+            method=ctx.method,
+        )
 
     # ---- Admin code-package routes ----
     @registry.operation(
