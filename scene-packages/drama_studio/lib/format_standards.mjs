@@ -18,6 +18,8 @@ export const FORMAT_PRESETS = {
     defaultDirectorStyle: "3D漫剧国漫爽燃流",
     defaultStyle:
       "国漫3D高精电影级渲染（虚幻5/追光/若森级PBR材质、发丝与布料微动态），高对比戏剧体积光与冷暖边缘轮廓光，竖屏大特写与极端低机位压迫构图，角色五官服饰跨镜头零漂移。",
+    characterModelingStandard:
+      "顶级国漫3D电影级角色建模与颜值标准（虚幻5/追光/若森/玄机级精模）：五官立体精致、黄金骨相比例、高颜值俊美耐看（绝非路人脸或网红蛇精脸），眼神清澈有神带高光反射与自然次表面散射（SSS）通透肌肤质感；发丝根根分明且有自然蓬松层次与微动态，服饰刺绣/织物纹理/金属饰件/配饰细节考究贴合人设；身材比例修长挺拔、姿态自然有气场；三视图/定妆照正面与侧背面五官发型服饰高度一致，严禁畸形崩脸、斗鸡眼、五官模糊、塑料蜡像皮、廉价低模锯齿或油腻畸变。",
     defaultRatio: "9:16 (Portrait Widescreen)",
     styleLockNegative: "严禁混入2D平面光环、卡通贴片、过曝白洞、塑料蜡像感或廉价低模锯齿",
     recommendedSegmentSeconds: 5,
@@ -54,6 +56,8 @@ export const FORMAT_PRESETS = {
     defaultStyle:
       "竖屏精品写实短剧电影感，高对比冷暖戏剧光影，人脸肤质自然锐利、浅景深突出情绪微表情，构图预留 9:16 底部字幕与右侧交互安全区。",
     defaultRatio: "9:16 (Portrait Widescreen)",
+    characterModelingStandard:
+      "精品写实短剧高颜值主角标准：五官端正精致上镜、骨相立体辨识度强、眼神有戏，皮肤质感自然细腻保留真实光影细节（严禁过度网红磨皮塑料脸或畸形变形），发型妆造干练考究、服装剪裁合身有质感，人物精气神与身份气质一眼入戏。",
     styleLockNegative: "严禁塑料网红磨皮、过曝死白、二次元卡通滤镜或无焦晃动镜头",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
@@ -90,6 +94,8 @@ export const FORMAT_PRESETS = {
       "2D 精致赛璐璐动画平涂，清晰锐利黑色线稿与高饱和情绪色块，夸张表情反差与漫画速度线/黑边特写构图，角色五官发型跨镜零漂移。",
     defaultRatio: "9:16 (Portrait Widescreen)",
     styleLockNegative: "严禁漂移为3D渲染、写实摄影、油画厚涂或模糊水彩质感",
+    characterModelingStandard:
+      "精品2D国漫/日漫高颜值立绘标准：五官清俊精致、眼眸透亮有层次高光、头身比修长舒展，线条利落干净、赛璐璐光影配色高级，发型轮廓与服饰配色极具记忆点且跨角度零崩坏，严禁五官歪斜、敷衍草稿线或廉价贴图感。",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6.5,
     recommendedEpisodeSeconds: 45,
@@ -123,6 +129,8 @@ export const FORMAT_PRESETS = {
       "精品条漫/国漫插画动态化质感，锐利精绘线稿、强对比阴影与局部动态特效（飘发、流光、速度线、镜头推拉摇移），主体清晰稳定。",
     defaultRatio: "9:16 (Portrait Widescreen)",
     styleLockNegative: "严禁大幅度失真扭曲、写实3D混入、画面糊成残影或模型手绘乱码对话框",
+    characterModelingStandard:
+      "精品条漫/高精插画级人物立绘标准：主角与核心配角颜值出众、五官刻画精细（睫毛、虹膜高光、唇部与发丝层次清晰），服化道华丽有辨识度、光影立体耐看，确保推拉特写镜头下脸部依旧精致不糊不崩。",
     recommendedSegmentSeconds: 5,
     maxRecommendedSegmentSeconds: 6,
     recommendedEpisodeSeconds: 45,
@@ -156,6 +164,8 @@ export const FORMAT_PRESETS = {
       "电影级高规格实拍/CG光影质感，大纵深广角与克制推轨运镜，真实物理尺度反差、丰富暗部细节与强沉浸环境声场。",
     defaultRatio: "16:9 (Widescreen)",
     styleLockNegative: "严禁廉价塑料霓虹、过度锐化磨皮、卡通贴片或浮夸短视频剪辑特效",
+    characterModelingStandard:
+      "电影级高精度写实/CG人物造型标准：面部解剖结构精准真实、微表情与皮肤纹理细腻自然、光影塑造出强烈立体骨相与银幕质感，服饰道具做旧与材质真实可信，严禁廉价CG塑料感、恐怖谷僵硬或面部比例失衡。",
     recommendedSegmentSeconds: 7,
     maxRecommendedSegmentSeconds: 10,
     recommendedEpisodeSeconds: 60,
@@ -211,6 +221,9 @@ export function parseFormatOverrides(raw) {
       const n = Number(obj[key]);
       if (Number.isFinite(n)) out[key] = Math.min(max, Math.max(min, n));
     }
+  if (typeof obj.characterModelingStandard === "string" && obj.characterModelingStandard.trim()) {
+    out.characterModelingStandard = obj.characterModelingStandard.trim();
+  }
   }
   if (typeof obj.styleLockNegative === "string" && obj.styleLockNegative.trim()) {
     out.styleLockNegative = obj.styleLockNegative.trim();
@@ -299,6 +312,11 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
       `【每 ${gap} 秒必出爽点 + 持续钩子 + 零冗余快节奏】每 ${gap} 秒内必须落地 1 个明确爽点/反转/打脸/信息爆点，并顺势抛下一个微钩子（新压迫、底牌半露、反问或突发异动）；信息密度拉满、切点干脆，严禁寒暄、空镜、慢走背影与重复铺垫，删掉一切不推动冲突或情绪的冗余内容。`,
     );
   }
+  if ((stage === "storyboard" || stage === "segment") && preset.characterModelingStandard) {
+    rules.push(
+      "【人物建模与精致颜值跨镜锁定】严格保持参考定妆图（<Picture M>）的精致五官骨相、发丝层次、服饰材质与高颜值建模水准，特写/中近景必须人脸清晰立体耐看，严禁崩脸、五官漂移、低模塑料化或画质降级。",
+    );
+  }
   if (preset.allowBackgroundMusic === false) {
     rules.push(
       "【严禁背景音乐/配乐（仅保留必要对白与音效）】全程严禁任何背景音乐（BGM）、配乐、旋律、伴奏或乐器演奏；声音轨只保留必要的角色原声对白、呼吸情绪声与贴合画面的真实音效/环境音（SFX）。",
@@ -306,6 +324,17 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
   }
   return `【内容制作标准：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒，上限 ${preset.maxRecommendedSegmentSeconds} 秒）】\n`
     + rules.map((r) => `- ${r}`).join("\n");
+}
+
+export function formatCharacterModelingBlock(formatPresetKey, formatOverrides = null) {
+  const preset = resolveFormatPreset(formatPresetKey, formatOverrides);
+  const std = String(preset.characterModelingStandard || "").trim();
+  if (!std) return "";
+  return [
+    `【人物定妆与高精度建模颜值硬标准（${preset.label}）】`,
+    `- ${std}`,
+    "- 人物图是全剧跨镜头一致性与观众第一眼留存的核心锚点：必须做到主体清晰居中、光照均匀通透、五官与服饰细节经得起大特写检验；配角也需保持同等级精细建模与高辨识度，严禁敷衍建模或背景糊脸。",
+  ].join("\n");
 }
 
 export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {}) {
