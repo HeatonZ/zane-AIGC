@@ -45,7 +45,11 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const rawClips = parseJsonArrayInput(inputs.clips ?? inputs.edit_list, "clips");
   const rawOverlays = parseJsonArrayInput(inputs.overlays, "overlays");
   const rawSfx = parseJsonArrayInput(inputs.sfx_tracks, "sfx_tracks");
-
+  const rawFx = parseJsonArrayInput(inputs.fx_events, "fx_events");
+  const rawDub = parseJsonArrayInput(inputs.dub_tracks, "dub_tracks");
+  const autoJCutSec = inputs.auto_j_cut_sec != null && Number.isFinite(Number(inputs.auto_j_cut_sec))
+    ? Math.max(0, Math.min(2.0, Number(inputs.auto_j_cut_sec)))
+    : 0;
   let planSegments;
   let segments;
   if (rawClips.length > 0) {
@@ -64,10 +68,20 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       const trimStart = item.trim_start ?? item.trimStart ?? item.in_sec;
       const trimEnd = item.trim_end ?? item.trimEnd ?? item.out_sec;
       const durationSec = item.duration_sec ?? item.durationSec;
+      const jCutSec = item.j_cut_sec ?? item.jCutSec;
+      const lCutSec = item.l_cut_sec ?? item.lCutSec;
       if (trimStart != null && Number.isFinite(Number(trimStart))) entry.trimStart = Math.max(0, Number(trimStart));
       if (trimEnd != null && Number.isFinite(Number(trimEnd))) entry.trimEnd = Math.max(0, Number(trimEnd));
       if (durationSec != null && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0) {
         entry.durationSec = Number(durationSec);
+      }
+      if (jCutSec != null && Number.isFinite(Number(jCutSec)) && Number(jCutSec) > 0) {
+        entry.jCutSec = Math.min(2.0, Number(jCutSec));
+      } else if (autoJCutSec > 0 && planSegments.length > 0) {
+        entry.jCutSec = autoJCutSec;
+      }
+      if (lCutSec != null && Number.isFinite(Number(lCutSec)) && Number(lCutSec) > 0) {
+        entry.lCutSec = Math.min(2.0, Number(lCutSec));
       }
       planSegments.push(entry);
       segments.push(segId);
@@ -80,7 +94,11 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     if (!ordered.length || ordered.some(seg => seg.status !== "completed" || !seg.sceneRunId)) {
       throw new Error("所有已登记分段完成后才可拼片");
     }
-    planSegments = ordered.map(seg => ({ runId: seg.sceneRunId, files: seg.files }));
+    planSegments = ordered.map((seg, idx) => ({
+      runId: seg.sceneRunId,
+      files: seg.files,
+      ...(autoJCutSec > 0 && idx > 0 ? { jCutSec: autoJCutSec } : {}),
+    }));
     segments = ordered.map(seg => seg.segment);
   }
 
@@ -145,26 +163,68 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     cursorSec = endSec;
   }
 
+  const resolveAnchoredStart = (item) => {
+    let resolvedStart = Number.isFinite(Number(item.start_sec ?? item.startSec))
+      ? Math.max(0, Number(item.start_sec ?? item.startSec))
+      : 0;
+    const segRef = typeof item.segment === "string" ? item.segment.trim() : "";
+    const anchor = typeof item.anchor === "string" ? item.anchor.trim().toLowerCase() : "start";
+    if (segRef && segmentTimeline.has(segRef)) {
+      const span = segmentTimeline.get(segRef);
+      const rel = Number.isFinite(Number(item.at_sec ?? item.atSec ?? item.offset_sec ?? item.offsetSec))
+        ? Number(item.at_sec ?? item.atSec ?? item.offset_sec ?? item.offsetSec)
+        : 0;
+      const base = anchor === "end" ? span.endSec : span.startSec;
+      resolvedStart = Math.max(0, Number((base + rel).toFixed(3)));
+    }
+    return { startSec: resolvedStart, segRef, anchor };
+  };
+
   const normalizedSfx = rawSfx
     .filter(s => s && typeof s === "object" && s.audio)
     .map(s => {
-      let resolvedStart = Number.isFinite(Number(s.start_sec ?? s.startSec))
-        ? Math.max(0, Number(s.start_sec ?? s.startSec))
-        : 0;
-      const segRef = typeof s.segment === "string" ? s.segment.trim() : "";
-      const anchor = typeof s.anchor === "string" ? s.anchor.trim().toLowerCase() : "start";
-      if (segRef && segmentTimeline.has(segRef)) {
-        const span = segmentTimeline.get(segRef);
-        const rel = Number.isFinite(Number(s.at_sec ?? s.atSec ?? s.offset_sec ?? s.offsetSec))
-          ? Number(s.at_sec ?? s.atSec ?? s.offset_sec ?? s.offsetSec)
-          : 0;
-        const base = anchor === "end" ? span.endSec : span.startSec;
-        resolvedStart = Math.max(0, Number((base + rel).toFixed(3)));
-      }
+      const { startSec, segRef, anchor } = resolveAnchoredStart(s);
       return {
         audio: s.audio,
-        startSec: resolvedStart,
+        startSec,
         volume: Number.isFinite(Number(s.volume)) ? Number(s.volume) : 0.85,
+        ...(segRef ? { segment: segRef, anchor } : {}),
+      };
+    });
+
+  const normalizedFx = rawFx
+    .filter(f => f && typeof f === "object" && typeof (f.type ?? f.kind) === "string")
+    .map(f => {
+      const kind = String(f.type ?? f.kind).trim().toLowerCase();
+      const { startSec, segRef, anchor } = resolveAnchoredStart(f);
+      return {
+        type: kind,
+        startSec,
+        durationSec: Number.isFinite(Number(f.duration_sec ?? f.durationSec))
+          ? Math.max(0.06, Number(f.duration_sec ?? f.durationSec))
+          : 0.25,
+        intensity: Number.isFinite(Number(f.intensity)) ? Number(f.intensity) : 1.0,
+        ...(segRef ? { segment: segRef, anchor } : {}),
+      };
+    })
+    .filter(f => ["shake", "flash_white", "flash_black", "punch_zoom"].includes(f.type));
+
+  const normalizedDub = rawDub
+    .filter(d => d && typeof d === "object" && d.audio)
+    .map(d => {
+      const { startSec, segRef, anchor } = resolveAnchoredStart(d);
+      const explicitDur = d.duration_sec ?? d.durationSec;
+      const spanDur = segRef && segmentTimeline.has(segRef) ? segmentTimeline.get(segRef).durationSec : null;
+      const durationSec = explicitDur != null && Number.isFinite(Number(explicitDur)) && Number(explicitDur) > 0
+        ? Number(explicitDur)
+        : spanDur;
+      const replaceMode = String(d.replace_mode ?? d.replaceMode ?? "mute_original").trim().toLowerCase();
+      return {
+        audio: d.audio,
+        startSec,
+        ...(durationSec != null ? { durationSec } : {}),
+        volume: Number.isFinite(Number(d.volume)) ? Number(d.volume) : 1.0,
+        replaceMode: ["mute_original", "duck_original", "mix"].includes(replaceMode) ? replaceMode : "mute_original",
         ...(segRef ? { segment: segRef, anchor } : {}),
       };
     });
@@ -184,18 +244,20 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     : undefined;
   const audioLimiter = typeof inputs.audio_limiter === "boolean"
     ? inputs.audio_limiter
-    : ((bgmAudio || normalizedSfx.length > 0) ? true : undefined);
+    : ((bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0) ? true : undefined);
 
   const exportPlan = {
     kind: "episode-video",
     title: target.label || episodeLabel(series, episodeNo),
     segments: planSegments,
     ...(normalizedOverlays.length ? { overlays: normalizedOverlays } : {}),
+    ...(normalizedFx.length ? { fxEvents: normalizedFx.map(({ type, startSec, durationSec, intensity }) => ({ type, startSec, durationSec, intensity })) } : {}),
     ...(keepOriginalAudio !== undefined ? { keepOriginalAudio } : {}),
     ...(originalVolume !== undefined ? { originalVolume } : {}),
     ...(bgmAudio ? { bgmAudio } : {}),
     ...(bgmVolume !== undefined ? { bgmVolume } : {}),
     ...(normalizedSfx.length ? { sfxTracks: normalizedSfx.map(({ audio, startSec, volume }) => ({ audio, startSec, volume })) } : {}),
+    ...(normalizedDub.length ? { dubTracks: normalizedDub.map(({ audio, startSec, durationSec, volume, replaceMode }) => ({ audio, startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode })) } : {}),
     ...(audioLimiter !== undefined ? { audioLimiter } : {}),
   };
 
@@ -226,9 +288,13 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(result.mode ? { mode: result.mode } : {}),
       ...(result.durationSec != null ? { durationSec: result.durationSec } : {}),
       ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
+      ...(result.hasBgm != null ? { hasBgm: result.hasBgm } : {}),
       ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
+      ...(result.fxCount != null ? { fxCount: result.fxCount } : {}),
+      ...(result.dubCount != null ? { dubCount: result.dubCount } : {}),
       ...(normalizedSfx.length ? { sfxTimeline: normalizedSfx.map(({ startSec, volume, segment, anchor }) => ({ startSec, volume, ...(segment ? { segment, anchor } : {}) })) } : {}),
-      ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
+      ...(normalizedFx.length ? { fxTimeline: normalizedFx.map(({ type, startSec, durationSec, intensity, segment, anchor }) => ({ type, startSec, durationSec, intensity, ...(segment ? { segment, anchor } : {}) })) } : {}),
+      ...(normalizedDub.length ? { dubTimeline: normalizedDub.map(({ startSec, durationSec, volume, replaceMode, segment, anchor }) => ({ startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode, ...(segment ? { segment, anchor } : {}) })) } : {}),
       ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
       ...(result.qc ? { qc: result.qc } : {}),
     },

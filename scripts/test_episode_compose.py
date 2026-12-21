@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 from backend.domains.packages.episode_compose import (
     EpisodeClipSpec,
+    EpisodeDubSpec,
+    EpisodeFxSpec,
     EpisodeOverlaySpec,
     EpisodeSfxSpec,
     build_drawtext_filter,
@@ -115,6 +120,97 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertEqual(len(qc["silenceGaps"]), 1)
         self.assertAlmostEqual(qc["silenceGaps"][0]["durationSec"], 2.62, places=2)
         self.assertTrue(any("长静音断层" in w for w in qc["warnings"]))
+
+    def test_jl_cut_fx_and_dub_track_replacement_filtergraph_and_real_ffmpeg(self) -> None:
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1", "jCutSec": 0.3}]}))
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1"}], "fxEvents": [{"type": "shake", "startSec": 1.0}]}))
+        self.assertTrue(needs_nle_pipeline({"segments": [{"runId": "r1"}], "dubTracks": [{"audio": {"assetId": "d1"}, "startSec": 1.0}]}))
+
+        cmd, total_dur = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[
+                EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=3.0, has_audio=True, trim_start=0.0, trim_end=2.0, l_cut_sec=0.3),
+                EpisodeClipSpec(path=Path("s02.mp4"), duration_sec=3.0, has_audio=True, trim_start=0.5, trim_end=2.5, j_cut_sec=0.25),
+            ],
+            output_path=Path("out.mp4"),
+            width=360,
+            height=640,
+            fps=24.0,
+            fx_events=[
+                EpisodeFxSpec(kind="shake", start_sec=1.8, duration_sec=0.25, intensity=1.2),
+                EpisodeFxSpec(kind="flash_white", start_sec=2.0, duration_sec=0.12, intensity=1.0),
+                EpisodeFxSpec(kind="punch_zoom", start_sec=2.5, duration_sec=0.3, intensity=1.0),
+            ],
+            dub_tracks=[
+                EpisodeDubSpec(path=Path("dub1.wav"), start_sec=2.1, duration_sec=1.2, volume=1.0, replace_mode="mute_original"),
+            ],
+            sfx_tracks=[EpisodeSfxSpec(path=Path("slap.wav"), start_sec=1.8, volume=0.9)],
+            audio_limiter=True,
+        )
+        self.assertEqual(total_dur, 4.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("concat=n=2:v=1:a=0[vcat]", fc)
+        self.assertIn("[ajl0]", fc)
+        self.assertIn("[ajl1]", fc)
+        self.assertIn("[vfx]", fc)
+        self.assertIn("drawbox=x=0:y=0:w=iw:h=ih:color=white@", fc)
+        self.assertIn("volume=0.000:enable='between(t,2.100,3.300)'", fc)
+        self.assertIn("[adub0]", fc)
+        self.assertIn("[asfx0]", fc)
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            c1 = tmp_dir / "c1.mp4"
+            c2 = tmp_dir / "c2.mp4"
+            dub = tmp_dir / "dub.wav"
+            sfx = tmp_dir / "sfx.wav"
+            out = tmp_dir / "master.mp4"
+            for clip_p, freq in ((c1, 440), (c2, 660)):
+                subprocess.run(
+                    [
+                        ffmpeg_bin, "-nostdin", "-v", "error", "-y",
+                        "-f", "lavfi", "-i", "color=c=blue:s=360x640:d=2.5:r=24",
+                        "-f", "lavfi", "-i", f"sine=frequency={freq}:duration=2.5",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(clip_p),
+                    ],
+                    check=True,
+                )
+            subprocess.run(
+                [ffmpeg_bin, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=880:duration=1.0", str(dub)],
+                check=True,
+            )
+            subprocess.run(
+                [ffmpeg_bin, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=0.3", str(sfx)],
+                check=True,
+            )
+            real_cmd, _ = build_episode_ffmpeg_args(
+                ffmpeg=ffmpeg_bin,
+                clips=[
+                    EpisodeClipSpec(path=c1, duration_sec=2.5, has_audio=True, trim_start=0.0, trim_end=1.8, l_cut_sec=0.25),
+                    EpisodeClipSpec(path=c2, duration_sec=2.5, has_audio=True, trim_start=0.4, trim_end=2.2, j_cut_sec=0.25),
+                ],
+                output_path=out,
+                width=360,
+                height=640,
+                fps=24.0,
+                fx_events=[
+                    EpisodeFxSpec(kind="shake", start_sec=1.6, duration_sec=0.25, intensity=1.0),
+                    EpisodeFxSpec(kind="flash_white", start_sec=1.8, duration_sec=0.12, intensity=0.9),
+                    EpisodeFxSpec(kind="punch_zoom", start_sec=2.2, duration_sec=0.3, intensity=1.0),
+                ],
+                dub_tracks=[
+                    EpisodeDubSpec(path=dub, start_sec=1.9, duration_sec=1.0, volume=1.0, replace_mode="mute_original"),
+                ],
+                sfx_tracks=[EpisodeSfxSpec(path=sfx, start_sec=1.6, volume=0.9)],
+                audio_limiter=True,
+            )
+            res = subprocess.run(real_cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertTrue(out.is_file() and out.stat().st_size > 1000)
+            self.assertIn(b"ftyp", out.read_bytes()[:16])
 
 if __name__ == "__main__":
     unittest.main()

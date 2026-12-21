@@ -27,6 +27,8 @@ from backend.engine.providers.video_postproc import run_process
 
 from .episode_compose import (
     EpisodeClipSpec,
+    EpisodeDubSpec,
+    EpisodeFxSpec,
     EpisodeOverlaySpec,
     EpisodeSfxSpec,
     build_episode_ffmpeg_args,
@@ -656,6 +658,8 @@ class PackageRuntime:
                 trim_end = float(meta["trimEnd"]) if isinstance(meta.get("trimEnd"), (int, float)) else None
                 if trim_end is None and isinstance(meta.get("durationSec"), (int, float)) and float(meta["durationSec"]) > 0:
                     trim_end = (trim_start or 0.0) + float(meta["durationSec"])
+                j_cut = float(meta["jCutSec"]) if isinstance(meta.get("jCutSec"), (int, float)) else 0.0
+                l_cut = float(meta["lCutSec"]) if isinstance(meta.get("lCutSec"), (int, float)) else 0.0
                 clip_specs.append(
                     EpisodeClipSpec(
                         path=path,
@@ -663,10 +667,10 @@ class PackageRuntime:
                         has_audio=bool(qc_probe.get("hasAudio", True)),
                         trim_start=trim_start,
                         trim_end=trim_end,
+                        j_cut_sec=max(0.0, j_cut),
+                        l_cut_sec=max(0.0, l_cut),
                     )
                 )
-
-            raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
             overlay_specs: list[EpisodeOverlaySpec] = []
             for item in raw_overlays[:40]:
                 if not isinstance(item, dict):
@@ -691,7 +695,6 @@ class PackageRuntime:
             bgm_path: Path | None = None
             if plan.get("bgmAudio"):
                 bgm_path = await self._materialize_story_media(plan["bgmAudio"], "audio", execution, work_dir, "bgm")
-
             sfx_specs: list[EpisodeSfxSpec] = []
             raw_sfx = plan.get("sfxTracks") if isinstance(plan.get("sfxTracks"), list) else []
             for idx, item in enumerate(raw_sfx[:20]):
@@ -703,6 +706,49 @@ class PackageRuntime:
                         path=sfx_file,
                         start_sec=max(0.0, float(item.get("startSec") or 0.0)),
                         volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 0.85,
+                    )
+                )
+
+            fx_specs: list[EpisodeFxSpec] = []
+            raw_fx = plan.get("fxEvents") if isinstance(plan.get("fxEvents"), list) else []
+            for item in raw_fx[:40]:
+                if not isinstance(item, dict):
+                    continue
+                kind = str(item.get("type") or item.get("kind") or "").strip().lower()
+                if kind not in ("shake", "flash_white", "flash_black", "punch_zoom"):
+                    continue
+                fx_specs.append(
+                    EpisodeFxSpec(
+                        kind=kind,
+                        start_sec=max(0.0, float(item.get("startSec") or 0.0)),
+                        duration_sec=max(0.06, float(item.get("durationSec") or 0.25)),
+                        intensity=float(item.get("intensity")) if isinstance(item.get("intensity"), (int, float)) else 1.0,
+                    )
+                )
+
+            dub_specs: list[EpisodeDubSpec] = []
+            raw_dub = plan.get("dubTracks") if isinstance(plan.get("dubTracks"), list) else []
+            for idx, item in enumerate(raw_dub[:20]):
+                if not isinstance(item, dict) or not item.get("audio"):
+                    continue
+                dub_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"dub-{idx}")
+                dub_dur: float | None = (
+                    float(item["durationSec"])
+                    if isinstance(item.get("durationSec"), (int, float)) and float(item["durationSec"]) > 0
+                    else None
+                )
+                if dub_dur is None:
+                    try:
+                        dub_dur = await self._probe_audio_duration(dub_file)
+                    except Exception:
+                        dub_dur = None
+                dub_specs.append(
+                    EpisodeDubSpec(
+                        path=dub_file,
+                        start_sec=max(0.0, float(item.get("startSec") or 0.0)),
+                        duration_sec=dub_dur,
+                        volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 1.0,
+                        replace_mode=str(item.get("replaceMode") or "mute_original").strip().lower(),
                     )
                 )
 
@@ -719,11 +765,13 @@ class PackageRuntime:
                 height=canvas_h,
                 fps=canvas_fps,
                 overlays=overlay_specs,
+                fx_events=fx_specs,
                 keep_original_audio=keep_orig,
                 original_volume=orig_vol,
                 bgm_path=bgm_path,
                 bgm_volume=bgm_vol,
                 sfx_tracks=sfx_specs,
+                dub_tracks=dub_specs,
                 audio_limiter=audio_limiter,
                 font_path=resolve_cjk_font_path(),
             )
@@ -748,9 +796,10 @@ class PackageRuntime:
             "segments": len(clip_specs),
             "mode": "nle_master",
             "durationSec": est_dur,
-            "overlayCount": len(overlay_specs),
-            "hasBgm": bgm_path is not None,
             "sfxCount": len(sfx_specs),
+            "fxCount": len(fx_specs),
+            "dubCount": len(dub_specs),
+            "audioLimiter": audio_limiter,
             "audioLimiter": audio_limiter,
             **({"qc": qc} if qc is not None else {}),
         }

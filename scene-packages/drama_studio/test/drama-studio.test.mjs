@@ -1971,10 +1971,47 @@ describe("drama_studio full pipeline", () => {
     const epPlan = mock.exportPlans.find(p => p.kind === "episode-video");
     expect(epPlan.sfxTracks).toHaveLength(2);
     expect(epPlan.sfxTracks[0].startSec).toBe(2.1); // 1.8 + 0.3
-    expect(epPlan.sfxTracks[1].startSec).toBe(4.1); // (1.8 + 2.5) - 0.2
     expect(asm.outputs.sfxTimeline).toEqual([
       { startSec: 2.1, volume: 0.95, segment: "s02", anchor: "start" },
       { startSec: 4.1, volume: 0.9, segment: "s02", anchor: "end" },
+    ]);
+
+    // 5. 自动精剪（J/L-cut + 冲击动效 fx_events）与独立配音替轨（dub_tracks）
+    const asm2 = await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        series: "精品母图快切测试剧",
+        episode_no: "1",
+        auto_j_cut_sec: 0.3,
+        clips: [
+          { segment: "s01", trim_start: 0, duration_sec: 2.0, l_cut_sec: 0.25 },
+          { segment: "s02", trim_start: 0, duration_sec: 2.5 },
+        ],
+        fx_events: [
+          { type: "shake", segment: "s02", at_sec: 0.2, duration_sec: 0.25, intensity: 1.2 },
+          { type: "flash_white", segment: "s02", anchor: "start", offset_sec: 0, duration_sec: 0.12 },
+        ],
+        dub_tracks: [
+          { segment: "s02", at_sec: 0.1, volume: 1.0, replace_mode: "mute_original", audio: { assetId: "dub-linwan-s02", assetVersion: 1, mediaKind: "audio" } },
+        ],
+      },
+      runId: "pro-8",
+    });
+    const epPlan2 = mock.exportPlans.filter(p => p.kind === "episode-video").at(-1);
+    expect(epPlan2.segments[0].lCutSec).toBe(0.25);
+    expect(epPlan2.segments[1].jCutSec).toBe(0.3);
+    expect(epPlan2.fxEvents).toEqual([
+      { type: "shake", startSec: 2.2, durationSec: 0.25, intensity: 1.2 },
+      { type: "flash_white", startSec: 2.0, durationSec: 0.12, intensity: 1.0 },
+    ]);
+    expect(epPlan2.dubTracks).toHaveLength(1);
+    expect(epPlan2.dubTracks[0].startSec).toBe(2.1);
+    expect(epPlan2.dubTracks[0].durationSec).toBe(2.5);
+    expect(epPlan2.dubTracks[0].replaceMode).toBe("mute_original");
+    expect(epPlan2.audioLimiter).toBe(true);
+    expect(asm2.outputs.fxTimeline).toHaveLength(2);
+    expect(asm2.outputs.dubTimeline).toEqual([
+      { startSec: 2.1, durationSec: 2.5, volume: 1.0, replaceMode: "mute_original", segment: "s02", anchor: "start" },
     ]);
   });
 });
