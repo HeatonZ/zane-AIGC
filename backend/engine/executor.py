@@ -423,6 +423,14 @@ class WorkflowExecutor:
                 ):
                     if self._tela_serve_manager is not None and cap_id != "core.tela":
                         await self._tela_serve_manager.yield_gpu()
+                    if cap_id != "core.comfyui":
+                        try:
+                            comfy_provider = self._providers.get("core.comfyui")
+                        except ApiError:
+                            comfy_provider = None
+                        yield_fn = getattr(comfy_provider, "yield_gpu", None)
+                        if callable(yield_fn):
+                            await yield_fn()
                     if on_running is not None:
                         await on_running()
                     return await provider.execute(pctx)

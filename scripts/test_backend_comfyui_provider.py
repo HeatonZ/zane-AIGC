@@ -122,6 +122,11 @@ class _MockComfyUI(BaseHTTPRequestHandler):
                 return
             self._json({"name": "uploaded.png", "subfolder": "zane-studio", "type": "input"})
             return
+        if path == "/free":
+            payload = json.loads(body.decode("utf-8")) if body else {}
+            state.setdefault("free_calls", []).append(payload)
+            self._json({"ok": True}, state.get("free_status", 200))
+            return
         if path == "/prompt":
             if state.get("prompt_status", 200) != 200:
                 self._json({"error": "prompt rejected", "node_errors": {}}, state["prompt_status"])
@@ -831,6 +836,98 @@ class ComfyUiProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(outcome.outcome_unknown)
         self.assertEqual(self.state["history_polls"], 0)
 
+    async def test_yield_gpu_noop_before_submit_and_frees_once_after_submit(self) -> None:
+        # Never submitted yet -> yield_gpu is a no-op
+        await self.provider.yield_gpu()
+        self.assertEqual(self.state.get("free_calls", []), [])
+
+        # Submit one prompt -> yield_gpu sends POST /free with unload_models + free_memory
+        outcome = await self.provider.execute(self._ctx(inputs={"prompt": "test"}))
+        self.assertEqual(outcome.status, "completed", outcome.error_message)
+        await self.provider.yield_gpu()
+        self.assertEqual(
+            self.state.get("free_calls", []),
+            [{"unload_models": True, "free_memory": True}],
+        )
+
+        # Second yield_gpu without another ComfyUI submit -> no-op
+        await self.provider.yield_gpu()
+        self.assertEqual(len(self.state.get("free_calls", [])), 1)
+
+    async def test_executor_yields_comfyui_only_when_switching_to_another_gpu_capability(self) -> None:
+        from backend.domains.runs.models import SubmitRunRequest
+        from backend.domains.runs.service import RunService
+        from backend.engine.contracts import ProviderOutcome, ProviderRegistry
+        from backend.engine.executor import WorkflowExecutor
+        from backend.engine.queue import MemoryRunStore
+        from backend.engine.scheduler import ResourceScheduler
+
+        class _DummyExclusiveGpu:
+            capability_id = "core.music"
+            gpu_mode = "exclusive"
+            external_receipt_required = False
+
+            async def validate_config(self, config: dict) -> None:
+                return None
+
+            async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+                return ProviderOutcome(status="completed", outputs={"audio": "ok"})
+
+        comfy_provider = ComfyUiProvider(
+            settings_repo=_loopback_settings_repo(self.base_url),
+            artifacts_root=self.artifacts,
+            poll_interval_seconds=0.05,
+        )
+        store = MemoryRunStore()
+        registry = ProviderRegistry()
+        registry.register(comfy_provider)
+        registry.register(_DummyExclusiveGpu())
+        executor = WorkflowExecutor(store, registry, ResourceScheduler())
+        run_service = RunService(store, executor=executor)
+
+        def _comfy_step(step_id: str) -> dict:
+            return {
+                "id": step_id,
+                "kind": "comfyui",
+                "capabilityId": "core.comfyui",
+                "capabilityVersion": "1",
+                "inputs": [{"key": "prompt", "sourceRef": "input.prompt"}],
+                "outputs": [{"key": "images", "type": "image_list"}],
+                "comfyui": {
+                    "workflowFile": "Zane/i2i_UI.json",
+                    "bindings": self._image_bindings(),
+                },
+            }
+
+        music_step = {
+            "id": "music_1",
+            "capabilityId": "core.music",
+            "outputs": [{"key": "audio", "type": "text"}],
+        }
+        workflow = {
+            "inputs": [{"key": "prompt", "type": "text", "required": True}],
+            "steps": [_comfy_step("comfy_1"), _comfy_step("comfy_2"), music_step],
+        }
+        await run_service.submit_run(
+            SubmitRunRequest(
+                projectKey="comfy-yield-test",
+                sceneId="test_scene",
+                workflow=workflow,
+                inputValues={"prompt": "一只猫"},
+            ),
+            owner_user_id=None,
+            enforce_user_cap=False,
+        )
+        claimed = await store.claim_next("comfy-yield-test", uuid4(), 30)
+        self.assertIsNotNone(claimed)
+        finished = await executor.execute_claimed(claimed)
+        self.assertEqual(finished.status, "completed", finished.snapshot.get("stepStates"))
+        # Consecutive ComfyUI steps (comfy_1 -> comfy_2) do NOT call /free;
+        # switching to core.music (comfy_2 -> music_1) calls /free exactly once.
+        self.assertEqual(
+            self.state.get("free_calls", []),
+            [{"unload_models": True, "free_memory": True}],
+        )
 
 if __name__ == "__main__":
     unittest.main()
