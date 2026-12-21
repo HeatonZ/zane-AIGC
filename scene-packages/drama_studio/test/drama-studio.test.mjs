@@ -1740,4 +1740,51 @@ describe("drama_studio full pipeline", () => {
     expect(warnRes.outputs.receipt.voiceAlignmentWarnings?.length).toBe(1);
     expect(warnRes.outputs.receipt.voiceAlignmentWarnings[0]).toContain("林晚");
   });
+
+  test("每 10 秒爽点、持续钩子与零冗余快节奏标准：提示词注入与空档审计", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "s01 退婚羞辱，s02 喝茶闲聊，s03 走廊慢走，s04 亮出底牌反杀" },
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            { sheet_index: 1, duration_sec: 5, beat_role: "开场羞辱", summary: "退婚书甩在脸上", panels: [{ visual: "婆婆冷笑退婚", dialogue: "滚出去！" }] },
+            { sheet_index: 2, duration_sec: 6, beat_role: "过渡", summary: "宾客端起茶杯低声闲聊", panels: [{ visual: "大厅喝茶镜头", dialogue: "今天天气不错" }] },
+            { sheet_index: 3, duration_sec: 6, beat_role: "过渡", summary: "服务员慢慢走过走廊", panels: [{ visual: "背影慢走", dialogue: "" }] },
+            { sheet_index: 4, duration_sec: 5, beat_role: "反转卡点", summary: "助理推门亮出董事长底牌", panels: [{ visual: "大门推开鞠躬", dialogue: "董事长好！" }] },
+          ],
+        },
+        { key: "images", type: "image_list", value: [] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "十秒爽点测试剧", series_bible: "现代豪门退婚反杀", format_preset: "3d_manju" },
+      runId: "p10-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "十秒爽点测试剧", episode_no: "1", idea: "退婚宴当场反杀" },
+      runId: "p10-2",
+    });
+    const sbRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "十秒爽点测试剧", episode_no: "1" },
+      runId: "p10-3",
+    });
+
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).toContain("【每 10 秒必出爽点 + 持续钩子 + 零冗余快节奏】");
+    const check = sbRes.outputs.contentAudit.checks.find(c => c.dimension.includes("爽点与持续钩子密度"));
+    expect(check).toBeTruthy();
+    expect(check.passed).toBe(false);
+    expect(check.detail).toContain("5s–17s");
+  });
 });
