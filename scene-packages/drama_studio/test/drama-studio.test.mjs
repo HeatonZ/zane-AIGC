@@ -1284,7 +1284,7 @@ describe("drama_studio full pipeline", () => {
     const planCall = mock.sceneCalls.find(c => c.scene === "plan");
     expect(planCall.inputValues.constraints).toContain("3D 漫剧（国漫竖屏爽燃标准）");
     expect(planCall.inputValues.constraints).toContain("0–3秒必杀入戏");
-    expect(planCall.inputValues.target_beats).toBe(9);
+    expect(planCall.inputValues.target_beats).toBe(5);
 
     const sbRes = await pkg.run({
       action: "generate_storyboard",
@@ -1307,8 +1307,8 @@ describe("drama_studio full pipeline", () => {
       inputs: { series: "剑帝归来", episode_no: "1", segment: "s02" },
       runId: "mj-6",
     });
-    expect(s01.outputs.receipt.targetSeconds).toBe(5);
-    expect(s02.outputs.receipt.targetSeconds).toBe(5);
+    expect(s01.outputs.receipt.targetSeconds).toBe(12);
+    expect(s02.outputs.receipt.targetSeconds).toBe(12);
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.prompt).toContain("3D 漫剧（国漫竖屏爽燃标准）");
     expect(vCall.inputValues.prompt).toContain("拒绝静音 MV 感");
@@ -2232,8 +2232,7 @@ describe("drama_studio full pipeline", () => {
       },
       runId: "qd-1",
     });
-
-    // 1. 不显式传 symbolic_prop_mode 时默认开启，注入禁悬浮文字光幕指令；target_seconds=9 触发超长告警
+    // 1. 不显式传 symbolic_prop_mode 时默认开启，注入禁悬浮文字光幕指令；target_seconds=18（超出 15s 上限）触发超长告警
     const seg1 = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -2242,7 +2241,7 @@ describe("drama_studio full pipeline", () => {
         segment: "s01",
         brief: "少女掌心亮起契约光阵",
         dialogue: "林晚：从今天起，规则由我来定！",
-        target_seconds: 9,
+        target_seconds: 18,
       },
       runId: "qd-2",
     });
@@ -2251,7 +2250,7 @@ describe("drama_studio full pipeline", () => {
     expect(vCall1.inputValues.prompt).toContain("严禁在画面中渲染任何可读中英文文字、悬浮文字光幕");
     expect(seg1.outputs.receipt.durationWarning).toContain("超出当前体裁");
 
-    // 2. 显式传 symbolic_prop_mode=false 可关闭；5s 不触发超长告警
+    // 2. 显式传 symbolic_prop_mode=false 可关闭；12s（默认推荐 4 镜时长）不触发超长告警
     const seg2 = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -2260,7 +2259,7 @@ describe("drama_studio full pipeline", () => {
         segment: "s02",
         brief: "反派瞳孔骤缩后退半步",
         dialogue: "反派：不可能，你怎么会觉醒？",
-        target_seconds: 5,
+        target_seconds: 12,
         symbolic_prop_mode: false,
       },
       runId: "qd-3",
@@ -2354,5 +2353,82 @@ describe("drama_studio full pipeline", () => {
     const pkgJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const videoExec = pkgJson.zaneScenePackage.executors.find(e => e.key === "video");
     expect(videoExec.versionId).toBe("pub_h3_compiler_v057");
+  });
+
+  test("每段 4 镜 + 1 张四格分镜图标准：3D 漫剧默认 12s/上限 15s/sheet 模式，且多格分镜图禁止误作首帧硬锁", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "四格分镜脚本：每段 4 镜硬切" },
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            {
+              sheet_index: 1,
+              duration_sec: 12,
+              panel_count: 4,
+              layout: "2x2 4-panel grid",
+              beat_role: "0-3秒强冲突四镜硬切",
+              summary: "主角闯入大殿亮牌反杀",
+              speakers: ["主角", "反派"],
+              cut_out: "主角冷笑定格，反派骇然退后",
+              panels: [
+                { panel_no: 1, visual: "低机位推门气浪掀衣", speaker: "反派", dialogue: "你敢闯殿？" },
+                { panel_no: 2, visual: "主角瞳孔骤缩冷眼特写", speaker: "主角", dialogue: "今日清算。" },
+                { panel_no: 3, visual: "掌心剑印爆发金光", speaker: "", dialogue: "" },
+                { panel_no: 4, visual: "反派震惊后退半步", speaker: "反派", dialogue: "不可能！" },
+              ],
+            },
+          ],
+        },
+        { key: "result", type: "image_list", value: ["http://media/sb-4grid-s01.png"] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "四格分镜标准剧",
+        episode_no: "1",
+        idea: "主角闯入大殿亮牌反杀，反派震惊后退",
+        series_bible: "玄幻3D漫剧，主角白衣剑帝，反派黑袍长老",
+      },
+      runId: "fg-1",
+    });
+
+    const sb = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "四格分镜标准剧", episode_no: "1" },
+      runId: "fg-2",
+    });
+    expect(sb.outputs.storyboardMode).toBe("sheet");
+    expect(sb.outputs.contentAudit.score).toBe(100);
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).toContain("每段 4 镜 + 1 张四格分镜图标准");
+    expect(sbCall.inputValues.story).toContain("推荐单段 12 秒，上限 15 秒");
+
+    // 即使调用方误传 prev_frame_mode="keyframe"，多格 sheet 分镜图也不得被当首帧硬锁，必须自动切 Ref2V 并注入防拼格约束
+    const seg = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "四格分镜标准剧",
+        episode_no: "1",
+        segment: "s01",
+        prev_frame_mode: "keyframe",
+      },
+      runId: "fg-3",
+    });
+    expect(seg.outputs.receipt.prevFrameMode).toBe("reference");
+    expect(seg.outputs.receipt.prevFrameModeFallback).toContain("多格分镜表");
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(vCall.inputValues.first_frame).toBeUndefined();
+    expect(vCall.inputValues.references.length).toBeGreaterThanOrEqual(1);
+    expect(vCall.inputValues.prompt).toContain("Ref2V 四格分镜表主锚与参考图分工");
+    expect(vCall.inputValues.prompt).toContain("严禁拼格穿帮");
   });
 });
