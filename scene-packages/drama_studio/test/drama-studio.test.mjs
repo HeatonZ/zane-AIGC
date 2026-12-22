@@ -2993,4 +2993,55 @@ describe("drama_studio full pipeline", () => {
     expect(listEp1After.outputs.characterAssetsSource).toBe("series");
     expect(listEp1After.outputs.assets.character_assets.find(a => a.entityKey === "唐欣妍")?.assetId).toBe("tang-v1");
   });
+
+  test("删除分集（delete_episode）：移除总览、自动切换 activeEpisode、保留全剧设定与他集、允许同集号重建", async () => {
+    const mock = createMockFramework({});
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "删集测试剧", series_bible: "全局设定" },
+      runId: "de-0",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "删集测试剧", episode_no: "1", idea: "第一集" },
+      runId: "de-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "删集测试剧", episode_no: "2", idea: "第二集" },
+      runId: "de-2",
+    });
+
+    // 删除当前活跃的第 2 集
+    const delRes = await pkg.run({
+      action: "delete_episode",
+      inputs: { series: "删集测试剧", episode_no: "2" },
+      runId: "de-3",
+    });
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.remainingEpisodesCount).toBe(1);
+    expect(delRes.activeEpisode).toBe("删集测试剧 #1");
+
+    const summary = (await mock.framework.store.get("episode-state")).value;
+    expect("删集测试剧 #2" in summary.episodes).toBe(false);
+    expect("删集测试剧 #1" in summary.episodes).toBe(true);
+    expect(summary.series["删集测试剧"]).toBeTruthy();
+
+    // 已删除分集不能被 update_episode 更新
+    await expect(pkg.run({
+      action: "update_episode",
+      inputs: { series: "删集测试剧", episode_no: "2", idea: "不应成功" },
+      runId: "de-4",
+    })).rejects.toThrow("未找到该分集档案");
+
+    // 同一集号允许重新创建
+    const recreateRes = await pkg.run({
+      action: "create_episode",
+      inputs: { series: "删集测试剧", episode_no: "2", idea: "重建第二集" },
+      runId: "de-5",
+    });
+    expect(recreateRes.episodeKey).toBe("删集测试剧 #2");
+  });
 });

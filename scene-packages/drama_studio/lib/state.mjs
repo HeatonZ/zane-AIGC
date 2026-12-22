@@ -468,6 +468,47 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
     pruneSummaryToBudget(summary, key);
   }, log);
 }
+
+export async function removeEpisodeFromSummary(framework, key, series, log) {
+  let remainingEpisodesCount = 0;
+  let nextActiveEpisode = null;
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (!summary.episodes || typeof summary.episodes !== "object") summary.episodes = {};
+    if (key in summary.episodes) {
+      delete summary.episodes[key];
+    }
+    const allEntries = Object.entries(summary.episodes);
+    remainingEpisodesCount = allEntries.length;
+    if (summary.activeEpisode === key) {
+      const sameSeries = allEntries
+        .filter(([, ep]) => ep && ep.series === series)
+        .sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")));
+      const fallback = sameSeries[0]
+        || allEntries.sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")))[0]
+        || null;
+      if (fallback) {
+        const [nextKey, nextEp] = fallback;
+        summary.activeEpisode = nextKey;
+        summary.activeEpisodeLabel = nextEp?.label || nextKey;
+        summary.activeSeries = nextEp?.series || series;
+        summary.segments = nextEp?.segments ? Object.keys(nextEp.segments) : [];
+        summary.stages = nextEp?.stages || {};
+        summary.mergedAt = nextEp?.mergedAt || null;
+        nextActiveEpisode = nextKey;
+      } else {
+        summary.activeEpisode = null;
+        summary.activeEpisodeLabel = null;
+        summary.segments = [];
+        summary.stages = {};
+        summary.mergedAt = null;
+        nextActiveEpisode = null;
+      }
+    } else {
+      nextActiveEpisode = summary.activeEpisode || null;
+    }
+  }, log);
+  return { remainingEpisodesCount, activeEpisode: nextActiveEpisode };
+}
 /**
  * 解析当前生效的全局设定与资产（优先级：本次显式入参 > 本集记录 > 剧集级档案）。
  */

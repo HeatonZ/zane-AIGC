@@ -764,6 +764,13 @@
               ]
             },
             {
+              "action": "delete_episode",
+              "label": "删除本集",
+              "description": "删除指定分集档案（保留剧集全局设定与底层素材库，不影响其他分集，之后可重新创建同集号）",
+              "scope": "episode",
+              "inputFields": []
+            },
+            {
               "action": "generate_storyboard",
               "label": "3. 分镜拆段",
               "description": "生成分镜脚本与 9:16 分镜关键帧图（支持单格全画幅/多格分镜表，自动容错降级并入库），派生本集待拍分段队列",
@@ -984,6 +991,20 @@
             "ratio",
             "mp",
             "symbolic_prop_mode"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
+        },
+        {
+          "action": "delete_episode",
+          "toolName": "delete_episode",
+          "description": "删除指定剧集下的某一分集档案（写入墓碑标记并从 episode-state 总览移除，自动切换 activeEpisode；保留剧集全局设定与底层素材库，不影响其他分集，之后可重建同集号）。",
+          "inputFields": [
+            "series",
+            "episode_no"
           ],
           "requiredFields": [
             "series",
