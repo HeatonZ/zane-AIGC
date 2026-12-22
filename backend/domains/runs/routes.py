@@ -74,6 +74,7 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
             project_key=q.get("projectKey"),
             status=q.get("status"),
             scene_id=q.get("sceneId"),
+            package_run_id=q.get("packageRunId"),
             query=q.get("q"),
             limit=limit,
             cursor=q.get("cursor"),

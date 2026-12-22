@@ -8,6 +8,8 @@ from backend.core.errors import ApiError
 from backend.core.security import RequestContext
 
 from .models import (
+    AdminPackageRunDetailResponse,
+    AdminPackageRunListResponse,
     CancelPackageRunRequest,
     CodePackageListResponse,
     CodePackageMutationResponse,
@@ -183,6 +185,40 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
             principal=ctx.principal,
             owner_scope=None,
         )
+
+    @registry.operation(
+        op_id="list_code_package_admin_runs",
+        method="GET",
+        path="/api/v1/code-packages/{package_id}/admin-runs",
+        access="admin",
+        summary="分页列出管理端场景包自注册运行视图（由场景包投影钩子或宿主通用兜底生成）",
+        response_model=AdminPackageRunListResponse,
+        tags=("packages",),
+    )
+    async def list_code_package_admin_runs(ctx: RequestContext) -> AdminPackageRunListResponse:
+        q = dict(ctx.query_params)
+        return await service.list_admin_runs(
+            ctx.path_params["package_id"],
+            status=q.get("status"),
+            limit=_parse_int(q, "limit", default=30),
+            cursor=q.get("cursor"),
+        )
+
+    @registry.operation(
+        op_id="get_code_package_admin_run",
+        method="GET",
+        path="/api/v1/code-packages/{package_id}/admin-runs/{package_run_id}",
+        access="admin",
+        summary="读取管理端场景包自注册运行详情与关联底层子场景运行",
+        response_model=AdminPackageRunDetailResponse,
+        tags=("packages",),
+    )
+    async def get_code_package_admin_run(ctx: RequestContext) -> AdminPackageRunDetailResponse:
+        return await service.get_admin_run(
+            ctx.path_params["package_id"],
+            ctx.path_params["package_run_id"],
+        )
+
     @registry.operation(
         op_id="cancel_code_package_run",
         method="POST",

@@ -32,6 +32,7 @@ class CodePackageSummary(BaseModel):
     inputs: list[dict[str, Any]] = Field(default_factory=list)
     pricing: dict[str, Any] = Field(default_factory=dict)
     presentation: dict[str, Any] = Field(default_factory=dict)
+    adminRuns: dict[str, Any] = Field(default_factory=dict)
     mcp: dict[str, Any] = Field(default_factory=dict)
     manifest: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] = Field(default_factory=dict)
@@ -90,11 +91,82 @@ class CodePackageRunResponse(BaseModel):
     updatedAt: str
     packageRun: dict[str, Any] | None = None
 
-
 class CodePackageRunListResponse(BaseModel):
     items: list[CodePackageRunResponse]
     nextCursor: str | None = None
     hasMore: bool = False
+
+
+class AdminPackageRunBadge(BaseModel):
+    label: str
+    tone: Literal["neutral", "accent", "ok", "warn", "error"] = "neutral"
+
+
+class AdminPackageRunField(BaseModel):
+    label: str
+    value: str
+
+
+class AdminPackageRunSection(BaseModel):
+    title: str
+    kind: Literal["kv", "text", "json"] = "kv"
+    items: list[AdminPackageRunField] = Field(default_factory=list)
+    text: str | None = None
+    data: Any = None
+
+
+class AdminPackageRunView(BaseModel):
+    title: str
+    subtitle: str = ""
+    badges: list[AdminPackageRunBadge] = Field(default_factory=list)
+    summaryFields: list[AdminPackageRunField] = Field(default_factory=list)
+    sections: list[AdminPackageRunSection] = Field(default_factory=list)
+
+
+class AdminPackageChildRunSummary(BaseModel):
+    runId: str
+    sceneId: str
+    status: str
+    runTitle: str = ""
+    workflowName: str = ""
+    stepCount: int = 0
+    outputCount: int = 0
+    durationMs: int | None = None
+    startedAt: str = ""
+    error: str | None = None
+
+
+class AdminPackageRunSummary(BaseModel):
+    packageRunId: str
+    packageId: str
+    ownerUserId: str | None = None
+    status: Literal["running", "completed", "failed"]
+    billable: bool = False
+    maxReservedCreditsUnits: int = 0
+    settledCreditsUnits: int = 0
+    createdAt: str
+    updatedAt: str
+    view: AdminPackageRunView
+
+
+class AdminPackageRunListResponse(BaseModel):
+    packageId: str
+    packageTitle: str
+    adminRuns: dict[str, Any] = Field(default_factory=dict)
+    projectedByPackage: bool = False
+    items: list[AdminPackageRunSummary]
+    nextCursor: str | None = None
+    hasMore: bool = False
+
+
+class AdminPackageRunDetailResponse(AdminPackageRunSummary):
+    packageTitle: str
+    projectedByPackage: bool = False
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    result: Any = None
+    error: dict[str, Any] | None = None
+    logs: list[dict[str, Any]] = Field(default_factory=list)
+    childRuns: list[AdminPackageChildRunSummary] = Field(default_factory=list)
 
 
 class RunTaskHookRequest(BaseModel):

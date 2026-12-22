@@ -10,6 +10,7 @@
 import { generateAssets } from "./lib/actions/assets.mjs";
 import { rebuildEpisode } from "./lib/actions/assemble.mjs";
 import { createEpisode, updateEpisode } from "./lib/actions/episode.mjs";
+import { presentDramaAdminRun } from "./lib/adminRuns.mjs";
 import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
@@ -48,6 +49,9 @@ export default function createPackage(framework) {
         throw new Error("不支持的短剧工坊操作：" + String(effectiveAction));
       }
       return handler({ framework, inputs, log, runId, action: effectiveAction });
+    },
+    adminRuns: {
+      presentRun: (ctx) => presentDramaAdminRun(ctx),
     },
   };
 }

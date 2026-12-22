@@ -1642,6 +1642,26 @@ GET /api/v1/code-packages/{package_id}/runs/{package_run_id}
 
 读取管理端代码场景包运行详情
 
+## list_code_package_admin_runs
+
+GET /api/v1/code-packages/{package_id}/admin-runs
+
+- 权限：`admin`
+- MCP：`-`
+- 幂等：`none`
+
+分页列出管理端场景包自注册运行视图（由场景包投影钩子或宿主通用兜底生成）
+
+## get_code_package_admin_run
+
+GET /api/v1/code-packages/{package_id}/admin-runs/{package_run_id}
+
+- 权限：`admin`
+- MCP：`-`
+- 幂等：`none`
+
+读取管理端场景包自注册运行详情与关联底层子场景运行
+
 ## cancel_code_package_run
 
 POST /api/v1/code-packages/{package_id}/runs/{package_run_id}/cancel

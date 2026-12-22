@@ -436,12 +436,13 @@ class RunService:
         owner_scope: str | None = None,
         status: str | None = None,
         scene_id: str | None = None,
+        package_run_id: str | None = None,
         query: str | None = None,
         limit: int = 20,
         cursor: str | None = None,
     ) -> RunListResponse:
         lim = self._parse_limit(limit)
-        fhash = f"runs:{project_key or ''}:{owner_scope or ''}:{status or ''}:{scene_id or ''}:{query or ''}"
+        fhash = f"runs:{project_key or ''}:{owner_scope or ''}:{status or ''}:{scene_id or ''}:{package_run_id or ''}:{query or ''}"
         after_at: str | None = None
         after_id: UUID | None = None
         if cursor is not None:
@@ -452,6 +453,7 @@ class RunService:
             owner_user_id=owner_scope,
             status=status,
             scene_id=scene_id,
+            package_run_id=package_run_id,
             query=query,
             limit=lim,
             after_created_at=after_at,

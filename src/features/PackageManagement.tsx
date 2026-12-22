@@ -27,7 +27,8 @@ interface CodePackageEntry {
   loadedAt?: string;
   enabled: boolean;
   revision?: number;
-  manifest?: { title: string; version: string; entry: string; inputs: Array<Record<string, unknown>>; executor?: { sceneId: string; versionId: string }; executors?: Array<{ key: string; sceneId: string; versionId: string }> };
+  manifest?: { title: string; version: string; entry: string; inputs: Array<Record<string, unknown>>; executor?: { sceneId: string; versionId: string }; executors?: Array<{ key: string; sceneId: string; versionId: string }>; adminRuns?: Record<string, unknown> };
+  adminRuns?: Record<string, unknown>;
   executor?: { sceneId: string; versionId: string };
   config?: CodePackageConfigDraft;
 }
@@ -55,7 +56,19 @@ interface CodePackageRunDetail {
  * 管理端场景包：磁盘代码子工程是唯一来源。
  * 这里只显示加载状态并做定制化配置，不提供代码编辑器；配置型包已下线。
  */
-export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }: { scenes: SceneModule[]; sceneVersions: Record<string, SceneVersionRecord>; onOpenRuns?: (sceneId: string) => void }) {
+export default function PackageManagement({
+  scenes,
+  sceneVersions,
+  onOpenRuns,
+  onOpenPackageRuns,
+  onPackagesChanged,
+}: {
+  scenes: SceneModule[];
+  sceneVersions: Record<string, SceneVersionRecord>;
+  onOpenRuns?: (sceneId: string) => void;
+  onOpenPackageRuns?: (packageId: string) => void;
+  onPackagesChanged?: () => void;
+}) {
   const [codePackages, setCodePackages] = useState<CodePackageEntry[]>([]);
   const [selectedCodeId, setSelectedCodeId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -74,6 +87,7 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
   async function load() {
     const data = await accessApi<{ codePackages?: CodePackageEntry[] }>("/api/v1/packages");
     setCodePackages(data.codePackages ?? []);
+    onPackagesChanged?.();
   }
   useEffect(() => { void attempt(load); }, []);
 
@@ -339,7 +353,25 @@ export default function PackageManagement({ scenes, sceneVersions, onOpenRuns }:
               disabled={busy || entry.status !== "ok" || !entry.executor?.sceneId}
               title={entry.status !== "ok" ? "这个包没有加载成功，先「重新加载此包」" : !entry.executor?.sceneId ? "先配置执行场景" : "提交一次运行"}
               onClick={() => { runTicket.current += 1; setSelectedCodeId(null); setRunPackageId(entry.packageId); setRunRecord(undefined); setRunInputs({}); setError(""); setNotice(""); }}>运行</button>
-            <button className="button button-outline" disabled={!entry.executor?.sceneId || !onOpenRuns} onClick={() => entry.executor?.sceneId && onOpenRuns?.(entry.executor.sceneId)}>查看运行记录</button>
+            {(() => {
+              const hasAdminRuns = Boolean((entry.adminRuns ?? entry.manifest?.adminRuns)?.enabled === true);
+              const canOpen = (hasAdminRuns && Boolean(onOpenPackageRuns)) || Boolean(entry.executor?.sceneId && onOpenRuns);
+              return (
+                <button
+                  className="button button-outline"
+                  disabled={!canOpen}
+                  onClick={() => {
+                    if (hasAdminRuns && onOpenPackageRuns) {
+                      onOpenPackageRuns(entry.packageId);
+                    } else if (entry.executor?.sceneId && onOpenRuns) {
+                      onOpenRuns(entry.executor.sceneId);
+                    }
+                  }}
+                >
+                  查看运行记录
+                </button>
+              );
+            })()}
           </div>
         </li>;
       })}</ul>

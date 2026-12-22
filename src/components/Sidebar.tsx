@@ -17,26 +17,33 @@ import {
   Ticket,
   MessageSquare,
 } from "lucide-react";
+import type { AdminPackageRunRegistration } from "../lib/adminPackageRuns";
 import type { PageId, SceneId, SceneModule } from "../types";
 
 interface SidebarProps {
   page: PageId;
+  runsPackageId?: string | null;
+  adminRunPackages?: AdminPackageRunRegistration[];
   sceneId: SceneId;
   scenes: SceneModule[];
   collapsed: boolean;
   onToggleCollapse: () => void;
   onNavigate: (page: PageId) => void;
+  onOpenPackageRuns?: (packageId: string) => void;
   onOpenScene: (sceneId: SceneId) => void;
   onSortScenes: () => void;
 }
 
 export default function Sidebar({
   page,
+  runsPackageId = null,
+  adminRunPackages = [],
   sceneId,
   scenes,
   collapsed,
   onToggleCollapse,
   onNavigate,
+  onOpenPackageRuns,
   onOpenScene,
   onSortScenes,
 }: SidebarProps) {
@@ -70,9 +77,26 @@ export default function Sidebar({
 
         <div className="nav-group-gap" />
         {!collapsed && <span className="nav-section-label">创作与执行</span>}
-        <button className={`nav-item ${page === "runs" ? "active" : ""}`} onClick={() => onNavigate("runs")} aria-label="运行记录" title="运行记录">
+        <button className={`nav-item ${page === "runs" && !runsPackageId ? "active" : ""}`} onClick={() => onNavigate("runs")} aria-label="运行记录" title="运行记录">
           <HistoryIcon size={17} />{!collapsed && <span>运行记录</span>}
         </button>
+        {!collapsed && adminRunPackages.length > 0 && onOpenPackageRuns && (
+          <div className="nav-sublist" role="group" aria-label="场景包运行记录">
+            {adminRunPackages.map((pkg) => (
+              <button
+                key={pkg.packageId}
+                type="button"
+                className={`nav-item nav-subitem ${page === "runs" && runsPackageId === pkg.packageId ? "active" : ""}`}
+                onClick={() => onOpenPackageRuns(pkg.packageId)}
+                aria-label={`${pkg.label} 运行记录`}
+                title={pkg.description || `${pkg.label} 运行记录`}
+              >
+                <Package size={14} />
+                <span>{pkg.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <button className={`nav-item ${page === "history" ? "active" : ""}`} onClick={() => onNavigate("history")} aria-label="任务草稿" title="任务草稿">
           <Archive size={17} />{!collapsed && <span>任务草稿</span>}
         </button>

@@ -147,11 +147,16 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     )
     package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir,
                                      video_postproc=video_postproc_svc)
+    async def _read_child_runs(package_run_id: str) -> list[dict[str, Any]]:
+        listed = await run_svc.list_runs(package_run_id=package_run_id, limit=50)
+        return [item.model_dump(mode="json") for item in listed.items]
+
     pkg_svc = CodePackageService(
         pkg_repo, packages_root=context.packages_root,
         js_worker=BunJsWorkerClient(bun_executable=context.bun_executable),
         scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
+        child_runs_reader=_read_child_runs,
     )
     credit_svc.bind_package_validator(pkg_svc.require_bindable_package)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
