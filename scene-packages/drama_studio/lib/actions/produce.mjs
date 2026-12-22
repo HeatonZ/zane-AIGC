@@ -196,18 +196,44 @@ export async function runSegment({ framework, inputs, log, runId }) {
         ratio: effectiveRatio,
         refCount: sbRefs.length,
       });
-      const sbImgRes = await runBoundScene(framework, {
-        scene: "image",
-        inputValues: {
-          provider: "auto",
-          prompt: sbPrompt,
-          ratio: effectiveRatio,
-          mp: "1",
-          skip_crop: "true",
-          ...(sbRefs.length ? { images: sbRefs } : {}),
-        },
-        title: `${label} ${segment} 自动补分镜图`,
-      });
+      let sbImgRes;
+      try {
+        sbImgRes = await runBoundScene(framework, {
+          scene: "image",
+          inputValues: {
+            provider: "auto",
+            prompt: sbPrompt,
+            ratio: effectiveRatio,
+            mp: "1",
+            skip_crop: "true",
+            ...(sbRefs.length ? { images: sbRefs } : {}),
+          },
+          title: `${label} ${segment} 自动补分镜图`,
+        });
+      } catch (sbErr) {
+        const sbErrMsg = String(sbErr?.message ?? sbErr);
+        const isTelaRefBlocked = sbRefs.length > 0 && (
+          /TELA_MEDIA_UNVERIFIED/i.test(sbErrMsg)
+          || (/Tela\s*serve/i.test(sbErrMsg) && /references/i.test(sbErrMsg))
+        );
+        if (!isTelaRefBlocked) throw sbErr;
+        log?.("warn", "自动补分镜图带参考图回退 Tela 被拒，自动改用无参考图直出重绘单格分镜", {
+          episode: label,
+          segment,
+          error: sbErrMsg.slice(0, 200),
+        });
+        sbImgRes = await runBoundScene(framework, {
+          scene: "image",
+          inputValues: {
+            provider: "auto",
+            prompt: sbPrompt,
+            ratio: effectiveRatio,
+            mp: "1",
+            skip_crop: "true",
+          },
+          title: `${label} ${segment} 自动补分镜图（纯文本回退）`,
+        });
+      }
       const rawSbImg = sbImgRes.images?.[0] || null;
       if (!rawSbImg) {
         throw new Error(`自动补绘分镜图失败（${segment}）：图像场景未返回有效图片`);
@@ -515,6 +541,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
+      if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
       const record = ep.segments[segment] ?? { segment };
       const takes = legacyTakes(record);
       const take = {
@@ -570,6 +597,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
       episodeStoreKey(series, episodeNo),
       () => createEmptyEpisode(series, episodeNo),
       (ep) => {
+        if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
         const record = ep.segments[segment];
         const take = record?.takes?.find(item => item.takeId === takeId);
         if (take) {
@@ -622,12 +650,16 @@ export async function runSegment({ framework, inputs, log, runId }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
+      if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
       if (inputBible) {
         ep.series_bible = inputBible;
         ep.bible = inputBible;
       }
-      const record = ep.segments[segment];
+      const record = ep.segments[segment] ?? { segment, takes: [] };
+      if (!Array.isArray(record.takes)) record.takes = [];
+      ep.segments[segment] = record;
       const take = record.takes.find(item => item.takeId === takeId);
+      if (!take) return;
       Object.assign(take, {
         status: "completed",
         packageRunId: runId,
@@ -811,7 +843,9 @@ export async function upscaleSegment({ framework, inputs, log, runId }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
+      if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
       const seg = ep.segments[segment];
+      if (!seg) return;
       const takeId = crypto.randomUUID();
       const takes = legacyTakes(seg);
       const take = {

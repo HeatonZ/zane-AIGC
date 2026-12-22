@@ -479,6 +479,29 @@
         "required": false
       },
       {
+        "key": "max_sheets",
+        "type": "number",
+        "label": "本次分镜张数上限（可选，默认 6；超过 3 张遇截断时自动按 3 张/批续跑）",
+        "required": false,
+        "minimum": 1,
+        "maximum": 60
+      },
+      {
+        "key": "sheet_offset",
+        "type": "number",
+        "label": "分镜批次偏移量（0-based 可选；分批续跑时传 3 可从 s04 开始追加合并，不覆盖 s01–s03）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 200
+      },
+      {
+        "key": "start_segment",
+        "type": "text",
+        "label": "起始段号（可选，如 s04；等价于 sheet_offset=3，自动追加合并分镜与分段队列）",
+        "required": false,
+        "maximum": 20
+      },
+      {
         "key": "auto_generate_storyboard_image",
         "type": "boolean",
         "label": "缺分镜图时自动补绘 9:16 分镜关键帧（run_segment 可选；开启后若本段尚无分镜图，自动先出单格全画幅分镜图再执行 I2V/Ref2V）",
@@ -1065,22 +1088,24 @@
           "billable": false
         },
         {
-          "action": "design_visual_assets",
-          "toolName": "design_visual_assets",
-          "description": "生成本集角色与场景视觉定妆参考图（默认 standard 模式出 21:9 角色四视图设定页：特写+正/侧/背全身；save_scope=auto 时全剧未定妆则沉淀为全剧默认，全剧已有定妆则自动仅覆盖本集不污染全剧）。含文字/金额/印章类道具建议开启 symbolic_prop_mode 避免乱码。",
+          "action": "generate_storyboard",
+          "toolName": "generate_storyboard",
+          "description": "生成分镜脚本与分镜图（默认 sheet 模式，每段 10–12 秒对应 1 张 1–4 格分镜图、1–4 个硬切镜头；支持 max_sheets/sheet_offset/start_segment 分批续跑合并且超过 3 张截断时自动 3 张/批续跑；也可显式切 single_frame 单格全画幅关键帧或传入 storyboard_shots 逐段直出；单镜参考图回退 Tela 被拒时自动无参考图重试且单镜失败不中断整批），自动输出 contentAudit 与 suggestedOverlays。",
           "inputFields": [
             "series",
             "episode_no",
+            "format_preset",
+            "format_overrides",
+            "strict_content_gate",
             "style",
+            "director_style",
+            "director_treatment",
             "ratio",
-            "asset_mode",
-            "character_layout",
-            "asset_scope",
-            "max_assets",
-            "save_scope",
-            "symbolic_prop_mode",
-            "custom_prompt",
-            "prompt_mode"
+            "storyboard_mode",
+            "storyboard_shots",
+            "max_sheets",
+            "sheet_offset",
+            "start_segment"
           ],
           "requiredFields": [
             "series",

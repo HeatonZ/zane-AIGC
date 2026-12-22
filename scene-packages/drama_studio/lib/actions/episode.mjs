@@ -83,6 +83,16 @@ export async function createEpisode({ framework, inputs, log }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
+      const wasDeleted = Boolean(ep.deleted);
+      if (wasDeleted || !ep.segments || typeof ep.segments !== "object") {
+        const fresh = createEmptyEpisode(series, episodeNo);
+        if (wasDeleted) {
+          for (const prop of Object.keys(ep)) delete ep[prop];
+          Object.assign(ep, fresh);
+        } else {
+          ep.segments = fresh.segments;
+        }
+      }
       delete ep.deleted;
       delete ep.deletedAt;
       ep.series_bible = bible;
@@ -159,6 +169,7 @@ export async function updateEpisode({ framework, inputs, log }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
+      if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
       if (typeof inputs.idea === "string" && inputs.idea.trim()) ep.idea = inputs.idea.trim();
       if (typeof inputs.script === "string") ep.script = inputs.script.trim();
       if (typeof inputs.style === "string") ep.style = inputs.style.trim();
