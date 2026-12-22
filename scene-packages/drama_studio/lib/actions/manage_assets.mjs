@@ -113,10 +113,11 @@ export async function manageAssets({ framework, inputs, log }) {
   let epDoc = null;
   if (hasEpisodeNo) {
     const loadedEp = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
-    if (!loadedEp.doc?.value && targetScope === "episode" && op !== "list") {
+    const isEpAlive = Boolean(loadedEp.doc?.value && !loadedEp.doc.value.deleted);
+    if (!isEpAlive && targetScope === "episode" && op !== "list") {
       throw new Error("未找到该分集档案，请先新建这一集");
     }
-    epDoc = loadedEp.doc?.value ? loadedEp.value : null;
+    epDoc = isEpAlive ? loadedEp.value : null;
   }
 
   if (op === "list") {

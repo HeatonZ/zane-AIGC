@@ -9,6 +9,7 @@ import {
   loadDoc,
   normalizeMpOption,
   normalizeRatioOption,
+  removeEpisodeFromSummary,
   safeId,
   seriesStoreKey,
   syncSummary,
@@ -31,7 +32,7 @@ export async function createEpisode({ framework, inputs, log }) {
   if (!bible) throw new Error("请先新建这部剧并配置全局设定（或在本次建集时填写全局设定）");
 
   const { doc: existingEpDoc } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
-  if (existingEpDoc && existingEpDoc.value) {
+  if (existingEpDoc && existingEpDoc.value && !existingEpDoc.value.deleted) {
     throw new Error("这一集已存在，请选择现有集");
   }
 
@@ -76,6 +77,8 @@ export async function createEpisode({ framework, inputs, log }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
+      delete ep.deleted;
+      delete ep.deletedAt;
       ep.series_bible = bible;
       ep.format_preset = resolveFormatPreset(inputs.format_preset || updatedSeries.format_preset).key;
       ep.format_overrides = (inputs.format_overrides !== undefined && inputs.format_overrides !== null && inputs.format_overrides !== "")
@@ -130,7 +133,7 @@ export async function updateEpisode({ framework, inputs, log }) {
     episodeStoreKey(series, episodeNo),
     () => createEmptyEpisode(series, episodeNo),
   );
-  if (!existingEpDoc || !existingEpDoc.value) {
+  if (!existingEpDoc || !existingEpDoc.value || existingEpDoc.value.deleted) {
     throw new Error("未找到该分集档案，请先新建这一集");
   }
   const { value: seriesDoc } = await loadDoc(
@@ -194,4 +197,63 @@ export async function updateEpisode({ framework, inputs, log }) {
       character_assets: epDoc.character_assets || [],
     },
   };
+}
+
+export async function deleteEpisode({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧名");
+  const episodeNo = safeId(inputs.episode_no, "集号");
+  const key = episodeKey(series, episodeNo);
+  const label = episodeLabel(series, episodeNo);
+
+  const epStoreKey = episodeStoreKey(series, episodeNo);
+  const { doc: existingEpDoc } = await loadDoc(
+    framework,
+    epStoreKey,
+    () => createEmptyEpisode(series, episodeNo),
+  );
+  const { doc: summaryDoc } = await loadDoc(framework, "episode-state", () => ({ episodes: {} }));
+  const inSummary = Boolean(summaryDoc?.value?.episodes && key in summaryDoc.value.episodes);
+  const existsInShard = Boolean(existingEpDoc?.value && !existingEpDoc.value.deleted);
+  if (!existsInShard && !inSummary) {
+    throw new Error("未找到该分集档案，无法删除");
+  }
+
+  const deletedAt = new Date().toISOString();
+  if (existingEpDoc?.value) {
+    await updateDoc(
+      framework,
+      epStoreKey,
+      () => createEmptyEpisode(series, episodeNo),
+      (ep) => {
+        for (const prop of Object.keys(ep)) {
+          delete ep[prop];
+        }
+        ep.deleted = true;
+        ep.key = key;
+        ep.series = series;
+        ep.episode_no = episodeNo;
+        ep.deletedAt = deletedAt;
+      },
+      log,
+    );
+  }
+  const { remainingEpisodesCount, activeEpisode } = await removeEpisodeFromSummary(framework, key, series, log);
+  log?.("info", "分集已删除（保留剧集全局设定与底层素材库）", {
+    series,
+    episodeNo,
+    episodeKey: key,
+    remainingEpisodesCount,
+    activeEpisode,
+  });
+  const payload = {
+    action: "delete_episode",
+    series,
+    episodeKey: key,
+    episode: label,
+    deleted: true,
+    deletedAt,
+    remainingEpisodesCount,
+    activeEpisode,
+  };
+  return { ...payload, outputs: payload };
 }
