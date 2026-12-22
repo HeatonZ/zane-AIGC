@@ -2861,4 +2861,136 @@ describe("drama_studio full pipeline", () => {
     expect(ep2ClearedNames.some(n => n.includes("红衣新道具"))).toBe(false);
     expect(ep2ClearedNames.some(n => n.includes("唐欣妍"))).toBe(true);
   });
+
+  test("资产单条增删改查与历史版本回滚（manage_assets list/upsert/revert/remove + 自动归档历史）", async () => {
+    const mock = createMockFramework({});
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "资产版本剧", series_bible: "修仙3D漫剧" },
+      runId: "av-0",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "资产版本剧", episode_no: "1", idea: "第一集测试" },
+      runId: "av-1",
+    });
+
+    // 1) 在全剧逐条添加两名角色（互不覆盖）
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "资产版本剧",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "唐欣妍",
+        asset_ref: { assetId: "tang-v1", assetVersion: 1, assetName: "资产版本剧-唐欣妍-常服", url: "/assets/tang-v1.png" },
+        asset_note: "初版常服",
+      },
+      runId: "av-2",
+    });
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "资产版本剧",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "柳茵茵",
+        asset_ref: { assetId: "liu-v1", assetVersion: 1, assetName: "资产版本剧-柳茵茵-常服", url: "/assets/liu-v1.png" },
+      },
+      runId: "av-3",
+    });
+
+    // 2) 只替换全剧「唐欣妍」为 v2，不碰「柳茵茵」
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "资产版本剧",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "唐欣妍",
+        asset_ref: { assetId: "tang-v2", assetVersion: 1, assetName: "资产版本剧-唐欣妍-精修", url: "/assets/tang-v2.png" },
+        asset_note: "优化五官与发饰",
+      },
+      runId: "av-4",
+    });
+
+    const listSeries = await pkg.run({
+      action: "manage_assets",
+      inputs: { series: "资产版本剧", save_scope: "series", asset_op: "list" },
+      runId: "av-5",
+    });
+    const seriesChars = listSeries.outputs.assets.character_assets;
+    expect(seriesChars.length).toBe(2);
+    const tangSeries = seriesChars.find(a => a.entityKey === "唐欣妍");
+    expect(tangSeries?.assetId).toBe("tang-v2");
+    expect(tangSeries?.versionCount).toBe(2);
+    expect(tangSeries?.latestVersion).toBe(2);
+
+    // 3) 一键回滚全剧「唐欣妍」至 v1，柳茵茵保持不变
+    const reverted = await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "资产版本剧",
+        save_scope: "series",
+        asset_op: "revert",
+        asset_type: "character",
+        asset_name: "唐欣妍",
+        asset_version: 1,
+      },
+      runId: "av-6",
+    });
+    expect(reverted.outputs.result.revertedToVersion).toBe(1);
+    expect(reverted.outputs.current.find(a => a.assetId === "tang-v1")).toBeTruthy();
+    expect(reverted.outputs.current.find(a => a.assetId === "liu-v1")).toBeTruthy();
+
+    // 4) 第 1 集新增单条战甲覆盖 -> list 准确标注来源（唐欣妍=episode，柳茵茵=series）
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "资产版本剧",
+        episode_no: "1",
+        save_scope: "episode",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "唐欣妍",
+        asset_ref: { assetId: "ep1-tang-armor", assetVersion: 1, assetName: "资产版本剧-唐欣妍-战甲", url: "/assets/ep1-armor.png" },
+      },
+      runId: "av-7",
+    });
+    const listEp1 = await pkg.run({
+      action: "manage_assets",
+      inputs: { series: "资产版本剧", episode_no: "1", asset_op: "list" },
+      runId: "av-8",
+    });
+    expect(listEp1.outputs.characterAssetsSource).toBe("episode+series");
+    expect(listEp1.outputs.assets.character_assets.find(a => a.entityKey === "唐欣妍")?.source).toBe("episode");
+    expect(listEp1.outputs.assets.character_assets.find(a => a.entityKey === "柳茵茵")?.source).toBe("series");
+
+    // 5) 删除第 1 集覆盖的「唐欣妍」-> 自动归档历史且恢复全剧兜底
+    const removed = await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "资产版本剧",
+        episode_no: "1",
+        save_scope: "episode",
+        asset_op: "remove",
+        asset_type: "character",
+        asset_name: "唐欣妍",
+      },
+      runId: "av-9",
+    });
+    expect(removed.outputs.characterAssetsOverride).toBe(false);
+    const listEp1After = await pkg.run({
+      action: "manage_assets",
+      inputs: { series: "资产版本剧", episode_no: "1", asset_op: "list" },
+      runId: "av-10",
+    });
+    expect(listEp1After.outputs.characterAssetsSource).toBe("series");
+    expect(listEp1After.outputs.assets.character_assets.find(a => a.entityKey === "唐欣妍")?.assetId).toBe("tang-v1");
+  });
 });

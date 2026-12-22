@@ -1,5 +1,6 @@
 import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
 import {
+  archiveAssetVersions,
   createEmptySeries,
   loadDoc,
   normalizeMpOption,
@@ -100,10 +101,15 @@ export async function updateSeries({ framework, inputs, log }) {
       }
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio);
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") doc.mp = normalizeMpOption(inputs.mp);
-      if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
         if (Array.isArray(inputs[assetKey])) {
+          if (Array.isArray(doc[assetKey]) && doc[assetKey].length) {
+            archiveAssetVersions(doc, assetKey, doc[assetKey], { seriesName: series, source: "update_series_prev" });
+          }
           doc[assetKey] = inputs[assetKey];
+          if (inputs[assetKey].length) {
+            archiveAssetVersions(doc, assetKey, inputs[assetKey], { seriesName: series, source: "update_series" });
+          }
         }
       }
       doc.updatedAt = new Date().toISOString();
