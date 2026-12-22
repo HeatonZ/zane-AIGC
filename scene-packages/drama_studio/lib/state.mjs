@@ -509,6 +509,74 @@ export async function removeEpisodeFromSummary(framework, key, series, log) {
   }, log);
   return { remainingEpisodesCount, activeEpisode: nextActiveEpisode };
 }
+
+export async function removeSeriesFromSummary(framework, series, log) {
+  const deletedEpisodes = [];
+  let remainingSeriesCount = 0;
+  let remainingEpisodesCount = 0;
+  let nextActiveSeries = null;
+  let nextActiveEpisode = null;
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (summary.series && typeof summary.series === "object" && series in summary.series) {
+      delete summary.series[series];
+    }
+    if (Array.isArray(summary.seriesList)) {
+      summary.seriesList = summary.seriesList.filter((name) => name !== series);
+    }
+    if (!summary.episodes || typeof summary.episodes !== "object") summary.episodes = {};
+    const prefix = `${series} #`;
+    for (const [k, ep] of Object.entries(summary.episodes)) {
+      if ((ep && ep.series === series) || k.startsWith(prefix)) {
+        const epNo = ep?.episode_no ?? ep?.episodeNo ?? (k.startsWith(prefix) ? k.slice(prefix.length).trim() : "");
+        deletedEpisodes.push({ key: k, episodeNo: String(epNo || "").trim() });
+        delete summary.episodes[k];
+      }
+    }
+    const allEntries = Object.entries(summary.episodes);
+    remainingEpisodesCount = allEntries.length;
+    const seriesKeys = summary.series && typeof summary.series === "object" ? Object.keys(summary.series) : [];
+    const listKeys = Array.isArray(summary.seriesList) ? summary.seriesList : [];
+    remainingSeriesCount = new Set([...seriesKeys, ...listKeys]).size;
+
+    const activeEpRemoved = summary.activeEpisode && deletedEpisodes.some((d) => d.key === summary.activeEpisode);
+    if (summary.activeSeries === series || activeEpRemoved) {
+      const fallback = allEntries
+        .sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")))[0]
+        || null;
+      if (fallback) {
+        const [nextKey, nextEp] = fallback;
+        summary.activeEpisode = nextKey;
+        summary.activeEpisodeLabel = nextEp?.label || nextKey;
+        summary.activeSeries = nextEp?.series || null;
+        summary.segments = nextEp?.segments ? Object.keys(nextEp.segments) : [];
+        summary.stages = nextEp?.stages || {};
+        summary.mergedAt = nextEp?.mergedAt || null;
+        nextActiveSeries = summary.activeSeries;
+        nextActiveEpisode = nextKey;
+      } else {
+        const fallbackSeries = listKeys[0] || seriesKeys[0] || null;
+        summary.activeSeries = fallbackSeries;
+        summary.activeEpisode = null;
+        summary.activeEpisodeLabel = null;
+        summary.segments = [];
+        summary.stages = {};
+        summary.mergedAt = null;
+        nextActiveSeries = fallbackSeries;
+        nextActiveEpisode = null;
+      }
+    } else {
+      nextActiveSeries = summary.activeSeries || null;
+      nextActiveEpisode = summary.activeEpisode || null;
+    }
+  }, log);
+  return {
+    deletedEpisodes,
+    remainingSeriesCount,
+    remainingEpisodesCount,
+    activeSeries: nextActiveSeries,
+    activeEpisode: nextActiveEpisode,
+  };
+}
 /**
  * 解析当前生效的全局设定与资产（优先级：本次显式入参 > 本集记录 > 剧集级档案）。
  */

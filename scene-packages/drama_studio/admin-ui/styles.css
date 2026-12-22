@@ -379,6 +379,36 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.series-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.series-delete-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.series-delete-btn:hover {
+  color: var(--error);
+  background: var(--error-soft);
+  border-color: #e6bdb6;
+}
+
+.series-delete-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .episode-list {
   display: flex;
@@ -965,4 +995,66 @@ select {
   margin-top: 10px;
   color: #dde5df;
   font-size: 12.5px;
+}
+
+/* Confirm Modal */
+.confirm-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 26, 20, 0.44);
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.confirm-dialog {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(18, 26, 18, 0.18);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.confirm-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.confirm-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.btn-danger {
+  background: var(--error);
+  border: 1px solid var(--error);
+  color: #ffffff;
+}
+
+.btn-danger:hover {
+  background: #963f32;
+  border-color: #963f32;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }

@@ -999,6 +999,18 @@
           "billable": false
         },
         {
+          "action": "delete_series",
+          "toolName": "delete_series",
+          "description": "软删除指定剧集及其下分集档案（写入墓碑标记并从 episode-state 总览移除，自动切换 activeSeries/activeEpisode；保留历史运行记录与底层素材库，之后可重建同名剧集）。",
+          "inputFields": [
+            "series"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
+        {
           "action": "delete_episode",
           "toolName": "delete_episode",
           "description": "删除指定剧集下的某一分集档案（写入墓碑标记并从 episode-state 总览移除，自动切换 activeEpisode；保留剧集全局设定与底层素材库，不影响其他分集，之后可重建同集号）。",

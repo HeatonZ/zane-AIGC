@@ -16,12 +16,14 @@ const STAGES = [
 const ACTION_LABELS = {
   create_series: "建剧",
   update_series: "更新剧集设定",
+  delete_series: "删除剧集",
   ideate_topics: "爆款选题",
   create_story: "故事创作",
   adapt_source: "长文改编",
   adapt_long_text: "长文改编",
   create_episode: "建集",
   update_episode: "更新分集",
+  delete_episode: "删除分集",
   design_plan: "短视频策划",
   design_short_video: "短视频策划",
   generate_assets: "视觉定妆",
@@ -58,10 +60,13 @@ const state = {
   selectedEpisodeKey: null,
   selectedStageKey: null,
   drawerRunId: null,
+  drawerRunId: null,
   drawerDetail: null,
   drawerLoading: false,
+  confirmSeries: null,
+  confirmCount: 0,
+  deletingSeries: false,
 };
-
 function esc(val) {
   return String(val ?? "")
     .replace(/&/g, "&amp;")
@@ -319,12 +324,17 @@ function renderBoard(metas) {
   const activeEp = allEpisodes.find((e) => e.key === state.selectedEpisodeKey) || allEpisodes[0];
 
   const sidebarHtml = groups
-    .map(
-      (g) => `
+    .map((g) => {
+      const isSeriesDeleted = g.episodes.every((ep) => ep.isDeleted);
+      const canDelete = !isSeriesDeleted && g.series !== "未命名剧集";
+      return `
       <div>
         <div class="series-group-title">
-          <span>${esc(g.series)}</span>
-          <span>${g.episodes.length} 项</span>
+          <span title="${esc(g.series)}">${esc(g.series)}</span>
+          <div class="series-group-actions">
+            <span>${g.episodes.length} 项</span>
+            ${canDelete ? `<button type="button" class="series-delete-btn" data-delete-series="${esc(g.series)}" data-delete-count="${g.episodes.length}" title="软删除剧集">删除</button>` : ""}
+          </div>
         </div>
         <div class="episode-list">
           ${g.episodes
@@ -347,8 +357,8 @@ function renderBoard(metas) {
             })
             .join("")}
         </div>
-      </div>`,
-    )
+      </div>`;
+    })
     .join("");
 
   const stageCardsHtml = STAGES.map((st) => {
@@ -769,6 +779,98 @@ async function cancelActiveRun() {
   }
 }
 
+function openDeleteConfirm(series, count) {
+  state.confirmSeries = series;
+  state.confirmCount = count;
+  const modal = document.getElementById("confirm-modal");
+  const desc = document.getElementById("confirm-desc");
+  const okBtn = document.getElementById("confirm-ok-btn");
+  const cancelBtn = document.getElementById("confirm-cancel-btn");
+  if (!modal || !desc || !okBtn || !cancelBtn) return;
+  desc.textContent = `确定软删除剧集「${series}」吗？将从当前剧集列表移除（含 ${count} 项分集/全局档案），历史运行记录与底层素材不会丢失，勾选右上角「显示已删除」可随时回看。`;
+  okBtn.disabled = false;
+  cancelBtn.disabled = false;
+  okBtn.textContent = "确认删除";
+  modal.classList.remove("hidden");
+}
+
+function closeDeleteConfirm() {
+  if (state.deletingSeries) return;
+  state.confirmSeries = null;
+  state.confirmCount = 0;
+  const modal = document.getElementById("confirm-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function executeDeleteSeries() {
+  const series = state.confirmSeries;
+  if (!series || state.deletingSeries) return;
+  state.deletingSeries = true;
+  const okBtn = document.getElementById("confirm-ok-btn");
+  const cancelBtn = document.getElementById("confirm-cancel-btn");
+  const errEl = document.getElementById("error-banner");
+  if (okBtn) {
+    okBtn.disabled = true;
+    okBtn.textContent = "删除中...";
+  }
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  try {
+    const startRes = await fetch(
+      `/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inputs: { action: "delete_series", series } }),
+      },
+    );
+    if (!startRes.ok) {
+      const txt = await startRes.text().catch(() => "");
+      throw new Error(txt || `HTTP ${startRes.status}`);
+    }
+    const accepted = await startRes.json();
+    const runId = accepted?.packageRunId;
+    if (!runId) throw new Error("未返回任务编号");
+    let finalDetail = accepted;
+    for (let i = 0; i < 40; i += 1) {
+      if (finalDetail?.status && finalDetail.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 350));
+      const pollRes = await fetch(
+        `/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs/${encodeURIComponent(runId)}`,
+        { credentials: "same-origin" },
+      );
+      if (pollRes.ok) {
+        finalDetail = await pollRes.json();
+      }
+    }
+    if (finalDetail?.status === "failed" || finalDetail?.status === "cancelled") {
+      throw new Error(finalDetail?.errorMessage || finalDetail?.error || `任务状态：${finalDetail.status}`);
+    }
+    if (state.seriesFilter === series) {
+      state.seriesFilter = "all";
+    }
+    if (state.selectedEpisodeKey && state.selectedEpisodeKey.startsWith(`${series}::`)) {
+      state.selectedEpisodeKey = null;
+      state.selectedStageKey = null;
+    }
+    state.deletingSeries = false;
+    closeDeleteConfirm();
+    await Promise.all([fetchActiveState(), fetchRuns()]);
+    renderMain();
+  } catch (err) {
+    state.deletingSeries = false;
+    closeDeleteConfirm();
+    if (errEl) {
+      errEl.textContent = `删除剧集「${series}」失败：${err instanceof Error ? err.message : String(err)}`;
+      errEl.classList.remove("hidden");
+    }
+  }
+}
+
 function openLightbox(url, caption) {
   const lb = document.getElementById("lightbox");
   document.getElementById("lightbox-img").src = url;
@@ -790,6 +892,24 @@ document.addEventListener("click", (e) => {
     state.view = tab.getAttribute("data-view") || "board";
     document.querySelectorAll(".view-tab").forEach((b) => b.classList.toggle("active", b === tab));
     renderMain();
+    return;
+  }
+  const delSeriesBtn = target.closest("[data-delete-series]");
+  if (delSeriesBtn) {
+    e.stopPropagation();
+    const s = delSeriesBtn.getAttribute("data-delete-series");
+    const c = Number(delSeriesBtn.getAttribute("data-delete-count") || 0);
+    if (s) openDeleteConfirm(s, c);
+    return;
+  }
+
+  if (target.id === "confirm-cancel-btn" || target.id === "confirm-modal") {
+    closeDeleteConfirm();
+    return;
+  }
+
+  if (target.id === "confirm-ok-btn") {
+    void executeDeleteSeries();
     return;
   }
 
@@ -937,7 +1057,9 @@ document.getElementById("refresh-btn").addEventListener("click", () => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (!document.getElementById("lightbox").classList.contains("hidden")) {
+    if (!document.getElementById("confirm-modal")?.classList.contains("hidden")) {
+      closeDeleteConfirm();
+    } else if (!document.getElementById("lightbox").classList.contains("hidden")) {
       closeLightbox();
     } else if (state.drawerRunId) {
       state.drawerRunId = null;

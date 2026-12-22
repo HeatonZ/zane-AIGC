@@ -16,13 +16,14 @@ import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
 import { reviewSegment } from "./lib/actions/review.mjs";
-import { createSeries, updateSeries } from "./lib/actions/series.mjs";
+import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { generateStoryboard } from "./lib/actions/storyboard.mjs";
 
 export default function createPackage(framework) {
   const handlers = {
     create_series: (ctx) => createSeries(ctx),
     update_series: (ctx) => updateSeries(ctx),
+    delete_series: (ctx) => deleteSeries(ctx),
     ideate_topics: (ctx) => ideateTopics(ctx),
     create_story: (ctx) => createStory(ctx),
     adapt_source: (ctx) => adaptSource(ctx),
