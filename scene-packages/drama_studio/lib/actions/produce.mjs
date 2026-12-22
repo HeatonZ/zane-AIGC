@@ -12,6 +12,7 @@ import {
   formatStandardPromptBlock,
   resolveFormatPreset,
 } from "../format_standards.mjs";
+import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { extractByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
@@ -366,6 +367,26 @@ export async function runSegment({ framework, inputs, log, runId }) {
   // 画面与表演最优先：先给导演返工指令、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
+  const useH3StructuredPrompt = inputs.h3_structured_prompt !== false && !inherited.raw_prompt && !isReplacePromptMode;
+  const h3Compiled = useH3StructuredPrompt
+    ? buildH3StructuredPromptBlock({
+        useFirstFrameLock,
+        hasLastFrame: Boolean(inputs.last_frame_image || inputs.last_frame),
+        durationSec: sceneInputs.time,
+        brief,
+        orderedBeats: Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats,
+        dialogueLines: dialogueInfo.entries.length
+          ? dialogueInfo.entries.map((entry) => entry.line)
+          : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : []),
+        refEntries,
+        voiceRefEntries,
+        style: inherited.style || formatPreset.defaultStyle || "",
+        allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
+        allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
+        shotMode,
+      })
+    : null;
+
   if (inherited.raw_prompt) {
     const rawParts = [inherited.raw_prompt];
     if (refEntries.length && !inherited.raw_prompt.includes("<Picture ")) {
@@ -474,8 +495,14 @@ export async function runSegment({ framework, inputs, log, runId }) {
       if (audioConstraintBlock) {
         parts.push(audioConstraintBlock);
       }
+      if (h3Compiled?.block) {
+        parts.push(h3Compiled.block);
+      }
+      const h3PreserveNote = h3Compiled?.block
+        ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签。"
+        : "。";
       parts.push(
-        "【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（1–4 镜硬切、每镜聚焦单一清晰主体与动作），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词。",
+        `【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（1–4 镜硬切、每镜聚焦单一清晰主体与动作），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词${h3PreserveNote}`,
       );
     }
     sceneInputs.prompt = parts.join("\n\n");
@@ -685,6 +712,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
     } : {}),
     ...(styleLockInfo.applied ? { styleLock: { applied: true, profile: styleLockInfo.profile } } : {}),
     ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
+    ...(h3Compiled ? { h3StructuredPrompt: true, h3PromptMode: h3Compiled.mode, h3ShotCount: h3Compiled.shotCount } : { h3StructuredPrompt: false }),
     visualVerified: false,
     directorContext: {
       position: dirCtx.position,

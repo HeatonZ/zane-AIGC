@@ -3258,4 +3258,90 @@ describe("drama_studio full pipeline", () => {
     expect(sbCall3.inputValues.story).toContain("极限卡秒 / 绝境翻盘");
     expect(sbCall3.inputValues.story).toContain("意外护短 / 反向偏爱");
   });
+
+  test("P0 MiniMax-H3 官方结构化视频提示词协议（v0.8.0）：Ref2VA 六段式 / I2VA 首帧对齐 / 段内时间戳硬切 / 禁 BGM N/A", async () => {
+    const handlers = makeStandardHandlers();
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "H3协议测试剧",
+        series_bible: "现代赛博3D漫剧，女主苏晚晴冷峻干练",
+        character_assets: [{ assetId: "char-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
+        voice_reference_audio: [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
+      },
+      runId: "h3-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "H3协议测试剧", episode_no: "1", idea: "苏晚晴雨夜掀桌亮底牌" },
+      runId: "h3-2",
+    });
+
+    // 1. Ref2VA 多参考图 + 有序 beats + 角色对白 + 禁 BGM
+    const seg1 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "H3协议测试剧",
+        episode_no: "1",
+        segment: "s01",
+        target_seconds: 8,
+        beats: [
+          { start_sec: 0, duration_sec: 4, shot_type: "低机位近景", visual: "苏晚晴冷眼拍案而起", speaker: "苏晚晴", dialogue: "这局你输定了。" },
+          { start_sec: 4, duration_sec: 4, shot_type: "瞳孔特写", visual: "反派脸色骤变后退半步", speaker: "苏晚晴（内心OS）", dialogue: "底牌还没亮完呢。" },
+        ],
+      },
+      runId: "h3-3",
+    });
+    const vCall1 = mock.sceneCalls.filter(c => c.scene === "video").pop();
+    expect(vCall1.inputValues.prompt).toContain("subject_definitions:");
+    expect(vCall1.inputValues.prompt).toContain("retention_analysis:");
+    expect(vCall1.inputValues.prompt).toContain("detailed_description:");
+    expect(vCall1.inputValues.prompt).toContain("overall_soundscape:");
+    expect(vCall1.inputValues.prompt).toContain("non_diegetic_music: N/A");
+    expect(vCall1.inputValues.prompt).toContain("[Shot 1]");
+    expect(vCall1.inputValues.prompt).toContain("[Shot 2] At 00:04.000,");
+    expect(vCall1.inputValues.prompt).toContain("<Subject 1> (S1) says: <d>[Chinese] 这局你输定了。</d>");
+    expect(vCall1.inputValues.prompt).toContain("says in an off-screen voiceover (lips remain closed): <d>[Chinese] 底牌还没亮完呢。</d>");
+    expect(seg1.outputs.receipt.h3StructuredPrompt).toBe(true);
+    expect(seg1.outputs.receipt.h3PromptMode).toBe("ref2va");
+    expect(seg1.outputs.receipt.h3ShotCount).toBe(2);
+
+    // 2. I2VA 首帧硬锁定模式 -> 自动切换 Base 三段式 + 首帧对齐声明
+    const seg2 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "H3协议测试剧",
+        episode_no: "1",
+        segment: "s02",
+        target_seconds: 6,
+        brief: "苏晚晴推开大门走入雨夜",
+        keyframe_image: [{ assetId: "kf-02", assetVersion: 1 }],
+      },
+      runId: "h3-4",
+    });
+    const vCall2 = mock.sceneCalls.filter(c => c.scene === "video").pop();
+    expect(vCall2.inputValues.prompt).toContain("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.");
+    expect(vCall2.inputValues.prompt).toContain("integrated_multimodal_description:");
+    expect(vCall2.inputValues.prompt).toContain("non_diegetic_music: N/A");
+    expect(seg2.outputs.receipt.h3PromptMode).toBe("i2va");
+
+    // 3. 显式关闭 h3_structured_prompt=false 时不注入
+    const seg3 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "H3协议测试剧",
+        episode_no: "1",
+        segment: "s03",
+        brief: "纯自然语言模式测试",
+        h3_structured_prompt: false,
+      },
+      runId: "h3-5",
+    });
+    const vCall3 = mock.sceneCalls.filter(c => c.scene === "video").pop();
+    expect(vCall3.inputValues.prompt).not.toContain("MiniMax-H3");
+    expect(seg3.outputs.receipt.h3StructuredPrompt).toBe(false);
+  });
 });
