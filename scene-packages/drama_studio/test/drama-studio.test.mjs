@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import createPackage from "../index.mjs";
 import { episodeStoreKey } from "../lib/state.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
@@ -2345,7 +2346,13 @@ describe("drama_studio full pipeline", () => {
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     const prompt = vCall.inputValues.prompt;
     expect(prompt).toContain("【多镜头硬切结构（单段最多 4 镜，严禁强揉一镜到底）】");
+    expect(prompt).toContain("【提示词编译收敛原则】");
     expect(prompt.indexOf("【这一段要拍什么】")).toBeLessThan(prompt.indexOf("【这一集的全局设定】"));
     expect(prompt.indexOf("【这一段要拍什么】")).toBeLessThan(prompt.indexOf("【声音轨硬约束"));
+
+    // 3. package.json 绑定新版视频提示词编译器版本
+    const pkgJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const videoExec = pkgJson.zaneScenePackage.executors.find(e => e.key === "video");
+    expect(videoExec.versionId).toBe("pub_h3_compiler_v057");
   });
 });
