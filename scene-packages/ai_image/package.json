@@ -21,7 +21,7 @@
         "type": "image_list",
         "label": "参考图",
         "required": false,
-        "maximum": 4
+        "maximum": 16
       }
     ],
     "entry": "index.mjs",

@@ -186,7 +186,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
         ...inherited.character_assets,
         ...inherited.scene_assets,
         ...inherited.prop_assets,
-      ].slice(0, 4);
+      ].slice(0, 16);
       log?.("info", "当前分段缺少分镜图，自动补绘 9:16 单格全画幅分镜关键帧", {
         episode: label,
         segment,
