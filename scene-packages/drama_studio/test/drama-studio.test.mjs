@@ -1782,8 +1782,8 @@ describe("drama_studio full pipeline", () => {
     });
 
     const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
-    expect(sbCall.inputValues.story).toContain("【每 10 秒必出爽点 + 持续钩子 + 零冗余快节奏】");
-    const check = sbRes.outputs.contentAudit.checks.find(c => c.dimension.includes("爽点与持续钩子密度"));
+    expect(sbCall.inputValues.story).toContain("【每 10 秒有效节拍推进（蓄压/释放交替，拒绝名场面跑马灯）】");
+    const check = sbRes.outputs.contentAudit.checks.find(c => c.dimension.includes("蓄压/爽点密度"));
     expect(check).toBeTruthy();
     expect(check.passed).toBe(false);
     expect(check.detail).toContain("5s–17s");
@@ -2513,5 +2513,104 @@ describe("drama_studio full pipeline", () => {
     expect(savedKeys).not.toContain("request");
     expect(savedKeys).not.toContain("size");
     expect(Buffer.byteLength(JSON.stringify(epDoc), "utf8")).toBeLessThan(8000);
+  });
+
+  test("单核事件拆碎与有效蓄压、5分钟长单集上限、以及外部自定义提示词（append/replace/raw_prompt）", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.storyboard = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "storyboard", type: "text", value: "s01 轻视加码，s02 围观拱火立赌约，s03 亮牌打脸破防" },
+        {
+          key: "boards",
+          type: "json",
+          value: [
+            { sheet_index: 1, duration_sec: 10, beat_role: "蓄压", summary: "反派轻蔑加码逼立赌约", panels: [{ visual: "反派冷眼逼问", dialogue: "敢不敢当众立赌约？" }] },
+            { sheet_index: 2, duration_sec: 10, beat_role: "蓄压升级", summary: "围观群众起哄拱火反派继续嘴硬", panels: [{ visual: "众人起哄反派得意", dialogue: "就凭你也配？" }] },
+            { sheet_index: 3, duration_sec: 10, beat_role: "大爽破防", summary: "主角亮牌反杀反派彻底变脸破防", panels: [{ visual: "反派脸色煞白愣住", dialogue: "这不可能！" }] },
+          ],
+        },
+        { key: "images", type: "image_list", value: [] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    // 1) 5 分钟单集策划上限（300s / 28 beats）+ 单核事件拆碎默认提示词 + 有效蓄压审计通过
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "五分钟拆碎测试", series_bible: "现代豪门单核事件拆碎", format_preset: "3d_manju" },
+      runId: "ma-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "五分钟拆碎测试", episode_no: "1", idea: "一场验资风波拆成六轮拉扯" },
+      runId: "ma-2",
+    });
+    await pkg.run({
+      action: "design_plan",
+      inputs: { series: "五分钟拆碎测试", episode_no: "1", target_seconds: 300, target_beats: 28 },
+      runId: "ma-3",
+    });
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.target_seconds).toBe(300);
+    expect(planCall.inputValues.target_beats).toBe(28);
+    expect(planCall.inputValues.constraints).toContain("单核事件拆碎与微回合呼吸感");
+
+    const sbRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "五分钟拆碎测试", episode_no: "1", max_sheets: 30 },
+      runId: "ma-4",
+    });
+    const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCall.inputValues.max_sheets).toBe(30);
+    const densityCheck = sbRes.outputs.contentAudit.checks.find(c => c.dimension.includes("蓄压/爽点密度"));
+    expect(densityCheck?.passed).toBe(true);
+
+    // 2) 外部自定义提示词 replace 模式完全接管默认规则，以及 run_segment raw_prompt 直出
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "外部接管测试",
+        series_bible: "冷峻写实悬疑",
+        custom_prompt: "只用慢节奏悬疑长镜头，禁止一切爽剧套路",
+        prompt_mode: "replace",
+      },
+      runId: "ext-1",
+    });
+    await pkg.run({
+      action: "create_story",
+      inputs: { series: "外部接管测试", episode_no: "1", idea: "雨夜调查旧案" },
+      runId: "ext-2",
+    });
+    const storyCall = mock.sceneCalls.find(c => c.scene === "story");
+    expect(storyCall.inputValues.premise).toContain("只用慢节奏悬疑长镜头");
+    expect(storyCall.inputValues.premise).not.toContain("【内容制作标准（默认）");
+
+    await pkg.run({
+      action: "design_plan",
+      inputs: { series: "外部接管测试", episode_no: "1" },
+      runId: "ext-3",
+    });
+    const extPlanCall = mock.sceneCalls.filter(c => c.scene === "plan").pop();
+    expect(extPlanCall.inputValues.constraints).toContain("只用慢节奏悬疑长镜头");
+    expect(extPlanCall.inputValues.constraints).not.toContain("【内容制作标准（默认）");
+
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "外部接管测试",
+        episode_no: "1",
+        segment: "s01",
+        brief: "雨夜推门",
+        raw_prompt: "CUSTOM RAW PROMPT ONLY: slow dolly in through rain",
+      },
+      runId: "ext-4",
+    });
+    const videoCall = mock.sceneCalls.find(c => c.scene === "video");
+    expect(videoCall.inputValues.prompt).toContain("CUSTOM RAW PROMPT ONLY: slow dolly in through rain");
+    expect(videoCall.inputValues.prompt).not.toContain("【内容制作标准（默认）");
+    expect(videoCall.inputValues.prompt).not.toContain("【提示词编译收敛原则】");
   });
 });

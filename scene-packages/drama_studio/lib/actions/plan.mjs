@@ -25,25 +25,34 @@ export async function designPlan({ framework, inputs, log }) {
   const idea = String(inputs.idea || inputs.brief || epBefore.idea || epBefore.story?.downstream_story || "").trim();
   const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
   const targetSecRaw = Number(inputs.target_seconds);
-  const targetSeconds = Number.isFinite(targetSecRaw) && targetSecRaw >= 15 && targetSecRaw <= 180
+  const targetSeconds = Number.isFinite(targetSecRaw) && targetSecRaw >= 15 && targetSecRaw <= 600
     ? Math.round(targetSecRaw)
     : formatPreset.recommendedEpisodeSeconds;
 
   const targetBeatsRaw = Number(inputs.target_beats);
-  const targetBeats = Number.isFinite(targetBeatsRaw) && targetBeatsRaw >= 2 && targetBeatsRaw <= 20
+  const targetBeats = Number.isFinite(targetBeatsRaw) && targetBeatsRaw >= 2 && targetBeatsRaw <= 60
     ? Math.round(targetBeatsRaw)
     : formatPreset.recommendedBeatsCount;
-  const constraintParts = [formatStandardPromptBlock(formatPreset.key, "plan", inherited.format_overrides)];
+  const standardBlock = formatStandardPromptBlock(formatPreset.key, "plan", inherited.format_overrides, {
+    customPrompt: inherited.custom_prompt,
+    promptMode: inherited.prompt_mode,
+  });
+  const constraintParts = standardBlock ? [standardBlock] : [];
   if (inherited.bible) {
     constraintParts.push(
       "【全局设定（角色外观、服装、标志性特征与核心道具必须严格遵守，不得擅自更改）】\n" + inherited.bible,
     );
   }
-  const effectiveDirectorStyle = inherited.director_style || formatPreset.defaultDirectorStyle;
-  const directorBlock = formatDirectorTreatmentBlock({
-    directorStyle: effectiveDirectorStyle,
-    directorTreatment: inherited.director_treatment,
-  });
+  const useDefaultDirector = inherited.prompt_mode !== "replace"
+    || Boolean(typeof inputs.director_style === "string" && inputs.director_style.trim())
+    || Boolean(typeof inputs.director_treatment === "string" && inputs.director_treatment.trim());
+  const effectiveDirectorStyle = inherited.director_style || (inherited.prompt_mode === "replace" ? "" : formatPreset.defaultDirectorStyle);
+  const directorBlock = useDefaultDirector
+    ? formatDirectorTreatmentBlock({
+        directorStyle: effectiveDirectorStyle,
+        directorTreatment: inherited.director_treatment,
+      })
+    : "";
   if (directorBlock) {
     constraintParts.push("【导演风格与视听语言要求（策划与长短句节奏必须严格体现）】\n" + directorBlock);
   }

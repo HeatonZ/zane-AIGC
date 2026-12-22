@@ -37,7 +37,8 @@ export const FORMAT_PRESETS = {
       "【0–3秒必杀入戏】严禁世界观旁白和慢热铺垫！首帧直接砸进高冲突/羞辱/退婚/危机/异象名场面（先爆冲突、再在对抗中自然交代身份）。",
       "【严禁第三人称旁白，允许第一人称内心戏】禁止第三人称上帝视角旁白、画外音复述剧情或纪录片式解说！必须由画面内角色直接张口说第一人称台词，或用该角色本人声线的第一人称内心独白/心声（OS，角色闭嘴、以眼神与微表情配合）推进冲突。",
       "【高密度短句金句】单句台词 ≤ 14 字，句句带立场、压迫、嘲讽或信息差；拒绝寒暄与说明书式解释；每集至少安排 1 句强情绪反杀金句与 1 句反差第一人称内心 OS。",
-      "【3D 漫剧视觉奇观锚点】每集必须有 1–2 个高辨识度 3D 视觉名场面（灵压气浪掀衣、瞳孔变色微距、法宝/神兵出鞘体积光爆发、众人跪压仰拍）。",
+      "【单核事件拆碎，拒绝名场面跑马灯】一集只聚焦 1 个核心冲突事件（最多 1 主 1 副），通过「蓄压（轻视/加码立赌/拱火）→ 小爽（局部反刺/微异常）→ 反扑（反派强撑升级）→ 大爽（彻底破防/阶梯变脸）→ 断章钩子」的多轮微回合把一件事演透，严禁无铺垫连切多个大事件或堆砌高光集锦。",
+      "【3D 漫剧视觉奇观与阶梯反应并重】视觉奇观（灵压气浪、瞳孔微距、神兵体积光等）必须服务于冲突爆发节点，切忌无蓄力干炸；爆发前后必须给足反派与围观者的阶梯式变脸反应（轻蔑→狐疑→嘴硬→破防）。",
     ],
     storyboardRules: [
       "【3D 漫剧 1–4 镜硬切节奏】每段 10–12 秒（上限 15 秒）按剧情松紧灵活拆为 1–4 个高张力硬切镜头（对应 1 张 1–4 格分镜图，最多 4 镜，不硬凑），交替使用「极端低机位仰拍压迫 → 瞳孔/嘴角/手部微距大特写 → 反派/围观者震惊反打 → 能量爆发全景」，严禁慢动作壁纸镜头。",
@@ -79,7 +80,7 @@ export const FORMAT_PRESETS = {
     storyboardRules: [
       "【密集正反打 1–4 镜快切】每段 10–12 秒按冲突节奏灵活安排 1–4 个锋利硬切镜头（对应 1 张 1–4 格分镜图），高频切换「主角冷眼近景 → 反派嚣张/呆滞反应脸 → 关键证据特写 → 全场哗然反打」。",
       "【9:16 竖屏安全区纪律】人物眼部位于画面上 1/3 黄金线，下方预留 18% 压屏字幕区，核心动作居中不被手机底部遮挡。",
-      "【金额/印章/身份标签后期压屏】凡大额金额、红章合同、身份头衔与字幕均由后期 overlays 精确叠加，镜头中仅做物理动作与情绪表达。",
+      "【单核事件拆碎与强记忆道具拉扯】一集只打透 1 个核心事件，围绕 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）设计多轮加码与反转拉扯，绝不做无铺垫的名场面跑马灯。",
     ],
     segmentRules: [
       "【爽剧快切纪律】前 0.5 秒直接入戏，反应特写利落有力，反转瞬间给足表情反差、眼神骤冷与 0.3 秒声效顿点。",
@@ -211,8 +212,8 @@ export function parseFormatOverrides(raw) {
   const numFields = [
     ["recommendedSegmentSeconds", 2, 20],
     ["maxRecommendedSegmentSeconds", 2.5, 25],
-    ["recommendedEpisodeSeconds", 15, 180],
-    ["recommendedBeatsCount", 2, 20],
+    ["recommendedEpisodeSeconds", 15, 600],
+    ["recommendedBeatsCount", 2, 60],
     ["payoffIntervalSeconds", 4, 30],
     ["minDialogueRatio", 0, 1],
   ];
@@ -221,9 +222,9 @@ export function parseFormatOverrides(raw) {
       const n = Number(obj[key]);
       if (Number.isFinite(n)) out[key] = Math.min(max, Math.max(min, n));
     }
+  }
   if (typeof obj.characterModelingStandard === "string" && obj.characterModelingStandard.trim()) {
     out.characterModelingStandard = obj.characterModelingStandard.trim();
-  }
   }
   if (typeof obj.styleLockNegative === "string" && obj.styleLockNegative.trim()) {
     out.styleLockNegative = obj.styleLockNegative.trim();
@@ -296,7 +297,19 @@ export function resolveFormatPreset(raw, rawOverrides = null) {
   };
 }
 
-export function formatStandardPromptBlock(formatPresetKey, stage = "plan", formatOverrides = null) {
+export function formatStandardPromptBlock(
+  formatPresetKey,
+  stage = "plan",
+  formatOverrides = null,
+  { customPrompt = "", promptMode = "append" } = {},
+) {
+  const trimmedCustom = String(customPrompt || "").trim();
+  const mode = String(promptMode || "append").trim().toLowerCase() === "replace" ? "replace" : "append";
+  if (mode === "replace") {
+    return trimmedCustom
+      ? `【外部自定义提示词（完全接管内置默认标准）】\n${trimmedCustom}`
+      : "";
+  }
   const preset = resolveFormatPreset(formatPresetKey, formatOverrides);
   const baseRules = stage === "story"
     ? preset.storyRules
@@ -307,6 +320,9 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
         : [...preset.storyRules, ...preset.storyboardRules.slice(0, 1)];
   const rules = [...baseRules];
   if (stage === "story" || stage === "plan") {
+    rules.push(
+      "【单核事件拆碎与微回合呼吸感（严禁名场面跑马灯）】一集（哪怕 3–5 分钟）只聚焦 1 个核心冲突事件（最多 1 主 1 副），严禁无铺垫连切多个大事件或做成高光集锦；必须把同一件事拆碎成多轮递进微回合——先用 1–2 轮有效蓄压（轻视、加码赌注、当众立誓、围观拱火、信息差刺痛）把张力压紧，再通过局部反刺与反派强撑升级拉扯，最后集中释放大爽点与阶梯式变脸反应，结尾留新钩子。",
+    );
     rules.push(
       "【反口号化、强戏剧潜台词】严禁空洞网文口号式台词（如“记住这名字”“我是废物？”“抢光女主资源”）；台词必须直指具体利益筹码、当面反讽或致命信息差，让情绪靠动作反差、停顿与微表情演透，绝不靠角色喊口号。",
     );
@@ -319,7 +335,7 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
   if (Number.isFinite(Number(preset.payoffIntervalSeconds)) && Number(preset.payoffIntervalSeconds) > 0) {
     const gap = Number(preset.payoffIntervalSeconds);
     rules.push(
-      `【每 ${gap} 秒必出爽点 + 持续钩子 + 零冗余快节奏】每 ${gap} 秒内必须落地 1 个明确爽点/反转/打脸/信息爆点，并顺势抛下一个微钩子（新压迫、底牌半露、反问或突发异动）；信息密度拉满、切点干脆，严禁寒暄、空镜、慢走背影与重复铺垫，删掉一切不推动冲突或情绪的冗余内容。`,
+      `【每 ${gap} 秒有效节拍推进（蓄压/释放交替，拒绝名场面跑马灯）】每 ${gap} 秒内必须落地 1 个有效节拍：既可以是「有效蓄压」（加码羞辱、立赌约、提高筹码、围观拱火、信息差刺痛），也可以是「爽点释放」（局部反刺、亮牌、打脸、阶梯变脸或反转微钩子）；砍掉寒暄、空镜、慢走背影等无效水戏，但必须保留“压—压—爆”的呼吸感，严禁每段硬塞无铺垫大招。`,
     );
   }
   if ((stage === "storyboard" || stage === "segment") && preset.characterModelingStandard) {
@@ -332,8 +348,10 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
       "【严禁背景音乐/配乐（仅保留必要对白与音效）】全程严禁任何背景音乐（BGM）、配乐、旋律、伴奏或乐器演奏；声音轨只保留必要的角色原声对白、呼吸情绪声与贴合画面的真实音效/环境音（SFX）。",
     );
   }
-  return `【内容制作标准：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒，上限 ${preset.maxRecommendedSegmentSeconds} 秒）】\n`
+  const defaultBlock = `【内容制作标准（默认）：${preset.label}（推荐单段 ${preset.recommendedSegmentSeconds} 秒，上限 ${preset.maxRecommendedSegmentSeconds} 秒）】\n`
     + rules.map((r) => `- ${r}`).join("\n");
+  if (!trimmedCustom) return defaultBlock;
+  return `【外部自定义提示词（最高优先级，与默认标准冲突时以本段为准）】\n${trimmedCustom}\n\n${defaultBlock}`;
 }
 
 export function formatCharacterModelingBlock(formatPresetKey, formatOverrides = null) {
@@ -354,7 +372,7 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
 
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
 const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
-const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|杀意|来袭|门开了|推门|低语|断章|打脸|掀桌|撕碎|爽点|高光|逆转|暴露|底牌|碾压|霸气|反击|拆穿|绝杀|董事长|宗主|首富|身份/;
+const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|杀意|来袭|门开了|推门|低语|断章|打脸|掀桌|撕碎|爽点|高光|逆转|暴露|底牌|碾压|霸气|反击|拆穿|绝杀|董事长|宗主|首富|身份|压迫|赌约|筹码|加码|立誓|轻蔑|质疑|强撑|变脸|破防|拱火|试探|反问|逼近|异常|冷眼|嘲弄|起哄|死契|当众|代价|反差|愣住|脸色|嘴硬|挑衅|逼问|蓄压|回怼|压制/;
 const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
 const NARRATOR_SPEAKER_RE = /^(?:旁白|画外旁白|画外音|解说|解说员|narrator|voiceover|vo)$/i;
 const INNER_MODE_VALUE_RE = /^(?:inner_monologue|inner|monologue|os|thought|mind|内心|内心戏|内心独白|心声|心理活动)$/i;
@@ -793,17 +811,17 @@ export function auditEpisodeContent({
     }
     const payoffDense = deadWindows.length === 0;
     checks.push({
-      dimension: `爽点与持续钩子密度（每 ${maxPayoffGap}s）`,
+      dimension: `节拍推进与蓄压/爽点密度（每 ${maxPayoffGap}s）`,
       weight: 15,
       passed: payoffDense,
       detail: payoffDense
-        ? `全集 ${Math.round(cursor)}s 内每 ${maxPayoffGap}s 均有爽点或钩子推进，无明显冗余空档`
-        : `检测到超过 ${maxPayoffGap}s 无爽点/钩子空档：${deadWindows.join("、")}`,
+        ? `全集 ${Math.round(cursor)}s 内每 ${maxPayoffGap}s 均有有效蓄压、爽点或微钩子推进，无明显无效水戏空档`
+        : `检测到超过 ${maxPayoffGap}s 无有效推进空档：${deadWindows.join("、")}`,
     });
     if (!payoffDense) {
       score -= 15;
-      warnings.push(`中段存在超过 ${maxPayoffGap}s 的无爽点/无钩子空档（${deadWindows.join("、")}），信息密度不足、容易流失观众。`);
-      recommendations.push(`砍掉空档区间的寒暄、走路背影或重复铺垫镜头，在每个 ${maxPayoffGap}s 窗口内补入至少 1 个打脸/反转/亮牌爽点或微钩子。`);
+      warnings.push(`中段存在超过 ${maxPayoffGap}s 的无推进空档（${deadWindows.join("、")}），存在无效水戏风险。`);
+      recommendations.push(`砍掉空档区间的寒暄、走路背影或重复交代镜头，在每个 ${maxPayoffGap}s 窗口内补入至少 1 个有效蓄压（加码/立赌/拱火/信息差）或爽点/变脸/微钩子节拍。`);
     }
   }
 

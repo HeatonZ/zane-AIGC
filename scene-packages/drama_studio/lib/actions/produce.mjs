@@ -363,99 +363,121 @@ export async function runSegment({ framework, inputs, log, runId }) {
 
   // 画面与表演最优先：先给导演返工指令、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
   const parts = [];
-  if (directorNotes) {
-    parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
-  }
-  parts.push("【这一段要拍什么】\n" + brief);
-  if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
-
-  if (shotMode === "fast_cut") {
-    parts.push(
-      `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
-    );
+  const isReplacePromptMode = inherited.prompt_mode === "replace";
+  if (inherited.raw_prompt) {
+    const rawParts = [inherited.raw_prompt];
+    if (refEntries.length && !inherited.raw_prompt.includes("<Picture ")) {
+      const mappingLines = refEntries.map((entry, idx) => `<Picture ${idx + 1}>：${entry.label}`);
+      rawParts.push("【参考图编号对照】\n" + mappingLines.join("\n"));
+    }
+    sceneInputs.prompt = rawParts.join("\n\n");
   } else {
-    parts.push(
-      "【多镜头硬切结构（单段最多 4 镜，严禁强揉一镜到底）】本段可按戏剧节拍拆为 1–4 个干净硬切镜头（[Shot 1]、[Shot 2]…，最多 4 镜）；凡涉及景别大跳、正反打或切换主体，必须使用独立硬切镜头呈现，严禁靠推拉绕肩甩镜强行揉成一镜到底；每个镜头只聚焦 1 个清晰视觉主体、具体物理动作与面部微表情变化，避免抽象不可拍概念。",
-    );
-  }
+    // 画面与表演最优先：先给导演返工指令/外部自定义提示词、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
+    const parts = [];
+    if (directorNotes) {
+      parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
+    }
+    if (inherited.custom_prompt) {
+      parts.push(
+        (isReplacePromptMode
+          ? "【外部自定义提示词（完全接管内置默认标准）】\n"
+          : "【外部自定义提示词（高于默认标准，冲突时以本段为准）】\n")
+        + inherited.custom_prompt,
+      );
+    }
+    parts.push("【这一段要拍什么】\n" + brief);
+    if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
 
-  if (beatsInfo.block) {
-    parts.push(beatsInfo.block);
-  }
-  if (dialogueInfo.block) {
-    parts.push(dialogueInfo.block);
-  }
-  if (subjectStateInfo.block) {
-    parts.push(subjectStateInfo.block);
-  }
-
-  if (useKeyframeFirstFrame) {
-    parts.push(
-      "【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】本段首帧已严格锁定为本镜头专属高清关键帧图；请直接从该帧构图、人物精致五官建模与光影自然起势运动，严禁开场跳切、重构背景、换人或脸部降级漂移。",
-    );
-  } else if (usePrevLastFirstFrame && prevLastFrame) {
-    parts.push(
-      `【首帧硬锁定衔接】本段首帧已严格锁定为上一段（${prevLastFrame.prevSegment}）的尾帧画面；请直接从该定格姿态、构图与光影自然延续动作，严禁开场跳切、重构场景或退回前置状态。`,
-    );
-  } else if (refEntries.length) {
-    const mappingLines = refEntries.map((entry, idx) => `<Picture ${idx + 1}>：${entry.label}`);
-    parts.push(
-      "【参考图编号对照（严格按编号引用对应角色、场景、道具与分镜，不得错配或调换）】\n"
-      + mappingLines.join("\n"),
-    );
-    const storyboardIdx = refEntries.findIndex((entry) => entry.role === "storyboard");
-    if (storyboardIdx >= 0) {
-      if (isMultiPanelStoryboard) {
-        const panelCountLabel = Number(plannedSeg?.panel_count) > 1 ? `${Number(plannedSeg.panel_count)} 格` : "2–4 格";
+    if (!isReplacePromptMode) {
+      if (shotMode === "fast_cut") {
         parts.push(
-          `【Ref2V 多格分镜表主锚与参考图分工（必须严格执行）】\n`
-          + `- 多镜硬切主锚：<Picture ${storyboardIdx + 1}> 为本段多格（${panelCountLabel}）分镜参考表；请严格按阅读顺序（从左到右、从上到下，依次对应 [Shot 1]、[Shot 2]…）逐格拍成全画幅干净硬切镜头，完整还原每格的景别、机位角度、人物站位、光影氛围与动作起势。\n`
-          + "- 严禁拼格穿帮：输出视频必须全程为单幅全画幅电影画面，严禁在视频画面中出现多宫格分屏、白边/黑边框或漫画分格线。\n"
-          + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
+          `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
         );
       } else {
         parts.push(
-          `【Ref2V 分镜构图主锚与参考图分工（必须严格执行）】\n`
-          + `- 构图与机位主锚：严格以 <Picture ${storyboardIdx + 1}>（本段分镜参考图）作为本镜头的画面构图、景别、机位角度、人物站位、光影氛围与动作起势基准，从该分镜构图自然起势运动，严禁无视分镜图随意更改景别或站位。\n`
-          + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
+          "【多镜头硬切结构（单段最多 4 镜，严禁强揉一镜到底）】本段可按戏剧节拍拆为 1–4 个干净硬切镜头（[Shot 1]、[Shot 2]…，最多 4 镜）；凡涉及景别大跳、正反打或切换主体，必须使用独立硬切镜头呈现，严禁靠推拉绕肩甩镜强行揉成一镜到底；每个镜头只聚焦 1 个清晰视觉主体、具体物理动作与面部微表情变化，避免抽象不可拍概念。",
         );
       }
     }
-  }
 
-  const rhythmLines = [
-    `全集位置：${dirCtx.position}`,
-    dirCtx.beatRole ? `本段戏剧功能：${dirCtx.beatRole}` : "",
-    dirCtx.emotionArc ? `情绪曲线：${dirCtx.emotionArc}` : "",
-    dirCtx.nextCutHint ? `下段衔接预留：${dirCtx.nextCutHint}` : "",
-  ].filter(Boolean);
-  if (rhythmLines.length) {
-    parts.push("【本段在全集中的节奏定位】\n" + rhythmLines.join("\n"));
+    if (beatsInfo.block) {
+      parts.push(beatsInfo.block);
+    }
+    if (dialogueInfo.block) {
+      parts.push(dialogueInfo.block);
+    }
+    if (subjectStateInfo.block) {
+      parts.push(subjectStateInfo.block);
+    }
+
+    if (useKeyframeFirstFrame) {
+      parts.push(
+        "【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】本段首帧已严格锁定为本镜头专属高清关键帧图；请直接从该帧构图、人物精致五官建模与光影自然起势运动，严禁开场跳切、重构背景、换人或脸部降级漂移。",
+      );
+    } else if (usePrevLastFirstFrame && prevLastFrame) {
+      parts.push(
+        `【首帧硬锁定衔接】本段首帧已严格锁定为上一段（${prevLastFrame.prevSegment}）的尾帧画面；请直接从该定格姿态、构图与光影自然延续动作，严禁开场跳切、重构场景或退回前置状态。`,
+      );
+    } else if (refEntries.length) {
+      const mappingLines = refEntries.map((entry, idx) => `<Picture ${idx + 1}>：${entry.label}`);
+      parts.push(
+        "【参考图编号对照（严格按编号引用对应角色、场景、道具与分镜，不得错配或调换）】\n"
+        + mappingLines.join("\n"),
+      );
+      const storyboardIdx = refEntries.findIndex((entry) => entry.role === "storyboard");
+      if (storyboardIdx >= 0) {
+        if (isMultiPanelStoryboard) {
+          const panelCountLabel = Number(plannedSeg?.panel_count) > 1 ? `${Number(plannedSeg.panel_count)} 格` : "2–4 格";
+          parts.push(
+            `【Ref2V 多格分镜表主锚与参考图分工（必须严格执行）】\n`
+            + `- 多镜硬切主锚：<Picture ${storyboardIdx + 1}> 为本段多格（${panelCountLabel}）分镜参考表；请严格按阅读顺序（从左到右、从上到下，依次对应 [Shot 1]、[Shot 2]…）逐格拍成全画幅干净硬切镜头，完整还原每格的景别、机位角度、人物站位、光影氛围与动作起势。\n`
+            + "- 严禁拼格穿帮：输出视频必须全程为单幅全画幅电影画面，严禁在视频画面中出现多宫格分屏、白边/黑边框或漫画分格线。\n"
+            + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
+          );
+        } else {
+          parts.push(
+            `【Ref2V 分镜构图主锚与参考图分工（必须严格执行）】\n`
+            + `- 构图与机位主锚：严格以 <Picture ${storyboardIdx + 1}>（本段分镜参考图）作为本镜头的画面构图、景别、机位角度、人物站位、光影氛围与动作起势基准，从该分镜构图自然起势运动，严禁无视分镜图随意更改景别或站位。\n`
+            + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
+          );
+        }
+      }
+    }
+
+    const rhythmLines = [
+      `全集位置：${dirCtx.position}`,
+      dirCtx.beatRole ? `本段戏剧功能：${dirCtx.beatRole}` : "",
+      dirCtx.emotionArc ? `情绪曲线：${dirCtx.emotionArc}` : "",
+      dirCtx.nextCutHint ? `下段衔接预留：${dirCtx.nextCutHint}` : "",
+    ].filter(Boolean);
+    if (rhythmLines.length) {
+      parts.push("【本段在全集中的节奏定位】\n" + rhythmLines.join("\n"));
+    }
+    if (inherited.bible) {
+      parts.push("【这一集的全局设定】\n" + inherited.bible);
+    }
+    if (!isReplacePromptMode) {
+      if (styleLockInfo.applied && styleLockInfo.block) {
+        parts.push(styleLockInfo.block);
+      }
+      if (directorBlock) {
+        parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
+      }
+      if (inherited.symbolic_prop_mode) {
+        parts.push(
+          "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、具体金额或复杂印文；若剧情提及此类元素，请直接编译改写为无字发光几何符文、醒目色块或留白实体道具本体，文字交由后期 overlays 叠加，勿将禁令本身照抄进视频提示词。",
+        );
+      }
+      parts.push(formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides));
+      if (audioConstraintBlock) {
+        parts.push(audioConstraintBlock);
+      }
+      parts.push(
+        "【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（1–4 镜硬切、每镜聚焦单一清晰主体与动作），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词。",
+      );
+    }
+    sceneInputs.prompt = parts.join("\n\n");
   }
-  if (inherited.bible) {
-    parts.push("【这一集的全局设定】\n" + inherited.bible);
-  }
-  if (styleLockInfo.applied && styleLockInfo.block) {
-    parts.push(styleLockInfo.block);
-  }
-  if (directorBlock) {
-  if (directorBlock) {
-    parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
-  }
-  if (inherited.symbolic_prop_mode) {
-    parts.push(
-      "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、具体金额或复杂印文；若剧情提及此类元素，请直接编译改写为无字发光几何符文、醒目色块或留白实体道具本体，文字交由后期 overlays 叠加，勿将禁令本身照抄进视频提示词。",
-    );
-  }
-  parts.push(formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides));
-  if (audioConstraintBlock) {
-    parts.push(audioConstraintBlock);
-  }
-  parts.push(
-    "【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（1–4 镜硬切、每镜聚焦单一清晰主体与动作），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词。",
-  );
-  }
-  sceneInputs.prompt = parts.join("\n\n");
 
   log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, ratio: sceneInputs.ratio, mp: sceneInputs.mp, refCount: assetRefs.length });
   const takeId = crypto.randomUUID();

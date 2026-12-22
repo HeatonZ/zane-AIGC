@@ -154,7 +154,7 @@
         "type": "image_list",
         "label": "场景资产（可选）",
         "required": false,
-        "maximum": 12
+        "placeholder": "分段默认 12 秒（范围 3–30）；短视频策划阶段默认 60 秒（支持最长 600 秒 / 10 分钟单集）"
       },
       {
         "key": "prop_assets",
@@ -269,6 +269,31 @@
         "label": "导演现场讲戏 / 返工修改指令（出片或审片重拍时生效，最高优先级）",
         "required": false,
         "placeholder": "例如：改为低机位缓推逼近眼神，台词前留 0.8 秒冷场停顿，雨声骤停后冷笑开口。"
+      },
+      {
+        "key": "custom_prompt",
+        "type": "textarea",
+        "label": "外部自定义提示词 / 编剧与导演规范（可选；优先级高于内置默认标准，支持全链路继承或单步传参覆盖）",
+        "required": false,
+        "placeholder": "传入你自己的编剧方法论、节奏拆解要求或导演提示词；配合 prompt_mode=replace 可完全接管内置默认规则。"
+      },
+      {
+        "key": "prompt_mode",
+        "type": "select",
+        "label": "外部提示词生效模式（append=在内置默认标准上优先叠加；replace=完全关闭内置默认标准，仅按外部自定义提示词执行）",
+        "required": false,
+        "options": [
+          "append",
+          "replace"
+        ],
+        "defaultValue": "append"
+      },
+      {
+        "key": "raw_prompt",
+        "type": "textarea",
+        "label": "原始直出视频提示词（run_segment 可选；传入后完全跳过内置提示词拼接，仅附必要 <Picture N> 参考图编号对照后直发视频模型）",
+        "required": false,
+        "placeholder": "当外部 Agent 或你自己已经写好完整最终视频提示词时，直接填这里透传。"
       },
       {
         "key": "review_verdict",
