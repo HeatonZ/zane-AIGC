@@ -397,7 +397,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
     };
   }
   const stages = {
-    story: Boolean(episodeDoc.story),
+    story: Boolean(episodeDoc.story || episodeDoc.script || episodeDoc.idea),
     plan: Boolean(episodeDoc.plan),
     assets: Boolean(
       episodeDoc.visual_assets

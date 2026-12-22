@@ -364,7 +364,9 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const explicitShots = parseStoryboardShotsInput(inputs.storyboard_shots);
   const baseStory = String(
     inputs.story
+      || inputs.script
       || inputs.idea
+      || epBefore.script
       || epBefore.plan?.storyboard_story
       || epBefore.story?.downstream_story
       || epBefore.idea
@@ -372,9 +374,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!baseStory && !explicitShots.length) {
-    throw new Error("请提供剧情内容或 storyboard_shots，或先运行故事/短视频策划步骤");
+    throw new Error("请提供本集剧本/剧情内容或 storyboard_shots，或先运行故事创作 / 长文改编");
   }
-
   const isReplacePromptMode = inherited.prompt_mode === "replace";
   const useDefaultDirector = !isReplacePromptMode
     || Boolean(typeof inputs.director_style === "string" && inputs.director_style.trim())
