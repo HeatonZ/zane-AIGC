@@ -2648,4 +2648,67 @@ describe("drama_studio full pipeline", () => {
     expect(directImgCall.inputValues.prompt).toContain("只用慢节奏悬疑长镜头");
     expect(directImgCall.inputValues.prompt).not.toContain("高精度 3D 电影级建模与质感");
   });
+  test("角色定妆默认传出四视图构图，并支持显式覆盖与 hero_master/two_stage 分流", async () => {
+    const mock = createMockFramework({
+      visual_assets: () => ({
+        status: "completed",
+        outputs: [
+          { key: "visual_bible", type: "text", value: "视觉设定总表" },
+          {
+            key: "asset_list",
+            type: "json",
+            value: [{ asset_index: 1, asset_type: "character", name: "唐欣妍" }],
+          },
+          { key: "images", type: "image_list", value: ["https://example.com/char_4view.png"] },
+        ],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "四视图规范测试", episode_no: "1", series_bible: "修仙3D漫剧全局设定", idea: "女主觉醒反杀" },
+      runId: "fourview-0",
+    });
+
+    // 1) standard 默认模式 -> 角色四视图 / 定妆设定页（特写+正/侧/背）
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "四视图规范测试", episode_no: "1", script: "女主双丸子头月白弟子服" },
+      runId: "fourview-1",
+    });
+    const stdCall = mock.sceneCalls.filter(c => c.scene === "visual_assets").pop();
+    expect(stdCall.inputValues.character_layout).toBe("角色四视图 / 定妆设定页（特写+正/侧/背）");
+
+    // 2) 显式指定单人全身定妆照 -> 透传用户选择
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "四视图规范测试",
+        episode_no: "1",
+        script: "女主双丸子头月白弟子服",
+        character_layout: "单人全身定妆照",
+      },
+      runId: "fourview-2",
+    });
+    const singleCall = mock.sceneCalls.filter(c => c.scene === "visual_assets").pop();
+    expect(singleCall.inputValues.character_layout).toBe("单人全身定妆照");
+
+    // 3) two_stage 模式 -> 第一阶段单人高精母图，第二阶段四视图设定页
+    const beforeCount = mock.sceneCalls.filter(c => c.scene === "visual_assets").length;
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "四视图规范测试",
+        episode_no: "1",
+        script: "女主双丸子头月白弟子服",
+        asset_mode: "two_stage",
+      },
+      runId: "fourview-3",
+    });
+    const twoStageCalls = mock.sceneCalls.filter(c => c.scene === "visual_assets").slice(beforeCount);
+    expect(twoStageCalls.length).toBe(2);
+    expect(twoStageCalls[0].inputValues.character_layout).toContain("单人高精正面特写定妆母图");
+    expect(twoStageCalls[1].inputValues.character_layout).toBe("角色四视图 / 定妆设定页（特写+正/侧/背）");
+  });
 });

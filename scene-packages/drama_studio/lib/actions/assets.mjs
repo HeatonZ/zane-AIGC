@@ -131,10 +131,10 @@ export async function generateAssets({ framework, inputs, log }) {
 
   const heroMasterGuidance = isReplacePromptMode
     ? ""
-    : "【主角高精母图定妆专拍标准（锁脸基准图）】本阶段只产出核心主角的高清正面/微侧半身特写定妆母图（严禁拼格、严禁远景小脸、严禁杂乱背景遮挡五官）；五官骨相、瞳孔高光、皮肤质感、发型与代表服饰必须达到剧集封面级高颜值水准，作为后续三视图与全剧跨镜头 100% 锁脸的唯一母本。";
+    : "【主角高精母图定妆专拍标准（锁脸基准图）】本阶段只产出核心主角的高清正面/微侧半身特写定妆母图（严禁拼格、严禁远景小脸、严禁杂乱背景遮挡五官）；五官骨相、瞳孔高光、皮肤质感、发型与代表服饰必须达到剧集封面级高颜值水准，作为后续四视图与全剧跨镜头 100% 锁脸的唯一母本。";
   const deriveLockGuidance = isReplacePromptMode
     ? ""
-    : "【母图锁脸衍生硬约束】参考图中的主角定妆母图是全剧唯一颜值与五官基准：严禁篡改母图的五官骨相、瞳色、发型轮廓、年龄感与服饰主配色；必须 100% 忠实于母图衍生角色三视图、关键微表情设定与统一画风的主场景。";
+    : "【母图锁脸衍生硬约束】参考图中的主角定妆母图是全剧唯一颜值与五官基准：严禁篡改母图的五官骨相、瞳色、发型轮廓、年龄感与服饰主配色；必须 100% 忠实于母图衍生角色四视图、关键微表情设定与统一画风的主场景。";
 
   let masterBatch = null;
   let finalBatch = null;
@@ -190,7 +190,7 @@ export async function generateAssets({ framework, inputs, log }) {
       ].filter(Boolean).join("\n\n"),
       ...(effectiveStyle ? { style: effectiveStyle } : {}),
       asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
-      character_layout: inputs.character_layout || "角色三视图 / 定妆设定页",
+      character_layout: inputs.character_layout || "角色四视图 / 定妆设定页（特写+正/侧/背）",
       max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || 4))),
       ratio: effectiveRatio,
       ...(refImages.length ? { reference_images: refImages } : {}),
