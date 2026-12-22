@@ -252,21 +252,16 @@
         "defaultValue": 4
       },
       {
-        "key": "custom_prompt",
-        "type": "textarea",
-        "label": "外部自定义提示词（可选；配合 prompt_mode 追加或覆盖工坊默认提示词）",
-        "required": false
-      },
-      {
-        "key": "prompt_mode",
+        "key": "save_scope",
         "type": "select",
-        "label": "外部提示词模式（append 叠加默认规范；replace 跳过工坊默认套话完全交由外部接管）",
+        "label": "定妆资产落库范围（auto：全剧尚无定妆时写全剧默认，已有全剧定妆时仅覆盖本集；也可显式指定 episode 或 series）",
         "required": false,
         "options": [
-          "append",
-          "replace"
+          "auto",
+          "episode",
+          "series"
         ],
-        "defaultValue": "append"
+        "defaultValue": "auto"
       },
       {
         "key": "inherit_prev_last_frame",
@@ -627,10 +622,17 @@
             {
               "action": "design_visual_assets",
               "label": "2. 视觉资产定妆",
-              "description": "生成角色与场景参考图并沉淀至剧集，后续分集自动继承",
+              "description": "生成角色四视图设定页（默认 21:9：特写+正/侧/背）与主场景参考图；全剧未定妆时写全剧默认，已有全剧定妆时默认仅覆盖本集",
               "scope": "episode",
               "stateField": "stages.assets",
-              "inputFields": ["style", "ratio", "symbolic_prop_mode"]
+              "inputFields": ["style", "ratio", "asset_mode", "character_layout", "asset_scope", "max_assets", "save_scope", "symbolic_prop_mode", "custom_prompt", "prompt_mode"]
+            },
+            {
+              "action": "update_episode",
+              "label": "更新本集设定 / 替换本集角色四视图",
+              "description": "当本集出现换装或新道具时，替换本集专属角色四视图/场景/道具（分镜与视频优先用本集、兜底用全剧；传空数组可恢复继承全剧）",
+              "scope": "episode",
+              "inputFields": ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio", "idea", "style", "custom_prompt", "prompt_mode"]
             },
             {
               "action": "generate_storyboard",
@@ -732,6 +734,14 @@
           "billable": false
         },
         {
+          "action": "update_episode",
+          "toolName": "update_episode",
+          "description": "更新指定分集的专属设定与角色四视图/场景/道具覆盖（不影响全剧默认资产；分镜与生成视频优先使用本集角色四视图，未替换的角色自动兜底使用全剧角色四视图；传入空数组 character_assets=[] 可清除覆盖恢复继承全剧）。",
+          "inputFields": ["series", "episode_no", "character_assets", "scene_assets", "prop_assets", "voice_reference_audio", "idea", "style", "director_style", "director_treatment", "custom_prompt", "prompt_mode", "ratio", "mp", "symbolic_prop_mode"],
+          "requiredFields": ["series", "episode_no"],
+          "billable": false
+        },
+        {
           "action": "design_short_video",
           "toolName": "design_short_video",
           "description": "为指定剧集与集号生成短视频策划（前 3 秒双钩子、冲突弧线、名场面、导演阐述与节拍脚本），自动输出 contentAudit 并支持 strict_content_gate 质量门禁。",
@@ -742,8 +752,8 @@
         {
           "action": "design_visual_assets",
           "toolName": "design_visual_assets",
-          "description": "生成本集角色与场景视觉定妆参考图并沉淀到剧集（默认 standard 模式出 21:9 角色四视图设定页：特写+正/侧/背全身；支持 asset_mode 切换 hero_master/two_stage 及 character_layout / custom_prompt）。含文字/金额/印章类道具建议开启 symbolic_prop_mode 避免乱码。",
-          "inputFields": ["series", "episode_no", "style", "ratio", "asset_mode", "character_layout", "asset_scope", "max_assets", "symbolic_prop_mode", "custom_prompt", "prompt_mode"],
+          "description": "生成本集角色与场景视觉定妆参考图（默认 standard 模式出 21:9 角色四视图设定页：特写+正/侧/背全身；save_scope=auto 时全剧未定妆则沉淀为全剧默认，全剧已有定妆则自动仅覆盖本集不污染全剧）。含文字/金额/印章类道具建议开启 symbolic_prop_mode 避免乱码。",
+          "inputFields": ["series", "episode_no", "style", "ratio", "asset_mode", "character_layout", "asset_scope", "max_assets", "save_scope", "symbolic_prop_mode", "custom_prompt", "prompt_mode"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },

@@ -9,7 +9,7 @@
  */
 import { generateAssets } from "./lib/actions/assets.mjs";
 import { rebuildEpisode } from "./lib/actions/assemble.mjs";
-import { createEpisode } from "./lib/actions/episode.mjs";
+import { createEpisode, updateEpisode } from "./lib/actions/episode.mjs";
 import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
@@ -26,6 +26,7 @@ export default function createPackage(framework) {
     adapt_source: (ctx) => adaptSource(ctx),
     adapt_long_text: (ctx) => adaptSource(ctx),
     create_episode: (ctx) => createEpisode(ctx),
+    update_episode: (ctx) => updateEpisode(ctx),
     design_plan: (ctx) => designPlan(ctx),
     design_short_video: (ctx) => designPlan(ctx),
     generate_assets: (ctx) => generateAssets(ctx),

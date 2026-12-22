@@ -453,7 +453,7 @@ describe("drama_studio full pipeline", () => {
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.references.length).toBe(3);
-    expect(vCall.inputValues.references[2]).toEqual({ assetId: "asset-5", assetVersion: 1, url: "/assets/asset-5.png" });
+    expect(vCall.inputValues.references[2]).toMatchObject({ assetId: "asset-5", assetVersion: 1, url: "/assets/asset-5.png" });
   });
 
   test("透传 series_bible 到策划、分镜纳入道具参考图、视频注入参考图编号对照并过滤底层 JSON", async () => {
@@ -2710,5 +2710,155 @@ describe("drama_studio full pipeline", () => {
     expect(twoStageCalls.length).toBe(2);
     expect(twoStageCalls[0].inputValues.character_layout).toContain("单人高精正面特写定妆母图");
     expect(twoStageCalls[1].inputValues.character_layout).toBe("角色四视图 / 定妆设定页（特写+正/侧/背）");
+  });
+  test("角色四视图优先使用本集覆盖、兜底使用全剧默认（支持按角色智能合并、update_episode 替换/清空与 design_visual_assets auto 分流）", async () => {
+    let assetRunCount = 0;
+    const mock = createMockFramework({
+      visual_assets: () => {
+        assetRunCount += 1;
+        return {
+          status: "completed",
+          outputs: [
+            { key: "visual_bible", type: "text", value: "视觉设定总表" },
+            {
+              key: "assets",
+              type: "json",
+              value: assetRunCount === 1
+                ? [
+                    { asset_index: 1, asset_type: "character", name: "唐欣妍" },
+                    { asset_index: 2, asset_type: "character", name: "柳茵茵" },
+                  ]
+                : [{ asset_index: 1, asset_type: "character", name: "唐欣妍-战甲换装" }],
+            },
+            {
+              key: "images",
+              type: "image_list",
+              value: assetRunCount === 1
+                ? ["https://example.com/series_tang_4view.png", "https://example.com/series_liu_4view.png"]
+                : ["https://example.com/ep2_tang_armor_4view.png"],
+            },
+          ],
+        };
+      },
+      storyboard: () => ({
+        status: "completed",
+        outputs: [
+          {
+            key: "storyboard",
+            type: "json",
+            value: [
+              {
+                sheet_index: 1,
+                duration_sec: 10,
+                summary: "唐欣妍与柳茵茵对峙",
+                panels: [{ visual: "两人对峙", dialogue: "来吧" }],
+              },
+            ],
+          },
+          { key: "images", type: "image_list", value: ["https://example.com/sb1.png"] },
+        ],
+      }),
+      video: () => ({
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: ["https://example.com/seg1.mp4"] }],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "换装继承剧", series_bible: "修仙3D漫剧全局设定", format_preset: "3d_manju" },
+      runId: "ov-0",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "换装继承剧", episode_no: "1", idea: "第一集默认服" },
+      runId: "ov-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "换装继承剧", episode_no: "2", idea: "第二集女主换战甲" },
+      runId: "ov-2",
+    });
+
+    // 1) 全剧尚无定妆 -> design_visual_assets(auto) 写入全剧默认
+    const firstAssets = await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "换装继承剧", episode_no: "1", script: "唐欣妍与柳茵茵常服" },
+      runId: "ov-3",
+    });
+    expect(firstAssets.outputs.savedScope).toBe("series");
+
+    // 2) 全剧已有定妆 -> 第二集再跑 design_visual_assets(auto) 仅覆盖第二集，不污染全剧
+    const secondAssets = await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "换装继承剧", episode_no: "2", script: "唐欣妍换金色战甲持长枪" },
+      runId: "ov-4",
+    });
+    expect(secondAssets.outputs.savedScope).toBe("episode");
+
+    // 3) 第二集跑分镜与出片：唐欣妍使用第二集战甲四视图，柳茵茵自动兜底全剧常服四视图
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "换装继承剧", episode_no: "2", story: "唐欣妍穿战甲对峙柳茵茵" },
+      runId: "ov-5",
+    });
+    const ep2SbCall = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    const ep2SbRefNames = (ep2SbCall.inputValues.reference_images || []).map(r => r.assetName || "");
+    expect(ep2SbRefNames.some(n => n.includes("唐欣妍-战甲换装"))).toBe(true);
+    expect(ep2SbRefNames.some(n => n.includes("柳茵茵"))).toBe(true);
+    expect(ep2SbRefNames.filter(n => n.includes("唐欣妍")).length).toBe(1);
+
+    await pkg.run({
+      action: "run_segment",
+      inputs: { series: "换装继承剧", episode_no: "2", segment: "s01", brief: "唐欣妍穿战甲对峙柳茵茵" },
+      runId: "ov-6",
+    });
+    const ep2VideoCall = mock.sceneCalls.filter(c => c.scene === "video").pop();
+    const ep2VideoRefNames = (ep2VideoCall.inputValues.references || []).map(r => r.assetName || "");
+    expect(ep2VideoRefNames.some(n => n.includes("唐欣妍-战甲换装"))).toBe(true);
+    expect(ep2VideoRefNames.some(n => n.includes("柳茵茵"))).toBe(true);
+    expect(ep2VideoRefNames.filter(n => n.includes("唐欣妍")).length).toBe(1);
+
+    // 4) 第一集不受第二集换装影响，仍使用全剧默认常服四视图
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "换装继承剧", episode_no: "1", story: "第一集常服对峙" },
+      runId: "ov-7",
+    });
+    const ep1SbCall = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    const ep1SbRefNames = (ep1SbCall.inputValues.reference_images || []).map(r => r.assetName || "");
+    expect(ep1SbRefNames.some(n => n.includes("唐欣妍-战甲换装"))).toBe(false);
+    expect(ep1SbRefNames.some(n => n.includes("唐欣妍"))).toBe(true);
+    expect(ep1SbRefNames.some(n => n.includes("柳茵茵"))).toBe(true);
+
+    // 5) update_episode 支持手动替换本集四视图，传空数组恢复兜底全剧
+    const manualUpd = await pkg.run({
+      action: "update_episode",
+      inputs: {
+        series: "换装继承剧",
+        episode_no: "2",
+        character_assets: [{ assetId: "ep2-manual-tang", assetName: "换装继承剧-唐欣妍-红衣新道具" }],
+      },
+      runId: "ov-8",
+    });
+    expect(manualUpd.outputs.characterAssetsOverride).toBe(true);
+
+    const clearUpd = await pkg.run({
+      action: "update_episode",
+      inputs: { series: "换装继承剧", episode_no: "2", character_assets: [] },
+      runId: "ov-9",
+    });
+    expect(clearUpd.outputs.characterAssetsOverride).toBe(false);
+
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "换装继承剧", episode_no: "2", story: "恢复默认服" },
+      runId: "ov-10",
+    });
+    const ep2ClearedCall = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    const ep2ClearedNames = (ep2ClearedCall.inputValues.reference_images || []).map(r => r.assetName || "");
+    expect(ep2ClearedNames.some(n => n.includes("红衣新道具"))).toBe(false);
+    expect(ep2ClearedNames.some(n => n.includes("唐欣妍"))).toBe(true);
   });
 });

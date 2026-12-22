@@ -62,7 +62,9 @@ export async function createEpisode({ framework, inputs, log }) {
     }
     for (const assetKey of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
       if (Array.isArray(inputs[assetKey]) && inputs[assetKey].length) {
-        sDoc[assetKey] = inputs[assetKey];
+        if (!Array.isArray(sDoc[assetKey]) || !sDoc[assetKey].length) {
+          sDoc[assetKey] = inputs[assetKey];
+        }
       }
     }
     sDoc.updatedAt = new Date().toISOString();
@@ -93,8 +95,10 @@ export async function createEpisode({ framework, inputs, log }) {
       for (const field of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
         if (Array.isArray(inputs[field]) && inputs[field].length) {
           ep[field] = inputs[field];
+          if (field === "character_assets") ep.character_assets_override = true;
         } else if (Array.isArray(updatedSeries[field]) && updatedSeries[field].length) {
           ep[field] = updatedSeries[field];
+          if (field === "character_assets") ep.character_assets_override = false;
         }
       }
       ep.ratio = normalizeRatioOption(
@@ -112,4 +116,76 @@ export async function createEpisode({ framework, inputs, log }) {
   await syncSummary(framework, epDoc, log, updatedSeries);
   log?.("info", "分集档案已创建", { series, episodeNo, episodeKey: key });
   return { action: "create_episode", episodeKey: key, episode: label, series };
+}
+
+export async function updateEpisode({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧名");
+  const episodeNo = safeId(inputs.episode_no, "集号");
+  const key = episodeKey(series, episodeNo);
+  const label = episodeLabel(series, episodeNo);
+
+  const { doc: existingEpDoc } = await loadDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+  );
+  if (!existingEpDoc || !existingEpDoc.value) {
+    throw new Error("未找到该分集档案，请先新建这一集");
+  }
+  const { value: seriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+
+  const { value: epDoc } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      if (typeof inputs.idea === "string" && inputs.idea.trim()) ep.idea = inputs.idea.trim();
+      if (typeof inputs.style === "string") ep.style = inputs.style.trim();
+      if (typeof inputs.director_style === "string") ep.director_style = inputs.director_style.trim();
+      if (typeof inputs.director_treatment === "string") ep.director_treatment = inputs.director_treatment.trim();
+      if (typeof inputs.custom_prompt === "string") ep.custom_prompt = inputs.custom_prompt.trim();
+      if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
+        ep.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
+      }
+      if (inputs.ratio) ep.ratio = normalizeRatioOption(inputs.ratio);
+      if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") ep.mp = normalizeMpOption(inputs.mp);
+      if (typeof inputs.symbolic_prop_mode === "boolean") ep.symbolic_prop_mode = inputs.symbolic_prop_mode;
+      for (const field of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
+        if (Array.isArray(inputs[field])) {
+          ep[field] = inputs[field];
+          if (field === "character_assets") {
+            ep.character_assets_override = inputs[field].length > 0;
+          }
+        }
+      }
+      ep.updatedAt = new Date().toISOString();
+    },
+    log,
+  );
+
+  await syncSummary(framework, epDoc, log, seriesDoc);
+  log?.("info", "分集设定与本集定妆资产已更新", {
+    series,
+    episodeNo,
+    characterAssetsOverride: Boolean(epDoc.character_assets_override),
+  });
+  return {
+    action: "update_episode",
+    series,
+    episodeKey: key,
+    episode: label,
+    characterAssetsOverride: Boolean(epDoc.character_assets_override),
+    outputs: {
+      action: "update_episode",
+      series,
+      episodeKey: key,
+      episode: label,
+      characterAssetsOverride: Boolean(epDoc.character_assets_override),
+      character_assets: epDoc.character_assets || [],
+    },
+  };
 }

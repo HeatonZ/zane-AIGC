@@ -78,13 +78,17 @@ export async function saveMediaAsset(framework, { name, runId, outputKey, mediaI
     return mediaValue;
   }
   try {
-    const saved = await framework.assets.save(
-      { name, source: { runId, outputKey, mediaIndex } },
-      mediaValue,
-    );
+    const saved = await framework.assets.save({
+      name,
+      source: { runId, outputKey, mediaIndex },
+    });
     if (saved && typeof saved === "object") {
-      if (saved.reference && typeof saved.reference === "object") return saved.reference;
-      if (saved.assetId) return saved;
+      const refObj = (saved.reference && typeof saved.reference === "object")
+        ? saved.reference
+        : (saved.assetId ? saved : null);
+      if (refObj) {
+        return name && !refObj.assetName ? { ...refObj, assetName: name } : refObj;
+      }
       if (saved.url) return saved.url;
     }
     return saved || mediaValue;
