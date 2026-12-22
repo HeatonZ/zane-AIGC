@@ -18,7 +18,7 @@
 - **P1 说书人/视觉风格预设库与生图防呆约束**
   - 新增 `lib/style_presets.mjs`：内置静帧故事专属风格预设（电影感叙事插画、中式怪谈水墨、温情绘本电影感、历史评书厚涂、冷峻悬疑纪实、都市情感胶片），联动默认画风、负向约束、说书人语气与配乐氛围。
   - 支持 `style_lock`、`style_negative`、`symbolic_prop_mode`（规避文字/数字/印章乱码）及结构化回执 `receipt`（含 `visualVerified: false` 验收边界）。
-- **P2 独立管理端制作与审片看板**
+- **产品版本升级**：根 `package.json` 从 `0.8.2` 升至 `0.9.0`。
   - 新增 `lib/adminRuns.mjs` 并在 `index.mjs` 导出 `adminRuns.presentRun`，在 `package.json` 自注册 `adminRuns`。
   - 新增 `admin-ui/index.html`、`admin-ui/styles.css`、`admin-ui/app.mjs`：提供故事看板（系列筛选、四阶段管线进度、静帧画廊与灯箱、旁白/配乐音频播放、成片视频预览、软删除）与流水时间线及侧滑详情抽屉。
 - **产品版本升级**：根 `package.json` 从 `0.7.4` 升至 `0.8.0`。

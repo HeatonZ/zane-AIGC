@@ -4,12 +4,30 @@ import createPackage, { __test } from "../index.mjs";
 function createMockFramework() {
   const sceneCalls = [];
   const exportPlans = [];
+  const storeMap = new Map();
   let seq = 0;
 
   return {
     sceneCalls,
     exportPlans,
+    storeMap,
     log() {},
+    store: {
+      async get(key) {
+        const entry = storeMap.get(key);
+        return entry ? { value: structuredClone(entry.value), revision: entry.revision } : null;
+      },
+      async set(key, value, opts = {}) {
+        const existing = storeMap.get(key);
+        const curRev = existing?.revision ?? 0;
+        if (opts.expectedRevision !== undefined && opts.expectedRevision !== curRev) {
+          throw new Error(`409 CONFLICT: ${key}`);
+        }
+        const nextRev = curRev + 1;
+        storeMap.set(key, { value: structuredClone(value), revision: nextRev });
+        return { revision: nextRev };
+      },
+    },
     scenes: {
       list: () => [{ key: "image" }, { key: "music" }, { key: "tts" }],
       async run({ scene, inputValues, title }) {
@@ -20,21 +38,21 @@ function createMockFramework() {
           return {
             runId,
             status: "completed",
-            outputs: [{ key: "result", type: "image_list", value: [`/api/v1/self/runs/${runId}/media/out.png`] }],
+            outputs: [{ key: "result", type: "image_list", value: [`/api/v1/self/runs/${runId}/media/out-${seq}.png`] }],
           };
         }
         if (scene === "music") {
           return {
             runId,
             status: "completed",
-            outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/bgm.mp3`] }],
+            outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/bgm-${seq}.mp3`] }],
           };
         }
         if (scene === "tts") {
           return {
             runId,
             status: "completed",
-            outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/voice.wav`] }],
+            outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/voice-${seq}.wav`] }],
           };
         }
         throw new Error(`unexpected scene ${scene}`);
@@ -58,7 +76,7 @@ function createMockFramework() {
   };
 }
 
-describe("story_video v2.0.0", () => {
+describe("story_video v3.0.0 — backward-compatible one-click mode", () => {
   test("splits Chinese/English story text into punchy subtitle lines", () => {
     const lines = __test.splitStoryIntoLines(
       "雨夜里，老猫推开了阁楼的窗。月光照在桌上的旧信封上！\n它轻轻跃上窗台。"
@@ -91,13 +109,14 @@ describe("story_video v2.0.0", () => {
     expect(plan.images).toHaveLength(2);
     expect(plan.narrationAudios).toEqual([{ assetId: "aud-1", assetVersion: 1 }]);
     expect(plan.subtitle).toEqual({ position: "center", size: "large", color: "white_outline" });
-    expect(plan.bgmAudio).toContain("bgm.mp3");
+    expect(plan.bgmAudio).toContain("bgm-");
     expect(plan.bgmVolume).toBe(0.18);
     expect(res.outputs.result).toEqual(["/api/v1/self/packages/story_video/runs/pkg-run-1/export"]);
     expect(res.outputs.hasBgm).toBe(true);
+    expect(res.outputs.receipt.visualVerified).toBe(false);
   });
 
-  test("auto-generates TTS per line, images from prompts, and respects custom subtitle config", async () => {
+  test("auto-generates single-pass TTS, images from prompts, and respects custom subtitle config", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
     const res = await pkg.run({
@@ -113,9 +132,9 @@ describe("story_video v2.0.0", () => {
       },
     });
 
-    expect(fw.sceneCalls.map((c) => c.scene)).toEqual(["tts", "tts", "image", "image"]);
+    expect(fw.sceneCalls.map((c) => c.scene)).toEqual(["tts", "image", "image"]);
     const plan = fw.exportPlans[0];
-    expect(plan.narrationAudios).toHaveLength(2);
+    expect(plan.narrationAudios).toHaveLength(1);
     expect(plan.images).toHaveLength(2);
     expect(plan.bgmAudio).toBeUndefined();
     expect(plan.subtitle).toEqual({ position: "bottom", size: "xlarge", color: "yellow_outline" });
@@ -130,5 +149,138 @@ describe("story_video v2.0.0", () => {
     await expect(
       pkg.run({ inputs: { images: [{ assetId: "img-1", assetVersion: 1 }] } })
     ).rejects.toThrow("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
+  });
+});
+
+describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
+  test("full series -> story -> assets CRUD/revert -> multi-take frames -> cached voice -> assemble -> soft-delete", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    // 1. Create series with style preset + symbolic_prop_mode
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "深夜茶馆怪谈",
+        style_preset: "中式怪谈水墨",
+        style_lock: "宣纸青灰墨韵",
+        symbolic_prop_mode: true,
+        voice: "uncle_fu",
+        bgm_mode: "none",
+      },
+    });
+    expect(sRes.outputs.series).toBe("深夜茶馆怪谈");
+    expect(sRes.outputs.symbolicPropMode).toBe(true);
+
+    // 2. Generate character asset at series scope
+    const aRes = await pkg.run({
+      action: "generate_assets",
+      inputs: {
+        series: "深夜茶馆怪谈",
+        save_scope: "series",
+        character_prompt: "瘦削青衫老掌柜，提一盏昏黄灯笼",
+        asset_name: "老掌柜",
+      },
+    });
+    expect(aRes.outputs.characterAssets).toHaveLength(1);
+    const v1Url = aRes.outputs.characterAssets[0].url;
+
+    // 3. Upsert v2 asset & revert to v1 via manage_assets
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "深夜茶馆怪谈",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "老掌柜",
+        asset_ref: { url: "/api/v1/self/runs/custom/v2.png", assetName: "老掌柜" },
+      },
+    });
+    const revRes = await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "深夜茶馆怪谈",
+        save_scope: "series",
+        asset_op: "revert",
+        asset_type: "character",
+        asset_name: "老掌柜",
+        target_version: 1,
+      },
+    });
+    expect(revRes.outputs.revertedRef.url).toBe(v1Url);
+
+    // 4. Create story under series (inherits preset, symbolic_prop_mode, voice, character asset)
+    const stRes = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "深夜茶馆怪谈",
+        episode_no: "1",
+        title: "无字招牌",
+        story: "子时三刻，雨雾笼罩老茶馆。掌柜推开门，石阶上摆着一只青瓷碗。",
+        image_prompts: "雨雾中的老茶馆门楼\n掌柜低头看向石阶上的青瓷碗",
+      },
+    });
+    expect(stRes.outputs.frameCount).toBe(2);
+
+    // 5. Produce f01 twice (take-01, take-02), then select take-01; produce f02 once
+    const f1t1 = await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1", frame_id: "f01" },
+    });
+    const f1t2 = await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1", frame_id: "f01" },
+    });
+    expect(f1t1.outputs.takeId).toBe("take-01");
+    expect(f1t2.outputs.takeId).toBe("take-02");
+    expect(f1t1.outputs.receipt.symbolicPropMode).toBe(true);
+    expect(f1t1.outputs.receipt.visualVerified).toBe(false);
+
+    // Verify P1 prompt guards were injected
+    const lastImgCall = fw.sceneCalls.filter((c) => c.scene === "image").at(-1);
+    expect(lastImgCall.inputValues.prompt).toContain("文字道具符号化保底");
+    expect(lastImgCall.inputValues.prompt).toContain("宣纸青灰墨韵");
+    expect(lastImgCall.inputValues.images).toContain(v1Url);
+
+    await pkg.run({
+      action: "select_frame_take",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1", frame_id: "f01", take_id: "take-01" },
+    });
+    await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1", frame_id: "f02" },
+    });
+
+    // 6. Synthesize voice independently & assemble (must reuse cached voice without re-calling TTS)
+    const vRes = await pkg.run({
+      action: "synthesize_voice",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1" },
+    });
+    expect(vRes.outputs.voice).toBe("uncle_fu");
+    const ttsCallsBeforeAssemble = fw.sceneCalls.filter((c) => c.scene === "tts").length;
+
+    const asmRes = await pkg.run({
+      action: "assemble_story",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1" },
+    });
+    expect(asmRes.outputs.reusedVoice).toBe(true);
+    expect(fw.sceneCalls.filter((c) => c.scene === "tts").length).toBe(ttsCallsBeforeAssemble);
+    expect(fw.exportPlans[0].images[0]).toBe(f1t1.outputs.image);
+
+    // 7. Verify story-state summary projection & soft delete
+    const summaryBefore = fw.storeMap.get("story-state")?.value;
+    expect(summaryBefore.seriesList).toContain("深夜茶馆怪谈");
+    expect(summaryBefore.stories["深夜茶馆怪谈 #1"].hasFinalVideo).toBe(true);
+
+    const delRes = await pkg.run({
+      action: "delete_series",
+      inputs: { series: "深夜茶馆怪谈" },
+    });
+    expect(delRes.outputs.deleted).toBe(true);
+    expect(delRes.outputs.deletedStoryCount).toBe(1);
+    const summaryAfter = fw.storeMap.get("story-state")?.value;
+    expect(summaryAfter.seriesList).not.toContain("深夜茶馆怪谈");
+    expect(summaryAfter.stories["深夜茶馆怪谈 #1"]).toBeUndefined();
   });
 });

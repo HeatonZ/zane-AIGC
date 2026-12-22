@@ -1,0 +1,115 @@
+/**
+ * 故事视频管理端运行记录视图投影（P2）。
+ * 由 story_video 场景包自行维护，管理端宿主按通用协议渲染，零业务耦合。
+ */
+
+const ACTION_META = {
+  create_series: { label: "建系列", stage: "文案与设定" },
+  update_series: { label: "更新系列设定", stage: "文案与设定" },
+  delete_series: { label: "删除系列", stage: "文案与设定" },
+  create_story: { label: "建故事", stage: "文案与设定" },
+  update_story: { label: "更新故事", stage: "文案与设定" },
+  delete_story: { label: "删除故事", stage: "文案与设定" },
+  generate_assets: { label: "定妆参考图", stage: "定妆资产" },
+  manage_assets: { label: "资产库管理", stage: "定妆资产" },
+  synthesize_voice: { label: "旁白配音", stage: "配音与配乐" },
+  generate_bgm: { label: "配套纯音乐", stage: "配音与配乐" },
+  produce_frame: { label: "静帧出图", stage: "静帧出图" },
+  select_frame_take: { label: "静帧选片", stage: "静帧出图" },
+  assemble_story: { label: "成片合成", stage: "成片合成" },
+  create_story_video: { label: "一键直出", stage: "成片合成" },
+};
+
+function str(val) {
+  if (val === null || val === undefined) return "";
+  return String(val).trim();
+}
+
+function pushField(list, label, value) {
+  const text = str(value);
+  if (text) list.push({ label, value: text });
+}
+
+export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
+  const snap = run && typeof run.snapshot === "object" && run.snapshot ? run.snapshot : {};
+  const inputs = snap.inputs && typeof snap.inputs === "object" ? snap.inputs : {};
+  const rawResult = snap.result && typeof snap.result === "object" ? snap.result : {};
+  const outputs = rawResult.outputs && typeof rawResult.outputs === "object" ? rawResult.outputs : rawResult;
+  const receipt = outputs.receipt && typeof outputs.receipt === "object" ? outputs.receipt : {};
+
+  const rawAction = str(inputs.action || outputs.action || "create_story_video");
+  const meta = ACTION_META[rawAction] || { label: rawAction || "故事视频任务", stage: "故事视频" };
+
+  const series = str(inputs.series || outputs.series);
+  const episodeNo = str(inputs.episode_no || outputs.episodeNo || outputs.episode_no);
+  const frameId = str(inputs.frame_id || outputs.frameId);
+
+  const head = series ? (episodeNo ? `${series} · 第${episodeNo}篇` : series) : "故事视频";
+  const tail = [frameId, meta.label].filter(Boolean).join(" · ");
+  const title = tail ? `${head} · ${tail}` : head;
+
+  const subtitleParts = [meta.stage];
+  if (str(inputs.style_preset || outputs.stylePreset)) {
+    subtitleParts.push(str(inputs.style_preset || outputs.stylePreset));
+  }
+  if (str(inputs.ratio)) subtitleParts.push(str(inputs.ratio).split(" ")[0]);
+  if (Array.isArray(childRuns) && childRuns.length > 0) {
+    subtitleParts.push(`${childRuns.length} 个子场景运行`);
+  }
+  const subtitle = subtitleParts.join(" · ");
+
+  const badges = [{ label: meta.label, tone: "accent" }];
+  if (frameId) badges.push({ label: frameId, tone: "neutral" });
+  if (outputs.reusedVoice === true) badges.push({ label: "复用旁白", tone: "ok" });
+  if (receipt.visualVerified === true) {
+    badges.push({ label: "画面已核验", tone: "ok" });
+  } else if (receipt.visualVerified === false) {
+    badges.push({ label: "待看片验收", tone: "warn" });
+  }
+
+  const summaryFields = [];
+  pushField(summaryFields, "动作", `${meta.label} (${rawAction})`);
+  pushField(summaryFields, "系列", series);
+  if (episodeNo) pushField(summaryFields, "篇号", `第 ${episodeNo} 篇`);
+  pushField(summaryFields, "静帧编号", frameId);
+  pushField(summaryFields, "版本 Take", outputs.takeId || inputs.take_id);
+  pushField(summaryFields, "风格预设", inputs.style_preset || outputs.stylePreset);
+  pushField(summaryFields, "画幅", inputs.ratio);
+  if (outputs.duration) pushField(summaryFields, "成片时长", `${outputs.duration} 秒`);
+  if (outputs.speechRate?.charsPerSec) {
+    pushField(summaryFields, "旁白语速", `${outputs.speechRate.charsPerSec} 字/秒`);
+  }
+
+  const sections = [];
+  const storyText = str(inputs.story || inputs.frame_prompt);
+  if (storyText) {
+    sections.push({
+      title: inputs.frame_prompt ? "静帧画面描述" : "故事文案",
+      kind: "text",
+      text: storyText.slice(0, 600),
+    });
+  }
+
+  const receiptItems = [];
+  pushField(receiptItems, "执行模式", receipt.mode);
+  if (receipt.imageCount !== undefined) pushField(receiptItems, "静帧数量", receipt.imageCount);
+  if (receipt.frameCount !== undefined) pushField(receiptItems, "本次出图数", receipt.frameCount);
+  if (receipt.hasBgm !== undefined) pushField(receiptItems, "含背景音乐", receipt.hasBgm ? "是" : "否");
+  pushField(receiptItems, "状态说明", outputs.message);
+  if (outputs.video) pushField(receiptItems, "成片地址", outputs.video);
+  if (receiptItems.length > 0) {
+    sections.push({
+      title: "执行回执摘要",
+      kind: "kv",
+      items: receiptItems,
+    });
+  }
+
+  return {
+    title,
+    subtitle,
+    badges,
+    summaryFields,
+    sections,
+  };
+}

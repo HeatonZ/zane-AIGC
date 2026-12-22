@@ -1,0 +1,261 @@
+/**
+ * 故事/分篇管理动作：create_story / update_story / delete_story。
+ * 自动继承所属系列的画风、音色、字幕、画幅与定妆资产，并自动拆句与初始化静帧队列（f01..fNN）。
+ */
+import { buildFramePlan, resolveImageStyle, splitStoryIntoLines } from "../script.mjs";
+import { normalizeMediaList } from "../sdk.mjs";
+import {
+  createEmptySeries,
+  createEmptyStory,
+  loadDoc,
+  mergeAssetList,
+  normalizeBool,
+  normalizeMpOption,
+  normalizeRatioOption,
+  resolveInheritedContext,
+  safeId,
+  seriesStoreKey,
+  storyKey,
+  storyLabel,
+  storyStoreKey,
+  syncSeriesSummary,
+  syncStorySummary,
+  toCompactAssetRef,
+  updateDoc,
+} from "../state.mjs";
+
+function reconcileFrames(existingFrames = [], plannedFrames = []) {
+  const byId = new Map();
+  for (const f of Array.isArray(existingFrames) ? existingFrames : []) {
+    if (f && f.frameId) byId.set(f.frameId, f);
+  }
+  return plannedFrames.map((next) => {
+    const prev = byId.get(next.frameId);
+    if (!prev) return next;
+    return {
+      ...next,
+      selectedTakeId: prev.selectedTakeId || null,
+      takes: Array.isArray(prev.takes) ? prev.takes : [],
+    };
+  });
+}
+
+function applyStoryFields(doc, seriesDoc, inputs) {
+  const now = new Date().toISOString();
+  if (inputs.title !== undefined && String(inputs.title).trim()) {
+    doc.title = String(inputs.title).trim();
+  }
+  if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
+    doc.style_preset = String(inputs.style_preset).trim();
+  }
+  if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
+    doc.image_style = String(inputs.image_style).trim();
+  }
+  if (inputs.style_lock !== undefined) doc.style_lock = String(inputs.style_lock ?? "").trim();
+  if (inputs.style_negative !== undefined) doc.style_negative = String(inputs.style_negative ?? "").trim();
+  if (inputs.symbolic_prop_mode !== undefined && inputs.symbolic_prop_mode !== "") {
+    doc.symbolic_prop_mode = normalizeBool(inputs.symbolic_prop_mode, false);
+  }
+  if (inputs.ratio !== undefined && String(inputs.ratio).trim()) {
+    doc.ratio = normalizeRatioOption(inputs.ratio);
+  }
+  if (inputs.image_mp !== undefined && String(inputs.image_mp).trim()) {
+    doc.image_mp = normalizeMpOption(inputs.image_mp);
+  }
+  if (inputs.voice !== undefined && String(inputs.voice).trim()) doc.voice = String(inputs.voice).trim();
+  if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
+    doc.voice_instruct = String(inputs.voice_instruct).trim();
+  }
+  if (inputs.subtitle_position !== undefined && String(inputs.subtitle_position).trim()) {
+    doc.subtitle_position = String(inputs.subtitle_position).trim();
+  }
+  if (inputs.subtitle_size !== undefined && String(inputs.subtitle_size).trim()) {
+    doc.subtitle_size = String(inputs.subtitle_size).trim();
+  }
+  if (inputs.subtitle_color !== undefined && String(inputs.subtitle_color).trim()) {
+    doc.subtitle_color = String(inputs.subtitle_color).trim();
+  }
+  if (inputs.bgm_mode !== undefined && String(inputs.bgm_mode).trim()) {
+    doc.bgm_mode = String(inputs.bgm_mode).trim();
+  }
+  if (inputs.bgm_prompt !== undefined) doc.bgm_prompt = String(inputs.bgm_prompt ?? "").trim();
+  if (inputs.bgm_volume !== undefined && Number.isFinite(Number(inputs.bgm_volume))) {
+    doc.bgm_volume = Math.max(0.05, Math.min(0.5, Number(inputs.bgm_volume)));
+  }
+  if (inputs.motion !== undefined && String(inputs.motion).trim()) doc.motion = String(inputs.motion).trim();
+  if (inputs.transition !== undefined && String(inputs.transition).trim()) {
+    doc.transition = String(inputs.transition).trim();
+  }
+  if (inputs.character_prompt !== undefined) {
+    doc.character_prompt = String(inputs.character_prompt ?? "").trim();
+  }
+
+  const uploadedRefs = normalizeMediaList(inputs.reference_images || inputs.character_assets)
+    .map((item) => toCompactAssetRef(item, "主角参考图"))
+    .filter(Boolean);
+  if (uploadedRefs.length) {
+    doc.character_assets = mergeAssetList(doc.character_assets, uploadedRefs);
+  }
+
+  const uploadedVoice = normalizeMediaList(inputs.voice_audio);
+  if (uploadedVoice.length) {
+    doc.narration = {
+      audio: uploadedVoice[0],
+      source: "upload",
+      voice: doc.voice || seriesDoc?.voice || "upload",
+      voiceInstruct: "",
+      ttsRunId: null,
+      updatedAt: now,
+    };
+  }
+
+  const ctx = resolveInheritedContext(seriesDoc, doc, inputs);
+  const effectiveStyle = resolveImageStyle(ctx.image_style, ctx.style_preset, ctx.style_lock);
+
+  const hasNewStory = inputs.story !== undefined && String(inputs.story).trim() !== "";
+  const hasNewPrompts = inputs.image_prompts !== undefined && String(inputs.image_prompts).trim() !== "";
+  if (hasNewStory) {
+    const rawStory = String(inputs.story).trim();
+    const lines = splitStoryIntoLines(rawStory);
+    if (doc.story && doc.story !== rawStory && doc.narration?.source === "tts") {
+      doc.narration.stale = true;
+    }
+    doc.story = rawStory;
+    doc.storyLines = lines;
+  }
+
+  if (hasNewStory || hasNewPrompts || !Array.isArray(doc.frames) || !doc.frames.length) {
+    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle);
+    if (planned.length) {
+      doc.frames = reconcileFrames(doc.frames, planned);
+    }
+  }
+
+  const uploadedImages = normalizeMediaList(inputs.images);
+  if (uploadedImages.length) {
+    doc.frames = uploadedImages.map((img, idx) => {
+      const frameId = `f${String(idx + 1).padStart(2, "0")}`;
+      const takeId = "take-upload-01";
+      return {
+        frameId,
+        index: idx + 1,
+        text: (doc.storyLines || [])[idx] || "",
+        prompt: "用户上传静帧",
+        selectedTakeId: takeId,
+        takes: [{ takeId, image: img, runId: null, prompt: "upload", createdAt: now }],
+      };
+    });
+  }
+
+  doc.deleted = false;
+  doc.deletedAt = null;
+  doc.updatedAt = now;
+}
+
+export async function createStory({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+  const { doc: existingSeries, value: seriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+  if (!existingSeries) {
+    await updateDoc(framework, seriesStoreKey(series), () => seriesDoc, (s) => {
+      s.updatedAt = new Date().toISOString();
+    }, log);
+    await syncSeriesSummary(framework, seriesDoc, log);
+  }
+
+  const { value: storyDoc } = await updateDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+    (current) => {
+      applyStoryFields(current, seriesDoc, inputs);
+    },
+    log,
+  );
+  await syncStorySummary(framework, storyDoc, log);
+
+  const label = storyLabel(series, episodeNo);
+  log?.("info", "故事分篇已初始化", { series, episodeNo, frameCount: storyDoc.frames.length });
+  return {
+    outputs: {
+      action: "create_story",
+      series,
+      episodeNo,
+      storyId: storyKey(series, episodeNo),
+      title: storyDoc.title || label,
+      lineCount: storyDoc.storyLines.length,
+      frameCount: storyDoc.frames.length,
+      frames: storyDoc.frames.map((f) => ({
+        frameId: f.frameId,
+        text: f.text,
+        prompt: f.prompt,
+        takeCount: f.takes.length,
+      })),
+      message: `已创建「${label}」，共拆出 ${storyDoc.storyLines.length} 句字幕与 ${storyDoc.frames.length} 个待出静帧（${storyDoc.frames.map((f) => f.frameId).join(", ")}）。`,
+    },
+  };
+}
+
+export async function updateStory({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+  const { value: seriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+  const { value: storyDoc } = await updateDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+    (current) => {
+      applyStoryFields(current, seriesDoc, inputs);
+    },
+    log,
+  );
+  await syncStorySummary(framework, storyDoc, log);
+  return {
+    outputs: {
+      action: "update_story",
+      series,
+      episodeNo,
+      storyId: storyKey(series, episodeNo),
+      lineCount: storyDoc.storyLines.length,
+      frameCount: storyDoc.frames.length,
+      narrationStale: Boolean(storyDoc.narration?.stale),
+      message: `已更新「${storyLabel(series, episodeNo)}」文案与分镜规划。`,
+    },
+  };
+}
+
+export async function deleteStory({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+  const now = new Date().toISOString();
+  const { value: storyDoc } = await updateDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+    (current) => {
+      current.deleted = true;
+      current.deletedAt = now;
+      current.updatedAt = now;
+    },
+    log,
+  );
+  await syncStorySummary(framework, storyDoc, log);
+  return {
+    outputs: {
+      action: "delete_story",
+      series,
+      episodeNo,
+      storyId: storyKey(series, episodeNo),
+      deleted: true,
+      message: `已软删除「${storyLabel(series, episodeNo)}」。`,
+    },
+  };
+}

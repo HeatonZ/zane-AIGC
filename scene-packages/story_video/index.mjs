@@ -1,19 +1,60 @@
 /**
- * 故事视频（story_video v2.0.0）入口：极简单页直出 MP4。
- * 核心：配音 + 多图片 + 居中大字幕（可配置）+ 配套音乐 → MP4。
+ * 故事视频（story_video v3.0.0）入口与动作路由器。
+ *
+ * 兼具两种模式：
+ * 1. 一键直出模式（默认 action="create_story_video"）：100% 兼容 v2.x，粘贴故事即可直出 MP4。
+ * 2. 分阶段工作坊模式（借鉴短剧工坊）：
+ *    - 系列与故事：create_series / update_series / delete_series / create_story / update_story / delete_story
+ *    - 视觉定妆与资产库：generate_assets / manage_assets
+ *    - 旁白与配乐缓存：synthesize_voice / generate_bgm
+ *    - 静帧逐镜抽卡与选片：produce_frame / select_frame_take
+ *    - 复用缓存合片：assemble_story
  */
+import { assembleStory } from "./lib/actions/assemble.mjs";
+import { generateAssets, manageAssets } from "./lib/actions/assets.mjs";
+import { generateBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
+import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
+import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
+import { createStory, deleteStory, updateStory } from "./lib/actions/story.mjs";
+import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
 import { createStoryVideo } from "./lib/compose.mjs";
 import {
   buildDefaultBgmCaption,
+  buildFramePlan,
   estimateBgmSeconds,
   parseImagePrompts,
   splitStoryIntoLines,
 } from "./lib/script.mjs";
 
 export default function createPackage(framework) {
+  const handlers = {
+    create_story_video: (ctx) => createStoryVideo(ctx),
+    create_series: (ctx) => createSeries(ctx),
+    update_series: (ctx) => updateSeries(ctx),
+    delete_series: (ctx) => deleteSeries(ctx),
+    create_story: (ctx) => createStory(ctx),
+    update_story: (ctx) => updateStory(ctx),
+    delete_story: (ctx) => deleteStory(ctx),
+    generate_assets: (ctx) => generateAssets(ctx),
+    manage_assets: (ctx) => manageAssets(ctx),
+    produce_frame: (ctx) => produceFrame(ctx),
+    select_frame_take: (ctx) => selectFrameTake(ctx),
+    synthesize_voice: (ctx) => synthesizeVoice(ctx),
+    generate_bgm: (ctx) => generateBgm(ctx),
+    assemble_story: (ctx) => assembleStory(ctx),
+  };
+
   return {
-    async run({ inputs = {}, log = framework.log, runId } = {}) {
-      return createStoryVideo({ framework, inputs, log, runId });
+    async run({ inputs = {}, log = framework.log, runId, action } = {}) {
+      const effectiveAction = action || inputs.action || "create_story_video";
+      const handler = handlers[effectiveAction];
+      if (!handler) {
+        throw new Error(`不支持的故事视频操作：${String(effectiveAction)}`);
+      }
+      return handler({ framework, inputs, log, runId, action: effectiveAction });
+    },
+    adminRuns: {
+      presentRun: (ctx) => presentStoryAdminRun(ctx),
     },
   };
 }
@@ -21,6 +62,7 @@ export default function createPackage(framework) {
 export const __test = {
   splitStoryIntoLines,
   parseImagePrompts,
+  buildFramePlan,
   estimateBgmSeconds,
   buildDefaultBgmCaption,
 };

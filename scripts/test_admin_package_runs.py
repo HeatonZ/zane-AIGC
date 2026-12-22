@@ -28,6 +28,13 @@ class AdminPackageRunsTest(unittest.TestCase):
         self.assertEqual(drama.adminRuns.get("label"), "短剧工坊")
         self.assertEqual(drama.adminRuns.get("uiEntry"), "admin-ui/index.html")
 
+        story = next((p for p in listed.packages if p.packageId == "story_video"), None)
+        self.assertIsNotNone(story)
+        assert story is not None
+        self.assertTrue(story.adminRuns.get("enabled"))
+        self.assertEqual(story.adminRuns.get("label"), "故事视频")
+        self.assertEqual(story.adminRuns.get("uiEntry"), "admin-ui/index.html")
+
     def test_admin_runs_projects_via_package_hook_and_links_child_runs(self) -> None:
         async def _run() -> None:
             pkg_repo = MemoryPackageRepo()

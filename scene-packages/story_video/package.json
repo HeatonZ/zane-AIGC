@@ -1,9 +1,15 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "2.0.4",
-    "summary": "默认第三人称说书人讲故事：旁白配音 + 静帧多图 + 大字幕 + 配套音乐，一键直出故事 MP4 视频。",
-    "description": "面向静帧短故事的极简单页出片工具：默认采用第三人称说书人讲故事视角（旁观叙述、沉稳娓娓道来），粘贴故事文案（或上传现成配音）、上传多张静帧配图（或自动生图），叠加字幕与配套音乐，后端直接合成可播放下载的 MP4。",
+    "version": "3.0.0",
+    "summary": "第三人称说书人静帧故事工坊：支持一键直出，也支持系列继承、定妆资产库、逐镜抽卡选图与复用旁白重合成 MP4。",
+    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4。\n2. 系列与故事分片账本（create_series / create_story）：系列级画风、风格预设、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n3. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n4. 逐镜抽卡与音轨复用（produce_frame / select_frame_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧不满意可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【生成边界与验收指引】\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊与成片播放器核对。",
+    "adminRuns": {
+      "enabled": true,
+      "label": "故事视频",
+      "description": "故事视频独立管理端制作与审片看板：按系列/故事查看四阶段管线进度（文案与设定 → 定妆资产 → 配音与静帧 → 成片合成）、静帧画廊、旁白/配乐音频与成片 MP4 预览。",
+      "uiEntry": "admin-ui/index.html"
+    },
     "executors": [
       {
         "key": "image",
@@ -23,11 +29,100 @@
     ],
     "inputs": [
       {
+        "key": "action",
+        "type": "select",
+        "label": "操作动作（留空默认一键直出 create_story_video）",
+        "required": false,
+        "options": [
+          "create_story_video",
+          "create_series",
+          "update_series",
+          "delete_series",
+          "create_story",
+          "update_story",
+          "delete_story",
+          "generate_assets",
+          "manage_assets",
+          "produce_frame",
+          "select_frame_take",
+          "synthesize_voice",
+          "generate_bgm",
+          "assemble_story"
+        ],
+        "defaultValue": "create_story_video"
+      },
+      {
+        "key": "series",
+        "type": "text",
+        "label": "系列名（分阶段工作坊模式必填；一键直出可选）",
+        "required": false,
+        "placeholder": "例如 深夜茶馆怪谈；建系列后全系列故事自动继承设定",
+        "maximum": 48
+      },
+      {
+        "key": "episode_no",
+        "type": "text",
+        "label": "篇号 / 集号（例如 1、2）",
+        "required": false,
+        "placeholder": "例如 1",
+        "maximum": 20
+      },
+      {
+        "key": "title",
+        "type": "text",
+        "label": "故事标题（可选）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "series_bible",
+        "type": "textarea",
+        "label": "系列全局设定（可选；时代氛围、主角特征、叙事基调）",
+        "required": false
+      },
+      {
         "key": "story",
         "type": "textarea",
         "label": "第三人称故事文案 / 说书人旁白字幕",
         "required": false,
         "placeholder": "默认用第三人称说书人视角讲故事（客观旁观叙述、有画面感，避免第一人称自述）；按行或句号自动切分为多条字幕，未传配音时自动按文案生成说书人旁白。"
+      },
+      {
+        "key": "style_preset",
+        "type": "select",
+        "label": "说书人与视觉风格预设（可选）",
+        "required": false,
+        "options": [
+          "电影感叙事插画",
+          "中式怪谈水墨",
+          "温情绘本电影感",
+          "历史评书厚涂",
+          "冷峻悬疑纪实",
+          "都市情感胶片",
+          "自由发挥（自定义）"
+        ],
+        "defaultValue": "电影感叙事插画"
+      },
+      {
+        "key": "style_lock",
+        "type": "text",
+        "label": "画风硬锁关键词（可选；强制追加到每镜生图提示词）",
+        "required": false,
+        "maximum": 160
+      },
+      {
+        "key": "style_negative",
+        "type": "text",
+        "label": "画面负向规避词（可选）",
+        "required": false,
+        "maximum": 200
+      },
+      {
+        "key": "symbolic_prop_mode",
+        "type": "boolean",
+        "label": "文字道具符号化保底（避免招牌/信件/金额/印章乱码）",
+        "required": false,
+        "defaultValue": false
       },
       {
         "key": "images",
@@ -213,9 +308,15 @@
       {
         "key": "character_prompt",
         "type": "textarea",
-        "label": "主角与画风设定（可选；自动生图时先出 1 张人物参考图再锚定全部分镜）",
+        "label": "主角与画风设定（可选；自动生图或定妆阶段生效）",
         "required": false,
-        "placeholder": "有固定主角时建议填写，例如：约七十岁银发中国老太太，穿深蓝色老式棉袄，慈祥克制。填写后会先生成 1 张干净的人物定妆参考图，再传给后续所有分镜锁定人物与画风。"
+        "placeholder": "有固定主角时建议填写，例如：约七十岁银发中国老太太，穿深蓝色老式棉袄，慈祥克制。"
+      },
+      {
+        "key": "scene_prompt",
+        "type": "textarea",
+        "label": "主场景参考描述（generate_assets 阶段可选）",
+        "required": false
       },
       {
         "key": "reference_images",
@@ -223,6 +324,82 @@
         "label": "人物/画风参考图（可选；传入后直接锁定全部分镜的人物与画风）",
         "required": false,
         "maximum": 16
+      },
+      {
+        "key": "frame_id",
+        "type": "text",
+        "label": "静帧编号（produce_frame / select_frame_take 用，如 f01、f02 或 all）",
+        "required": false,
+        "maximum": 24
+      },
+      {
+        "key": "frame_prompt",
+        "type": "textarea",
+        "label": "单镜静帧画面覆盖描述（produce_frame 可选）",
+        "required": false
+      },
+      {
+        "key": "take_id",
+        "type": "text",
+        "label": "历史版本 ID（select_frame_take 用，如 take-01）",
+        "required": false,
+        "maximum": 40
+      },
+      {
+        "key": "save_scope",
+        "type": "select",
+        "label": "资产作用域（series 全系列继承 / story 仅本篇）",
+        "required": false,
+        "options": [
+          "series",
+          "story"
+        ],
+        "defaultValue": "series"
+      },
+      {
+        "key": "asset_op",
+        "type": "select",
+        "label": "资产库操作（manage_assets 用）",
+        "required": false,
+        "options": [
+          "list",
+          "upsert",
+          "remove",
+          "revert"
+        ],
+        "defaultValue": "list"
+      },
+      {
+        "key": "asset_type",
+        "type": "select",
+        "label": "资产类别（character / scene / voice）",
+        "required": false,
+        "options": [
+          "character",
+          "scene",
+          "voice"
+        ],
+        "defaultValue": "character"
+      },
+      {
+        "key": "asset_name",
+        "type": "text",
+        "label": "资产名称（用于定妆命名、删除或版本回滚）",
+        "required": false,
+        "maximum": 60
+      },
+      {
+        "key": "asset_id",
+        "type": "text",
+        "label": "资产 ID（manage_assets upsert/remove 可选）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "target_version",
+        "type": "number",
+        "label": "回滚目标版本号（manage_assets revert 用）",
+        "required": false
       }
     ],
     "entry": "index.mjs",
@@ -247,13 +424,13 @@
         "dark": true
       },
       "hero": {
-        "eyebrow": "故事视频",
-        "headline": "第三人称说书人 + 静帧多图 + 大字幕，一键成片",
-        "subline": "默认第三人称说书人讲故事，支持直接上传静帧图片/配音或自动生成，自带大号字幕与可选配乐。"
+        "eyebrow": "故事视频 · 静帧工坊",
+        "headline": "第三人称说书人 + 静帧多图 + 大字幕，支持一键直出与逐镜精修",
+        "subline": "既可单页一键成片，也可按系列沉淀定妆参考、逐镜抽卡选图、复用缓存旁白快速重合成 MP4。"
       },
       "workspace": {
         "title": "故事视频",
-        "subtitle": "默认第三人称说书人视角：粘贴故事文案、上传多张静帧图（或自动生图），点一次直接合成 MP4。",
+        "subtitle": "默认第三人称说书人视角：支持一键直出或按系列/篇目分阶段精修静帧与音轨。",
         "emptyHint": "填好左侧故事文案和配图后点「生成故事视频」，成片会直接出现在这里。",
         "history": true,
         "historyPlacement": "rail",
@@ -268,8 +445,355 @@
     },
     "mcp": {
       "enabled": true,
-      "toolName": "create_story_video",
-      "description": "一键生成静帧短故事视频 MP4：默认采用第三人称说书人讲故事视角（旁观叙述、沉稳娓娓道来，避免第一人称自述），支持上传或自动生成说书人旁白配音、多张高清静帧配图、可配置字幕以及配套背景音乐。自动生图时建议传 image_style 统一画风；有固定主角时建议传 character_prompt（会先生成 1 张干净的人物定妆参考图再锚定所有分镜）或直接传 reference_images，未传参考图时也会自动以首张成图锚定后续分镜画风。"
+      "description": "静帧故事视频全链路工具集：既保留一键直出（create_story_video），也提供系列继承（create_series/update_series/delete_series）、分篇拆句（create_story/update_story/delete_story）、定妆与资产版本管理（generate_assets/manage_assets）、逐镜抽卡选图（produce_frame/select_frame_take）、旁白与配乐缓存（synthesize_voice/generate_bgm）以及复用缓存合片（assemble_story）。文字/数字/印章易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+      "resources": [
+        {
+          "key": "story-state",
+          "name": "故事视频系列与分篇进度状态",
+          "description": "读取当前账号在故事视频中的系列全局设定、定妆资产数量、各篇静帧 takes 进度、旁白/配乐缓存与成片记录。"
+        }
+      ],
+      "actions": [
+        {
+          "action": "create_story_video",
+          "toolName": "create_story_video",
+          "description": "一键生成静帧短故事视频 MP4（默认第三人称说书人旁白 + 多张高清静帧 + 大字幕 + 可选配乐），支持 style_preset、style_lock 与 symbolic_prop_mode。",
+          "inputFields": [
+            "story",
+            "images",
+            "voice_audio",
+            "ratio",
+            "subtitle_position",
+            "subtitle_size",
+            "subtitle_color",
+            "bgm_mode",
+            "bgm_prompt",
+            "bgm_audio",
+            "bgm_volume",
+            "motion",
+            "transition",
+            "voice",
+            "voice_instruct",
+            "voice_reference",
+            "image_mp",
+            "image_prompts",
+            "image_style",
+            "style_preset",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "character_prompt",
+            "reference_images"
+          ],
+          "requiredFields": [],
+          "billable": true
+        },
+        {
+          "action": "create_series",
+          "toolName": "create_series",
+          "description": "新建故事系列并保存全局设定（画风预设、画风锁、负向词、说书人音色、字幕、画幅、symbolic_prop_mode 与参考资产），后续故事自动继承。",
+          "inputFields": [
+            "series",
+            "series_bible",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp",
+            "voice",
+            "voice_instruct",
+            "voice_reference",
+            "subtitle_position",
+            "subtitle_size",
+            "subtitle_color",
+            "bgm_mode",
+            "bgm_prompt",
+            "bgm_volume",
+            "motion",
+            "transition",
+            "character_prompt",
+            "reference_images"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
+        {
+          "action": "update_series",
+          "toolName": "update_series",
+          "description": "更新已有故事系列的全局设定或参考资产。",
+          "inputFields": [
+            "series",
+            "series_bible",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp",
+            "voice",
+            "voice_instruct",
+            "voice_reference",
+            "subtitle_position",
+            "subtitle_size",
+            "subtitle_color",
+            "bgm_mode",
+            "bgm_prompt",
+            "bgm_volume",
+            "motion",
+            "transition",
+            "character_prompt",
+            "reference_images"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
+        {
+          "action": "delete_series",
+          "toolName": "delete_series",
+          "description": "软删除指定系列及其下属故事记录（历史运行与素材保留）。",
+          "inputFields": [
+            "series"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
+        {
+          "action": "create_story",
+          "toolName": "create_story",
+          "description": "在指定系列下创建一篇故事，自动继承系列设定、切分字幕句段并初始化待出静帧队列（f01..fNN）。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "title",
+            "story",
+            "image_prompts",
+            "images",
+            "voice_audio",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp",
+            "voice",
+            "voice_instruct",
+            "subtitle_position",
+            "subtitle_size",
+            "subtitle_color",
+            "bgm_mode",
+            "bgm_prompt",
+            "bgm_volume",
+            "motion",
+            "transition",
+            "character_prompt",
+            "reference_images"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
+        {
+          "action": "update_story",
+          "toolName": "update_story",
+          "description": "更新已有故事的文案、分镜提示词或参数，保留既有静帧历史版本。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "title",
+            "story",
+            "image_prompts",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp",
+            "voice",
+            "voice_instruct",
+            "subtitle_position",
+            "subtitle_size",
+            "subtitle_color",
+            "bgm_mode",
+            "bgm_prompt",
+            "bgm_volume",
+            "motion",
+            "transition"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
+        },
+        {
+          "action": "delete_story",
+          "toolName": "delete_story",
+          "description": "软删除指定故事分篇。",
+          "inputFields": [
+            "series",
+            "episode_no"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
+        },
+        {
+          "action": "generate_assets",
+          "toolName": "generate_assets",
+          "description": "生成主角定妆照或主场景基准参考图，并沉淀至系列或故事资产库以锁定全片一致性。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "save_scope",
+            "character_prompt",
+            "scene_prompt",
+            "asset_name",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": true
+        },
+        {
+          "action": "manage_assets",
+          "toolName": "manage_assets",
+          "description": "资产库增删改查与版本回滚（asset_op: list / upsert / remove / revert）。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "save_scope",
+            "asset_op",
+            "asset_type",
+            "asset_name",
+            "asset_id",
+            "target_version"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
+        {
+          "action": "produce_frame",
+          "toolName": "produce_frame",
+          "description": "生成或重抽指定静帧（如 f01、f02，或传 all 补齐全部缺失静帧），追加新版本 take 并设为当前选中。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "frame_id",
+            "frame_prompt",
+            "reference_images",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": true
+        },
+        {
+          "action": "select_frame_take",
+          "toolName": "select_frame_take",
+          "description": "将指定静帧切换为历史版本 take_id（零算力成本）。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "frame_id",
+            "take_id"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no",
+            "frame_id",
+            "take_id"
+          ],
+          "billable": false
+        },
+        {
+          "action": "synthesize_voice",
+          "toolName": "synthesize_voice",
+          "description": "独立生成（或绑定上传）说书人旁白音轨并缓存，后续合片自动复用。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "voice",
+            "voice_instruct",
+            "voice_reference",
+            "voice_audio"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": true
+        },
+        {
+          "action": "generate_bgm",
+          "toolName": "generate_bgm",
+          "description": "独立生成（或绑定上传）配套纯音乐并缓存，后续合片自动复用。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "bgm_prompt",
+            "bgm_audio",
+            "bgm_volume"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": true
+        },
+        {
+          "action": "assemble_story",
+          "toolName": "assemble_story",
+          "description": "复用已缓存旁白、已选静帧与配乐合成最终 MP4（缺旁白或静帧时自动补齐）。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "ratio",
+            "subtitle_position",
+            "subtitle_size",
+            "subtitle_color",
+            "bgm_mode",
+            "bgm_volume",
+            "motion",
+            "transition"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": true
+        }
+      ]
     }
   }
 }
