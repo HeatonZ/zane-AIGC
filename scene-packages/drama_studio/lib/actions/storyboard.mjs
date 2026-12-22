@@ -27,10 +27,78 @@ import {
   syncSummary,
   updateDoc,
 } from "../state.mjs";
-
 function formatSegmentId(index) {
   return "s" + String(index).padStart(2, "0");
 }
+
+function resolveSheetOffset(inputs) {
+  if (inputs?.sheet_offset !== undefined && inputs?.sheet_offset !== null && inputs?.sheet_offset !== "") {
+    const n = Number(inputs.sheet_offset);
+    if (Number.isFinite(n) && n >= 0) return Math.min(200, Math.floor(n));
+  }
+  const startSeg = typeof inputs?.start_segment === "string" ? inputs.start_segment.trim() : "";
+  if (startSeg) {
+    const match = startSeg.match(/^s?0*(\d+)$/i);
+    if (match) {
+      const idx = Number(match[1]);
+      if (Number.isFinite(idx) && idx >= 1) return Math.min(200, idx - 1);
+    }
+  }
+  return 0;
+}
+
+function isTelaImageRefRejectedError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  return /TELA_MEDIA_UNVERIFIED/i.test(msg)
+    || (/Tela\s*serve/i.test(msg) && /references/i.test(msg));
+}
+
+function sliceStoryForChunk(baseStory, chunkIdx, totalChunks) {
+  const cleaned = String(baseStory || "").replace(/\r\n/g, "\n").trim();
+  if (!cleaned || totalChunks <= 1) return cleaned;
+  const paragraphs = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  const units = paragraphs.length >= totalChunks
+    ? paragraphs
+    : cleaned.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  if (units.length < totalChunks) return cleaned;
+  const start = Math.floor((chunkIdx * units.length) / totalChunks);
+  const end = chunkIdx === totalChunks - 1
+    ? units.length
+    : Math.max(start + 1, Math.floor(((chunkIdx + 1) * units.length) / totalChunks));
+  const sep = paragraphs.length >= totalChunks ? "\n\n" : "\n";
+  return units.slice(start, end).join(sep);
+}
+
+function mergeStoryboardEntries(existingStoryboard, nextBoards, nextImages, nextText) {
+  const prevBoards = Array.isArray(existingStoryboard?.boards) ? existingStoryboard.boards : [];
+  const prevImages = Array.isArray(existingStoryboard?.images) ? existingStoryboard.images : [];
+  const byKey = new Map();
+  prevBoards.forEach((board, idx) => {
+    const segId = board?.segment || formatSegmentId(board?.sheet_index || idx + 1);
+    byKey.set(segId, { board, image: prevImages[idx] || null });
+  });
+  nextBoards.forEach((board, idx) => {
+    const segId = board?.segment || formatSegmentId(board?.sheet_index || idx + 1);
+    const prev = byKey.get(segId);
+    byKey.set(segId, { board, image: nextImages[idx] || prev?.image || null });
+  });
+  const orderedSegIds = sortSegmentIds(Object.fromEntries(Array.from(byKey.keys()).map((k) => [k, true])));
+  const mergedBoards = [];
+  const mergedImages = [];
+  for (const segId of orderedSegIds) {
+    const entry = byKey.get(segId);
+    if (!entry) continue;
+    mergedBoards.push(entry.board);
+    mergedImages.push(entry.image);
+  }
+  const prevText = String(existingStoryboard?.storyboard || "").trim();
+  const curText = String(nextText || "").trim();
+  const mergedText = prevText && curText && !prevText.includes(curText)
+    ? `${prevText}\n\n${curText}`
+    : (curText || prevText);
+  return { boards: mergedBoards, images: mergedImages, storyboard: mergedText };
+}
+
 function buildBriefFromBoard(board) {
   return buildDirectorBriefFromBoard(board);
 }
@@ -120,6 +188,7 @@ export function buildBoardsFromContext({
   episodeDoc,
   baseStory,
   maxSheets,
+  sheetOffset = 0,
   formatPreset,
   style,
   ratio,
@@ -128,12 +197,13 @@ export function buildBoardsFromContext({
   promptMode = "append",
 }) {
   const limit = Math.min(60, Math.max(1, Number(maxSheets || 6)));
+  const offset = Math.max(0, Math.floor(Number(sheetOffset || 0)));
   const defaultSec = Math.max(3, Math.min(15, Math.round(Number(formatPreset?.recommendedSegmentSeconds || 5))));
   const explicit = parseStoryboardShotsInput(storyboardShots);
 
   if (explicit.length) {
     return explicit.slice(0, limit).map((shot, idx) => {
-      const sheetIndex = Number(shot.sheet_index) || idx + 1;
+      const sheetIndex = Number(shot.sheet_index) || (offset + idx + 1);
       const summary = String(shot.summary || shot.action || shot.brief || `第 ${sheetIndex} 镜`).trim();
       const action = String(shot.action || shot.summary || shot.brief || summary).trim();
       const shotType = String(shot.shot_type || shot.shotType || shot.camera || "中近景/特写").trim();
@@ -171,9 +241,8 @@ export function buildBoardsFromContext({
     ? episodeDoc.plan.plan_json.beats
     : (Array.isArray(episodeDoc?.plan?.plan_json?.segments) ? episodeDoc.plan.plan_json.segments : []);
   if (planBeats.length) {
-    return planBeats.slice(0, limit).map((beat, idx) => {
-      const sheetIndex = idx + 1;
-      const summary = String(beat.summary || beat.visual || beat.action || beat.beat || `第 ${sheetIndex} 镜`).trim();
+    return planBeats.slice(offset, offset + limit).map((beat, idx) => {
+      const sheetIndex = offset + idx + 1;
       const action = String(beat.visual || beat.action || summary).trim();
       const shotType = String(beat.shot_type || beat.camera || "近景/特写").trim();
       const cameraMove = String(beat.camera_move || "电影感推进").trim();
@@ -206,15 +275,14 @@ export function buildBoardsFromContext({
     return rec && typeof rec.brief === "string" && rec.brief.trim();
   });
   if (existingSegIds.length) {
-    return existingSegIds.slice(0, limit).map((segId, idx) => {
+    return existingSegIds.slice(offset, offset + limit).map((segId, idx) => {
       const rec = episodeDoc.segments[segId];
       const summary = String(rec.brief || "").trim();
       const dialogue = Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.join(" / ") : "";
       const speakers = Array.isArray(rec.speakers) ? rec.speakers.slice(0, 2) : [];
       const durationSec = Math.max(3, Math.min(15, Math.round(Number(rec.target_seconds || defaultSec))));
       return {
-        sheet_index: idx + 1,
-        segment: segId,
+        sheet_index: offset + idx + 1,
         duration_sec: durationSec,
         speakers,
         panel_count: 1,
@@ -242,10 +310,9 @@ export function buildBoardsFromContext({
       };
     });
   }
-
   const beats = splitStoryIntoBeats(baseStory, limit);
   return beats.map((text, idx) => {
-    const sheetIndex = idx + 1;
+    const sheetIndex = offset + idx + 1;
     const summary = text.slice(0, 220);
     return {
       sheet_index: sheetIndex,
@@ -301,28 +368,74 @@ async function renderDirectSingleFrameBoards({
   referenceImages,
   ratio,
   seed,
+  allowPartial = false,
   log,
 }) {
   const images = [];
   const rawImages = [];
   const runIds = [];
+  const failedShots = [];
+  const refFallbackSegments = [];
   for (let idx = 0; idx < boards.length; idx++) {
     const board = boards[idx];
     const segId = board.segment || formatSegmentId(board.sheet_index || idx + 1);
-    const imgInputs = {
+    const baseInputs = {
       provider: "auto",
       prompt: board.image_prompt,
       ratio,
       mp: "1",
       skip_crop: "true",
-      ...(referenceImages.length ? { images: referenceImages.slice(0, 16) } : {}),
       ...(seed !== undefined ? { seed } : {}),
     };
-    const imgRes = await runBoundScene(framework, {
-      scene: "image",
-      inputValues: imgInputs,
-      title: `${episodeLabel(series, episodeNo)} ${segId} 分镜关键帧`,
-    });
+    const imgInputs = {
+      ...baseInputs,
+      ...(referenceImages.length ? { images: referenceImages.slice(0, 16) } : {}),
+    };
+    let imgRes = null;
+    try {
+      imgRes = await runBoundScene(framework, {
+        scene: "image",
+        inputValues: imgInputs,
+        title: `${episodeLabel(series, episodeNo)} ${segId} 分镜关键帧`,
+      });
+    } catch (shotErr) {
+      if (referenceImages.length > 0 && isTelaImageRefRejectedError(shotErr)) {
+        log?.("warn", "单格分镜图带参考图回退 Tela 被拒，单镜改用无参考图重试（不中断整批分镜）", {
+          episode: episodeLabel(series, episodeNo),
+          segment: segId,
+          error: String(shotErr?.message ?? shotErr).slice(0, 200),
+        });
+        try {
+          imgRes = await runBoundScene(framework, {
+            scene: "image",
+            inputValues: baseInputs,
+            title: `${episodeLabel(series, episodeNo)} ${segId} 分镜关键帧（无参考图回退）`,
+          });
+          refFallbackSegments.push(segId);
+        } catch (retryErr) {
+          const errMsg = String(retryErr?.message ?? retryErr).slice(0, 300);
+          log?.("warn", "单格分镜图无参考图重试仍失败，已跳过该镜继续后续分镜", {
+            episode: episodeLabel(series, episodeNo),
+            segment: segId,
+            error: errMsg,
+          });
+          failedShots.push({ segment: segId, error: errMsg });
+        }
+      } else {
+        const errMsg = String(shotErr?.message ?? shotErr).slice(0, 300);
+        log?.("warn", "单格分镜图单镜渲染失败，已跳过该镜继续后续分镜", {
+          episode: episodeLabel(series, episodeNo),
+          segment: segId,
+          error: errMsg,
+        });
+        failedShots.push({ segment: segId, error: errMsg });
+      }
+    }
+    if (!imgRes) {
+      rawImages.push(null);
+      images.push(null);
+      continue;
+    }
     runIds.push(imgRes.runId);
     const rawImage = imgRes.images[0] || null;
     rawImages.push(rawImage);
@@ -340,7 +453,11 @@ async function renderDirectSingleFrameBoards({
       images.push(null);
     }
   }
-  return { images, rawImages, runIds };
+  const succeededCount = images.filter(Boolean).length;
+  if (boards.length > 0 && succeededCount === 0 && failedShots.length > 0 && !allowPartial) {
+    throw new Error(failedShots[0].error || "单格分镜图渲染全部失败");
+  }
+  return { images, rawImages, runIds, failedShots, refFallbackSegments };
 }
 
 export async function generateStoryboard({ framework, inputs, log }) {
@@ -419,6 +536,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
   ].slice(0, 16);
   const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
   const maxSheets = Math.min(60, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
+  const sheetOffset = resolveSheetOffset(inputs);
+  const mergeMode = sheetOffset > 0 || inputs.merge_storyboard === true;
   const seed = (inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "")
     ? Number(inputs.seed)
     : undefined;
@@ -430,8 +549,22 @@ export async function generateStoryboard({ framework, inputs, log }) {
   let savedImages = [];
   let fallbackUsed = false;
   let fallbackReason = null;
+  let chunkedRetry = false;
+  let failedShots = [];
+  let refFallbackSegments = [];
 
   const useDirectShotRender = explicitShots.length > 0 || inputs.direct_keyframe_mode === true;
+
+  const normalizeBoardIndices = (rawBoards, baseOffset) => rawBoards.map((board, idx) => {
+    const nextSheetIndex = baseOffset > 0
+      ? (baseOffset + idx + 1)
+      : (Number(board?.sheet_index) || (idx + 1));
+    return {
+      ...board,
+      sheet_index: nextSheetIndex,
+      ...(board?.segment ? { segment: board.segment } : (baseOffset > 0 ? { segment: formatSegmentId(nextSheetIndex) } : {})),
+    };
+  });
 
   if (useDirectShotRender) {
     boards = buildBoardsFromContext({
@@ -439,6 +572,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
       episodeDoc: epBefore,
       baseStory,
       maxSheets,
+      sheetOffset,
       formatPreset,
       style: effectiveStyle,
       ratio: effectiveRatio,
@@ -453,6 +587,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
     log?.("info", "开始按镜头表逐段直出单格全画幅分镜图", {
       episode: episodeLabel(series, episodeNo),
       count: boards.length,
+      sheetOffset,
       ratio: effectiveRatio,
     });
     const rendered = await renderDirectSingleFrameBoards({
@@ -463,104 +598,193 @@ export async function generateStoryboard({ framework, inputs, log }) {
       referenceImages,
       ratio: effectiveRatio,
       seed,
+      allowPartial: inputs.allow_partial === true,
       log,
     });
     rawImages = rendered.rawImages;
     savedImages = rendered.images;
     sceneRunId = rendered.runIds[0] || null;
+    failedShots = rendered.failedShots;
+    refFallbackSegments = rendered.refFallbackSegments;
   } else {
-    const sceneInputs = {
-      story,
+    const buildSheetSceneInputs = (storyText, sheetCount) => ({
+      story: storyText,
       ...(effectiveStyle ? { style: effectiveStyle } : {}),
       ...(referenceImages.length ? { reference_images: referenceImages } : {}),
       ratio: effectiveRatio,
-      max_sheets: maxSheets,
+      max_sheets: sheetCount,
       show_labels: inputs.show_labels || "纯画面（无文字气泡）",
       ...(seed !== undefined ? { seed } : {}),
-    };
+    });
 
-    try {
+    const runAndSaveSheetBatch = async (storyText, sheetCount, batchOffset, batchTitle) => {
       const res = await runBoundScene(framework, {
         scene: "storyboard",
-        inputValues: sceneInputs,
-        title: `${episodeLabel(series, episodeNo)} 分镜设计`,
+        inputValues: buildSheetSceneInputs(storyText, sheetCount),
+        title: batchTitle,
       });
-      sceneRunId = res.runId;
-      storyboardText = String(res.get("storyboard") || "").trim();
-      boards = Array.isArray(res.get("boards")) ? res.get("boards") : [];
-      rawImages = Array.isArray(res.images) ? res.images : [];
-      savedImages = [];
-      for (let idx = 0; idx < rawImages.length; idx++) {
-        const segId = formatSegmentId(boards[idx]?.sheet_index || idx + 1);
+      const batchText = String(res.get("storyboard") || "").trim();
+      const batchBoardsRaw = Array.isArray(res.get("boards")) ? res.get("boards") : [];
+      const batchBoards = normalizeBoardIndices(batchBoardsRaw, batchOffset);
+      const batchRawImages = Array.isArray(res.images) ? res.images : [];
+      const batchSavedImages = [];
+      for (let idx = 0; idx < batchRawImages.length; idx++) {
+        const segId = batchBoards[idx]?.segment || formatSegmentId(batchBoards[idx]?.sheet_index || (batchOffset + idx + 1));
         const saved = await saveMediaAsset(framework, {
           name: `${series}-ep${episodeNo}-${segId}-分镜图`,
           runId: res.runId,
           outputKey: "result",
           mediaIndex: idx,
-          mediaValue: rawImages[idx],
+          mediaValue: batchRawImages[idx],
           log,
         });
-        savedImages.push(saved);
+        batchSavedImages.push(saved);
       }
+      return {
+        runId: res.runId,
+        storyboardText: batchText,
+        boards: batchBoards,
+        rawImages: batchRawImages,
+        savedImages: batchSavedImages,
+      };
+    };
+
+    try {
+      const firstBatch = await runAndSaveSheetBatch(
+        story,
+        maxSheets,
+        sheetOffset,
+        `${episodeLabel(series, episodeNo)} 分镜设计`,
+      );
+      sceneRunId = firstBatch.runId;
+      storyboardText = firstBatch.storyboardText;
+      boards = firstBatch.boards;
+      rawImages = firstBatch.rawImages;
+      savedImages = firstBatch.savedImages;
     } catch (error) {
       const msg = String(error?.message ?? error);
       const diag = classifyUpstreamFailure(msg);
-      const allowFallback = inputs.allow_fallback !== false;
-      const fallbackBoards = allowFallback
-        ? buildBoardsFromContext({
-            storyboardShots: [],
-            episodeDoc: epBefore,
-            baseStory,
-            maxSheets,
-            formatPreset,
-            style: effectiveStyle,
-            ratio: effectiveRatio,
-            bible: inherited.bible,
-            customPrompt: inherited.custom_prompt,
-            promptMode: inherited.prompt_mode,
-          })
-        : [];
-      if (allowFallback && fallbackBoards.length) {
-        log?.("warn", "story_storyboard 上游失败，自动降级为单格全画幅分镜图逐段直出", {
+      const canChunkRetry = diag.category === "SCHEMA_OR_PARSE"
+        && maxSheets > 3
+        && inputs.allow_chunk_retry !== false;
+      let chunkRecovered = false;
+      if (canChunkRetry) {
+        const chunkSize = 3;
+        const totalChunks = Math.ceil(maxSheets / chunkSize);
+        log?.("warn", "story_storyboard 输出截断，自动按每批 3 张分批续跑分镜表", {
           episode: episodeLabel(series, episodeNo),
-          category: diag.category,
-          error: msg.slice(0, 240),
-          fallbackCount: fallbackBoards.length,
+          maxSheets,
+          sheetOffset,
+          totalChunks,
+          error: msg.slice(0, 200),
         });
         try {
-          const rendered = await renderDirectSingleFrameBoards({
-            framework,
-            series,
-            episodeNo,
-            boards: fallbackBoards,
-            referenceImages,
-            ratio: effectiveRatio,
-            seed,
-            log,
+          const allTexts = [];
+          const allBoards = [];
+          const allRawImages = [];
+          const allSavedImages = [];
+          let firstChunkRunId = null;
+          let runningOffset = sheetOffset;
+          for (let c = 0; c < totalChunks; c++) {
+            const remaining = maxSheets - (c * chunkSize);
+            const batchCount = Math.min(chunkSize, remaining);
+            const slicedBase = sliceStoryForChunk(baseStory, c, totalChunks);
+            const batchHint = `【分批续跑第 ${c + 1}/${totalChunks} 批：请严格生成 ${batchCount} 张分镜图（对应 ${formatSegmentId(runningOffset + 1)}–${formatSegmentId(runningOffset + batchCount)}），紧扣下方本批剧情】`;
+            const batchStory = prefixBlocks.length
+              ? `${prefixBlocks.join("\n\n")}\n\n${batchHint}\n\n${slicedBase}`
+              : `${batchHint}\n\n${slicedBase}`;
+            const batchRes = await runAndSaveSheetBatch(
+              batchStory,
+              batchCount,
+              runningOffset,
+              `${episodeLabel(series, episodeNo)} 分镜设计（第 ${c + 1}/${totalChunks} 批）`,
+            );
+            if (!firstChunkRunId) firstChunkRunId = batchRes.runId;
+            if (batchRes.storyboardText) allTexts.push(batchRes.storyboardText);
+            allBoards.push(...batchRes.boards);
+            allRawImages.push(...batchRes.rawImages);
+            allSavedImages.push(...batchRes.savedImages);
+            runningOffset += Math.max(batchRes.boards.length, batchCount);
+          }
+          if (allBoards.length) {
+            sceneRunId = firstChunkRunId;
+            storyboardText = allTexts.join("\n\n");
+            boards = allBoards;
+            rawImages = allRawImages;
+            savedImages = allSavedImages;
+            chunkedRetry = true;
+            chunkRecovered = true;
+          }
+        } catch (chunkErr) {
+          log?.("warn", "分批 3 张分镜表续跑仍失败，继续尝试单格分镜直出降级", {
+            episode: episodeLabel(series, episodeNo),
+            error: String(chunkErr?.message ?? chunkErr).slice(0, 200),
           });
-          boards = fallbackBoards;
-          storyboardText = formatStoryboardMarkdown(boards, episodeLabel(series, episodeNo), "single_frame");
-          rawImages = rendered.rawImages;
-          savedImages = rendered.images;
-          sceneRunId = rendered.runIds[0] || null;
-          fallbackUsed = true;
-          fallbackReason = `${diag.category}: ${msg.slice(0, 200)}`;
-        } catch (fallbackErr) {
-          log?.("warn", "单格分镜直出降级同样失败，返回原始分镜诊断", {
-            error: String(fallbackErr?.message ?? fallbackErr).slice(0, 200),
+        }
+      }
+
+      if (!chunkRecovered) {
+        const allowFallback = inputs.allow_fallback !== false;
+        const fallbackBoards = allowFallback
+          ? buildBoardsFromContext({
+              storyboardShots: [],
+              episodeDoc: epBefore,
+              baseStory,
+              maxSheets,
+              sheetOffset,
+              formatPreset,
+              style: effectiveStyle,
+              ratio: effectiveRatio,
+              bible: inherited.bible,
+              customPrompt: inherited.custom_prompt,
+              promptMode: inherited.prompt_mode,
+            })
+          : [];
+        if (allowFallback && fallbackBoards.length) {
+          log?.("warn", "story_storyboard 上游失败，自动降级为单格全画幅分镜图逐段直出", {
+            episode: episodeLabel(series, episodeNo),
+            category: diag.category,
+            error: msg.slice(0, 240),
+            fallbackCount: fallbackBoards.length,
           });
+          try {
+            const rendered = await renderDirectSingleFrameBoards({
+              framework,
+              series,
+              episodeNo,
+              boards: fallbackBoards,
+              referenceImages,
+              ratio: effectiveRatio,
+              seed,
+              allowPartial: inputs.allow_partial === true,
+              log,
+            });
+            boards = fallbackBoards;
+            storyboardText = formatStoryboardMarkdown(boards, episodeLabel(series, episodeNo), "single_frame");
+            rawImages = rendered.rawImages;
+            savedImages = rendered.images;
+            sceneRunId = rendered.runIds[0] || null;
+            failedShots = rendered.failedShots;
+            refFallbackSegments = rendered.refFallbackSegments;
+            fallbackUsed = true;
+            fallbackReason = `${diag.category}: ${msg.slice(0, 200)}`;
+          } catch (fallbackErr) {
+            log?.("warn", "单格分镜直出降级同样失败，返回原始分镜诊断", {
+              error: String(fallbackErr?.message ?? fallbackErr).slice(0, 200),
+            });
+            const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
+            const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
+            throw new Error(
+              `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
+            );
+          }
+        } else {
           const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
           const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
           throw new Error(
             `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
           );
         }
-      } else {
-        const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
-        const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
-        throw new Error(
-          `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
-        );
       }
     }
   }
@@ -578,19 +802,23 @@ export async function generateStoryboard({ framework, inputs, log }) {
       }
       ep.ratio = effectiveRatio;
       ep.mp = inherited.mp;
+      const mergedSb = (mergeMode && ep.storyboard && Array.isArray(ep.storyboard.boards))
+        ? mergeStoryboardEntries(ep.storyboard, boards, savedImages, storyboardText)
+        : { boards, images: savedImages, storyboard: storyboardText };
       ep.storyboard = {
         sceneRunId,
         mode: effectiveMode,
         fallbackUsed,
         ...(fallbackReason ? { fallbackReason } : {}),
-        storyboard: storyboardText,
-        boards,
-        images: savedImages,
+        ...(chunkedRetry ? { chunkedRetry: true } : {}),
+        storyboard: mergedSb.storyboard,
+        boards: mergedSb.boards,
+        images: mergedSb.images,
         at: new Date().toISOString(),
       };
-      ep.segments = ep.segments || {};
+      ep.segments = (ep.segments && typeof ep.segments === "object") ? ep.segments : {};
       boards.forEach((board, idx) => {
-        const segId = board.segment || formatSegmentId(board.sheet_index || idx + 1);
+        const segId = board.segment || formatSegmentId(board.sheet_index || (sheetOffset + idx + 1));
         const existing = ep.segments[segId];
         const dialogueLines = Array.isArray(board.panels)
           ? board.panels.map((p) => String(p?.dialogue || "").trim()).filter(Boolean)
@@ -615,7 +843,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
     log,
   );
   await syncSummary(framework, epDoc, log);
-  const segmentsPlanned = boards.map((b, i) => b.segment || formatSegmentId(b.sheet_index || i + 1));
+  const segmentsPlanned = boards.map((b, i) => b.segment || formatSegmentId(b.sheet_index || (sheetOffset + i + 1)));
   const contentAudit = auditEpisodeContent({
     formatPreset: formatPreset.key,
     formatOverrides: inherited.format_overrides,
@@ -638,8 +866,12 @@ export async function generateStoryboard({ framework, inputs, log }) {
       sceneRunId,
       ratio: effectiveRatio,
       storyboardMode: effectiveMode,
+      sheetOffset,
+      chunkedRetry,
       fallbackUsed,
       ...(fallbackReason ? { fallbackReason } : {}),
+      ...(failedShots.length ? { failedShots } : {}),
+      ...(refFallbackSegments.length ? { refFallbackSegments } : {}),
       formatPreset: formatPreset.key,
       storyboard: storyboardText,
       boards,
