@@ -48,7 +48,7 @@ from .story_video_compose import (
 _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)")
 _MEDIA_KINDS = {"image", "video", "audio"}
 _SCENE_TIMEOUT_SECONDS = 2100
-_EXPORT_LIMIT_BYTES = 64 * 1024 * 1024
+_EXPORT_LIMIT_BYTES = 512 * 1024 * 1024
 _EXPORT_MEDIA_LIMIT = 200
 _EXPORT_FILENAME = "story-edit-package.zip"
 _EPISODE_FILENAME = "episode.mp4"
@@ -490,7 +490,7 @@ class PackageRuntime:
         if path is None or not any(self._archive_file(url, run.runId, kind) == path for url in approved):
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出来源不是已归档产物")
         if path.stat().st_size > _EXPORT_LIMIT_BYTES:
-            raise ApiError(413, "EXPORT_TOO_LARGE", "导出媒体超过 64MB")
+            raise ApiError(413, "EXPORT_TOO_LARGE", "导出媒体超过 512MB")
         return path.read_bytes(), path.suffix.lower()
 
     def _export_path(self, package_run_id: str, filename: str = _EXPORT_FILENAME) -> Path:
@@ -1243,11 +1243,11 @@ class PackageRuntime:
             entries[f"image-{index + 1}{suffix}"] = content
             total += len(content)
             if total > _EXPORT_LIMIT_BYTES:
-                raise ApiError(413, "EXPORT_TOO_LARGE", "导出总大小超过 64MB")
+                raise ApiError(413, "EXPORT_TOO_LARGE", "导出总大小超过 512MB")
         if plan.get("audio"):
             content, suffix = await self._export_source(plan["audio"], "audio", execution)
             if suffix not in _MEDIA_SUFFIXES or total + len(content) > _EXPORT_LIMIT_BYTES:
-                raise ApiError(413, "EXPORT_TOO_LARGE", "旁白格式不支持或导出超过 64MB")
+                raise ApiError(413, "EXPORT_TOO_LARGE", "旁白格式不支持或导出超过 512MB")
             entries[f"narration{suffix}"] = content
         target = self._export_path(execution.package_run_id)
         target.parent.mkdir(parents=True, exist_ok=True)

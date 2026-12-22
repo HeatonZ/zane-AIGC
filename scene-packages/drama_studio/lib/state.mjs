@@ -91,6 +91,9 @@ export async function updateDoc(framework, key, fallbackFactory, mutate, log) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { value, revision } = await loadDoc(framework, key, fallbackFactory);
     const result = await mutate(value, revision);
+    if (typeof key === "string" && key.startsWith("ep_") && value && typeof value === "object") {
+      compactEpisodeSegmentsInPlace(value);
+    }
     try {
       await framework.store.set(key, value, { expectedRevision: revision });
       return { value, result };
@@ -206,13 +209,55 @@ export function pruneTakes(takes) {
   }
 }
 
-export function snapshotTake(segmentRecord, take) {
-  segmentRecord.activeTakeId = take.takeId;
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "outputs", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "at"]) {
-    if (take[field] !== undefined) segmentRecord[field] = take[field];
+const INTERNAL_NOISY_OUTPUT_KEYS = /^(size|mode|action|plan|skill|params|audio|request|parameters|meta|seed|frames)$/i;
+
+export function sanitizeSegmentOutputs(outputs) {
+  if (!Array.isArray(outputs) || !outputs.length) return [];
+  const kept = [];
+  for (const item of outputs) {
+    if (!item || typeof item !== "object") continue;
+    const keyName = String(item.key || "");
+    if (INTERNAL_NOISY_OUTPUT_KEYS.test(keyName)) continue;
+    if (item.type === "text" || typeof item.value === "string") {
+      const text = String(item.value ?? "").trim();
+      if (!text) continue;
+      if (/^---\s*\r?\nname:/i.test(text)) continue;
+      if ((text.startsWith("{") && text.endsWith("}")) || (text.startsWith("[") && text.endsWith("]"))) {
+        if (text.length > 800) continue;
+      }
+      kept.push({ ...item, value: text.length > 4000 ? text.slice(0, 4000) : text });
+    } else {
+      kept.push(item);
+    }
+  }
+  return kept;
+}
+
+export function compactEpisodeSegmentsInPlace(ep) {
+  if (!ep || typeof ep !== "object" || !ep.segments || typeof ep.segments !== "object") return;
+  for (const seg of Object.values(ep.segments)) {
+    if (!seg || typeof seg !== "object") continue;
+    if ("outputs" in seg) delete seg.outputs;
+    if (Array.isArray(seg.takes)) {
+      for (const take of seg.takes) {
+        if (take && typeof take === "object" && Array.isArray(take.outputs)) {
+          take.outputs = sanitizeSegmentOutputs(take.outputs);
+        }
+      }
+    }
   }
 }
 
+export function snapshotTake(segmentRecord, take) {
+  segmentRecord.activeTakeId = take.takeId;
+  if (Array.isArray(take.outputs)) {
+    take.outputs = sanitizeSegmentOutputs(take.outputs);
+  }
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "at"]) {
+    if (take[field] !== undefined) segmentRecord[field] = take[field];
+  }
+  if ("outputs" in segmentRecord) delete segmentRecord.outputs;
+}
 export function legacyTakes(record) {
   if (Array.isArray(record.takes)) return record.takes;
   if (!Array.isArray(record.files)) return [];
