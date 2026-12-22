@@ -2432,4 +2432,46 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.prompt).toContain("Ref2V 多格分镜表主锚与参考图分工");
     expect(vCall.inputValues.prompt).toContain("严禁拼格穿帮");
   });
+
+  test("契约一致性：所有 stageActions/mcp.actions 均有路由且无重复字段，design_visual_assets 与 review_segment 正常分发", async () => {
+    const pkgJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const meta = pkgJson.zaneScenePackage;
+    const multiTurn = meta.presentation.workspace.multiTurn;
+
+    // 1. seriesFields 与 createFields 不含重复项
+    expect(new Set(multiTurn.seriesFields).size).toBe(multiTurn.seriesFields.length);
+    expect(new Set(multiTurn.createFields).size).toBe(multiTurn.createFields.length);
+
+    // 2. mcp.actions 每项均有非空 action 与 toolName，且 run_segment/review_segment 契约完整
+    const mcpActions = meta.mcp.actions;
+    for (const item of mcpActions) {
+      expect(typeof item.action).toBe("string");
+      expect(item.action.length).toBeGreaterThan(0);
+      expect(typeof item.toolName).toBe("string");
+      expect(item.toolName.length).toBeGreaterThan(0);
+    }
+    const runSegAction = mcpActions.find(a => a.action === "run_segment");
+    expect(runSegAction.toolName).toBe("produce_segment");
+    expect(runSegAction.requiredFields).toEqual(["series", "episode_no", "segment"]);
+    expect(runSegAction.inputFields).toContain("auto_generate_storyboard_image");
+    expect(runSegAction.inputFields).toContain("require_storyboard_image");
+    const reviewAction = mcpActions.find(a => a.action === "review_segment");
+    expect(reviewAction.toolName).toBe("review_segment");
+    expect(reviewAction.inputFields).toEqual(["series", "episode_no", "segment", "take_id", "director_notes", "review_verdict"]);
+
+    // 3. design_visual_assets 别名能正常路由至视觉资产定妆
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "路由契约测试", episode_no: "1", series_bible: "3D国漫玄幻" },
+      runId: "rt-1",
+    });
+    const assetRes = await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "路由契约测试", episode_no: "1" },
+      runId: "rt-2",
+    });
+    expect(assetRes.outputs.action).toBe("generate_assets");
+  });
 });

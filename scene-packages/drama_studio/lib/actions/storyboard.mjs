@@ -501,7 +501,6 @@ export async function generateStoryboard({ framework, inputs, log }) {
           sceneRunId = rendered.runIds[0] || null;
           fallbackUsed = true;
           fallbackReason = `${diag.category}: ${msg.slice(0, 200)}`;
-          fallbackReason = `${diag.category}: ${msg.slice(0, 200)}`;
         } catch (fallbackErr) {
           log?.("warn", "单格分镜直出降级同样失败，返回原始分镜诊断", {
             error: String(fallbackErr?.message ?? fallbackErr).slice(0, 200),
