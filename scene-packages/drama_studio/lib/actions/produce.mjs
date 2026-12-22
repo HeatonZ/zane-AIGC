@@ -422,16 +422,21 @@ export async function runSegment({ framework, inputs, log, runId }) {
     parts.push(styleLockInfo.block);
   }
   if (directorBlock) {
+  if (directorBlock) {
     parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
   }
   if (inherited.symbolic_prop_mode) {
     parts.push(
-      "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、具体金额或复杂印文；改用无字发光几何符文、醒目色块或留白道具本体，文字统一交由后期 overlays 叠加。",
+      "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、具体金额或复杂印文；若剧情提及此类元素，请直接编译改写为无字发光几何符文、醒目色块或留白实体道具本体，文字交由后期 overlays 叠加，勿将禁令本身照抄进视频提示词。",
     );
   }
   parts.push(formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides));
   if (audioConstraintBlock) {
     parts.push(audioConstraintBlock);
+  }
+  parts.push(
+    "【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（1–4 镜硬切、每镜聚焦单一清晰主体与动作），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词。",
+  );
   }
   sceneInputs.prompt = parts.join("\n\n");
 
