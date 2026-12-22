@@ -327,22 +327,61 @@ export async function runSegment({ framework, inputs, log, runId }) {
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
-  const parts = [
-    "【这一集的全局设定】\n" + inherited.bible,
-    formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides),
-  ];
+  const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
+  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
+    ? Math.round(wanted)
+    : formatPreset.recommendedSegmentSeconds;
+  sceneInputs.time = Math.min(30, Math.max(2, seconds));
+  const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
+  const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
+    ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐快切上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议拆分为 4–6s 快切镜头。`
+    : null;
+  if (durationWarning) {
+    log("warn", "单段时长超出体裁推荐快切上限", { episode: label, segment, seconds: sceneInputs.time, maxRecommendedSec });
+  }
+  const requestedShotMode = typeof inputs.shot_mode === "string" ? inputs.shot_mode.trim().toLowerCase() : "";
+  const shotMode = (requestedShotMode === "fast_cut" || requestedShotMode === "single_shot" || sceneInputs.time <= 3)
+    ? "fast_cut"
+    : "standard";
+
   const styleLockInfo = buildStyleLockBlock({
     style: inherited.style || formatPreset.defaultStyle,
     styleLock: inherited.style_lock,
     styleNegative: inherited.style_negative || formatPreset.styleLockNegative,
   });
   const subjectStateInfo = buildSubjectStateBlock(inputs.subject_state ?? plannedSeg?.subject_state);
-  if (styleLockInfo.applied && styleLockInfo.block) {
-    parts.push(styleLockInfo.block);
+  const audioConstraintBlock = buildAudioConstraintBlock({
+    allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
+  });
+
+  // 画面与表演最优先：先给导演返工指令、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
+  const parts = [];
+  if (directorNotes) {
+    parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
   }
-  if (directorBlock) {
-    parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
+  parts.push("【这一段要拍什么】\n" + brief);
+  if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
+
+  if (shotMode === "fast_cut") {
+    parts.push(
+      `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
+    );
+  } else {
+    parts.push(
+      "【多镜头硬切结构（单段最多 4 镜，严禁强揉一镜到底）】本段可按戏剧节拍拆为 1–4 个干净硬切镜头（[Shot 1]、[Shot 2]…，最多 4 镜）；凡涉及景别大跳、正反打或切换主体，必须使用独立硬切镜头呈现，严禁靠推拉绕肩甩镜强行揉成一镜到底；每个镜头只聚焦 1 个清晰视觉主体、具体物理动作与面部微表情变化，避免抽象不可拍概念。",
+    );
   }
+
+  if (beatsInfo.block) {
+    parts.push(beatsInfo.block);
+  }
+  if (dialogueInfo.block) {
+    parts.push(dialogueInfo.block);
+  }
+  if (subjectStateInfo.block) {
+    parts.push(subjectStateInfo.block);
+  }
+
   if (useKeyframeFirstFrame) {
     parts.push(
       "【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】本段首帧已严格锁定为本镜头专属高清关键帧图；请直接从该帧构图、人物精致五官建模与光影自然起势运动，严禁开场跳切、重构背景、换人或脸部降级漂移。",
@@ -366,6 +405,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
       );
     }
   }
+
   const rhythmLines = [
     `全集位置：${dirCtx.position}`,
     dirCtx.beatRole ? `本段戏剧功能：${dirCtx.beatRole}` : "",
@@ -375,51 +415,23 @@ export async function runSegment({ framework, inputs, log, runId }) {
   if (rhythmLines.length) {
     parts.push("【本段在全集中的节奏定位】\n" + rhythmLines.join("\n"));
   }
+  if (inherited.bible) {
+    parts.push("【这一集的全局设定】\n" + inherited.bible);
+  }
+  if (styleLockInfo.applied && styleLockInfo.block) {
+    parts.push(styleLockInfo.block);
+  }
+  if (directorBlock) {
+    parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
+  }
   if (inherited.symbolic_prop_mode) {
     parts.push(
-      "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、平板屏幕文字、具体金额数字、复杂中文印章或长文字牌匾（AI 生成文字极易出现乱码穿帮）；改用无字发光几何符文、抽象法阵图标、醒目红章轮廓、色彩纹理或无字道具本体表达；精确文字、台词字幕、金额数字或红章一律留待成片阶段由 assemble_episode 的 overlays/auto_subtitles 后期叠加；精细交互道具建议单独拍特写镜头，不在全景中强求细节。",
+      "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、具体金额或复杂印文；改用无字发光几何符文、醒目色块或留白道具本体，文字统一交由后期 overlays 叠加。",
     );
   }
-  if (subjectStateInfo.block) {
-    parts.push(subjectStateInfo.block);
-  }
-  if (beatsInfo.block) {
-    parts.push(beatsInfo.block);
-  }
-  if (dialogueInfo.block) {
-    parts.push(dialogueInfo.block);
-  }
-  const audioConstraintBlock = buildAudioConstraintBlock({
-    allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
-  });
+  parts.push(formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides));
   if (audioConstraintBlock) {
     parts.push(audioConstraintBlock);
-  }
-  const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
-  const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
-    ? Math.round(wanted)
-    : formatPreset.recommendedSegmentSeconds;
-  sceneInputs.time = Math.min(30, Math.max(2, seconds));
-  const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
-  const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
-    ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐快切上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议拆分为 4–6s 快切镜头。`
-    : null;
-  if (durationWarning) {
-    log("warn", "单段时长超出体裁推荐快切上限", { episode: label, segment, seconds: sceneInputs.time, maxRecommendedSec });
-  }
-  const requestedShotMode = typeof inputs.shot_mode === "string" ? inputs.shot_mode.trim().toLowerCase() : "";
-  const shotMode = (requestedShotMode === "fast_cut" || requestedShotMode === "single_shot" || sceneInputs.time <= 3)
-    ? "fast_cut"
-    : "standard";
-  if (shotMode === "fast_cut") {
-    parts.push(
-      `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
-    );
-  }
-  parts.push("【这一段要拍什么】\n" + brief);
-  if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
-  if (directorNotes) {
-    parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
   }
   sceneInputs.prompt = parts.join("\n\n");
 

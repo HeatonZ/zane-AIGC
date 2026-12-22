@@ -2301,4 +2301,51 @@ describe("drama_studio full pipeline", () => {
     expect(optOutPlan.segments[1].jCutSec).toBeUndefined();
     expect(optOutPlan.audioLimiter).toBe(false);
   });
+
+  test("提示词与剧情质量升级：画面前置排序、单段 1–4 镜硬切结构与反口号化编剧约束", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "提示词前置与多镜硬切测试",
+        episode_no: "1",
+        series_bible: "青蓝冷调修仙宗门，十岁女童素白弟子服",
+      },
+      runId: "pq-1",
+    });
+
+    // 1. design_plan 注入反口号化与具体可拍/1-4镜硬切约束
+    await pkg.run({
+      action: "design_plan",
+      inputs: {
+        series: "提示词前置与多镜硬切测试",
+        episode_no: "1",
+        idea: "测灵石觉醒反杀",
+      },
+      runId: "pq-2",
+    });
+    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
+    expect(planCall.inputValues.constraints).toContain("反口号化、强戏剧潜台词");
+    expect(planCall.inputValues.constraints).toContain("单段 1–4 镜硬切结构");
+
+    // 2. run_segment（standard 模式）将核心画面前置到全局设定之前，并注入 1-4 镜硬切结构
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "提示词前置与多镜硬切测试",
+        episode_no: "1",
+        segment: "s01",
+        brief: "镜头1低机位仰拍女童抬头；镜头2反打反派失神后退",
+        target_seconds: 6,
+      },
+      runId: "pq-3",
+    });
+    const vCall = mock.sceneCalls.find(c => c.scene === "video");
+    const prompt = vCall.inputValues.prompt;
+    expect(prompt).toContain("【多镜头硬切结构（单段最多 4 镜，严禁强揉一镜到底）】");
+    expect(prompt.indexOf("【这一段要拍什么】")).toBeLessThan(prompt.indexOf("【这一集的全局设定】"));
+    expect(prompt.indexOf("【这一段要拍什么】")).toBeLessThan(prompt.indexOf("【声音轨硬约束"));
+  });
 });
