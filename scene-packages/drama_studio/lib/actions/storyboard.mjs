@@ -288,7 +288,7 @@ async function renderDirectSingleFrameBoards({
       ratio,
       mp: "1",
       skip_crop: "true",
-      ...(referenceImages.length ? { images: referenceImages.slice(0, 4) } : {}),
+      ...(referenceImages.length ? { images: referenceImages.slice(0, 16) } : {}),
       ...(seed !== undefined ? { seed } : {}),
     };
     const imgRes = await runBoundScene(framework, {
@@ -372,7 +372,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
     ...inherited.character_assets,
     ...inherited.scene_assets,
     ...inherited.prop_assets,
-  ].slice(0, 4);
+  ].slice(0, 16);
   const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
   const maxSheets = Math.min(20, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
   const seed = (inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "")

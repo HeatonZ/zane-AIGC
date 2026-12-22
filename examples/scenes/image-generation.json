@@ -43,8 +43,8 @@
         "label": "参考图",
         "type": "image_list",
         "required": false,
-        "maximum": 4,
-        "placeholder": "留空时文生图。上传后按图片顺序传给模型。"
+        "maximum": 16,
+        "placeholder": "留空时文生图。上传后按图片顺序传给模型（GPT 最多 16 张，本地 Tela 最多 9 张）。"
       },
       {
         "key": "mp",

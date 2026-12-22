@@ -222,7 +222,7 @@
         "type": "image_list",
         "label": "人物/画风参考图（可选；传入后直接锁定全部分镜的人物与画风）",
         "required": false,
-        "maximum": 4
+        "maximum": 16
       }
     ],
     "entry": "index.mjs",

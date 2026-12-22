@@ -140,7 +140,7 @@ export async function generateAssets({ framework, inputs, log }) {
       character_layout: inputs.master_character_layout || "单人高精正面特写定妆母图（无拼格、光照通透、五官经得起大特写检验）",
       max_assets: masterMax,
       ratio: effectiveRatio,
-      ...(explicitMasters.length ? { reference_images: explicitMasters.slice(0, 4) } : {}),
+      ...(explicitMasters.length ? { reference_images: explicitMasters.slice(0, 16) } : {}),
       ...seedField,
     };
     log("info", "开始生成主角高精锁脸母图", { series, assetMode, maxAssets: masterInputs.max_assets });
@@ -170,7 +170,7 @@ export async function generateAssets({ framework, inputs, log }) {
       ...activeMasters,
       ...inherited.character_assets,
       ...inherited.scene_assets,
-    ]).slice(0, 4);
+    ]).slice(0, 16);
 
     const sceneInputs = {
       script: [
