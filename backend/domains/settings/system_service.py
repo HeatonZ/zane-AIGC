@@ -20,6 +20,7 @@ from backend.core.config import is_loopback_host
 from backend.core.errors import ApiError
 from backend.core.security import is_public_ip, validate_public_http_url
 from backend.engine.scheduler import resolve_step_limits
+from backend.engine.tela_foundation import probe_tela_runtime
 
 from .models import MusicUpdateRequest, VideoPostprocUpdateRequest
 from .repo import SettingsRepository
@@ -455,10 +456,44 @@ class SystemSettingsService:
         cfg = await self.get_tela()
         exe_ok = bool(cfg["executablePath"]) and Path(cfg["executablePath"]).is_file()
         mod_ok = bool(cfg["modelsPath"]) and Path(cfg["modelsPath"]).is_dir()
+        probe = await asyncio.to_thread(
+            probe_tela_runtime,
+            cfg["executablePath"],
+            device=int(cfg.get("device") or 0),
+            use_cache=False,
+        )
+        version = probe.get("version")
+        doctor_summary = probe.get("doctorSummary") or None
+        doctor_ok = bool(probe.get("doctorOk"))
+        capabilities = probe.get("capabilities") or {}
+        hardware = probe.get("hardware") or {}
         checks = [
             {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "Tela CLI 存在" if exe_ok else "未找到 Tela 可执行文件"},
             {"code": "models_dir", "status": "pass" if mod_ok else "fail", "message": "模型目录存在" if mod_ok else "未找到 Tela 模型目录"},
         ]
+        if exe_ok:
+            checks.append(
+                {
+                    "code": "version",
+                    "status": "pass" if version else "warn",
+                    "message": f"Tela 版本 {version}" if version else "未能解析 Tela 版本号",
+                }
+            )
+            checks.append(
+                {
+                    "code": "doctor",
+                    "status": "pass" if doctor_ok else "warn",
+                    "message": "tela doctor 通过" if doctor_ok else "tela doctor 返回非零或未就绪",
+                }
+            )
+        for hw_warn in hardware.get("warnings") or []:
+            checks.append(
+                {
+                    "code": str(hw_warn.get("code") or "hardware_warn").lower(),
+                    "status": "warn",
+                    "message": str(hw_warn.get("message") or ""),
+                }
+            )
         return {
             "revision": cfg["revision"],
             "configured": cfg["configured"],
@@ -466,8 +501,11 @@ class SystemSettingsService:
             "ready": bool(cfg["enabled"]) and exe_ok and mod_ok,
             "executable": cfg["executablePath"],
             "modelsRoot": cfg["modelsPath"],
-            "version": None,
-            "doctor": None,
+            "version": version,
+            "doctor": doctor_summary,
+            "doctorOk": doctor_ok,
+            "capabilities": capabilities,
+            "hardware": hardware,
             "checks": checks,
         }
 
