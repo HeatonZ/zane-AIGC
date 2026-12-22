@@ -149,7 +149,6 @@ function extractRunMeta(run) {
     });
   }
   if (Array.isArray(outputs?.assets)) {
-  if (Array.isArray(outputs?.assets)) {
     outputs.assets.forEach((a, i) => {
       const img = a?.url || a?.image || a?.imageUrl || a?.ref?.previewUrl;
       if (typeof img === "string") pushMedia(img, a?.name || a?.ref?.assetName || `定妆图 #${i + 1}`, "image");
@@ -169,6 +168,7 @@ function extractRunMeta(run) {
       if (typeof img === "string") pushMedia(img, lbl || `分镜图 #${i + 1}`, "image");
     });
   }
+  if (outputs?.characterSheets && typeof outputs.characterSheets === "object") {
     Object.entries(outputs.characterSheets).forEach(([name, val]) => {
       const img = typeof val === "string" ? val : val?.image || val?.url;
       if (typeof img === "string") pushMedia(img, `角色定妆 · ${name}`, "image");
