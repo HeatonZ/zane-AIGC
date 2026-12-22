@@ -678,6 +678,89 @@ class TestV2RealGenerationProviders(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_mcp_reference_images_injected_as_data_url_and_path(self) -> None:
+        """Configured referenceImages must be resolved from the current run archive
+        and injected into MCP tool call arguments (e.g., reference_images for img2img)."""
+        from backend.engine.http_client import SafeHttpClient
+
+        ref_png = b"\x89PNG\r\n\x1a\n" + b"\x01\x02\x03\x04" * 16
+        out_png = b"\x89PNG\r\n\x1a\n" + b"\x09\x08\x07\x06" * 16
+        media_dir = self.root / str(self.run_id) / "outputs" / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        ref_file = media_dir / "ref-char.png"
+        ref_file.write_bytes(ref_png)
+
+        captured_args: list[dict] = []
+
+        async def handler(request):
+            payload = json.loads(bytes(request.content))
+            method = payload.get("method")
+            if method == "initialize":
+                return httpx.Response(200, json=_rpc_result(payload["id"], {"protocolVersion": "2025-03-26", "capabilities": {}}))
+            if method == "notifications/initialized":
+                return httpx.Response(202)
+            if method == "tools/call":
+                captured_args.append(payload["params"]["arguments"])
+                img_block = {"type": "image", "data": base64.b64encode(out_png).decode("ascii"), "mimeType": "image/png"}
+                return httpx.Response(200, json=_rpc_result(payload["id"], {"content": [img_block], "structuredContent": {"status": "completed"}}))
+            return httpx.Response(202)
+
+        provider = McpToolProvider(
+            settings_repo=_FakeMcpSettingsRepo("http://127.0.0.1:3425/mcp/magpie/image"),
+            artifacts_root=self.root,
+            http_client=SafeHttpClient(transport=httpx.MockTransport(handler), allow_loopback_hosts=True),
+        )
+
+        ref_input = [
+            {
+                "id": "ref-char.png",
+                "kind": "image",
+                "locator": {"type": "url", "value": f"/api/v1/runs/{self.run_id}/media/ref-char.png"},
+                "filename": "ref-char.png",
+            }
+        ]
+
+        async def scenario() -> None:
+            outcome = await provider.execute(
+                self._ctx(
+                    inputs={"prompt": "keep character face", "images": ref_input},
+                    config={
+                        "connectionId": "magpie-image",
+                        "toolName": "generate_image",
+                        "arguments": {"prompt": "{{prompt}}", "n": 1},
+                        "referenceImages": [{"inputKey": "images", "argument": "reference_images", "mode": "data_url"}],
+                        "connectionRevision": 3,
+                    },
+                )
+            )
+            self.assertEqual(outcome.status, "completed", outcome.error_message)
+            self.assertEqual(len(captured_args), 1)
+            expected_uri = "data:image/png;base64," + base64.b64encode(ref_png).decode("ascii")
+            self.assertEqual(captured_args[0]["reference_images"], [expected_uri])
+
+            # Reject reference image outside current run archive before calling upstream
+            outside = self.root / "outside.png"
+            outside.write_bytes(ref_png)
+            bad = await provider.execute(
+                self._ctx(
+                    step_id="step_bad_ref",
+                    inputs={"prompt": "keep character face", "images": [{"kind": "image", "locator": {"type": "path", "value": str(outside)}}]},
+                    config={
+                        "connectionId": "magpie-image",
+                        "toolName": "generate_image",
+                        "arguments": {"prompt": "{{prompt}}"},
+                        "referenceImages": [{"inputKey": "images", "argument": "reference_images", "mode": "data_url"}],
+                        "connectionRevision": 3,
+                    },
+                )
+            )
+            self.assertEqual(bad.status, "failed")
+            self.assertEqual(bad.error_code, "MCP_IMAGE_INVALID")
+            self.assertEqual(len(captured_args), 1)
+
+        asyncio.run(scenario())
+        asyncio.run(scenario())
+
 
 class _HttpClientStub:
     def __init__(self, transport):

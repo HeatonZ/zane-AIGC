@@ -1278,6 +1278,78 @@ class McpToolProvider:
             raise ApiError(400, "INVALID_MCP_STEP_CONFIG", "core.mcp_tool 必须配置 toolName")
         if str(config.get("toolName")).lower() == "generate_video":
             raise ApiError(400, "MCP_VIDEO_UNSUPPORTED", "core.mcp_tool 当前不支持视频归档")
+        self._normalize_reference_image_mappings(config)
+
+    @staticmethod
+    def _normalize_reference_image_mappings(config: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = config.get("referenceImages")
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ApiError(400, "INVALID_MCP_STEP_CONFIG", "MCP referenceImages 必须是数组")
+        mappings: list[dict[str, Any]] = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                raise ApiError(400, "INVALID_MCP_STEP_CONFIG", "MCP referenceImages 项必须是对象")
+            input_key = str(entry.get("inputKey") or "").strip()
+            argument = str(entry.get("argument") or "").strip()
+            if not input_key or not argument:
+                raise ApiError(400, "INVALID_MCP_STEP_CONFIG", "MCP referenceImages 必须提供 inputKey 与 argument")
+            mode = str(entry.get("mode") or "data_url").strip().lower()
+            if mode not in {"data_url", "url", "path"}:
+                raise ApiError(400, "INVALID_MCP_STEP_CONFIG", f"MCP referenceImages 不支持的模式：{mode}")
+            max_items_raw = entry.get("maxItems", 16)
+            if isinstance(max_items_raw, bool) or not isinstance(max_items_raw, int) or not 1 <= max_items_raw <= 16:
+                raise ApiError(400, "INVALID_MCP_STEP_CONFIG", "MCP referenceImages.maxItems 必须是 1–16 的整数")
+            mappings.append({"inputKey": input_key, "argument": argument, "mode": mode, "maxItems": max_items_raw})
+        return mappings
+
+    def _apply_reference_images(self, ctx: ProviderContext, args: dict[str, Any]) -> None:
+        mappings = self._normalize_reference_image_mappings(ctx.config)
+        if not mappings:
+            return
+        run_dir = self._run_dir(ctx)
+        mime_by_ext = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".avif": "image/avif",
+        }
+        total_bytes = 0
+        for mapping in mappings:
+            raw_value = ctx.inputs.get(mapping["inputKey"])
+            if not media_items(raw_value):
+                continue
+            try:
+                files = resolve_media_files(raw_value, kind="image", run_dir=run_dir, max_items=mapping["maxItems"])
+            except ApiError as exc:
+                raise ApiError(400, "MCP_IMAGE_INVALID", f"MCP 参考图片无效：{exc.message}") from exc
+            mode = mapping["mode"]
+            encoded: list[str] = []
+            if mode == "path":
+                encoded = [str(path) for path in files]
+            elif mode == "url":
+                media_root = (run_dir / "outputs" / "media").resolve()
+                for path in files:
+                    if not path.is_relative_to(media_root):
+                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP url 模式参考图必须位于本次运行 media 目录")
+                    encoded.append(f"/api/v1/runs/{ctx.run_id}/media/{path.name}")
+            else:
+                for path in files:
+                    data = path.read_bytes()
+                    if not data or len(data) > _MCP_IMAGE_MAX_BYTES:
+                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片为空或超过 20MB")
+                    total_bytes += len(data)
+                    if total_bytes > _MCP_TOTAL_IMAGE_MAX_BYTES:
+                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片总大小超过 64MB")
+                    ext = _image_extension(data) or path.suffix.lower()
+                    mime = mime_by_ext.get(ext)
+                    if mime is None:
+                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片格式不受支持")
+                    encoded.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
+            args[mapping["argument"]] = encoded
 
     async def _connection(self, config: dict[str, Any]) -> dict[str, Any]:
         if self._settings is None:
@@ -1586,6 +1658,7 @@ class McpToolProvider:
             elif existing:
                 return _provider_failure("MCP_SUBMIT_UNCERTAIN", "MCP 上次提交状态未知，禁止重发", outcome_unknown=True)
             else:
+                self._apply_reference_images(ctx, args)
                 self._write_marker(marker_path, {"status": "submitting", "toolName": tool_name})
                 submitted = True
                 result = await client.call_tool(tool_name, args)
