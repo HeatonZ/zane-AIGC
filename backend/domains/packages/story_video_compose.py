@@ -216,6 +216,7 @@ def build_story_ffmpeg_args(
     transition: str,
     ass_filename: str | None,
     output_path: Path,
+    filter_script_path: Path | None = None,
 ) -> list[str]:
     """Construct the FFmpeg CLI arguments for composing images + voiceover + BGM + ASS subtitles."""
     n_imgs = len(image_paths)
@@ -318,8 +319,14 @@ def build_story_ffmpeg_args(
     else:
         a_map = "[voice]"
 
+    filter_graph = ";".join(filters)
+    if filter_script_path is not None:
+        filter_script_path.write_text(filter_graph, encoding="utf-8")
+        filter_args = ["-filter_complex_script", str(filter_script_path)]
+    else:
+        filter_args = ["-filter_complex", filter_graph]
     args.extend([
-        "-filter_complex", ";".join(filters),
+        *filter_args,
         "-map", v_map,
         "-map", a_map,
         "-c:v", "libx264",

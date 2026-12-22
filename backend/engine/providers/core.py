@@ -1746,11 +1746,13 @@ TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
 }
 
 
-_TELA_SPECTRAL_RE = re.compile(r"^(?:off|on(?::\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)?|fixed:[A-Za-z0-9_.,:@+-]+)$")
+_TELA_SPECTRAL_RE = re.compile(r"^(?:off|speed|on(?::\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)?|fixed:[A-Za-z0-9_.,:@+-]+)$")
 _TELA_LATENT_UPSCALER_RE = re.compile(
     r"^(?:off|[A-Za-z0-9_.-]+(?::(?:[1-9]\d*\+[1-9]\d*|split=0?\.\d+|denoise=(?:1(?:\.0+)?|0?\.\d+)|x\d+(?:\.\d+)?|size=[1-9]\d*x[1-9]\d*))*)$"
 )
+_TELA_VIDEO_PRESET_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 _TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency", "cuda-graph"})
+_TELA_WINDOWS_EMBED_PROMPT_LIMIT = 3000
 
 
 class TelaProvider:
@@ -1791,11 +1793,34 @@ class TelaProvider:
         if crf is not None and (isinstance(crf, bool) or not isinstance(crf, int) or not 0 <= crf <= 51):
             raise ApiError(400, "TELA_INVALID_CONFIG", "Tela crf 必须为 0 到 51 的整数")
         latent_upscaler = config.get("latentUpscaler")
+        latent_upscaler = config.get("latentUpscaler")
         if latent_upscaler is not None:
             if not isinstance(latent_upscaler, str) or ".." in latent_upscaler or not _TELA_LATENT_UPSCALER_RE.fullmatch(latent_upscaler):
                 raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscaler 无效")
             if latent_upscaler != "off" and spectral not in (None, False, "off"):
                 raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscaler 不能与 spectral 同时启用")
+        latent_upscaler_steps = config.get("latentUpscalerSteps")
+        if latent_upscaler_steps is not None and (isinstance(latent_upscaler_steps, bool) or latent_upscaler_steps not in (1, 2)):
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscalerSteps 必须为 1 或 2")
+        quality_profile = config.get("qualityProfile")
+        if quality_profile is not None and quality_profile not in {"anti_greasy", "balanced", "fast"}:
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela qualityProfile 无效（仅支持 anti_greasy / balanced / fast）")
+        video_codec = config.get("videoCodec")
+        if video_codec is not None and video_codec not in {"libx264", "auto", "h264_nvenc"}:
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela videoCodec 无效（仅支持 libx264 / auto / h264_nvenc）")
+        video_preset = config.get("videoPreset")
+        if video_preset is not None and (not isinstance(video_preset, str) or not _TELA_VIDEO_PRESET_RE.fullmatch(video_preset)):
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela videoPreset 无效")
+        vae_dec_quant = config.get("videoVaeDecodeQuant")
+        if vae_dec_quant is not None and vae_dec_quant not in {"int8:bf16", "fp16", "bf16"}:
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela videoVaeDecodeQuant 无效（仅支持 int8:bf16 / fp16 / bf16）")
+        metadata = config.get("metadata")
+        if metadata is not None and metadata not in {"embed", "sidecar", "none"}:
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela metadata 无效（仅支持 embed / sidecar / none）")
+        dub = config.get("dub")
+        if dub is not None and not isinstance(dub, bool):
+            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela dub 必须为布尔值")
+
     async def _settings_snapshot(self) -> dict[str, Any]:
         if self._settings is None:
             raise ApiError(503, "TELA_NOT_CONFIGURED", "Tela 设置仓库未装配")
@@ -1859,9 +1884,29 @@ class TelaProvider:
     @classmethod
     def _resolve_media_files(cls, value: Any, *, kind: str, run_dir: Path, max_items: int) -> list[Path]:
         return resolve_media_files(value, kind=kind, run_dir=run_dir, max_items=max_items)
+    @staticmethod
+    def _resolve_effective_config(config: dict[str, Any], *, prompt_len: int = 0) -> dict[str, Any]:
+        effective = dict(config)
+        profile = effective.get("qualityProfile")
+        if profile == "anti_greasy":
+            if effective.get("spark") is None:
+                effective["spark"] = False
+            if effective.get("videoVaeDecodeQuant") is None:
+                effective["videoVaeDecodeQuant"] = "fp16"
+        elif profile == "fast":
+            steps_val = effective.get("steps")
+            steps_ok = steps_val is None or (isinstance(steps_val, int) and steps_val >= 10)
+            if effective.get("stepCache") is None and steps_ok:
+                effective["stepCache"] = "liteca"
+            if effective.get("spectral") is None and effective.get("latentUpscaler") in (None, "off"):
+                effective["spectral"] = "speed"
+        if os.name == "nt" and prompt_len > _TELA_WINDOWS_EMBED_PROMPT_LIMIT and effective.get("metadata") == "embed":
+            effective["metadata"] = "sidecar"
+        return effective
 
     @staticmethod
-    def _step_option_arguments(config: dict[str, Any]) -> list[str]:
+    def _step_option_arguments(config: dict[str, Any], *, prompt_len: int = 0) -> list[str]:
+        effective = TelaProvider._resolve_effective_config(config, prompt_len=prompt_len)
         option_flags = {
             "sampler": "sampler",
             "steps": "steps",
@@ -1871,6 +1916,7 @@ class TelaProvider:
             "sparkReblockReuse": "spark-reblock-reuse",
             "spectral": "spectral",
             "latentUpscaler": "latent-upscaler",
+            "latentUpscalerSteps": "latent-upscaler-steps",
             "swigluQuant": "swiglu-quant",
             "cudaGraph": "cuda-graph",
             "refinerResidency": "refiner-residency",
@@ -1881,18 +1927,29 @@ class TelaProvider:
             "windowBlend": "window-blend",
             "refTokens": "ref-tokens",
             "refCache": "ref-cache",
+            "videoCodec": "video-codec",
+            "videoPreset": "video-preset",
+            "metadata": "metadata",
+            "dub": "dub",
         }
         args: list[str] = []
         for key, flag in option_flags.items():
-            value = config.get(key)
+            value = effective.get(key)
             if value is not None:
                 args.extend([f"--{flag}", ("on" if value else "off") if isinstance(value, bool) else str(value)])
-        quant = config.get("attnQuant")
-        if quant:
-            args.extend(["--quant", f"attn={quant}"])
-        knots = config.get("knots")
+        quant_parts: list[str] = []
+        attn_quant = effective.get("attnQuant")
+        if attn_quant:
+            quant_parts.append(f"attn={attn_quant}")
+        vae_dec_quant = effective.get("videoVaeDecodeQuant")
+        if vae_dec_quant:
+            quant_parts.append(f"vae-video-dec={vae_dec_quant}")
+        if quant_parts:
+            args.extend(["--quant", ",".join(quant_parts)])
+        knots = effective.get("knots")
         if isinstance(knots, list) and knots:
             args.extend(["--knots", ",".join(str(value) for value in knots)])
+        return args
         return args
 
     @staticmethod
@@ -2010,7 +2067,7 @@ class TelaProvider:
             checkpoint = startup.pop("checkpoint")
             startup.update({"device": int(settings.get("device") or 0),
                             "vram-budget": str(ctx.config.get("vramBudget") or settings.get("vramBudget") or "auto")})
-            step_args = self._step_option_arguments(ctx.config)
+            step_args = self._step_option_arguments(ctx.config, prompt_len=len(prompt))
             options = []
             for i in range(0, len(step_args), 2):
                 flag, value = step_args[i][2:], step_args[i + 1]

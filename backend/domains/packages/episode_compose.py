@@ -302,6 +302,7 @@ def build_episode_ffmpeg_args(
     dub_tracks: list[EpisodeDubSpec] | None = None,
     audio_limiter: bool = True,
     font_path: str | None = None,
+    filter_script_path: Path | None = None,
 ) -> tuple[list[str], float]:
     """Build ffmpeg command and estimated total master duration for NLE episode assembly."""
     if not clips:
@@ -518,8 +519,14 @@ def build_episode_ffmpeg_args(
         # Hard peak ceiling at -2.0 dB (linear 0.794) with fast 1ms attack so lossy AAC inter-sample peaks stay cleanly below -0.3 dB
         filters.append(f"[{a_label}]alimiter=limit=0.794:attack=1:release=50:level=false[aout]")
         a_label = "aout"
+    filter_graph = ";".join(filters)
+    if filter_script_path is not None:
+        filter_script_path.write_text(filter_graph, encoding="utf-8")
+        filter_args = ["-filter_complex_script", str(filter_script_path)]
+    else:
+        filter_args = ["-filter_complex", filter_graph]
     cmd.extend([
-        "-filter_complex", ";".join(filters),
+        *filter_args,
         "-map", f"[{v_label}]",
         "-map", f"[{a_label}]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",

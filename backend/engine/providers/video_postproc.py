@@ -38,9 +38,10 @@ from backend.engine.archived_media import media_collection
 
 MAX_RUNNER_REQUEST_BYTES = 16 * 1024
 MAX_RUNNER_STDOUT_BYTES = 256 * 1024
-MAX_STDERR_BYTES = 16 * 1024
 INTERPOLATED_NAME = "interpolated.mp4"
 UPSCALED_NAME = "upscaled.mp4"
+RELAY_VSR_CHUNK_THRESHOLD_SECONDS = 45.0
+RELAY_VSR_CHUNK_SECONDS = 30.0
 _TELA_KEY = "tela"
 _PLAN_FIELDS = frozenset({"schemaVersion", "operation", "source", "trimStartFrames", "targetFps", "output"})
 _OUTPUT_FIELDS = frozenset({"width", "height", "keepAudio"})
@@ -539,6 +540,78 @@ class VideoPostprocessHost:
             if candidate.is_file():
                 return str(candidate)
         raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "ffprobe 同目录缺少 ffmpeg")
+    async def _upscale_chunked(
+        self,
+        *,
+        ffmpeg: str,
+        upscaler_name: str,
+        interpolated: Path,
+        raw: Path,
+        has_audio: bool,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event | None,
+        idle_seconds: int,
+    ) -> None:
+        chunk_dir = interpolated.parent / "relayvsr-chunks"
+        chunk_dir.mkdir(parents=True, exist_ok=True)
+        pattern = chunk_dir / "chunk_%04d.mp4"
+        split_cmd = [
+            ffmpeg, "-nostdin", "-v", "error", "-i", str(interpolated),
+            "-an", "-f", "segment", "-segment_time", str(int(RELAY_VSR_CHUNK_SECONDS)),
+            "-reset_timestamps", "1", "-c:v", "libx264", "-crf", "14", "-preset", "fast",
+            str(pattern),
+        ]
+        code, _stdout, stderr = await run_process(
+            split_cmd, cwd=chunk_dir, timeout_seconds=timeout_seconds, cancel_event=cancel_event,
+        )
+        if code != 0:
+            raise ApiError(
+                502,
+                "VIDEO_POSTPROC_PROCESS_FAILED",
+                f"RelayVSR 长视频分段切分失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-400:]}",
+            )
+        chunks = sorted(chunk_dir.glob("chunk_*.mp4"))
+        if not chunks:
+            raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "RelayVSR 长视频分段切分未生成切片")
+
+        upscaled_chunks: list[Path] = []
+        for idx, chunk_path in enumerate(chunks):
+            data = await self._serve_manager.render_video(
+                fields={"upscaler": upscaler_name},
+                upload_field="ref",
+                upload_path=str(chunk_path),
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                idle_seconds=idle_seconds,
+                max_video_bytes=MAX_VIDEO_POSTPROC_OUTPUT_BYTES,
+            )
+            if not _is_mp4(data):
+                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", f"Tela serve 第 {idx + 1} 段超分未返回 MP4")
+            up_path = chunk_dir / f"up_{idx:04d}.mp4"
+            up_path.write_bytes(data)
+            upscaled_chunks.append(up_path)
+
+        concat_list = chunk_dir / "concat.txt"
+        concat_lines = [f"file '{p.as_posix()}'" for p in upscaled_chunks]
+        concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+
+        merge_cmd = [
+            ffmpeg, "-nostdin", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+        ]
+        if has_audio:
+            merge_cmd.extend(["-i", str(interpolated), "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "copy", "-shortest"])
+        else:
+            merge_cmd.extend(["-map", "0:v:0", "-c:v", "copy", "-an"])
+        merge_cmd.append(str(raw))
+        m_code, _m_out, m_err = await run_process(
+            merge_cmd, cwd=chunk_dir, timeout_seconds=timeout_seconds, cancel_event=cancel_event,
+        )
+        if m_code != 0 or not raw.is_file():
+            raise ApiError(
+                502,
+                "VIDEO_POSTPROC_PROCESS_FAILED",
+                f"RelayVSR 长视频超分无损拼接失败（退出码 {m_code}）：{m_err.decode('utf-8', 'replace')[-400:]}",
+            )
 
     async def _upscale(
         self,
@@ -548,6 +621,9 @@ class VideoPostprocessHost:
         raw: Path,
         timeout_seconds: float,
         cancel_event: asyncio.Event | None,
+        ffmpeg: str | None = None,
+        duration_seconds: float | None = None,
+        has_audio: bool = False,
     ) -> None:
         models_path = str(tela.get("modelsPath") or "")
         executable = str(tela.get("executablePath") or "")
@@ -567,17 +643,29 @@ class VideoPostprocessHost:
             startup_options={"device": int(tela.get("device") or 0), "vram-budget": "auto", "lora": "none"},
             cancel_event=cancel_event,
         )
+        idle_seconds = int(tela.get("serveIdleFreeSeconds") if tela.get("serveIdleFreeSeconds") is not None else 1800)
+        if ffmpeg and duration_seconds is not None and duration_seconds > RELAY_VSR_CHUNK_THRESHOLD_SECONDS:
+            await self._upscale_chunked(
+                ffmpeg=ffmpeg,
+                upscaler_name=upscaler.name,
+                interpolated=interpolated,
+                raw=raw,
+                has_audio=has_audio,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                idle_seconds=idle_seconds,
+            )
+            return
         data = await self._serve_manager.render_video(
             fields={"upscaler": upscaler.name},
             upload_field="ref", upload_path=str(interpolated),
             timeout_seconds=timeout_seconds, cancel_event=cancel_event,
-            idle_seconds=int(tela.get("serveIdleFreeSeconds") if tela.get("serveIdleFreeSeconds") is not None else 1800),
+            idle_seconds=idle_seconds,
             max_video_bytes=MAX_VIDEO_POSTPROC_OUTPUT_BYTES,
         )
         if not _is_mp4(data):
             raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "Tela serve 超分未返回 MP4")
         raw.write_bytes(data)
-
     async def _resize(
         self,
         *,
@@ -749,48 +837,67 @@ class VideoPostprocessHost:
                 cancel_event=ctx.cancel_event,
             )
 
-            raw_path = work_directory / "relayvsr-x2.mp4"
-            await self._upscale(
-                tela=tela,
-                interpolated=interpolated_path,
-                raw=raw_path,
-                timeout_seconds=timeout_seconds,
-                cancel_event=ctx.cancel_event,
-            )
-            self._assert_output_file(raw_path, work_directory)
-            raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
-            upscaled_path = work_directory / UPSCALED_NAME
-            if raw_probe["width"] == target["width"] and raw_probe["height"] == target["height"]:
-                raw_path.replace(upscaled_path)
-            else:
-                await self._resize(
-                    ffmpeg=ffmpeg,
-                    source=raw_path,
-                    destination=upscaled_path,
-                    width=target["width"],
-                    height=target["height"],
-                    has_audio=bool(raw_probe["hasAudio"]),
-                    timeout_seconds=timeout_seconds,
-                    cancel_event=ctx.cancel_event,
-                )
-            await self._validate_output(
-                ffprobe=ffprobe,
-                path=upscaled_path,
-                work_directory=work_directory,
-                width=target["width"],
-                height=target["height"],
-                fps=plan["targetFps"],
-                expected_frames=expected_frames,
-                expected_duration=expected_duration,
-                source_has_audio=source_probe["hasAudio"],
-                keep_audio=keep_audio,
-                timeout_seconds=timeout_seconds,
-                cancel_event=ctx.cancel_event,
-            )
-
             base = f"video-postproc-{_safe_name(ctx.step_id)}-{slot}"
             media_dir = run_dir / "outputs" / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
+
+            raw_path = work_directory / "relayvsr-x2.mp4"
+            upscaled_path = work_directory / UPSCALED_NAME
+            try:
+                await self._upscale(
+                    tela=tela,
+                    interpolated=interpolated_path,
+                    raw=raw_path,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                    ffmpeg=ffmpeg,
+                    duration_seconds=expected_duration,
+                    has_audio=bool(keep_audio and source_probe["hasAudio"]),
+                )
+                self._assert_output_file(raw_path, work_directory)
+                raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+                if raw_probe["width"] == target["width"] and raw_probe["height"] == target["height"]:
+                    raw_path.replace(upscaled_path)
+                else:
+                    await self._resize(
+                        ffmpeg=ffmpeg,
+                        source=raw_path,
+                        destination=upscaled_path,
+                        width=target["width"],
+                        height=target["height"],
+                        has_audio=bool(raw_probe["hasAudio"]),
+                        timeout_seconds=timeout_seconds,
+                        cancel_event=ctx.cancel_event,
+                    )
+                await self._validate_output(
+                    ffprobe=ffprobe,
+                    path=upscaled_path,
+                    work_directory=work_directory,
+                    width=target["width"],
+                    height=target["height"],
+                    fps=plan["targetFps"],
+                    expected_frames=expected_frames,
+                    expected_duration=expected_duration,
+                    source_has_audio=source_probe["hasAudio"],
+                    keep_audio=keep_audio,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                )
+            except Exception as stage2_exc:
+                saved_name = f"{base}_stage1_saved.mp4"
+                saved_dest = media_dir / saved_name
+                saved_ok = False
+                with contextlib.suppress(OSError):
+                    self._publish(interpolated_path, saved_dest)
+                    saved_ok = saved_dest.is_file()
+                if saved_ok and isinstance(stage2_exc, ApiError):
+                    raise ApiError(
+                        stage2_exc.status_code,
+                        stage2_exc.code,
+                        f"{stage2_exc.message}（阶段 1 补帧成片已自动保留：{saved_name}，可直接复用重试超分，无需重跑阶段 1）",
+                    ) from stage2_exc
+                raise
+
             archived: list[Path] = []
             names: list[str] = []
             try:

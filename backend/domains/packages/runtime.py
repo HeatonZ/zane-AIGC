@@ -772,9 +772,9 @@ class PackageRuntime:
                 bgm_path=bgm_path,
                 bgm_volume=bgm_vol,
                 sfx_tracks=sfx_specs,
-                dub_tracks=dub_specs,
                 audio_limiter=audio_limiter,
                 font_path=resolve_cjk_font_path(),
+                filter_script_path=work_dir / "episode_filter.ffscript",
             )
             code, _stdout, stderr = await run_process(
                 cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
@@ -1001,9 +1001,9 @@ class PackageRuntime:
                 height=height,
                 fps=fps,
                 motion=motion,
-                transition=transition,
                 ass_filename=ass_filename,
                 output_path=temp,
+                filter_script_path=work_dir / "story_filter.ffscript",
             )
             code, _stdout, stderr = await run_process(
                 cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS
