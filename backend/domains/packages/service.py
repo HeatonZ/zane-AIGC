@@ -1182,6 +1182,67 @@ class CodePackageService:
             logs=logs_list,
             childRuns=child_summaries,
         )
+    async def read_admin_ui_asset(
+        self,
+        package_id: str,
+        asset_path: str,
+        *,
+        method: str = "GET",
+    ) -> OperationResult:
+        man = self._require_manifest(package_id)
+        admin_runs = man.admin_runs if isinstance(man.admin_runs, dict) else {}
+        ui_entry = str(admin_runs.get("uiEntry") or "").strip().replace("\\", "/")
+        if not admin_runs.get("enabled") or not ui_entry:
+            raise ApiError(404, "ADMIN_UI_NOT_FOUND", "该场景包未注册独立管理端页面")
+        pkg_dir = man.entry_path.parent
+        try:
+            entry_file = resolve_contained_path(pkg_dir, ui_entry)
+        except ValueError as exc:
+            raise ApiError(404, "ADMIN_UI_NOT_FOUND", "场景包管理端页面入口无效") from exc
+        ui_root = entry_file.parent
+        if ui_root.resolve() == pkg_dir.resolve():
+            raise ApiError(403, "ADMIN_UI_FORBIDDEN", "场景包管理端页面必须位于独立子目录中")
+        rel = asset_path.strip().replace("\\", "/").lstrip("/")
+        if not rel:
+            rel = entry_file.name
+        if "\x00" in rel or ".." in rel.split("/"):
+            raise ApiError(403, "ADMIN_UI_FORBIDDEN", "非法的资源路径")
+        try:
+            target = resolve_contained_path(ui_root, rel)
+        except ValueError as exc:
+            raise ApiError(403, "ADMIN_UI_FORBIDDEN", "资源路径越界") from exc
+        if not target.is_file():
+            raise ApiError(404, "ADMIN_UI_NOT_FOUND", "场景包管理端静态资源不存在")
+        mime_map = {
+            ".html": "text/html; charset=utf-8",
+            ".htm": "text/html; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".mjs": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".woff": "font/woff",
+            ".woff2": "font/woff2",
+            ".ico": "image/x-icon",
+        }
+        mime = mime_map.get(target.suffix.lower())
+        if mime is None:
+            raise ApiError(403, "ADMIN_UI_FORBIDDEN", "不支持的管理端静态资源类型")
+        body = b"" if method.upper() == "HEAD" else target.read_bytes()
+        return OperationResult(
+            raw_body=body,
+            media_type=mime,
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "SAMEORIGIN",
+            },
+        )
 
     async def read_export(
         self,

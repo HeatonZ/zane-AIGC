@@ -1662,6 +1662,16 @@ GET /api/v1/code-packages/{package_id}/admin-runs/{package_run_id}
 
 读取管理端场景包自注册运行详情与关联底层子场景运行
 
+## get_code_package_admin_ui_asset
+
+GET /api/v1/code-packages/{package_id}/admin-ui/{asset_path:path}
+
+- 权限：`admin`
+- MCP：`-`
+- 幂等：`none`
+
+读取场景包自注册的独立管理端 UI 静态资源
+
 ## cancel_code_package_run
 
 POST /api/v1/code-packages/{package_id}/runs/{package_run_id}/cancel

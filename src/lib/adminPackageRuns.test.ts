@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildPackageAdminUiUrl,
   countPackageRunsByStatus,
   extractAdminRunPackages,
   filterPackageRuns,
@@ -15,7 +16,7 @@ test("extractAdminRunPackages 只提取已启用且声明 adminRuns.enabled 的�
       title: "短剧工坊（全链路）",
       enabled: true,
       status: "ok",
-      adminRuns: { enabled: true, label: "短剧工坊", description: "短剧任务" },
+      adminRuns: { enabled: true, label: "短剧工坊", description: "短剧任务", uiEntry: "admin-ui/index.html" },
     },
     {
       packageId: "disabled_pkg",
@@ -32,8 +33,12 @@ test("extractAdminRunPackages 只提取已启用且声明 adminRuns.enabled 的�
     },
   ]);
   assert.deepEqual(list, [
-    { packageId: "drama_studio", label: "短剧工坊", description: "短剧任务" },
+    { packageId: "drama_studio", label: "短剧工坊", description: "短剧任务", uiEntry: "admin-ui/index.html" },
   ]);
+  assert.equal(
+    buildPackageAdminUiUrl("drama_studio", "admin-ui/index.html"),
+    "/api/v1/code-packages/drama_studio/admin-ui/index.html?packageId=drama_studio",
+  );
 });
 
 test("parseRunsHash 正确解析普通运行记录与场景包子菜单路由", () => {

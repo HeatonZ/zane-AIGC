@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
+from backend.core.errors import ApiError
 from backend.domains.packages.repo import MemoryPackageRepo
 from backend.domains.packages.service import CodePackageService
 from backend.domains.runs.models import SubmitRunRequest
@@ -25,6 +26,7 @@ class AdminPackageRunsTest(unittest.TestCase):
         assert drama is not None
         self.assertTrue(drama.adminRuns.get("enabled"))
         self.assertEqual(drama.adminRuns.get("label"), "短剧工坊")
+        self.assertEqual(drama.adminRuns.get("uiEntry"), "admin-ui/index.html")
 
     def test_admin_runs_projects_via_package_hook_and_links_child_runs(self) -> None:
         async def _run() -> None:
@@ -166,6 +168,57 @@ class AdminPackageRunsTest(unittest.TestCase):
                 self.assertEqual(len(listed.items), 1)
                 self.assertEqual(listed.items[0].packageRunId, "plain-run-1")
                 self.assertTrue(any(f.label == "prompt" and f.value == "hello" for f in listed.items[0].view.summaryFields))
+
+        asyncio.run(_run())
+
+    def test_read_admin_ui_asset_serves_contained_files_and_blocks_traversal(self) -> None:
+        async def _run() -> None:
+            repo = MemoryPackageRepo()
+            pkg_root = Path(__file__).resolve().parents[1] / "scene-packages"
+            svc = CodePackageService(repo, packages_root=pkg_root)
+
+            html_res = await svc.read_admin_ui_asset("drama_studio", "index.html")
+            self.assertEqual(html_res.media_type, "text/html; charset=utf-8")
+            self.assertEqual(html_res.headers.get("X-Frame-Options"), "SAMEORIGIN")
+            self.assertEqual(html_res.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn(b"app.mjs", html_res.raw_body or b"")
+
+            js_res = await svc.read_admin_ui_asset("drama_studio", "app.mjs")
+            self.assertEqual(js_res.media_type, "application/javascript; charset=utf-8")
+            self.assertIn(b"zane:open-workflow-run", js_res.raw_body or b"")
+
+            head_res = await svc.read_admin_ui_asset("drama_studio", "index.html", method="HEAD")
+            self.assertEqual(head_res.raw_body, b"")
+
+            with self.assertRaises(ApiError) as ctx:
+                await svc.read_admin_ui_asset("drama_studio", "../index.mjs")
+            self.assertEqual(ctx.exception.status_code, 403)
+
+            with self.assertRaises(ApiError) as ctx2:
+                await svc.read_admin_ui_asset("drama_studio", "missing.js")
+            self.assertEqual(ctx2.exception.status_code, 404)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                pkg_dir = Path(tmp) / "no_ui_pkg"
+                pkg_dir.mkdir(parents=True)
+                (pkg_dir / "package.json").write_text(
+                    json.dumps(
+                        {
+                            "zaneScenePackage": {
+                                "title": "无 UI 包",
+                                "version": "1.0.0",
+                                "adminRuns": {"enabled": True, "label": "无 UI 包"},
+                            }
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                (pkg_dir / "index.mjs").write_text("export default () => ({ async run() { return {}; } });\n", encoding="utf-8")
+                svc2 = CodePackageService(MemoryPackageRepo(), packages_root=Path(tmp))
+                with self.assertRaises(ApiError) as ctx3:
+                    await svc2.read_admin_ui_asset("no_ui_pkg", "index.html")
+                self.assertEqual(ctx3.exception.status_code, 404)
 
         asyncio.run(_run())
 

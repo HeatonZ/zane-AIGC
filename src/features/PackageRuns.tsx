@@ -2,6 +2,7 @@ import { AlertTriangle, ChevronRight, Layers, LoaderCircle, Package, RefreshCw, 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { accessApi, jsonBody } from "../lib/accessApi";
 import {
+  buildPackageAdminUiUrl,
   countPackageRunsByStatus,
   filterPackageRuns,
   type AdminPackageRunDetailResponse,
@@ -72,10 +73,73 @@ interface PackageRunsProps {
 }
 
 /**
- * 通用场景包管理端运行记录页。
- * 不耦合具体场景包业务逻辑，完全按服务端与场景包自注册投影协议渲染。
+ * 托管场景包自带的独立管理端 UI 页面（同源 iframe 沙箱 + postMessage 宿主桥接）。
+ * 管理端宿主不耦合具体场景包业务逻辑，只负责提供容器与跳转到场景运行记录的桥接事件。
  */
-export default function PackageRuns({
+function PackageCustomUiHost({
+  packageId,
+  registration,
+  onOpenWorkflowRun,
+  onBackToWorkflowRuns,
+}: {
+  packageId: string;
+  registration: AdminPackageRunRegistration;
+  onOpenWorkflowRun: (runId: string) => void;
+  onBackToWorkflowRuns: () => void;
+}) {
+  const src = useMemo(
+    () => buildPackageAdminUiUrl(packageId, registration.uiEntry || "admin-ui/index.html"),
+    [packageId, registration.uiEntry],
+  );
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data;
+      if (!payload || typeof payload !== "object") return;
+      const data = payload as Record<string, unknown>;
+      if (data.type === "zane:open-workflow-run" && typeof data.runId === "string" && data.runId.trim()) {
+        onOpenWorkflowRun(data.runId.trim());
+      } else if (data.type === "zane:back-to-workflow-runs") {
+        onBackToWorkflowRuns();
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [onBackToWorkflowRuns, onOpenWorkflowRun]);
+
+  return (
+    <div className="pkg-ui-host">
+      <iframe
+        key={src}
+        className="pkg-ui-frame"
+        src={src}
+        title={registration.label || packageId}
+      />
+    </div>
+  );
+}
+
+/**
+ * 通用场景包管理端运行记录页。
+ * 若场景包在 package.json 中声明了 adminRuns.uiEntry，则直接托管渲染其自带独立管理端 UI；
+ * 否则回退到宿主通用投影列表视图。
+ */
+export default function PackageRuns(props: PackageRunsProps) {
+  if (props.registration?.uiEntry) {
+    return (
+      <PackageCustomUiHost
+        packageId={props.packageId}
+        registration={props.registration}
+        onOpenWorkflowRun={props.onOpenWorkflowRun}
+        onBackToWorkflowRuns={props.onBackToWorkflowRuns}
+      />
+    );
+  }
+  return <GenericPackageRuns {...props} />;
+}
+
+function GenericPackageRuns({
   packageId,
   registration,
   scenes,

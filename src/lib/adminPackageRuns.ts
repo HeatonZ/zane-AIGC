@@ -7,6 +7,7 @@ export interface AdminPackageRunRegistration {
   packageId: string;
   label: string;
   description?: string;
+  uiEntry?: string;
 }
 
 export interface AdminPackageRunBadge {
@@ -102,13 +103,24 @@ export function extractAdminRunPackages(
     if (!reg || reg.enabled !== true) continue;
     const label = typeof reg.label === "string" && reg.label.trim()
       ? reg.label.trim()
-      : (pkg.title?.trim() || pkg.manifest?.title?.trim() || pkg.packageId);
+      : (pkg.title || pkg.manifest?.title || pkg.packageId);
     const description = typeof reg.description === "string" && reg.description.trim()
       ? reg.description.trim()
       : undefined;
-    result.push({ packageId: pkg.packageId, label, description });
+    const uiEntry = typeof reg.uiEntry === "string" && reg.uiEntry.trim()
+      ? reg.uiEntry.trim().replace(/^\/+/, "")
+      : undefined;
+    result.push({ packageId: pkg.packageId, label, description, ...(uiEntry ? { uiEntry } : {}) });
   }
   return result;
+}
+
+/** 根据场景包声明的 adminRuns.uiEntry 构造受控同源管理端页面 URL。 */
+export function buildPackageAdminUiUrl(packageId: string, uiEntry: string): string {
+  const clean = uiEntry.replace(/\\/g, "/").replace(/^\/+/, "");
+  const parts = clean.split("/").filter(Boolean);
+  const fileName = parts.length > 1 ? parts.slice(1).join("/") : (parts[0] || "index.html");
+  return `/api/v1/code-packages/${encodeURIComponent(packageId)}/admin-ui/${fileName}?packageId=${encodeURIComponent(packageId)}`;
 }
 
 export function countPackageRunsByStatus(
