@@ -7,7 +7,8 @@
     "adminRuns": {
       "enabled": true,
       "label": "短剧工坊",
-      "description": "查看短剧工坊的每次编排动作、剧集与分段上下文、执行回执、脚本日志及关联底层场景运行。"
+      "description": "短剧工坊独立管理端制作与审片看板：按剧集/分集查看五阶段管线进度、成片视频与分镜定妆画廊、脚本与底层运行。",
+      "uiEntry": "admin-ui/index.html"
     },
     "executors": [
       {

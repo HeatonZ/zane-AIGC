@@ -220,6 +220,22 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
         )
 
     @registry.operation(
+        op_id="get_code_package_admin_ui_asset",
+        method="GET",
+        path="/api/v1/code-packages/{package_id}/admin-ui/{asset_path:path}",
+        access="admin",
+        allow_head=True,
+        summary="读取场景包自注册的独立管理端 UI 静态资源",
+        response_model=_PackageExportResponse,
+        tags=("packages",),
+    )
+    async def get_code_package_admin_ui_asset(ctx: RequestContext) -> OperationResult:
+        return await service.read_admin_ui_asset(
+            ctx.path_params["package_id"],
+            ctx.path_params.get("asset_path", ""),
+            method=ctx.method,
+        )
+    @registry.operation(
         op_id="cancel_code_package_run",
         method="POST",
         path="/api/v1/code-packages/{package_id}/runs/{package_run_id}/cancel",
