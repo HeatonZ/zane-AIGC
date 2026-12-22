@@ -28,7 +28,7 @@
       {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
-        "versionId": "pub-visual-asset-design-ref16-v059"
+        "versionId": "pub-visual-asset-design-4view-v0517"
       },
       {
         "key": "storyboard",
@@ -203,6 +203,70 @@
         "label": "文字道具符号化保底（金额/印章/招牌改用大号图标与色彩标识，避免文字乱码）",
         "required": false,
         "defaultValue": false
+      },
+      {
+        "key": "asset_mode",
+        "type": "select",
+        "label": "定妆资产模式（standard 直接出角色四视图+主场景；hero_master 仅出单人特写锁脸母图；two_stage 先母图后四视图）",
+        "required": false,
+        "options": [
+          "standard",
+          "hero_master",
+          "derive_from_masters",
+          "two_stage"
+        ],
+        "defaultValue": "standard"
+      },
+      {
+        "key": "character_layout",
+        "type": "select",
+        "label": "角色定妆构图（默认 21:9 四视图设定页：大头特写 + 正/侧/背全身）",
+        "required": false,
+        "options": [
+          "角色四视图 / 定妆设定页（特写+正/侧/背）",
+          "单人全身定妆照",
+          "半身特写 + 全身对照"
+        ],
+        "defaultValue": "角色四视图 / 定妆设定页（特写+正/侧/背）"
+      },
+      {
+        "key": "asset_scope",
+        "type": "select",
+        "label": "定妆范围（仅视觉定妆阶段生效）",
+        "required": false,
+        "options": [
+          "核心角色 + 主场景（推荐）",
+          "仅核心角色定妆",
+          "仅主场景概念图",
+          "角色 + 场景 + 核心道具"
+        ],
+        "defaultValue": "核心角色 + 主场景（推荐）"
+      },
+      {
+        "key": "max_assets",
+        "type": "number",
+        "label": "定妆图张数上限（1–6，默认 4 张）",
+        "required": false,
+        "minimum": 1,
+        "maximum": 6,
+        "defaultValue": 4
+      },
+      {
+        "key": "custom_prompt",
+        "type": "textarea",
+        "label": "外部自定义提示词（可选；配合 prompt_mode 追加或覆盖工坊默认提示词）",
+        "required": false
+      },
+      {
+        "key": "prompt_mode",
+        "type": "select",
+        "label": "外部提示词模式（append 叠加默认规范；replace 跳过工坊默认套话完全交由外部接管）",
+        "required": false,
+        "options": [
+          "append",
+          "replace"
+        ],
+        "defaultValue": "append"
       },
       {
         "key": "inherit_prev_last_frame",
@@ -678,8 +742,8 @@
         {
           "action": "design_visual_assets",
           "toolName": "design_visual_assets",
-          "description": "生成本集角色与场景视觉定妆参考图并沉淀到剧集。含文字/金额/印章类道具建议开启 symbolic_prop_mode 避免乱码。",
-          "inputFields": ["series", "episode_no", "style", "ratio", "symbolic_prop_mode"],
+          "description": "生成本集角色与场景视觉定妆参考图并沉淀到剧集（默认 standard 模式出 21:9 角色四视图设定页：特写+正/侧/背全身；支持 asset_mode 切换 hero_master/two_stage 及 character_layout / custom_prompt）。含文字/金额/印章类道具建议开启 symbolic_prop_mode 避免乱码。",
+          "inputFields": ["series", "episode_no", "style", "ratio", "asset_mode", "character_layout", "asset_scope", "max_assets", "symbolic_prop_mode", "custom_prompt", "prompt_mode"],
           "requiredFields": ["series", "episode_no"],
           "billable": false
         },
