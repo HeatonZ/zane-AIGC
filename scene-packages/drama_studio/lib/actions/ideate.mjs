@@ -59,11 +59,14 @@ export async function createStory({ framework, inputs, log }) {
     || (typeof existingSeries.prompt_mode === "string" && existingSeries.prompt_mode.trim())
     || "append";
   const promptMode = rawPromptMode.toLowerCase() === "replace" ? "replace" : "append";
+  const payoffStyles = Array.isArray(inputs.payoff_styles)
+    ? inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",")
+    : String(inputs.payoff_styles || existingSeries.payoff_styles || "").trim();
   const storyStandard = formatStandardPromptBlock(
     formatPreset.key,
     "story",
     inputs.format_overrides || existingSeries.format_overrides || null,
-    { customPrompt, promptMode },
+    { customPrompt, promptMode, payoffStyles },
   );
   const baseStyleTone = String(inputs.style || existingSeries.style || formatPreset.defaultStyle).trim();
 
@@ -101,6 +104,7 @@ export async function createStory({ framework, inputs, log }) {
     sDoc.format_preset = formatPreset.key;
     if (inputs.style) sDoc.style = String(inputs.style).trim();
     else if (!sDoc.style) sDoc.style = formatPreset.defaultStyle;
+    if (payoffStyles) sDoc.payoff_styles = payoffStyles;
     if (!sDoc.director_style) sDoc.director_style = formatPreset.defaultDirectorStyle;
     const outlines = storyJson?.blueprint?.episode_outlines;
     if (Array.isArray(outlines) && outlines.length) sDoc.outlines = outlines;
@@ -117,6 +121,7 @@ export async function createStory({ framework, inputs, log }) {
         ep.bible = seriesBible;
       }
       ep.format_preset = formatPreset.key;
+      if (payoffStyles) ep.payoff_styles = payoffStyles;
       if (inputs.style) ep.style = String(inputs.style).trim();
       else if (!ep.style) ep.style = formatPreset.defaultStyle;
       if (!ep.director_style) ep.director_style = formatPreset.defaultDirectorStyle;
@@ -156,8 +161,11 @@ export async function adaptSource({ framework, inputs, log }) {
   const formatPreset = resolveFormatPreset(inputs.format_preset);
   const customPrompt = typeof inputs.custom_prompt === "string" ? inputs.custom_prompt.trim() : "";
   const promptMode = String(inputs.prompt_mode || "append").trim().toLowerCase() === "replace" ? "replace" : "append";
+  const adaptPayoffStyles = Array.isArray(inputs.payoff_styles)
+    ? inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",")
+    : String(inputs.payoff_styles || "").trim();
   const keepParts = [
-    formatStandardPromptBlock(formatPreset.key, "story", inputs.format_overrides || null, { customPrompt, promptMode }),
+    formatStandardPromptBlock(formatPreset.key, "story", inputs.format_overrides || null, { customPrompt, promptMode, payoffStyles: adaptPayoffStyles }),
     typeof inputs.keep_requirements === "string" && inputs.keep_requirements.trim() ? inputs.keep_requirements.trim() : "",
   ].filter(Boolean);
   const sceneInputs = {

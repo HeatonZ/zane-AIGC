@@ -36,6 +36,7 @@ export async function designPlan({ framework, inputs, log }) {
   const standardBlock = formatStandardPromptBlock(formatPreset.key, "plan", inherited.format_overrides, {
     customPrompt: inherited.custom_prompt,
     promptMode: inherited.prompt_mode,
+    payoffStyles: inherited.payoff_styles,
   });
   const constraintParts = standardBlock ? [standardBlock] : [];
   if (inherited.bible) {

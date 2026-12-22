@@ -121,8 +121,7 @@ export function createEmptySeries(series) {
     director_treatment: "",
     custom_prompt: "",
     prompt_mode: "append",
-    director_style: "",
-    director_treatment: "",
+    payoff_styles: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
     symbolic_prop_mode: true,
@@ -808,9 +807,12 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     || (typeof seriesDoc?.prompt_mode === "string" && seriesDoc.prompt_mode.trim())
     || "append";
   const promptMode = rawPromptMode.toLowerCase() === "replace" ? "replace" : "append";
-
   const rawPrompt = typeof inputs.raw_prompt === "string" ? inputs.raw_prompt.trim() : "";
-
+  const payoffStyles = (typeof inputs.payoff_styles === "string" && inputs.payoff_styles.trim())
+    || (Array.isArray(inputs.payoff_styles) && inputs.payoff_styles.length ? inputs.payoff_styles.join(", ") : "")
+    || (typeof episodeDoc?.payoff_styles === "string" && episodeDoc.payoff_styles.trim())
+    || (typeof seriesDoc?.payoff_styles === "string" && seriesDoc.payoff_styles.trim())
+    || "";
   const seriesName = seriesDoc?.series || episodeDoc?.series || inputs.series || "";
   const inputChars = Array.isArray(inputs.character_assets) ? inputs.character_assets.filter(Boolean) : [];
   const epChars = Array.isArray(episodeDoc?.character_assets) ? episodeDoc.character_assets.filter(Boolean) : [];
@@ -855,6 +857,7 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     custom_prompt: customPrompt,
     prompt_mode: promptMode,
     raw_prompt: rawPrompt,
+    payoff_styles: payoffStyles,
     ratio,
     mp,
     symbolic_prop_mode: symbolicPropMode,

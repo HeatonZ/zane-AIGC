@@ -3181,4 +3181,81 @@ describe("drama_studio full pipeline", () => {
     const sbCall = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
     expect(sbCall.inputValues.story).toContain("精修版：林峰在雨夜会议室当众掀桌");
   });
+
+  test("密集钩子与多元爽点轮换（v0.7.4）：默认自动注入 8 类爽点+预期违背，且支持剧/集两级 payoff_styles 继承与覆盖", async () => {
+    const handlers = makeStandardHandlers();
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    // 1. 默认 3d_manju（未指定 payoff_styles）：自动注入密集钩子 + 多元爽点轮换 + 预期违背
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "反套路密集爽剧",
+        episode_no: "1",
+        idea: "废柴被当众退婚，反手亮出神秘契约",
+      },
+      runId: "pv-1",
+    });
+    const storyCall1 = mock.sceneCalls.filter(c => c.scene === "story").pop();
+    expect(storyCall1.inputValues.premise).toContain("密集钩子 + 多元爽点轮换");
+    expect(storyCall1.inputValues.premise).toContain("预期违背");
+    expect(storyCall1.inputValues.premise).toContain("每 10 秒");
+
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "反套路密集爽剧", episode_no: "1" },
+      runId: "pv-2",
+    });
+    const sbCall1 = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    expect(sbCall1.inputValues.story).toContain("密集钩子 + 多元爽点轮换");
+    expect(sbCall1.inputValues.story).toContain("预期违背");
+
+    // 2. 剧级指定 payoff_styles 数组 -> 自动继承到建集、写剧本和分镜
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "定制爽点剧",
+        series_bible: "现代律政智斗 3D 漫剧",
+        payoff_styles: ["rule_exploit", "overthinking_recoil"],
+      },
+      runId: "pv-3",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "定制爽点剧",
+        episode_no: "1",
+        script: "反派当庭宣读霸王条款，主角微笑指出免责漏洞让反派自乱阵脚。",
+      },
+      runId: "pv-4",
+    });
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "定制爽点剧", episode_no: "1" },
+      runId: "pv-5",
+    });
+    const sbCall2 = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    expect(sbCall2.inputValues.story).toContain("规则卡 Bug / 智商碾压");
+    expect(sbCall2.inputValues.story).toContain("反派自我迪化 / 脑补反差");
+
+    // 3. 单集 update_episode 覆盖 payoff_styles
+    await pkg.run({
+      action: "update_episode",
+      inputs: {
+        series: "定制爽点剧",
+        episode_no: "1",
+        payoff_styles: "last_second_turn,unexpected_ally",
+      },
+      runId: "pv-6",
+    });
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "定制爽点剧", episode_no: "1" },
+      runId: "pv-7",
+    });
+    const sbCall3 = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    expect(sbCall3.inputValues.story).toContain("极限卡秒 / 绝境翻盘");
+    expect(sbCall3.inputValues.story).toContain("意外护短 / 反向偏爱");
+  });
 });
