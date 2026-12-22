@@ -112,7 +112,7 @@ function extractRunMeta(run) {
   const series = String(inputs.series || inputs.series_id || outputs?.series || "未命名剧集").trim() || "未命名剧集";
   const epRaw = inputs.episode_no ?? inputs.episode ?? outputs?.episode_no ?? outputs?.episodeNo;
   const episodeNo = epRaw !== undefined && epRaw !== null && String(epRaw).trim() !== "" ? String(epRaw).trim() : "";
-  const segmentKey = String(inputs.segment_key || inputs.segment_id || outputs?.segmentKey || outputs?.segment_key || "").trim();
+  const segmentKey = String(inputs.segment || inputs.segment_key || inputs.segment_id || outputs?.segment || outputs?.segmentKey || outputs?.segment_key || "").trim();
   const stageObj = STAGES.find((s) => s.actions.has(action)) || STAGES[4];
 
   const videos = [];
@@ -149,12 +149,26 @@ function extractRunMeta(run) {
     });
   }
   if (Array.isArray(outputs?.assets)) {
+  if (Array.isArray(outputs?.assets)) {
     outputs.assets.forEach((a, i) => {
-      const img = a?.image || a?.imageUrl || a?.url;
-      if (typeof img === "string") pushMedia(img, a?.name || `定妆图 #${i + 1}`, "image");
+      const img = a?.url || a?.image || a?.imageUrl || a?.ref?.previewUrl;
+      if (typeof img === "string") pushMedia(img, a?.name || a?.ref?.assetName || `定妆图 #${i + 1}`, "image");
     });
   }
-  if (outputs?.characterSheets && typeof outputs.characterSheets === "object") {
+  if (Array.isArray(outputs?.images)) {
+    outputs.images.forEach((item, i) => {
+      const img = typeof item === "string" ? item : (item?.url || item?.image || item?.imageUrl || item?.previewUrl);
+      const lbl = typeof item === "object" && item ? (item.name || item.label || item.title) : "";
+      if (typeof img === "string") pushMedia(img, lbl || (action === "generate_storyboard" ? `分镜图 #${i + 1}` : `视觉图 #${i + 1}`), "image");
+    });
+  }
+  if (Array.isArray(outputs?.savedImages)) {
+    outputs.savedImages.forEach((item, i) => {
+      const img = typeof item === "string" ? item : (item?.url || item?.previewUrl || item?.image);
+      const lbl = typeof item === "object" && item ? (item.name || item.label) : "";
+      if (typeof img === "string") pushMedia(img, lbl || `分镜图 #${i + 1}`, "image");
+    });
+  }
     Object.entries(outputs.characterSheets).forEach(([name, val]) => {
       const img = typeof val === "string" ? val : val?.image || val?.url;
       if (typeof img === "string") pushMedia(img, `角色定妆 · ${name}`, "image");
@@ -612,7 +626,7 @@ async function fetchRuns(cursor) {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const items = Array.isArray(data.runs) ? data.runs : [];
+    const items = Array.isArray(data.items) ? data.items : (Array.isArray(data.runs) ? data.runs : []);
     state.runs = cursor
       ? [...state.runs, ...items.filter((it) => !state.runs.some((x) => x.packageRunId === it.packageRunId))]
       : items;
