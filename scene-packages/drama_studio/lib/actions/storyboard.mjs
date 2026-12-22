@@ -332,7 +332,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const requestedMode = String(inputs.storyboard_mode || "auto").trim().toLowerCase();
   const storyboardMode = (requestedMode === "single_frame" || requestedMode === "sheet")
     ? requestedMode
-    : (formatPreset.key === "3d_manju" ? "single_frame" : "sheet");
+    : "sheet";
 
   const explicitShots = parseStoryboardShotsInput(inputs.storyboard_shots);
   const baseStory = String(
@@ -363,6 +363,10 @@ export async function generateStoryboard({ framework, inputs, log }) {
   if (storyboardMode === "single_frame") {
     prefixBlocks.push(
       `【单格全画幅关键帧分镜约束】每张分镜图严格只画 1 格完整全画幅电影画面（panel_count 必须为 1，严禁多格拼图/分栏/漫画边框/文字气泡），画幅严格按 ${effectiveRatio} 构图；每张的 image_prompt 精炼控制在 120 字以内以防截断。`,
+    );
+  } else {
+    prefixBlocks.push(
+      `【每段 4 镜 + 1 张四格分镜图标准】默认每段视频 ${formatPreset.recommendedSegmentSeconds} 秒（上限 ${formatPreset.maxRecommendedSegmentSeconds} 秒），优先规划为 4 格（2x2 网格、panel_count=4）完整分镜表，1 张四格分镜图对应本段 4 个干净硬切镜头（单镜约 2.5–3.5 秒），画幅严格按 ${effectiveRatio} 构图。`,
     );
   }
   const story = prefixBlocks.length ? `${prefixBlocks.join("\n\n")}\n\n${baseStory}` : baseStory;
@@ -556,7 +560,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
           brief: existing?.brief || buildBriefFromBoard(board),
           director: extractBoardDirectorMeta(board) || existing?.director || null,
           target_seconds: existing?.target_seconds || board.duration_sec || formatPreset.recommendedSegmentSeconds,
-          panel_count: board.panel_count || (isSingleFrame ? 1 : null),
+          panel_count: board.panel_count || (isSingleFrame ? 1 : 4),
+          storyboard_mode: effectiveMode,
           speakers: Array.isArray(board.speakers) ? board.speakers : [],
           ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
           storyboard_image: boardImage,

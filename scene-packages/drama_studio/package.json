@@ -306,7 +306,7 @@
       {
         "key": "storyboard_mode",
         "type": "select",
-        "label": "分镜图模式（auto=3D漫剧默认单格9:16全画幅关键帧；single_frame=每段1张全画幅无拼格分镜关键帧，可直接驱动 keyframe I2VA；sheet=传统1–4格分镜表）",
+        "label": "分镜图模式（auto=默认 sheet，每段 1 张 4 格分镜表对应 4 个硬切镜头；sheet=1–4 格分镜表，推荐 4 格；single_frame=每段 1 张单格全画幅关键帧，可直接驱动 keyframe I2VA）",
         "required": false,
         "options": [
           "auto",
@@ -666,7 +666,7 @@
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜脚本与分镜图（3D 漫剧默认 single_frame 单格 9:16 全画幅关键帧图，同时写入 storyboard_image 与 keyframe_image 并持久化入库；支持显式 storyboard_shots 逐段直出；上游 story_storyboard 截断/失败时自动降级逐段出分镜图），自动输出 contentAudit 与 suggestedOverlays。",
+          "description": "生成分镜脚本与分镜图（默认 sheet 模式，每段 10–12 秒对应 1 张 4 格分镜图、4 个硬切镜头；也可显式切 single_frame 单格全画幅关键帧或传入 storyboard_shots 逐段直出；上游 story_storyboard 截断/失败时自动降级逐段出分镜图），自动输出 contentAudit 与 suggestedOverlays。",
           "inputFields": ["series", "episode_no", "format_preset", "format_overrides", "strict_content_gate", "style", "director_style", "director_treatment", "ratio", "storyboard_mode", "storyboard_shots"],
           "requiredFields": ["series", "episode_no"],
           "billable": false

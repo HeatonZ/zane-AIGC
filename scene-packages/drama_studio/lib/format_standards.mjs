@@ -22,10 +22,10 @@ export const FORMAT_PRESETS = {
       "顶级国漫3D电影级角色建模与颜值标准（虚幻5/追光/若森/玄机级精模）：五官立体精致、黄金骨相比例、高颜值俊美耐看（绝非路人脸或网红蛇精脸），眼神清澈有神带高光反射与自然次表面散射（SSS）通透肌肤质感；发丝根根分明且有自然蓬松层次与微动态，服饰刺绣/织物纹理/金属饰件/配饰细节考究贴合人设；身材比例修长挺拔、姿态自然有气场；三视图/定妆照正面与侧背面五官发型服饰高度一致，严禁畸形崩脸、斗鸡眼、五官模糊、塑料蜡像皮、廉价低模锯齿或油腻畸变。",
     defaultRatio: "9:16 (Portrait Widescreen)",
     styleLockNegative: "严禁混入2D平面光环、卡通贴片、过曝白洞、塑料蜡像感或廉价低模锯齿",
-    recommendedSegmentSeconds: 5,
-    maxRecommendedSegmentSeconds: 6.5,
-    recommendedEpisodeSeconds: 50,
-    recommendedBeatsCount: 9,
+    recommendedSegmentSeconds: 12,
+    maxRecommendedSegmentSeconds: 15,
+    recommendedEpisodeSeconds: 60,
+    recommendedBeatsCount: 5,
     payoffIntervalSeconds: 10,
     minDialogueRatio: 0.45,
     allowNarration: false,
@@ -40,12 +40,12 @@ export const FORMAT_PRESETS = {
       "【3D 漫剧视觉奇观锚点】每集必须有 1–2 个高辨识度 3D 视觉名场面（灵压气浪掀衣、瞳孔变色微距、法宝/神兵出鞘体积光爆发、众人跪压仰拍）。",
     ],
     storyboardRules: [
-      "【3D 漫剧快切节奏】每段 4–6 秒严格只安排 1–2 个高张力连续节拍（禁止 8–12 秒慢动作壁纸镜头），交替使用「极端低机位仰拍压迫 → 瞳孔/嘴角/手部微距大特写 → 反派/围观者震惊反打 → 能量爆发全景」。",
+      "【3D 漫剧四镜硬切节奏】每段 10–12 秒（上限 15 秒）默认拆为 4 个高张力硬切镜头（单镜约 2.5–3.5 秒，对应 1 张 2×2 四格分镜图），交替使用「极端低机位仰拍压迫 → 瞳孔/嘴角/手部微距大特写 → 反派/围观者震惊反打 → 能量爆发全景」，严禁 10 秒慢动作壁纸镜头。",
       "【表演具体到微表情与物理反馈】禁止只写“震惊/霸气/愤怒”，必须写清瞳孔骤缩、衣发被气浪掀飞、指节捏白、嘴角冷勾、后退半步等可拍物理动作。",
       "【文字/数值/身份卡交后期叠加】角色身份头衔、修为等级、大额金额、宗门红章与对白字幕不要强行在画面里画死，保持画面干净并在台词/面板里写清文本，交由 assemble_episode overlays 精准压屏。",
     ],
     segmentRules: [
-      "【3D 漫剧镜头张力】紧扣 4–6 秒快切节奏：起手即动、情绪反差鲜明、机位带压迫感与纵深层次。",
+      "【3D 漫剧镜头张力】紧扣每段 4 镜硬切节奏（10–12 秒内完成 4 个利落切镜）：起手即动、情绪反差鲜明、机位带压迫感与纵深层次。",
       "【拒绝静音 MV 感、严禁第三方旁白、允许第一人称内心戏】对白必须由指定画面内角色张口原声说出（其余入画人物全程闭嘴），内心戏（OS）必须用该角色本人第一人称声线且画面内角色闭嘴配合微表情；严禁第三人称画外音解说；配对应声效冲击（气浪低频、金属鸣响、反转 0.3 秒骤停留白）。",
     ],
   },
@@ -59,10 +59,10 @@ export const FORMAT_PRESETS = {
     characterModelingStandard:
       "精品写实短剧高颜值主角标准：五官端正精致上镜、骨相立体辨识度强、眼神有戏，皮肤质感自然细腻保留真实光影细节（严禁过度网红磨皮塑料脸或畸形变形），发型妆造干练考究、服装剪裁合身有质感，人物精气神与身份气质一眼入戏。",
     styleLockNegative: "严禁塑料网红磨皮、过曝死白、二次元卡通滤镜或无焦晃动镜头",
-    recommendedSegmentSeconds: 5,
-    maxRecommendedSegmentSeconds: 6.5,
-    recommendedEpisodeSeconds: 55,
-    recommendedBeatsCount: 10,
+    recommendedSegmentSeconds: 12,
+    maxRecommendedSegmentSeconds: 15,
+    recommendedEpisodeSeconds: 60,
+    recommendedBeatsCount: 5,
     payoffIntervalSeconds: 10,
     minDialogueRatio: 0.55,
     allowNarration: false,
@@ -77,7 +77,7 @@ export const FORMAT_PRESETS = {
       "【强记忆道具与身份锚点】每集绑定 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）推动反转。",
     ],
     storyboardRules: [
-      "【密集正反打与反应特写】单段 4–6 秒只拍 1–2 个锋利节拍，高频切换「主角冷眼近景 → 反派嚣张/呆滞反应脸 → 关键证据特写 → 全场哗然反打」。",
+      "【密集正反打四镜快切】每段 10–12 秒默认安排 4 个锋利硬切镜头（对应 1 张 2×2 四格分镜图），高频切换「主角冷眼近景 → 反派嚣张/呆滞反应脸 → 关键证据特写 → 全场哗然反打」。",
       "【9:16 竖屏安全区纪律】人物眼部位于画面上 1/3 黄金线，下方预留 18% 压屏字幕区，核心动作居中不被手机底部遮挡。",
       "【金额/印章/身份标签后期压屏】凡大额金额、红章合同、身份头衔与字幕均由后期 overlays 精确叠加，镜头中仅做物理动作与情绪表达。",
     ],
@@ -96,10 +96,10 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁漂移为3D渲染、写实摄影、油画厚涂或模糊水彩质感",
     characterModelingStandard:
       "精品2D国漫/日漫高颜值立绘标准：五官清俊精致、眼眸透亮有层次高光、头身比修长舒展，线条利落干净、赛璐璐光影配色高级，发型轮廓与服饰配色极具记忆点且跨角度零崩坏，严禁五官歪斜、敷衍草稿线或廉价贴图感。",
-    recommendedSegmentSeconds: 5,
-    maxRecommendedSegmentSeconds: 6.5,
-    recommendedEpisodeSeconds: 45,
-    payoffIntervalSeconds: 10,
+    recommendedSegmentSeconds: 12,
+    maxRecommendedSegmentSeconds: 15,
+    recommendedEpisodeSeconds: 60,
+    recommendedBeatsCount: 5,
     minDialogueRatio: 0.5,
     allowNarration: false,
     allowInnerMonologue: true,
@@ -112,7 +112,7 @@ export const FORMAT_PRESETS = {
       "【短促网感金句】台词简短带梗、有记忆点（单句 ≤ 14 字），善用“表面平静 + 内心狂飙”双层表达。",
     ],
     storyboardRules: [
-      "【漫画分镜语法】大胆使用斜构图、大特写黑边、速度线冲击、Q版/黑化瞬间反差切镜；单段 4–6 秒保持明快节奏。",
+      "【漫画四格分镜语法】大胆使用斜构图、大特写黑边、速度线冲击、Q版/黑化瞬间反差切镜；每段 10–12 秒默认规划 4 个硬切镜头（对应 1 张 2×2 四格分镜图），保持明快节奏。",
       "【清晰色块与情绪背景】紧张/社死/爆发时刻用抽象情绪色块、闪电/暗影压顶强化喜剧或燃感。",
       "【字幕/吐槽花字后期叠加】对白与内心吐槽交由后期 overlays 叠加，严禁让模型在画面里手绘乱码气泡文字。",
     ],
@@ -131,10 +131,10 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁大幅度失真扭曲、写实3D混入、画面糊成残影或模型手绘乱码对话框",
     characterModelingStandard:
       "精品条漫/高精插画级人物立绘标准：主角与核心配角颜值出众、五官刻画精细（睫毛、虹膜高光、唇部与发丝层次清晰），服化道华丽有辨识度、光影立体耐看，确保推拉特写镜头下脸部依旧精致不糊不崩。",
-    recommendedSegmentSeconds: 5,
-    maxRecommendedSegmentSeconds: 6,
-    recommendedEpisodeSeconds: 45,
-    recommendedBeatsCount: 9,
+    recommendedSegmentSeconds: 12,
+    maxRecommendedSegmentSeconds: 15,
+    recommendedEpisodeSeconds: 60,
+    recommendedBeatsCount: 5,
     payoffIntervalSeconds: 10,
     minDialogueRatio: 0.65,
     allowNarration: true,
@@ -148,7 +148,7 @@ export const FORMAT_PRESETS = {
       "【适合动态漫的动作设计】聚焦单镜头强构图冲击与局部动态（眼神骤变、拔刀亮光、气浪震屏、人物闪入），避免要求复杂多体长镜头打斗。",
     ],
     storyboardRules: [
-      "【分格推拉与震屏语法】每段 4–6 秒聚焦 1–2 个精绘强构图画面，通过急推眼神、缓慢拉远揭示全貌、局部特效（雷电/血雾/星芒）制造动感。",
+      "【四格推拉与震屏语法】每段 10–12 秒默认拆为 4 个精绘强构图分镜（对应 1 张 2×2 四格分镜图），通过急推眼神、缓慢拉远揭示全貌、局部特效（雷电/血雾/星芒）制造动感。",
       "【留出压屏花字区】画面下方与人物头侧保持干净低杂乱，所有台词、旁白与吐槽花字交由 assemble_episode overlays 精准压屏。",
     ],
     segmentRules: [
@@ -166,10 +166,10 @@ export const FORMAT_PRESETS = {
     styleLockNegative: "严禁廉价塑料霓虹、过度锐化磨皮、卡通贴片或浮夸短视频剪辑特效",
     characterModelingStandard:
       "电影级高精度写实/CG人物造型标准：面部解剖结构精准真实、微表情与皮肤纹理细腻自然、光影塑造出强烈立体骨相与银幕质感，服饰道具做旧与材质真实可信，严禁廉价CG塑料感、恐怖谷僵硬或面部比例失衡。",
-    recommendedSegmentSeconds: 7,
-    maxRecommendedSegmentSeconds: 10,
+    recommendedSegmentSeconds: 12,
+    maxRecommendedSegmentSeconds: 15,
     recommendedEpisodeSeconds: 60,
-    recommendedBeatsCount: 7,
+    recommendedBeatsCount: 5,
     payoffIntervalSeconds: null,
     minDialogueRatio: 0.2,
     allowNarration: false,
@@ -183,7 +183,7 @@ export const FORMAT_PRESETS = {
       "【尺度与质感统一】围绕 1–2 个核心意象或奇观贯穿全片，避免碎片化堆砌。",
     ],
     storyboardRules: [
-      "【动静极端对比】蓄势镜头（6–9 秒缓推/凝视）与爆发镜头（4–5 秒急切冲击）交替，突出尺度反差与电影构图纵深。",
+      "【动静极端对比】每段 10–12 秒（上限 15 秒）按 2–4 镜硬切推进（默认 1 张 2×2 四格分镜图），蓄势缓推与急切爆发交替，突出尺度反差与电影构图纵深。",
       "【前景遮挡与光影叙事】善用雨幕、门框、逆光剪影、雾气景深建立窥视感与沉浸感。",
     ],
     segmentRules: [
@@ -660,8 +660,8 @@ export function auditEpisodeContent({
     });
     if (!pacingOk) {
       score -= weights.pacing;
-      warnings.push(`单段平均时长 ${avgSec}s 偏长（${preset.label}建议 ${preset.recommendedSegmentSeconds}s 左右快切），成片容易发闷像慢动作壁纸。`);
-      recommendations.push(`将超过 ${preset.maxRecommendedSegmentSeconds}s 的段落拆短，或在 assemble_episode 中用 clips 精确裁切到 2–5s 快切。`);
+      warnings.push(`单段平均时长 ${avgSec}s 偏长（${preset.label}建议 ${preset.recommendedSegmentSeconds}s 左右、上限 ${preset.maxRecommendedSegmentSeconds}s，每段 4 镜硬切），过长单段容易导致拖沓或漂移。`);
+      recommendations.push(`将超过 ${preset.maxRecommendedSegmentSeconds}s 的段落拆分为多段，或控制在 ${preset.recommendedSegmentSeconds}s 内完成 4 个硬切镜头。`);
     }
   }
 
