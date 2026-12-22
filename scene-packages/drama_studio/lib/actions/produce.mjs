@@ -341,7 +341,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   sceneInputs.time = Math.min(30, Math.max(2, seconds));
   const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
   const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
-    ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议控制在 ${formatPreset.recommendedSegmentSeconds}s 左右（每段 4 镜硬切，单段不超过 ${maxRecommendedSec}s）。`
+    ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议控制在 ${formatPreset.recommendedSegmentSeconds}s 左右（每段 1–4 镜硬切，单段不超过 ${maxRecommendedSec}s）。`
     : null;
   if (durationWarning) {
     log("warn", "单段时长超出体裁推荐快切上限", { episode: label, segment, seconds: sceneInputs.time, maxRecommendedSec });
@@ -406,10 +406,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
     const storyboardIdx = refEntries.findIndex((entry) => entry.role === "storyboard");
     if (storyboardIdx >= 0) {
       if (isMultiPanelStoryboard) {
+        const panelCountLabel = Number(plannedSeg?.panel_count) > 1 ? `${Number(plannedSeg.panel_count)} 格` : "2–4 格";
         parts.push(
-          `【Ref2V 四格分镜表主锚与参考图分工（必须严格执行）】\n`
-          + `- 多镜硬切主锚：<Picture ${storyboardIdx + 1}> 为本段多格（4 格）分镜参考表；请严格按阅读顺序（从左到右、从上到下，依次对应 [Shot 1]→[Shot 2]→[Shot 3]→[Shot 4]）逐格拍成全画幅干净硬切镜头，完整还原每格的景别、机位角度、人物站位、光影氛围与动作起势。\n`
-          + "- 严禁拼格穿帮：输出视频必须全程为单幅全画幅电影画面，严禁在视频画面中出现四宫格分屏、白边/黑边框或漫画分格线。\n"
+          `【Ref2V 多格分镜表主锚与参考图分工（必须严格执行）】\n`
+          + `- 多镜硬切主锚：<Picture ${storyboardIdx + 1}> 为本段多格（${panelCountLabel}）分镜参考表；请严格按阅读顺序（从左到右、从上到下，依次对应 [Shot 1]、[Shot 2]…）逐格拍成全画幅干净硬切镜头，完整还原每格的景别、机位角度、人物站位、光影氛围与动作起势。\n`
+          + "- 严禁拼格穿帮：输出视频必须全程为单幅全画幅电影画面，严禁在视频画面中出现多宫格分屏、白边/黑边框或漫画分格线。\n"
           + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
         );
       } else {

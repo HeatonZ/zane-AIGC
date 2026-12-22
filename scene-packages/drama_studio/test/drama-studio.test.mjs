@@ -2409,7 +2409,8 @@ describe("drama_studio full pipeline", () => {
     expect(sb.outputs.storyboardMode).toBe("sheet");
     expect(sb.outputs.contentAudit.score).toBe(100);
     const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
-    expect(sbCall.inputValues.story).toContain("每段 4 镜 + 1 张四格分镜图标准");
+    expect(sbCall.inputValues.story).toContain("每段 1–4 镜 + 1 张分镜图标准");
+    expect(sbCall.inputValues.story).toContain("推荐单段 12 秒，上限 15 秒");
     expect(sbCall.inputValues.story).toContain("推荐单段 12 秒，上限 15 秒");
 
     // 即使调用方误传 prev_frame_mode="keyframe"，多格 sheet 分镜图也不得被当首帧硬锁，必须自动切 Ref2V 并注入防拼格约束
@@ -2428,7 +2429,7 @@ describe("drama_studio full pipeline", () => {
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.first_frame).toBeUndefined();
     expect(vCall.inputValues.references.length).toBeGreaterThanOrEqual(1);
-    expect(vCall.inputValues.prompt).toContain("Ref2V 四格分镜表主锚与参考图分工");
+    expect(vCall.inputValues.prompt).toContain("Ref2V 多格分镜表主锚与参考图分工");
     expect(vCall.inputValues.prompt).toContain("严禁拼格穿帮");
   });
 });

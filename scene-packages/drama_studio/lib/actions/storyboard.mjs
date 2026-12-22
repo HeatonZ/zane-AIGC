@@ -366,7 +366,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
     );
   } else {
     prefixBlocks.push(
-      `【每段 4 镜 + 1 张四格分镜图标准】默认每段视频 ${formatPreset.recommendedSegmentSeconds} 秒（上限 ${formatPreset.maxRecommendedSegmentSeconds} 秒），优先规划为 4 格（2x2 网格、panel_count=4）完整分镜表，1 张四格分镜图对应本段 4 个干净硬切镜头（单镜约 2.5–3.5 秒），画幅严格按 ${effectiveRatio} 构图。`,
+      `【每段 1–4 镜 + 1 张分镜图标准】默认每段视频 ${formatPreset.recommendedSegmentSeconds} 秒（上限 ${formatPreset.maxRecommendedSegmentSeconds} 秒），按剧情松紧灵活规划为 1–4 格（panel_count=1..4，最多 4 格，不硬凑）完整分镜图，1 张分镜图对应本段 1–4 个干净硬切镜头，画幅严格按 ${effectiveRatio} 构图。`,
     );
   }
   const story = prefixBlocks.length ? `${prefixBlocks.join("\n\n")}\n\n${baseStory}` : baseStory;
@@ -560,7 +560,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
           brief: existing?.brief || buildBriefFromBoard(board),
           director: extractBoardDirectorMeta(board) || existing?.director || null,
           target_seconds: existing?.target_seconds || board.duration_sec || formatPreset.recommendedSegmentSeconds,
-          panel_count: board.panel_count || (isSingleFrame ? 1 : 4),
+          panel_count: board.panel_count || (Array.isArray(board.panels) && board.panels.length ? board.panels.length : (isSingleFrame ? 1 : null)),
           storyboard_mode: effectiveMode,
           speakers: Array.isArray(board.speakers) ? board.speakers : [],
           ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
