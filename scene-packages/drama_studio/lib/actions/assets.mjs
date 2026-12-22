@@ -1,6 +1,7 @@
 import { formatCharacterModelingBlock, resolveFormatPreset } from "../format_standards.mjs";
 import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import {
+  archiveAssetVersions,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
@@ -237,14 +238,38 @@ export async function generateAssets({ framework, inputs, log }) {
     if (visualBible && !sDoc.series_bible) sDoc.series_bible = visualBible;
     if (effectiveSaveScope === "series") {
       if (persistedMasters.length) sDoc.character_masters = persistedMasters;
-      if (savedCharacterRefs.length) sDoc.character_assets = savedCharacterRefs;
-      if (savedSceneRefs.length) sDoc.scene_assets = savedSceneRefs;
-      if (savedPropRefs.length) sDoc.prop_assets = savedPropRefs;
+      if (savedCharacterRefs.length) {
+        if (Array.isArray(sDoc.character_assets) && sDoc.character_assets.length) {
+          archiveAssetVersions(sDoc, "character_assets", sDoc.character_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        }
+        sDoc.character_assets = savedCharacterRefs;
+        archiveAssetVersions(sDoc, "character_assets", savedCharacterRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
+      if (savedSceneRefs.length) {
+        if (Array.isArray(sDoc.scene_assets) && sDoc.scene_assets.length) {
+          archiveAssetVersions(sDoc, "scene_assets", sDoc.scene_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        }
+        sDoc.scene_assets = savedSceneRefs;
+        archiveAssetVersions(sDoc, "scene_assets", savedSceneRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
+      if (savedPropRefs.length) {
+        if (Array.isArray(sDoc.prop_assets) && sDoc.prop_assets.length) {
+          archiveAssetVersions(sDoc, "prop_assets", sDoc.prop_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        }
+        sDoc.prop_assets = savedPropRefs;
+        archiveAssetVersions(sDoc, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
       sDoc.generated_assets = generatedRecords;
       sDoc.visual_bible = visualBible;
     } else {
-      if (savedSceneRefs.length && (!Array.isArray(sDoc.scene_assets) || !sDoc.scene_assets.length)) sDoc.scene_assets = savedSceneRefs;
-      if (savedPropRefs.length && (!Array.isArray(sDoc.prop_assets) || !sDoc.prop_assets.length)) sDoc.prop_assets = savedPropRefs;
+      if (savedSceneRefs.length && (!Array.isArray(sDoc.scene_assets) || !sDoc.scene_assets.length)) {
+        sDoc.scene_assets = savedSceneRefs;
+        archiveAssetVersions(sDoc, "scene_assets", savedSceneRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
+      if (savedPropRefs.length && (!Array.isArray(sDoc.prop_assets) || !sDoc.prop_assets.length)) {
+        sDoc.prop_assets = savedPropRefs;
+        archiveAssetVersions(sDoc, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
     }
     sDoc.updatedAt = new Date().toISOString();
   }, log);
@@ -264,7 +289,11 @@ export async function generateAssets({ framework, inputs, log }) {
           const prevEpOverrides = ep.character_assets_override === true && Array.isArray(ep.character_assets)
             ? ep.character_assets
             : [];
+          if (prevEpOverrides.length) {
+            archiveAssetVersions(ep, "character_assets", prevEpOverrides, { seriesName: series, source: "design_visual_assets_prev" });
+          }
           ep.character_assets = mergeAssetRefsWithOverride(savedCharacterRefs, prevEpOverrides, series);
+          archiveAssetVersions(ep, "character_assets", savedCharacterRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
           ep.character_assets_override = true;
         }
       } else {
@@ -274,8 +303,20 @@ export async function generateAssets({ framework, inputs, log }) {
           ep.character_assets_override = false;
         }
       }
-      if (savedSceneRefs.length) ep.scene_assets = savedSceneRefs;
-      if (savedPropRefs.length) ep.prop_assets = savedPropRefs;
+      if (savedSceneRefs.length) {
+        if (Array.isArray(ep.scene_assets) && ep.scene_assets.length) {
+          archiveAssetVersions(ep, "scene_assets", ep.scene_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        }
+        ep.scene_assets = savedSceneRefs;
+        archiveAssetVersions(ep, "scene_assets", savedSceneRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
+      if (savedPropRefs.length) {
+        if (Array.isArray(ep.prop_assets) && ep.prop_assets.length) {
+          archiveAssetVersions(ep, "prop_assets", ep.prop_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        }
+        ep.prop_assets = savedPropRefs;
+        archiveAssetVersions(ep, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+      }
     },
     log,
   );

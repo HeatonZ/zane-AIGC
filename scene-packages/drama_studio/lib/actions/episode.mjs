@@ -1,5 +1,6 @@
 import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
 import {
+  archiveAssetVersions,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
@@ -156,7 +157,13 @@ export async function updateEpisode({ framework, inputs, log }) {
       if (typeof inputs.symbolic_prop_mode === "boolean") ep.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const field of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
         if (Array.isArray(inputs[field])) {
+          if (Array.isArray(ep[field]) && ep[field].length) {
+            archiveAssetVersions(ep, field, ep[field], { seriesName: series, source: "update_episode_prev" });
+          }
           ep[field] = inputs[field];
+          if (inputs[field].length) {
+            archiveAssetVersions(ep, field, inputs[field], { seriesName: series, source: "update_episode" });
+          }
           if (field === "character_assets") {
             ep.character_assets_override = inputs[field].length > 0;
           }
@@ -166,7 +173,6 @@ export async function updateEpisode({ framework, inputs, log }) {
     },
     log,
   );
-
   await syncSummary(framework, epDoc, log, seriesDoc);
   log?.("info", "分集设定与本集定妆资产已更新", {
     series,

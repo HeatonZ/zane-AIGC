@@ -468,14 +468,115 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
     pruneSummaryToBudget(summary, key);
   }, log);
 }
-
 /**
  * 解析当前生效的全局设定与资产（优先级：本次显式入参 > 本集记录 > 剧集级档案）。
  */
-function assetRefIdentity(ref) {
+export const MAX_ASSET_VERSIONS = 12;
+
+export const ASSET_TYPE_FIELD_MAP = {
+  character: "character_assets",
+  characters: "character_assets",
+  character_assets: "character_assets",
+  scene: "scene_assets",
+  scenes: "scene_assets",
+  scene_assets: "scene_assets",
+  prop: "prop_assets",
+  props: "prop_assets",
+  prop_assets: "prop_assets",
+  voice: "voice_reference_audio",
+  audio: "voice_reference_audio",
+  voice_reference_audio: "voice_reference_audio",
+};
+
+export function getAssetFieldFromType(rawType) {
+  const key = String(rawType || "character").trim().toLowerCase();
+  const field = ASSET_TYPE_FIELD_MAP[key];
+  if (!field) {
+    throw new Error(`不支持的资产类型：${rawType}（可选：character / scene / prop / voice）`);
+  }
+  return field;
+}
+
+export function assetRefIdentity(ref) {
   if (!ref) return "";
   if (typeof ref === "object") return String(ref.assetId || ref.url || JSON.stringify(ref));
   return String(ref);
+}
+
+export function toCompactAssetRef(ref, fallbackName = "") {
+  if (!ref) return null;
+  if (typeof ref === "string") {
+    const trimmed = ref.trim();
+    if (!trimmed) return null;
+    return fallbackName ? { url: trimmed, assetName: fallbackName } : trimmed;
+  }
+  if (typeof ref === "object") {
+    const out = { ...ref };
+    if (fallbackName && !out.assetName && !out.name) out.assetName = fallbackName;
+    return out;
+  }
+  return null;
+}
+
+export function archiveAssetVersions(doc, field, refs = [], { seriesName = "", source = "manual", note = "" } = {}) {
+  if (!doc || typeof doc !== "object" || !field) return;
+  const list = Array.isArray(refs) ? refs.filter(Boolean) : [];
+  if (!list.length) return;
+  if (!doc.asset_history || typeof doc.asset_history !== "object") doc.asset_history = {};
+  if (!doc.asset_history[field] || typeof doc.asset_history[field] !== "object") doc.asset_history[field] = {};
+  const bucket = doc.asset_history[field];
+
+  for (const ref of list) {
+    const id = assetRefIdentity(ref);
+    if (!id) continue;
+    const entityKey = extractAssetEntityKey(ref, seriesName) || id;
+    if (!Array.isArray(bucket[entityKey])) bucket[entityKey] = [];
+    const history = bucket[entityKey];
+    const latest = history[history.length - 1];
+    if (latest && assetRefIdentity(latest.ref ?? latest) === id) continue;
+
+    const nextVer = history.length ? Math.max(...history.map(h => Number(h.version || 0))) + 1 : 1;
+    const refObj = typeof ref === "object" ? ref : { url: String(ref) };
+    history.push({
+      version: nextVer,
+      assetId: refObj.assetId || null,
+      assetVersion: refObj.assetVersion ?? null,
+      assetName: refObj.assetName || refObj.name || null,
+      url: refObj.url || null,
+      ref,
+      source,
+      ...(note ? { note: String(note).slice(0, 200) } : {}),
+      at: new Date().toISOString(),
+    });
+    if (history.length > MAX_ASSET_VERSIONS) {
+      history.splice(0, history.length - MAX_ASSET_VERSIONS);
+    }
+  }
+}
+
+export function findEntityHistory(doc, field, nameOrKey, seriesName = "") {
+  const bucket = doc?.asset_history?.[field];
+  if (!bucket || typeof bucket !== "object") return { entityKey: "", versions: [] };
+  const raw = String(nameOrKey || "").trim();
+  if (!raw) return { entityKey: "", versions: [] };
+  const normalized = extractAssetEntityKey({ assetName: raw }, seriesName) || raw.toLowerCase();
+  if (Array.isArray(bucket[normalized])) {
+    return { entityKey: normalized, versions: bucket[normalized] };
+  }
+  const rawLower = raw.toLowerCase();
+  if (Array.isArray(bucket[rawLower])) {
+    return { entityKey: rawLower, versions: bucket[rawLower] };
+  }
+  for (const [k, versions] of Object.entries(bucket)) {
+    if (!Array.isArray(versions)) continue;
+    if (k.includes(normalized) || normalized.includes(k)) {
+      return { entityKey: k, versions };
+    }
+    if (versions.some(v => String(v.assetName || "").toLowerCase().includes(rawLower))) {
+      return { entityKey: k, versions };
+    }
+  }
+  return { entityKey: normalized, versions: [] };
 }
 
 export function extractAssetEntityKey(ref, seriesName = "") {
