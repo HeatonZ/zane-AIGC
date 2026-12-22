@@ -769,9 +769,55 @@ html, body {
   font-size: 22px;
   cursor: pointer;
 }
-
 .lightbox-caption {
   margin-top: 10px;
   color: #dde5df;
   font-size: 13px;
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.toggle-chip:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.toggle-chip input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+  cursor: pointer;
+}
+
+.toggle-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pill-deleted {
+  background: rgba(100, 116, 139, 0.14);
+  color: #64748b;
 }
