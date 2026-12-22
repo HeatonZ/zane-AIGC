@@ -87,6 +87,7 @@ export async function reviewSegment({ framework, inputs, log }) {
       episodeStoreKey(series, episodeNo),
       () => createEmptyEpisode(series, episodeNo),
       (ep) => {
+        if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
         if (!ep.segments[segment]) return;
         ep.segments[segment].director_review = reviewEntry;
       },

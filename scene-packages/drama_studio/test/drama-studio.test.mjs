@@ -3342,6 +3342,223 @@ describe("drama_studio full pipeline", () => {
     });
     const vCall3 = mock.sceneCalls.filter(c => c.scene === "video").pop();
     expect(vCall3.inputValues.prompt).not.toContain("MiniMax-H3");
+    expect(vCall3.inputValues.prompt).not.toContain("MiniMax-H3");
     expect(seg3.outputs.receipt.h3StructuredPrompt).toBe(false);
+  });
+
+  test("v0.8.3 回归：delete_episode 重建后 run_segment 不报 ep.segments undefined 且自动建段", async () => {
+    const mock = createMockFramework({
+      video: () => ({
+        status: "completed",
+        outputs: [{ key: "result", type: "video_list", value: ["https://example.com/r3-s01.mp4"] }],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "穿书恶毒女配推文片", series_bible: "3D漫剧，女主重生反杀" },
+      runId: "r3-0",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "穿书恶毒女配推文片", episode_no: "1", idea: "第一版草稿" },
+      runId: "r3-1",
+    });
+    await pkg.run({
+      action: "delete_episode",
+      inputs: { series: "穿书恶毒女配推文片", episode_no: "1" },
+      runId: "r3-2",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "穿书恶毒女配推文片",
+        episode_no: "1",
+        idea: "6段24镜完整稿",
+        ratio: "9:16",
+        format_preset: "3d_manju",
+      },
+      runId: "r3-3",
+    });
+    await pkg.run({
+      action: "update_episode",
+      inputs: {
+        series: "穿书恶毒女配推文片",
+        episode_no: "1",
+        character_assets: [{ assetId: "char-1", assetVersion: 1, assetName: "女主四视图" }],
+        scene_assets: [{ assetId: "scene-1", assetVersion: 1, assetName: "宴会厅" }],
+      },
+      runId: "r3-4",
+    });
+
+    // 不跑分镜直接走降级路径 run_segment(s01 + beats)
+    const segRes = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "穿书恶毒女配推文片",
+        episode_no: "1",
+        segment: "s01",
+        target_seconds: 12,
+        beats: [
+          { action: "宴会厅大门推开，女主冷眼扫视全场", duration_sec: 3 },
+          { action: "反派端起红酒走近挑衅", duration_sec: 3 },
+          { action: "女主反手扣住对方手腕", duration_sec: 3 },
+          { action: "红酒倾洒在反派礼服上", duration_sec: 3 },
+        ],
+      },
+      runId: "r3-5",
+    });
+    expect(segRes.outputs.segment).toBe("s01");
+    expect(segRes.outputs.result.length).toBeGreaterThan(0);
+
+    const summary = (await mock.framework.store.get("episode-state"))?.value;
+    const epSummary = summary?.episodes?.["穿书恶毒女配推文片 #1"];
+    expect(epSummary?.segments?.s01?.status).toBe("completed");
+  });
+
+  test("v0.8.3 回归：generate_storyboard 6张截断自动3张分批续跑，且支持 start_segment/sheet_offset 追加合并", async () => {
+    let sbCalls = 0;
+    const mock = createMockFramework({
+      storyboard: ({ inputValues }) => {
+        sbCalls += 1;
+        const n = Number(inputValues.max_sheets || 6);
+        if (n > 3) {
+          throw new Error("直连模型输出因达到 max_tokens 上限被截断，无法解析 JSON");
+        }
+        return {
+          status: "completed",
+          outputs: [
+            { key: "storyboard", type: "text", value: `批次${sbCalls}分镜文本` },
+            {
+              key: "boards",
+              type: "json",
+              value: Array.from({ length: n }, (_, i) => ({
+                sheet_index: i + 1,
+                panel_count: 4,
+                duration_sec: 12,
+                summary: `批次${sbCalls}-第${i + 1}段`,
+                panels: [{ panel_index: 1, action: `动作${sbCalls}-${i + 1}`, dialogue: `台词${sbCalls}-${i + 1}` }],
+              })),
+            },
+            {
+              key: "result",
+              type: "image_list",
+              value: Array.from({ length: n }, (_, i) => `https://example.com/sb-b${sbCalls}-${i + 1}.png`),
+            },
+          ],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "分批分镜测试",
+        episode_no: "1",
+        series_bible: "3D漫剧设定",
+        script: "第一段剧情\n\n第二段剧情\n\n第三段剧情\n\n第四段剧情\n\n第五段剧情\n\n第六段剧情",
+      },
+      runId: "chunk-0",
+    });
+
+    // 1) max_sheets=6 遇 max_tokens 截断 -> 自动按 3+3 分批续跑产出 s01..s06
+    const autoRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "分批分镜测试", episode_no: "1", max_sheets: 6 },
+      runId: "chunk-1",
+    });
+    expect(autoRes.outputs.chunkedRetry).toBe(true);
+    expect(autoRes.outputs.fallbackUsed).toBe(false);
+    expect(autoRes.outputs.segmentsPlanned).toEqual(["s01", "s02", "s03", "s04", "s05", "s06"]);
+
+    // 2) 显式分批续跑：先跑 2 张 s01..s02，再用 start_segment="s03" 续跑 2 张 s03..s04，不覆盖前两段
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "分批分镜测试",
+        episode_no: "2",
+        script: "A段\n\nB段\n\nC段\n\nD段",
+      },
+      runId: "chunk-2",
+    });
+    const batch1 = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "分批分镜测试", episode_no: "2", max_sheets: 2 },
+      runId: "chunk-3",
+    });
+    expect(batch1.outputs.segmentsPlanned).toEqual(["s01", "s02"]);
+
+    const batch2 = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "分批分镜测试", episode_no: "2", max_sheets: 2, start_segment: "s03" },
+      runId: "chunk-4",
+    });
+    expect(batch2.outputs.sheetOffset).toBe(2);
+    expect(batch2.outputs.segmentsPlanned).toEqual(["s03", "s04"]);
+
+    const summary = (await mock.framework.store.get("episode-state"))?.value;
+    const ep2Segs = Object.keys(summary?.episodes?.["分批分镜测试 #2"]?.segments || {}).sort();
+    expect(ep2Segs).toEqual(["s01", "s02", "s03", "s04"]);
+  });
+
+  test("v0.8.3 回归：storyboard_shots 单镜回退 Tela 拒 references 时自动无参考图重试且单镜失败不中断整批", async () => {
+    const imgCalls = [];
+    const mock = createMockFramework({
+      image: ({ inputValues }) => {
+        imgCalls.push(inputValues);
+        const prompt = String(inputValues.prompt || "");
+        const hasRefs = Array.isArray(inputValues.images) && inputValues.images.length > 0;
+        if (prompt.includes("第二镜触发Tela回退") && hasRefs) {
+          throw new Error("Tela serve 以下媒体字段尚未经实测验证，拒绝提交：references");
+        }
+        if (prompt.includes("第三镜彻底失败")) {
+          throw new Error("upstream image timeout");
+        }
+        return {
+          status: "completed",
+          outputs: [{ key: "result", type: "image_list", value: ["https://example.com/shot-ok.png"] }],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "单镜隔离测试",
+        episode_no: "1",
+        series_bible: "3D漫剧设定",
+        character_assets: [{ assetId: "c1", assetVersion: 1, assetName: "女主" }],
+      },
+      runId: "iso-0",
+    });
+
+    const res = await pkg.run({
+      action: "generate_storyboard",
+      inputs: {
+        series: "单镜隔离测试",
+        episode_no: "1",
+        storyboard_shots: [
+          { segment: "s01", summary: "第一镜正常出图", action: "第一镜正常出图" },
+          { segment: "s02", summary: "第二镜触发Tela回退", action: "第二镜触发Tela回退" },
+          { segment: "s03", summary: "第三镜彻底失败", action: "第三镜彻底失败" },
+        ],
+      },
+      runId: "iso-1",
+    });
+
+    expect(res.outputs.segmentsPlanned).toEqual(["s01", "s02", "s03"]);
+    expect(res.outputs.refFallbackSegments).toEqual(["s02"]);
+    expect(res.outputs.failedShots).toHaveLength(1);
+    expect(res.outputs.failedShots[0].segment).toBe("s03");
+    // s01 与 s02 成功出图，s03 虽图失败但分段队列不中断
+    expect(res.outputs.savedImages[0]).toBeTruthy();
+    expect(res.outputs.savedImages[1]).toBeTruthy();
+    expect(res.outputs.savedImages[2]).toBeNull();
+    // 确认 s02 重试时移除了 images
+    const s02RetryCall = imgCalls.find(c => String(c.prompt || "").includes("第二镜触发Tela回退") && !c.images);
+    expect(s02RetryCall).toBeTruthy();
   });
 });
