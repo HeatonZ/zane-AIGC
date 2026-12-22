@@ -79,13 +79,34 @@ function splitStoryIntoBeats(baseStory, maxSheets) {
   }
   return chunks;
 }
-export function buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible }) {
+export function buildSingleFrameImagePrompt({
+  summary,
+  action,
+  shotType,
+  cameraMove,
+  style,
+  ratio,
+  bible,
+  customPrompt = "",
+  promptMode = "append",
+}) {
   const shotDesc = [
     shotType ? `景别：${shotType}` : "景别：竖屏电影感近景/特写",
     cameraMove ? `运镜构图：${cameraMove}` : "",
     action || summary,
   ].filter(Boolean).join("；");
+  const trimmedCustom = String(customPrompt || "").trim();
+  const isReplace = String(promptMode || "append").trim().toLowerCase() === "replace";
+  if (isReplace) {
+    return [
+      trimmedCustom,
+      style ? `画面风格：${style}` : "",
+      bible ? `角色与世界观设定：${String(bible).slice(0, 260)}` : "",
+      `本镜画面内容：${shotDesc}`,
+    ].filter(Boolean).join("\n");
+  }
   return [
+    trimmedCustom,
     `单格全画幅影视级分镜关键帧（${ratio}），严禁分格、严禁拼图、严禁漫画边框、严禁文字气泡与字幕。`,
     "严格保持参考图中角色的五官骨相、发型、服饰与场景光影一致性，高精度 3D 电影级建模与质感。",
     style ? `画面风格：${style}` : "",
@@ -103,6 +124,8 @@ export function buildBoardsFromContext({
   style,
   ratio,
   bible,
+  customPrompt = "",
+  promptMode = "append",
 }) {
   const limit = Math.min(60, Math.max(1, Number(maxSheets || 6)));
   const defaultSec = Math.max(3, Math.min(15, Math.round(Number(formatPreset?.recommendedSegmentSeconds || 5))));
@@ -122,7 +145,7 @@ export function buildBoardsFromContext({
         : (speaker ? [speaker] : []);
       const durationSec = Math.max(3, Math.min(15, Math.round(Number(shot.duration_sec || shot.target_seconds || defaultSec))));
       const imagePrompt = String(shot.image_prompt || "").trim()
-        || buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible });
+        || buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible, customPrompt, promptMode });
       return {
         sheet_index: sheetIndex,
         ...(shot.segment ? { segment: String(shot.segment).trim() } : {}),
@@ -173,7 +196,7 @@ export function buildBoardsFromContext({
           dialogue,
           speaker,
         }],
-        image_prompt: buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible }),
+        image_prompt: buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible, customPrompt, promptMode }),
       };
     });
   }
@@ -213,6 +236,8 @@ export function buildBoardsFromContext({
           style,
           ratio,
           bible,
+          customPrompt,
+          promptMode,
         }),
       };
     });
@@ -245,6 +270,8 @@ export function buildBoardsFromContext({
         style,
         ratio,
         bible,
+        customPrompt,
+        promptMode,
       }),
     };
   });
@@ -414,6 +441,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
       style: effectiveStyle,
       ratio: effectiveRatio,
       bible: inherited.bible,
+      customPrompt: inherited.custom_prompt,
+      promptMode: inherited.prompt_mode,
     });
     if (!boards.length) {
       throw new Error("未能解析出任何有效分镜镜头，请检查 storyboard_shots 或剧情内容");
@@ -485,6 +514,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
             style: effectiveStyle,
             ratio: effectiveRatio,
             bible: inherited.bible,
+            customPrompt: inherited.custom_prompt,
+            promptMode: inherited.prompt_mode,
           })
         : [];
       if (allowFallback && fallbackBoards.length) {

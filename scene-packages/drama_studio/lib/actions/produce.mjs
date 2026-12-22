@@ -181,6 +181,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
         style: effectiveStyleForSb,
         ratio: effectiveRatio,
         bible: inherited.bible,
+        customPrompt: inherited.custom_prompt,
+        promptMode: inherited.prompt_mode,
       });
       const sbRefs = [
         ...inherited.character_assets,

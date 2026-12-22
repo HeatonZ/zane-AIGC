@@ -103,30 +103,38 @@ export async function generateAssets({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!script) throw new Error("请提供策划案/剧情/设定描述，或先运行故事或短视频策划步骤");
-
   const explicitMasters = Array.isArray(inputs.character_master_images)
     ? inputs.character_master_images.filter(Boolean)
     : [];
   const assetMode = normalizeAssetMode(inputs.asset_mode, explicitMasters.length > 0);
-
+  const isReplacePromptMode = inherited.prompt_mode === "replace";
+  const customPromptBlock = inherited.custom_prompt
+    ? (isReplacePromptMode
+      ? `【外部自定义提示词（完全接管内置默认标准）】\n${inherited.custom_prompt}`
+      : `【外部自定义提示词（高于默认标准，冲突时以本段为准）】\n${inherited.custom_prompt}`)
+    : "";
   const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
-  const characterModelingGuidance = formatCharacterModelingBlock(
-    inherited.format_preset,
-    inherited.format_overrides,
-  );
-  const symbolicPropGuidance = inherited.symbolic_prop_mode
+  const characterModelingGuidance = isReplacePromptMode
+    ? ""
+    : formatCharacterModelingBlock(
+        inherited.format_preset,
+        inherited.format_overrides,
+      );
+  const symbolicPropGuidance = (!isReplacePromptMode && inherited.symbolic_prop_mode)
     ? "【文字道具符号化保底要求】当前已开启文字道具符号化模式：严禁在道具/牌匾/账本/平板屏幕/全息悬浮面板/印章/票据上生成可读中英文文字或具体金额数字（如三亿）；请一律改用大号高辨识度几何符文、抽象发光徽记、醒目色块/红章轮廓或留白表面表达其戏剧含义。"
     : "";
-  const effectiveStyle = String(inherited.style || formatPreset.defaultStyle || "").trim();
+  const effectiveStyle = String(inherited.style || (isReplacePromptMode ? "" : formatPreset.defaultStyle) || "").trim();
   const effectiveRatio = inputs.asset_ratio || inherited.ratio || formatPreset.defaultRatio || "9:16 (Portrait Widescreen)";
   const seedField = inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== ""
     ? { seed: Number(inputs.seed) }
     : {};
 
-  const heroMasterGuidance =
-    "【主角高精母图定妆专拍标准（锁脸基准图）】本阶段只产出核心主角的高清正面/微侧半身特写定妆母图（严禁拼格、严禁远景小脸、严禁杂乱背景遮挡五官）；五官骨相、瞳孔高光、皮肤质感、发型与代表服饰必须达到剧集封面级高颜值水准，作为后续三视图与全剧跨镜头 100% 锁脸的唯一母本。";
-  const deriveLockGuidance =
-    "【母图锁脸衍生硬约束】参考图中的主角定妆母图是全剧唯一颜值与五官基准：严禁篡改母图的五官骨相、瞳色、发型轮廓、年龄感与服饰主配色；必须 100% 忠实于母图衍生角色三视图、关键微表情设定与统一画风的主场景。";
+  const heroMasterGuidance = isReplacePromptMode
+    ? ""
+    : "【主角高精母图定妆专拍标准（锁脸基准图）】本阶段只产出核心主角的高清正面/微侧半身特写定妆母图（严禁拼格、严禁远景小脸、严禁杂乱背景遮挡五官）；五官骨相、瞳孔高光、皮肤质感、发型与代表服饰必须达到剧集封面级高颜值水准，作为后续三视图与全剧跨镜头 100% 锁脸的唯一母本。";
+  const deriveLockGuidance = isReplacePromptMode
+    ? ""
+    : "【母图锁脸衍生硬约束】参考图中的主角定妆母图是全剧唯一颜值与五官基准：严禁篡改母图的五官骨相、瞳色、发型轮廓、年龄感与服饰主配色；必须 100% 忠实于母图衍生角色三视图、关键微表情设定与统一画风的主场景。";
 
   let masterBatch = null;
   let finalBatch = null;
@@ -134,7 +142,7 @@ export async function generateAssets({ framework, inputs, log }) {
   if (assetMode === "hero_master" || assetMode === "two_stage") {
     const masterMax = Math.min(4, Math.max(1, Number(inputs.master_max_assets || (assetMode === "hero_master" ? (inputs.max_assets || 2) : 2))));
     const masterInputs = {
-      script: [script, characterModelingGuidance, heroMasterGuidance].filter(Boolean).join("\n\n"),
+      script: [customPromptBlock, script, characterModelingGuidance, heroMasterGuidance].filter(Boolean).join("\n\n"),
       ...(effectiveStyle ? { style: effectiveStyle } : {}),
       asset_scope: "仅核心角色",
       character_layout: inputs.master_character_layout || "单人高精正面特写定妆母图（无拼格、光照通透、五官经得起大特写检验）",
@@ -174,6 +182,7 @@ export async function generateAssets({ framework, inputs, log }) {
 
     const sceneInputs = {
       script: [
+        customPromptBlock,
         script,
         characterModelingGuidance,
         isDeriveFromMasters ? deriveLockGuidance : "",
