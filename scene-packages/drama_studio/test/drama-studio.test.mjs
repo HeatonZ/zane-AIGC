@@ -3044,4 +3044,67 @@ describe("drama_studio full pipeline", () => {
     });
     expect(recreateRes.episodeKey).toBe("删集测试剧 #2");
   });
+  test("软删除剧集（delete_series）：移除剧集与下属分集、切换 activeSeries、允许同名重建", async () => {
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "保留剧", series_bible: "保留剧全局设定" },
+      runId: "ds-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "保留剧", episode_no: "1", idea: "保留第一集" },
+      runId: "ds-2",
+    });
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "待删剧", series_bible: "待删剧全局设定" },
+      runId: "ds-3",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "待删剧", episode_no: "1", idea: "待删第一集" },
+      runId: "ds-4",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "待删剧", episode_no: "2", idea: "待删第二集" },
+      runId: "ds-5",
+    });
+
+    const delRes = await pkg.run({
+      action: "delete_series",
+      inputs: { series: "待删剧" },
+      runId: "ds-6",
+    });
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.deletedEpisodesCount).toBe(2);
+    expect(delRes.remainingSeriesCount).toBe(1);
+    expect(delRes.activeSeries).toBe("保留剧");
+    expect(delRes.activeEpisode).toBe("保留剧 #1");
+
+    const summary = (await mock.framework.store.get("episode-state")).value;
+    expect("待删剧" in (summary.series || {})).toBe(false);
+    expect((summary.seriesList || []).includes("待删剧")).toBe(false);
+    expect("待删剧 #1" in (summary.episodes || {})).toBe(false);
+    expect("待删剧 #2" in (summary.episodes || {})).toBe(false);
+    expect("保留剧" in (summary.series || {})).toBe(true);
+
+    // 重复删除抛出清晰错误
+    await expect(pkg.run({
+      action: "delete_series",
+      inputs: { series: "待删剧" },
+      runId: "ds-7",
+    })).rejects.toThrow("未找到该剧集档案");
+
+    // 软删除后允许同名重建
+    const recreate = await pkg.run({
+      action: "create_series",
+      inputs: { series: "待删剧", series_bible: "重建后的设定" },
+      runId: "ds-8",
+    });
+    expect(recreate.series).toBe("待删剧");
+  });
 });

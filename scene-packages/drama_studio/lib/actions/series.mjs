@@ -1,10 +1,14 @@
 import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
 import {
+  SUMMARY_KEY,
   archiveAssetVersions,
+  createEmptyEpisode,
   createEmptySeries,
+  episodeStoreKey,
   loadDoc,
   normalizeMpOption,
   normalizeRatioOption,
+  removeSeriesFromSummary,
   safeId,
   seriesStoreKey,
   syncSeriesSummary,
@@ -23,7 +27,7 @@ export async function createSeries({ framework, inputs, log }) {
     seriesStoreKey(series),
     () => createEmptySeries(series),
   );
-  if (existingSeriesDoc && existingSeriesDoc.value) {
+  if (existingSeriesDoc && existingSeriesDoc.value && !existingSeriesDoc.value.deleted) {
     throw new Error("这部剧已存在，请在左侧选择该剧或修改剧名");
   }
 
@@ -32,6 +36,9 @@ export async function createSeries({ framework, inputs, log }) {
     seriesStoreKey(series),
     () => createEmptySeries(series),
     (doc) => {
+      delete doc.deleted;
+      delete doc.deletedAt;
+      doc.series = series;
       doc.series_bible = bible;
       const parsedOverrides = parseFormatOverrides(inputs.format_overrides);
       const preset = resolveFormatPreset(inputs.format_preset, parsedOverrides);
@@ -120,4 +127,104 @@ export async function updateSeries({ framework, inputs, log }) {
   await syncSeriesSummary(framework, sDoc, log);
   log?.("info", "剧集全局设定已更新", { series });
   return { action: "update_series", series, outputs: { action: "update_series", series } };
+}
+
+export async function deleteSeries({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧名");
+  const sStoreKey = seriesStoreKey(series);
+  const { doc: existingSeriesDoc } = await loadDoc(
+    framework,
+    sStoreKey,
+    () => createEmptySeries(series),
+  );
+  const { doc: summaryDoc } = await loadDoc(framework, SUMMARY_KEY, () => ({ series: {}, seriesList: [], episodes: {} }));
+  const summaryVal = summaryDoc?.value || {};
+  const inSummarySeries = Boolean(summaryVal.series && typeof summaryVal.series === "object" && series in summaryVal.series);
+  const inSeriesList = Array.isArray(summaryVal.seriesList) && summaryVal.seriesList.includes(series);
+  const prefix = `${series} #`;
+  const hasEpisodes = Boolean(
+    summaryVal.episodes
+    && typeof summaryVal.episodes === "object"
+    && Object.entries(summaryVal.episodes).some(([k, ep]) => (ep && ep.series === series) || k.startsWith(prefix)),
+  );
+  const existsInShard = Boolean(existingSeriesDoc?.value && !existingSeriesDoc.value.deleted);
+  if (!existsInShard && !inSummarySeries && !inSeriesList && !hasEpisodes) {
+    throw new Error("未找到该剧集档案，无法删除");
+  }
+
+  const deletedAt = new Date().toISOString();
+  if (existingSeriesDoc?.value) {
+    await updateDoc(
+      framework,
+      sStoreKey,
+      () => createEmptySeries(series),
+      (doc) => {
+        for (const prop of Object.keys(doc)) {
+          delete doc[prop];
+        }
+        doc.deleted = true;
+        doc.series = series;
+        doc.deletedAt = deletedAt;
+      },
+      log,
+    );
+  }
+
+  const {
+    deletedEpisodes,
+    remainingSeriesCount,
+    remainingEpisodesCount,
+    activeSeries,
+    activeEpisode,
+  } = await removeSeriesFromSummary(framework, series, log);
+
+  for (const ep of deletedEpisodes) {
+    if (!ep.episodeNo) continue;
+    const epKey = episodeStoreKey(series, ep.episodeNo);
+    const { doc: existingEpDoc } = await loadDoc(
+      framework,
+      epKey,
+      () => createEmptyEpisode(series, ep.episodeNo),
+    );
+    if (existingEpDoc?.value) {
+      await updateDoc(
+        framework,
+        epKey,
+        () => createEmptyEpisode(series, ep.episodeNo),
+        (doc) => {
+          for (const prop of Object.keys(doc)) {
+            delete doc[prop];
+          }
+          doc.deleted = true;
+          doc.key = ep.key;
+          doc.series = series;
+          doc.episode_no = ep.episodeNo;
+          doc.deletedAt = deletedAt;
+        },
+        log,
+      );
+    }
+  }
+
+  log?.("info", "剧集已软删除（历史运行记录与底层素材保留）", {
+    series,
+    deletedEpisodesCount: deletedEpisodes.length,
+    remainingSeriesCount,
+    remainingEpisodesCount,
+    activeSeries,
+    activeEpisode,
+  });
+
+  const payload = {
+    action: "delete_series",
+    series,
+    deleted: true,
+    deletedAt,
+    deletedEpisodesCount: deletedEpisodes.length,
+    remainingSeriesCount,
+    remainingEpisodesCount,
+    activeSeries,
+    activeEpisode,
+  };
+  return { ...payload, outputs: payload };
 }

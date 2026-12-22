@@ -49,7 +49,18 @@
 
       <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
       <aside id="detail-drawer" class="detail-drawer hidden" aria-label="审片与排障详情"></aside>
+      <div id="confirm-modal" class="confirm-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div class="confirm-dialog">
+          <h3 id="confirm-title" class="confirm-title">确认软删除剧集</h3>
+          <p id="confirm-desc" class="confirm-desc"></p>
+          <div class="confirm-actions">
+            <button id="confirm-cancel-btn" type="button" class="btn btn-secondary">取消</button>
+            <button id="confirm-ok-btn" type="button" class="btn btn-danger">确认删除</button>
+          </div>
+        </div>
+      </div>
 
+      <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
       <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
         <button id="lightbox-close" type="button" class="lightbox-close" aria-label="关闭预览">×</button>
         <img id="lightbox-img" alt="媒体预览" />
