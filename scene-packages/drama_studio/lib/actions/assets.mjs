@@ -7,6 +7,7 @@ import {
   episodeLabel,
   episodeStoreKey,
   loadDoc,
+  mergeAssetRefsWithOverride,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
@@ -206,15 +207,26 @@ export async function generateAssets({ framework, inputs, log }) {
     });
   }
 
+  const rawSaveScope = String(inputs.save_scope || "auto").trim().toLowerCase();
+  const seriesAlreadyHasChars = Array.isArray(seriesDoc?.character_assets) && seriesDoc.character_assets.length > 0;
+  const effectiveSaveScope = rawSaveScope === "series"
+    ? "series"
+    : rawSaveScope === "episode"
+      ? "episode"
+      : (seriesAlreadyHasChars ? "episode" : "series");
+
   const visualBible = finalBatch.visualBible || masterBatch?.visualBible || "";
   const persistedMasters = dedupeAssetRefs([
     ...(masterBatch ? masterBatch.savedCharacterRefs : []),
     ...explicitMasters,
     ...(Array.isArray(seriesDoc?.character_masters) ? seriesDoc.character_masters : []),
   ]);
-  const savedCharacterRefs = assetMode === "hero_master"
+  const baseCharacterRefs = assetMode === "hero_master"
     ? dedupeAssetRefs([...masterBatch.savedCharacterRefs, ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : [])])
-    : dedupeAssetRefs([...persistedMasters, ...finalBatch.savedCharacterRefs]);
+    : (effectiveSaveScope === "episode"
+      ? dedupeAssetRefs([...finalBatch.savedCharacterRefs])
+      : dedupeAssetRefs([...persistedMasters, ...finalBatch.savedCharacterRefs]));
+  const savedCharacterRefs = baseCharacterRefs;
   const savedSceneRefs = finalBatch.savedSceneRefs;
   const savedPropRefs = finalBatch.savedPropRefs;
   const generatedRecords = masterBatch && assetMode === "two_stage"
@@ -223,12 +235,17 @@ export async function generateAssets({ framework, inputs, log }) {
 
   const { value: updatedSeries } = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), (sDoc) => {
     if (visualBible && !sDoc.series_bible) sDoc.series_bible = visualBible;
-    if (persistedMasters.length) sDoc.character_masters = persistedMasters;
-    if (savedCharacterRefs.length) sDoc.character_assets = savedCharacterRefs;
-    if (savedSceneRefs.length) sDoc.scene_assets = savedSceneRefs;
-    if (savedPropRefs.length) sDoc.prop_assets = savedPropRefs;
-    sDoc.generated_assets = generatedRecords;
-    sDoc.visual_bible = visualBible;
+    if (effectiveSaveScope === "series") {
+      if (persistedMasters.length) sDoc.character_masters = persistedMasters;
+      if (savedCharacterRefs.length) sDoc.character_assets = savedCharacterRefs;
+      if (savedSceneRefs.length) sDoc.scene_assets = savedSceneRefs;
+      if (savedPropRefs.length) sDoc.prop_assets = savedPropRefs;
+      sDoc.generated_assets = generatedRecords;
+      sDoc.visual_bible = visualBible;
+    } else {
+      if (savedSceneRefs.length && (!Array.isArray(sDoc.scene_assets) || !sDoc.scene_assets.length)) sDoc.scene_assets = savedSceneRefs;
+      if (savedPropRefs.length && (!Array.isArray(sDoc.prop_assets) || !sDoc.prop_assets.length)) sDoc.prop_assets = savedPropRefs;
+    }
     sDoc.updatedAt = new Date().toISOString();
   }, log);
   await syncSeriesSummary(framework, updatedSeries, log);
@@ -242,19 +259,33 @@ export async function generateAssets({ framework, inputs, log }) {
         ep.series_bible = visualBible;
         ep.bible = visualBible;
       }
-      if (persistedMasters.length) ep.character_masters = persistedMasters;
-      if (savedCharacterRefs.length) ep.character_assets = savedCharacterRefs;
+      if (effectiveSaveScope === "episode") {
+        if (savedCharacterRefs.length) {
+          const prevEpOverrides = ep.character_assets_override === true && Array.isArray(ep.character_assets)
+            ? ep.character_assets
+            : [];
+          ep.character_assets = mergeAssetRefsWithOverride(savedCharacterRefs, prevEpOverrides, series);
+          ep.character_assets_override = true;
+        }
+      } else {
+        if (persistedMasters.length) ep.character_masters = persistedMasters;
+        if (savedCharacterRefs.length && ep.character_assets_override !== true) {
+          ep.character_assets = savedCharacterRefs;
+          ep.character_assets_override = false;
+        }
+      }
       if (savedSceneRefs.length) ep.scene_assets = savedSceneRefs;
       if (savedPropRefs.length) ep.prop_assets = savedPropRefs;
     },
     log,
   );
-  await syncSummary(framework, epDoc, log);
+  await syncSummary(framework, epDoc, log, updatedSeries);
 
   return {
     outputs: {
       action: "generate_assets",
       assetMode,
+      savedScope: effectiveSaveScope,
       episode: episodeLabel(series, episodeNo),
       episodeKey: episodeKey(series, episodeNo),
       sceneRunId: finalBatch.runId,
@@ -265,7 +296,7 @@ export async function generateAssets({ framework, inputs, log }) {
       images: finalBatch.images,
       ...(assetMode === "hero_master"
         ? {
-            nextStepHint: "请先验收主角母图颜值与骨相；满意后调用 generate_assets(asset_mode='derive_from_masters') 锁脸衍生三视图与主场景，不满意可直接重抽母图。",
+            nextStepHint: "请先验收主角母图颜值与骨相；满意后调用 generate_assets(asset_mode='derive_from_masters') 锁脸衍生四视图与主场景，不满意可直接重抽母图。",
           }
         : {}),
     },

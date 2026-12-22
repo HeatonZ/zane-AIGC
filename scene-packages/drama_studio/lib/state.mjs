@@ -472,6 +472,55 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
 /**
  * 解析当前生效的全局设定与资产（优先级：本次显式入参 > 本集记录 > 剧集级档案）。
  */
+function assetRefIdentity(ref) {
+  if (!ref) return "";
+  if (typeof ref === "object") return String(ref.assetId || ref.url || JSON.stringify(ref));
+  return String(ref);
+}
+
+export function extractAssetEntityKey(ref, seriesName = "") {
+  if (!ref || typeof ref !== "object") return "";
+  let raw = String(ref.assetName || ref.name || "").trim();
+  if (!raw) return "";
+  const seriesText = String(seriesName || "").trim();
+  if (seriesText && raw.startsWith(seriesText)) {
+    raw = raw.slice(seriesText.length).replace(/^[\s\-—_：:]+/, "").trim();
+  }
+  const head = raw.split(/[\-—_（(：:\s]/)[0].trim();
+  return head.toLowerCase();
+}
+
+export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [], seriesName = "") {
+  const overrides = Array.isArray(overrideList) ? overrideList.filter(Boolean) : [];
+  const fallbacks = Array.isArray(fallbackList) ? fallbackList.filter(Boolean) : [];
+  if (!overrides.length) return fallbacks;
+  if (!fallbacks.length) return overrides;
+
+  const hasNamedOverride = overrides.some((ref) => Boolean(extractAssetEntityKey(ref, seriesName)));
+  if (!hasNamedOverride) return overrides;
+
+  const seenIds = new Set();
+  const overriddenKeys = new Set();
+  const out = [];
+  for (const ref of overrides) {
+    const id = assetRefIdentity(ref);
+    if (id && seenIds.has(id)) continue;
+    if (id) seenIds.add(id);
+    const key = extractAssetEntityKey(ref, seriesName);
+    if (key) overriddenKeys.add(key);
+    out.push(ref);
+  }
+  for (const ref of fallbacks) {
+    const id = assetRefIdentity(ref);
+    if (id && seenIds.has(id)) continue;
+    const key = extractAssetEntityKey(ref, seriesName);
+    if (key && overriddenKeys.has(key)) continue;
+    if (id) seenIds.add(id);
+    out.push(ref);
+  }
+  return out;
+}
+
 export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
   const inputBible = typeof inputs.series_bible === "string" ? inputs.series_bible.trim() : "";
   const epBible = typeof episodeDoc?.series_bible === "string" ? episodeDoc.series_bible.trim() : (typeof episodeDoc?.bible === "string" ? episodeDoc.bible.trim() : "");
@@ -552,6 +601,37 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
 
   const rawPrompt = typeof inputs.raw_prompt === "string" ? inputs.raw_prompt.trim() : "";
 
+  const seriesName = seriesDoc?.series || episodeDoc?.series || inputs.series || "";
+  const inputChars = Array.isArray(inputs.character_assets) ? inputs.character_assets.filter(Boolean) : [];
+  const epChars = Array.isArray(episodeDoc?.character_assets) ? episodeDoc.character_assets.filter(Boolean) : [];
+  const seriesChars = Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets.filter(Boolean) : [];
+
+  let resolvedCharacterAssets = [];
+  let characterAssetsSource = "none";
+  if (inputChars.length) {
+    resolvedCharacterAssets = inputChars;
+    characterAssetsSource = "input";
+  } else {
+    const hasExplicitEpOverride = episodeDoc?.character_assets_override === true
+      || (episodeDoc?.character_assets_override !== false
+        && epChars.length > 0
+        && JSON.stringify(epChars) !== JSON.stringify(seriesChars));
+    if (hasExplicitEpOverride && epChars.length) {
+      resolvedCharacterAssets = mergeAssetRefsWithOverride(epChars, seriesChars, seriesName);
+      characterAssetsSource = resolvedCharacterAssets.length > epChars.length ? "episode+series" : "episode";
+    } else if (seriesChars.length) {
+      resolvedCharacterAssets = seriesChars;
+      characterAssetsSource = "series";
+    } else if (epChars.length) {
+      resolvedCharacterAssets = epChars;
+      characterAssetsSource = "episode";
+    } else {
+      const masters = pickList("character_masters");
+      resolvedCharacterAssets = masters;
+      characterAssetsSource = masters.length ? "masters" : "none";
+    }
+  }
+
   return {
     bible: inputBible || epBible || seriesBible,
     format_preset: formatPreset,
@@ -569,7 +649,8 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     mp,
     symbolic_prop_mode: symbolicPropMode,
     character_masters: pickList("character_masters"),
-    character_assets: pickList("character_assets").length ? pickList("character_assets") : pickList("character_masters"),
+    character_assets: resolvedCharacterAssets,
+    character_assets_source: characterAssetsSource,
     scene_assets: pickList("scene_assets"),
     prop_assets: pickList("prop_assets"),
     voice_reference_audio: pickList("voice_reference_audio"),
