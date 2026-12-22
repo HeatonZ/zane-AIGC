@@ -48,6 +48,7 @@ const state = {
   hasMore: false,
   loading: false,
   view: "board", // "board" | "timeline"
+  seriesFilter: "all",
   statusFilter: "all",
   search: "",
   showDeleted: false,
@@ -219,10 +220,11 @@ function getAllMetas() {
   });
 }
 
-function getFilteredMetas(allMetas) {
+function getFilteredMetas(allMetas, { ignoreSeriesFilter = false } = {}) {
   const q = state.search.trim().toLowerCase();
   return allMetas.filter((m) => {
     if (!state.showDeleted && m.isDeleted) return false;
+    if (!ignoreSeriesFilter && state.seriesFilter !== "all" && m.series !== state.seriesFilter) return false;
     if (state.statusFilter !== "all" && m.run.status !== state.statusFilter) return false;
     if (!q) return true;
     return (
@@ -330,11 +332,11 @@ function renderBoard(metas) {
               const pct = Math.min(100, Math.round((ep.completedStages.size / STAGES.length) * 100));
               const active = ep.key === activeEp.key ? "active" : "";
               return `
+              <button type="button" class="episode-card ${active}" data-episode-key="${esc(ep.key)}">
                 <div class="episode-card-top">
                   <span>${esc(ep.title)}${ep.isDeleted ? ` <span class="pill pill-deleted">已删除</span>` : ""}</span>
                   ${ep.runningCount ? `<span class="pill pill-running">${ep.runningCount} 运行中</span>` : ep.failedCount ? `<span class="pill pill-failed">${ep.failedCount} 失败</span>` : `<span class="pill pill-completed">${ep.metas.length} 条</span>`}
                 </div>
-                <div class="episode-card-meta">
                   <span>成片 ${ep.videoCount}</span>
                   <span>视觉 ${ep.imageCount}</span>
                   <span>${esc(formatTime(ep.latestAt))}</span>
@@ -529,6 +531,28 @@ function renderTimeline(metas) {
       </div>
     </section>`;
 }
+
+function syncSeriesSelect(allMetas) {
+  const sel = document.getElementById("series-select");
+  if (!sel) return;
+  const baseMetas = getFilteredMetas(allMetas, { ignoreSeriesFilter: true });
+  const counts = new Map();
+  for (const m of baseMetas) {
+    counts.set(m.series, (counts.get(m.series) || 0) + 1);
+  }
+  const names = Array.from(counts.keys());
+  if (state.seriesFilter !== "all" && !counts.has(state.seriesFilter)) {
+    state.seriesFilter = "all";
+  }
+  sel.innerHTML = [
+    `<option value="all"${state.seriesFilter === "all" ? " selected" : ""}>全部剧集（${names.length}）</option>`,
+    ...names.map(
+      (name) =>
+        `<option value="${esc(name)}"${state.seriesFilter === name ? " selected" : ""}>${esc(name)}（${counts.get(name)}）</option>`,
+    ),
+  ].join("");
+}
+
 function renderMain() {
   const allMetas = getAllMetas();
   const deletedCount = allMetas.filter((m) => m.isDeleted).length;
@@ -537,6 +561,7 @@ function renderMain() {
     badge.textContent = String(deletedCount);
     badge.classList.toggle("hidden", deletedCount === 0);
   }
+  syncSeriesSelect(allMetas);
   const metas = getFilteredMetas(allMetas);
   renderKpis(metas);
   const main = document.getElementById("main-content");
@@ -663,18 +688,32 @@ async function fetchRuns(cursor) {
   const errEl = document.getElementById("error-banner");
   errEl.classList.add("hidden");
   try {
-    const qs = `?limit=60${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
-    const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs${qs}`, {
-      credentials: "same-origin",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const items = Array.isArray(data.items) ? data.items : (Array.isArray(data.runs) ? data.runs : []);
-    state.runs = cursor
-      ? [...state.runs, ...items.filter((it) => !state.runs.some((x) => x.packageRunId === it.packageRunId))]
-      : items;
-    state.nextCursor = data.nextCursor || null;
-    state.hasMore = Boolean(data.hasMore && data.nextCursor);
+    const collected = cursor ? [...state.runs] : [];
+    const seenIds = new Set(collected.map((x) => x.packageRunId));
+    let cur = cursor || null;
+    let hasMore = false;
+    const maxPages = cursor ? 1 : 5;
+    for (let page = 0; page < maxPages; page += 1) {
+      const qs = `?limit=100${cur ? `&cursor=${encodeURIComponent(cur)}` : ""}`;
+      const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs${qs}`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const items = Array.isArray(data.items) ? data.items : (Array.isArray(data.runs) ? data.runs : []);
+      for (const it of items) {
+        if (!seenIds.has(it.packageRunId)) {
+          seenIds.add(it.packageRunId);
+          collected.push(it);
+        }
+      }
+      cur = data.nextCursor || null;
+      hasMore = Boolean(data.hasMore && cur);
+      if (!hasMore || !items.length) break;
+    }
+    state.runs = collected;
+    state.nextCursor = cur;
+    state.hasMore = hasMore;
     renderMain();
   } catch (err) {
     errEl.textContent = `加载短剧工坊记录失败：${err instanceof Error ? err.message : String(err)}`;
@@ -878,6 +917,13 @@ async function fetchActiveState() {
     // 读取状态失败时回退为不过滤，避免误隐藏记录
   }
 }
+
+document.getElementById("series-select")?.addEventListener("change", (e) => {
+  state.seriesFilter = e.target.value || "all";
+  state.selectedEpisodeKey = null;
+  state.selectedStageKey = null;
+  renderMain();
+});
 
 document.getElementById("show-deleted-toggle")?.addEventListener("change", (e) => {
   state.showDeleted = Boolean(e.target.checked);
