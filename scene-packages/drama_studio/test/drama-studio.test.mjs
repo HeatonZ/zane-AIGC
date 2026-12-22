@@ -2517,6 +2517,11 @@ describe("drama_studio full pipeline", () => {
 
   test("单核事件拆碎与有效蓄压、5分钟长单集上限、以及外部自定义提示词（append/replace/raw_prompt）", async () => {
     const handlers = makeStandardHandlers();
+    handlers.image = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "result", type: "image_list", value: [`/media/${runId}.png`] }],
+    });
     handlers.storyboard = ({ runId }) => ({
       runId,
       status: "completed",
@@ -2612,5 +2617,35 @@ describe("drama_studio full pipeline", () => {
     expect(videoCall.inputValues.prompt).toContain("CUSTOM RAW PROMPT ONLY: slow dolly in through rain");
     expect(videoCall.inputValues.prompt).not.toContain("【内容制作标准（默认）");
     expect(videoCall.inputValues.prompt).not.toContain("【提示词编译收敛原则】");
+
+    // 3) 视觉定妆（generate_assets）与分镜单格直出（direct_keyframe_mode）均支持外部提示词 replace 接管
+    await pkg.run({
+      action: "generate_assets",
+      inputs: {
+        series: "外部接管测试",
+        episode_no: "1",
+        script: "主角雨夜探案立绘",
+        asset_mode: "hero_master",
+      },
+      runId: "ext-5",
+    });
+    const assetCall = mock.sceneCalls.find(c => c.scene === "visual_assets");
+    expect(assetCall.inputValues.script).toContain("只用慢节奏悬疑长镜头");
+    expect(assetCall.inputValues.script).not.toContain("【主角高精母图定妆专拍标准");
+    expect(assetCall.inputValues.script).not.toContain("【人物定妆与高精度建模颜值硬标准");
+
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: {
+        series: "外部接管测试",
+        episode_no: "1",
+        direct_keyframe_mode: true,
+        story: "雨夜推门进入空房间",
+      },
+      runId: "ext-6",
+    });
+    const directImgCall = mock.sceneCalls.filter(c => c.scene === "image").pop();
+    expect(directImgCall.inputValues.prompt).toContain("只用慢节奏悬疑长镜头");
+    expect(directImgCall.inputValues.prompt).not.toContain("高精度 3D 电影级建模与质感");
   });
 });
