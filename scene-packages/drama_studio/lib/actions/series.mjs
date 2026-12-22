@@ -53,6 +53,12 @@ export async function createSeries({ framework, inputs, log }) {
       else if (!doc.director_style && inputs.format_preset) doc.director_style = preset.defaultDirectorStyle;
       if (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim()) doc.custom_prompt = inputs.custom_prompt.trim();
       if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
+      if (Array.isArray(inputs.payoff_styles)) {
+        const joined = inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",");
+        if (joined) doc.payoff_styles = joined;
+      } else if (typeof inputs.payoff_styles === "string" && inputs.payoff_styles.trim()) {
+        doc.payoff_styles = inputs.payoff_styles.trim();
+      }
         doc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
       }
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio, preset.defaultRatio || "9:16 (Portrait Widescreen)");
@@ -100,6 +106,11 @@ export async function updateSeries({ framework, inputs, log }) {
       if (typeof inputs.genre === "string") doc.genre = inputs.genre.trim();
       if (typeof inputs.style === "string") doc.style = inputs.style.trim();
       if (typeof inputs.style_lock === "boolean") doc.style_lock = inputs.style_lock;
+      if (Array.isArray(inputs.payoff_styles)) {
+        doc.payoff_styles = inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",");
+      } else if (typeof inputs.payoff_styles === "string") {
+        doc.payoff_styles = inputs.payoff_styles.trim();
+      }
       if (typeof inputs.style_negative === "string") doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string") doc.director_style = inputs.director_style.trim();
       if (typeof inputs.custom_prompt === "string") doc.custom_prompt = inputs.custom_prompt.trim();

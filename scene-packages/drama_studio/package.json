@@ -1228,5 +1228,15 @@
         }
       ]
     }
-  }
+  },
+  "inputs": [
+    {
+      "key": "payoff_styles",
+      "label": "爽点组合偏好（可选）",
+      "type": "text",
+      "required": false,
+      "placeholder": "留空默认每集轮换 >=3 种（含预期违背）；可填：unexpected_twist,info_gap,rule_exploit,overthinking_recoil,last_second_turn,unexpected_ally,sharp_clapback,layered_reveal",
+      "help": "可填逗号分隔的爽点类型 ID 或中文名称，留空则由系统按 8 种多元爽点库自动轮换，避免连续重复套路。"
+    }
+  ]
 }

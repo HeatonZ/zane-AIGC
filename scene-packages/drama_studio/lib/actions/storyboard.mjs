@@ -389,6 +389,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const storyboardStandard = formatStandardPromptBlock(formatPreset.key, "storyboard", inherited.format_overrides, {
     customPrompt: inherited.custom_prompt,
     promptMode: inherited.prompt_mode,
+    payoffStyles: inherited.payoff_styles,
   });
   const prefixBlocks = [];
   if (storyboardStandard && !baseStory.includes("【内容制作标准")) {

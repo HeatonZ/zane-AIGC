@@ -297,11 +297,81 @@ export function resolveFormatPreset(raw, rawOverrides = null) {
   };
 }
 
+export const PAYOFF_TYPE_LIBRARY = [
+  {
+    key: "unexpected_twist",
+    label: "预期违背 / 反套路破局",
+    desc: "打破观众惯性预判，不按老套路忍辱自证或听反派念狠话，改用意料之外但合情合理的招数直接掀桌、反锁或打断施法。",
+  },
+  {
+    key: "info_gap",
+    label: "信息差 / 上帝视角暗爽",
+    desc: "观众比反派多知道关键真相，看反派自吹自擂、炫耀假货或主动加码往坑里跳，每 10 秒拉满待社死期待感。",
+  },
+  {
+    key: "rule_exploit",
+    label: "规则卡 Bug / 智商碾压",
+    desc: "不靠凭空开挂，抓住对方刚立下的规矩、合同条款或赌约字眼反将一军，制造高智商解气感。",
+  },
+  {
+    key: "overthinking_recoil",
+    label: "反派自我迪化 / 脑补反差",
+    desc: "主角随手小动作或一句大实话，被反派和围观者脑补成深不可测的绝世布局自己吓跪，配合主角第一人称内心 OS 反差吐槽。",
+  },
+  {
+    key: "last_second_turn",
+    label: "极限卡秒 / 绝境翻盘",
+    desc: "倒计时最后一秒截胡、将计就计引蛇出洞、看似败局已定却瞬间触发暗手，靠极度紧绷到瞬间释放制造强烈落差。",
+  },
+  {
+    key: "unexpected_ally",
+    label: "意外护短 / 反向偏爱",
+    desc: "全场踩主角时，原本冷漠或看似站在对立面的大人物当众护短撑腰，或冷脸前任/家族瞬间破防倒追。",
+  },
+  {
+    key: "sharp_clapback",
+    label: "毒舌反刺 / 一句话噎死人",
+    desc: "10 字以内精准戳穿虚伪面具或利益死穴，让反派当场语塞脸色铁青，作为高频 10 秒微爽点填满节奏空档。",
+  },
+  {
+    key: "layered_reveal",
+    label: "逐层剥洋葱 / 阶梯亮牌",
+    desc: "底牌/身份不一次抖完，拆成「微小异常 → 懂行配角先认出变脸 → 全场后知后觉彻底崩塌」三层阶梯释放。",
+  },
+];
+
+function formatPayoffVarietyRule(payoffStylesRaw, gap = 10) {
+  const rawList = Array.isArray(payoffStylesRaw)
+    ? payoffStylesRaw.map((x) => String(x || "").trim()).filter(Boolean)
+    : String(payoffStylesRaw || "")
+        .split(/[,，、;；/\n]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+
+  const selected = [];
+  if (rawList.length) {
+    for (const token of rawList) {
+      const lower = token.toLowerCase();
+      const matched = PAYOFF_TYPE_LIBRARY.find(
+        (p) => p.key === lower || p.label.toLowerCase().includes(lower) || lower.includes(p.key),
+      );
+      if (matched && !selected.includes(matched)) selected.push(matched);
+    }
+  }
+  const pool = selected.length ? selected : PAYOFF_TYPE_LIBRARY;
+  const poolLines = pool.map((p) => `（${p.label}：${p.desc}）`).join("；");
+  const focusHint = selected.length
+    ? `本集重点采用指定的 ${selected.length} 类爽点：${selected.map((p) => p.label).join(" + ")}。`
+    : "本集必须从爽点武器库中至少混搭 3 种不同类型，且至少包含 1 个「预期违背 / 反套路破局」让观众“没想到”的转折。";
+
+  return `【密集钩子 + 多元爽点轮换（每 ${gap} 秒必有微爽点/钩子，拒绝单调打脸）】${focusHint}严禁连续两段（${gap * 2} 秒内）重复同一种“羞辱→亮底牌”套路，必须按「0–3 秒强开局钩子 → 每 ${gap} 秒轮换不同微爽点（预期违背/毒舌反刺/信息差挖坑/规则卡Bug/迪化脑补/极限卡秒/意外护短/阶梯亮牌）→ 结尾最后 3 秒意外断章钩子」密集推进，零水戏零空转。可选武器库：${poolLines}`;
+}
+
 export function formatStandardPromptBlock(
   formatPresetKey,
   stage = "plan",
   formatOverrides = null,
-  { customPrompt = "", promptMode = "append" } = {},
+  { customPrompt = "", promptMode = "append", payoffStyles = "" } = {},
 ) {
   const trimmedCustom = String(customPrompt || "").trim();
   const mode = String(promptMode || "append").trim().toLowerCase() === "replace" ? "replace" : "append";
@@ -335,8 +405,11 @@ export function formatStandardPromptBlock(
   if (Number.isFinite(Number(preset.payoffIntervalSeconds)) && Number(preset.payoffIntervalSeconds) > 0) {
     const gap = Number(preset.payoffIntervalSeconds);
     rules.push(
-      `【每 ${gap} 秒有效节拍推进（蓄压/释放交替，拒绝名场面跑马灯）】每 ${gap} 秒内必须落地 1 个有效节拍：既可以是「有效蓄压」（加码羞辱、立赌约、提高筹码、围观拱火、信息差刺痛），也可以是「爽点释放」（局部反刺、亮牌、打脸、阶梯变脸或反转微钩子）；砍掉寒暄、空镜、慢走背影等无效水戏，但必须保留“压—压—爆”的呼吸感，严禁每段硬塞无铺垫大招。`,
+      `【每 ${gap} 秒有效节拍推进（蓄压/释放交替，拒绝名场面跑马灯）】每 ${gap} 秒内必须落地 1 个有效节拍：既可以是「有效蓄压」（加码羞辱、立赌约、提高筹码、围观拱火、信息差刺痛），也可以是「爽点释放」（局部反刺、预期违背破局、规则反杀、亮牌、阶梯变脸或反转微钩子）；砍掉寒暄、空镜、慢走背影等无效水戏，但必须保留“压—压—爆”的呼吸感，严禁每段硬塞无铺垫大招。`,
     );
+    if (stage === "story" || stage === "plan" || stage === "storyboard") {
+      rules.push(formatPayoffVarietyRule(payoffStyles, gap));
+    }
   }
   if ((stage === "storyboard" || stage === "segment") && preset.characterModelingStandard) {
     rules.push(
@@ -371,8 +444,8 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
 }
 
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
-const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章/;
-const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|杀意|来袭|门开了|推门|低语|断章|打脸|掀桌|撕碎|爽点|高光|逆转|暴露|底牌|碾压|霸气|反击|拆穿|绝杀|董事长|宗主|首富|身份|压迫|赌约|筹码|加码|立誓|轻蔑|质疑|强撑|变脸|破防|拱火|试探|反问|逼近|异常|冷眼|嘲弄|起哄|死契|当众|代价|反差|愣住|脸色|嘴硬|挑衅|逼问|蓄压|回怼|压制/;
+const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章|没想到|反锁|暗手|截胡/;
+const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|杀意|来袭|门开了|推门|低语|断章|打脸|掀桌|撕碎|爽点|高光|逆转|暴露|底牌|碾压|霸气|反击|拆穿|绝杀|董事长|宗主|首富|身份|压迫|赌约|筹码|加码|立誓|轻蔑|质疑|强撑|变脸|破防|拱火|试探|反问|逼近|异常|冷眼|嘲弄|起哄|死契|当众|代价|反差|愣住|脸色|嘴硬|挑衅|逼问|蓄压|回怼|压制|预期违背|反套路|卡Bug|漏洞|脑补|迪化|截胡|护短|撑腰|信息差|噎住|语塞|反锁|录音|将计就计|暗手|失声|没想到/;
 const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
 const NARRATOR_SPEAKER_RE = /^(?:旁白|画外旁白|画外音|解说|解说员|narrator|voiceover|vo)$/i;
 const INNER_MODE_VALUE_RE = /^(?:inner_monologue|inner|monologue|os|thought|mind|内心|内心戏|内心独白|心声|心理活动)$/i;
