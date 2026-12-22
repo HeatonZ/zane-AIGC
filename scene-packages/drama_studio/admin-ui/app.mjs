@@ -50,6 +50,10 @@ const state = {
   view: "board", // "board" | "timeline"
   statusFilter: "all",
   search: "",
+  showDeleted: false,
+  stateLoaded: false,
+  activeSeriesSet: new Set(),
+  activeEpisodeSet: new Set(),
   selectedEpisodeKey: null,
   selectedStageKey: null,
   drawerRunId: null,
@@ -148,24 +152,31 @@ function extractRunMeta(run) {
       if (typeof img === "string") pushMedia(img, `分镜板 #${i + 1}`, "image");
     });
   }
-  if (Array.isArray(outputs?.assets)) {
+  let addedStructuredImages = false;
+  if (Array.isArray(outputs?.assets) && outputs.assets.length > 0) {
     outputs.assets.forEach((a, i) => {
-      const img = a?.url || a?.image || a?.imageUrl || a?.ref?.previewUrl;
-      if (typeof img === "string") pushMedia(img, a?.name || a?.ref?.assetName || `定妆图 #${i + 1}`, "image");
+      const img = a?.ref?.previewUrl || a?.url || a?.image || a?.imageUrl;
+      if (typeof img === "string") {
+        pushMedia(img, a?.name || a?.ref?.assetName || `定妆图 #${i + 1}`, "image");
+        addedStructuredImages = true;
+      }
     });
   }
-  if (Array.isArray(outputs?.images)) {
+  if (Array.isArray(outputs?.savedImages) && outputs.savedImages.length > 0) {
+    outputs.savedImages.forEach((item, i) => {
+      const img = typeof item === "string" ? item : (item?.previewUrl || item?.url || item?.image);
+      const lbl = typeof item === "object" && item ? (item.assetName || item.name || item.label) : "";
+      if (typeof img === "string") {
+        pushMedia(img, lbl || `分镜图 #${i + 1}`, "image");
+        addedStructuredImages = true;
+      }
+    });
+  }
+  if (!addedStructuredImages && Array.isArray(outputs?.images)) {
     outputs.images.forEach((item, i) => {
       const img = typeof item === "string" ? item : (item?.url || item?.image || item?.imageUrl || item?.previewUrl);
-      const lbl = typeof item === "object" && item ? (item.name || item.label || item.title) : "";
+      const lbl = typeof item === "object" && item ? (item.assetName || item.name || item.label || item.title) : "";
       if (typeof img === "string") pushMedia(img, lbl || (action === "generate_storyboard" ? `分镜图 #${i + 1}` : `视觉图 #${i + 1}`), "image");
-    });
-  }
-  if (Array.isArray(outputs?.savedImages)) {
-    outputs.savedImages.forEach((item, i) => {
-      const img = typeof item === "string" ? item : (item?.url || item?.previewUrl || item?.image);
-      const lbl = typeof item === "object" && item ? (item.name || item.label) : "";
-      if (typeof img === "string") pushMedia(img, lbl || `分镜图 #${i + 1}`, "image");
     });
   }
   if (outputs?.characterSheets && typeof outputs.characterSheets === "object") {
@@ -192,22 +203,37 @@ function extractRunMeta(run) {
   };
 }
 
-function getFilteredMetas() {
+function isDeletedMeta(m) {
+  if (!state.stateLoaded) return false;
+  if (!m.series || m.series === "未命名剧集") return false;
+  if (!state.activeSeriesSet.has(m.series)) return true;
+  if (m.episodeNo && !state.activeEpisodeSet.has(`${m.series}::${m.episodeNo}`)) return true;
+  return false;
+}
+
+function getAllMetas() {
+  return state.runs.map((run) => {
+    const m = extractRunMeta(run);
+    m.isDeleted = isDeletedMeta(m);
+    return m;
+  });
+}
+
+function getFilteredMetas(allMetas) {
   const q = state.search.trim().toLowerCase();
-  return state.runs
-    .map(extractRunMeta)
-    .filter((m) => {
-      if (state.statusFilter !== "all" && m.run.status !== state.statusFilter) return false;
-      if (!q) return true;
-      return (
-        m.series.toLowerCase().includes(q) ||
-        m.episodeTitle.toLowerCase().includes(q) ||
-        m.segmentKey.toLowerCase().includes(q) ||
-        m.actionLabel.toLowerCase().includes(q) ||
-        m.action.toLowerCase().includes(q) ||
-        m.run.packageRunId.toLowerCase().includes(q)
-      );
-    });
+  return allMetas.filter((m) => {
+    if (!state.showDeleted && m.isDeleted) return false;
+    if (state.statusFilter !== "all" && m.run.status !== state.statusFilter) return false;
+    if (!q) return true;
+    return (
+      m.series.toLowerCase().includes(q) ||
+      m.episodeTitle.toLowerCase().includes(q) ||
+      m.segmentKey.toLowerCase().includes(q) ||
+      m.actionLabel.toLowerCase().includes(q) ||
+      m.action.toLowerCase().includes(q) ||
+      m.run.packageRunId.toLowerCase().includes(q)
+    );
+  });
 }
 
 function groupBySeriesAndEpisode(metas) {
@@ -224,7 +250,10 @@ function groupBySeriesAndEpisode(metas) {
         series: m.series,
         episodeNo: m.episodeNo,
         title: m.episodeTitle,
+        isDeleted: Boolean(m.isDeleted),
         metas: [],
+        videoUrls: new Set(),
+        imageUrls: new Set(),
         videoCount: 0,
         imageCount: 0,
         runningCount: 0,
@@ -235,11 +264,14 @@ function groupBySeriesAndEpisode(metas) {
     }
     const ep = s.episodes.get(m.episodeKey);
     ep.metas.push(m);
-    ep.videoCount += m.videos.length;
-    ep.imageCount += m.images.length;
+    if (!m.isDeleted) ep.isDeleted = false;
+    for (const v of m.videos) ep.videoUrls.add(v.url);
+    for (const img of m.images) ep.imageUrls.add(img.url);
+    ep.videoCount = ep.videoUrls.size;
+    ep.imageCount = ep.imageUrls.size;
+    ep.imageCount = ep.imageUrls.size;
     if (m.run.status === "running") ep.runningCount += 1;
     if (m.run.status === "failed") ep.failedCount += 1;
-    if (m.run.status === "completed") ep.completedStages.add(m.stageKey);
     if (m.run.createdAt > ep.latestAt) ep.latestAt = m.run.createdAt;
   }
   return Array.from(seriesMap.values()).map((s) => ({
@@ -298,9 +330,8 @@ function renderBoard(metas) {
               const pct = Math.min(100, Math.round((ep.completedStages.size / STAGES.length) * 100));
               const active = ep.key === activeEp.key ? "active" : "";
               return `
-              <button type="button" class="episode-card ${active}" data-episode-key="${esc(ep.key)}">
                 <div class="episode-card-top">
-                  <span>${esc(ep.title)}</span>
+                  <span>${esc(ep.title)}${ep.isDeleted ? ` <span class="pill pill-deleted">已删除</span>` : ""}</span>
                   ${ep.runningCount ? `<span class="pill pill-running">${ep.runningCount} 运行中</span>` : ep.failedCount ? `<span class="pill pill-failed">${ep.failedCount} 失败</span>` : `<span class="pill pill-completed">${ep.metas.length} 条</span>`}
                 </div>
                 <div class="episode-card-meta">
@@ -345,11 +376,17 @@ function renderBoard(metas) {
 
   const videoCards = [];
   const imageCards = [];
+  const seenVideos = new Set();
+  const seenImages = new Set();
   for (const m of scopedMetas) {
     for (const v of m.videos) {
+      if (seenVideos.has(v.url)) continue;
+      seenVideos.add(v.url);
       videoCards.push({ ...v, meta: m });
     }
     for (const img of m.images) {
+      if (seenImages.has(img.url)) continue;
+      seenImages.add(img.url);
       imageCards.push({ ...img, meta: m });
     }
   }
@@ -480,7 +517,7 @@ function renderTimeline(metas) {
           <div class="ledger-row" data-open-run="${esc(m.run.packageRunId)}">
             <span class="pill pill-${esc(m.run.status)}">${esc(STATUS_LABELS[m.run.status] || m.run.status)}</span>
             <div>
-              <div class="ledger-title">${esc(m.series)} · ${esc(m.episodeTitle)}${m.segmentKey ? ` · ${esc(m.segmentKey)}` : ""} · ${esc(m.actionLabel)}</div>
+              <div class="ledger-title">${esc(m.series)} · ${esc(m.episodeTitle)}${m.isDeleted ? ` <span class="pill pill-deleted">已删除</span>` : ""}${m.segmentKey ? ` · ${esc(m.segmentKey)}` : ""} · ${esc(m.actionLabel)}</div>
               <div class="ledger-sub">${esc(m.stageLabel)} · ${esc(m.run.packageRunId)}</div>
             </div>
             <div class="ledger-err">${esc(m.errorMessage || (m.videos.length ? `产出 ${m.videos.length} 段视频` : m.images.length ? `产出 ${m.images.length} 张图` : "—"))}</div>
@@ -492,9 +529,15 @@ function renderTimeline(metas) {
       </div>
     </section>`;
 }
-
 function renderMain() {
-  const metas = getFilteredMetas();
+  const allMetas = getAllMetas();
+  const deletedCount = allMetas.filter((m) => m.isDeleted).length;
+  const badge = document.getElementById("deleted-count-badge");
+  if (badge) {
+    badge.textContent = String(deletedCount);
+    badge.classList.toggle("hidden", deletedCount === 0);
+  }
+  const metas = getFilteredMetas(allMetas);
   renderKpis(metas);
   const main = document.getElementById("main-content");
   const content = state.view === "board" ? renderBoard(metas) : renderTimeline(metas);
@@ -786,8 +829,63 @@ document.getElementById("status-select").addEventListener("change", (e) => {
   renderMain();
 });
 
+async function fetchActiveState() {
+  try {
+    const res = await fetch(
+      `/api/v1/self/packages/${encodeURIComponent(PACKAGE_ID)}/state?key=episode-state`,
+      { credentials: "same-origin" },
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    const val = data?.value;
+    if (!val || typeof val !== "object") return;
+    const seriesSet = new Set();
+    const episodeSet = new Set();
+    if (Array.isArray(val.seriesList)) {
+      for (const s of val.seriesList) {
+        if (typeof s === "string" && s.trim()) seriesSet.add(s.trim());
+      }
+    }
+    if (val.series && typeof val.series === "object") {
+      for (const [k, obj] of Object.entries(val.series)) {
+        if (obj && typeof obj === "object" && obj.deleted) continue;
+        const name = (obj && typeof obj === "object" && typeof obj.series === "string" && obj.series.trim()) ? obj.series.trim() : k.trim();
+        if (name) seriesSet.add(name);
+      }
+    }
+    if (val.episodes && typeof val.episodes === "object") {
+      for (const [k, obj] of Object.entries(val.episodes)) {
+        if (obj && typeof obj === "object" && obj.deleted) continue;
+        let seriesName = (obj && typeof obj === "object" && typeof obj.series === "string") ? obj.series.trim() : "";
+        let epNo = (obj && typeof obj === "object" && (obj.episode_no ?? obj.episodeNo) != null)
+          ? String(obj.episode_no ?? obj.episodeNo).trim()
+          : "";
+        if ((!seriesName || !epNo) && k.includes("#")) {
+          const idx = k.lastIndexOf("#");
+          if (!seriesName) seriesName = k.slice(0, idx).trim();
+          if (!epNo) epNo = k.slice(idx + 1).trim();
+        }
+        if (seriesName) {
+          seriesSet.add(seriesName);
+          if (epNo) episodeSet.add(`${seriesName}::${epNo}`);
+        }
+      }
+    }
+    state.activeSeriesSet = seriesSet;
+    state.activeEpisodeSet = episodeSet;
+    state.stateLoaded = true;
+  } catch {
+    // 读取状态失败时回退为不过滤，避免误隐藏记录
+  }
+}
+
+document.getElementById("show-deleted-toggle")?.addEventListener("change", (e) => {
+  state.showDeleted = Boolean(e.target.checked);
+  renderMain();
+});
+
 document.getElementById("refresh-btn").addEventListener("click", () => {
-  void fetchRuns();
+  void Promise.all([fetchActiveState(), fetchRuns()]);
 });
 
 document.addEventListener("keydown", (e) => {
@@ -802,4 +900,4 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-void fetchRuns();
+void Promise.all([fetchActiveState(), fetchRuns()]).then(() => renderMain());

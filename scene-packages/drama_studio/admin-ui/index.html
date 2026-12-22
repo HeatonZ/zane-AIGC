@@ -26,8 +26,12 @@
             <option value="completed">已完成</option>
             <option value="failed">失败</option>
           </select>
+          <label class="toggle-chip" title="显示已删除剧集或分集的历史运行记录">
+            <input id="show-deleted-toggle" type="checkbox" />
+            <span>显示已删除</span>
+            <span id="deleted-count-badge" class="toggle-count hidden">0</span>
+          </label>
           <button id="refresh-btn" type="button" class="btn btn-secondary">刷新</button>
-        </div>
       </header>
 
       <div id="error-banner" class="error-banner hidden"></div>
