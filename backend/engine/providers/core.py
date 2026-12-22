@@ -17,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -35,6 +36,16 @@ from backend.engine.contracts import (
     ProviderRegistry,
 )
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
+from backend.engine.tela_foundation import (
+    TELA_STARTUP_STEP_FLAGS,
+    TELA_WINDOWS_EMBED_PROMPT_LIMIT,
+    merge_reproduce_from_meta,
+    preflight_tela_config,
+    probe_tela_runtime,
+    read_tela_artifact_meta,
+    resolve_effective_tela_config,
+    write_tela_artifact_meta,
+)
 from backend.engine.tela_serve import TelaServeUnavailable
 
 from .comfyui import ComfyUiProvider
@@ -1746,14 +1757,8 @@ TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
 }
 
 
-_TELA_SPECTRAL_RE = re.compile(r"^(?:off|speed|on(?::\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)?|fixed:[A-Za-z0-9_.,:@+-]+)$")
-_TELA_LATENT_UPSCALER_RE = re.compile(
-    r"^(?:off|[A-Za-z0-9_.-]+(?::(?:[1-9]\d*\+[1-9]\d*|split=0?\.\d+|denoise=(?:1(?:\.0+)?|0?\.\d+)|x\d+(?:\.\d+)?|size=[1-9]\d*x[1-9]\d*))*)$"
-)
-_TELA_VIDEO_PRESET_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
-_TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency", "cuda-graph"})
-_TELA_WINDOWS_EMBED_PROMPT_LIMIT = 3000
-
+_TELA_STARTUP_STEP_FLAGS = TELA_STARTUP_STEP_FLAGS
+_TELA_WINDOWS_EMBED_PROMPT_LIMIT = TELA_WINDOWS_EMBED_PROMPT_LIMIT
 
 class TelaProvider:
     capability_id = "core.tela"
@@ -1772,55 +1777,25 @@ class TelaProvider:
         self._serve_manager = serve_manager
 
     async def validate_config(self, config: dict[str, Any]) -> None:
-        role = str(config.get("role") or "fl2va")
-        if role not in {"image", "fl2va", "ref2va"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela role 无效")
-        spectral = config.get("spectral")
-        if spectral is not None:
-            if not isinstance(spectral, bool) and (not isinstance(spectral, str) or not _TELA_SPECTRAL_RE.fullmatch(spectral)):
-                raise ApiError(400, "TELA_INVALID_CONFIG", "Tela spectral 无效")
-        for key in ("sparkReblockReuse", "swigluQuant"):
-            value = config.get(key)
-            if value is not None and not isinstance(value, bool):
-                raise ApiError(400, "TELA_INVALID_CONFIG", f"Tela {key} 必须为布尔值")
-        cuda_graph = config.get("cudaGraph")
-        if cuda_graph is not None and cuda_graph not in {"off", "on", "auto"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela cudaGraph 无效")
-        refiner_residency = config.get("refinerResidency")
-        if refiner_residency is not None and refiner_residency not in {"auto", "host"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela refinerResidency 无效")
-        crf = config.get("crf")
-        if crf is not None and (isinstance(crf, bool) or not isinstance(crf, int) or not 0 <= crf <= 51):
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela crf 必须为 0 到 51 的整数")
-        latent_upscaler = config.get("latentUpscaler")
-        latent_upscaler = config.get("latentUpscaler")
-        if latent_upscaler is not None:
-            if not isinstance(latent_upscaler, str) or ".." in latent_upscaler or not _TELA_LATENT_UPSCALER_RE.fullmatch(latent_upscaler):
-                raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscaler 无效")
-            if latent_upscaler != "off" and spectral not in (None, False, "off"):
-                raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscaler 不能与 spectral 同时启用")
-        latent_upscaler_steps = config.get("latentUpscalerSteps")
-        if latent_upscaler_steps is not None and (isinstance(latent_upscaler_steps, bool) or latent_upscaler_steps not in (1, 2)):
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela latentUpscalerSteps 必须为 1 或 2")
-        quality_profile = config.get("qualityProfile")
-        if quality_profile is not None and quality_profile not in {"anti_greasy", "balanced", "fast"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela qualityProfile 无效（仅支持 anti_greasy / balanced / fast）")
-        video_codec = config.get("videoCodec")
-        if video_codec is not None and video_codec not in {"libx264", "auto", "h264_nvenc"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela videoCodec 无效（仅支持 libx264 / auto / h264_nvenc）")
-        video_preset = config.get("videoPreset")
-        if video_preset is not None and (not isinstance(video_preset, str) or not _TELA_VIDEO_PRESET_RE.fullmatch(video_preset)):
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela videoPreset 无效")
-        vae_dec_quant = config.get("videoVaeDecodeQuant")
-        if vae_dec_quant is not None and vae_dec_quant not in {"int8:bf16", "fp16", "bf16"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela videoVaeDecodeQuant 无效（仅支持 int8:bf16 / fp16 / bf16）")
-        metadata = config.get("metadata")
-        if metadata is not None and metadata not in {"embed", "sidecar", "none"}:
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela metadata 无效（仅支持 embed / sidecar / none）")
-        dub = config.get("dub")
-        if dub is not None and not isinstance(dub, bool):
-            raise ApiError(400, "TELA_INVALID_CONFIG", "Tela dub 必须为布尔值")
+        report = preflight_tela_config(config)
+        if not report["ok"]:
+            first = report["errors"][0]
+            raise ApiError(400, first["code"], first["message"])
 
+    @staticmethod
+    def preflight(
+        config: dict[str, Any],
+        *,
+        prompt_len: int = 0,
+        runtime_probe: dict[str, Any] | None = None,
+        checkpoint_name: str | None = None,
+    ) -> dict[str, Any]:
+        return preflight_tela_config(
+            config,
+            prompt_len=prompt_len,
+            runtime_probe=runtime_probe,
+            checkpoint_name=checkpoint_name,
+        )
     async def _settings_snapshot(self) -> dict[str, Any]:
         if self._settings is None:
             raise ApiError(503, "TELA_NOT_CONFIGURED", "Tela 设置仓库未装配")
@@ -1886,24 +1861,7 @@ class TelaProvider:
         return resolve_media_files(value, kind=kind, run_dir=run_dir, max_items=max_items)
     @staticmethod
     def _resolve_effective_config(config: dict[str, Any], *, prompt_len: int = 0) -> dict[str, Any]:
-        effective = dict(config)
-        profile = effective.get("qualityProfile")
-        if profile == "anti_greasy":
-            if effective.get("spark") is None:
-                effective["spark"] = False
-            if effective.get("videoVaeDecodeQuant") is None:
-                effective["videoVaeDecodeQuant"] = "fp16"
-        elif profile == "fast":
-            steps_val = effective.get("steps")
-            steps_ok = steps_val is None or (isinstance(steps_val, int) and steps_val >= 10)
-            if effective.get("stepCache") is None and steps_ok:
-                effective["stepCache"] = "liteca"
-            if effective.get("spectral") is None and effective.get("latentUpscaler") in (None, "off"):
-                effective["spectral"] = "speed"
-        if os.name == "nt" and prompt_len > _TELA_WINDOWS_EMBED_PROMPT_LIMIT and effective.get("metadata") == "embed":
-            effective["metadata"] = "sidecar"
-        return effective
-
+        return resolve_effective_tela_config(config, prompt_len=prompt_len)
     @staticmethod
     def _step_option_arguments(config: dict[str, Any], *, prompt_len: int = 0) -> list[str]:
         effective = TelaProvider._resolve_effective_config(config, prompt_len=prompt_len)
@@ -1950,7 +1908,6 @@ class TelaProvider:
         if isinstance(knots, list) and knots:
             args.extend(["--knots", ",".join(str(value) for value in knots)])
         return args
-        return args
 
     @staticmethod
     def _media_data_uri(path: Path, *, megapixels: float | None = None) -> str:
@@ -1982,10 +1939,35 @@ class TelaProvider:
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         submitted = False
+        started_monotonic = time.monotonic()
         slot = sha256(json.dumps([ctx.step_id, ctx.item_key], ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
         try:
-            await self.validate_config(ctx.config)
-            role = str(ctx.config.get("role") or "fl2va")
+            active_config: dict[str, Any] = dict(ctx.config)
+            active_inputs: dict[str, Any] = dict(ctx.inputs)
+            reproduce_from = active_config.get("reproduceFrom")
+            reproduced_from_name: str | None = None
+            if reproduce_from is not None:
+                base_meta: dict[str, Any] | None = None
+                if isinstance(reproduce_from, dict):
+                    base_meta = reproduce_from
+                    reproduced_from_name = str(reproduce_from.get("filename") or "inline")
+                elif isinstance(reproduce_from, str) and reproduce_from.strip():
+                    if self._artifacts_root is not None:
+                        artifacts_root_probe = self._artifacts_root.resolve()
+                        candidate = (artifacts_root_probe / str(ctx.run_id) / "outputs" / "media" / reproduce_from.strip()).resolve()
+                        if candidate.is_relative_to(artifacts_root_probe):
+                            base_meta = read_tela_artifact_meta(candidate)
+                        if base_meta is None:
+                            direct_candidate = (artifacts_root_probe / reproduce_from.strip()).resolve()
+                            if direct_candidate.is_relative_to(artifacts_root_probe):
+                                base_meta = read_tela_artifact_meta(direct_candidate)
+                    if base_meta is None:
+                        raise ApiError(404, "TELA_REPRODUCE_META_MISSING", f"未找到可复现的旁路元数据: {reproduce_from}")
+                    reproduced_from_name = reproduce_from.strip()
+                if base_meta is not None:
+                    active_config, active_inputs = merge_reproduce_from_meta(active_config, active_inputs, base_meta)
+            await self.validate_config(active_config)
+            role = str(active_config.get("role") or "fl2va")
             settings = await self._settings_snapshot()
             exe = Path(str(settings.get("executablePath") or "")).resolve()
             models = Path(str(settings.get("modelsPath") or "")).resolve()
@@ -2009,23 +1991,25 @@ class TelaProvider:
 
             prompt = ctx.inputs.get("prompt")
             prompt = str(prompt) if isinstance(prompt, str) else ""
-            if ctx.inputs.get("shots") not in (None, "", []):
+            prompt = active_inputs.get("prompt")
+            prompt = str(prompt) if isinstance(prompt, str) else ""
+            if active_inputs.get("shots") not in (None, "", []):
                 raise ApiError(400, "TELA_SHOTS_UNSUPPORTED", "Tela 不支持 shots/storyboard，请提供单个 prompt")
             if not prompt.strip() or "\0" in prompt:
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela 需要非空 prompt")
 
-            references = self._resolve_media_files(ctx.inputs.get("references"), kind="image", run_dir=run_dir, max_items=9)
-            guides = self._resolve_media_files(ctx.inputs.get("guide"), kind="video", run_dir=run_dir, max_items=1)
-            sounds = self._resolve_media_files(ctx.inputs.get("audio_input"), kind="audio", run_dir=run_dir, max_items=1)
-            audio_refs = self._resolve_media_files(ctx.inputs.get("audio_reference"), kind="audio", run_dir=run_dir, max_items=16)
-            first_frames = self._resolve_media_files(ctx.inputs.get("first_frame"), kind="image", run_dir=run_dir, max_items=1)
-            last_frames = self._resolve_media_files(ctx.inputs.get("last_frame"), kind="image", run_dir=run_dir, max_items=1)
-            prompt_neg = ctx.inputs.get("prompt_neg")
+            references = self._resolve_media_files(active_inputs.get("references"), kind="image", run_dir=run_dir, max_items=9)
+            guides = self._resolve_media_files(active_inputs.get("guide"), kind="video", run_dir=run_dir, max_items=1)
+            sounds = self._resolve_media_files(active_inputs.get("audio_input"), kind="audio", run_dir=run_dir, max_items=1)
+            audio_refs = self._resolve_media_files(active_inputs.get("audio_reference"), kind="audio", run_dir=run_dir, max_items=16)
+            first_frames = self._resolve_media_files(active_inputs.get("first_frame"), kind="image", run_dir=run_dir, max_items=1)
+            last_frames = self._resolve_media_files(active_inputs.get("last_frame"), kind="image", run_dir=run_dir, max_items=1)
+            prompt_neg = active_inputs.get("prompt_neg")
             prompt_neg = str(prompt_neg) if isinstance(prompt_neg, str) else ""
-            seed = ctx.inputs.get("seed")
-            size = ctx.inputs.get("size")
-            frames = ctx.inputs.get("frames")
-            audio = ctx.inputs.get("audio")
+            seed = active_inputs.get("seed")
+            size = active_inputs.get("size")
+            frames = active_inputs.get("frames")
+            audio = active_inputs.get("audio")
             if (kind == "image" and (guides or sounds or audio_refs or first_frames or last_frames or (frames is not None and frames != 1) or (audio is not None and audio != "none"))) or \
                 (kind == "video" and frames is not None and (not isinstance(frames, int) or frames < 5 or frames > 10000)) or \
                 (role == "fl2va" and (references or guides or audio_refs)) or (role == "ref2va" and (first_frames or last_frames)) or \
@@ -2040,8 +2024,8 @@ class TelaProvider:
             request_payload = {
                 "settings": settings,
                 "role": role,
-                "config": ctx.config,
-                "inputs": ctx.inputs,
+                "config": active_config,
+                "inputs": active_inputs,
                 "files": [str(path) for group in (references, guides, sounds, audio_refs, first_frames, last_frames) for path in group],
             }
             request_hash = sha256(json.dumps(request_payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
@@ -2053,7 +2037,11 @@ class TelaProvider:
                 if marker.get("state") == "completed" and marker.get("request") == request_hash and output_file.is_file():
                     data = output_file.read_bytes()
                     if sha256(data).hexdigest() == marker.get("sha256") and len(data) == marker.get("size") and _valid_tela_media(data, kind):
-                        return ProviderOutcome(status="completed", outputs={"result": _media_value(kind, filename, ctx.run_id)}, external_id=f"tela:{slot}")
+                        replay_outputs: dict[str, Any] = {"result": _media_value(kind, filename, ctx.run_id)}
+                        cached_meta = marker.get("meta") or read_tela_artifact_meta(output_file)
+                        if isinstance(cached_meta, dict):
+                            replay_outputs["meta"] = cached_meta
+                        return ProviderOutcome(status="completed", outputs=replay_outputs, external_id=f"tela:{slot}")
                 return _provider_failure("TELA_OUTCOME_UNKNOWN", "Tela 已存在未确认的提交，禁止重复渲染", outcome_unknown=True)
             if ctx.existing_receipt is not None:
                 return _provider_failure("TELA_OUTCOME_UNKNOWN", "Tela 外部回执存在但归档提交标记缺失，禁止重复渲染", outcome_unknown=True)
@@ -2066,8 +2054,9 @@ class TelaProvider:
             startup = {model_args[i][2:]: model_args[i + 1] for i in range(0, len(model_args), 2)}
             checkpoint = startup.pop("checkpoint")
             startup.update({"device": int(settings.get("device") or 0),
-                            "vram-budget": str(ctx.config.get("vramBudget") or settings.get("vramBudget") or "auto")})
-            step_args = self._step_option_arguments(ctx.config, prompt_len=len(prompt))
+                            "vram-budget": str(active_config.get("vramBudget") or settings.get("vramBudget") or "auto")})
+            effective_config = self._resolve_effective_config(active_config, prompt_len=len(prompt))
+            step_args = self._step_option_arguments(active_config, prompt_len=len(prompt))
             options = []
             for i in range(0, len(step_args), 2):
                 flag, value = step_args[i][2:], step_args[i + 1]
@@ -2089,14 +2078,14 @@ class TelaProvider:
                 raise ApiError(
                     400,
                     "TELA_MEDIA_UNVERIFIED",
-                    f"Tela serve 生成媒体字段尚未经实测验证，拒绝提交：{', '.join(unverified)}",
+                    f"Tela serve 以下媒体字段尚未经实测验证，拒绝提交：{', '.join(unverified)}",
                 )
             fields: dict[str, Any] = {"options": options}
             for key, value in (("prompt_neg", prompt_neg or None), ("seed", seed), ("size", size),
-                               ("frames", frames if frames is not None else 1), ("crf", ctx.config.get("crf"))):
+                               ("frames", frames if frames is not None else 1), ("crf", active_config.get("crf"))):
                 if value is not None:
                     fields[key] = value
-            mp = float(ctx.config.get("referenceMegapixels") or 1)
+            mp = float(active_config.get("referenceMegapixels") or 1)
             if not 0.05 <= mp <= 4:
                 raise ApiError(400, "TELA_INVALID_INPUT", "referenceMegapixels 必须位于 0.05 到 4")
             refs = [self._media_data_uri(path, megapixels=mp) for path in references]
@@ -2111,7 +2100,7 @@ class TelaProvider:
                 fields["audio"] = "forced"
             elif audio is not None or kind == "image":
                 fields["audio"] = audio if audio is not None else "none"
-            timeout = min(int(settings.get("timeoutMinutes") or 30), int(ctx.config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
+            timeout = min(int(settings.get("timeoutMinutes") or 30), int(active_config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
             try:
                 await serve.ensure_started(executable=exe, models=models, checkpoint=checkpoint,
                                            preset=str(settings.get("servePreset") or "") or None,
@@ -2139,13 +2128,39 @@ class TelaProvider:
                 temporary = Path(scratch) / filename
                 temporary.write_bytes(data)
                 temporary.replace(output_file)
+            elapsed_ms = int(round((time.monotonic() - started_monotonic) * 1000))
+            artifact_meta: dict[str, Any] = {
+                "provider": self.capability_id,
+                "role": role,
+                "kind": kind,
+                "filename": filename,
+                "sha256": digest,
+                "sizeBytes": len(data),
+                "checkpoint": Path(checkpoint).name,
+                "seed": seed,
+                "size": size,
+                "frames": frames if frames is not None else 1,
+                "elapsedMs": elapsed_ms,
+                "effectiveConfig": effective_config,
+                "requestOptions": options,
+                **({"reproducedFrom": reproduced_from_name} if reproduced_from_name else {}),
+            }
+            write_tela_artifact_meta(output_file, artifact_meta)
             self._write_tela_marker(
                 marker_path,
-                {"version": 1, "state": "completed", "request": request_hash, "filename": filename, "sha256": digest, "size": len(data)},
+                {
+                    "version": 1,
+                    "state": "completed",
+                    "request": request_hash,
+                    "filename": filename,
+                    "sha256": digest,
+                    "size": len(data),
+                    "meta": artifact_meta,
+                },
             )
             return ProviderOutcome(
                 status="completed",
-                outputs={"result": _media_value(kind, filename, ctx.run_id)},
+                outputs={"result": _media_value(kind, filename, ctx.run_id), "meta": artifact_meta},
                 external_id=f"tela:{slot}",
             )
         except ApiError as err:

@@ -1,0 +1,224 @@
+"""Unit tests for Tela foundation layer: runtime/hardware probe, L0-L3 preflight, sidecar ledger & reproduction."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from backend.domains.settings.system_service import SystemSettingsService
+from backend.engine.contracts import ProviderContext
+from backend.engine.providers.core import TelaProvider
+from backend.engine.tela_foundation import (
+    artifact_meta_path,
+    clear_probe_cache,
+    derive_tela_capabilities,
+    parse_tela_version,
+    preflight_tela_config,
+    probe_hardware_resources,
+    probe_tela_runtime,
+    read_tela_artifact_meta,
+)
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+class _FakeSettingsRepo:
+    def __init__(self, payload: dict) -> None:
+        self._payload = payload
+
+    async def get(self, key: str):
+        if key == "tela":
+            return SimpleNamespace(value=self._payload, revision=3)
+        return None
+
+
+class TelaFoundationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_probe_cache()
+
+    def test_version_and_capability_derivation(self) -> None:
+        self.assertEqual(parse_tela_version("tela 0.5.25 (cu128)"), (0, 5, 25))
+        self.assertEqual(parse_tela_version("v0.5.20-beta"), (0, 5, 20))
+        self.assertIsNone(parse_tela_version("no version here"))
+
+        caps_new = derive_tela_capabilities((0, 5, 25), "CUDA: ok\nFFmpeg: ok\ncodec_gazer: ok")
+        self.assertTrue(caps_new["liteca"])
+        self.assertTrue(caps_new["spectralSpeed"])
+        self.assertTrue(caps_new["videoCodec"])
+        self.assertTrue(caps_new["codecGazer"])
+        self.assertTrue(caps_new["cudaOk"])
+        self.assertTrue(caps_new["ffmpegOk"])
+
+        caps_old = derive_tela_capabilities((0, 5, 20), "codec_gazer: missing")
+        self.assertFalse(caps_old["liteca"])
+        self.assertFalse(caps_old["spectralSpeed"])
+        self.assertFalse(caps_old["codecGazer"])
+
+    def test_hardware_watermark_warnings(self) -> None:
+        fake_gpu = {"available": True, "device": 0, "name": "RTX 4060", "totalMiB": 8192, "freeMiB": 4096, "usedMiB": 4096}
+        fake_mem = {
+            "available": True,
+            "platform": "windows",
+            "totalPhysicalMiB": 32768,
+            "availablePhysicalMiB": 12000,
+            "totalCommitMiB": 36000,
+            "availableCommitMiB": 10000,
+        }
+        with patch("backend.engine.tela_foundation._probe_nvidia_vram", return_value=fake_gpu), patch(
+            "backend.engine.tela_foundation._probe_system_memory", return_value=fake_mem
+        ):
+            hw = probe_hardware_resources(device=0)
+        codes = {w["code"] for w in hw["warnings"]}
+        self.assertIn("LOW_VRAM", codes)
+        self.assertIn("LOW_COMMIT_LIMIT", codes)
+
+    def test_check_tela_runs_real_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "tela.exe"
+            exe.write_bytes(b"exe")
+            models = root / "models"
+            models.mkdir()
+            repo = _FakeSettingsRepo(
+                {
+                    "enabled": True,
+                    "executablePath": str(exe),
+                    "modelsPath": str(models),
+                    "device": 0,
+                }
+            )
+            svc = SystemSettingsService(repo)  # type: ignore[arg-type]
+
+            def fake_cli(args: list[str], *, timeout_seconds: float):
+                if "--version" in args:
+                    return 0, "tela v0.5.25"
+                return 0, "CUDA: ok\nFFmpeg: ok\ncodec_gazer: ok"
+
+            with patch("backend.engine.tela_foundation._run_cli_text", side_effect=fake_cli), patch(
+                "backend.engine.tela_foundation._probe_nvidia_vram",
+                return_value={"available": True, "device": 0, "name": "RTX 5090", "totalMiB": 32768, "freeMiB": 28000, "usedMiB": 4768},
+            ):
+                result = asyncio.run(svc.check_tela())
+            self.assertTrue(result["ready"])
+            self.assertEqual(result["version"], "0.5.25")
+            self.assertTrue(result["doctorOk"])
+            self.assertTrue(result["capabilities"]["liteca"])
+            self.assertTrue(result["hardware"]["gpu"]["available"])
+
+    def test_l0_to_l3_preflight_single_source_of_truth(self) -> None:
+        old_probe = {
+            "version": "0.5.20",
+            "capabilities": derive_tela_capabilities((0, 5, 20), "codec_gazer: missing"),
+            "hardware": {"warnings": [{"code": "LOW_VRAM", "message": "low vram", "suggestion": "reduce size"}]},
+        }
+        report_old = preflight_tela_config(
+            {"role": "ref2va", "stepCache": "liteca", "spectral": "speed", "refTokens": "codec", "steps": 12},
+            runtime_probe=old_probe,
+        )
+        self.assertFalse(report_old["ok"])
+        err_codes = {(e["level"], e["code"]) for e in report_old["errors"]}
+        self.assertIn(("L0", "TELA_VERSION_UNSUPPORTED"), err_codes)
+        self.assertIn(("L0", "TELA_CAPABILITY_UNAVAILABLE"), err_codes)
+        self.assertTrue(any(w["level"] == "L3" and w["code"] == "LOW_VRAM" for w in report_old["warnings"]))
+
+        # L2 mutual exclusions
+        rep_liteca_low = preflight_tela_config({"role": "ref2va", "stepCache": "liteca", "steps": 6})
+        self.assertFalse(rep_liteca_low["ok"])
+        self.assertEqual(rep_liteca_low["errors"][0]["level"], "L2")
+
+        rep_dub_img = preflight_tela_config({"role": "image", "dub": True})
+        self.assertFalse(rep_dub_img["ok"])
+        self.assertEqual(rep_dub_img["errors"][0]["level"], "L2")
+
+        # L2 distilled checkpoint high-steps warning + startupRestartFlags classification
+        rep_distilled = preflight_tela_config(
+            {"role": "ref2va", "qualityProfile": "anti_greasy", "steps": 25},
+            checkpoint_name="ref2v_turbo_8step.safetensors",
+        )
+        self.assertTrue(rep_distilled["ok"])
+        self.assertIn("quant", rep_distilled["startupRestartFlags"])
+        self.assertTrue(any(w["code"] == "TELA_DISTILLED_HIGH_STEPS" for w in rep_distilled["warnings"]))
+
+    def test_sidecar_artifact_ledger_and_reproduce_from(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "tela.exe"
+            exe.write_bytes(b"exe")
+            models = root / "models"
+            for d in ("diffusion_models", "text_encoders", "vae", "loras"):
+                (models / d).mkdir(parents=True)
+            (models / "diffusion_models" / "h3_ref2va.safetensors").write_bytes(b"ckpt")
+            (models / "text_encoders" / "qwen.safetensors").write_bytes(b"te")
+            (models / "vae" / "video_vae.safetensors").write_bytes(b"vae")
+            (models / "vae" / "audio_vae.safetensors").write_bytes(b"avae")
+
+            settings_repo = _FakeSettingsRepo(
+                {
+                    "enabled": True,
+                    "executablePath": str(exe),
+                    "modelsPath": str(models),
+                    "checkpoints": {"ref2va": "h3_ref2va.safetensors"},
+                    "textEncoder": "qwen.safetensors",
+                    "videoVae": "video_vae.safetensors",
+                    "audioVae": "audio_vae.safetensors",
+                    "serveEnabled": True,
+                    "device": 0,
+                }
+            )
+            serve = AsyncMock()
+            serve.ensure_started = AsyncMock()
+            serve.render_video = AsyncMock(return_value=MP4_BYTES)
+
+            provider = TelaProvider(settings_repo=settings_repo, artifacts_root=root, serve_manager=serve)
+            run_id = uuid4()
+            ctx1 = ProviderContext(
+                run_id=run_id,
+                step_id="seg1",
+                item_key="0",
+                inputs={"prompt": "A cinematic shot", "seed": 7777, "size": "0.5mp", "frames": 49},
+                config={"role": "ref2va", "qualityProfile": "fast", "steps": 14},
+                cancel_event=asyncio.Event(),
+            )
+            out1 = asyncio.run(provider.execute(ctx1))
+            self.assertEqual(out1.status, "completed")
+            meta1 = out1.outputs["meta"]
+            self.assertEqual(meta1["seed"], 7777)
+            self.assertEqual(meta1["checkpoint"], "h3_ref2va.safetensors")
+            self.assertEqual(meta1["effectiveConfig"]["stepCache"], "liteca")
+            self.assertEqual(meta1["effectiveConfig"]["spectral"], "speed")
+            self.assertIsInstance(meta1["elapsedMs"], int)
+
+            first_file = root / str(run_id) / "outputs" / "media" / meta1["filename"]
+            self.assertTrue(artifact_meta_path(first_file).is_file())
+            disk_meta = read_tela_artifact_meta(first_file)
+            self.assertIsNotNone(disk_meta)
+            assert disk_meta is not None
+            self.assertEqual(disk_meta["seed"], 7777)
+
+            # Second run reproduces from first artifact, overriding only qualityProfile -> anti_greasy
+            ctx2 = ProviderContext(
+                run_id=run_id,
+                step_id="seg1_refine",
+                item_key="0",
+                inputs={"prompt": "A cinematic shot"},
+                config={"reproduceFrom": meta1["filename"], "qualityProfile": "anti_greasy", "stepCache": "off", "spectral": "off"},
+                cancel_event=asyncio.Event(),
+            )
+            out2 = asyncio.run(provider.execute(ctx2))
+            self.assertEqual(out2.status, "completed")
+            meta2 = out2.outputs["meta"]
+            self.assertEqual(meta2["seed"], 7777)
+            self.assertEqual(meta2["size"], "0.5mp")
+            self.assertEqual(meta2["frames"], 49)
+            self.assertEqual(meta2["reproducedFrom"], meta1["filename"])
+            self.assertEqual(meta2["effectiveConfig"]["videoVaeDecodeQuant"], "fp16")
+            self.assertEqual(meta2["effectiveConfig"]["spark"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()
