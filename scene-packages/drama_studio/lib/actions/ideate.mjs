@@ -17,14 +17,17 @@ import {
 export async function ideateTopics({ framework, inputs, log }) {
   const niche = String(inputs.niche || inputs.idea || "").trim();
   if (!niche) throw new Error("请填写赛道方向或灵感关键词（idea / niche）");
+  const mergedTopicConstraints = [
+    typeof inputs.custom_prompt === "string" ? inputs.custom_prompt.trim() : "",
+    typeof inputs.constraints === "string" ? inputs.constraints.trim() : "",
+  ].filter(Boolean).join("\n\n");
   const sceneInputs = {
     niche,
     emotion_tone: inputs.emotion_tone || "强反转 / 爽感",
     ...(inputs.audience ? { audience: String(inputs.audience).trim() } : {}),
     ...(inputs.count ? { count: Number(inputs.count) } : { count: 6 }),
-    ...(inputs.constraints ? { constraints: String(inputs.constraints).trim() } : {}),
+    ...(mergedTopicConstraints ? { constraints: mergedTopicConstraints } : {}),
   };
-  log("info", "开始孵化爆款选题", { niche: niche.slice(0, 60) });
   const res = await runBoundScene(framework, {
     scene: "topic",
     inputValues: sceneInputs,
@@ -49,11 +52,23 @@ export async function createStory({ framework, inputs, log }) {
   const { value: existingSeries } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const existingBible = String(inputs.existing_bible || inputs.series_bible || existingSeries.series_bible || "").trim();
   const formatPreset = resolveFormatPreset(inputs.format_preset || existingSeries.format_preset);
-  const storyStandard = formatStandardPromptBlock(formatPreset.key, "story");
+  const customPrompt = (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim())
+    || (typeof existingSeries.custom_prompt === "string" && existingSeries.custom_prompt.trim())
+    || "";
+  const rawPromptMode = (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim())
+    || (typeof existingSeries.prompt_mode === "string" && existingSeries.prompt_mode.trim())
+    || "append";
+  const promptMode = rawPromptMode.toLowerCase() === "replace" ? "replace" : "append";
+  const storyStandard = formatStandardPromptBlock(
+    formatPreset.key,
+    "story",
+    inputs.format_overrides || existingSeries.format_overrides || null,
+    { customPrompt, promptMode },
+  );
   const baseStyleTone = String(inputs.style || existingSeries.style || formatPreset.defaultStyle).trim();
 
   const sceneInputs = {
-    premise: `${premise}\n\n${storyStandard}`,
+    premise: storyStandard ? `${premise}\n\n${storyStandard}` : premise,
     mode: inputs.mode || (existingBible ? "续写下一集（基于已有设定与前情）" : "系列剧 / 漫剧（世界观 + 分集大纲 + 首集正文）"),
     genre: inputs.genre || "悬疑反转",
     ...(inputs.episode_count ? { episode_count: Number(inputs.episode_count) } : { episode_count: 3 }),
@@ -139,8 +154,10 @@ export async function adaptSource({ framework, inputs, log }) {
   const sourceText = String(inputs.source_text || inputs.idea || "").trim();
   if (!sourceText) throw new Error("请粘贴需要改编的原始长文或小说内容（idea / source_text）");
   const formatPreset = resolveFormatPreset(inputs.format_preset);
+  const customPrompt = typeof inputs.custom_prompt === "string" ? inputs.custom_prompt.trim() : "";
+  const promptMode = String(inputs.prompt_mode || "append").trim().toLowerCase() === "replace" ? "replace" : "append";
   const keepParts = [
-    formatStandardPromptBlock(formatPreset.key, "story"),
+    formatStandardPromptBlock(formatPreset.key, "story", inputs.format_overrides || null, { customPrompt, promptMode }),
     typeof inputs.keep_requirements === "string" && inputs.keep_requirements.trim() ? inputs.keep_requirements.trim() : "",
   ].filter(Boolean);
   const sceneInputs = {

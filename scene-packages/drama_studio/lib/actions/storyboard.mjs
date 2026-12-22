@@ -104,7 +104,7 @@ export function buildBoardsFromContext({
   ratio,
   bible,
 }) {
-  const limit = Math.min(20, Math.max(1, Number(maxSheets || 6)));
+  const limit = Math.min(60, Math.max(1, Number(maxSheets || 6)));
   const defaultSec = Math.max(3, Math.min(15, Math.round(Number(formatPreset?.recommendedSegmentSeconds || 5))));
   const explicit = parseStoryboardShotsInput(storyboardShots);
 
@@ -348,26 +348,37 @@ export async function generateStoryboard({ framework, inputs, log }) {
     throw new Error("请提供剧情内容或 storyboard_shots，或先运行故事/短视频策划步骤");
   }
 
-  const directorBlock = formatDirectorTreatmentBlock({
-    directorStyle: inherited.director_style || formatPreset.defaultDirectorStyle,
-    directorTreatment: inherited.director_treatment,
+  const isReplacePromptMode = inherited.prompt_mode === "replace";
+  const useDefaultDirector = !isReplacePromptMode
+    || Boolean(typeof inputs.director_style === "string" && inputs.director_style.trim())
+    || Boolean(typeof inputs.director_treatment === "string" && inputs.director_treatment.trim());
+  const directorBlock = useDefaultDirector
+    ? formatDirectorTreatmentBlock({
+        directorStyle: inherited.director_style || (isReplacePromptMode ? "" : formatPreset.defaultDirectorStyle),
+        directorTreatment: inherited.director_treatment,
+      })
+    : "";
+  const storyboardStandard = formatStandardPromptBlock(formatPreset.key, "storyboard", inherited.format_overrides, {
+    customPrompt: inherited.custom_prompt,
+    promptMode: inherited.prompt_mode,
   });
-  const storyboardStandard = formatStandardPromptBlock(formatPreset.key, "storyboard", inherited.format_overrides);
   const prefixBlocks = [];
-  if (!baseStory.includes("【内容制作标准：")) {
+  if (storyboardStandard && !baseStory.includes("【内容制作标准")) {
     prefixBlocks.push(storyboardStandard);
   }
   if (directorBlock && !baseStory.includes("【导演阐述与视听语言")) {
     prefixBlocks.push(`【导演阐述与视听语言（分镜景别、运镜、表演与剪辑点必须严格体现）】\n${directorBlock}`);
   }
-  if (storyboardMode === "single_frame") {
-    prefixBlocks.push(
-      `【单格全画幅关键帧分镜约束】每张分镜图严格只画 1 格完整全画幅电影画面（panel_count 必须为 1，严禁多格拼图/分栏/漫画边框/文字气泡），画幅严格按 ${effectiveRatio} 构图；每张的 image_prompt 精炼控制在 120 字以内以防截断。`,
-    );
-  } else {
-    prefixBlocks.push(
-      `【每段 1–4 镜 + 1 张分镜图标准】默认每段视频 ${formatPreset.recommendedSegmentSeconds} 秒（上限 ${formatPreset.maxRecommendedSegmentSeconds} 秒），按剧情松紧灵活规划为 1–4 格（panel_count=1..4，最多 4 格，不硬凑）完整分镜图，1 张分镜图对应本段 1–4 个干净硬切镜头，画幅严格按 ${effectiveRatio} 构图。`,
-    );
+  if (!isReplacePromptMode) {
+    if (storyboardMode === "single_frame") {
+      prefixBlocks.push(
+        `【单格全画幅关键帧分镜约束】每张分镜图严格只画 1 格完整全画幅电影画面（panel_count 必须为 1，严禁多格拼图/分栏/漫画边框/文字气泡），画幅严格按 ${effectiveRatio} 构图；每张的 image_prompt 精炼控制在 120 字以内以防截断。`,
+      );
+    } else {
+      prefixBlocks.push(
+        `【每段 1–4 镜 + 1 张分镜图标准】默认每段视频 ${formatPreset.recommendedSegmentSeconds} 秒（上限 ${formatPreset.maxRecommendedSegmentSeconds} 秒），按剧情松紧灵活规划为 1–4 格（panel_count=1..4，最多 4 格，不硬凑）完整分镜图，1 张分镜图对应本段 1–4 个干净硬切镜头，画幅严格按 ${effectiveRatio} 构图。`,
+      );
+    }
   }
   const story = prefixBlocks.length ? `${prefixBlocks.join("\n\n")}\n\n${baseStory}` : baseStory;
 
@@ -378,7 +389,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
     ...inherited.prop_assets,
   ].slice(0, 16);
   const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
-  const maxSheets = Math.min(20, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
+  const maxSheets = Math.min(60, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
   const seed = (inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "")
     ? Number(inputs.seed)
     : undefined;

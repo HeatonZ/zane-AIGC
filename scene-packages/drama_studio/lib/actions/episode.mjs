@@ -44,8 +44,12 @@ export async function createEpisode({ framework, inputs, log }) {
     }
     if (typeof inputs.style === "string" && inputs.style.trim()) sDoc.style = inputs.style.trim();
     if (typeof inputs.style_lock === "boolean") sDoc.style_lock = inputs.style_lock;
-    if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) sDoc.style_negative = inputs.style_negative.trim();
     if (typeof inputs.director_style === "string" && inputs.director_style.trim()) sDoc.director_style = inputs.director_style.trim();
+    if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) sDoc.director_treatment = inputs.director_treatment.trim();
+    if (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim()) sDoc.custom_prompt = inputs.custom_prompt.trim();
+    if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
+      sDoc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
+    }
     if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) sDoc.director_treatment = inputs.director_treatment.trim();
     if (!existingSeriesDoc?.value || !sDoc.ratio) {
       if (inputs.ratio) sDoc.ratio = normalizeRatioOption(inputs.ratio);
@@ -75,8 +79,11 @@ export async function createEpisode({ framework, inputs, log }) {
         ? parseFormatOverrides(inputs.format_overrides)
         : (updatedSeries.format_overrides || null);
       ep.style = String(inputs.style || updatedSeries.style || "").trim();
-      ep.style_lock = typeof inputs.style_lock === "boolean" ? inputs.style_lock : updatedSeries.style_lock !== false;
-      ep.style_negative = String(inputs.style_negative || updatedSeries.style_negative || "").trim();
+      ep.director_style = String(inputs.director_style || updatedSeries.director_style || "").trim();
+      ep.director_treatment = String(inputs.director_treatment || updatedSeries.director_treatment || "").trim();
+      ep.custom_prompt = String(inputs.custom_prompt || updatedSeries.custom_prompt || "").trim();
+      const rawMode = String(inputs.prompt_mode || updatedSeries.prompt_mode || "append").trim().toLowerCase();
+      ep.prompt_mode = rawMode === "replace" ? "replace" : "append";
       ep.director_style = String(inputs.director_style || updatedSeries.director_style || "").trim();
       ep.director_treatment = String(inputs.director_treatment || updatedSeries.director_treatment || "").trim();
       ep.genre = String(inputs.genre || updatedSeries.genre || "").trim();

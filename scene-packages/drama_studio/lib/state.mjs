@@ -117,8 +117,10 @@ export function createEmptySeries(series) {
     format_overrides: null,
     genre: "",
     style: "",
-    style_lock: true,
-    style_negative: "",
+    director_style: "",
+    director_treatment: "",
+    custom_prompt: "",
+    prompt_mode: "append",
     director_style: "",
     director_treatment: "",
     ratio: "9:16 (Portrait Widescreen)",
@@ -139,8 +141,10 @@ function compactSeriesRecord(sDoc) {
     ...(sDoc.format_overrides ? { format_overrides: sDoc.format_overrides } : {}),
     series_bible: String(sDoc.series_bible || "").slice(0, 1200),
     style: sDoc.style || "",
-    style_lock: sDoc.style_lock !== false,
-    style_negative: sDoc.style_negative || "",
+    director_style: sDoc.director_style || "",
+    director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
+    ...(sDoc.custom_prompt ? { custom_prompt: String(sDoc.custom_prompt).slice(0, 600) } : {}),
+    ...(sDoc.prompt_mode && sDoc.prompt_mode !== "append" ? { prompt_mode: sDoc.prompt_mode } : {}),
     director_style: sDoc.director_style || "",
     director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
@@ -183,8 +187,10 @@ export function createEmptyEpisode(series, episodeNo) {
     format_overrides: null,
     series_bible: "",
     bible: "",
-    style: "",
-    style_lock: true,
+    director_style: "",
+    director_treatment: "",
+    custom_prompt: "",
+    prompt_mode: "",
     style_negative: "",
     director_style: "",
     director_treatment: "",
@@ -533,6 +539,19 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     "0.98",
   );
 
+  const customPrompt = (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim())
+    || (typeof episodeDoc?.custom_prompt === "string" && episodeDoc.custom_prompt.trim())
+    || (typeof seriesDoc?.custom_prompt === "string" && seriesDoc.custom_prompt.trim())
+    || "";
+
+  const rawPromptMode = (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim())
+    || (typeof episodeDoc?.prompt_mode === "string" && episodeDoc.prompt_mode.trim())
+    || (typeof seriesDoc?.prompt_mode === "string" && seriesDoc.prompt_mode.trim())
+    || "append";
+  const promptMode = rawPromptMode.toLowerCase() === "replace" ? "replace" : "append";
+
+  const rawPrompt = typeof inputs.raw_prompt === "string" ? inputs.raw_prompt.trim() : "";
+
   return {
     bible: inputBible || epBible || seriesBible,
     format_preset: formatPreset,
@@ -543,6 +562,9 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     style_negative: styleNegative,
     director_style: directorStyle,
     director_treatment: directorTreatment,
+    custom_prompt: customPrompt,
+    prompt_mode: promptMode,
+    raw_prompt: rawPrompt,
     ratio,
     mp,
     symbolic_prop_mode: symbolicPropMode,

@@ -43,6 +43,10 @@ export async function createSeries({ framework, inputs, log }) {
       if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string" && inputs.director_style.trim()) doc.director_style = inputs.director_style.trim();
       else if (!doc.director_style && inputs.format_preset) doc.director_style = preset.defaultDirectorStyle;
+      if (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim()) doc.custom_prompt = inputs.custom_prompt.trim();
+      if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
+        doc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
+      }
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio, preset.defaultRatio || "9:16 (Portrait Widescreen)");
       else if (inputs.format_preset && preset.defaultRatio) doc.ratio = normalizeRatioOption(preset.defaultRatio);
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") doc.mp = normalizeMpOption(inputs.mp);
@@ -90,6 +94,10 @@ export async function updateSeries({ framework, inputs, log }) {
       if (typeof inputs.style_lock === "boolean") doc.style_lock = inputs.style_lock;
       if (typeof inputs.style_negative === "string") doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string") doc.director_style = inputs.director_style.trim();
+      if (typeof inputs.custom_prompt === "string") doc.custom_prompt = inputs.custom_prompt.trim();
+      if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
+        doc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
+      }
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio);
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") doc.mp = normalizeMpOption(inputs.mp);
       if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
