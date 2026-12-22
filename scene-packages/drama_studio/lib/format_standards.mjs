@@ -306,6 +306,16 @@ export function formatStandardPromptBlock(formatPresetKey, stage = "plan", forma
         ? preset.segmentRules
         : [...preset.storyRules, ...preset.storyboardRules.slice(0, 1)];
   const rules = [...baseRules];
+  if (stage === "story" || stage === "plan") {
+    rules.push(
+      "【反口号化、强戏剧潜台词】严禁空洞网文口号式台词（如“记住这名字”“我是废物？”“抢光女主资源”）；台词必须直指具体利益筹码、当面反讽或致命信息差，让情绪靠动作反差、停顿与微表情演透，绝不靠角色喊口号。",
+    );
+  }
+  if (stage === "plan" || stage === "storyboard") {
+    rules.push(
+      "【画面具体可拍 + 单段 1–4 镜硬切结构】严禁写不可拍的抽象概念词（如“灰白线框”“气运金线”“眼底嫉恨一闪”），一律改写为具体物理光影、材质破坏、道具交互与面部肌肉微动作；每段按 1–4 个独立硬切镜头（Shot 1 → Shot 2…，最多 4 镜）编排，每个镜头写清「景别 + 单一主体动作 + 情绪转折 + 对应台词」，严禁把多个切镜动作揉成一整段推拉甩镜一镜到底。",
+    );
+  }
   if (Number.isFinite(Number(preset.payoffIntervalSeconds)) && Number(preset.payoffIntervalSeconds) > 0) {
     const gap = Number(preset.payoffIntervalSeconds);
     rules.push(
