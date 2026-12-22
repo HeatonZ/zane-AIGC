@@ -1,4 +1,4 @@
-"""Unit tests for Tela foundation layer: runtime/hardware probe, L0-L3 preflight, sidecar ledger & reproduction."""
+"""Unit tests for Tela foundation layer: runtime/doctor probe, L0-L3 preflight, sidecar ledger & reproduction."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,6 @@ from backend.engine.tela_foundation import (
     derive_tela_capabilities,
     parse_tela_version,
     preflight_tela_config,
-    probe_hardware_resources,
     probe_tela_runtime,
     read_tela_artifact_meta,
 )
@@ -59,24 +58,6 @@ class TelaFoundationTests(unittest.TestCase):
         self.assertFalse(caps_old["spectralSpeed"])
         self.assertFalse(caps_old["codecGazer"])
 
-    def test_hardware_watermark_warnings(self) -> None:
-        fake_gpu = {"available": True, "device": 0, "name": "RTX 4060", "totalMiB": 8192, "freeMiB": 4096, "usedMiB": 4096}
-        fake_mem = {
-            "available": True,
-            "platform": "windows",
-            "totalPhysicalMiB": 32768,
-            "availablePhysicalMiB": 12000,
-            "totalCommitMiB": 36000,
-            "availableCommitMiB": 10000,
-        }
-        with patch("backend.engine.tela_foundation._probe_nvidia_vram", return_value=fake_gpu), patch(
-            "backend.engine.tela_foundation._probe_system_memory", return_value=fake_mem
-        ):
-            hw = probe_hardware_resources(device=0)
-        codes = {w["code"] for w in hw["warnings"]}
-        self.assertIn("LOW_VRAM", codes)
-        self.assertIn("LOW_COMMIT_LIMIT", codes)
-
     def test_check_tela_runs_real_probe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -98,23 +79,18 @@ class TelaFoundationTests(unittest.TestCase):
                 if "--version" in args:
                     return 0, "tela v0.5.25"
                 return 0, "CUDA: ok\nFFmpeg: ok\ncodec_gazer: ok"
-
-            with patch("backend.engine.tela_foundation._run_cli_text", side_effect=fake_cli), patch(
-                "backend.engine.tela_foundation._probe_nvidia_vram",
-                return_value={"available": True, "device": 0, "name": "RTX 5090", "totalMiB": 32768, "freeMiB": 28000, "usedMiB": 4768},
-            ):
+            with patch("backend.engine.tela_foundation._run_cli_text", side_effect=fake_cli):
                 result = asyncio.run(svc.check_tela())
             self.assertTrue(result["ready"])
             self.assertEqual(result["version"], "0.5.25")
             self.assertTrue(result["doctorOk"])
             self.assertTrue(result["capabilities"]["liteca"])
-            self.assertTrue(result["hardware"]["gpu"]["available"])
+            self.assertNotIn("hardware", result)
 
     def test_l0_to_l3_preflight_single_source_of_truth(self) -> None:
         old_probe = {
             "version": "0.5.20",
             "capabilities": derive_tela_capabilities((0, 5, 20), "codec_gazer: missing"),
-            "hardware": {"warnings": [{"code": "LOW_VRAM", "message": "low vram", "suggestion": "reduce size"}]},
         }
         report_old = preflight_tela_config(
             {"role": "ref2va", "stepCache": "liteca", "spectral": "speed", "refTokens": "codec", "steps": 12},
@@ -124,7 +100,6 @@ class TelaFoundationTests(unittest.TestCase):
         err_codes = {(e["level"], e["code"]) for e in report_old["errors"]}
         self.assertIn(("L0", "TELA_VERSION_UNSUPPORTED"), err_codes)
         self.assertIn(("L0", "TELA_CAPABILITY_UNAVAILABLE"), err_codes)
-        self.assertTrue(any(w["level"] == "L3" and w["code"] == "LOW_VRAM" for w in report_old["warnings"]))
 
         # L2 mutual exclusions
         rep_liteca_low = preflight_tela_config({"role": "ref2va", "stepCache": "liteca", "steps": 6})

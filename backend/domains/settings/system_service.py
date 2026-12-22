@@ -459,14 +459,12 @@ class SystemSettingsService:
         probe = await asyncio.to_thread(
             probe_tela_runtime,
             cfg["executablePath"],
-            device=int(cfg.get("device") or 0),
             use_cache=False,
         )
         version = probe.get("version")
         doctor_summary = probe.get("doctorSummary") or None
         doctor_ok = bool(probe.get("doctorOk"))
         capabilities = probe.get("capabilities") or {}
-        hardware = probe.get("hardware") or {}
         checks = [
             {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "Tela CLI 存在" if exe_ok else "未找到 Tela 可执行文件"},
             {"code": "models_dir", "status": "pass" if mod_ok else "fail", "message": "模型目录存在" if mod_ok else "未找到 Tela 模型目录"},
@@ -486,14 +484,6 @@ class SystemSettingsService:
                     "message": "tela doctor 通过" if doctor_ok else "tela doctor 返回非零或未就绪",
                 }
             )
-        for hw_warn in hardware.get("warnings") or []:
-            checks.append(
-                {
-                    "code": str(hw_warn.get("code") or "hardware_warn").lower(),
-                    "status": "warn",
-                    "message": str(hw_warn.get("message") or ""),
-                }
-            )
         return {
             "revision": cfg["revision"],
             "configured": cfg["configured"],
@@ -505,7 +495,6 @@ class SystemSettingsService:
             "doctor": doctor_summary,
             "doctorOk": doctor_ok,
             "capabilities": capabilities,
-            "hardware": hardware,
             "checks": checks,
         }
 
