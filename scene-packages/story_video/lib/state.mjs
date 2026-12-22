@@ -1,0 +1,413 @@
+/**
+ * 故事视频（story_video v3.0.0）分片状态账本（基于 framework.store 乐观锁）。
+ *
+ * 借鉴短剧工坊的分片策略：
+ * - story-state：轻量总览投影（seriesList、series 摘要、stories 摘要，控制在几十 KB 内）。
+ * - series_<hash>：系列级档案（世界观、画风/画风锁、说书人音色、字幕/画幅默认配置、跨故事继承的定妆资产）。
+ * - story_<hash>：单个故事详细档案（文案拆句、逐镜提示词与多版本 takes、缓存旁白音轨、配乐、成片记录）。
+ */
+import { DEFAULT_IMAGE_STYLE, DEFAULT_VOICE_INSTRUCT } from "./style_presets.mjs";
+
+export const SUMMARY_KEY = "story-state";
+const MAX_TAKES_PER_FRAME = 20;
+const MAX_ASSET_HISTORY = 12;
+
+const CANONICAL_RATIO_MAP = {
+  "1:1": "1:1 (Square)",
+  "3:4": "3:4 (Portrait Standard)",
+  "4:3": "4:3 (Standard)",
+  "9:16": "9:16 (Portrait Widescreen)",
+  "16:9": "16:9 (Widescreen)",
+};
+
+export function normalizeRatioOption(value, fallback = "9:16 (Portrait Widescreen)") {
+  const raw = String(value ?? "").trim();
+  if (!raw) return fallback;
+  const token = raw.split(/\s+/)[0];
+  if (CANONICAL_RATIO_MAP[token]) return CANONICAL_RATIO_MAP[token];
+  for (const [k, canonical] of Object.entries(CANONICAL_RATIO_MAP)) {
+    if (raw.toLowerCase() === canonical.toLowerCase() || raw.startsWith(k + " ")) {
+      return canonical;
+    }
+  }
+  return raw;
+}
+
+export function normalizeMpOption(value, fallback = "2") {
+  const raw = String(value ?? "").trim();
+  return ["1", "2", "4"].includes(raw) ? raw : fallback;
+}
+
+export function normalizeBool(value, fallback = false) {
+  if (value === undefined || value === null || value === "") return fallback;
+  if (typeof value === "boolean") return value;
+  const s = String(value).trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(s)) return true;
+  if (["false", "0", "no", "off"].includes(s)) return false;
+  return fallback;
+}
+
+export function safeId(value, label) {
+  const text = String(value ?? "").trim();
+  if (!text) throw new Error(`${label}不能为空`);
+  if (text.length > 48) throw new Error(`${label}最多 48 个字符`);
+  if (/[\\/\x00-\x1f:*?"<>|]/.test(text) || text.includes("..") || /^\./.test(text) || /\.$/.test(text)) {
+    throw new Error(`${label}里不能包含斜杠、冒号、问号、星号、竖线、引号或连续的点`);
+  }
+  return text;
+}
+
+export function storyKey(series, episodeNo) {
+  return `${series} #${episodeNo}`;
+}
+
+export function storyLabel(series, episodeNo) {
+  return `${series} 第${episodeNo}篇`;
+}
+
+function hashStoreToken(input) {
+  const bytes = new TextEncoder().encode(String(input ?? ""));
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+export function seriesStoreKey(series) {
+  return "series_" + hashStoreToken(series);
+}
+
+export function storyStoreKey(series, episodeNo) {
+  return "story_" + hashStoreToken(series + "\0" + episodeNo);
+}
+
+export function hasStore(framework) {
+  return Boolean(framework && framework.store && typeof framework.store.get === "function" && typeof framework.store.set === "function");
+}
+
+export async function loadDoc(framework, key, fallbackFactory) {
+  if (!hasStore(framework)) {
+    return { doc: null, value: fallbackFactory(), revision: 0 };
+  }
+  const doc = await framework.store.get(key);
+  const value = doc && doc.value && typeof doc.value === "object"
+    ? structuredClone(doc.value)
+    : fallbackFactory();
+  return { doc, value, revision: doc?.revision ?? 0 };
+}
+
+export async function updateDoc(framework, key, fallbackFactory, mutate, log) {
+  if (!hasStore(framework)) {
+    const value = fallbackFactory();
+    const result = await mutate(value, 0);
+    return { value, result };
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { value, revision } = await loadDoc(framework, key, fallbackFactory);
+    const result = await mutate(value, revision);
+    try {
+      await framework.store.set(key, value, { expectedRevision: revision });
+      return { value, result };
+    } catch (error) {
+      const conflict = /CONFLICT|409|已被修改/.test(String(error && error.message ? error.message : error));
+      if (!conflict || attempt === 2) throw error;
+      log?.("warn", "故事账本写入遇到并发冲突，重读最新 revision 后重试", { key, attempt: attempt + 1 });
+    }
+  }
+  throw new Error(`故事账本写入失败：${key}`);
+}
+
+export function createEmptySummary() {
+  return { schemaVersion: 3, seriesList: [], series: {}, stories: {} };
+}
+
+export function createEmptySeries(series) {
+  return {
+    series,
+    series_bible: "",
+    style_preset: "电影感叙事插画",
+    image_style: DEFAULT_IMAGE_STYLE,
+    style_lock: "",
+    style_negative: "",
+    symbolic_prop_mode: false,
+    ratio: "9:16 (Portrait Widescreen)",
+    image_mp: "2",
+    voice: "vivian",
+    voice_instruct: DEFAULT_VOICE_INSTRUCT,
+    voice_reference: [],
+    subtitle_position: "center",
+    subtitle_size: "large",
+    subtitle_color: "white_outline",
+    bgm_mode: "none",
+    bgm_prompt: "",
+    bgm_volume: 0.18,
+    motion: "ken_burns",
+    transition: "crossfade",
+    character_prompt: "",
+    character_assets: [],
+    scene_assets: [],
+    asset_history: {
+      character_assets: {},
+      scene_assets: {},
+      voice_reference: {},
+    },
+    deleted: false,
+    deletedAt: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createEmptyStory(series, episodeNo) {
+  return {
+    series,
+    episode_no: episodeNo,
+    storyId: storyKey(series, episodeNo),
+    title: "",
+    story: "",
+    storyLines: [],
+    style_preset: "",
+    image_style: "",
+    style_lock: "",
+    style_negative: "",
+    symbolic_prop_mode: null,
+    ratio: "",
+    image_mp: "",
+    voice: "",
+    voice_instruct: "",
+    voice_reference: [],
+    subtitle_position: "",
+    subtitle_size: "",
+    subtitle_color: "",
+    bgm_mode: "",
+    bgm_prompt: "",
+    bgm_volume: null,
+    motion: "",
+    transition: "",
+    character_prompt: "",
+    character_assets: [],
+    scene_assets: [],
+    asset_history: {
+      character_assets: {},
+      scene_assets: {},
+      voice_reference: {},
+    },
+    frames: [],
+    narration: null,
+    bgm: null,
+    finalVideo: null,
+    deleted: false,
+    deletedAt: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function toCompactAssetRef(item, fallbackName = "") {
+  if (!item) return null;
+  if (typeof item === "string") {
+    const url = item.trim();
+    if (!url) return null;
+    return { url, ...(fallbackName ? { assetName: fallbackName } : {}) };
+  }
+  if (typeof item === "object") {
+    const out = {};
+    if (item.assetId) out.assetId = String(item.assetId).trim();
+    if (Number(item.assetVersion) > 0) out.assetVersion = Number(item.assetVersion);
+    if (item.url && String(item.url).trim()) out.url = String(item.url).trim();
+    const name = String(item.assetName || item.name || fallbackName || "").trim();
+    if (name) out.assetName = name;
+    if (!out.assetId && !out.url) return null;
+    return out;
+  }
+  return null;
+}
+
+export function assetRefIdentity(ref) {
+  if (!ref) return "";
+  if (typeof ref === "string") return ref.trim();
+  if (ref.assetId) return `${ref.assetId}@${ref.assetVersion || 1}`;
+  if (ref.url) return String(ref.url).trim();
+  return "";
+}
+
+export function extractAssetEntityKey(ref, fallback = "default") {
+  if (ref && typeof ref === "object") {
+    const name = String(ref.assetName || ref.name || "").trim();
+    if (name) return name.toLowerCase();
+  }
+  return assetRefIdentity(ref) || fallback;
+}
+
+export function getAssetFieldFromType(rawType) {
+  const t = String(rawType || "character").trim().toLowerCase();
+  if (["scene", "scenes", "scene_assets", "背景", "场景"].includes(t)) return "scene_assets";
+  if (["voice", "voice_reference", "音色", "配音"].includes(t)) return "voice_reference";
+  return "character_assets";
+}
+
+export function archiveAssetVersions(doc, field, refs, seriesName) {
+  if (!doc.asset_history || typeof doc.asset_history !== "object") {
+    doc.asset_history = { character_assets: {}, scene_assets: {}, voice_reference: {} };
+  }
+  if (!doc.asset_history[field] || typeof doc.asset_history[field] !== "object") {
+    doc.asset_history[field] = {};
+  }
+  const bucket = doc.asset_history[field];
+  const now = new Date().toISOString();
+  for (const ref of refs) {
+    const key = extractAssetEntityKey(ref, seriesName || "asset");
+    const list = Array.isArray(bucket[key]) ? bucket[key] : [];
+    const nextVersion = list.length ? (list[list.length - 1].version || list.length) + 1 : 1;
+    list.push({ version: nextVersion, savedAt: now, ref: structuredClone(ref) });
+    bucket[key] = list.slice(-MAX_ASSET_HISTORY);
+  }
+}
+
+export function mergeAssetList(existing = [], incoming = []) {
+  const out = [];
+  const seen = new Set();
+  for (const item of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    const compact = toCompactAssetRef(item);
+    if (!compact) continue;
+    const id = assetRefIdentity(compact);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(compact);
+  }
+  return out;
+}
+
+export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
+  const s = seriesDoc || {};
+  const e = storyDoc || {};
+  const pickStr = (key, fallback = "") => {
+    const iv = inputs[key];
+    if (iv !== undefined && iv !== null && String(iv).trim() !== "") return String(iv).trim();
+    if (e[key] !== undefined && e[key] !== null && String(e[key]).trim() !== "") return String(e[key]).trim();
+    if (s[key] !== undefined && s[key] !== null && String(s[key]).trim() !== "") return String(s[key]).trim();
+    return fallback;
+  };
+  const pickBool = (key, fallback = false) => {
+    if (inputs[key] !== undefined && inputs[key] !== null && inputs[key] !== "") return normalizeBool(inputs[key], fallback);
+    if (e[key] !== undefined && e[key] !== null) return Boolean(e[key]);
+    if (s[key] !== undefined && s[key] !== null) return Boolean(s[key]);
+    return fallback;
+  };
+  const pickNum = (key, fallback) => {
+    const raw = inputs[key] ?? e[key] ?? s[key];
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : fallback;
+  };
+
+  const characterAssets = mergeAssetList(s.character_assets, e.character_assets);
+  const sceneAssets = mergeAssetList(s.scene_assets, e.scene_assets);
+  const voiceReference = mergeAssetList(s.voice_reference, e.voice_reference);
+
+  return {
+    series_bible: pickStr("series_bible", ""),
+    style_preset: pickStr("style_preset", "电影感叙事插画"),
+    image_style: pickStr("image_style", DEFAULT_IMAGE_STYLE),
+    style_lock: pickStr("style_lock", ""),
+    style_negative: pickStr("style_negative", ""),
+    symbolic_prop_mode: pickBool("symbolic_prop_mode", false),
+    ratio: normalizeRatioOption(pickStr("ratio", "9:16 (Portrait Widescreen)")),
+    image_mp: normalizeMpOption(pickStr("image_mp", "2")),
+    voice: pickStr("voice", "vivian"),
+    voice_instruct: pickStr("voice_instruct", DEFAULT_VOICE_INSTRUCT),
+    voice_reference: voiceReference,
+    subtitle_position: pickStr("subtitle_position", "center"),
+    subtitle_size: pickStr("subtitle_size", "large"),
+    subtitle_color: pickStr("subtitle_color", "white_outline"),
+    bgm_mode: pickStr("bgm_mode", "none"),
+    bgm_prompt: pickStr("bgm_prompt", ""),
+    bgm_volume: Math.max(0.05, Math.min(0.5, pickNum("bgm_volume", 0.18))),
+    motion: pickStr("motion", "ken_burns"),
+    transition: pickStr("transition", "crossfade"),
+    character_prompt: pickStr("character_prompt", ""),
+    character_assets: characterAssets,
+    scene_assets: sceneAssets,
+  };
+}
+
+export function appendFrameTake(frame, take) {
+  const takes = Array.isArray(frame.takes) ? [...frame.takes] : [];
+  takes.push(take);
+  frame.takes = takes.slice(-MAX_TAKES_PER_FRAME);
+  frame.selectedTakeId = take.takeId;
+  frame.updatedAt = take.createdAt || new Date().toISOString();
+}
+
+export function getSelectedFrameImage(frame) {
+  if (!frame || !Array.isArray(frame.takes) || !frame.takes.length) return null;
+  const hit = frame.selectedTakeId
+    ? frame.takes.find((t) => t.takeId === frame.selectedTakeId)
+    : null;
+  return (hit || frame.takes[frame.takes.length - 1])?.image || null;
+}
+
+export async function syncSeriesSummary(framework, seriesDoc, log) {
+  if (!hasStore(framework)) return;
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (!summary.series || typeof summary.series !== "object") summary.series = {};
+    if (!Array.isArray(summary.seriesList)) summary.seriesList = [];
+    if (seriesDoc.deleted) {
+      delete summary.series[seriesDoc.series];
+      summary.seriesList = summary.seriesList.filter((name) => name !== seriesDoc.series);
+      return;
+    }
+    if (!summary.seriesList.includes(seriesDoc.series)) {
+      summary.seriesList.push(seriesDoc.series);
+    }
+    summary.series[seriesDoc.series] = {
+      series: seriesDoc.series,
+      style_preset: seriesDoc.style_preset,
+      image_style: seriesDoc.image_style,
+      ratio: seriesDoc.ratio,
+      voice: seriesDoc.voice,
+      symbolic_prop_mode: Boolean(seriesDoc.symbolic_prop_mode),
+      characterAssetCount: Array.isArray(seriesDoc.character_assets) ? seriesDoc.character_assets.length : 0,
+      sceneAssetCount: Array.isArray(seriesDoc.scene_assets) ? seriesDoc.scene_assets.length : 0,
+      updatedAt: seriesDoc.updatedAt,
+    };
+  }, log);
+}
+
+export async function syncStorySummary(framework, storyDoc, log) {
+  if (!hasStore(framework)) return;
+  const key = storyKey(storyDoc.series, storyDoc.episode_no);
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (!summary.stories || typeof summary.stories !== "object") summary.stories = {};
+    if (storyDoc.deleted) {
+      delete summary.stories[key];
+      return;
+    }
+    const frames = Array.isArray(storyDoc.frames) ? storyDoc.frames : [];
+    const completedFrames = frames.filter((f) => Boolean(getSelectedFrameImage(f))).length;
+    summary.stories[key] = {
+      storyId: key,
+      series: storyDoc.series,
+      episode_no: storyDoc.episode_no,
+      title: storyDoc.title || storyLabel(storyDoc.series, storyDoc.episode_no),
+      lineCount: Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines.length : 0,
+      frameCount: frames.length,
+      completedFrames,
+      hasNarration: Boolean(storyDoc.narration?.audio),
+      hasBgm: Boolean(storyDoc.bgm?.audio),
+      hasFinalVideo: Boolean(storyDoc.finalVideo?.url),
+      finalVideoUrl: storyDoc.finalVideo?.url || null,
+      duration: storyDoc.finalVideo?.duration || null,
+      frames: frames.map((f) => ({
+        frameId: f.frameId,
+        selectedTakeId: f.selectedTakeId || null,
+        takeCount: Array.isArray(f.takes) ? f.takes.length : 0,
+        hasImage: Boolean(getSelectedFrameImage(f)),
+      })),
+      updatedAt: storyDoc.updatedAt,
+    };
+  }, log);
+}

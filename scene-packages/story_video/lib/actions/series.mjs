@@ -1,0 +1,220 @@
+/**
+ * 系列管理动作：create_series / update_series / delete_series。
+ * 系列级设定（画风、硬画风锁、说书人音色、字幕、画幅、定妆资产）配置一次，下属所有故事自动继承。
+ */
+import { normalizeMediaList } from "../sdk.mjs";
+import {
+  SUMMARY_KEY,
+  archiveAssetVersions,
+  createEmptySeries,
+  createEmptySummary,
+  loadDoc,
+  mergeAssetList,
+  normalizeBool,
+  normalizeMpOption,
+  normalizeRatioOption,
+  safeId,
+  seriesStoreKey,
+  storyStoreKey,
+  syncSeriesSummary,
+  toCompactAssetRef,
+  updateDoc,
+} from "../state.mjs";
+import { resolveEffectiveStyle, resolveEffectiveVoiceInstruct } from "../style_presets.mjs";
+
+function applySeriesFields(doc, inputs) {
+  const now = new Date().toISOString();
+  if (inputs.series_bible !== undefined) doc.series_bible = String(inputs.series_bible ?? "").trim();
+  if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
+    doc.style_preset = String(inputs.style_preset).trim();
+  }
+  if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
+    doc.image_style = String(inputs.image_style).trim();
+  } else if (inputs.style_preset && !doc.image_style) {
+    doc.image_style = resolveEffectiveStyle({ stylePreset: doc.style_preset });
+  }
+  if (inputs.style_lock !== undefined) doc.style_lock = String(inputs.style_lock ?? "").trim();
+  if (inputs.style_negative !== undefined) doc.style_negative = String(inputs.style_negative ?? "").trim();
+  if (inputs.symbolic_prop_mode !== undefined && inputs.symbolic_prop_mode !== "") {
+    doc.symbolic_prop_mode = normalizeBool(inputs.symbolic_prop_mode, Boolean(doc.symbolic_prop_mode));
+  }
+  if (inputs.ratio !== undefined && String(inputs.ratio).trim()) {
+    doc.ratio = normalizeRatioOption(inputs.ratio);
+  }
+  if (inputs.image_mp !== undefined && String(inputs.image_mp).trim()) {
+    doc.image_mp = normalizeMpOption(inputs.image_mp);
+  }
+  if (inputs.voice !== undefined && String(inputs.voice).trim()) {
+    doc.voice = String(inputs.voice).trim();
+  }
+  if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
+    doc.voice_instruct = String(inputs.voice_instruct).trim();
+  } else if (inputs.style_preset && !doc.voice_instruct) {
+    doc.voice_instruct = resolveEffectiveVoiceInstruct({ stylePreset: doc.style_preset });
+  }
+  if (inputs.subtitle_position !== undefined && String(inputs.subtitle_position).trim()) {
+    doc.subtitle_position = String(inputs.subtitle_position).trim();
+  }
+  if (inputs.subtitle_size !== undefined && String(inputs.subtitle_size).trim()) {
+    doc.subtitle_size = String(inputs.subtitle_size).trim();
+  }
+  if (inputs.subtitle_color !== undefined && String(inputs.subtitle_color).trim()) {
+    doc.subtitle_color = String(inputs.subtitle_color).trim();
+  }
+  if (inputs.bgm_mode !== undefined && String(inputs.bgm_mode).trim()) {
+    doc.bgm_mode = String(inputs.bgm_mode).trim();
+  }
+  if (inputs.bgm_prompt !== undefined) doc.bgm_prompt = String(inputs.bgm_prompt ?? "").trim();
+  if (inputs.bgm_volume !== undefined && Number.isFinite(Number(inputs.bgm_volume))) {
+    doc.bgm_volume = Math.max(0.05, Math.min(0.5, Number(inputs.bgm_volume)));
+  }
+  if (inputs.motion !== undefined && String(inputs.motion).trim()) doc.motion = String(inputs.motion).trim();
+  if (inputs.transition !== undefined && String(inputs.transition).trim()) {
+    doc.transition = String(inputs.transition).trim();
+  }
+  if (inputs.character_prompt !== undefined) {
+    doc.character_prompt = String(inputs.character_prompt ?? "").trim();
+  }
+
+  const incomingChars = normalizeMediaList(inputs.reference_images || inputs.character_assets)
+    .map((item) => toCompactAssetRef(item, "主角参考图"))
+    .filter(Boolean);
+  if (incomingChars.length) {
+    doc.character_assets = mergeAssetList(doc.character_assets, incomingChars);
+    archiveAssetVersions(doc, "character_assets", incomingChars, doc.series);
+  }
+
+  const incomingScenes = normalizeMediaList(inputs.scene_assets)
+    .map((item) => toCompactAssetRef(item, "场景参考图"))
+    .filter(Boolean);
+  if (incomingScenes.length) {
+    doc.scene_assets = mergeAssetList(doc.scene_assets, incomingScenes);
+    archiveAssetVersions(doc, "scene_assets", incomingScenes, doc.series);
+  }
+
+  const incomingVoice = normalizeMediaList(inputs.voice_reference)
+    .map((item) => toCompactAssetRef(item, "说书人参考音色"))
+    .filter(Boolean);
+  if (incomingVoice.length) {
+    doc.voice_reference = mergeAssetList(doc.voice_reference, incomingVoice);
+    archiveAssetVersions(doc, "voice_reference", incomingVoice, doc.series);
+  }
+
+  doc.deleted = false;
+  doc.deletedAt = null;
+  doc.updatedAt = now;
+}
+
+export async function createSeries({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const key = seriesStoreKey(series);
+  const { value: doc } = await updateDoc(
+    framework,
+    key,
+    () => createEmptySeries(series),
+    (current) => {
+      applySeriesFields(current, inputs);
+    },
+    log,
+  );
+  await syncSeriesSummary(framework, doc, log);
+  log?.("info", "故事系列已创建/更新", { series, stylePreset: doc.style_preset });
+  return {
+    outputs: {
+      action: "create_series",
+      series,
+      stylePreset: doc.style_preset,
+      imageStyle: doc.image_style,
+      ratio: doc.ratio,
+      voice: doc.voice,
+      symbolicPropMode: Boolean(doc.symbolic_prop_mode),
+      characterAssets: doc.character_assets,
+      sceneAssets: doc.scene_assets,
+      message: `已保存系列「${series}」全局设定，后续故事将自动继承画风、音色与定妆参考资产。`,
+    },
+  };
+}
+
+export async function updateSeries({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const key = seriesStoreKey(series);
+  const { value: doc } = await updateDoc(
+    framework,
+    key,
+    () => createEmptySeries(series),
+    (current) => {
+      applySeriesFields(current, inputs);
+    },
+    log,
+  );
+  await syncSeriesSummary(framework, doc, log);
+  return {
+    outputs: {
+      action: "update_series",
+      series,
+      stylePreset: doc.style_preset,
+      imageStyle: doc.image_style,
+      ratio: doc.ratio,
+      voice: doc.voice,
+      symbolicPropMode: Boolean(doc.symbolic_prop_mode),
+      characterAssets: doc.character_assets,
+      sceneAssets: doc.scene_assets,
+      message: `已更新系列「${series}」全局设定。`,
+    },
+  };
+}
+
+export async function deleteSeries({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const now = new Date().toISOString();
+  const { value: seriesDoc } = await updateDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+    (current) => {
+      current.deleted = true;
+      current.deletedAt = now;
+      current.updatedAt = now;
+    },
+    log,
+  );
+  await syncSeriesSummary(framework, seriesDoc, log);
+
+  const { value: summary } = await loadDoc(framework, SUMMARY_KEY, createEmptySummary);
+  const removedStories = [];
+  for (const [k, item] of Object.entries(summary.stories || {})) {
+    if (item && item.series === series) {
+      removedStories.push({ key: k, episodeNo: item.episode_no });
+    }
+  }
+  for (const item of removedStories) {
+    await updateDoc(
+      framework,
+      storyStoreKey(series, item.episodeNo),
+      () => ({ series, episode_no: item.episodeNo, deleted: true, deletedAt: now, updatedAt: now }),
+      (sDoc) => {
+        sDoc.deleted = true;
+        sDoc.deletedAt = now;
+        sDoc.updatedAt = now;
+      },
+      log,
+    );
+  }
+  if (removedStories.length) {
+    await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (sum) => {
+      for (const item of removedStories) {
+        if (sum.stories) delete sum.stories[item.key];
+      }
+    }, log);
+  }
+
+  return {
+    outputs: {
+      action: "delete_series",
+      series,
+      deleted: true,
+      deletedStoryCount: removedStories.length,
+      message: `已软删除系列「${series}」及其下属 ${removedStories.length} 篇故事记录。`,
+    },
+  };
+}

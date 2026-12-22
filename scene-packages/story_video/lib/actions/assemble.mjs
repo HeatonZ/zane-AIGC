@@ -1,0 +1,156 @@
+/**
+ * 整篇静帧故事合片动作：assemble_story。
+ * 优先复用故事账本里已缓存的旁白配音、已选中的逐镜静帧与已缓存配乐，零重复生成成本合成 MP4。
+ */
+import { generateBgm, synthesizeVoice } from "./audio.mjs";
+import { produceFrame } from "./frames.mjs";
+import {
+  createEmptySeries,
+  createEmptyStory,
+  getSelectedFrameImage,
+  loadDoc,
+  resolveInheritedContext,
+  safeId,
+  seriesStoreKey,
+  storyKey,
+  storyStoreKey,
+  syncStorySummary,
+  updateDoc,
+} from "../state.mjs";
+
+export async function assembleStory({ framework, inputs = {}, log, runId }) {
+  const series = safeId(inputs.series, "系列名");
+  const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+
+  const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  let { value: storyDoc } = await loadDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+  );
+  const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
+
+  // 1. 旁白音轨：有缓存直接复用，未生成则自动补跑一次 TTS
+  let reusedVoice = Boolean(storyDoc.narration?.audio && !storyDoc.narration?.stale);
+  if (!reusedVoice) {
+    await synthesizeVoice({ framework, inputs: { ...inputs, series, episode_no: episodeNo }, log });
+    ({ value: storyDoc } = await loadDoc(
+      framework,
+      storyStoreKey(series, episodeNo),
+      () => createEmptyStory(series, episodeNo),
+    ));
+  }
+
+  // 2. 静帧列表：优先取每镜已选中的 take；若有缺图则自动补齐缺失静帧
+  const missingFrames = (storyDoc.frames || []).filter((f) => !getSelectedFrameImage(f));
+  if (missingFrames.length || !(storyDoc.frames || []).length) {
+    await produceFrame({
+      framework,
+      inputs: { ...inputs, series, episode_no: episodeNo, frame_id: "all" },
+      log,
+    });
+    ({ value: storyDoc } = await loadDoc(
+      framework,
+      storyStoreKey(series, episodeNo),
+      () => createEmptyStory(series, episodeNo),
+    ));
+  }
+
+  const images = (storyDoc.frames || []).map((f) => getSelectedFrameImage(f)).filter(Boolean);
+  if (!images.length) {
+    throw new Error("没有可用的静帧图片，请先通过 create_story 与 produce_frame 生成静帧");
+  }
+
+  // 3. 配乐：根据 bgm_mode 复用缓存或按需生成
+  let bgmAudio = null;
+  let bgmFallbackReason = null;
+  if (ctx.bgm_mode !== "none") {
+    if (storyDoc.bgm?.audio) {
+      bgmAudio = storyDoc.bgm.audio;
+    } else if (ctx.bgm_mode === "auto" || ctx.bgm_mode === "upload") {
+      try {
+        const bgmRes = await generateBgm({ framework, inputs: { ...inputs, series, episode_no: episodeNo }, log });
+        bgmAudio = bgmRes.outputs.audio;
+      } catch (err) {
+        bgmFallbackReason = err instanceof Error ? err.message : String(err);
+        log?.("warn", "合片阶段自动配乐失败，已降级为无 BGM 合成", { reason: bgmFallbackReason });
+      }
+    }
+  }
+
+  const storyLines = Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines : [];
+  const composed = await framework.localExport.writePlan({
+    kind: "story-video",
+    images,
+    narrationAudios: [storyDoc.narration.audio],
+    ...(bgmAudio ? { bgmAudio, bgmVolume: ctx.bgm_volume } : {}),
+    cues: storyLines.map((text) => ({ text })),
+    ratio: ctx.ratio,
+    motion: ctx.motion,
+    transition: ctx.transition,
+    subtitle: {
+      position: ctx.subtitle_position,
+      size: ctx.subtitle_size,
+      color: ctx.subtitle_color,
+    },
+    fps: 30,
+  });
+
+  const totalChars = storyLines.reduce((sum, line) => sum + line.replace(/\s+/g, "").length, 0);
+  const charsPerSec = composed.duration > 0 ? Number((totalChars / composed.duration).toFixed(2)) : 0;
+  const finalVideo = {
+    url: composed.url,
+    duration: composed.duration,
+    width: composed.width,
+    height: composed.height,
+    imageCount: composed.imageCount,
+    subtitleCount: composed.subtitleCount,
+    hasBgm: Boolean(composed.hasBgm),
+    speechRate: { totalChars, duration: composed.duration, charsPerSec },
+    cues: Array.isArray(composed.cues) ? composed.cues : [],
+    runId: runId || null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const { value: savedDoc } = await updateDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+    (doc) => {
+      doc.finalVideo = finalVideo;
+      doc.updatedAt = finalVideo.updatedAt;
+    },
+    log,
+  );
+  await syncStorySummary(framework, savedDoc, log);
+
+  return {
+    outputs: {
+      action: "assemble_story",
+      series,
+      episodeNo,
+      storyId: storyKey(series, episodeNo),
+      video: composed.url,
+      result: [composed.url],
+      duration: composed.duration,
+      width: composed.width,
+      height: composed.height,
+      imageCount: composed.imageCount,
+      subtitleCount: composed.subtitleCount,
+      hasBgm: Boolean(composed.hasBgm),
+      reusedVoice,
+      speechRate: finalVideo.speechRate,
+      ...(finalVideo.cues.length ? { cues: finalVideo.cues } : {}),
+      ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
+      receipt: {
+        mode: "assemble_story",
+        imageCount: images.length,
+        reusedVoice,
+        hasBgm: Boolean(composed.hasBgm),
+        duration: composed.duration,
+        visualVerified: false,
+      },
+      message: `已完成「${series} 第${episodeNo}篇」整片合成（${composed.duration}s，${images.length} 张静帧${reusedVoice ? "，已复用缓存旁白" : ""}）。`,
+    },
+  };
+}

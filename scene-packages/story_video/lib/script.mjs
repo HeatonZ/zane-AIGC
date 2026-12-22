@@ -1,28 +1,67 @@
 /**
  * 短故事文案拆句、自动配图提示词与默认配乐描述推导。
  */
+import {
+  DEFAULT_IMAGE_STYLE,
+  composeShotPrompt,
+  resolveEffectiveStyle,
+  resolveStylePreset,
+} from "./style_presets.mjs";
 
 const MAX_AUTO_IMAGES = 8;
-export const DEFAULT_IMAGE_STYLE = "电影感插画，柔和光影，细腻构图，画面无文字";
+export { DEFAULT_IMAGE_STYLE };
 
-export function resolveImageStyle(rawStyle) {
-  return String(rawStyle ?? "").trim() || DEFAULT_IMAGE_STYLE;
+export function resolveImageStyle(rawStyle, stylePreset = "", styleLock = "") {
+  return resolveEffectiveStyle({ stylePreset, imageStyle: rawStyle, styleLock });
 }
 
-export function buildCharacterReferencePrompt(characterPrompt, style) {
+export function buildCharacterReferencePrompt(characterPrompt, style, { stylePreset = "", styleLock = "", styleNegative = "" } = {}) {
   const clean = String(characterPrompt ?? "").trim();
-  const styleText = resolveImageStyle(style);
-  return `角色与画风基准参考图，干净简约纯色背景，人物正面半身定妆照，五官清晰、服装完整，光线柔和自然，用于锁定全片角色外貌与画风一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`;
+  const styleText = resolveImageStyle(style, stylePreset, styleLock);
+  const neg = String(styleNegative ?? "").trim();
+  const base = `角色与画风基准参考图，干净简约纯色背景，人物正面半身定妆照，五官清晰、服装完整，光线柔和自然，用于锁定全片角色外貌与画风一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`;
+  return neg ? `${base}；画面规避：${neg}` : base;
 }
 
-export function buildAnchoredShotPrompt(shotPrompt, style, { hasCharacterRef = false } = {}) {
-  const styleText = resolveImageStyle(style);
-  const lockScope = hasCharacterRef
-    ? "以参考图为唯一人物与画风基准，严格保持同一主角的五官、发型、服装与相同画风色调，不要照搬参考图的构图与背景"
-    : "以参考图为画风与色调基准，严格保持完全相同的绘画媒介、笔触、光影与色彩氛围，不要照搬参考图的构图与背景";
-  const base = String(shotPrompt ?? "").trim();
-  const withStyle = base.includes(styleText) ? base : `${base}，统一画风：${styleText}`;
-  return `${lockScope}。${withStyle}`;
+export function buildSceneReferencePrompt(scenePrompt, style, { stylePreset = "", styleLock = "", styleNegative = "", symbolicPropMode = false } = {}) {
+  const clean = String(scenePrompt ?? "").trim();
+  const styleText = resolveImageStyle(style, stylePreset, styleLock);
+  const neg = String(styleNegative ?? "").trim();
+  const parts = [
+    `场景与光影基准参考图，空镜大场景建立镜头，空间结构与色调稳定统一，用于锁定全片环境与氛围一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`,
+  ];
+  if (symbolicPropMode) {
+    parts.push("；招牌与标牌改用无字图标或色块，严禁清晰中文或数字");
+  }
+  if (neg) {
+    parts.push(`；画面规避：${neg}`);
+  }
+  return parts.join("");
+}
+
+export function buildAnchoredShotPrompt(shotPrompt, style, options = {}) {
+  const {
+    hasCharacterRef = false,
+    hasAnchorRef = true,
+    stylePreset = "",
+    styleLock = "",
+    styleNegative = "",
+    symbolicPropMode = false,
+    shotIndex = 0,
+    totalShots = 1,
+  } = options;
+  return composeShotPrompt({
+    basePrompt: shotPrompt,
+    imageStyle: style,
+    stylePreset,
+    styleLock,
+    styleNegative,
+    hasCharacterRef,
+    hasAnchorRef,
+    symbolicPropMode,
+    shotIndex,
+    totalShots,
+  });
 }
 
 export function splitStoryIntoLines(rawStory) {
@@ -72,16 +111,39 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
   return prompts;
 }
 
+export function buildFramePlan(rawPrompts, storyLines, style) {
+  const prompts = parseImagePrompts(rawPrompts, storyLines, style);
+  const total = prompts.length;
+  return prompts.map((prompt, idx) => {
+    const frameId = `f${String(idx + 1).padStart(2, "0")}`;
+    const start = total > 0 ? Math.floor((idx * storyLines.length) / total) : 0;
+    const end = total > 0 ? Math.max(start + 1, Math.floor(((idx + 1) * storyLines.length) / total)) : 0;
+    const excerpt = storyLines.slice(start, end).join(" ");
+    return {
+      frameId,
+      index: idx + 1,
+      text: excerpt,
+      prompt,
+      selectedTakeId: null,
+      takes: [],
+    };
+  });
+}
+
 export function estimateBgmSeconds(storyLines) {
   const totalChars = storyLines.reduce((sum, line) => sum + line.replace(/\s+/g, "").length, 0);
   const estimated = Math.ceil(totalChars / 3.8) + 4;
   return Math.max(18, Math.min(60, estimated || 24));
 }
 
-export function buildDefaultBgmCaption(rawPrompt, storyLines) {
+export function buildDefaultBgmCaption(rawPrompt, storyLines, stylePreset = "") {
   const custom = String(rawPrompt ?? "").trim();
   if (custom) return custom;
+  const preset = resolveStylePreset(stylePreset);
   const preview = storyLines.slice(0, 2).join(" ").slice(0, 60);
+  if (preset?.bgmCaption) {
+    return preview ? `${preset.bgmCaption}；故事氛围参考：${preview}` : preset.bgmCaption;
+  }
   if (!preview) {
     return "温暖舒缓的叙事背景纯音乐，轻钢琴与柔和弦乐，情绪克制不喧宾夺主";
   }

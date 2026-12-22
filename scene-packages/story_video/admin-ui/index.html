@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>故事视频 · 静帧工坊审片台</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="studio-shell">
+      <header class="studio-header">
+        <div class="studio-header-top">
+          <div class="studio-title-group">
+            <h1 class="studio-title">故事视频 · 静帧工坊审片看板</h1>
+            <div id="kpi-strip" class="kpi-strip"></div>
+          </div>
+          <div class="studio-header-actions">
+            <div class="view-tabs" role="tablist" aria-label="视图切换">
+              <button type="button" class="view-tab active" data-view="board">故事看板</button>
+              <button type="button" class="view-tab" data-view="timeline">全部流水</button>
+            </div>
+            <button id="refresh-btn" type="button" class="btn btn-secondary">刷新</button>
+          </div>
+        </div>
+        <div class="studio-toolbar">
+          <div class="toolbar-filters">
+            <select id="series-select" class="status-select series-select" aria-label="切换系列">
+              <option value="all">全部系列</option>
+            </select>
+            <select id="status-select" class="status-select" aria-label="状态筛选">
+              <option value="all">全部状态</option>
+              <option value="running">运行中</option>
+              <option value="completed">已完成</option>
+              <option value="failed">失败</option>
+            </select>
+            <input id="search-input" class="search-input" type="search" placeholder="搜索系列 / 篇号 / 静帧 / Run ID..." />
+          </div>
+        </div>
+      </header>
+
+      <div id="error-banner" class="error-banner hidden"></div>
+      <main id="main-content" class="studio-main"></main>
+
+      <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+      <aside id="detail-drawer" class="detail-drawer hidden" aria-label="审片与排障详情"></aside>
+
+      <div id="confirm-modal" class="confirm-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div class="confirm-dialog">
+          <h3 id="confirm-title" class="confirm-title">确认软删除系列</h3>
+          <p id="confirm-desc" class="confirm-desc"></p>
+          <div class="confirm-actions">
+            <button id="confirm-cancel-btn" type="button" class="btn btn-secondary">取消</button>
+            <button id="confirm-ok-btn" type="button" class="btn btn-danger">确认删除</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+        <button id="lightbox-close" type="button" class="lightbox-close" aria-label="关闭预览">×</button>
+        <img id="lightbox-img" alt="静帧预览" />
+        <div id="lightbox-caption" class="lightbox-caption"></div>
+      </div>
+    </div>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>

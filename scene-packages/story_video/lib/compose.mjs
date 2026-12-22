@@ -1,5 +1,6 @@
 /**
- * 故事视频一键直出编排：配音 + 多图片 + 居中大字幕 + 配套音乐 → MP4。
+ * 故事视频一键直出编排（兼容 v2.x 快速入口）：配音 + 多图片 + 居中大字幕 + 配套音乐 → MP4。
+ * 同时支持 v3.0 风格预设（style_preset）、画风硬锁（style_lock）与符号化道具保底（symbolic_prop_mode）。
  */
 import {
   buildAnchoredShotPrompt,
@@ -11,6 +12,11 @@ import {
   splitStoryIntoLines,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene } from "./sdk.mjs";
+import { normalizeBool } from "./state.mjs";
+import {
+  resolveEffectiveNegative,
+  resolveEffectiveVoiceInstruct,
+} from "./style_presets.mjs";
 
 const VALID_POSITIONS = new Set(["center", "bottom", "top", "none"]);
 const VALID_SIZES = new Set(["small", "medium", "large", "xlarge"]);
@@ -19,8 +25,6 @@ const VALID_BGM_MODES = new Set(["auto", "upload", "none"]);
 const VALID_MOTIONS = new Set(["ken_burns", "static"]);
 const VALID_TRANSITIONS = new Set(["crossfade", "cut"]);
 const VALID_IMAGE_MP = new Set(["1", "2", "4"]);
-const DEFAULT_VOICE_INSTRUCT =
-  "第三人称说书人娓娓道来地讲故事，沉稳有画面感，语速稍慢，自然停顿，不播音腔，句尾沉稳落下";
 
 function clampBgmVolume(value) {
   const num = Number(value);
@@ -36,7 +40,14 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const voiceRef = normalizeMediaList(inputs.voice_reference);
   const uploadedBgm = normalizeMediaList(inputs.bgm_audio);
   const characterPrompt = String(inputs.character_prompt ?? "").trim();
-  const imageStyle = resolveImageStyle(inputs.image_style);
+  const stylePreset = String(inputs.style_preset ?? "").trim();
+  const styleLock = String(inputs.style_lock ?? "").trim();
+  const styleNegative = resolveEffectiveNegative({
+    stylePreset,
+    styleNegative: inputs.style_negative,
+  });
+  const symbolicPropMode = normalizeBool(inputs.symbolic_prop_mode, false);
+  const imageStyle = resolveImageStyle(inputs.image_style, stylePreset, styleLock);
 
   const ratio = String(inputs.ratio || "9:16 (Portrait Widescreen)").trim();
   const subtitlePosition = VALID_POSITIONS.has(String(inputs.subtitle_position || "center"))
@@ -60,8 +71,10 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const bgmVolume = clampBgmVolume(inputs.bgm_volume);
   const rawImageMp = String(inputs.image_mp ?? "2").trim();
   const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "2";
-  const voiceInstruct =
-    String(inputs.voice_instruct ?? "").trim() || DEFAULT_VOICE_INSTRUCT;
+  const voiceInstruct = resolveEffectiveVoiceInstruct({
+    stylePreset,
+    voiceInstruct: inputs.voice_instruct,
+  });
 
   if (!uploadedVoice.length && !storyLines.length) {
     throw new Error("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
@@ -93,6 +106,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     narrationAudios.push(res.media[0]);
     ttsRunIds.push(res.runId);
   }
+
   // 2. 准备多张配图（优先使用上传的图片；未上传时先锁定人物/画风参考图，再按统一画风自动生图）
   const images = [...uploadedImages];
   const imageRunIds = [];
@@ -111,7 +125,11 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         scene: "image",
         inputValues: {
           provider: "auto",
-          prompt: buildCharacterReferencePrompt(characterPrompt, imageStyle),
+          prompt: buildCharacterReferencePrompt(characterPrompt, imageStyle, {
+            stylePreset,
+            styleLock,
+            styleNegative,
+          }),
           ratio,
           mp: imageMp,
         },
@@ -131,8 +149,17 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         : images.length
           ? [images[0]]
           : [];
-      const finalPrompt = activeRefs.length
-        ? buildAnchoredShotPrompt(prompts[i], imageStyle, { hasCharacterRef })
+      const finalPrompt = activeRefs.length || stylePreset || symbolicPropMode || styleNegative
+        ? buildAnchoredShotPrompt(prompts[i], imageStyle, {
+            hasCharacterRef,
+            hasAnchorRef: activeRefs.length > 0,
+            stylePreset,
+            styleLock,
+            styleNegative,
+            symbolicPropMode,
+            shotIndex: i,
+            totalShots: prompts.length,
+          })
         : prompts[i];
       const res = await runBoundScene(framework, {
         scene: "image",
@@ -162,7 +189,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     }
     bgmAudio = uploadedBgm[0];
   } else if (bgmMode === "auto") {
-    const caption = buildDefaultBgmCaption(inputs.bgm_prompt, storyLines);
+    const caption = buildDefaultBgmCaption(inputs.bgm_prompt, storyLines, stylePreset);
     const durationSeconds = estimateBgmSeconds(storyLines);
     try {
       const res = await runBoundScene(framework, {
@@ -221,6 +248,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
 
   return {
     outputs: {
+      action: "create_story_video",
       video: composed.url,
       result: [composed.url],
       duration: composed.duration,
@@ -243,11 +271,21 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         charsPerSec,
       },
       imageStyle,
+      ...(stylePreset ? { stylePreset } : {}),
       ...(characterReferenceRunId ? { characterReferenceRunId } : {}),
       ...(characterReferenceImage ? { characterReferenceImage } : {}),
       ...(ttsRunIds.length ? { ttsRunIds } : {}),
       ...(imageRunIds.length ? { imageRunIds } : {}),
+      ...(bgmRunId ? { bgmRunId } : {}),
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
+      receipt: {
+        mode: "one_click_story_video",
+        imageCount: composed.imageCount,
+        hasBgm: Boolean(composed.hasBgm),
+        duration: composed.duration,
+        symbolicPropMode,
+        visualVerified: false,
+      },
     },
   };
 }

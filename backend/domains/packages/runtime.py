@@ -1000,6 +1000,7 @@ class PackageRuntime:
                 width=width,
                 height=height,
                 fps=fps,
+                transition=transition,
                 motion=motion,
                 ass_filename=ass_filename,
                 output_path=temp,

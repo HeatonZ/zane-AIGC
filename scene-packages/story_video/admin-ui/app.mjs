@@ -1,0 +1,514 @@
+/**
+ * 故事视频独立管理端 UI（P2，100% 由 story_video 场景包自行维护，与管理端宿主解耦）。
+ */
+
+const PACKAGE_ID = new URLSearchParams(window.location.search).get("packageId") || "story_video";
+
+const STAGES = [
+  { key: "story", num: "01", label: "文案与设定", actions: new Set(["create_series", "update_series", "delete_series", "create_story", "update_story", "delete_story"]) },
+  { key: "assets", num: "02", label: "定妆资产", actions: new Set(["generate_assets", "manage_assets"]) },
+  { key: "media", num: "03", label: "配音与静帧", actions: new Set(["synthesize_voice", "generate_bgm", "produce_frame", "select_frame_take"]) },
+  { key: "assemble", num: "04", label: "成片合成", actions: new Set(["assemble_story", "create_story_video"]) },
+];
+
+const ACTION_LABELS = {
+  create_story_video: "一键直出",
+  create_series: "建系列",
+  update_series: "更新系列",
+  delete_series: "删除系列",
+  create_story: "建故事",
+  update_story: "更新故事",
+  delete_story: "删除故事",
+  generate_assets: "定妆参考",
+  manage_assets: "资产管理",
+  synthesize_voice: "旁白配音",
+  generate_bgm: "配套音乐",
+  produce_frame: "静帧出图",
+  select_frame_take: "静帧选片",
+  assemble_story: "成片合成",
+};
+
+const STATUS_LABELS = { running: "运行中", completed: "已完成", failed: "失败" };
+
+const state = {
+  runs: [],
+  view: "board",
+  seriesFilter: "all",
+  statusFilter: "all",
+  search: "",
+  selectedStoryKey: null,
+  drawerRunId: null,
+  drawerDetail: null,
+  confirmSeries: null,
+  deletingSeries: false,
+};
+
+function esc(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function toAdminMediaUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return "";
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/api/v1/self/runs/")) {
+    return trimmed.replace("/api/v1/self/runs/", "/api/v1/runs/");
+  }
+  return trimmed;
+}
+
+function formatTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
+function extractMeta(run) {
+  const snap = run.snapshot || {};
+  const inputs = snap.inputs || {};
+  const rawRes = snap.result || {};
+  const outputs = rawRes.outputs && typeof rawRes.outputs === "object" ? rawRes.outputs : rawRes;
+  const action = String(inputs.action || outputs.action || "create_story_video");
+  const series = String(inputs.series || outputs.series || "单篇直出").trim() || "单篇直出";
+  const epRaw = inputs.episode_no ?? outputs.episodeNo ?? outputs.episode_no ?? "";
+  const episodeNo = String(epRaw).trim() || (action === "create_story_video" ? run.packageRunId.slice(-6) : "1");
+  const stage = STAGES.find((s) => s.actions.has(action)) || STAGES[3];
+
+  const videos = [];
+  const images = [];
+  const audios = [];
+  const seen = new Set();
+
+  const pushUnique = (list, rawUrl, label) => {
+    const url = toAdminMediaUrl(rawUrl);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    list.push({ url, label });
+  };
+
+  if (typeof outputs.video === "string") pushUnique(videos, outputs.video, `${ACTION_LABELS[action] || action} 成片`);
+  if (Array.isArray(outputs.result)) {
+    outputs.result.forEach((u, i) => {
+      if (typeof u === "string") pushUnique(videos, u, `成片 #${i + 1}`);
+    });
+  }
+  if (typeof outputs.characterReferenceImage === "string") {
+    pushUnique(images, outputs.characterReferenceImage, "主角定妆参考图");
+  }
+  if (typeof outputs.image === "string") {
+    pushUnique(images, outputs.image, `${outputs.frameId || "静帧"} ${outputs.takeId || ""}`.trim());
+  }
+  if (Array.isArray(outputs.images)) {
+    outputs.images.forEach((u, i) => {
+      if (typeof u === "string") pushUnique(images, u, `静帧 #${i + 1}`);
+    });
+  }
+  if (Array.isArray(outputs.assets)) {
+    outputs.assets.forEach((a, i) => {
+      const u = typeof a === "string" ? a : a?.url;
+      if (u) pushUnique(images, u, a?.assetName || `参考资产 #${i + 1}`);
+    });
+  }
+  if (typeof outputs.audio === "string") {
+    pushUnique(audios, outputs.audio, action === "generate_bgm" ? "配套纯音乐" : "说书人旁白");
+  }
+
+  return {
+    action,
+    actionLabel: ACTION_LABELS[action] || action,
+    series,
+    episodeNo,
+    storyGroupKey: `${series}::${episodeNo}`,
+    stageKey: stage.key,
+    videos,
+    images,
+    audios,
+    outputs,
+    inputs,
+  };
+}
+
+function getFilteredRuns() {
+  const q = state.search.trim().toLowerCase();
+  return state.runs.filter((run) => {
+    const m = extractMeta(run);
+    if (state.seriesFilter !== "all" && m.series !== state.seriesFilter) return false;
+    if (state.statusFilter !== "all" && run.status !== state.statusFilter) return false;
+    if (q) {
+      const hay = `${m.series} ${m.episodeNo} ${m.action} ${m.actionLabel} ${run.packageRunId}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderHeader(filtered) {
+  const kpiEl = document.getElementById("kpi-strip");
+  const total = state.runs.length;
+  const completed = state.runs.filter((r) => r.status === "completed").length;
+  const running = state.runs.filter((r) => r.status === "running").length;
+  kpiEl.innerHTML = `
+    <span class="kpi-pill">总任务 <strong>${total}</strong></span>
+    <span class="kpi-pill">已完成 <strong>${completed}</strong></span>
+    <span class="kpi-pill">运行中 <strong>${running}</strong></span>
+    <span class="kpi-pill">当前筛选 <strong>${filtered.length}</strong></span>
+  `;
+
+  const sel = document.getElementById("series-select");
+  const seriesSet = new Set(state.runs.map((r) => extractMeta(r).series));
+  const current = state.seriesFilter;
+  sel.innerHTML = `<option value="all">全部系列 (${seriesSet.size})</option>` +
+    [...seriesSet].map((s) => `<option value="${esc(s)}"${s === current ? " selected" : ""}>${esc(s)}</option>`).join("");
+}
+
+function renderBoard(filtered) {
+  if (!filtered.length) {
+    return `<div class="panel empty-state">暂无匹配的故事视频任务记录。</div>`;
+  }
+  const groups = new Map();
+  for (const run of filtered) {
+    const m = extractMeta(run);
+    if (!groups.has(m.storyGroupKey)) {
+      groups.set(m.storyGroupKey, {
+        key: m.storyGroupKey,
+        series: m.series,
+        episodeNo: m.episodeNo,
+        runs: [],
+        videos: [],
+        images: [],
+        audios: [],
+        stages: { story: 0, assets: 0, media: 0, assemble: 0 },
+      });
+    }
+    const g = groups.get(m.storyGroupKey);
+    g.runs.push({ run, meta: m });
+    g.stages[m.stageKey] = (g.stages[m.stageKey] || 0) + 1;
+    g.videos.push(...m.videos);
+    g.images.push(...m.images);
+    g.audios.push(...m.audios);
+  }
+
+  const list = [...groups.values()];
+  if (!state.selectedStoryKey || !groups.has(state.selectedStoryKey)) {
+    state.selectedStoryKey = list[0].key;
+  }
+  const active = groups.get(state.selectedStoryKey);
+
+  return `
+    <div class="board-layout">
+      <section class="panel">
+        <div class="panel-header">
+          <h3 class="panel-title">故事列表 (${list.length})</h3>
+          ${active.series !== "单篇直出" ? `<button type="button" class="btn btn-danger" data-delete-series="${esc(active.series)}">软删除系列</button>` : ""}
+        </div>
+        <div class="story-list">
+          ${list.map((g) => `
+            <button type="button" class="story-card ${g.key === active.key ? "active" : ""}" data-select-story="${esc(g.key)}">
+              <div class="story-card-title">${esc(g.series)} · 第${esc(g.episodeNo)}篇</div>
+              <div class="story-card-meta">
+                <span>${g.runs.length} 次任务 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
+                <span>${formatTime(g.runs[0]?.run?.createdAt)}</span>
+              </div>
+            </button>
+          `).join("")}
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h3 class="panel-title">${esc(active.series)} · 第${esc(active.episodeNo)}篇</h3>
+          <span class="badge badge-accent">共 ${active.runs.length} 次运行</span>
+        </div>
+
+        <div class="stage-bar">
+          ${STAGES.map((st) => `
+            <div class="stage-step ${(active.stages[st.key] || 0) > 0 ? "done" : ""}">
+              <div class="stage-step-num">STAGE ${st.num}</div>
+              <div class="stage-step-label">${st.label}</div>
+              <div class="stage-step-count">${active.stages[st.key] || 0} 次运行</div>
+            </div>
+          `).join("")}
+        </div>
+
+        ${active.videos.length ? `
+          <div class="media-section">
+            <h4>成片预览 (${active.videos.length})</h4>
+            <div class="video-grid">
+              ${active.videos.map((v) => `
+                <div class="video-card">
+                  <video controls preload="metadata" src="${esc(v.url)}"></video>
+                  <div class="video-caption">${esc(v.label)}</div>
+                </div>
+              `).join("")}
+            </div>
+          </div>` : ""}
+
+        ${active.audios.length ? `
+          <div class="media-section">
+            <h4>旁白与配乐音轨 (${active.audios.length})</h4>
+            <div class="audio-list">
+              ${active.audios.map((a) => `
+                <div class="audio-row">
+                  <span class="badge">${esc(a.label)}</span>
+                  <audio controls preload="metadata" src="${esc(a.url)}"></audio>
+                </div>
+              `).join("")}
+            </div>
+          </div>` : ""}
+
+        ${active.images.length ? `
+          <div class="media-section">
+            <h4>定妆参考与静帧画廊 (${active.images.length})</h4>
+            <div class="gallery-grid">
+              ${active.images.map((img) => `
+                <div class="thumb-card" data-lightbox-src="${esc(img.url)}" data-lightbox-cap="${esc(img.label)}">
+                  <img src="${esc(img.url)}" alt="${esc(img.label)}" loading="lazy" />
+                  <div class="thumb-caption">${esc(img.label)}</div>
+                </div>
+              `).join("")}
+            </div>
+          </div>` : ""}
+
+        <div class="media-section">
+          <h4>本篇执行流水</h4>
+          <table class="run-table">
+            <thead>
+              <tr><th>动作</th><th>状态</th><th>时间</th><th>Run ID</th></tr>
+            </thead>
+            <tbody>
+              ${active.runs.map(({ run, meta }) => `
+                <tr data-open-run="${esc(run.packageRunId)}">
+                  <td><span class="badge badge-accent">${esc(meta.actionLabel)}</span></td>
+                  <td><span class="badge badge-${esc(run.status)}">${esc(STATUS_LABELS[run.status] || run.status)}</span></td>
+                  <td>${formatTime(run.createdAt)}</td>
+                  <td><code>${esc(run.packageRunId.slice(0, 12))}</code></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderTimeline(filtered) {
+  if (!filtered.length) {
+    return `<div class="panel empty-state">暂无匹配的故事视频任务记录。</div>`;
+  }
+  return `
+    <div class="panel">
+      <div class="panel-header"><h3 class="panel-title">全部故事视频任务流水 (${filtered.length})</h3></div>
+      <table class="run-table">
+        <thead>
+          <tr><th>系列 / 篇号</th><th>动作</th><th>状态</th><th>创建时间</th><th>Run ID</th></tr>
+        </thead>
+        <tbody>
+          ${filtered.map((run) => {
+            const m = extractMeta(run);
+            return `
+              <tr data-open-run="${esc(run.packageRunId)}">
+                <td><strong>${esc(m.series)}</strong> · 第${esc(m.episodeNo)}篇</td>
+                <td><span class="badge badge-accent">${esc(m.actionLabel)}</span></td>
+                <td><span class="badge badge-${esc(run.status)}">${esc(STATUS_LABELS[run.status] || run.status)}</span></td>
+                <td>${formatTime(run.createdAt)}</td>
+                <td><code>${esc(run.packageRunId)}</code></td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderMain() {
+  const filtered = getFilteredRuns();
+  renderHeader(filtered);
+  const main = document.getElementById("main-content");
+  main.innerHTML = state.view === "board" ? renderBoard(filtered) : renderTimeline(filtered);
+}
+
+function renderDrawer() {
+  const backdrop = document.getElementById("drawer-backdrop");
+  const drawer = document.getElementById("detail-drawer");
+  if (!state.drawerRunId) {
+    backdrop.classList.add("hidden");
+    drawer.classList.add("hidden");
+    return;
+  }
+  backdrop.classList.remove("hidden");
+  drawer.classList.remove("hidden");
+  if (!state.drawerDetail) {
+    drawer.innerHTML = `<div class="empty-state">正在加载运行详情...</div>`;
+    return;
+  }
+  const d = state.drawerDetail;
+  drawer.innerHTML = `
+    <div class="panel-header">
+      <h3 class="panel-title">任务详情 · ${esc(state.drawerRunId.slice(0, 14))}</h3>
+      <div style="display:flex;gap:8px;">
+        ${d.status === "running" ? `<button type="button" id="cancel-run-btn" class="btn btn-danger">取消任务</button>` : ""}
+        <button type="button" id="close-drawer-btn" class="btn">关闭</button>
+      </div>
+    </div>
+    <div>状态：<span class="badge badge-${esc(d.status)}">${esc(STATUS_LABELS[d.status] || d.status)}</span></div>
+    <details open>
+      <summary style="cursor:pointer;font-weight:700;margin-bottom:6px;">输入与产出 JSON</summary>
+      <pre class="pre-box">${esc(JSON.stringify({ inputs: d.inputs, result: d.result }, null, 2))}</pre>
+    </details>
+  `;
+  drawer.querySelector("#close-drawer-btn")?.addEventListener("click", () => {
+    state.drawerRunId = null;
+    state.drawerDetail = null;
+    renderDrawer();
+  });
+  drawer.querySelector("#cancel-run-btn")?.addEventListener("click", cancelActiveRun);
+}
+
+async function fetchRuns() {
+  const errEl = document.getElementById("error-banner");
+  errEl.classList.add("hidden");
+  try {
+    const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs?limit=100`, {
+      credentials: "same-origin",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.runs = Array.isArray(data.items) ? data.items : (Array.isArray(data.runs) ? data.runs : []);
+    renderMain();
+  } catch (err) {
+    errEl.textContent = `加载故事视频记录失败：${err instanceof Error ? err.message : String(err)}`;
+    errEl.classList.remove("hidden");
+  }
+}
+
+async function openDrawer(runId) {
+  state.drawerRunId = runId;
+  state.drawerDetail = null;
+  renderDrawer();
+  try {
+    const res = await fetch(
+      `/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/admin-runs/${encodeURIComponent(runId)}`,
+      { credentials: "same-origin" },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.drawerDetail = await res.json();
+    renderDrawer();
+  } catch (err) {
+    state.drawerRunId = null;
+    renderDrawer();
+    const errEl = document.getElementById("error-banner");
+    errEl.textContent = `读取详情失败：${err instanceof Error ? err.message : String(err)}`;
+    errEl.classList.remove("hidden");
+  }
+}
+
+async function cancelActiveRun() {
+  if (!state.drawerRunId) return;
+  await fetch(
+    `/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs/${encodeURIComponent(state.drawerRunId)}/cancel`,
+    {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "管理员在故事视频审片台取消" }),
+    },
+  );
+  await fetchRuns();
+  await openDrawer(state.drawerRunId);
+}
+
+async function executeDeleteSeries() {
+  const series = state.confirmSeries;
+  if (!series || state.deletingSeries) return;
+  state.deletingSeries = true;
+  try {
+    await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inputs: { action: "delete_series", series } }),
+    });
+    state.confirmSeries = null;
+    document.getElementById("confirm-modal").classList.add("hidden");
+    await fetchRuns();
+  } finally {
+    state.deletingSeries = false;
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".view-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".view-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.view = btn.dataset.view;
+      renderMain();
+    });
+  });
+  document.getElementById("refresh-btn").addEventListener("click", fetchRuns);
+  document.getElementById("series-select").addEventListener("change", (e) => {
+    state.seriesFilter = e.target.value;
+    renderMain();
+  });
+  document.getElementById("status-select").addEventListener("change", (e) => {
+    state.statusFilter = e.target.value;
+    renderMain();
+  });
+  document.getElementById("search-input").addEventListener("input", (e) => {
+    state.search = e.target.value;
+    renderMain();
+  });
+  document.getElementById("drawer-backdrop").addEventListener("click", () => {
+    state.drawerRunId = null;
+    state.drawerDetail = null;
+    renderDrawer();
+  });
+  document.getElementById("confirm-cancel-btn").addEventListener("click", () => {
+    state.confirmSeries = null;
+    document.getElementById("confirm-modal").classList.add("hidden");
+  });
+  document.getElementById("confirm-ok-btn").addEventListener("click", executeDeleteSeries);
+  document.getElementById("lightbox-close").addEventListener("click", () => {
+    document.getElementById("lightbox").classList.add("hidden");
+  });
+
+  document.getElementById("main-content").addEventListener("click", (e) => {
+    const storyBtn = e.target.closest("[data-select-story]");
+    if (storyBtn) {
+      state.selectedStoryKey = storyBtn.dataset.selectStory;
+      renderMain();
+      return;
+    }
+    const delBtn = e.target.closest("[data-delete-series]");
+    if (delBtn) {
+      state.confirmSeries = delBtn.dataset.deleteSeries;
+      document.getElementById("confirm-desc").textContent = `确定软删除系列「${state.confirmSeries}」及其下属故事记录吗？`;
+      document.getElementById("confirm-modal").classList.remove("hidden");
+      return;
+    }
+    const thumb = e.target.closest("[data-lightbox-src]");
+    if (thumb) {
+      document.getElementById("lightbox-img").src = thumb.dataset.lightboxSrc;
+      document.getElementById("lightbox-caption").textContent = thumb.dataset.lightboxCap || "";
+      document.getElementById("lightbox").classList.remove("hidden");
+      return;
+    }
+    const runRow = e.target.closest("[data-open-run]");
+    if (runRow) {
+      openDrawer(runRow.dataset.openRun);
+    }
+  });
+}
+
+bindEvents();
+fetchRuns();
