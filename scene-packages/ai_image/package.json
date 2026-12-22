@@ -6,7 +6,7 @@
     "description": "写一段描述生成图片；上传参考图时按描述编辑这张图。",
     "executor": {
       "sceneId": "image_generation",
-      "versionId": "6427cad7-3c3c-40b1-8b92-e57f50c02a16"
+      "versionId": "pub-image-generation-ref16-v059"
     },
     "inputs": [
       {
