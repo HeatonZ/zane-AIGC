@@ -12,6 +12,8 @@ import type { PageCommandDescriptor } from "./lib/adminUiHelpers";
 import Dashboard from "./features/Dashboard";
 import { getScene } from "./data/scenes";
 import { createSceneWorkflow } from "./data/workflows";
+import { accessApi } from "./lib/accessApi";
+import { extractAdminRunPackages, parseRunsHash, type AdminPackageRunRegistration } from "./lib/adminPackageRuns";
 import { cancelWorkflowRun as requestWorkflowRunCancellation, checkConnections, initializeWorkspace, loadWorkspace, loadWorkspaceStatus, mergeWorkspace, runWorkflow, submitWorkflowRerun, waitForWorkflowRun } from "./lib/api";
 import { createScene, moveScene } from "./lib/sceneStorage";
 import { createEmptyWorkspaceSnapshot, normalizeWorkspaceSnapshot } from "./lib/workspaceStorage";
@@ -27,6 +29,7 @@ const FlowDesigner = lazy(() => import("./features/FlowDesigner"));
 const Studio = lazy(() => import("./features/Studio"));
 const History = lazy(() => import("./features/History"));
 const WorkflowRuns = lazy(() => import("./features/WorkflowRuns"));
+const PackageRuns = lazy(() => import("./features/PackageRuns"));
 const Library = lazy(() => import("./features/Library"));
 const PackageManagement = lazy(() => import("./features/PackageManagement"));
 const CreditManagement = lazy(() => import("./features/CreditManagement"));
@@ -83,20 +86,53 @@ export default function App({ userId }: { userId: string }) {
   }, []);
   const bootstrapWorkspaceRef = useRef<WorkspaceSnapshot | null>(null);
   const initialWorkspace = bootstrapWorkspaceRef.current ?? createEmptyWorkspaceSnapshot();
-  bootstrapWorkspaceRef.current = initialWorkspace;
   // 页面写入 URL hash：刷新与深链保留所在页面；非法值回退到管理概览。
+  const [runsPackageId, setRunsPackageId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return parseRunsHash(window.location.hash).packageId;
+  });
+  const [adminRunPackages, setAdminRunPackages] = useState<AdminPackageRunRegistration[]>([]);
+  const refreshAdminRunPackages = useCallback(async () => {
+    try {
+      const data = await accessApi<{ codePackages?: Array<{ packageId: string; title?: string; enabled?: boolean; status?: string; adminRuns?: Record<string, unknown>; manifest?: { title?: string; adminRuns?: Record<string, unknown> } }> }>("/api/v1/packages");
+      setAdminRunPackages(extractAdminRunPackages(data.codePackages ?? []));
+    } catch {
+      // 场景包列表加载失败时不阻塞管理端主流程
+    }
+  }, []);
+  useEffect(() => { void refreshAdminRunPackages(); }, [refreshAdminRunPackages]);
+
   const [page, setPageState] = useState<PageId>(() => {
-    const fromHash = typeof window === "undefined" ? "" : window.location.hash.replace(/^#\/?/, "");
+    if (typeof window === "undefined") return "home";
+    const parsedRuns = parseRunsHash(window.location.hash);
+    if (parsedRuns.isRuns) return "runs";
+    const fromHash = window.location.hash.replace(/^#\/?/, "");
     return (Object.keys(navLabels) as PageId[]).includes(fromHash as PageId) ? fromHash as PageId : "home";
   });
   const setPage = useCallback((next: PageId) => {
     setPageState(next);
+    setRunsPackageId(null);
     if (typeof window !== "undefined" && window.location.hash.replace(/^#\/?/, "") !== next) window.history.replaceState(null, "", "#/" + next);
+  }, []);
+  const openPackageRuns = useCallback((packageId: string) => {
+    setPageState("runs");
+    setRunsPackageId(packageId);
+    const nextHash = `#/runs/package/${encodeURIComponent(packageId)}`;
+    if (typeof window !== "undefined" && window.location.hash !== nextHash) window.history.replaceState(null, "", nextHash);
   }, []);
   useEffect(() => {
     const syncFromHash = () => {
+      const parsedRuns = parseRunsHash(window.location.hash);
+      if (parsedRuns.isRuns) {
+        setPageState("runs");
+        setRunsPackageId(parsedRuns.packageId);
+        return;
+      }
       const fromHash = window.location.hash.replace(/^#\/?/, "");
-      if ((Object.keys(navLabels) as PageId[]).includes(fromHash as PageId)) setPageState(fromHash as PageId);
+      if ((Object.keys(navLabels) as PageId[]).includes(fromHash as PageId)) {
+        setPageState(fromHash as PageId);
+        setRunsPackageId(null);
+      }
     };
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
@@ -643,7 +679,12 @@ export default function App({ userId }: { userId: string }) {
   const studioPublicationChanged = page === "studio" && Boolean(activeStudioPublication && activeStudioPublication.id !== selectedPublishedVersion?.id);
   const currentScene = (page === "studio" ? activeStudioPublication?.scene : selectedPublishedVersion?.scene) ?? getScene(sceneId, scenes);
   const activeDraft = activeDraftId ? drafts.find((draft) => draft.id === activeDraftId) : undefined;
-  const title = page === "studio" ? currentScene.title : navLabels[page];
+  const activeAdminRunPackage = runsPackageId ? adminRunPackages.find((pkg) => pkg.packageId === runsPackageId) : undefined;
+  const title = page === "studio"
+    ? currentScene.title
+    : page === "runs" && runsPackageId
+      ? `${navLabels.runs} · ${activeAdminRunPackage?.label ?? runsPackageId}`
+      : navLabels[page];
   const dateLabel = new Intl.DateTimeFormat("zh-CN", { weekday: "long", month: "long", day: "numeric" }).format(new Date());
   // 停滞的「保存中」按未确认处理：否则发布与差异都会无限等待一个不会到达的回执。
   const workspaceSaveStatus: SaveStatus = workspaceSyncError || workspaceSaveStalled ? "failed" : workspacePendingCount ? "saving" : "saved";
@@ -672,11 +713,14 @@ export default function App({ userId }: { userId: string }) {
     <div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`} onInputCapture={() => { workspaceEditorEpochRef.current += 1; }} onChangeCapture={() => { workspaceEditorEpochRef.current += 1; }}>
       <Sidebar
         page={page}
+        runsPackageId={runsPackageId}
+        adminRunPackages={adminRunPackages}
         sceneId={sceneId}
         scenes={scenes}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
         onNavigate={setPage}
+        onOpenPackageRuns={openPackageRuns}
         onOpenScene={openScene}
         onSortScenes={() => setShowSceneOrder(true)}
       />
@@ -729,14 +773,15 @@ export default function App({ userId }: { userId: string }) {
         </header>
 
         <div className="page-scroll">
-          <div className="page-content" key={page === "studio" ? `${page}-${sceneId}` : page}>
+          <div className="page-content" key={page === "studio" ? `${page}-${sceneId}` : page === "runs" && runsPackageId ? `${page}-pkg-${runsPackageId}` : page}>
             <Suspense fallback={pageLoading("正在加载页面…")}>
             {page === "home" && <Dashboard drafts={drafts} scenes={scenes} workflows={workflows} optionPresets={optionPresets} sceneVersions={sceneVersions} connectors={connectors} onNavigate={setPage} onOpenScene={openScene} onEditSceneFlow={(targetSceneId) => { setSceneId(targetSceneId); setPage("flows"); }} onCreateScene={createWorkspaceScene} onUpdateScene={updateScene} onDeleteScene={deleteScene} onExportScene={exportWorkspaceScene} onImportScene={importWorkspaceScene} onSortScenes={() => setShowSceneOrder(true)} />}
             {page === "studio" && activeStudioPublication && <Studio sceneId={sceneId} scene={activeStudioPublication.scene} workflow={activeStudioPublication.workflow} publication={activeStudioPublication} draft={activeDraft} sceneDrafts={drafts.filter((item) => item.sceneId === sceneId)} onApplyDraft={(draftToApply) => { setActiveDraftId(draftToApply.id); }} onEditFlow={() => { setSceneId(sceneId); setPage("flows"); }} onNavigate={setPage} onBack={() => setPage("home")} onSaveDraft={saveDraft} onStartRun={startWorkflowRun} onCancelRun={cancelWorkflowRun} onRerunRun={rerunWorkflowRun} />}
             {page === "studio" && !activeStudioPublication && <section className="scene-unpublished"><span className="scene-unpublished-icon"><Rocket size={17} /></span><div><h2>这个场景还没有发布版本</h2><p>暂存配置不会用于创作。完成流程配置并发布后，场景才可使用。</p></div><button className="button button-dark" onClick={() => setPage("flows")}>前往流程配置</button></section>}
             {page === "history" && <History drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onSetFavorite={changeDraftFavorite} favoriteBusy={draftFavoriteBusy} favoriteUnknown={draftFavoriteUnknown} onReconcileFavorites={reconcileDraftFavorites} />}
-            {page === "runs" && <WorkflowRuns scenes={scenes} onNavigate={setPage} initialSceneFilter={runsSceneFilter} onSceneFilterChange={setRunsSceneFilter} selectedRunId={selectedRunId} onSelectRun={selectRun} onCancelRun={cancelWorkflowRun} onResumeRun={resumeWorkflowRun} onRerunRun={rerunWorkflowRun} activeRunId={selectedRunId !== null && activeRunIds.includes(selectedRunId) ? selectedRunId : null} submissionPending={selectedRunId !== null && pendingSubmissionIds.includes(selectedRunId)} runStartError={selectedRunId ? runStartErrors[selectedRunId] : undefined} />}
-            {page === "packages" && <PackageManagement scenes={scenes} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} />}
+            {page === "runs" && !runsPackageId && <WorkflowRuns scenes={scenes} onNavigate={setPage} initialSceneFilter={runsSceneFilter} onSceneFilterChange={setRunsSceneFilter} selectedRunId={selectedRunId} onSelectRun={selectRun} onCancelRun={cancelWorkflowRun} onResumeRun={resumeWorkflowRun} onRerunRun={rerunWorkflowRun} activeRunId={selectedRunId !== null && activeRunIds.includes(selectedRunId) ? selectedRunId : null} submissionPending={selectedRunId !== null && pendingSubmissionIds.includes(selectedRunId)} runStartError={selectedRunId ? runStartErrors[selectedRunId] : undefined} />}
+            {page === "runs" && runsPackageId && <PackageRuns packageId={runsPackageId} registration={activeAdminRunPackage} scenes={scenes} onOpenWorkflowRun={(runId) => { setRunsSceneFilter(""); selectRun(runId); setPage("runs"); }} onBackToWorkflowRuns={() => setPage("runs")} />}
+            {page === "packages" && <PackageManagement scenes={scenes} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} onOpenPackageRuns={openPackageRuns} onPackagesChanged={() => void refreshAdminRunPackages()} />}
             {page === "assets" && <Library drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onOpenRun={runId => { selectRun(runId); setPage("runs"); }} />}
             {page === "credits" && <CreditManagement />}
             {page === "feedback" && <SystemFeedback key={userId} userId={userId} admin />}

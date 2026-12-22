@@ -137,6 +137,7 @@ class RunStore(Protocol):
         owner_user_id: str | None,
         status: str | None,
         scene_id: str | None = None,
+        package_run_id: str | None = None,
         query: str | None = None,
         limit: int,
         after_created_at: str | None,
@@ -393,6 +394,7 @@ class MemoryRunStore:
         owner_user_id: str | None,
         status: str | None,
         scene_id: str | None = None,
+        package_run_id: str | None = None,
         query: str | None = None,
         limit: int,
         after_created_at: str | None,
@@ -408,6 +410,9 @@ class MemoryRunStore:
         if scene_id is not None and scene_id.strip():
             sid = scene_id.strip()
             rows = [r for r in rows if r.scene_id == sid]
+        if package_run_id is not None and package_run_id.strip():
+            prid = package_run_id.strip()
+            rows = [r for r in rows if r.package_run_id == prid]
         if query is not None and query.strip():
             q_low = query.strip().lower()
             rows = [
@@ -1098,6 +1103,7 @@ class PostgresRunStore:
         owner_user_id: str | None,
         status: str | None,
         scene_id: str | None = None,
+        package_run_id: str | None = None,
         query: str | None = None,
         limit: int,
         after_created_at: str | None,
@@ -1117,6 +1123,9 @@ class PostgresRunStore:
         if scene_id is not None and scene_id.strip():
             clauses.append("scene_id = %s")
             params.append(scene_id.strip())
+        if package_run_id is not None and package_run_id.strip():
+            clauses.append("package_run_id = %s")
+            params.append(package_run_id.strip())
         if query is not None and query.strip():
             like = f"%{query.strip()}%"
             clauses.append(

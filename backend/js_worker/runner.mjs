@@ -513,6 +513,40 @@ async function runPackageHook(params) {
   return { skipped: false, result: serialized ? JSON.parse(serialized) : {} };
 }
 
+async function presentAdminRuns(params) {
+  const entryPath = String(params.entryPath || "");
+  const { framework, flushLogs } = buildFramework(params);
+  const instance = await loadPackage(entryPath, framework);
+  const adminRuns = instance && typeof instance.adminRuns === "object" ? instance.adminRuns : null;
+  if (!adminRuns || (typeof adminRuns.presentRuns !== "function" && typeof adminRuns.presentRun !== "function")) {
+    return { supported: false, views: [] };
+  }
+  const runs = Array.isArray(params.runs) ? params.runs : [];
+  const childRunsByPackageRunId =
+    params.childRunsByPackageRunId && typeof params.childRunsByPackageRunId === "object"
+      ? params.childRunsByPackageRunId
+      : {};
+  let views;
+  if (typeof adminRuns.presentRuns === "function") {
+    const out = await Promise.resolve(adminRuns.presentRuns({ runs, childRunsByPackageRunId }));
+    views = Array.isArray(out) ? out : [];
+  } else {
+    views = [];
+    for (const run of runs) {
+      const prId = run && typeof run.packageRunId === "string" ? run.packageRunId : "";
+      const childRuns = Array.isArray(childRunsByPackageRunId[prId]) ? childRunsByPackageRunId[prId] : [];
+      const view = await Promise.resolve(adminRuns.presentRun({ run, childRuns }));
+      views.push(view ?? null);
+    }
+  }
+  await flushLogs();
+  const serialized = JSON.stringify({ supported: true, views });
+  if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
+    throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包管理视图输出体积超出 1 MiB 限制");
+  }
+  return JSON.parse(serialized);
+}
+
 async function main() {
   while (true) {
     const raw = await readLine();
@@ -542,6 +576,7 @@ async function main() {
         if (msg.method === "eval_code") result = await evalCode(msg.params || {});
         else if (msg.method === "run_package") result = await runPackage(msg.params || {});
         else if (msg.method === "run_package_hook") result = await runPackageHook(msg.params || {});
+        else if (msg.method === "present_admin_runs") result = await presentAdminRuns(msg.params || {});
         else throw makeError("UNKNOWN_METHOD", `Unsupported worker method: ${msg.method}`);
         writeMessage({ jsonrpc: "2.0", id: msg.id, result });
         rl.close();

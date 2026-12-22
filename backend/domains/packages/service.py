@@ -21,6 +21,14 @@ from backend.domains.credits.units import from_units, to_units
 from backend.js_worker.client import BunJsWorkerClient, WorkerCallbacks
 
 from .models import (
+    AdminPackageChildRunSummary,
+    AdminPackageRunBadge,
+    AdminPackageRunDetailResponse,
+    AdminPackageRunField,
+    AdminPackageRunListResponse,
+    AdminPackageRunSection,
+    AdminPackageRunSummary,
+    AdminPackageRunView,
     ArchiveKind,
     CodePackageListResponse,
     CodePackageMutationResponse,
@@ -67,6 +75,7 @@ class LoadedPackageManifest:
     inputs: list[dict[str, Any]]
     pricing: dict[str, Any]
     presentation: dict[str, Any]
+    admin_runs: dict[str, Any]
     mcp: dict[str, Any]
     has_task_hooks: bool
     loaded_at: str
@@ -84,6 +93,7 @@ SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], 
 AssetSaveBridgeFn = Callable[[Any, Any, PackageExecution], Awaitable[dict[str, Any]]]
 PackageExportFn = Callable[[Any, PackageExecution], Awaitable[dict[str, Any]]]
 PackageExportReadFn = Callable[..., Awaitable[OperationResult]]
+ChildRunsReaderFn = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 _PACKAGE_TIMEOUT_SECONDS = 2400.0
 _USER_STATE_PACKAGES = frozenset({"drama_studio", "drama_episode", "story_video"})
@@ -211,6 +221,99 @@ def _to_run_response(r: StoredPackageRun, *, billable: bool, title: str = "") ->
     )
 
 
+def _coerce_admin_run_view(raw: Any, *, fallback_title: str) -> AdminPackageRunView:
+    if not isinstance(raw, dict):
+        return AdminPackageRunView(title=fallback_title)
+    title = str(raw.get("title") or "").strip()[:200] or fallback_title
+    subtitle = str(raw.get("subtitle") or "").strip()[:300]
+    valid_tones = {"neutral", "accent", "ok", "warn", "error"}
+    badges: list[AdminPackageRunBadge] = []
+    for item in (raw.get("badges") or [])[:12]:
+        if isinstance(item, dict):
+            lbl = str(item.get("label") or "").strip()[:60]
+            tone = str(item.get("tone") or "neutral").strip()
+            if lbl:
+                badges.append(AdminPackageRunBadge(label=lbl, tone=tone if tone in valid_tones else "neutral"))  # type: ignore[arg-type]
+    summary_fields: list[AdminPackageRunField] = []
+    for item in (raw.get("summaryFields") or [])[:16]:
+        if isinstance(item, dict):
+            lbl = str(item.get("label") or "").strip()[:80]
+            val = str(item.get("value") if item.get("value") is not None else "").strip()[:400]
+            if lbl and val:
+                summary_fields.append(AdminPackageRunField(label=lbl, value=val))
+    sections: list[AdminPackageRunSection] = []
+    valid_kinds = {"kv", "text", "json"}
+    for sec in (raw.get("sections") or [])[:12]:
+        if not isinstance(sec, dict):
+            continue
+        sec_title = str(sec.get("title") or "").strip()[:120]
+        if not sec_title:
+            continue
+        kind = str(sec.get("kind") or "kv").strip()
+        if kind not in valid_kinds:
+            kind = "kv"
+        sec_items: list[AdminPackageRunField] = []
+        for fi in (sec.get("items") or [])[:32]:
+            if isinstance(fi, dict):
+                fl = str(fi.get("label") or "").strip()[:80]
+                fv = str(fi.get("value") if fi.get("value") is not None else "").strip()[:2000]
+                if fl:
+                    sec_items.append(AdminPackageRunField(label=fl, value=fv))
+        sec_text = str(sec.get("text"))[:8000] if sec.get("text") is not None else None
+        sections.append(
+            AdminPackageRunSection(
+                title=sec_title,
+                kind=kind,  # type: ignore[arg-type]
+                items=sec_items,
+                text=sec_text,
+                data=sec.get("data") if kind == "json" else None,
+            )
+        )
+    return AdminPackageRunView(
+        title=title,
+        subtitle=subtitle,
+        badges=badges,
+        summaryFields=summary_fields,
+        sections=sections,
+    )
+
+
+def _default_admin_run_view(row: StoredPackageRun, *, fallback_title: str) -> AdminPackageRunView:
+    snap = row.snapshot if isinstance(row.snapshot, dict) else {}
+    inputs = snap.get("inputs") if isinstance(snap.get("inputs"), dict) else {}
+    title = _derive_package_run_title(snap, package_id=row.package_id, fallback=fallback_title)
+    summary_fields: list[AdminPackageRunField] = []
+    for k, v in list(inputs.items())[:6]:
+        if v is None or v == "":
+            continue
+        text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        summary_fields.append(AdminPackageRunField(label=str(k)[:80], value=text[:200]))
+    return AdminPackageRunView(title=title, subtitle=row.package_run_id, summaryFields=summary_fields)
+
+
+def _to_admin_child_run(item: dict[str, Any]) -> AdminPackageChildRunSummary:
+    steps = item.get("steps") if isinstance(item.get("steps"), list) else []
+    outputs = item.get("outputs") if isinstance(item.get("outputs"), list) else []
+    raw_err = item.get("error")
+    err_str: str | None = None
+    if isinstance(raw_err, str) and raw_err.strip():
+        err_str = raw_err.strip()[:500]
+    elif isinstance(raw_err, dict):
+        err_str = str(raw_err.get("message") or raw_err.get("code") or "")[:500] or None
+    return AdminPackageChildRunSummary(
+        runId=str(item.get("runId") or ""),
+        sceneId=str(item.get("sceneId") or ""),
+        status=str(item.get("status") or ""),
+        runTitle=str(item.get("runTitle") or ""),
+        workflowName=str(item.get("workflowName") or ""),
+        stepCount=int(item.get("stepCount") if item.get("stepCount") is not None else len(steps)),
+        outputCount=int(item.get("outputCount") if item.get("outputCount") is not None else len(outputs)),
+        durationMs=item.get("durationMs") if isinstance(item.get("durationMs"), int) else None,
+        startedAt=str(item.get("startedAt") or item.get("createdAt") or ""),
+        error=err_str,
+    )
+
+
 def _to_archive_item(r: StoredLegacyArchive) -> LegacyArchiveItem:
     kind: ArchiveKind = r.kind if r.kind in _VALID_ARCHIVE_KINDS else "legacy_run"  # type: ignore[assignment]
     return LegacyArchiveItem(
@@ -235,6 +338,7 @@ class CodePackageService:
         asset_saver: AssetSaveBridgeFn | None = None,
         export_writer: PackageExportFn | None = None,
         export_reader: PackageExportReadFn | None = None,
+        child_runs_reader: ChildRunsReaderFn | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repo = repo
@@ -244,6 +348,7 @@ class CodePackageService:
         self._asset_saver = asset_saver
         self._export_writer = export_writer
         self._export_reader = export_reader
+        self._child_runs_reader = child_runs_reader
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._manifests: dict[str, LoadedPackageManifest] = {}
         self._active_tasks: dict[str, asyncio.Task[CodePackageRunResponse]] = {}
@@ -351,6 +456,7 @@ class CodePackageService:
         inputs = [deepcopy(i) for i in (spec.get("inputs") or []) if isinstance(i, dict)]
         pricing = deepcopy(spec.get("pricing")) if isinstance(spec.get("pricing"), dict) else {}
         presentation = deepcopy(spec.get("presentation")) if isinstance(spec.get("presentation"), dict) else {}
+        admin_runs = deepcopy(spec.get("adminRuns")) if isinstance(spec.get("adminRuns"), dict) else {}
         mcp = deepcopy(spec.get("mcp")) if isinstance(spec.get("mcp"), dict) else {}
         return LoadedPackageManifest(
             package_id=pkg_id,
@@ -363,6 +469,7 @@ class CodePackageService:
             inputs=inputs,
             pricing=pricing,
             presentation=presentation,
+            admin_runs=admin_runs,
             mcp=mcp,
             has_task_hooks=bool(spec.get("executionPolicy")),
             loaded_at=self._now_iso(),
@@ -411,6 +518,7 @@ class CodePackageService:
             "inputs": deepcopy(man.inputs),
             "executors": deepcopy(man.executors),
             **({"executor": man_executor} if man_executor is not None else {}),
+            **({"adminRuns": deepcopy(man.admin_runs)} if man.admin_runs else {}),
             **({"mcp": deepcopy(man.mcp)} if man.mcp else {}),
         }
         config_view: dict[str, Any] = {
@@ -438,6 +546,7 @@ class CodePackageService:
             inputs=deepcopy(man.inputs),
             pricing=pricing,
             presentation=pres,
+            adminRuns=deepcopy(man.admin_runs),
             mcp=deepcopy(man.mcp),
             manifest=manifest_view,
             config=config_view,
@@ -910,6 +1019,169 @@ class CodePackageService:
         if row is None or row.package_id != package_id or (owner_scope is not None and row.owner_user_id != owner_scope):
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
         return _to_run_response(row, billable=row.max_reserved_credits > 0)
+
+    async def _project_admin_runs(
+        self,
+        man: LoadedPackageManifest,
+        rows: list[StoredPackageRun],
+        *,
+        child_runs_by_id: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> tuple[bool, list[AdminPackageRunView]]:
+        if not rows:
+            return False, []
+        payload_runs = [
+            {
+                "packageRunId": r.package_run_id,
+                "packageId": r.package_id,
+                "ownerUserId": r.owner_user_id,
+                "status": r.status,
+                "createdAt": r.created_at,
+                "updatedAt": r.updated_at,
+                "snapshot": deepcopy(r.snapshot),
+            }
+            for r in rows
+        ]
+        try:
+            out = await self._worker.invoke(
+                "present_admin_runs",
+                {
+                    "packageId": man.package_id,
+                    "entryPath": str(man.entry_path),
+                    "executors": deepcopy(man.executors),
+                    "runs": payload_runs,
+                    "childRunsByPackageRunId": child_runs_by_id or {},
+                },
+                timeout_seconds=15.0,
+            )
+            if isinstance(out, dict) and out.get("supported") is True and isinstance(out.get("views"), list):
+                raw_views = out["views"]
+                views: list[AdminPackageRunView] = []
+                for idx, row in enumerate(rows):
+                    raw_v = raw_views[idx] if idx < len(raw_views) else None
+                    fallback_title = _derive_package_run_title(row.snapshot, package_id=row.package_id, fallback=man.title)
+                    views.append(
+                        _coerce_admin_run_view(raw_v, fallback_title=fallback_title)
+                        if isinstance(raw_v, dict)
+                        else _default_admin_run_view(row, fallback_title=man.title)
+                    )
+                return True, views
+        except Exception as exc:
+            log(
+                "warn",
+                "package.admin_runs.present_failed",
+                packageId=man.package_id,
+                errorType=type(exc).__name__,
+                message=redact_error_text(str(exc)[:300]),
+            )
+        return False, [_default_admin_run_view(r, fallback_title=man.title) for r in rows]
+
+    async def list_admin_runs(
+        self,
+        package_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> AdminPackageRunListResponse:
+        await self._ensure_orphans_recovered()
+        man = self._require_manifest(package_id)
+        if status is not None and status not in ("running", "completed", "failed"):
+            raise ApiError(400, "INVALID_PACKAGE_RUN_STATUS", "运行状态筛选无效")
+        if limit < 1 or limit > 100:
+            raise ApiError(400, "INVALID_REQUEST", "limit 必须位于 1 到 100 之间")
+        fhash = f"adminpkgruns:{package_id}:{status or ''}"
+        after_at: str | None = None
+        after_id: str | None = None
+        if cursor is not None:
+            after_at, after_id = _extract_cursor_pair(cursor, expected_filter_hash=fhash)
+        rows = await self._repo.list_package_runs(
+            package_id=package_id,
+            owner_user_id=None,
+            status=status,
+            limit=limit,
+            after_created_at=after_at,
+            after_run_id=after_id,
+        )
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cur = (
+            encode_cursor({"at": page[-1].created_at, "id": page[-1].package_run_id}, filter_hash=fhash)
+            if has_more and page
+            else None
+        )
+        projected, views = await self._project_admin_runs(man, page)
+        items = [
+            AdminPackageRunSummary(
+                packageRunId=r.package_run_id,
+                packageId=r.package_id,
+                ownerUserId=r.owner_user_id,
+                status=r.status,
+                billable=r.max_reserved_credits > 0,
+                maxReservedCreditsUnits=r.max_reserved_credits,
+                settledCreditsUnits=r.settled_credits,
+                createdAt=r.created_at,
+                updatedAt=r.updated_at,
+                view=views[idx],
+            )
+            for idx, r in enumerate(page)
+        ]
+        return AdminPackageRunListResponse(
+            packageId=man.package_id,
+            packageTitle=man.title,
+            adminRuns=deepcopy(man.admin_runs),
+            projectedByPackage=projected,
+            items=items,
+            nextCursor=next_cur,
+            hasMore=has_more,
+        )
+
+    async def get_admin_run(self, package_id: str, package_run_id: str) -> AdminPackageRunDetailResponse:
+        await self._ensure_orphans_recovered()
+        man = self._require_manifest(package_id)
+        row = await self._repo.get_package_run(package_run_id)
+        if row is None or row.package_id != package_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+        raw_children: list[dict[str, Any]] = []
+        if self._child_runs_reader is not None:
+            try:
+                raw_children = await self._child_runs_reader(package_run_id)
+            except Exception as exc:
+                log(
+                    "warn",
+                    "package.admin_runs.child_runs_failed",
+                    packageId=package_id,
+                    packageRunId=package_run_id,
+                    message=redact_error_text(str(exc)[:300]),
+                )
+        child_summaries = [_to_admin_child_run(item) for item in raw_children if isinstance(item, dict)]
+        projected, views = await self._project_admin_runs(
+            man,
+            [row],
+            child_runs_by_id={package_run_id: [c.model_dump(mode="json") for c in child_summaries]},
+        )
+        snap = row.snapshot if isinstance(row.snapshot, dict) else {}
+        inputs = deepcopy(snap.get("inputs")) if isinstance(snap.get("inputs"), dict) else {}
+        logs_list = [deepcopy(item) for item in (snap.get("logs") or []) if isinstance(item, dict)]
+        err = deepcopy(snap.get("error")) if isinstance(snap.get("error"), dict) else None
+        return AdminPackageRunDetailResponse(
+            packageRunId=row.package_run_id,
+            packageId=row.package_id,
+            packageTitle=man.title,
+            ownerUserId=row.owner_user_id,
+            status=row.status,
+            billable=row.max_reserved_credits > 0,
+            maxReservedCreditsUnits=row.max_reserved_credits,
+            settledCreditsUnits=row.settled_credits,
+            createdAt=row.created_at,
+            updatedAt=row.updated_at,
+            projectedByPackage=projected,
+            view=views[0],
+            inputs=inputs,
+            result=deepcopy(snap.get("result")),
+            error=err,
+            logs=logs_list,
+            childRuns=child_summaries,
+        )
 
     async def read_export(
         self,
