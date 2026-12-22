@@ -28,17 +28,17 @@
       {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
-        "versionId": "pub-visual-asset-receipt-v048-3dd44c50"
+        "versionId": "pub-visual-asset-design-ref16-v059"
       },
       {
         "key": "storyboard",
         "sceneId": "story_storyboard",
-        "versionId": "pub-story-storyboard-director-v0410-e7792fe5"
+        "versionId": "pub-story-storyboard-ref16-v059"
       },
       {
         "key": "image",
         "sceneId": "image_generation",
-        "versionId": "pub-image-generation-fallback-28f4e0c1"
+        "versionId": "pub-image-generation-ref16-v059"
       },
       {
         "key": "video",
