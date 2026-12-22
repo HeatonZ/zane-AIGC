@@ -38,6 +38,7 @@ from backend.engine.archived_media import media_collection
 
 MAX_RUNNER_REQUEST_BYTES = 16 * 1024
 MAX_RUNNER_STDOUT_BYTES = 256 * 1024
+MAX_STDERR_BYTES = 16 * 1024
 INTERPOLATED_NAME = "interpolated.mp4"
 UPSCALED_NAME = "upscaled.mp4"
 RELAY_VSR_CHUNK_THRESHOLD_SECONDS = 45.0

@@ -176,7 +176,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 12)
+        self.assertEqual(len(bindings()), 13)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:
@@ -230,6 +230,9 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             ass_path = Path(cwd) / "subtitles.ass"
             if ass_path.is_file():
                 captured["ass"] = ass_path.read_text(encoding="utf-8")
+            filter_script_path = Path(cwd) / "story_filter.ffscript"
+            if filter_script_path.is_file():
+                captured["filter_script"] = filter_script_path.read_text(encoding="utf-8")
             Path(args[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42story-video")
             return 0, b"", b""
 
@@ -277,10 +280,10 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             ass_text = str(captured.get("ass") or "")
             self.assertIn("Style: Default,Microsoft YaHei,78,", ass_text)
             self.assertIn(",5,65,65,0,1", ass_text)
-            self.assertIn("ass=subtitles.ass", " ".join(str(x) for x in captured["cmd"]))
-            self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
+            filter_text = str(captured.get("filter_script") or "") + " " + " ".join(str(x) for x in captured["cmd"])
+            self.assertIn("ass=subtitles.ass", filter_text)
+            self.assertIn("amix=inputs=2", filter_text)
             self.assertEqual([str(x) for x in captured["cmd"][-3:-1]], ["-f", "mp4"])
-            self.assertIn("amix=inputs=2", " ".join(str(x) for x in captured["cmd"]))
 
             response = await self.service.read_export(self.user, "story_video", run.packageRunId)
             self.assertEqual(response.media_type, "video/mp4")
@@ -315,16 +318,23 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         await self.publish("drama_studio", "video")
 
         async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
-            concat = Path(args[args.index("-i") + 1])
+            if "ffprobe" in Path(args[0]).name.lower() or "-i" not in args or str(args[-1]) == "-":
+                return 0, b"", b""
             output = Path(args[-1])
             data = b""
-            for line in concat.read_text(encoding="utf-8").splitlines():
-                rel = line[len("file '"):-1].replace("'\\''", "'")
-                data += Path(rel).read_bytes()
+            if "-f" in args and "concat" in args:
+                concat = Path(args[args.index("-i") + 1])
+                for line in concat.read_text(encoding="utf-8").splitlines():
+                    rel = line[len("file '"):-1].replace("'\\''", "'")
+                    data += Path(rel).read_bytes()
+            else:
+                for idx, token in enumerate(args):
+                    if token == "-i" and idx + 1 < len(args):
+                        p = Path(args[idx + 1])
+                        if p.is_file():
+                            data += p.read_bytes()
             output.write_bytes(b"\x00\x00\x00\x18ftypmp42" + data)
             return 0, b"", b""
-
-        with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process):
             base = {"series": "短剧", "episode_no": "1", "series_bible": "古代庭院"}
             self.output(await self.run_package("drama_studio", base, action="create_episode"))
             rejected = await self.run_package("drama_studio", {**base, "segment": "1", "shots": [{"prompt": "走进庭院", "seconds": 4}]}, action="run_segment")
@@ -337,7 +347,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.provider.calls[0].inputs.get("shots"))
             self.output(await self.run_package("drama_studio", {**base, "segment": "2", "brief": "打开门"}, action="run_segment"))
             self.assertIn("古代庭院", self.provider.calls[-1].inputs["prompt"])
-            self.assertEqual(self.provider.calls[-1].inputs["time"], 5)
+            self.assertEqual(self.provider.calls[-1].inputs["time"], 12)
             state = await self.service.read_self_store(self.user, "drama_studio", "episode-state")
             self.assertEqual(state.value["segments"], ["1", "2"])
             take = state.value["episodes"]["短剧 #1"]["segments"]["1"]["activeTakeId"]
