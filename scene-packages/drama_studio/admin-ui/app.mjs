@@ -337,6 +337,7 @@ function renderBoard(metas) {
                   <span>${esc(ep.title)}${ep.isDeleted ? ` <span class="pill pill-deleted">已删除</span>` : ""}</span>
                   ${ep.runningCount ? `<span class="pill pill-running">${ep.runningCount} 运行中</span>` : ep.failedCount ? `<span class="pill pill-failed">${ep.failedCount} 失败</span>` : `<span class="pill pill-completed">${ep.metas.length} 条</span>`}
                 </div>
+                <div class="episode-card-meta">
                   <span>成片 ${ep.videoCount}</span>
                   <span>视觉 ${ep.imageCount}</span>
                   <span>${esc(formatTime(ep.latestAt))}</span>
