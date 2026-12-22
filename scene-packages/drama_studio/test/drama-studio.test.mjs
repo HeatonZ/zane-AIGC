@@ -2474,4 +2474,44 @@ describe("drama_studio full pipeline", () => {
     });
     expect(assetRes.outputs.action).toBe("generate_assets");
   });
+
+  test("单集文档瘦身：剥离技能文档与原始 request、不重复落库 seg.outputs 并自动清理旧剧集冗余", async () => {
+    const handlers = makeStandardHandlers();
+    handlers.video = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "text", type: "text", value: "---\nname: h3-prompt-writing\ndescription: skill\n---\n" + "S".repeat(26000) },
+        { key: "request", type: "text", value: JSON.stringify({ mode: "Ref2VA", payload: "R".repeat(8000) }) },
+        { key: "size", type: "text", value: "544x960" },
+        { key: "prompt", type: "text", value: "subject_definitions:\n<Picture 1> 女童\ndetailed_description:\n[Shot 1] 抬头直视" },
+        { key: "result", type: "video_list", value: [`/media/${runId}.mp4`] },
+      ],
+    });
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "长集瘦身测试", episode_no: "1", series_bible: "3D国漫修仙" },
+      runId: "slim-1",
+    });
+    await pkg.run({
+      action: "run_segment",
+      inputs: { series: "长集瘦身测试", episode_no: "1", segment: "s01", brief: "女童抬头直视" },
+      runId: "slim-2",
+    });
+
+    const epDoc = (await mock.framework.store.get(episodeStoreKey("长集瘦身测试", "1"))).value;
+    const seg = epDoc.segments.s01;
+    expect(seg.outputs).toBeUndefined();
+    expect(seg.takes).toHaveLength(1);
+    const savedKeys = seg.takes[0].outputs.map(o => o.key);
+    expect(savedKeys).toContain("prompt");
+    expect(savedKeys).toContain("result");
+    expect(savedKeys).not.toContain("text");
+    expect(savedKeys).not.toContain("request");
+    expect(savedKeys).not.toContain("size");
+    expect(Buffer.byteLength(JSON.stringify(epDoc), "utf8")).toBeLessThan(8000);
+  });
 });

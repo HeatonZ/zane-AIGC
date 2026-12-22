@@ -52,7 +52,7 @@ from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, S
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 _VALID_ARCHIVE_KINDS: frozenset[str] = frozenset({"package", "package_version", "package_run", "legacy_run"})
-MAX_STORE_VALUE_BYTES = 1_000_000
+MAX_STORE_VALUE_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,7 +587,7 @@ class CodePackageService:
             )
             serialized = json.dumps(value, ensure_ascii=False)
             if len(serialized.encode("utf-8")) > MAX_STORE_VALUE_BYTES:
-                raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 1 MiB 限制")
+                raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 4 MiB 限制")
             exp = opts.get("expectedRevision")
             saved = await self._repo.kv_set(
                 package_id,
@@ -950,7 +950,7 @@ class CodePackageService:
             raise ApiError(404, "OBJECT_NOT_FOUND", "存储键不存在")
         raw = json.dumps(row.value, ensure_ascii=False)
         if len(raw.encode("utf-8")) > MAX_STORE_VALUE_BYTES:
-            raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 1 MiB 限制")
+            raise ApiError(400, "PACKAGE_STORE_TOO_LARGE", "存储值超过 4 MiB 限制")
         return PackageKvReadResponse(
             packageId=row.package_id,
             key=kv_key,
