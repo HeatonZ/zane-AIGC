@@ -2,12 +2,12 @@
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
     "version": "3.0.0",
-    "summary": "从选题/故事/改编、短视频策划、视觉定妆、分镜图到逐段出片与整集拼片的模块化短剧工坊。",
+    "summary": "从剧本起稿、视觉定妆、分镜拆段到逐段出片与整集拼片的四阶段短剧工坊。",
     "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "adminRuns": {
       "enabled": true,
       "label": "短剧工坊",
-      "description": "短剧工坊独立管理端制作与审片看板：按剧集/分集查看五阶段管线进度、成片视频与分镜定妆画廊、脚本与底层运行。",
+      "description": "短剧工坊独立管理端制作与审片看板：按剧集/分集查看四阶段管线进度（剧本与设定 → 视觉定妆 → 分镜拆段 → 出片与合片）、成片视频与分镜定妆画廊、脚本与底层运行。",
       "uiEntry": "admin-ui/index.html"
     },
     "executors": [
@@ -87,6 +87,13 @@
         "label": "创意灵感 / 故事梗概 / 原始长文（选题、故事、改编、策划阶段用）",
         "required": false,
         "placeholder": "输入赛道关键词、一句话脑洞或待改编长文。"
+      },
+      {
+        "key": "script",
+        "type": "textarea",
+        "label": "本集剧本（可选；建集或更新本集时可直接粘贴/精修带台词与爽点的完整剧本，定妆与分镜直接读取）",
+        "required": false,
+        "placeholder": "粘贴或撰写本集完整剧本/微回合对白；留空时自动读取 AI 创作故事或本集梗概。"
       },
       {
         "key": "genre",
@@ -588,14 +595,14 @@
       },
       "hero": {
         "eyebrow": "短剧工坊",
-        "headline": "从选题故事、策划定妆到分镜出片的一体化短剧工作台",
+        "headline": "剧本 → 定妆 → 分镜 → 出片合片，四阶段短剧工作台",
         "subline": "跨集自动继承世界观与定妆资产，分镜直连分段队列，逐段审片选片后一键无损合片。"
       },
       "workspace": {
         "title": "短剧工坊",
         "subtitle": "先新建一部剧并配置一次全局设定，再在剧下逐集、逐段创作。",
         "resultTitle": "当前产出",
-        "emptyHint": "建好剧和集、或跑完策划/分镜后，选中任意分段点「出这一段」。",
+        "emptyHint": "建好剧和集（或写好本集剧本）、完成定妆与分镜后，选中任意分段点「出这一段」。",
         "history": true,
         "stateSummary": {
           "title": "本集进度",
@@ -625,7 +632,8 @@
           ],
           "episodeCreateFields": [
             "episode_no",
-            "idea"
+            "idea",
+            "script"
           ],
           "createFields": [
             "series",
@@ -698,23 +706,8 @@
               ]
             },
             {
-              "action": "design_short_video",
-              "label": "1. 短视频策划",
-              "description": "设计前 3 秒双钩子、冲突弧线、名场面与 4–15 秒节拍脚本",
-              "scope": "episode",
-              "stateField": "stages.plan",
-              "inputFields": [
-                "idea",
-                "genre",
-                "style",
-                "director_style",
-                "director_treatment",
-                "target_seconds"
-              ]
-            },
-            {
               "action": "design_visual_assets",
-              "label": "2. 视觉资产定妆",
+              "label": "1. 视觉资产定妆",
               "description": "生成角色四视图设定页（默认 21:9：特写+正/侧/背）与主场景参考图；全剧未定妆时写全剧默认，已有全剧定妆时默认仅覆盖本集",
               "scope": "episode",
               "stateField": "stages.assets",
@@ -733,10 +726,11 @@
             },
             {
               "action": "update_episode",
-              "label": "更新本集设定 / 替换本集角色四视图",
+              "label": "更新本集剧本 / 替换本集角色四视图",
               "description": "当本集出现换装或新道具时，替换本集专属角色四视图/场景/道具（分镜与视频优先用本集、兜底用全剧；传空数组可恢复继承全剧）",
               "scope": "episode",
               "inputFields": [
+                "script",
                 "character_assets",
                 "scene_assets",
                 "prop_assets",
@@ -772,7 +766,7 @@
             },
             {
               "action": "generate_storyboard",
-              "label": "3. 分镜拆段",
+              "label": "2. 分镜拆段",
               "description": "生成分镜脚本与 9:16 分镜关键帧图（支持单格全画幅/多格分镜表，自动容错降级并入库），派生本集待拍分段队列",
               "scope": "episode",
               "stateField": "stages.storyboard",
@@ -787,7 +781,7 @@
             },
             {
               "action": "assemble_episode",
-              "label": "4. 整集合片",
+              "label": "3. 整集合片",
               "description": "将本集所有已出片分段本地无损拼接为完整 MP4",
               "scope": "episode",
               "stateField": "stages.merged",
@@ -951,6 +945,7 @@
           "inputFields": [
             "series",
             "episode_no",
+            "script",
             "idea",
             "series_bible",
             "format_preset",
@@ -978,6 +973,7 @@
           "inputFields": [
             "series",
             "episode_no",
+            "script",
             "character_assets",
             "scene_assets",
             "prop_assets",
@@ -1048,7 +1044,7 @@
         {
           "action": "design_short_video",
           "toolName": "design_short_video",
-          "description": "为指定剧集与集号生成短视频策划（前 3 秒双钩子、冲突弧线、名场面、导演阐述与节拍脚本），自动输出 contentAudit 并支持 strict_content_gate 质量门禁。",
+          "description": "（可选兼容）对本集剧本进行独立短视频钩子与节拍润色；常规主流程可直接由剧本进入 design_visual_assets 与 generate_storyboard，无需必经此步。",
           "inputFields": [
             "series",
             "episode_no",

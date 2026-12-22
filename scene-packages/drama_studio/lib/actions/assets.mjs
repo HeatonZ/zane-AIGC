@@ -94,17 +94,17 @@ export async function generateAssets({ framework, inputs, log }) {
   const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const { value: epBefore } = await loadDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo));
   const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
-
   const script = String(
     inputs.script
       || inputs.idea
+      || epBefore.script
       || epBefore.plan?.storyboard_story
       || epBefore.story?.downstream_story
       || epBefore.idea
       || inherited.bible
       || "",
   ).trim();
-  if (!script) throw new Error("请提供策划案/剧情/设定描述，或先运行故事或短视频策划步骤");
+  if (!script) throw new Error("请提供本集剧本/梗概（script / idea），或先运行 AI 创作故事 / 长文改编");
   const explicitMasters = Array.isArray(inputs.character_master_images)
     ? inputs.character_master_images.filter(Boolean)
     : [];

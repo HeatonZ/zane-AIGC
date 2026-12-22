@@ -6,11 +6,10 @@
 const PACKAGE_ID = new URLSearchParams(window.location.search).get("packageId") || "drama_studio";
 
 const STAGES = [
-  { key: "ideate", num: "01", label: "源头起稿", actions: new Set(["create_series", "update_series", "ideate_topics", "create_story", "adapt_source", "adapt_long_text", "create_episode", "update_episode"]) },
-  { key: "plan", num: "02", label: "节奏策划", actions: new Set(["design_plan", "design_short_video"]) },
-  { key: "assets", num: "03", label: "视觉定妆", actions: new Set(["generate_assets", "design_visual_assets"]) },
-  { key: "storyboard", num: "04", label: "分镜拆段", actions: new Set(["generate_storyboard"]) },
-  { key: "produce", num: "05", label: "出片与合片", actions: new Set(["run_segment", "produce_segment", "review_segment", "select_take", "upscale_segment", "rebuild_episode", "assemble_episode"]) },
+  { key: "ideate", num: "01", label: "剧本与设定", actions: new Set(["create_series", "update_series", "delete_series", "ideate_topics", "create_story", "adapt_source", "adapt_long_text", "create_episode", "update_episode", "delete_episode", "design_plan", "design_short_video"]) },
+  { key: "assets", num: "02", label: "视觉定妆", actions: new Set(["generate_assets", "design_visual_assets", "manage_assets"]) },
+  { key: "storyboard", num: "03", label: "分镜拆段", actions: new Set(["generate_storyboard"]) },
+  { key: "produce", num: "04", label: "出片与合片", actions: new Set(["run_segment", "produce_segment", "review_segment", "select_take", "upscale_segment", "rebuild_episode", "assemble_episode"]) },
 ];
 
 const ACTION_LABELS = {
@@ -24,13 +23,12 @@ const ACTION_LABELS = {
   create_episode: "建集",
   update_episode: "更新分集",
   delete_episode: "删除分集",
-  design_plan: "短视频策划",
-  design_short_video: "短视频策划",
+  design_plan: "节奏润色（可选）",
+  design_short_video: "节奏润色（可选）",
   generate_assets: "视觉定妆",
   design_visual_assets: "视觉定妆",
+  manage_assets: "资产库管理",
   generate_storyboard: "分镜设计",
-  review_segment: "分段审片",
-  run_segment: "分段出片",
   produce_segment: "分段出片",
   select_take: "多版选片",
   upscale_segment: "超分增强",

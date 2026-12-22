@@ -96,6 +96,9 @@ export async function createEpisode({ framework, inputs, log }) {
       if (typeof inputs.idea === "string" && inputs.idea.trim()) {
         ep.idea = inputs.idea.trim();
       }
+      if (typeof inputs.script === "string" && inputs.script.trim()) {
+        ep.script = inputs.script.trim();
+      }
       for (const field of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
         if (Array.isArray(inputs[field]) && inputs[field].length) {
           ep[field] = inputs[field];
@@ -148,6 +151,7 @@ export async function updateEpisode({ framework, inputs, log }) {
     () => createEmptyEpisode(series, episodeNo),
     (ep) => {
       if (typeof inputs.idea === "string" && inputs.idea.trim()) ep.idea = inputs.idea.trim();
+      if (typeof inputs.script === "string") ep.script = inputs.script.trim();
       if (typeof inputs.style === "string") ep.style = inputs.style.trim();
       if (typeof inputs.director_style === "string") ep.director_style = inputs.director_style.trim();
       if (typeof inputs.director_treatment === "string") ep.director_treatment = inputs.director_treatment.trim();

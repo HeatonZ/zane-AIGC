@@ -3107,4 +3107,78 @@ describe("drama_studio full pipeline", () => {
     });
     expect(recreate.series).toBe("待删剧");
   });
+
+  test("精简四阶段主流程：建集/改集直写本集 script，跳过短视频策划直连定妆与分镜", async () => {
+    const mock = createMockFramework({
+      visual_assets: () => ({
+        status: "completed",
+        outputs: [
+          { key: "visual_bible", type: "text", value: "视觉总表" },
+          { key: "assets", type: "json", value: [{ asset_index: 1, asset_type: "character", name: "主角林峰" }] },
+          { key: "images", type: "image_list", value: ["https://example.com/linfeng_4view.png"] },
+        ],
+      }),
+      storyboard: () => ({
+        status: "completed",
+        outputs: [
+          {
+            key: "storyboard",
+            type: "json",
+            value: [
+              {
+                sheet_index: 1,
+                duration_sec: 10,
+                summary: "林峰当场掀桌亮出真合同",
+                panels: [{ visual: "林峰冷笑亮出合同", dialogue: "看清楚谁才是老板！" }],
+              },
+            ],
+          },
+          { key: "images", type: "image_list", value: ["https://example.com/sb_direct.png"] },
+        ],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "四阶段精简剧", series_bible: "现代商战3D漫剧" },
+      runId: "sp-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "四阶段精简剧",
+        episode_no: "1",
+        script: "第一幕：林峰推门进会议室，反派当众撕毁假合同。第二幕：林峰亮出真印章反杀。",
+      },
+      runId: "sp-2",
+    });
+
+    // 不跑 design_short_video，直接定妆 -> 自动读取 ep.script
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "四阶段精简剧", episode_no: "1" },
+      runId: "sp-3",
+    });
+    const assetCall = mock.sceneCalls.filter(c => c.scene === "visual_assets").pop();
+    expect(assetCall.inputValues.script).toContain("林峰推门进会议室");
+
+    // 通过 update_episode 修改本集剧本 -> 分镜自动读取最新 ep.script
+    await pkg.run({
+      action: "update_episode",
+      inputs: {
+        series: "四阶段精简剧",
+        episode_no: "1",
+        script: "精修版：林峰在雨夜会议室当众掀桌，亮出真正股权书让全场失声。",
+      },
+      runId: "sp-4",
+    });
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "四阶段精简剧", episode_no: "1" },
+      runId: "sp-5",
+    });
+    const sbCall = mock.sceneCalls.filter(c => c.scene === "storyboard").pop();
+    expect(sbCall.inputValues.story).toContain("精修版：林峰在雨夜会议室当众掀桌");
+  });
 });
