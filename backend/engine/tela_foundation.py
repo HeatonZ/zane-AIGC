@@ -1,7 +1,6 @@
-"""Tela foundation layer: runtime/doctor probe, hardware watermark, L0-L3 preflight & artifact ledger."""
+"""Tela foundation layer: runtime/doctor probe, L0-L3 preflight & artifact ledger."""
 from __future__ import annotations
 
-import ctypes
 from datetime import datetime, timezone
 import json
 import os
@@ -28,7 +27,7 @@ TELA_V0524_VERSION = (0, 5, 24)
 TELA_RECOMMENDED_VERSION = (0, 5, 25)
 
 _PROBE_CACHE_TTL_SECONDS = 60.0
-_PROBE_CACHE: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
+_PROBE_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
 
 def clear_probe_cache() -> None:
@@ -93,143 +92,6 @@ def derive_tela_capabilities(
     }
 
 
-def _probe_system_memory() -> dict[str, Any]:
-    """Read physical RAM and system commit limit (Windows pagefile / Linux RAM+Swap)."""
-    if os.name == "nt":
-        class _MemoryStatusEx(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.c_ulong),
-                ("dwMemoryLoad", ctypes.c_ulong),
-                ("ullTotalPhys", ctypes.c_ulonglong),
-                ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong),
-                ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong),
-                ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-            ]
-        try:
-            stat = _MemoryStatusEx()
-            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
-                mib = 1024 * 1024
-                return {
-                    "available": True,
-                    "platform": "windows",
-                    "totalPhysicalMiB": int(stat.ullTotalPhys // mib),
-                    "availablePhysicalMiB": int(stat.ullAvailPhys // mib),
-                    "totalCommitMiB": int(stat.ullTotalPageFile // mib),
-                    "availableCommitMiB": int(stat.ullAvailPageFile // mib),
-                    "memoryLoadPercent": int(stat.dwMemoryLoad),
-                }
-        except (AttributeError, OSError):
-            return {"available": False, "platform": "windows"}
-    meminfo = Path("/proc/meminfo")
-    if meminfo.is_file():
-        try:
-            parsed: dict[str, int] = {}
-            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
-                key, _, rest = line.partition(":")
-                parts = rest.strip().split()
-                if parts and parts[0].isdigit():
-                    parsed[key] = int(parts[0]) // 1024  # KiB -> MiB
-            total_phys = parsed.get("MemTotal", 0)
-            avail_phys = parsed.get("MemAvailable", parsed.get("MemFree", 0))
-            total_swap = parsed.get("SwapTotal", 0)
-            free_swap = parsed.get("SwapFree", 0)
-            return {
-                "available": True,
-                "platform": "linux",
-                "totalPhysicalMiB": total_phys,
-                "availablePhysicalMiB": avail_phys,
-                "totalCommitMiB": total_phys + total_swap,
-                "availableCommitMiB": avail_phys + free_swap,
-            }
-        except OSError:
-            pass
-    return {"available": False, "platform": os.name}
-
-
-def _probe_nvidia_vram(device: int = 0) -> dict[str, Any]:
-    """Query NVIDIA GPU VRAM headroom via nvidia-smi without importing torch."""
-    try:
-        proc = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=index,name,memory.total,memory.free,memory.used",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5.0,
-            creationflags=_CREATE_NO_WINDOW,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return {"available": False, "device": int(device)}
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return {"available": False, "device": int(device)}
-    gpus: list[dict[str, Any]] = []
-    for raw_line in proc.stdout.strip().splitlines():
-        parts = [p.strip() for p in raw_line.split(",")]
-        if len(parts) < 5:
-            continue
-        try:
-            gpus.append(
-                {
-                    "index": int(parts[0]),
-                    "name": parts[1],
-                    "totalMiB": int(float(parts[2])),
-                    "freeMiB": int(float(parts[3])),
-                    "usedMiB": int(float(parts[4])),
-                }
-            )
-        except ValueError:
-            continue
-    if not gpus:
-        return {"available": False, "device": int(device)}
-    selected = next((g for g in gpus if g["index"] == int(device)), gpus[0])
-    return {"available": True, "device": selected["index"], **selected, "gpuCount": len(gpus)}
-
-
-def probe_hardware_resources(device: int = 0) -> dict[str, Any]:
-    """Return GPU VRAM + system RAM/commit watermark and actionable warnings."""
-    gpu = _probe_nvidia_vram(device=device)
-    memory = _probe_system_memory()
-    warnings: list[dict[str, str]] = []
-    if gpu.get("available") and int(gpu.get("freeMiB") or 0) < 6144:
-        warnings.append(
-            {
-                "code": "LOW_VRAM",
-                "message": f"GPU #{gpu.get('device')} 当前可用显存仅 {gpu.get('freeMiB')} MiB（低于 6 GiB 安全线）",
-                "suggestion": "建议释放占用显存的进程，或使用 qualityProfile='fast' / 降低分辨率与帧数。",
-            }
-        )
-    if memory.get("available"):
-        total_phys = int(memory.get("totalPhysicalMiB") or 0)
-        total_commit = int(memory.get("totalCommitMiB") or 0)
-        avail_commit = int(memory.get("availableCommitMiB") or 0)
-        if total_phys <= 33 * 1024 and total_commit < 45 * 1024:
-            warnings.append(
-                {
-                    "code": "LOW_COMMIT_LIMIT",
-                    "message": f"系统物理内存 {total_phys // 1024} GiB 且总提交内存上限仅 {total_commit // 1024} GiB（建议 ≥45 GiB）",
-                    "suggestion": "建议调大 Windows 虚拟内存（页面文件）或 Linux Swap 至 45–65 GiB 防止大模型加载 OOM。",
-                }
-            )
-        elif avail_commit < 16 * 1024:
-            warnings.append(
-                {
-                    "code": "LOW_AVAILABLE_COMMIT",
-                    "message": f"当前剩余可用提交内存仅 {avail_commit} MiB（低于 16 GiB）",
-                    "suggestion": "建议关闭高内存占用应用，避免 Tela 加载权重时被系统终止。",
-                }
-            )
-    return {"gpu": gpu, "memory": memory, "warnings": warnings}
-
-
 def _run_cli_text(args: list[str], *, timeout_seconds: float) -> tuple[int, str]:
     try:
         proc = subprocess.run(
@@ -246,16 +108,13 @@ def _run_cli_text(args: list[str], *, timeout_seconds: float) -> tuple[int, str]
         return -1, str(err)
     combined = "\n".join(part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip())
     return proc.returncode, combined[:4000]
-
-
 def probe_tela_runtime(
     executable_path: str | Path,
     *,
-    device: int = 0,
     timeout_seconds: float = 10.0,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Execute `tela --version` + `tela doctor` + hardware watermark probe (cached 60s)."""
+    """Execute `tela --version` + `tela doctor` runtime capability probe (cached 60s)."""
     exe = Path(str(executable_path)).resolve() if str(executable_path).strip() else None
     mtime_ns = 0
     if exe is not None and exe.is_file():
@@ -263,16 +122,15 @@ def probe_tela_runtime(
             mtime_ns = exe.stat().st_mtime_ns
         except OSError:
             mtime_ns = 0
-    cache_key = (str(exe) if exe is not None else "", mtime_ns, int(device))
+    cache_key = (str(exe) if exe is not None else "", mtime_ns)
     now = time.monotonic()
     if use_cache:
         cached = _PROBE_CACHE.get(cache_key)
         if cached is not None and (now - cached[0]) < _PROBE_CACHE_TTL_SECONDS:
             return cached[1]
 
-    hardware = probe_hardware_resources(device=device)
     if exe is None or not exe.is_file():
-        result = {
+        return {
             "executableFound": False,
             "version": None,
             "versionTuple": None,
@@ -280,9 +138,7 @@ def probe_tela_runtime(
             "doctorOk": False,
             "doctorSummary": "",
             "capabilities": derive_tela_capabilities(None, None),
-            "hardware": hardware,
         }
-        return result
 
     ver_rc, ver_text = _run_cli_text([str(exe), "--version"], timeout_seconds=timeout_seconds)
     version_tuple = parse_tela_version(ver_text)
@@ -298,7 +154,6 @@ def probe_tela_runtime(
         "doctorOk": doctor_ok,
         "doctorSummary": doc_text[:2000],
         "capabilities": capabilities,
-        "hardware": hardware,
     }
     if use_cache:
         _PROBE_CACHE[cache_key] = (now, result)
@@ -446,7 +301,7 @@ def preflight_tela_config(
         if caps.get("codecGazer") is False and effective.get("refTokens") == "codec":
             add_error("L0", "TELA_CAPABILITY_UNAVAILABLE", "当前环境未检测到 codec_gazer，不支持 refTokens=codec")
 
-    # ---- L3: Platform & Hardware Resource Watermark ----
+    # ---- L3: Platform Guardrails ----
     if os.name == "nt" and prompt_len > TELA_WINDOWS_EMBED_PROMPT_LIMIT and config.get("metadata") == "embed":
         add_warning(
             "L3",
@@ -454,17 +309,6 @@ def preflight_tela_config(
             f"Windows 提示词长度 {prompt_len} 超过安全阈值，已自动将 metadata 从 embed 降级为 sidecar 防止 WinError 206",
             "无需人工干预，旁路 .json 元数据仍可正常复现。",
         )
-
-    hardware = runtime_probe.get("hardware") if isinstance(runtime_probe, dict) else None
-    if isinstance(hardware, dict):
-        for hw_warn in hardware.get("warnings") or []:
-            if isinstance(hw_warn, dict):
-                add_warning(
-                    "L3",
-                    str(hw_warn.get("code") or "HARDWARE_WARNING"),
-                    str(hw_warn.get("message") or ""),
-                    str(hw_warn.get("suggestion") or ""),
-                )
 
     startup_flags: list[str] = []
     request_flags: list[str] = []
