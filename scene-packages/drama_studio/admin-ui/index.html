@@ -9,32 +9,38 @@
   <body>
     <div id="app" class="studio-shell">
       <header class="studio-header">
-        <div class="studio-title-block">
-          <div class="studio-eyebrow">场景包独立管理台 · drama_studio</div>
-          <h1 class="studio-title">短剧工坊 · 制作与审片看板</h1>
-        </div>
-        <div id="kpi-strip" class="kpi-strip"></div>
-        <div class="studio-controls">
-          <div class="view-tabs" role="tablist" aria-label="视图切换">
-            <button type="button" class="view-tab active" data-view="board">剧集看板</button>
-            <button type="button" class="view-tab" data-view="timeline">全部流水</button>
+        <div class="studio-header-top">
+          <div class="studio-title-group">
+            <h1 class="studio-title">短剧工坊 · 制作与审片看板</h1>
+            <div id="kpi-strip" class="kpi-strip"></div>
           </div>
-          <select id="series-select" class="status-select" aria-label="切换剧集">
-            <option value="all">全部剧集</option>
-          </select>
-          <input id="search-input" class="search-input" type="search" placeholder="搜索剧名 / 集数 / 分段 / Run ID..." />
-          <select id="status-select" class="status-select" aria-label="状态筛选">
-            <option value="all">全部状态</option>
-            <option value="running">运行中</option>
-            <option value="completed">已完成</option>
-            <option value="failed">失败</option>
-          </select>
+          <div class="studio-header-actions">
+            <div class="view-tabs" role="tablist" aria-label="视图切换">
+              <button type="button" class="view-tab active" data-view="board">剧集看板</button>
+              <button type="button" class="view-tab" data-view="timeline">全部流水</button>
+            </div>
+            <button id="refresh-btn" type="button" class="btn btn-secondary">刷新</button>
+          </div>
+        </div>
+        <div class="studio-toolbar">
+          <div class="toolbar-filters">
+            <select id="series-select" class="status-select series-select" aria-label="切换剧集">
+              <option value="all">全部剧集</option>
+            </select>
+            <select id="status-select" class="status-select" aria-label="状态筛选">
+              <option value="all">全部状态</option>
+              <option value="running">运行中</option>
+              <option value="completed">已完成</option>
+              <option value="failed">失败</option>
+            </select>
+            <input id="search-input" class="search-input" type="search" placeholder="搜索剧名 / 集数 / 分段 / Run ID..." />
+          </div>
           <label class="toggle-chip" title="显示已删除剧集或分集的历史运行记录">
             <input id="show-deleted-toggle" type="checkbox" />
             <span>显示已删除</span>
             <span id="deleted-count-badge" class="toggle-count hidden">0</span>
           </label>
-          <button id="refresh-btn" type="button" class="btn btn-secondary">刷新</button>
+        </div>
       </header>
 
       <div id="error-banner" class="error-banner hidden"></div>
