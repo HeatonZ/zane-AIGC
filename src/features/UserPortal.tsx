@@ -12,7 +12,7 @@ import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/Serv
 import { stateSummaryNode } from "../components/ServiceStateSummary";
 import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
 import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnWorkspace";
-import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, nextEpisodeNumber, withEpisodeIdentity } from "../lib/multiTurnLayout";
+import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, latestPackageState, nextEpisodeNumber, withEpisodeIdentity, type PackageStateSnapshot } from "../lib/multiTurnLayout";
 import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
@@ -81,13 +81,15 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [accountOpen, setAccountOpen] = useState(false);
   const [activePackage, setActivePackage] = useState<ActivePackage>();
   /** 包的只读工程账（「这一集已出了哪几段」这类）——包自己写的，宿主原样投影。 */
-  const [packageState, setPackageState] = useState<{ key: string; value: unknown; revision: number } | null>(null);
+  const [packageState, setPackageState] = useState<PackageStateSnapshot | null>(null);
   const [selectedSeries, setSelectedSeries] = useState("");
   const [seriesFormMode, setSeriesFormMode] = useState<"none" | "create" | "edit">("none");
+  const directorTreatmentAtEditOpen = useRef<unknown>(undefined);
   const [selectedEpisode, setSelectedEpisode] = useState("");
   /** 多轮（短剧）工作区里正在处理的分段：段级输入、提交与结果都以它为准。 */
   const [selectedSegment, setSelectedSegment] = useState("");
   const [selectedSegmentRunId, setSelectedSegmentRunId] = useState("");
+  const [segmentReadAttempt, setSegmentReadAttempt] = useState(0);
   const [selectedTakeId, setSelectedTakeId] = useState("");
   /** 剧集工作区当前显示「新建剧集」表单，还是显示选中剧集的设定与分段。 */
   const [episodeFormOpen, setEpisodeFormOpen] = useState(false);
@@ -122,6 +124,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   // Only these read-only package-context calls share the receipt session's cancellation.
   async function readPackageContext<T>(path: string, options?: RequestInit) {
     return api<T>(path, { ...options, signal: receipts.accountSignal() });
+  }
+  function adoptPackageState(state: PackageStateSnapshot) {
+    setPackageState(previous => latestPackageState(previous, state));
   }
   const packageActionLock = useRef(false);
   const packageView = useRef({ id: activePackage?.packageId, selectedEpisode, selectedSegment });
@@ -161,11 +166,13 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setSelectedSeries("");
     setSeriesFormMode("none");
     setSelectedEpisode("");
+    setSelectedSegment("");
+    setSelectedTakeId("");
     setSelectedSegmentRunId("");
     setEpisodeFormOpen(false);
-    void readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
-      .then(state => { if (openToken === openSequence.current) setPackageState({ key: state.key, value: state.value, revision: state.revision }); })
-      .catch(() => { if (openToken === openSequence.current) setPackageState(null); });
+    void readPackageContext<PackageStateSnapshot>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
+      .then(state => { if (openToken === openSequence.current && receipts.isActive()) adoptPackageState(state); })
+      .catch(() => { /* The new service starts without state; do not clear a newer read. */ });
     if (carried) setNotice(carried.notice.notice);
     else setPrefill(undefined);
     // 预检只读、不计费：打开服务就先算一次上限价，用户填表时能看到「这次要花多少」。
@@ -234,13 +241,15 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const inputs: Record<string, unknown> = {
         ...Object.fromEntries(multiTurn.seriesFields
           .map(key => [key, packageValues[key]])
-          .filter(([, value]) => value !== undefined && value !== "")),
+          .filter(([key, value]) => isEdit && key === "director_treatment"
+            ? typeof value === "string" && value !== directorTreatmentAtEditOpen.current
+            : value !== undefined && value !== "")),
         series: seriesName,
       };
       const accepted = await receipts.submit(activePackage.packageId, "run_stage", { action: actionName, inputValues: inputs });
       if (!accepted || !work.current()) return;
       setNotice(isEdit ? "正在保存本剧全局设定…" : "建剧任务已受理，正在写入工程账…");
-      let latestState: { key: string; value: unknown; revision: number } | undefined;
+      let latestState: PackageStateSnapshot | undefined;
       for (let attempt = 0; attempt < 40; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (!work.current()) return;
@@ -250,14 +259,14 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
             throw new Error((isEdit ? "保存全局设定" : "建剧") + "任务已受理，但" + receiptStatus(detail) + "。请按原编号查看：" + accepted.packageRunId);
           }
           if (detail.status === "completed") {
-            latestState = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+            latestState = await readPackageContext<PackageStateSnapshot>(
               `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
             ).catch(() => undefined);
             if (latestState) break;
           }
         }
         try {
-          const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+          const state = await readPackageContext<PackageStateSnapshot>(
             `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
           );
           const map = state.value && typeof state.value === "object" ? (state.value as { series?: Record<string, unknown> }).series : undefined;
@@ -266,7 +275,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       }
       if (!work.current()) return;
       if (!latestState) throw new Error(`任务 ${accepted.packageRunId} 已受理但档案尚未回账；请按此编号查询，不要重复提交。`);
-      setPackageState(latestState);
+      adoptPackageState(latestState);
       setSelectedSeries(seriesName);
       setSeriesFormMode("none");
       if (isEdit) {
@@ -312,12 +321,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const seriesName = String(inputs.series ?? "").trim();
       const episodeKey = `${seriesName} #${String(inputs.episode_no ?? "").trim()}`;
       setNotice("建集任务已受理；正在等待档案写入工程账。");
-      let createdState: { key: string; value: unknown; revision: number } | undefined;
+      let createdState: PackageStateSnapshot | undefined;
       for (let attempt = 0; attempt < 40; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (!work.current()) return;
         try {
-          const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
+          const state = await readPackageContext<PackageStateSnapshot>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
           const episodes = state.value && typeof state.value === "object" ? (state.value as { episodes?: Record<string, unknown> }).episodes : undefined;
           if (episodes?.[episodeKey]) { createdState = state; break; }
         } catch { /* The project state may not have caught up yet. */ }
@@ -329,7 +338,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       }
       if (!work.current()) return;
       if (!createdState) throw new Error(`剧集创建运行 ${accepted.packageRunId} 已受理但档案尚未回账；请按此 runId 查询，不要重复提交。`);
-      setPackageState(createdState);
+      adoptPackageState(createdState);
       if (seriesName) setSelectedSeries(seriesName);
       setSeriesFormMode("none");
       setSelectedEpisode(episodeKey);
@@ -381,7 +390,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setSelectedSegment("");
     setSelectedSegmentRunId("");
     setPackageRun(undefined);
-    setPackageValues({ ...activePackage.inputDefaults, ...filled, series: seriesName });
+    const values: Record<string, unknown> = { ...activePackage.inputDefaults, ...filled, series: seriesName };
+    // The overview has at most 600 characters. Saving other fields must not overwrite the full note.
+    directorTreatmentAtEditOpen.current = values.director_treatment;
+    setPackageValues(values);
   }
   /** 选中某部剧（查看总览与分集）。 */
   function selectMultiTurnSeries(seriesName: string) {
@@ -534,22 +546,27 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setSeriesFormMode("none");
     setSelectedEpisode(key);
     setSelectedSegment("");
+    setSelectedSegmentRunId("");
+    setSelectedTakeId("");
     setPackageRun(undefined);
     setEpisodeFormOpen(false);
     applySegmentScope();
   }
   function selectMultiTurnSegment(key: string) {
     setSelectedSegment(key);
+    setSelectedTakeId("");
     setPackageRun(undefined);
     const episode = multiTurnEpisodes()[selectedEpisode] as Record<string, unknown> | undefined;
     const record = (episode?.segments as Record<string, Record<string, unknown>> | undefined)?.[key];
-    // 结果归属于具体分段：选中该段即切到它自己的那次运行，避免展示上一段的产物。
-    setSelectedSegmentRunId(typeof record?.packageRunId === "string" ? record.packageRunId : "");
+    // 有版本账时只认确切 take；顶层运行号仅用于没有版本账的旧记录。
+    const legacy = !record?.activeTakeId && (record?.takes == null || (Array.isArray(record.takes) && !record.takes.length));
+    setSelectedSegmentRunId(legacy && typeof record?.packageRunId === "string" ? record.packageRunId : "");
     applySegmentScope({ ...(record ?? {}), [multiTurnSegmentKey()]: key });
   }
   /** 新建分段：清空段级输入并等待用户填段号，不覆盖上一段。 */
   function newMultiTurnSegment() {
     setSelectedSegment("__new__");
+    setSelectedTakeId("");
     setSelectedSegmentRunId("");
     setPackageRun(undefined);
     applySegmentScope();
@@ -576,9 +593,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       if (!work.current()) return;
       if (settled.status !== "completed") throw new Error("切换版本任务已受理，当前状态：" + receiptStatus(settled) + "。请按原编号核对：" + submitted.packageRunId);
       setPackageRun(settled);
-      const state = await readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
+      const state = await readPackageContext<PackageStateSnapshot>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
       if (!work.current()) return;
-      setPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
+      adoptPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
     } catch (cause) { if (work.current()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { work.end(); }
   }
@@ -601,7 +618,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         };
       } else {
         const identity = episodeActionIdentity(selectedEpisode, episode, multiTurn.identityFields);
-        const extraKeys = stage.inputFields ?? [];
+        // A storyboard card without overrides must use the stored episode/series direction, not the form defaults.
+        const extraKeys = (stage.inputFields ?? []).filter(key =>
+          stage.action !== "generate_storyboard" || stage.showInputFields
+          || !["style", "director_style", "director_treatment", "ratio"].includes(key));
         const extras = Object.fromEntries(extraKeys.map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
         inputValues = {
           ...extras,
@@ -613,6 +633,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const runPlan = { versionId: activePackage.versionId, inputValues };
       const submitted = await receipts.submit(activePackage.packageId, "run_stage", runPlan);
       if (!submitted || !work.current()) return;
+      setSelectedTakeId("");
+      setSelectedSegmentRunId("");
       setPackageRun(submitted);
       setNotice(`「${stage.label}」已提交，正在等待结果并同步工程账。`);
       let settled = submitted;
@@ -626,9 +648,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       if (settled.status !== "completed") {
         throw new Error(`「${stage.label}」未完成，当前状态：${receiptStatus(settled)}。请按编号核对：${submitted.packageRunId}`);
       }
-      const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+      const state = await readPackageContext<PackageStateSnapshot>(
         `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
       );
+      if (!work.sameService()) return;
+      adoptPackageState(state);
       if (!work.current()) return;
       if (stage.scope === "wizard" && inputValues.series && inputValues.episode_no) {
         const seriesName = String(inputValues.series).trim();
@@ -685,6 +709,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         const segmentKey = String(runInputs[keyField] ?? "").trim();
         if (!segmentKey) throw new Error("运行已提交，但缺少段号；请到作品记录核对本次运行。");
         setSelectedSegment(segmentKey);
+        setSelectedTakeId("");
         setSelectedSegmentRunId(result.packageRunId);
         setNotice(`第 ${segmentKey} 段已提交；状态与产物正在同步回工程账。`);
         let packageStateUnavailable = false;
@@ -692,9 +717,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         const refresh = async () => {
           if (!work.sameService() || packageStateUnavailable) return;
           try {
-            const state = await readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
+            const state = await readPackageContext<PackageStateSnapshot>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
             if (!work.sameService()) return;
-            setPackageState({ key: state.key, value: state.value, revision: state.revision });
+            adoptPackageState(state);
           } catch { packageStateUnavailable = true; }
           if (Date.now() - stateRefreshStartedAt > 20 * 60 * 1000) return;
           if (!packageStateUnavailable && work.sameService()) setTimeout(() => void refresh(), 2000);
@@ -833,10 +858,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     if (packageRun?.packageRunId === selectedSegmentRunId) return;
     let stopped = false;
     void api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(selectedSegmentRunId))
-      .then(value => { if (!stopped) setPackageRun(value); })
+      .then(value => {
+        if (!stopped && value.packageId === activePackage?.packageId && value.packageRunId === selectedSegmentRunId) setPackageRun(value);
+      })
       .catch(() => { /* 读不到就保留引导态，不假装有产出 */ });
     return () => { stopped = true; };
-  }, [selectedSegmentRunId, packageRun?.packageRunId]);
+  }, [selectedSegmentRunId, packageRun?.packageRunId, activePackage?.packageId, segmentReadAttempt]);
   // 工作台：提交后原地轮询那一次服务运行，结果一到就替换右侧画布，不跳页。
   // 从历史侧栏选中活动任务也走这里，因此不能再用「刚刚提交」的 startedAt 当门槛。
   useEffect(() => {
@@ -886,7 +913,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
 
   /** 结果画廊：在当前场景包内直接展示产出。 */
   function resultGallery(packageRunId: string, emptyHint?: string, live?: boolean) {
-    return <ServiceResultGallery packageRunId={packageRunId} emptyHint={emptyHint} live={live} />;
+    return <ServiceResultGallery key={packageRunId} packageRunId={packageRunId} emptyHint={emptyHint} live={live}
+      videoControls={Boolean(selectedSegment && activePackage?.presentation?.workspace?.multiTurn)} />;
   }
 
   /** 嵌入各场景包自身头部的轻量积分/账号胶囊：不占独立导航栏。 */
@@ -1107,20 +1135,25 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 工作台右侧：当前这次运行的实时状态与产出；没有在跑就显示最近一次完成的结果。 */
   function workspaceResult() {
     const multiTurn = activePackage?.presentation?.workspace?.multiTurn;
-    const takes = multiTurnSegmentRecord()?.takes as Array<{ takeId: string; packageRunId?: string; status?: string; outputs?: unknown[] }> | undefined;
-    const selectedTake = takes?.find(take => take.takeId === selectedTakeId);
-    if (selectedTakeId && selectedTake) {
-      if (selectedTake.packageRunId) return resultGallery(selectedTake.packageRunId);
+    const record = multiTurnSegmentRecord();
+    const takes = Array.isArray(record?.takes) ? record.takes : [];
+    // Explicit previews are local to this segment. Otherwise recover its adopted take
+    // from the compact summary, without displacing a newly submitted live run.
+    const restoreTake = !packageRun && !selectedSegmentRunId && (record?.activeTakeId || takes.length);
+    if (selectedTakeId || restoreTake) {
+      const takeId = selectedTakeId || record?.activeTakeId;
+      const matches = typeof takeId === "string" && takeId ? takes.filter(t => t?.takeId === takeId) : [];
+      if (matches.length === 1 && typeof matches[0].packageRunId === "string" && matches[0].packageRunId) {
+        return resultGallery(matches[0].packageRunId, "这一版没有可预览的产出。");
+      }
       return <div className="zclient-empty">此版本没有可读取的运行记录。</div>;
     }
     if (selectedSegmentRunId && (!packageRun || packageRun.packageRunId !== selectedSegmentRunId)) {
       return <div className="zclient-empty">
         <div>当前分段已有提交</div>
         <div>正在读取第 {selectedSegment} 段的结果。</div>
-        <button type="button" className="zclient-btn zclient-btn-ghost" disabled={busy} onClick={() => void attempt(async () => {
-          const latest = await api<ServiceRunDetail>("/api/v1/self/package-runs/" + encodeURIComponent(selectedSegmentRunId));
-          setPackageRun(latest);
-        })}>查看本段结果</button>
+        <button type="button" className="zclient-btn zclient-btn-ghost" disabled={busy}
+          onClick={() => setSegmentReadAttempt(value => value + 1)}>查看本段结果</button>
       </div>;
     }
     if (packageRun && packageRun.stage !== "completed") {
@@ -1349,7 +1382,7 @@ function HistoryThumb({ packageRunId, label }: { packageRunId: string; label: st
  * 结果画廊：读服务级产出（服务端已按包内顺序聚合各步媒体，不暴露子运行）。
  * 与「作品」页共用同一份读取逻辑，避免两处渲染不一致。
  */
-function ServiceResultGallery({ packageRunId, emptyHint, live }: { packageRunId: string; emptyHint?: string; live?: boolean }) {
+function ServiceResultGallery({ packageRunId, emptyHint, live, videoControls }: { packageRunId: string; emptyHint?: string; live?: boolean; videoControls?: boolean }) {
   const [shots, setShots] = useState<Shot[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -1402,5 +1435,5 @@ function ServiceResultGallery({ packageRunId, emptyHint, live }: { packageRunId:
       </div>
     );
   }
-  return <div className="zclient-gallery">{shots.map(shot => <RecentShot key={shot.key} url={shot.url} kind={shot.kind} label={shot.label} className="zclient-shot" zoomable />)}</div>;
+  return <div className="zclient-gallery">{shots.map(shot => <RecentShot key={shot.key} url={shot.url} kind={shot.kind} label={shot.label} className="zclient-shot" zoomable videoControls={videoControls} />)}</div>;
 }

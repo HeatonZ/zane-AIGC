@@ -1109,7 +1109,13 @@ class PackageRuntime:
         frames: list[dict[str, Any]] = []
         contact_sheet: dict[str, Any] | None = None
         qc_report: dict[str, Any] | None = None
+        scratch_created = False
         try:
+            try:
+                work_dir.mkdir(parents=True, exist_ok=False)
+            except OSError as exc:
+                raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "无法准备抽帧临时目录") from exc
+            scratch_created = True
             for pos, ts in specs:
                 out_file = work_dir / f"frame-{pos}.png"
                 code, _stdout, _stderr = await run_process(
@@ -1202,7 +1208,8 @@ class PackageRuntime:
             except Exception:
                 qc_report = None
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            if scratch_created:
+                shutil.rmtree(work_dir, ignore_errors=True)
         end_frame = final_ref(frames)
         return {
             "frames": frames,

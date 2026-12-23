@@ -12,6 +12,12 @@ export type MultiTurnFieldShape = { key: string; label: string; type: string; re
 export type MultiTurnCreateGroup<T extends MultiTurnFieldShape> = { id: string; title: string; hint?: string; fields: T[] };
 
 const MEDIA_TYPE = /image|video|audio/;
+export type PackageStateSnapshot = { key: string; value: unknown; revision: number };
+
+/** Overlapping reads of the same ledger (for example a segment poll and a finished stage) cannot wind it back. */
+export function latestPackageState(previous: PackageStateSnapshot | null, received: PackageStateSnapshot): PackageStateSnapshot {
+  return previous?.key === received.key && previous.revision > received.revision ? previous : received;
+}
 
 export function episodeActionIdentity(key: string, record: Record<string, unknown> | undefined, fields: string[]) {
   const selected = record && withEpisodeIdentity(key, record);

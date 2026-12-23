@@ -51,6 +51,7 @@ export async function createSeries({ framework, inputs, log }) {
       if (typeof inputs.style_negative === "string" && inputs.style_negative.trim()) doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string" && inputs.director_style.trim()) doc.director_style = inputs.director_style.trim();
       else if (!doc.director_style && inputs.format_preset) doc.director_style = preset.defaultDirectorStyle;
+      if (typeof inputs.director_treatment === "string") doc.director_treatment = inputs.director_treatment.trim();
       if (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim()) doc.custom_prompt = inputs.custom_prompt.trim();
       if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
       if (Array.isArray(inputs.payoff_styles)) {
@@ -113,6 +114,7 @@ export async function updateSeries({ framework, inputs, log }) {
       }
       if (typeof inputs.style_negative === "string") doc.style_negative = inputs.style_negative.trim();
       if (typeof inputs.director_style === "string") doc.director_style = inputs.director_style.trim();
+      if (typeof inputs.director_treatment === "string") doc.director_treatment = inputs.director_treatment.trim();
       if (typeof inputs.custom_prompt === "string") doc.custom_prompt = inputs.custom_prompt.trim();
       if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
         doc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
