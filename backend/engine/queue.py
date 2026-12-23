@@ -12,6 +12,8 @@ from uuid import UUID, uuid4
 
 from backend.core.db import Database
 from backend.core.errors import ApiError
+from backend.core.security import EpisodeChildAdmission
+from backend.domains.auth.service import card_code_id_from_owner
 from backend.domains.credits.units import from_units
 
 from .contracts import ExternalReceiptRecord, ExternalReceiptState
@@ -126,6 +128,7 @@ class RunStore(Protocol):
         submission: dict[str, Any],
         snapshot: dict[str, Any],
         max_active_runs_per_user: int | None = None,
+        episode_admission: EpisodeChildAdmission | None = None,
     ) -> StoredRun: ...
 
     async def get_run(self, run_id: UUID) -> StoredRun | None: ...
@@ -319,10 +322,17 @@ class MemoryRunStore:
         submission: dict[str, Any],
         snapshot: dict[str, Any],
         max_active_runs_per_user: int | None = None,
+        episode_admission: EpisodeChildAdmission | None = None,
     ) -> StoredRun:
         async with self._lock:
             if run_id in self._runs:
                 raise ApiError(409, "RUN_ALREADY_EXISTS", "运行 ID 已存在，请查询该 ID 而非重新提交")
+            if episode_admission is not None:
+                await episode_admission.verify(owner_user_id, package_run_id)
+                code_id = card_code_id_from_owner(episode_admission.owner_id)
+                if code_id is not None and (self._credit_repo is None or
+                    await self._credit_repo.active_package_for_code_id(code_id, self._now()) != "drama_studio"):
+                    raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
             if max_active_runs_per_user is not None and owner_user_id is not None:
                 active = sum(
                     1
@@ -1013,11 +1023,39 @@ class PostgresRunStore:
         submission: dict[str, Any],
         snapshot: dict[str, Any],
         max_active_runs_per_user: int | None = None,
+        episode_admission: EpisodeChildAdmission | None = None,
     ) -> StoredRun:
         async with self._db.write_tx() as cur:
             await cur.execute("SELECT 1 FROM runs WHERE run_id = %s", (str(run_id),))
             if await cur.fetchone() is not None:
                 raise ApiError(409, "RUN_ALREADY_EXISTS", "运行 ID 已存在，请查询该 ID 而非重新提交")
+
+            if episode_admission is not None:
+                # Never acquire a second pool connection while this transaction is holding one.
+                episode_admission.check_target(owner_user_id, package_run_id)
+                code_id = card_code_id_from_owner(episode_admission.owner_id)
+                if code_id is None:
+                    # This deployment's persistent ordinary identities are card-based; names alone
+                    # have no authoritative row that could be locked with the queue transaction.
+                    raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "当前部署无法在入队事务中核实该用户")
+                await cur.execute("""
+                    SELECT 1 FROM redeem_codes c JOIN redeem_batches b ON b.batch_id = c.batch_id
+                    WHERE c.code_id = %s AND c.status <> 'voided' AND b.package_id = 'drama_studio'
+                    AND (b.expires_at IS NULL OR b.expires_at > clock_timestamp()) FOR SHARE OF c,b
+                """, (code_id,))
+                if not await cur.fetchone():
+                    raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
+                # The persisted parent must match this exact owner, episode and actor in the same
+                # transaction that inserts the child and reserves its credits.
+                await cur.execute("""
+                    SELECT 1 FROM code_package_runs
+                    WHERE package_run_id = %s AND package_id = 'drama_studio' AND status = 'running'
+                    AND owner_user_id = %s AND snapshot_jsonb->'operatorAction'->>'targetOwnerId' = %s
+                    AND snapshot_jsonb->'operatorAction'->>'episodeRef' = %s
+                    AND snapshot_jsonb->'operatorAction'->>'actorUserId' = %s FOR SHARE
+                """, (package_run_id, owner_user_id, owner_user_id, episode_admission.episode_ref, episode_admission.actor_id))
+                if not await cur.fetchone():
+                    raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "授权父任务已关闭或目标不符")
 
             if max_active_runs_per_user is not None and owner_user_id is not None:
                 await cur.execute(

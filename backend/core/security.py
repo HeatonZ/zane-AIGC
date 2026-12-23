@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -34,6 +34,26 @@ class Principal:
 
 
 @dataclass(frozen=True, slots=True)
+class EpisodeChildAdmission:
+    """Internal only: never accepted from a request or from a package's JavaScript."""
+    owner_id: str
+    parent_id: str
+    episode_ref: str
+    actor_id: str
+    read_current_subject: Callable[[], Awaitable[Principal]]
+
+    def check_target(self, owner_id: str | None, parent_id: str | None) -> None:
+        if (owner_id, parent_id) != (self.owner_id, self.parent_id):
+            raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "子任务与已授权的归属和分集不符")
+
+    async def verify(self, owner_id: str | None, parent_id: str | None) -> None:
+        self.check_target(owner_id, parent_id)
+        subject = await self.read_current_subject()
+        if subject.user_id != owner_id or subject.role != "user" or not subject.enabled or "drama_studio" not in subject.package_ids:
+            raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
+
+
+@dataclass(frozen=True, slots=True)
 class RequestContext:
     """Per-request context passed through single-source operation handlers."""
 
@@ -59,6 +79,8 @@ class RequestContext:
     accept_header: str | None = None
     raw_body: bytes | None = None
     local_only: bool = False
+    # Set by the management listener after checking its independent credential.
+    episode_operator_scope: Literal["admin_safe", "admin_ops"] | None = None
 
 
 _SCRYPT_VERIFIER_RE = re.compile(r"^scrypt-v1:([0-9a-f]{32}):([0-9a-f]{64})$")

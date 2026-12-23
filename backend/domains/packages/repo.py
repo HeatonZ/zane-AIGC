@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from backend.core.db import Database
 from backend.core.errors import ApiError
+from backend.domains.auth.service import card_code_id_from_owner
 from backend.domains.credits.units import from_units
 
 
@@ -124,6 +125,11 @@ class PackageRepository(Protocol):
     async def get_archive(self, kind: str, archive_id: str) -> StoredLegacyArchive | None: ...
 
 
+def _billing_actor(owner: str | None, snapshot: dict[str, Any]) -> str | None:
+    action = snapshot.get("operatorAction")
+    return action["actorUserId"] if isinstance(action, dict) and isinstance(action.get("actorUserId"), str) else owner
+
+
 class MemoryPackageRepo:
     """Thread/async-safe in-memory package repository enforcing single-tx reserve/settle and CAS."""
 
@@ -169,6 +175,11 @@ class MemoryPackageRepo:
         async with self._lock:
             if package_run_id in self._runs:
                 raise ApiError(409, "PACKAGE_RUN_ALREADY_EXISTS", "场景包运行 ID 已存在，请直接查询结果")
+            if "operatorAction" in snapshot and owner_user_id is not None:
+                code_id = card_code_id_from_owner(owner_user_id)
+                if code_id is not None and (self._credit_repo is None or
+                    await self._credit_repo.active_package_for_code_id(code_id, self._now()) != package_id):
+                    raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
             if billable and max_reserved_credits > 0 and owner_user_id is not None and self._credit_repo is not None:
                 cur_bal, _, _ = await self._credit_repo.get_balance_summary(owner_user_id)
                 if cur_bal < max_reserved_credits:
@@ -185,7 +196,7 @@ class MemoryPackageRepo:
                     ref_type="package_run",
                     ref_id=package_run_id,
                     idempotency_key=f"pkg_reserve:{package_run_id}",
-                    actor_user_id=owner_user_id,
+                    actor_user_id=_billing_actor(owner_user_id, snapshot),
                     note=f"预扣场景包 {package_id}:{package_run_id}",
                 )
                 if not ok:
@@ -257,7 +268,7 @@ class MemoryPackageRepo:
                     ref_type="package_run",
                     ref_id=package_run_id,
                     idempotency_key=f"pkg_settle:{package_run_id}",
-                    actor_user_id=cur.owner_user_id,
+                    actor_user_id=_billing_actor(cur.owner_user_id, cur.snapshot),
                     note=f"结算场景包 {cur.package_id}:{package_run_id}",
                 )
             nxt = replace(
@@ -392,6 +403,18 @@ class PostgresPackageRepo:
     ) -> StoredPackageRun:
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
+            if "operatorAction" in snapshot and owner_user_id is not None:
+                code_id = card_code_id_from_owner(owner_user_id)
+                if code_id is not None:
+                    # The same transaction admits the operation and reserves credit. Revocation
+                    # or package re-binding cannot slip between those two decisions.
+                    await cur.execute("""
+                        SELECT 1 FROM redeem_codes c JOIN redeem_batches b ON b.batch_id = c.batch_id
+                        WHERE c.code_id = %s AND c.status <> 'voided' AND b.package_id = %s
+                        AND (b.expires_at IS NULL OR b.expires_at > clock_timestamp()) FOR SHARE OF c,b
+                    """, (code_id, package_id))
+                    if not await cur.fetchone():
+                        raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
             # Insert code_package_runs first with ON CONFLICT DO NOTHING so concurrent duplicates
             # serialize on the package_run_id PK lock before touching credit_accounts/credit_entries.
             await cur.execute(
@@ -427,7 +450,7 @@ class PostgresPackageRepo:
                     VALUES (%s, %s, %s, %s, 'reserve', 'package_run', %s, %s, %s, %s)
                     ON CONFLICT (idempotency_key) DO NOTHING
                     """,
-                    (str(uuid4()), owner_user_id, -reserved, next_bal, package_run_id, f"pkg_reserve:{package_run_id}", owner_user_id, f"预扣场景包 {package_id}:{package_run_id}"),
+                    (str(uuid4()), owner_user_id, -reserved, next_bal, package_run_id, f"pkg_reserve:{package_run_id}", _billing_actor(owner_user_id, snapshot), f"预扣场景包 {package_id}:{package_run_id}"),
                 )
             return self._run(out)
 
@@ -518,7 +541,7 @@ class PostgresPackageRepo:
                         VALUES (%s, %s, %s, %s, 'settle', 'package_run', %s, %s, %s, %s)
                         ON CONFLICT (idempotency_key) DO NOTHING
                         """,
-                        (str(uuid4()), cur_row.owner_user_id, refund, next_bal, package_run_id, idemp, cur_row.owner_user_id, f"结算场景包 {cur_row.package_id}:{package_run_id}"),
+                        (str(uuid4()), cur_row.owner_user_id, refund, next_bal, package_run_id, idemp, _billing_actor(cur_row.owner_user_id, cur_row.snapshot), f"结算场景包 {cur_row.package_id}:{package_run_id}"),
                     )
             await cur.execute(
                 """

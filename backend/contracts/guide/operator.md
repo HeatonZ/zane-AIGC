@@ -464,3 +464,11 @@ core.code 的 fileAccess 会把受控根目录内的真实文件路径写进 tex
 发布及预检只校验，提交授权固定发布版后才运行受管 serve；serve 关闭、管理器未装配或启动失败均明确失败，没有 one-shot CLI 或失败后回退。三个角色共用懒启动的单例，启动参数取当前角色的已配置模型，不依赖 Tela 默认 preset；切换签名先 `/free`，其他 GPU 步骤开始前也会 `/free`。所有本地 Tela 与 ComfyUI、Qwen3-TTS、视频后处理共用 GPU 步骤池并互斥运行。
 
 跨进程与跨 generation 最多一个受管 Tela：Windows 系统命名租约覆盖进程真实存活期，STARTUPINFOEX JOB_LIST 在 CreateProcess 内原子把子进程加入 kill-on-close Job，无 suspended 后分配窗口；未知 Tela 只检测、不自动终止。关闭、取消或停止未确认进程退出时保留 process/Job/lease 并拒绝新 spawn。发送后的超时、断连、取消、清理和停止失败都保持 outcome_unknown，不覆盖为 sent=False，不撤销 submitting 标记或重复提交。恢复只复用完成回执、请求 hash 与输出 hash 均一致的归档媒体。
+
+## 管理指定归属的既有分集
+
+打开短剧工坊管理看板，在卡券或用户的目标分集选择「管理这集」。输入专用操作凭据；填写的归属 ID 必须是非秘密的卡券记录 ID 或现有账户 ID，不是卡密。服务端根据当前绑定校验有效性、套餐和剧集。没有身份目录的旧账户不会仅凭名字获得操作权限。
+
+只读请求先用 `admin_list_owner_episodes` 定位，再以原样返回的 `episodeKey` 和 `episodeRef` 调 `admin_get_owner_episode`；写操作另需刚返回的版本号和唯一 `requestId`。可生成所选分段、选择本集已完成的版本和合成现有分集。换目标必须重新读取。同一请求不确定时原样重试，不另造新请求号；回执是已接收，不是成片。
+
+本机操作端点为 `/mcp/admin/drama-episodes`，不替代制作端点 `/mcp/packages/drama_studio`，不挂在公共服务。两档独立凭据分别由部署者通过 `ZANE_DRAMA_ADMIN_READ_KEY`（只读）或 `ZANE_DRAMA_ADMIN_OPS_KEY`（读写）提供：不同且至少 32 个 ASCII 字符，建议使用随机值。只在管理客户端配置 `X-Zane-Episode-Key` 请求头，不在 URL、对话、Git 或公开配置中存放；未配置时不可调用。管理 MCP 仅接受回环连接及回环 Host。现有制作会话不会自动获得该权限。没有发卡、改余额、跨用户遍历或新建分集能力。

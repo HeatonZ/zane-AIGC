@@ -16,7 +16,7 @@ from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError, redact_error_text
 from backend.core.logging import log
 from backend.core.pagination import decode_cursor, encode_cursor
-from backend.core.security import Principal, resolve_contained_path
+from backend.core.security import EpisodeChildAdmission, Principal, resolve_contained_path
 from backend.domains.credits.units import from_units, to_units
 from backend.js_worker.client import BunJsWorkerClient, WorkerCallbacks
 
@@ -55,7 +55,7 @@ from .models import (
     StartPackageRunRequest,
     UpdatePackageConfigRequest,
 )
-from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageRun
+from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -87,6 +87,17 @@ class PackageExecution:
     package_run_id: str | None
     principal: Principal | None
     owner_user_id: str | None
+    episode_child_admission: EpisodeChildAdmission | None = None
+
+
+@dataclass(slots=True)
+class EpisodeWriteFence:
+    """One existing private ledger; revision advances only on this operation's accepted writes."""
+    shard: str
+    series_shard: str
+    episode_key: str
+    revision: int
+    reauthorize: Callable[[], Awaitable[Principal]]
 
 
 SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], Awaitable[dict[str, Any]]]
@@ -673,6 +684,7 @@ class CodePackageService:
         pricing: dict[str, Any],
         logs: list[dict[str, Any]],
         charged_acc: list[int],
+        episode_fence: EpisodeWriteFence | None = None,
     ) -> WorkerCallbacks:
         exec_by_key = {e["key"]: e for e in executors}
 
@@ -683,6 +695,8 @@ class CodePackageService:
                 raise ApiError(400, "PACKAGE_SCENE_NOT_DECLARED", f"场景键未在包中声明: {key}")
             if self._scene_runner is None:
                 raise ApiError(503, "SCENE_HOST_UNAVAILABLE", "场景运行宿主未装配")
+            if episode_fence:
+                await checked_row(episode_fence.shard)
             res = await self._scene_runner(entry, payload, execution)
             if res.get("status") == "completed":
                 charged_acc[0] = _planned_pricing_units(pricing)
@@ -691,23 +705,56 @@ class CodePackageService:
         async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:
             if self._asset_saver is None:
                 raise ApiError(503, "ASSET_HOST_UNAVAILABLE", "素材保存宿主未装配")
+            if episode_fence:
+                await checked_row(episode_fence.shard)
             return await self._asset_saver(name_or_input, media_val, execution)
 
         async def export_plan(plan: Any) -> dict[str, Any]:
             if self._export_writer is None:
                 raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
+            if episode_fence:
+                await checked_row(episode_fence.shard)
             return await self._export_writer(plan, execution)
 
-        async def store_get(key: str) -> dict[str, Any] | None:
+        async def checked_row(key: str) -> StoredPackageKv | None:
+            if episode_fence:
+                # Admission does not permanently grant a queued job access to a revoked card.
+                await episode_fence.reauthorize()
+            if episode_fence and key not in (episode_fence.shard, episode_fence.series_shard, "episode-state"):
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "该操作只能访问所选分集")
             storage_key = _resolve_store_key(
                 is_private=is_private_workbench,
                 owner_user_id=execution.owner_user_id,
                 key=key,
             )
             row = await self._repo.kv_get(package_id, storage_key)
+            if episode_fence and key == episode_fence.shard:
+                if (not row or row.revision != episode_fence.revision or not isinstance(row.value, dict)
+                    or row.value.get("deleted") or row.value.get("key") != episode_fence.episode_key):
+                    raise ApiError(409, "EPISODE_REVISION_CHANGED", "目标分集已变更")
+            return row
+
+        async def store_get(key: str) -> dict[str, Any] | None:
+            row = await checked_row(key)
             return {"value": row.value, "revision": row.revision} if row else None
 
         async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
+            if episode_fence:
+                if key not in (episode_fence.shard, "episode-state"):
+                    raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "不可改动其他分集或剧集")
+                row = await checked_row(key)
+                if not row or opts.get("expectedRevision") != row.revision:
+                    raise ApiError(409, "EPISODE_REVISION_CHANGED", "分集或目录已变更")
+                if key == "episode-state":
+                    await checked_row(episode_fence.shard)
+                    existing = row.value.get("episodes", {}) if isinstance(row.value, dict) else {}
+                    updated = value.get("episodes", {}) if isinstance(value, dict) else {}
+                    target = episode_fence.episode_key
+                    if target not in existing or not isinstance(updated.get(target), dict) or updated[target].get("key") != target:
+                        raise ApiError(409, "EPISODE_REVISION_CHANGED", "分集目录已变更")
+                    value = {**row.value, "episodes": {**existing, target: updated[target]}}
+                elif not isinstance(value, dict) or value.get("key") != episode_fence.episode_key or value.get("deleted"):
+                    raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能新建或删除目标分集")
             storage_key = _resolve_store_key(
                 is_private=is_private_workbench,
                 owner_user_id=execution.owner_user_id,
@@ -723,6 +770,8 @@ class CodePackageService:
                 value=value,
                 expected_revision=int(exp) if exp is not None else None,
             )
+            if episode_fence and key == episode_fence.shard:
+                episode_fence.revision = saved.revision
             return {"revision": saved.revision}
 
         async def on_log(level: str, message: str, fields: dict[str, Any]) -> None:
@@ -745,6 +794,8 @@ class CodePackageService:
         *,
         principal: Principal | None,
         enforce_package_acl: bool,
+        operator_audit: dict[str, str] | None = None,
+        episode_fence: EpisodeWriteFence | None = None,
     ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
@@ -755,6 +806,9 @@ class CodePackageService:
         if not summ.enabled:
             raise ApiError(409, "PACKAGE_DISABLED", "该场景包已禁用")
 
+        audit_fields = {"operatorAction": deepcopy(operator_audit)} if operator_audit is not None else {}
+        if (episode_fence is None) != (operator_audit is None):
+            raise ApiError(400, "EPISODE_SCOPE_REQUIRED", "缺少明确的管理操作目标")
         pkg_run_id = req.packageRunId.strip() or uuid.uuid4().hex
         if not _PKG_ID_RE.fullmatch(pkg_run_id):
             raise ApiError(400, "INVALID_REQUEST", "packageRunId 格式无效")
@@ -777,13 +831,15 @@ class CodePackageService:
             package_id=package_id,
             fallback=man.title or package_id,
         )
+        if episode_fence:
+            await episode_fence.reauthorize()
         created = await self._repo.create_package_run(
             package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
             max_reserved_credits=reserved_units,
-            snapshot={"title": run_title, "inputs": deepcopy(merged_inputs), "logs": []},
+            snapshot={**audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": []},
         )
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
@@ -800,15 +856,23 @@ class CodePackageService:
         cb = self._build_worker_callbacks(
             package_id=package_id,
             executors=executors,
-            execution=PackageExecution(package_id, pkg_run_id, principal, owner_id),
+            execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
+                EpisodeChildAdmission(owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
+                                      episode_fence.reauthorize)
+                if episode_fence and operator_audit and owner_id else None),
             is_private_workbench=is_private,
             pricing=summ.pricing,
             logs=logs,
             charged_acc=charged_acc,
+            episode_fence=episode_fence,
         )
+
+        initial_episode_revision = episode_fence.revision if episode_fence is not None else 0
 
         async def _execute_background() -> CodePackageRunResponse:
             try:
+                if episode_fence:
+                    await episode_fence.reauthorize()
                 out = await self._worker.invoke(
                     "run_package",
                     {
@@ -822,12 +886,31 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
                     callbacks=cb,
                 )
+                if episode_fence is not None and operator_audit is not None:
+                    # Some legacy native paths log a final storage conflict and still return a movie.
+                    # Confirm THIS owned ledger recorded THIS action before issuing a success receipt.
+                    persisted = await cb.store_get(episode_fence.shard)
+                    ledger = (persisted or {}).get("value") or {}
+                    seg = (ledger.get("segments") or {}).get(merged_inputs.get("segment"), {})
+                    action = operator_audit["action"]
+                    if action == "select_take":
+                        confirmed = seg.get("activeTakeId") == merged_inputs.get("take_id")
+                    elif action == "produce_segment":
+                        confirmed = any(isinstance(t, dict) and t.get("packageRunId") == pkg_run_id
+                                        and t.get("status") == "completed" and t.get("files")
+                                        for t in seg.get("takes", []))
+                    else:
+                        file = ((out.get("result") or {}).get("outputs") or {}).get("file")
+                        confirmed = isinstance(file, str) and bool(file) and ledger.get("mergedFile") == file
+                    if episode_fence.revision <= initial_episode_revision or not confirmed:
+                        raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
                 fin = await self._repo.finalize_package_run(
                     pkg_run_id,
                     status="completed",
                     billable=billable,
                     actual_charged_credits=charged_acc[0],
                     snapshot={
+                        **audit_fields,
                         "title": run_title,
                         "inputs": deepcopy(merged_inputs),
                         "result": out.get("result"),
@@ -858,6 +941,7 @@ class CodePackageService:
                     billable=billable,
                     actual_charged_credits=0 if is_cancelled else charged_acc[0],
                     snapshot={
+                        **audit_fields,
                         "title": run_title,
                         "inputs": deepcopy(merged_inputs),
                         "error": {

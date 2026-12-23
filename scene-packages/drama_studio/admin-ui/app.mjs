@@ -226,7 +226,7 @@ function extractRunMeta(run) {
     stageLabel: stageObj.label,
     series,
     episodeNo,
-    episodeKey: `${series}::${episodeNo || "__series__"}`,
+    episodeKey: JSON.stringify([ownerInfo.full, series, episodeNo]),
     episodeTitle: episodeNo ? `第 ${episodeNo} 集` : "剧集全局与起稿",
     segmentKey,
     errorMessage: snap.error?.message || snap.error?.code || "",
@@ -278,10 +278,11 @@ function getFilteredMetas(allMetas, { ignoreSeriesFilter = false } = {}) {
 function groupBySeriesAndEpisode(metas) {
   const seriesMap = new Map();
   for (const m of metas) {
-    if (!seriesMap.has(m.series)) {
-      seriesMap.set(m.series, { series: m.series, episodes: new Map(), latestAt: m.run.createdAt });
+    const groupKey = JSON.stringify([m.ownerUserId, m.series]);
+    if (!seriesMap.has(groupKey)) {
+      seriesMap.set(groupKey, { series: m.series, episodes: new Map(), latestAt: m.run.createdAt });
     }
-    const s = seriesMap.get(m.series);
+    const s = seriesMap.get(groupKey);
     if (m.run.createdAt > s.latestAt) s.latestAt = m.run.createdAt;
     if (!s.episodes.has(m.episodeKey)) {
       s.episodes.set(m.episodeKey, {
@@ -329,7 +330,7 @@ function groupBySeriesAndEpisode(metas) {
 
 function renderKpis(metas) {
   const el = document.getElementById("kpi-strip");
-  const seriesCount = new Set(metas.map((m) => m.series)).size;
+  const seriesCount = new Set(metas.map((m) => JSON.stringify([m.ownerUserId, m.series]))).size;
   const epCount = new Set(metas.filter((m) => m.episodeNo).map((m) => m.episodeKey)).size;
   const videoCount = metas.reduce((acc, m) => acc + m.videos.length, 0);
   const runningCount = metas.filter((m) => m.run.status === "running").length;
@@ -536,6 +537,8 @@ function renderBoard(metas) {
           <div class="episode-banner">
             <div>
               <h2>${esc(activeEp.series)} · ${esc(activeEp.title)}</h2>
+              ${activeEp.episodeNo && activeEp.metas[0].ownerKind !== "owner"
+                ? `<button type="button" class="btn btn-secondary" data-manage-owner="${esc(activeEp.metas[0].ownerUserId)}" data-manage-key="${esc(activeEp.series + " #" + activeEp.episodeNo)}">管理这集</button>` : ""}
               <div class="episode-sub">共 ${activeEp.metas.length} 次动作 · ${activeEp.videoCount} 段成片 · ${activeEp.imageCount} 张视觉素材 · 最近更新 ${esc(formatTime(activeEp.latestAt))}</div>
             </div>
           </div>
@@ -905,7 +908,7 @@ async function executeDeleteSeries() {
     if (state.seriesFilter === series) {
       state.seriesFilter = "all";
     }
-    if (state.selectedEpisodeKey && state.selectedEpisodeKey.startsWith(`${series}::`)) {
+    if (state.selectedEpisodeKey) {
       state.selectedEpisodeKey = null;
       state.selectedStageKey = null;
     }
