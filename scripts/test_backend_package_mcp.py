@@ -295,6 +295,49 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.call_tool(self.adm_client, "/mcp", "generate_image", {}, expect_error="INVALID_REQUEST")
 
+    async def test_drama_regular_mcp_has_assets_and_one_complete_storyboard(self) -> None:
+        self.active_principal = self.user_multi
+        path = "/mcp/packages/drama_studio"
+        listed = (await self.rpc(self.adm_client, path, "tools/list"))["tools"]
+        tools = {tool["name"]: tool["inputSchema"] for tool in listed}
+        self.assertIn("design_visual_assets", tools)
+        self.assertIn("manage_assets", tools)
+        self.assertEqual(
+            [tool["name"] for tool in listed if tool["name"].startswith("generate_storyboard")],
+            ["generate_storyboard"],
+        )
+        self.assertEqual(tools["design_visual_assets"]["required"], ["series", "episode_no"])
+        self.assertEqual(tools["manage_assets"]["required"], ["series"])
+        self.assertEqual(tools["delete_episode"]["required"], ["series", "episode_no"])
+        self.assertEqual(
+            set(tools["delete_episode"]["properties"]),
+            {"series", "episode_no", "clientRequestId", "asyncMode"},
+        )
+        self.assertTrue({"asset_mode", "asset_scope", "max_assets", "save_scope"} <=
+                        tools["design_visual_assets"]["properties"].keys())
+        self.assertTrue({"asset_op", "asset_type", "asset_version"} <= tools["manage_assets"]["properties"].keys())
+        self.assertTrue({"storyboard_shots", "max_sheets", "sheet_offset", "start_segment"} <=
+                        tools["generate_storyboard"]["properties"].keys())
+        self.assertEqual(self.worker.calls, [])  # discovery must not submit any action
+
+        base = {"series": "隔离制作", "episode_no": "1"}
+        for tool, action, options in (
+            ("design_visual_assets", "generate_assets", {"asset_mode": "hero_master", "max_assets": 2, "save_scope": "episode"}),
+            ("manage_assets", "manage_assets", {"asset_op": "list", "asset_type": "character"}),
+            ("generate_storyboard", "generate_storyboard", {"max_sheets": 2, "sheet_offset": 0, "start_segment": "s01"}),
+        ):
+            with self.subTest(tool=tool):
+                await self.call_tool(self.adm_client, path, tool, {**base, **options})
+                self.assertEqual(self.worker.calls[-1]["params"]["inputs"], {**base, **options, "action": action})
+
+        count = len(self.worker.calls)
+        await self.call_tool(self.adm_client, path, "delete_episode", {"series": base["series"]},
+                             expect_error="INVALID_REQUEST")
+        await self.call_tool(self.adm_client, path, "delete_episode", {**base, "asset_version": 1},
+                             expect_error="INVALID_REQUEST")
+        self.assertEqual(len(self.worker.calls), count)
+
+
     async def test_drama_studio_multi_stage_actions_and_state_resource(self) -> None:
         self.active_principal = self.user_multi
         path = "/mcp/packages/drama_studio"
