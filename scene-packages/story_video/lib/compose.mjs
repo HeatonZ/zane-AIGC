@@ -5,6 +5,7 @@
 import {
   buildAnchoredShotPrompt,
   buildCharacterReferencePrompt,
+  buildCoverPrompt,
   buildDefaultBgmCaption,
   estimateBgmSeconds,
   parseImagePrompts,
@@ -12,7 +13,7 @@ import {
   splitStoryIntoLines,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene } from "./sdk.mjs";
-import { normalizeBool } from "./state.mjs";
+import { normalizeBool, normalizeRatioOption } from "./state.mjs";
 import {
   resolveEffectiveNegative,
   resolveEffectiveVoiceInstruct,
@@ -214,6 +215,43 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     }
   }
 
+  // 3.5 可选封面生成（with_cover=true 时，基于主角参考图或首张静帧生成故事封面）
+  let coverImage = null;
+  let coverRunId = null;
+  const withCover = normalizeBool(inputs.with_cover, false);
+  if (withCover) {
+    const coverRatio = normalizeRatioOption(inputs.cover_ratio || ratio, ratio);
+    const coverRefs = [...uploadedReferenceImages, ...(characterReferenceImage ? [characterReferenceImage] : []), ...images.slice(0, 2)].filter(Boolean).slice(0, 16);
+    const coverPromptText = buildCoverPrompt({
+      coverPrompt: inputs.cover_prompt,
+      coverTitle: inputs.cover_title || inputs.title || inputs.series || "",
+      storyLines,
+      characterPrompt,
+      style: imageStyle,
+      stylePreset,
+      styleLock,
+      styleNegative,
+      symbolicPropMode,
+      hasCharacterRef: uploadedReferenceImages.length > 0 || Boolean(characterReferenceImage),
+      hasAnchorRef: coverRefs.length > 0,
+    });
+    const coverRes = await runBoundScene(framework, {
+      scene: "image",
+      inputValues: {
+        provider: "auto",
+        prompt: coverPromptText,
+        ratio: coverRatio,
+        mp: imageMp,
+        ...(coverRefs.length ? { images: coverRefs } : {}),
+      },
+      title: "故事视频封面",
+      expectType: "image_list",
+      log,
+    });
+    coverImage = coverRes.media[0];
+    coverRunId = coverRes.runId;
+  }
+
   // 4. 调用后端受控 ffmpeg 合成完整 MP4（按真实音频时长对齐图片、居中大字幕与 BGM）
   const composed = await framework.localExport.writePlan({
     kind: "story-video",
@@ -274,6 +312,8 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       ...(stylePreset ? { stylePreset } : {}),
       ...(characterReferenceRunId ? { characterReferenceRunId } : {}),
       ...(characterReferenceImage ? { characterReferenceImage } : {}),
+      ...(coverImage ? { cover: coverImage } : {}),
+      ...(coverRunId ? { coverRunId } : {}),
       ...(ttsRunIds.length ? { ttsRunIds } : {}),
       ...(imageRunIds.length ? { imageRunIds } : {}),
       ...(bgmRunId ? { bgmRunId } : {}),
@@ -282,6 +322,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         mode: "one_click_story_video",
         imageCount: composed.imageCount,
         hasBgm: Boolean(composed.hasBgm),
+        hasCover: Boolean(coverImage),
         duration: composed.duration,
         symbolicPropMode,
         visualVerified: false,

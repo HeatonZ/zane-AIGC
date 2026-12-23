@@ -64,6 +64,54 @@ export function buildAnchoredShotPrompt(shotPrompt, style, options = {}) {
   });
 }
 
+export function buildCoverPrompt(options = {}) {
+  const {
+    coverPrompt = "",
+    coverTitle = "",
+    storyLines = [],
+    seriesBible = "",
+    characterPrompt = "",
+    style = "",
+    stylePreset = "",
+    styleLock = "",
+    styleNegative = "",
+    symbolicPropMode = false,
+    hasCharacterRef = false,
+    hasAnchorRef = false,
+  } = options;
+  const custom = String(coverPrompt ?? "").trim();
+  const titleHint = String(coverTitle ?? "").trim();
+  const excerpt = Array.isArray(storyLines) ? storyLines.slice(0, 3).join(" ").slice(0, 120) : "";
+  const bibleHint = String(seriesBible ?? "").trim().slice(0, 100);
+  const charHint = String(characterPrompt ?? "").trim().slice(0, 100);
+
+  let core = custom;
+  if (!core) {
+    const cues = [];
+    if (titleHint) cues.push(`故事主题意象「${titleHint}」`);
+    if (excerpt) cues.push(`核心情节画面：${excerpt}`);
+    if (!excerpt && bibleHint) cues.push(`世界观氛围：${bibleHint}`);
+    if (charHint) cues.push(`主角特征：${charHint}`);
+    core = cues.length
+      ? `电影海报级静帧故事视频封面主视觉，${cues.join("；")}`
+      : "电影海报级静帧故事视频封面主视觉，强情绪焦点与叙事张力";
+  }
+
+  const basePrompt = `${core}，强视觉中心主体突出，电影海报级光影与景深层次，顶部与底部保留干净留白构图以便后续叠加标题，画面纯净无任何文字、无水印、无边框`;
+  return composeShotPrompt({
+    basePrompt,
+    imageStyle: style,
+    stylePreset,
+    styleLock,
+    styleNegative,
+    hasCharacterRef,
+    hasAnchorRef,
+    symbolicPropMode,
+    shotIndex: 0,
+    totalShots: 1,
+  });
+}
+
 export function splitStoryIntoLines(rawStory) {
   const text = String(rawStory ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
   if (!text) return [];

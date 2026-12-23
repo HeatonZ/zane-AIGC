@@ -197,6 +197,7 @@ export function createEmptyStory(series, episodeNo) {
       voice_reference: {},
     },
     frames: [],
+    cover: null,
     narration: null,
     bgm: null,
     finalVideo: null,
@@ -349,6 +350,28 @@ export function getSelectedFrameImage(frame) {
     : null;
   return (hit || frame.takes[frame.takes.length - 1])?.image || null;
 }
+export function appendCoverTake(doc, take, customPrompt = "") {
+  const current = doc.cover && typeof doc.cover === "object" ? doc.cover : { selectedTakeId: null, prompt: "", ratio: "", takes: [] };
+  const takes = Array.isArray(current.takes) ? [...current.takes] : [];
+  takes.push(take);
+  doc.cover = {
+    selectedTakeId: take.takeId,
+    prompt: customPrompt || current.prompt || "",
+    ratio: take.ratio || current.ratio || "",
+    takes: takes.slice(-MAX_TAKES_PER_FRAME),
+    updatedAt: take.createdAt || new Date().toISOString(),
+  };
+}
+
+export function getSelectedCoverImage(doc) {
+  const cover = doc?.cover;
+  if (!cover || !Array.isArray(cover.takes) || !cover.takes.length) return null;
+  const hit = cover.selectedTakeId
+    ? cover.takes.find((t) => t.takeId === cover.selectedTakeId)
+    : null;
+  return (hit || cover.takes[cover.takes.length - 1])?.image || null;
+}
+
 
 export async function syncSeriesSummary(framework, seriesDoc, log) {
   if (!hasStore(framework)) return;
@@ -393,9 +416,11 @@ export async function syncStorySummary(framework, storyDoc, log) {
       series: storyDoc.series,
       episode_no: storyDoc.episode_no,
       title: storyDoc.title || storyLabel(storyDoc.series, storyDoc.episode_no),
-      lineCount: Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines.length : 0,
-      frameCount: frames.length,
       completedFrames,
+      hasCover: Boolean(getSelectedCoverImage(storyDoc)),
+      coverUrl: getSelectedCoverImage(storyDoc) || null,
+      coverTakeCount: Array.isArray(storyDoc.cover?.takes) ? storyDoc.cover.takes.length : 0,
+      coverSelectedTakeId: storyDoc.cover?.selectedTakeId || null,
       hasNarration: Boolean(storyDoc.narration?.audio),
       hasBgm: Boolean(storyDoc.bgm?.audio),
       hasFinalVideo: Boolean(storyDoc.finalVideo?.url),

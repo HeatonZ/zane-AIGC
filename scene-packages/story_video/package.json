@@ -1,13 +1,13 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.0.0",
-    "summary": "第三人称说书人静帧故事工坊：支持一键直出，也支持系列继承、定妆资产库、逐镜抽卡选图与复用旁白重合成 MP4。",
-    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4。\n2. 系列与故事分片账本（create_series / create_story）：系列级画风、风格预设、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n3. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n4. 逐镜抽卡与音轨复用（produce_frame / select_frame_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧不满意可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【生成边界与验收指引】\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊与成片播放器核对。",
+    "version": "3.1.0",
+    "summary": "第三人称说书人静帧故事工坊：支持一键直出，也支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与复用旁白重合成 MP4。",
+    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n2. 系列与故事分片账本（create_series / create_story）：系列级画风、风格预设、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n3. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n4. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【生成边界与验收指引】\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
     "adminRuns": {
       "enabled": true,
       "label": "故事视频",
-      "description": "故事视频独立管理端制作与审片看板：按系列/故事查看四阶段管线进度（文案与设定 → 定妆资产 → 配音与静帧 → 成片合成）、静帧画廊、旁白/配乐音频与成片 MP4 预览。",
+      "description": "故事视频独立管理端制作与审片看板：按系列/故事查看五阶段管线进度（文案与设定 → 定妆资产 → 配音与静帧 → 封面制作 → 成片合成）、封面预览、静帧画廊、旁白/配乐音频与成片 MP4 预览。",
       "uiEntry": "admin-ui/index.html"
     },
     "executors": [
@@ -42,9 +42,10 @@
           "update_story",
           "delete_story",
           "generate_assets",
-          "manage_assets",
           "produce_frame",
           "select_frame_take",
+          "generate_cover",
+          "select_cover_take",
           "synthesize_voice",
           "generate_bgm",
           "assemble_story"
@@ -400,6 +401,40 @@
         "type": "number",
         "label": "回滚目标版本号（manage_assets revert 用）",
         "required": false
+      },
+      {
+        "key": "cover_prompt",
+        "type": "textarea",
+        "label": "封面画面描述（generate_cover / with_cover 可选；留空则按标题与故事自动构图）",
+        "required": false,
+        "placeholder": "描述海报级封面主视觉焦点与氛围；默认保留顶部/底部留白便于叠加标题且画面无文字。"
+      },
+      {
+        "key": "cover_title",
+        "type": "text",
+        "label": "封面主题意象词（可选；用于自动推导封面构图意象，不会直接渲染文字）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "cover_ratio",
+        "type": "select",
+        "label": "封面画幅（generate_cover 可选；留空默认继承故事视频画幅）",
+        "required": false,
+        "options": [
+          "9:16 (Portrait Widescreen)",
+          "3:4 (Portrait Standard)",
+          "16:9 (Widescreen)",
+          "1:1 (Square)",
+          "4:3 (Standard)"
+        ]
+      },
+      {
+        "key": "with_cover",
+        "type": "boolean",
+        "label": "合片/一键直出时同步生成封面（可选，默认关闭）",
+        "required": false,
+        "defaultValue": false
       }
     ],
     "entry": "index.mjs",
@@ -483,7 +518,11 @@
             "style_negative",
             "symbolic_prop_mode",
             "character_prompt",
-            "reference_images"
+            "reference_images",
+            "with_cover",
+            "cover_prompt",
+            "cover_title",
+            "cover_ratio"
           ],
           "requiredFields": [],
           "billable": true
@@ -737,6 +776,46 @@
           "billable": false
         },
         {
+          "action": "generate_cover",
+          "description": "为指定故事独立生成电影海报级封面图（继承系列/篇目画风锁、定妆参考与已选静帧，支持独立封面画幅如 3:4 / 9:16 / 16:9），追加新版本 cover-NN 并设为当前选中。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "cover_prompt",
+            "cover_title",
+            "cover_ratio",
+            "reference_images",
+            "style_preset",
+            "image_style",
+            "style_lock",
+            "style_negative",
+            "symbolic_prop_mode",
+            "ratio",
+            "image_mp"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": true
+        },
+        {
+          "action": "select_cover_take",
+          "toolName": "select_cover_take",
+          "description": "将指定故事的封面切换为历史版本 take_id（如 cover-01，零算力成本）。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "take_id"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no",
+            "take_id"
+          ],
+          "billable": false
+        },
+        {
           "action": "synthesize_voice",
           "toolName": "synthesize_voice",
           "description": "独立生成（或绑定上传）说书人旁白音轨并缓存，后续合片自动复用。",
@@ -782,10 +861,12 @@
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
-            "bgm_mode",
-            "bgm_volume",
             "motion",
-            "transition"
+            "transition",
+            "with_cover",
+            "cover_prompt",
+            "cover_title",
+            "cover_ratio"
           ],
           "requiredFields": [
             "series",

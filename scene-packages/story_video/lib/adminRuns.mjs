@@ -16,6 +16,8 @@ const ACTION_META = {
   generate_bgm: { label: "配套纯音乐", stage: "配音与配乐" },
   produce_frame: { label: "静帧出图", stage: "静帧出图" },
   select_frame_take: { label: "静帧选片", stage: "静帧出图" },
+  generate_cover: { label: "封面出图", stage: "封面制作" },
+  select_cover_take: { label: "封面选片", stage: "封面制作" },
   assemble_story: { label: "成片合成", stage: "成片合成" },
   create_story_video: { label: "一键直出", stage: "成片合成" },
 };
@@ -70,10 +72,9 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   const summaryFields = [];
   pushField(summaryFields, "动作", `${meta.label} (${rawAction})`);
   pushField(summaryFields, "系列", series);
-  if (episodeNo) pushField(summaryFields, "篇号", `第 ${episodeNo} 篇`);
-  pushField(summaryFields, "静帧编号", frameId);
-  pushField(summaryFields, "版本 Take", outputs.takeId || inputs.take_id);
   pushField(summaryFields, "风格预设", inputs.style_preset || outputs.stylePreset);
+  pushField(summaryFields, "画幅", inputs.cover_ratio || outputs.ratio || inputs.ratio);
+  if (outputs.duration) pushField(summaryFields, "成片时长", `${outputs.duration} 秒`);
   pushField(summaryFields, "画幅", inputs.ratio);
   if (outputs.duration) pushField(summaryFields, "成片时长", `${outputs.duration} 秒`);
   if (outputs.speechRate?.charsPerSec) {
@@ -81,10 +82,10 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   }
 
   const sections = [];
-  const storyText = str(inputs.story || inputs.frame_prompt);
+  const storyText = str(inputs.cover_prompt || inputs.story || inputs.frame_prompt);
   if (storyText) {
     sections.push({
-      title: inputs.frame_prompt ? "静帧画面描述" : "故事文案",
+      title: inputs.cover_prompt ? "封面画面描述" : (inputs.frame_prompt ? "静帧画面描述" : "故事文案"),
       kind: "text",
       text: storyText.slice(0, 600),
     });
@@ -94,8 +95,10 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   pushField(receiptItems, "执行模式", receipt.mode);
   if (receipt.imageCount !== undefined) pushField(receiptItems, "静帧数量", receipt.imageCount);
   if (receipt.frameCount !== undefined) pushField(receiptItems, "本次出图数", receipt.frameCount);
+  if (receipt.hasCover !== undefined) pushField(receiptItems, "含故事封面", receipt.hasCover ? "是" : "否");
   if (receipt.hasBgm !== undefined) pushField(receiptItems, "含背景音乐", receipt.hasBgm ? "是" : "否");
   pushField(receiptItems, "状态说明", outputs.message);
+  if (outputs.cover) pushField(receiptItems, "封面地址", outputs.cover);
   if (outputs.video) pushField(receiptItems, "成片地址", outputs.video);
   if (receiptItems.length > 0) {
     sections.push({

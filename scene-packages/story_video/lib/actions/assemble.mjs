@@ -3,12 +3,15 @@
  * 优先复用故事账本里已缓存的旁白配音、已选中的逐镜静帧与已缓存配乐，零重复生成成本合成 MP4。
  */
 import { generateBgm, synthesizeVoice } from "./audio.mjs";
+import { generateCover } from "./cover.mjs";
 import { produceFrame } from "./frames.mjs";
 import {
   createEmptySeries,
   createEmptyStory,
+  getSelectedCoverImage,
   getSelectedFrameImage,
   loadDoc,
+  normalizeBool,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
@@ -78,6 +81,17 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     }
   }
 
+  // 4. 封面：若已生成则随成片回执一并返回；若显式要求 with_cover 且尚未出封面则自动补出
+  let coverUrl = getSelectedCoverImage(storyDoc);
+  if (!coverUrl && normalizeBool(inputs.with_cover, false)) {
+    const coverRes = await generateCover({
+      framework,
+      inputs: { ...inputs, series, episode_no: episodeNo },
+      log,
+    });
+    coverUrl = coverRes.outputs.cover;
+  }
+
   const storyLines = Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines : [];
   const composed = await framework.localExport.writePlan({
     kind: "story-video",
@@ -139,6 +153,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
       subtitleCount: composed.subtitleCount,
       hasBgm: Boolean(composed.hasBgm),
       reusedVoice,
+      ...(coverUrl ? { cover: coverUrl } : {}),
       speechRate: finalVideo.speechRate,
       ...(finalVideo.cues.length ? { cues: finalVideo.cues } : {}),
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
@@ -147,6 +162,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
         imageCount: images.length,
         reusedVoice,
         hasBgm: Boolean(composed.hasBgm),
+        hasCover: Boolean(coverUrl),
         duration: composed.duration,
         visualVerified: false,
       },
