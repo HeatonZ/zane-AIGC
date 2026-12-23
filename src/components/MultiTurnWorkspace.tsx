@@ -56,6 +56,17 @@ function segmentStatusLabel(status?: string) {
   return "待出片";
 }
 
+/** Whole-episode assembly without an explicit clip list needs every registered clip. */
+export function episodeStageBlockReason(stage: MultiTurnStageAction, clips: readonly Segment[]): string | undefined {
+  if (!stage.requiresCompletedSegment) return undefined;
+  if (stage.action === "assemble_episode" && !stage.inputFields?.includes("clips")) {
+    if (clips.length === 0) return "先出片，再合片";
+    const ready = clips.filter(clip => clip.status === "completed" && clip.sceneRunId).length;
+    return ready === clips.length ? undefined : `全部分段出片后才可合片（${ready}/${clips.length} 可合片）`;
+  }
+  return clips.some(clip => clip.status === "completed") ? undefined : "需已出片分段";
+}
+
 /** 读取点分状态路径（如 "stages.plan"），用于声明式流水线卡片的完成态判断。 */
 export function readStatePath(record: Record<string, unknown> | undefined, path: string | undefined): unknown {
   if (!record || !path) return undefined;
@@ -825,7 +836,8 @@ export function MultiTurnWorkspace({
                     {episodeStages.map((stage, idx) => {
                       const done = Boolean(readStatePath(activeEpisodeRecord, stage.stateField));
                       const isRunning = runningStage === stage.action;
-                      const blocked = Boolean(stage.requiresCompletedSegment && completedCount === 0);
+                      const blockedReason = episodeStageBlockReason(stage, segments.map(([, clip]) => clip));
+                      const blocked = blockedReason !== undefined;
                       return (
                         <article
                           key={stage.action}
@@ -838,7 +850,7 @@ export function MultiTurnWorkspace({
                               {done ? <Check size={12} aria-hidden="true" /> : idx + 1}
                             </span>
                             <span className={`mtw-pipeline-badge${isRunning ? " is-running" : ""}`}>
-                              {isRunning ? "执行中" : done ? "已完成" : blocked ? "需已出片分段" : "待执行"}
+                              {isRunning ? "执行中" : blockedReason ?? (done ? "已完成" : "待执行")}
                             </span>
                           </div>
                           <div className="mtw-pipeline-body">
@@ -850,6 +862,7 @@ export function MultiTurnWorkspace({
                             type="button"
                             className={done ? "mtw-ghost is-sm" : "mtw-step-cta"}
                             disabled={busy || blocked}
+                            title={blockedReason}
                             onClick={() => onRunStage?.(stage)}
                           >
                             {isRunning

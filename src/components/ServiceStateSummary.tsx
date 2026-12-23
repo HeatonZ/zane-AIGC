@@ -20,15 +20,19 @@ export function stateSummaryNode(config: StateSummaryConfig | undefined, value: 
 
   const label = typeof record.activeEpisodeLabel === "string" ? record.activeEpisodeLabel : undefined;
   const segments = Array.isArray(record.segments) ? record.segments.filter((item): item is string => typeof item === "string") : [];
+  const stages = record.stages && typeof record.stages === "object" ? record.stages as Record<string, unknown> : undefined;
+  const done = stages?.segmentsCompleted;
+  const completed = typeof done === "number" && Number.isSafeInteger(done) && done >= 0 && done <= segments.length
+    ? done : undefined;
   const bibleReady = record.bibleReady === true;
   const mergedAt = typeof record.mergedAt === "string" ? record.mergedAt : undefined;
 
   // list 形态：段号按顺序列出来；没有任何段时说明还没开始，而不是显示一个空列表。
   const body = config.format === "text"
-    ? <p className="sws-state-text">{segments.length ? segments.join("、") : "还没有出过段"}</p>
+    ? <p className="sws-state-text">{segments.length ? segments.join("、") : "还没有分段"}</p>
     : segments.length
       ? <ol className="sws-state-list">{segments.map(segment => <li key={segment}><span className="sws-state-dot" aria-hidden="true" />{segment}</li>)}</ol>
-      : <p className="sws-state-text">这一集还没有出过段</p>;
+      : <p className="sws-state-text">这一集还没有分段</p>;
 
   return <div className="sws-state-body">
     <div className="sws-state-head">
@@ -38,7 +42,7 @@ export function stateSummaryNode(config: StateSummaryConfig | undefined, value: 
     {body}
     <div className="sws-state-meta">
       <span>{bibleReady ? "本集全局设定已存" : "还没存全局设定"}</span>
-      <span>{segments.length ? `已出 ${segments.length} 段` : ""}</span>
+      <span>{segments.length ? `已登记 ${segments.length} 段${completed === undefined ? "" : `，已出片 ${completed} 段`}` : ""}</span>
       {mergedAt && <span>整集最近一次更新：{new Date(mergedAt).toLocaleString("zh-CN")}</span>}
     </div>
   </div>;

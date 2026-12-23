@@ -1,8 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import { episodeActionIdentity, groupEpisodesBySeries, nextEpisodeNumber, withEpisodeIdentity } from "../lib/multiTurnLayout";
-import { readStatePath, segmentScopeValues } from "./MultiTurnWorkspace";
+import { episodeActionIdentity, groupEpisodesBySeries, latestPackageState, nextEpisodeNumber, withEpisodeIdentity } from "../lib/multiTurnLayout";
+import { episodeStageBlockReason, readStatePath, segmentScopeValues } from "./MultiTurnWorkspace";
 
 describe("MultiTurnWorkspace helpers", () => {
+  test("ledger revisions can only advance within the same key", () => {
+    const stage = { key: "episode-state", revision: 7, value: { episodes: ["A #1"] } };
+    const delayed = { key: "episode-state", revision: 6, value: { episodes: [] } };
+    expect(latestPackageState(null, stage)).toBe(stage);
+    expect(latestPackageState(stage, delayed)).toBe(stage);
+    expect(latestPackageState(delayed, stage)).toBe(stage);
+    const newlyOpenedLedger = { ...delayed, key: "another-ledger" };
+    expect(latestPackageState(stage, newlyOpenedLedger)).toBe(newlyOpenedLedger);
+  });
+  test("automatic assembly needs all usable registered clips, explicit clip mode keeps the original gate", () => {
+    const whole = { action: "assemble_episode", label: "整集合片", scope: "episode" as const, requiresCompletedSegment: true, inputFields: ["auto_subtitles"] };
+    const done = { status: "completed", sceneRunId: "fixture-run" };
+    const draft = { status: "draft" };
+    expect(episodeStageBlockReason(whole, [])).toContain("先出片");
+    expect(episodeStageBlockReason(whole, [done, draft, draft, draft])).toContain("1/4");
+    expect(episodeStageBlockReason(whole, [done, { status: "completed" }])).toContain("1/2");
+    expect(episodeStageBlockReason(whole, [done, done, done, done])).toBeUndefined();
+    expect(episodeStageBlockReason({ ...whole, inputFields: ["clips"] }, [done, draft])).toBeUndefined();
+  });
+
   test("legacy summary restores only the selected series' own episode identity", () => {
     expect(withEpisodeIdentity("A #B #02", { series: "A #B" }).episode_no).toBe("02");
     expect(withEpisodeIdentity("A #2", { series: "B" }).episode_no).toBeUndefined();

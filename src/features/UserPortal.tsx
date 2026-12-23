@@ -12,7 +12,7 @@ import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/Serv
 import { stateSummaryNode } from "../components/ServiceStateSummary";
 import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
 import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnWorkspace";
-import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, nextEpisodeNumber, withEpisodeIdentity } from "../lib/multiTurnLayout";
+import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, latestPackageState, nextEpisodeNumber, withEpisodeIdentity, type PackageStateSnapshot } from "../lib/multiTurnLayout";
 import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
@@ -81,9 +81,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [accountOpen, setAccountOpen] = useState(false);
   const [activePackage, setActivePackage] = useState<ActivePackage>();
   /** 包的只读工程账（「这一集已出了哪几段」这类）——包自己写的，宿主原样投影。 */
-  const [packageState, setPackageState] = useState<{ key: string; value: unknown; revision: number } | null>(null);
+  const [packageState, setPackageState] = useState<PackageStateSnapshot | null>(null);
   const [selectedSeries, setSelectedSeries] = useState("");
   const [seriesFormMode, setSeriesFormMode] = useState<"none" | "create" | "edit">("none");
+  const directorTreatmentAtEditOpen = useRef<unknown>(undefined);
   const [selectedEpisode, setSelectedEpisode] = useState("");
   /** 多轮（短剧）工作区里正在处理的分段：段级输入、提交与结果都以它为准。 */
   const [selectedSegment, setSelectedSegment] = useState("");
@@ -122,6 +123,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   // Only these read-only package-context calls share the receipt session's cancellation.
   async function readPackageContext<T>(path: string, options?: RequestInit) {
     return api<T>(path, { ...options, signal: receipts.accountSignal() });
+  }
+  function adoptPackageState(state: PackageStateSnapshot) {
+    setPackageState(previous => latestPackageState(previous, state));
   }
   const packageActionLock = useRef(false);
   const packageView = useRef({ id: activePackage?.packageId, selectedEpisode, selectedSegment });
@@ -163,9 +167,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setSelectedEpisode("");
     setSelectedSegmentRunId("");
     setEpisodeFormOpen(false);
-    void readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
-      .then(state => { if (openToken === openSequence.current) setPackageState({ key: state.key, value: state.value, revision: state.revision }); })
-      .catch(() => { if (openToken === openSequence.current) setPackageState(null); });
+    void readPackageContext<PackageStateSnapshot>("/api/v1/self/packages/" + encodeURIComponent(packageId) + "/state" + (stateKey ? "?key=" + encodeURIComponent(stateKey) : ""))
+      .then(state => { if (openToken === openSequence.current && receipts.isActive()) adoptPackageState(state); })
+      .catch(() => { /* The new service starts without state; do not clear a newer read. */ });
     if (carried) setNotice(carried.notice.notice);
     else setPrefill(undefined);
     // 预检只读、不计费：打开服务就先算一次上限价，用户填表时能看到「这次要花多少」。
@@ -234,13 +238,15 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const inputs: Record<string, unknown> = {
         ...Object.fromEntries(multiTurn.seriesFields
           .map(key => [key, packageValues[key]])
-          .filter(([, value]) => value !== undefined && value !== "")),
+          .filter(([key, value]) => isEdit && key === "director_treatment"
+            ? typeof value === "string" && value !== directorTreatmentAtEditOpen.current
+            : value !== undefined && value !== "")),
         series: seriesName,
       };
       const accepted = await receipts.submit(activePackage.packageId, "run_stage", { action: actionName, inputValues: inputs });
       if (!accepted || !work.current()) return;
       setNotice(isEdit ? "正在保存本剧全局设定…" : "建剧任务已受理，正在写入工程账…");
-      let latestState: { key: string; value: unknown; revision: number } | undefined;
+      let latestState: PackageStateSnapshot | undefined;
       for (let attempt = 0; attempt < 40; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (!work.current()) return;
@@ -250,14 +256,14 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
             throw new Error((isEdit ? "保存全局设定" : "建剧") + "任务已受理，但" + receiptStatus(detail) + "。请按原编号查看：" + accepted.packageRunId);
           }
           if (detail.status === "completed") {
-            latestState = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+            latestState = await readPackageContext<PackageStateSnapshot>(
               `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
             ).catch(() => undefined);
             if (latestState) break;
           }
         }
         try {
-          const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+          const state = await readPackageContext<PackageStateSnapshot>(
             `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
           );
           const map = state.value && typeof state.value === "object" ? (state.value as { series?: Record<string, unknown> }).series : undefined;
@@ -266,7 +272,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       }
       if (!work.current()) return;
       if (!latestState) throw new Error(`任务 ${accepted.packageRunId} 已受理但档案尚未回账；请按此编号查询，不要重复提交。`);
-      setPackageState(latestState);
+      adoptPackageState(latestState);
       setSelectedSeries(seriesName);
       setSeriesFormMode("none");
       if (isEdit) {
@@ -312,12 +318,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       const seriesName = String(inputs.series ?? "").trim();
       const episodeKey = `${seriesName} #${String(inputs.episode_no ?? "").trim()}`;
       setNotice("建集任务已受理；正在等待档案写入工程账。");
-      let createdState: { key: string; value: unknown; revision: number } | undefined;
+      let createdState: PackageStateSnapshot | undefined;
       for (let attempt = 0; attempt < 40; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (!work.current()) return;
         try {
-          const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
+          const state = await readPackageContext<PackageStateSnapshot>(`/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`);
           const episodes = state.value && typeof state.value === "object" ? (state.value as { episodes?: Record<string, unknown> }).episodes : undefined;
           if (episodes?.[episodeKey]) { createdState = state; break; }
         } catch { /* The project state may not have caught up yet. */ }
@@ -329,7 +335,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       }
       if (!work.current()) return;
       if (!createdState) throw new Error(`剧集创建运行 ${accepted.packageRunId} 已受理但档案尚未回账；请按此 runId 查询，不要重复提交。`);
-      setPackageState(createdState);
+      adoptPackageState(createdState);
       if (seriesName) setSelectedSeries(seriesName);
       setSeriesFormMode("none");
       setSelectedEpisode(episodeKey);
@@ -381,7 +387,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setSelectedSegment("");
     setSelectedSegmentRunId("");
     setPackageRun(undefined);
-    setPackageValues({ ...activePackage.inputDefaults, ...filled, series: seriesName });
+    const values: Record<string, unknown> = { ...activePackage.inputDefaults, ...filled, series: seriesName };
+    // The overview has at most 600 characters. Saving other fields must not overwrite the full note.
+    directorTreatmentAtEditOpen.current = values.director_treatment;
+    setPackageValues(values);
   }
   /** 选中某部剧（查看总览与分集）。 */
   function selectMultiTurnSeries(seriesName: string) {
@@ -576,9 +585,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       if (!work.current()) return;
       if (settled.status !== "completed") throw new Error("切换版本任务已受理，当前状态：" + receiptStatus(settled) + "。请按原编号核对：" + submitted.packageRunId);
       setPackageRun(settled);
-      const state = await readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
+      const state = await readPackageContext<PackageStateSnapshot>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn!.stateKey));
       if (!work.current()) return;
-      setPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
+      adoptPackageState(state); setSelectedSegmentRunId(""); setSelectedTakeId(takeId);
     } catch (cause) { if (work.current()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { work.end(); }
   }
@@ -601,7 +610,10 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         };
       } else {
         const identity = episodeActionIdentity(selectedEpisode, episode, multiTurn.identityFields);
-        const extraKeys = stage.inputFields ?? [];
+        // A storyboard card without overrides must use the stored episode/series direction, not the form defaults.
+        const extraKeys = (stage.inputFields ?? []).filter(key =>
+          stage.action !== "generate_storyboard" || stage.showInputFields
+          || !["style", "director_style", "director_treatment", "ratio"].includes(key));
         const extras = Object.fromEntries(extraKeys.map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
         inputValues = {
           ...extras,
@@ -626,9 +638,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       if (settled.status !== "completed") {
         throw new Error(`「${stage.label}」未完成，当前状态：${receiptStatus(settled)}。请按编号核对：${submitted.packageRunId}`);
       }
-      const state = await readPackageContext<{ key: string; value: unknown; revision: number }>(
+      const state = await readPackageContext<PackageStateSnapshot>(
         `/api/v1/self/packages/${encodeURIComponent(activePackage.packageId)}/state?key=${encodeURIComponent(multiTurn.stateKey)}`,
       );
+      if (!work.sameService()) return;
+      adoptPackageState(state);
       if (!work.current()) return;
       if (stage.scope === "wizard" && inputValues.series && inputValues.episode_no) {
         const seriesName = String(inputValues.series).trim();
@@ -692,9 +706,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         const refresh = async () => {
           if (!work.sameService() || packageStateUnavailable) return;
           try {
-            const state = await readPackageContext<{ key: string; value: unknown; revision: number }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
+            const state = await readPackageContext<PackageStateSnapshot>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(multiTurn.stateKey));
             if (!work.sameService()) return;
-            setPackageState({ key: state.key, value: state.value, revision: state.revision });
+            adoptPackageState(state);
           } catch { packageStateUnavailable = true; }
           if (Date.now() - stateRefreshStartedAt > 20 * 60 * 1000) return;
           if (!packageStateUnavailable && work.sameService()) setTimeout(() => void refresh(), 2000);
