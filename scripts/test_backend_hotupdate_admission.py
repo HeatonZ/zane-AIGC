@@ -26,7 +26,7 @@ from backend.domains.runs.models import ExecuteRerunRequest
 from backend.domains.runs.service import RunService
 from backend.engine.dispatcher import RunDispatcher
 from backend.engine.queue import PostgresRunStore
-from backend.hotupdate.admission import AdmissionGate
+from backend.hotupdate.admission import AdmissionGate, WriterProofRejected
 from backend.hotupdate.control import create_control_app
 from backend.hotupdate.host import RuntimeHost
 from backend.js_worker.client import BunJsWorkerClient
@@ -55,6 +55,7 @@ class _TxnFixture:
         self.run_ack_lost = False
         self.revoke_before_claim = None
         self.hook_receipts = set()
+        self.hook_ack_lost = False
 
     @asynccontextmanager
     async def write_tx(self):
@@ -71,6 +72,9 @@ class _TxnFixture:
             self.runs.update(cur.run_changes)
             self.hook_receipts |= cur.hook_inserts
             self.hook_receipts -= cur.hook_deletes
+            if cur.hook_inserts and self.hook_ack_lost:
+                self.hook_ack_lost = False
+                raise OSError("simulated durable hook commit acknowledgement loss")
             if cur.inserted and self.run_ack_lost:
                 self.run_ack_lost = False
                 raise OSError("fixture lost commit ACK after persisting child run")
@@ -861,7 +865,7 @@ class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(writer.prove_unenrolled.await_args.kwargs["read_only"])
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
             self.assertEqual((await client.get("/admission/status", headers=auth)).status_code, 404)
-        writer.prove_unenrolled.side_effect = OSError("fixture lost writer")
+        writer.prove_unenrolled.side_effect = WriterProofRejected("fixture lost exact writer")
         with self.assertRaises(ApiError) as denied:
             async with db.write_tx() as cur:
                 await gate.require_submission(cur)
@@ -918,6 +922,69 @@ class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(db.hook_receipts), 2)
         self.assertEqual(db.hook_receipts, {lost_receipt})
 
+
+    async def test_transient_default_read_rechecks_same_writer_and_resumes_waiting_parent(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove_unenrolled=AsyncMock())
+        gate = AdmissionGate(db, production_writer=writer, pause_enabled=False)
+        db.parents["original"] = ("running", "original-owner")
+        parent = gate.register_parent("original", "original-owner")
+        writer.prove_unenrolled.side_effect = TimeoutError("temporary fixture read")
+        with self.assertRaises(ApiError):
+            await gate.status()
+        waiting = asyncio.create_task(gate.wait_for_parent(
+            parent, package_run_id="original", owner_id="original-owner", child_run_id="original-child",
+        ))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        with gate.claiming() as allowed:
+            self.assertFalse(allowed)
+        gate._owner_probe_after = 0
+        await gate.recheck_ownership()
+        self.assertTrue(gate.uncertain)
+        self.assertFalse(waiting.done())
+
+        writer.prove_unenrolled.side_effect = None
+        gate._owner_probe_after = 0
+        await gate.recheck_ownership()
+        writer.prove_unenrolled.assert_awaited_with(unittest.mock.ANY, read_only=True)
+        await asyncio.wait_for(waiting, 1)
+        self.assertFalse(gate.uncertain)
+        self.assertEqual(db.parents["original"], ("running", "original-owner"))
+        async with db.write_tx() as cur:
+            await gate.require_submission(cur, parent=parent, package_run_id="original", owner_id="original-owner")
+            self.assertTrue(await gate.allow_claim(cur))
+
+    async def test_mismatched_original_writer_never_recovers_automatically(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove_unenrolled=AsyncMock(side_effect=OSError("temporary fixture read")))
+        gate = AdmissionGate(db, production_writer=writer, pause_enabled=False)
+        with self.assertRaises(ApiError):
+            await gate.status()
+        writer.prove_unenrolled.side_effect = WriterProofRejected("a different database backend holds the lock")
+        gate._owner_probe_after = 0
+        await gate.recheck_ownership()
+        previous = writer.prove_unenrolled.await_count
+        writer.prove_unenrolled.side_effect = None
+        gate._owner_probe_after = 0
+        await gate.recheck_ownership()
+        self.assertTrue(gate.uncertain)
+        self.assertEqual(writer.prove_unenrolled.await_count, previous)
+
+    async def test_unknown_hook_commit_is_not_a_transient_owner_read_failure(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove_unenrolled=AsyncMock())
+        gate = AdmissionGate(db, production_writer=writer, pause_enabled=False)
+        db.hook_ack_lost = True
+        with self.assertRaises(ApiError):
+            async with gate.durable_hook():
+                self.fail("a hook with an unconfirmed INSERT must never start")
+        self.assertEqual(len(db.hook_receipts), 1)
+        previous = writer.prove_unenrolled.await_count
+        gate._owner_probe_after = 0
+        await gate.recheck_ownership()
+        self.assertTrue(gate.uncertain)
+        self.assertEqual(writer.prove_unenrolled.await_count, previous)
 
 
 if __name__ == "__main__":

@@ -101,6 +101,8 @@ class RunDispatcher:
         backoff_seconds = 0.05
         while not self._stopping:
             try:
+                if self._admission_gate is not None:
+                    await self._admission_gate.recheck_ownership()
                 scope = self._admission_gate.claiming() if self._admission_gate is not None else nullcontext(True)
                 with scope as allowed:
                     if allowed:

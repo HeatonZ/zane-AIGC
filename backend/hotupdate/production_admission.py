@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from backend.hotupdate.admission import AdmissionGate
+from backend.hotupdate.admission import AdmissionGate, WriterProofRejected
 from backend.migrations.runner import discover_migrations
 
 # Advisory locks with two int keys are scoped to the current PostgreSQL database.
@@ -34,7 +34,7 @@ class ProductionWriter:
             (*_LOCK_KEYS, self.pid, self.started_at),
         )
         if await cursor.fetchone() != (True,):
-            raise RuntimeError("production writer ownership cannot be confirmed")
+            raise WriterProofRejected("production writer ownership cannot be confirmed")
 
     async def lock_foundation(self, cursor: Any, *, exclusive: bool = False, read_only: bool = False) -> None:
         # The existing required v1 row fences earlier accepted writes even if v5
@@ -42,7 +42,7 @@ class ProductionWriter:
         lock = "" if read_only else " FOR UPDATE" if exclusive else " FOR SHARE"
         await cursor.execute("SELECT version FROM schema_migrations WHERE version = 1" + lock)
         if await cursor.fetchone() != (1,):
-            raise RuntimeError("the database foundation is not confirmed")
+            raise WriterProofRejected("the database foundation is not confirmed")
 
     async def prove_unenrolled(self, cursor: Any, *, read_only: bool) -> None:
         await self.lock_foundation(cursor, read_only=read_only)
@@ -55,10 +55,10 @@ class ProductionWriter:
         if applied == (False, False):
             return
         if applied != (True, True):
-            raise RuntimeError("admission schema is unknown")
+            raise WriterProofRejected("admission schema is unknown")
         await cursor.execute("SELECT phase, epoch, operation_id FROM release_work_admission WHERE singleton")
         if await cursor.fetchone() != ("open", 0, None):
-            raise RuntimeError("an enrolled database requires the pause-only controller")
+            raise WriterProofRejected("an enrolled database requires the pause-only controller")
 
 
 @asynccontextmanager
@@ -109,7 +109,7 @@ async def prepare_production_admission(
         )
         schema = await cursor.fetchone()
         if schema is None or len(schema) != 2 or any(type(flag) is not bool for flag in schema):
-            raise RuntimeError("admission schema is unknown")
+            raise WriterProofRejected("admission schema is unknown")
         metadata, table = schema
         version = None
         if metadata:

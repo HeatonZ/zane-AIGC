@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -14,6 +15,8 @@ from backend.domains.settings.repo import RELEASE_HOOK_SETTING_PREFIX
 
 
 _Phase = Literal["open", "draining", "sealed"]
+_OWNER_PROBE_INITIAL_SECONDS = 0.25
+_OWNER_PROBE_MAX_SECONDS = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +37,10 @@ class _ParentPause:
     child_run_id: str | None
     needs_reconciliation: bool = False
     reason: str = "admission_recovery_required"
+
+
+class WriterProofRejected(RuntimeError):
+    """The exact original writer or compatible durable database state is absent."""
 
 
 class _UnconfirmedAdmission(ApiError):
@@ -77,6 +84,10 @@ class AdmissionGate:
         # already checked a live writer and an unenrolled database.
         self._uncertain = production_writer is not None and pause_enabled
         self._uncertainty_revision = 0
+        self._owner_probe_retry = False
+        self._owner_probe_running = False
+        self._owner_probe_after = 0.0
+        self._owner_probe_delay = _OWNER_PROBE_INITIAL_SECONDS
         self._recovered = asyncio.Event()
         if not self._uncertain:
             self._recovered.set()
@@ -85,14 +96,50 @@ class AdmissionGate:
         self._claims = 0
         self._parents: dict[str, _ParentPermit] = {}
 
-    def _mark_uncertain(self) -> None:
+    def _mark_uncertain(self, *, owner_read_retry: bool = False) -> None:
+        if (owner_read_retry and self.production_writer is not None and not self.pause_enabled
+                and (not self._uncertain or self._owner_probe_retry)):
+            if not self._uncertain:
+                self._owner_probe_after = monotonic() + self._owner_probe_delay
+            self._owner_probe_retry = True
+        else:
+            # Do not relabel a confirmed loss or ambiguous write as a transient read failure.
+            self._owner_probe_retry = False
         self._uncertain = True
         self._uncertainty_revision += 1
         self._recovered.clear()
 
     def _confirm_recovery(self) -> None:
         self._uncertain = False
+        self._owner_probe_retry = False
+        self._owner_probe_delay = _OWNER_PROBE_INITIAL_SECONDS
         self._recovered.set()
+
+    def _mark_read_uncertain(self, exc: Exception) -> None:
+        self._mark_uncertain(owner_read_retry=not isinstance(exc, WriterProofRejected))
+
+    async def recheck_ownership(self) -> None:
+        """Only resolve an ordinary read failure by re-proving the same lease."""
+        if (not self._owner_probe_retry or self._owner_probe_running
+                or monotonic() < self._owner_probe_after):
+            return
+        self._owner_probe_running = True
+        observed = self._uncertainty_revision
+        try:
+            async with self.db.read_only_tx() as cursor:
+                # The exact original PID/start and database state must still match.
+                # Never acquire a lease here.
+                await self.production_writer.prove_unenrolled(cursor, read_only=True)
+        except Exception as exc:
+            self._mark_read_uncertain(exc)
+            self._owner_probe_delay = min(self._owner_probe_delay * 2, _OWNER_PROBE_MAX_SECONDS)
+            self._owner_probe_after = monotonic() + self._owner_probe_delay
+        else:
+            if observed == self._uncertainty_revision and self._owner_probe_retry:
+                self._confirm_recovery()
+                log("info", "admission.original_writer_reconfirmed")
+        finally:
+            self._owner_probe_running = False
 
     @property
     def uncertain(self) -> bool:
@@ -116,8 +163,8 @@ class AdmissionGate:
                 raise ValueError("invalid operation")
             if self.production_writer is not None:
                 await self.production_writer.prove(cursor)
-        except Exception:
-            self._mark_uncertain()
+        except Exception as exc:
+            self._mark_read_uncertain(exc)
             raise _unknown() from None
         return _State(phase, epoch, operation)
 
@@ -147,6 +194,7 @@ class AdmissionGate:
     async def require_release_writer(self) -> None:
         if self.production_writer is None:
             return
+        await self.recheck_ownership()
         if self._uncertain:
             raise _unknown()
         # The legacy path remains available only while its exact writer is alive.
@@ -206,8 +254,10 @@ class AdmissionGate:
                 report["work"] = dict(zip(("runs", "waitingRuns", "packages", "externalReceipts", "packageHooks"), work))
                 report["traffic"] = self._checked_activity(activity)
             return report
-        except Exception:
-            self._mark_uncertain()
+        except _UnconfirmedAdmission:
+            raise  # _state already classified the original error
+        except Exception as exc:
+            self._mark_read_uncertain(exc)
             raise _unknown() from None
 
     def _check_parent(self, permit: object, run_id: str | None, owner_id: str | None) -> None:
@@ -220,6 +270,7 @@ class AdmissionGate:
     ) -> AsyncIterator[None]:
         self._preparations += 1  # before the first await
         try:
+            await self.recheck_ownership()
             if self._uncertain:
                 raise _unknown()
             if parent is not None:
@@ -378,8 +429,8 @@ class AdmissionGate:
                 (package_run_id, owner_id),
             )
             persisted_parent = await cursor.fetchone()
-        except Exception:
-            self._mark_uncertain()
+        except Exception as exc:
+            self._mark_read_uncertain(exc)
             raise _unknown() from None
         if self._uncertain:
             raise _unknown()
