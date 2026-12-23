@@ -38,7 +38,7 @@ PACKAGES = Path(__file__).resolve().parents[1] / "scene-packages"
 
 def bindings():
     result = []
-    for package_id in ("ai_image", "drama_studio", "story_video"):
+    for package_id in ("ai_image", "drama_studio", "previs_video", "story_video"):
         spec = json.loads((PACKAGES / package_id / "package.json").read_text(encoding="utf-8"))["zaneScenePackage"]
         result.extend((package_id, entry) for entry in (spec.get("executors") or [{"key": "default", **spec["executor"]}]))
     return result
@@ -65,15 +65,32 @@ class _MediaProvider:
         if self.empty:
             return ProviderOutcome(status="completed", outputs={})
         kind = ctx.config["mediaKind"]
-        name = {"image": "result.png", "video": "result.mp4", "audio": "result.mp3"}[kind]
         root = self.root / "runs" / str(ctx.run_id) / "outputs" / "media"
         root.mkdir(parents=True, exist_ok=True)
+        if kind == "previs":
+            (root / "previs_demo.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42previs")
+            Image.new("RGB", (12, 12), (20, 30, 40)).save(root / "previs_demo_contact.png")
+            Image.new("RGB", (12, 12), (40, 50, 60)).save(root / "previs_demo_shot_01.png")
+            return ProviderOutcome(
+                status="completed",
+                outputs={
+                    "video": media_collection("video", ["previs_demo.mp4"], ctx.run_id),
+                    "contactSheet": media_collection("image", ["previs_demo_contact.png"], ctx.run_id),
+                    "keyframes": media_collection("image", ["previs_demo_shot_01.png"], ctx.run_id),
+                    "referenceMapping": "参考视频为3D双色灰模预演：白色人偶对应「主角」。",
+                    "meta": {
+                        "shotsSummary": [
+                            {"index": 1, "rangeSec": [0, 3], "framing": "wide", "move": "dolly_in", "targetActorId": "hero"}
+                        ]
+                    },
+                },
+            )
+        name = {"image": "result.png", "video": "result.mp4", "audio": "result.mp3"}[kind]
         if kind == "image":
             Image.new("RGB", (12, 12), (10, 20, 30)).save(root / name)
         else:
             (root / name).write_bytes(b"fake-provider-media")
         return ProviderOutcome(status="completed", outputs={"result": media_collection(kind, [name], ctx.run_id)})
-
 
 class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -95,7 +112,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             asset_saver=self.runtime.save_asset, export_writer=self.runtime.write_export,
             export_reader=self.runtime.read_export,
         )
-        self.user = Principal("user-a", "alice", "user", True, package_ids=("ai_image", "story_video", "drama_studio"))
+        self.user = Principal("user-a", "alice", "user", True, package_ids=("ai_image", "previs_video", "story_video", "drama_studio"))
         self.other = Principal("user-b", "bob", "user", True, package_ids=self.user.package_ids)
         for user in (self.user, self.other):
             await self.credits.apply_delta(user_id=user.user_id, delta_units=10000, kind="adjustment",
@@ -119,20 +136,47 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, package_id, key, *, newer=False):
         entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
         scene_id = entry["sceneId"]
-        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "image"
-        workflow = {
-            "inputs": [{"key": k, "type": t} for k, t in [
-                ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
-                ("shots", "json"), ("content", "textarea"), ("provider", "select"), ("mp", "select"),
-                ("ratio", "select"), ("model", "select"), ("time", "number"),
-                ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list")]],
-            "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
-                       "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
-                       "inputs": [{"key": k, "sourceRef": f"input.{k}"} for k in
-                                  ("prompt", "reference_images", "shots", "content", "provider", "mp",
-                                   "ratio", "model", "time", "images")],
-                       "outputs": [{"key": "result", "type": kind + "_list"}]}],
-        }
+        if package_id == "previs_video":
+            workflow = {
+                "inputs": [{"key": "spec", "type": "json"}, {"key": "slot", "type": "text"}],
+                "steps": [{
+                    "id": "generate",
+                    "name": "generate",
+                    "kind": "capability",
+                    "capabilityId": "core.code",
+                    "capabilityConfig": {"mediaKind": "previs", "revisionMarker": key},
+                    "inputs": [{"key": "spec", "sourceRef": "input.spec"}, {"key": "slot", "sourceRef": "input.slot"}],
+                    "outputs": [
+                        {"key": "video", "type": "video"},
+                        {"key": "contactSheet", "type": "image_list"},
+                        {"key": "keyframes", "type": "image_list"},
+                        {"key": "referenceMapping", "type": "text"},
+                        {"key": "meta", "type": "json"},
+                    ],
+                }],
+                "outputs": [
+                    {"key": "video", "type": "video", "sourceRef": "step.generate.outputs.video"},
+                    {"key": "contactSheet", "type": "image_list", "sourceRef": "step.generate.outputs.contactSheet"},
+                    {"key": "keyframes", "type": "image_list", "sourceRef": "step.generate.outputs.keyframes"},
+                    {"key": "referenceMapping", "type": "text", "sourceRef": "step.generate.outputs.referenceMapping"},
+                    {"key": "meta", "type": "json", "sourceRef": "step.generate.outputs.meta"},
+                ],
+            }
+        else:
+            kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "image"
+            workflow = {
+                "inputs": [{"key": k, "type": t} for k, t in [
+                    ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
+                    ("shots", "json"), ("content", "textarea"), ("provider", "select"), ("mp", "select"),
+                    ("ratio", "select"), ("model", "select"), ("time", "number"),
+                    ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list")]],
+                "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
+                           "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
+                           "inputs": [{"key": k, "sourceRef": f"input.{k}"} for k in
+                                      ("prompt", "reference_images", "shots", "content", "provider", "mp",
+                                       "ratio", "model", "time", "images")],
+                           "outputs": [{"key": "result", "type": kind + "_list"}]}],
+            }
         try:
             row = await self.scenes.create_scene(CreateSceneRequest(sceneId=scene_id, name="fixture", workflow=workflow))
         except ApiError as error:
@@ -169,14 +213,14 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_discovery_and_missing_host_fail_closed(self):
         service = CodePackageService(MemoryPackageRepo(), packages_root=PACKAGES)
         self.assertEqual([p.packageId for p in (await service.list_admin_packages()).packages],
-                         ["ai_image", "drama_studio", "story_video"])
+                         ["ai_image", "drama_studio", "previs_video", "story_video"])
         result = await service.start_run("ai_image", StartPackageRunRequest(inputs={"prompt": "test"}),
                                          principal=None, enforce_package_acl=False)
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 13)
+        self.assertEqual(len(bindings()), 14)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:
@@ -215,6 +259,50 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failed.status, "failed", failed.snapshot)
             self.assertEqual(failed.settledCreditsUnits, 0 if mode == "failure" else 5)
             setattr(self.provider, mode, False)
+    async def test_previs_video_validation_and_render(self):
+        await self.publish("previs_video", "default")
+        bad = await self.run_package(
+            "previs_video",
+            {
+                "spec": {
+                    "aspectRatio": "9:16",
+                    "durationSec": 6,
+                    "fps": 24,
+                    "environment": {"preset": "corridor", "props": []},
+                    "actors": [{"id": "hero", "label": "主角", "color": "white", "startPos": [0, 0]}],
+                    "shots": [
+                        {"startSec": 0, "endSec": 3, "framing": "ots", "cameraMove": "static", "targetActorId": "hero"}
+                    ],
+                }
+            },
+        )
+        self.assertEqual(bad.status, "failed")
+        self.assertEqual(self.provider.calls, [])
+
+        ok = await self.run_package(
+            "previs_video",
+            {
+                "spec": {
+                    "aspectRatio": "9:16",
+                    "durationSec": 3,
+                    "fps": 24,
+                    "environment": {"preset": "corridor", "props": []},
+                    "actors": [{"id": "hero", "label": "主角", "color": "white", "startPos": [0, -1], "endPos": [0, 0], "action": "walk"}],
+                    "shots": [
+                        {"startSec": 0, "endSec": 3, "framing": "wide", "cameraMove": "dolly_in", "targetActorId": "hero"}
+                    ],
+                },
+                "title": "走廊单镜预演",
+            },
+        )
+        output = self.output(ok)
+        self.assertTrue(output["videoUrl"].endswith("/previs_demo.mp4"), output)
+        self.assertTrue(output["contactSheetUrl"].endswith("/previs_demo_contact.png"), output)
+        self.assertEqual(len(output["keyframeUrls"]), 1)
+        self.assertIn("白色人偶", output["referenceMapping"])
+        self.assertEqual(len(output["shotsSummary"]), 1)
+        self.assertEqual(ok.settledCreditsUnits, 0)
+
 
     async def test_story_video_compose_subtitles_bgm_and_owner_isolation(self):
         for key in ("image", "music", "tts"):

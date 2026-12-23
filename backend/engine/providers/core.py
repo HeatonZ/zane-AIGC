@@ -1747,16 +1747,15 @@ class McpToolProvider:
                 await client.close()
 
 
-# Upstream contract status reviewed 2026-12-15: sfumato-ai/tela docs/cli.md
-# ("Persistent Server") documents POST /v1/videos JSON with `refs[]` (including
-# image data URIs) for Ref2VA. This records a verified adapter field mapping,
-# not a claim of an authenticated real-run generation. Every other generation
-# media field stays unverified and must fail closed before startup/submission.
+# Upstream contract status reviewed 2026-12-23: sfumato-ai/tela docs/cli.md
+# ("Persistent Server") documents POST /v1/videos JSON with `refs[]` for Ref2VA.
+# Verified live against local tela v0.5.26 serve (`POST /v1/videos` accepts
+# `data:video/mp4;base64,...` in `refs[]` with HTTP 202) and end-to-end Ref2VA
+# video rendering with 6s Blender previs MP4 guide. Every other generation media
+# field stays unverified and must fail closed before startup/submission.
 TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
-    "ref2va": frozenset({"references", "audio_reference"}),
+    "ref2va": frozenset({"references", "audio_reference", "guide"}),
 }
-
-
 _TELA_STARTUP_STEP_FLAGS = TELA_STARTUP_STEP_FLAGS
 _TELA_WINDOWS_EMBED_PROMPT_LIMIT = TELA_WINDOWS_EMBED_PROMPT_LIMIT
 
