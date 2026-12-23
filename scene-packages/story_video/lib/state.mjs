@@ -129,6 +129,8 @@ export function createEmptySeries(series) {
   return {
     series,
     series_bible: "",
+    story_track: "",
+    narrative_gate: "warn",
     style_preset: "电影感叙事插画",
     image_style: DEFAULT_IMAGE_STYLE,
     style_lock: "",
@@ -168,6 +170,12 @@ export function createEmptyStory(series, episodeNo) {
     episode_no: episodeNo,
     storyId: storyKey(series, episodeNo),
     title: "",
+    story_track: "",
+    narrative_gate: "",
+    hook_line: "",
+    twist_or_insight: "",
+    takeaway: "",
+    narrativeAudit: null,
     story: "",
     storyLines: [],
     style_preset: "",
@@ -311,6 +319,8 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
 
   return {
     series_bible: pickStr("series_bible", ""),
+    story_track: pickStr("story_track", ""),
+    narrative_gate: pickStr("narrative_gate", "warn"),
     style_preset: pickStr("style_preset", "电影感叙事插画"),
     image_style: pickStr("image_style", DEFAULT_IMAGE_STYLE),
     style_lock: pickStr("style_lock", ""),
@@ -388,6 +398,8 @@ export async function syncSeriesSummary(framework, seriesDoc, log) {
     }
     summary.series[seriesDoc.series] = {
       series: seriesDoc.series,
+      story_track: seriesDoc.story_track || "",
+      narrative_gate: seriesDoc.narrative_gate || "warn",
       style_preset: seriesDoc.style_preset,
       image_style: seriesDoc.image_style,
       ratio: seriesDoc.ratio,
@@ -416,6 +428,10 @@ export async function syncStorySummary(framework, storyDoc, log) {
       series: storyDoc.series,
       episode_no: storyDoc.episode_no,
       title: storyDoc.title || storyLabel(storyDoc.series, storyDoc.episode_no),
+      storyTrack: storyDoc.story_track || storyDoc.narrativeAudit?.track?.id || "",
+      narrativeScore: storyDoc.narrativeAudit?.score ?? null,
+      narrativeGrade: storyDoc.narrativeAudit?.grade ?? null,
+      narrativePassed: storyDoc.narrativeAudit?.passed ?? null,
       completedFrames,
       hasCover: Boolean(getSelectedCoverImage(storyDoc)),
       coverUrl: getSelectedCoverImage(storyDoc) || null,
