@@ -9,6 +9,7 @@ switch cannot move an in-flight run to another generation's executor.
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -47,12 +48,14 @@ class RunDispatcher:
         project_key: str = "default",
         poll_interval: float = 0.05,
         lease_seconds: int = 30,
+        admission_gate: Any | None = None,
     ) -> None:
         self.run_store = run_store
         self._target_provider = target_provider
         self._project_key = project_key
         self._poll_interval = max(0.001, float(poll_interval))
         self._lease_seconds = int(lease_seconds)
+        self._admission_gate = admission_gate
         self._loop_task: asyncio.Task[None] | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._stopping = False
@@ -93,17 +96,20 @@ class RunDispatcher:
         backoff_seconds = 0.05
         while not self._stopping:
             try:
-                claimed = await self.run_store.claim_next(
-                    self._project_key, uuid4(), self._lease_seconds
-                )
-                if claimed is not None:
-                    target = self._target_provider()
-                    task = asyncio.create_task(self._execute(claimed, target))
-                    self._tasks.add(task)
-                    task.add_done_callback(self._tasks.discard)
-                    backoff_seconds = 0.05
-                    continue
-                await self.run_store.recover_expired(self._project_key, limit=32)
+                scope = self._admission_gate.claiming() if self._admission_gate is not None else nullcontext(True)
+                with scope as allowed:
+                    if allowed:
+                        claimed = await self.run_store.claim_next(
+                            self._project_key, uuid4(), self._lease_seconds
+                        )
+                        if claimed is not None:
+                            target = self._target_provider()
+                            task = asyncio.create_task(self._execute(claimed, target))
+                            self._tasks.add(task)
+                            task.add_done_callback(self._tasks.discard)
+                            backoff_seconds = 0.05
+                            continue
+                        await self.run_store.recover_expired(self._project_key, limit=32)
                 backoff_seconds = 0.05
             except asyncio.CancelledError:
                 raise

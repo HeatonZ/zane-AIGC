@@ -139,9 +139,16 @@ class RuntimeHost:
         baseline_dirty: bool = False,
         retain_seconds: float = 300,
         max_retained_generations: int = 2,
+        admission_gate: Any | None = None,
     ) -> None:
         if not 0 <= retain_seconds < float("inf") or max_retained_generations < 1:
             raise ValueError("invalid generation retention settings")
+        if admission_gate is not None and (
+            require_main_provenance or getattr(settings, "is_production", False) or db is None
+            or admission_gate.db is not db or getattr(run_store, "admission_gate", None) is not admission_gate
+            or generation_factory is not None
+        ):
+            raise ValueError("admission gate requires an explicit isolated host and its fenced PostgreSQL store")
         self.retain_seconds = retain_seconds
         self.max_retained_generations = max_retained_generations
         self.settings = settings
@@ -149,6 +156,7 @@ class RuntimeHost:
         self.run_store = run_store
         self.scheduler = scheduler
         self.cancel_registry = cancel_registry
+        self.admission_gate = admission_gate
         self.manage_db_lifecycle = manage_db_lifecycle
         self.auto_migrate = auto_migrate
         self._db_needs_close = False
@@ -287,6 +295,7 @@ class RuntimeHost:
             frontend_ready=self.frontend_ready,
             secure_cookies=self.secure_cookies,
             trusted_origin=self.trusted_origin,
+            admission_gate=self.admission_gate,
         )
 
     def _build_bundle(
@@ -333,6 +342,18 @@ class RuntimeHost:
             else:
                 build_module = loader.load_build_module()
                 result = build_module.build_generation(self._build_context(release_id=release_id))
+                if self.admission_gate is not None:
+                    services = result.get("services", {})
+                    if any(
+                        getattr(services.get(name), "_admission_gate", None) is not self.admission_gate
+                        for name in ("run_service", "package_service")
+                    ):
+                        result["close"]()
+                        raise HotUpdateError(
+                            code="HOT_UPDATE_ADMISSION_UNSUPPORTED",
+                            message="candidate services do not share the configured admission gate",
+                            stage="lifecycle",
+                        )
                 built = GenerationBundle(
                     generation_id=generation_id,
                     release_id=release_id,
@@ -450,7 +471,7 @@ class RuntimeHost:
             generation.activated_at = time.time()
             self._current = generation
             self._dispatcher = RunDispatcher(
-                self.run_store, self._run_target, project_key=_PROJECT_KEY
+                self.run_store, self._run_target, project_key=_PROJECT_KEY, admission_gate=self.admission_gate
             )
             await self._dispatcher.start()
 
@@ -518,6 +539,12 @@ class RuntimeHost:
         # current generation, and the retained limit are consistent.
         async with self._lifecycle_lock:
             self._check_running()
+            if self.admission_gate is not None and not validate_only:
+                raise HotUpdateError(
+                    code="HOT_UPDATE_ADMISSION_STAGED",
+                    message="the isolated admission gate does not authorize a release switch",
+                    stage="lifecycle",
+                )
             self._schedule_retirement()
             if len(self._retained) >= self.max_retained_generations:
                 raise HotUpdateError(
@@ -579,6 +606,12 @@ class RuntimeHost:
     async def rollback(self, generation_id: str) -> dict[str, Any]:
         async with self._lifecycle_lock:
             self._check_running()
+            if self.admission_gate is not None:
+                raise HotUpdateError(
+                    code="HOT_UPDATE_ADMISSION_STAGED",
+                    message="the isolated admission gate does not authorize a rollback",
+                    stage="lifecycle",
+                )
             self._schedule_retirement()
             target = next(
                 (generation for generation in self._retained if generation.generation_id == generation_id),
@@ -700,6 +733,12 @@ class RuntimeHost:
             on_finish=_finish,
             on_error=_error,
         )
+
+    def admission_worker_count(self) -> int:
+        self._check_running()
+        if self._dispatcher is None:
+            raise RuntimeError("dispatcher evidence unavailable")
+        return self._dispatcher.in_flight
 
     async def close(self) -> None:
         async with self._lifecycle_lock:

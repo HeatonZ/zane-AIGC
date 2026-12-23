@@ -32,6 +32,7 @@ class GenerationBuildContext:
     # Single-tenant local/LAN mode: no accounts/permissions; access is gated by
     # source IP and every request runs as the fixed local owner. Defaults on.
     local_only: bool = True
+    admission_gate: Any | None = None
 
 
 def build_services(context: GenerationBuildContext) -> dict[str, Any]:
@@ -61,13 +62,14 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.engine.tela_serve import TelaServeManager
     from backend.js_worker.client import BunJsWorkerClient
 
+    admission_gate = getattr(context, "admission_gate", None)
     if context.db is not None:
         auth_repo = PostgresAuthRepo(context.db)
         credit_repo = PostgresCreditRepo(context.db)
         settings_repo = PostgresSettingsRepo(context.db)
         scene_repo = PostgresSceneRepo(context.db)
         asset_repo = PostgresAssetRepo(context.db)
-        pkg_repo = PostgresPackageRepo(context.db)
+        pkg_repo = PostgresPackageRepo(context.db, admission_gate=admission_gate)
         fb_repo = PostgresFeedbackRepo(context.db)
     else:
         auth_repo = MemoryAuthRepo()
@@ -144,6 +146,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         data_dir=context.data_dir,
         asset_service=asset_svc,
         scene_service=scene_svc,
+        admission_gate=admission_gate,
     )
     package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir,
                                      video_postproc=video_postproc_svc)
@@ -157,6 +160,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
         child_runs_reader=_read_child_runs,
+        admission_gate=admission_gate,
     )
     credit_svc.bind_package_validator(pkg_svc.require_bindable_package)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)

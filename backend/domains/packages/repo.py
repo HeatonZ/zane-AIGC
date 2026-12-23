@@ -332,8 +332,9 @@ class MemoryPackageRepo:
 class PostgresPackageRepo:
     """PostgreSQL 19 repository targeting 0001_foundation.sql Section 7 tables."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, admission_gate: Any | None = None) -> None:
         self._db = db
+        self.admission_gate = admission_gate
 
     @staticmethod
     def _cfg(r: tuple[Any, ...]) -> StoredPackageConfig:
@@ -403,6 +404,8 @@ class PostgresPackageRepo:
     ) -> StoredPackageRun:
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
+            if self.admission_gate is not None:
+                await self.admission_gate.require_submission(cur)
             if "operatorAction" in snapshot and owner_user_id is not None:
                 code_id = card_code_id_from_owner(owner_user_id)
                 if code_id is not None:

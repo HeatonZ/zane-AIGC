@@ -6,11 +6,13 @@ import json
 from pathlib import Path
 import secrets
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.core.errors import ApiError
 from backend.hotupdate.host import RuntimeHost
 from backend.hotupdate.snapshot import HotUpdateError
 
@@ -28,6 +30,13 @@ class _RollbackRequest(BaseModel):
     model_config = ConfigDict(strict=True)
 
     generation_id: str = Field(alias="generationId")
+
+
+class _AdmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: UUID = Field(alias="operationId")
+    expected_epoch: int = Field(alias="expectedEpoch", strict=True, ge=0, le=(1 << 63) - 1)
 
 
 def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
@@ -68,6 +77,30 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
     @app.post("/rollback")
     async def rollback(body: _RollbackRequest) -> dict[str, Any]:
         return await host.rollback(body.generation_id)
+
+    admission = getattr(host, "admission_gate", None)
+    if admission is not None:
+        @app.exception_handler(ApiError)
+        async def admission_error(_request: Request, exc: ApiError) -> JSONResponse:
+            return JSONResponse(status_code=exc.status_code, content={"detail": {
+                "code": exc.code, "message": exc.message, "stage": "admission",
+            }})
+
+        @app.get("/admission/status")
+        async def admission_status() -> dict[str, Any]:
+            return await admission.status()
+
+        @app.post("/admission/drain")
+        async def admission_drain(body: _AdmissionRequest) -> dict[str, Any]:
+            return await admission.begin(body.operation_id, body.expected_epoch)
+
+        @app.post("/admission/seal")
+        async def admission_seal(body: _AdmissionRequest) -> dict[str, Any]:
+            return await admission.seal(body.operation_id, body.expected_epoch, workers=host.admission_worker_count)
+
+        @app.post("/admission/reopen")
+        async def admission_reopen(body: _AdmissionRequest) -> dict[str, Any]:
+            return await admission.reopen(body.operation_id, body.expected_epoch)
 
     return app
 

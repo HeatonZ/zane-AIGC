@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -88,6 +89,7 @@ class PackageExecution:
     principal: Principal | None
     owner_user_id: str | None
     episode_child_admission: EpisodeChildAdmission | None = None
+    release_parent_permit: object | None = None
 
 
 @dataclass(slots=True)
@@ -351,6 +353,7 @@ class CodePackageService:
         export_reader: PackageExportReadFn | None = None,
         child_runs_reader: ChildRunsReaderFn | None = None,
         clock: Callable[[], datetime] | None = None,
+        admission_gate: Any | None = None,
     ) -> None:
         self._repo = repo
         self._packages_root = packages_root.resolve() if packages_root is not None else None
@@ -366,6 +369,7 @@ class CodePackageService:
         self._cancel_reasons: dict[str, str] = {}
         self._orphans_recovered: bool = False
         self._orphan_lock = asyncio.Lock()
+        self._admission_gate = admission_gate
         if self._packages_root is not None:
             self.reload_all()
 
@@ -797,6 +801,18 @@ class CodePackageService:
         operator_audit: dict[str, str] | None = None,
         episode_fence: EpisodeWriteFence | None = None,
     ) -> CodePackageRunResponse:
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._start_run(
+                package_id, req, principal=principal, enforce_package_acl=enforce_package_acl,
+                operator_audit=operator_audit, episode_fence=episode_fence,
+            )
+
+    async def _start_run(
+        self, package_id: str, req: StartPackageRunRequest, *,
+        principal: Principal | None, enforce_package_acl: bool,
+        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | None,
+    ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
         if enforce_package_acl:
@@ -853,19 +869,29 @@ class CodePackageService:
             executorCount=len(executors),
             reservedCredits=reserved_units,
         )
-        cb = self._build_worker_callbacks(
-            package_id=package_id,
-            executors=executors,
-            execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
-                EpisodeChildAdmission(owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
-                                      episode_fence.reauthorize)
-                if episode_fence and operator_audit and owner_id else None),
-            is_private_workbench=is_private,
-            pricing=summ.pricing,
-            logs=logs,
-            charged_acc=charged_acc,
-            episode_fence=episode_fence,
-        )
+        admission = self._admission_gate
+        permit = admission.register_parent(pkg_run_id, owner_id) if admission is not None else None
+        try:
+            cb = self._build_worker_callbacks(
+                package_id=package_id,
+                executors=executors,
+                execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
+                    EpisodeChildAdmission(
+                        owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
+                        episode_fence.reauthorize,
+                    ) if episode_fence and operator_audit and owner_id else None,
+                    release_parent_permit=permit,
+                ),
+                is_private_workbench=is_private,
+                pricing=summ.pricing,
+                logs=logs,
+                charged_acc=charged_acc,
+                episode_fence=episode_fence,
+            )
+        except BaseException:
+            if admission is not None:
+                admission.release_parent(permit)
+            raise
 
         initial_episode_revision = episode_fence.revision if episode_fence is not None else 0
 
@@ -962,12 +988,21 @@ class CodePackageService:
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
 
-        task = asyncio.create_task(_execute_background(), name=f"pkg-run:{pkg_run_id}")
+        background = _execute_background()
+        try:
+            task = asyncio.create_task(background, name=f"pkg-run:{pkg_run_id}")
+        except BaseException:
+            background.close()
+            if admission is not None:
+                admission.release_parent(permit)
+            raise
         self._active_tasks[pkg_run_id] = task
 
         def _cleanup_task(_t: asyncio.Task[CodePackageRunResponse]) -> None:
             self._active_tasks.pop(pkg_run_id, None)
             self._cancel_reasons.pop(pkg_run_id, None)
+            if admission is not None:
+                admission.release_parent(permit)
 
         task.add_done_callback(_cleanup_task)
         if req.asyncMode:
@@ -1027,6 +1062,12 @@ class CodePackageService:
         return _to_run_response(fin, billable=row.max_reserved_credits > 0, title=title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
+        # Hooks can write package state without creating a persisted package run.
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._run_task_hook(package_id, hook, req)
+
+    async def _run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         man = self._require_manifest(package_id)
         if hook not in ("start", "pause", "tick", "dispose"):
             raise ApiError(400, "INVALID_REQUEST", "任务钩子必须为 start / pause / tick / dispose")

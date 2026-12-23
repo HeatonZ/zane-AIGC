@@ -920,8 +920,9 @@ class MemoryRunStore:
 class PostgresRunStore:
     """PostgreSQL 19 transactional queue, atomic credit reserve/settle, receipts, and wake outbox."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, admission_gate: Any | None = None) -> None:
         self._db = db
+        self.admission_gate = admission_gate
 
     @staticmethod
     def _run(r: tuple[Any, ...]) -> StoredRun:
@@ -1024,8 +1025,13 @@ class PostgresRunStore:
         snapshot: dict[str, Any],
         max_active_runs_per_user: int | None = None,
         episode_admission: EpisodeChildAdmission | None = None,
+        release_parent_permit: object | None = None,
     ) -> StoredRun:
         async with self._db.write_tx() as cur:
+            if self.admission_gate is not None:
+                await self.admission_gate.require_submission(
+                    cur, parent=release_parent_permit, package_run_id=package_run_id, owner_id=owner_user_id,
+                )
             await cur.execute("SELECT 1 FROM runs WHERE run_id = %s", (str(run_id),))
             if await cur.fetchone() is not None:
                 raise ApiError(409, "RUN_ALREADY_EXISTS", "运行 ID 已存在，请查询该 ID 而非重新提交")
@@ -1186,6 +1192,8 @@ class PostgresRunStore:
         if lease_seconds < 1 or lease_seconds > 300:
             raise ValueError("lease_seconds must be between 1 and 300")
         async with self._db.write_tx() as cur:
+            if self.admission_gate is not None and not await self.admission_gate.allow_claim(cur):
+                return None
             await cur.execute("SELECT 1 FROM runs WHERE claim_token = %s", (str(claim_token),))
             if await cur.fetchone() is not None:
                 raise ApiError(409, "CLAIM_TOKEN_CONFLICT", "claim_token 已被使用")
@@ -1240,6 +1248,8 @@ class PostgresRunStore:
     async def recover_expired(self, project_key: str, *, limit: int = 32) -> int:
         returning_cols = ", ".join(f"r.{col.strip()}" for col in self._RUN_COLS.split(","))
         async with self._db.write_tx() as cur:
+            if self.admission_gate is not None and not await self.admission_gate.allow_claim(cur):
+                return 0
             await cur.execute(
                 f"""
                 WITH old AS (

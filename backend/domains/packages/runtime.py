@@ -278,6 +278,8 @@ class PackageRuntime:
                     enforce_user_cap=bool(execution.principal),
                     principal=execution.principal, package_run_id=execution.package_run_id,
                     **({"episode_admission": grant} if grant is not None else {}),
+                    **({"release_parent_permit": execution.release_parent_permit}
+                       if execution.release_parent_permit is not None else {}),
                 )
                 while run.status in ("queued", "running", "cancelling"):
                     await asyncio.sleep(0.25)
