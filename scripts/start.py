@@ -186,6 +186,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--with-frontend", action="store_true", help="also start isolated Bun frontend/source.mjs")
     parser.add_argument("--control-stdin", action="store_true", help="stop on stdin EOF or 'stop' line")
     parser.add_argument("--hot-update-enabled", action="store_true", help="host backend generations behind stable listeners")
+    parser.add_argument("--admission-pause-only", action="store_true",
+                        help="explicitly enable the production pause/resume controller; never apply releases")
     parser.add_argument("--update-root", type=Path, help="directory containing managed update snapshots")
     parser.add_argument("--initial-snapshot", type=Path, help="reuse a prepared snapshot instead of archiving HEAD")
     parser.add_argument("--allow-test-snapshot", action="store_true",
@@ -336,6 +338,14 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     dsn = args.database_dsn.strip() or None
+    if args.admission_pause_only and not (
+        args.production and args.hot_update_enabled and args.require_main_provenance
+        and args.deploy_main_sha and args.data_dir and dsn
+        and not args.allow_dirty_baseline and not args.allow_test_snapshot
+    ):
+        print("backend-v2: admission pause requires production, a real database, persistent data, and pinned main",
+              file=sys.stderr)
+        return 2
     cli_args = argv if argv is not None else sys.argv[1:]
     enable_public = "--public-port" in cli_args or args.public_port > 0
     pub_host = args.public_host.strip() or args.host if enable_public else None
@@ -379,14 +389,12 @@ def main(argv: list[str] | None = None) -> int:
 
         db = Database(dsn) if dsn else None
 
-        async def _open_database() -> None:
-            if db is not None:
-                await db.open()
-                if args.auto_migrate:
-                    from backend.migrations.runner import apply_migrations
+        async def _apply_database_migrations() -> None:
+            if db is not None and args.auto_migrate:
+                from backend.migrations.runner import apply_migrations
 
-                    async with db.write_tx() as cur:
-                        await apply_migrations(cur)
+                async with db.write_tx() as cur:
+                    await apply_migrations(cur)
 
         class LauncherServer(uvicorn.Server):
             # All listeners share the launcher's single shutdown signal handler.
@@ -422,7 +430,34 @@ def main(argv: list[str] | None = None) -> int:
 
             async def _run_servers() -> int:
                 async with AsyncExitStack() as resources:
-                    run_store = PostgresRunStore(db) if db is not None else MemoryRunStore(credit_repo=MemoryCreditRepo())
+                    admission_gate = None
+                    managed_database = db is not None
+                    if managed_database:
+                        from backend.hotupdate.production_admission import (
+                            hold_production_writer, prepare_production_admission,
+                        )
+
+                        # Keep the writer session until after host shutdown; never hand
+                        # authority to a competing process during a local pause.
+                        resources.push_async_callback(db.close)
+                        try:
+                            await db.open()
+                            writer = await resources.enter_async_context(hold_production_writer(db))
+                        except Exception as exc:
+                            raise LauncherUnavailable("production writer ownership could not be verified") from exc
+                        try:
+                            await _apply_database_migrations()
+                            admission_gate = await prepare_production_admission(
+                                db, writer, enabled=args.admission_pause_only,
+                            )
+                        except Exception as exc:
+                            raise LauncherUnavailable(
+                                "production admission state could not be verified; retain the enrolled launch mode"
+                            ) from exc
+                    run_store = (
+                        PostgresRunStore(db, admission_gate=admission_gate)
+                        if db is not None else MemoryRunStore(credit_repo=MemoryCreditRepo())
+                    )
                     scheduler = ResourceScheduler()
                     control_srv = None
                     if baseline is not None:
@@ -437,11 +472,11 @@ def main(argv: list[str] | None = None) -> int:
 
                         host = RuntimeHost(
                             settings=settings, db=db, run_store=run_store, scheduler=scheduler,
-                            cancel_registry=CancelRegistry(), manage_db_lifecycle=True,
+                            cancel_registry=CancelRegistry(), manage_db_lifecycle=not managed_database,
                             auto_migrate=args.auto_migrate, baseline_dirty=dirty,
                             packages_root=resolved_packages, assets_root=resolved_assets,
                             update_root=update_root, require_main_provenance=args.require_main_provenance,
-                            deploy_main_sha=deploy_sha, **build_options,
+                            deploy_main_sha=deploy_sha, admission_gate=admission_gate, **build_options,
                         )
                         resources.push_async_callback(host.close)
                         await host.start(snapshot, release_id=settings.release_id)
@@ -457,12 +492,9 @@ def main(argv: list[str] | None = None) -> int:
                             settings=settings, generation_settings=settings, db=db, run_store=run_store,
                             scheduler=scheduler, cancel_registry=None, data_dir=settings.data_dir,
                             packages_root=resolved_packages, assets_root=resolved_assets,
-                            bun_executable=settings.bun_executable, **build_options,
+                            bun_executable=settings.bun_executable, admission_gate=admission_gate, **build_options,
                         )
                         services = build_services(context)
-                        if db is not None:
-                            resources.push_async_callback(db.close)
-                            await _open_database()
                         admin_app, pub_app = build_apps(
                             context, services, manage_worker_lifecycle=True,
                             public_enabled=settings.public_port is not None,
@@ -515,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
                             control_port = _bound_port(control_srv)
                             _publish_control_file(settings.data_dir, port=control_port, token=token)
                             event.update(controlPort=control_port, hotUpdateEnabled=True)
+                            if admission_gate is not None and admission_gate.pause_enabled:
+                                event["admissionPauseOnly"] = True
                         print(json.dumps(event, separators=(",", ":")), flush=True)
                         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                         for task in done:

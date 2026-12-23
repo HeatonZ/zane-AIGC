@@ -5,12 +5,14 @@ from collections.abc import Awaitable, Callable
 import json
 from pathlib import Path
 import secrets
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.core.errors import ApiError
 from backend.hotupdate.host import RuntimeHost
 from backend.hotupdate.snapshot import HotUpdateError
 
@@ -28,6 +30,25 @@ class _RollbackRequest(BaseModel):
     model_config = ConfigDict(strict=True)
 
     generation_id: str = Field(alias="generationId")
+
+
+class _AdmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: UUID = Field(alias="operationId")
+    expected_epoch: int = Field(alias="expectedEpoch", strict=True, ge=0, le=(1 << 63) - 1)
+    expected_source_sha: str | None = Field(default=None, alias="expectedSourceSha", strict=True,
+                                            pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+class _AdmissionConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: UUID | None = Field(alias="operationId")
+    expected_epoch: int = Field(alias="expectedEpoch", strict=True, ge=0, le=(1 << 63) - 1)
+    expected_phase: Literal["open", "draining", "sealed"] = Field(alias="expectedPhase")
+    expected_source_sha: str = Field(alias="expectedSourceSha", strict=True, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
 
 
 def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
@@ -68,6 +89,54 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
     @app.post("/rollback")
     async def rollback(body: _RollbackRequest) -> dict[str, Any]:
         return await host.rollback(body.generation_id)
+
+    admission = getattr(host, "admission_gate", None)
+    if admission is not None:
+        @app.exception_handler(ApiError)
+        async def admission_error(_request: Request, exc: ApiError) -> JSONResponse:
+            return JSONResponse(status_code=exc.status_code, content={"detail": {
+                "code": exc.code, "message": exc.message, "stage": "admission",
+                **({"recovery": admission.recovery_status()}
+                   if admission.pause_enabled and exc.code == "ADMISSION_STATE_UNAVAILABLE" else {}),
+            }})
+
+    if admission is not None and admission.pause_enabled:
+        managed = admission.production_writer is not None
+
+        def require_source(body: _AdmissionRequest) -> None:
+            if managed and body.expected_source_sha != host.admission_source_sha():
+                raise ApiError(409, "ADMISSION_STATE_CHANGED", "请先核对现役源码版本")
+
+        @app.get("/admission/status")
+        async def admission_status() -> dict[str, Any]:
+            report = await admission.status(activity=host.admission_activity if managed else None)
+            return {**report, "sourceSha": host.admission_source_sha(), "releaseSwitchSupported": False}
+
+        @app.post("/admission/drain")
+        async def admission_drain(body: _AdmissionRequest) -> dict[str, Any]:
+            require_source(body)
+            return await admission.begin(body.operation_id, body.expected_epoch)
+
+        @app.post("/admission/seal")
+        async def admission_seal(body: _AdmissionRequest) -> dict[str, Any]:
+            require_source(body)
+            return await admission.seal(
+                body.operation_id, body.expected_epoch, workers=host.admission_worker_count,
+                activity=host.admission_activity if managed else None,
+            )
+
+        @app.post("/admission/reopen")
+        async def admission_reopen(body: _AdmissionRequest) -> dict[str, Any]:
+            require_source(body)
+            return await admission.reopen(body.operation_id, body.expected_epoch)
+
+        @app.post("/admission/confirm-observed")
+        async def admission_confirm(body: _AdmissionConfirmation) -> dict[str, Any]:
+            observed = await admission.confirm_observed(
+                epoch=body.expected_epoch, phase=body.expected_phase, operation=body.operation_id,
+                expected_source_sha=body.expected_source_sha, current_source_sha=host.admission_source_sha,
+            )
+            return {**observed, "sourceSha": host.admission_source_sha()}
 
     return app
 

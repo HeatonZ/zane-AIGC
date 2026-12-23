@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -88,6 +89,8 @@ class PackageExecution:
     principal: Principal | None
     owner_user_id: str | None
     episode_child_admission: EpisodeChildAdmission | None = None
+    release_parent_permit: object | None = None
+    is_cancel_requested: Callable[[], bool] | None = None
 
 
 @dataclass(slots=True)
@@ -351,6 +354,7 @@ class CodePackageService:
         export_reader: PackageExportReadFn | None = None,
         child_runs_reader: ChildRunsReaderFn | None = None,
         clock: Callable[[], datetime] | None = None,
+        admission_gate: Any | None = None,
     ) -> None:
         self._repo = repo
         self._packages_root = packages_root.resolve() if packages_root is not None else None
@@ -366,6 +370,7 @@ class CodePackageService:
         self._cancel_reasons: dict[str, str] = {}
         self._orphans_recovered: bool = False
         self._orphan_lock = asyncio.Lock()
+        self._admission_gate = admission_gate
         if self._packages_root is not None:
             self.reload_all()
 
@@ -388,6 +393,10 @@ class CodePackageService:
                 break
             for row in page:
                 if row.package_run_id in self._active_tasks:
+                    continue
+                # A fenced parent may have an ambiguous child receipt after shutdown. Only
+                # reconcile that original run; generic restart cleanup must not refund it.
+                if row.snapshot.get("releaseAdmissionGuard") is True:
                     continue
                 snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
                 snap["error"] = {
@@ -797,6 +806,18 @@ class CodePackageService:
         operator_audit: dict[str, str] | None = None,
         episode_fence: EpisodeWriteFence | None = None,
     ) -> CodePackageRunResponse:
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._start_run(
+                package_id, req, principal=principal, enforce_package_acl=enforce_package_acl,
+                operator_audit=operator_audit, episode_fence=episode_fence,
+            )
+
+    async def _start_run(
+        self, package_id: str, req: StartPackageRunRequest, *,
+        principal: Principal | None, enforce_package_acl: bool,
+        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | None,
+    ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
         if enforce_package_acl:
@@ -833,13 +854,18 @@ class CodePackageService:
         )
         if episode_fence:
             await episode_fence.reauthorize()
+        admission = self._admission_gate
         created = await self._repo.create_package_run(
             package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
             max_reserved_credits=reserved_units,
-            snapshot={**audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": []},
+            snapshot={
+                **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": [],
+                # Persist before starting the worker: a successor may boot after our writer session is lost.
+                **({"releaseAdmissionGuard": True} if admission is not None else {}),
+            },
         )
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
@@ -853,19 +879,29 @@ class CodePackageService:
             executorCount=len(executors),
             reservedCredits=reserved_units,
         )
-        cb = self._build_worker_callbacks(
-            package_id=package_id,
-            executors=executors,
-            execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
-                EpisodeChildAdmission(owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
-                                      episode_fence.reauthorize)
-                if episode_fence and operator_audit and owner_id else None),
-            is_private_workbench=is_private,
-            pricing=summ.pricing,
-            logs=logs,
-            charged_acc=charged_acc,
-            episode_fence=episode_fence,
-        )
+        permit = admission.register_parent(pkg_run_id, owner_id) if admission is not None else None
+        try:
+            cb = self._build_worker_callbacks(
+                package_id=package_id,
+                executors=executors,
+                execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
+                    EpisodeChildAdmission(
+                        owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
+                        episode_fence.reauthorize,
+                    ) if episode_fence and operator_audit and owner_id else None,
+                    release_parent_permit=permit,
+                    is_cancel_requested=lambda: pkg_run_id in self._cancel_reasons,
+                ),
+                is_private_workbench=is_private,
+                pricing=summ.pricing,
+                logs=logs,
+                charged_acc=charged_acc,
+                episode_fence=episode_fence,
+            )
+        except BaseException:
+            if admission is not None:
+                admission.release_parent(permit)
+            raise
 
         initial_episode_revision = episode_fence.revision if episode_fence is not None else 0
 
@@ -926,9 +962,22 @@ class CodePackageService:
                     workerLogCount=len(logs),
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
-            except (Exception, asyncio.CancelledError) as exc:
+            except BaseException as exc:
                 is_cancelled = isinstance(exc, asyncio.CancelledError)
                 cancel_reason = self._cancel_reasons.pop(pkg_run_id, None)
+                if admission is not None and admission.hold_required(exc, permit, explicit_cancel=cancel_reason is not None):
+                    hold = admission.parent_wait(permit)
+                    try:
+                        row = await self._repo.hold_package_run(pkg_run_id, hold)
+                    except Exception as store_error:
+                        # The durable parent guard already exists even if this detailed receipt cannot be recorded.
+                        log("error", "package.run.admission_hold_unrecorded",
+                            packageRunId=pkg_run_id, errorType=type(store_error).__name__)
+                        row = created
+                    log("warn", "package.run.admission_held", packageRunId=pkg_run_id)
+                    return _to_run_response(row, billable=billable, title=man.title)
+                if not isinstance(exc, (Exception, asyncio.CancelledError)):
+                    raise
                 err_code = "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED")
                 err_msg = (
                     (cancel_reason or "场景包运行已取消")
@@ -962,12 +1011,21 @@ class CodePackageService:
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
 
-        task = asyncio.create_task(_execute_background(), name=f"pkg-run:{pkg_run_id}")
+        background = _execute_background()
+        try:
+            task = asyncio.create_task(background, name=f"pkg-run:{pkg_run_id}")
+        except BaseException:
+            background.close()
+            if admission is not None:
+                admission.release_parent(permit)
+            raise
         self._active_tasks[pkg_run_id] = task
 
         def _cleanup_task(_t: asyncio.Task[CodePackageRunResponse]) -> None:
             self._active_tasks.pop(pkg_run_id, None)
             self._cancel_reasons.pop(pkg_run_id, None)
+            if admission is not None:
+                admission.release_parent(permit)
 
         task.add_done_callback(_cleanup_task)
         if req.asyncMode:
@@ -1005,6 +1063,9 @@ class CodePackageService:
             except (TimeoutError, asyncio.CancelledError):
                 pass
 
+        if row.snapshot.get("releaseAdmissionGuard") is True:
+            raise ApiError(409, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED",
+                           "父运行不再在线，请先核对原有回执；不会自动重发或结算")
         snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
         snap["error"] = {
             "code": "PACKAGE_RUN_CANCELLED",
@@ -1027,6 +1088,12 @@ class CodePackageService:
         return _to_run_response(fin, billable=row.max_reserved_credits > 0, title=title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
+        # Hooks can write package state without creating a persisted package run.
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._run_task_hook(package_id, hook, req)
+
+    async def _run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         man = self._require_manifest(package_id)
         if hook not in ("start", "pause", "tick", "dispose"):
             raise ApiError(400, "INVALID_REQUEST", "任务钩子必须为 start / pause / tick / dispose")
@@ -1047,19 +1114,21 @@ class CodePackageService:
             logs=logs,
             charged_acc=charged_acc,
         )
-        res = await self._worker.invoke(
-            "run_package_hook",
-            {
-                "packageId": package_id,
-                "hook": hook,
-                "runId": req.runId,
-                "entryPath": str(man.entry_path),
-                "executors": executors,
-                "inputs": deepcopy(req.inputs),
-            },
-            timeout_seconds=30.0,
-            callbacks=cb,
-        )
+        hook_receipt = self._admission_gate.durable_hook() if self._admission_gate is not None else nullcontext()
+        async with hook_receipt:
+            res = await self._worker.invoke(
+                "run_package_hook",
+                {
+                    "packageId": package_id,
+                    "hook": hook,
+                    "runId": req.runId,
+                    "entryPath": str(man.entry_path),
+                    "executors": executors,
+                    "inputs": deepcopy(req.inputs),
+                },
+                timeout_seconds=30.0,
+                callbacks=cb,
+            )
         return RunTaskHookResponse(
             packageId=package_id,
             hook=hook,  # type: ignore[arg-type]

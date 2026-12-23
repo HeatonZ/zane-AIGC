@@ -1,3 +1,4 @@
+import argparse
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,3 +108,15 @@ class WatchdogHotUpdateTests(unittest.TestCase):
                 )
             self.assertTrue(args.hot_update_enabled)
             self.assertEqual(args.update_root, "F:/from-cli")
+
+    def test_pause_only_needs_explicit_flag_and_pinned_main(self):
+        config = dict(hot_update_enabled=True, update_root="fixture", control_port=0,
+                      require_main_provenance=True, deploy_main_sha="a" * 40)
+        self.assertNotIn("--admission-pause-only", hotupdate_cmd_args(argparse.Namespace(**config)))
+        self.assertIn("--admission-pause-only",
+                      hotupdate_cmd_args(argparse.Namespace(**config, admission_pause_only=True)))
+        with self.assertRaises(ValueError):
+            hotupdate_cmd_args(argparse.Namespace(**config, admission_pause_only="false"))
+        config["require_main_provenance"] = False
+        with self.assertRaises(ValueError):
+            hotupdate_cmd_args(argparse.Namespace(**config, admission_pause_only=True))

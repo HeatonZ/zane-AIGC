@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,14 @@ from .contracts import ExternalReceiptRecord, ExternalReceiptState
 
 RunStatus = Literal["queued", "running", "cancelling", "waiting", "completed", "failed", "cancelled", "stale"]
 ACTIVE_RUN_STATUSES = frozenset({"queued", "running", "cancelling", "waiting"})
+
+class RunSubmissionUnconfirmed(ApiError):
+    """An admitted child's SQL completed, but transaction exit did not confirm its receipt."""
+
+    def __init__(self, run_id: UUID) -> None:
+        super().__init__(503, "RUN_SUBMISSION_UNCONFIRMED", "无法确认原子任务是否已入队；只核对原记录，不要重提",
+                         details={"runId": str(run_id)}, outcome="unknown", recovery="reconcile_original_run")
+        self.run_id = run_id
 
 
 def _iso(val: Any) -> str:
@@ -920,8 +929,9 @@ class MemoryRunStore:
 class PostgresRunStore:
     """PostgreSQL 19 transactional queue, atomic credit reserve/settle, receipts, and wake outbox."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, admission_gate: Any | None = None) -> None:
         self._db = db
+        self.admission_gate = admission_gate
 
     @staticmethod
     def _run(r: tuple[Any, ...]) -> StoredRun:
@@ -1007,6 +1017,20 @@ class PostgresRunStore:
                     (f"obx-{uuid4().hex[:12]}", sub_id, t_id, run.status),
                 )
 
+    @asynccontextmanager
+    async def _protected_submission_tx(self, run_id: UUID) -> AsyncIterator[Any]:
+        completed_transaction_body = False
+        try:
+            async with self._db.write_tx() as cur:
+                yield cur
+                completed_transaction_body = True
+        except (Exception, asyncio.CancelledError) as exc:
+            if completed_transaction_body:
+                # All SQL was accepted; a failing commit/connection exit does
+                # not prove rollback. Never repeat this child or clear its inputs.
+                raise RunSubmissionUnconfirmed(run_id) from exc
+            raise
+
     async def submit_run(
         self,
         *,
@@ -1024,8 +1048,22 @@ class PostgresRunStore:
         snapshot: dict[str, Any],
         max_active_runs_per_user: int | None = None,
         episode_admission: EpisodeChildAdmission | None = None,
+        release_parent_permit: object | None = None,
     ) -> StoredRun:
-        async with self._db.write_tx() as cur:
+        gate = self.admission_gate
+        protected = release_parent_permit is not None
+        if protected and (gate is None or package_run_id is None or rerun_from_run_id is not None):
+            raise ApiError(403, "ADMISSION_PARENT_REQUIRED", "不可用历史重做或缺少接单闸的运行冒充包内子任务")
+        submission_tx = self._protected_submission_tx(run_id) if protected else self._db.write_tx()
+        async with submission_tx as cur:
+            if gate is not None:
+                await gate.require_submission(
+                    cur, parent=release_parent_permit, package_run_id=package_run_id, owner_id=owner_user_id,
+                )
+            if protected:
+                snapshot = {**snapshot, "releaseChildAdmission": package_run_id}
+            elif "releaseChildAdmission" in snapshot:
+                snapshot = {k: v for k, v in snapshot.items() if k != "releaseChildAdmission"}
             await cur.execute("SELECT 1 FROM runs WHERE run_id = %s", (str(run_id),))
             if await cur.fetchone() is not None:
                 raise ApiError(409, "RUN_ALREADY_EXISTS", "运行 ID 已存在，请查询该 ID 而非重新提交")
@@ -1186,20 +1224,48 @@ class PostgresRunStore:
         if lease_seconds < 1 or lease_seconds > 300:
             raise ValueError("lease_seconds must be between 1 and 300")
         async with self._db.write_tx() as cur:
+            gate = self.admission_gate
+            if gate is not None and not await gate.allow_claim(cur):
+                return None
             await cur.execute("SELECT 1 FROM runs WHERE claim_token = %s", (str(claim_token),))
             if await cur.fetchone() is not None:
                 raise ApiError(409, "CLAIM_TOKEN_CONFLICT", "claim_token 已被使用")
+            # Both tables are required by migration 0001. Even with the optional
+            # 0005 controller absent, durable guards cannot fall back to an
+            # unfenced query. A historical rerun is a distinct top-level run.
             await cur.execute(
                 """
-                SELECT run_id FROM runs
-                WHERE project_key = %s AND status = 'queued'
-                ORDER BY created_at ASC, run_id ASC
-                LIMIT 1 FOR UPDATE SKIP LOCKED
+                SELECT r.run_id, r.package_run_id, g.requires_parent
+                FROM runs r LEFT JOIN code_package_runs p ON p.package_run_id = r.package_run_id
+                CROSS JOIN LATERAL (
+                    SELECT r.snapshot_jsonb ? 'releaseChildAdmission' OR (
+                        r.rerun_from_run_id IS NULL
+                        AND COALESCE(p.snapshot_jsonb ?| ARRAY['releaseAdmissionGuard', 'admissionHold'], FALSE)
+                    ) AS requires_parent
+                ) g
+                WHERE r.project_key = %s AND r.status = 'queued' AND (
+                    NOT g.requires_parent OR (
+                        r.rerun_from_run_id IS NULL AND p.status = 'running'
+                        AND p.owner_user_id IS NOT DISTINCT FROM r.owner_user_id
+                        AND p.snapshot_jsonb->'releaseAdmissionGuard' = 'true'::jsonb
+                        AND NOT (p.snapshot_jsonb ? 'admissionHold')
+                        AND p.package_run_id = ANY(%s::text[])
+                        AND (NOT (r.snapshot_jsonb ? 'releaseChildAdmission')
+                             OR r.snapshot_jsonb->'releaseChildAdmission' = to_jsonb(p.package_run_id))
+                    )
+                )
+                ORDER BY r.created_at ASC, r.run_id ASC
+                LIMIT 1 FOR UPDATE OF r SKIP LOCKED
                 """,
-                (project_key,),
+                (project_key, gate.claimable_parents() if gate is not None else []),
             )
             chosen = await cur.fetchone()
             if chosen is None:
+                return None
+            _, parent_id, protected = chosen
+            if type(protected) is not bool or (protected and (gate is None or parent_id is None)):
+                return None
+            if gate is not None and not gate.can_claim(parent_id if protected else None):
                 return None
             await cur.execute(
                 f"""
@@ -1240,6 +1306,8 @@ class PostgresRunStore:
     async def recover_expired(self, project_key: str, *, limit: int = 32) -> int:
         returning_cols = ", ".join(f"r.{col.strip()}" for col in self._RUN_COLS.split(","))
         async with self._db.write_tx() as cur:
+            if self.admission_gate is not None and not await self.admission_gate.allow_claim(cur):
+                return 0
             await cur.execute(
                 f"""
                 WITH old AS (

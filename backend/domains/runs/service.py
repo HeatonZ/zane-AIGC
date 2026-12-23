@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -17,7 +18,7 @@ from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import EpisodeChildAdmission, Principal, resolve_contained_path
 from backend.engine.contracts import step_capability_id
 from backend.engine.executor import WorkflowExecutor, _resolve_ref, diff_run_wire
-from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
+from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, RunSubmissionUnconfirmed, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
 from backend.engine.scene_expand import expand_workflow_scenes
 from backend.hotupdate.cancel import CancelRegistry
@@ -312,6 +313,7 @@ class RunService:
         data_dir: Path | None = None,
         asset_service: AssetMediaReader | None = None,
         scene_service: Any | None = None,
+        admission_gate: Any | None = None,
     ) -> None:
         self._store = store
         self._executor = executor
@@ -321,6 +323,7 @@ class RunService:
         self._data_dir = data_dir
         self._asset_service = asset_service
         self._scene_service = scene_service
+        self._admission_gate = admission_gate
 
     async def _configured_project_directory(self) -> str:
         if self._settings is None:
@@ -341,6 +344,28 @@ class RunService:
         principal: Principal | None = None,
         package_run_id: str | None = None,
         episode_admission: EpisodeChildAdmission | None = None,
+        release_parent_permit: object | None = None,
+    ) -> RunDetailResponse:
+        if release_parent_permit is not None and self._admission_gate is None:
+            raise ApiError(503, "ADMISSION_STATE_UNAVAILABLE", "缺少子任务的准入配置")
+        preparation = (
+            self._admission_gate.preparation(
+                parent=release_parent_permit, run_id=package_run_id, owner_id=owner_user_id,
+            ) if self._admission_gate is not None else nullcontext()
+        )
+        async with preparation:
+            return await self._submit_run(
+                req, owner_user_id=owner_user_id, enforce_user_cap=enforce_user_cap, principal=principal,
+                package_run_id=package_run_id, episode_admission=episode_admission,
+                release_parent_permit=release_parent_permit,
+            )
+
+    async def _submit_run(
+        self, req: SubmitRunRequest, *, owner_user_id: str | None, enforce_user_cap: bool,
+        principal: Principal | None,
+        package_run_id: str | None,
+        episode_admission: EpisodeChildAdmission | None,
+        release_parent_permit: object | None,
     ) -> RunDetailResponse:
         run_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
         resumed_uuid = _parse_run_uuid(req.resumeFromRunId) if req.resumeFromRunId else None
@@ -409,7 +434,11 @@ class RunService:
                 snapshot=snapshot,
                 max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
                 **({"episode_admission": episode_admission} if episode_admission is not None else {}),
+                **({"release_parent_permit": release_parent_permit} if release_parent_permit is not None else {}),
             )
+        except RunSubmissionUnconfirmed:
+            # The committed run may already reference these exact materialized files.
+            raise
         except Exception:
             for path in materialized_paths:
                 try:
@@ -646,6 +675,17 @@ class RunService:
         owner_user_id: str | None,
         owner_scope: str | None = None,
         principal: Principal | None = None,
+    ) -> RunDetailResponse:
+        # A rerun may carry the old package_run_id for lineage. It is still a new top-level admission.
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._execute_rerun(
+                run_id_raw, req, owner_user_id=owner_user_id, owner_scope=owner_scope, principal=principal,
+            )
+
+    async def _execute_rerun(
+        self, run_id_raw: str, req: ExecuteRerunRequest, *,
+        owner_user_id: str | None, owner_scope: str | None, principal: Principal | None,
     ) -> RunDetailResponse:
         src = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         new_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
