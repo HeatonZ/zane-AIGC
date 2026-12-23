@@ -481,10 +481,17 @@
       {
         "key": "max_sheets",
         "type": "number",
-        "label": "本次分镜张数上限（可选，默认 6；超过 3 张遇截断时自动按 3 张/批续跑）",
+        "label": "本次分镜总张数上限（默认 6；auto 长分镜可分批完成，不增加总页数）",
         "required": false,
         "minimum": 1,
         "maximum": 60
+      },
+      {
+        "key": "allow_chunk_retry",
+        "type": "boolean",
+        "label": "允许自动分批（auto 超过 3 页预先分批；关闭时按整批请求，不再分批重试）",
+        "required": false,
+        "defaultValue": true
       },
       {
         "key": "sheet_offset",
@@ -871,6 +878,7 @@
                 "director_treatment",
                 "ratio",
                 "storyboard_mode",
+                "allow_chunk_retry",
                 "storyboard_shots"
               ]
             },
@@ -1208,7 +1216,7 @@
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜脚本与分镜图（默认 sheet 模式，每段 10–12 秒对应 1 张 1–4 格分镜图、1–4 个硬切镜头；支持 max_sheets/sheet_offset/start_segment 分批续跑合并且超过 3 张截断时自动 3 张/批续跑；也可显式切 single_frame 单格全画幅关键帧或传入 storyboard_shots 逐段直出；单镜参考图回退 Tela 被拒时自动无参考图重试且单镜失败不中断整批），自动输出 contentAudit 与 suggestedOverlays。",
+          "description": "生成分镜脚本与分镜图（每段 1 张 1–4 格分镜图对应 1–4 个硬切镜头；auto 超过 3 张默认按每批至多 3 张生成，allow_chunk_retry=false 禁用分批；显式 sheet 先发整批。支持 max_sheets/sheet_offset/start_segment 分批续接；可切 single_frame 单格全画幅或传 storyboard_shots 逐段直出；保留单镜参考回退）。返回 contentAudit 与 suggestedOverlays。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1222,6 +1230,7 @@
             "storyboard_mode",
             "storyboard_shots",
             "max_sheets",
+            "allow_chunk_retry",
             "sheet_offset",
             "start_segment"
           ],

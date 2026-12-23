@@ -1832,7 +1832,7 @@ describe("drama_studio full pipeline", () => {
     });
     const sbRes = await pkg.run({
       action: "generate_storyboard",
-      inputs: { series: "十秒爽点测试剧", episode_no: "1" },
+      inputs: { series: "十秒爽点测试剧", episode_no: "1", max_sheets: 4, allow_chunk_retry: false },
       runId: "p10-3",
     });
 
@@ -2622,7 +2622,7 @@ describe("drama_studio full pipeline", () => {
 
     const sbRes = await pkg.run({
       action: "generate_storyboard",
-      inputs: { series: "五分钟拆碎测试", episode_no: "1", max_sheets: 30 },
+      inputs: { series: "五分钟拆碎测试", episode_no: "1", max_sheets: 30, allow_chunk_retry: false },
       runId: "ma-4",
     });
     const sbCall = mock.sceneCalls.find(c => c.scene === "storyboard");
@@ -3523,7 +3523,7 @@ describe("drama_studio full pipeline", () => {
     // 1) max_sheets=6 遇 max_tokens 截断 -> 自动按 3+3 分批续跑产出 s01..s06
     const autoRes = await pkg.run({
       action: "generate_storyboard",
-      inputs: { series: "分批分镜测试", episode_no: "1", max_sheets: 6 },
+      inputs: { series: "分批分镜测试", episode_no: "1", storyboard_mode: "sheet", max_sheets: 6 },
       runId: "chunk-1",
     });
     expect(autoRes.outputs.chunkedRetry).toBe(true);
