@@ -20,7 +20,12 @@ import {
   toCompactAssetRef,
   updateDoc,
 } from "../state.mjs";
-import { resolveEffectiveStyle, resolveEffectiveVoiceInstruct } from "../style_presets.mjs";
+import {
+  isDefaultOrPresetStyle,
+  isDefaultOrPresetVoiceInstruct,
+  resolveEffectiveStyle,
+  resolveEffectiveVoiceInstruct,
+} from "../style_presets.mjs";
 import { normalizeNarrativeGate, resolveStoryTrack } from "../narrative.mjs";
 
 function applySeriesFields(doc, inputs) {
@@ -37,7 +42,7 @@ function applySeriesFields(doc, inputs) {
   }
   if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
     doc.image_style = String(inputs.image_style).trim();
-  } else if (inputs.style_preset && !doc.image_style) {
+  } else if (inputs.style_preset && isDefaultOrPresetStyle(doc.image_style)) {
     doc.image_style = resolveEffectiveStyle({ stylePreset: doc.style_preset });
   }
   if (inputs.style_lock !== undefined) doc.style_lock = String(inputs.style_lock ?? "").trim();
@@ -56,7 +61,7 @@ function applySeriesFields(doc, inputs) {
   }
   if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
     doc.voice_instruct = String(inputs.voice_instruct).trim();
-  } else if (inputs.style_preset && !doc.voice_instruct) {
+  } else if (inputs.style_preset && isDefaultOrPresetVoiceInstruct(doc.voice_instruct)) {
     doc.voice_instruct = resolveEffectiveVoiceInstruct({ stylePreset: doc.style_preset });
   }
   if (inputs.subtitle_position !== undefined && String(inputs.subtitle_position).trim()) {

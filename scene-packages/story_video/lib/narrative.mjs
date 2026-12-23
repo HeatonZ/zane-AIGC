@@ -39,6 +39,14 @@ export const STORY_TRACKS = {
     structure: "推翻常识钩子 → 具象人物与案例 → 拆开隐蔽机制/盲区 → 认知翻转瞬间 → 可带走的锐利视角",
     meaningRule: "看完必须能带走一个可复述、可转发讨论的清晰认知，而非空泛鸡汤。",
   },
+  silver_wisdom: {
+    id: "silver_wisdom",
+    label: "中老年现实反转 / 晚年清醒",
+    recommendedStylePreset: "年代写实电影",
+    hookRule: "第 1 句直接用大白话+具体岁数/金额/时间点抛出家庭或养老矛盾（如退休金、过户、拆迁款、旧欠条），严禁文艺抒情。",
+    structure: "现实痛点开场 → 旁人误解/家人算计 → 矛盾升级逼到墙角 → 老人亮出早年底牌/因果反转 → 体面立规矩 → 实在可转发的晚年忠告",
+    meaningRule: "不卖惨、不讲空道理，让 45–70 岁观众觉得通透解气、有真实避坑价值并愿意转发家族群。",
+  },
   freeform: {
     id: "freeform",
     label: "自由创作",
@@ -65,6 +73,10 @@ const TRACK_ALIAS_MAP = new Map([
   ["counter_intuitive", "counter_intuitive"],
   ["反常识认知拆解", "counter_intuitive"],
   ["反常识", "counter_intuitive"],
+  ["silver_wisdom", "silver_wisdom"],
+  ["中老年现实反转", "silver_wisdom"],
+  ["晚年清醒", "silver_wisdom"],
+  ["中老年现实反转 / 晚年清醒", "silver_wisdom"],
   ["freeform", "freeform"],
   ["自由创作", "freeform"],
 ]);
