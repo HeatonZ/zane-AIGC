@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+import json
 import os
 import tempfile
 import unittest
@@ -22,7 +23,7 @@ from backend.domains.auth.repo import MemoryAuthRepo
 from backend.domains.auth.service import AuthService
 from backend.domains.credits.repo import MemoryCreditRepo, StoredBatch
 from backend.domains.credits.service import CreditService
-from backend.domains.packages.operator_episode import BASE, PACKAGE, _store_hash
+from backend.domains.packages.operator_episode import BASE, PACKAGE, _digest, _store_hash
 from backend.domains.packages.repo import MemoryPackageRepo
 from backend.domains.packages.service import CodePackageService
 from backend.domains.runs.asset_media import materialize_asset_references
@@ -442,6 +443,92 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         saved = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
         self.assertEqual(saved.value["mergedFile"],"/test/assembled.mp4")
         self.assertEqual(other,await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard))
+
+    async def test_native_assemble_subtitles_are_explicit_strict_and_replay_safe(self):
+        owner = "card:sample-a"
+        key = owner + "/" + self.shard
+        other = await self.repo.kv_get(PACKAGE, "card:sample-b/" + self.shard)
+        initial = await self.repo.kv_get(PACKAGE, key)
+        dialogue = "这个决定由我来做"
+        files = [{"url": "/fixture/original.mp4", "kind": "video"}]
+        seg = {**initial.value["segments"]["S1"], "sceneRunId": "original-take",
+               "dialogue_lines": [dialogue], "target_seconds": 6, "files": files}
+        await self.repo.kv_set(PACKAGE, key, expected_revision=initial.revision,
+                               value={**initial.value, "segments": {"S1": seg}})
+        exports = []
+
+        async def export(plan, execution):
+            self.assertEqual(plan["kind"], "episode-video")
+            self.assertEqual(execution.owner_user_id, owner)
+            exports.append(plan)
+            return {"url": f"/fixture/export-{len(exports)}.mp4"}
+
+        self.svc._export_writer = export
+        identity = await self.selected()
+
+        async def body(request_id):
+            live = await self.repo.kv_get(PACKAGE, key)
+            return {**identity, "action": "assemble_episode", "expectedRevision": live.revision,
+                    "requestId": request_id}
+
+        default = await body("legacy-assemble-default")
+        old_schema = {"ownerType": default["ownerType"], "ownerId": default["ownerId"],
+                      "episodeKey": default["episodeKey"], "episodeRef": default["episodeRef"],
+                      "action": "assemble_episode", "segment": None, "takeId": None,
+                      "expectedRevision": default["expectedRevision"], "requestId": default["requestId"]}
+        legacy_fingerprint = _digest(json.dumps(old_schema, ensure_ascii=False, separators=(",", ":")))
+        options = await self.rpc("tools/list")
+        tool = next(t for t in options.json()["result"]["tools"] if t["name"] == "admin_act_on_owner_episode")
+        schema = tool["inputSchema"]
+        self.assertEqual(schema["properties"]["auto_subtitles"]["type"], "boolean")
+        self.assertNotIn("auto_subtitles", schema.get("required", []))
+        for invalid in (None, "false", 0, 1):
+            with self.subTest(invalid=invalid):
+                no = await self.post("/actions", {**default, "auto_subtitles": invalid})
+                self.assertIn(no.status_code, (400, 422), no.text)
+        for action, extra in (("produce_segment", {}), ("select_take", {"takeId": "first"})):
+            misused = {**default, "action": action, "segment": "S1", "auto_subtitles": False, **extra}
+            self.assertIn((await self.post("/actions", misused)).status_code, (400, 422))
+        self.assertIn((await self.post("/actions", {**default, "keep_original_audio": False})).status_code, (400, 422))
+        off = {**default, "auto_subtitles": False}
+        self.assertEqual((await self.post("/actions", off, key=self.read_key)).status_code, 403)
+        self.assertEqual((await self.post("/actions", {**off, "ownerId": "sample-b"})).status_code, 404)
+        self.assertEqual((await self.post("/actions", {**off, "expectedRevision": default["expectedRevision"] + 1})).status_code, 409)
+        self.assertEqual(exports, [])
+        self.assertFalse(self.repo._runs)
+
+        first = await self.post("/actions", default)
+        self.assertEqual(first.status_code, 200, first.text)
+        first_row = await self.wait_outcome(first.json())
+        self.assertEqual(first_row.status, "completed", first_row.snapshot.get("error"))
+        self.assertEqual(first_row.snapshot["operatorAction"]["fingerprint"], legacy_fingerprint)
+        self.assertTrue(any(dialogue in overlay["text"] for overlay in exports[0]["overlays"]))
+        self.assertTrue((await self.post("/actions", default)).json()["replayed"])
+        self.assertEqual((await self.post("/actions", off)).status_code, 409)
+        self.assertEqual(len(exports), 1)
+
+        off = {**(await body("explicit-no-subtitles")), "auto_subtitles": False}
+        mcp = (await self.rpc("tools/call", {"name": "admin_act_on_owner_episode", "arguments": off})).json()["result"]
+        self.assertFalse(mcp["isError"], mcp)
+        off_receipt = mcp["structuredContent"]["data"]
+        off_row = await self.wait_outcome(off_receipt)
+        self.assertEqual(off_row.status, "completed", off_row.snapshot.get("error"))
+        self.assertNotIn("overlays", exports[1])
+        replay = await self.post("/actions", off)
+        self.assertEqual(replay.json(), {**off_receipt, "status": "completed", "replayed": True})
+        self.assertEqual((await self.post("/actions", {**off, "auto_subtitles": True})).status_code, 409)
+        self.assertEqual(len(exports), 2)
+
+        on = await self.post("/actions", {**(await body("explicit-with-subtitles")), "auto_subtitles": True})
+        self.assertEqual(on.status_code, 200, on.text)
+        self.assertEqual((await self.wait_outcome(on.json())).status, "completed")
+        self.assertEqual(exports[2]["overlays"], exports[0]["overlays"])
+        for plan in exports:
+            self.assertNotIn("keepOriginalAudio", plan)
+            self.assertEqual(plan["audioLimiter"], exports[0]["audioLimiter"])
+            self.assertEqual(plan["segments"], exports[0]["segments"])
+        self.assertEqual((await self.repo.kv_get(PACKAGE, key)).value["segments"]["S1"]["activeTakeId"], "first")
+        self.assertEqual(await self.repo.kv_get(PACKAGE, "card:sample-b/" + self.shard), other)
 
     async def test_provider_reply_without_persisted_action_is_not_success(self):
         body = await self.action()

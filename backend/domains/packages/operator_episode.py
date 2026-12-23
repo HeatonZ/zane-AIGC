@@ -7,7 +7,7 @@ import hmac
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 
 from backend.contracts.registry import OperationRegistry
@@ -117,6 +117,10 @@ class EpisodeAction(EpisodeInput):
     expectedRevision: int = Field(gt=0)
     requestId: str = Field(min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
     retake: SegmentRetake | None = Field(default=None, description="仅重拍此段；新版本不自动选用")
+    auto_subtitles: StrictBool = Field(
+        default_factory=lambda: True,
+        description="仅 assemble_episode 可用；false 不自动添加对白字幕，省略沿用原合片设置",
+    )
 
     @model_validator(mode="after")
     def _exact_action(self) -> "EpisodeAction":
@@ -126,6 +130,8 @@ class EpisodeAction(EpisodeInput):
             raise PydanticCustomError("invalid_episode_take", "只有采纳版本操作接收 takeId")
         if self.retake is not None and self.action != "produce_segment":
             raise PydanticCustomError("invalid_retake_action", "重拍参数只允许用于 produce_segment")
+        if "auto_subtitles" in self.model_fields_set and self.action != "assemble_episode":
+            raise PydanticCustomError("invalid_subtitle_action", "字幕设置只允许用于 assemble_episode")
         return self
 
 
@@ -292,8 +298,12 @@ class EpisodeOperator:
         subject = await self._owner(ctx, req)
         actor = ctx.principal
         assert actor is not None
-        # A replay of a pre-retake request keeps its pre-existing fingerprint.
-        fingerprint = _digest(req.model_dump_json(exclude={"retake"} if req.retake is None else None))
+        # Unspecified options are never forwarded or included in earlier requests' fingerprints.
+        subtitles_specified = "auto_subtitles" in req.model_fields_set
+        excluded = {"retake"} if req.retake is None else set()
+        if not subtitles_specified:
+            excluded.add("auto_subtitles")
+        fingerprint = _digest(req.model_dump_json(exclude=excluded))
         run_id = "op_" + _digest(PACKAGE, actor.user_id, subject.user_id, req.requestId)
         audit = {"actorUserId": actor.user_id, "targetOwnerId": subject.user_id,
                  "episodeRef": req.episodeRef, "action": req.action, "fingerprint": fingerprint}
@@ -322,7 +332,9 @@ class EpisodeOperator:
             raise missing()
         # The public tool name produce_segment dispatches the native run_segment package action.
         native_action = "run_segment" if req.action == "produce_segment" else req.action
-        inputs = {"action": native_action, "series": detail.series, "episode_no": detail.episodeNo}
+        inputs: dict[str, Any] = {"action": native_action, "series": detail.series, "episode_no": detail.episodeNo}
+        if subtitles_specified:
+            inputs["auto_subtitles"] = req.auto_subtitles
         if req.segment:
             inputs["segment"] = req.segment
         if req.takeId:
@@ -362,5 +374,5 @@ def register_episode_operator(registry: OperationRegistry, service: EpisodeOpera
              request_model=EpisodeInput, response_model=Detail, tags=("packages",))(service.detail)
     register(op_id="admin_act_on_owner_episode", method="POST", path=BASE + "/actions", access="admin",
              mcp_tool="admin_act_on_owner_episode", idempotency="client_id",
-             summary="操作既有用户分集；重拍可带本段提示及已登记素材，新片不自动选用，同请求不重复执行",
+             summary="操作既有用户分集；重拍可带本段提示及已登记素材、不自动选新片；合片可设自动字幕；同请求不重复执行",
              request_model=EpisodeAction, response_model=Receipt, tags=("packages",))(service.act)
