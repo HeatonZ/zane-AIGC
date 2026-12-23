@@ -134,6 +134,7 @@ export function MultiTurnWorkspace({
   onSubmit,
   onSelectTake,
   stageActions,
+  renderStageFields,
   runningStage,
   onRunStage,
   seriesMode,
@@ -141,6 +142,7 @@ export function MultiTurnWorkspace({
   selectedSeries,
   seriesFormMode = "none",
   seriesGroups,
+  wizardFields,
   episodeCreateFields,
   seriesInherited,
   onNewSeries,
@@ -185,6 +187,7 @@ export function MultiTurnWorkspace({
   onSelectTake?: (takeId: string, setCurrent: boolean) => void;
   /** 声明式流水线阶段动作（由包的 presentation.workspace.multiTurn.stageActions 下发）。 */
   stageActions?: MultiTurnStageAction[];
+  renderStageFields?: (stage: MultiTurnStageAction) => ReactNode;
   /** 当前正在执行的阶段 action 名称。 */
   runningStage?: string;
   onRunStage?: (stage: MultiTurnStageAction) => void;
@@ -194,6 +197,7 @@ export function MultiTurnWorkspace({
   selectedSeries?: string;
   seriesFormMode?: "none" | "create" | "edit";
   seriesGroups?: MultiTurnCreateGroup[];
+  wizardFields?: ReactNode;
   episodeCreateFields?: ReactNode;
   seriesInherited?: MultiTurnInheritedItem[];
   onNewSeries?: () => void;
@@ -534,6 +538,7 @@ export function MultiTurnWorkspace({
                     <strong>AI 快速起稿</strong>
                     <span>填好剧名与创意灵感后，可直接让 AI 孵化选题、写故事或改编长文拆集</span>
                   </div>
+                  {wizardFields}
                   <div className="mtw-ai-strip-grid">
                     {wizardStages.map(stage => {
                       const isRunning = runningStage === stage.action;
@@ -840,6 +845,7 @@ export function MultiTurnWorkspace({
                             <strong>{stage.label.replace(/^\d+\.\s*/, "")}</strong>
                             {stage.description && <p className="mtw-hint">{stage.description}</p>}
                           </div>
+                          {stage.showInputFields && renderStageFields?.(stage)}
                           <button
                             type="button"
                             className={done ? "mtw-ghost is-sm" : "mtw-step-cta"}

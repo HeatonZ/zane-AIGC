@@ -12,7 +12,7 @@ import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/Serv
 import { stateSummaryNode } from "../components/ServiceStateSummary";
 import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
 import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnWorkspace";
-import { groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, nextEpisodeNumber } from "../lib/multiTurnLayout";
+import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, nextEpisodeNumber, withEpisodeIdentity } from "../lib/multiTurnLayout";
 import { RecentShot } from "../components/RecentShot";
 import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
@@ -343,7 +343,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   }
   function multiTurnEpisodes() {
     const value = packageState?.value;
-    return value && typeof value === "object" ? ((value as { episodes?: Record<string, unknown> }).episodes ?? {}) : {};
+    const episodes = value && typeof value === "object" ? ((value as { episodes?: Record<string, Record<string, unknown>> }).episodes ?? {}) : {};
+    return Object.fromEntries(Object.entries(episodes).map(([key, episode]) => [key, withEpisodeIdentity(key, episode)]));
   }
   /** 建集向导何时出现：剧集分层模式下只在明确打开建集时出现；旧模式无剧集时恒为 true。 */
   function multiTurnCreating() {
@@ -428,6 +429,14 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
       id: group.id, title: group.title, hint: group.hint,
       fields: <>{group.fields.map(field => renderMultiTurnField(field, { readOnly: isEdit && field.key === "series" }))}</>,
     }));
+  }
+  function multiTurnWizardFields() {
+    const mt = activePackage?.presentation?.workspace?.multiTurn;
+    if (!activePackage || !mt) return null;
+    // A wizard draft (e.g. idea) must not be persisted as series settings.
+    const keys = new Set((mt.stageActions ?? []).filter(s => s.scope === "wizard").flatMap(s => s.inputFields ?? []));
+    return activePackage.fields.filter(f => !f.hidden && keys.has(f.key) && !mt.seriesFields?.includes(f.key))
+      .map(f => renderMultiTurnField(f));
   }
   /** 在已有剧下新建集时的轻量字段（仅集号 + 可选本集梗概）。 */
   function multiTurnEpisodeCreateFields() {
@@ -550,13 +559,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     if (!activePackage || !selectedEpisode || !selectedSegment) return;
     const multiTurn = activePackage.presentation?.workspace?.multiTurn;
     const episode = multiTurnEpisodes()[selectedEpisode] as Record<string, unknown> | undefined;
-    const inputs = { ...Object.fromEntries(multiTurn?.identityFields.map(key => [key, episode?.[key]]) ?? []), action: "select_take", segment: selectedSegment, take_id: takeId };
     if (!setCurrent) { setSelectedTakeId(takeId); setPackageRun(undefined); return; }
-    const runPlan = { versionId: activePackage.versionId, inputValues: inputs };
     const work = beginPackageAction();
     if (!work) return;
     try {
-      const submitted = await receipts.submit(activePackage.packageId, "select_take", runPlan);
+      const inputs = { ...episodeActionIdentity(selectedEpisode, episode, multiTurn?.identityFields ?? []), action: "select_take", segment: selectedSegment, take_id: takeId };
+      const submitted = await receipts.submit(activePackage.packageId, "select_take", { versionId: activePackage.versionId, inputValues: inputs });
       if (!submitted || !work.current()) return;
       setPackageRun(submitted);
       let settled = submitted;
@@ -592,12 +600,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
           ...Object.fromEntries(keys.map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== "")),
         };
       } else {
-        const identity = Object.fromEntries(multiTurn.identityFields.map(key => [key, episode?.[key]]).filter(([, value]) => value !== undefined));
+        const identity = episodeActionIdentity(selectedEpisode, episode, multiTurn.identityFields);
         const extraKeys = stage.inputFields ?? [];
         const extras = Object.fromEntries(extraKeys.map(key => [key, packageValues[key]]).filter(([, value]) => value !== undefined && value !== ""));
         inputValues = {
-          ...identity,
           ...extras,
+          ...identity,
           ...(stage.scope === "segment" && selectedSegment && selectedSegment !== "__new__" ? { [multiTurnSegmentKey()]: selectedSegment } : {}),
           action: stage.action,
         };
@@ -653,15 +661,15 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     const operation = multiTurn ? "run_segment" : "submit";
     try {
       receipts.check(activePackage.packageId, operation);
-      const episode = multiTurn && packageState?.value && typeof packageState.value === "object" ? ((packageState.value as { episodes?: Record<string, { series?: string; episode_no?: string | number }> }).episodes?.[selectedEpisode]) : undefined;
+      const episode = multiTurn ? multiTurnEpisodes()[selectedEpisode] : undefined;
       // 段提交只带「身份 + 段级字段」：集级设定/资产/画幅由包从本集档案里继承，
       // 不从表单再送一遍——否则取消掉的建集草稿会覆盖这一集已存的设定。
       const segmentOnly = multiTurn
-        ? Object.fromEntries([...multiTurn.identityFields, ...multiTurn.segmentFields]
+        ? Object.fromEntries(multiTurn.segmentFields
           .filter(key => packageValues[key] !== undefined)
           .map(key => [key, packageValues[key]]))
         : packageValues;
-      const runInputs = multiTurn ? { ...Object.fromEntries(multiTurn.identityFields.map(key => [key, episode?.[key as "series" | "episode_no"]]).filter(([, value]) => value !== undefined)), action: "run_segment", ...segmentOnly } : packageValues;
+      const runInputs = multiTurn ? { ...segmentOnly, ...episodeActionIdentity(selectedEpisode, episode, multiTurn.identityFields), action: "run_segment" } : packageValues;
       const runPlan = { versionId: activePackage.versionId, inputValues: runInputs };
       const prepared = await readPackageContext<{ costPlan: { total: number }; credits?: typeof credits }>("/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/prepare", jsonBody(runPlan));
       if (!work.current()) return;
@@ -948,6 +956,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               onSubmit={primaryPackageAction}
               onSelectTake={(takeId, setCurrent) => void selectTake(takeId, setCurrent)}
               stageActions={activePackage.presentation.workspace?.multiTurn?.stageActions}
+              renderStageFields={stage => activePackage.fields
+                .filter(field => !field.hidden && stage.inputFields?.includes(field.key))
+                .map(field => renderMultiTurnField(field))}
               runningStage={runningStage}
               onRunStage={stage => void runMultiTurnStage(stage)}
               seriesMode={multiTurnSeriesMode()}
@@ -955,6 +966,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               selectedSeries={selectedSeries}
               seriesFormMode={seriesFormMode}
               seriesGroups={multiTurnSeriesGroups()}
+              wizardFields={multiTurnWizardFields()}
               episodeCreateFields={multiTurnEpisodeCreateFields()}
               seriesInherited={multiTurnSeriesInherited()}
               onNewSeries={openNewSeries}
@@ -1253,6 +1265,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   function renderMultiTurnField(field: ActivePackage["fields"][number], options?: { readOnly?: boolean }) {
       const isReadOnly = Boolean(options?.readOnly);
       return <label className="zclient-field" key={field.key} data-field-key={field.key} data-field-type={field.type}>
+        {!/image|video|audio/.test(field.type) && <span className="zclient-field-label">{field.label}</span>}
         {/image|video|audio/.test(field.type) ? <UserMediaInput
           label={field.label}
           kind={(/audio/.test(field.type) ? "audio" : /video/.test(field.type) ? "video" : "image") as UserMediaKind}
@@ -1280,7 +1293,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
         />
         : field.type === "select" ? <select className="zclient-input" value={String(packageValues[field.key] ?? "")} onChange={event => updatePackageValue(field.key, event.target.value)}>
           <option value="">请选择</option>{field.options?.map(option => <option key={option}>{option}</option>)}
-        </select> : field.type === "boolean" ? <input type="checkbox" checked={packageValues[field.key] === true} onChange={event => updatePackageValue(field.key, event.target.checked)} />
+        </select> : field.type === "boolean" ? <input type="checkbox" disabled={busy || isReadOnly} checked={(packageValues[field.key] ?? field.defaultValue) === true} onChange={event => updatePackageValue(field.key, event.target.checked)} />
           : field.type === "number" ? <input className="zclient-input" type="number" step="any" value={packageValues[field.key] === undefined ? "" : String(packageValues[field.key])} onChange={event => updatePackageValue(field.key, event.target.value)} />
             : field.type === "textarea" || field.type === "json"
               ? <ServiceJsonField

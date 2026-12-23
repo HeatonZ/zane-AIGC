@@ -29,6 +29,7 @@ import {
   normalizeRatioOption,
   pruneTakes,
   resolveInheritedContext,
+  resolvePreviousSegmentLastFrame,
   safeId,
   seriesStoreKey,
   snapshotTake,
@@ -87,20 +88,6 @@ function resolveRefDisplayName(ref, fallbackLabel, series, generatedAssets) {
   return fallbackLabel;
 }
 
-function resolvePreviousSegmentLastFrame(episodeDoc, currentSegment) {
-  const segmentsMap = episodeDoc?.segments || {};
-  const ordered = sortSegmentIds({ ...segmentsMap, [currentSegment]: { segment: currentSegment } });
-  const currentIdx = ordered.indexOf(currentSegment);
-  if (currentIdx <= 0) return null;
-  for (let i = currentIdx - 1; i >= 0; i--) {
-    const prevId = ordered[i];
-    const rec = segmentsMap[prevId];
-    if (rec && rec.status === "completed" && rec.lastFrame) {
-      return { prevSegment: prevId, lastFrame: rec.lastFrame };
-    }
-  }
-  return null;
-}
 
 export async function runSegment({ framework, inputs, log, runId }) {
   const series = safeId(inputs.series, "剧集名");
@@ -297,7 +284,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const wantsFirstFrameLock = requestedPrevFrameMode === "first_frame";
   const wantsKeyframeLock = Boolean(activeKeyframeRef) || requestedPrevFrameMode === "keyframe";
   const useKeyframeFirstFrame = Boolean(activeKeyframeRef);
-  const usePrevLastFirstFrame = !useKeyframeFirstFrame && wantsFirstFrameLock && Boolean(prevLastFrame);
+  const usePrevLastFirstFrame = !useKeyframeFirstFrame && wantsFirstFrameLock && prevLastFrame?.exactEnd === true;
   const useFirstFrameLock = useKeyframeFirstFrame || usePrevLastFirstFrame;
   const firstFrameSource = useKeyframeFirstFrame
     ? "keyframe"
@@ -311,7 +298,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
       : "未找到本段关键帧/分镜参考图，已自动回退为 reference 模式。")
     : (wantsFirstFrameLock && !prevLastFrame
       ? "未找到上一段尾帧（例如首段 s01），已自动回退为 reference 模式。"
-      : null);
+      : (wantsFirstFrameLock && !useKeyframeFirstFrame && prevLastFrame && !prevLastFrame.exactEnd
+        ? "上一段仅有旧版近尾采样，已降为参考图，不做精确首帧锁定。" : null));
   const headRefEntries = useFirstFrameLock
     ? []
     : [
@@ -354,7 +342,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
               ref: prevLastFrame.lastFrame,
               role: "prev_last_frame",
               name: prevLastFrame.prevSegment,
-              label: `上一段（${prevLastFrame.prevSegment}）尾帧衔接参考图（延续该帧的主体结构、服装、姿态与场景光影）`,
+              label: `上一段（${prevLastFrame.prevSegment}）${prevLastFrame.exactEnd ? "尾帧" : "近尾采样"}衔接参考图（延续该帧的主体结构、服装、姿态与场景光影）`,
             }]
           : []),
       ];
@@ -363,6 +351,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ? []
     : [...headRefEntries.slice(0, headBudget), ...tailRefEntries];
   const assetRefs = refEntries.map((entry) => entry.ref);
+  const prevFrameUsed = usePrevLastFirstFrame || refEntries.some(entry => entry.role === "prev_last_frame");
   if (useKeyframeFirstFrame && activeKeyframeRef) {
     sceneInputs.first_frame = [activeKeyframeRef];
   } else if (usePrevLastFirstFrame && prevLastFrame) {
@@ -792,8 +781,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ...(!segmentStoryboardImage && !segmentKeyframeImage && !activeKeyframeRef
       ? { storyboardWarning: "本段未绑定分镜图：建议先运行 generate_storyboard 或开启 auto_generate_storyboard_image=true，以保证 I2V/Ref2V 构图与机位精准受控。" }
       : {}),
-    hasPrevLastFrameRef: Boolean(prevLastFrame),
-    prevLastFrameSegment: prevLastFrame?.prevSegment || null,
+    hasPrevLastFrameRef: prevFrameUsed,
+    prevLastFrameSegment: prevFrameUsed ? prevLastFrame.prevSegment : null,
+    ...(prevFrameUsed ? { prevFrameEvidence: prevLastFrame.exactEnd ? "decoded_final" : "legacy_near_end_sample" } : {}),
     prevFrameMode: prevFrameModeUsed,
     ...(firstFrameSource ? { firstFrameSource } : {}),
     shotMode,
@@ -1103,6 +1093,7 @@ export async function trimTake({ framework, inputs, log, runId }) {
     ...(effectiveDurationSec != null ? { durationSec: effectiveDurationSec } : {}),
     ...(trimTailSec != null ? { trimTailSec } : {}),
     sourceTakeId: sourceTake.takeId,
+    ...(exportResult?.qc ? { qcFromEditedFile: true } : {}),
     trimmedAt: new Date().toISOString(),
     ...(typeof inputs.note === "string" && inputs.note.trim() ? { note: inputs.note.trim().slice(0, 200) } : {}),
   };
@@ -1124,10 +1115,10 @@ export async function trimTake({ framework, inputs, log, runId }) {
         sceneRunId: sourceTake.sceneRunId,
         files: sourceTake.files,
         outputs: sourceTake.outputs || [],
-        previewFrames: sourceTake.previewFrames || [],
-        lastFrame: sourceTake.lastFrame || null,
-        ...(sourceTake.contactSheet ? { contactSheet: sourceTake.contactSheet } : {}),
-        ...(exportResult?.qc ? { qc: exportResult.qc } : (sourceTake.qc ? { qc: sourceTake.qc } : {})),
+        // Source keyframes, contact sheet and QC describe another edit.
+        previewFrames: [],
+        lastFrame: null,
+        ...(exportResult?.qc ? { qc: exportResult.qc } : {}),
         trim: trimSpec,
         ...(trimmedFile ? { trimmedFile } : {}),
         trimmedFromTakeId: sourceTake.takeId,

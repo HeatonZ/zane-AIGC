@@ -259,7 +259,7 @@ export function snapshotTake(segmentRecord, take) {
   }
   for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
-    else if (field === "trim" || field === "trimmedFile") delete segmentRecord[field];
+    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile"].includes(field)) delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
@@ -274,9 +274,34 @@ export function legacyTakes(record) {
     sceneRunId: record.sceneRunId,
     files: record.files,
     outputs: record.outputs || [],
+    ...Object.fromEntries(["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile"]
+      .filter(key => record[key] !== undefined).map(key => [key, record[key]])),
     error: record.error || null,
     wroteScript: Boolean(record.wroteScript),
   }];
+}
+
+export function takeEndEvidence(take) {
+  if (take?.status !== "completed" || !take.lastFrame || take.trim || !Array.isArray(take.previewFrames)) return null;
+  const ref = take.lastFrame;
+  const match = take.previewFrames.find(frame => frame?.position === "end" && frame.ref
+    && assetRefIdentity(frame.ref) === assetRefIdentity(ref)
+    && (frame.ref.assetVersion ?? null) === (ref.assetVersion ?? null));
+  return match ? { lastFrame: ref, exactEnd: match.exactEnd === true } : null;
+}
+
+export function resolvePreviousSegmentLastFrame(episodeDoc, currentSegment) {
+  const segments = episodeDoc?.segments || {};
+  const ordered = sortSegmentIds({ ...segments, [currentSegment]: { segment: currentSegment } });
+  const prevSegment = ordered[ordered.indexOf(currentSegment) - 1];
+  const prev = segments[prevSegment];
+  if (!prevSegment || prev?.status !== "completed") return null;
+  const from = /^s(\d+)$/i.exec(prevSegment), to = /^s(\d+)$/i.exec(currentSegment);
+  if (from && to && Number(to[1]) !== Number(from[1]) + 1) return null;
+  const active = Array.isArray(prev.takes) && prev.activeTakeId
+    ? prev.takes.find(take => take.takeId === prev.activeTakeId) : prev;
+  const evidence = takeEndEvidence(active);
+  return evidence ? { prevSegment, ...evidence } : null;
 }
 
 export function sortSegmentIds(segmentsObj) {
@@ -303,6 +328,7 @@ function compactPreviewFrame(frame) {
   return {
     ...(frame.position ? { position: frame.position } : {}),
     ...(frame.timestampSec != null ? { timestampSec: frame.timestampSec } : {}),
+    ...(frame.exactEnd === true ? { exactEnd: true } : {}),
     ...(frame.previewUrl ? { previewUrl: frame.previewUrl } : {}),
     ...(frame.ref ? { ref: frame.ref } : {}),
   };
@@ -439,6 +465,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       key,
       label: episodeDoc.label,
       series: episodeDoc.series,
+      episode_no: episodeDoc.episode_no,
       format_preset: episodeDoc.format_preset || "3d_manju",
       ...(episodeDoc.format_overrides ? { format_overrides: episodeDoc.format_overrides } : {}),
       genre: episodeDoc.genre || "",

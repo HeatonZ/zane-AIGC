@@ -325,6 +325,24 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("0.5", tools["create_series"]["description"])
         self.assertIn("0.5", tools["produce_segment"]["description"])
 
+        subtitles = tools["assemble_episode"]["inputSchema"]["properties"]["auto_subtitles"]
+        self.assertEqual(subtitles["type"], "boolean")
+        await self.call_tool(self.adm_client, path, "assemble_episode", {"series": "字幕验证", "episode_no": "1", "auto_subtitles": False})
+        self.assertIs(self.worker.calls[-1]["params"]["inputs"]["auto_subtitles"], False)
+
+        # An existing saved layout must retain its custom label/order, without making
+        # it impossible for the ordinary user to enter mandatory series fields.
+        legacy = {"layout": "workspace", "workspace": {"title": "自定义工坊", "multiTurn": {
+            "seriesFields": ["style", "series"], "stageActions": [
+                {"action": "assemble_episode", "label": "我的合片", "inputFields": ["clips"]}]}}}
+        await self.pkg_repo.upsert_config("drama_studio", expected_revision=0, config={"presentation": legacy})
+        effective = (await self.pkg_service.get_authorized_package_summary(self.user_multi, "drama_studio")).presentation
+        self.assertEqual(effective["workspace"]["title"], "自定义工坊")
+        mt = effective["workspace"]["multiTurn"]
+        self.assertEqual(mt["seriesFields"], ["series_bible", "style", "series"])
+        self.assertEqual(mt["stageActions"][0], {"action": "assemble_episode", "label": "我的合片", "inputFields": ["clips", "auto_subtitles"], "showInputFields": True})
+        self.assertEqual((await self.pkg_repo.get_config("drama_studio")).config["presentation"], legacy)
+
         # State resource before initialization returns initialized=False gracefully
         res_list = (await self.rpc(self.adm_client, path, "resources/list"))["resources"]
         self.assertIn("pkg://drama_studio/state/episode-state", [r["uri"] for r in res_list])

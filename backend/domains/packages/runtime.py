@@ -35,6 +35,7 @@ from .episode_compose import (
     needs_nle_pipeline,
     resolve_cjk_font_path,
 )
+from .frame_extract import final_ref, frame_args
 from .repo import PackageRepository
 from .service import PackageExecution
 from .story_video_compose import (
@@ -1074,6 +1075,21 @@ class PackageRuntime:
             raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
         video_path = chosen[0]
         ffmpeg = await self._ffmpeg_path()
+        probe_data: dict[str, Any] | None = None
+        try:
+            ffprobe = await self._ffprobe_path()
+            p_code, p_out, _p_err = await run_process(
+                [
+                    ffprobe, "-v", "error", "-print_format", "json",
+                    "-show_format", "-show_streams", str(video_path),
+                ],
+                cwd=video_path.parent,
+                timeout_seconds=20,
+            )
+            if p_code == 0 and p_out:
+                probe_data = json.loads(p_out.decode("utf-8", "replace"))
+        except Exception:
+            probe_data = None
         duration = 0.0
         try:
             duration = await self._probe_audio_duration(video_path)
@@ -1081,12 +1097,13 @@ class PackageRuntime:
             duration = 0.0
         if duration > 0.4:
             specs = [
-                ("start", round(min(0.2, duration * 0.1), 3)),
+                ("start", 0.0),
                 ("mid", round(duration * 0.5, 3)),
-                ("end", round(max(0.0, duration - 0.15), 3)),
             ]
         else:
             specs = [("start", 0.0)]
+        if duration > 0:
+            specs.append(("end", None))
         title = str(plan.get("title") or run.runId[:8]).strip() or run.runId[:8]
         work_dir = self._export_path(execution.package_run_id, f".keyframes-{uuid4().hex[:8]}")
         frames: list[dict[str, Any]] = []
@@ -1096,11 +1113,7 @@ class PackageRuntime:
             for pos, ts in specs:
                 out_file = work_dir / f"frame-{pos}.png"
                 code, _stdout, _stderr = await run_process(
-                    [
-                        ffmpeg, "-nostdin", "-v", "error", "-y",
-                        "-ss", f"{ts:.3f}", "-i", str(video_path),
-                        "-frames:v", "1", str(out_file),
-                    ],
+                    frame_args(ffmpeg, video_path, out_file, ts, probe_data),
                     cwd=work_dir,
                     timeout_seconds=30,
                 )
@@ -1121,7 +1134,7 @@ class PackageRuntime:
                 ref = saved.reference
                 frames.append({
                     "position": pos,
-                    "timestampSec": ts,
+                    **({"timestampSec": ts} if ts is not None else {"exactEnd": True}),
                     "ref": ref,
                     "assetId": ref.get("assetId") if isinstance(ref, dict) else None,
                     "assetVersion": ref.get("assetVersion") if isinstance(ref, dict) else None,
@@ -1173,21 +1186,6 @@ class PackageRuntime:
 
             # 零成本自动质检：ffprobe + blackdetect + freezedetect + volumedetect
             try:
-                probe_data: dict[str, Any] | None = None
-                try:
-                    ffprobe = await self._ffprobe_path()
-                    p_code, p_out, _p_err = await run_process(
-                        [
-                            ffprobe, "-v", "error", "-print_format", "json",
-                            "-show_format", "-show_streams", str(video_path),
-                        ],
-                        cwd=work_dir,
-                        timeout_seconds=20,
-                    )
-                    if p_code == 0 and p_out:
-                        probe_data = json.loads(p_out.decode("utf-8", "replace"))
-                except Exception:
-                    probe_data = None
 
                 _q_code, _q_out, q_err = await run_process(
                     [
@@ -1205,7 +1203,7 @@ class PackageRuntime:
                 qc_report = None
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
-        end_frame = next((f["ref"] for f in reversed(frames) if f.get("ref")), None)
+        end_frame = final_ref(frames)
         return {
             "frames": frames,
             "lastFrame": end_frame,

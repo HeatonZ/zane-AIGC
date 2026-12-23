@@ -13,6 +13,24 @@ export type MultiTurnCreateGroup<T extends MultiTurnFieldShape> = { id: string; 
 
 const MEDIA_TYPE = /image|video|audio/;
 
+export function episodeActionIdentity(key: string, record: Record<string, unknown> | undefined, fields: string[]) {
+  const selected = record && withEpisodeIdentity(key, record);
+  if (!selected || fields.some(f => selected[f] == null || !String(selected[f]).trim())
+      || (fields.includes("series") && fields.includes("episode_no") && key !== String(selected.series) + " #" + String(selected.episode_no))) {
+    throw new Error("所选分集的身份信息缺失或不一致，未提交。请重新选择正确的分集。");
+  }
+  return Object.fromEntries(fields.map(f => [f, selected[f]]));
+}
+
+/** v3.1 summaries may omit episode_no; reconstruct only from this record's matching ledger key. */
+export function withEpisodeIdentity(key: string, record: Record<string, unknown>): Record<string, unknown> {
+  if (record.episode_no != null && String(record.episode_no).trim()) return record;
+  if (typeof record.series !== "string" || !record.series.trim()) return record;
+  const prefix = record.series + " #";
+  if (!key.startsWith(prefix) || !key.slice(prefix.length).trim()) return record;
+  return { ...record, episode_no: key.slice(prefix.length).trim() };
+}
+
 /** 建集字段按语义分块：资产上传独立成块，不再是一列长表单。 */
 export function groupCreateFields<T extends MultiTurnFieldShape>(fields: T[]): MultiTurnCreateGroup<T>[] {
   const identity = fields.filter(field => !MEDIA_TYPE.test(field.type) && !["textarea", "json", "select", "boolean"].includes(field.type));
