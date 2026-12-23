@@ -9,12 +9,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import secrets
+from uuid import uuid4
 
 import httpx
 
 from backend.app import create_app
 from backend.core.config import BackendSettings
 from backend.core.security import Principal
+from backend.domains.assets.repo import MemoryAssetRepo
+from backend.domains.assets.service import AssetService
 from backend.domains.auth.repo import MemoryAuthRepo
 from backend.domains.auth.service import AuthService
 from backend.domains.credits.repo import MemoryCreditRepo, StoredBatch
@@ -22,6 +25,7 @@ from backend.domains.credits.service import CreditService
 from backend.domains.packages.operator_episode import BASE, PACKAGE, _store_hash
 from backend.domains.packages.repo import MemoryPackageRepo
 from backend.domains.packages.service import CodePackageService
+from backend.domains.runs.asset_media import materialize_asset_references
 
 ROOT = Path(__file__).resolve().parents[1]
 MCP = "/mcp/admin/drama-episodes"
@@ -186,6 +190,219 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         if task is not None:
             await asyncio.wait_for(asyncio.shield(task), 30)
         return await self.repo.get_package_run(receipt["packageRunId"])
+
+
+    async def _seed_retake(self, *, add_foreign_ref_to_old_ledger=False):
+        owner_a, owner_b = "card:sample-a", "card:sample-b"
+        assets = AssetService(MemoryAssetRepo(), blob_root=self.tmp / "fixture-assets")
+        for owner, asset_id in ((owner_a, "frame-a"), (owner_b, "frame-b")):
+            await assets.upload_asset(
+                raw_bytes=b"\x89PNG\r\n\x1a\n" + asset_id.encode(), raw_filename_header="fixture.png",
+                asset_id=asset_id, name=asset_id, kind="image", project="default",
+                owner_user_id=owner, expected_revision=None, enforce_quota=False,
+            )
+        a = {"assetId":"frame-a","assetVersion":1}
+        b = {"assetId":"frame-b","assetVersion":1}
+        before = await self.repo.kv_get(PACKAGE,owner_a+"/"+self.shard)
+        # The two completed neighbours contain old outputs the native compactor
+        # would remove if the retake were allowed to replace the full episode.
+        segments = {}
+        for shot in ("s01","s02","s03","s04"):
+            active = {"takeId":"old-"+shot,"status":"completed","packageRunId":"past-"+shot,
+                      "sceneRunId":"original-video-"+shot,
+                      "files":[{"url":"/fixture/original-"+shot+".mp4","kind":"video"}]}
+            segments[shot] = {"segment":shot,"status":"completed","activeTakeId":active["takeId"],
+                              "sceneRunId":active["sceneRunId"],"brief":"Original shot "+shot,
+                              "files":active["files"],"takes":[active],
+                              "outputs":[{"key":"meta","type":"text","value":"old original projection"}]}
+        # Eleven real takes: the currently selected A was already dropped
+        # by native ten-entry summary compaction before the new retake.
+        segments["s03"]["takes"].extend(
+            {"takeId":f"older-{n}","status":"completed"} for n in range(1,11)
+        )
+        refs = [{**a,"assetName":"approved fixture role","url":"https://invalid.example.test/old-location.png"}]
+        if add_foreign_ref_to_old_ledger:
+            refs.append({**b,"url":"https://invalid.example.test/foreign-location.png"})
+        ep = {**before.value,"series_bible":"A quiet studio with two wooden blocks.",
+              "character_assets":refs,"segments":segments,
+              "mergedFile":{"url":"/fixture/original-published.mp4","kind":"video"}}
+        await self.repo.kv_set(PACKAGE,owner_a+"/"+self.shard,expected_revision=before.revision,value=ep)
+        summary = await self.repo.kv_get(PACKAGE,owner_a+"/episode-state")
+        index_segments = {**segments, "s03":{**segments["s03"],"takes":segments["s03"]["takes"][-10:]}}
+        self.assertNotIn("old-s03", [t["takeId"] for t in index_segments["s03"]["takes"]])
+        self.assertEqual(index_segments["s03"]["activeTakeId"],"old-s03")
+        index = {"episodes":{self.fixture["key"]:{**self.fixture,"segments":index_segments}},"activeEpisode":"different"}
+        await self.repo.kv_set(PACKAGE,owner_a+"/episode-state",expected_revision=summary.revision,value=index)
+        original = await self.repo.kv_get(PACKAGE,owner_a+"/"+self.shard)
+        other = await self.repo.kv_get(PACKAGE,owner_b+"/"+self.shard)
+        return assets, a, b, original, other
+
+    async def test_retake_real_bun_and_asset_resolver_keep_original_segment_and_owner(self):
+        assets, owned_ref, foreign_ref, before, other = await self._seed_retake()
+        owner = "card:sample-a"
+        actual, outbound, assemblies = [], [], []
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def scene(entry, payload, execution):
+            self.assertEqual((entry["key"],execution.owner_user_id,execution.principal.user_id),("video",owner,owner))
+            actual.append(payload["inputValues"])
+            media = await materialize_asset_references(
+                payload["inputValues"], workflow={}, reader=assets, principal=execution.principal,
+                run_id=uuid4(), data_dir=self.tmp,
+            )
+            self.assertEqual([(a,b) for a,b,_ in media.materialized],[("frame-a",1)])
+            self.assertIn(b"frame-a",media.created_paths[0].read_bytes())
+            outbound.append(media.input_values)
+            started.set()
+            await release.wait()  # model the lost HTTP response while the original job keeps running
+            return {"status":"completed","runId":"fixture-retake-video","outputs":[
+                {"type":"video_list","key":"video","value":[{"url":"/fixture/new-s03.mp4","kind":"video"}]}]}
+
+        async def export(plan, execution):
+            self.assertEqual(execution.owner_user_id, owner)
+            if plan["kind"] == "video-keyframes":
+                return {}  # optional frame QA is not an episode export
+            self.assertEqual(plan["kind"], "episode-video")
+            assemblies.append(plan)
+            return {"url":"/fixture/assembled-"+str(len(assemblies))+".mp4"}
+        self.svc._scene_runner, self.svc._export_writer = scene, export
+
+        identity = await self.selected()
+        inspected = await self.post("/inspect",identity,key=self.read_key)
+        self.assertEqual(inspected.status_code,200,inspected.text)
+        view = inspected.json()
+        self.assertEqual(view["retakeReferences"],{"cast":[owned_ref],"location":[],"props":[]})
+        self.assertNotIn("invalid.example",inspected.text)
+        body = {**identity,"expectedRevision":view["revision"],"action":"produce_segment","segment":"s03",
+                "requestId":"scoped-directional-retake","retake":{
+                    "brief":"RetakeCueAlpha: a pale wooden block turns left once.",
+                    "director_notes":"RetakeCueBeta: hold the final pose.","cast":[owned_ref],
+                }}
+        # The name, kind and version are untrusted until checked against this owner and episode.
+        denials = [
+            ({**body, "ownerId":"sample-b"}, 404),
+            ({**body, "expectedRevision":view["revision"] + 1}, 409),
+            ({**body, "segment":"no-such-segment"}, 404),
+            ({**body, "retake":{"cast":[foreign_ref]}}, 404),
+            ({**body, "retake":{"props":[owned_ref]}}, 404),
+            ({**body, "retake":{"cast":[{**owned_ref,"assetVersion":2}]}}, 404),
+        ]
+        for invalid, status in denials:
+            self.assertEqual((await self.post("/actions",invalid)).status_code,status)
+        for unsafe in ({"cast":[{**owned_ref,"url":"https://invalid.example.test/smuggled"}]},
+                       {"references":["https://invalid.example.test/"]},{"scene":"different"},{}):
+            self.assertIn((await self.post("/actions",{**body,"retake":unsafe})).status_code,(400,422))
+        self.assertEqual((await self.post("/actions",body,key=self.read_key)).status_code,403)
+        self.assertFalse(self.repo._runs)
+
+        payload = (await self.rpc("tools/call",{"name":"admin_act_on_owner_episode","arguments":body})).json()["result"]
+        self.assertFalse(payload["isError"],payload)
+        receipt = payload["structuredContent"]["data"]
+        rid = receipt["packageRunId"]
+        try:
+            await asyncio.wait_for(started.wait(),8)
+            self.assertEqual(len(actual),1)
+            self.assertEqual(actual[0]["references"],[owned_ref])  # no legacy raw URL passed through
+            self.assertIn("RetakeCueAlpha",str(actual[0]))
+            self.assertIn("RetakeCueBeta",str(actual[0]))
+            self.assertEqual(len(outbound),1)
+            pending = await self.repo.kv_get(PACKAGE,owner+"/"+self.shard)
+            self.assertEqual(pending.value["segments"]["s03"]["activeTakeId"],"old-s03")
+            pending_replay = await self.post("/actions",body)
+            self.assertEqual((pending_replay.status_code,pending_replay.json()["packageRunId"],
+                              pending_replay.json()["replayed"]),(200,rid,True))
+            clash = {**body,"retake":{**body["retake"],"brief":"A different shot and same request ID."}}
+            self.assertEqual((await self.post("/actions",clash)).status_code,409)
+        finally:
+            release.set()
+        row = await self.wait_outcome(receipt)
+        self.assertEqual((row.status,row.owner_user_id),("completed",owner),row.snapshot.get("error"))
+        self.assertEqual(row.snapshot["operatorAction"]["actorUserId"],self.admin.user_id)
+        self.assertEqual(row.snapshot["operatorAction"]["targetOwnerId"],owner)
+        self.assertGreater(row.settled_credits,0)
+        self.assertEqual(len(outbound),1)
+        original = await self.repo.kv_get(PACKAGE,owner+"/"+self.shard)
+        self.assertEqual(await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard),other)
+        self.assertEqual(original.value["mergedFile"],before.value["mergedFile"])
+        self.assertEqual(assemblies, [], "retake must not automatically export an episode")
+        for shot in ("s01","s02","s04"):
+            self.assertEqual(original.value["segments"][shot],before.value["segments"][shot])
+        new03 = original.value["segments"]["s03"]
+        self.assertEqual(new03["activeTakeId"],"old-s03")
+        self.assertEqual(new03["brief"],before.value["segments"]["s03"]["brief"])
+        self.assertEqual(new03["files"],before.value["segments"]["s03"]["files"])
+        candidate, = [take for take in new03["takes"] if take.get("packageRunId") == rid]
+        self.assertEqual(candidate["status"],"completed")
+        self.assertNotEqual(candidate["takeId"],"old-s03")
+        self.assertIn("RetakeCueAlpha",candidate["brief"])
+        self.assertEqual([take["takeId"] for take in new03["takes"]],
+                         ["old-s03",*(f"older-{n}" for n in range(1,11)),candidate["takeId"]])
+        index = await self.repo.kv_get(PACKAGE,owner+"/episode-state")
+        self.assertEqual(index.value["activeEpisode"],"different")
+        projected = index.value["episodes"][identity["episodeKey"]]["segments"]["s03"]
+        self.assertEqual(projected["activeTakeId"],"old-s03")
+        self.assertEqual([take["takeId"] for take in projected["takes"]],
+                         ["old-s03",*(f"older-{n}" for n in range(3,11)),candidate["takeId"]])
+        for shot in ("s01","s02","s04"):
+            self.assertEqual(index.value["episodes"][identity["episodeKey"]]["segments"][shot],before.value["segments"][shot])
+        ledger = lambda: [e for e in self.credit._entries if e.ref_type == "package_run" and e.ref_id == rid]
+        self.assertEqual([e.kind for e in ledger()],["reserve","settle"])
+        self.assertEqual({e.user_id for e in ledger()},{owner})
+        settled_replay = (await self.post("/actions",body)).json()
+        self.assertEqual((settled_replay["packageRunId"],settled_replay["status"],settled_replay["replayed"]),(rid,"completed",True))
+        self.assertEqual([e.kind for e in ledger()],["reserve","settle"])
+        async def assemble(request_id):
+            live = await self.repo.kv_get(PACKAGE,owner+"/"+self.shard)
+            result = await self.post("/actions",{**identity,"expectedRevision":live.revision,
+                                                 "action":"assemble_episode","requestId":request_id})
+            self.assertEqual(result.status_code,200,result.text)
+            completed = await self.wait_outcome(result.json())
+            self.assertEqual(completed.status,"completed",completed.snapshot.get("error"))
+            return [(clip["runId"],clip["files"][0]["url"]) for clip in assemblies[-1]["segments"]]
+
+        # The real assembly action reads the old video until the explicit selection below.
+        prior_clips = await assemble("explicit-assemble-before-selection")
+        self.assertEqual(prior_clips,[(f"original-video-{shot}",f"/fixture/original-{shot}.mp4")
+                                      for shot in ("s01","s02","s03","s04")])
+        live = await self.repo.kv_get(PACKAGE,owner+"/"+self.shard)
+        selected = await self.post("/actions",{**identity,"expectedRevision":live.revision,
+                                               "action":"select_take","segment":"s03","takeId":candidate["takeId"],
+                                               "requestId":"explicit-retake-selection"})
+        self.assertEqual(selected.status_code,200,selected.text)
+        self.assertEqual((await self.wait_outcome(selected.json())).status,"completed")
+        after_selection = await self.repo.kv_get(PACKAGE,owner+"/"+self.shard)
+        self.assertEqual(after_selection.value["segments"]["s03"]["activeTakeId"],candidate["takeId"])
+        selected_clips = await assemble("explicit-assemble-after-selection")
+        expected_clips = [*prior_clips]
+        expected_clips[2] = ("fixture-retake-video","/fixture/new-s03.mp4")
+        self.assertEqual(selected_clips,expected_clips)
+        self.assertEqual(len(assemblies),2)
+
+    async def test_retake_stored_foreign_pointer_cannot_bypass_real_asset_owner(self):
+        assets, _, foreign_ref, before, other = await self._seed_retake(add_foreign_ref_to_old_ledger=True)
+        owner = "card:sample-a"
+        sent = []
+
+        async def scene(_entry, payload, execution):
+            self.assertEqual(payload["inputValues"]["references"],[foreign_ref])
+            await materialize_asset_references(payload["inputValues"], workflow={}, reader=assets,
+                                               principal=execution.principal, run_id=uuid4(), data_dir=self.tmp)
+            sent.append(payload)
+            self.fail("foreign image must never reach the provider")
+        self.svc._scene_runner = scene
+        req = {**(await self.selected()),"expectedRevision":before.revision,"action":"produce_segment",
+               "segment":"s03","requestId":"retake-forged-old-pointer","retake":{"cast":[foreign_ref]}}
+        credit_before = (await self.credit.get_balance_summary(owner))[0]
+        result = await self.post("/actions",req)
+        self.assertEqual(result.status_code,200,result.text)
+        row = await self.wait_outcome(result.json())
+        self.assertEqual((row.status,row.settled_credits),("failed",0))
+        self.assertEqual(row.snapshot["error"]["code"],"OBJECT_NOT_FOUND")
+        self.assertEqual(sent,[])
+        self.assertEqual((await self.credit.get_balance_summary(owner))[0],credit_before)
+        still = await self.repo.kv_get(PACKAGE,owner+"/"+self.shard)
+        self.assertEqual(still.value["segments"]["s03"]["activeTakeId"],"old-s03")
+        self.assertEqual(await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard),other)
 
     async def test_native_generation_and_assembly_bind_only_target(self):
         other = await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard)

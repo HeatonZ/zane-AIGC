@@ -205,9 +205,9 @@ export function createEmptyEpisode(series, episodeNo) {
   };
 }
 
-export function pruneTakes(takes) {
+export function pruneTakes(takes, keepTakeId = null) {
   while (takes.length > MAX_TAKES_PER_SEGMENT) {
-    const index = takes.findIndex(take => take.status === "completed");
+    const index = takes.findIndex(take => take.status === "completed" && (keepTakeId === null || take.takeId !== keepTakeId));
     if (index < 0) break;
     takes.splice(index, 1);
   }
