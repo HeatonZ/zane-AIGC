@@ -174,6 +174,31 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
         async with self._client("127.0.0.1", default_app) as ac:
             self.assertEqual((await ac.get("/api/health")).status_code, 200)
 
+    async def test_admin_static_proxy_serves_frontend_root_and_admin_paths(self) -> None:
+        from types import SimpleNamespace
+
+        async def fake_static(_method: str, path: str) -> object:
+            return SimpleNamespace(
+                status_code=200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                body=f"<html>{path}</html>".encode("utf-8"),
+            )
+        admin_app = create_app(
+            self.settings,
+            manage_db_lifecycle=False,
+            auth_service=self.auth,
+            local_only=True,
+            public_user_only=False,
+            static_proxy=fake_static,
+        )
+        async with self._client("192.168.31.143", admin_app) as ac:
+            r_root = await ac.get("/")
+            self.assertEqual(r_root.status_code, 200, r_root.text)
+            self.assertIn("<html>/</html>", r_root.text)
+            r_admin = await ac.get("/admin")
+            self.assertEqual(r_admin.status_code, 200, r_admin.text)
+            self.assertIn("<html>/admin</html>", r_admin.text)
+
     async def test_legacy_mode_still_requires_auth(self) -> None:
         legacy = create_app(
             self.settings,

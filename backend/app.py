@@ -467,6 +467,8 @@ def create_app(
             suffix = f"/{rest}" if rest else ""
             raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", f"公共入口不提供 /mcp{suffix}")
 
+    if static_proxy is not None:
+
         @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
         async def proxy_static_frontend(request: Request, full_path: str) -> Response:
             path = "/" + full_path if full_path else "/"
