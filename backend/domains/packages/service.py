@@ -57,6 +57,7 @@ from .models import (
     UpdatePackageConfigRequest,
 )
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
+from .creation_fence import CreationFence
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -751,11 +752,16 @@ class CodePackageService:
         pricing: dict[str, Any],
         logs: list[dict[str, Any]],
         charged_acc: list[int],
-        episode_fence: EpisodeWriteFence | None = None,
+        episode_fence: EpisodeWriteFence | CreationFence | None = None,
     ) -> WorkerCallbacks:
         exec_by_key = {e["key"]: e for e in executors}
+        creation = episode_fence if isinstance(episode_fence, CreationFence) else None
+        if creation and (package_id != "drama_studio" or creation.owner_id != execution.owner_user_id):
+            raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建目标归属错误")
 
         async def scene_run(payload: dict[str, Any]) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             key = str(payload.get("scene") or (executors[0]["key"] if executors else ""))
             entry = exec_by_key.get(key)
             if entry is None:
@@ -770,6 +776,8 @@ class CodePackageService:
             return res
 
         async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             if self._asset_saver is None:
                 raise ApiError(503, "ASSET_HOST_UNAVAILABLE", "素材保存宿主未装配")
             if episode_fence:
@@ -777,6 +785,8 @@ class CodePackageService:
             return await self._asset_saver(name_or_input, media_val, execution)
 
         async def export_plan(plan: Any) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             if self._export_writer is None:
                 raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
             if episode_fence:
@@ -802,10 +812,14 @@ class CodePackageService:
             return row
 
         async def store_get(key: str) -> dict[str, Any] | None:
+            if creation:
+                return await creation.get(key)
             row = await checked_row(key)
             return {"value": row.value, "revision": row.revision} if row else None
 
         async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
+            if creation:
+                return await creation.set(key, value, opts)
             if episode_fence:
                 if key not in (episode_fence.shard, "episode-state"):
                     raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "不可改动其他分集或剧集")
@@ -874,7 +888,7 @@ class CodePackageService:
         principal: Principal | None,
         enforce_package_acl: bool,
         operator_audit: dict[str, str] | None = None,
-        episode_fence: EpisodeWriteFence | None = None,
+        episode_fence: EpisodeWriteFence | CreationFence | None = None,
     ) -> CodePackageRunResponse:
         preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
         async with preparation:
@@ -886,7 +900,7 @@ class CodePackageService:
     async def _start_run(
         self, package_id: str, req: StartPackageRunRequest, *,
         principal: Principal | None, enforce_package_acl: bool,
-        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | None,
+        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | CreationFence | None,
     ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
@@ -911,6 +925,14 @@ class CodePackageService:
         # Admins (including the fixed local-owner in single-tenant local mode) have
         # unlimited credits and are exempt from package billing/reservation.
         billable = principal is not None and getattr(principal, "role", None) != "admin"
+        if isinstance(episode_fence, CreationFence):
+            # This typed fence denies every asset, child, export and other write.
+            if (package_id != "drama_studio" or principal is None or principal.user_id != episode_fence.owner_id
+                    or not operator_audit or operator_audit.get("action") != episode_fence.action
+                    or episode_fence.action not in ("create_series", "create_episode")
+                    or merged_inputs.get("action") != episode_fence.action):
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "免费新建操作必须明确限定归属及动作")
+            billable = False
         owner_id = principal.user_id if principal is not None else None
         is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)
@@ -992,7 +1014,14 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
                     callbacks=cb,
                 )
-                if episode_fence is not None and operator_audit is not None:
+                completion = {
+                    **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs),
+                    "result": out.get("result"), "logs": logs,
+                }
+                if isinstance(episode_fence, CreationFence):
+                    fin = await episode_fence.commit(self._repo, pkg_run_id, merged_inputs,
+                                                     out.get("result"), completion)
+                elif episode_fence is not None and operator_audit is not None:
                     # Some legacy native paths log a final storage conflict and still return a movie.
                     # Confirm THIS owned ledger recorded THIS action before issuing a success receipt.
                     persisted = await cb.store_get(episode_fence.shard)
@@ -1010,19 +1039,11 @@ class CodePackageService:
                         confirmed = isinstance(file, str) and bool(file) and ledger.get("mergedFile") == file
                     if episode_fence.revision <= initial_episode_revision or not confirmed:
                         raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
-                fin = await self._repo.finalize_package_run(
-                    pkg_run_id,
-                    status="completed",
-                    billable=billable,
-                    actual_charged_credits=charged_acc[0],
-                    snapshot={
-                        **audit_fields,
-                        "title": run_title,
-                        "inputs": deepcopy(merged_inputs),
-                        "result": out.get("result"),
-                        "logs": logs,
-                    },
-                )
+                if not isinstance(episode_fence, CreationFence):
+                    fin = await self._repo.finalize_package_run(
+                        pkg_run_id, status="completed", billable=billable,
+                        actual_charged_credits=charged_acc[0], snapshot=completion,
+                    )
                 log(
                     "info",
                     "package.run.completed",
@@ -1048,12 +1069,27 @@ class CodePackageService:
                     return _to_run_response(row, billable=billable, title=man.title)
                 if not isinstance(exc, (Exception, asyncio.CancelledError)):
                     raise
-                err_code = "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED")
+                creation_unknown = isinstance(episode_fence, CreationFence) and episode_fence.commit_uncertain
+                err_code = "EPISODE_OUTCOME_UNCONFIRMED" if creation_unknown else (
+                    "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"))
                 err_msg = (
+                    "新建提交回执未知；只核对原请求及目标，不要重发" if creation_unknown else
                     (cancel_reason or "场景包运行已取消")
                     if is_cancelled
                     else redact_error_text(str(exc)[:500])
                 )
+                if creation_unknown:
+                    try:
+                        observed = await self._repo.get_package_run(pkg_run_id)
+                    except Exception:
+                        observed = None
+                    if (observed is not None and observed.status == "completed"
+                            and observed.snapshot.get("operatorAction") == operator_audit
+                            and observed.snapshot.get("creationCommitted") == {
+                                "targetKey": episode_fence.owner_id + "/" + episode_fence.shard,
+                                "runId": pkg_run_id,
+                            }):
+                        return _to_run_response(observed, billable=False, title=man.title)
                 fin = await self._repo.finalize_package_run(
                     pkg_run_id,
                     status="failed",
@@ -1070,6 +1106,10 @@ class CodePackageService:
                         "logs": logs,
                     },
                 )
+                # A lost ACK after atomic creation must return the already-committed
+                # receipt rather than rewriting it as a failed or cancelled run.
+                if creation_unknown and fin.status == "completed":
+                    return _to_run_response(fin, billable=False, title=man.title)
                 log(
                     "error",
                     "package.run.failed",
