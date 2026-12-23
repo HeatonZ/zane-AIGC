@@ -36,6 +36,30 @@ class ProductionWriter:
         if await cursor.fetchone() != (True,):
             raise RuntimeError("production writer ownership cannot be confirmed")
 
+    async def lock_foundation(self, cursor: Any, *, exclusive: bool = False, read_only: bool = False) -> None:
+        # The existing required v1 row fences earlier accepted writes even if v5
+        # was absent when those ownership-only writers started.
+        lock = "" if read_only else " FOR UPDATE" if exclusive else " FOR SHARE"
+        await cursor.execute("SELECT version FROM schema_migrations WHERE version = 1" + lock)
+        if await cursor.fetchone() != (1,):
+            raise RuntimeError("the database foundation is not confirmed")
+
+    async def prove_unenrolled(self, cursor: Any, *, read_only: bool) -> None:
+        await self.lock_foundation(cursor, read_only=read_only)
+        await self.prove(cursor)
+        await cursor.execute(
+            "SELECT to_regclass('release_work_admission') IS NOT NULL,"
+            " EXISTS (SELECT 1 FROM schema_migrations WHERE version = 5)"
+        )
+        applied = await cursor.fetchone()
+        if applied == (False, False):
+            return
+        if applied != (True, True):
+            raise RuntimeError("admission schema is unknown")
+        await cursor.execute("SELECT phase, epoch, operation_id FROM release_work_admission WHERE singleton")
+        if await cursor.fetchone() != ("open", 0, None):
+            raise RuntimeError("an enrolled database requires the pause-only controller")
+
 
 @asynccontextmanager
 async def hold_production_writer(db: Any) -> AsyncIterator[ProductionWriter]:
@@ -70,12 +94,14 @@ async def hold_production_writer(db: Any) -> AsyncIterator[ProductionWriter]:
 
 async def prepare_production_admission(
     db: Any, writer: ProductionWriter, *, enabled: bool,
-) -> AdmissionGate | None:
-    """Check the authentic migration before the verified host may enroll."""
+) -> AdmissionGate:
+    """Every managed or ordinary PostgreSQL launcher keeps an ownership guard."""
     if writer.db is not db:
         raise RuntimeError("production writer does not belong to the runtime database")
-    gate = AdmissionGate(db, production_writer=writer)
+    gate = AdmissionGate(db, production_writer=writer, pause_enabled=enabled)
     async with db.write_tx() as cursor:
+        # Wait for transactions admitted under a previous launcher to leave.
+        await writer.lock_foundation(cursor, exclusive=True)
         await writer.prove(cursor)
         await cursor.execute(
             "SELECT to_regclass('schema_migrations') IS NOT NULL,"
@@ -90,10 +116,11 @@ async def prepare_production_admission(
             await cursor.execute("SELECT name, checksum FROM schema_migrations WHERE version = 5")
             version = await cursor.fetchone()
         if not table and version is None and not enabled:
-            return None  # a known pre-enrollment database has no optional controller
+            await writer.prove_unenrolled(cursor, read_only=False)
+            return gate  # established pre-0005 database, with live ownership checks
         migration = next((m for m in discover_migrations() if m.version == 5), None)
         if (not table or migration is None or migration.name != "release_work_admission"
                 or version != (migration.name, migration.checksum)):
             raise RuntimeError("verified admission migration 0005 is required")
         await gate.check_production_boot(cursor, enabled=enabled)
-    return gate if enabled else None
+    return gate

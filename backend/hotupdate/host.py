@@ -154,11 +154,15 @@ class RuntimeHost:
                 if not same_store or require_main_provenance or getattr(settings, "is_production", False):
                     raise ValueError("admission gate requires an explicit isolated host and its fenced PostgreSQL store")
             elif (
-                not same_store or production_writer.db is not db or not require_main_provenance
-                or not deploy_main_sha or baseline_dirty or loader_factory is not None or manage_db_lifecycle
-                or not getattr(settings, "is_production", False) or not getattr(db, "is_open", False)
+                not same_store or production_writer.db is not db or manage_db_lifecycle
+                or loader_factory is not None or not getattr(db, "is_open", False)
             ):
-                raise ValueError("production pause requires the verified launcher, pinned clean main and fenced store")
+                raise ValueError("PostgreSQL ownership requires the verified launcher and fenced store")
+            elif admission_gate.pause_enabled and (
+                not require_main_provenance or not deploy_main_sha or baseline_dirty
+                or not getattr(settings, "is_production", False)
+            ):
+                raise ValueError("production pause requires pinned clean main")
         self.retain_seconds = retain_seconds
         self.max_retained_generations = max_retained_generations
         self.settings = settings
@@ -444,7 +448,8 @@ class RuntimeHost:
                 raise RuntimeError("runtime host already started")
             snapshot = self._check_update_root(initial_snapshot)
             manifest = load_manifest(snapshot)
-            if self.admission_gate is not None and self.admission_gate.production_writer is not None:
+            if (self.admission_gate is not None and self.admission_gate.production_writer is not None
+                    and self.admission_gate.pause_enabled):
                 if manifest.source_sha != self.deploy_main_sha:
                     raise HotUpdateError("HOT_UPDATE_ADMISSION_SOURCE", "pause-only boot must match pinned main", "provenance")
             generation = await self._prepare_bundle(
@@ -473,7 +478,8 @@ class RuntimeHost:
                     # settings read must not block startup or lose those defaults.
                     log("warn", "concurrency.bootstrap_skipped", error=str(exc))
                 await _check_health(generation)
-                if self.admission_gate is not None and self.admission_gate.production_writer is not None:
+                if (self.admission_gate is not None and self.admission_gate.production_writer is not None
+                        and self.admission_gate.pause_enabled):
                     try:
                         await self.admission_gate.enroll_production()
                     except Exception as exc:
@@ -560,11 +566,13 @@ class RuntimeHost:
         async with self._lifecycle_lock:
             self._check_running()
             if self.admission_gate is not None and not validate_only:
-                raise HotUpdateError(
-                    code="HOT_UPDATE_ADMISSION_STAGED",
-                    message="the isolated admission gate does not authorize a release switch",
-                    stage="lifecycle",
-                )
+                if self.admission_gate.pause_enabled:
+                    raise HotUpdateError(
+                        code="HOT_UPDATE_ADMISSION_STAGED",
+                        message="the pause-only admission gate does not authorize a release switch",
+                        stage="lifecycle",
+                    )
+                await self.admission_gate.require_release_writer()
             self._schedule_retirement()
             if len(self._retained) >= self.max_retained_generations:
                 raise HotUpdateError(
@@ -586,6 +594,8 @@ class RuntimeHost:
                 await self._validate_candidate(candidate)
                 stage = "health"
                 await _check_health(candidate)
+                if self.admission_gate is not None and not validate_only:
+                    await self.admission_gate.require_release_writer()
             except BaseException as exc:
                 if candidate is not None:
                     self._close_bundle(candidate)
@@ -627,11 +637,13 @@ class RuntimeHost:
         async with self._lifecycle_lock:
             self._check_running()
             if self.admission_gate is not None:
-                raise HotUpdateError(
-                    code="HOT_UPDATE_ADMISSION_STAGED",
-                    message="the isolated admission gate does not authorize a rollback",
-                    stage="lifecycle",
-                )
+                if self.admission_gate.pause_enabled:
+                    raise HotUpdateError(
+                        code="HOT_UPDATE_ADMISSION_STAGED",
+                        message="the pause-only admission gate does not authorize a rollback",
+                        stage="lifecycle",
+                    )
+                await self.admission_gate.require_release_writer()
             self._schedule_retirement()
             target = next(
                 (generation for generation in self._retained if generation.generation_id == generation_id),

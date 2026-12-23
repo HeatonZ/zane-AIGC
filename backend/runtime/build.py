@@ -195,6 +195,7 @@ def build_apps(
         "static_proxy": context.static_proxy,
         "trusted_origin": context.trusted_origin,
         "manage_worker_lifecycle": manage_worker_lifecycle,
+        "admission_gate": context.admission_gate,
         "local_only": context.local_only,
     }
     admin_app = create_app(

@@ -92,17 +92,20 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
 
     admission = getattr(host, "admission_gate", None)
     if admission is not None:
+        @app.exception_handler(ApiError)
+        async def admission_error(_request: Request, exc: ApiError) -> JSONResponse:
+            return JSONResponse(status_code=exc.status_code, content={"detail": {
+                "code": exc.code, "message": exc.message, "stage": "admission",
+                **({"recovery": admission.recovery_status()}
+                   if admission.pause_enabled and exc.code == "ADMISSION_STATE_UNAVAILABLE" else {}),
+            }})
+
+    if admission is not None and admission.pause_enabled:
         managed = admission.production_writer is not None
 
         def require_source(body: _AdmissionRequest) -> None:
             if managed and body.expected_source_sha != host.admission_source_sha():
                 raise ApiError(409, "ADMISSION_STATE_CHANGED", "请先核对现役源码版本")
-        @app.exception_handler(ApiError)
-        async def admission_error(_request: Request, exc: ApiError) -> JSONResponse:
-            return JSONResponse(status_code=exc.status_code, content={"detail": {
-                "code": exc.code, "message": exc.message, "stage": "admission",
-                **({"recovery": admission.recovery_status()} if exc.code == "ADMISSION_STATE_UNAVAILABLE" else {}),
-            }})
 
         @app.get("/admission/status")
         async def admission_status() -> dict[str, Any]:

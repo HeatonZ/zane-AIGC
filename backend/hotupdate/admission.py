@@ -1,4 +1,4 @@
-"""Opt-in admission fence. PostgreSQL owns the phase; the host owns live work permits."""
+"""PostgreSQL owns the writer and admission phase; the host owns live work permits."""
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +9,8 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from backend.core.errors import ApiError
+from backend.core.logging import log
+from backend.domains.settings.repo import RELEASE_HOOK_SETTING_PREFIX
 
 
 _Phase = Literal["open", "draining", "sealed"]
@@ -57,18 +59,23 @@ class _RecoveryHold(BaseException):
 class AdmissionGate:
     """A stable host's fence; production use requires the launcher's writer proof."""
 
-    def __init__(self, db: Any, *, max_gate_wait: float = 60.0, production_writer: Any = None) -> None:
+    def __init__(
+        self, db: Any, *, max_gate_wait: float = 60.0, production_writer: Any = None, pause_enabled: bool = True,
+    ) -> None:
         if production_writer is not None and production_writer.db is not db:
             raise ValueError("writer and admission gate must share the runtime database")
         self.db = db
         self.production_writer = production_writer
+        self.pause_enabled = pause_enabled
         self._transition = asyncio.Lock()
         self._closing = False
         self._sealing = False
         if not 0 < max_gate_wait <= 300:
             raise ValueError("invalid gate wait budget")
         self._max_gate_wait = max_gate_wait
-        self._uncertain = production_writer is not None  # explicit, source-bound confirmation after each boot
+        # Managed boot must be explicitly acknowledged. Ownership-only boot has
+        # already checked a live writer and an unenrolled database.
+        self._uncertain = production_writer is not None and pause_enabled
         self._uncertainty_revision = 0
         self._recovered = asyncio.Event()
         if not self._uncertain:
@@ -93,6 +100,9 @@ class AdmissionGate:
 
     async def _state(self, cursor: Any, lock: str = "") -> _State:
         try:
+            if self.production_writer is not None and not self.pause_enabled:
+                await self.production_writer.prove_unenrolled(cursor, read_only=not lock)
+                return _State("open", 0, None)
             # Only fixed internal callers supply the lock mode.
             await cursor.execute(
                 "SELECT phase, epoch, operation_id FROM release_work_admission WHERE singleton" + lock
@@ -124,11 +134,25 @@ class AdmissionGate:
     async def enroll_production(self) -> None:
         """Keep already-enrolled phases; enroll a verified first boot closed."""
         async with self.db.write_tx() as cursor:
+            if not self.pause_enabled or self.production_writer is None:
+                raise _unknown()
+            await self.production_writer.lock_foundation(cursor, exclusive=True)
             state = await self.check_production_boot(cursor, enabled=True)
             if state.epoch == 0:
                 # The epoch records enrollment. Omitting the flag cannot bypass it.
                 await self._store(cursor, _State("draining", 1, uuid4()))
 
+
+
+    async def require_release_writer(self) -> None:
+        if self.production_writer is None:
+            return
+        if self._uncertain:
+            raise _unknown()
+        # The legacy path remains available only while its exact writer is alive.
+        report = await self.status()
+        if report["unconfirmed"]:
+            raise _unknown()
 
 
     def _counts(self) -> dict[str, int]:
@@ -169,15 +193,17 @@ class AdmissionGate:
                             (SELECT count(*) FROM code_package_runs
                              WHERE status IS NULL OR status NOT IN ('completed','failed')),
                             (SELECT count(*) FROM external_task_receipts
-                             WHERE state IS NULL OR state NOT IN ('completed','failed'))
-                        """
+                             WHERE state IS NULL OR state NOT IN ('completed','failed')),
+                            (SELECT count(*) FROM system_settings WHERE starts_with(setting_key, %s))
+                        """,
+                        (RELEASE_HOOK_SETTING_PREFIX,),
                     )
                     work = await cursor.fetchone()
-                    if work is None or len(work) != 4 or any(type(n) is not int or n < 0 for n in work):
+                    if work is None or len(work) != 5 or any(type(n) is not int or n < 0 for n in work):
                         raise RuntimeError("database drain evidence is unknown")
             report = self._report(state)
             if activity is not None:
-                report["work"] = dict(zip(("runs", "waitingRuns", "packages", "externalReceipts"), work))
+                report["work"] = dict(zip(("runs", "waitingRuns", "packages", "externalReceipts", "packageHooks"), work))
                 report["traffic"] = self._checked_activity(activity)
             return report
         except Exception:
@@ -217,6 +243,45 @@ class AdmissionGate:
         permit = _ParentPermit(run_id, owner_id)
         self._parents[run_id] = permit
         return permit
+
+    @asynccontextmanager
+    async def durable_hook(self) -> AsyncIterator[None]:
+        """Preserve the original active hook even if its writer session is lost."""
+        if self.production_writer is None:
+            yield
+            return
+        receipt = RELEASE_HOOK_SETTING_PREFIX + uuid4().hex
+        try:
+            async with self.db.write_tx() as cursor:
+                await self.require_submission(cursor)
+                await cursor.execute(
+                    "INSERT INTO system_settings (setting_key,value_jsonb) VALUES (%s, '{}'::jsonb)",
+                    (receipt,),
+                )
+        except ApiError:
+            raise
+        except BaseException as exc:
+            self._mark_uncertain()  # The insert may have committed. Never launch the hook here.
+            if not isinstance(exc, Exception):
+                raise
+            raise _unknown() from None
+        # Do not clear on a cancelled or unacknowledged worker. Another launcher
+        # can seal only after the original terminal outcome has been confirmed.
+        yield
+        try:
+            async with self.db.write_tx() as cursor:
+                # This is finalizing earlier accepted work, not permitting a hook.
+                # Clear only this callback's private receipt.
+                await cursor.execute(
+                    "DELETE FROM system_settings WHERE setting_key = %s RETURNING setting_key",
+                    (receipt,),
+                )
+                if await cursor.fetchone() != (receipt,):
+                    raise RuntimeError("hook receipt was not confirmed")
+        except Exception as exc:
+            self._mark_uncertain()
+            # Preserve the confirmed hook response rather than telling clients to retry it.
+            log("warn", "package.hook.admission_receipt_cleanup_unconfirmed", errorType=type(exc).__name__)
 
     def release_parent(self, permit: object) -> None:
         if isinstance(permit, _ParentPermit) and self._parents.get(permit.run_id) is permit:
@@ -389,15 +454,18 @@ class AdmissionGate:
                         ), EXISTS (
                             SELECT 1 FROM external_task_receipts
                             WHERE state IS NULL OR state NOT IN ('completed', 'failed')
+                        ), EXISTS (
+                            SELECT 1 FROM system_settings WHERE starts_with(setting_key, %s)
                         )
-                        """
+                        """,
+                        (RELEASE_HOOK_SETTING_PREFIX,),
                     )
                     blocked = await cur.fetchone()
                     active_workers = workers()
                     if self.production_writer is not None and activity is None:
                         raise RuntimeError("production seal requires host activity evidence")
                     active_traffic = bool(activity and any(self._checked_activity(activity).values()))
-                    if (blocked is None or len(blocked) != 3 or any(type(x) is not bool for x in blocked)
+                    if (blocked is None or len(blocked) != 4 or any(type(x) is not bool for x in blocked)
                             or type(active_workers) is not int or active_workers < 0):
                         self._mark_uncertain()
                         raise _unknown()

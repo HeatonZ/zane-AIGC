@@ -863,6 +863,7 @@ class CodePackageService:
             max_reserved_credits=reserved_units,
             snapshot={
                 **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": [],
+                # Persist before starting the worker: a successor may boot after our writer session is lost.
                 **({"releaseAdmissionGuard": True} if admission is not None else {}),
             },
         )
@@ -969,8 +970,7 @@ class CodePackageService:
                     try:
                         row = await self._repo.hold_package_run(pkg_run_id, hold)
                     except Exception as store_error:
-                        # The initial guard was stored with the reserve, even if the database
-                        # cannot acknowledge this more specific receipt.
+                        # The durable parent guard already exists even if this detailed receipt cannot be recorded.
                         log("error", "package.run.admission_hold_unrecorded",
                             packageRunId=pkg_run_id, errorType=type(store_error).__name__)
                         row = created
@@ -1114,19 +1114,21 @@ class CodePackageService:
             logs=logs,
             charged_acc=charged_acc,
         )
-        res = await self._worker.invoke(
-            "run_package_hook",
-            {
-                "packageId": package_id,
-                "hook": hook,
-                "runId": req.runId,
-                "entryPath": str(man.entry_path),
-                "executors": executors,
-                "inputs": deepcopy(req.inputs),
-            },
-            timeout_seconds=30.0,
-            callbacks=cb,
-        )
+        hook_receipt = self._admission_gate.durable_hook() if self._admission_gate is not None else nullcontext()
+        async with hook_receipt:
+            res = await self._worker.invoke(
+                "run_package_hook",
+                {
+                    "packageId": package_id,
+                    "hook": hook,
+                    "runId": req.runId,
+                    "entryPath": str(man.entry_path),
+                    "executors": executors,
+                    "inputs": deepcopy(req.inputs),
+                },
+                timeout_seconds=30.0,
+                callbacks=cb,
+            )
         return RunTaskHookResponse(
             packageId=package_id,
             hook=hook,  # type: ignore[arg-type]

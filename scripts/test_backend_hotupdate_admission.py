@@ -21,6 +21,7 @@ from backend.domains.packages.models import RunTaskHookRequest, StartPackageRunR
 from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
 from backend.domains.packages.runtime import PackageRuntime
 from backend.domains.packages.service import CodePackageService
+from backend.domains.settings.repo import PostgresSettingsRepo
 from backend.domains.runs.models import ExecuteRerunRequest
 from backend.domains.runs.service import RunService
 from backend.engine.dispatcher import RunDispatcher
@@ -53,6 +54,7 @@ class _TxnFixture:
         self.foundation_table = True
         self.run_ack_lost = False
         self.revoke_before_claim = None
+        self.hook_receipts = set()
 
     @asynccontextmanager
     async def write_tx(self):
@@ -67,6 +69,8 @@ class _TxnFixture:
             if self.before_tx_exit is not None:
                 self.before_tx_exit()
             self.runs.update(cur.run_changes)
+            self.hook_receipts |= cur.hook_inserts
+            self.hook_receipts -= cur.hook_deletes
             if cur.inserted and self.run_ack_lost:
                 self.run_ack_lost = False
                 raise OSError("fixture lost commit ACK after persisting child run")
@@ -84,6 +88,8 @@ class _Cursor:
         self.pending = None
         self.run_changes = {}
         self.inserted = False
+        self.hook_inserts = set()
+        self.hook_deletes = set()
 
     async def execute(self, query, params=None):
         statement = " ".join(query.split())
@@ -100,9 +106,18 @@ class _Cursor:
         elif statement.startswith("SELECT 1 FROM code_package_runs"):
             self.result = (1,) if self.db.parents.get(params[0]) == ("running", params[1]) else None
         elif statement.startswith("SELECT (SELECT count(*) FROM runs"):
-            self.result = self.db.drain_counts
+            self.result = (*self.db.drain_counts, len(self.db.hook_receipts))
         elif statement.startswith("SELECT EXISTS"):
-            self.result = self.db.db_busy
+            self.result = (*self.db.db_busy, bool(self.db.hook_receipts))
+        elif statement.startswith("INSERT INTO system_settings"):
+            self.hook_inserts.add(params[0])
+            self.result = None
+        elif statement.startswith("DELETE FROM system_settings"):
+            self.hook_deletes.add(params[0])
+            self.result = (params[0],) if params[0] in self.db.hook_receipts else None
+        elif statement.startswith("SELECT setting_key, revision, value_jsonb, updated_at FROM system_settings"):
+            self.result = [(key, 1, {}, None) for key in self.db.hook_receipts
+                           if not ("NOT starts_with(setting_key, %s)" in statement and key.startswith(params[1]))]
         elif statement.startswith("SELECT 1 FROM runs WHERE claim_token"):
             self.result = None
         elif statement.startswith("SELECT 1 FROM runs WHERE run_id"):
@@ -765,7 +780,7 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
 class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_production_enrollment_and_reopen_are_source_bound(self):
         db = _TxnFixture()
-        writer = SimpleNamespace(db=db, prove=AsyncMock())
+        writer = SimpleNamespace(db=db, prove=AsyncMock(), lock_foundation=AsyncMock())
         gate = AdmissionGate(db, production_writer=writer)
         self.assertTrue(gate.uncertain)
         await gate.enroll_production()
@@ -810,7 +825,7 @@ class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_lost_production_writer_blocks_claims_and_new_work_until_recorded_proof(self):
         db = _TxnFixture()
-        writer = SimpleNamespace(db=db, prove=AsyncMock())
+        writer = SimpleNamespace(db=db, prove=AsyncMock(), lock_foundation=AsyncMock())
         gate = AdmissionGate(db, production_writer=writer)
         await gate.enroll_production()
         op = UUID((await gate.status())["operationId"])
@@ -828,6 +843,81 @@ class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
             await gate.confirm_observed(epoch=2, phase="open", operation=None, expected_source_sha=_SOURCE_SHA,
                                         current_source_sha=lambda: _SOURCE_SHA)
         self.assertEqual(db.row, ("open", 2, None))
+
+    async def test_ownership_only_mode_checks_every_write_and_exposes_no_pause_routes(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove_unenrolled=AsyncMock())
+        gate = AdmissionGate(db, production_writer=writer, pause_enabled=False)
+        host = SimpleNamespace(admission_gate=gate)
+        app = create_control_app(host, token="fixture-only")
+        auth = {"Authorization": "Bearer fixture-only"}
+        self.assertFalse(gate.uncertain)
+        async with gate.preparation():
+            async with db.write_tx() as cur:
+                await gate.require_submission(cur)
+                self.assertTrue(await gate.allow_claim(cur))
+        writer.prove_unenrolled.assert_awaited_with(cur, read_only=False)
+        await gate.require_release_writer()
+        self.assertTrue(writer.prove_unenrolled.await_args.kwargs["read_only"])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            self.assertEqual((await client.get("/admission/status", headers=auth)).status_code, 404)
+        writer.prove_unenrolled.side_effect = OSError("fixture lost writer")
+        with self.assertRaises(ApiError) as denied:
+            async with db.write_tx() as cur:
+                await gate.require_submission(cur)
+        self.assertEqual(denied.exception.code, "ADMISSION_STATE_UNAVAILABLE")
+        with self.assertRaises(ApiError):
+            await gate.require_release_writer()
+        with self.assertRaises(ApiError):
+            async with gate.preparation():
+                self.fail("a hook must not start after the writer was lost")
+        with gate.claiming() as allowed:
+            self.assertFalse(allowed)
+        self.assertTrue(gate.uncertain)
+
+
+    async def test_active_hook_survives_writer_handoff_and_blocks_successor_seal(self):
+        db = _TxnFixture()
+        old_writer = SimpleNamespace(db=db, prove_unenrolled=AsyncMock())
+        new_writer = SimpleNamespace(db=db, prove=AsyncMock(), lock_foundation=AsyncMock())
+        old_gate = AdmissionGate(db, production_writer=old_writer, pause_enabled=False)
+        next_gate = AdmissionGate(db, production_writer=new_writer)
+        activity = lambda: {"activeRequests": 0, "activeWorkers": 0, "dispatcherTasks": 0}
+        async with old_gate.durable_hook():
+            active_receipt, = db.hook_receipts
+            old_writer.prove_unenrolled.side_effect = OSError("lost writer")
+            await next_gate.enroll_production()
+            observed = await next_gate.status(activity=activity)
+            self.assertEqual(observed["work"]["packageHooks"], 1)
+            op = UUID(observed["operationId"])
+            await next_gate.confirm_observed(epoch=1, phase="draining", operation=op, expected_source_sha=_SOURCE_SHA,
+                                             current_source_sha=lambda: _SOURCE_SHA)
+            with self.assertRaises(ApiError) as not_idle:
+                await next_gate.seal(op, 1, workers=lambda: 0, activity=activity)
+            self.assertEqual(not_idle.exception.code, "ADMISSION_NOT_DRAINED")
+            # The public settings repository has no route to expose or erase this key.
+            ordinary = PostgresSettingsRepo(db)
+            self.assertIsNone(await ordinary.get(active_receipt))
+            with self.assertRaises(ApiError):
+                await ordinary.put_checked(active_receipt, 0, {})
+            with self.assertRaises(ApiError):
+                await ordinary.delete_checked(active_receipt, 1)
+            self.assertEqual(await ordinary.list_prefix(""), [])
+        self.assertEqual((await next_gate.status(activity=activity))["work"]["packageHooks"], 0)
+        self.assertEqual((await next_gate.seal(op, 1, workers=lambda: 0, activity=activity))["phase"], "sealed")
+
+    async def test_unknown_hook_keeps_its_receipt_when_another_hook_finishes(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove_unenrolled=AsyncMock())
+        gate = AdmissionGate(db, production_writer=writer, pause_enabled=False)
+        with self.assertRaises(OSError):
+            async with gate.durable_hook():
+                raise OSError("fixture unconfirmed worker response")
+        lost_receipt, = db.hook_receipts
+        async with gate.durable_hook():
+            self.assertEqual(len(db.hook_receipts), 2)
+        self.assertEqual(db.hook_receipts, {lost_receipt})
+
 
 
 if __name__ == "__main__":

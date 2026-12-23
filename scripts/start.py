@@ -396,11 +396,6 @@ def main(argv: list[str] | None = None) -> int:
                 async with db.write_tx() as cur:
                     await apply_migrations(cur)
 
-        async def _open_database() -> None:
-            if db is not None:
-                await db.open()
-                await _apply_database_migrations()
-
         class LauncherServer(uvicorn.Server):
             # All listeners share the launcher's single shutdown signal handler.
             def capture_signals(self):
@@ -436,8 +431,8 @@ def main(argv: list[str] | None = None) -> int:
             async def _run_servers() -> int:
                 async with AsyncExitStack() as resources:
                     admission_gate = None
-                    production_db = settings.is_production and db is not None
-                    if production_db:
+                    managed_database = db is not None
+                    if managed_database:
                         from backend.hotupdate.production_admission import (
                             hold_production_writer, prepare_production_admission,
                         )
@@ -477,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
 
                         host = RuntimeHost(
                             settings=settings, db=db, run_store=run_store, scheduler=scheduler,
-                            cancel_registry=CancelRegistry(), manage_db_lifecycle=not production_db,
+                            cancel_registry=CancelRegistry(), manage_db_lifecycle=not managed_database,
                             auto_migrate=args.auto_migrate, baseline_dirty=dirty,
                             packages_root=resolved_packages, assets_root=resolved_assets,
                             update_root=update_root, require_main_provenance=args.require_main_provenance,
@@ -497,12 +492,9 @@ def main(argv: list[str] | None = None) -> int:
                             settings=settings, generation_settings=settings, db=db, run_store=run_store,
                             scheduler=scheduler, cancel_registry=None, data_dir=settings.data_dir,
                             packages_root=resolved_packages, assets_root=resolved_assets,
-                            bun_executable=settings.bun_executable, **build_options,
+                            bun_executable=settings.bun_executable, admission_gate=admission_gate, **build_options,
                         )
                         services = build_services(context)
-                        if db is not None and not production_db:
-                            resources.push_async_callback(db.close)
-                            await _open_database()
                         admin_app, pub_app = build_apps(
                             context, services, manage_worker_lifecycle=True,
                             public_enabled=settings.public_port is not None,
@@ -555,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
                             control_port = _bound_port(control_srv)
                             _publish_control_file(settings.data_dir, port=control_port, token=token)
                             event.update(controlPort=control_port, hotUpdateEnabled=True)
-                            if admission_gate is not None:
+                            if admission_gate is not None and admission_gate.pause_enabled:
                                 event["admissionPauseOnly"] = True
                         print(json.dumps(event, separators=(",", ":")), flush=True)
                         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
