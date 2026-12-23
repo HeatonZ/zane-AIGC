@@ -215,10 +215,10 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
                               "sceneRunId":active["sceneRunId"],"brief":"Original shot "+shot,
                               "files":active["files"],"takes":[active],
                               "outputs":[{"key":"meta","type":"text","value":"old original projection"}]}
-        # The selected take is the first of ten existing projected rows. Native
-        # Bun compaction will omit it when a new candidate becomes row eleven.
+        # Eleven real takes: the currently selected A was already dropped
+        # by native ten-entry summary compaction before the new retake.
         segments["s03"]["takes"].extend(
-            {"takeId":f"older-{n}","status":"completed"} for n in range(1,10)
+            {"takeId":f"older-{n}","status":"completed"} for n in range(1,11)
         )
         refs = [{**a,"assetName":"approved fixture role","url":"https://invalid.example.test/old-location.png"}]
         if add_foreign_ref_to_old_ledger:
@@ -228,7 +228,10 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
               "mergedFile":{"url":"/fixture/original-published.mp4","kind":"video"}}
         await self.repo.kv_set(PACKAGE,owner_a+"/"+self.shard,expected_revision=before.revision,value=ep)
         summary = await self.repo.kv_get(PACKAGE,owner_a+"/episode-state")
-        index = {"episodes":{self.fixture["key"]:{**self.fixture,"segments":segments}},"activeEpisode":"different"}
+        index_segments = {**segments, "s03":{**segments["s03"],"takes":segments["s03"]["takes"][-10:]}}
+        self.assertNotIn("old-s03", [t["takeId"] for t in index_segments["s03"]["takes"]])
+        self.assertEqual(index_segments["s03"]["activeTakeId"],"old-s03")
+        index = {"episodes":{self.fixture["key"]:{**self.fixture,"segments":index_segments}},"activeEpisode":"different"}
         await self.repo.kv_set(PACKAGE,owner_a+"/episode-state",expected_revision=summary.revision,value=index)
         original = await self.repo.kv_get(PACKAGE,owner_a+"/"+self.shard)
         other = await self.repo.kv_get(PACKAGE,owner_b+"/"+self.shard)
@@ -333,13 +336,13 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(candidate["takeId"],"old-s03")
         self.assertIn("RetakeCueAlpha",candidate["brief"])
         self.assertEqual([take["takeId"] for take in new03["takes"]],
-                         ["old-s03",*(f"older-{n}" for n in range(1,10)),candidate["takeId"]])
+                         ["old-s03",*(f"older-{n}" for n in range(1,11)),candidate["takeId"]])
         index = await self.repo.kv_get(PACKAGE,owner+"/episode-state")
         self.assertEqual(index.value["activeEpisode"],"different")
         projected = index.value["episodes"][identity["episodeKey"]]["segments"]["s03"]
         self.assertEqual(projected["activeTakeId"],"old-s03")
         self.assertEqual([take["takeId"] for take in projected["takes"]],
-                         ["old-s03",*(f"older-{n}" for n in range(2,10)),candidate["takeId"]])
+                         ["old-s03",*(f"older-{n}" for n in range(3,11)),candidate["takeId"]])
         for shot in ("s01","s02","s04"):
             self.assertEqual(index.value["episodes"][identity["episodeKey"]]["segments"][shot],before.value["segments"][shot])
         ledger = lambda: [e for e in self.credit._entries if e.ref_type == "package_run" and e.ref_id == rid]
