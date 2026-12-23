@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -45,6 +46,11 @@ class _TxnFixture:
         self.ack_lost = False
         self.before_tx_exit = None
         self.claim_projection = None
+        self.runs = {}
+        self.parent_snapshots = {}
+        self.admission_table = True
+        self.foundation_table = True
+        self.run_ack_lost = False
         self.revoke_before_claim = None
 
     @asynccontextmanager
@@ -59,6 +65,10 @@ class _TxnFixture:
                     raise OSError("fixture commit acknowledgement unavailable")
             if self.before_tx_exit is not None:
                 self.before_tx_exit()
+            self.runs.update(cur.run_changes)
+            if cur.inserted and self.run_ack_lost:
+                self.run_ack_lost = False
+                raise OSError("fixture lost commit ACK after persisting child run")
 
     @asynccontextmanager
     async def read_only_tx(self):
@@ -71,6 +81,8 @@ class _Cursor:
         self.db = db
         self.result = None
         self.pending = None
+        self.run_changes = {}
+        self.inserted = False
 
     async def execute(self, query, params=None):
         statement = " ".join(query.split())
@@ -78,6 +90,8 @@ class _Cursor:
         if "SELECT phase, epoch, operation_id" in statement:
             if self.db.read_broken:
                 raise OSError("fixture database unavailable")
+            if not self.db.admission_table:
+                raise OSError("fixture's 0001 database has no 0005 admission table")
             self.result = self.db.row
         elif statement.startswith("UPDATE release_work_admission"):
             self.pending = tuple(params)
@@ -88,14 +102,68 @@ class _Cursor:
             self.result = self.db.db_busy
         elif statement.startswith("SELECT 1 FROM runs WHERE claim_token"):
             self.result = None
+        elif statement.startswith("SELECT 1 FROM runs WHERE run_id"):
+            self.result = (1,) if params[0] in self.db.runs else None
+        elif statement.startswith("SELECT COUNT(*)::bigint FROM runs"):
+            self.result = (0,)
+        elif statement.startswith("INSERT INTO runs"):
+            a, b, c, version, owner, parent, resumed, rerun, steps, reserve, submission, snapshot = params
+            self.result = [a, b, c, version, owner, parent, resumed, rerun, "queued", None, None, None,
+                           steps, 0, reserve, 0, 1, json.loads(submission), json.loads(snapshot),
+                           "2026-12-23T00:00:00Z", "2026-12-23T00:00:00Z"]
+            self.run_changes[a] = self.result
+            self.inserted = True
+        elif statement.startswith("SELECT run_id, project_key, scene_id"):
+            self.result = self.db.runs.get(params[0])
+        elif statement.startswith("SELECT COALESCE(MAX(sequence), -1)"):
+            self.result = (0,)
+        elif statement.startswith(("INSERT INTO run_events", "INSERT INTO run_transition_journal",
+                                   "SELECT subscription_id, statuses_jsonb")):
+            self.result = []
         elif statement.startswith("SELECT r.run_id, r.package_run_id"):
-            self.result = self.db.claim_projection
+            if not self.db.foundation_table:
+                raise OSError("fixture cannot read the 0001 package run table")
+            self.result = self.db.claim_projection or self._claim_projected(statement, params)
             if self.db.revoke_before_claim is not None:
                 self.db.revoke_before_claim()
+        elif statement.startswith("SELECT run_id FROM runs"):
+            # The original ungated SQL deliberately models the bug in RED.
+            self.result = next(((r[0],) for r in self.db.runs.values()
+                                if r[1] == params[0] and r[8] == "queued"), None)
         elif statement.startswith("UPDATE runs SET status = 'running'"):
-            self.result = None  # record selection-to-write; no simulated lease returned
+            row = self.db.runs.get(str(params[2]))
+            self.result = None
+            if row is not None and row[8] == "queued":
+                self.result = list(row)
+                self.result[8:11] = ["running", params[0], "2026-12-23T00:00:30Z"]
+                self.result[16] += 1
+                self.run_changes[row[0]] = self.result
         else:
             raise AssertionError(f"unexpected write or query: {statement}")
+
+
+    def _claim_projected(self, statement, params):
+        project, live = params
+        for row in self.db.runs.values():
+            if row[1] != project or row[8] != "queued":
+                continue
+            parent = row[5]
+            parent_snapshot = self.db.parent_snapshots.get(parent, {})
+            marked_parent = "releaseAdmissionGuard" in parent_snapshot or "admissionHold" in parent_snapshot
+            is_child = "releaseChildAdmission" in row[18]
+            lineage_only = row[7] is not None and "rerun_from_run_id IS NULL" in statement
+            protected = is_child or (marked_parent and not lineage_only)
+            if protected and not (
+                parent in live and self.db.parents.get(parent) == ("running", row[4])
+                and parent_snapshot.get("releaseAdmissionGuard") is True and "admissionHold" not in parent_snapshot
+                and (not is_child or row[18].get("releaseChildAdmission") == parent)
+            ):
+                continue
+            return row[0], parent, protected
+        return None
+
+    async def fetchall(self):
+        return self.result or []
 
     async def fetchone(self):
         return self.result
@@ -351,6 +419,56 @@ class AdmissionGateTests(unittest.IsolatedAsyncioTestCase):
         self.gate.release_parent(parent)
 
 
+    async def _submit_claim_fixture(self, store, *, parent=None, permit=None):
+        return await store.submit_run(
+            run_id=uuid4(), project_key="default", scene_id="fixture", scene_version=None,
+            owner_user_id="owner", package_run_id=parent, resumed_from_run_id=None,
+            rerun_from_run_id=None, step_count=1, max_reserved_credits=0, submission={},
+            snapshot={"workflow": {"steps": [{"id": "probe"}]}, "stepStates": {}},
+            **({"release_parent_permit": permit} if permit is not None else {}),
+        )
+
+    async def test_restart_gate_off_does_not_claim_original_child_on_foundation_schema(self):
+        original = PostgresRunStore(self.db, admission_gate=self.gate)
+        self.db.parents["guarded"] = ("running", "owner")
+        self.db.parent_snapshots["guarded"] = {"releaseAdmissionGuard": True}
+        permit = self.gate.register_parent("guarded", "owner")
+        child = await self._submit_claim_fixture(original, parent="guarded", permit=permit)
+        ordinary = await self._submit_claim_fixture(original)
+        self.gate.release_parent(permit)
+        self.db.admission_table = False  # default branch may run with only migration 0001
+        restarted = PostgresRunStore(self.db)
+        claimed = await restarted.claim_next("default", uuid4(), 30)
+        self.assertEqual(claimed.run_id, ordinary.run_id)
+        self.assertIsNone(await restarted.claim_next("default", uuid4(), 30))
+        self.assertEqual((await restarted.get_run(child.run_id)).status, "queued")
+        self.assertEqual(child.snapshot.get("releaseChildAdmission"), "guarded")
+        # If the parent lookup itself is unavailable, never run a SELECT without it.
+        self.db.foundation_table = False
+        with self.assertRaisesRegex(OSError, "0001 package run table"):
+            await restarted.claim_next("default", uuid4(), 30)
+        self.assertEqual(self.db.runs[str(child.run_id)][8], "queued")
+
+    async def test_terminal_guarded_parent_admin_rerun_is_top_level_and_claimable(self):
+        original = PostgresRunStore(self.db, admission_gate=self.gate)
+        self.db.parents["guarded"] = ("running", "owner")
+        self.db.parent_snapshots["guarded"] = {"releaseAdmissionGuard": True}
+        permit = self.gate.register_parent("guarded", "owner")
+        source = await self._submit_claim_fixture(original, parent="guarded", permit=permit)
+        self.db.runs[str(source.run_id)][8] = "completed"
+        self.gate.release_parent(permit)
+        self.db.parents["guarded"] = ("completed", "owner")
+        api = RunService(original, admission_gate=self.gate)
+        result = await api.execute_rerun(str(source.run_id), ExecuteRerunRequest(), owner_user_id="owner",
+                                        principal=SimpleNamespace(role="admin"))
+        row = await original.get_run(UUID(result.runId))
+        self.assertEqual(row.package_run_id, "guarded")
+        self.assertEqual(row.rerun_from_run_id, source.run_id)
+        self.assertNotIn("releaseChildAdmission", row.snapshot)
+        claimed = await original.claim_next("default", uuid4(), 30)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.run_id, row.run_id)
+
     def test_opt_in_has_no_production_or_unfenced_store_mode(self):
         store = PostgresRunStore(self.db, admission_gate=self.gate)
         for settings, candidate, require_main in (
@@ -433,6 +551,12 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                  idempotency_key="init:u1", actor_user_id="u1", note="fixture")
 
         class Repo(MemoryPackageRepo):
+            async def create_package_run(self, **kwargs):
+                row = await super().create_package_run(**kwargs)
+                db.parents[row.package_run_id] = (row.status, row.owner_user_id)
+                db.parent_snapshots[row.package_run_id] = row.snapshot
+                return row
+
             async def hold_package_run(self, run_id, evidence):
                 if broken_hold:
                     raise OSError("fixture cannot persist detailed hold")
@@ -473,6 +597,18 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
             submit_run=submit, cancel_run=AsyncMock(),
             get_run=AsyncMock(side_effect=lambda run_id, **kw: detail(run_id, "completed")),
         )
+        materialized = root / "resolved-input.test"
+        if mode == "commit-ack":
+            materialized.write_text("fixture input", encoding="utf-8")
+            self.enterContext(patch("backend.domains.runs.service.contains_asset_references", return_value=True))
+            self.enterContext(patch("backend.domains.runs.service.materialize_asset_references", new=AsyncMock(
+                return_value=SimpleNamespace(input_values={}, created_paths=(materialized,), created_dirs=()),
+            )))
+            db.run_ack_lost = True
+            runs = RunService(PostgresRunStore(db, admission_gate=gate), admission_gate=gate,
+                              data_dir=root, asset_service=object())
+            runs.cancel_run = AsyncMock()
+
         runtime = PackageRuntime(None, runs, None, repo, data_dir=root, admission_gate=gate)
         runtime._workflow = AsyncMock(return_value=(1, {"steps": [{"id": "f"}]}))
         runtime._outputs = lambda run: []
@@ -499,7 +635,8 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
                                 principal=owner, enforce_package_acl=True)
         task = service._active_tasks["parent"]
         return SimpleNamespace(db=db, gate=gate, owner=owner, credit=credit, repo=repo, svc=service,
-                               runs=runs, attempts=attempts, writes=writes, waiting=waiting, task=task)
+                               runs=runs, attempts=attempts, writes=writes, waiting=waiting, task=task,
+                               materialized=materialized)
 
     async def recover(self, env):
         env.db.read_broken = False
@@ -589,7 +726,6 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await env.credit.get_balance_summary("u1"))[0], reserved)
         env.runs.cancel_run.assert_awaited_once()
 
-
     async def test_normal_timeout_and_ordinary_error_are_not_held(self):
         with patch("backend.domains.packages.runtime._SCENE_TIMEOUT_SECONDS", 0.025):
             env = await self.fixture("running")
@@ -602,6 +738,25 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "failed")
         self.assertEqual(len(env.attempts), 1)
         self.assertEqual(env.writes, [])
+
+    async def test_child_insert_survives_lost_commit_ack_with_original_id_and_parent_reserve(self):
+        env = await self.fixture("commit-ack")
+        result = await asyncio.wait_for(env.task, 2)
+        submissions = [(sql, args) for sql, args in env.db.actions if sql.startswith("INSERT INTO runs")]
+        self.assertEqual(len(submissions), 1)
+        original_id = submissions[0][1][0]
+        self.assertIn(original_id, env.db.runs)
+        self.assertEqual(result.status, "running")
+        hold = result.snapshot["admissionHold"]
+        self.assertEqual(hold["childRunId"], original_id)
+        self.assertEqual(hold["reason"], "child_submission_unconfirmed")
+        self.assertEqual(result.settledCreditsUnits, 0)
+        self.assertLess((await env.credit.get_balance_summary("u1"))[0], 10000)
+        self.assertTrue(env.materialized.exists())
+        env.runs.cancel_run.assert_not_awaited()
+        restarted = PostgresRunStore(env.db)
+        self.assertIsNone(await restarted.claim_next("default", uuid4(), 30))
+        self.assertEqual((await restarted.get_run(UUID(original_id))).status, "queued")
 
 
 if __name__ == "__main__":

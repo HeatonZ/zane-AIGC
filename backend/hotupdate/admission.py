@@ -31,7 +31,7 @@ class _ParentPermit:
 class _ParentPause:
     child_run_id: str | None
     needs_reconciliation: bool = False
-
+    reason: str = "admission_recovery_required"
 
 
 class _UnconfirmedAdmission(ApiError):
@@ -172,13 +172,15 @@ class AdmissionGate:
     def parent_wait(self, permit: object) -> dict[str, str | None] | None:
         if not isinstance(permit, _ParentPermit) or permit not in self._parent_waits:
             return None
-        return {"reason": "admission_recovery_required", "childRunId": self._parent_waits[permit].child_run_id,
-                "action": "reconcile_original_run"}
+        pause = self._parent_waits[permit]
+        return {"reason": pause.reason, "childRunId": pause.child_run_id, "action": "reconcile_original_run"}
 
-    def hold_parent(self, permit: object, *, child_run_id: str | None) -> None:
+    def hold_parent(
+        self, permit: object, *, child_run_id: str | None, reason: str = "admission_recovery_required",
+    ) -> None:
         if not isinstance(permit, _ParentPermit) or self._parents.get(permit.run_id) is not permit:
             raise RuntimeError("missing parent admission")
-        self._parent_waits[permit] = _ParentPause(child_run_id, needs_reconciliation=True)
+        self._parent_waits[permit] = _ParentPause(child_run_id, needs_reconciliation=True, reason=reason)
         raise _RecoveryHold() from None
 
     def claimable_parents(self) -> list[str]:

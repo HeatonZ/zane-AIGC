@@ -18,7 +18,7 @@ from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import EpisodeChildAdmission, Principal, resolve_contained_path
 from backend.engine.contracts import step_capability_id
 from backend.engine.executor import WorkflowExecutor, _resolve_ref, diff_run_wire
-from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
+from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, RunSubmissionUnconfirmed, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
 from backend.engine.scene_expand import expand_workflow_scenes
 from backend.hotupdate.cancel import CancelRegistry
@@ -436,6 +436,9 @@ class RunService:
                 **({"episode_admission": episode_admission} if episode_admission is not None else {}),
                 **({"release_parent_permit": release_parent_permit} if release_parent_permit is not None else {}),
             )
+        except RunSubmissionUnconfirmed:
+            # The committed run may already reference these exact materialized files.
+            raise
         except Exception:
             for path in materialized_paths:
                 try:

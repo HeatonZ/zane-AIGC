@@ -22,6 +22,7 @@ from backend.domains.runs.asset_media import _LEGACY_IMAGE_KEYS
 from backend.domains.runs.models import CancelRunRequest, RunDetailResponse, SubmitRunRequest
 from backend.domains.runs.service import RunService
 from backend.domains.scenes.service import SceneService
+from backend.engine.queue import RunSubmissionUnconfirmed
 from backend.engine.archived_media import media_collection, media_items
 from backend.engine.providers.video_postproc import run_process
 
@@ -310,6 +311,10 @@ class PackageRuntime:
                             **({"episode_admission": grant} if grant is not None else {}),
                             **({"release_parent_permit": permit} if permit is not None else {}),
                         )
+                    except RunSubmissionUnconfirmed as exc:
+                        if gate is None or str(exc.run_id) != run_id:
+                            raise
+                        gate.hold_parent(permit, child_run_id=run_id, reason="child_submission_unconfirmed")
                     except ApiError as exc:
                         if gate is None or not gate.allows_waiting_after_rejection(exc):
                             raise
