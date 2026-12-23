@@ -45,6 +45,8 @@
 
 `prepare` 用 `git archive` 固定提交并写入 `manifest.json`（提交、发布标识、文件 SHA256 清单）；`validate` 在隔离命名空间执行构建与契约检查。快照必须位于配置的 `--update-root` 下；缺少受保护来源、锁定文件不一致或校验失败都不得切换。
 
+根 `package.json` 只有合法的顶层 `version` 变化，不再被当作依赖变更。启动/构建脚本、包管理器、运行时版本、依赖和其它字段（包括会改变条件导出语义的键顺序）必须不变；非法 JSON、重复键或无效版本会被拒绝。版本豁免不是发布授权：`prepare` 的 `--deploy-main-sha` 不会更新现役 RuntimeHost 启动时校验的 SHA。现役宿主依然只接收该批准 SHA 或其祖先的真实 Git 快照，旧宿主也不会因加载新一代业务代码而换成新版宿主策略。
+
 ## 切换、核验和回退
 
 切换前由操作者确认没有待审核、在途或准备中的任务，并核验实际进程身份和备份。代码在候选验证通过后立即提升 current，端口不变；旧请求与已领取任务继续引用旧 generation，保留期从旧代 active requests/active workers 均归零时开始计时，随后才释放旧代。不能把旧代排空计时当作提升前自动空闲检查：
@@ -87,7 +89,7 @@ pg_restore --clean --if-exists --no-owner --no-privileges --dbname "<目标数�
 ## 边界与验证
 
 - 单个 RuntimeHost 进程内以唯一包名加载 generation，不用 `importlib.reload`；受保护模块直接别名到宿主模块，避免类身份和异常类型分裂。
-- `package-lock.json` 是宿主本地预置文件，不纳入 Git 跟踪，也不包含在 `git archive` 热更新快照中；它的内容变化、新增或删除不会触发 `HOT_UPDATE_DEPENDENCY_CHANGED`。`package.json`、`backend/requirements.txt` 等真实依赖声明的变化或缺失仍会阻断切换，provenance、受保护模块、迁移与契约门禁不变。
+- `package-lock.json` 是宿主本地预置文件，不纳入 Git 跟踪，不包含在热更新快照里；前端启动仍以它校验本机依赖。根包非版本配置、`backend/requirements.txt` 的变化或缺失仍阻断切换。快照若携带 `bun.lock`、`bun.lockb` 或根/后端的 `uv.lock`，这些锁也必须逐字节相同。来源、受保护模块、迁移与契约门禁不变。
 - 旧 generation 只关闭自己拥有的资源，不关闭共享连接池、队列或调度器。Bun 静态进程由启动器单独管理，Python generation 提升不自动重编译或重启前端；生命周期细节见 [源码架构](../design/source-architecture.md#稳定宿主与-generation)。
 - 当前后端没有自动 `needs_attention` 状态实现；遇到数据库 schema 变化、候选身份不明或停机/激活回执未知，按人工停止规则处理：暂停后续部署与配置变更，保存 `status`/日志并人工核查；不自动恢复数据库、不重复提交发布标识、不手工删除仍被快照引用或保留的 generation。
 - 部署验证：`bun run ci:local`、`bun run test:python`、`bun run docs:ai:check`、`bun run ai:doctor` 都在候选提交上执行；结果必须记录提交 SHA，不能沿用历史结果。
