@@ -1820,7 +1820,7 @@ POST /api/v1/admin/drama-episodes/actions
 - MCP：`admin_act_on_owner_episode`
 - 幂等：`client_id`
 
-操作既有用户分集；重拍可带本段提示及已登记素材，新片不自动选用，同请求不重复执行
+操作既有用户分集；重拍可带本段提示及已登记素材、不自动选新片；合片可设自动字幕；同请求不重复执行
 
 ## list_system_feedback
 
