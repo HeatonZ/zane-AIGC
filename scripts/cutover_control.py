@@ -1,8 +1,9 @@
-"""Cutover preflight (idle + schema + Git gate) and rollback schema-compatibility guard CLI."""
+"""Read-only cutover preflight and rollback schema-compatibility guard CLI."""
 from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,72 @@ async def _fetch_applied_versions(dsn: str) -> dict[int, str]:
         await db.close()
 
 
+@dataclass(frozen=True, slots=True)
+class _PgDrainObservation:
+    runs: dict[str, int] | None = None
+    packages: dict[str, int] | None = None
+    reason: str | None = None
+    missing_tables: tuple[str, ...] = ()
+
+    def issues(self) -> list[str]:
+        issues: list[str] = []
+        if self.reason is not None:
+            issues.append(f"PG_DRAIN_UNKNOWN:{self.reason}")
+        if self.runs:
+            issues.append(f"PG_ACTIVE_RUNS:{self.runs}")
+        if self.packages:
+            issues.append(f"PG_ACTIVE_PACKAGE_RUNS:{self.packages}")
+        return issues
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "kind": "read_only_snapshot",
+            "admissionFenced": False,
+            "status": "unknown" if self.reason is not None else (
+                "busy" if self.runs or self.packages else "no_nonterminal_rows_observed"
+            ),
+            "reason": self.reason,
+            "missingTables": list(self.missing_tables),
+        }
+
+
+async def _observe_pg_drain(cur: Any) -> _PgDrainObservation:
+    tables = ("runs", "code_package_runs")
+    await cur.execute("SELECT to_regclass('public.runs'), to_regclass('public.code_package_runs')")
+    registry = await cur.fetchone()
+    missing = tuple(table for table, present in zip(tables, registry, strict=True) if present is None)
+    if missing:
+        return _PgDrainObservation(reason="missing_tables", missing_tables=missing)
+
+    # One statement is essential: two READ COMMITTED queries could each see zero
+    # at different moments during a parent/child handoff. This observes durable
+    # rows only; in-process preparation and new admissions are not fenced.
+    await cur.execute(
+        """
+        SELECT 'workflow' AS work_kind,
+               CASE WHEN status IN ('queued', 'running', 'cancelling', 'waiting')
+                    THEN status ELSE 'unknown' END AS bucket,
+               COUNT(*)
+        FROM public.runs
+        WHERE status IS NULL OR status NOT IN ('completed', 'failed', 'cancelled', 'stale')
+        GROUP BY 2
+        UNION ALL
+        SELECT 'package',
+               CASE WHEN status = 'running' THEN status ELSE 'unknown' END,
+               COUNT(*)
+        FROM public.code_package_runs
+        WHERE status IS NULL OR status NOT IN ('completed', 'failed')
+        GROUP BY 2
+        """
+    )
+    counts: dict[str, dict[str, int]] = {"workflow": {}, "package": {}}
+    for kind, status, count in await cur.fetchall():
+        counts[kind][status] = count
+    runs, packages = counts["workflow"], counts["package"]
+    reason = "unrecognized_status" if "unknown" in runs or "unknown" in packages else None
+    return _PgDrainObservation(runs=runs, packages=packages, reason=reason)
+
+
 async def _run_preflight(
     *,
     dsn: str,
@@ -80,10 +147,10 @@ async def _run_preflight(
         issues.append("GIT_WORKTREE_DIRTY")
 
     applied: dict[int, str] = {}
-    pg_active_counts: dict[str, int] = {}
+    observation = _PgDrainObservation(reason="read_failed")
     db = Database(dsn, min_size=1, max_size=2)
-    await db.open()
     try:
+        await db.open()
         async with db.read_only_tx() as cur:
             await cur.execute("SELECT to_regclass('public.schema_migrations')")
             if (await cur.fetchone())[0] is None:
@@ -100,20 +167,17 @@ async def _run_preflight(
                 except MigrationChecksumError as exc:
                     issues.append(f"CHECKSUM_MISMATCH:{exc}")
 
-            await cur.execute("SELECT to_regclass('public.runs')")
-            if (await cur.fetchone())[0] is not None:
-                await cur.execute(
-                    """
-                    SELECT status, COUNT(*) FROM runs
-                    WHERE status IN ('queued', 'running', 'cancelling', 'waiting')
-                    GROUP BY status
-                    """
-                )
-                pg_active_counts = {str(r[0]): int(r[1]) for r in await cur.fetchall()}
-                if pg_active_counts:
-                    issues.append(f"PG_ACTIVE_RUNS:{pg_active_counts}")
+            observation = await _observe_pg_drain(cur)
+    except Exception:
+        # An unavailable or aborted read does not authorize cutover. Do not
+        # echo database driver messages that can contain connection details.
+        observation = _PgDrainObservation(reason="read_failed")
     finally:
-        await db.close()
+        try:
+            await db.close()
+        except Exception:
+            observation = _PgDrainObservation(reason="read_failed")
+    issues.extend(observation.issues())
 
     sqlite_inflight: list[dict[str, Any]] = []
     sqlite_pending_fin = 0
@@ -135,7 +199,9 @@ async def _run_preflight(
         "gitHead": git_head,
         "gitClean": git_clean,
         "schemaVersions": sorted(applied.keys()),
-        "pgActiveRuns": pg_active_counts,
+        "pgActiveRuns": observation.runs,
+        "pgActivePackageRuns": observation.packages,
+        "pgDrainObservation": observation.report(),
         "sqliteInflightCount": len(sqlite_inflight),
         "sqlitePendingCreditFinalizations": sqlite_pending_fin,
         "issues": issues,
@@ -171,7 +237,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cutover and rollback verification CLI for backend v2.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    pre = sub.add_parser("preflight", help="Check Git, PG schema, PG active runs, and optional SQLite idle state.")
+    pre = sub.add_parser("preflight", help="Read Git, schema, workflow and package work; does not stop admissions.")
     pre.add_argument("--dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
     pre.add_argument("--sqlite", default="")
     pre.add_argument("--repo-root", default=str(ROOT))

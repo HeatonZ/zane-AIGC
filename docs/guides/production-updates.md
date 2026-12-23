@@ -51,6 +51,8 @@
 
 切换前由操作者确认没有待审核、在途或准备中的任务，并核验实际进程身份和备份。代码在候选验证通过后立即提升 current，端口不变；旧请求与已领取任务继续引用旧 generation，保留期从旧代 active requests/active workers 均归零时开始计时，随后才释放旧代。不能把旧代排空计时当作提升前自动空闲检查：
 
+`scripts/cutover_control.py preflight` 只读检查 Git、schema 和同一次数据库快照里的 `pgActiveRuns`、`pgActivePackageRuns`。即使子任务已经结束，只要场景包父任务还在保存结果或结算，就不能算空闲。缺表、异常状态和读不到的结果会标为 `pgDrainObservation.status=unknown` 并阻断预检。即使显示 `no_nonterminal_rows_observed`，也只代表当时没读到未终态记录；`admissionFenced=false`，不代表已停止接新任务或可以自动切换。首次安装新的稳定宿主仍需单独维护确认。
+
 ```powershell
 & $env:ZANE_PYTHON -B scripts/hot_update.py apply `
   --snapshot <快照路径> --data-dir <受管数据目录>
