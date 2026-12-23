@@ -21,7 +21,7 @@ import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
 import { groupEpisodesBySeries } from "../lib/multiTurnLayout";
 
 type Take = { takeId: string; at?: string; status?: string; error?: string; packageRunId?: string; files?: string[] };
-type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string; [key: string]: unknown };
+type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string | null; [key: string]: unknown };
 type Episode = Record<string, unknown> & { segments?: Record<string, Segment> };
 
 /** 建剧/建集向导里的一块：剧集与画面、全局设定、资产素材各成一块。 */
@@ -236,6 +236,10 @@ export function MultiTurnWorkspace({
   const showSeriesEpisodeCreate = Boolean(seriesMode && !showSeriesCreate && !showSeriesEdit && creating && activeSeries);
   const showSegmentsRail = !seriesMode || Boolean(activeEpisode && !showSeriesCreate && !showSeriesEdit && !showSeriesEpisodeCreate);
   const currentSegmentRecord = !draft && selectedSegment ? segments.find(([key]) => key === selectedSegment)?.[1] : undefined;
+  const currentTakes = currentSegmentRecord?.takes ?? [];
+  const activeTakeId = currentSegmentRecord?.activeTakeId;
+  const hasActiveTake = currentTakes.some(take => take.takeId === activeTakeId);
+  const showTakeHistory = currentTakes.length > 1 || (currentTakes.length === 1 && !hasActiveTake);
   const currentEpisodeMeta = activeSeriesGroup?.episodes.find(ep => ep.key === activeEpisode);
   const activeEpisodeDisplay = currentEpisodeMeta ? `第 ${currentEpisodeMeta.episodeNo} 集` : activeEpisode;
 
@@ -984,16 +988,16 @@ export function MultiTurnWorkspace({
                 </div>
 
                 <aside className="mtw-inspector" aria-label="本段参考与版本">
-                  {(currentSegmentRecord?.takes?.length ?? 0) > 1 && (
+                  {showTakeHistory && (
                     <section className="mtw-takes-card" aria-label="历史版本">
                       <div className="mtw-takes-head">
                         <History size={14} aria-hidden="true" />
                         <h3>历史版本抽卡</h3>
-                        <span className="mtw-count-pill">{currentSegmentRecord?.takes?.length}</span>
+                        <span className="mtw-count-pill">{currentTakes.length}</span>
                       </div>
                       <ol className="mtw-takes-list">
-                        {currentSegmentRecord?.takes?.map((take, idx) => {
-                          const isCurrent = take.takeId === currentSegmentRecord.activeTakeId;
+                        {currentTakes.map((take, idx) => {
+                          const isCurrent = take.takeId === activeTakeId;
                           return (
                             <li key={take.takeId} className={`mtw-take-item${isCurrent ? " is-active" : ""}`}>
                               <div className="mtw-take-top">
