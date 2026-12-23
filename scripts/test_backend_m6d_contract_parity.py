@@ -103,49 +103,41 @@ class TestM6dContractParity(unittest.TestCase):
                 pkg_repo = MemoryPackageRepo(credit_repo=credit_repo)
                 pkg_svc = CodePackageService(pkg_repo, packages_root=pkg_root)
 
-                admin = await auth_svc.create_user(
-                    CreateUserRequest(
-                        username="adm1",
-                        displayName="Admin",
-                        password="password-1234",
-                        role="admin",
-                        sceneIds=["sc-1"],
-                        packageIds=["alpha_pkg"],
-                    ),
-                    actor_id=None,
+                from backend.core.local_access import local_owner_principal
+                from backend.core.security import Principal
+
+                admin = local_owner_principal()
+                u1 = Principal(
+                    user_id="card:u1",
+                    username="card-0001",
+                    role="user",
+                    enabled=True,
+                    auth_version=1,
+                    scene_ids=("sc-1",),
+                    package_ids=("alpha_pkg",),
                 )
-                adm_tok = (await auth_svc.create_api_token(admin.id, "adm")).token
-                u1 = await auth_svc.create_user(
-                    CreateUserRequest(
-                        username="usr1",
-                        displayName="User1",
-                        password="password-1234",
-                        role="user",
-                        sceneIds=["sc-1"],
-                        packageIds=["alpha_pkg"],
-                    ),
-                    actor_id=admin.id,
+                u2 = Principal(
+                    user_id="card:u2",
+                    username="card-0002",
+                    role="user",
+                    enabled=True,
+                    auth_version=1,
+                    scene_ids=("sc-1",),
+                    package_ids=("alpha_pkg",),
                 )
-                u1_tok = (await auth_svc.create_api_token(u1.id, "u1")).token
-                u2 = await auth_svc.create_user(
-                    CreateUserRequest(
-                        username="usr_foreign",
-                        displayName="Foreign User",
-                        password="password-1234",
-                        role="user",
-                        sceneIds=["sc-1"],
-                        packageIds=["alpha_pkg"],
-                    ),
-                    actor_id=admin.id,
-                )
-                u2_tok = (await auth_svc.create_api_token(u2.id, "u2")).token
-                adm_h = {"Authorization": f"Bearer {adm_tok}"}
-                u1_h = {"Authorization": f"Bearer {u1_tok}"}
-                u2_h = {"Authorization": f"Bearer {u2_tok}"}
+                principals = {"Bearer adm": admin, "Bearer u1": u1, "Bearer u2": u2}
+
+                async def resolve_test_principal(request):
+                    return principals.get(request.headers.get("authorization", ""))
+
+                adm_h = {"Authorization": "Bearer adm"}
+                u1_h = {"Authorization": "Bearer u1"}
+                u2_h = {"Authorization": "Bearer u2"}
 
                 app = create_app(
                     BackendSettings(data_dir=data_dir, source_root=ROOT),
                     manage_db_lifecycle=False,
+                    auth_resolver=resolve_test_principal,
                     auth_service=auth_svc,
                     credit_service=credit_svc,
                     settings_service=qwen_svc,
@@ -161,24 +153,7 @@ class TestM6dContractParity(unittest.TestCase):
                     transport=httpx.ASGITransport(app=app),
                     base_url="http://127.0.0.1:8799",
                 ) as ac:
-                    # 1. Users mutation + /password compat
-                    r_u = await ac.post(
-                        "/api/v1/users",
-                        headers=adm_h,
-                        json={"username": "usr2", "displayName": "U2", "password": "password-1234", "role": "user"},
-                    )
-                    self.assertEqual(r_u.status_code, 200)
-                    u2_body = r_u.json()
-                    self.assertEqual(u2_body["user"]["username"], "usr2")
-                    r_pw = await ac.post(
-                        f"/api/v1/users/{u2_body['id']}/password",
-                        headers=adm_h,
-                        json={"revision": u2_body["revision"], "password": "new-password-999"},
-                    )
-                    self.assertEqual(r_pw.status_code, 200)
-                    self.assertEqual(r_pw.json()["user"]["revision"], 2)
-
-                    # 2. Packages GET /api/v1/packages + PATCH + POST 410 preservation
+                    # 1. Packages GET /api/v1/packages + PATCH + POST 410 preservation
                     r_pkgs = await ac.get("/api/v1/packages", headers=adm_h)
                     self.assertEqual(r_pkgs.status_code, 200)
                     pkgs = r_pkgs.json()
@@ -206,7 +181,7 @@ class TestM6dContractParity(unittest.TestCase):
                     await pkg_repo.create_package_run(
                         package_run_id="pr-u1",
                         package_id="alpha_pkg",
-                        owner_user_id=u1.id,
+                        owner_user_id=u1.user_id,
                         billable=False,
                         max_reserved_credits=0,
                         snapshot={"inputValues": {"prompt": "hello world"}},
@@ -219,7 +194,7 @@ class TestM6dContractParity(unittest.TestCase):
                     batch_id = "batch-m6d"
                     await credit_svc.create_batch(
                         CreateRedeemBatchRequest(batchId=batch_id, name="Test Batch", faceValue=50, count=2, packageId="alpha_pkg"),
-                        actor_id=admin.id,
+                        actor_id=admin.user_id,
                     )
                     r_batches = await ac.get("/api/v1/redeem-batches", headers=adm_h)
                     b0 = r_batches.json()["batches"][0]
@@ -321,7 +296,7 @@ class TestM6dContractParity(unittest.TestCase):
                         project_key=str(proj_dir),
                         scene_id="sc-1",
                         scene_version=1,
-                        owner_user_id=u1.id,
+                        owner_user_id=u1.user_id,
                         package_run_id=None,
                         resumed_from_run_id=None,
                         rerun_from_run_id=None,
@@ -385,7 +360,7 @@ class TestM6dContractParity(unittest.TestCase):
                         headers=u1_h,
                         json={"draftId": "ud-1", "sceneId": "sc-1", "title": "UD 1"},
                     )
-                    self.assertEqual(r_ud.json()["draft"]["userId"], u1.id)
+                    self.assertEqual(r_ud.json()["draft"]["userId"], u1.user_id)
 
                     # 7. Runs parity: runs list, detail, rerun/preview, SSE delta-v1, run media & traversal block
                     rid = str(uuid.uuid4())
@@ -397,7 +372,7 @@ class TestM6dContractParity(unittest.TestCase):
                         project_key=str(proj_dir),
                         scene_id="sc-1",
                         scene_version=1,
-                        owner_user_id=u1.id,
+                        owner_user_id=u1.user_id,
                         package_run_id=None,
                         resumed_from_run_id=None,
                         rerun_from_run_id=None,
@@ -434,7 +409,7 @@ class TestM6dContractParity(unittest.TestCase):
                         project_key=str(proj_dir),
                         scene_id="sc-1",
                         scene_version=1,
-                        owner_user_id=u1.id,
+                        owner_user_id=u1.user_id,
                         package_run_id=None,
                         resumed_from_run_id=None,
                         rerun_from_run_id=None,
@@ -476,7 +451,7 @@ class TestM6dContractParity(unittest.TestCase):
                         project_key=str(proj_dir),
                         scene_id="sc-1",
                         scene_version=1,
-                        owner_user_id=u1.id,
+                        owner_user_id=u1.user_id,
                         package_run_id=None,
                         resumed_from_run_id=None,
                         rerun_from_run_id=None,

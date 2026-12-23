@@ -255,24 +255,6 @@ def create_app(
             release_id=settings.release_id,
         )
 
-    local_owner_ensured = False
-    local_owner_lock = asyncio.Lock()
-
-    async def _ensure_local_owner_once() -> None:
-        """Ensure the fixed local-owner row exists, even without running lifespan.
-
-        Hot-updated listeners route lifespan messages without forwarding them to
-        generation apps, so initialization must also happen lazily on first use.
-        """
-        nonlocal local_owner_ensured
-        if local_owner_ensured or auth_service is None:
-            return
-        async with local_owner_lock:
-            if local_owner_ensured:
-                return
-            await auth_service.ensure_local_owner()
-            local_owner_ensured = True
-
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if db is not None and manage_db_lifecycle:
@@ -288,10 +270,6 @@ def create_app(
             bootstrap = getattr(system_settings_service, "bootstrap_concurrency", None)
             if callable(bootstrap):
                 await bootstrap()
-        if local_only:
-            await _ensure_local_owner_once()
-        if local_only:
-            await _ensure_local_owner_once()
         if package_service is not None:
             with suppress(Exception):
                 await package_service.recover_orphaned_runs()
@@ -385,7 +363,6 @@ def create_app(
             # No account, cookie or token is consulted in single-tenant mode.
             # Keep the real Origin/Host/Sec-Fetch-Site headers: even without
             # cookies, browsers can be tricked into cross-site POSTs to localhost.
-            await _ensure_local_owner_once()
             return RequestContext(
                 request_id=rid,
                 public_user_only=False,
@@ -449,7 +426,7 @@ def create_app(
         from backend.domains.runs.routes import mount_run_sse_routes
 
         mount_run_sse_routes(app, run_service, resolve_context, trusted_origin=trusted_origin)
-    if package_service is not None:
+    if package_service is not None and not public_user_only:
         app.include_router(
             create_package_mcp_router(
                 package_service,
@@ -461,7 +438,6 @@ def create_app(
                 mount_root_mcp=True,
             )
         )
-
     @app.get("/api/v1/openapi.json", include_in_schema=False)
     async def get_openapi_schema(request: Request) -> JSONResponse:
         rid = request_id_from(request)
@@ -485,7 +461,11 @@ def create_app(
             suffix = f"/{rest}" if rest else ""
             raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", f"公共入口不提供 /api{suffix}")
 
-    if static_proxy is not None:
+        @app.api_route("/mcp", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
+        @app.api_route("/mcp/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
+        async def public_mcp_fallback(_request: Request, rest: str = "") -> Response:
+            suffix = f"/{rest}" if rest else ""
+            raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", f"公共入口不提供 /mcp{suffix}")
 
         @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
         async def proxy_static_frontend(request: Request, full_path: str) -> Response:

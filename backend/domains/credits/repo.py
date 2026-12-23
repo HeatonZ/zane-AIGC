@@ -13,6 +13,11 @@ from backend.core.errors import ApiError
 
 CreditKind = Literal["redeem", "reserve", "settle", "reclaim", "adjust", "signup_grant"]
 CodeStatus = Literal["active", "redeemed", "voided"]
+CARD_OWNER_PREFIX = "card:"
+
+
+def card_owner_id(code_id: str) -> str:
+    return f"{CARD_OWNER_PREFIX}{code_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,8 +114,9 @@ class CreditRepository(Protocol):
     async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]: ...
     async def void_code(self, code_id: str, *, reclaim: bool, actor_user_id: str | None, now: datetime) -> tuple[StoredCode, int, int]: ...
     async def has_active_redeemed_code(self, user_id: str) -> bool: ...
-    async def reconciliation(self) -> tuple[list[tuple[str, int, int]], int, list[tuple[str, int, int]]]: ...
-    async def list_account_reconciliations(self) -> list[tuple[str, int, int, int]]: ...
+    async def get_code_by_id(self, code_id: str) -> StoredCode | None: ...
+    async def ensure_card_wallet(self, code: StoredCode) -> None: ...
+    async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]: ...
 
 
 class MemoryCreditRepo:
@@ -262,10 +268,25 @@ class MemoryCreditRepo:
                     reclaimed_units=0,
                 )
                 self._codes_by_id[code_id] = item
+                self._codes_by_id[code_id] = item
                 self._codes_by_hash[code_hash] = code_id
                 created_codes.append(item)
+                owner = card_owner_id(code_id)
+                if owner not in self._accounts:
+                    if batch.face_value_units > 0:
+                        self._apply_delta_locked(
+                            user_id=owner,
+                            delta_units=batch.face_value_units,
+                            kind="redeem",
+                            ref_type="redeem_code",
+                            ref_id=code_id,
+                            idempotency_key=f"card-init:{code_id}",
+                            actor_user_id=batch.created_by,
+                            note=f"卡密初始面额 {code_plain[-4:]}",
+                        )
+                    else:
+                        self._accounts[owner] = StoredAccount(owner, 0, 1, _now_iso(self._clock))
             return True, batch, created_codes
-
     async def list_batches(self) -> list[StoredBatch]:
         with self._lock:
             counts: dict[str, list[int]] = {}
@@ -330,6 +351,24 @@ class MemoryCreditRepo:
         with self._lock:
             return self._codes_by_id.get(code_id)
 
+    async def ensure_card_wallet(self, code: StoredCode) -> None:
+        with self._lock:
+            owner = card_owner_id(code.code_id)
+            if owner in self._accounts:
+                return
+            if code.face_value_units > 0:
+                self._apply_delta_locked(
+                    user_id=owner,
+                    delta_units=code.face_value_units,
+                    kind="redeem",
+                    ref_type="redeem_code",
+                    ref_id=code.code_id,
+                    idempotency_key=f"card-init:{code.code_id}",
+                    actor_user_id=None,
+                    note=f"卡密初始面额 {code.code_plain[-4:]}",
+                )
+            else:
+                self._accounts[owner] = StoredAccount(owner, 0, 1, _now_iso(self._clock))
     async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]:
         with self._lock:
             cid = self._codes_by_hash.get(code_hash)
@@ -383,23 +422,28 @@ class MemoryCreditRepo:
             reclaimed = 0
             shortfall = 0
             refund_entry_id: str | None = None
-            if code.status == "redeemed" and reclaim and code.redeemed_by:
-                acc = self._accounts.get(code.redeemed_by)
-                avail = acc.balance_units if acc else 0
-                reclaimed = min(avail, code.face_value_units)
-                shortfall = code.face_value_units - reclaimed
-                if reclaimed > 0:
-                    _, entry, _ = self._apply_delta_locked(
-                        user_id=code.redeemed_by,
-                        delta_units=-reclaimed,
-                        kind="reclaim",
-                        ref_type="redeem_code",
-                        ref_id=code.code_id,
-                        idempotency_key=f"reclaim:{code.code_id}",
-                        actor_user_id=actor_user_id,
-                        note=f"作废卡密回收 {code.code_plain[-4:]}",
-                    )
-                    refund_entry_id = entry.entry_id if entry else None
+            if reclaim:
+                owner = card_owner_id(code.code_id)
+                acc = self._accounts.get(owner)
+                if acc is None and code.redeemed_by:
+                    owner = code.redeemed_by
+                    acc = self._accounts.get(owner)
+                if acc is not None:
+                    avail = acc.balance_units
+                    reclaimed = min(avail, code.face_value_units)
+                    shortfall = code.face_value_units - reclaimed
+                    if reclaimed > 0:
+                        _, entry, _ = self._apply_delta_locked(
+                            user_id=owner,
+                            delta_units=-reclaimed,
+                            kind="reclaim",
+                            ref_type="redeem_code",
+                            ref_id=code.code_id,
+                            idempotency_key=f"reclaim:{code.code_id}",
+                            actor_user_id=actor_user_id,
+                            note=f"作废卡密回收 {code.code_plain[-4:]}",
+                        )
+                        refund_entry_id = entry.entry_id if entry else None
             updated = StoredCode(
                 code_id=code.code_id,
                 batch_id=code.batch_id,
@@ -617,7 +661,6 @@ class PostgresCreditRepo:
             )
             inserted = await cur.fetchone()
             if inserted is not None:
-                for code_id, code_hash, code_plain in codes:
                     await cur.execute(
                         """
                         INSERT INTO redeem_codes (code_id, batch_id, code_hash, code_plain, status)
@@ -625,6 +668,29 @@ class PostgresCreditRepo:
                         """,
                         (code_id, batch.batch_id, code_hash, code_plain),
                     )
+                    owner = card_owner_id(code_id)
+                    await cur.execute(
+                        "INSERT INTO credit_accounts (user_id, balance, revision) VALUES (%s, %s, 1) ON CONFLICT DO NOTHING",
+                        (owner, batch.face_value_units),
+                    )
+                    if batch.face_value_units > 0:
+                        await cur.execute(
+                            """
+                            INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
+                            VALUES (%s, %s, %s, %s, 'redeem', 'redeem_code', %s, %s, %s, %s)
+                            ON CONFLICT (idempotency_key) DO NOTHING
+                            """,
+                            (
+                                f"card-init-{code_id}"[:128],
+                                owner,
+                                batch.face_value_units,
+                                batch.face_value_units,
+                                code_id,
+                                f"card-init:{code_id}",
+                                batch.created_by,
+                                f"卡密初始面额 {code_plain[-4:]}",
+                            ),
+                        )
             await cur.execute(
                 "SELECT batch_id, name, face_value, code_count, package_id, expires_at, created_by, created_at FROM redeem_batches WHERE batch_id = %s",
                 (batch.batch_id,),
@@ -747,12 +813,37 @@ class PostgresCreditRepo:
                 (code_id,),
             )
             r = await cur.fetchone()
-            if r is None:
-                return None
             return StoredCode(
                 r[0], r[1], r[2], r[3], int(r[4]), _iso(r[5]) if r[5] else None, r[6],
                 r[7], r[8], _iso(r[9]) if r[9] else None, r[10], _iso(r[11]) if r[11] else None, r[12], int(r[13]),
             )
+
+    async def ensure_card_wallet(self, code: StoredCode) -> None:
+        owner = card_owner_id(code.code_id)
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                "INSERT INTO credit_accounts (user_id, balance, revision) VALUES (%s, %s, 1) ON CONFLICT DO NOTHING RETURNING 1",
+                (owner, code.face_value_units),
+            )
+            inserted = await cur.fetchone()
+            if inserted is not None and code.face_value_units > 0:
+                await cur.execute(
+                    """
+                    INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
+                    VALUES (%s, %s, %s, %s, 'redeem', 'redeem_code', %s, %s, %s, %s)
+                    ON CONFLICT (idempotency_key) DO NOTHING
+                    """,
+                    (
+                        f"card-init-{code.code_id}"[:128],
+                        owner,
+                        code.face_value_units,
+                        code.face_value_units,
+                        code.code_id,
+                        f"card-init:{code.code_id}",
+                        None,
+                        f"卡密初始面额 {code.code_plain[-4:]}",
+                    ),
+                )
 
     async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]:
         async with self._db.write_tx() as cur:
@@ -823,24 +914,30 @@ class PostgresCreditRepo:
             reclaimed = 0
             shortfall = 0
             refund_entry_id: str | None = None
-            if cur_code.status == "redeemed" and reclaim and cur_code.redeemed_by:
-                await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (cur_code.redeemed_by,))
+            if reclaim:
+                owner = card_owner_id(cur_code.code_id)
+                await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (owner,))
                 acc = await cur.fetchone()
-                avail = int(acc[0]) if acc else 0
-                reclaimed = min(avail, cur_code.face_value_units)
-                shortfall = cur_code.face_value_units - reclaimed
-                if reclaimed > 0 and acc is not None:
-                    next_bal = avail - reclaimed
-                    await cur.execute("UPDATE credit_accounts SET balance = %s, revision = %s, updated_at = clock_timestamp() WHERE user_id = %s", (next_bal, int(acc[1]) + 1, cur_code.redeemed_by))
-                    refund_entry_id = str(uuid.uuid4())
-                    await cur.execute(
-                        """
-                        INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
-                        VALUES (%s, %s, %s, %s, 'reclaim', 'redeem_code', %s, %s, %s, %s)
-                        ON CONFLICT (idempotency_key) DO NOTHING
-                        """,
-                        (refund_entry_id, cur_code.redeemed_by, -reclaimed, next_bal, cur_code.code_id, f"reclaim:{cur_code.code_id}", actor_user_id, f"作废卡密回收 {cur_code.code_plain[-4:]}"),
-                    )
+                if acc is None and cur_code.redeemed_by:
+                    owner = cur_code.redeemed_by
+                    await cur.execute("SELECT balance, revision FROM credit_accounts WHERE user_id = %s FOR UPDATE", (owner,))
+                    acc = await cur.fetchone()
+                if acc is not None:
+                    avail = int(acc[0])
+                    reclaimed = min(avail, cur_code.face_value_units)
+                    shortfall = cur_code.face_value_units - reclaimed
+                    if reclaimed > 0:
+                        next_bal = avail - reclaimed
+                        await cur.execute("UPDATE credit_accounts SET balance = %s, revision = %s, updated_at = clock_timestamp() WHERE user_id = %s", (next_bal, int(acc[1]) + 1, owner))
+                        refund_entry_id = str(uuid.uuid4())
+                        await cur.execute(
+                            """
+                            INSERT INTO credit_entries (entry_id, user_id, delta, balance_after, kind, ref_type, ref_id, idempotency_key, actor_user_id, note)
+                            VALUES (%s, %s, %s, %s, 'reclaim', 'redeem_code', %s, %s, %s, %s)
+                            ON CONFLICT (idempotency_key) DO NOTHING
+                            """,
+                            (refund_entry_id, owner, -reclaimed, next_bal, cur_code.code_id, f"reclaim:{cur_code.code_id}", actor_user_id, f"作废卡密回收 {cur_code.code_plain[-4:]}"),
+                        )
             await cur.execute(
                 """
                 UPDATE redeem_codes SET status = 'voided', voided_by = %s, voided_at = clock_timestamp(),

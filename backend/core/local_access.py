@@ -1,10 +1,9 @@
-"""Single-tenant local/LAN access primitives.
+"""Open local/LAN access primitives for the private admin workbench.
 
-The workbench no longer authenticates accounts. Access is granted by network
-location instead: a request is accepted only when it originates from the
-loopback interface, a private (RFC1918) network, or a link-local address. All
-authorized requests share one fixed local owner identity, which is also the
-subject used for credit accounting and resource ownership.
+The admin workbench has no user accounts or login flow. Access is gated solely
+by network location: requests are accepted only from loopback, private
+(RFC1918), or link-local addresses. All authorized local requests share one
+fixed in-memory workbench principal.
 
 This module deliberately does not reuse :func:`backend.core.security.is_public_ip`
 — that helper is an outbound SSRF guard with the opposite semantics (it *requires*
@@ -31,47 +30,24 @@ _ALLOWED_INGRESS_NETWORKS = (
     ip_network("fc00::/7"),
 )
 
-# Fixed identity for every request in single-tenant local/LAN mode. The id is
-# also persisted as a row in ``users`` and as the ``credit_accounts`` primary
-# key so foreign keys and the existing ledger keep working unchanged.
+# Fixed in-memory identity for every authorized request on the local/LAN admin
+# workbench. No database user row is required.
 LOCAL_OWNER_USER_ID = "local-owner"
 LOCAL_OWNER_USERNAME = "local-owner"
-LOCAL_OWNER_DISPLAY_NAME = "本机用户"
+LOCAL_OWNER_DISPLAY_NAME = "本机工作台"
 
-# A fixed, syntactically valid scrypt verifier. It is never used for login
-# (there is no login endpoint), but the users table CHECK requires this shape.
-# Generated from a random throwaway password; nobody can practically recover it.
-LOCAL_OWNER_PASSWORD_HASH = (
-    "scrypt-v1:"
-    "00000000000000000000000000000000:"
-    + "0" * 64
-)
-
-# Legacy account/permission endpoints that must not be reachable in the
-# single-tenant local/LAN workbench. They are hidden as 404 rather than only
-# being removed from the UI, so no LAN caller can create users or mint tokens.
+# Public card-session endpoints are not used on the open local/LAN admin entry.
 LOCAL_ONLY_BLOCKED_OP_IDS = frozenset(
     {
-        "setup_initial_admin",
-        "login_password",
         "cdk_inspect",
         "cdk_login",
         "logout_session",
-        "create_own_api_token",
-        "list_own_tokens_compat",
-        "create_own_token_compat",
-        "revoke_own_token_compat",
-        "list_users",
-        "get_user_detail_compat",
-        "create_user",
-        "update_user",
-        "reset_user_password_compat",
     }
 )
 
 
 def local_owner_principal() -> Principal:
-    """Return the single authoritative identity used for every authorized request."""
+    """Return the fixed in-memory principal used for the open local/LAN workbench."""
     return Principal(
         user_id=LOCAL_OWNER_USER_ID,
         username=LOCAL_OWNER_USERNAME,

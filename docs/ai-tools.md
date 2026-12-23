@@ -90,27 +90,7 @@ GET /api/auth/status
 - MCP：`-`
 - 幂等：`none`
 
-查询身份初始化与入口能力
-
-## setup_initial_admin
-
-POST /api/auth/setup
-
-- 权限：`public`
-- MCP：`-`
-- 幂等：`none`
-
-在未初始化本机管理员时创建首个管理员并签发会话 Cookie
-
-## login_password
-
-POST /api/auth/login
-
-- 权限：`public`
-- MCP：`-`
-- 幂等：`none`
-
-用户名密码登录并签发 HttpOnly 会话 Cookie
+查询入口能力与卡密模式
 
 ## cdk_inspect
 
@@ -120,7 +100,7 @@ POST /api/auth/cdk/inspect
 - MCP：`-`
 - 幂等：`none`
 
-只读检查卡密面值与是否已绑定账户
+只读检查卡密面值与绑定服务
 
 ## cdk_login
 
@@ -130,17 +110,17 @@ POST /api/auth/cdk/login
 - MCP：`-`
 - 幂等：`none`
 
-通过卡密一键开通或回到原账户
+使用独立卡密进入对应服务并签发 HttpOnly 会话 Cookie
 
 ## get_own_account
 
 GET /api/v1/self/account
 
 - 权限：`authenticated`
-- MCP：`get_own_account`
+- MCP：`-`
 - 幂等：`none`
 
-查询当前登录身份信息
+获取当前工作台或卡密会话上下文
 
 ## logout_session
 
@@ -150,97 +130,7 @@ POST /api/v1/self/logout
 - MCP：`-`
 - 幂等：`none`
 
-撤销当前会话并清除会话 Cookie
-
-## create_own_api_token
-
-POST /api/v1/self/api-tokens
-
-- 权限：`authenticated`
-- MCP：`-`
-- 幂等：`none`
-
-签发 90 天 API Bearer 令牌（明文仅返回一次）
-
-## list_own_tokens_compat
-
-GET /api/v1/self/tokens
-
-- 权限：`authenticated`
-- MCP：`-`
-- 幂等：`none`
-
-列出当前账号个人 API 令牌
-
-## create_own_token_compat
-
-POST /api/v1/self/tokens
-
-- 权限：`authenticated`
-- MCP：`-`
-- 幂等：`none`
-
-创建个人 API 令牌
-
-## revoke_own_token_compat
-
-POST /api/v1/self/tokens/{token_id}/revoke
-
-- 权限：`authenticated`
-- MCP：`-`
-- 幂等：`none`
-
-吊销当前账号指定 API 令牌
-
-## list_users
-
-GET /api/v1/users
-
-- 权限：`admin`
-- MCP：`list_users`
-- 幂等：`none`
-
-管理员分页列出账号
-
-## get_user_detail_compat
-
-GET /api/v1/users/{user_id}
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`none`
-
-管理员按 ID 读取单个账号详情
-
-## create_user
-
-POST /api/v1/users
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`none`
-
-管理员创建新账号
-
-## update_user
-
-PATCH /api/v1/users/{user_id}
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`revision_cas`
-
-管理员按 revision 乐观锁修改账号（改角色/停用/改密立即失效旧凭证）
-
-## reset_user_password_compat
-
-POST /api/v1/users/{user_id}/password
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`revision_cas`
-
-管理员重置用户密码并使旧会话/令牌失效
+退出当前卡密会话并清理会话 Cookie
 
 ## get_own_credits
 
@@ -261,16 +151,6 @@ GET /api/v1/self/credits/ledger
 - 幂等：`none`
 
 分页查询当前登录用户的积分流水
-
-## redeem_credit_code
-
-POST /api/v1/self/credits/redeem
-
-- 权限：`authenticated`
-- MCP：`redeem_credit_code`
-- 幂等：`none`
-
-当前登录用户兑换积分卡密
 
 ## list_redeem_batches
 
@@ -310,17 +190,7 @@ POST /api/v1/redeem-codes/{code_id}/void
 - MCP：`void_redeem_code`
 - 幂等：`none`
 
-作废卡密并按需收回面值与停用无有效卡账号
-
-## adjust_user_credits
-
-POST /api/v1/users/{user_id}/credits/adjust
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`revision_cas`
-
-管理员按 revision 乐观锁调整用户积分
+作废卡密并按需收回剩余面值与失效活跃会话
 
 ## get_credit_reconciliation
 
