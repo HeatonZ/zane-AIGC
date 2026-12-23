@@ -229,10 +229,9 @@ button, input, select { font: inherit; color: inherit; }
 
 .story-card-title { font-weight: 700; color: var(--ink); margin-bottom: 4px; }
 .story-card-meta { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
-
 .stage-bar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 14px;
 }

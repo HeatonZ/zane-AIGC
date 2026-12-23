@@ -8,7 +8,8 @@ const STAGES = [
   { key: "story", num: "01", label: "文案与设定", actions: new Set(["create_series", "update_series", "delete_series", "create_story", "update_story", "delete_story"]) },
   { key: "assets", num: "02", label: "定妆资产", actions: new Set(["generate_assets", "manage_assets"]) },
   { key: "media", num: "03", label: "配音与静帧", actions: new Set(["synthesize_voice", "generate_bgm", "produce_frame", "select_frame_take"]) },
-  { key: "assemble", num: "04", label: "成片合成", actions: new Set(["assemble_story", "create_story_video"]) },
+  { key: "cover", num: "04", label: "封面制作", actions: new Set(["generate_cover", "select_cover_take"]) },
+  { key: "assemble", num: "05", label: "成片合成", actions: new Set(["assemble_story", "create_story_video"]) },
 ];
 
 const ACTION_LABELS = {
@@ -25,9 +26,10 @@ const ACTION_LABELS = {
   generate_bgm: "配套音乐",
   produce_frame: "静帧出图",
   select_frame_take: "静帧选片",
+  generate_cover: "封面出图",
+  select_cover_take: "封面选片",
   assemble_story: "成片合成",
 };
-
 const STATUS_LABELS = { running: "运行中", completed: "已完成", failed: "失败" };
 
 const state = {
@@ -74,16 +76,11 @@ function formatTime(iso) {
 
 function extractMeta(run) {
   const snap = run.snapshot || {};
-  const inputs = snap.inputs || {};
-  const rawRes = snap.result || {};
-  const outputs = rawRes.outputs && typeof rawRes.outputs === "object" ? rawRes.outputs : rawRes;
-  const action = String(inputs.action || outputs.action || "create_story_video");
-  const series = String(inputs.series || outputs.series || "单篇直出").trim() || "单篇直出";
-  const epRaw = inputs.episode_no ?? outputs.episodeNo ?? outputs.episode_no ?? "";
   const episodeNo = String(epRaw).trim() || (action === "create_story_video" ? run.packageRunId.slice(-6) : "1");
-  const stage = STAGES.find((s) => s.actions.has(action)) || STAGES[3];
+  const stage = STAGES.find((s) => s.actions.has(action)) || STAGES[STAGES.length - 1];
 
   const videos = [];
+  const covers = [];
   const images = [];
   const audios = [];
   const seen = new Set();
@@ -101,8 +98,14 @@ function extractMeta(run) {
       if (typeof u === "string") pushUnique(videos, u, `成片 #${i + 1}`);
     });
   }
+  if (typeof outputs.cover === "string") {
+    pushUnique(covers, outputs.cover, `封面 ${outputs.takeId || ""}`.trim());
+  }
   if (typeof outputs.characterReferenceImage === "string") {
     pushUnique(images, outputs.characterReferenceImage, "主角定妆参考图");
+  }
+  if (typeof outputs.image === "string" && outputs.image !== outputs.cover) {
+    pushUnique(images, outputs.image, `${outputs.frameId || "静帧"} ${outputs.takeId || ""}`.trim());
   }
   if (typeof outputs.image === "string") {
     pushUnique(images, outputs.image, `${outputs.frameId || "静帧"} ${outputs.takeId || ""}`.trim());
@@ -121,11 +124,11 @@ function extractMeta(run) {
   if (typeof outputs.audio === "string") {
     pushUnique(audios, outputs.audio, action === "generate_bgm" ? "配套纯音乐" : "说书人旁白");
   }
-
-  return {
-    action,
-    actionLabel: ACTION_LABELS[action] || action,
-    series,
+    stageKey: stage.key,
+    videos,
+    covers,
+    images,
+    audios,
     episodeNo,
     storyGroupKey: `${series}::${episodeNo}`,
     stageKey: stage.key,
@@ -176,20 +179,21 @@ function renderBoard(filtered) {
   }
   const groups = new Map();
   for (const run of filtered) {
-    const m = extractMeta(run);
-    if (!groups.has(m.storyGroupKey)) {
-      groups.set(m.storyGroupKey, {
-        key: m.storyGroupKey,
-        series: m.series,
-        episodeNo: m.episodeNo,
         runs: [],
         videos: [],
+        covers: [],
         images: [],
         audios: [],
-        stages: { story: 0, assets: 0, media: 0, assemble: 0 },
+        stages: { story: 0, assets: 0, media: 0, cover: 0, assemble: 0 },
       });
     }
     const g = groups.get(m.storyGroupKey);
+    g.runs.push({ run, meta: m });
+    g.stages[m.stageKey] = (g.stages[m.stageKey] || 0) + 1;
+    g.videos.push(...m.videos);
+    g.covers.push(...m.covers);
+    g.images.push(...m.images);
+    g.audios.push(...m.audios);
     g.runs.push({ run, meta: m });
     g.stages[m.stageKey] = (g.stages[m.stageKey] || 0) + 1;
     g.videos.push(...m.videos);
@@ -208,11 +212,10 @@ function renderBoard(filtered) {
       <section class="panel">
         <div class="panel-header">
           <h3 class="panel-title">故事列表 (${list.length})</h3>
-          ${active.series !== "单篇直出" ? `<button type="button" class="btn btn-danger" data-delete-series="${esc(active.series)}">软删除系列</button>` : ""}
-        </div>
-        <div class="story-list">
-          ${list.map((g) => `
-            <button type="button" class="story-card ${g.key === active.key ? "active" : ""}" data-select-story="${esc(g.key)}">
+              <div class="story-card-meta">
+                <span>${g.runs.length} 次任务 · ${g.covers.length} 封面 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
+                <span>${formatTime(g.runs[0]?.run?.createdAt)}</span>
+              </div>
               <div class="story-card-title">${esc(g.series)} · 第${esc(g.episodeNo)}篇</div>
               <div class="story-card-meta">
                 <span>${g.runs.length} 次任务 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
@@ -238,9 +241,20 @@ function renderBoard(filtered) {
             </div>
           `).join("")}
         </div>
+        ${active.covers.length ? `
+          <div class="media-section">
+            <h4>故事封面 (${active.covers.length})</h4>
+            <div class="gallery-grid">
+              ${active.covers.map((img) => `
+                <div class="thumb-card" data-lightbox-src="${esc(img.url)}" data-lightbox-cap="${esc(img.label)}">
+                  <img src="${esc(img.url)}" alt="${esc(img.label)}" loading="lazy" />
+                  <div class="thumb-caption">${esc(img.label)}</div>
+                </div>
+              `).join("")}
+            </div>
+          </div>` : ""}
 
         ${active.videos.length ? `
-          <div class="media-section">
             <h4>成片预览 (${active.videos.length})</h4>
             <div class="video-grid">
               ${active.videos.map((v) => `

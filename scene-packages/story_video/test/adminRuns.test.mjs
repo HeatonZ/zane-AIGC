@@ -43,4 +43,43 @@ describe("story_video adminRuns projection", () => {
     expect(view.sections.some((s) => s.title === "静帧画面描述")).toBe(true);
     expect(view.sections.some((s) => s.title === "执行回执摘要")).toBe(true);
   });
+
+  test("projects generate_cover run with cover stage, ratio and cover URL", () => {
+    const view = presentStoryAdminRun({
+      run: {
+        packageRunId: "pr-story-cover-1",
+        packageId: "story_video",
+        status: "completed",
+        snapshot: {
+          inputs: {
+            action: "generate_cover",
+            series: "深夜茶馆怪谈",
+            episode_no: "1",
+            cover_ratio: "3:4 (Portrait Standard)",
+            cover_prompt: "雾夜茶馆青瓷碗特写",
+          },
+          result: {
+            outputs: {
+              takeId: "cover-01",
+              cover: "/api/v1/self/runs/r-cover/outputs/cover.png",
+              ratio: "3:4 (Portrait Standard)",
+              receipt: {
+                mode: "story_cover",
+                visualVerified: false,
+              },
+              message: "已完成封面出图",
+            },
+          },
+        },
+      },
+      childRuns: [{ runId: "r-cover", sceneId: "image_generation", status: "completed" }],
+    });
+
+    expect(view.title).toBe("深夜茶馆怪谈 · 第1篇 · 封面出图");
+    expect(view.subtitle).toContain("封面制作");
+    expect(view.badges.some((b) => b.label === "封面出图")).toBe(true);
+    expect(view.summaryFields.some((f) => f.label === "画幅" && f.value === "3:4 (Portrait Standard)")).toBe(true);
+    expect(view.sections.some((s) => s.title === "封面画面描述")).toBe(true);
+    expect(view.sections.some((s) => s.title === "执行回执摘要")).toBe(true);
+  });
 });

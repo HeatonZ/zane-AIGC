@@ -252,7 +252,41 @@ describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
       inputs: { series: "深夜茶馆怪谈", episode_no: "1", frame_id: "f02" },
     });
 
-    // 6. Synthesize voice independently & assemble (must reuse cached voice without re-calling TTS)
+    // 5.5 Generate cover twice (cover-01 with 3:4 ratio, cover-02 default), then select cover-01
+    const c1 = await pkg.run({
+      action: "generate_cover",
+      inputs: {
+        series: "深夜茶馆怪谈",
+        episode_no: "1",
+        cover_ratio: "3:4",
+        cover_prompt: "雾夜茶馆青瓷碗特写，老掌柜提灯伫立门廊",
+      },
+    });
+    expect(c1.outputs.takeId).toBe("cover-01");
+    expect(c1.outputs.ratio).toBe("3:4 (Portrait Standard)");
+    expect(c1.outputs.cover).toBeTruthy();
+    expect(c1.outputs.receipt.mode).toBe("story_cover");
+    expect(c1.outputs.receipt.visualVerified).toBe(false);
+    const coverImgCall = fw.sceneCalls.filter((c) => c.scene === "image").at(-1);
+    expect(coverImgCall.inputValues.ratio).toBe("3:4 (Portrait Standard)");
+    expect(coverImgCall.inputValues.images).toContain(v1Url);
+    expect(coverImgCall.inputValues.prompt).toContain("画面纯净无任何文字");
+
+    const c2 = await pkg.run({
+      action: "generate_cover",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1" },
+    });
+    expect(c2.outputs.takeId).toBe("cover-02");
+    expect(c2.outputs.coverTakeCount).toBe(2);
+
+    const cSel = await pkg.run({
+      action: "select_cover_take",
+      inputs: { series: "深夜茶馆怪谈", episode_no: "1", take_id: "cover-01" },
+    });
+    expect(cSel.outputs.takeId).toBe("cover-01");
+    expect(cSel.outputs.cover).toBe(c1.outputs.cover);
+
+    // 6. Synthesize voice independently & assemble (must reuse cached voice and surface selected cover)
     const vRes = await pkg.run({
       action: "synthesize_voice",
       inputs: { series: "深夜茶馆怪谈", episode_no: "1" },
@@ -265,6 +299,8 @@ describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
       inputs: { series: "深夜茶馆怪谈", episode_no: "1" },
     });
     expect(asmRes.outputs.reusedVoice).toBe(true);
+    expect(asmRes.outputs.cover).toBe(c1.outputs.cover);
+    expect(asmRes.outputs.receipt.hasCover).toBe(true);
     expect(fw.sceneCalls.filter((c) => c.scene === "tts").length).toBe(ttsCallsBeforeAssemble);
     expect(fw.exportPlans[0].images[0]).toBe(f1t1.outputs.image);
 
@@ -272,6 +308,10 @@ describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
     const summaryBefore = fw.storeMap.get("story-state")?.value;
     expect(summaryBefore.seriesList).toContain("深夜茶馆怪谈");
     expect(summaryBefore.stories["深夜茶馆怪谈 #1"].hasFinalVideo).toBe(true);
+    expect(summaryBefore.stories["深夜茶馆怪谈 #1"].hasCover).toBe(true);
+    expect(summaryBefore.stories["深夜茶馆怪谈 #1"].coverUrl).toBe(c1.outputs.cover);
+    expect(summaryBefore.stories["深夜茶馆怪谈 #1"].coverTakeCount).toBe(2);
+    expect(summaryBefore.stories["深夜茶馆怪谈 #1"].coverSelectedTakeId).toBe("cover-01");
 
     const delRes = await pkg.run({
       action: "delete_series",

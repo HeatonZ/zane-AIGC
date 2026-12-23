@@ -8,17 +8,20 @@
  *    - 视觉定妆与资产库：generate_assets / manage_assets
  *    - 旁白与配乐缓存：synthesize_voice / generate_bgm
  *    - 静帧逐镜抽卡与选片：produce_frame / select_frame_take
+ *    - 故事封面出图与选片：generate_cover / select_cover_take
  *    - 复用缓存合片：assemble_story
  */
 import { assembleStory } from "./lib/actions/assemble.mjs";
 import { generateAssets, manageAssets } from "./lib/actions/assets.mjs";
 import { generateBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
+import { generateCover, selectCoverTake } from "./lib/actions/cover.mjs";
 import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { createStory, deleteStory, updateStory } from "./lib/actions/story.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
 import { createStoryVideo } from "./lib/compose.mjs";
 import {
+  buildCoverPrompt,
   buildDefaultBgmCaption,
   buildFramePlan,
   estimateBgmSeconds,
@@ -39,6 +42,8 @@ export default function createPackage(framework) {
     manage_assets: (ctx) => manageAssets(ctx),
     produce_frame: (ctx) => produceFrame(ctx),
     select_frame_take: (ctx) => selectFrameTake(ctx),
+    generate_cover: (ctx) => generateCover(ctx),
+    select_cover_take: (ctx) => selectCoverTake(ctx),
     synthesize_voice: (ctx) => synthesizeVoice(ctx),
     generate_bgm: (ctx) => generateBgm(ctx),
     assemble_story: (ctx) => assembleStory(ctx),
@@ -58,11 +63,11 @@ export default function createPackage(framework) {
     },
   };
 }
-
 export const __test = {
   splitStoryIntoLines,
   parseImagePrompts,
   buildFramePlan,
+  buildCoverPrompt,
   estimateBgmSeconds,
   buildDefaultBgmCaption,
 };
