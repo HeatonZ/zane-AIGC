@@ -11,8 +11,8 @@ import { MediaLightbox } from "./MediaLightbox";
  * zoomable：图片可点击查看原图（原始字节 + 真实像素尺寸）。画布上的图是 512 预览，
  * 不提供这个入口时客户会以为成品就是 512。
  */
-export function RecentShot({ url, kind, label, className = "studio-shot", zoomable = false }: {
-  url: string; kind: "image" | "video"; label: string; className?: string; zoomable?: boolean;
+export function RecentShot({ url, kind, label, className = "studio-shot", zoomable = false, videoControls = false }: {
+  url: string; kind: "image" | "video"; label: string; className?: string; zoomable?: boolean; videoControls?: boolean;
 }) {
   const media = useProtectedMedia(url, kind);
   const [zoom, setZoom] = useState(false);
@@ -29,7 +29,7 @@ export function RecentShot({ url, kind, label, className = "studio-shot", zoomab
               <span className={`${className}-loading-text`}>{loadingLabel}</span>
             </div>
           : kind === "video"
-            ? <video src={media.source} muted playsInline preload="metadata" />
+            ? <video src={media.source} controls={videoControls} muted={!videoControls} playsInline preload="metadata" />
             : <img src={media.source} alt={label} loading="lazy"
                 role={canZoom ? "button" : undefined}
                 tabIndex={canZoom ? 0 : undefined}
