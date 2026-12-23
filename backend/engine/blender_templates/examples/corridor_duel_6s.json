@@ -1,0 +1,52 @@
+{
+  "aspectRatio": "9:16",
+  "durationSec": 6,
+  "fps": 24,
+  "environment": {
+    "preset": "corridor",
+    "props": [
+      { "type": "pillar", "pos": [-1.8, 2.0, 0], "size": [0.5, 0.5, 3.2], "yawDeg": 0 },
+      { "type": "pillar", "pos": [1.8, 2.0, 0], "size": [0.5, 0.5, 3.2], "yawDeg": 0 }
+    ]
+  },
+  "actors": [
+    {
+      "id": "hero",
+      "label": "主角-林玄",
+      "color": "white",
+      "startPos": [0, -2.5],
+      "endPos": [0, -1.0],
+      "facingDeg": 0,
+      "action": "walk"
+    },
+    {
+      "id": "rival",
+      "label": "对手-黑衣刺客",
+      "color": "blue",
+      "startPos": [0, 2.5],
+      "endPos": [0, 1.5],
+      "facingDeg": 180,
+      "action": "confront"
+    }
+  ],
+  "shots": [
+    {
+      "startSec": 0,
+      "endSec": 3.0,
+      "framing": "wide",
+      "cameraMove": "dolly_in",
+      "targetActorId": "hero",
+      "angleDeg": 12,
+      "lensMm": 35
+    },
+    {
+      "startSec": 3.0,
+      "endSec": 6.0,
+      "framing": "ots",
+      "cameraMove": "orbit_right",
+      "targetActorId": "rival",
+      "secondaryActorId": "hero",
+      "lensMm": 50
+    }
+  ]
+}

@@ -3114,6 +3114,8 @@ def build_default_provider_registry(
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root, serve_manager=tela_serve_manager))
     reg.register(QwenTtsProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(MusicProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
+    from backend.engine.providers.blender import BlenderProvider
+    reg.register(BlenderProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(
         CodeWorkerProvider(
             js_worker=js_worker,

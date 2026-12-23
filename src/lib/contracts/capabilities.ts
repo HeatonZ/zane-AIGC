@@ -269,6 +269,31 @@ export const builtinCapabilities: CapabilityDefinition[] = [
     result: { renderer: "media" },
   },
   {
+    id: "core.blender", version: "1",
+    usage: { whenToUse: "使用本机无头 Blender Workbench 引擎按结构化镜头与走位 JSON 快速渲染 3D 多色灰模预演视频，用于复杂运镜/切镜预演或作为下游 Ref2VA 运动参考。" },
+    label: "Blender 白模预演",
+    description: "通过本机无头 Blender Workbench 按结构化 JSON 渲染 3D 多色灰模预演视频、镜头首帧与 1fps 自检拼图，不占用 Tela/TTS 独占 GPU 显存锁。",
+    category: "工具", legacy: { kind: "capability" },
+    inputs: [
+      { key: "spec", label: "预演规格 (JSON)", type: "json", required: true, description: "包含 aspectRatio、durationSec、fps、environment、actors、shots 的结构化预演规格。" },
+      { key: "slot", label: "归档槽位（可选）", type: "text", description: "可选归档标识；省略时按 spec 哈希自动生成。" },
+    ],
+    outputs: [
+      { key: "video", label: "预演视频", type: "video_list" },
+      { key: "contactSheet", label: "1fps 自检拼图", type: "image_list" },
+      { key: "keyframes", label: "镜头首帧", type: "image_list" },
+      { key: "referenceMapping", label: "Ref2VA 映射提示词", type: "text" },
+      { key: "meta", label: "渲染元数据", type: "json" },
+    ],
+    config: [
+      { key: "renderEngine", label: "渲染引擎", type: "text", defaultValue: "WORKBENCH", description: "v1 固定使用 WORKBENCH 灰模引擎。" },
+      { key: "generateContactSheet", label: "生成 1fps 拼图", type: "boolean", defaultValue: true },
+      { key: "timeoutSeconds", label: "渲染超时（秒）", type: "number", valueSchema: { type: "integer", minimum: 10, maximum: 180 }, description: "10–180 秒，留空跟随系统设置。" },
+    ],
+    editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: false },
+    result: { renderer: "media" },
+  },
+  {
     id: "core.comfyui", version: "1",
     usage: { whenToUse: "常规图片、视频或音频生成；选择工作流并绑定节点，批量生成复用步骤级逐项执行。" },
     label: "ComfyUI",

@@ -22,7 +22,9 @@ from backend.core.security import is_public_ip, validate_public_http_url
 from backend.engine.scheduler import resolve_step_limits
 from backend.engine.tela_foundation import probe_tela_runtime
 
-from .models import MusicUpdateRequest, VideoPostprocUpdateRequest
+from backend.engine.providers.blender import resolve_template_entry
+
+from .models import BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
 from .repo import SettingsRepository
 from .service import QwenTtsSettingsService
 from .video_postproc_service import VideoPostprocSettingsService
@@ -404,7 +406,6 @@ class SystemSettingsService:
             {"code": "version", "status": "pass" if version_ok else "fail", "message": version_msg},
             {"code": "model_path", "status": "pass" if mod_ok else "fail", "message": "ACE-Step 模型文件/目录存在" if mod_ok else "未找到 ACE-Step 模型路径"},
         ]
-        ready = bool(cfg["enabled"]) and exe_ok and version_ok and mod_ok
         return {
             "revision": cfg["revision"],
             "configured": cfg["configured"],
@@ -412,6 +413,92 @@ class SystemSettingsService:
             "ready": ready,
             "executableExists": exe_ok,
             "modelExists": mod_ok,
+            "version": version,
+            "checks": checks,
+        }
+
+    # ---- Blender (Headless Workbench Previs) ----
+    def _project_blender(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
+        v = saved or {}
+        exe = str(v.get("executablePath") or "")
+        return {
+            "id": "blender",
+            "format": "zane-studio.blender/v1",
+            "configured": bool(exe),
+            "nextAction": "check_blender_settings",
+            "revision": int(revision),
+            "enabled": bool(v.get("enabled", False)),
+            "executablePath": exe,
+            "templateDir": str(v.get("templateDir") or ""),
+            "assetsDir": str(v.get("assetsDir") or ""),
+            "timeoutSeconds": int(v.get("timeoutSeconds") or 90),
+            "maxDurationSeconds": int(v.get("maxDurationSeconds") or 15),
+            "maxFps": int(v.get("maxFps") or 30),
+        }
+
+    async def get_blender(self) -> dict[str, Any]:
+        row = await self._repo.get("blender")
+        return self._project_blender(row.value if row else None, row.revision if row else 0)
+
+    async def update_blender(self, req: BlenderUpdateRequest) -> dict[str, Any]:
+        payload = {
+            "enabled": req.enabled,
+            "executablePath": req.executablePath.strip(),
+            "templateDir": req.templateDir.strip(),
+            "assetsDir": req.assetsDir.strip(),
+            "timeoutSeconds": int(req.timeoutSeconds),
+            "maxDurationSeconds": int(req.maxDurationSeconds),
+            "maxFps": int(req.maxFps),
+        }
+        stored = await self._repo.put_checked("blender", req.revision, payload)
+        return self._project_blender(stored.value, stored.revision)
+
+    async def check_blender(self) -> dict[str, Any]:
+        cfg = await self.get_blender()
+        exe_path = Path(cfg["executablePath"]) if cfg["executablePath"] else None
+        exe_ok = bool(exe_path and exe_path.is_file())
+        template_entry = resolve_template_entry(cfg)
+        tpl_ok = template_entry.is_file()
+        version = ""
+        version_ok = False
+        version_msg = "未找到 Blender 可执行文件，跳过版本探测"
+        if exe_ok and exe_path is not None:
+            try:
+                completed = await asyncio.to_thread(
+                    subprocess.run,
+                    [str(exe_path), "--version"],
+                    cwd=str(exe_path.parent),
+                    capture_output=True,
+                    timeout=10.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+            except subprocess.TimeoutExpired:
+                version_msg = "blender --version 执行超时"
+            except OSError as exc:
+                version_msg = f"无法执行 Blender：{exc}"
+            else:
+                text = (completed.stdout or b"").decode("utf-8", "replace").strip()
+                err_text = (completed.stderr or b"").decode("utf-8", "replace").strip()
+                if completed.returncode == 0 and text:
+                    first_line = text.splitlines()[0].strip()
+                    version = first_line
+                    version_ok = True
+                    version_msg = f"{first_line}（可用）"
+                else:
+                    version_msg = f"blender --version 返回码 {completed.returncode}{f'：{err_text[:160]}' if err_text else ''}"
+        checks = [
+            {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "Blender 可执行文件存在" if exe_ok else "未找到 Blender 可执行文件"},
+            {"code": "version", "status": "pass" if version_ok else "fail", "message": version_msg},
+            {"code": "templates", "status": "pass" if tpl_ok else "fail", "message": "预演模板脚本就绪" if tpl_ok else f"未找到预演模板入口：{template_entry}"},
+        ]
+        ready = bool(cfg["enabled"]) and exe_ok and version_ok and tpl_ok
+        return {
+            "revision": cfg["revision"],
+            "configured": cfg["configured"],
+            "enabled": cfg["enabled"],
+            "ready": ready,
+            "executableExists": exe_ok,
+            "templateExists": tpl_ok,
             "version": version,
             "checks": checks,
         }

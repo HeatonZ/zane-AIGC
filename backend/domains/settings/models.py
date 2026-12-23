@@ -58,3 +58,16 @@ class MusicUpdateRequest(BaseModel):
     defaultDurationSeconds: StrictInt = Field(default=30, ge=5, le=600)
     defaultSteps: StrictInt = Field(default=8, ge=1, le=100)
     timeoutSeconds: StrictInt = Field(default=600, ge=10, le=3600)
+
+
+class BlenderUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: StrictInt = Field(ge=0, le=2**53 - 1)
+    enabled: StrictBool
+    executablePath: StrictStr = ""
+    templateDir: StrictStr = ""
+    assetsDir: StrictStr = ""
+    timeoutSeconds: StrictInt = Field(default=90, ge=10, le=180)
+    maxDurationSeconds: StrictInt = Field(default=15, ge=2, le=60)
+    maxFps: StrictInt = Field(default=30, ge=16, le=30)
