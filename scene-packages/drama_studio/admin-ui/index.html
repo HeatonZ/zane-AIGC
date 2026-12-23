@@ -22,6 +22,8 @@
             <button id="refresh-btn" type="button" class="btn btn-secondary">刷新</button>
           </div>
         </div>
+        <div class="studio-toolbar">
+          <div class="toolbar-filters">
             <select id="series-select" class="status-select series-select" aria-label="切换剧集">
               <option value="all">全部剧集</option>
             </select>
@@ -30,8 +32,6 @@
               <option value="card">仅卡券</option>
               <option value="user">仅普通用户</option>
               <option value="owner">仅管理员</option>
-            </select>
-              <option value="all">全部剧集</option>
             </select>
             <select id="status-select" class="status-select" aria-label="状态筛选">
               <option value="all">全部状态</option>
@@ -55,6 +55,7 @@
 
       <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
       <aside id="detail-drawer" class="detail-drawer hidden" aria-label="审片与排障详情"></aside>
+
       <div id="confirm-modal" class="confirm-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <div class="confirm-dialog">
           <h3 id="confirm-title" class="confirm-title">确认软删除剧集</h3>
@@ -66,7 +67,6 @@
         </div>
       </div>
 
-      <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
       <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
         <button id="lightbox-close" type="button" class="lightbox-close" aria-label="关闭预览">×</button>
         <img id="lightbox-img" alt="媒体预览" />
