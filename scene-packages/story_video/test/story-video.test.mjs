@@ -392,3 +392,18 @@ describe("story_video v3.1.1 — ref-image routing, Tela fallback, and framing p
     expect(p2).not.toContain("手机/咖啡");
   });
 });
+
+describe("story_video v3.1.2 — rhythmic subtitle cue splitting", () => {
+  test("splitSubtitleCues breaks long sentences into 1-2 line rhythmic cues without tiny orphans", async () => {
+    const { splitSubtitleCues } = await import("../lib/script.mjs");
+    const cues = splitSubtitleCues([
+      "陈伯戴上目镜仔细端详片刻，没有多问一句，只转身拉开抽屉，取出那只早已擦拭得温润发亮的黄铜怀表，轻轻拨动发条。",
+    ]);
+    expect(cues.length).toBeGreaterThanOrEqual(3);
+    for (const c of cues) {
+      expect(c.length).toBeLessThanOrEqual(26);
+      expect(c.endsWith("，")).toBe(false);
+    }
+    expect(cues[cues.length - 1].endsWith("。")).toBe(true);
+  });
+});

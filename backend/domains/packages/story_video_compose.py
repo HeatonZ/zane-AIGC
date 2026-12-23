@@ -88,8 +88,11 @@ def _escape_ass_text(text: str) -> str:
     )
 
 
+_NO_LINE_START_PUNCT = frozenset("。，、！？；：”’》）】…,.!?;:)]}")
+
+
 def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
-    """Wrap subtitle text by visual width (CJK=1.0, ASCII=0.55) to prevent overflow."""
+    """Wrap subtitle text by visual width (CJK=1.0, ASCII=0.55) without orphan punctuation lines."""
     cleaned = _escape_ass_text(text.strip())
     if not cleaned:
         return ""
@@ -104,6 +107,10 @@ def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
         for ch in para:
             ch_units = 0.55 if ord(ch) < 128 else 1.0
             if buf and units + ch_units > max_units:
+                if ch in _NO_LINE_START_PUNCT:
+                    buf.append(ch)
+                    units += ch_units
+                    continue
                 out_lines.append("".join(buf).strip())
                 buf = [ch]
                 units = ch_units
