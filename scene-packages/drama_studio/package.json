@@ -1124,6 +1124,14 @@
           "description": "删除指定剧集下的某一分集档案（写入墓碑标记并从 episode-state 总览移除，自动切换 activeEpisode；保留剧集全局设定与底层素材库，不影响其他分集，之后可重建同集号）。",
           "inputFields": [
             "series",
+            "episode_no"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
+        },
         {
           "action": "manage_assets",
           "toolName": "manage_assets",
@@ -1148,13 +1156,31 @@
           ],
           "billable": false
         },
-            "asset_version",
-            "asset_note"
+        {
+          "action": "generate_assets",
+          "toolName": "design_visual_assets",
+          "description": "按本集剧本生成角色定妆与场景参考，可选择母图、四视图、定妆范围及现有保存范围。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "script",
+            "idea",
+            "style",
+            "ratio",
+            "asset_mode",
+            "character_layout",
+            "asset_scope",
+            "max_assets",
+            "save_scope",
+            "symbolic_prop_mode",
+            "custom_prompt",
+            "prompt_mode"
           ],
           "requiredFields": [
-            "series"
+            "series",
+            "episode_no"
           ],
-          "billable": false
+          "billable": true
         },
         {
           "action": "design_short_video",
@@ -1198,29 +1224,6 @@
             "max_sheets",
             "sheet_offset",
             "start_segment"
-          ],
-          "requiredFields": [
-            "series",
-            "episode_no"
-          ],
-          "billable": false
-        },
-        {
-          "action": "generate_storyboard",
-          "toolName": "generate_storyboard",
-          "description": "生成分镜脚本与分镜图（默认 sheet 模式，每段 10–12 秒对应 1 张 1–4 格分镜图、1–4 个硬切镜头；也可显式切 single_frame 单格全画幅关键帧或传入 storyboard_shots 逐段直出；上游 story_storyboard 截断/失败时自动降级逐段出分镜图），自动输出 contentAudit 与 suggestedOverlays。",
-          "inputFields": [
-            "series",
-            "episode_no",
-            "format_preset",
-            "format_overrides",
-            "strict_content_gate",
-            "style",
-            "director_style",
-            "director_treatment",
-            "ratio",
-            "storyboard_mode",
-            "storyboard_shots"
           ],
           "requiredFields": [
             "series",
