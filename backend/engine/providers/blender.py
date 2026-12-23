@@ -157,7 +157,7 @@ def validate_previs_spec(
         label = str(actor.get("label") or "").strip()
         if not label or len(label) > 40:
             raise ApiError(400, "BLENDER_INVALID_SPEC", f"actors[{idx}].label 不能为空且不超过 40 字")
-        color = str(actor.get("color") or "").strip()
+        color = str(actor.get("color") or "white").strip()
         if color not in _ACTOR_COLORS:
             raise ApiError(400, "BLENDER_INVALID_SPEC", f"actors[{idx}].color 不支持：{color}")
         action = str(actor.get("action") or "idle").strip()

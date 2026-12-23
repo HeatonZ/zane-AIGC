@@ -16,14 +16,15 @@ def build_reference_mapping(spec: dict[str, Any]) -> str:
         color_zh = ACTOR_COLOR_LABELS.get(color, color)
         label = str(actor.get("label", actor.get("id", "角色")))
         actor_parts.append(f"{color_zh}人偶对应「{label}」")
-
     env_preset = str((spec.get("environment") or {}).get("preset", "open_ground"))
     env_zh = ENV_PRESET_LABELS.get(env_preset, env_preset)
     actors_text = "，".join(actor_parts)
+    colors = {str(actor.get("color", "white")) for actor in spec.get("actors", [])}
+    model_kind = "3D白模预演" if colors <= {"white"} else "3D白模预演（含彩色角色标记）"
     return (
-        f"参考视频为3D多色灰模预演：{actors_text}，灰色几何体为{env_zh}空间。"
+        f"参考视频为{model_kind}：{actors_text}，白色几何体为{env_zh}空间。"
         "仅继承参考视频的运镜轨迹、景别切换时机与角色走位动作，"
-        "严禁继承白模/灰模塑料材质与纯色外观。"
+        "严禁继承白模塑料材质与纯白素模外观。"
     )
 
 
