@@ -1058,3 +1058,15 @@ select {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.pill-card {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid #ecd4a8;
+}
+
+.pill-user {
+  background: var(--running-soft);
+  color: var(--running);
+  border: 1px solid #bfd7ef;
+}
