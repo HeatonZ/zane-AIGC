@@ -121,7 +121,7 @@ function extractRunMeta(run) {
   const epRaw = inputs.episode_no ?? inputs.episode ?? outputs?.episode_no ?? outputs?.episodeNo;
   const episodeNo = epRaw !== undefined && epRaw !== null && String(epRaw).trim() !== "" ? String(epRaw).trim() : "";
   const segmentKey = String(inputs.segment || inputs.segment_key || inputs.segment_id || outputs?.segment || outputs?.segmentKey || outputs?.segment_key || "").trim();
-  const stageObj = STAGES.find((s) => s.actions.has(action)) || STAGES[4];
+  const stageObj = STAGES.find((s) => s.actions.has(action)) || STAGES[STAGES.length - 1];
 
   const videos = [];
   const images = [];
