@@ -62,7 +62,7 @@ export const STORY_STYLE_PRESETS = {
     styleNegative: "过度磨皮网红脸、夸张霓虹招牌乱码字、畸形手部",
     voiceInstruct: "第三人称说书人像深夜老友般娓娓讲述都市情感故事，松弛自然、带轻微呼吸感",
     bgmCaption: "深夜都市爵士钢琴与柔和电吉他纯音乐，松弛微醺、不压人声",
-    cameraRhythm: ["城市夜景远景", "人物独处中景", "手机/咖啡等物件特写", "情绪克制近景", "灯火阑珊远景"],
+    cameraRhythm: ["城市夜景远景", "人物独处中景", "关键物件细节特写", "情绪克制近景", "灯火阑珊远景"],
     subtitleColor: "white_outline",
   },
   "自由发挥（自定义）": null,
@@ -137,7 +137,8 @@ export function composeShotPrompt({
   }
 
   let body = base;
-  if (framing && !body.includes(framing)) {
+  const hasExplicitFraming = /^(?:大?远景|全景|中近景|中景|近景|特写|微距|过肩|广角|俯拍|仰拍|低机位|高机位|收尾)/.test(body);
+  if (framing && !hasExplicitFraming && !body.includes(framing)) {
     body = `景别节奏：${framing}；${body}`;
   }
   if (!body.includes(styleText)) {

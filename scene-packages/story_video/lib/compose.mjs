@@ -12,7 +12,7 @@ import {
   resolveImageStyle,
   splitStoryIntoLines,
 } from "./script.mjs";
-import { normalizeMediaList, runBoundScene } from "./sdk.mjs";
+import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
 import { normalizeBool, normalizeRatioOption } from "./state.mjs";
 import {
   resolveEffectiveNegative,
@@ -162,8 +162,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
             totalShots: prompts.length,
           })
         : prompts[i];
-      const res = await runBoundScene(framework, {
-        scene: "image",
+      const res = await runImageScene(framework, {
         inputValues: {
           provider: "auto",
           prompt: finalPrompt,
@@ -172,7 +171,6 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
           ...(activeRefs.length ? { images: activeRefs } : {}),
         },
         title: `故事配图 ${i + 1}/${prompts.length}`,
-        expectType: "image_list",
         log,
       });
       images.push(res.media[0]);

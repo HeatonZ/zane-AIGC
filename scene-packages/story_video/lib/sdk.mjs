@@ -55,3 +55,48 @@ export async function runBoundScene(framework, { scene, inputValues, title, expe
   log?.("info", `子场景「${scene}」完成`, { sceneRunId: finished.runId, count: media.length });
   return { runId: finished.runId, outputs: finished.outputs || [], media };
 }
+
+function isTelaReferenceBlockedError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  return /TELA_MEDIA_UNVERIFIED/i.test(msg) || (/Tela\s*serve/i.test(msg) && /references/i.test(msg));
+}
+
+export async function runImageScene(framework, { inputValues = {}, title, log }) {
+  const refs = Array.isArray(inputValues.images) ? inputValues.images.filter(Boolean) : [];
+  const hasRefs = refs.length > 0;
+  const requestedMp = String(inputValues.mp ?? "").trim();
+  const effectiveInputs = { ...inputValues };
+  if (hasRefs && (requestedMp === "2" || requestedMp === "4")) {
+    effectiveInputs.mp = "1";
+    log?.("info", "带参考图生图自动切换为 1MP 路由，避免本地 Tela 拒绝参考图", {
+      title,
+      requestedMp,
+      refCount: refs.length,
+    });
+  }
+  try {
+    return await runBoundScene(framework, {
+      scene: "image",
+      inputValues: effectiveInputs,
+      title,
+      expectType: "image_list",
+      log,
+    });
+  } catch (err) {
+    if (!hasRefs || !isTelaReferenceBlockedError(err)) throw err;
+    log?.("warn", "带参考图生图回退 Tela 被拒，自动改用无参考图纯文本兜底重绘", {
+      title,
+      refCount: refs.length,
+      error: String(err?.message ?? err).slice(0, 200),
+    });
+    const fallbackInputs = { ...inputValues };
+    delete fallbackInputs.images;
+    return runBoundScene(framework, {
+      scene: "image",
+      inputValues: fallbackInputs,
+      title: `${title || "故事配图"}（纯文本回退）`,
+      expectType: "image_list",
+      log,
+    });
+  }
+}

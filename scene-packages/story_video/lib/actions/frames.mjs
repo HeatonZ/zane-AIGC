@@ -3,7 +3,7 @@
  * 支持单镜独立抽卡、重抽与多版本 takes 切换，避免因单张图不满意整条重跑。
  */
 import { buildAnchoredShotPrompt } from "../script.mjs";
-import { normalizeMediaList, runBoundScene } from "../sdk.mjs";
+import { normalizeMediaList, runImageScene } from "../sdk.mjs";
 import {
   appendFrameTake,
   createEmptySeries,
@@ -104,8 +104,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       totalShots: frames.length,
     });
 
-    const res = await runBoundScene(framework, {
-      scene: "image",
+    const res = await runImageScene(framework, {
       inputValues: {
         provider: "auto",
         prompt: finalPrompt,
@@ -114,7 +113,6 @@ export async function produceFrame({ framework, inputs = {}, log }) {
         ...(refs.length ? { images: refs } : {}),
       },
       title: `${series} #${episodeNo} 静帧 ${frame.frameId}`,
-      expectType: "image_list",
       log,
     });
 
