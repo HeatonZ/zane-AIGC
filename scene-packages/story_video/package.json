@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.1.1",
+    "version": "3.1.2",
     "summary": "第三人称说书人静帧故事工坊：支持一键直出，也支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与复用旁白重合成 MP4。",
     "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n2. 系列与故事分片账本（create_series / create_story）：系列级画风、风格预设、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n3. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n4. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【生成边界与验收指引】\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
     "adminRuns": {

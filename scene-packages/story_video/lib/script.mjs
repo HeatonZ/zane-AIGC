@@ -197,3 +197,41 @@ export function buildDefaultBgmCaption(rawPrompt, storyLines, stylePreset = "") 
   }
   return `适配以下第三人称说书人短故事氛围的背景纯音乐，情绪克制流畅、不压人声：${preview}`;
 }
+
+export function splitSubtitleCues(storyLines, maxChars = 22) {
+  const lines = Array.isArray(storyLines) ? storyLines : [];
+  const cues = [];
+  const limit = Math.max(10, Number(maxChars) || 22);
+  for (const raw of lines) {
+    const line = String(raw ?? "").trim();
+    if (!line) continue;
+    if (line.length <= limit) {
+      cues.push(line);
+      continue;
+    }
+    const clauses = line
+      .split(/(?<=[，、；：,;:。！？!?])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (clauses.length <= 1) {
+      cues.push(line);
+      continue;
+    }
+    const grouped = [];
+    for (const clause of clauses) {
+      const prev = grouped[grouped.length - 1];
+      if (prev && prev.length + clause.length <= limit) {
+        grouped[grouped.length - 1] = prev + clause;
+      } else if (prev && clause.length <= 4 && prev.length + clause.length <= limit + 4) {
+        grouped[grouped.length - 1] = prev + clause;
+      } else {
+        grouped.push(clause);
+      }
+    }
+    for (let i = 0; i < grouped.length; i += 1) {
+      const cleaned = i < grouped.length - 1 ? grouped[i].replace(/[，、,;]+$/, "") : grouped[i];
+      if (cleaned) cues.push(cleaned);
+    }
+  }
+  return cues;
+}

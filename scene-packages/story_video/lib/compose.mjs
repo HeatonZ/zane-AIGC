@@ -11,6 +11,7 @@ import {
   parseImagePrompts,
   resolveImageStyle,
   splitStoryIntoLines,
+  splitSubtitleCues,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
 import { normalizeBool, normalizeRatioOption } from "./state.mjs";
@@ -256,7 +257,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     images,
     narrationAudios,
     ...(bgmAudio ? { bgmAudio, bgmVolume } : {}),
-    cues: storyLines.map((text) => ({ text })),
+    cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     ratio,
     motion,
     transition,
