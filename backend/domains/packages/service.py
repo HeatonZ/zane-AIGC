@@ -925,6 +925,14 @@ class CodePackageService:
         # Admins (including the fixed local-owner in single-tenant local mode) have
         # unlimited credits and are exempt from package billing/reservation.
         billable = principal is not None and getattr(principal, "role", None) != "admin"
+        if isinstance(episode_fence, CreationFence):
+            # This typed fence denies every asset, child, export and other write.
+            if (package_id != "drama_studio" or principal is None or principal.user_id != episode_fence.owner_id
+                    or not operator_audit or operator_audit.get("action") != episode_fence.action
+                    or episode_fence.action not in ("create_series", "create_episode")
+                    or merged_inputs.get("action") != episode_fence.action):
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "免费新建操作必须明确限定归属及动作")
+            billable = False
         owner_id = principal.user_id if principal is not None else None
         is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)
@@ -1006,8 +1014,13 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
                     callbacks=cb,
                 )
+                completion = {
+                    **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs),
+                    "result": out.get("result"), "logs": logs,
+                }
                 if isinstance(episode_fence, CreationFence):
-                    await episode_fence.commit(self._repo, pkg_run_id, merged_inputs, out.get("result"))
+                    fin = await episode_fence.commit(self._repo, pkg_run_id, merged_inputs,
+                                                     out.get("result"), completion)
                 elif episode_fence is not None and operator_audit is not None:
                     # Some legacy native paths log a final storage conflict and still return a movie.
                     # Confirm THIS owned ledger recorded THIS action before issuing a success receipt.
@@ -1026,19 +1039,11 @@ class CodePackageService:
                         confirmed = isinstance(file, str) and bool(file) and ledger.get("mergedFile") == file
                     if episode_fence.revision <= initial_episode_revision or not confirmed:
                         raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
-                fin = await self._repo.finalize_package_run(
-                    pkg_run_id,
-                    status="completed",
-                    billable=billable,
-                    actual_charged_credits=charged_acc[0],
-                    snapshot={
-                        **audit_fields,
-                        "title": run_title,
-                        "inputs": deepcopy(merged_inputs),
-                        "result": out.get("result"),
-                        "logs": logs,
-                    },
-                )
+                if not isinstance(episode_fence, CreationFence):
+                    fin = await self._repo.finalize_package_run(
+                        pkg_run_id, status="completed", billable=billable,
+                        actual_charged_credits=charged_acc[0], snapshot=completion,
+                    )
                 log(
                     "info",
                     "package.run.completed",
@@ -1064,12 +1069,27 @@ class CodePackageService:
                     return _to_run_response(row, billable=billable, title=man.title)
                 if not isinstance(exc, (Exception, asyncio.CancelledError)):
                     raise
-                err_code = "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED")
+                creation_unknown = isinstance(episode_fence, CreationFence) and episode_fence.commit_uncertain
+                err_code = "EPISODE_OUTCOME_UNCONFIRMED" if creation_unknown else (
+                    "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"))
                 err_msg = (
+                    "新建提交回执未知；只核对原请求及目标，不要重发" if creation_unknown else
                     (cancel_reason or "场景包运行已取消")
                     if is_cancelled
                     else redact_error_text(str(exc)[:500])
                 )
+                if creation_unknown:
+                    try:
+                        observed = await self._repo.get_package_run(pkg_run_id)
+                    except Exception:
+                        observed = None
+                    if (observed is not None and observed.status == "completed"
+                            and observed.snapshot.get("operatorAction") == operator_audit
+                            and observed.snapshot.get("creationCommitted") == {
+                                "targetKey": episode_fence.owner_id + "/" + episode_fence.shard,
+                                "runId": pkg_run_id,
+                            }):
+                        return _to_run_response(observed, billable=False, title=man.title)
                 fin = await self._repo.finalize_package_run(
                     pkg_run_id,
                     status="failed",
@@ -1086,6 +1106,10 @@ class CodePackageService:
                         "logs": logs,
                     },
                 )
+                # A lost ACK after atomic creation must return the already-committed
+                # receipt rather than rewriting it as a failed or cancelled run.
+                if creation_unknown and fin.status == "completed":
+                    return _to_run_response(fin, billable=False, title=man.title)
                 log(
                     "error",
                     "package.run.failed",

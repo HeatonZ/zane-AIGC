@@ -428,7 +428,17 @@ class EpisodeOperator:
                 raise ApiError(409, "OPERATOR_REQUEST_CONFLICT", "相同请求编号已用于另一项操作")
             error = run.snapshot.get("error")
             code = error.get("code") if isinstance(error, dict) else None
-            return OwnerCreationReceipt(packageRunId=run_id, status=run.status, targetOwnerId=subject.user_id,
+            target_key = "series_" + _store_hash(command.series) if episode_no is None else (
+                "ep_" + _store_hash(command.series + "\0" + episode_no))
+            # A completed immutable run is only authoritative for new ledgers if the
+            # same transaction persisted the accepted target's provenance. Later edits
+            # to that ledger do not invalidate the already committed creation receipt.
+            status = run.status
+            if status == "completed" and run.snapshot.get("creationCommitted") != {
+                "targetKey": subject.user_id + "/" + target_key, "runId": run_id,
+            }:
+                status, code = "failed", "EPISODE_OUTCOME_UNCONFIRMED"
+            return OwnerCreationReceipt(packageRunId=run_id, status=status, targetOwnerId=subject.user_id,
                                         seriesRef=series_ref, targetRef=target_ref, replayed=True,
                                         errorCode=code[:100] if isinstance(code, str) else None)
 
@@ -436,39 +446,46 @@ class EpisodeOperator:
         if existing is not None:
             return existing
 
-        series_shard = "series_" + _store_hash(command.series)
-        summary = await self._owned_row(subject, "episode-state")
-        series_row = await self._owned_row(subject, series_shard)
-        index_value = summary.value if summary else None
-        series_map, episodes, names = _catalog_maps(index_value if summary else {})
-        inputs = {"action": command.action, "series": command.series}
-        if isinstance(command, NewSeries):
-            if (series_row is not None or command.series in series_map or command.series in names or
-                    any(isinstance(item, dict) and item.get("series") == command.series for item in episodes.values())):
-                raise _new_conflict()
-            shard = series_shard
-            inputs.update(command.model_dump(exclude={"action", "series"}, exclude_none=True))
-        else:
-            assert episode_no is not None and episode_key is not None
-            if (command.seriesRef != series_ref or not isinstance(series_map.get(command.series), dict) or
-                    series_map[command.series].get("series") != command.series or
-                    series_row is None or not isinstance(series_row.value, dict) or
-                    series_row.value.get("series") != command.series or series_row.value.get("deleted") or
-                    not isinstance(series_row.value.get("series_bible"), str) or not series_row.value["series_bible"].strip()):
-                raise missing()
-            if series_row.revision != command.expectedSeriesRevision:
-                raise ApiError(409, "EPISODE_REVISION_CHANGED", "剧集设定已变更，请重新读取")
-            shard = "ep_" + _store_hash(command.series + "\0" + episode_no)
-            if episode_key in episodes or await self._owned_row(subject, shard) is not None:
-                raise _new_conflict()
-            inputs.update({"episode_no": episode_no, "script": command.script, "idea": command.idea})
-        fence = CreationFence(
-            owner_id=subject.user_id, action=command.action, series=command.series, episode_no=episode_no,
-            shard=shard, series_shard=series_shard, index_revision=summary.revision if summary else 0,
-            index_value=index_value, series_revision=series_row.revision if series_row else 0,
-            series_value=series_row.value if series_row else None,
-            reauthorize=lambda: self._active_subject(subject.user_id),
-        )
+        try:
+            series_shard = "series_" + _store_hash(command.series)
+            summary = await self._owned_row(subject, "episode-state")
+            series_row = await self._owned_row(subject, series_shard)
+            index_value = summary.value if summary else None
+            series_map, episodes, names = _catalog_maps(index_value if summary else {})
+            inputs = {"action": command.action, "series": command.series}
+            if isinstance(command, NewSeries):
+                if (series_row is not None or command.series in series_map or command.series in names or
+                        any(isinstance(item, dict) and item.get("series") == command.series for item in episodes.values())):
+                    raise _new_conflict()
+                shard = series_shard
+                inputs.update(command.model_dump(exclude={"action", "series"}, exclude_none=True))
+            else:
+                assert episode_no is not None and episode_key is not None
+                if (command.seriesRef != series_ref or not isinstance(series_map.get(command.series), dict) or
+                        series_map[command.series].get("series") != command.series or
+                        series_row is None or not isinstance(series_row.value, dict) or
+                        series_row.value.get("series") != command.series or series_row.value.get("deleted") or
+                        not isinstance(series_row.value.get("series_bible"), str) or not series_row.value["series_bible"].strip()):
+                    raise missing()
+                if series_row.revision != command.expectedSeriesRevision:
+                    raise ApiError(409, "EPISODE_REVISION_CHANGED", "剧集设定已变更，请重新读取")
+                shard = "ep_" + _store_hash(command.series + "\0" + episode_no)
+                if episode_key in episodes or await self._owned_row(subject, shard) is not None:
+                    raise _new_conflict()
+                inputs.update({"episode_no": episode_no, "script": command.script, "idea": command.idea})
+            fence = CreationFence(
+                owner_id=subject.user_id, action=command.action, series=command.series, episode_no=episode_no,
+                shard=shard, series_shard=series_shard, index_revision=summary.revision if summary else 0,
+                index_value=index_value, series_revision=series_row.revision if series_row else 0,
+                series_value=series_row.value if series_row else None,
+                reauthorize=lambda: self._active_subject(subject.user_id),
+            )
+        except ApiError as err:
+            if err.status_code in (404, 409):
+                replay = await prior()
+                if replay is not None:
+                    return replay
+            raise
         try:
             run = await self.packages.start_run(PACKAGE, StartPackageRunRequest(
                 packageRunId=run_id, inputs=inputs, asyncMode=True), principal=subject,

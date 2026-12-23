@@ -9,7 +9,7 @@ from typing import Any
 
 from backend.core.errors import ApiError
 from backend.core.security import Principal
-from .repo import PackageRepository
+from .repo import PackageRepository, StoredPackageRun
 
 PACKAGE = "drama_studio"
 INDEX = "episode-state"
@@ -61,6 +61,7 @@ class CreationFence:
     reauthorize: Callable[[], Awaitable[Principal]]
     # Run only the two native creation actions. No child, asset, export or existing KV write.
     revision: int = 0
+    commit_uncertain: bool = False
     _staged: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)
 
     @property
@@ -108,7 +109,8 @@ class CreationFence:
         self._staged[key] = (previous + 1, deepcopy(value))
         return {"revision": previous + 1}
 
-    async def commit(self, repo: PackageRepository, run_id: str, inputs: dict[str, Any], result: Any) -> None:
+    async def commit(self, repo: PackageRepository, run_id: str, inputs: dict[str, Any], result: Any,
+                     completion: dict[str, Any]) -> StoredPackageRun:
         await self.reauthorize()
         if self.shard not in self._staged or INDEX not in self._staged:
             raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未确认新建账本和目录")
@@ -152,14 +154,18 @@ class CreationFence:
         # single transaction. Existing pointers and sibling projections are never written back.
         await self.reauthorize()
         prefix = self.owner_id + "/"
+        self.commit_uncertain = True
         try:
-            await repo.create_private_ledger(
-                PACKAGE, target_key=prefix + self.shard, target_value=target,
+            return await repo.create_private_ledger(
+                PACKAGE, owner_id=self.owner_id, run_id=run_id,
+                completion={**completion, "creationCommitted": {"targetKey": prefix + self.shard, "runId": run_id}},
+                target_key=prefix + self.shard, target_value=target,
                 index_key=prefix + INDEX, index_revision=self.index_revision, index_value=index,
                 guard_key=prefix + self.series_shard if self.episode_key is not None else None,
                 guard_revision=self.series_revision if self.episode_key is not None else None,
             )
         except ApiError:
+            self.commit_uncertain = False  # only definite repository precondition/transaction rejection
             raise
         except Exception as exc:
             raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED",
