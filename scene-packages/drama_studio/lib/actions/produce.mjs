@@ -101,7 +101,23 @@ function sameImageSource(left, right) {
   return Boolean(leftUrl && leftUrl === rightUrl) || assetRefIdentity(left) === assetRefIdentity(right);
 }
 
+function pickRetakeAssets(available, pinned, role) {
+  if (!Array.isArray(pinned) || !pinned.length) return null;
+  const filtered = pinned.map(({ assetId, assetVersion }) => {
+    const ref = available.find(item => item?.assetId === assetId && item?.assetVersion === assetVersion);
+    if (!ref || !assetId || !Number.isInteger(assetVersion) || assetVersion < 1) {
+      throw new PreflightError("UNKNOWN_ASSET_REF", `已登记的${role}图片版本已变更，请重新检查本集素材`);
+    }
+    // Only a pinned asset pointer: the child resolves ownership and bytes.
+    // Do not carry old url/path/locator values or smuggled voice references.
+    return { assetId, assetVersion, ...(typeof ref.assetName === "string" ? { assetName: ref.assetName } : {}) };
+  });
+  return { filtered, applied: true, matchedSelectors: filtered.map(ref => ref.assetId) };
+}
+
 export async function runSegment({ framework, inputs, log, runId }) {
+  const retake = inputs._operator_retake_refs;
+  const candidateOnly = Boolean(retake && typeof retake === "object" && !Array.isArray(retake));
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
   const segment = safeId(inputs.segment, "段号");
@@ -149,21 +165,18 @@ export async function runSegment({ framework, inputs, log, runId }) {
     throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
   }
   const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
-  const castSelection = resolveSelectedAssets(inherited.character_assets, inputs.cast, {
-    fieldLabel: "角色资产（cast）",
-    inputKey: "cast",
-    seriesName: series,
-  });
-  const locationSelection = resolveSelectedAssets(inherited.scene_assets, inputs.location ?? inputs.scene_ids, {
-    fieldLabel: "场景资产（location）",
-    inputKey: "location",
-    seriesName: series,
-  });
-  const propSelection = resolveSelectedAssets(inherited.prop_assets, inputs.props ?? inputs.prop_ids, {
-    fieldLabel: "道具资产（props）",
-    inputKey: "props",
-    seriesName: series,
-  });
+  const castSelection = pickRetakeAssets(inherited.character_assets, retake?.cast, "角色")
+    || resolveSelectedAssets(inherited.character_assets, inputs.cast, {
+      fieldLabel: "角色资产（cast）", inputKey: "cast", seriesName: series,
+    });
+  const locationSelection = pickRetakeAssets(inherited.scene_assets, retake?.location, "场景")
+    || resolveSelectedAssets(inherited.scene_assets, inputs.location ?? inputs.scene_ids, {
+      fieldLabel: "场景资产（location）", inputKey: "location", seriesName: series,
+    });
+  const propSelection = pickRetakeAssets(inherited.prop_assets, retake?.props, "道具")
+    || resolveSelectedAssets(inherited.prop_assets, inputs.props ?? inputs.prop_ids, {
+      fieldLabel: "道具资产（props）", inputKey: "props", seriesName: series,
+    });
   const activeCharacterAssets = castSelection.filtered;
   const activeSceneAssets = locationSelection.filtered;
   const activePropAssets = propSelection.filtered;
@@ -367,10 +380,18 @@ export async function runSegment({ framework, inputs, log, runId }) {
           : []),
       ];
   const headBudget = Math.max(0, 9 - tailRefEntries.length);
-  const refEntries = useFirstFrameLock
-    ? []
-    : [...headRefEntries.filter(entry => !isSheetAlias(entry.ref)).slice(0, headBudget), ...tailRefEntries];
-  const assetRefs = refEntries.map((entry) => entry.ref);
+  const explicitRefs = candidateOnly ? [...(retake.cast || []), ...(retake.location || []), ...(retake.props || [])] : [];
+  const isExplicit = (ref) => explicitRefs.some(item => item.assetId === ref?.assetId && item.assetVersion === ref?.assetVersion);
+  const allowedHeads = headRefEntries.filter(entry => !isSheetAlias(entry.ref));
+  if (explicitRefs.length) allowedHeads.sort((a, b) => Number(isExplicit(b.ref)) - Number(isExplicit(a.ref)));
+  const refEntries = useFirstFrameLock ? [] : [...allowedHeads.slice(0, headBudget), ...tailRefEntries];
+  // The same pinned image may also exist in an inherited slot or the prior tail.
+  // Canonicalize every occurrence before delivery to the child asset resolver.
+  const assetRefs = refEntries.map(({ ref }) =>
+    isExplicit(ref) ? { assetId: ref.assetId, assetVersion: ref.assetVersion } : ref);
+  if (explicitRefs.some(item => !assetRefs.some(ref => ref?.assetId === item.assetId && ref?.assetVersion === item.assetVersion))) {
+    throw new PreflightError("RETAKE_REFERENCE_UNAVAILABLE", "本段当前模式不能采用全部指定参考图，请核对参考素材");
+  }
   const prevFrameUsed = usePrevLastFirstFrame || refEntries.some(entry => entry.role === "prev_last_frame");
   if (useKeyframeFirstFrame && activeKeyframeRef) {
     sceneInputs.first_frame = [activeKeyframeRef];
@@ -628,10 +649,13 @@ export async function runSegment({ framework, inputs, log, runId }) {
         outputs: [],
         wroteScript: true,
         ...(directorNotes ? { directorNotes } : {}),
+        ...(candidateOnly ? { brief } : {}),
       };
       takes.push(take);
-      pruneTakes(takes);
+      pruneTakes(takes, candidateOnly ? record.activeTakeId : null);
       record.takes = takes;
+      ep.segments[segment] = record;
+      if (candidateOnly) return;
       record.brief = brief;
       if (hasExplicitDialogue && dialogueInfo.entries.length) {
         record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
@@ -647,7 +671,6 @@ export async function runSegment({ framework, inputs, log, runId }) {
         record.storyboard_mode = "single_frame";
         record.panel_count = 1;
       }
-      ep.segments[segment] = record;
       snapshotTake(record, take);
     },
     log,
@@ -749,7 +772,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
         error: null,
       });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
-      if (usedPendingReviewNotes && record.director_review) {
+      if (!candidateOnly && usedPendingReviewNotes && record.director_review) {
         record.director_review = {
           ...record.director_review,
           pendingRetake: false,

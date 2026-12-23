@@ -5,9 +5,10 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from pydantic_core import PydanticCustomError
 
 from backend.contracts.registry import OperationRegistry
 from backend.core.errors import ApiError
@@ -60,19 +61,71 @@ class EpisodeInput(OwnerInput):
     episodeRef: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+_AssetId = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+_ShotBrief = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+_Direction = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class RetakeAsset(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    assetId: _AssetId
+    assetVersion: int = Field(gt=0, le=2_147_483_647)
+
+    def identity(self) -> tuple[str, int]:
+        return self.assetId, self.assetVersion
+
+
+class RetakeReferences(BaseModel):
+    cast: list[RetakeAsset] = Field(default_factory=list)
+    location: list[RetakeAsset] = Field(default_factory=list)
+    props: list[RetakeAsset] = Field(default_factory=list)
+
+
+class SegmentRetake(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    brief: _ShotBrief | None = None
+    director_notes: _Direction | None = None
+    cast: list[RetakeAsset] | None = Field(default=None, min_length=1, max_length=7)
+    location: RetakeAsset | None = None
+    props: list[RetakeAsset] | None = Field(default=None, min_length=1, max_length=7)
+
+    def references(self) -> RetakeReferences:
+        return RetakeReferences(cast=self.cast or [], location=[self.location] if self.location else [],
+                                props=self.props or [])
+
+    @model_validator(mode="after")
+    def _bounded_retake(self) -> "SegmentRetake":
+        refs = self.references()
+        all_refs = refs.cast + refs.location + refs.props
+        if not (self.brief or self.director_notes or all_refs):
+            raise PydanticCustomError("retake_input_required", "重拍至少需要一项镜头修改")
+        if len(all_refs) > 7 or len({ref.identity() for ref in all_refs}) != len(all_refs):
+            raise PydanticCustomError("invalid_retake_references", "最多指定七张不重复的参考素材")
+        return self
+
+    def native_inputs(self) -> dict[str, Any]:
+        return {
+            **self.model_dump(include={"brief", "director_notes"}, exclude_none=True),
+            "_operator_retake_refs": self.references().model_dump(),
+        }
+
+
 class EpisodeAction(EpisodeInput):
     action: Literal["produce_segment", "select_take", "assemble_episode"]
     segment: str | None = Field(default=None, min_length=1, max_length=40)
     takeId: str | None = Field(default=None, min_length=1, max_length=128)
     expectedRevision: int = Field(gt=0)
     requestId: str = Field(min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    retake: SegmentRetake | None = Field(default=None, description="仅重拍此段；新版本不自动选用")
 
     @model_validator(mode="after")
     def _exact_action(self) -> "EpisodeAction":
         if (self.action != "assemble_episode") != (self.segment is not None):
-            raise ValueError("分段操作需要准确的段号；整集合片不接收段号")
+            raise PydanticCustomError("invalid_episode_segment", "分段操作需要准确的段号；整集合片不接收段号")
         if (self.action == "select_take") != (self.takeId is not None):
-            raise ValueError("只有采纳版本操作接收 takeId")
+            raise PydanticCustomError("invalid_episode_take", "只有采纳版本操作接收 takeId")
+        if self.retake is not None and self.action != "produce_segment":
+            raise PydanticCustomError("invalid_retake_action", "重拍参数只允许用于 produce_segment")
         return self
 
 
@@ -99,6 +152,7 @@ class SegmentInfo(BaseModel):
 class Detail(EpisodeEntry):
     revision: int
     segments: list[SegmentInfo]
+    retakeReferences: RetakeReferences | None = None
 
 
 class Receipt(BaseModel):
@@ -154,6 +208,21 @@ def _segments(ep: dict[str, Any]) -> list[SegmentInfo]:
     return result
 
 
+def _registered_ref_versions(episode: dict[str, Any], series: dict[str, Any], key: str) -> list[RetakeAsset]:
+    # Match drama_studio's resolveInheritedContext: an episode list wins over its series.
+    local = episode.get(key)
+    available = local if isinstance(local, list) and local else series.get(key)
+    found: dict[tuple[str, int], RetakeAsset] = {}
+    for raw in available if isinstance(available, list) else ():
+        if isinstance(raw, dict):
+            try:
+                ref = RetakeAsset(assetId=raw.get("assetId"), assetVersion=raw.get("assetVersion"))
+            except ValidationError:
+                continue
+            found.setdefault(ref.identity(), ref)
+    return list(found.values())
+
+
 @dataclass
 class EpisodeOperator:
     packages: CodePackageService
@@ -183,7 +252,9 @@ class EpisodeOperator:
         subject = await self._owner(ctx, req)
         return Catalog(ownerType=req.ownerType, ownerId=req.ownerId, items=list((await self._catalog(subject)).values()))
 
-    async def _read(self, subject: Principal, req: EpisodeInput) -> tuple[Detail, EpisodeWriteFence]:
+    async def _read(
+        self, subject: Principal, req: EpisodeInput, *, include_refs: bool = False,
+    ) -> tuple[Detail, EpisodeWriteFence]:
         entry = (await self._catalog(subject)).get(req.episodeKey)
         if not entry or entry.episodeRef != req.episodeRef:
             raise missing()
@@ -191,13 +262,29 @@ class EpisodeOperator:
         row = await self.packages.read_self_store(subject, PACKAGE, shard)
         if _entry(subject.user_id, entry.episodeKey, row.value) != entry:
             raise missing()
-        detail = Detail(**entry.model_dump(), revision=row.revision, segments=_segments(row.value))
-        return detail, EpisodeWriteFence(shard, "series_" + _store_hash(entry.series), entry.episodeKey, row.revision,
+        series_shard = "series_" + _store_hash(entry.series)
+        refs = None
+        if include_refs:
+            series: dict[str, Any] = {}
+            try:
+                shared = await self.packages.read_self_store(subject, PACKAGE, series_shard)
+                if isinstance(shared.value, dict) and shared.value.get("series") == entry.series:
+                    series = shared.value
+            except ApiError as err:
+                if err.code != "OBJECT_NOT_FOUND":
+                    raise
+            refs = RetakeReferences(
+                cast=_registered_ref_versions(row.value, series, "character_assets"),
+                location=_registered_ref_versions(row.value, series, "scene_assets"),
+                props=_registered_ref_versions(row.value, series, "prop_assets"),
+            )
+        detail = Detail(**entry.model_dump(), revision=row.revision, segments=_segments(row.value), retakeReferences=refs)
+        return detail, EpisodeWriteFence(shard, series_shard, entry.episodeKey, row.revision,
                                          lambda: self._active_subject(subject.user_id))
 
     async def detail(self, ctx: RequestContext, req: EpisodeInput) -> Detail:
         subject = await self._owner(ctx, req)
-        return (await self._read(subject, req))[0]
+        return (await self._read(subject, req, include_refs=True))[0]
 
     async def act(self, ctx: RequestContext, req: EpisodeAction) -> Receipt:
         if "admin_act_on_owner_episode" not in operator_tools(ctx):
@@ -205,7 +292,8 @@ class EpisodeOperator:
         subject = await self._owner(ctx, req)
         actor = ctx.principal
         assert actor is not None
-        fingerprint = _digest(req.model_dump_json())
+        # A replay of a pre-retake request keeps its pre-existing fingerprint.
+        fingerprint = _digest(req.model_dump_json(exclude={"retake"} if req.retake is None else None))
         run_id = "op_" + _digest(PACKAGE, actor.user_id, subject.user_id, req.requestId)
         audit = {"actorUserId": actor.user_id, "targetOwnerId": subject.user_id,
                  "episodeRef": req.episodeRef, "action": req.action, "fingerprint": fingerprint}
@@ -225,7 +313,8 @@ class EpisodeOperator:
         prior = await existing()
         if prior is not None:
             return prior
-        detail, fence = await self._read(subject, req)
+        chosen = req.retake.references() if req.retake is not None else RetakeReferences()
+        detail, fence = await self._read(subject, req, include_refs=bool(chosen.cast or chosen.location or chosen.props))
         if detail.revision != req.expectedRevision:
             raise ApiError(409, "EPISODE_REVISION_CHANGED", "分集已更新，请重新选择")
         segment = next((s for s in detail.segments if s.segment == req.segment), None)
@@ -238,6 +327,17 @@ class EpisodeOperator:
             inputs["segment"] = req.segment
         if req.takeId:
             inputs["take_id"] = req.takeId
+        if req.retake is not None:
+            # Membership in the original owner's effective reference lists.
+            # The child still resolves the actual asset bytes as that owner.
+            allowed = detail.retakeReferences or RetakeReferences()
+            for requested, registered in (
+                (chosen.cast, allowed.cast), (chosen.location, allowed.location), (chosen.props, allowed.props),
+            ):
+                if not {ref.identity() for ref in requested} <= {ref.identity() for ref in registered}:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "参考素材不属于该分集的对应素材类别")
+            fence.retake_segment = req.segment
+            inputs.update(req.retake.native_inputs())
         try:
             run = await self.packages.start_run(PACKAGE, StartPackageRunRequest(
                 packageRunId=run_id, inputs=inputs, asyncMode=True), principal=subject,
@@ -262,5 +362,5 @@ def register_episode_operator(registry: OperationRegistry, service: EpisodeOpera
              request_model=EpisodeInput, response_model=Detail, tags=("packages",))(service.detail)
     register(op_id="admin_act_on_owner_episode", method="POST", path=BASE + "/actions", access="admin",
              mcp_tool="admin_act_on_owner_episode", idempotency="client_id",
-             summary="操作既有用户分集，保留归属、原有计费及操作回执；同请求不重复执行",
+             summary="操作既有用户分集；重拍可带本段提示及已登记素材，新片不自动选用，同请求不重复执行",
              request_model=EpisodeAction, response_model=Receipt, tags=("packages",))(service.act)

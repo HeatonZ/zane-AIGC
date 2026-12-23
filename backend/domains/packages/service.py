@@ -101,6 +101,7 @@ class EpisodeWriteFence:
     episode_key: str
     revision: int
     reauthorize: Callable[[], Awaitable[Principal]]
+    retake_segment: str | None = None
 
 
 SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], Awaitable[dict[str, Any]]]
@@ -129,6 +130,32 @@ def _resolve_store_key(*, is_private: bool, owner_user_id: str | None, key: str)
     if not owner_user_id:
         raise ApiError(403, "PACKAGE_ACCESS_DENIED", "私有场景包存储需要有效用户身份")
     return f"{owner_user_id}/{key}"
+
+
+def _retake_candidates_only(previous: dict[str, Any], proposed: dict[str, Any], segment: str, *,
+                            index: bool = False) -> dict[str, Any]:
+    old_segments = previous.get("segments", {})
+    next_segments = proposed.get("segments", {})
+    old = old_segments.get(segment) if isinstance(old_segments, dict) else None
+    new = next_segments.get(segment) if isinstance(next_segments, dict) else None
+    if not isinstance(old_segments, dict) or not isinstance(new, dict) or not isinstance(new.get("takes"), list):
+        raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认本段候选版本")
+    if not isinstance(old, dict):
+        if not index:
+            raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认本段原始记录")
+        old = {key: val for key, val in new.items() if key != "takes"}
+    takes = new["takes"]
+    active_id = old.get("activeTakeId")
+    old_takes = old.get("takes")
+    active = None
+    if active_id and isinstance(old_takes, list):
+        active = next((item for item in old_takes
+                       if isinstance(item, dict) and item.get("takeId") == active_id), None)
+    if active is not None:
+        takes = [active if isinstance(item, dict) and item.get("takeId") == active_id else item for item in takes]
+        if active not in takes:
+            raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能移除本段已选版本")
+    return {**previous, "segments": {**old_segments, segment: {**old, "takes": takes}}}
 
 
 def _planned_pricing_units(pricing: dict[str, Any]) -> int:
@@ -764,6 +791,18 @@ class CodePackageService:
                     value = {**row.value, "episodes": {**existing, target: updated[target]}}
                 elif not isinstance(value, dict) or value.get("key") != episode_fence.episode_key or value.get("deleted"):
                     raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能新建或删除目标分集")
+                if episode_fence.retake_segment is not None:
+                    # Native state compaction is broader than one shot. A retake
+                    # may only add the candidate list to the chosen segment.
+                    if key == "episode-state":
+                        current_entry = existing[target]
+                        if not isinstance(current_entry, dict):
+                            raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认原分集目录")
+                        value = {**row.value, "episodes": {**existing, target: _retake_candidates_only(
+                            current_entry, updated[target], episode_fence.retake_segment, index=True,
+                        )}}
+                    else:
+                        value = _retake_candidates_only(row.value, value, episode_fence.retake_segment)
             storage_key = _resolve_store_key(
                 is_private=is_private_workbench,
                 owner_user_id=execution.owner_user_id,
