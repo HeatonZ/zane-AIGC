@@ -76,6 +76,12 @@ function formatTime(iso) {
 
 function extractMeta(run) {
   const snap = run.snapshot || {};
+  const inputs = snap.inputs || {};
+  const rawRes = snap.result || {};
+  const outputs = rawRes.outputs && typeof rawRes.outputs === "object" ? rawRes.outputs : rawRes;
+  const action = String(inputs.action || outputs.action || "create_story_video");
+  const series = String(inputs.series || outputs.series || "单篇直出").trim() || "单篇直出";
+  const epRaw = inputs.episode_no ?? outputs.episodeNo ?? outputs.episode_no ?? "";
   const episodeNo = String(epRaw).trim() || (action === "create_story_video" ? run.packageRunId.slice(-6) : "1");
   const stage = STAGES.find((s) => s.actions.has(action)) || STAGES[STAGES.length - 1];
 
@@ -107,9 +113,6 @@ function extractMeta(run) {
   if (typeof outputs.image === "string" && outputs.image !== outputs.cover) {
     pushUnique(images, outputs.image, `${outputs.frameId || "静帧"} ${outputs.takeId || ""}`.trim());
   }
-  if (typeof outputs.image === "string") {
-    pushUnique(images, outputs.image, `${outputs.frameId || "静帧"} ${outputs.takeId || ""}`.trim());
-  }
   if (Array.isArray(outputs.images)) {
     outputs.images.forEach((u, i) => {
       if (typeof u === "string") pushUnique(images, u, `静帧 #${i + 1}`);
@@ -124,15 +127,15 @@ function extractMeta(run) {
   if (typeof outputs.audio === "string") {
     pushUnique(audios, outputs.audio, action === "generate_bgm" ? "配套纯音乐" : "说书人旁白");
   }
-    stageKey: stage.key,
-    videos,
-    covers,
-    images,
-    audios,
+  return {
+    action,
+    actionLabel: ACTION_LABELS[action] || action,
+    series,
     episodeNo,
     storyGroupKey: `${series}::${episodeNo}`,
     stageKey: stage.key,
     videos,
+    covers,
     images,
     audios,
     outputs,
@@ -179,6 +182,12 @@ function renderBoard(filtered) {
   }
   const groups = new Map();
   for (const run of filtered) {
+    const m = extractMeta(run);
+    if (!groups.has(m.storyGroupKey)) {
+      groups.set(m.storyGroupKey, {
+        key: m.storyGroupKey,
+        series: m.series,
+        episodeNo: m.episodeNo,
         runs: [],
         videos: [],
         covers: [],
@@ -194,11 +203,6 @@ function renderBoard(filtered) {
     g.covers.push(...m.covers);
     g.images.push(...m.images);
     g.audios.push(...m.audios);
-    g.runs.push({ run, meta: m });
-    g.stages[m.stageKey] = (g.stages[m.stageKey] || 0) + 1;
-    g.videos.push(...m.videos);
-    g.images.push(...m.images);
-    g.audios.push(...m.audios);
   }
 
   const list = [...groups.values()];
@@ -212,13 +216,14 @@ function renderBoard(filtered) {
       <section class="panel">
         <div class="panel-header">
           <h3 class="panel-title">故事列表 (${list.length})</h3>
-              <div class="story-card-meta">
-                <span>${g.runs.length} 次任务 · ${g.covers.length} 封面 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
-                <span>${formatTime(g.runs[0]?.run?.createdAt)}</span>
-              </div>
+          ${active.series !== "单篇直出" ? `<button type="button" class="btn btn-danger" data-delete-series="${esc(active.series)}">软删除系列</button>` : ""}
+        </div>
+        <div class="story-list">
+          ${list.map((g) => `
+            <button type="button" class="story-card ${g.key === active.key ? "active" : ""}" data-select-story="${esc(g.key)}">
               <div class="story-card-title">${esc(g.series)} · 第${esc(g.episodeNo)}篇</div>
               <div class="story-card-meta">
-                <span>${g.runs.length} 次任务 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
+                <span>${g.runs.length} 次任务 · ${g.covers.length} 封面 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
                 <span>${formatTime(g.runs[0]?.run?.createdAt)}</span>
               </div>
             </button>
@@ -255,6 +260,7 @@ function renderBoard(filtered) {
           </div>` : ""}
 
         ${active.videos.length ? `
+          <div class="media-section">
             <h4>成片预览 (${active.videos.length})</h4>
             <div class="video-grid">
               ${active.videos.map((v) => `
