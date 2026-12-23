@@ -7,6 +7,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,7 +24,7 @@ from backend.contracts.openapi import export_openapi
 from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
 from backend.hotupdate.host import GenerationBundle, RuntimeHost
-from backend.hotupdate.snapshot import HotUpdateError
+from backend.hotupdate.snapshot import HotUpdateError, create_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 _PROTECTED = (
@@ -31,6 +33,7 @@ _PROTECTED = (
     "backend/engine/contracts.py", "backend/domains/credits/units.py",
 )
 _DEPENDENCY_DECLARATIONS = ("package.json", "backend/requirements.txt")
+_PACKAGE_JSON = '{"name":"fixture","private":true,"version":"0.11.3","scripts":{"start":"bun src.mjs"}}'
 _DEFAULT_OPS = (
     ("ping", "GET", "/api/ping", "authenticated"),
     ("admin_runs", "GET", "/api/runs", "admin"),
@@ -72,7 +75,7 @@ def _make_snapshot(
     path.mkdir(parents=True)
     (path / "backend").mkdir()
     for relative in (*_PROTECTED, *_DEPENDENCY_DECLARATIONS):
-        _write(path / relative, "same")
+        _write(path / relative, _PACKAGE_JSON if relative == "package.json" else "same")
     migrations = path / "backend" / "migrations"
     migrations.mkdir()
     _write(migrations / "0001_initial.sql", "SELECT 1")
@@ -732,6 +735,79 @@ class TestBackendHotupdateHost(_HostFixture):
         with self.assertRaises(HotUpdateError) as ctx:
             await host.start(snapshot, release_id="main-gen-2")
         self.assertEqual(ctx.exception.code, "HOT_UPDATE_PROVENANCE_REQUIRED")
+
+    @unittest.skipUnless(shutil.which("git"), "requires local Git archives")
+    async def test_version_only_git_candidate_still_requires_the_launch_pin(self) -> None:
+        repo, updates = self.root / "source", self.root / "approved-updates"
+        repo.mkdir()
+        updates.mkdir()
+
+        def git(*args: str) -> str:
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={self.root / 'no-hooks'}",
+                 "-c", "core.autocrlf=false", *args],
+                cwd=repo, text=True, stderr=subprocess.DEVNULL, timeout=20,
+            ).strip()
+
+        git("init", "--quiet", "--initial-branch=main", "--template=")
+        for path in self.snapshots["gen0"].rglob("*"):
+            if path.is_file() and path.name != "manifest.json":
+                dest = repo / path.relative_to(self.snapshots["gen0"])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
+        git("add", ".")
+        git("commit", "-qm", "release 0.11.3")
+        baseline_sha = git("rev-parse", "HEAD")
+        _write(repo / "package.json", _PACKAGE_JSON.replace("0.11.3", "0.11.4"))
+        git("add", "package.json")
+        git("commit", "-qm", "release 0.11.4")
+        candidate_sha = git("rev-parse", "HEAD")
+        self.assertEqual(git("diff", "--name-only", baseline_sha, candidate_sha), "package.json")
+
+        baseline, candidate = updates / "baseline", updates / "candidate"
+        create_snapshot(repo, baseline_sha, baseline, release_id="baseline", provenance_mode="main", update_root=updates)
+        create_snapshot(repo, candidate_sha, candidate, release_id="candidate", provenance_mode="main", update_root=updates)
+
+        def host_pinned_to(sha: str) -> RuntimeHost:
+            # Substitute application objects, not snapshot verification or the Git ancestry gate.
+            loader = _FakeLoaderFactory(build_generation=lambda _context: {
+                "admin_app": _make_app(public=False),
+                "public_app": _make_app(public=True),
+                "executor": types.SimpleNamespace(execute_claimed=_noop_execute),
+                "close": lambda: None,
+            })
+            host = self.make_host(
+                settings=BackendSettings(source_root=repo, data_dir=self.root / "fake-data"),
+                generation_factory=None, loader_factory=loader, update_root=updates,
+                require_main_provenance=True, deploy_main_sha=sha,
+            )
+            self.addAsyncCleanup(host.close)
+            return host
+
+        old_pin = host_pinned_to(baseline_sha)
+        await old_pin.start(baseline, release_id="baseline")
+        with self.assertRaises(HotUpdateError) as rejected:
+            await old_pin.hot_update(candidate, release_id="candidate", expected_sha=candidate_sha)
+        self.assertEqual(rejected.exception.code, "HOT_UPDATE_PROVENANCE_REQUIRED")
+        self.assertEqual(old_pin.current.source_sha, baseline_sha)
+        await old_pin.close()
+
+        approved_pin = host_pinned_to(candidate_sha)
+        await approved_pin.start(baseline, release_id="baseline")
+
+        altered = updates / "altered"
+        shutil.copytree(candidate, altered)
+        _write(altered / "package.json", _PACKAGE_JSON.replace("0.11.3", "0.11.5"))
+        _refresh_manifest(altered)
+        with self.assertRaises(HotUpdateError) as unverified:
+            await approved_pin.hot_update(altered, release_id="candidate", expected_sha=candidate_sha)
+        self.assertEqual(unverified.exception.code, "HOT_UPDATE_PROVENANCE_REQUIRED")
+        self.assertEqual(approved_pin.current.source_sha, baseline_sha)
+
+        result = await approved_pin.hot_update(candidate, release_id="candidate", expected_sha=candidate_sha)
+        self.assertEqual(approved_pin.current.source_sha, candidate_sha)
+        self.assertEqual(result["current"]["generationId"], "gen_1")
 
     async def test_snapshot_outside_update_root_is_rejected(self) -> None:
         updates = self.root / "updates"
