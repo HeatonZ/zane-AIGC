@@ -110,7 +110,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   if (uploadedVoice.length) {
     narrationAudios.push(uploadedVoice[0]);
   } else {
-    const voiceName = String(inputs.voice || "vivian").trim() || "vivian";
+    const voiceName = String(inputs.voice || "dylan").trim() || "dylan";
     const fullNarrationText = storyLines.join("\n");
     const ttsInput = {
       text: fullNarrationText,
