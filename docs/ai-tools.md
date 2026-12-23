@@ -452,6 +452,36 @@ POST /api/v1/settings/music/check
 
 只读检查 audio.cpp CLI 版本与 ACE-Step 模型路径是否就绪（不加载模型）
 
+## get_blender_settings
+
+GET /api/v1/settings/blender
+
+- 权限：`admin`
+- MCP：`get_blender_settings`
+- 幂等：`none`
+
+读取本机无头 Blender 白模预演配置
+
+## patch_blender_settings
+
+PATCH /api/v1/settings/blender
+
+- 权限：`admin`
+- MCP：`update_blender_settings`
+- 幂等：`revision_cas`
+
+按 revision 乐观锁保存本机 Blender 白模预演配置
+
+## check_blender_settings
+
+POST /api/v1/settings/blender/check
+
+- 权限：`admin`
+- MCP：`check_blender_settings`
+- 幂等：`none`
+
+只读检查本机 Blender 版本与预演模板脚本是否就绪
+
 ## get_tela_settings
 
 GET /api/v1/settings/tela

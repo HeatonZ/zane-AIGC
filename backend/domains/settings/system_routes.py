@@ -41,7 +41,7 @@ from .system_service import (
     TaskConcurrencyUpdateRequest,
     TelaUpdateRequest,
 )
-from .models import MusicUpdateRequest, VideoPostprocUpdateRequest
+from .models import BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
 
 
 def register_system_settings_routes(registry: OperationRegistry, service: SystemSettingsService) -> None:
@@ -136,6 +136,47 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     )
     async def check_music_settings(_ctx: RequestContext) -> dict[str, Any]:
         return await service.check_music()
+
+    @registry.operation(
+        op_id="get_blender_settings",
+        method="GET",
+        path="/api/v1/settings/blender",
+        access="admin",
+        mcp_tool="get_blender_settings",
+        summary="读取本机无头 Blender 白模预演配置",
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def get_blender_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.get_blender()
+
+    @registry.operation(
+        op_id="patch_blender_settings",
+        method="PATCH",
+        path="/api/v1/settings/blender",
+        access="admin",
+        mcp_tool="update_blender_settings",
+        idempotency="revision_cas",
+        summary="按 revision 乐观锁保存本机 Blender 白模预演配置",
+        request_model=BlenderUpdateRequest,
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def patch_blender_settings(_ctx: RequestContext, body: BlenderUpdateRequest) -> dict[str, Any]:
+        return await service.update_blender(body)
+
+    @registry.operation(
+        op_id="check_blender_settings",
+        method="POST",
+        path="/api/v1/settings/blender/check",
+        access="admin",
+        mcp_tool="check_blender_settings",
+        summary="只读检查本机 Blender 版本与预演模板脚本是否就绪",
+        response_model=_AnyDictResponse,
+        tags=("settings",),
+    )
+    async def check_blender_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.check_blender()
 
     @registry.operation(
         op_id="get_tela_settings",

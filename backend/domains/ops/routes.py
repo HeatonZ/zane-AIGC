@@ -217,6 +217,14 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
         "result": {"renderer": "media"},
     },
+    "core.blender": {
+        "label": "Blender 白模预演",
+        "description": "通过本机无头 Blender Workbench 按结构化 JSON 渲染 3D 多色灰模预演视频、关键帧与自检拼图。",
+        "category": "工具",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
+        "result": {"renderer": "media"},
+    },
     "core.code": {
         "label": "自定义代码",
         "description": "在隔离 Bun Worker 沙箱内执行确定性脚本编排、模板拼装与媒体选择计划。",
