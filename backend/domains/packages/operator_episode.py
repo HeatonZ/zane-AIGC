@@ -16,11 +16,13 @@ from backend.core.security import Principal, RequestContext
 from backend.domains.auth.service import AuthService, card_owner_id
 from .episode_credentials import configured_keys
 from .models import StartPackageRunRequest
+from .creation_fence import CreationFence
 from .service import CodePackageService, EpisodeWriteFence
 
 PACKAGE = "drama_studio"
 BASE = "/api/v1/admin/drama-episodes"
-TOOLS = frozenset({"admin_list_owner_episodes", "admin_get_owner_episode", "admin_act_on_owner_episode"})
+TOOLS = frozenset({"admin_list_owner_episodes", "admin_get_owner_episode", "admin_act_on_owner_episode",
+                   "admin_create_owner_drama", "admin_get_owner_drama_series"})
 
 
 def resolve_scope(provided: str | None) -> Literal["admin_safe", "admin_ops"] | None:
@@ -40,7 +42,7 @@ def operator_tools(ctx: RequestContext) -> frozenset[str]:
     if (ctx.public_user_only or ctx.is_public_entry or ctx.principal is None or
         not ctx.principal.enabled or ctx.principal.role != "admin" or not ctx.episode_operator_scope):
         raise ApiError(403, "EPISODE_OPERATOR_REQUIRED", "需要此管理入口的分集操作凭据")
-    return TOOLS if ctx.episode_operator_scope == "admin_ops" else TOOLS - {"admin_act_on_owner_episode"}
+    return TOOLS if ctx.episode_operator_scope == "admin_ops" else TOOLS - {"admin_act_on_owner_episode", "admin_create_owner_drama"}
 
 
 def missing() -> ApiError:
@@ -135,6 +137,72 @@ class EpisodeAction(EpisodeInput):
         return self
 
 
+class _CreationName(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    series: str = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def _valid_series(self) -> "_CreationName":
+        if not _creation_name(self.series):
+            raise PydanticCustomError("invalid_drama_name", "剧名格式无效")
+        return self
+
+
+class NewSeries(_CreationName):
+    action: Literal["create_series"]
+    series_bible: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
+    format_preset: Literal["3d_manju", "vertical_shuangju", "2d_manju", "dynamic_manga", "cinematic_short"] = "3d_manju"
+    style: str | None = Field(default=None, max_length=1000)
+    director_treatment: str | None = Field(default=None, max_length=2000)
+
+
+class NewEpisode(_CreationName):
+    action: Literal["create_episode"]
+    seriesRef: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expectedSeriesRevision: int = Field(gt=0)
+    episodeNo: str = Field(min_length=1, max_length=40)
+    script: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
+    idea: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)] = ""
+
+    @model_validator(mode="after")
+    def _valid_number(self) -> "NewEpisode":
+        if not _creation_name(self.episodeNo):
+            raise PydanticCustomError("invalid_drama_name", "集号格式无效")
+        return self
+
+
+class OwnerCreation(OwnerInput):
+    requestId: str = Field(min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    creation: Annotated[NewSeries | NewEpisode, Field(discriminator="action")]
+
+
+class OwnerSeriesLookup(OwnerInput):
+    series: str = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def _valid_series(self) -> "OwnerSeriesLookup":
+        if not _creation_name(self.series):
+            raise PydanticCustomError("invalid_drama_name", "剧名格式无效")
+        return self
+
+
+class OwnerSeriesHead(BaseModel):
+    series: str
+    seriesRef: str
+    revision: int
+
+
+class OwnerCreationReceipt(BaseModel):
+    packageRunId: str
+    status: str
+    targetOwnerId: str
+    seriesRef: str
+    targetRef: str
+    replayed: bool
+    errorCode: str | None = None
+
+
+
 class EpisodeEntry(BaseModel):
     series: str
     episodeNo: str
@@ -227,6 +295,30 @@ def _registered_ref_versions(episode: dict[str, Any], series: dict[str, Any], ke
                 continue
             found.setdefault(ref.identity(), ref)
     return list(found.values())
+def _creation_name(value: str) -> bool:
+    return _valid_name(value) and "#" not in value and value not in {
+        "__proto__", "constructor", "prototype", "toString", "valueOf",
+    }
+
+
+def _series_ref(owner: str, series: str) -> str:
+    return _digest(PACKAGE, owner, "series", series)
+
+
+def _new_conflict() -> ApiError:
+    return ApiError(409, "DRAMA_ALREADY_EXISTS", "已存在同名档案或未清理历史，禁止覆盖")
+
+
+def _catalog_maps(value: Any) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    if not isinstance(value, dict):
+        raise ApiError(409, "EPISODE_REVISION_CHANGED", "剧集目录无效")
+    series, episodes, names = value.get("series", {}), value.get("episodes", {}), value.get("seriesList", [])
+    if not isinstance(series, dict) or not isinstance(episodes, dict) or not isinstance(names, list):
+        raise ApiError(409, "EPISODE_REVISION_CHANGED", "剧集目录无效")
+    return series, episodes, names
+
+
+
 
 
 @dataclass
@@ -287,6 +379,109 @@ class EpisodeOperator:
         detail = Detail(**entry.model_dump(), revision=row.revision, segments=_segments(row.value), retakeReferences=refs)
         return detail, EpisodeWriteFence(shard, series_shard, entry.episodeKey, row.revision,
                                          lambda: self._active_subject(subject.user_id))
+
+    async def _owned_row(self, subject: Principal, key: str) -> Any:
+        try:
+            return await self.packages.read_self_store(subject, PACKAGE, key)
+        except ApiError as err:
+            if err.code == "OBJECT_NOT_FOUND":
+                return None
+            raise
+
+    async def get_series(self, ctx: RequestContext, req: OwnerSeriesLookup) -> OwnerSeriesHead:
+        subject = await self._owner(ctx, req)
+        book = await self._owned_row(subject, "episode-state")
+        row = await self._owned_row(subject, "series_" + _store_hash(req.series))
+        if not book or not row:
+            raise missing()
+        series, _, _ = _catalog_maps(book.value)
+        if (not isinstance(series.get(req.series), dict) or series[req.series].get("series") != req.series
+                or not isinstance(row.value, dict) or
+                row.value.get("series") != req.series or row.value.get("deleted")):
+            raise missing()
+        return OwnerSeriesHead(series=req.series, seriesRef=_series_ref(subject.user_id, req.series), revision=row.revision)
+
+    async def create(self, ctx: RequestContext, req: OwnerCreation) -> OwnerCreationReceipt:
+        if "admin_create_owner_drama" not in operator_tools(ctx):
+            raise ApiError(403, "EPISODE_WRITE_REQUIRED", "只读凭据不能新建档案")
+        subject = await self._owner(ctx, req)
+        actor = ctx.principal
+        assert actor is not None
+        command = req.creation
+        series_ref = _series_ref(subject.user_id, command.series)
+        episode_no = command.episodeNo if isinstance(command, NewEpisode) else None
+        episode_key = f"{command.series} #{episode_no}" if episode_no is not None else None
+        target_ref = _digest(PACKAGE, subject.user_id, episode_key) if episode_key else series_ref
+        fingerprint = _digest(req.model_dump_json())
+        run_id = "op_" + _digest(PACKAGE, actor.user_id, subject.user_id, req.requestId)
+        audit = {"actorUserId": actor.user_id, "targetOwnerId": subject.user_id,
+                 "episodeRef": target_ref, "action": command.action, "fingerprint": fingerprint}
+
+        async def prior() -> OwnerCreationReceipt | None:
+            try:
+                run = await self.packages.get_run(PACKAGE, run_id, principal=subject, owner_scope=subject.user_id)
+            except ApiError as err:
+                if err.code == "OBJECT_NOT_FOUND":
+                    return None
+                raise
+            if run.snapshot.get("operatorAction") != audit:
+                raise ApiError(409, "OPERATOR_REQUEST_CONFLICT", "相同请求编号已用于另一项操作")
+            error = run.snapshot.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            return OwnerCreationReceipt(packageRunId=run_id, status=run.status, targetOwnerId=subject.user_id,
+                                        seriesRef=series_ref, targetRef=target_ref, replayed=True,
+                                        errorCode=code[:100] if isinstance(code, str) else None)
+
+        existing = await prior()
+        if existing is not None:
+            return existing
+
+        series_shard = "series_" + _store_hash(command.series)
+        summary = await self._owned_row(subject, "episode-state")
+        series_row = await self._owned_row(subject, series_shard)
+        index_value = summary.value if summary else None
+        series_map, episodes, names = _catalog_maps(index_value if summary else {})
+        inputs = {"action": command.action, "series": command.series}
+        if isinstance(command, NewSeries):
+            if (series_row is not None or command.series in series_map or command.series in names or
+                    any(isinstance(item, dict) and item.get("series") == command.series for item in episodes.values())):
+                raise _new_conflict()
+            shard = series_shard
+            inputs.update(command.model_dump(exclude={"action", "series"}, exclude_none=True))
+        else:
+            assert episode_no is not None and episode_key is not None
+            if (command.seriesRef != series_ref or not isinstance(series_map.get(command.series), dict) or
+                    series_map[command.series].get("series") != command.series or
+                    series_row is None or not isinstance(series_row.value, dict) or
+                    series_row.value.get("series") != command.series or series_row.value.get("deleted") or
+                    not isinstance(series_row.value.get("series_bible"), str) or not series_row.value["series_bible"].strip()):
+                raise missing()
+            if series_row.revision != command.expectedSeriesRevision:
+                raise ApiError(409, "EPISODE_REVISION_CHANGED", "剧集设定已变更，请重新读取")
+            shard = "ep_" + _store_hash(command.series + "\0" + episode_no)
+            if episode_key in episodes or await self._owned_row(subject, shard) is not None:
+                raise _new_conflict()
+            inputs.update({"episode_no": episode_no, "script": command.script, "idea": command.idea})
+        fence = CreationFence(
+            owner_id=subject.user_id, action=command.action, series=command.series, episode_no=episode_no,
+            shard=shard, series_shard=series_shard, index_revision=summary.revision if summary else 0,
+            index_value=index_value, series_revision=series_row.revision if series_row else 0,
+            series_value=series_row.value if series_row else None,
+            reauthorize=lambda: self._active_subject(subject.user_id),
+        )
+        try:
+            run = await self.packages.start_run(PACKAGE, StartPackageRunRequest(
+                packageRunId=run_id, inputs=inputs, asyncMode=True), principal=subject,
+                enforce_package_acl=True, operator_audit=audit, episode_fence=fence)
+        except ApiError as err:
+            if err.code == "PACKAGE_RUN_ALREADY_EXISTS":
+                replay = await prior()
+                if replay is not None:
+                    return replay
+            raise
+        return OwnerCreationReceipt(packageRunId=run.packageRunId, status=run.status, targetOwnerId=subject.user_id,
+                                    seriesRef=series_ref, targetRef=target_ref, replayed=False)
+
 
     async def detail(self, ctx: RequestContext, req: EpisodeInput) -> Detail:
         subject = await self._owner(ctx, req)
@@ -376,3 +571,10 @@ def register_episode_operator(registry: OperationRegistry, service: EpisodeOpera
              mcp_tool="admin_act_on_owner_episode", idempotency="client_id",
              summary="操作既有用户分集；重拍可带本段提示及已登记素材、不自动选新片；合片可设自动字幕；同请求不重复执行",
              request_model=EpisodeAction, response_model=Receipt, tags=("packages",))(service.act)
+    register(op_id="admin_get_owner_drama_series", method="POST", path=BASE + "/series", access="admin",
+             mcp_tool="admin_get_owner_drama_series", summary="读取指定既有归属者的单一剧集识别与当前修订",
+             request_model=OwnerSeriesLookup, response_model=OwnerSeriesHead, tags=("packages",))(service.get_series)
+    register(op_id="admin_create_owner_drama", method="POST", path=BASE + "/create", access="admin",
+             mcp_tool="admin_create_owner_drama", idempotency="client_id",
+             summary="为指定既有普通用户新建剧或分集，不覆盖历史、不生成素材、同请求不重复执行",
+             request_model=OwnerCreation, response_model=OwnerCreationReceipt, tags=("packages",))(service.create)

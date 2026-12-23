@@ -160,7 +160,7 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         with private_fixture() as path, patch.dict("os.environ", {ec.MODE:"windows-private"}):
             self.assertEqual((await self.rpc("tools/list")).status_code, 403)
             path.write_text(json.dumps({"ops":W, "read":R}), encoding="ascii")
-            for key, size in ((W,3), (R,2)):
+            for key, size in ((W,5), (R,3)):
                 result = await self.rpc("tools/list", key=key)
                 self.assertEqual(result.status_code, 200)
                 self.assertEqual(len(result.json()["result"]["tools"]), size)
@@ -530,6 +530,140 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.repo.kv_get(PACKAGE, key)).value["segments"]["S1"]["activeTakeId"], "first")
         self.assertEqual(await self.repo.kv_get(PACKAGE, "card:sample-b/" + self.shard), other)
 
+    async def test_operator_creation_uses_native_owner_and_creates_only_new_ledgers(self):
+        owner, foreign = "card:sample-a", "card:sample-b"
+        index_key = owner + "/episode-state"
+        before = await self.repo.kv_get(PACKAGE, index_key)
+        other_before = await self.repo.kv_get(PACKAGE, foreign + "/episode-state")
+        original_ep = await self.repo.kv_get(PACKAGE, owner + "/" + self.shard)
+        name = "创建专用合成剧"
+        req = {**self.a, "requestId": "create-fixture-series",
+               "creation": {"action": "create_series", "series": name, "series_bible": "Two wooden blocks."}}
+        self.assertEqual((await self.post("/create", req, key=self.read_key)).status_code, 403)
+        for unsupported in ("generate_assets", "delete_episode", "assemble_episode"):
+            bad = {**req, "creation": {**req["creation"], "action": unsupported}}
+            self.assertIn((await self.post("/create", bad)).status_code, (400, 422))
+        bad = {**req, "creation": {**req["creation"], "character_assets": [{"url": "https://invalid.example"}]}}
+        self.assertIn((await self.post("/create", bad)).status_code, (400, 422))
+        self.assertFalse(self.repo._runs)
+        result = (await self.rpc("tools/call", {"name": "admin_create_owner_drama", "arguments": req})).json()["result"]
+        self.assertFalse(result["isError"], result)
+        first = result["structuredContent"]["data"]
+        done = await self.wait_outcome(first)
+        self.assertEqual((done.status, done.owner_user_id, done.settled_credits), ("completed", owner, 0),
+                         done.snapshot.get("error"))
+        self.assertEqual(done.snapshot["operatorAction"]["actorUserId"], self.admin.user_id)
+        key = owner + "/series_" + _store_hash(name)
+        saved_series = await self.repo.kv_get(PACKAGE, key)
+        self.assertEqual(saved_series.value["createdByOperatorRun"], first["packageRunId"])
+        self.assertEqual(saved_series.value["series_bible"], "Two wooden blocks.")
+        self.assertEqual((await self.repo.kv_get(PACKAGE, index_key)).value["activeEpisode"],
+                         before.value["activeEpisode"])
+        read = await self.post("/series", {**self.a, "series": name}, key=self.read_key)
+        self.assertEqual(read.status_code, 200, read.text)
+        series = read.json()
+        self.assertEqual(series["seriesRef"], first["seriesRef"])
+        self.assertEqual((await self.post("/series", {"ownerType": "card", "ownerId": "sample-b", "series": name})).status_code, 404)
+        repeated = await self.post("/create", req)
+        self.assertTrue(repeated.json()["replayed"])
+        self.assertEqual(repeated.json()["packageRunId"], first["packageRunId"])
+        self.assertEqual((await self.post("/create", {**req, "requestId": "separate-id-same-series"})).status_code, 409)
+        self.assertEqual((await self.post("/create", {**req, "creation": {**req["creation"], "series_bible": "changed"}})).status_code, 409)
+
+        # A legacy location must not be copied by this create-only entry.
+        saved_series = await self.repo.kv_set(PACKAGE, key, expected_revision=saved_series.revision,
+            value={**saved_series.value, "character_assets": [{"url": "https://invalid.example/old-locator"}]})
+        series = (await self.post("/series", {**self.a, "series": name}, key=self.read_key)).json()
+
+        episode = {**self.a, "requestId": "create-fixture-episode",
+                   "creation": {"action": "create_episode", "series": name, "seriesRef": series["seriesRef"],
+                                "expectedSeriesRevision": series["revision"], "episodeNo": "1",
+                                "script": "A short synthetic scene.", "idea": "Test."}}
+        stale = {**episode, "creation": {**episode["creation"], "expectedSeriesRevision": series["revision"] + 1}}
+        self.assertEqual((await self.post("/create", stale)).status_code, 409)
+        got = await self.post("/create", episode)
+        self.assertEqual(got.status_code, 200, got.text)
+        row = await self.wait_outcome(got.json())
+        self.assertEqual((row.status, row.owner_user_id, row.settled_credits), ("completed", owner, 0),
+                         row.snapshot.get("error"))
+        shard = owner + "/ep_" + _store_hash(name + chr(0) + "1")
+        target = await self.repo.kv_get(PACKAGE, shard)
+        self.assertEqual(target.value["script"], episode["creation"]["script"])
+        self.assertEqual(target.value["createdByOperatorRun"], got.json()["packageRunId"])
+        self.assertEqual(target.value["segments"], {})
+        self.assertFalse(target.value.get("character_assets"))
+        self.assertNotIn("old-locator", str(target.value))
+        self.assertEqual(await self.repo.kv_get(PACKAGE, key), saved_series)
+        self.assertEqual(await self.repo.kv_get(PACKAGE, owner + "/" + self.shard), original_ep)
+        self.assertEqual(await self.repo.kv_get(PACKAGE, foreign + "/episode-state"), other_before)
+        index = await self.repo.kv_get(PACKAGE, index_key)
+        self.assertEqual(index.value["activeEpisode"], before.value["activeEpisode"])
+        self.assertEqual(index.value["episodes"][self.fixture["key"]], before.value["episodes"][self.fixture["key"]])
+        self.assertIn(name + " #1", index.value["episodes"])
+        detail = await self.post("/inspect", {**self.a, "episodeKey": name + " #1", "episodeRef": got.json()["targetRef"]})
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["segments"], [])
+
+    async def test_operator_creation_atomic_catalog_conflict_and_replay(self):
+        owner = "card:sample-a"
+        name = "目录并发新剧"
+        target_key = owner + "/series_" + _store_hash(name)
+        index_key = owner + "/episode-state"
+        initial = await self.repo.kv_get(PACKAGE, index_key)
+        original = self.repo.create_private_ledger
+
+        async def user_edit_before_commit(*args, **kwargs):
+            await self.repo.kv_set(PACKAGE, index_key, expected_revision=initial.revision,
+                                   value={**initial.value, "activeEpisode": "concurrent-owner-choice"})
+            return await original(*args, **kwargs)
+
+        req = {**self.a, "requestId": "create-with-catalog-race",
+               "creation": {"action": "create_series", "series": name, "series_bible": "Fixture."}}
+        with patch.object(self.repo, "create_private_ledger", side_effect=user_edit_before_commit) as operation:
+            got = await self.post("/create", req)
+            self.assertEqual(got.status_code, 200, got.text)
+            row = await self.wait_outcome(got.json())
+            self.assertEqual(row.status, "failed")
+            self.assertEqual(row.snapshot["error"]["code"], "PACKAGE_KV_CONFLICT")
+            repeated = await self.post("/create", req)
+            self.assertEqual((repeated.json()["status"], repeated.json()["replayed"]), ("failed", True))
+            self.assertEqual(repeated.json()["errorCode"], "PACKAGE_KV_CONFLICT")
+            self.assertEqual(operation.await_count, 1)
+        self.assertIsNone(await self.repo.kv_get(PACKAGE, target_key))
+        current = await self.repo.kv_get(PACKAGE, index_key)
+        self.assertEqual(current.value["activeEpisode"], "concurrent-owner-choice")
+        self.assertEqual(current.value["episodes"], initial.value["episodes"])
+        await self.repo.kv_set(PACKAGE, target_key, expected_revision=0, value={"series": name, "deleted": True})
+        tombstone = await self.post("/create", {**req, "requestId": "new-id-for-tombstone"})
+        self.assertEqual(tombstone.status_code, 409, tombstone.text)
+
+
+    async def test_operator_creation_lost_commit_receipt_stays_single_request(self):
+        owner, name = "card:sample-a", "失回执合成剧"
+        key = owner + "/series_" + _store_hash(name)
+        original = self.repo.create_private_ledger
+
+        async def committed_then_lost(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise OSError("synthetic commit acknowledgement loss")
+
+        req = {**self.a, "requestId": "create-lost-durable-receipt",
+               "creation": {"action": "create_series", "series": name, "series_bible": "Fixture."}}
+        with patch.object(self.repo, "create_private_ledger", side_effect=committed_then_lost) as operation:
+            got = await self.post("/create", req)
+            self.assertEqual(got.status_code, 200, got.text)
+            done = await self.wait_outcome(got.json())
+            self.assertEqual((done.status, done.snapshot["error"]["code"]), ("failed", "EPISODE_OUTCOME_UNCONFIRMED"))
+            ledger = await self.repo.kv_get(PACKAGE, key)
+            self.assertEqual(ledger.value["createdByOperatorRun"], got.json()["packageRunId"])
+            same = await self.post("/create", req)
+            self.assertEqual((same.json()["status"], same.json()["replayed"]), ("failed", True))
+            self.assertEqual(same.json()["errorCode"], "EPISODE_OUTCOME_UNCONFIRMED")
+            self.assertEqual(operation.await_count, 1)
+        self.assertEqual((await self.post("/create", {**req, "requestId": "do-not-create-again"})).status_code, 409)
+        self.assertEqual(await self.repo.kv_get(PACKAGE, key), ledger)
+
+
     async def test_provider_reply_without_persisted_action_is_not_success(self):
         body = await self.action()
         async def no_record(*_args, **_kwargs):
@@ -587,12 +721,13 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_and_write_scopes_are_not_interchangeable(self):
         body = await self.action()
         self.assertEqual((await self.rpc("tools/list",key="")).status_code,403)
-        for key,n in ((self.read_key,2),(self.write_key,3)):
+        for key,n in ((self.read_key,3),(self.write_key,5)):
             result=(await self.rpc("tools/list",key=key)).json()["result"]
             self.assertEqual(len(result["tools"]),n)
         for path in ("/mcp","/mcp/packages/drama_studio"):
             names={i["name"] for i in (await self.rpc("tools/list",path=path)).json()["result"]["tools"]}
             self.assertNotIn("admin_act_on_owner_episode",names)
+            self.assertNotIn("admin_create_owner_drama",names)
         payload=(await self.rpc("tools/call",{"name":"admin_act_on_owner_episode","arguments":body},key=self.read_key)).json()["result"]
         self.assertTrue(payload["isError"])
         self.assertEqual((await self.post("/actions",body,key=self.read_key)).status_code,403)

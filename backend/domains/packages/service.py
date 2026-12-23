@@ -57,6 +57,7 @@ from .models import (
     UpdatePackageConfigRequest,
 )
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
+from .creation_fence import CreationFence
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -751,11 +752,16 @@ class CodePackageService:
         pricing: dict[str, Any],
         logs: list[dict[str, Any]],
         charged_acc: list[int],
-        episode_fence: EpisodeWriteFence | None = None,
+        episode_fence: EpisodeWriteFence | CreationFence | None = None,
     ) -> WorkerCallbacks:
         exec_by_key = {e["key"]: e for e in executors}
+        creation = episode_fence if isinstance(episode_fence, CreationFence) else None
+        if creation and (package_id != "drama_studio" or creation.owner_id != execution.owner_user_id):
+            raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建目标归属错误")
 
         async def scene_run(payload: dict[str, Any]) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             key = str(payload.get("scene") or (executors[0]["key"] if executors else ""))
             entry = exec_by_key.get(key)
             if entry is None:
@@ -770,6 +776,8 @@ class CodePackageService:
             return res
 
         async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             if self._asset_saver is None:
                 raise ApiError(503, "ASSET_HOST_UNAVAILABLE", "素材保存宿主未装配")
             if episode_fence:
@@ -777,6 +785,8 @@ class CodePackageService:
             return await self._asset_saver(name_or_input, media_val, execution)
 
         async def export_plan(plan: Any) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             if self._export_writer is None:
                 raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
             if episode_fence:
@@ -802,10 +812,14 @@ class CodePackageService:
             return row
 
         async def store_get(key: str) -> dict[str, Any] | None:
+            if creation:
+                return await creation.get(key)
             row = await checked_row(key)
             return {"value": row.value, "revision": row.revision} if row else None
 
         async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
+            if creation:
+                return await creation.set(key, value, opts)
             if episode_fence:
                 if key not in (episode_fence.shard, "episode-state"):
                     raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "不可改动其他分集或剧集")
@@ -874,7 +888,7 @@ class CodePackageService:
         principal: Principal | None,
         enforce_package_acl: bool,
         operator_audit: dict[str, str] | None = None,
-        episode_fence: EpisodeWriteFence | None = None,
+        episode_fence: EpisodeWriteFence | CreationFence | None = None,
     ) -> CodePackageRunResponse:
         preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
         async with preparation:
@@ -886,7 +900,7 @@ class CodePackageService:
     async def _start_run(
         self, package_id: str, req: StartPackageRunRequest, *,
         principal: Principal | None, enforce_package_acl: bool,
-        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | None,
+        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | CreationFence | None,
     ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
@@ -992,7 +1006,9 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
                     callbacks=cb,
                 )
-                if episode_fence is not None and operator_audit is not None:
+                if isinstance(episode_fence, CreationFence):
+                    await episode_fence.commit(self._repo, pkg_run_id, merged_inputs, out.get("result"))
+                elif episode_fence is not None and operator_audit is not None:
                     # Some legacy native paths log a final storage conflict and still return a movie.
                     # Confirm THIS owned ledger recorded THIS action before issuing a success receipt.
                     persisted = await cb.store_get(episode_fence.shard)

@@ -117,6 +117,12 @@ class PackageRepository(Protocol):
         self, package_id: str, kv_key: str, *, value: Any, expected_revision: int | None
     ) -> StoredPackageKv: ...
 
+    async def create_private_ledger(
+        self, package_id: str, *, target_key: str, target_value: dict[str, Any],
+        index_key: str, index_revision: int, index_value: dict[str, Any],
+        guard_key: str | None = None, guard_revision: int | None = None,
+    ) -> None: ...
+
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
     ) -> StoredLegacyArchive: ...
@@ -124,6 +130,23 @@ class PackageRepository(Protocol):
         self, *, kind: str | None, owner_user_id: str | None, limit: int, after_created_at: str | None, after_archive_id: str | None
     ) -> list[StoredLegacyArchive]: ...
     async def get_archive(self, kind: str, archive_id: str) -> StoredLegacyArchive | None: ...
+
+
+def _creation_checks(target_key: str, index_key: str, index_revision: int,
+                     guard_key: str | None, guard_revision: int | None) -> dict[str, int]:
+    if (target_key == index_key or type(index_revision) is not int or index_revision < 0
+            or (guard_key is None) != (guard_revision is None)):
+        raise ValueError("invalid private ledger creation")
+    checks = {target_key: 0, index_key: index_revision}
+    if guard_key is not None:
+        if guard_key in checks or type(guard_revision) is not int or guard_revision < 1:
+            raise ValueError("invalid private ledger anchor")
+        checks[guard_key] = guard_revision
+    return checks
+
+
+def _creation_conflict() -> ApiError:
+    return ApiError(409, "PACKAGE_KV_CONFLICT", "新建档案、剧集设定或目录已变更；请核对后再处理")
 
 
 def _billing_actor(owner: str | None, snapshot: dict[str, Any]) -> str | None:
@@ -314,6 +337,23 @@ class MemoryPackageRepo:
             row = StoredPackageKv(package_id, kv_key, cur.revision + 1, deepcopy(value), self._now())
             self._kv[(package_id, kv_key)] = row
             return deepcopy(row)
+
+    async def create_private_ledger(
+        self, package_id: str, *, target_key: str, target_value: dict[str, Any],
+        index_key: str, index_revision: int, index_value: dict[str, Any],
+        guard_key: str | None = None, guard_revision: int | None = None,
+    ) -> None:
+        checks = _creation_checks(target_key, index_key, index_revision, guard_key, guard_revision)
+        async with self._lock:
+            for key, expected in checks.items():
+                current = self._kv.get((package_id, key))
+                if (current.revision if current else 0) != expected:
+                    raise _creation_conflict()
+            target = StoredPackageKv(package_id, target_key, 1, deepcopy(target_value), self._now())
+            index = StoredPackageKv(package_id, index_key, index_revision + 1, deepcopy(index_value), self._now())
+            self._kv[(package_id, target_key)] = target
+            self._kv[(package_id, index_key)] = index
+
 
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
@@ -635,6 +675,44 @@ class PostgresPackageRepo:
             out = await cur.fetchone()
             assert out is not None
             return StoredPackageKv(out[0], out[1], int(out[2]), _loads_val(out[3]), _iso(out[4]))
+
+    async def create_private_ledger(
+        self, package_id: str, *, target_key: str, target_value: dict[str, Any],
+        index_key: str, index_revision: int, index_value: dict[str, Any],
+        guard_key: str | None = None, guard_revision: int | None = None,
+    ) -> None:
+        # One transaction for absence, immutable series revision, and catalog CAS.
+        checks = _creation_checks(target_key, index_key, index_revision, guard_key, guard_revision)
+        writes = ((target_key, 0, json.dumps(target_value, ensure_ascii=False)),
+                  (index_key, index_revision, json.dumps(index_value, ensure_ascii=False)))
+        async with self._db.write_tx() as cur:
+            for key, expected in sorted(checks.items()):
+                await cur.execute(
+                    "SELECT revision FROM code_package_kv WHERE package_id = %s AND kv_key = %s FOR UPDATE",
+                    (package_id, key),
+                )
+                row = await cur.fetchone()
+                if (int(row[0]) if row else 0) != expected:
+                    raise _creation_conflict()
+            for key, expected, payload in writes:
+                if expected == 0:
+                    await cur.execute(
+                        """INSERT INTO code_package_kv (package_id, kv_key, revision, value_jsonb)
+                           VALUES (%s, %s, 1, %s::jsonb)
+                           ON CONFLICT (package_id, kv_key) DO NOTHING RETURNING revision""",
+                        (package_id, key, payload),
+                    )
+                else:
+                    await cur.execute(
+                        """UPDATE code_package_kv SET revision = revision + 1, value_jsonb = %s::jsonb,
+                               updated_at = clock_timestamp()
+                           WHERE package_id = %s AND kv_key = %s AND revision = %s RETURNING revision""",
+                        (payload, package_id, key, expected),
+                    )
+                saved = await cur.fetchone()
+                if saved is None or int(saved[0]) != expected + 1:
+                    raise _creation_conflict()
+
 
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
