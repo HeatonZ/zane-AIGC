@@ -1,0 +1,267 @@
+"""Local operator actions on an existing, explicitly selected owner's drama ledger."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import os
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from backend.contracts.registry import OperationRegistry
+from backend.core.errors import ApiError
+from backend.core.security import Principal, RequestContext
+from backend.domains.auth.service import AuthService, card_owner_id
+from .models import StartPackageRunRequest
+from .service import CodePackageService, EpisodeWriteFence
+
+PACKAGE = "drama_studio"
+BASE = "/api/v1/admin/drama-episodes"
+TOOLS = frozenset({"admin_list_owner_episodes", "admin_get_owner_episode", "admin_act_on_owner_episode"})
+
+
+def resolve_scope(provided: str | None) -> Literal["admin_safe", "admin_ops"] | None:
+    """An existing filmmaker/address grants no operator capability. Keys are never logged."""
+    if not provided or len(provided) > 512 or not provided.isascii():
+        return None
+    safe = os.environ.get("ZANE_DRAMA_ADMIN_READ_KEY", "")
+    ops = os.environ.get("ZANE_DRAMA_ADMIN_OPS_KEY", "")
+    if safe and safe == ops:
+        return None
+    for candidate, scope in ((ops, "admin_ops"), (safe, "admin_safe")):
+        if 32 <= len(candidate) <= 512 and candidate.isascii() and hmac.compare_digest(provided, candidate):
+            return scope  # type: ignore[return-value]
+    return None
+
+
+def operator_tools(ctx: RequestContext) -> frozenset[str]:
+    if (ctx.public_user_only or ctx.is_public_entry or ctx.principal is None or
+        not ctx.principal.enabled or ctx.principal.role != "admin" or not ctx.episode_operator_scope):
+        raise ApiError(403, "EPISODE_OPERATOR_REQUIRED", "需要此管理入口的分集操作凭据")
+    return TOOLS if ctx.episode_operator_scope == "admin_ops" else TOOLS - {"admin_act_on_owner_episode"}
+
+
+def missing() -> ApiError:
+    return ApiError(404, "OBJECT_NOT_FOUND", "找不到该归属者已获授权的分集")
+
+
+class OwnerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ownerType: Literal["user", "card"]
+    ownerId: str = Field(min_length=1, max_length=90, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+    def canonical_owner(self) -> str:
+        return card_owner_id(self.ownerId) if self.ownerType == "card" else self.ownerId
+
+
+class EpisodeInput(OwnerInput):
+    episodeKey: str = Field(min_length=1, max_length=100)
+    episodeRef: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class EpisodeAction(EpisodeInput):
+    action: Literal["produce_segment", "select_take", "assemble_episode"]
+    segment: str | None = Field(default=None, min_length=1, max_length=40)
+    takeId: str | None = Field(default=None, min_length=1, max_length=128)
+    expectedRevision: int = Field(gt=0)
+    requestId: str = Field(min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+
+    @model_validator(mode="after")
+    def _exact_action(self) -> "EpisodeAction":
+        if (self.action != "assemble_episode") != (self.segment is not None):
+            raise ValueError("分段操作需要准确的段号；整集合片不接收段号")
+        if (self.action == "select_take") != (self.takeId is not None):
+            raise ValueError("只有采纳版本操作接收 takeId")
+        return self
+
+
+class EpisodeEntry(BaseModel):
+    series: str
+    episodeNo: str
+    episodeKey: str
+    episodeRef: str
+
+
+class Catalog(BaseModel):
+    ownerType: Literal["user", "card"]
+    ownerId: str
+    items: list[EpisodeEntry]
+
+
+class SegmentInfo(BaseModel):
+    segment: str
+    status: str
+    activeTakeId: str | None
+    completedTakeIds: list[str]
+
+
+class Detail(EpisodeEntry):
+    revision: int
+    segments: list[SegmentInfo]
+
+
+class Receipt(BaseModel):
+    packageRunId: str
+    status: str
+    targetOwnerId: str
+    episodeRef: str
+    replayed: bool
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _store_hash(value: str) -> str:
+    # Byte-for-byte compatibility with drama_studio/lib/state.mjs#hashStoreToken.
+    h1, h2 = 0x811c9dc5, 0x9e3779b9
+    for i, byte in enumerate(value.encode()):
+        h1 = ((h1 ^ byte) * 0x01000193) & 0xffffffff
+        h2 = ((h2 ^ (byte + i)) * 0x85ebca6b) & 0xffffffff
+    return f"{h1:08x}{h2:08x}"
+
+
+def _valid_name(s: Any) -> bool:
+    return (isinstance(s, str) and 0 < len(s) <= 40 and s == s.strip()
+            and not any(ord(c) < 32 or c in '\\/:*?"<>|' for c in s)
+            and not (s.startswith(".") or s.endswith(".") or ".." in s))
+
+
+def _entry(owner: str, key: str, data: Any) -> EpisodeEntry | None:
+    if not isinstance(data, dict) or data.get("deleted"):
+        return None
+    series, episode = data.get("series"), data.get("episode_no")
+    if not (_valid_name(series) and _valid_name(episode) and key == data.get("key") == f"{series} #{episode}"):
+        return None
+    return EpisodeEntry(series=series, episodeNo=episode, episodeKey=key, episodeRef=_digest(PACKAGE, owner, key))
+
+
+def _segments(ep: dict[str, Any]) -> list[SegmentInfo]:
+    segments = ep.get("segments")
+    if not isinstance(segments, dict):
+        return []
+    result = []
+    for name, value in segments.items():
+        if not _valid_name(name) or not isinstance(value, dict):
+            continue
+        takes = value.get("takes", [])
+        completed = [t["takeId"] for t in takes if isinstance(t, dict) and t.get("status") == "completed"
+                     and isinstance(t.get("takeId"), str)] if isinstance(takes, list) else []
+        result.append(SegmentInfo(segment=name, status=str(value.get("status") or "draft"),
+                                  activeTakeId=value.get("activeTakeId") if isinstance(value.get("activeTakeId"), str) else None,
+                                  completedTakeIds=completed))
+    return result
+
+
+@dataclass
+class EpisodeOperator:
+    packages: CodePackageService
+    auth: AuthService
+
+    async def _owner(self, ctx: RequestContext, req: OwnerInput) -> Principal:
+        operator_tools(ctx)
+        return await self._active_subject(req.canonical_owner())
+
+    async def _active_subject(self, owner_id: str) -> Principal:
+        subject = await self.auth.resolve_operator_subject(owner_id)
+        if not subject or subject.user_id != owner_id or subject.role != "user" or not subject.enabled or PACKAGE not in subject.package_ids:
+            raise missing()
+        return subject
+
+    async def _catalog(self, subject: Principal) -> dict[str, EpisodeEntry]:
+        try:
+            doc = await self.packages.read_self_store(subject, PACKAGE, "episode-state")
+        except ApiError as err:
+            if err.code == "OBJECT_NOT_FOUND":
+                return {}
+            raise
+        rows = doc.value.get("episodes") if isinstance(doc.value, dict) else None
+        return {key: row for key, value in rows.items() if (row := _entry(subject.user_id, key, value))} if isinstance(rows, dict) else {}
+
+    async def list(self, ctx: RequestContext, req: OwnerInput) -> Catalog:
+        subject = await self._owner(ctx, req)
+        return Catalog(ownerType=req.ownerType, ownerId=req.ownerId, items=list((await self._catalog(subject)).values()))
+
+    async def _read(self, subject: Principal, req: EpisodeInput) -> tuple[Detail, EpisodeWriteFence]:
+        entry = (await self._catalog(subject)).get(req.episodeKey)
+        if not entry or entry.episodeRef != req.episodeRef:
+            raise missing()
+        shard = "ep_" + _store_hash(entry.series + "\0" + entry.episodeNo)
+        row = await self.packages.read_self_store(subject, PACKAGE, shard)
+        if _entry(subject.user_id, entry.episodeKey, row.value) != entry:
+            raise missing()
+        detail = Detail(**entry.model_dump(), revision=row.revision, segments=_segments(row.value))
+        return detail, EpisodeWriteFence(shard, "series_" + _store_hash(entry.series), entry.episodeKey, row.revision,
+                                         lambda: self._active_subject(subject.user_id))
+
+    async def detail(self, ctx: RequestContext, req: EpisodeInput) -> Detail:
+        subject = await self._owner(ctx, req)
+        return (await self._read(subject, req))[0]
+
+    async def act(self, ctx: RequestContext, req: EpisodeAction) -> Receipt:
+        if "admin_act_on_owner_episode" not in operator_tools(ctx):
+            raise ApiError(403, "EPISODE_WRITE_REQUIRED", "只读凭据不能执行制作操作")
+        subject = await self._owner(ctx, req)
+        actor = ctx.principal
+        assert actor is not None
+        fingerprint = _digest(req.model_dump_json())
+        run_id = "op_" + _digest(PACKAGE, actor.user_id, subject.user_id, req.requestId)
+        audit = {"actorUserId": actor.user_id, "targetOwnerId": subject.user_id,
+                 "episodeRef": req.episodeRef, "action": req.action, "fingerprint": fingerprint}
+
+        async def existing() -> Receipt | None:
+            try:
+                run = await self.packages.get_run(PACKAGE, run_id, principal=subject, owner_scope=subject.user_id)
+            except ApiError as err:
+                if err.code == "OBJECT_NOT_FOUND":
+                    return None
+                raise
+            if run.snapshot.get("operatorAction") != audit:
+                raise ApiError(409, "OPERATOR_REQUEST_CONFLICT", "相同请求编号已用于另一项操作")
+            return Receipt(packageRunId=run_id, status=run.status, targetOwnerId=subject.user_id,
+                           episodeRef=req.episodeRef, replayed=True)
+
+        prior = await existing()
+        if prior is not None:
+            return prior
+        detail, fence = await self._read(subject, req)
+        if detail.revision != req.expectedRevision:
+            raise ApiError(409, "EPISODE_REVISION_CHANGED", "分集已更新，请重新选择")
+        segment = next((s for s in detail.segments if s.segment == req.segment), None)
+        if req.segment and (not segment or (req.takeId and req.takeId not in segment.completedTakeIds)):
+            raise missing()
+        # The public tool name produce_segment dispatches the native run_segment package action.
+        native_action = "run_segment" if req.action == "produce_segment" else req.action
+        inputs = {"action": native_action, "series": detail.series, "episode_no": detail.episodeNo}
+        if req.segment:
+            inputs["segment"] = req.segment
+        if req.takeId:
+            inputs["take_id"] = req.takeId
+        try:
+            run = await self.packages.start_run(PACKAGE, StartPackageRunRequest(
+                packageRunId=run_id, inputs=inputs, asyncMode=True), principal=subject,
+                enforce_package_acl=True, operator_audit=audit, episode_fence=fence)
+        except ApiError as err:
+            if err.code == "PACKAGE_RUN_ALREADY_EXISTS":
+                replay = await existing()
+                if replay is not None:
+                    return replay
+            raise
+        return Receipt(packageRunId=run.packageRunId, status=run.status, targetOwnerId=subject.user_id,
+                       episodeRef=req.episodeRef, replayed=False)
+
+
+def register_episode_operator(registry: OperationRegistry, service: EpisodeOperator) -> None:
+    register = registry.operation
+    register(op_id="admin_list_owner_episodes", method="POST", path=BASE + "/list", access="admin",
+             mcp_tool="admin_list_owner_episodes", summary="按一个既有归属者列出短剧分集，不读取卡密",
+             request_model=OwnerInput, response_model=Catalog, tags=("packages",))(service.list)
+    register(op_id="admin_get_owner_episode", method="POST", path=BASE + "/inspect", access="admin",
+             mcp_tool="admin_get_owner_episode", summary="按归属者和分集定位标记查看段落及已完成版本",
+             request_model=EpisodeInput, response_model=Detail, tags=("packages",))(service.detail)
+    register(op_id="admin_act_on_owner_episode", method="POST", path=BASE + "/actions", access="admin",
+             mcp_tool="admin_act_on_owner_episode", idempotency="client_id",
+             summary="操作既有用户分集，保留归属、原有计费及操作回执；同请求不重复执行",
+             request_model=EpisodeAction, response_model=Receipt, tags=("packages",))(service.act)

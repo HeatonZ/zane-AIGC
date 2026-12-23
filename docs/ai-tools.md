@@ -1792,6 +1792,36 @@ POST /api/v1/self/packages/{package_id}/prepare
 
 用户门户只读预检场景包积分上限
 
+## admin_list_owner_episodes
+
+POST /api/v1/admin/drama-episodes/list
+
+- 权限：`admin`
+- MCP：`admin_list_owner_episodes`
+- 幂等：`none`
+
+按一个既有归属者列出短剧分集，不读取卡密
+
+## admin_get_owner_episode
+
+POST /api/v1/admin/drama-episodes/inspect
+
+- 权限：`admin`
+- MCP：`admin_get_owner_episode`
+- 幂等：`none`
+
+按归属者和分集定位标记查看段落及已完成版本
+
+## admin_act_on_owner_episode
+
+POST /api/v1/admin/drama-episodes/actions
+
+- 权限：`admin`
+- MCP：`admin_act_on_owner_episode`
+- 幂等：`client_id`
+
+操作既有用户分集，保留归属、原有计费及操作回执；同请求不重复执行
+
 ## list_system_feedback
 
 GET /api/v1/system-feedback

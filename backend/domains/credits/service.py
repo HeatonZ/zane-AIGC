@@ -292,6 +292,10 @@ class CreditService:
             raise ApiError(409, "REDEEM_CODE_EXPIRED", "卡密已过期")
         return code, True
 
+    async def active_package_for_code_id(self, code_id: str) -> str | None:
+        now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return await self._repo.active_package_for_code_id(code_id, now_s)
+
     async def get_card_for_session(self, code_id: str) -> StoredCode | None:
         code = await self._repo.get_code_by_id(code_id)
         if code is None or code.status == "voided" or not code.package_id:

@@ -104,11 +104,13 @@ def create_mcp_router(
     *,
     release_id: str,
     trusted_origin: str | None = None,
+    endpoint: str = "/mcp",
+    scoped_tools: Callable[[RequestContext], frozenset[str]] | None = None,
 ) -> APIRouter:
     """Create stateless Streamable HTTP /mcp router wired directly to in-process operations."""
     router = APIRouter()
 
-    @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
+    @router.api_route(endpoint, methods=["GET", "DELETE"], include_in_schema=False)
     async def mcp_method_not_allowed(request: Request) -> JSONResponse:
         rid = request_id_from(request)
         return JSONResponse(
@@ -117,7 +119,7 @@ def create_mcp_router(
             headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
         )
 
-    @router.post("/mcp", include_in_schema=False)
+    @router.post(endpoint, include_in_schema=False)
     async def mcp_post(request: Request) -> JSONResponse:
         rid = request_id_from(request)
         ctx = await resolve_context(request)
@@ -129,6 +131,7 @@ def create_mcp_router(
         if ctx.public_user_only and ctx.principal.role == "admin":
             raise ApiError(403, "PUBLIC_USER_ONLY", "公共用户入口禁止使用管理员凭证")
 
+        allowed = scoped_tools(ctx) if scoped_tools else None
         msg = await _read_message(request)
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
             return _jsonrpc_err(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid JSON-RPC 2.0 request", rid)
@@ -159,8 +162,13 @@ def create_mcp_router(
                 rid,
             )
 
+        if method == "notifications/initialized":
+            return _jsonrpc_ok(rpc_id, {}, rid)
+
         if method == "tools/list":
             tools = registry.mcp_tool_definitions(public_user_only=ctx.public_user_only)
+            if allowed is not None:
+                tools = [tool for tool in tools if tool["name"] in allowed]
             return _jsonrpc_ok(rpc_id, {"tools": tools}, rid)
 
         if method == "resources/list":
@@ -182,7 +190,7 @@ def create_mcp_router(
             if not isinstance(tool_name, str) or not isinstance(arguments, dict):
                 return _jsonrpc_err(rpc_id, -32602, "tools/call requires name and object arguments", rid)
             op = registry.get_by_mcp(tool_name)
-            if op is None or (ctx.public_user_only and op.access == "admin"):
+            if op is None or (allowed is not None and tool_name not in allowed) or (ctx.public_user_only and op.access == "admin"):
                 return _jsonrpc_ok(
                     rpc_id,
                     _tool_text_result(

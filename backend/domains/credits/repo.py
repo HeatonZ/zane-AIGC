@@ -110,6 +110,7 @@ class CreditRepository(Protocol):
     async def list_batches(self) -> list[StoredBatch]: ...
     async def get_batch_codes(self, batch_id: str) -> tuple[StoredBatch, list[StoredCode]] | None: ...
     async def get_code_by_hash(self, code_hash: str) -> StoredCode | None: ...
+    async def active_package_for_code_id(self, code_id: str, now_s: str) -> str | None: ...
     async def get_code_by_id(self, code_id: str) -> StoredCode | None: ...
     async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]: ...
     async def void_code(self, code_id: str, *, reclaim: bool, actor_user_id: str | None, now: datetime) -> tuple[StoredCode, int, int]: ...
@@ -341,6 +342,11 @@ class MemoryCreditRepo:
                 voided=v,
             )
             return enriched, codes
+
+    async def active_package_for_code_id(self, code_id: str, now_s: str) -> str | None:
+        with self._lock:
+            row = self._codes_by_id.get(code_id)
+            return row.package_id if row and row.status != "voided" and (not row.expires_at or row.expires_at > now_s) else None
 
     async def get_code_by_hash(self, code_hash: str) -> StoredCode | None:
         with self._lock:
@@ -800,6 +806,17 @@ class PostgresCreditRepo:
                 r[0], r[1], r[2], r[3], int(r[4]), _iso(r[5]) if r[5] else None, r[6],
                 r[7], r[8], _iso(r[9]) if r[9] else None, r[10], _iso(r[11]) if r[11] else None, r[12], int(r[13]),
             )
+
+    async def active_package_for_code_id(self, code_id: str, now_s: str) -> str | None:
+        # Only the active package binding: never fetch card secrets, wallet or holders.
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                """SELECT b.package_id FROM redeem_codes c
+                   JOIN redeem_batches b ON b.batch_id = c.batch_id
+                   WHERE c.code_id = %s AND c.status <> 'voided'
+                   AND (b.expires_at IS NULL OR b.expires_at > %s::timestamptz)""", (code_id, now_s))
+            row = await cur.fetchone()
+            return row[0] if row else None
 
     async def get_code_by_id(self, code_id: str) -> StoredCode | None:
         async with self._db.read_only_tx() as cur:

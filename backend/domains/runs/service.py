@@ -14,7 +14,7 @@ from backend.core.errors import ApiError, redact_error_text
 from backend.core.logging import bind_context, log
 from backend.core.media import serve_media_file
 from backend.core.pagination import decode_cursor, encode_cursor
-from backend.core.security import Principal, resolve_contained_path
+from backend.core.security import EpisodeChildAdmission, Principal, resolve_contained_path
 from backend.engine.contracts import step_capability_id
 from backend.engine.executor import WorkflowExecutor, _resolve_ref, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun, StoredSubscription
@@ -340,6 +340,7 @@ class RunService:
         self, req: SubmitRunRequest, *, owner_user_id: str | None, enforce_user_cap: bool,
         principal: Principal | None = None,
         package_run_id: str | None = None,
+        episode_admission: EpisodeChildAdmission | None = None,
     ) -> RunDetailResponse:
         run_uuid = _parse_run_uuid(req.runId) if req.runId.strip() else uuid4()
         resumed_uuid = _parse_run_uuid(req.resumeFromRunId) if req.resumeFromRunId else None
@@ -391,6 +392,8 @@ class RunService:
         if req.runTitle:
             snapshot["runTitle"] = req.runTitle
         try:
+            if episode_admission is not None:
+                await episode_admission.verify(owner_user_id, package_run_id)
             row = await self._store.submit_run(
                 run_id=run_uuid,
                 project_key=req.projectKey.strip(),
@@ -405,6 +408,7 @@ class RunService:
                 submission=submission,
                 snapshot=snapshot,
                 max_active_runs_per_user=self._max_active_per_user if enforce_user_cap else None,
+                **({"episode_admission": episode_admission} if episode_admission is not None else {}),
             )
         except Exception:
             for path in materialized_paths:

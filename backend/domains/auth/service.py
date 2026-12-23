@@ -46,6 +46,7 @@ def card_code_id_from_owner(owner_id: str) -> str | None:
 class CdkCreditPort(Protocol):
     async def inspect_code_for_cdk(self, raw_code: str) -> tuple[Any, bool]: ...
     async def get_card_for_session(self, code_id: str) -> Any | None: ...
+    async def active_package_for_code_id(self, code_id: str) -> str | None: ...
     async def ensure_card_wallet(self, code: Any) -> None: ...
     async def balance(self, user_id: str) -> Any: ...
 
@@ -136,6 +137,27 @@ class AuthService:
             if code is not None:
                 return _card_to_projection(code, now_s=now_s)
         raise ApiError(404, "OBJECT_NOT_FOUND", "凭证不存在或已失效")
+
+    async def resolve_operator_subject(self, owner_id: str) -> Principal | None:
+        """Resolve beneficiary and package grants; never create a session, wallet or identity."""
+        code_id = card_code_id_from_owner(owner_id)
+        if code_id is not None:
+            package = await self._credits.active_package_for_code_id(code_id) if self._credits else None
+            return Principal(owner_id, "card", "user", True, package_ids=(package,)) if package else None
+        if owner_id == LOCAL_OWNER_USER_ID:
+            return None
+        # Conventional accounts can only be used when the deployment's identity
+        # resolver recognises them. Card-only installations fail closed.
+        try:
+            user = await self.get_user_projection(owner_id)
+        except ApiError as err:
+            if err.code == "OBJECT_NOT_FOUND":
+                return None
+            raise
+        if user.role != "user" or not user.enabled or user.id != owner_id:
+            return None
+        return Principal(user.id, user.username, "user", True,
+                         scene_ids=tuple(user.sceneIds), package_ids=tuple(user.packageIds))
 
     async def _issue_card_session(self, owner_id: str, *, label: str = "cdk-session") -> tuple[str, StoredCredential]:
         now = self._clock().astimezone(timezone.utc)

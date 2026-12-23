@@ -51,6 +51,21 @@
 
       <div id="error-banner" class="error-banner hidden"></div>
 
+      <details id="operator-panel" class="stage-card">
+        <summary>按归属管理现有分集</summary>
+        <p>选择卡券或用户的记录 ID，不要填卡密。操作保持原归属，生成与合片沿用该归属已有的计费规则。</p>
+        <label>归属类型 <select id="op-kind"><option value="card">卡券</option><option value="user">用户</option></select></label>
+        <label>记录 ID <input id="op-owner" autocomplete="off"></label>
+        <label>管理操作凭据 <input id="op-key" type="password" autocomplete="off" spellcheck="false"></label>
+        <button type="button" id="op-list">读取该归属的分集</button>
+        <label>分集 <select id="op-episode"></select></label>
+        <label>分段 <select id="op-segment"></select></label>
+        <label>已完成版本 <select id="op-take"></select></label>
+        <button type="button" data-op="produce_segment" disabled>生成所选分段</button>
+        <button type="button" data-op="select_take" disabled>采纳所选版本</button>
+        <button type="button" data-op="assemble_episode" disabled>合成这集</button>
+        <p id="op-result" role="status" aria-live="polite"></p>
+      </details>
       <main id="main-content" class="studio-main"></main>
 
       <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
@@ -74,5 +89,6 @@
       </div>
     </div>
     <script type="module" src="./app.mjs"></script>
+    <script type="module" src="./owner-episodes.mjs"></script>
   </body>
 </html>

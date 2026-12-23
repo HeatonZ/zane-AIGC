@@ -266,6 +266,10 @@ class PackageRuntime:
             raise ApiError(403, "PACKAGE_FILE_ACCESS_DENIED", "场景包子运行不得启用主机任意导出")
         try:
             async with asyncio.timeout(_SCENE_TIMEOUT_SECONDS):
+                grant = execution.episode_child_admission
+                if grant is not None:
+                    # Source/asset resolution above can suspend long after parent admission.
+                    await grant.verify(execution.owner_user_id, execution.package_run_id)
                 run = await self._runs.submit_run(
                     SubmitRunRequest(runId=run_id, sceneId=entry["sceneId"], sceneVersion=version,
                                      runTitle=str(payload.get("title") or "")[:200],
@@ -273,6 +277,7 @@ class PackageRuntime:
                     owner_user_id=execution.owner_user_id,
                     enforce_user_cap=bool(execution.principal),
                     principal=execution.principal, package_run_id=execution.package_run_id,
+                    **({"episode_admission": grant} if grant is not None else {}),
                 )
                 while run.status in ("queued", "running", "cancelling"):
                     await asyncio.sleep(0.25)

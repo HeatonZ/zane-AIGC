@@ -1,0 +1,498 @@
+"""End-to-end operator boundaries with a temporary store, synthetic owners, no live provider."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import secrets
+
+import httpx
+
+from backend.app import create_app
+from backend.core.config import BackendSettings
+from backend.core.security import Principal
+from backend.domains.auth.repo import MemoryAuthRepo
+from backend.domains.auth.service import AuthService
+from backend.domains.credits.repo import MemoryCreditRepo, StoredBatch
+from backend.domains.credits.service import CreditService
+from backend.domains.packages.operator_episode import BASE, PACKAGE, _store_hash
+from backend.domains.packages.repo import MemoryPackageRepo
+from backend.domains.packages.service import CodePackageService
+
+ROOT = Path(__file__).resolve().parents[1]
+MCP = "/mcp/admin/drama-episodes"
+
+
+class SyntheticIdentity(AuthService):
+    async def resolve_operator_subject(self, owner_id):
+        if owner_id == "named-owner":
+            return Principal(owner_id, "synthetic", "user", True, package_ids=(PACKAGE,))
+        return await super().resolve_operator_subject(owner_id)
+
+
+class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.read_key, self.write_key = secrets.token_hex(32), secrets.token_hex(32)
+        self.enterContext(patch.dict("os.environ", {"ZANE_DRAMA_ADMIN_READ_KEY": self.read_key,
+                                                    "ZANE_DRAMA_ADMIN_OPS_KEY": self.write_key}))
+        self.admin = Principal("demo-operator", "operator", "admin", True)
+        self.actor = self.admin
+        self.credit = MemoryCreditRepo()
+        credit_svc = CreditService(self.credit)
+        self.auth = SyntheticIdentity(MemoryAuthRepo(), credit_port=credit_svc)
+        self.repo = MemoryPackageRepo(credit_repo=self.credit)
+        self.svc = CodePackageService(self.repo, packages_root=ROOT / "scene-packages")
+        # This is the actual Bun package. No network/media service is bound; the native select action is local only.
+        for id_, pkg in (("sample-a", PACKAGE), ("sample-b", PACKAGE), ("sample-wrong", "other")):
+            batch = StoredBatch(id_, "synthetic", 4000, 1, pkg, None, None, "2000-01-01T00:00:00Z")
+            await self.credit.create_batch(batch, [(id_, "fixture-" + id_, "TEST-ONLY")])
+        self.fixture = {"key": "导演样本 #1", "series": "导演样本", "episode_no": "1"}
+        self.shard = "ep_" + _store_hash("导演样本\0" + "1")
+        for uid in ("card:sample-a", "card:sample-b", "named-owner"):
+            await self.credit.apply_delta(user_id=uid, delta_units=4000, kind="adjustment", ref_type="fixture",
+                                          ref_id=uid, idempotency_key="seed-" + uid, actor_user_id=None, note="test")
+            await self.repo.kv_set(PACKAGE, uid + "/episode-state", expected_revision=0,
+                value={"episodes": {self.fixture["key"]: self.fixture}, "activeEpisode": "different"})
+            await self.repo.kv_set(PACKAGE, uid + "/" + self.shard, expected_revision=0,
+                value={**self.fixture, "segments":{"S1":{"segment":"S1","status":"completed","activeTakeId":"first",
+                       "takes":[{"takeId":"first","status":"completed"},{"takeId":"second","status":"completed"}]}}})
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        settings = BackendSettings(source_root=ROOT, data_dir=self.tmp, release_id="fixture")
+        async def principal(_):
+            return self.actor
+        args = dict(auth_service=self.auth, auth_resolver=principal, package_service=self.svc,
+                    credit_service=credit_svc, local_only=False)
+        self.app = create_app(settings, **args)
+        public = create_app(settings, public_user_only=True, is_public_entry=True, **args)
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://localhost"))
+        self.public = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=public), base_url="http://localhost"))
+        self.a = {"ownerType": "card", "ownerId": "sample-a"}
+
+    async def post(self, route, data, *, key=None):
+        return await self.client.post(BASE + route, headers={"X-Zane-Episode-Key": self.write_key if key is None else key}, json=data)
+
+    async def rpc(self, method, params=None, *, key=None, client=None, path=MCP):
+        return await (client or self.client).post(path, headers={"X-Zane-Episode-Key": self.write_key if key is None else key},
+            json={"jsonrpc":"2.0","id":1,"method":method,"params":params or {}})
+
+    async def selected(self, owner=None):
+        owner = owner or self.a
+        cat = await self.post("/list",owner)
+        self.assertEqual(cat.status_code, 200, cat.text)
+        entry, = cat.json()["items"]
+        return {**owner,"episodeKey":entry["episodeKey"],"episodeRef":entry["episodeRef"]}
+
+    async def action(self):
+        body = await self.selected()
+        detail = await self.post("/inspect",body)
+        self.assertEqual(detail.status_code,200,detail.text)
+        return {**body, "expectedRevision":detail.json()["revision"], "action":"select_take","segment":"S1",
+                "takeId":"second","requestId":"example-idempotency-1"}
+
+    async def test_native_take_mcp_owner_wallet_actor_and_replay(self):
+        owner = "card:sample-a"
+        owner_balance_before = (await self.credit.get_balance_summary(owner))[0]
+        operator_wallet_before = await self.credit.get_balance_summary(self.admin.user_id)
+        body = await self.action()
+        result = (await self.rpc("tools/call", {"name":"admin_act_on_owner_episode","arguments":body})).json()["result"]
+        self.assertFalse(result["isError"], result)
+        receipt = result["structuredContent"]["data"]
+        rid = receipt["packageRunId"]
+        task = self.svc._active_tasks.get(rid)
+        if task is not None:
+            await asyncio.wait_for(asyncio.shield(task), 30)
+        row = await self.repo.get_package_run(rid)
+        self.assertEqual(row.status,"completed",row.snapshot.get("error"))
+        self.assertEqual(row.owner_user_id,"card:sample-a")
+        self.assertEqual(row.snapshot["operatorAction"]["actorUserId"],self.admin.user_id)
+        a = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
+        b = await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard)
+        self.assertEqual(a.value["segments"]["S1"]["activeTakeId"],"second")
+        self.assertEqual(b.value["segments"]["S1"]["activeTakeId"],"first")
+        index = await self.repo.kv_get(PACKAGE,"card:sample-a/episode-state")
+        self.assertEqual(index.value["activeEpisode"],"different")
+        # Selecting a finished take consumes no provider work; the package first reserves R,
+        # settles actual C=0, then credits exactly R-C to the same owner. Child ledger is separate.
+        reserved, charged = row.max_reserved_credits, row.settled_credits
+        self.assertGreater(reserved,0)
+        self.assertEqual(charged,0)
+        self.assertEqual(row.snapshot["operatorAction"]["targetOwnerId"],owner)
+        parent_entries = lambda: [e for e in self.credit._entries if (e.ref_type,e.ref_id)==("package_run",rid)]
+        entries = parent_entries()
+        self.assertEqual([(e.kind,e.delta_units,e.user_id,e.actor_user_id,e.idempotency_key) for e in entries],[
+            ("reserve",-reserved,owner,self.admin.user_id,f"pkg_reserve:{rid}"),
+            ("settle",reserved-charged,owner,self.admin.user_id,f"pkg_settle:{rid}")])
+        self.assertEqual((await self.credit.get_balance_summary(owner))[0],owner_balance_before-charged)
+        self.assertEqual(await self.credit.get_balance_summary(self.admin.user_id),operator_wallet_before)
+        all_rows_before_replay = tuple(self.credit._entries)
+        replay = await self.post("/actions",body)
+        self.assertEqual(replay.status_code,200,replay.text)
+        self.assertEqual(replay.json(),{**receipt,"status":"completed","replayed":True})
+        clash = await self.post("/actions",{**body,"takeId":"first"})
+        self.assertEqual(clash.status_code,409)
+        self.assertEqual(parent_entries(),entries)
+        self.assertEqual(tuple(self.credit._entries),all_rows_before_replay)
+        final = await self.repo.get_package_run(rid)
+        self.assertEqual((final.status,final.settled_credits,final.snapshot["operatorAction"]),
+                         ("completed",charged,row.snapshot["operatorAction"]))
+        self.assertEqual(await self.credit.get_balance_summary(self.admin.user_id),operator_wallet_before)
+
+    async def test_producer_owner_isolation(self):
+        a = await self.selected()
+        b = await self.selected({"ownerType":"card","ownerId":"sample-b"})
+        self.assertNotEqual(a["episodeRef"],b["episodeRef"])
+        self.assertEqual((await self.post("/inspect",{**a,"ownerId":"sample-b"})).status_code,404)
+        named = await self.selected({"ownerType":"user","ownerId":"named-owner"})
+        self.assertNotEqual(a["episodeRef"],named["episodeRef"])
+        self.assertEqual((await self.post("/list",{"ownerType":"user","ownerId":"no-such-user"})).status_code,404)
+        self.assertEqual((await self.post("/list",{**self.a,"ownerId":"sample-wrong"})).status_code,404)
+        self.assertEqual((await self.post("/list",{**self.a,"ownerId":"no-such-card"})).status_code,404)
+        self.credit._codes_by_id["sample-a"] = replace(self.credit._codes_by_id["sample-a"],status="voided")
+        self.assertEqual((await self.post("/inspect",a)).status_code,404)
+
+
+    async def wait_outcome(self, receipt):
+        task = self.svc._active_tasks.get(receipt["packageRunId"])
+        if task is not None:
+            await asyncio.wait_for(asyncio.shield(task), 30)
+        return await self.repo.get_package_run(receipt["packageRunId"])
+
+    async def test_native_generation_and_assembly_bind_only_target(self):
+        other = await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard)
+        old = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
+        fixture = {**old.value, "series_bible": "Synthetic set, two plain wooden blocks on a desk."}
+        fixture["segments"] = {"S1": {**fixture["segments"]["S1"], "brief":"A wooden block tilts, then settles."}}
+        await self.repo.kv_set(PACKAGE,"card:sample-a/"+self.shard,expected_revision=old.revision,value=fixture)
+        scenes, exports = [], []
+        async def scene(entry, payload, execution):
+            scenes.append((entry["key"],execution.owner_user_id,execution.principal.user_id))
+            return {"status":"completed","runId":"synthetic-video-run","outputs":[
+                {"type":"video_list","key":"video","value":[{"url":"/test/clip.mp4","kind":"video"}]}]}
+        async def export(plan, execution):
+            exports.append((plan,execution.owner_user_id))
+            return {"url":"/test/assembled.mp4","mode":"simulated_export"}
+        self.svc._scene_runner, self.svc._export_writer = scene, export
+        base = await self.action()
+        gen = {k:v for k,v in base.items() if k != "takeId"} | {"action":"produce_segment","requestId":"native-generate-once"}
+        got = await self.post("/actions",gen)
+        self.assertEqual(got.status_code,200,got.text)
+        made = await self.wait_outcome(got.json())
+        self.assertEqual(made.status,"completed",made.snapshot.get("error"))
+        self.assertGreater(made.settled_credits,0)
+        self.assertEqual(scenes,[("video","card:sample-a","card:sample-a")])
+        self.assertTrue((await self.post("/actions",gen)).json()["replayed"])
+        self.assertEqual(len(scenes),1)
+        exports_before_assembly = len(exports)  # native generation may also create a synthetic QC preview
+        detail = (await self.post("/inspect",await self.selected())).json()
+        asm = {k:v for k,v in gen.items() if k != "segment"} | {
+            "action":"assemble_episode","expectedRevision":detail["revision"],"requestId":"native-assemble-once"}
+        got = await self.post("/actions",asm)
+        self.assertEqual(got.status_code,200,got.text)
+        assembled = await self.wait_outcome(got.json())
+        self.assertEqual(assembled.status,"completed",assembled.snapshot.get("error"))
+        self.assertEqual(len(exports),exports_before_assembly + 1)
+        self.assertEqual({owner for _plan,owner in exports},{"card:sample-a"})
+        saved = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
+        self.assertEqual(saved.value["mergedFile"],"/test/assembled.mp4")
+        self.assertEqual(other,await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard))
+
+    async def test_provider_reply_without_persisted_action_is_not_success(self):
+        body = await self.action()
+        async def no_record(*_args, **_kwargs):
+            return {"result":{"outputs":{"action":"select_take"}}}
+        with patch.object(self.svc._worker, "invoke", side_effect=no_record) as invoked:
+            got = await self.post("/actions",body)
+            self.assertEqual(got.status_code,200,got.text)
+            row = await self.wait_outcome(got.json())
+            self.assertEqual(row.status,"failed")
+            self.assertEqual(row.snapshot["error"]["code"],"EPISODE_OUTCOME_UNCONFIRMED")
+            repeat = await self.post("/actions",body)
+            self.assertTrue(repeat.json()["replayed"])
+            self.assertEqual(repeat.json()["status"],"failed")
+            self.assertEqual(invoked.await_count,1)
+
+    async def test_forged_actor_and_balance_are_not_accepted(self):
+        body = await self.action()
+        for field,val in (("actorUserId","another"),("targetOwnerId","card:sample-b"),("billable",False)):
+            resp = await self.post("/actions",{**body,field:val})
+            self.assertIn(resp.status_code,(400,422))
+        balance, _, _ = await self.credit.get_balance_summary("card:sample-a")
+        await self.credit.apply_delta(user_id="card:sample-a", delta_units=-balance, kind="adjustment",
+            ref_type="fixture",ref_id="drain",idempotency_key="empty-test-wallet",actor_user_id=None,note="test")
+        billed = {k:v for k,v in body.items() if k != "takeId"} | {"action":"produce_segment"}
+        self.assertEqual((await self.credit.get_balance_summary("card:sample-a"))[0],0)
+        got = await self.post("/actions",billed)
+        self.assertEqual(got.status_code,402,got.text)
+        self.assertFalse(self.repo._runs)
+
+    async def test_denials_happen_before_writes(self):
+        body = await self.action()
+        self.assertEqual((await self.post("/actions",{**body,"expectedRevision":99})).status_code,409)
+        self.assertEqual((await self.post("/actions",{**body,"takeId":"no-such"})).status_code,404)
+        bad = await self.post("/actions",{**body,"storeKey":"not-a-target"})
+        self.assertIn(bad.status_code,(400,422))
+        wrong_segment = await self.post("/actions",{**body,"segment":"not-present"})
+        self.assertEqual(wrong_segment.status_code,404)
+        self.assertFalse(self.repo._runs)
+
+    async def test_no_public_or_ordinary_operator_even_with_a_key(self):
+        body = await self.action()
+        pub = await self.public.post(BASE+"/actions",json=body,headers={"X-Zane-Episode-Key":self.write_key})
+        self.assertEqual(pub.status_code,404)
+        self.assertEqual((await self.rpc("tools/list",client=self.public)).status_code,404)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app,client=("192.0.2.7",1234)),base_url="http://localhost") as remote:
+            self.assertEqual((await self.rpc("tools/list",client=remote)).status_code,403)
+            self.assertEqual((await remote.post(BASE+"/actions",json=body,headers={"X-Zane-Episode-Key":self.write_key})).status_code,403)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),base_url="http://not-loopback.invalid") as host:
+            self.assertEqual((await self.rpc("tools/list",client=host)).status_code,403)
+        self.actor = Principal("named-owner","name","user",True,package_ids=(PACKAGE,))
+        self.assertEqual((await self.rpc("tools/list")).status_code,403)
+        self.assertEqual((await self.post("/actions",body)).status_code,403)
+        self.assertFalse(self.repo._runs)
+
+    async def test_read_and_write_scopes_are_not_interchangeable(self):
+        body = await self.action()
+        self.assertEqual((await self.rpc("tools/list",key="")).status_code,403)
+        for key,n in ((self.read_key,2),(self.write_key,3)):
+            result=(await self.rpc("tools/list",key=key)).json()["result"]
+            self.assertEqual(len(result["tools"]),n)
+        for path in ("/mcp","/mcp/packages/drama_studio"):
+            names={i["name"] for i in (await self.rpc("tools/list",path=path)).json()["result"]["tools"]}
+            self.assertNotIn("admin_act_on_owner_episode",names)
+        payload=(await self.rpc("tools/call",{"name":"admin_act_on_owner_episode","arguments":body},key=self.read_key)).json()["result"]
+        self.assertTrue(payload["isError"])
+        self.assertEqual((await self.post("/actions",body,key=self.read_key)).status_code,403)
+        self.assertFalse(self.repo._runs)
+
+    async def test_pending_duplicate_has_one_reservation_and_one_background_action(self):
+        req = await self.action()
+        original = self.svc._worker.invoke
+        started, resume = asyncio.Event(), asyncio.Event()
+        count = 0
+        async def latch(*args,**kwargs):
+            nonlocal count
+            count += 1
+            started.set()
+            await resume.wait()
+            return await original(*args,**kwargs)
+        with patch.object(self.svc._worker,"invoke",side_effect=latch):
+            one,two = await asyncio.gather(self.post("/actions",req),self.post("/actions",req))
+            self.assertEqual((one.status_code,two.status_code),(200,200))
+            self.assertEqual(one.json()["packageRunId"],two.json()["packageRunId"])
+            self.assertEqual(sorted([one.json()["replayed"],two.json()["replayed"]]),[False,True])
+            await asyncio.wait_for(started.wait(),5)
+            resume.set()
+            row = await self.wait_outcome(one.json())
+            self.assertEqual(row.status,"completed",row.snapshot.get("error"))
+        self.assertEqual(count,1)
+        reserves = [e for e in self.credit._entries if e.ref_id == one.json()["packageRunId"] and e.kind == "reserve"]
+        self.assertEqual(len(reserves),1)
+
+    async def test_revoking_during_real_child_workflow_lookup_creates_no_child_or_child_charge(self):
+        from backend.domains.packages.runtime import PackageRuntime
+        from backend.domains.runs.service import RunService
+        from backend.engine.queue import MemoryRunStore
+        queue = MemoryRunStore(credit_repo=self.credit)
+        runs = RunService(queue)
+        bridge = PackageRuntime(None,runs,None,self.repo,data_dir=self.tmp)
+        begin, proceed = asyncio.Event(), asyncio.Event()
+        async def lookup(_entry):
+            begin.set(); await proceed.wait()
+            return 1, {"steps":[{"id":"synthetic","unitCredits":25}]}
+        old = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
+        ep = {**old.value,"series_bible":"Quiet desk with two clean wooden blocks."}
+        ep["segments"] = {"S1":{**ep["segments"]["S1"],"brief":"A wooden block lands upright."}}
+        await self.repo.kv_set(PACKAGE,"card:sample-a/"+self.shard,expected_revision=old.revision,value=ep)
+        with patch.object(bridge,"_workflow",side_effect=lookup):
+            self.svc._scene_runner = bridge.run_scene
+            req = await self.action()
+            req = {k:v for k,v in req.items() if k!="takeId"} | {"action":"produce_segment"}
+            got = await self.post("/actions",req)
+            self.assertEqual(got.status_code,200,got.text)
+            await asyncio.wait_for(begin.wait(),10)
+            self.credit._codes_by_id["sample-a"] = replace(self.credit._codes_by_id["sample-a"],status="voided")
+            proceed.set()
+            parent = await self.wait_outcome(got.json())
+        self.assertEqual((parent.status,parent.settled_credits),("failed",0))
+        self.assertFalse(queue._runs)
+        self.assertFalse([e for e in self.credit._entries if e.ref_type=="run"])
+
+    async def test_child_queue_rechecks_after_waiting_for_lock_but_does_not_cancel_accepted_child(self):
+        from uuid import uuid4
+        from backend.core.errors import ApiError
+        from backend.core.security import EpisodeChildAdmission
+        from backend.domains.runs.models import SubmitRunRequest
+        from backend.domains.runs.service import RunService
+        from backend.engine.queue import MemoryRunStore
+        queue = MemoryRunStore(credit_repo=self.credit)
+        service = RunService(queue)
+        owner, pid = "card:sample-a","synthetic-op-parent"
+        checked = asyncio.Event()
+        async def current():
+            checked.set()
+            record = await self.auth.resolve_operator_subject(owner)
+            if record is None:
+                raise ApiError(403,"EPISODE_OWNER_AUTH_CHANGED","test")
+            return record
+        accept = EpisodeChildAdmission(owner,pid,"synthetic-episode-ref",self.admin.user_id,current)
+        principal = await self.auth.resolve_operator_subject(owner)
+        async def submit(rid):
+            return await service.submit_run(SubmitRunRequest(runId=str(rid),sceneId="video",
+                workflow={"steps":[{"id":"synthetic","unitCredits":25}]}),owner_user_id=owner,
+                principal=principal,enforce_user_cap=True,package_run_id=pid,episode_admission=accept)
+        established = uuid4()
+        self.assertEqual((await submit(established)).status,"queued")
+        checked.clear()
+        second = uuid4()
+        async with queue._lock:
+            attempt = asyncio.create_task(submit(second))
+            await asyncio.wait_for(checked.wait(),5)
+            self.credit._codes_by_id["sample-a"] = replace(self.credit._codes_by_id["sample-a"],package_id="other")
+        with self.assertRaises(ApiError) as fail:
+            await attempt
+        self.assertEqual(fail.exception.code,"EPISODE_OWNER_AUTH_CHANGED")
+        self.assertIsNone(await queue.get_run(second))
+        self.assertEqual((await queue.get_run(established)).status,"queued")
+        charges=[e for e in self.credit._entries if e.ref_type=="run" and e.kind=="reserve"]
+        self.assertEqual([e.ref_id for e in charges],[str(established)])
+
+    async def test_pg_child_insert_and_reservation_guard_authoritative_scope_in_same_transaction(self):
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+        from uuid import uuid4
+        from backend.core.errors import ApiError
+        from backend.core.security import EpisodeChildAdmission
+        from backend.engine.queue import PostgresRunStore
+        async def no_nested_db():
+            raise AssertionError("No out-of-transaction auth lookup inside a live PG transaction")
+        owner,pid,episode = "card:sample-a","synthetic-op-parent","synthetic-episode-ref"
+        gate = EpisodeChildAdmission(owner,pid,episode,self.admin.user_id,no_nested_db)
+        for answers, denied in (([None,None],"EPISODE_OWNER_AUTH_CHANGED"),([None,(1,),None],"EPISODE_SCOPE_REQUIRED")):
+            cursor = AsyncMock()
+            cursor.fetchone.side_effect = answers
+            class DB:
+                @asynccontextmanager
+                async def write_tx(self):
+                    yield cursor
+            pg = PostgresRunStore(DB())
+            with self.assertRaises(ApiError) as stopped:
+                await pg.submit_run(run_id=uuid4(),project_key="default",scene_id="video",scene_version=1,
+                    owner_user_id=owner,package_run_id=pid,resumed_from_run_id=None,rerun_from_run_id=None,
+                    step_count=1,max_reserved_credits=25,submission={},snapshot={},episode_admission=gate)
+            self.assertEqual(stopped.exception.code,denied)
+            sql = " ".join(c.args[0] for c in cursor.execute.await_args_list)
+            self.assertIn("FOR SHARE OF c,b",sql)
+            self.assertNotIn("code_plain",sql)
+            self.assertNotIn("INSERT INTO",sql)
+            self.assertNotIn("UPDATE credit_accounts",sql)
+            if denied=="EPISODE_SCOPE_REQUIRED":
+                self.assertIn("snapshot_jsonb->'operatorAction'->>'episodeRef'",sql)
+                self.assertEqual(cursor.execute.await_args.args[1],(pid,owner,owner,episode,self.admin.user_id))
+
+    async def test_postgres_transaction_rechecks_card_before_any_insert(self):
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+        from backend.core.errors import ApiError
+        from backend.domains.packages.repo import PostgresPackageRepo
+        cursor = AsyncMock()
+        cursor.fetchone.return_value = None  # synthetic revoked/rebound beneficiary
+        class DB:
+            @asynccontextmanager
+            async def write_tx(self):
+                yield cursor
+        pg = PostgresPackageRepo(DB())
+        with self.assertRaises(ApiError) as denial:
+            await pg.create_package_run(package_run_id="synthetic-op",package_id=PACKAGE,owner_user_id="card:sample-a",
+                billable=True,max_reserved_credits=25,snapshot={"operatorAction":{"actorUserId":self.admin.user_id}})
+        self.assertEqual(denial.exception.code,"EPISODE_OWNER_AUTH_CHANGED")
+        sql, params = cursor.execute.await_args.args
+        self.assertEqual(cursor.execute.await_count,1)
+        self.assertIn("FOR SHARE",sql)
+        self.assertNotIn("code_plain",sql)
+        self.assertEqual(params,("sample-a",PACKAGE))
+
+    async def test_revoked_between_admission_and_reservation_creates_no_job(self):
+        req = await self.action()
+        start = self.repo.create_package_run
+        async def revoke_then_reserve(**kwargs):
+            self.credit._codes_by_id["sample-a"] = replace(self.credit._codes_by_id["sample-a"],status="voided")
+            return await start(**kwargs)
+        with patch.object(self.repo,"create_package_run",side_effect=revoke_then_reserve):
+            got = await self.post("/actions",req)
+        self.assertEqual(got.status_code,403,got.text)
+        self.assertFalse(self.repo._runs)
+        self.assertFalse([e for e in self.credit._entries if e.kind=="reserve"])
+
+    async def test_revoked_after_reservation_before_worker_side_effects(self):
+        base = await self.action()
+        req = {k:v for k,v in base.items() if k!="takeId"} | {"action":"produce_segment"}
+        started, resume = asyncio.Event(), asyncio.Event()
+        original = self.svc._worker.invoke
+        async def latch(*args,**kwargs):
+            started.set()
+            await resume.wait()
+            return await original(*args,**kwargs)
+        initial = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
+        calls = []
+        async def provider(*args):
+            calls.append(1)
+            self.fail("A revoked grant cannot reach a media provider")
+        self.svc._scene_runner = provider
+        with patch.object(self.svc._worker,"invoke",side_effect=latch):
+            admitted = await self.post("/actions",req)
+            self.assertEqual(admitted.status_code,200,admitted.text)
+            await asyncio.wait_for(started.wait(),5)
+            self.credit._codes_by_id["sample-a"] = replace(self.credit._codes_by_id["sample-a"],package_id="other")
+            resume.set()
+            failed = await self.wait_outcome(admitted.json())
+        self.assertEqual((failed.status,failed.settled_credits),("failed",0))
+        self.assertFalse(calls)
+        self.assertEqual(initial,await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard))
+        entries = [e for e in self.credit._entries if e.ref_id==failed.package_run_id]
+        self.assertEqual(sum(e.delta_units for e in entries),0)
+
+    async def test_tab_reload_and_target_switch_retain_ambiguous_receipt(self):
+        import shutil
+        import subprocess
+        bun = shutil.which("bun")
+        self.assertIsNotNone(bun)
+        source = """
+          import assert from 'node:assert/strict';
+          import {EpisodeReceipt} from './scene-packages/drama_studio/admin-ui/episode-receipt.mjs';
+          const tab = new Map();
+          const storage = {getItem:k=>tab.get(k)??null,setItem:(k,v)=>tab.set(k,v),removeItem:k=>tab.delete(k)};
+          const data={ownerType:'card',ownerId:'not-a-secret-test-id',episodeKey:'episode-one',episodeRef:'opaque',
+                      action:'produce_segment',segment:'S1',expectedRevision:8};
+          const first = await new EpisodeReceipt(storage).bind(data);
+          const reloaded = new EpisodeReceipt(storage);
+          await assert.rejects(reloaded.bind({...data,ownerId:'other'}));
+          assert.equal(reloaded.read().id,first.id);
+          assert(!JSON.stringify([...tab.values()]).includes(data.ownerId));
+          const repeat = await reloaded.bind({...data,expectedRevision:14});
+          assert.equal(repeat.id,first.id); assert.equal(repeat.revision,8); assert.equal(repeat.replay,true);
+          reloaded.finish(repeat.id); assert.equal(reloaded.read(),null);
+          const next = await reloaded.bind({...data,ownerId:'other'});
+          assert.notEqual(next.id,first.id);
+        """
+        proc = await asyncio.to_thread(subprocess.run,[bun,"-e",source],cwd=ROOT,capture_output=True,text=True,timeout=15)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
+    async def test_default_disabled_and_same_key_fail_closed(self):
+        for env in ({"ZANE_DRAMA_ADMIN_READ_KEY":"","ZANE_DRAMA_ADMIN_OPS_KEY":""},
+                    {"ZANE_DRAMA_ADMIN_READ_KEY":self.write_key,"ZANE_DRAMA_ADMIN_OPS_KEY":self.write_key}):
+            with patch.dict("os.environ",env):
+                self.assertEqual((await self.rpc("tools/list")).status_code,403)
+                self.assertEqual((await self.post("/list",self.a)).status_code,403)
+        self.assertFalse(self.repo._runs)
+
+    async def test_deleted_or_missing_scope_does_not_create(self):
+        args=await self.action()
+        await self.repo.kv_set(PACKAGE,"card:sample-a/"+self.shard,expected_revision=1,
+                               value={**self.fixture,"deleted":True})
+        self.assertEqual((await self.post("/actions",args)).status_code,404)
+        self.assertFalse(self.repo._runs)
