@@ -7,8 +7,7 @@
  * - episode:<series>#<epNo>：单集详细档案（故事、策划、分镜结构、分段与 takes 历史）。
  */
 import { resolveFormatPreset } from "./format_standards.mjs";
-
-const CANONICAL_RATIO_MAP = {
+export const CANONICAL_RATIO_MAP = {
   "1:1": "1:1 (Square)",
   "2:3": "2:3 (Portrait Photo)",
   "3:2": "3:2 (Photo)",
@@ -258,8 +257,9 @@ export function snapshotTake(segmentRecord, take) {
   if (Array.isArray(take.outputs)) {
     take.outputs = sanitizeSegmentOutputs(take.outputs);
   }
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
+    else if (field === "trim" || field === "trimmedFile") delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
@@ -383,6 +383,8 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       brief: typeof rec.brief === "string" ? rec.brief.slice(0, 240) : "",
       files: Array.isArray(rec.files) ? rec.files.map(compactFileEntry) : [],
       upscaledFile: rec.upscaledFile ? compactFileEntry(rec.upscaledFile) : null,
+      trim: rec.trim || null,
+      trimmedFile: rec.trimmedFile ? compactFileEntry(rec.trimmedFile) : null,
       previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames.slice(0, 6).map(compactPreviewFrame) : [],
       lastFrame: rec.lastFrame || null,
       contactSheet: rec.contactSheet ? { ref: rec.contactSheet.ref || null, previewUrl: rec.contactSheet.previewUrl || null } : null,
@@ -611,19 +613,59 @@ export function assetRefIdentity(ref) {
   return String(ref);
 }
 
-export function toCompactAssetRef(ref, fallbackName = "") {
+const ENTITY_ID_PREFIX_MAP = {
+  character_assets: "char",
+  scene_assets: "scene",
+  prop_assets: "prop",
+  voice_reference_audio: "voice",
+};
+
+export function deriveStableEntityId(ref, field = "character_assets", seriesName = "") {
+  if (ref && typeof ref === "object" && typeof ref.entityId === "string" && ref.entityId.trim()) {
+    return ref.entityId.trim();
+  }
+  const prefix = ENTITY_ID_PREFIX_MAP[field] || "asset";
+  const entityKey = extractAssetEntityKey(ref, seriesName);
+  const basis = entityKey || assetRefIdentity(ref);
+  if (!basis) return "";
+  return `${prefix}_${hashStoreToken(basis).slice(0, 8)}`;
+}
+
+export function toCompactAssetRef(ref, fallbackName = "", options = {}) {
   if (!ref) return null;
+  const { field = "", seriesName = "", voiceRef, voiceNote } = options || {};
+  let out = null;
   if (typeof ref === "string") {
     const trimmed = ref.trim();
     if (!trimmed) return null;
-    return fallbackName ? { url: trimmed, assetName: fallbackName } : trimmed;
-  }
-  if (typeof ref === "object") {
-    const out = { ...ref };
+    if (fallbackName || field || voiceRef !== undefined || voiceNote !== undefined) {
+      out = { url: trimmed, ...(fallbackName ? { assetName: fallbackName } : {}) };
+    } else {
+      return trimmed;
+    }
+  } else if (typeof ref === "object") {
+    out = { ...ref };
     if (fallbackName && !out.assetName && !out.name) out.assetName = fallbackName;
-    return out;
+  } else {
+    return null;
   }
-  return null;
+  if (field && !out.entityId) {
+    const derived = deriveStableEntityId(out, field, seriesName);
+    if (derived) out.entityId = derived;
+  }
+  if (voiceRef !== undefined) {
+    if (voiceRef === null || voiceRef === "") {
+      delete out.voiceRef;
+    } else {
+      out.voiceRef = typeof voiceRef === "string" ? voiceRef.trim() : { ...voiceRef };
+    }
+  }
+  if (voiceNote !== undefined) {
+    const noteText = String(voiceNote ?? "").trim();
+    if (noteText) out.voiceNote = noteText.slice(0, 200);
+    else delete out.voiceNote;
+  }
+  return out;
 }
 
 export function archiveAssetVersions(doc, field, refs = [], { seriesName = "", source = "manual", note = "" } = {}) {

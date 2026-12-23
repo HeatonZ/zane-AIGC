@@ -65,9 +65,10 @@ export async function rebuildEpisode({ framework, inputs, log }) {
         throw new Error(`剪辑单引用的分段未完成或不存在：${segId}`);
       }
       const entry = { runId: seg.sceneRunId, files: seg.files };
-      const trimStart = item.trim_start ?? item.trimStart ?? item.in_sec;
-      const trimEnd = item.trim_end ?? item.trimEnd ?? item.out_sec;
-      const durationSec = item.duration_sec ?? item.durationSec;
+      const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
+      const trimStart = item.trim_start ?? item.trimStart ?? item.in_sec ?? segTrim?.trimStart;
+      const trimEnd = item.trim_end ?? item.trimEnd ?? item.out_sec ?? segTrim?.trimEnd;
+      const durationSec = item.duration_sec ?? item.durationSec ?? segTrim?.durationSec;
       const jCutSec = item.j_cut_sec ?? item.jCutSec;
       const lCutSec = item.l_cut_sec ?? item.lCutSec;
       if (trimStart != null && Number.isFinite(Number(trimStart))) entry.trimStart = Math.max(0, Number(trimStart));
@@ -90,15 +91,20 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     const ordered = Object.values(target.segments || {})
       .filter(seg => seg && typeof seg.segment === "string")
       .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
-
     if (!ordered.length || ordered.some(seg => seg.status !== "completed" || !seg.sceneRunId)) {
       throw new Error("所有已登记分段完成后才可拼片");
     }
-    planSegments = ordered.map((seg, idx) => ({
-      runId: seg.sceneRunId,
-      files: seg.files,
-      ...(autoJCutSec > 0 && idx > 0 ? { jCutSec: autoJCutSec } : {}),
-    }));
+    planSegments = ordered.map((seg, idx) => {
+      const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
+      return {
+        runId: seg.sceneRunId,
+        files: seg.files,
+        ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
+        ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
+        ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
+        ...(autoJCutSec > 0 && idx > 0 ? { jCutSec: autoJCutSec } : {}),
+      };
+    });
     segments = ordered.map(seg => seg.segment);
   }
 

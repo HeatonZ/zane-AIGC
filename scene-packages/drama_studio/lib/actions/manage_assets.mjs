@@ -3,6 +3,7 @@ import {
   assetRefIdentity,
   createEmptyEpisode,
   createEmptySeries,
+  deriveStableEntityId,
   episodeKey,
   episodeLabel,
   episodeStoreKey,
@@ -40,11 +41,14 @@ function annotateAssetList(refs, { seriesName, doc, seriesDoc, field, effectiveS
       ? epHistory[entityKey]
       : (Array.isArray(seriesHistory[entityKey]) ? seriesHistory[entityKey] : []);
     return {
+      entityId: refObj.entityId || deriveStableEntityId(refObj, field, seriesName) || null,
       entityKey,
       name: refObj.assetName || refObj.name || entityKey,
       assetId: refObj.assetId || null,
       assetVersion: refObj.assetVersion ?? null,
       url: refObj.url || null,
+      ...(refObj.voiceRef ? { voiceRef: refObj.voiceRef } : {}),
+      ...(refObj.voiceNote ? { voiceNote: refObj.voiceNote } : {}),
       source,
       versionCount: versions.length,
       latestVersion: versions.length ? versions[versions.length - 1].version : null,
@@ -53,31 +57,61 @@ function annotateAssetList(refs, { seriesName, doc, seriesDoc, field, effectiveS
   });
 }
 
-function resolveIncomingRefs(inputs, field, fallbackName) {
+function resolveVoiceRefInput(inputs) {
+  if (inputs.unbind_voice === true) return null;
+  if (inputs.voice_ref !== undefined) {
+    if (inputs.voice_ref === null || inputs.voice_ref === "") return null;
+    const raw = Array.isArray(inputs.voice_ref) ? inputs.voice_ref[0] : inputs.voice_ref;
+    return toCompactAssetRef(raw);
+  }
+  if (Array.isArray(inputs.voice_reference_audio) && inputs.voice_reference_audio.length) {
+    return toCompactAssetRef(inputs.voice_reference_audio[0]);
+  }
+  return undefined;
+}
+
+function resolveIncomingRefs(inputs, field, fallbackName, seriesName = "") {
+  const voiceRef = field === "character_assets" ? resolveVoiceRefInput(inputs) : undefined;
+  const voiceNote = field === "character_assets" && inputs.voice_note !== undefined ? inputs.voice_note : undefined;
+  const opts = { field, seriesName, voiceRef, voiceNote };
   const out = [];
   if (inputs.asset_ref !== undefined && inputs.asset_ref !== null && inputs.asset_ref !== "") {
     const rawItems = Array.isArray(inputs.asset_ref) ? inputs.asset_ref : [inputs.asset_ref];
     for (const item of rawItems) {
-      const norm = toCompactAssetRef(item, fallbackName);
+      const norm = toCompactAssetRef(item, fallbackName, opts);
       if (norm) out.push(norm);
     }
   } else if (Array.isArray(inputs[field]) && inputs[field].length) {
     for (const item of inputs[field]) {
-      const norm = toCompactAssetRef(item, fallbackName);
+      const norm = toCompactAssetRef(item, fallbackName, opts);
       if (norm) out.push(norm);
     }
   } else if (inputs.asset_id && String(inputs.asset_id).trim()) {
-    out.push({
-      assetId: String(inputs.asset_id).trim(),
-      ...(fallbackName ? { assetName: fallbackName } : {}),
-    });
+    const norm = toCompactAssetRef(
+      {
+        assetId: String(inputs.asset_id).trim(),
+        ...(fallbackName ? { assetName: fallbackName } : {}),
+      },
+      fallbackName,
+      opts,
+    );
+    if (norm) out.push(norm);
   }
   return out;
 }
 
 function matchesTarget(ref, { targetKey, targetNameLower, targetId, seriesName }) {
   const id = assetRefIdentity(ref);
-  if (targetId && (id === targetId || (typeof ref === "object" && ref.assetId === targetId))) return true;
+  if (targetId) {
+    const targetIdLower = targetId.toLowerCase();
+    if (id.toLowerCase() === targetIdLower) return true;
+    if (typeof ref === "object") {
+      if (String(ref.assetId || "").toLowerCase() === targetIdLower) return true;
+      if (String(ref.entityId || "").toLowerCase() === targetIdLower) return true;
+      const derived = deriveStableEntityId(ref, "character_assets", seriesName);
+      if (derived && derived.toLowerCase() === targetIdLower) return true;
+    }
+  }
   if (!targetNameLower) return false;
   const key = extractAssetEntityKey(ref, seriesName);
   if (key && targetKey && key === targetKey) return true;
@@ -97,8 +131,8 @@ export async function manageAssets({ framework, inputs, log }) {
   }
 
   const op = String(inputs.asset_op || inputs.op || "list").trim().toLowerCase();
-  if (!["list", "upsert", "remove", "revert"].includes(op)) {
-    throw new Error(`不支持的资产操作：${op}（可选：list / upsert / remove / revert）`);
+  if (!["list", "upsert", "remove", "revert", "bind_voice"].includes(op)) {
+    throw new Error(`不支持的资产操作：${op}（可选：list / upsert / remove / revert / bind_voice）`);
   }
 
   const { doc: existingSeriesDoc, value: seriesDoc } = await loadDoc(
@@ -158,9 +192,9 @@ export async function manageAssets({ framework, inputs, log }) {
     return { ...payload, outputs: payload };
   }
 
-  const field = getAssetFieldFromType(inputs.asset_type);
+  const field = op === "bind_voice" ? "character_assets" : getAssetFieldFromType(inputs.asset_type);
   const assetName = String(inputs.asset_name || "").trim();
-  const assetId = String(inputs.asset_id || "").trim();
+  const assetId = String(inputs.asset_id || inputs.entity_id || "").trim();
   const note = String(inputs.asset_note || "").trim();
   const targetKey = assetName ? extractAssetEntityKey({ assetName }, series) : "";
   const targetNameLower = assetName.toLowerCase();
@@ -170,7 +204,7 @@ export async function manageAssets({ framework, inputs, log }) {
     const currentList = Array.isArray(doc[field]) ? [...doc[field]] : [];
 
     if (op === "upsert") {
-      const incoming = resolveIncomingRefs(inputs, field, assetName);
+      const incoming = resolveIncomingRefs(inputs, field, assetName, series);
       if (!incoming.length) {
         throw new Error(`upsert 需要提供 asset_ref（或 ${field} / asset_id）`);
       }
@@ -181,12 +215,22 @@ export async function manageAssets({ framework, inputs, log }) {
         const idx = nextList.findIndex(item => {
           const itemId = assetRefIdentity(item);
           if (refId && itemId === refId) return true;
+          if (typeof item === "object" && typeof ref === "object" && ref.entityId && item.entityId === ref.entityId) return true;
           const itemKey = extractAssetEntityKey(item, series);
           return Boolean(refKey && itemKey && itemKey === refKey);
         });
         if (idx >= 0) {
-          archiveAssetVersions(doc, field, [nextList[idx]], { seriesName: series, source: "manage_upsert_prev" });
-          nextList[idx] = ref;
+          const prevItem = nextList[idx];
+          const merged = (typeof prevItem === "object" && typeof ref === "object")
+            ? {
+                ...(prevItem.entityId ? { entityId: prevItem.entityId } : {}),
+                ...(prevItem.voiceRef && ref.voiceRef === undefined ? { voiceRef: prevItem.voiceRef } : {}),
+                ...(prevItem.voiceNote && ref.voiceNote === undefined ? { voiceNote: prevItem.voiceNote } : {}),
+                ...ref,
+              }
+            : ref;
+          archiveAssetVersions(doc, field, [prevItem], { seriesName: series, source: "manage_upsert_prev" });
+          nextList[idx] = merged;
         } else {
           nextList.push(ref);
         }
@@ -197,6 +241,42 @@ export async function manageAssets({ framework, inputs, log }) {
         doc.character_assets_override = nextList.length > 0;
       }
       mutateResult = { updated: incoming, count: nextList.length };
+    } else if (op === "bind_voice") {
+      if (!assetName && !assetId) {
+        throw new Error("bind_voice 需要提供 asset_name 或 asset_id（角色名或角色 ID）");
+      }
+      const voiceRef = resolveVoiceRefInput(inputs);
+      const voiceNote = inputs.voice_note !== undefined ? inputs.voice_note : undefined;
+      if (voiceRef === undefined && voiceNote === undefined) {
+        throw new Error("bind_voice 需要提供 voice_ref（或 voice_reference_audio / voice_note / unbind_voice=true）");
+      }
+      const idx = currentList.findIndex((item) =>
+        matchesTarget(item, { targetKey, targetNameLower, targetId: assetId, seriesName: series }),
+      );
+      if (idx < 0) {
+        throw new Error(
+          targetScope === "episode"
+            ? `本集角色覆盖列表中未找到「${assetName || assetId}」（若该角色保存在全剧资产中，请传 save_scope='series' 绑定音色）`
+            : `未找到要绑定音色的角色资产：${assetName || assetId}`,
+        );
+      }
+      const prevItem = currentList[idx];
+      const updatedChar = toCompactAssetRef(prevItem, assetName, {
+        field: "character_assets",
+        seriesName: series,
+        voiceRef,
+        voiceNote,
+      });
+      archiveAssetVersions(doc, field, [prevItem], { seriesName: series, source: "manage_bind_voice_prev" });
+      const nextList = [...currentList];
+      nextList[idx] = updatedChar;
+      archiveAssetVersions(doc, field, [updatedChar], { seriesName: series, source: "manage_bind_voice", note });
+      doc[field] = nextList;
+      mutateResult = {
+        entityId: updatedChar.entityId || null,
+        character: updatedChar,
+        voiceBound: Boolean(updatedChar.voiceRef),
+      };
     } else if (op === "remove") {
       if (!assetName && !assetId) {
         throw new Error("remove 需要提供 asset_name 或 asset_id");

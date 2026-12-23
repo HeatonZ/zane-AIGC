@@ -14,7 +14,7 @@ import { manageAssets } from "./lib/actions/manage_assets.mjs";
 import { presentDramaAdminRun } from "./lib/adminRuns.mjs";
 import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
-import { runSegment, selectTake, upscaleSegment } from "./lib/actions/produce.mjs";
+import { runSegment, selectTake, trimTake, upscaleSegment } from "./lib/actions/produce.mjs";
 import { reviewSegment } from "./lib/actions/review.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { generateStoryboard } from "./lib/actions/storyboard.mjs";
@@ -41,6 +41,7 @@ export default function createPackage(framework) {
     run_segment: (ctx) => runSegment(ctx),
     produce_segment: (ctx) => runSegment(ctx),
     select_take: (ctx) => selectTake(ctx),
+    trim_take: (ctx) => trimTake(ctx),
     upscale_segment: (ctx) => upscaleSegment(ctx),
     rebuild_episode: (ctx) => rebuildEpisode(ctx),
     assemble_episode: (ctx) => rebuildEpisode(ctx),

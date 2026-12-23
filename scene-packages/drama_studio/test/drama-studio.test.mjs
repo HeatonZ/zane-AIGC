@@ -3561,4 +3561,239 @@ describe("drama_studio full pipeline", () => {
     const s02RetryCall = imgCalls.find(c => String(c.prompt || "").includes("第二镜触发Tela回退") && !c.images);
     expect(s02RetryCall).toBeTruthy();
   });
+
+  test("v3.1.0 Agent-first：角色实体绑定 voiceRef + 稳定 entityId，run_segment 传 cast 自动装图与音色", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "音色绑定测试剧",
+        series_bible: "赛博雨夜都市；林深与反派高明对峙。",
+      },
+      runId: "vb-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "音色绑定测试剧", episode_no: "1", idea: "天台对峙" },
+      runId: "vb-2",
+    });
+
+    // 1. upsert 两个角色，自动生成稳定 entityId
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "音色绑定测试剧",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "林深",
+        asset_ref: { assetId: "asset-hero", assetName: "音色绑定测试剧-林深-四视图", url: "/assets/hero.png" },
+      },
+      runId: "vb-3",
+    });
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "音色绑定测试剧",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "高明",
+        asset_ref: { assetId: "asset-villain", assetName: "音色绑定测试剧-高明-四视图", url: "/assets/villain.png" },
+      },
+      runId: "vb-4",
+    });
+
+    // 2. 使用 bind_voice 将参考音色强绑定到林深
+    const bindRes = await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "音色绑定测试剧",
+        save_scope: "series",
+        asset_op: "bind_voice",
+        asset_name: "林深",
+        voice_ref: { assetId: "voice-hero-1", assetName: "林深低沉原声", url: "/assets/hero-voice.wav" },
+        voice_note: "低沉克制青年男声",
+      },
+      runId: "vb-5",
+    });
+    expect(bindRes.outputs.result.voiceBound).toBe(true);
+    const heroEntityId = bindRes.outputs.result.entityId;
+    expect(heroEntityId).toMatch(/^char_[0-9a-f]{8}$/);
+
+    // 3. list 返回稳定 entityId 与绑定 voiceRef
+    const listRes = await pkg.run({
+      action: "manage_assets",
+      inputs: { series: "音色绑定测试剧", save_scope: "series", asset_op: "list" },
+      runId: "vb-6",
+    });
+    const heroEntry = listRes.outputs.assets.character_assets.find((item) => item.entityId === heroEntityId);
+    expect(heroEntry).toBeTruthy();
+    expect(heroEntry.voiceRef.assetId).toBe("voice-hero-1");
+    expect(heroEntry.voiceNote).toBe("低沉克制青年男声");
+
+    // 4. run_segment 只传 cast: [heroEntityId]，自动筛选角色图并装配绑定音色
+    const segRes = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "音色绑定测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "林深在雨夜天台冷冷回头。",
+        cast: [heroEntityId],
+        dialogue: [{ speaker: "林深", text: "你以为我没留后手？" }],
+        target_seconds: 8,
+      },
+      runId: "vb-7",
+    });
+    const videoCall = mock.sceneCalls.find((c) => c.scene === "video");
+    expect(videoCall.inputValues.references).toHaveLength(1);
+    expect(videoCall.inputValues.references[0].assetId).toBe("asset-hero");
+    expect(videoCall.inputValues.audios).toHaveLength(1);
+    expect(videoCall.inputValues.audios[0].assetId).toBe("voice-hero-1");
+    expect(segRes.outputs.receipt.castFilter).toEqual([heroEntityId]);
+    expect(segRes.outputs.receipt.boundVoicesUsed).toEqual(["林深-四视图"]);
+
+    // 5. 解绑音色后不再注入绑定音频
+    const unbindRes = await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "音色绑定测试剧",
+        save_scope: "series",
+        asset_op: "bind_voice",
+        asset_id: heroEntityId,
+        unbind_voice: true,
+      },
+      runId: "vb-8",
+    });
+    expect(unbindRes.outputs.result.voiceBound).toBe(false);
+  });
+
+  test("v3.1.0 Agent-first：trim_take 本地零算力切尾 + assemble_episode 自动继承 + select_take 回切原版", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "裁切测试剧", episode_no: "1", series_bible: "3D漫剧动作戏" },
+      runId: "tr-1",
+    });
+    const segRes = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "裁切测试剧", episode_no: "1", segment: "s01", brief: "拔剑出鞘", target_seconds: 10 },
+      runId: "tr-2",
+    });
+    const origTakeId = segRes.outputs.takeId;
+    const videoCallsBeforeTrim = mock.sceneCalls.filter((c) => c.scene === "video").length;
+
+    // 1. 切掉最后 1.5 秒（零 GPU 调用）
+    const trimRes = await pkg.run({
+      action: "trim_take",
+      inputs: {
+        series: "裁切测试剧",
+        episode_no: "1",
+        segment: "s01",
+        trim_tail_sec: 1.5,
+        note: "切掉尾帧手指崩坏",
+      },
+      runId: "tr-3",
+    });
+    expect(mock.sceneCalls.filter((c) => c.scene === "video").length).toBe(videoCallsBeforeTrim);
+    expect(trimRes.outputs.trim.trimStart).toBe(0);
+    expect(trimRes.outputs.trim.trimEnd).toBe(8.5);
+    expect(trimRes.outputs.trim.durationSec).toBe(8.5);
+    expect(trimRes.outputs.trimmedUrl).toContain("/export");
+
+    // 2. 默认 assemble_episode 自动继承裁切范围
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "裁切测试剧", episode_no: "1", auto_subtitles: false, auto_j_cut_sec: 0 },
+      runId: "tr-4",
+    });
+    const assemblePlan = mock.exportPlans[mock.exportPlans.length - 1];
+    expect(assemblePlan.kind).toBe("episode-video");
+    expect(assemblePlan.segments[0].trimEnd).toBe(8.5);
+    expect(assemblePlan.segments[0].durationSec).toBe(8.5);
+
+    // 3. select_take 回切未裁切原版后，assemble_episode 不再带 trimEnd
+    await pkg.run({
+      action: "select_take",
+      inputs: { series: "裁切测试剧", episode_no: "1", segment: "s01", take_id: origTakeId },
+      runId: "tr-5",
+    });
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "裁切测试剧", episode_no: "1", auto_subtitles: false, auto_j_cut_sec: 0 },
+      runId: "tr-6",
+    });
+    const revertedPlan = mock.exportPlans[mock.exportPlans.length - 1];
+    expect(revertedPlan.segments[0].trimEnd).toBeUndefined();
+  });
+
+  test("v3.1.0 Agent-first：调 Tela 前静态预检拦截非法参数并返回结构化 fix_hint（零算力空跑）", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "预检测试剧",
+        episode_no: "1",
+        series_bible: "3D漫剧设定",
+        character_assets: [{ assetId: "c-1", entityId: "char_11111111", assetName: "林深" }],
+      },
+      runId: "pf-1",
+    });
+
+    // 1. 非法画幅
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: { series: "预检测试剧", episode_no: "1", segment: "s01", brief: "测试", ratio: "5:7" },
+        runId: "pf-2",
+      }),
+    ).rejects.toThrow(/\[PREFLIGHT:INVALID_RATIO\].*修复建议/);
+
+    // 2. 超出 Tela 2–30 秒范围的 target_seconds
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: { series: "预检测试剧", episode_no: "1", segment: "s01", brief: "测试", target_seconds: 45 },
+        runId: "pf-3",
+      }),
+    ).rejects.toThrow(/\[PREFLIGHT:INVALID_TARGET_SECONDS\].*修复建议/);
+
+    // 3. 不存在的 cast ID，fix_hint 列出可用角色
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: { series: "预检测试剧", episode_no: "1", segment: "s01", brief: "测试", cast: ["char_missing"] },
+        runId: "pf-4",
+      }),
+    ).rejects.toThrow(/\[PREFLIGHT:UNKNOWN_ASSET_REF\].*char_11111111/);
+
+    // 4. 超过 2 名显式说话人
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: {
+          series: "预检测试剧",
+          episode_no: "1",
+          segment: "s01",
+          brief: "三人争执",
+          dialogue: [
+            { speaker: "甲", text: "一" },
+            { speaker: "乙", text: "二" },
+            { speaker: "丙", text: "三" },
+          ],
+        },
+        runId: "pf-5",
+      }),
+    ).rejects.toThrow(/\[PREFLIGHT:TOO_MANY_SPEAKERS\].*修复建议/);
+
+    // 5. 全程零次触发 video/image 场景调用
+    expect(mock.sceneCalls).toHaveLength(0);
+  });
 });

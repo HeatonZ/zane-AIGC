@@ -13,9 +13,11 @@ import {
   resolveFormatPreset,
 } from "../format_standards.mjs";
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
+import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
 import { extractByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
+  assetRefIdentity,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
@@ -104,6 +106,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
   const segment = safeId(inputs.segment, "段号");
+  if (inputs.shots !== undefined && inputs.shots !== null && inputs.shots !== "") {
+    validateSegmentPreflight({ inputs });
+  }
   const key = episodeKey(series, episodeNo);
   const label = episodeLabel(series, episodeNo);
 
@@ -129,11 +134,40 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const prelimSeconds = Number(inputs.target_seconds ?? plannedSeg?.target_seconds) || formatPreset.recommendedSegmentSeconds;
   const beatsInfo = buildTemporalBeatsBlock(orderedBeats, rawBrief, prelimSeconds);
   const brief = rawBrief || beatsInfo.derivedBrief;
-  if (!brief) throw new Error("请填写这一段要拍什么的剧情描述（brief）或有序节拍列表（beats）");
+  const effectiveRatio = normalizeRatioOption(
+    inherited.ratio,
+    formatPreset.defaultRatio || "9:16 (Portrait Widescreen)",
+  );
+  const effectiveMp = normalizeMpOption(inherited.mp, "0.98");
+  validateSegmentPreflight({
+    inputs,
+    effectiveRatio,
+    effectiveMp,
+    formatPreset,
+    brief,
+  });
   if (!inherited.bible) {
     throw new Error("这一集还没有全局设定：请先在工作台创建这一集。");
   }
   const generatedAssets = Array.isArray(seriesDoc?.generated_assets) ? seriesDoc.generated_assets : [];
+  const castSelection = resolveSelectedAssets(inherited.character_assets, inputs.cast, {
+    fieldLabel: "角色资产（cast）",
+    inputKey: "cast",
+    seriesName: series,
+  });
+  const locationSelection = resolveSelectedAssets(inherited.scene_assets, inputs.location ?? inputs.scene_ids, {
+    fieldLabel: "场景资产（location）",
+    inputKey: "location",
+    seriesName: series,
+  });
+  const propSelection = resolveSelectedAssets(inherited.prop_assets, inputs.props ?? inputs.prop_ids, {
+    fieldLabel: "道具资产（props）",
+    inputKey: "props",
+    seriesName: series,
+  });
+  const activeCharacterAssets = castSelection.filtered;
+  const activeSceneAssets = locationSelection.filtered;
+  const activePropAssets = propSelection.filtered;
 
 
   const explicitContinuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
@@ -149,11 +183,6 @@ export async function runSegment({ framework, inputs, log, runId }) {
     : "";
   const directorNotes = explicitDirectorNotes || pendingReviewNotes;
   const usedPendingReviewNotes = !explicitDirectorNotes && Boolean(pendingReviewNotes);
-  const effectiveRatio = normalizeRatioOption(
-    inherited.ratio,
-    formatPreset.defaultRatio || "9:16 (Portrait Widescreen)",
-  );
-  const effectiveMp = normalizeMpOption(inherited.mp, "0.98");
   const sceneInputs = {
     ratio: effectiveRatio,
     mp: effectiveMp,
@@ -186,9 +215,9 @@ export async function runSegment({ framework, inputs, log, runId }) {
         promptMode: inherited.prompt_mode,
       });
       const sbRefs = [
-        ...inherited.character_assets,
-        ...inherited.scene_assets,
-        ...inherited.prop_assets,
+        ...activeCharacterAssets,
+        ...activeSceneAssets,
+        ...activePropAssets,
       ].slice(0, 16);
       log?.("info", "当前分段缺少分镜图，自动补绘 9:16 单格全画幅分镜关键帧", {
         episode: label,
@@ -286,7 +315,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const headRefEntries = useFirstFrameLock
     ? []
     : [
-        ...inherited.character_assets.map((ref, idx) => {
+        ...activeCharacterAssets.map((ref, idx) => {
           const displayName = resolveRefDisplayName(ref, `角色${idx + 1}`, series, generatedAssets);
           return {
             ref,
@@ -295,7 +324,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
             label: `角色定妆参考图（${displayName}）`,
           };
         }),
-        ...inherited.scene_assets.map((ref, idx) => {
+        ...activeSceneAssets.map((ref, idx) => {
           const displayName = resolveRefDisplayName(ref, `场景${idx + 1}`, series, generatedAssets);
           return {
             ref,
@@ -304,7 +333,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
             label: `场景参考图（${displayName}）`,
           };
         }),
-        ...inherited.prop_assets.map((ref, idx) => {
+        ...activePropAssets.map((ref, idx) => {
           const displayName = resolveRefDisplayName(ref, `道具${idx + 1}`, series, generatedAssets);
           return {
             ref,
@@ -341,14 +370,49 @@ export async function runSegment({ framework, inputs, log, runId }) {
   } else if (assetRefs.length) {
     sceneInputs.references = assetRefs;
   }
-  const voiceRefEntries = inherited.voice_reference_audio.slice(0, 3).map((ref, idx) => {
+  const explicitInputVoices = Array.isArray(inputs.voice_reference_audio) && inputs.voice_reference_audio.length
+    ? inputs.voice_reference_audio
+    : [];
+  const boundCharacterVoiceEntries = [];
+  for (let idx = 0; idx < activeCharacterAssets.length; idx++) {
+    const charRef = activeCharacterAssets[idx];
+    if (charRef && typeof charRef === "object" && charRef.voiceRef) {
+      const displayName = resolveRefDisplayName(charRef, `角色${idx + 1}`, series, generatedAssets);
+      boundCharacterVoiceEntries.push({
+        ref: charRef.voiceRef,
+        name: displayName,
+        label: `角色绑定音色（${displayName}${charRef.voiceNote ? `｜${charRef.voiceNote}` : ""}）`,
+        source: "character_bound",
+      });
+    }
+  }
+  const mergedVoiceEntries = [];
+  const seenVoiceIds = new Set();
+  const pushVoiceEntry = (entry) => {
+    const vid = assetRefIdentity(entry?.ref);
+    if (!vid || seenVoiceIds.has(vid)) return;
+    seenVoiceIds.add(vid);
+    mergedVoiceEntries.push(entry);
+  };
+  for (let idx = 0; idx < explicitInputVoices.length; idx++) {
+    const ref = explicitInputVoices[idx];
     const displayName = resolveRefDisplayName(ref, `音色${idx + 1}`, series, generatedAssets);
-    return {
-      ref,
-      name: displayName,
-      label: `角色参考音色（${displayName}）`,
-    };
-  });
+    pushVoiceEntry({ ref, name: displayName, label: `角色参考音色（${displayName}）`, source: "input" });
+  }
+  for (const boundEntry of boundCharacterVoiceEntries) {
+    pushVoiceEntry(boundEntry);
+  }
+  if (!explicitInputVoices.length) {
+    for (let idx = 0; idx < inherited.voice_reference_audio.length; idx++) {
+      const ref = inherited.voice_reference_audio[idx];
+      const displayName = resolveRefDisplayName(ref, `音色${idx + 1}`, series, generatedAssets);
+      pushVoiceEntry({ ref, name: displayName, label: `角色参考音色（${displayName}）`, source: "inherited" });
+    }
+  }
+  const voiceRefEntries = mergedVoiceEntries.slice(0, 3);
+  const boundVoicesUsed = voiceRefEntries
+    .filter((entry) => entry.source === "character_bound")
+    .map((entry) => entry.name);
   if (voiceRefEntries.length) {
     sceneInputs.audios = voiceRefEntries.map((entry) => entry.ref);
   }
@@ -363,6 +427,14 @@ export async function runSegment({ framework, inputs, log, runId }) {
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
+  if (hasExplicitDialogue && dialogueInfo.entries.length) {
+    const explicitSpeakers = Array.from(
+      new Set(dialogueInfo.entries.map((entry) => entry.speaker).filter(Boolean)),
+    );
+    if (explicitSpeakers.length > 2) {
+      validateSegmentPreflight({ inputs, effectiveRatio, effectiveMp, formatPreset, brief, explicitDialogueSpeakers: explicitSpeakers });
+    }
+  }
   const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
   const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
     ? Math.round(wanted)
@@ -734,6 +806,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
     ...(dialogueInfo.speakerBindings?.length ? { speakerBindings: dialogueInfo.speakerBindings } : {}),
     ...(dialogueInfo.voiceAlignmentWarnings?.length ? { voiceAlignmentWarnings: dialogueInfo.voiceAlignmentWarnings } : {}),
     ...(dialogueInfo.narrationViolations?.length ? { narrationViolations: dialogueInfo.narrationViolations } : {}),
+    ...(castSelection.applied ? { castFilter: castSelection.matchedSelectors } : {}),
+    ...(boundVoicesUsed.length ? { boundVoicesUsed } : {}),
     ...(voiceRefEntries.length ? {
       audioRefCount: voiceRefEntries.length,
       audioRefMapping: voiceRefEntries.map((entry, idx) => ({
@@ -879,4 +953,215 @@ export async function upscaleSegment({ framework, inputs, log, runId }) {
       result: upscaledList,
     },
   };
+}
+
+export async function trimTake({ framework, inputs, log, runId }) {
+  const series = safeId(inputs.series, "剧集名");
+  const episodeNo = safeId(inputs.episode_no, "集号");
+  const segment = safeId(inputs.segment, "段号");
+  const label = episodeLabel(series, episodeNo);
+
+  const { doc, value: epBefore } = await loadDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+  );
+  if (!doc || !doc.value || doc.value.deleted) {
+    throw new PreflightError("EPISODE_NOT_FOUND", `未找到分集档案：${label}`, {
+      fixHint: "请先创建该分集并完成分段出片后再执行裁切。",
+    });
+  }
+  const record = epBefore.segments?.[segment];
+  if (!record) {
+    throw new PreflightError("SEGMENT_NOT_FOUND", `分段不存在：${segment}`, {
+      fixHint: "请先运行 produce_segment 生成该分段视频。",
+    });
+  }
+  const takes = legacyTakes(record);
+  const targetTakeId = inputs.take_id ? String(inputs.take_id).trim() : (record.activeTakeId || "");
+  const sourceTake = takes.find((item) => item.takeId === targetTakeId)
+    || takes.slice().reverse().find((item) => item.status === "completed");
+  if (!sourceTake || sourceTake.status !== "completed" || !sourceTake.sceneRunId || !Array.isArray(sourceTake.files) || !sourceTake.files.length) {
+    throw new PreflightError("TAKE_NOT_READY", `分段 ${segment} 没有可裁切的已完成版本`, {
+      fixHint: "请先完成该分段的视频生成，或传入一个 status=completed 的 take_id。",
+    });
+  }
+
+  const rawTrimStart = inputs.trim_start ?? inputs.in_sec;
+  const rawTrimEnd = inputs.trim_end ?? inputs.out_sec;
+  const rawTrimTail = inputs.trim_tail_sec;
+  const rawDuration = inputs.duration_sec;
+
+  const trimStart = rawTrimStart !== undefined && rawTrimStart !== null && rawTrimStart !== ""
+    ? Number(rawTrimStart)
+    : 0;
+  if (!Number.isFinite(trimStart) || trimStart < 0) {
+    throw new PreflightError("INVALID_TRIM_RANGE", `无效的起始裁切时间 trim_start=${rawTrimStart}`, {
+      fixHint: "trim_start 必须为 >= 0 的数字（秒）。",
+      suggestedInputs: { trim_start: 0 },
+    });
+  }
+
+  const baseDuration = Number(
+    sourceTake.qc?.probe?.durationSec
+    ?? sourceTake.qc?.durationSec
+    ?? record.qc?.probe?.durationSec
+    ?? record.qc?.durationSec
+    ?? record.target_seconds,
+  );
+  const hasKnownDuration = Number.isFinite(baseDuration) && baseDuration > 0;
+
+  let trimEnd = null;
+  let durationSec = null;
+  let trimTailSec = null;
+
+  if (rawTrimEnd !== undefined && rawTrimEnd !== null && rawTrimEnd !== "") {
+    trimEnd = Number(rawTrimEnd);
+    if (!Number.isFinite(trimEnd) || trimEnd <= trimStart) {
+      throw new PreflightError(
+        "INVALID_TRIM_RANGE",
+        `无效的结束裁切时间 trim_end=${rawTrimEnd}（必须大于 trim_start=${trimStart}）`,
+        {
+          fixHint: `请设置 trim_end > ${trimStart}（例如切掉尾部崩坏帧可传 trim_tail_sec=1.5）。`,
+        },
+      );
+    }
+  } else if (rawTrimTail !== undefined && rawTrimTail !== null && rawTrimTail !== "") {
+    trimTailSec = Number(rawTrimTail);
+    if (!Number.isFinite(trimTailSec) || trimTailSec <= 0) {
+      throw new PreflightError("INVALID_TRIM_RANGE", `无效的切尾秒数 trim_tail_sec=${rawTrimTail}`, {
+        fixHint: "trim_tail_sec 必须为正数（例如 1.5 表示切掉最后 1.5 秒）。",
+        suggestedInputs: { trim_tail_sec: 1.5 },
+      });
+    }
+    if (!hasKnownDuration) {
+      throw new PreflightError(
+        "UNKNOWN_SOURCE_DURATION",
+        `无法自动计算切尾时间：分段 ${segment} 缺少源视频时长元数据`,
+        {
+          fixHint: "请改传明确的 trim_end 或 duration_sec（秒）。",
+        },
+      );
+    }
+    trimEnd = Number((baseDuration - trimTailSec).toFixed(3));
+    if (trimEnd <= trimStart + 0.1) {
+      throw new PreflightError(
+        "INVALID_TRIM_RANGE",
+        `切尾 ${trimTailSec}s 后剩余时长过短（原时长 ${baseDuration}s，trim_start=${trimStart}s）`,
+        {
+          fixHint: `请减小 trim_tail_sec（需小于 ${Math.max(0.2, Number((baseDuration - trimStart - 0.2).toFixed(2)))} 秒）。`,
+        },
+      );
+    }
+  } else if (rawDuration !== undefined && rawDuration !== null && rawDuration !== "") {
+    durationSec = Number(rawDuration);
+    if (!Number.isFinite(durationSec) || durationSec <= 0) {
+      throw new PreflightError("INVALID_TRIM_RANGE", `无效的保留时长 duration_sec=${rawDuration}`, {
+        fixHint: "duration_sec 必须为正数（秒）。",
+      });
+    }
+    trimEnd = Number((trimStart + durationSec).toFixed(3));
+  }
+
+  if (trimStart === 0 && trimEnd == null && durationSec == null) {
+    throw new PreflightError(
+      "MISSING_TRIM_RANGE",
+      "trim_take 至少需要提供 trim_start、trim_end、trim_tail_sec 或 duration_sec 之一",
+      {
+        fixHint: "例如切掉尾部 1.5 秒可传 trim_tail_sec=1.5，或精确保留 0.5–8.0 秒传 trim_start=0.5, trim_end=8.0。",
+        suggestedInputs: { trim_tail_sec: 1.5 },
+      },
+    );
+  }
+
+  const effectiveDurationSec = trimEnd != null
+    ? Number((trimEnd - trimStart).toFixed(3))
+    : (hasKnownDuration ? Number(Math.max(0.1, baseDuration - trimStart).toFixed(3)) : null);
+
+  let exportResult = null;
+  if (typeof framework?.localExport?.writePlan === "function") {
+    exportResult = await framework.localExport.writePlan({
+      kind: "episode-video",
+      title: `${label} ${segment} 裁切`,
+      segments: [
+        {
+          runId: sourceTake.sceneRunId,
+          files: sourceTake.files,
+          ...(trimStart > 0 ? { trimStart } : {}),
+          ...(trimEnd != null ? { trimEnd } : {}),
+          ...(durationSec != null ? { durationSec } : {}),
+        },
+      ],
+      audioLimiter: false,
+    });
+  }
+
+  const trimmedFile = exportResult?.url ? { url: exportResult.url, kind: "video" } : null;
+  const trimSpec = {
+    trimStart,
+    ...(trimEnd != null ? { trimEnd } : {}),
+    ...(effectiveDurationSec != null ? { durationSec: effectiveDurationSec } : {}),
+    ...(trimTailSec != null ? { trimTailSec } : {}),
+    sourceTakeId: sourceTake.takeId,
+    trimmedAt: new Date().toISOString(),
+    ...(typeof inputs.note === "string" && inputs.note.trim() ? { note: inputs.note.trim().slice(0, 200) } : {}),
+  };
+
+  const newTakeId = crypto.randomUUID();
+  const { value: updatedEp } = await updateDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+    (ep) => {
+      const seg = ep.segments?.[segment];
+      if (!seg) return;
+      const segTakes = legacyTakes(seg);
+      const nextTake = {
+        takeId: newTakeId,
+        at: new Date().toISOString(),
+        status: "completed",
+        packageRunId: runId || sourceTake.packageRunId,
+        sceneRunId: sourceTake.sceneRunId,
+        files: sourceTake.files,
+        outputs: sourceTake.outputs || [],
+        previewFrames: sourceTake.previewFrames || [],
+        lastFrame: sourceTake.lastFrame || null,
+        ...(sourceTake.contactSheet ? { contactSheet: sourceTake.contactSheet } : {}),
+        ...(exportResult?.qc ? { qc: exportResult.qc } : (sourceTake.qc ? { qc: sourceTake.qc } : {})),
+        trim: trimSpec,
+        ...(trimmedFile ? { trimmedFile } : {}),
+        trimmedFromTakeId: sourceTake.takeId,
+        wroteScript: false,
+        error: null,
+      };
+      segTakes.push(nextTake);
+      pruneTakes(segTakes);
+      seg.takes = segTakes;
+      snapshotTake(seg, nextTake);
+    },
+    log,
+  );
+  await syncSummary(framework, updatedEp, log);
+
+  log?.("info", "分段已完成本地零算力裁切", {
+    episode: label,
+    segment,
+    sourceTakeId: sourceTake.takeId,
+    takeId: newTakeId,
+    trim: trimSpec,
+  });
+
+  const payload = {
+    action: "trim_take",
+    episode: label,
+    episodeKey: episodeKey(series, episodeNo),
+    segment,
+    takeId: newTakeId,
+    sourceTakeId: sourceTake.takeId,
+    trim: trimSpec,
+    ...(trimmedFile ? { trimmedFile } : {}),
+    ...(exportResult?.url ? { trimmedUrl: exportResult.url } : {}),
+    ...(exportResult?.qc ? { qc: exportResult.qc } : {}),
+  };
+  return { ...payload, outputs: payload };
 }

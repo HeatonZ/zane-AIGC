@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "summary": "从剧本起稿、视觉定妆、分镜拆段到逐段出片与整集拼片的四阶段短剧工坊。",
     "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "adminRuns": {
@@ -584,15 +584,75 @@
         "required": false
       },
       {
-        "key": "auto_subtitles",
-        "type": "boolean",
-        "label": "自动生成并叠加精准中文字幕（assemble_episode 可选；按体裁与画幅自适应字号/色彩/角色前缀，自动读取分镜台词生成 drawtext 压屏字幕）",
-        "required": false
-      },
-      {
         "key": "subtitle_style",
         "type": "json",
         "label": "自动压屏字幕样式覆盖（assemble_episode 可选 JSON；支持 {position, fontSize, color, speakerPrefix}）",
+        "required": false
+      },
+      {
+        "key": "cast",
+        "type": "json",
+        "label": "本段出场角色 ID/名称列表（produce_segment 可选；传入后自动筛选对应角色四视图并装配其绑定的 voiceRef 音色）",
+        "required": false
+      },
+      {
+        "key": "location",
+        "type": "json",
+        "label": "本段主场景 ID/名称（produce_segment 可选；传入后自动筛选对应场景参考图）",
+        "required": false
+      },
+      {
+        "key": "props",
+        "type": "json",
+        "label": "本段核心道具 ID/名称列表（produce_segment 可选；传入后自动筛选对应道具参考图）",
+        "required": false
+      },
+      {
+        "key": "voice_ref",
+        "type": "audio_list",
+        "label": "角色绑定参考音色（manage_assets bind_voice/upsert 使用；与角色实体强绑定后 produce_segment 自动装入）",
+        "required": false
+      },
+      {
+        "key": "voice_note",
+        "type": "text",
+        "label": "角色音色备注（manage_assets bind_voice/upsert 可选，如低沉克制青年男声）",
+        "required": false
+      },
+      {
+        "key": "unbind_voice",
+        "type": "boolean",
+        "label": "解绑角色音色（manage_assets bind_voice 可选，设为 true 清除已绑定的 voiceRef）",
+        "required": false
+      },
+      {
+        "key": "trim_start",
+        "type": "number",
+        "label": "裁切起点秒数（trim_take 可选，默认 0）",
+        "required": false
+      },
+      {
+        "key": "trim_end",
+        "type": "number",
+        "label": "裁切终点秒数（trim_take 可选，需大于 trim_start）",
+        "required": false
+      },
+      {
+        "key": "trim_tail_sec",
+        "type": "number",
+        "label": "切尾秒数（trim_take 便捷参数；自动从视频末尾切掉指定秒数，避免崩坏尾帧重抽）",
+        "required": false
+      },
+      {
+        "key": "duration_sec",
+        "type": "number",
+        "label": "裁切保留时长秒数（trim_take 可选，等价于 trim_end = trim_start + duration_sec）",
+        "required": false
+      },
+      {
+        "key": "note",
+        "type": "text",
+        "label": "裁切备注（trim_take 可选）",
         "required": false
       }
     ],
@@ -767,7 +827,7 @@
             {
               "action": "manage_assets",
               "label": "资产库管理 / 历史版本回滚",
-              "description": "对全剧或本集的角色/场景/道具/音色执行单条增删改查与历史版本一键回滚（不影响同组其他资产）",
+              "description": "对全剧或本集的角色/场景/道具/音色执行单条增删改查、角色音色绑定（bind_voice）与历史版本一键回滚",
               "scope": "episode",
               "inputFields": [
                 "save_scope",
@@ -777,7 +837,10 @@
                 "asset_id",
                 "asset_ref",
                 "asset_version",
-                "asset_note"
+                "asset_note",
+                "voice_ref",
+                "voice_note",
+                "unbind_voice"
               ]
             },
             {
@@ -819,6 +882,21 @@
                 "take_id",
                 "director_notes",
                 "review_verdict"
+              ],
+              "requiresCompletedSegment": true
+            },
+            {
+              "action": "trim_take",
+              "label": "零算力裁切版本",
+              "description": "使用本地 ffmpeg 无损裁切当前版本头尾（如切掉尾部崩坏帧），生成新 take 供合片自动继承，无需重烧 GPU 重抽",
+              "scope": "segment",
+              "inputFields": [
+                "take_id",
+                "trim_start",
+                "trim_end",
+                "trim_tail_sec",
+                "duration_sec",
+                "note"
               ],
               "requiresCompletedSegment": true
             },
@@ -1035,18 +1113,10 @@
           "description": "删除指定剧集下的某一分集档案（写入墓碑标记并从 episode-state 总览移除，自动切换 activeEpisode；保留剧集全局设定与底层素材库，不影响其他分集，之后可重建同集号）。",
           "inputFields": [
             "series",
-            "episode_no"
-          ],
-          "requiredFields": [
-            "series",
-            "episode_no"
-          ],
-          "billable": false
-        },
         {
           "action": "manage_assets",
           "toolName": "manage_assets",
-          "description": "单条粒度管理全剧或本集的资产（list=查看生效资产、来源与历史版本；upsert=按名称/ID新增或替换单条不碰其他；remove=删除单条并自动归档进历史，本集删空后恢复全剧兜底；revert=按 asset_version 一键回滚该资产的历史版本）。",
+          "description": "单条粒度管理全剧或本集的资产（list=查看生效资产、稳定 entityId、绑定 voiceRef 与历史版本；upsert=按名称/ID新增或替换单条；bind_voice=将参考音色 voice_ref 强绑定到指定角色实体；remove=删除单条并归档历史；revert=按 asset_version 回滚）。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1056,6 +1126,17 @@
             "asset_name",
             "asset_id",
             "asset_ref",
+            "asset_version",
+            "asset_note",
+            "voice_ref",
+            "voice_note",
+            "unbind_voice"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false
+        },
             "asset_version",
             "asset_note"
           ],
@@ -1139,7 +1220,7 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；自动按说话人绑定 <Picture M> 画面角色与 <Audio N> 参考音色防错位与音色漂移；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
+          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；支持 cast/location/props 按角色实体 ID 自动装图与装配绑定 voiceRef 音色；内置 GPU 调用前静态预检与 fix_hint 自愈提示；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1147,6 +1228,9 @@
             "brief",
             "beats",
             "dialogue",
+            "cast",
+            "location",
+            "props",
             "voice_reference_audio",
             "subject_state",
             "format_preset",
@@ -1208,6 +1292,28 @@
             "episode_no",
             "segment",
             "take_id"
+          ],
+          "billable": false
+        },
+        {
+          "action": "trim_take",
+          "toolName": "trim_take",
+          "description": "零 GPU 算力裁切指定分段的已完成版本（支持 trim_start/trim_end/trim_tail_sec/duration_sec），在本地用 ffmpeg 生成裁切预览并记为新 take；后续 assemble_episode 自动继承该裁切范围，select_take 可随时回切原版。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "segment",
+            "take_id",
+            "trim_start",
+            "trim_end",
+            "trim_tail_sec",
+            "duration_sec",
+            "note"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no",
+            "segment"
           ],
           "billable": false
         },
