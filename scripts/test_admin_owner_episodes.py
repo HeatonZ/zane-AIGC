@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,7 +37,11 @@ class SyntheticIdentity(AuthService):
 class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.read_key, self.write_key = secrets.token_hex(32), secrets.token_hex(32)
-        self.enterContext(patch.dict("os.environ", {"ZANE_DRAMA_ADMIN_READ_KEY": self.read_key,
+        # Legacy fixture cannot discover or read an operator's actual private directory.
+        # The native private test overrides the mode and uses its own temporary secured folder.
+        self.enterContext(patch("backend.domains.packages.episode_credentials._private_claimed", return_value=False))
+        self.enterContext(patch.dict("os.environ", {"ZANE_DRAMA_ADMIN_KEY_SOURCE": "env",
+                                                    "ZANE_DRAMA_ADMIN_READ_KEY": self.read_key,
                                                     "ZANE_DRAMA_ADMIN_OPS_KEY": self.write_key}))
         self.admin = Principal("demo-operator", "operator", "admin", True)
         self.actor = self.admin
@@ -141,6 +146,26 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((final.status,final.settled_credits,final.snapshot["operatorAction"]),
                          ("completed",charged,row.snapshot["operatorAction"]))
         self.assertEqual(await self.credit.get_balance_summary(self.admin.user_id),operator_wallet_before)
+
+    @unittest.skipUnless(os.name == "nt", "native Windows credential file")
+    async def test_private_file_authenticates_only_its_own_scope_at_real_mcp(self):
+        import json
+        from backend.domains.packages import episode_credentials as ec
+        from scripts.test_episode_private_keys import R, W, private_fixture
+        with private_fixture() as path, patch.dict("os.environ", {ec.MODE:"windows-private"}):
+            self.assertEqual((await self.rpc("tools/list")).status_code, 403)
+            path.write_text(json.dumps({"ops":W, "read":R}), encoding="ascii")
+            for key, size in ((W,3), (R,2)):
+                result = await self.rpc("tools/list", key=key)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(len(result.json()["result"]["tools"]), size)
+                self.assertNotIn(key, result.text)
+            selected = await self.rpc("tools/call", {"name":"admin_list_owner_episodes","arguments":self.a}, key=R)
+            self.assertEqual(selected.json()["result"]["structuredContent"]["data"]["items"][0]["episodeKey"],
+                             self.fixture["key"])
+            self.assertEqual((await self.rpc("tools/list", key=W, client=self.public)).status_code, 404)
+            path.write_text("{}", encoding="ascii")
+            self.assertEqual((await self.rpc("tools/list", key=W)).status_code, 403)
 
     async def test_producer_owner_isolation(self):
         a = await self.selected()

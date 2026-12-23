@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
-import os
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -14,6 +13,7 @@ from backend.contracts.registry import OperationRegistry
 from backend.core.errors import ApiError
 from backend.core.security import Principal, RequestContext
 from backend.domains.auth.service import AuthService, card_owner_id
+from .episode_credentials import configured_keys
 from .models import StartPackageRunRequest
 from .service import CodePackageService, EpisodeWriteFence
 
@@ -26,8 +26,7 @@ def resolve_scope(provided: str | None) -> Literal["admin_safe", "admin_ops"] | 
     """An existing filmmaker/address grants no operator capability. Keys are never logged."""
     if not provided or len(provided) > 512 or not provided.isascii():
         return None
-    safe = os.environ.get("ZANE_DRAMA_ADMIN_READ_KEY", "")
-    ops = os.environ.get("ZANE_DRAMA_ADMIN_OPS_KEY", "")
+    safe, ops = configured_keys()
     if safe and safe == ops:
         return None
     for candidate, scope in ((ops, "admin_ops"), (safe, "admin_safe")):
