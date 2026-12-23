@@ -1197,17 +1197,39 @@ class PostgresRunStore:
             await cur.execute("SELECT 1 FROM runs WHERE claim_token = %s", (str(claim_token),))
             if await cur.fetchone() is not None:
                 raise ApiError(409, "CLAIM_TOKEN_CONFLICT", "claim_token 已被使用")
-            await cur.execute(
-                """
-                SELECT run_id FROM runs
-                WHERE project_key = %s AND status = 'queued'
-                ORDER BY created_at ASC, run_id ASC
-                LIMIT 1 FOR UPDATE SKIP LOCKED
-                """,
-                (project_key,),
-            )
+            gate = self.admission_gate
+            if gate is None:
+                await cur.execute(
+                    """
+                    SELECT run_id FROM runs
+                    WHERE project_key = %s AND status = 'queued'
+                    ORDER BY created_at ASC, run_id ASC
+                    LIMIT 1 FOR UPDATE SKIP LOCKED
+                    """,
+                    (project_key,),
+                )
+            else:
+                # A guarded parent whose worker is gone or paused must not start its
+                # already-queued child on behalf of a different worker after recovery.
+                await cur.execute(
+                    """
+                    SELECT r.run_id, r.package_run_id,
+                           p.snapshot_jsonb->'releaseAdmissionGuard' = 'true'::jsonb
+                    FROM runs r LEFT JOIN code_package_runs p ON p.package_run_id = r.package_run_id
+                    WHERE r.project_key = %s AND r.status = 'queued' AND (
+                        p.snapshot_jsonb->'releaseAdmissionGuard' IS DISTINCT FROM 'true'::jsonb OR (
+                            p.status = 'running' AND p.owner_user_id IS NOT DISTINCT FROM r.owner_user_id
+                            AND NOT (p.snapshot_jsonb ? 'admissionHold')
+                            AND p.package_run_id = ANY(%s::text[])
+                        )
+                    )
+                    ORDER BY r.created_at ASC, r.run_id ASC
+                    LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+                    """,
+                    (project_key, gate.claimable_parents()),
+                )
             chosen = await cur.fetchone()
-            if chosen is None:
+            if chosen is None or (gate is not None and not gate.can_claim(chosen[1] if chosen[2] is True else None)):
                 return None
             await cur.execute(
                 f"""

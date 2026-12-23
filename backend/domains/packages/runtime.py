@@ -209,12 +209,14 @@ def _media_input(value: Any, key: str) -> Any:
 
 class PackageRuntime:
     def __init__(self, scenes: SceneService, runs: RunService, assets: AssetService,
-                 packages: PackageRepository, *, data_dir: Path, video_postproc: Any = None) -> None:
+                 packages: PackageRepository, *, data_dir: Path, video_postproc: Any = None,
+                 admission_gate: Any | None = None) -> None:
         self._scenes = scenes
         self._runs = runs
         self._assets = assets
         self._packages = packages
         self._video_postproc = video_postproc
+        self._admission_gate = admission_gate
         self._run_root = (data_dir / "runs").resolve()
         self._export_root = (data_dir / "package-exports").resolve()
 
@@ -242,6 +244,29 @@ class PackageRuntime:
                         execution: PackageExecution) -> dict[str, Any]:
         if execution.package_run_id is None:
             raise ApiError(403, "PACKAGE_RUN_REQUIRED", "仅场景包运行可提交子运行")
+        permit = execution.release_parent_permit
+        gate = self._admission_gate if permit is not None else None
+
+        async def wait_for_admission(child_run_id: str | None, timeout: asyncio.Timeout | None = None) -> None:
+            assert gate is not None
+            if not gate.uncertain:
+                return
+            deadline = timeout.when() if timeout is not None else None
+            loop = asyncio.get_running_loop()
+            if deadline is not None:
+                remaining = max(0.0, deadline - loop.time())
+                timeout.reschedule(None)
+            try:
+                await gate.wait_for_parent(
+                    permit, package_run_id=execution.package_run_id, owner_id=execution.owner_user_id,
+                    child_run_id=child_run_id,
+                )
+            finally:
+                if deadline is not None:
+                    timeout.reschedule(loop.time() + remaining)
+
+        if gate is not None:
+            await wait_for_admission(None)
         version, workflow = await self._workflow(entry)
         inputs = payload.get("inputValues")
         if not isinstance(inputs, dict):
@@ -264,30 +289,56 @@ class PackageRuntime:
                and _flag_enabled(step["capabilityConfig"].get("localExport"))
                for step in workflow.get("steps") or []):
             raise ApiError(403, "PACKAGE_FILE_ACCESS_DENIED", "场景包子运行不得启用主机任意导出")
+        run = None
         try:
-            async with asyncio.timeout(_SCENE_TIMEOUT_SECONDS):
+            async with asyncio.timeout(_SCENE_TIMEOUT_SECONDS) as scene_timeout:
                 grant = execution.episode_child_admission
-                if grant is not None:
-                    # Source/asset resolution above can suspend long after parent admission.
-                    await grant.verify(execution.owner_user_id, execution.package_run_id)
-                run = await self._runs.submit_run(
-                    SubmitRunRequest(runId=run_id, sceneId=entry["sceneId"], sceneVersion=version,
-                                     runTitle=str(payload.get("title") or "")[:200],
-                                     workflow=workflow, inputValues=inputs),
-                    owner_user_id=execution.owner_user_id,
-                    enforce_user_cap=bool(execution.principal),
-                    principal=execution.principal, package_run_id=execution.package_run_id,
-                    **({"episode_admission": grant} if grant is not None else {}),
-                    **({"release_parent_permit": execution.release_parent_permit}
-                       if execution.release_parent_permit is not None else {}),
-                )
+                request = SubmitRunRequest(runId=run_id, sceneId=entry["sceneId"], sceneVersion=version,
+                                           runTitle=str(payload.get("title") or "")[:200],
+                                           workflow=workflow, inputValues=inputs)
+                while run is None:
+                    if gate is not None:
+                        await wait_for_admission(None, scene_timeout)
+                    if grant is not None:
+                        # Resolution and an admission pause can suspend long after acceptance.
+                        await grant.verify(execution.owner_user_id, execution.package_run_id)
+                    try:
+                        run = await self._runs.submit_run(
+                            request, owner_user_id=execution.owner_user_id,
+                            enforce_user_cap=bool(execution.principal),
+                            principal=execution.principal, package_run_id=execution.package_run_id,
+                            **({"episode_admission": grant} if grant is not None else {}),
+                            **({"release_parent_permit": permit} if permit is not None else {}),
+                        )
+                    except ApiError as exc:
+                        if gate is None or not gate.allows_waiting_after_rejection(exc):
+                            raise
+                        # Only an exact pre-write refusal may retry, using the original UUID.
+                        await wait_for_admission(None, scene_timeout)
                 while run.status in ("queued", "running", "cancelling"):
+                    if gate is not None and run.status == "queued" and gate.uncertain:
+                        await wait_for_admission(run_id, scene_timeout)
+                        run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+                        continue
                     await asyncio.sleep(0.25)
                     run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
                 if run.status == "waiting":
                     await self._cancel(run_id, execution)
                     raise ApiError(409, "PACKAGE_SCENE_REVIEW_REQUIRED", "绑定场景需要人工审核，已取消子运行")
         except (TimeoutError, asyncio.CancelledError) as exc:
+            explicit_cancel = execution.is_cancel_requested is not None and execution.is_cancel_requested()
+            if gate is not None:
+                if gate.parent_wait(permit) is not None:
+                    # Teardown during a recovery wait has not authorized cancellation.
+                    if explicit_cancel and run is not None:
+                        try:
+                            await self._cancel(run_id, execution, missing_ok=False)
+                        except (Exception, asyncio.CancelledError):
+                            gate.hold_parent(permit, child_run_id=run_id)
+                    raise
+                if not explicit_cancel and gate.uncertain and run is not None and run.status == "queued":
+                    # The scene timer or worker teardown raced the next queued poll.
+                    gate.hold_parent(permit, child_run_id=run_id)
             await self._cancel(run_id, execution)
             if isinstance(exc, TimeoutError):
                 raise ApiError(504, "PACKAGE_SCENE_TIMEOUT", "等待场景子运行超时") from exc
@@ -296,12 +347,12 @@ class PackageRuntime:
                 "status": run.status, "error": run.error,
                 "outputs": self._outputs(run) if run.status == "completed" else []}
 
-    async def _cancel(self, run_id: str, execution: PackageExecution) -> None:
+    async def _cancel(self, run_id: str, execution: PackageExecution, *, missing_ok: bool = True) -> None:
         try:
             await self._runs.cancel_run(run_id, CancelRunRequest(reason="package_execution_stopped"),
                                         owner_scope=execution.owner_user_id)
         except ApiError as error:
-            if error.status_code != 404:
+            if not missing_ok or error.status_code != 404:
                 raise
 
     def _archive_file(self, value: Any, run_id: str, kind: str) -> Path | None:

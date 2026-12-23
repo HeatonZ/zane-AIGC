@@ -27,8 +27,19 @@ class _ParentPermit:
     owner_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class _ParentPause:
+    child_run_id: str | None
+    needs_reconciliation: bool = False
+
+
+
+class _UnconfirmedAdmission(ApiError):
+    """This specific gate stopped work before enqueue/cost reservation."""
+
+
 def _unknown() -> ApiError:
-    return ApiError(503, "ADMISSION_STATE_UNAVAILABLE", "无法确认接单状态，已阻止新任务")
+    return _UnconfirmedAdmission(503, "ADMISSION_STATE_UNAVAILABLE", "无法确认接单状态，已阻止新任务")
 
 
 def _closed() -> ApiError:
@@ -39,18 +50,42 @@ def _stale() -> ApiError:
     return ApiError(409, "ADMISSION_STATE_CHANGED", "接单状态已变化，请先重新核对")
 
 
+class _RecoveryHold(BaseException):
+    """A trusted callback cannot proceed; this is not a task failure."""
+
+
 class AdmissionGate:
     """A single stable host's fence, never constructed by the default launcher."""
 
-    def __init__(self, db: Any) -> None:
+    def __init__(self, db: Any, *, max_gate_wait: float = 60.0) -> None:
         self.db = db
         self._transition = asyncio.Lock()
         self._closing = False
         self._sealing = False
+        if not 0 < max_gate_wait <= 300:
+            raise ValueError("invalid gate wait budget")
+        self._max_gate_wait = max_gate_wait
         self._uncertain = False
+        self._uncertainty_revision = 0
+        self._recovered = asyncio.Event()
+        self._recovered.set()
+        self._parent_waits: dict[_ParentPermit, _ParentPause] = {}
         self._preparations = 0
         self._claims = 0
         self._parents: dict[str, _ParentPermit] = {}
+
+    def _mark_uncertain(self) -> None:
+        self._uncertain = True
+        self._uncertainty_revision += 1
+        self._recovered.clear()
+
+    def _confirm_recovery(self) -> None:
+        self._uncertain = False
+        self._recovered.set()
+
+    @property
+    def uncertain(self) -> bool:
+        return self._uncertain
 
     async def _state(self, cursor: Any, lock: str = "") -> _State:
         try:
@@ -66,18 +101,24 @@ class AdmissionGate:
             if (phase == "open") != (operation is None):
                 raise ValueError("invalid operation")
         except Exception:
-            self._uncertain = True
+            self._mark_uncertain()
             raise _unknown() from None
         return _State(phase, epoch, operation)
 
     def _counts(self) -> dict[str, int]:
         return {"preparations": self._preparations, "claims": self._claims, "parents": len(self._parents)}
 
+    def recovery_status(self) -> dict[str, Any]:
+        return {"waitingParents": len(self._parent_waits),
+                "action": "/admission/confirm-observed" if self._uncertain else None}
+
+
     def _report(self, state: _State) -> dict[str, Any]:
         return {
             "phase": state.phase, "epoch": state.epoch,
             "operationId": str(state.operation) if state.operation is not None else None,
             "unconfirmed": self._uncertain, "inProcess": self._counts(),
+            "recovery": self.recovery_status(),
         }
 
     async def status(self) -> dict[str, Any]:
@@ -85,7 +126,7 @@ class AdmissionGate:
             async with self.db.read_only_tx() as cursor:
                 state = await self._state(cursor)
         except Exception:
-            self._uncertain = True
+            self._mark_uncertain()
             raise _unknown() from None
         return self._report(state)
 
@@ -126,6 +167,59 @@ class AdmissionGate:
     def release_parent(self, permit: object) -> None:
         if isinstance(permit, _ParentPermit) and self._parents.get(permit.run_id) is permit:
             del self._parents[permit.run_id]
+            self._parent_waits.pop(permit, None)
+
+    def parent_wait(self, permit: object) -> dict[str, str | None] | None:
+        if not isinstance(permit, _ParentPermit) or permit not in self._parent_waits:
+            return None
+        return {"reason": "admission_recovery_required", "childRunId": self._parent_waits[permit].child_run_id,
+                "action": "reconcile_original_run"}
+
+    def hold_parent(self, permit: object, *, child_run_id: str | None) -> None:
+        if not isinstance(permit, _ParentPermit) or self._parents.get(permit.run_id) is not permit:
+            raise RuntimeError("missing parent admission")
+        self._parent_waits[permit] = _ParentPause(child_run_id, needs_reconciliation=True)
+        raise _RecoveryHold() from None
+
+    def claimable_parents(self) -> list[str]:
+        return [p.run_id for p in self._parents.values() if p not in self._parent_waits]
+
+    def can_claim(self, protected_parent_id: str | None) -> bool:
+        if self._uncertain or self._sealing:
+            return False
+        if protected_parent_id is None:
+            return True
+        parent = self._parents.get(protected_parent_id)
+        return parent is not None and parent not in self._parent_waits
+
+    def hold_required(self, exc: BaseException, permit: object, *, explicit_cancel: bool) -> bool:
+        pause = self._parent_waits.get(permit) if isinstance(permit, _ParentPermit) else None
+        return pause is not None and (not explicit_cancel or pause.needs_reconciliation) and (
+            isinstance(exc, (_RecoveryHold, asyncio.CancelledError))
+            or getattr(exc, "code", None) in ("CODE_TIMEOUT", "PACKAGE_RUN_TIMEOUT")
+        )
+
+    async def wait_for_parent(
+        self, permit: object, *, package_run_id: str, owner_id: str | None, child_run_id: str | None,
+    ) -> None:
+        self._check_parent(permit, package_run_id, owner_id)
+        if not self._uncertain:
+            return
+        assert isinstance(permit, _ParentPermit)
+        self._parent_waits[permit] = _ParentPause(child_run_id)
+        try:
+            async with asyncio.timeout(self._max_gate_wait):
+                while self._uncertain:
+                    await self._recovered.wait()
+            self._check_parent(permit, package_run_id, owner_id)
+        except TimeoutError:
+            self.hold_parent(permit, child_run_id=child_run_id)
+        else:
+            self._parent_waits.pop(permit, None)
+
+    def allows_waiting_after_rejection(self, exc: ApiError) -> bool:
+        # Only this gate refuses before child enqueue; do not retry a driver/commit error.
+        return isinstance(exc, _UnconfirmedAdmission)
 
     @contextmanager
     def claiming(self) -> Iterator[bool]:
@@ -153,21 +247,29 @@ class AdmissionGate:
         self._check_parent(parent, package_run_id, owner_id)
         if state.phase == "sealed":
             raise _closed()
-        await cursor.execute(
-            """
-            SELECT 1 FROM code_package_runs
-            WHERE package_run_id = %s AND owner_user_id IS NOT DISTINCT FROM %s
-              AND status = 'running' FOR SHARE
-            """,
-            (package_run_id, owner_id),
-        )
-        if await cursor.fetchone() is None:
+        try:
+            await cursor.execute(
+                """
+                SELECT 1 FROM code_package_runs
+                WHERE package_run_id = %s AND owner_user_id IS NOT DISTINCT FROM %s
+                  AND status = 'running' FOR SHARE
+                """,
+                (package_run_id, owner_id),
+            )
+            persisted_parent = await cursor.fetchone()
+        except Exception:
+            self._mark_uncertain()
+            raise _unknown() from None
+        if self._uncertain:
+            raise _unknown()
+        if persisted_parent is None:
             raise ApiError(403, "ADMISSION_PARENT_REQUIRED", "父任务已结束或归属不符")
 
     async def allow_claim(self, cursor: Any) -> bool:
         if self._uncertain or self._sealing:
             return False
-        return (await self._state(cursor, " FOR SHARE")).phase != "sealed"
+        state = await self._state(cursor, " FOR SHARE")
+        return not (self._uncertain or self._sealing) and state.phase != "sealed"
 
     async def _store(self, cur: Any, state: _State) -> _State:
         try:
@@ -181,7 +283,7 @@ class AdmissionGate:
             if (await cur.fetchone())[0] != state.epoch:
                 raise RuntimeError("update not acknowledged")
         except Exception:
-            self._uncertain = True
+            self._mark_uncertain()
             raise _unknown() from None
         return state
 
@@ -199,7 +301,7 @@ class AdmissionGate:
             except ApiError:
                 raise
             except BaseException as exc:
-                self._uncertain = True
+                self._mark_uncertain()
                 if not isinstance(exc, Exception):
                     raise
                 raise _unknown() from None
@@ -237,7 +339,7 @@ class AdmissionGate:
                     active_workers = workers()
                     if (blocked is None or len(blocked) != 3 or any(type(x) is not bool for x in blocked)
                             or type(active_workers) is not int or active_workers < 0):
-                        self._uncertain = True
+                        self._mark_uncertain()
                         raise _unknown()
                     if any(blocked) or any(self._counts().values()) or active_workers:
                         raise ApiError(409, "ADMISSION_NOT_DRAINED", "还有准备、执行、结算或待审核工作，暂不切换")
@@ -245,7 +347,7 @@ class AdmissionGate:
             except ApiError:
                 raise
             except BaseException as exc:
-                self._uncertain = True
+                self._mark_uncertain()
                 if not isinstance(exc, Exception):
                     raise
                 raise _unknown() from None
@@ -256,6 +358,8 @@ class AdmissionGate:
     async def reopen(self, operation: UUID, expected_epoch: int) -> dict[str, Any]:
         """Explicit recovery/abort against an observed matching epoch; no version changes here."""
         async with self._transition:
+            if self._uncertain:
+                raise _unknown()
             try:
                 async with self.db.write_tx() as cur:
                     state = await self._state(cur, " FOR UPDATE")
@@ -265,9 +369,32 @@ class AdmissionGate:
             except ApiError:
                 raise
             except BaseException as exc:
-                self._uncertain = True
+                self._mark_uncertain()
                 if not isinstance(exc, Exception):
                     raise
                 raise _unknown() from None
-            self._uncertain = False  # only after exact acknowledgement of commit
+            return self._report(state)
+
+    async def confirm_observed(
+        self, *, epoch: int, phase: _Phase, operation: UUID | None,
+        expected_source_sha: str, current_source_sha: Callable[[], str],
+    ) -> dict[str, Any]:
+        """Explicitly clear doubt while preserving the exact durable phase and epoch."""
+        async with self._transition:
+            uncertainty_revision = self._uncertainty_revision
+            try:
+                async with self.db.write_tx() as cur:
+                    state = await self._state(cur, " FOR UPDATE")
+                    if state != _State(phase, epoch, operation) or current_source_sha() != expected_source_sha:
+                        raise _stale()
+            except ApiError:
+                raise
+            except BaseException as exc:
+                self._mark_uncertain()
+                if not isinstance(exc, Exception):
+                    raise
+                raise _unknown() from None
+            if self._uncertainty_revision != uncertainty_revision:
+                raise _unknown()
+            self._confirm_recovery()
             return self._report(state)

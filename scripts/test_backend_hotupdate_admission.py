@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -13,8 +14,11 @@ from uuid import uuid4
 import httpx
 
 from backend.core.errors import ApiError
+from backend.core.security import Principal
+from backend.domains.credits.repo import MemoryCreditRepo
 from backend.domains.packages.models import RunTaskHookRequest, StartPackageRunRequest
 from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
+from backend.domains.packages.runtime import PackageRuntime
 from backend.domains.packages.service import CodePackageService
 from backend.domains.runs.models import ExecuteRerunRequest
 from backend.domains.runs.service import RunService
@@ -23,8 +27,11 @@ from backend.engine.queue import PostgresRunStore
 from backend.hotupdate.admission import AdmissionGate
 from backend.hotupdate.control import create_control_app
 from backend.hotupdate.host import RuntimeHost
+from backend.js_worker.client import BunJsWorkerClient
 from scripts.test_package_stability import _FakeWorker, _make_package_dir
 
+
+_SOURCE_SHA = "a" * 40
 
 class _TxnFixture:
     """Models exclusive ordering, not PostgreSQL lock modes or durability."""
@@ -36,6 +43,9 @@ class _TxnFixture:
         self.lock = asyncio.Lock()
         self.read_broken = False
         self.ack_lost = False
+        self.before_tx_exit = None
+        self.claim_projection = None
+        self.revoke_before_claim = None
 
     @asynccontextmanager
     async def write_tx(self):
@@ -47,6 +57,8 @@ class _TxnFixture:
                 if self.ack_lost:
                     self.ack_lost = False
                     raise OSError("fixture commit acknowledgement unavailable")
+            if self.before_tx_exit is not None:
+                self.before_tx_exit()
 
     @asynccontextmanager
     async def read_only_tx(self):
@@ -74,6 +86,14 @@ class _Cursor:
             self.result = (1,) if self.db.parents.get(params[0]) == ("running", params[1]) else None
         elif statement.startswith("SELECT EXISTS"):
             self.result = self.db.db_busy
+        elif statement.startswith("SELECT 1 FROM runs WHERE claim_token"):
+            self.result = None
+        elif statement.startswith("SELECT r.run_id, r.package_run_id"):
+            self.result = self.db.claim_projection
+            if self.db.revoke_before_claim is not None:
+                self.db.revoke_before_claim()
+        elif statement.startswith("UPDATE runs SET status = 'running'"):
+            self.result = None  # record selection-to-write; no simulated lease returned
         else:
             raise AssertionError(f"unexpected write or query: {statement}")
 
@@ -278,16 +298,58 @@ class AdmissionGateTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ApiError) as child:
                 await self.gate.require_submission(cur, parent=old_permit, package_run_id="previous", owner_id="owner")
             self.assertEqual(child.exception.code, "ADMISSION_STATE_UNAVAILABLE")
+        with self.assertRaises(ApiError):
+            await self.gate.reopen(self.op, 1)  # cannot be used as an unknown-state shortcut
+        with self.assertRaises(ApiError):
+            await self.gate.confirm_observed(
+                epoch=1, phase="draining", operation=uuid4(), expected_source_sha=_SOURCE_SHA,
+                current_source_sha=lambda: _SOURCE_SHA,
+            )
+        self.assertTrue((await self.gate.status())["unconfirmed"])
+        known = await self.gate.confirm_observed(
+            epoch=1, phase="draining", operation=self.op, expected_source_sha=_SOURCE_SHA,
+            current_source_sha=lambda: _SOURCE_SHA,
+        )
+        self.assertEqual((known["phase"], known["epoch"], known["unconfirmed"]), ("draining", 1, False))
+        state = await self.gate.reopen(self.op, 1)
+        self.assertEqual((state["phase"], state["epoch"], state["unconfirmed"]), ("open", 2, False))
+
+    async def test_open_recovery_does_not_erase_newer_uncertainty_during_commit(self):
         self.db.read_broken = True
         with self.assertRaises(ApiError):
-            await self.gate.reopen(self.op, 1)
+            await self.gate.status()
         self.db.read_broken = False
-        with self.assertRaises(ApiError):
-            await self.gate.reopen(uuid4(), 1)
-        self.assertTrue((await self.gate.status())["unconfirmed"])
-        state = await self.gate.reopen(self.op, 1)
-        self.assertEqual(state["phase"], "open")
-        self.assertFalse(state["unconfirmed"])
+        self.db.before_tx_exit = self.gate._mark_uncertain
+        with self.assertRaises(ApiError) as exc:
+            await self.gate.confirm_observed(
+                epoch=0, phase="open", operation=None, expected_source_sha=_SOURCE_SHA,
+                current_source_sha=lambda: _SOURCE_SHA,
+            )
+        self.assertEqual(exc.exception.code, "ADMISSION_STATE_UNAVAILABLE")
+        self.assertTrue(self.gate.uncertain)
+        self.assertEqual(self.db.row, ("open", 0, None))
+        self.db.before_tx_exit = None
+
+    async def test_queued_guarded_child_requires_original_parent_at_claim_handoff(self):
+        store = PostgresRunStore(self.db, admission_gate=self.gate)
+        parent = self.gate.register_parent("guarded", "owner")
+        child = uuid4()
+        self.db.claim_projection = (child, "guarded", True)
+        # The row was chosen with the parent's ID, but the original worker left
+        # before the local handoff. Not even the first UPDATE may start it.
+        self.db.revoke_before_claim = lambda: self.gate.release_parent(parent)
+        await store.claim_next("default", uuid4(), 30)
+        choice = next((sql, args) for sql, args in self.db.actions if sql.startswith("SELECT r.run_id, r.package_run_id"))
+        self.assertIn("AND NOT (p.snapshot_jsonb ? 'admissionHold')", choice[0])
+        self.assertIn("IS NOT DISTINCT FROM r.owner_user_id", choice[0])
+        self.assertEqual(choice[1], ("default", ["guarded"]))
+        self.assertFalse(any(sql.startswith("UPDATE runs") for sql, _ in self.db.actions))
+        parent = self.gate.register_parent("guarded", "owner")
+        self.db.revoke_before_claim = None
+        await store.claim_next("default", uuid4(), 30)
+        self.assertTrue(any(sql.startswith("UPDATE runs") for sql, _ in self.db.actions))
+        self.gate.release_parent(parent)
+
 
     def test_opt_in_has_no_production_or_unfenced_store_mode(self):
         store = PostgresRunStore(self.db, admission_gate=self.gate)
@@ -306,13 +368,17 @@ class AdmissionGateTests(unittest.IsolatedAsyncioTestCase):
     async def test_control_requires_existing_token_and_is_absent_by_default(self):
         plain = create_control_app(SimpleNamespace(admission_gate=None), token="fixture-only")
         enabled = create_control_app(
-            SimpleNamespace(admission_gate=self.gate, admission_worker_count=lambda: 0), token="fixture-only"
+            SimpleNamespace(admission_gate=self.gate, admission_worker_count=lambda: 0,
+                            admission_source_sha=lambda: _SOURCE_SHA), token="fixture-only"
         )
         for app, expected in ((plain, 404), (enabled, 200)):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as c:
                 self.assertEqual((await c.get("/admission/status")).status_code, 401)
                 auth = {"Authorization": "Bearer fixture-only"}
                 self.assertEqual((await c.get("/admission/status", headers=auth)).status_code, expected)
+                self.assertEqual((await c.post("/admission/confirm-observed")).status_code, 401)
+                if expected == 404:
+                    self.assertEqual((await c.post("/admission/confirm-observed", headers=auth, json={})).status_code, 404)
                 if expected == 200:
                     body = {"operationId": str(self.op), "expectedEpoch": 0}
                     self.assertEqual((await c.post("/admission/drain", headers=auth, json=body)).json()["phase"], "draining")
@@ -320,6 +386,222 @@ class AdmissionGateTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(refused.status_code, 409)
                     body["expectedEpoch"] = 1
                     self.assertEqual((await c.post("/admission/reopen", headers=auth, json=body)).json()["phase"], "open")
+
+    async def test_open_read_failure_recovers_only_same_observed_epoch_phase_and_version(self):
+        app = create_control_app(SimpleNamespace(admission_gate=self.gate, admission_worker_count=lambda: 0,
+                                                admission_source_sha=lambda: _SOURCE_SHA), token="fixture-only")
+        auth = {"Authorization": "Bearer fixture-only"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            self.db.read_broken = True
+            response = await client.get("/admission/status", headers=auth)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["detail"]["recovery"]["action"], "/admission/confirm-observed")
+            self.db.read_broken = False
+            known = (await client.get("/admission/status", headers=auth)).json()
+            self.assertEqual((known["phase"], known["epoch"], known["sourceSha"]), ("open", 0, _SOURCE_SHA))
+            self.assertTrue(known["unconfirmed"])
+            body = {"expectedEpoch": 0, "expectedPhase": "open", "operationId": None, "expectedSourceSha": _SOURCE_SHA}
+            for bad in ({"expectedEpoch": 1}, {"expectedPhase": "draining"}, {"operationId": str(self.op)},
+                        {"expectedSourceSha": "b" * 40}):
+                response = await client.post("/admission/confirm-observed", headers=auth, json={**body, **bad})
+                self.assertEqual(response.status_code, 409)
+                self.assertTrue(self.gate.uncertain)
+            response = await client.post("/admission/confirm-observed", headers=auth, json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["unconfirmed"])
+            self.assertEqual(self.db.row, ("open", 0, None))
+            self.assertFalse(any(sql.startswith("UPDATE") for sql, _ in self.db.actions))
+
+
+class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def fixture(self, mode, *, max_gate_wait=0.8, broken_hold=False, real_bun=False):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        db = _TxnFixture()
+        waiting = asyncio.Event()
+
+        class ObservedGate(AdmissionGate):
+            async def wait_for_parent(self, permit, **kwargs):
+                waiting.set()
+                return await super().wait_for_parent(permit, **kwargs)
+
+        gate = ObservedGate(db, max_gate_wait=max_gate_wait)
+        credit = MemoryCreditRepo()
+        owner = Principal(user_id="u1", username="fixture", role="user", enabled=True, package_ids=("demo_pkg",))
+        await credit.apply_delta(user_id="u1", delta_units=10000, kind="grant", ref_type="test", ref_id="init",
+                                 idempotency_key="init:u1", actor_user_id="u1", note="fixture")
+
+        class Repo(MemoryPackageRepo):
+            async def hold_package_run(self, run_id, evidence):
+                if broken_hold:
+                    raise OSError("fixture cannot persist detailed hold")
+                return await super().hold_package_run(run_id, evidence)
+
+        repo = Repo(credit_repo=credit)
+
+        async def lose_observation():
+            db.read_broken = True
+            with self.assertRaises(ApiError):
+                await gate.status()
+
+        async def submit(request, *, owner_user_id, package_run_id, release_parent_permit, **kwargs):
+            attempts.append(request.runId)
+            parent = await repo.get_package_run(package_run_id)
+            db.parents[package_run_id] = (parent.status, parent.owner_user_id)
+            if mode == "prewrite" and len(attempts) == 1:
+                db.read_broken = True
+            async with db.write_tx() as cursor:
+                await gate.require_submission(cursor, parent=release_parent_permit,
+                                              package_run_id=package_run_id, owner_id=owner_user_id)
+            if mode == "ordinary":
+                # Merely reusing the string does not prove our pre-write rejection.
+                raise ApiError(503, "ADMISSION_STATE_UNAVAILABLE", "fixture: unrelated failure")
+            writes.append(request.runId)
+            if mode == "queued":
+                await lose_observation()
+                return detail(request.runId, "queued")
+            if mode == "running":
+                return detail(request.runId, "running")
+            return detail(request.runId, "completed")
+
+        def detail(run_id, status):
+            return SimpleNamespace(runId=run_id, sceneId="fixture", status=status, error=None)
+
+        attempts, writes = [], []
+        runs = SimpleNamespace(
+            submit_run=submit, cancel_run=AsyncMock(),
+            get_run=AsyncMock(side_effect=lambda run_id, **kw: detail(run_id, "completed")),
+        )
+        runtime = PackageRuntime(None, runs, None, repo, data_dir=root, admission_gate=gate)
+        runtime._workflow = AsyncMock(return_value=(1, {"steps": [{"id": "f"}]}))
+        runtime._outputs = lambda run: []
+
+        class Worker:
+            async def invoke(self, method, payload, *, timeout_seconds, callbacks):
+                result = await callbacks.scene_run({"scene": "main", "inputValues": {}})
+                return {"result": result}
+
+        packages_root = _make_package_dir(root)
+        if real_bun:
+            (packages_root / "demo_pkg" / "index.mjs").write_text(
+                'export default ({ scenes }) => ({ async run() {'
+                ' const child = await scenes.run({ scene: "main", inputValues: {} });'
+                ' return { outputs: { runId: child.runId } }; } });\n',
+                encoding="utf-8",
+            )
+        service = CodePackageService(repo, packages_root=packages_root,
+                                     js_worker=BunJsWorkerClient() if real_bun else Worker(),
+                                     scene_runner=runtime.run_scene, admission_gate=gate)
+        service._manifests["demo_pkg"] = replace(service._manifests["demo_pkg"],
+            executors=[{"key": "main", "sceneId": "fixture", "versionId": "version-1"}])
+        await service.start_run("demo_pkg", StartPackageRunRequest(packageRunId="parent", asyncMode=True),
+                                principal=owner, enforce_package_acl=True)
+        task = service._active_tasks["parent"]
+        return SimpleNamespace(db=db, gate=gate, owner=owner, credit=credit, repo=repo, svc=service,
+                               runs=runs, attempts=attempts, writes=writes, waiting=waiting, task=task)
+
+    async def recover(self, env):
+        env.db.read_broken = False
+        await env.gate.confirm_observed(epoch=0, phase="open", operation=None, expected_source_sha=_SOURCE_SHA,
+                                        current_source_sha=lambda: _SOURCE_SHA)
+
+    async def test_prewrite_refusal_waits_for_confirmation_and_rechecks_same_operation(self):
+        env = await self.fixture("prewrite")
+        await asyncio.wait_for(env.waiting.wait(), 1)
+        self.assertEqual(len(env.attempts), 1)
+        self.assertEqual(env.writes, [])
+        self.assertEqual((await env.repo.get_package_run("parent")).status, "running")
+        self.assertLess((await env.credit.get_balance_summary("u1"))[0], 10000)
+        await self.recover(env)
+        self.assertEqual((await asyncio.wait_for(env.task, 1)).status, "completed")
+        self.assertEqual(env.attempts, [env.attempts[0]] * 2)
+        self.assertEqual(env.writes, env.attempts[:1])
+        env.runs.cancel_run.assert_not_awaited()
+
+    async def test_pause_does_not_use_scene_deadline_or_repeat_queued_child(self):
+        with patch("backend.domains.packages.runtime._SCENE_TIMEOUT_SECONDS", 0.02):
+            env = await self.fixture("queued")
+            await asyncio.wait_for(env.waiting.wait(), 1)
+            with self.assertRaises(TimeoutError):  # the normal scene deadline has passed
+                await asyncio.wait_for(asyncio.shield(env.task), 0.08)
+            self.assertEqual(len(env.writes), 1)
+            self.assertEqual(env.gate.claimable_parents(), [])
+            env.runs.cancel_run.assert_not_awaited()
+            await self.recover(env)
+            self.assertEqual((await asyncio.wait_for(env.task, 1)).status, "completed")
+        env.runs.get_run.assert_awaited_once_with(env.writes[0], owner_scope="u1")
+        self.assertEqual(env.writes, env.attempts)
+
+    async def test_real_bun_callback_does_not_receive_gate_hold_as_a_business_error(self):
+        env = await self.fixture("queued", max_gate_wait=0.045, real_bun=True)
+        await asyncio.wait_for(env.waiting.wait(), 3)
+        result = await asyncio.wait_for(env.task, 5)
+        self.assertEqual(result.status, "running")
+        self.assertEqual(result.snapshot["admissionHold"]["childRunId"], env.writes[0])
+        self.assertEqual(env.writes, env.attempts)
+        env.runs.cancel_run.assert_not_awaited()
+
+
+    async def test_expired_wait_keeps_reservation_and_one_child_through_restart(self):
+        for broken_hold in (False, True):
+            with self.subTest(hold_note_unavailable=broken_hold):
+                env = await self.fixture("queued", max_gate_wait=0.025, broken_hold=broken_hold)
+                await asyncio.wait_for(env.waiting.wait(), 1)
+                reserved = (await env.credit.get_balance_summary("u1"))[0]
+                self.assertLess(reserved, 10000)
+                result = await asyncio.wait_for(env.task, 1)
+                self.assertEqual(result.status, "running")
+                self.assertTrue(result.snapshot["releaseAdmissionGuard"])
+                if not broken_hold:
+                    self.assertEqual(result.snapshot["admissionHold"]["childRunId"], env.writes[0])
+                self.assertEqual(result.settledCreditsUnits, 0)
+                self.assertEqual(len(env.writes), 1)
+                env.runs.cancel_run.assert_not_awaited()
+                restarted = CodePackageService(env.repo)
+                self.assertEqual(await restarted.recover_orphaned_runs(), 0)
+                self.assertEqual((await env.credit.get_balance_summary("u1"))[0], reserved)
+                with self.assertRaises(ApiError) as exc:
+                    await restarted.cancel_run("demo_pkg", "parent", principal=None, owner_scope=None)
+                self.assertEqual(exc.exception.code, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED")
+                await self.recover(env)
+                self.assertFalse(env.gate.can_claim("parent"))
+
+    async def test_explicit_live_cancel_still_cancels_original_child_only(self):
+        env = await self.fixture("queued")
+        await asyncio.wait_for(env.waiting.wait(), 1)
+        result = await env.svc.cancel_run("demo_pkg", "parent", principal=env.owner, owner_scope="u1")
+        self.assertEqual(result.snapshot["error"]["code"], "PACKAGE_RUN_CANCELLED")
+        self.assertEqual(env.runs.cancel_run.await_args.args[0], env.writes[0])
+        env.runs.cancel_run.assert_awaited_once()
+        self.assertEqual(len(env.writes), 1)
+        self.assertEqual((await env.credit.get_balance_summary("u1"))[0], 10000)
+
+    async def test_unacknowledged_explicit_child_cancel_does_not_refund_or_retry(self):
+        env = await self.fixture("queued")
+        await asyncio.wait_for(env.waiting.wait(), 1)
+        reserved = (await env.credit.get_balance_summary("u1"))[0]
+        env.runs.cancel_run.side_effect = OSError("fixture lost cancel acknowledgement")
+        result = await env.svc.cancel_run("demo_pkg", "parent", principal=env.owner, owner_scope="u1")
+        self.assertEqual(result.status, "running")
+        self.assertEqual(result.snapshot["admissionHold"]["childRunId"], env.writes[0])
+        self.assertEqual(env.writes, env.attempts)
+        self.assertEqual((await env.credit.get_balance_summary("u1"))[0], reserved)
+        env.runs.cancel_run.assert_awaited_once()
+
+
+    async def test_normal_timeout_and_ordinary_error_are_not_held(self):
+        with patch("backend.domains.packages.runtime._SCENE_TIMEOUT_SECONDS", 0.025):
+            env = await self.fixture("running")
+            result = await asyncio.wait_for(env.task, 1)
+            self.assertEqual(result.snapshot["error"]["code"], "PACKAGE_SCENE_TIMEOUT")
+            env.runs.cancel_run.assert_awaited_once()
+        env = await self.fixture("ordinary")
+        result = await asyncio.wait_for(env.task, 1)
+        self.assertEqual(result.snapshot["error"]["code"], "ADMISSION_STATE_UNAVAILABLE")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(len(env.attempts), 1)
+        self.assertEqual(env.writes, [])
 
 
 if __name__ == "__main__":

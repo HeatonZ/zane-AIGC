@@ -90,6 +90,7 @@ class PackageExecution:
     owner_user_id: str | None
     episode_child_admission: EpisodeChildAdmission | None = None
     release_parent_permit: object | None = None
+    is_cancel_requested: Callable[[], bool] | None = None
 
 
 @dataclass(slots=True)
@@ -392,6 +393,10 @@ class CodePackageService:
                 break
             for row in page:
                 if row.package_run_id in self._active_tasks:
+                    continue
+                # A fenced parent may have an ambiguous child receipt after shutdown. Only
+                # reconcile that original run; generic restart cleanup must not refund it.
+                if row.snapshot.get("releaseAdmissionGuard") is True:
                     continue
                 snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
                 snap["error"] = {
@@ -849,13 +854,17 @@ class CodePackageService:
         )
         if episode_fence:
             await episode_fence.reauthorize()
+        admission = self._admission_gate
         created = await self._repo.create_package_run(
             package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
             max_reserved_credits=reserved_units,
-            snapshot={**audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": []},
+            snapshot={
+                **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": [],
+                **({"releaseAdmissionGuard": True} if admission is not None else {}),
+            },
         )
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
@@ -869,7 +878,6 @@ class CodePackageService:
             executorCount=len(executors),
             reservedCredits=reserved_units,
         )
-        admission = self._admission_gate
         permit = admission.register_parent(pkg_run_id, owner_id) if admission is not None else None
         try:
             cb = self._build_worker_callbacks(
@@ -881,6 +889,7 @@ class CodePackageService:
                         episode_fence.reauthorize,
                     ) if episode_fence and operator_audit and owner_id else None,
                     release_parent_permit=permit,
+                    is_cancel_requested=lambda: pkg_run_id in self._cancel_reasons,
                 ),
                 is_private_workbench=is_private,
                 pricing=summ.pricing,
@@ -952,9 +961,23 @@ class CodePackageService:
                     workerLogCount=len(logs),
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
-            except (Exception, asyncio.CancelledError) as exc:
+            except BaseException as exc:
                 is_cancelled = isinstance(exc, asyncio.CancelledError)
                 cancel_reason = self._cancel_reasons.pop(pkg_run_id, None)
+                if admission is not None and admission.hold_required(exc, permit, explicit_cancel=cancel_reason is not None):
+                    hold = admission.parent_wait(permit)
+                    try:
+                        row = await self._repo.hold_package_run(pkg_run_id, hold)
+                    except Exception as store_error:
+                        # The initial guard was stored with the reserve, even if the database
+                        # cannot acknowledge this more specific receipt.
+                        log("error", "package.run.admission_hold_unrecorded",
+                            packageRunId=pkg_run_id, errorType=type(store_error).__name__)
+                        row = created
+                    log("warn", "package.run.admission_held", packageRunId=pkg_run_id)
+                    return _to_run_response(row, billable=billable, title=man.title)
+                if not isinstance(exc, (Exception, asyncio.CancelledError)):
+                    raise
                 err_code = "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED")
                 err_msg = (
                     (cancel_reason or "场景包运行已取消")
@@ -1040,6 +1063,9 @@ class CodePackageService:
             except (TimeoutError, asyncio.CancelledError):
                 pass
 
+        if row.snapshot.get("releaseAdmissionGuard") is True:
+            raise ApiError(409, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED",
+                           "父运行不再在线，请先核对原有回执；不会自动重发或结算")
         snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
         snap["error"] = {
             "code": "PACKAGE_RUN_CANCELLED",

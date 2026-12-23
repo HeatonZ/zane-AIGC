@@ -734,6 +734,11 @@ class RuntimeHost:
             on_error=_error,
         )
 
+    def admission_source_sha(self) -> str:
+        self._check_running()
+        return self.current.source_sha
+
+
     def admission_worker_count(self) -> int:
         self._check_running()
         if self._dispatcher is None:

@@ -149,7 +149,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         admission_gate=admission_gate,
     )
     package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir,
-                                     video_postproc=video_postproc_svc)
+                                      video_postproc=video_postproc_svc, admission_gate=admission_gate)
     async def _read_child_runs(package_run_id: str) -> list[dict[str, Any]]:
         listed = await run_svc.list_runs(package_run_id=package_run_id, limit=50)
         return [item.model_dump(mode="json") for item in listed.items]

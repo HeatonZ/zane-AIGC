@@ -91,6 +91,7 @@ class PackageRepository(Protocol):
         snapshot: dict[str, Any],
     ) -> StoredPackageRun: ...
     async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None: ...
+    async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun: ...
     async def list_package_runs(
         self,
         *,
@@ -242,6 +243,17 @@ class MemoryPackageRepo:
         if after_created_at is not None and after_run_id is not None:
             rows = [r for r in rows if (r.created_at, r.package_run_id) < (after_created_at, after_run_id)]
         return [deepcopy(r) for r in rows[: limit + 1]]
+
+    async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun:
+        async with self._lock:
+            current = self._runs.get(package_run_id)
+            if current is None or current.status != "running" or current.snapshot.get("releaseAdmissionGuard") is not True:
+                raise ApiError(409, "PACKAGE_HOLD_CONFLICT", "原父运行不再接受保留标记")
+            updated = replace(current, revision=current.revision + 1, updated_at=self._now(),
+                              snapshot={**current.snapshot, "admissionHold": deepcopy(evidence)})
+            self._runs[package_run_id] = updated
+            return deepcopy(updated)
+
 
     async def finalize_package_run(
         self,
@@ -501,6 +513,25 @@ class PostgresPackageRepo:
                 tuple(params),
             )
             return [self._run(r) for r in await cur.fetchall()]
+
+    async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                """
+                UPDATE code_package_runs SET snapshot_jsonb = snapshot_jsonb || %s::jsonb,
+                    revision = revision + 1, updated_at = clock_timestamp()
+                WHERE package_run_id = %s AND status = 'running'
+                  AND snapshot_jsonb->'releaseAdmissionGuard' = 'true'::jsonb
+                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits,
+                    settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                """,
+                (json.dumps({"admissionHold": evidence}), package_run_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise ApiError(409, "PACKAGE_HOLD_CONFLICT", "原父运行不再接受保留标记")
+            return self._run(row)
+
 
     async def finalize_package_run(
         self,

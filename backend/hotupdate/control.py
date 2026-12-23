@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 import json
 from pathlib import Path
 import secrets
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -37,6 +37,16 @@ class _AdmissionRequest(BaseModel):
 
     operation_id: UUID = Field(alias="operationId")
     expected_epoch: int = Field(alias="expectedEpoch", strict=True, ge=0, le=(1 << 63) - 1)
+
+class _AdmissionConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: UUID | None = Field(alias="operationId")
+    expected_epoch: int = Field(alias="expectedEpoch", strict=True, ge=0, le=(1 << 63) - 1)
+    expected_phase: Literal["open", "draining", "sealed"] = Field(alias="expectedPhase")
+    expected_source_sha: str = Field(alias="expectedSourceSha", strict=True, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
 
 
 def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
@@ -84,11 +94,13 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
         async def admission_error(_request: Request, exc: ApiError) -> JSONResponse:
             return JSONResponse(status_code=exc.status_code, content={"detail": {
                 "code": exc.code, "message": exc.message, "stage": "admission",
+                **({"recovery": admission.recovery_status()} if exc.code == "ADMISSION_STATE_UNAVAILABLE" else {}),
             }})
 
         @app.get("/admission/status")
         async def admission_status() -> dict[str, Any]:
-            return await admission.status()
+            report = await admission.status()
+            return {**report, "sourceSha": host.admission_source_sha()}
 
         @app.post("/admission/drain")
         async def admission_drain(body: _AdmissionRequest) -> dict[str, Any]:
@@ -101,6 +113,14 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
         @app.post("/admission/reopen")
         async def admission_reopen(body: _AdmissionRequest) -> dict[str, Any]:
             return await admission.reopen(body.operation_id, body.expected_epoch)
+
+        @app.post("/admission/confirm-observed")
+        async def admission_confirm(body: _AdmissionConfirmation) -> dict[str, Any]:
+            observed = await admission.confirm_observed(
+                epoch=body.expected_epoch, phase=body.expected_phase, operation=body.operation_id,
+                expected_source_sha=body.expected_source_sha, current_source_sha=host.admission_source_sha,
+            )
+            return {**observed, "sourceSha": host.admission_source_sha()}
 
     return app
 
