@@ -496,6 +496,25 @@ class CodePackageService:
         execs = [ExecutorEntryModel.model_validate(e) for e in raw_execs]
         pricing = deepcopy(ov["pricing"]) if isinstance(ov.get("pricing"), dict) else deepcopy(man.pricing)
         pres = deepcopy(ov["presentation"]) if isinstance(ov.get("presentation"), dict) else deepcopy(man.presentation)
+        # Older saved layouts fully replace the shipped layout. Repair only missing
+        # fields on the projection; do not rewrite the operator's custom settings.
+        if man.package_id == "drama_studio" and isinstance(ov.get("presentation"), dict):
+            workspace = pres.get("workspace")
+            mt = workspace.get("multiTurn") if isinstance(workspace, dict) else None
+            if isinstance(mt, dict):
+                keys = mt.get("seriesFields")
+                if isinstance(keys, list) and keys:
+                    mt["seriesFields"] = [k for k in ("series", "series_bible") if k not in keys] + keys
+                stages = mt.get("stageActions")
+                for stage in stages if isinstance(stages, list) else []:
+                    if isinstance(stage, dict) and stage.get("action") == "assemble_episode":
+                        keys = stage.get("inputFields")
+                        if keys is None or isinstance(keys, list):
+                            keys = list(keys or [])
+                            if "auto_subtitles" not in keys:
+                                keys.append("auto_subtitles")
+                            stage["inputFields"] = keys
+                            stage.setdefault("showInputFields", True)
         rev = cfg.revision if cfg is not None else 0
         single_exec = (
             {"sceneId": execs[0].sceneId, "versionId": execs[0].versionId}

@@ -13,6 +13,8 @@ import {
   legacyTakes,
   loadDoc,
   resolveInheritedContext,
+  resolvePreviousSegmentLastFrame,
+  takeEndEvidence,
   safeId,
   seriesStoreKey,
   sortSegmentIds,
@@ -60,7 +62,8 @@ export async function reviewSegment({ framework, inputs, log }) {
   }
 
   const dirCtx = buildSegmentDirectorContext(epBefore, segment, sortSegmentIds);
-  const prevRec = dirCtx.prevSegment ? epBefore.segments?.[dirCtx.prevSegment] : null;
+  const prevEvidence = resolvePreviousSegmentLastFrame(epBefore, segment);
+  const prevRec = prevEvidence ? { ...epBefore.segments[prevEvidence.prevSegment], lastFrame: prevEvidence.lastFrame } : null;
   const treatmentBlock = formatDirectorTreatmentBlock({
     directorStyle: inherited.director_style,
     directorTreatment: inherited.director_treatment,
@@ -98,15 +101,15 @@ export async function reviewSegment({ framework, inputs, log }) {
     log?.("info", "已记录导演审片与讲戏意见", { episode: label, segment, verdict: reviewEntry.verdict });
   }
 
-  const previewFrames = Array.isArray(targetTake?.previewFrames) && targetTake.previewFrames.length
-    ? targetTake.previewFrames
-    : (Array.isArray(segRec.previewFrames) ? segRec.previewFrames : []);
-  const lastFrame = targetTake?.lastFrame || segRec.lastFrame || null;
-  const contactSheet = targetTake?.contactSheet || segRec.contactSheet || null;
-  const qc = targetTake?.qc || segRec.qc || null;
-  const videoFiles = Array.isArray(targetTake?.files) && targetTake.files.length
-    ? targetTake.files
-    : (Array.isArray(segRec.files) ? segRec.files : []);
+  const evidence = targetTake ?? segRec;
+  // Never borrow another take's frames. Legacy trim records may contain source frames.
+  const previewFrames = !evidence.trim && Array.isArray(evidence.previewFrames) ? evidence.previewFrames : [];
+  const endEvidence = takeEndEvidence(evidence);
+  const lastFrame = endEvidence?.lastFrame || null;
+  const contactSheet = evidence.trim ? null : (evidence.contactSheet || null);
+  const qc = evidence.trim && !evidence.trim.qcFromEditedFile ? null : (evidence.qc || null);
+  const videoFiles = evidence.trim ? (evidence.trimmedFile ? [evidence.trimmedFile] : [])
+    : (Array.isArray(evidence.files) ? evidence.files : []);
   const styleLockInfo = buildStyleLockBlock({
     style: inherited.style,
     styleLock: inherited.style_lock,
@@ -128,12 +131,15 @@ export async function reviewSegment({ framework, inputs, log }) {
       directorMeta: segRec.director || null,
       brief: segRec.brief || "",
       videoFiles,
+      ...(evidence.trim ? { frameNote: "裁切版未重新抽取关键帧，请以裁后视频审片，不使用原版尾帧续拍。" } : {}),
       previewFrames,
       lastFrame,
       ...(contactSheet ? { contactSheet } : {}),
       ...(qc ? { qc } : {}),
       prevSegment: dirCtx.prevSegment,
-      prevLastFrame: prevRec?.lastFrame || null,
+      prevLastFrame: prevEvidence?.lastFrame || null,
+      ...(prevEvidence ? { prevFrameEvidence: prevEvidence.exactEnd ? "decoded_final" : "legacy_near_end_sample" } : {}),
+      ...(endEvidence ? { endFrameEvidence: endEvidence.exactEnd ? "decoded_final" : "legacy_near_end_sample" } : {}),
       auditChecklist,
       directorReview: savedReview,
       nextActionHint: savedReview?.pendingRetake

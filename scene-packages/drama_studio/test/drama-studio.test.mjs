@@ -632,6 +632,59 @@ describe("drama_studio full pipeline", () => {
     expect(seg.outputs.receipt.visualVerified).toBe(false);
   });
 
+  test("空库建剧表单能用自己的可见字段建剧；合片能显式关闭自动字幕", async () => {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).zaneScenePackage;
+    const mt = manifest.presentation.workspace.multiTurn;
+    const visible = new Set(manifest.inputs.filter(f => !f.hidden).map(f => f.key));
+    const formKeys = mt.seriesFields.filter(key => visible.has(key));
+    const create = manifest.mcp.actions.find(a => a.action === "create_series");
+    for (const key of create.requiredFields) expect(formKeys).toContain(key);
+    const form = { series: "灯光回归样例", series_bible: "蓝衣主角穿过走廊，服装连续。" };
+    const inputs = Object.fromEntries(formKeys.filter(k => k in form).map(k => [k, form[k]]));
+    const mock = createMockFramework(makeStandardHandlers());
+    const pkg = createPackage(mock.framework);
+    await pkg.run({ action: mt.seriesAction, inputs });
+    const summary = await mock.framework.store.get(mt.stateKey);
+    expect(summary.value.series[form.series].series_bible).toBe(form.series_bible);
+    const sub = manifest.inputs.find(f => f.key === "auto_subtitles");
+    expect(sub).toMatchObject({ type: "boolean", defaultValue: true });
+    const stage = mt.stageActions.find(a => a.action === "assemble_episode");
+    expect(stage.showInputFields).toBe(true);
+    expect(stage.inputFields).toContain(sub.key);
+    const tool = manifest.mcp.actions.find(a => a.toolName === "assemble_episode");
+    expect(tool.inputFields.filter(k => visible.has(k))).toContain(sub.key);
+  });
+
+  test("上一个已登记镜头失去尾帧时不得跳回更早镜头当首帧或参考图", async () => {
+    const mock = createMockFramework(makeStandardHandlers());
+    const base = mock.framework.localExport.writePlan;
+    let extraction = 0;
+    mock.framework.localExport.writePlan = async plan => {
+      if (plan.kind !== "video-keyframes") return base(plan);
+      extraction++;
+      const ref = { assetId: `frame-${extraction}`, assetVersion: 1 };
+      return extraction === 1
+        ? { frames: [{ position: "end", ref }], lastFrame: ref }
+        : { frames: [{ position: "mid", ref }], lastFrame: null };
+    };
+    const pkg = createPackage(mock.framework);
+    const id = { series: "连续性测试", episode_no: "1" };
+    await pkg.run({ action: "create_episode", inputs: { ...id, series_bible: "走廊里的灯从暗转亮" } });
+    for (const [segment, brief] of [["s01", "灯未亮"], ["s02", "灯已亮"]]) {
+      await pkg.run({ action: "run_segment", inputs: { ...id, segment, brief } });
+    }
+    for (const prev_frame_mode of ["reference", "first_frame"]) {
+      const result = await pkg.run({ action: "run_segment", inputs: {
+        ...id, segment: "s03", brief: "墙面反光", prev_frame_mode,
+      }});
+      const call = mock.sceneCalls.filter(c => c.scene === "video").at(-1);
+      expect(result.outputs.receipt.hasPrevLastFrameRef).toBe(false);
+      expect(result.outputs.receipt.prevLastFrameSegment).toBeNull();
+      expect(call.inputValues.first_frame).toBeUndefined();
+      expect(call.inputValues.references ?? []).not.toContainEqual({ assetId: "frame-1", assetVersion: 1 });
+    }
+  });
+
   test("run_segment 自动抽帧返回 previewFrames/lastFrame，且 inherit_prev_last_frame 自动衔接上一段尾帧", async () => {
     const handlers = makeStandardHandlers();
     const mock = createMockFramework(handlers);
@@ -643,7 +696,7 @@ describe("drama_studio full pipeline", () => {
           frames: [
             { position: "start", timestampSec: 0.2, ref: { assetId: `kf-${plan.runId}-start`, assetVersion: 1 }, previewUrl: `/media/${plan.runId}-start.png` },
             { position: "mid", timestampSec: 3.5, ref: { assetId: `kf-${plan.runId}-mid`, assetVersion: 1 }, previewUrl: `/media/${plan.runId}-mid.png` },
-            { position: "end", timestampSec: 6.85, ref: endRef, previewUrl: `/media/${plan.runId}-end.png` },
+            { position: "end", exactEnd: true, ref: endRef, previewUrl: `/media/${plan.runId}-end.png` },
           ],
           lastFrame: endRef,
           durationSec: 7.0,
@@ -793,7 +846,7 @@ describe("drama_studio full pipeline", () => {
         return {
           frames: [
             { position: "start", timestampSec: 0.2, ref: { assetId: `kf-${plan.runId}-start`, assetVersion: 1 } },
-            { position: "end", timestampSec: 5.8, ref: endRef },
+            { position: "end", exactEnd: true, ref: endRef },
           ],
           lastFrame: endRef,
         };
@@ -949,7 +1002,7 @@ describe("drama_studio full pipeline", () => {
         return {
           frames: [
             { position: "start", timestampSec: 0.2, ref: { assetId: `kf-${plan.runId}-start`, assetVersion: 1 } },
-            { position: "end", timestampSec: 5.8, ref: endRef },
+            { position: "end", exactEnd: true, ref: endRef },
           ],
           lastFrame: endRef,
           contactSheet: {

@@ -339,6 +339,8 @@ export interface MultiTurnStageAction {
   scope: "wizard" | "episode" | "segment";
   stateField?: string;
   inputFields?: string[];
+  /** 在分集步骤卡上显示本步骤提交的可选输入。未声明时保持精简卡片。 */
+  showInputFields?: boolean;
   requiresCompletedSegment?: boolean;
 }
 

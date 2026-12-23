@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { groupEpisodesBySeries, nextEpisodeNumber } from "../lib/multiTurnLayout";
+import { episodeActionIdentity, groupEpisodesBySeries, nextEpisodeNumber, withEpisodeIdentity } from "../lib/multiTurnLayout";
 import { readStatePath, segmentScopeValues } from "./MultiTurnWorkspace";
 
 describe("MultiTurnWorkspace helpers", () => {
+  test("legacy summary restores only the selected series' own episode identity", () => {
+    expect(withEpisodeIdentity("A #B #02", { series: "A #B" }).episode_no).toBe("02");
+    expect(withEpisodeIdentity("A #2", { series: "B" }).episode_no).toBeUndefined();
+    expect(withEpisodeIdentity("A #2", { series: "A", episode_no: "3" }).episode_no).toBe("3");
+    expect(() => episodeActionIdentity("A #2", { series: "A", episode_no: "3" }, ["series", "episode_no"])).toThrow("未提交");
+    expect(() => episodeActionIdentity("A #2", { series: "B" }, ["series", "episode_no"])).toThrow("未提交");
+  });
   test("readStatePath resolves nested dot paths and handles missing branches", () => {
     const episode = {
       stages: { plan: true, assets: false, storyboard: true, merged: false },
