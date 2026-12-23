@@ -110,3 +110,52 @@ test("单段文字按句承接，不把上批内容原样再演；短故事的�
   expect(short.sceneCalls).toHaveLength(1);
   expect(result.outputs.segmentsPlanned).toEqual(["s01"]);
 });
+
+test("分批的局部段号只映射一次；显式全局段号不改，每张资产仍归正确的页", async () => {
+  for (const labels of ["local", "global"]) {
+    const f = fixture((v, n) => {
+      const boards = v.outputs.find(x => x.key === "boards").value;
+      for (const [i, board] of boards.entries()) {
+        const num = (labels === "global" ? 3 + (n - 1) * 3 : 0) + i + 1;
+        board.sheet_index = num;
+        board.segment = "s" + String(num).padStart(2, "0");
+      }
+      // An extra image in batch 1 is not the first image of batch 2.
+      if (n === 1) v.outputs.find(x => x.key === "result").value.push("https://example.test/surplus.png");
+      return v;
+    });
+    const { outputs } = await f.go({ script: f.script, start_segment: "s04", max_sheets: 6 });
+    const ids = ["s04", "s05", "s06", "s07", "s08", "s09"];
+    expect(outputs.segmentsPlanned).toEqual(ids);
+    expect(f.savedAssets).toHaveLength(6);
+    const record = (await f.framework.store.get(episodeStoreKey(f.common.series, f.common.episode_no))).value;
+    expect(Object.keys(record.segments)).toEqual(ids);
+    expect(record.storyboard.boards.map(b => b.sheet_index)).toEqual([4, 5, 6, 7, 8, 9]);
+    for (const [i, id] of ids.entries()) {
+      expect(f.savedAssets[i].nameOrInput.name).toContain("-" + id + "-");
+      expect(f.savedAssets[i].nameOrInput.source.mediaIndex).toBe(i % 3);
+      expect(record.segments[id].storyboard_image.assetId).toBe(f.savedAssets[i].assetId);
+    }
+    expect(outputs.images[3]).toBe("https://example.test/board-2-1.png");
+  }
+});
+
+test("分批拒绝首批索引缺口、乱序及后批混用局部全局标签，不覆盖任何分集段", async () => {
+  const cases = [
+    { batch: 1, key: "sheet_index", values: [1, 3, 4] },
+    { batch: 1, key: "sheet_index", values: [2, 1, 3] },
+    { batch: 2, key: "segment", values: ["s01", "s05", "s06"] },
+    { batch: 2, key: "segment", values: ["s01", "s01", "s03"] },
+  ];
+  for (const { batch, key, values } of cases) {
+    const f = fixture((v, n) => {
+      if (n === batch) v.outputs.find(x => x.key === "boards").value.forEach((board, i) => { board[key] = values[i]; });
+      return v;
+    });
+    await expect(f.go({ script: f.script, max_sheets: 6 })).rejects.toThrow(/编号与页序冲突/);
+    expect(f.sceneCalls).toHaveLength(batch);
+    expect(f.savedAssets).toHaveLength((batch - 1) * 3);
+    const record = await f.framework.store.get(episodeStoreKey(f.common.series, f.common.episode_no));
+    expect(Object.keys(record?.value?.segments ?? {})).toEqual([]);
+  }
+});

@@ -560,6 +560,27 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const mayBatch = maxSheets > SAFE_SHEET_BATCH_SIZE && inputs.allow_chunk_retry !== false;
   const prebatch = mayBatch && requestedMode === "auto" && !useDirectShotRender;
 
+  const normalizeChunkIndices = (rawBoards, baseOffset) => {
+    // Images are ordered with their boards. Only coherent local or global labels may
+    // describe that order; silently guessing an order can overwrite another segment.
+    if (rawBoards.some(board => !board || typeof board !== "object" || Array.isArray(board))) {
+      throw new Error("分镜批次包含无效页；未保存本批，未重发。");
+    }
+    for (const [field, format] of [["sheet_index", String], ["segment", formatSegmentId]]) {
+      const matches = (offset) => rawBoards.every((board, idx) => {
+        const value = board[field];
+        return value == null || value === "" || String(value) === format(offset + idx + 1);
+      });
+      if (!matches(0) && !matches(baseOffset)) {
+        throw new Error(`分镜批次 ${field} 编号与页序冲突；未保存本批，未重发。`);
+      }
+    }
+    return rawBoards.map((board, idx) => {
+      const sheet_index = baseOffset + idx + 1;
+      return { ...board, sheet_index, segment: formatSegmentId(sheet_index) };
+    });
+  };
+
   const normalizeBoardIndices = (rawBoards, baseOffset) => rawBoards.map((board, idx) => {
     const nextSheetIndex = baseOffset > 0
       ? (baseOffset + idx + 1)
@@ -631,7 +652,9 @@ export async function generateStoryboard({ framework, inputs, log }) {
       const boardOutput = res.get("boards") ?? res.get("storyboard");
       const batchText = typeof res.get("storyboard") === "string" ? res.get("storyboard").trim() : "";
       const batchBoardsRaw = Array.isArray(boardOutput) ? boardOutput : [];
-      const batchBoards = normalizeBoardIndices(batchBoardsRaw, batchOffset);
+      const batchBoards = alignBoards
+        ? normalizeChunkIndices(batchBoardsRaw, batchOffset)
+        : normalizeBoardIndices(batchBoardsRaw, batchOffset);
       if (alignBoards && (!batchBoards.length || batchBoards.length > sheetCount)) {
         throw new Error(`分镜批次返回 ${batchBoards.length} 页，超出有效范围 1..${sheetCount}；未重发。`);
       }
