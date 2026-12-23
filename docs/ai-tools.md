@@ -1822,6 +1822,26 @@ POST /api/v1/admin/drama-episodes/actions
 
 操作既有用户分集；重拍可带本段提示及已登记素材、不自动选新片；合片可设自动字幕；同请求不重复执行
 
+## admin_get_owner_drama_series
+
+POST /api/v1/admin/drama-episodes/series
+
+- 权限：`admin`
+- MCP：`admin_get_owner_drama_series`
+- 幂等：`none`
+
+读取指定既有归属者的单一剧集识别与当前修订
+
+## admin_create_owner_drama
+
+POST /api/v1/admin/drama-episodes/create
+
+- 权限：`admin`
+- MCP：`admin_create_owner_drama`
+- 幂等：`client_id`
+
+为指定既有普通用户新建剧或分集，不覆盖历史、不生成素材、同请求不重复执行
+
 ## list_system_feedback
 
 GET /api/v1/system-feedback
