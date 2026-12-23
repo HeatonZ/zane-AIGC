@@ -499,4 +499,30 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
     expect(summary.stories["凌晨三点档案 #1"].narrativePassed).toBe(true);
     expect(summary.stories["凌晨三点档案 #1"].storyTrack).toBe("suspense_twist");
   });
+
+  test("v3.2.1: create_series applies style_preset imageStyle instead of leaking DEFAULT_IMAGE_STYLE, supports silver_wisdom track & deduplicates 画面无文字", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "银发清醒记",
+        story_track: "silver_wisdom",
+        style_preset: "年代写实电影",
+      },
+    });
+    expect(sRes.outputs.storyTrack).toBe("silver_wisdom");
+    expect(sRes.outputs.storyTrackLabel).toContain("中老年");
+    expect(sRes.outputs.imageStyle).toContain("中国当代与年代写实生活电影摄影质感");
+    expect(sRes.outputs.imageStyle).not.toContain("电影感插画");
+
+    const { composeShotPrompt } = await import("../lib/style_presets.mjs");
+    const shot = composeShotPrompt({
+      basePrompt: "中近景：68岁老人坐在客厅餐桌旁，画面无文字",
+      stylePreset: "年代写实电影",
+    });
+    const occurrences = shot.split("画面无文字").length - 1;
+    expect(occurrences).toBe(1);
+  });
 });

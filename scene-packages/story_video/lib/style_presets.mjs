@@ -65,8 +65,35 @@ export const STORY_STYLE_PRESETS = {
     cameraRhythm: ["城市夜景远景", "人物独处中景", "关键物件细节特写", "情绪克制近景", "灯火阑珊远景"],
     subtitleColor: "white_outline",
   },
+  "年代写实电影": {
+    label: "年代写实电影",
+    imageStyle: "中国当代与年代写实生活电影摄影质感，35mm自然胶片颗粒，真实日光与普通家庭室内光影，人物朴实自然克制，画面无文字",
+    styleNegative: "过度磨皮网红脸、二次元动漫感、浮夸霓虹、乱码文字招牌、畸形手指",
+    voiceInstruct: "第三人称说书人沉稳接地气地讲述人间现实故事，吐字清晰、语速舒缓稳重，关键转折处略作停顿，句尾有分量，不播音腔",
+    bgmCaption: "克制温厚的现实主义叙事纯音乐，轻钢琴配低音大提琴，情感沉稳豁达，纯器乐不压人声",
+    cameraRhythm: ["真实生活环境全景", "普通家庭中景互动", "关键物件手部特写", "情绪克制中近景", "暖阳余韵收束中景"],
+    subtitleColor: "yellow_outline",
+  },
   "自由发挥（自定义）": null,
 };
+
+export function isDefaultOrPresetStyle(styleText) {
+  const clean = String(styleText || "").trim();
+  if (!clean || clean === DEFAULT_IMAGE_STYLE) return true;
+  for (const preset of Object.values(STORY_STYLE_PRESETS)) {
+    if (preset && preset.imageStyle === clean) return true;
+  }
+  return false;
+}
+
+export function isDefaultOrPresetVoiceInstruct(text) {
+  const clean = String(text || "").trim();
+  if (!clean || clean === DEFAULT_VOICE_INSTRUCT) return true;
+  for (const preset of Object.values(STORY_STYLE_PRESETS)) {
+    if (preset && preset.voiceInstruct === clean) return true;
+  }
+  return false;
+}
 
 export function resolveStylePreset(presetName) {
   const key = String(presetName || "").trim();
@@ -142,7 +169,10 @@ export function composeShotPrompt({
     body = `景别节奏：${framing}；${body}`;
   }
   if (!body.includes(styleText)) {
-    body = `${body}，统一画风：${styleText}`;
+    const cleanBody = styleText.includes("画面无文字")
+      ? body.replace(/[，,\s]*画面无文字\s*$/, "")
+      : body;
+    body = `${cleanBody}，统一画风：${styleText}`;
   }
   parts.push(body);
 
