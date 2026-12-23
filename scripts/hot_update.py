@@ -323,6 +323,28 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print(json.dumps(status, indent=2, sort_keys=True))
     return 0
 
+def _cmd_admission(args: argparse.Namespace) -> int:
+    action = args.admission_action
+    with _client(args) as client:
+        if action == "status":
+            response = _request(client, "GET", "/admission/status")
+        else:
+            if args.expected_epoch is None or not args.expected_source_sha:
+                raise CliError("read admission status, then pass its epoch and source SHA")
+            if not args.operation_id and not (action == "confirm-observed" and args.expected_phase == "open"):
+                raise CliError("pass the observed operation ID (or a new ID when draining)")
+            body = {"operationId": args.operation_id, "expectedEpoch": args.expected_epoch,
+                    "expectedSourceSha": args.expected_source_sha}
+            if action == "confirm-observed":
+                if args.expected_phase is None:
+                    raise CliError("pass the observed phase")
+                body["expectedPhase"] = args.expected_phase
+            response = _request(client, "POST", "/admission/" + action, json=body)
+        print(json.dumps(_parse_json(_raise_for_response(response)), indent=2, sort_keys=True))
+    return 0
+
+
+
 
 def _cmd_rollback(args: argparse.Namespace) -> int:
     with _client(args) as client:
@@ -427,6 +449,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", parents=[common], help="print host status")
     status.set_defaults(func=_cmd_status)
+
+    admission = sub.add_parser("admission", parents=[common], help="inspect or pause/resume the local admission gate")
+    admission.add_argument("admission_action", choices=("status", "drain", "seal", "reopen", "confirm-observed"))
+    admission.add_argument("--operation-id")
+    admission.add_argument("--expected-epoch", type=int)
+    admission.add_argument("--expected-source-sha")
+    admission.add_argument("--expected-phase", choices=("open", "draining", "sealed"))
+    admission.set_defaults(func=_cmd_admission)
+
 
     rollback = sub.add_parser("rollback", parents=[common], help="roll back to a retained generation")
     rollback.add_argument("--generation-id", required=True)

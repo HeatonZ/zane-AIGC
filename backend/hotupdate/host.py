@@ -143,12 +143,22 @@ class RuntimeHost:
     ) -> None:
         if not 0 <= retain_seconds < float("inf") or max_retained_generations < 1:
             raise ValueError("invalid generation retention settings")
-        if admission_gate is not None and (
-            require_main_provenance or getattr(settings, "is_production", False) or db is None
-            or admission_gate.db is not db or getattr(run_store, "admission_gate", None) is not admission_gate
-            or generation_factory is not None
-        ):
-            raise ValueError("admission gate requires an explicit isolated host and its fenced PostgreSQL store")
+        if admission_gate is not None:
+            production_writer = getattr(admission_gate, "production_writer", None)
+            same_store = (
+                db is not None and admission_gate.db is db
+                and getattr(run_store, "admission_gate", None) is admission_gate
+                and generation_factory is None
+            )
+            if production_writer is None:
+                if not same_store or require_main_provenance or getattr(settings, "is_production", False):
+                    raise ValueError("admission gate requires an explicit isolated host and its fenced PostgreSQL store")
+            elif (
+                not same_store or production_writer.db is not db or not require_main_provenance
+                or not deploy_main_sha or baseline_dirty or loader_factory is not None or manage_db_lifecycle
+                or not getattr(settings, "is_production", False) or not getattr(db, "is_open", False)
+            ):
+                raise ValueError("production pause requires the verified launcher, pinned clean main and fenced store")
         self.retain_seconds = retain_seconds
         self.max_retained_generations = max_retained_generations
         self.settings = settings
@@ -434,6 +444,9 @@ class RuntimeHost:
                 raise RuntimeError("runtime host already started")
             snapshot = self._check_update_root(initial_snapshot)
             manifest = load_manifest(snapshot)
+            if self.admission_gate is not None and self.admission_gate.production_writer is not None:
+                if manifest.source_sha != self.deploy_main_sha:
+                    raise HotUpdateError("HOT_UPDATE_ADMISSION_SOURCE", "pause-only boot must match pinned main", "provenance")
             generation = await self._prepare_bundle(
                 snapshot, release_id=release_id, expected_sha=manifest.source_sha, generation_id="gen_0",
             )
@@ -460,6 +473,13 @@ class RuntimeHost:
                     # settings read must not block startup or lose those defaults.
                     log("warn", "concurrency.bootstrap_skipped", error=str(exc))
                 await _check_health(generation)
+                if self.admission_gate is not None and self.admission_gate.production_writer is not None:
+                    try:
+                        await self.admission_gate.enroll_production()
+                    except Exception as exc:
+                        raise HotUpdateError(
+                            "HOT_UPDATE_ADMISSION_BOOT", "pause-only enrollment is unconfirmed", "lifecycle",
+                        ) from exc
             except BaseException:
                 try:
                     self._close_bundle(generation)
@@ -744,6 +764,17 @@ class RuntimeHost:
         if self._dispatcher is None:
             raise RuntimeError("dispatcher evidence unavailable")
         return self._dispatcher.in_flight
+
+    def admission_activity(self) -> dict[str, int]:
+        self._check_running()
+        if self._dispatcher is None or not self._dispatcher.running:
+            raise RuntimeError("dispatcher evidence unavailable")
+        live = [g for g in (self.current, *self._retained) if not g.closed]
+        return {
+            "activeRequests": sum(g.active_requests for g in live),
+            "activeWorkers": sum(g.active_workers for g in live),
+            "dispatcherTasks": self._dispatcher.in_flight,
+        }
 
     async def close(self) -> None:
         async with self._lifecycle_lock:

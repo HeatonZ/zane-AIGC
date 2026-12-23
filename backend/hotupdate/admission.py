@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from backend.core.errors import ApiError
 
@@ -55,20 +55,24 @@ class _RecoveryHold(BaseException):
 
 
 class AdmissionGate:
-    """A single stable host's fence, never constructed by the default launcher."""
+    """A stable host's fence; production use requires the launcher's writer proof."""
 
-    def __init__(self, db: Any, *, max_gate_wait: float = 60.0) -> None:
+    def __init__(self, db: Any, *, max_gate_wait: float = 60.0, production_writer: Any = None) -> None:
+        if production_writer is not None and production_writer.db is not db:
+            raise ValueError("writer and admission gate must share the runtime database")
         self.db = db
+        self.production_writer = production_writer
         self._transition = asyncio.Lock()
         self._closing = False
         self._sealing = False
         if not 0 < max_gate_wait <= 300:
             raise ValueError("invalid gate wait budget")
         self._max_gate_wait = max_gate_wait
-        self._uncertain = False
+        self._uncertain = production_writer is not None  # explicit, source-bound confirmation after each boot
         self._uncertainty_revision = 0
         self._recovered = asyncio.Event()
-        self._recovered.set()
+        if not self._uncertain:
+            self._recovered.set()
         self._parent_waits: dict[_ParentPermit, _ParentPause] = {}
         self._preparations = 0
         self._claims = 0
@@ -100,10 +104,32 @@ class AdmissionGate:
             operation = None if operation is None else UUID(str(operation))
             if (phase == "open") != (operation is None):
                 raise ValueError("invalid operation")
+            if self.production_writer is not None:
+                await self.production_writer.prove(cursor)
         except Exception:
             self._mark_uncertain()
             raise _unknown() from None
         return _State(phase, epoch, operation)
+
+    async def check_production_boot(self, cursor: Any, *, enabled: bool) -> _State:
+        if self.production_writer is None:
+            raise RuntimeError("a production writer is required")
+        state = await self._state(cursor, " FOR UPDATE")
+        if state.epoch == 0 and state.phase != "open":
+            raise _unknown()
+        if not enabled and state.epoch != 0:
+            raise RuntimeError("this database is enrolled: retain the production pause-only launch flag")
+        return state
+
+    async def enroll_production(self) -> None:
+        """Keep already-enrolled phases; enroll a verified first boot closed."""
+        async with self.db.write_tx() as cursor:
+            state = await self.check_production_boot(cursor, enabled=True)
+            if state.epoch == 0:
+                # The epoch records enrollment. Omitting the flag cannot bypass it.
+                await self._store(cursor, _State("draining", 1, uuid4()))
+
+
 
     def _counts(self) -> dict[str, int]:
         return {"preparations": self._preparations, "claims": self._claims, "parents": len(self._parents)}
@@ -121,14 +147,42 @@ class AdmissionGate:
             "recovery": self.recovery_status(),
         }
 
-    async def status(self) -> dict[str, Any]:
+    @staticmethod
+    def _checked_activity(activity: Callable[[], dict[str, int]]) -> dict[str, int]:
+        counts = activity()
+        if (set(counts) != {"activeRequests", "activeWorkers", "dispatcherTasks"}
+                or any(type(n) is not int or n < 0 for n in counts.values())):
+            raise RuntimeError("in-process drain evidence is unknown")
+        return counts
+
+    async def status(self, *, activity: Callable[[], dict[str, int]] | None = None) -> dict[str, Any]:
         try:
             async with self.db.read_only_tx() as cursor:
                 state = await self._state(cursor)
+                if activity is not None:
+                    await cursor.execute(
+                        """
+                        SELECT
+                            (SELECT count(*) FROM runs
+                             WHERE status IS NULL OR status NOT IN ('completed','failed','cancelled','stale')),
+                            (SELECT count(*) FROM runs WHERE status = 'waiting'),
+                            (SELECT count(*) FROM code_package_runs
+                             WHERE status IS NULL OR status NOT IN ('completed','failed')),
+                            (SELECT count(*) FROM external_task_receipts
+                             WHERE state IS NULL OR state NOT IN ('completed','failed'))
+                        """
+                    )
+                    work = await cursor.fetchone()
+                    if work is None or len(work) != 4 or any(type(n) is not int or n < 0 for n in work):
+                        raise RuntimeError("database drain evidence is unknown")
+            report = self._report(state)
+            if activity is not None:
+                report["work"] = dict(zip(("runs", "waitingRuns", "packages", "externalReceipts"), work))
+                report["traffic"] = self._checked_activity(activity)
+            return report
         except Exception:
             self._mark_uncertain()
             raise _unknown() from None
-        return self._report(state)
 
     def _check_parent(self, permit: object, run_id: str | None, owner_id: str | None) -> None:
         if run_id is None or self._parents.get(run_id) is not permit or not isinstance(permit, _ParentPermit) or permit.owner_id != owner_id:
@@ -313,6 +367,7 @@ class AdmissionGate:
 
     async def seal(
         self, operation: UUID, expected_epoch: int, *, workers: Callable[[], int],
+        activity: Callable[[], dict[str, int]] | None = None,
     ) -> dict[str, Any]:
         async with self._transition:
             if self._uncertain:
@@ -339,11 +394,14 @@ class AdmissionGate:
                     )
                     blocked = await cur.fetchone()
                     active_workers = workers()
+                    if self.production_writer is not None and activity is None:
+                        raise RuntimeError("production seal requires host activity evidence")
+                    active_traffic = bool(activity and any(self._checked_activity(activity).values()))
                     if (blocked is None or len(blocked) != 3 or any(type(x) is not bool for x in blocked)
                             or type(active_workers) is not int or active_workers < 0):
                         self._mark_uncertain()
                         raise _unknown()
-                    if any(blocked) or any(self._counts().values()) or active_workers:
+                    if any(blocked) or any(self._counts().values()) or active_workers or active_traffic:
                         raise ApiError(409, "ADMISSION_NOT_DRAINED", "还有准备、执行、结算或待审核工作，暂不切换")
                     state = await self._store(cur, _State("sealed", state.epoch + 1, operation))
             except ApiError:

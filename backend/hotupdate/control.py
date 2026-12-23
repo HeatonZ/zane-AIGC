@@ -37,6 +37,8 @@ class _AdmissionRequest(BaseModel):
 
     operation_id: UUID = Field(alias="operationId")
     expected_epoch: int = Field(alias="expectedEpoch", strict=True, ge=0, le=(1 << 63) - 1)
+    expected_source_sha: str | None = Field(default=None, alias="expectedSourceSha", strict=True,
+                                            pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 class _AdmissionConfirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -90,6 +92,11 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
 
     admission = getattr(host, "admission_gate", None)
     if admission is not None:
+        managed = admission.production_writer is not None
+
+        def require_source(body: _AdmissionRequest) -> None:
+            if managed and body.expected_source_sha != host.admission_source_sha():
+                raise ApiError(409, "ADMISSION_STATE_CHANGED", "请先核对现役源码版本")
         @app.exception_handler(ApiError)
         async def admission_error(_request: Request, exc: ApiError) -> JSONResponse:
             return JSONResponse(status_code=exc.status_code, content={"detail": {
@@ -99,19 +106,25 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
 
         @app.get("/admission/status")
         async def admission_status() -> dict[str, Any]:
-            report = await admission.status()
-            return {**report, "sourceSha": host.admission_source_sha()}
+            report = await admission.status(activity=host.admission_activity if managed else None)
+            return {**report, "sourceSha": host.admission_source_sha(), "releaseSwitchSupported": False}
 
         @app.post("/admission/drain")
         async def admission_drain(body: _AdmissionRequest) -> dict[str, Any]:
+            require_source(body)
             return await admission.begin(body.operation_id, body.expected_epoch)
 
         @app.post("/admission/seal")
         async def admission_seal(body: _AdmissionRequest) -> dict[str, Any]:
-            return await admission.seal(body.operation_id, body.expected_epoch, workers=host.admission_worker_count)
+            require_source(body)
+            return await admission.seal(
+                body.operation_id, body.expected_epoch, workers=host.admission_worker_count,
+                activity=host.admission_activity if managed else None,
+            )
 
         @app.post("/admission/reopen")
         async def admission_reopen(body: _AdmissionRequest) -> dict[str, Any]:
+            require_source(body)
             return await admission.reopen(body.operation_id, body.expected_epoch)
 
         @app.post("/admission/confirm-observed")

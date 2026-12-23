@@ -64,6 +64,11 @@ class RunDispatcher:
     def in_flight(self) -> int:
         return sum(1 for task in self._tasks if not task.done())
 
+    @property
+    def running(self) -> bool:
+        return self._loop_task is not None and not self._loop_task.done() and not self._stopping
+
+
     async def start(self) -> None:
         if self._loop_task is not None:
             return

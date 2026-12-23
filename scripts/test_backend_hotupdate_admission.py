@@ -39,6 +39,7 @@ class _TxnFixture:
     def __init__(self) -> None:
         self.row = ("open", 0, None)
         self.db_busy = (False, False, False)
+        self.drain_counts = (0, 0, 0, 0)
         self.parents = {}
         self.actions = []
         self.lock = asyncio.Lock()
@@ -98,6 +99,8 @@ class _Cursor:
             self.result = (params[1],)
         elif statement.startswith("SELECT 1 FROM code_package_runs"):
             self.result = (1,) if self.db.parents.get(params[0]) == ("running", params[1]) else None
+        elif statement.startswith("SELECT (SELECT count(*) FROM runs"):
+            self.result = self.db.drain_counts
         elif statement.startswith("SELECT EXISTS"):
             self.result = self.db.db_busy
         elif statement.startswith("SELECT 1 FROM runs WHERE claim_token"):
@@ -757,6 +760,74 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         restarted = PostgresRunStore(env.db)
         self.assertIsNone(await restarted.claim_next("default", uuid4(), 30))
         self.assertEqual((await restarted.get_run(UUID(original_id))).status, "queued")
+
+
+class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_production_enrollment_and_reopen_are_source_bound(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove=AsyncMock())
+        gate = AdmissionGate(db, production_writer=writer)
+        self.assertTrue(gate.uncertain)
+        await gate.enroll_production()
+        observed = await gate.status()
+        self.assertEqual((observed["phase"], observed["epoch"]), ("draining", 1))
+        self.assertTrue(observed["unconfirmed"])
+        async with db.write_tx() as cur:
+            with self.assertRaisesRegex(RuntimeError, "enrolled"):
+                await gate.check_production_boot(cur, enabled=False)
+
+        counts = {"activeRequests": 0, "activeWorkers": 0, "dispatcherTasks": 0}
+        host = SimpleNamespace(admission_gate=gate, admission_worker_count=lambda: counts["dispatcherTasks"],
+                               admission_source_sha=lambda: _SOURCE_SHA, admission_activity=counts.copy)
+        app = create_control_app(host, token="fixture-only")
+        auth = {"Authorization": "Bearer fixture-only"}
+        body = {"operationId": observed["operationId"], "expectedEpoch": 1, "expectedSourceSha": _SOURCE_SHA}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            self.assertEqual((await client.get("/admission/status")).status_code, 401)
+            self.assertEqual((await client.post("/admission/reopen", headers=auth, json=body)).status_code, 503)
+            confirm = await client.post("/admission/confirm-observed", headers=auth,
+                                        json={**body, "expectedPhase": "draining"})
+            self.assertEqual(confirm.status_code, 200)
+            wrong = await client.post("/admission/reopen", headers=auth,
+                                      json={**body, "expectedSourceSha": "b" * 40})
+            self.assertEqual(wrong.status_code, 409)
+
+            counts["activeRequests"] = 1
+            db.drain_counts = (1, 1, 0, 0)
+            status = (await client.get("/admission/status", headers=auth)).json()
+            self.assertEqual(status["work"]["waitingRuns"], 1)
+            self.assertEqual(status["traffic"]["activeRequests"], 1)
+            self.assertFalse(status["releaseSwitchSupported"])
+            self.assertEqual((await client.post("/admission/seal", headers=auth, json=body)).status_code, 409)
+            counts["activeRequests"] = 0
+            db.db_busy = (True, False, False)
+            self.assertEqual((await client.post("/admission/seal", headers=auth, json=body)).status_code, 409)
+            db.db_busy = (False, False, False)
+            db.drain_counts = (0, 0, 0, 0)
+            self.assertEqual((await client.post("/admission/seal", headers=auth, json=body)).json()["phase"], "sealed")
+            response = await client.post("/admission/reopen", headers=auth, json={**body, "expectedEpoch": 2})
+            self.assertEqual((response.json()["phase"], response.json()["epoch"]), ("open", 3))
+
+    async def test_lost_production_writer_blocks_claims_and_new_work_until_recorded_proof(self):
+        db = _TxnFixture()
+        writer = SimpleNamespace(db=db, prove=AsyncMock())
+        gate = AdmissionGate(db, production_writer=writer)
+        await gate.enroll_production()
+        op = UUID((await gate.status())["operationId"])
+        await gate.confirm_observed(epoch=1, phase="draining", operation=op, expected_source_sha=_SOURCE_SHA,
+                                    current_source_sha=lambda: _SOURCE_SHA)
+        await gate.reopen(op, 1)
+        writer.prove.side_effect = RuntimeError("lost")
+        async with db.write_tx() as cur:
+            with self.assertRaises(ApiError) as exc:
+                await gate.require_submission(cur)
+            self.assertEqual(exc.exception.code, "ADMISSION_STATE_UNAVAILABLE")
+        with gate.claiming() as allowed:
+            self.assertFalse(allowed)
+        with self.assertRaises(ApiError):
+            await gate.confirm_observed(epoch=2, phase="open", operation=None, expected_source_sha=_SOURCE_SHA,
+                                        current_source_sha=lambda: _SOURCE_SHA)
+        self.assertEqual(db.row, ("open", 2, None))
 
 
 if __name__ == "__main__":
