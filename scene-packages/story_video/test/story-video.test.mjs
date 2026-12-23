@@ -324,3 +324,71 @@ describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
     expect(summaryAfter.stories["深夜茶馆怪谈 #1"]).toBeUndefined();
   });
 });
+
+
+describe("story_video v3.1.1 — ref-image routing, Tela fallback, and framing prompt hygiene", () => {
+  test("runImageScene switches 2MP/4MP to 1MP when references exist and falls back to text-only on TELA_MEDIA_UNVERIFIED", async () => {
+    const { runImageScene } = await import("../lib/sdk.mjs");
+    const calls = [];
+    const mockFw = {
+      scenes: {
+        list: () => [{ key: "image" }],
+        run: async ({ scene, inputValues }) => {
+          calls.push({ scene, inputValues });
+          if (calls.length === 1) {
+            return {
+              runId: "r-1",
+              status: "completed",
+              outputs: [{ type: "image", value: "https://mock/img1.png" }],
+            };
+          }
+          if (calls.length === 2 && inputValues.images?.length) {
+            return {
+              runId: "r-2",
+              status: "failed",
+              error: "Tela serve 以下媒体字段尚未经实测验证，拒绝提交：references",
+            };
+          }
+          return {
+            runId: "r-3",
+            status: "completed",
+            outputs: [{ type: "image", value: "https://mock/img-fallback.png" }],
+          };
+        },
+      },
+    };
+
+    const res1 = await runImageScene(mockFw, {
+      inputValues: { provider: "auto", prompt: "test", ratio: "9:16 (Portrait Widescreen)", mp: "2", images: ["https://mock/ref.png"] },
+      title: "ref-downgrade",
+    });
+    expect(res1.media[0]).toBe("https://mock/img1.png");
+    expect(calls[0].inputValues.mp).toBe("1");
+
+    const res2 = await runImageScene(mockFw, {
+      inputValues: { provider: "auto", prompt: "test2", ratio: "9:16 (Portrait Widescreen)", mp: "1", images: ["https://mock/ref.png"] },
+      title: "tela-fallback",
+    });
+    expect(res2.media[0]).toBe("https://mock/img-fallback.png");
+    expect(calls[2].inputValues.images).toBeUndefined();
+  });
+
+  test("composeShotPrompt avoids leaking modern props and respects explicit user framing cues", async () => {
+    const { composeShotPrompt } = await import("../lib/style_presets.mjs");
+    const p1 = composeShotPrompt({
+      basePrompt: "特写静物：暗红天鹅绒上躺着一枚复古黄铜怀表",
+      stylePreset: "都市情感胶片",
+      shotIndex: 2, totalShots: 5,
+    });
+    expect(p1).not.toContain("手机/咖啡");
+    expect(p1).not.toContain("景别节奏：");
+
+    const p2 = composeShotPrompt({
+      basePrompt: "暗红天鹅绒上躺着一枚复古黄铜怀表",
+      stylePreset: "都市情感胶片",
+      shotIndex: 2, totalShots: 5,
+    });
+    expect(p2).toContain("景别节奏：关键物件细节特写");
+    expect(p2).not.toContain("手机/咖啡");
+  });
+});

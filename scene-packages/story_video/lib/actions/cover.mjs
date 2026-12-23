@@ -3,7 +3,7 @@
  * 继承系列/篇目画风锁、定妆资产与已选静帧作为视觉锚点，支持独立指定封面画幅（如 3:4 / 9:16 / 16:9）与多版抽卡切换。
  */
 import { buildCoverPrompt } from "../script.mjs";
-import { normalizeMediaList, runBoundScene } from "../sdk.mjs";
+import { normalizeMediaList, runImageScene } from "../sdk.mjs";
 import {
   appendCoverTake,
   createEmptySeries,
@@ -83,8 +83,7 @@ export async function generateCover({ framework, inputs = {}, log }) {
     hasAnchorRef: refs.length > 0,
   });
 
-  const res = await runBoundScene(framework, {
-    scene: "image",
+  const res = await runImageScene(framework, {
     inputValues: {
       provider: "auto",
       prompt: finalPrompt,
@@ -93,7 +92,6 @@ export async function generateCover({ framework, inputs = {}, log }) {
       ...(refs.length ? { images: refs } : {}),
     },
     title: `${series} #${episodeNo} 故事封面`,
-    expectType: "image_list",
     log,
   });
 

@@ -3,7 +3,7 @@
  * 支持系列级与故事级双作用域沉淀及版本历史回滚。
  */
 import { buildCharacterReferencePrompt, buildSceneReferencePrompt } from "../script.mjs";
-import { runBoundScene } from "../sdk.mjs";
+import { runImageScene } from "../sdk.mjs";
 import {
   archiveAssetVersions,
   assetRefIdentity,
@@ -60,8 +60,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
       styleLock: ctx.style_lock,
       styleNegative,
     });
-    const res = await runBoundScene(framework, {
-      scene: "image",
+    const res = await runImageScene(framework, {
       inputValues: {
         provider: "auto",
         prompt,
@@ -69,7 +68,6 @@ export async function generateAssets({ framework, inputs = {}, log }) {
         mp: ctx.image_mp,
       },
       title: `故事定妆：${assetName}`,
-      expectType: "image_list",
       log,
     });
     const ref = toCompactAssetRef(res.media[0], assetName);
@@ -85,17 +83,14 @@ export async function generateAssets({ framework, inputs = {}, log }) {
       styleNegative,
       symbolicPropMode: ctx.symbolic_prop_mode,
     });
-    const res = await runBoundScene(framework, {
-      scene: "image",
+    const res = await runImageScene(framework, {
       inputValues: {
         provider: "auto",
         prompt,
         ratio: ctx.ratio,
         mp: ctx.image_mp,
-        ...(generatedChars.length ? { images: generatedChars.map((r) => r.url || r) } : {}),
       },
       title: `故事场景基准：${assetName}`,
-      expectType: "image_list",
       log,
     });
     const ref = toCompactAssetRef(res.media[0], assetName);
