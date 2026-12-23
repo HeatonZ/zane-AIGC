@@ -8,13 +8,12 @@ import { RetainedSaveQueue } from "./retainedSaveQueue";
 import { deferred } from "./testing/deferred";
 test("暂存/发布成功等待服务端回执；失败不能以乐观状态冒充已保存",async()=>{const gate=deferred<number>();let saved=0;const queue=new RetainedSaveQueue<number>({send:async()=>gate.promise,saved:()=>{saved++;},failed:()=>{}});queue.enqueue(0,1);let confirmed=false;const wait=queue.waitForSaved().then(()=>{confirmed=true;});await Promise.resolve();assert.equal(confirmed,false);assert.equal(saved,0);gate.resolve(1);await wait;assert.equal(confirmed,true);const failed=new RetainedSaveQueue<number>({send:async()=>{throw new Error("lost response");},saved:()=>{},failed:()=>{}});failed.enqueue(0,1);await assert.rejects(failed.waitForSaved(),/尚未确认/);assert.equal(failed.pendingCount,1);});
 test("管理端/用户端独立入口；旧场景库不恢复；管理保存意图按身份隔离",async()=>{const [root,app,sidebar,designer,portal]=await Promise.all(["src/Application.tsx","src/App.tsx","src/components/Sidebar.tsx","src/features/FlowDesigner.tsx","src/features/UserPortal.tsx"].map(path=>readFile(path,"utf8")));assert.match(root,/role === "admin"/);assert.match(app,/mergeWorkspace\(patch\.base, patch\.workspace, userId/);assert.doesNotMatch(app,/localStorage\.setItem/, "编辑只存内存并立即提交服务端，不再写本地副本");assert.doesNotMatch(sidebar,/共享工作区|个人空间|工作区切换/);assert.doesNotMatch(designer,/"暂存已保存"/);assert.match(designer,/await onPublish/);assert.match(portal,/\/api\/v1\/self\//);assert.doesNotMatch(portal,/\/api\/workspace|FlowDesigner|WorkflowRunPanel/);});
-test("用户端不提供 AI 凭证入口；凭证能力仍由服务端 HTTP/MCP 提供，管理端保留凭证管理",async()=>{const [portal,admin,routes,operations]=await Promise.all(["src/features/UserPortal.tsx","src/features/UserManagement.tsx","backend/domains/auth/routes.py","docs/ai-tools.md"].map(path=>readFile(path,"utf8")));
-  // 守卫的是「凭证管理组件/文案不得进入用户端」，不是禁止出现 account 这个词：
-  // 用户端有自己的「账户」页（积分、兑换、退出），与 AI 凭证是两件事。
+test("用户端不提供 AI 凭证入口；认证路由仅保留卡密会话与入口状态",async()=>{const [portal,routes]=await Promise.all(["src/features/UserPortal.tsx","backend/domains/auth/routes.py"].map(path=>readFile(path,"utf8")));
+  // 守卫的是「凭证管理组件/文案不得进入用户端」，且后端不再提供旧账号/API Token 路由。
   assert.doesNotMatch(portal,/AccountTokens|账户与AI接入|api\/v1\/self\/tokens/);
-  assert.match(admin,/AccountTokens/);
-  assert.match(routes,/\/api\/v1\/self\/tokens/);
-  assert.match(operations,/create_own_token_compat|revoke_own_token_compat/);});
+  assert.match(routes,/\/api\/auth\/cdk\/login/);
+  assert.match(routes,/\/api\/auth\/cdk\/inspect/);
+  assert.doesNotMatch(routes,/\/api\/v1\/self\/tokens|\/api\/auth\/login|\/api\/auth\/setup|\/api\/v1\/users/);});
 
 import { AccessApiError, accessApi } from "./accessApi";
 import { isDefiniteRunRejection, uploadedInput, resultPath, mergeResultPage, type ResultPage } from "./userPortal";
@@ -66,7 +65,7 @@ test("用户入口未初始化不显示创建管理员；不向公网用户提�
   const publicBranch = root.slice(root.indexOf("if (publicOnly) {"));
   assert.ok(!/管理员登录|adminLogin/.test(publicBranch), "公网入口不得提供管理员登录入口");
   assert.match(publicBranch, /CdkLogin/);
-  assert.match(root, /setPublicOnly\(status.entryMode === "user-only"\)/);
+  assert.match(root, /status\.entryMode === "user-only" \|\| status\.entryMode === "cdk_only"/);
 });
 
 test("管理端卡密是独立页面，且能触达逐张明细与作废（不退回只读计数）", async () => {

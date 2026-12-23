@@ -91,26 +91,13 @@ class LocalOnlyAppTests(unittest.IsolatedAsyncioTestCase):
             base_url="http://127.0.0.1:8799",
         )
 
-    async def test_ensure_local_owner_is_idempotent(self) -> None:
-        # Concurrent first requests from the two listener apps share one repo;
-        # lose the race must be absorbed, not surfaced as 409.
-        await asyncio.gather(*(self.auth.ensure_local_owner() for _ in range(5)))
-        await self.auth.ensure_local_owner()
-        user = await self.repo.get_user_by_id(LOCAL_OWNER_USER_ID)
-        self.assertIsNotNone(user)
-        assert user is not None
-        self.assertEqual(user.role, "admin")
-        self.assertTrue(user.enabled)
-
-    async def test_local_only_creates_owner_lazily_without_lifespan(self) -> None:
-        # ASGITransport does not run lifespan (same as the hot-update router),
-        # so the first request must still be able to resolve the local owner.
+    async def test_local_only_resolves_fixed_principal_without_db_user_row(self) -> None:
+        # Local/LAN workbench needs no database user row or lifespan bootstrap.
         async with self._client("127.0.0.1") as ac:
             r = await ac.get("/api/v1/self/account")
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json()["user"]["id"], LOCAL_OWNER_USER_ID)
-        self.assertIsNotNone(await self.repo.get_user_by_id(LOCAL_OWNER_USER_ID))
-
+            self.assertEqual(r.json()["user"]["role"], "admin")
     async def test_local_only_blocks_legacy_account_permission_endpoints(self) -> None:
         registry = self.app.state.registry
         for op_id in sorted(LOCAL_ONLY_BLOCKED_OP_IDS):

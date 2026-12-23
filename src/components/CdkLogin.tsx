@@ -2,8 +2,7 @@ import { useState } from "react";
 import { accessApi, jsonBody, type Account } from "../lib/accessApi";
 
 /**
- * 卡密入口：输入卡密后直接登录进入对应服务，不经过二次确认/换卡页。
- * 新卡会自动开通账户并充值，老卡直接回到原账户与项目。
+ * 卡密入口：输入卡密后直接进入对应服务，卡密本身即独立凭证与余额载体。
  */
 export function CdkLogin({ onSuccess }: { onSuccess: (account: Account, packageId?: string) => void }) {
   const [code, setCode] = useState("");
@@ -42,6 +41,6 @@ export function CdkLogin({ onSuccess }: { onSuccess: (account: Account, packageI
         {busy ? "进入中…" : "进入"}
       </button>
     </form>
-    <p className="cdk-hint">卡密就是你的账号：同一张卡再次进入，余额与历史都会保留。请妥善保管。</p>
+    <p className="cdk-hint">卡密即独立凭证与余额载体：同一张卡再次进入，余额与历史都会保留。请妥善保管。</p>
   </div>;
 }

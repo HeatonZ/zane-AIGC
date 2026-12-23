@@ -6,8 +6,6 @@ from backend.core.errors import ApiError
 from backend.core.security import RequestContext
 
 from .models import (
-    AdjustUserCreditsRequest,
-    AdjustUserCreditsResponse,
     CreateRedeemBatchRequest,
     CreateRedeemBatchResponse,
     CreditBalanceResponse,
@@ -15,8 +13,6 @@ from .models import (
     CreditReconciliationResponse,
     RedeemBatchCodesResponse,
     RedeemBatchListResponse,
-    RedeemCodeRequest,
-    RedeemResultResponse,
     VoidBatchRequest,
     VoidBatchResponse,
     VoidRedeemCodeRequest,
@@ -66,21 +62,6 @@ def register_credit_routes(registry: OperationRegistry, service: CreditService) 
                 raise ApiError(400, "INVALID_REQUEST", "limit 必须为整数") from exc
         else:
             limit = 20
-        return await service.list_ledger(ctx.principal.user_id, limit=limit, cursor=query.get("cursor"))
-
-    @registry.operation(
-        op_id="redeem_credit_code",
-        method="POST",
-        path="/api/v1/self/credits/redeem",
-        access="authenticated",
-        mcp_tool="redeem_credit_code",
-        summary="当前登录用户兑换积分卡密",
-        request_model=RedeemCodeRequest,
-        response_model=RedeemResultResponse,
-        tags=("credits",),
-    )
-    async def redeem_credit_code(ctx: RequestContext, body: RedeemCodeRequest) -> RedeemResultResponse:
-        assert ctx.principal is not None
         return await service.redeem(ctx.principal.user_id, body.code)
 
     @registry.operation(
@@ -134,7 +115,7 @@ def register_credit_routes(registry: OperationRegistry, service: CreditService) 
         path="/api/v1/redeem-codes/{code_id}/void",
         access="admin",
         mcp_tool="void_redeem_code",
-        summary="作废卡密并按需收回面值与停用无有效卡账号",
+        summary="作废卡密并按需收回剩余面值与失效活跃会话",
         request_model=VoidRedeemCodeRequest,
         response_model=VoidRedeemCodeResponse,
         tags=("credits",),
@@ -145,24 +126,6 @@ def register_credit_routes(registry: OperationRegistry, service: CreditService) 
             raise ApiError(400, "INVALID_REQUEST", "缺少 code_id")
         actor = ctx.principal.user_id if ctx.principal else None
         return await service.void_code(code_id, reclaim=body.reclaim, actor_id=actor)
-
-    @registry.operation(
-        op_id="adjust_user_credits",
-        method="POST",
-        path="/api/v1/users/{user_id}/credits/adjust",
-        access="admin",
-        idempotency="revision_cas",
-        summary="管理员按 revision 乐观锁调整用户积分",
-        request_model=AdjustUserCreditsRequest,
-        response_model=AdjustUserCreditsResponse,
-        tags=("credits",),
-    )
-    async def adjust_user_credits(ctx: RequestContext, body: AdjustUserCreditsRequest) -> AdjustUserCreditsResponse:
-        user_id = ctx.path_params.get("user_id", "")
-        if not user_id:
-            raise ApiError(400, "INVALID_REQUEST", "缺少 user_id")
-        actor = ctx.principal.user_id if ctx.principal else None
-        return await service.adjust(user_id, body.revision, body.delta, body.note, actor)
 
     @registry.operation(
         op_id="get_credit_reconciliation",

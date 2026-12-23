@@ -48,8 +48,6 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
         self.services = build_services(self.context)
         self.admin_app, self.public_app = build_apps(self.context, self.services, public_enabled=True)
         assert self.public_app is not None
-        # Ensure local owner exists (admin lifespan normally runs this).
-        await self.services["auth_service"].ensure_local_owner()
 
     def _client(self, app: object, *, host: str = "127.0.0.1", base_url: str = "https://studio.example.com") -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -75,8 +73,6 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status.status_code, 200)
             self.assertTrue(status.json()["initialized"])
             self.assertEqual(status.json()["entryMode"], "cdk_only")
-
-    async def test_public_entry_blocks_admin_and_password_login_endpoints(self) -> None:
         async with self._client(self.public_app, host="203.0.113.42") as pub:
             for method, path, payload in (
                 ("GET", "/api/v1/scenes", None),
@@ -84,6 +80,8 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
                 ("GET", "/api/v1/settings/tela", None),
                 ("POST", "/api/auth/setup", {"username": "adm", "displayName": "A", "password": "password1234"}),
                 ("POST", "/api/auth/login", {"username": "adm", "password": "password1234"}),
+                ("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+                ("POST", "/mcp/packages/ai_image", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
             ):
                 resp = await pub.request(method, path, json=payload)
                 self.assertEqual(resp.status_code, 404, f"{method} {path}: {resp.text}")
@@ -109,18 +107,19 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
         async with self._client(self.public_app, host="127.0.0.1", base_url="https://studio.example.com") as pub:
             insp = await pub.post("/api/auth/cdk/inspect", json={"code": raw_code})
             self.assertEqual(insp.status_code, 200, insp.text)
-            self.assertFalse(insp.json()["known"])
+            self.assertTrue(insp.json()["known"])
             self.assertEqual(insp.json()["faceValue"], 50.0)
             self.assertEqual(insp.json()["packageId"], "ai_image")
 
             login = await pub.post(
                 "/api/auth/cdk/login",
-                json={"code": raw_code, "displayName": "外网创作者"},
+                json={"code": raw_code},
                 headers={"Origin": "https://studio.example.com"},
             )
             self.assertEqual(login.status_code, 200, login.text)
-            self.assertTrue(login.json()["created"])
+            self.assertFalse(login.json()["created"])
             self.assertEqual(login.json()["packageId"], "ai_image")
+            self.assertTrue(login.json()["userId"].startswith("card:"))
             set_cookie = login.headers.get("set-cookie", "")
             self.assertIn("HttpOnly", set_cookie)
             self.assertIn("Secure", set_cookie)
@@ -129,7 +128,7 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(acct.status_code, 200, acct.text)
             user = acct.json()["user"]
             self.assertEqual(user["role"], "user")
-            self.assertEqual(user["displayName"], "外网创作者")
+            self.assertTrue(user["displayName"].startswith("卡密 "))
             # Each CDK strictly maps to its single bound service package.
             self.assertEqual(user["packageIds"], ["ai_image"])
 
@@ -210,18 +209,11 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
                 r = await pub.post("/api/auth/cdk/inspect", json={"code": f"FAKE-CODE-{i:04d}"})
                 statuses.append(r.status_code)
             self.assertIn(429, statuses)
-    async def test_stale_admin_cookie_does_not_block_cdk_login_or_logout(self) -> None:
-        auth_svc = self.services["auth_service"]
-        await auth_svc.ensure_local_owner()
-        owner = await auth_svc._repo.get_user_by_id("local-owner")
-        assert owner is not None
-        admin_token, _ = await auth_svc._issue_token(owner, kind="session", label="stale-admin")
-        cookie_name = auth_svc.session_cookie_name
-
+    async def test_voiding_card_revokes_active_session_and_reclaims_balance(self) -> None:
         batch = await self.services["credit_service"].create_batch(
             CreateRedeemBatchRequest(
-                batchId="ext-cdk-stale-admin-1",
-                name="旧管理员Cookie覆盖测试卡",
+                batchId="ext-cdk-void-1",
+                name="作废失效测试卡",
                 faceValue=30,
                 count=1,
                 packageId="ai_image",
@@ -231,40 +223,32 @@ class PublicCdkExternalEntryTests(unittest.IsolatedAsyncioTestCase):
         raw_code = batch.codes[0]
 
         async with self._client(self.public_app, host="198.51.100.9", base_url="https://studio.example.com") as pub:
-            pub.cookies.set(cookie_name, admin_token)
-
-            # Authenticated endpoints still reject stale admin credentials.
-            blocked = await pub.get("/api/v1/self/account")
-            self.assertEqual(blocked.status_code, 403, blocked.text)
-            self.assertEqual(blocked.json()["code"], "PUBLIC_USER_ONLY")
-
-            # Logout clears the stale admin cookie instead of deadlocking with 403.
-            cleared = await pub.post(
-                "/api/v1/self/logout",
-                headers={"Origin": "https://studio.example.com"},
-            )
-            self.assertEqual(cleared.status_code, 200, cleared.text)
-            after_clear = await pub.get("/api/v1/self/account")
-            self.assertEqual(after_clear.status_code, 401)
-
-            # Even without logging out first, CDK inspect + login succeeds and replaces the cookie.
-            admin_token_2, _ = await auth_svc._issue_token(owner, kind="session", label="stale-admin-2")
-            pub.cookies.set(cookie_name, admin_token_2)
-
-            insp = await pub.post("/api/auth/cdk/inspect", json={"code": raw_code})
-            self.assertEqual(insp.status_code, 200, insp.text)
             login = await pub.post(
                 "/api/auth/cdk/login",
                 json={"code": raw_code},
                 headers={"Origin": "https://studio.example.com"},
             )
             self.assertEqual(login.status_code, 200, login.text)
+            card_id = login.json()["cardId"]
 
             acct = await pub.get("/api/v1/self/account")
             self.assertEqual(acct.status_code, 200, acct.text)
-            self.assertEqual(acct.json()["user"]["role"], "user")
-            self.assertTrue(acct.json()["user"]["displayName"].startswith("创作者 "))
+            self.assertEqual(acct.json()["user"]["packageIds"], ["ai_image"])
 
+            # Voiding the card reclaims its balance and immediately invalidates active sessions.
+            void_res = await self.services["credit_service"].void_code(card_id, reclaim=True, actor_id="local-owner")
+            self.assertEqual(void_res.status, "voided")
+            self.assertEqual(void_res.reclaimedFaceValue, 30.0)
+
+            after_void = await pub.get("/api/v1/self/account")
+            self.assertEqual(after_void.status_code, 401, after_void.text)
+
+            relogin = await pub.post(
+                "/api/auth/cdk/login",
+                json={"code": raw_code},
+                headers={"Origin": "https://studio.example.com"},
+            )
+            self.assertEqual(relogin.status_code, 404, relogin.text)
 
 
 if __name__ == "__main__":

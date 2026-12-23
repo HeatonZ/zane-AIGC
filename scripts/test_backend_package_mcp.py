@@ -171,10 +171,10 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.active_principal = self.user_ai
 
         # Public root /mcp auto-binds to the user's single CDK package (ai_image)
-        init = await self.rpc(self.pub_client, "/mcp", "initialize")
+        init = await self.rpc(self.adm_client, "/mcp", "initialize")
         self.assertEqual(init["serverInfo"]["name"], "zane-package-ai_image")
 
-        tools = {t["name"]: t for t in (await self.rpc(self.pub_client, "/mcp", "tools/list"))["tools"]}
+        tools = {t["name"]: t for t in (await self.rpc(self.adm_client, "/mcp", "tools/list"))["tools"]}
         self.assertIn("generate_image", tools)
         self.assertIn("get_run_status", tools)
         self.assertIn("get_account_credits", tools)
@@ -204,24 +204,24 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("0.05", tools["generate_image"]["description"])
 
         # Resources only expose package-scoped URIs, never admin zane://guide/*
-        resources = (await self.rpc(self.pub_client, "/mcp", "resources/list"))["resources"]
+        resources = (await self.rpc(self.adm_client, "/mcp", "resources/list"))["resources"]
         uris = [r["uri"] for r in resources]
         self.assertEqual(uris, ["pkg://ai_image/info"])
-        info_read = await self.rpc(self.pub_client, "/mcp", "resources/read", uri="pkg://ai_image/info")
+        info_read = await self.rpc(self.adm_client, "/mcp", "resources/read", uri="pkg://ai_image/info")
         info_doc = json.loads(info_read["contents"][0]["text"])
         self.assertEqual(info_doc["packageId"], "ai_image")
         self.assertEqual(info_doc["tools"], ["generate_image"])
 
         # Auxiliary tools: estimate_cost, get_account_credits, upload_media
-        cost = await self.call_tool(self.pub_client, "/mcp", "estimate_cost", {})
+        cost = await self.call_tool(self.adm_client, "/mcp", "estimate_cost", {})
         self.assertTrue(cost["billable"])
         self.assertAlmostEqual(cost["costPlan"]["total"], 0.05)
 
-        credits = await self.call_tool(self.pub_client, "/mcp", "get_account_credits", {})
+        credits = await self.call_tool(self.adm_client, "/mcp", "get_account_credits", {})
         self.assertGreater(credits["available"], 0)
 
         uploaded = await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             "/mcp",
             "upload_media",
             {"fileName": "ref.png", "contentBase64": base64.b64encode(b"fake-png").decode("ascii"), "kind": "image"},
@@ -230,7 +230,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
 
         # Execute generate_image with idempotency key & check status + list_runs
         run = await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             "/mcp",
             "generate_image",
             {"prompt": "orange cat on windowsill", "images": [uploaded["previewUrl"]], "clientRequestId": "req-cat-1"},
@@ -239,21 +239,21 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run["status"], "completed")
         # Idempotent replay rejects duplicate execution and does not invoke worker a second time
         await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             "/mcp",
             "generate_image",
             {"prompt": "orange cat on windowsill", "clientRequestId": "req-cat-1"},
             expect_error="PACKAGE_RUN_ALREADY_EXISTS",
         )
         self.assertEqual(len(self.worker.calls), 1)
-        status = await self.call_tool(self.pub_client, "/mcp", "get_run_status", {"packageRunId": "req-cat-1"})
+        status = await self.call_tool(self.adm_client, "/mcp", "get_run_status", {"packageRunId": "req-cat-1"})
         self.assertEqual(status["status"], "completed")
         self.assertEqual(len(status["mediaOutputs"]), 1)
         self.assertEqual(status["mediaOutputs"][0]["media"][0]["url"], "/api/v1/self/runs/run-123/media/out.png")
 
         # view_run_image returns standard MCP multimodal image block alongside metadata
         img_rpc = await self.rpc(
-            self.pub_client, "/mcp", "tools/call", name="view_run_image", arguments={"packageRunId": "req-cat-1"}
+            self.adm_client, "/mcp", "tools/call", name="view_run_image", arguments={"packageRunId": "req-cat-1"}
         )
         self.assertFalse(img_rpc["isError"], img_rpc)
         self.assertEqual(len(img_rpc["content"]), 2)
@@ -267,7 +267,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
 
         # Out-of-range mediaIndex rejected cleanly
         await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             "/mcp",
             "view_run_image",
             {"packageRunId": "req-cat-1", "mediaIndex": 3},
@@ -276,38 +276,38 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
 
         # Oversized image (> 4 MiB) rejected with IMAGE_TOO_LARGE
         big_run = await self.call_tool(
-            self.pub_client, "/mcp", "generate_image", {"prompt": "oversized-image", "clientRequestId": "req-big-1"}
+            self.adm_client, "/mcp", "generate_image", {"prompt": "oversized-image", "clientRequestId": "req-big-1"}
         )
         await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             "/mcp",
             "view_run_image",
             {"packageRunId": big_run["packageRunId"]},
             expect_error="IMAGE_TOO_LARGE",
         )
 
-        listed = await self.call_tool(self.pub_client, "/mcp", "list_runs", {"limit": 10})
+        listed = await self.call_tool(self.adm_client, "/mcp", "list_runs", {"limit": 10})
         self.assertEqual(len(listed["items"]), 2)
 
         # Unknown argument & missing required argument rejected cleanly
         await self.call_tool(
-            self.pub_client, "/mcp", "generate_image", {"prompt": "hi", "extraField": 1}, expect_error="INVALID_REQUEST"
+            self.adm_client, "/mcp", "generate_image", {"prompt": "hi", "extraField": 1}, expect_error="INVALID_REQUEST"
         )
-        await self.call_tool(self.pub_client, "/mcp", "generate_image", {}, expect_error="INVALID_REQUEST")
+        await self.call_tool(self.adm_client, "/mcp", "generate_image", {}, expect_error="INVALID_REQUEST")
 
     async def test_drama_studio_multi_stage_actions_and_state_resource(self) -> None:
         self.active_principal = self.user_multi
         path = "/mcp/packages/drama_studio"
 
-        init = await self.rpc(self.pub_client, path, "initialize")
+        init = await self.rpc(self.adm_client, path, "initialize")
         self.assertEqual(init["serverInfo"]["name"], "zane-package-drama_studio")
 
-        tools = {t["name"]: t for t in (await self.rpc(self.pub_client, path, "tools/list"))["tools"]}
+        tools = {t["name"]: t for t in (await self.rpc(self.adm_client, path, "tools/list"))["tools"]}
         for expected in (
             "create_series",
             "ideate_topics",
             "design_short_video",
-            "design_visual_assets",
+            "create_story",
             "generate_storyboard",
             "produce_segment",
             "select_take",
@@ -326,23 +326,23 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("0.5", tools["produce_segment"]["description"])
 
         # State resource before initialization returns initialized=False gracefully
-        res_list = (await self.rpc(self.pub_client, path, "resources/list"))["resources"]
+        res_list = (await self.rpc(self.adm_client, path, "resources/list"))["resources"]
         self.assertIn("pkg://drama_studio/state/episode-state", [r["uri"] for r in res_list])
         before = await self.rpc(
-            self.pub_client, path, "resources/read", uri="pkg://drama_studio/state/episode-state"
+            self.adm_client, path, "resources/read", uri="pkg://drama_studio/state/episode-state"
         )
         before_doc = json.loads(before["contents"][0]["text"])
         self.assertFalse(before_doc["initialized"])
 
         # Calling create_series writes state; reading resource reflects it
         await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             path,
             "create_series",
             {"series": "猫老板", "series_bible": "赛博都市轻喜剧"},
         )
         after = await self.rpc(
-            self.pub_client, path, "resources/read", uri="pkg://drama_studio/state/episode-state"
+            self.adm_client, path, "resources/read", uri="pkg://drama_studio/state/episode-state"
         )
         after_doc = json.loads(after["contents"][0]["text"])
         self.assertTrue(after_doc["initialized"])
@@ -350,7 +350,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
 
         # Calling produce_segment routes to action="run_segment", select_take routes to action="select_take"
         await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             path,
             "produce_segment",
             {"series": "猫老板", "episode_no": "1", "segment": "s01", "brief": "开场特写"},
@@ -358,7 +358,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "run_segment")
 
         await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             path,
             "select_take",
             {"series": "猫老板", "episode_no": "1", "segment": "s01", "take_id": "take-abc"},
@@ -369,28 +369,28 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
     async def test_story_video_single_tool_with_media_upload(self) -> None:
         self.active_principal = self.user_multi
         path = "/mcp/packages/story_video"
-        tools = {t["name"]: t for t in (await self.rpc(self.pub_client, path, "tools/list"))["tools"]}
+        tools = {t["name"]: t for t in (await self.rpc(self.adm_client, path, "tools/list"))["tools"]}
         self.assertIn("create_story_video", tools)
         # story_video declares image_list/audio_list inputs, so upload_media is projected
         self.assertIn("upload_media", tools)
     async def test_acl_isolation_and_protocol_guards(self) -> None:
         # Unauthenticated -> 401
         self.active_principal = None
-        r401 = await self.pub_client.post(
+        r401 = await self.adm_client.post(
             "/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
         )
         self.assertEqual(r401.status_code, 401)
 
         # Disabled account -> 401
         self.active_principal = self.user_disabled
-        r_dis = await self.pub_client.post(
+        r_dis = await self.adm_client.post(
             "/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
         )
         self.assertEqual(r_dis.status_code, 401)
 
         # Cross-package access denied -> 403
         self.active_principal = self.user_ai
-        r403 = await self.pub_client.post(
+        r403 = await self.adm_client.post(
             "/mcp/packages/drama_studio", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
         )
         self.assertEqual(r403.status_code, 403)
@@ -398,9 +398,9 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
 
         # Multi-package user hitting /mcp receives Base MCP (zero admin tools)
         self.active_principal = self.user_multi
-        base_init = await self.rpc(self.pub_client, "/mcp", "initialize")
+        base_init = await self.rpc(self.adm_client, "/mcp", "initialize")
         self.assertEqual(base_init["serverInfo"]["name"], "zane-base-mcp")
-        base_tools = {t["name"]: t for t in (await self.rpc(self.pub_client, "/mcp", "tools/list"))["tools"]}
+        base_tools = {t["name"]: t for t in (await self.rpc(self.adm_client, "/mcp", "tools/list"))["tools"]}
         for expected in (
             "get_current_user",
             "list_packages",
@@ -414,35 +414,37 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         for forbidden in ("list_code_packages", "update_code_package_config", "get_workbench", "list_assets"):
             self.assertNotIn(forbidden, base_tools)
 
-        me = await self.call_tool(self.pub_client, "/mcp", "get_current_user", {})
+        me = await self.call_tool(self.adm_client, "/mcp", "get_current_user", {})
         self.assertEqual(me["userId"], "u-multi")
-        pkgs = await self.call_tool(self.pub_client, "/mcp", "list_packages", {})
+        pkgs = await self.call_tool(self.adm_client, "/mcp", "list_packages", {})
         pkg_ids = {p["packageId"] for p in pkgs["packages"]}
         self.assertTrue({"ai_image", "drama_studio", "story_video"}.issubset(pkg_ids))
         self.assertIn("/mcp/packages/ai_image", {p["mcpPath"] for p in pkgs["packages"]})
 
-        base_res = (await self.rpc(self.pub_client, "/mcp", "resources/list"))["resources"]
+        base_res = (await self.rpc(self.adm_client, "/mcp", "resources/list"))["resources"]
         self.assertEqual([r["uri"] for r in base_res], ["zane://packages"])
-        pkg_res = await self.rpc(self.pub_client, "/mcp", "resources/read", uri="zane://packages")
+        pkg_res = await self.rpc(self.adm_client, "/mcp", "resources/read", uri="zane://packages")
         self.assertIn("ai_image", pkg_res["contents"][0]["text"])
 
         up = await self.call_tool(
-            self.pub_client,
+            self.adm_client,
             "/mcp",
             "upload_media",
             {"fileName": "base.png", "contentBase64": base64.b64encode(b"base-img").decode("ascii"), "kind": "image"},
         )
         self.assertTrue(up["assetId"])
-        my_assets = await self.call_tool(self.pub_client, "/mcp", "list_my_assets", {"limit": 10})
+        my_assets = await self.call_tool(self.adm_client, "/mcp", "list_my_assets", {"limit": 10})
         self.assertTrue(any(item["assetId"] == up["assetId"] for item in my_assets["items"]))
 
-        # Admin credential rejected on public entry -> 403 PUBLIC_USER_ONLY
+        # Public entry does NOT expose MCP at all -> 404 PUBLIC_ENDPOINT_UNAVAILABLE
+        self.active_principal = self.user_ai
+        for pub_path in ("/mcp", "/mcp/packages/ai_image"):
+            r_pub = await self.pub_client.post(
+                pub_path, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+            )
+            self.assertEqual(r_pub.status_code, 404, r_pub.text)
+            self.assertEqual(r_pub.json()["code"], "PUBLIC_ENDPOINT_UNAVAILABLE")
         self.active_principal = self.admin
-        r_pub_admin = await self.pub_client.post(
-            "/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
-        )
-        self.assertEqual(r_pub_admin.status_code, 403)
-        self.assertEqual(r_pub_admin.json()["code"], "PUBLIC_USER_ONLY")
 
         # Private listener /mcp ALSO serves Base MCP with zero admin tools (admin MCP removed)
         adm_root_init = await self.rpc(self.adm_client, "/mcp", "initialize")
@@ -465,7 +467,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
 
         # GET / DELETE -> 405
         for method in ("GET", "DELETE"):
-            r405 = await self.pub_client.request(method, "/mcp/packages/ai_image")
+            r405 = await self.adm_client.request(method, "/mcp/packages/ai_image")
             self.assertEqual(r405.status_code, 405)
             self.assertEqual(r405.headers.get("allow"), "POST")
 

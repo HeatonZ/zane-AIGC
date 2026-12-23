@@ -28,14 +28,12 @@ from .models import (
     VoidBatchResponse,
     VoidRedeemCodeResponse,
 )
-from .repo import CreditRepository, StoredBatch, StoredCode, StoredEntry
+from .repo import CreditRepository, StoredBatch, StoredCode, StoredEntry, card_owner_id
 from .units import format_points, from_units, generate_redeem_code, hash_redeem_code, normalize_redeem_code, to_units
 
 
 class IdentityHook(Protocol):
-    async def suspend_without_active_card(self, user_id: str, actor_id: str | None) -> bool: ...
-    async def reactivate_for_card(self, user_id: str) -> bool: ...
-
+    async def revoke_card_sessions(self, owner_id: str) -> int: ...
 
 def _to_entry_item(entry: StoredEntry) -> CreditEntryItem:
     return CreditEntryItem(
@@ -292,7 +290,19 @@ class CreditService:
         now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         if code.expires_at is not None and code.expires_at <= now_s:
             raise ApiError(409, "REDEEM_CODE_EXPIRED", "卡密已过期")
-        return code, code.status == "redeemed"
+        return code, True
+
+    async def get_card_for_session(self, code_id: str) -> StoredCode | None:
+        code = await self._repo.get_code_by_id(code_id)
+        if code is None or code.status == "voided" or not code.package_id:
+            return None
+        now_s = self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        if code.expires_at is not None and code.expires_at <= now_s:
+            return None
+        return code
+
+    async def ensure_card_wallet(self, code: StoredCode) -> None:
+        await self._repo.ensure_card_wallet(code)
 
     async def claim_code_for_cdk(self, raw_code: str, user_id: str) -> tuple[str, StoredCode]:
         normalized = normalize_redeem_code(raw_code)
@@ -338,14 +348,14 @@ class CreditService:
         updated, reclaimed_u, shortfall_u = await self._repo.void_code(
             code_id, reclaim=reclaim, actor_user_id=actor_id, now=self._clock()
         )
-        suspended: list[str] = []
-        if updated.redeemed_by and self._identity is not None:
-            if not await self._repo.has_active_redeemed_code(updated.redeemed_by):
-                if await self._identity.suspend_without_active_card(updated.redeemed_by, actor_id):
-                    suspended.append(updated.redeemed_by)
+        revoked_owners: list[str] = []
+        if self._identity is not None:
+            owner = card_owner_id(updated.code_id)
+            if await self._identity.revoke_card_sessions(owner) > 0:
+                revoked_owners.append(owner)
         shortfall = from_units(shortfall_u)
         warning = (
-            f"账号可用余额不足以全额收回，已扣至余额为 0；未收回 {format_points(shortfall)} 分"
+            f"卡密剩余余额不足以全额收回，已扣至余额为 0；已消费 {format_points(shortfall)} 分"
             if shortfall_u > 0
             else None
         )
@@ -356,10 +366,9 @@ class CreditService:
             reclaimedFaceValue=reclaimed_pts,
             reclaimed=reclaimed_pts,
             shortfall=shortfall,
-            suspendedUsers=suspended,
+            suspendedUsers=revoked_owners,
             warning=warning,
         )
-
     async def void_batch(
         self, batch_id: str, *, reclaim: bool, include_redeemed: bool, actor_id: str | None
     ) -> VoidBatchResponse:

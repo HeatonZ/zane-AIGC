@@ -9,9 +9,9 @@ interface BatchDetail { batch: Batch; codes: RedeemCode[]; counts: { unused: num
 /** 可绑定的服务（场景包）：id 是包 ID，title 是给人看的名字。 */
 interface ServiceOption { id: string; title: string }
 
-const statusLabels: Record<RedeemCode["status"], string> = { active: "未使用", unused: "未使用", redeemed: "已兑换", void: "已作废", voided: "已作废" };
+const statusLabels: Record<RedeemCode["status"], string> = { active: "有效", unused: "有效", redeemed: "有效", void: "已作废", voided: "已作废" };
 
-/** 管理端积分与卡密：发码（明文只返回一次）、批次明细、逐张/整批作废、按用户调账。 */
+/** 管理端积分与卡密：发码（卡密即独立凭证与余额载体）、批次明细、逐张/整批作废。 */
 export default function CreditManagement() {
   const { confirm, dialog } = useConfirmDialog();
   const [batches, setBatches] = useState<Batch[]>([]);
@@ -27,7 +27,6 @@ export default function CreditManagement() {
   const [pendingBatchId, setPendingBatchId] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ batchId: string; codes: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [redeemInput, setRedeemInput] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [detail, setDetail] = useState<BatchDetail | null>(null);
@@ -65,21 +64,6 @@ export default function CreditManagement() {
   useEffect(() => { void attempt(loadBatches); void attempt(loadServices); }, []);
   async function loadReconciliation() { setReconciliation(await accessApi<typeof reconciliation>("/api/v1/settings/credits/reconciliation")); }
   useEffect(() => { void attempt(loadReconciliation); }, []);
-
-  async function redeemCard() {
-    const code = redeemInput.trim();
-    if (!code) return;
-    setBusy(true); setError(""); setNotice("");
-    try {
-      const result = await accessApi<{ redeemed: boolean; alreadyRedeemed: boolean; faceValue: number; balance: { balance: number; reserved: number; available: number } }>("/api/v1/self/credits/redeem", jsonBody({ code }));
-      setNotice(result.alreadyRedeemed
-        ? "这张卡密已经兑换过，余额未重复增加。"
-        : "已兑换 " + formatPoints(result.faceValue) + " 积分，当前余额 " + formatPoints(result.balance.balance) + "。");
-      setRedeemInput("");
-      await loadReconciliation();
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-  }
-
   async function openDetail(target: string) {
     setError(""); setNotice("");
     try { setDetail(await accessApi<BatchDetail>("/api/v1/redeem-batches/" + encodeURIComponent(target) + "/codes")); }
@@ -113,13 +97,10 @@ export default function CreditManagement() {
   }
   async function voidCode(code: RedeemCode) {
     if (!detail) return;
-    const redeemed = code.status === "redeemed";
     const confirmed = await confirm({
-      title: redeemed ? "作废已兑换的卡密并收回积分" : "作废这张卡密",
-      message: redeemed
-        ? "这张卡已由 " + (code.redeemedBy ?? "某用户") + " 兑换，面值 " + formatPoints(code.faceValue) + " 分。作废会同时从该账户收回积分（余额不足就扣到 0，差额会如实显示），并写一条收回流水。作废后用户不能再兑换。"
-        : "将作废批次 " + detail.batch.name + " 中末四位 " + code.codeHint + " 的卡密（" + code.codeId + "）。作废后无法恢复，用户不能再兑换。",
-      confirmLabel: redeemed ? "作废并收回" : "作废",
+      title: "作废这张卡密并收回余额",
+      message: "将作废批次 " + detail.batch.name + " 中末四位 " + code.codeHint + " 的卡密（" + code.codeId + "），收回该卡密剩余余额并立即失效其活跃会话。作废后无法恢复。",
+      confirmLabel: "作废并收回",
       tone: "danger",
     });
     if (!confirmed) return;
@@ -173,18 +154,9 @@ export default function CreditManagement() {
 
   return <div className="access-stack">
     {dialog}
-    <header className="access-heading"><div><h1>积分与卡密</h1><p>卡密明文保存在本机数据库，可随时在批次明细里回读或导出；请只在发放与核对时查看，不要外传。</p></div><button className="button button-outline" onClick={() => void attempt(loadBatches)}>刷新批次</button></header>
+    <header className="access-heading"><div><h1>积分与卡密</h1><p>卡密本身即独立凭证与余额载体，明文保存在本机数据库，可随时在批次明细里回读或导出。</p></div><button className="button button-outline" onClick={() => void attempt(loadBatches)}>刷新批次</button></header>
     {error && <p role="alert" className="access-error">{error}</p>}
     {notice && <p role="status" className="access-success">{notice}</p>}
-
-    <section className="access-card">
-      <h2>兑换卡密</h2>
-      <p className="access-muted">本机/局域网工作台只有一个共用账户，卡密兑换的积分直接充入该账户。</p>
-      <div className="credit-form">
-        <label>卡密<input className="text-input" value={redeemInput} onChange={e => setRedeemInput(e.target.value)} placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autoComplete="off" spellCheck={false} /></label>
-      </div>
-      <button className="button button-dark" disabled={busy || !redeemInput.trim()} onClick={() => void redeemCard()}>兑换充值</button>
-    </section>
 
     <section className="access-card">
       <h2>生成卡密批次</h2>
@@ -212,7 +184,7 @@ export default function CreditManagement() {
       <div className="user-run-history-heading"><h2>批次</h2><button className="run-icon-button" onClick={() => void attempt(loadBatches)}>刷新</button></div>
       <ul className="access-list">{batches.map(batch => <li key={batch.batchId}>
         <button className="access-link" onClick={() => void openDetail(batch.batchId)}>{batch.name}<small>{batch.batchId} · 面值 {formatPoints(batch.faceValue)} · {batch.codeCount} 张{batch.packageId ? " · 绑定 " + batch.packageId : ""}{batch.expiresAt ? " · 有效期至 " + batch.expiresAt.slice(0, 10) : ""}</small></button>
-        <small>未用 {batch.unused} · 已用 {batch.redeemed} · 作废 {batch.voided}</small>
+        <small>有效 {batch.unused + batch.redeemed} · 作废 {batch.voided}</small>
       </li>)}</ul>
       {!batches.length && <p>还没有批次。</p>}
     </section>
@@ -221,20 +193,20 @@ export default function CreditManagement() {
       <div className="user-run-history-heading"><h2>{detail.batch.name} · 明细</h2><div className="access-inline">
         <button className="button button-outline" onClick={() => void openDetail(detail.batch.batchId)}>刷新明细</button>
         <button className="button button-outline" disabled={!detail.recoverable} onClick={downloadDetail}>导出本批卡密 .txt</button>
-        <button className="button button-danger" disabled={busy || detail.counts.unused === 0 && detail.counts.redeemed === 0} onClick={() => void voidBatch()}>整批作废并收回（未用 {detail.counts.unused} · 已用 {detail.counts.redeemed}）</button>
+        <button className="button button-danger" disabled={busy || detail.counts.unused === 0 && detail.counts.redeemed === 0} onClick={() => void voidBatch()}>整批作废并收回（有效 {detail.counts.unused + detail.counts.redeemed}）</button>
         <button className="button button-outline" onClick={() => setDetail(null)}>收起</button>
       </div></div>
-      <p className="access-muted">未用 {detail.counts.unused} · 已用 {detail.counts.redeemed} · 作废 {detail.counts.voided}。卡密明文保存在本机数据库，可随时回读与导出；请只在需要发放或核对时查看，不要截图外传。</p>
+      <p className="access-muted">有效 {detail.counts.unused + detail.counts.redeemed} · 作废 {detail.counts.voided}。卡密本身即独立凭证与余额载体，明文保存在本机数据库，可随时回读与导出。</p>
       {!detail.recoverable && <p className="access-error">这个批次创建于明文存储上线之前，库里只有哈希，无法回读卡密；如需发放请作废后重新生成。</p>}
       <ul className="access-list">{detail.codes.map(code => <li key={code.codeId}>
         <span>
           <strong className={code.code ? "redeem-code-plain" : "access-muted"}>{code.code ?? "（不可回读 · 末四位 " + code.codeHint + "）"}</strong>
-          <small>{code.codeId} · 面值 {formatPoints(code.faceValue)}{code.redeemedBy ? " · 兑换人 " + code.redeemedBy : ""}{code.redeemedAt ? " · " + code.redeemedAt : ""}{code.voidedAt ? " · 作废于 " + code.voidedAt : ""}{code.reclaimedFaceValue ? " · 已收回 " + formatPoints(code.reclaimedFaceValue) : ""}{code.expiresAt ? " · 有效期至 " + code.expiresAt.slice(0, 10) : ""}</small>
+          <small>{code.codeId} · 面值 {formatPoints(code.faceValue)}{code.voidedAt ? " · 作废于 " + code.voidedAt : ""}{code.reclaimedFaceValue ? " · 已收回 " + formatPoints(code.reclaimedFaceValue) : ""}{code.expiresAt ? " · 有效期至 " + code.expiresAt.slice(0, 10) : ""}</small>
         </span>
         <span className="access-inline">
-          <strong className={code.status === "redeemed" ? "credit-positive" : (code.status === "void" || code.status === "voided") ? "credit-negative" : ""}>{statusLabels[code.status]}</strong>
+          <strong className={(code.status === "void" || code.status === "voided") ? "credit-negative" : "credit-positive"}>{statusLabels[code.status]}</strong>
           <button className="button button-outline" disabled={!code.code} onClick={() => void copyCode(code.code!)}>复制</button>
-          <button className="button button-outline" disabled={busy || code.status === "void" || code.status === "voided"} onClick={() => void voidCode(code)}>{code.status === "redeemed" ? "作废并收回" : "作废"}</button>
+          <button className="button button-outline" disabled={busy || code.status === "void" || code.status === "voided"} onClick={() => void voidCode(code)}>作废并收回</button>
         </span>
       </li>)}</ul>
       {!detail.codes.length && <p>这个批次没有码。</p>}
