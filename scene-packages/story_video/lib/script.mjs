@@ -7,6 +7,7 @@ import {
   resolveEffectiveStyle,
   resolveStylePreset,
 } from "./style_presets.mjs";
+import { assignFrameBeats } from "./narrative.mjs";
 
 const MAX_AUTO_IMAGES = 8;
 export { DEFAULT_IMAGE_STYLE };
@@ -162,14 +163,18 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
 export function buildFramePlan(rawPrompts, storyLines, style) {
   const prompts = parseImagePrompts(rawPrompts, storyLines, style);
   const total = prompts.length;
+  const beats = assignFrameBeats(total);
   return prompts.map((prompt, idx) => {
     const frameId = `f${String(idx + 1).padStart(2, "0")}`;
     const start = total > 0 ? Math.floor((idx * storyLines.length) / total) : 0;
     const end = total > 0 ? Math.max(start + 1, Math.floor(((idx + 1) * storyLines.length) / total)) : 0;
     const excerpt = storyLines.slice(start, end).join(" ");
+    const beat = beats[idx] || null;
     return {
       frameId,
       index: idx + 1,
+      beatRole: beat?.role || "",
+      beatLabel: beat?.label || "",
       text: excerpt,
       prompt,
       selectedTakeId: null,
@@ -196,4 +201,42 @@ export function buildDefaultBgmCaption(rawPrompt, storyLines, stylePreset = "") 
     return "温暖舒缓的叙事背景纯音乐，轻钢琴与柔和弦乐，情绪克制不喧宾夺主";
   }
   return `适配以下第三人称说书人短故事氛围的背景纯音乐，情绪克制流畅、不压人声：${preview}`;
+}
+
+export function splitSubtitleCues(storyLines, maxChars = 22) {
+  const lines = Array.isArray(storyLines) ? storyLines : [];
+  const cues = [];
+  const limit = Math.max(10, Number(maxChars) || 22);
+  for (const raw of lines) {
+    const line = String(raw ?? "").trim();
+    if (!line) continue;
+    if (line.length <= limit) {
+      cues.push(line);
+      continue;
+    }
+    const clauses = line
+      .split(/(?<=[，、；：,;:。！？!?])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (clauses.length <= 1) {
+      cues.push(line);
+      continue;
+    }
+    const grouped = [];
+    for (const clause of clauses) {
+      const prev = grouped[grouped.length - 1];
+      if (prev && prev.length + clause.length <= limit) {
+        grouped[grouped.length - 1] = prev + clause;
+      } else if (prev && clause.length <= 4 && prev.length + clause.length <= limit + 4) {
+        grouped[grouped.length - 1] = prev + clause;
+      } else {
+        grouped.push(clause);
+      }
+    }
+    for (let i = 0; i < grouped.length; i += 1) {
+      const cleaned = i < grouped.length - 1 ? grouped[i].replace(/[，、,;]+$/, "") : grouped[i];
+      if (cleaned) cues.push(cleaned);
+    }
+  }
+  return cues;
 }

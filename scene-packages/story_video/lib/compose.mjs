@@ -11,6 +11,7 @@ import {
   parseImagePrompts,
   resolveImageStyle,
   splitStoryIntoLines,
+  splitSubtitleCues,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
 import { normalizeBool, normalizeRatioOption } from "./state.mjs";
@@ -18,6 +19,11 @@ import {
   resolveEffectiveNegative,
   resolveEffectiveVoiceInstruct,
 } from "./style_presets.mjs";
+import {
+  evaluateStoryCraft,
+  formatStrictGateError,
+  normalizeNarrativeGate,
+} from "./narrative.mjs";
 
 const VALID_POSITIONS = new Set(["center", "bottom", "top", "none"]);
 const VALID_SIZES = new Set(["small", "medium", "large", "xlarge"]);
@@ -79,6 +85,23 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
 
   if (!uploadedVoice.length && !storyLines.length) {
     throw new Error("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
+  }
+
+  const narrativeGate = normalizeNarrativeGate(inputs.narrative_gate, "warn");
+  let narrativeAudit = null;
+  if (storyLines.length) {
+    narrativeAudit = evaluateStoryCraft({
+      story: inputs.story,
+      storyLines,
+      hookLine: inputs.hook_line,
+      twistOrInsight: inputs.twist_or_insight,
+      takeaway: inputs.takeaway,
+      storyTrack: inputs.story_track,
+      frameCount: uploadedImages.length || Math.min(8, Math.max(1, storyLines.length)),
+    });
+    if (narrativeGate === "strict" && !narrativeAudit.passed) {
+      throw new Error(formatStrictGateError(narrativeAudit));
+    }
   }
 
   // 1. 准备配音（优先使用上传的配音音频；否则整段一次调用 TTS 生成以保持自然语速与语调连贯）
@@ -256,7 +279,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     images,
     narrationAudios,
     ...(bgmAudio ? { bgmAudio, bgmVolume } : {}),
-    cues: storyLines.map((text) => ({ text })),
+    cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     ratio,
     motion,
     transition,
@@ -307,6 +330,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         charsPerSec,
       },
       imageStyle,
+      ...(narrativeAudit ? { narrativeAudit } : {}),
       ...(stylePreset ? { stylePreset } : {}),
       ...(characterReferenceRunId ? { characterReferenceRunId } : {}),
       ...(characterReferenceImage ? { characterReferenceImage } : {}),

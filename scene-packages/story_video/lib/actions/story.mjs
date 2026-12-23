@@ -3,6 +3,12 @@
  * 自动继承所属系列的画风、音色、字幕、画幅与定妆资产，并自动拆句与初始化静帧队列（f01..fNN）。
  */
 import { buildFramePlan, resolveImageStyle, splitStoryIntoLines } from "../script.mjs";
+import {
+  evaluateStoryCraft,
+  formatStrictGateError,
+  normalizeNarrativeGate,
+  resolveStoryTrack,
+} from "../narrative.mjs";
 import { normalizeMediaList } from "../sdk.mjs";
 import {
   createEmptySeries,
@@ -45,6 +51,15 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   if (inputs.title !== undefined && String(inputs.title).trim()) {
     doc.title = String(inputs.title).trim();
   }
+  if (inputs.story_track !== undefined && String(inputs.story_track).trim()) {
+    doc.story_track = resolveStoryTrack(inputs.story_track).id;
+  }
+  if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
+    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "warn");
+  }
+  if (inputs.hook_line !== undefined) doc.hook_line = String(inputs.hook_line ?? "").trim();
+  if (inputs.twist_or_insight !== undefined) doc.twist_or_insight = String(inputs.twist_or_insight ?? "").trim();
+  if (inputs.takeaway !== undefined) doc.takeaway = String(inputs.takeaway ?? "").trim();
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
   }
@@ -147,6 +162,23 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     });
   }
 
+  const effectiveGate = normalizeNarrativeGate(ctx.narrative_gate, "warn");
+  if (doc.story || doc.hook_line || doc.twist_or_insight || doc.takeaway) {
+    const audit = evaluateStoryCraft({
+      story: doc.story,
+      storyLines: doc.storyLines || [],
+      hookLine: doc.hook_line,
+      twistOrInsight: doc.twist_or_insight,
+      takeaway: doc.takeaway,
+      storyTrack: ctx.story_track,
+      frameCount: doc.frames?.length || 6,
+    });
+    if (effectiveGate === "strict" && !audit.passed) {
+      throw new Error(formatStrictGateError(audit));
+    }
+    doc.narrativeAudit = audit;
+  }
+
   doc.deleted = false;
   doc.deletedAt = null;
   doc.updatedAt = now;
@@ -179,7 +211,11 @@ export async function createStory({ framework, inputs = {}, log }) {
   await syncStorySummary(framework, storyDoc, log);
 
   const label = storyLabel(series, episodeNo);
-  log?.("info", "故事分篇已初始化", { series, episodeNo, frameCount: storyDoc.frames.length });
+  const audit = storyDoc.narrativeAudit || null;
+  const auditSuffix = audit
+    ? `；叙事质检 ${audit.grade}（${audit.score}/100${audit.issues.length ? `，${audit.issues.length} 条改进建议` : "，已通过"}）`
+    : "";
+  log?.("info", "故事分篇已初始化", { series, episodeNo, frameCount: storyDoc.frames.length, narrativeScore: audit?.score ?? null });
   return {
     outputs: {
       action: "create_story",
@@ -187,15 +223,19 @@ export async function createStory({ framework, inputs = {}, log }) {
       episodeNo,
       storyId: storyKey(series, episodeNo),
       title: storyDoc.title || label,
+      storyTrack: audit?.track?.id || storyDoc.story_track || "freeform",
+      narrativeAudit: audit,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       frames: storyDoc.frames.map((f) => ({
         frameId: f.frameId,
+        beatRole: f.beatRole || "",
+        beatLabel: f.beatLabel || "",
         text: f.text,
         prompt: f.prompt,
         takeCount: f.takes.length,
       })),
-      message: `已创建「${label}」，共拆出 ${storyDoc.storyLines.length} 句字幕与 ${storyDoc.frames.length} 个待出静帧（${storyDoc.frames.map((f) => f.frameId).join(", ")}）。`,
+      message: `已创建「${label}」，共拆出 ${storyDoc.storyLines.length} 句字幕与 ${storyDoc.frames.length} 个待出静帧（${storyDoc.frames.map((f) => f.frameId).join(", ")}）${auditSuffix}。`,
     },
   };
 }
@@ -218,16 +258,22 @@ export async function updateStory({ framework, inputs = {}, log }) {
     log,
   );
   await syncStorySummary(framework, storyDoc, log);
+  const audit = storyDoc.narrativeAudit || null;
+  const auditSuffix = audit
+    ? `；叙事质检 ${audit.grade}（${audit.score}/100${audit.issues.length ? `，${audit.issues.length} 条改进建议` : "，已通过"}）`
+    : "";
   return {
     outputs: {
       action: "update_story",
       series,
       episodeNo,
       storyId: storyKey(series, episodeNo),
+      storyTrack: audit?.track?.id || storyDoc.story_track || "freeform",
+      narrativeAudit: audit,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       narrationStale: Boolean(storyDoc.narration?.stale),
-      message: `已更新「${storyLabel(series, episodeNo)}」文案与分镜规划。`,
+      message: `已更新「${storyLabel(series, episodeNo)}」文案与分镜规划${auditSuffix}。`,
     },
   };
 }

@@ -1,9 +1,9 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.1.1",
-    "summary": "第三人称说书人静帧故事工坊：支持一键直出，也支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与复用旁白重合成 MP4。",
-    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n2. 系列与故事分片账本（create_series / create_story）：系列级画风、风格预设、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n3. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n4. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【生成边界与验收指引】\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
+    "version": "3.2.1",
+    "summary": "第三人称说书人静帧故事工坊：内置强叙事引擎（高完播赛道模板、卖点三问门禁、5 拍结构与 AI 味质检），支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与复用旁白重合成 MP4。",
+    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 强叙事引擎（v3.2.0）：内置 4 类高完播静帧赛道（人性微悬疑/反转故事、现代暗黑寓言、冷门真实历史/人物切片、反常识认知拆解），支持故事卖点三问（hook_line / twist_or_insight / takeaway）、5 拍静帧骨架与 AI 陈词滥调质检门禁（narrative_gate: warn / strict）。\n2. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【内容创作与验收硬规】\n- 严禁空镜慢抒情开场（如“深秋细雨蒙蒙的江南老街、青石板、老修表匠、泛黄信纸、背影渐远”）；前 3 秒必须抛出反常细节、具体数字或冲突。\n- 中后段必须有信息差反转或认知翻转，并用具体代价/抉择落地意义。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
     "adminRuns": {
       "enabled": true,
       "label": "故事视频",
@@ -82,6 +82,57 @@
         "required": false
       },
       {
+        "key": "story_track",
+        "type": "select",
+        "label": "高完播叙事赛道（可选；系列配置后自动继承）",
+        "required": false,
+        "options": [
+          "suspense_twist",
+          "modern_fable",
+          "hidden_history",
+          "counter_intuitive",
+          "silver_wisdom",
+          "freeform"
+        ],
+        "defaultValue": "freeform"
+      },
+      {
+        "key": "narrative_gate",
+        "type": "select",
+        "label": "叙事质量门禁（warn 输出质检评分与建议 / strict 未过审拒绝创建 / off 关闭）",
+        "required": false,
+        "options": [
+          "warn",
+          "strict",
+          "off"
+        ],
+        "defaultValue": "warn"
+      },
+      {
+        "key": "hook_line",
+        "type": "text",
+        "label": "故事卖点一：前 3 秒钩子句（反常结果/怪规矩/反常识事实，禁止空镜抒情）",
+        "required": false,
+        "placeholder": "例如：城中村修了三十年表的店有个怪规矩——停在凌晨 3 点 17 分的表，一律不修。",
+        "maximum": 120
+      },
+      {
+        "key": "twist_or_insight",
+        "type": "text",
+        "label": "故事卖点二：核心反转或认知翻转（中后段打破前半段预期的关键一击）",
+        "required": false,
+        "placeholder": "例如：拆开后盖才发现机芯根本没坏，是父亲当年在事故时刻亲手拉出的表冠。",
+        "maximum": 160
+      },
+      {
+        "key": "takeaway",
+        "type": "text",
+        "label": "故事卖点三：核心落点与意义（观众看完会记住并愿意讨论的一句话）",
+        "required": false,
+        "placeholder": "例如：有些时间不是用来修复的，而是用来提醒活下来的人别忘掉的。",
+        "maximum": 120
+      },
+      {
         "key": "story",
         "type": "textarea",
         "label": "第三人称故事文案 / 说书人旁白字幕",
@@ -100,6 +151,7 @@
           "历史评书厚涂",
           "冷峻悬疑纪实",
           "都市情感胶片",
+          "年代写实电影",
           "自由发挥（自定义）"
         ],
         "defaultValue": "电影感叙事插画"
@@ -487,7 +539,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "静帧故事视频全链路工具集：既保留一键直出（create_story_video），也提供系列继承（create_series/update_series/delete_series）、分篇拆句（create_story/update_story/delete_story）、定妆与资产版本管理（generate_assets/manage_assets）、逐镜抽卡选图（produce_frame/select_frame_take）、旁白与配乐缓存（synthesize_voice/generate_bgm）以及复用缓存合片（assemble_story）。文字/数字/印章易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+      "description": "静帧故事视频全链路工具集（v3.2.0 强叙事引擎）：内置 4 类高完播赛道（suspense_twist 人性微悬疑反转 / modern_fable 现代暗黑寓言 / hidden_history 冷门真实历史 / counter_intuitive 反常识认知拆解）、故事卖点三问（hook_line / twist_or_insight / takeaway）、5 拍静帧骨架与 AI 味质检门禁（narrative_gate: warn / strict）。写文案前必须先确立强钩子（禁止空镜抒情与雨夜老街/青石板/老修表匠/泛黄信纸等 AI 套话）、中后段信息差反转与明确主题落点。文字/数字/印章易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
@@ -499,9 +551,14 @@
         {
           "action": "create_story_video",
           "toolName": "create_story_video",
-          "description": "一键生成静帧短故事视频 MP4（默认第三人称说书人旁白 + 多张高清静帧 + 大字幕 + 可选配乐），支持 style_preset、style_lock 与 symbolic_prop_mode。",
+          "description": "一键生成静帧短故事视频 MP4（默认第三人称说书人旁白 + 多张高清静帧 + 大字幕 + 可选配乐），支持 story_track、hook_line/twist_or_insight/takeaway 叙事质检、style_preset、style_lock 与 symbolic_prop_mode。",
           "inputFields": [
             "story",
+            "story_track",
+            "narrative_gate",
+            "hook_line",
+            "twist_or_insight",
+            "takeaway",
             "images",
             "voice_audio",
             "ratio",
@@ -537,10 +594,12 @@
         {
           "action": "create_series",
           "toolName": "create_series",
-          "description": "新建故事系列并保存全局设定（画风预设、画风锁、负向词、说书人音色、字幕、画幅、symbolic_prop_mode 与参考资产），后续故事自动继承。",
+          "description": "新建故事系列并保存全局设定（叙事赛道 story_track、叙事门禁 narrative_gate、画风预设、画风锁、负向词、说书人音色、字幕、画幅、symbolic_prop_mode 与参考资产），后续故事自动继承并返回该赛道的 5 拍创作模板。",
           "inputFields": [
             "series",
             "series_bible",
+            "story_track",
+            "narrative_gate",
             "style_preset",
             "image_style",
             "style_lock",
@@ -570,10 +629,12 @@
         {
           "action": "update_series",
           "toolName": "update_series",
-          "description": "更新已有故事系列的全局设定或参考资产。",
+          "description": "更新已有故事系列的全局设定、叙事赛道/门禁或参考资产。",
           "inputFields": [
             "series",
             "series_bible",
+            "story_track",
+            "narrative_gate",
             "style_preset",
             "image_style",
             "style_lock",
@@ -615,11 +676,16 @@
         {
           "action": "create_story",
           "toolName": "create_story",
-          "description": "在指定系列下创建一篇故事，自动继承系列设定、切分字幕句段并初始化待出静帧队列（f01..fNN）。",
+          "description": "在指定系列下创建一篇故事：强制执行叙事质检（检查前 3 秒钩子、信息差反转、核心落点与 AI 味黑名单；narrative_gate=strict 时未达标直接拦截），自动切分字幕并按 5 拍结构（hook→setup→escalation→twist→cost→aftermath）初始化静帧队列。",
           "inputFields": [
             "series",
             "episode_no",
             "title",
+            "story_track",
+            "narrative_gate",
+            "hook_line",
+            "twist_or_insight",
+            "takeaway",
             "story",
             "image_prompts",
             "images",
@@ -652,11 +718,16 @@
         {
           "action": "update_story",
           "toolName": "update_story",
-          "description": "更新已有故事的文案、分镜提示词或参数，保留既有静帧历史版本。",
+          "description": "更新已有故事的卖点三问、文案、分镜提示词或参数，重新执行叙事质检并保留既有静帧历史版本。",
           "inputFields": [
             "series",
             "episode_no",
             "title",
+            "story_track",
+            "narrative_gate",
+            "hook_line",
+            "twist_or_insight",
+            "takeaway",
             "story",
             "image_prompts",
             "style_preset",

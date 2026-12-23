@@ -88,8 +88,11 @@ def _escape_ass_text(text: str) -> str:
     )
 
 
+_NO_LINE_START_PUNCT = frozenset("。，、！？；：”’》）】…,.!?;:)]}")
+
+
 def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
-    """Wrap subtitle text by visual width (CJK=1.0, ASCII=0.55) to prevent overflow."""
+    """Wrap subtitle text by visual width (CJK=1.0, ASCII=0.55) without orphan punctuation lines."""
     cleaned = _escape_ass_text(text.strip())
     if not cleaned:
         return ""
@@ -104,6 +107,10 @@ def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
         for ch in para:
             ch_units = 0.55 if ord(ch) < 128 else 1.0
             if buf and units + ch_units > max_units:
+                if ch in _NO_LINE_START_PUNCT:
+                    buf.append(ch)
+                    units += ch_units
+                    continue
                 out_lines.append("".join(buf).strip())
                 buf = [ch]
                 units = ch_units
@@ -230,11 +237,17 @@ def build_story_ffmpeg_args(
 
     args: list[str] = [ffmpeg, "-nostdin", "-v", "error", "-y"]
     clip_durs: list[float] = []
+    use_ken_burns = motion == "ken_burns"
     for i, (img_path, dur) in enumerate(zip(image_paths, image_durations)):
         # Extend non-last clips by fade_dur so xfade overlap preserves exact total duration
         eff_dur = dur + (fade_dur if (use_fade and i < n_imgs - 1) else 0.0)
         clip_durs.append(eff_dur)
-        args.extend(["-loop", "1", "-framerate", str(fps), "-t", f"{eff_dur:.3f}", "-i", str(img_path)])
+        if use_ken_burns:
+            # Feed each still once and let zoompan emit d=frames from a 4x oversampled canvas
+            # so subpixel pan/zoom stays silky-smooth without 1px integer-truncation jitter.
+            args.extend(["-i", str(img_path)])
+        else:
+            args.extend(["-loop", "1", "-framerate", str(fps), "-t", f"{eff_dur:.3f}", "-i", str(img_path)])
 
     for narr_path in narration_paths:
         args.extend(["-i", str(narr_path)])
@@ -245,19 +258,21 @@ def build_story_ffmpeg_args(
         args.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
 
     filters: list[str] = []
-    up_w = int(round(width * 1.12))
-    up_h = int(round(height * 1.12))
+    oversample = 4 if max(width, height) <= 1920 else 2
+    kb_w = width * oversample
+    kb_h = height * oversample
     for i, eff_dur in enumerate(clip_durs):
         frames = max(1, int(round(eff_dur * fps)))
-        if motion == "ken_burns":
+        if use_ken_burns:
+            denom = max(1, frames - 1)
             zoom_expr = (
-                f"1+0.08*(on/{frames})" if i % 2 == 0 else f"1.08-0.08*(on/{frames})"
+                f"1+0.08*(on/{denom})" if i % 2 == 0 else f"1.08-0.08*(on/{denom})"
             )
             filters.append(
-                f"[{i}:v]scale={up_w}:{up_h}:force_original_aspect_ratio=increase,"
-                f"crop={up_w}:{up_h},"
+                f"[{i}:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={kb_w}:{kb_h},"
                 f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                f"d=1:s={width}x{height}:fps={fps},format=yuv420p,setsar=1[v{i}]"
+                f"d={frames}:s={width}x{height}:fps={fps},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[v{i}]"
             )
         else:
             filters.append(

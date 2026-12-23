@@ -28,6 +28,12 @@ import {
   parseImagePrompts,
   splitStoryIntoLines,
 } from "./lib/script.mjs";
+import {
+  assignFrameBeats,
+  evaluateStoryCraft,
+  findAiCliches,
+  resolveStoryTrack,
+} from "./lib/narrative.mjs";
 
 export default function createPackage(framework) {
   const handlers = {
@@ -70,4 +76,8 @@ export const __test = {
   buildCoverPrompt,
   estimateBgmSeconds,
   buildDefaultBgmCaption,
+  evaluateStoryCraft,
+  resolveStoryTrack,
+  assignFrameBeats,
+  findAiCliches,
 };

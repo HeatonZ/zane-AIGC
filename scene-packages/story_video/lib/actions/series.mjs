@@ -20,17 +20,29 @@ import {
   toCompactAssetRef,
   updateDoc,
 } from "../state.mjs";
-import { resolveEffectiveStyle, resolveEffectiveVoiceInstruct } from "../style_presets.mjs";
+import {
+  isDefaultOrPresetStyle,
+  isDefaultOrPresetVoiceInstruct,
+  resolveEffectiveStyle,
+  resolveEffectiveVoiceInstruct,
+} from "../style_presets.mjs";
+import { normalizeNarrativeGate, resolveStoryTrack } from "../narrative.mjs";
 
 function applySeriesFields(doc, inputs) {
   const now = new Date().toISOString();
   if (inputs.series_bible !== undefined) doc.series_bible = String(inputs.series_bible ?? "").trim();
+  if (inputs.story_track !== undefined && String(inputs.story_track).trim()) {
+    doc.story_track = resolveStoryTrack(inputs.story_track).id;
+  }
+  if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
+    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "warn");
+  }
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
   }
   if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
     doc.image_style = String(inputs.image_style).trim();
-  } else if (inputs.style_preset && !doc.image_style) {
+  } else if (inputs.style_preset && isDefaultOrPresetStyle(doc.image_style)) {
     doc.image_style = resolveEffectiveStyle({ stylePreset: doc.style_preset });
   }
   if (inputs.style_lock !== undefined) doc.style_lock = String(inputs.style_lock ?? "").trim();
@@ -49,7 +61,7 @@ function applySeriesFields(doc, inputs) {
   }
   if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
     doc.voice_instruct = String(inputs.voice_instruct).trim();
-  } else if (inputs.style_preset && !doc.voice_instruct) {
+  } else if (inputs.style_preset && isDefaultOrPresetVoiceInstruct(doc.voice_instruct)) {
     doc.voice_instruct = resolveEffectiveVoiceInstruct({ stylePreset: doc.style_preset });
   }
   if (inputs.subtitle_position !== undefined && String(inputs.subtitle_position).trim()) {
@@ -118,11 +130,16 @@ export async function createSeries({ framework, inputs = {}, log }) {
     log,
   );
   await syncSeriesSummary(framework, doc, log);
-  log?.("info", "故事系列已创建/更新", { series, stylePreset: doc.style_preset });
+  const trackGuide = resolveStoryTrack(doc.story_track);
+  log?.("info", "故事系列已创建/更新", { series, stylePreset: doc.style_preset, storyTrack: trackGuide.id });
   return {
     outputs: {
       action: "create_series",
       series,
+      storyTrack: trackGuide.id,
+      storyTrackLabel: trackGuide.label,
+      narrativeGate: doc.narrative_gate || "warn",
+      trackGuide,
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
       ratio: doc.ratio,
@@ -130,7 +147,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
-      message: `已保存系列「${series}」全局设定，后续故事将自动继承画风、音色与定妆参考资产。`,
+      message: `已保存系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "warn"}），后续故事将自动继承画风、音色与定妆参考资产。`,
     },
   };
 }
@@ -148,10 +165,15 @@ export async function updateSeries({ framework, inputs = {}, log }) {
     log,
   );
   await syncSeriesSummary(framework, doc, log);
+  const trackGuide = resolveStoryTrack(doc.story_track);
   return {
     outputs: {
       action: "update_series",
       series,
+      storyTrack: trackGuide.id,
+      storyTrackLabel: trackGuide.label,
+      narrativeGate: doc.narrative_gate || "warn",
+      trackGuide,
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
       ratio: doc.ratio,
@@ -159,7 +181,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
-      message: `已更新系列「${series}」全局设定。`,
+      message: `已更新系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "warn"}）。`,
     },
   };
 }

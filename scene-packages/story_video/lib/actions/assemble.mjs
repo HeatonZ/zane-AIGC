@@ -4,6 +4,7 @@
  */
 import { generateBgm, synthesizeVoice } from "./audio.mjs";
 import { generateCover } from "./cover.mjs";
+import { splitSubtitleCues } from "../script.mjs";
 import { produceFrame } from "./frames.mjs";
 import {
   createEmptySeries,
@@ -98,7 +99,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     images,
     narrationAudios: [storyDoc.narration.audio],
     ...(bgmAudio ? { bgmAudio, bgmVolume: ctx.bgm_volume } : {}),
-    cues: storyLines.map((text) => ({ text })),
+    cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     ratio: ctx.ratio,
     motion: ctx.motion,
     transition: ctx.transition,

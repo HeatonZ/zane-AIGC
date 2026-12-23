@@ -392,3 +392,137 @@ describe("story_video v3.1.1 — ref-image routing, Tela fallback, and framing p
     expect(p2).not.toContain("手机/咖啡");
   });
 });
+
+describe("story_video v3.1.2 — rhythmic subtitle cue splitting", () => {
+  test("splitSubtitleCues breaks long sentences into 1-2 line rhythmic cues without tiny orphans", async () => {
+    const { splitSubtitleCues } = await import("../lib/script.mjs");
+    const cues = splitSubtitleCues([
+      "陈伯戴上目镜仔细端详片刻，没有多问一句，只转身拉开抽屉，取出那只早已擦拭得温润发亮的黄铜怀表，轻轻拨动发条。",
+    ]);
+    expect(cues.length).toBeGreaterThanOrEqual(3);
+    for (const c of cues) {
+      expect(c.length).toBeLessThanOrEqual(26);
+      expect(c.endsWith("，")).toBe(false);
+    }
+    expect(cues[cues.length - 1].endsWith("。")).toBe(true);
+  });
+});
+
+describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing & strict gate", () => {
+  test("flags AI-cliche soft scenic openers and missing story brief with low score", () => {
+    const audit = __test.evaluateStoryCraft({
+      storyTrack: "suspense_twist",
+      story:
+        "深秋细雨蒙蒙的江南老街拐角，青石板倒映着温柔的灯光。老修表匠在灯下静静擦拭着桌面，年轻女孩推门走进铺子，递上一只旧怀表。老修表匠慢慢修好怀表，女孩眼眶湿润，撑伞缓缓远去，余韵悠长。",
+    });
+    expect(audit.passed).toBe(false);
+    expect(audit.score).toBeLessThan(65);
+    expect(audit.clichesFound.length).toBeGreaterThanOrEqual(3);
+    const codes = audit.issues.map((it) => it.code);
+    expect(codes).toContain("MISSING_STORY_BRIEF");
+    expect(codes).toContain("SOFT_SCENIC_OPENER");
+    expect(codes).toContain("AI_CLICHE_DETECTED");
+    expect(codes).toContain("NO_TURNING_SIGNAL");
+  });
+
+  test("rewards strong hook, concrete details, twist, and takeaway with passing S/A grade", () => {
+    const audit = __test.evaluateStoryCraft({
+      storyTrack: "suspense_twist",
+      hookLine: "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，老板一律不修，还会当场退钱。",
+      twistOrInsight: "拆开后盖才发现机芯根本没坏，是30年前事故发生那一刻父亲亲手拉出的表冠。",
+      takeaway: "有些时间不是用来修复的，而是用来提醒活下来的人别忘掉的。",
+      story:
+        "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，老板一律不修。这天傍晚，26岁的林知夏把一只停在3点17分的旧怀表拍在柜台上，出价5000块非修不可。老板拧开后盖，却愣住了——里面的游丝和齿轮完好无损，表冠是被人故意拔出来卡死的。直到老板说出30年前那场3点17分的厂区事故，林知夏才明白，父亲当年留下的根本不是一块坏表。临走前，她没有把表冠按回去，而是亲手把它重新拉了出来。",
+      frameCount: 6,
+    });
+    expect(audit.passed).toBe(true);
+    expect(audit.score).toBeGreaterThanOrEqual(88);
+    expect(audit.grade).toBe("S");
+    expect(audit.clichesFound).toEqual([]);
+    expect(audit.beatPlan.map((b) => b.role)).toEqual([
+      "hook",
+      "setup",
+      "escalation",
+      "twist",
+      "cost",
+      "aftermath",
+    ]);
+  });
+
+  test("strict narrative_gate inherited from series blocks weak stories and passes strong stories with beat roles", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "凌晨三点档案",
+        story_track: "suspense_twist",
+        narrative_gate: "strict",
+      },
+    });
+    expect(sRes.outputs.storyTrack).toBe("suspense_twist");
+    expect(sRes.outputs.narrativeGate).toBe("strict");
+    expect(sRes.outputs.trackGuide.label).toContain("悬疑");
+
+    await expect(
+      pkg.run({
+        action: "create_story",
+        inputs: {
+          series: "凌晨三点档案",
+          episode_no: "1",
+          story: "深秋细雨蒙蒙的江南老街上，老修表匠点亮暖黄的灯光，静静修表，岁月静好。",
+        },
+      })
+    ).rejects.toThrow("故事叙事门禁未通过");
+
+    const okRes = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "凌晨三点档案",
+        episode_no: "1",
+        title: "停在3点17分的表",
+        hook_line: "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，一律不修。",
+        twist_or_insight: "机芯根本没坏，是当年事故发生时父亲亲手拉出的表冠。",
+        takeaway: "有些时间不是用来修复的，而是用来记住的。",
+        story:
+          "城中村修了30年表的店有个怪规矩：停在凌晨3点17分的表，一律不修。林知夏把一只停在3点17分的怀表放上柜台，出价5000元非修不可。老板拧开后盖却发现机芯毫发无损，表冠是被人刻意拉出卡死的。原来30年前那场3点17分的事故里，父亲用拉出的表冠留下了最后的时间证物。林知夏沉默了十秒，亲手把刚按下去的表冠又拉了出来。走出门时，她第一次觉得停住的时间比走动的更诚实。",
+      },
+    });
+    expect(okRes.outputs.narrativeAudit.passed).toBe(true);
+    expect(okRes.outputs.frames).toHaveLength(6);
+    expect(okRes.outputs.frames[0].beatRole).toBe("hook");
+    expect(okRes.outputs.frames[3].beatRole).toBe("twist");
+    expect(okRes.outputs.frames[5].beatRole).toBe("aftermath");
+
+    const summary = fw.storeMap.get("story-state")?.value;
+    expect(summary.stories["凌晨三点档案 #1"].narrativePassed).toBe(true);
+    expect(summary.stories["凌晨三点档案 #1"].storyTrack).toBe("suspense_twist");
+  });
+
+  test("v3.2.1: create_series applies style_preset imageStyle instead of leaking DEFAULT_IMAGE_STYLE, supports silver_wisdom track & deduplicates 画面无文字", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "银发清醒记",
+        story_track: "silver_wisdom",
+        style_preset: "年代写实电影",
+      },
+    });
+    expect(sRes.outputs.storyTrack).toBe("silver_wisdom");
+    expect(sRes.outputs.storyTrackLabel).toContain("中老年");
+    expect(sRes.outputs.imageStyle).toContain("中国当代与年代写实生活电影摄影质感");
+    expect(sRes.outputs.imageStyle).not.toContain("电影感插画");
+
+    const { composeShotPrompt } = await import("../lib/style_presets.mjs");
+    const shot = composeShotPrompt({
+      basePrompt: "中近景：68岁老人坐在客厅餐桌旁，画面无文字",
+      stylePreset: "年代写实电影",
+    });
+    const occurrences = shot.split("画面无文字").length - 1;
+    expect(occurrences).toBe(1);
+  });
+});

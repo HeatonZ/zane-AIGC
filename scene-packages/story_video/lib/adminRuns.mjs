@@ -68,20 +68,42 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   } else if (receipt.visualVerified === false) {
     badges.push({ label: "待看片验收", tone: "warn" });
   }
+  const narrativeAudit = outputs.narrativeAudit && typeof outputs.narrativeAudit === "object"
+    ? outputs.narrativeAudit
+    : null;
+  if (narrativeAudit && narrativeAudit.score !== undefined) {
+    badges.push({
+      label: `叙事 ${narrativeAudit.grade || ""} (${narrativeAudit.score}分)`.trim(),
+      tone: narrativeAudit.passed ? "ok" : "warn",
+    });
+  }
 
   const summaryFields = [];
   pushField(summaryFields, "动作", `${meta.label} (${rawAction})`);
   pushField(summaryFields, "系列", series);
+  pushField(summaryFields, "叙事赛道", narrativeAudit?.track?.label || outputs.storyTrackLabel || inputs.story_track);
   pushField(summaryFields, "风格预设", inputs.style_preset || outputs.stylePreset);
   pushField(summaryFields, "画幅", inputs.cover_ratio || outputs.ratio || inputs.ratio);
-  if (outputs.duration) pushField(summaryFields, "成片时长", `${outputs.duration} 秒`);
-  pushField(summaryFields, "画幅", inputs.ratio);
   if (outputs.duration) pushField(summaryFields, "成片时长", `${outputs.duration} 秒`);
   if (outputs.speechRate?.charsPerSec) {
     pushField(summaryFields, "旁白语速", `${outputs.speechRate.charsPerSec} 字/秒`);
   }
 
   const sections = [];
+  const briefItems = [];
+  pushField(briefItems, "前3秒钩子", inputs.hook_line || narrativeAudit?.brief?.hookLine);
+  pushField(briefItems, "核心反转/洞察", inputs.twist_or_insight || narrativeAudit?.brief?.twistOrInsight);
+  pushField(briefItems, "核心落点", inputs.takeaway || narrativeAudit?.brief?.takeaway);
+  if (Array.isArray(narrativeAudit?.clichesFound) && narrativeAudit.clichesFound.length > 0) {
+    pushField(briefItems, "AI 味告警", narrativeAudit.clichesFound.join("、"));
+  }
+  if (briefItems.length > 0) {
+    sections.push({
+      title: "故事卖点与叙事质检",
+      kind: "kv",
+      items: briefItems,
+    });
+  }
   const storyText = str(inputs.cover_prompt || inputs.story || inputs.frame_prompt);
   if (storyText) {
     sections.push({
