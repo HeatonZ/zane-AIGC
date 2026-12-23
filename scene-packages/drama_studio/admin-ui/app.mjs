@@ -49,6 +49,7 @@ const state = {
   loading: false,
   view: "board", // "board" | "timeline"
   seriesFilter: "all",
+  ownerFilter: "all",
   statusFilter: "all",
   search: "",
   showDeleted: false,
@@ -57,7 +58,6 @@ const state = {
   activeEpisodeSet: new Set(),
   selectedEpisodeKey: null,
   selectedStageKey: null,
-  drawerRunId: null,
   drawerRunId: null,
   drawerDetail: null,
   drawerLoading: false,
@@ -71,6 +71,28 @@ function esc(val) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function classifyOwner(ownerUserId) {
+  const raw = typeof ownerUserId === "string" ? ownerUserId.trim() : "";
+  if (raw.startsWith("card:")) {
+    const shortId = raw.slice(5, 13);
+    return { kind: "card", label: "卡券", badge: shortId ? `卡券 · ${shortId}` : "卡券", full: raw };
+  }
+  if (!raw || raw === "local-owner") {
+    return { kind: "owner", label: "管理员", badge: "管理员", full: raw || "local-owner" };
+  }
+  return { kind: "user", label: "用户", badge: `用户 · ${raw.slice(0, 8)}`, full: raw };
+}
+
+function renderOwnerPill(ownerKind, ownerBadge, ownerFull) {
+  if (ownerKind === "card") {
+    return `<span class="pill pill-card" title="${esc(ownerFull)}">${esc(ownerBadge)}</span>`;
+  }
+  if (ownerKind === "user") {
+    return `<span class="pill pill-user" title="${esc(ownerFull)}">${esc(ownerBadge)}</span>`;
+  }
+  return "";
 }
 
 function toAdminMediaUrl(url) {
@@ -190,8 +212,14 @@ function extractRunMeta(run) {
     });
   }
 
+  const ownerInfo = classifyOwner(run.ownerUserId);
+
   return {
     run,
+    ownerUserId: ownerInfo.full,
+    ownerKind: ownerInfo.kind,
+    ownerLabel: ownerInfo.label,
+    ownerBadge: ownerInfo.badge,
     action,
     actionLabel: ACTION_LABELS[action] || action,
     stageKey: stageObj.key,
@@ -208,6 +236,9 @@ function extractRunMeta(run) {
 }
 
 function isDeletedMeta(m) {
+  // 外部卡券/普通用户的剧集档案在各自独立状态空间，不能用管理员自身的 episode-state 判删除；运行中任务也永不隐藏
+  if (m.ownerKind !== "owner") return false;
+  if (m.run?.status === "running") return false;
   if (!state.stateLoaded) return false;
   if (!m.series || m.series === "未命名剧集") return false;
   if (!state.activeSeriesSet.has(m.series)) return true;
@@ -227,6 +258,7 @@ function getFilteredMetas(allMetas, { ignoreSeriesFilter = false } = {}) {
   const q = state.search.trim().toLowerCase();
   return allMetas.filter((m) => {
     if (!state.showDeleted && m.isDeleted) return false;
+    if (state.ownerFilter !== "all" && m.ownerKind !== state.ownerFilter) return false;
     if (!ignoreSeriesFilter && state.seriesFilter !== "all" && m.series !== state.seriesFilter) return false;
     if (state.statusFilter !== "all" && m.run.status !== state.statusFilter) return false;
     if (!q) return true;
@@ -236,6 +268,8 @@ function getFilteredMetas(allMetas, { ignoreSeriesFilter = false } = {}) {
       m.segmentKey.toLowerCase().includes(q) ||
       m.actionLabel.toLowerCase().includes(q) ||
       m.action.toLowerCase().includes(q) ||
+      m.ownerUserId.toLowerCase().includes(q) ||
+      m.ownerLabel.toLowerCase().includes(q) ||
       m.run.packageRunId.toLowerCase().includes(q)
     );
   });
@@ -320,16 +354,19 @@ function renderBoard(metas) {
     state.selectedStageKey = null;
   }
   const activeEp = allEpisodes.find((e) => e.key === state.selectedEpisodeKey) || allEpisodes[0];
-
   const sidebarHtml = groups
     .map((g) => {
       const isSeriesDeleted = g.episodes.every((ep) => ep.isDeleted);
-      const canDelete = !isSeriesDeleted && g.series !== "未命名剧集";
+      const hasCard = g.episodes.some((ep) => ep.metas.some((m) => m.ownerKind === "card"));
+      const hasUser = g.episodes.some((ep) => ep.metas.some((m) => m.ownerKind === "user"));
+      const hasOwner = g.episodes.some((ep) => ep.metas.some((m) => m.ownerKind === "owner"));
+      const canDelete = !isSeriesDeleted && hasOwner && g.series !== "未命名剧集";
       return `
       <div>
         <div class="series-group-title">
           <span title="${esc(g.series)}">${esc(g.series)}</span>
           <div class="series-group-actions">
+            ${hasCard ? `<span class="pill pill-card">卡券</span>` : hasUser ? `<span class="pill pill-user">用户</span>` : ""}
             <span>${g.episodes.length} 项</span>
             ${canDelete ? `<button type="button" class="series-delete-btn" data-delete-series="${esc(g.series)}" data-delete-count="${g.episodes.length}" title="软删除剧集">删除</button>` : ""}
           </div>
@@ -528,8 +565,7 @@ function renderTimeline(metas) {
           <div class="ledger-row" data-open-run="${esc(m.run.packageRunId)}">
             <span class="pill pill-${esc(m.run.status)}">${esc(STATUS_LABELS[m.run.status] || m.run.status)}</span>
             <div>
-              <div class="ledger-title">${esc(m.series)} · ${esc(m.episodeTitle)}${m.isDeleted ? ` <span class="pill pill-deleted">已删除</span>` : ""}${m.segmentKey ? ` · ${esc(m.segmentKey)}` : ""} · ${esc(m.actionLabel)}</div>
-              <div class="ledger-sub">${esc(m.stageLabel)} · ${esc(m.run.packageRunId)}</div>
+              <div class="ledger-title">${esc(m.series)} · ${esc(m.episodeTitle)}${renderOwnerPill(m.ownerKind, m.ownerBadge, m.ownerUserId)}${m.isDeleted ? ` <span class="pill pill-deleted">已删除</span>` : ""}${m.segmentKey ? ` · ${esc(m.segmentKey)}` : ""} · ${esc(m.actionLabel)}</div>
             </div>
             <div class="ledger-err">${esc(m.errorMessage || (m.videos.length ? `产出 ${m.videos.length} 段视频` : m.images.length ? `产出 ${m.images.length} 张图` : "—"))}</div>
             <div class="ledger-time">${esc(formatTime(m.run.createdAt))}</div>
@@ -562,6 +598,21 @@ function syncSeriesSelect(allMetas) {
   ].join("");
 }
 
+function syncOwnerSelect(allMetas) {
+  const sel = document.getElementById("owner-select");
+  if (!sel) return;
+  const visible = state.showDeleted ? allMetas : allMetas.filter((m) => !m.isDeleted);
+  const cardCount = visible.filter((m) => m.ownerKind === "card").length;
+  const userCount = visible.filter((m) => m.ownerKind === "user").length;
+  const ownerCount = visible.filter((m) => m.ownerKind === "owner").length;
+  sel.innerHTML = [
+    `<option value="all"${state.ownerFilter === "all" ? " selected" : ""}>全部来源（${visible.length}）</option>`,
+    `<option value="card"${state.ownerFilter === "card" ? " selected" : ""}>仅卡券（${cardCount}）</option>`,
+    `<option value="user"${state.ownerFilter === "user" ? " selected" : ""}>仅普通用户（${userCount}）</option>`,
+    `<option value="owner"${state.ownerFilter === "owner" ? " selected" : ""}>仅管理员（${ownerCount}）</option>`,
+  ].join("");
+}
+
 function renderMain() {
   const allMetas = getAllMetas();
   const deletedCount = allMetas.filter((m) => m.isDeleted).length;
@@ -570,6 +621,7 @@ function renderMain() {
     badge.textContent = String(deletedCount);
     badge.classList.toggle("hidden", deletedCount === 0);
   }
+  syncOwnerSelect(allMetas);
   syncSeriesSelect(allMetas);
   const metas = getFilteredMetas(allMetas);
   renderKpis(metas);
@@ -602,6 +654,7 @@ function renderDrawer() {
   const d = state.drawerDetail;
   const meta = extractRunMeta({
     packageRunId: d.packageRunId,
+    ownerUserId: d.ownerUserId,
     status: d.status,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
@@ -616,9 +669,10 @@ function renderDrawer() {
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="pill pill-${esc(d.status)}">${esc(STATUS_LABELS[d.status] || d.status)}</span>
+          ${renderOwnerPill(meta.ownerKind, meta.ownerBadge, meta.ownerUserId)}
           <strong>${esc(d.view?.title || meta.actionLabel)}</strong>
         </div>
-        <div class="ledger-sub" style="margin-top:4px">${esc(d.packageRunId)} · ${esc(formatTime(d.createdAt))} · ${esc(formatDuration(d.createdAt, d.updatedAt, d.status))}</div>
+        <div class="ledger-sub" style="margin-top:4px">${esc(d.packageRunId)} · 来源：${esc(meta.ownerUserId)} · ${esc(formatTime(d.createdAt))} · ${esc(formatDuration(d.createdAt, d.updatedAt, d.status))}</div>
       </div>
       <div style="display:flex;gap:6px">
         ${d.status === "running" ? `<button type="button" class="btn btn-sm btn-danger" id="cancel-run-btn">取消任务</button>` : ""}
@@ -701,7 +755,7 @@ async function fetchRuns(cursor) {
     const seenIds = new Set(collected.map((x) => x.packageRunId));
     let cur = cursor || null;
     let hasMore = false;
-    const maxPages = cursor ? 1 : 5;
+    const maxPages = cursor ? 1 : 20;
     for (let page = 0; page < maxPages; page += 1) {
       const qs = `?limit=100${cur ? `&cursor=${encodeURIComponent(cur)}` : ""}`;
       const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs${qs}`, {
@@ -1036,6 +1090,13 @@ async function fetchActiveState() {
     // 读取状态失败时回退为不过滤，避免误隐藏记录
   }
 }
+
+document.getElementById("owner-select")?.addEventListener("change", (e) => {
+  state.ownerFilter = e.target.value || "all";
+  state.selectedEpisodeKey = null;
+  state.selectedStageKey = null;
+  renderMain();
+});
 
 document.getElementById("series-select")?.addEventListener("change", (e) => {
   state.seriesFilter = e.target.value || "all";

@@ -34,8 +34,11 @@ const STATUS_LABELS = { running: "运行中", completed: "已完成", failed: "�
 
 const state = {
   runs: [],
+  nextCursor: null,
+  hasMore: false,
   view: "board",
   seriesFilter: "all",
+  ownerFilter: "all",
   statusFilter: "all",
   search: "",
   selectedStoryKey: null,
@@ -51,6 +54,28 @@ function esc(val) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function classifyOwner(ownerUserId) {
+  const raw = typeof ownerUserId === "string" ? ownerUserId.trim() : "";
+  if (raw.startsWith("card:")) {
+    const shortId = raw.slice(5, 13);
+    return { kind: "card", label: "卡券", badge: shortId ? `卡券 · ${shortId}` : "卡券", full: raw };
+  }
+  if (!raw || raw === "local-owner") {
+    return { kind: "owner", label: "管理员", badge: "管理员", full: raw || "local-owner" };
+  }
+  return { kind: "user", label: "用户", badge: `用户 · ${raw.slice(0, 8)}`, full: raw };
+}
+
+function renderOwnerBadge(ownerKind, ownerBadge, ownerFull) {
+  if (ownerKind === "card") {
+    return ` <span class="badge badge-card" title="${esc(ownerFull)}">${esc(ownerBadge)}</span>`;
+  }
+  if (ownerKind === "user") {
+    return ` <span class="badge badge-user" title="${esc(ownerFull)}">${esc(ownerBadge)}</span>`;
+  }
+  return "";
 }
 
 function toAdminMediaUrl(url) {
@@ -127,7 +152,12 @@ function extractMeta(run) {
   if (typeof outputs.audio === "string") {
     pushUnique(audios, outputs.audio, action === "generate_bgm" ? "配套纯音乐" : "说书人旁白");
   }
+  const ownerInfo = classifyOwner(run.ownerUserId);
   return {
+    ownerUserId: ownerInfo.full,
+    ownerKind: ownerInfo.kind,
+    ownerLabel: ownerInfo.label,
+    ownerBadge: ownerInfo.badge,
     action,
     actionLabel: ACTION_LABELS[action] || action,
     series,
@@ -147,10 +177,11 @@ function getFilteredRuns() {
   const q = state.search.trim().toLowerCase();
   return state.runs.filter((run) => {
     const m = extractMeta(run);
+    if (state.ownerFilter !== "all" && m.ownerKind !== state.ownerFilter) return false;
     if (state.seriesFilter !== "all" && m.series !== state.seriesFilter) return false;
     if (state.statusFilter !== "all" && run.status !== state.statusFilter) return false;
     if (q) {
-      const hay = `${m.series} ${m.episodeNo} ${m.action} ${m.actionLabel} ${run.packageRunId}`.toLowerCase();
+      const hay = `${m.series} ${m.episodeNo} ${m.action} ${m.actionLabel} ${m.ownerUserId} ${m.ownerLabel} ${run.packageRunId}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -168,6 +199,20 @@ function renderHeader(filtered) {
     <span class="kpi-pill">运行中 <strong>${running}</strong></span>
     <span class="kpi-pill">当前筛选 <strong>${filtered.length}</strong></span>
   `;
+
+  const ownerSel = document.getElementById("owner-select");
+  if (ownerSel) {
+    const metas = state.runs.map((r) => extractMeta(r));
+    const cardCount = metas.filter((m) => m.ownerKind === "card").length;
+    const userCount = metas.filter((m) => m.ownerKind === "user").length;
+    const ownerCount = metas.filter((m) => m.ownerKind === "owner").length;
+    ownerSel.innerHTML = [
+      `<option value="all"${state.ownerFilter === "all" ? " selected" : ""}>全部来源 (${total})</option>`,
+      `<option value="card"${state.ownerFilter === "card" ? " selected" : ""}>仅卡券 (${cardCount})</option>`,
+      `<option value="user"${state.ownerFilter === "user" ? " selected" : ""}>仅普通用户 (${userCount})</option>`,
+      `<option value="owner"${state.ownerFilter === "owner" ? " selected" : ""}>仅管理员 (${ownerCount})</option>`,
+    ].join("");
+  }
 
   const sel = document.getElementById("series-select");
   const seriesSet = new Set(state.runs.map((r) => extractMeta(r).series));
@@ -216,18 +261,20 @@ function renderBoard(filtered) {
       <section class="panel">
         <div class="panel-header">
           <h3 class="panel-title">故事列表 (${list.length})</h3>
-          ${active.series !== "单篇直出" ? `<button type="button" class="btn btn-danger" data-delete-series="${esc(active.series)}">软删除系列</button>` : ""}
+          ${active.series !== "单篇直出" && active.runs.some((r) => r.meta.ownerKind === "owner") ? `<button type="button" class="btn btn-danger" data-delete-series="${esc(active.series)}">软删除系列</button>` : ""}
         </div>
         <div class="story-list">
-          ${list.map((g) => `
+          ${list.map((g) => {
+            const firstExt = g.runs.find((r) => r.meta.ownerKind !== "owner")?.meta;
+            return `
             <button type="button" class="story-card ${g.key === active.key ? "active" : ""}" data-select-story="${esc(g.key)}">
-              <div class="story-card-title">${esc(g.series)} · 第${esc(g.episodeNo)}篇</div>
+              <div class="story-card-title">${esc(g.series)} · 第${esc(g.episodeNo)}篇${firstExt ? renderOwnerBadge(firstExt.ownerKind, firstExt.ownerLabel, firstExt.ownerUserId) : ""}</div>
               <div class="story-card-meta">
                 <span>${g.runs.length} 次任务 · ${g.covers.length} 封面 · ${g.images.length} 图 · ${g.videos.length} 成片</span>
                 <span>${formatTime(g.runs[0]?.run?.createdAt)}</span>
               </div>
-            </button>
-          `).join("")}
+            </button>`;
+          }).join("")}
         </div>
       </section>
 
@@ -337,7 +384,7 @@ function renderTimeline(filtered) {
             const m = extractMeta(run);
             return `
               <tr data-open-run="${esc(run.packageRunId)}">
-                <td><strong>${esc(m.series)}</strong> · 第${esc(m.episodeNo)}篇</td>
+                <td><strong>${esc(m.series)}</strong> · 第${esc(m.episodeNo)}篇${renderOwnerBadge(m.ownerKind, m.ownerBadge, m.ownerUserId)}</td>
                 <td><span class="badge badge-accent">${esc(m.actionLabel)}</span></td>
                 <td><span class="badge badge-${esc(run.status)}">${esc(STATUS_LABELS[run.status] || run.status)}</span></td>
                 <td>${formatTime(run.createdAt)}</td>
@@ -354,7 +401,11 @@ function renderMain() {
   const filtered = getFilteredRuns();
   renderHeader(filtered);
   const main = document.getElementById("main-content");
-  main.innerHTML = state.view === "board" ? renderBoard(filtered) : renderTimeline(filtered);
+  const content = state.view === "board" ? renderBoard(filtered) : renderTimeline(filtered);
+  const loadMore = state.hasMore
+    ? `<div class="load-more-wrap"><button type="button" id="load-more-btn" class="btn">加载更多历史任务</button></div>`
+    : "";
+  main.innerHTML = content + loadMore;
 }
 
 function renderDrawer() {
@@ -372,6 +423,7 @@ function renderDrawer() {
     return;
   }
   const d = state.drawerDetail;
+  const ownerInfo = classifyOwner(d.ownerUserId);
   drawer.innerHTML = `
     <div class="panel-header">
       <h3 class="panel-title">任务详情 · ${esc(state.drawerRunId.slice(0, 14))}</h3>
@@ -380,7 +432,10 @@ function renderDrawer() {
         <button type="button" id="close-drawer-btn" class="btn">关闭</button>
       </div>
     </div>
-    <div>状态：<span class="badge badge-${esc(d.status)}">${esc(STATUS_LABELS[d.status] || d.status)}</span></div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span>状态：<span class="badge badge-${esc(d.status)}">${esc(STATUS_LABELS[d.status] || d.status)}</span></span>
+      <span>来源：${renderOwnerBadge(ownerInfo.kind, ownerInfo.badge, ownerInfo.full) || `<span class="badge">管理员</span>`} <code>${esc(ownerInfo.full)}</code></span>
+    </div>
     <details open>
       <summary style="cursor:pointer;font-weight:700;margin-bottom:6px;">输入与产出 JSON</summary>
       <pre class="pre-box">${esc(JSON.stringify({ inputs: d.inputs, result: d.result }, null, 2))}</pre>
@@ -394,16 +449,36 @@ function renderDrawer() {
   drawer.querySelector("#cancel-run-btn")?.addEventListener("click", cancelActiveRun);
 }
 
-async function fetchRuns() {
+async function fetchRuns(cursor) {
   const errEl = document.getElementById("error-banner");
   errEl.classList.add("hidden");
   try {
-    const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs?limit=100`, {
-      credentials: "same-origin",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.runs = Array.isArray(data.items) ? data.items : (Array.isArray(data.runs) ? data.runs : []);
+    const collected = cursor ? [...state.runs] : [];
+    const seenIds = new Set(collected.map((x) => x.packageRunId));
+    let cur = cursor || null;
+    let hasMore = false;
+    const maxPages = cursor ? 1 : 20;
+    for (let page = 0; page < maxPages; page += 1) {
+      const qs = `?limit=100${cur ? `&cursor=${encodeURIComponent(cur)}` : ""}`;
+      const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs${qs}`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const items = Array.isArray(data.items) ? data.items : (Array.isArray(data.runs) ? data.runs : []);
+      for (const it of items) {
+        if (!seenIds.has(it.packageRunId)) {
+          seenIds.add(it.packageRunId);
+          collected.push(it);
+        }
+      }
+      cur = data.nextCursor || null;
+      hasMore = Boolean(data.hasMore && cur);
+      if (!hasMore || !items.length) break;
+    }
+    state.runs = collected;
+    state.nextCursor = cur;
+    state.hasMore = hasMore;
     renderMain();
   } catch (err) {
     errEl.textContent = `加载故事视频记录失败：${err instanceof Error ? err.message : String(err)}`;
@@ -475,7 +550,12 @@ function bindEvents() {
       renderMain();
     });
   });
-  document.getElementById("refresh-btn").addEventListener("click", fetchRuns);
+  document.getElementById("refresh-btn").addEventListener("click", () => { void fetchRuns(); });
+  document.getElementById("owner-select")?.addEventListener("change", (e) => {
+    state.ownerFilter = e.target.value || "all";
+    state.selectedStoryKey = null;
+    renderMain();
+  });
   document.getElementById("series-select").addEventListener("change", (e) => {
     state.seriesFilter = e.target.value;
     renderMain();
@@ -503,6 +583,10 @@ function bindEvents() {
   });
 
   document.getElementById("main-content").addEventListener("click", (e) => {
+    if (e.target.id === "load-more-btn" && state.nextCursor) {
+      void fetchRuns(state.nextCursor);
+      return;
+    }
     const storyBtn = e.target.closest("[data-select-story]");
     if (storyBtn) {
       state.selectedStoryKey = storyBtn.dataset.selectStory;

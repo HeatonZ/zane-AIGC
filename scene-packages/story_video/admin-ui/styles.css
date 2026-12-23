@@ -435,3 +435,21 @@ button, input, select { font: inherit; color: inherit; }
   font-size: 22px;
   cursor: pointer;
 }
+
+.badge-card {
+  background: #fcf3e3;
+  color: #9a5d14;
+  border: 1px solid #ecd4a8;
+}
+
+.badge-user {
+  background: #eaf3fc;
+  color: #25639a;
+  border: 1px solid #bfd7ef;
+}
+
+.load-more-wrap {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
+}
