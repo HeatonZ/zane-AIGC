@@ -215,6 +215,11 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
                               "sceneRunId":active["sceneRunId"],"brief":"Original shot "+shot,
                               "files":active["files"],"takes":[active],
                               "outputs":[{"key":"meta","type":"text","value":"old original projection"}]}
+        # The selected take is the first of ten existing projected rows. Native
+        # Bun compaction will omit it when a new candidate becomes row eleven.
+        segments["s03"]["takes"].extend(
+            {"takeId":f"older-{n}","status":"completed"} for n in range(1,10)
+        )
         refs = [{**a,"assetName":"approved fixture role","url":"https://invalid.example.test/old-location.png"}]
         if add_foreign_ref_to_old_ledger:
             refs.append({**b,"url":"https://invalid.example.test/foreign-location.png"})
@@ -327,8 +332,14 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidate["status"],"completed")
         self.assertNotEqual(candidate["takeId"],"old-s03")
         self.assertIn("RetakeCueAlpha",candidate["brief"])
+        self.assertEqual([take["takeId"] for take in new03["takes"]],
+                         ["old-s03",*(f"older-{n}" for n in range(1,10)),candidate["takeId"]])
         index = await self.repo.kv_get(PACKAGE,owner+"/episode-state")
         self.assertEqual(index.value["activeEpisode"],"different")
+        projected = index.value["episodes"][identity["episodeKey"]]["segments"]["s03"]
+        self.assertEqual(projected["activeTakeId"],"old-s03")
+        self.assertEqual([take["takeId"] for take in projected["takes"]],
+                         ["old-s03",*(f"older-{n}" for n in range(2,10)),candidate["takeId"]])
         for shot in ("s01","s02","s04"):
             self.assertEqual(index.value["episodes"][identity["episodeKey"]]["segments"][shot],before.value["segments"][shot])
         ledger = lambda: [e for e in self.credit._entries if e.ref_type == "package_run" and e.ref_id == rid]

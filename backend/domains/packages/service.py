@@ -154,7 +154,21 @@ def _retake_candidates_only(previous: dict[str, Any], proposed: dict[str, Any], 
     if active is not None:
         takes = [active if isinstance(item, dict) and item.get("takeId") == active_id else item for item in takes]
         if active not in takes:
-            raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能移除本段已选版本")
+            if not index:
+                raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能移除本段已选版本")
+            # The summary is a ten-take projection, not the authoritative
+            # ledger. Pin the previously selected entry if truncation hid it.
+            seen = {active_id}
+            latest = []
+            for item in reversed(takes):
+                take_id = item.get("takeId") if isinstance(item, dict) else None
+                if not isinstance(take_id, str) or not take_id or take_id in seen:
+                    continue
+                seen.add(take_id)
+                latest.append(item)
+                if len(latest) == 9:
+                    break
+            takes = [active, *reversed(latest)]
     return {**previous, "segments": {**old_segments, segment: {**old, "takes": takes}}}
 
 
