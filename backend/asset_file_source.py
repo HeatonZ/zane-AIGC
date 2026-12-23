@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import stat
 
+from backend.core.windows_files import open_pinned_windows_file as _windows_file
+
 # The drop directory is for finished media only. Do not turn the tool into a
 # general file reader, even if the operator placed unrelated files beside it.
 _MEDIA = {
@@ -61,65 +63,6 @@ def _posix_file(root, parts, stack):
         stack.callback(os.close, parent)
     fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     return os.fdopen(fd, "rb", buffering=0)
-
-
-def _windows_file(root, parts, stack):
-    # Python's Windows open() follows junctions. Pin every directory against
-    # rename/delete, inspect the reparse point itself, then transfer ownership
-    # of exactly the inspected final handle to the file object.
-    import ctypes as ct
-    from ctypes import wintypes as w
-    import msvcrt
-
-    class ByHandle(ct.Structure):
-        _fields_ = [
-            ("attributes", w.DWORD), ("created", w.FILETIME), ("accessed", w.FILETIME),
-            ("written", w.FILETIME), ("volume", w.DWORD), ("size_hi", w.DWORD), ("size_lo", w.DWORD),
-            ("links", w.DWORD), ("index_hi", w.DWORD), ("index_lo", w.DWORD),
-        ]
-
-    kernel = ct.WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateFileW
-    create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
-    create.restype = w.HANDLE
-    kernel.GetDriveTypeW.argtypes = (w.LPCWSTR,)
-    kernel.GetFileType.argtypes = kernel.CloseHandle.argtypes = (w.HANDLE,)
-    kernel.GetFileInformationByHandle.argtypes = (w.HANDLE, w.LPVOID)
-    final_path = kernel.GetFinalPathNameByHandleW
-    final_path.argtypes = (w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD)
-    final_path.restype = w.DWORD
-
-    if kernel.GetDriveTypeW(root.anchor) != 3:  # DRIVE_FIXED; no mapped network drives
-        raise ValueError
-    path = Path(root.anchor)
-    components = (*root.parts[1:], *parts)
-    for i, name in enumerate(components):
-        path /= name
-        leaf = i == len(components) - 1
-        # OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT and BACKUP_SEMANTICS.
-        handle = create(str(path), 0x80000000 if leaf else 0x80, 1,
-                        None, 3, 0x02200000, None)
-        if handle == w.HANDLE(-1).value:
-            raise OSError
-        with ExitStack() as cleanup:
-            cleanup.callback(kernel.CloseHandle, handle)
-            info = ByHandle()
-            actual = ct.create_unicode_buffer(32768)
-            n = final_path(handle, actual, len(actual), 0)
-            if (kernel.GetFileType(handle) != 1 or not kernel.GetFileInformationByHandle(handle, ct.byref(info))
-                    or info.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                    or bool(info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY) == leaf
-                    or not 0 < n < len(actual) or actual.value != "\\\\?\\" + str(path)):
-                raise ValueError
-            if not leaf:
-                stack.enter_context(cleanup.pop_all())
-                continue
-            if info.links != 1:
-                raise ValueError
-            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
-            cleanup.pop_all()  # fd owns the handle now
-            return os.fdopen(fd, "rb", buffering=0)
-    raise ValueError
 
 
 def _media_header(ext, head):
