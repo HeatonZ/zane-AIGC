@@ -24,4 +24,4 @@
 
 ## 验证方式
 - `ZANE_PYTHON=F:\project\zane\venvs\production\Scripts\python.exe bun run ci:local`
-- 针对性验证 PostgreSQL 迁移 SQL 语法与逻辑，并在生产数据库备份后执行迁移验证旧卡密 `RZ86K-Y34Q9-00G8M-2ZPRV` 可直接登录公网。
+- 在隔离环境用合成旧卡密（占位符 `<LEGACY_CDK_TEST_FIXTURE>`）验证 PostgreSQL 迁移及登录兼容性；不得在文档、PR 或日志中记录可直接登录的真实卡密。

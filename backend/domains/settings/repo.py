@@ -11,6 +11,18 @@ from backend.core.db import Database
 from backend.core.errors import ApiError
 
 
+RELEASE_HOOK_SETTING_PREFIX = "internal:release-hook:"
+
+
+def _visible_setting(key: str) -> bool:
+    return not key.startswith(RELEASE_HOOK_SETTING_PREFIX)
+
+
+def _reject_internal_setting(key: str) -> None:
+    if not _visible_setting(key):
+        raise ApiError(404, "OBJECT_NOT_FOUND", "未找到配置")
+
+
 @dataclass(frozen=True, slots=True)
 class StoredSetting:
     key: str
@@ -40,6 +52,8 @@ class MemorySettingsRepo:
         self._rows: dict[str, StoredSetting] = {}
 
     async def get(self, key: str) -> StoredSetting | None:
+        if not _visible_setting(key):
+            return None
         with self._lock:
             row = self._rows.get(key)
             if row is None:
@@ -47,6 +61,7 @@ class MemorySettingsRepo:
             return StoredSetting(key=row.key, revision=row.revision, value=dict(row.value), updated_at=row.updated_at)
 
     async def put_checked(self, key: str, expected_revision: int, value: dict[str, Any]) -> StoredSetting:
+        _reject_internal_setting(key)
         with self._lock:
             cur = self._rows.get(key)
             cur_rev = cur.revision if cur else 0
@@ -67,10 +82,11 @@ class MemorySettingsRepo:
             return [
                 StoredSetting(key=r.key, revision=r.revision, value=dict(r.value), updated_at=r.updated_at)
                 for k, r in sorted(self._rows.items(), key=lambda kv: kv[0])
-                if k.startswith(prefix)
+                if k.startswith(prefix) and _visible_setting(k)
             ]
 
     async def delete_checked(self, key: str, expected_revision: int) -> bool:
+        _reject_internal_setting(key)
         with self._lock:
             cur = self._rows.get(key)
             if cur is None:
@@ -93,6 +109,8 @@ class PostgresSettingsRepo:
         self._db = db
 
     async def get(self, key: str) -> StoredSetting | None:
+        if not _visible_setting(key):
+            return None
         async with self._db.read_only_tx() as cur:
             await cur.execute(
                 "SELECT setting_key, revision, value_jsonb, updated_at FROM system_settings WHERE setting_key = %s",
@@ -105,6 +123,7 @@ class PostgresSettingsRepo:
             return StoredSetting(key=row[0], revision=int(row[1]), value=dict(val), updated_at=_iso(row[3]))
 
     async def put_checked(self, key: str, expected_revision: int, value: dict[str, Any]) -> StoredSetting:
+        _reject_internal_setting(key)
         payload = json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         async with self._db.write_tx() as cur:
             await cur.execute("SELECT revision FROM system_settings WHERE setting_key = %s FOR UPDATE", (key,))
@@ -146,8 +165,8 @@ class PostgresSettingsRepo:
             escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             await cur.execute(
                 "SELECT setting_key, revision, value_jsonb, updated_at FROM system_settings "
-                "WHERE setting_key LIKE %s ESCAPE '\\' ORDER BY setting_key ASC",
-                (escaped,),
+                "WHERE setting_key LIKE %s ESCAPE '\\' AND NOT starts_with(setting_key, %s) ORDER BY setting_key ASC",
+                (escaped, RELEASE_HOOK_SETTING_PREFIX),
             )
             out: list[StoredSetting] = []
             for row in await cur.fetchall():
@@ -156,6 +175,7 @@ class PostgresSettingsRepo:
             return out
 
     async def delete_checked(self, key: str, expected_revision: int) -> bool:
+        _reject_internal_setting(key)
         async with self._db.write_tx() as cur:
             await cur.execute("SELECT revision FROM system_settings WHERE setting_key = %s FOR UPDATE", (key,))
             row = await cur.fetchone()

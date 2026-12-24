@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -56,6 +57,7 @@ from .models import (
     UpdatePackageConfigRequest,
 )
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
+from .creation_fence import CreationFence
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -88,6 +90,8 @@ class PackageExecution:
     principal: Principal | None
     owner_user_id: str | None
     episode_child_admission: EpisodeChildAdmission | None = None
+    release_parent_permit: object | None = None
+    is_cancel_requested: Callable[[], bool] | None = None
 
 
 @dataclass(slots=True)
@@ -98,6 +102,7 @@ class EpisodeWriteFence:
     episode_key: str
     revision: int
     reauthorize: Callable[[], Awaitable[Principal]]
+    retake_segment: str | None = None
 
 
 SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], Awaitable[dict[str, Any]]]
@@ -126,6 +131,63 @@ def _resolve_store_key(*, is_private: bool, owner_user_id: str | None, key: str)
     if not owner_user_id:
         raise ApiError(403, "PACKAGE_ACCESS_DENIED", "私有场景包存储需要有效用户身份")
     return f"{owner_user_id}/{key}"
+
+
+def _retake_take_projection(source: dict[str, Any], segment: str) -> tuple[str | None, list[dict[str, Any]]]:
+    segments = source.get("segments")
+    record = segments.get(segment) if isinstance(segments, dict) else None
+    if not isinstance(record, dict) or not isinstance(record.get("takes"), list):
+        raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认本段权威版本信息")
+    active_id = record.get("activeTakeId")
+    unique: dict[str, dict[str, Any]] = {}
+    for take in reversed(record["takes"]):
+        take_id = take.get("takeId") if isinstance(take, dict) else None
+        if not isinstance(take_id, str) or not take_id or take_id in unique:
+            continue
+        unique[take_id] = {
+            "takeId": take_id, "at": take.get("at") or None,
+            "status": take.get("status") or "completed",
+            "error": str(take["error"])[:200] if take.get("error") else None,
+            "packageRunId": take.get("packageRunId") or None,
+        }
+    latest = list(unique.values())[:10]
+    if active_id is not None:
+        if not isinstance(active_id, str) or active_id not in unique:
+            raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认本段已选版本")
+        active = unique[active_id]
+        if active not in latest:
+            latest = [*latest[:9], active]
+    return active_id, list(reversed(latest))
+
+
+def _retake_candidates_only(previous: dict[str, Any], proposed: dict[str, Any], segment: str, *,
+                            index_source: dict[str, Any] | None = None) -> dict[str, Any]:
+    old_segments = previous.get("segments", {})
+    next_segments = proposed.get("segments", {})
+    old = old_segments.get(segment) if isinstance(old_segments, dict) else None
+    new = next_segments.get(segment) if isinstance(next_segments, dict) else None
+    if not isinstance(old_segments, dict) or not isinstance(new, dict) or not isinstance(new.get("takes"), list):
+        raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认本段候选版本")
+    if index_source is not None:
+        # The compact index can omit a selected old take even before this retake.
+        # Build this shot's projection only from the verified authoritative row.
+        active_id, takes = _retake_take_projection(index_source, segment)
+        old = old if isinstance(old, dict) else {key: val for key, val in new.items() if key != "takes"}
+        return {**previous, "segments": {**old_segments, segment: {**old, "activeTakeId": active_id, "takes": takes}}}
+    if not isinstance(old, dict):
+        raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认本段原始记录")
+    takes = new["takes"]
+    active_id = old.get("activeTakeId")
+    old_takes = old.get("takes")
+    active = None
+    if active_id and isinstance(old_takes, list):
+        active = next((item for item in old_takes
+                       if isinstance(item, dict) and item.get("takeId") == active_id), None)
+    if active is not None:
+        takes = [active if isinstance(item, dict) and item.get("takeId") == active_id else item for item in takes]
+        if active not in takes:
+            raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能移除本段已选版本")
+    return {**previous, "segments": {**old_segments, segment: {**old, "takes": takes}}}
 
 
 def _planned_pricing_units(pricing: dict[str, Any]) -> int:
@@ -351,6 +413,7 @@ class CodePackageService:
         export_reader: PackageExportReadFn | None = None,
         child_runs_reader: ChildRunsReaderFn | None = None,
         clock: Callable[[], datetime] | None = None,
+        admission_gate: Any | None = None,
     ) -> None:
         self._repo = repo
         self._packages_root = packages_root.resolve() if packages_root is not None else None
@@ -366,6 +429,7 @@ class CodePackageService:
         self._cancel_reasons: dict[str, str] = {}
         self._orphans_recovered: bool = False
         self._orphan_lock = asyncio.Lock()
+        self._admission_gate = admission_gate
         if self._packages_root is not None:
             self.reload_all()
 
@@ -388,6 +452,10 @@ class CodePackageService:
                 break
             for row in page:
                 if row.package_run_id in self._active_tasks:
+                    continue
+                # A fenced parent may have an ambiguous child receipt after shutdown. Only
+                # reconcile that original run; generic restart cleanup must not refund it.
+                if row.snapshot.get("releaseAdmissionGuard") is True:
                     continue
                 snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
                 snap["error"] = {
@@ -684,11 +752,16 @@ class CodePackageService:
         pricing: dict[str, Any],
         logs: list[dict[str, Any]],
         charged_acc: list[int],
-        episode_fence: EpisodeWriteFence | None = None,
+        episode_fence: EpisodeWriteFence | CreationFence | None = None,
     ) -> WorkerCallbacks:
         exec_by_key = {e["key"]: e for e in executors}
+        creation = episode_fence if isinstance(episode_fence, CreationFence) else None
+        if creation and (package_id != "drama_studio" or creation.owner_id != execution.owner_user_id):
+            raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建目标归属错误")
 
         async def scene_run(payload: dict[str, Any]) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             key = str(payload.get("scene") or (executors[0]["key"] if executors else ""))
             entry = exec_by_key.get(key)
             if entry is None:
@@ -703,6 +776,8 @@ class CodePackageService:
             return res
 
         async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             if self._asset_saver is None:
                 raise ApiError(503, "ASSET_HOST_UNAVAILABLE", "素材保存宿主未装配")
             if episode_fence:
@@ -710,6 +785,8 @@ class CodePackageService:
             return await self._asset_saver(name_or_input, media_val, execution)
 
         async def export_plan(plan: Any) -> dict[str, Any]:
+            if creation:
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建档案不得执行生成、素材或导出")
             if self._export_writer is None:
                 raise ApiError(503, "LOCAL_EXPORT_DISABLED", "场景包导出宿主未装配")
             if episode_fence:
@@ -735,10 +812,14 @@ class CodePackageService:
             return row
 
         async def store_get(key: str) -> dict[str, Any] | None:
+            if creation:
+                return await creation.get(key)
             row = await checked_row(key)
             return {"value": row.value, "revision": row.revision} if row else None
 
         async def store_set(key: str, value: Any, opts: dict[str, Any]) -> dict[str, Any]:
+            if creation:
+                return await creation.set(key, value, opts)
             if episode_fence:
                 if key not in (episode_fence.shard, "episode-state"):
                     raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "不可改动其他分集或剧集")
@@ -746,7 +827,7 @@ class CodePackageService:
                 if not row or opts.get("expectedRevision") != row.revision:
                     raise ApiError(409, "EPISODE_REVISION_CHANGED", "分集或目录已变更")
                 if key == "episode-state":
-                    await checked_row(episode_fence.shard)
+                    authoritative = await checked_row(episode_fence.shard)
                     existing = row.value.get("episodes", {}) if isinstance(row.value, dict) else {}
                     updated = value.get("episodes", {}) if isinstance(value, dict) else {}
                     target = episode_fence.episode_key
@@ -755,6 +836,18 @@ class CodePackageService:
                     value = {**row.value, "episodes": {**existing, target: updated[target]}}
                 elif not isinstance(value, dict) or value.get("key") != episode_fence.episode_key or value.get("deleted"):
                     raise ApiError(409, "EPISODE_REVISION_CHANGED", "不能新建或删除目标分集")
+                if episode_fence.retake_segment is not None:
+                    # Native state compaction is broader than one shot. A retake
+                    # may only add the candidate list to the chosen segment.
+                    if key == "episode-state":
+                        current_entry = existing[target]
+                        if not isinstance(current_entry, dict) or authoritative is None:
+                            raise ApiError(409, "EPISODE_REVISION_CHANGED", "未确认原分集目录")
+                        value = {**row.value, "episodes": {**existing, target: _retake_candidates_only(
+                            current_entry, updated[target], episode_fence.retake_segment, index_source=authoritative.value,
+                        )}}
+                    else:
+                        value = _retake_candidates_only(row.value, value, episode_fence.retake_segment)
             storage_key = _resolve_store_key(
                 is_private=is_private_workbench,
                 owner_user_id=execution.owner_user_id,
@@ -795,7 +888,19 @@ class CodePackageService:
         principal: Principal | None,
         enforce_package_acl: bool,
         operator_audit: dict[str, str] | None = None,
-        episode_fence: EpisodeWriteFence | None = None,
+        episode_fence: EpisodeWriteFence | CreationFence | None = None,
+    ) -> CodePackageRunResponse:
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._start_run(
+                package_id, req, principal=principal, enforce_package_acl=enforce_package_acl,
+                operator_audit=operator_audit, episode_fence=episode_fence,
+            )
+
+    async def _start_run(
+        self, package_id: str, req: StartPackageRunRequest, *,
+        principal: Principal | None, enforce_package_acl: bool,
+        operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | CreationFence | None,
     ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
@@ -820,6 +925,14 @@ class CodePackageService:
         # Admins (including the fixed local-owner in single-tenant local mode) have
         # unlimited credits and are exempt from package billing/reservation.
         billable = principal is not None and getattr(principal, "role", None) != "admin"
+        if isinstance(episode_fence, CreationFence):
+            # This typed fence denies every asset, child, export and other write.
+            if (package_id != "drama_studio" or principal is None or principal.user_id != episode_fence.owner_id
+                    or not operator_audit or operator_audit.get("action") != episode_fence.action
+                    or episode_fence.action not in ("create_series", "create_episode")
+                    or merged_inputs.get("action") != episode_fence.action):
+                raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "免费新建操作必须明确限定归属及动作")
+            billable = False
         owner_id = principal.user_id if principal is not None else None
         is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)
@@ -833,13 +946,18 @@ class CodePackageService:
         )
         if episode_fence:
             await episode_fence.reauthorize()
+        admission = self._admission_gate
         created = await self._repo.create_package_run(
             package_run_id=pkg_run_id,
             package_id=package_id,
             owner_user_id=owner_id,
             billable=billable,
             max_reserved_credits=reserved_units,
-            snapshot={**audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": []},
+            snapshot={
+                **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": [],
+                # Persist before starting the worker: a successor may boot after our writer session is lost.
+                **({"releaseAdmissionGuard": True} if admission is not None else {}),
+            },
         )
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
@@ -853,19 +971,29 @@ class CodePackageService:
             executorCount=len(executors),
             reservedCredits=reserved_units,
         )
-        cb = self._build_worker_callbacks(
-            package_id=package_id,
-            executors=executors,
-            execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
-                EpisodeChildAdmission(owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
-                                      episode_fence.reauthorize)
-                if episode_fence and operator_audit and owner_id else None),
-            is_private_workbench=is_private,
-            pricing=summ.pricing,
-            logs=logs,
-            charged_acc=charged_acc,
-            episode_fence=episode_fence,
-        )
+        permit = admission.register_parent(pkg_run_id, owner_id) if admission is not None else None
+        try:
+            cb = self._build_worker_callbacks(
+                package_id=package_id,
+                executors=executors,
+                execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
+                    EpisodeChildAdmission(
+                        owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
+                        episode_fence.reauthorize,
+                    ) if episode_fence and operator_audit and owner_id else None,
+                    release_parent_permit=permit,
+                    is_cancel_requested=lambda: pkg_run_id in self._cancel_reasons,
+                ),
+                is_private_workbench=is_private,
+                pricing=summ.pricing,
+                logs=logs,
+                charged_acc=charged_acc,
+                episode_fence=episode_fence,
+            )
+        except BaseException:
+            if admission is not None:
+                admission.release_parent(permit)
+            raise
 
         initial_episode_revision = episode_fence.revision if episode_fence is not None else 0
 
@@ -886,7 +1014,14 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
                     callbacks=cb,
                 )
-                if episode_fence is not None and operator_audit is not None:
+                completion = {
+                    **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs),
+                    "result": out.get("result"), "logs": logs,
+                }
+                if isinstance(episode_fence, CreationFence):
+                    fin = await episode_fence.commit(self._repo, pkg_run_id, merged_inputs,
+                                                     out.get("result"), completion)
+                elif episode_fence is not None and operator_audit is not None:
                     # Some legacy native paths log a final storage conflict and still return a movie.
                     # Confirm THIS owned ledger recorded THIS action before issuing a success receipt.
                     persisted = await cb.store_get(episode_fence.shard)
@@ -904,19 +1039,11 @@ class CodePackageService:
                         confirmed = isinstance(file, str) and bool(file) and ledger.get("mergedFile") == file
                     if episode_fence.revision <= initial_episode_revision or not confirmed:
                         raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
-                fin = await self._repo.finalize_package_run(
-                    pkg_run_id,
-                    status="completed",
-                    billable=billable,
-                    actual_charged_credits=charged_acc[0],
-                    snapshot={
-                        **audit_fields,
-                        "title": run_title,
-                        "inputs": deepcopy(merged_inputs),
-                        "result": out.get("result"),
-                        "logs": logs,
-                    },
-                )
+                if not isinstance(episode_fence, CreationFence):
+                    fin = await self._repo.finalize_package_run(
+                        pkg_run_id, status="completed", billable=billable,
+                        actual_charged_credits=charged_acc[0], snapshot=completion,
+                    )
                 log(
                     "info",
                     "package.run.completed",
@@ -926,15 +1053,43 @@ class CodePackageService:
                     workerLogCount=len(logs),
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
-            except (Exception, asyncio.CancelledError) as exc:
+            except BaseException as exc:
                 is_cancelled = isinstance(exc, asyncio.CancelledError)
                 cancel_reason = self._cancel_reasons.pop(pkg_run_id, None)
-                err_code = "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED")
+                if admission is not None and admission.hold_required(exc, permit, explicit_cancel=cancel_reason is not None):
+                    hold = admission.parent_wait(permit)
+                    try:
+                        row = await self._repo.hold_package_run(pkg_run_id, hold)
+                    except Exception as store_error:
+                        # The durable parent guard already exists even if this detailed receipt cannot be recorded.
+                        log("error", "package.run.admission_hold_unrecorded",
+                            packageRunId=pkg_run_id, errorType=type(store_error).__name__)
+                        row = created
+                    log("warn", "package.run.admission_held", packageRunId=pkg_run_id)
+                    return _to_run_response(row, billable=billable, title=man.title)
+                if not isinstance(exc, (Exception, asyncio.CancelledError)):
+                    raise
+                creation_unknown = isinstance(episode_fence, CreationFence) and episode_fence.commit_uncertain
+                err_code = "EPISODE_OUTCOME_UNCONFIRMED" if creation_unknown else (
+                    "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"))
                 err_msg = (
+                    "新建提交回执未知；只核对原请求及目标，不要重发" if creation_unknown else
                     (cancel_reason or "场景包运行已取消")
                     if is_cancelled
                     else redact_error_text(str(exc)[:500])
                 )
+                if creation_unknown:
+                    try:
+                        observed = await self._repo.get_package_run(pkg_run_id)
+                    except Exception:
+                        observed = None
+                    if (observed is not None and observed.status == "completed"
+                            and observed.snapshot.get("operatorAction") == operator_audit
+                            and observed.snapshot.get("creationCommitted") == {
+                                "targetKey": episode_fence.owner_id + "/" + episode_fence.shard,
+                                "runId": pkg_run_id,
+                            }):
+                        return _to_run_response(observed, billable=False, title=man.title)
                 fin = await self._repo.finalize_package_run(
                     pkg_run_id,
                     status="failed",
@@ -951,6 +1106,10 @@ class CodePackageService:
                         "logs": logs,
                     },
                 )
+                # A lost ACK after atomic creation must return the already-committed
+                # receipt rather than rewriting it as a failed or cancelled run.
+                if creation_unknown and fin.status == "completed":
+                    return _to_run_response(fin, billable=False, title=man.title)
                 log(
                     "error",
                     "package.run.failed",
@@ -962,12 +1121,21 @@ class CodePackageService:
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
 
-        task = asyncio.create_task(_execute_background(), name=f"pkg-run:{pkg_run_id}")
+        background = _execute_background()
+        try:
+            task = asyncio.create_task(background, name=f"pkg-run:{pkg_run_id}")
+        except BaseException:
+            background.close()
+            if admission is not None:
+                admission.release_parent(permit)
+            raise
         self._active_tasks[pkg_run_id] = task
 
         def _cleanup_task(_t: asyncio.Task[CodePackageRunResponse]) -> None:
             self._active_tasks.pop(pkg_run_id, None)
             self._cancel_reasons.pop(pkg_run_id, None)
+            if admission is not None:
+                admission.release_parent(permit)
 
         task.add_done_callback(_cleanup_task)
         if req.asyncMode:
@@ -1005,6 +1173,9 @@ class CodePackageService:
             except (TimeoutError, asyncio.CancelledError):
                 pass
 
+        if row.snapshot.get("releaseAdmissionGuard") is True:
+            raise ApiError(409, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED",
+                           "父运行不再在线，请先核对原有回执；不会自动重发或结算")
         snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
         snap["error"] = {
             "code": "PACKAGE_RUN_CANCELLED",
@@ -1027,6 +1198,12 @@ class CodePackageService:
         return _to_run_response(fin, billable=row.max_reserved_credits > 0, title=title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
+        # Hooks can write package state without creating a persisted package run.
+        preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
+        async with preparation:
+            return await self._run_task_hook(package_id, hook, req)
+
+    async def _run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         man = self._require_manifest(package_id)
         if hook not in ("start", "pause", "tick", "dispose"):
             raise ApiError(400, "INVALID_REQUEST", "任务钩子必须为 start / pause / tick / dispose")
@@ -1047,19 +1224,21 @@ class CodePackageService:
             logs=logs,
             charged_acc=charged_acc,
         )
-        res = await self._worker.invoke(
-            "run_package_hook",
-            {
-                "packageId": package_id,
-                "hook": hook,
-                "runId": req.runId,
-                "entryPath": str(man.entry_path),
-                "executors": executors,
-                "inputs": deepcopy(req.inputs),
-            },
-            timeout_seconds=30.0,
-            callbacks=cb,
-        )
+        hook_receipt = self._admission_gate.durable_hook() if self._admission_gate is not None else nullcontext()
+        async with hook_receipt:
+            res = await self._worker.invoke(
+                "run_package_hook",
+                {
+                    "packageId": package_id,
+                    "hook": hook,
+                    "runId": req.runId,
+                    "entryPath": str(man.entry_path),
+                    "executors": executors,
+                    "inputs": deepcopy(req.inputs),
+                },
+                timeout_seconds=30.0,
+                callbacks=cb,
+            )
         return RunTaskHookResponse(
             packageId=package_id,
             hook=hook,  # type: ignore[arg-type]

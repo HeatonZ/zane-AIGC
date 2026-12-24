@@ -139,9 +139,30 @@ class RuntimeHost:
         baseline_dirty: bool = False,
         retain_seconds: float = 300,
         max_retained_generations: int = 2,
+        admission_gate: Any | None = None,
     ) -> None:
         if not 0 <= retain_seconds < float("inf") or max_retained_generations < 1:
             raise ValueError("invalid generation retention settings")
+        if admission_gate is not None:
+            production_writer = getattr(admission_gate, "production_writer", None)
+            same_store = (
+                db is not None and admission_gate.db is db
+                and getattr(run_store, "admission_gate", None) is admission_gate
+                and generation_factory is None
+            )
+            if production_writer is None:
+                if not same_store or require_main_provenance or getattr(settings, "is_production", False):
+                    raise ValueError("admission gate requires an explicit isolated host and its fenced PostgreSQL store")
+            elif (
+                not same_store or production_writer.db is not db or manage_db_lifecycle
+                or loader_factory is not None or not getattr(db, "is_open", False)
+            ):
+                raise ValueError("PostgreSQL ownership requires the verified launcher and fenced store")
+            elif admission_gate.pause_enabled and (
+                not require_main_provenance or not deploy_main_sha or baseline_dirty
+                or not getattr(settings, "is_production", False)
+            ):
+                raise ValueError("production pause requires pinned clean main")
         self.retain_seconds = retain_seconds
         self.max_retained_generations = max_retained_generations
         self.settings = settings
@@ -149,6 +170,7 @@ class RuntimeHost:
         self.run_store = run_store
         self.scheduler = scheduler
         self.cancel_registry = cancel_registry
+        self.admission_gate = admission_gate
         self.manage_db_lifecycle = manage_db_lifecycle
         self.auto_migrate = auto_migrate
         self._db_needs_close = False
@@ -287,6 +309,7 @@ class RuntimeHost:
             frontend_ready=self.frontend_ready,
             secure_cookies=self.secure_cookies,
             trusted_origin=self.trusted_origin,
+            admission_gate=self.admission_gate,
         )
 
     def _build_bundle(
@@ -333,6 +356,18 @@ class RuntimeHost:
             else:
                 build_module = loader.load_build_module()
                 result = build_module.build_generation(self._build_context(release_id=release_id))
+                if self.admission_gate is not None:
+                    services = result.get("services", {})
+                    if any(
+                        getattr(services.get(name), "_admission_gate", None) is not self.admission_gate
+                        for name in ("run_service", "package_service")
+                    ):
+                        result["close"]()
+                        raise HotUpdateError(
+                            code="HOT_UPDATE_ADMISSION_UNSUPPORTED",
+                            message="candidate services do not share the configured admission gate",
+                            stage="lifecycle",
+                        )
                 built = GenerationBundle(
                     generation_id=generation_id,
                     release_id=release_id,
@@ -413,6 +448,10 @@ class RuntimeHost:
                 raise RuntimeError("runtime host already started")
             snapshot = self._check_update_root(initial_snapshot)
             manifest = load_manifest(snapshot)
+            if (self.admission_gate is not None and self.admission_gate.production_writer is not None
+                    and self.admission_gate.pause_enabled):
+                if manifest.source_sha != self.deploy_main_sha:
+                    raise HotUpdateError("HOT_UPDATE_ADMISSION_SOURCE", "pause-only boot must match pinned main", "provenance")
             generation = await self._prepare_bundle(
                 snapshot, release_id=release_id, expected_sha=manifest.source_sha, generation_id="gen_0",
             )
@@ -439,6 +478,14 @@ class RuntimeHost:
                     # settings read must not block startup or lose those defaults.
                     log("warn", "concurrency.bootstrap_skipped", error=str(exc))
                 await _check_health(generation)
+                if (self.admission_gate is not None and self.admission_gate.production_writer is not None
+                        and self.admission_gate.pause_enabled):
+                    try:
+                        await self.admission_gate.enroll_production()
+                    except Exception as exc:
+                        raise HotUpdateError(
+                            "HOT_UPDATE_ADMISSION_BOOT", "pause-only enrollment is unconfirmed", "lifecycle",
+                        ) from exc
             except BaseException:
                 try:
                     self._close_bundle(generation)
@@ -450,7 +497,7 @@ class RuntimeHost:
             generation.activated_at = time.time()
             self._current = generation
             self._dispatcher = RunDispatcher(
-                self.run_store, self._run_target, project_key=_PROJECT_KEY
+                self.run_store, self._run_target, project_key=_PROJECT_KEY, admission_gate=self.admission_gate
             )
             await self._dispatcher.start()
 
@@ -518,6 +565,14 @@ class RuntimeHost:
         # current generation, and the retained limit are consistent.
         async with self._lifecycle_lock:
             self._check_running()
+            if self.admission_gate is not None and not validate_only:
+                if self.admission_gate.pause_enabled:
+                    raise HotUpdateError(
+                        code="HOT_UPDATE_ADMISSION_STAGED",
+                        message="the pause-only admission gate does not authorize a release switch",
+                        stage="lifecycle",
+                    )
+                await self.admission_gate.require_release_writer()
             self._schedule_retirement()
             if len(self._retained) >= self.max_retained_generations:
                 raise HotUpdateError(
@@ -539,6 +594,8 @@ class RuntimeHost:
                 await self._validate_candidate(candidate)
                 stage = "health"
                 await _check_health(candidate)
+                if self.admission_gate is not None and not validate_only:
+                    await self.admission_gate.require_release_writer()
             except BaseException as exc:
                 if candidate is not None:
                     self._close_bundle(candidate)
@@ -579,6 +636,14 @@ class RuntimeHost:
     async def rollback(self, generation_id: str) -> dict[str, Any]:
         async with self._lifecycle_lock:
             self._check_running()
+            if self.admission_gate is not None:
+                if self.admission_gate.pause_enabled:
+                    raise HotUpdateError(
+                        code="HOT_UPDATE_ADMISSION_STAGED",
+                        message="the pause-only admission gate does not authorize a rollback",
+                        stage="lifecycle",
+                    )
+                await self.admission_gate.require_release_writer()
             self._schedule_retirement()
             target = next(
                 (generation for generation in self._retained if generation.generation_id == generation_id),
@@ -700,6 +765,28 @@ class RuntimeHost:
             on_finish=_finish,
             on_error=_error,
         )
+
+    def admission_source_sha(self) -> str:
+        self._check_running()
+        return self.current.source_sha
+
+
+    def admission_worker_count(self) -> int:
+        self._check_running()
+        if self._dispatcher is None:
+            raise RuntimeError("dispatcher evidence unavailable")
+        return self._dispatcher.in_flight
+
+    def admission_activity(self) -> dict[str, int]:
+        self._check_running()
+        if self._dispatcher is None or not self._dispatcher.running:
+            raise RuntimeError("dispatcher evidence unavailable")
+        live = [g for g in (self.current, *self._retained) if not g.closed]
+        return {
+            "activeRequests": sum(g.active_requests for g in live),
+            "activeWorkers": sum(g.active_workers for g in live),
+            "dispatcherTasks": self._dispatcher.in_flight,
+        }
 
     async def close(self) -> None:
         async with self._lifecycle_lock:

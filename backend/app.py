@@ -164,6 +164,7 @@ def create_app(
     db: Database | None = None,
     manage_db_lifecycle: bool = True,
     manage_worker_lifecycle: bool = True,
+    admission_gate: Any | None = None,
     auto_migrate: bool = False,
     auth_resolver: AuthResolver | None = None,
     auth_service: AuthService | None = None,
@@ -283,6 +284,7 @@ def create_app(
                 run_service._store,
                 lambda: RunTarget(executor=run_executor),
                 project_key="default",
+                admission_gate=admission_gate,
             )
             await dispatcher.start()
         try:

@@ -91,6 +91,7 @@ class PackageRepository(Protocol):
         snapshot: dict[str, Any],
     ) -> StoredPackageRun: ...
     async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None: ...
+    async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun: ...
     async def list_package_runs(
         self,
         *,
@@ -116,6 +117,13 @@ class PackageRepository(Protocol):
         self, package_id: str, kv_key: str, *, value: Any, expected_revision: int | None
     ) -> StoredPackageKv: ...
 
+    async def create_private_ledger(
+        self, package_id: str, *, owner_id: str, run_id: str, completion: dict[str, Any],
+        target_key: str, target_value: dict[str, Any],
+        index_key: str, index_revision: int, index_value: dict[str, Any],
+        guard_key: str | None = None, guard_revision: int | None = None,
+    ) -> StoredPackageRun: ...
+
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
     ) -> StoredLegacyArchive: ...
@@ -123,6 +131,57 @@ class PackageRepository(Protocol):
         self, *, kind: str | None, owner_user_id: str | None, limit: int, after_created_at: str | None, after_archive_id: str | None
     ) -> list[StoredLegacyArchive]: ...
     async def get_archive(self, kind: str, archive_id: str) -> StoredLegacyArchive | None: ...
+
+
+def _creation_checks(target_key: str, index_key: str, index_revision: int,
+                     guard_key: str | None, guard_revision: int | None) -> dict[str, int]:
+    if (target_key == index_key or type(index_revision) is not int or index_revision < 0
+            or (guard_key is None) != (guard_revision is None)):
+        raise ValueError("invalid private ledger creation")
+    checks = {target_key: 0, index_key: index_revision}
+    if guard_key is not None:
+        if guard_key in checks or type(guard_revision) is not int or guard_revision < 1:
+            raise ValueError("invalid private ledger anchor")
+        checks[guard_key] = guard_revision
+    return checks
+
+
+def _check_creation_run(run: StoredPackageRun | None, package_id: str, owner_id: str,
+                        run_id: str, target_key: str, target_value: dict[str, Any],
+                        index_key: str, completion: dict[str, Any]) -> StoredPackageRun:
+    audit = completion.get("operatorAction")
+    if (run is None or run.package_id != package_id or run.owner_user_id != owner_id
+            or run.package_run_id != run_id or run.status != "running"
+            or run.max_reserved_credits != 0 or run.settled_credits != 0
+            or not isinstance(audit, dict) or audit != run.snapshot.get("operatorAction")
+            or audit.get("targetOwnerId") != owner_id
+            or audit.get("action") not in ("create_series", "create_episode")
+            or completion.get("creationCommitted") != {"targetKey": target_key, "runId": run_id}
+            or target_value.get("createdByOperatorRun") != run_id
+            or not target_key.startswith(owner_id + "/") or index_key != owner_id + "/episode-state"):
+        raise _creation_conflict()
+    return run
+
+
+async def _require_card_package_lock(cur: Any, owner_id: str, package_id: str, *, require_card: bool = False) -> None:
+    code_id = card_code_id_from_owner(owner_id)
+    if code_id is None and not require_card:
+        return
+    if code_id is not None:
+        await cur.execute("""
+            SELECT 1 FROM redeem_codes c JOIN redeem_batches b ON b.batch_id = c.batch_id
+            WHERE c.code_id = %s AND c.status <> 'voided' AND b.package_id = %s
+            AND (b.expires_at IS NULL OR b.expires_at > clock_timestamp()) FOR SHARE OF c,b
+        """, (code_id, package_id))
+        if await cur.fetchone():
+            return
+    # The installed PostgreSQL schema is card-first; no other ordinary owner
+    # can prove an active package grant inside this transaction.
+    raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
+
+
+def _creation_conflict() -> ApiError:
+    return ApiError(409, "PACKAGE_KV_CONFLICT", "新建档案、剧集设定或目录已变更；请核对后再处理")
 
 
 def _billing_actor(owner: str | None, snapshot: dict[str, Any]) -> str | None:
@@ -243,6 +302,17 @@ class MemoryPackageRepo:
             rows = [r for r in rows if (r.created_at, r.package_run_id) < (after_created_at, after_run_id)]
         return [deepcopy(r) for r in rows[: limit + 1]]
 
+    async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun:
+        async with self._lock:
+            current = self._runs.get(package_run_id)
+            if current is None or current.status != "running" or current.snapshot.get("releaseAdmissionGuard") is not True:
+                raise ApiError(409, "PACKAGE_HOLD_CONFLICT", "原父运行不再接受保留标记")
+            updated = replace(current, revision=current.revision + 1, updated_at=self._now(),
+                              snapshot={**current.snapshot, "admissionHold": deepcopy(evidence)})
+            self._runs[package_run_id] = updated
+            return deepcopy(updated)
+
+
     async def finalize_package_run(
         self,
         package_run_id: str,
@@ -303,6 +373,34 @@ class MemoryPackageRepo:
             self._kv[(package_id, kv_key)] = row
             return deepcopy(row)
 
+    async def create_private_ledger(
+        self, package_id: str, *, owner_id: str, run_id: str, completion: dict[str, Any],
+        target_key: str, target_value: dict[str, Any],
+        index_key: str, index_revision: int, index_value: dict[str, Any],
+        guard_key: str | None = None, guard_revision: int | None = None,
+    ) -> StoredPackageRun:
+        checks = _creation_checks(target_key, index_key, index_revision, guard_key, guard_revision)
+        async with self._lock:
+            code_id = card_code_id_from_owner(owner_id)
+            if code_id is None or self._credit_repo is None or (
+                    await self._credit_repo.active_package_for_code_id(code_id, self._now()) != package_id):
+                raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
+            run = _check_creation_run(self._runs.get(run_id), package_id, owner_id, run_id, target_key,
+                                      target_value, index_key, completion)
+            for key, expected in checks.items():
+                current = self._kv.get((package_id, key))
+                if (current.revision if current else 0) != expected:
+                    raise _creation_conflict()
+            target = StoredPackageKv(package_id, target_key, 1, deepcopy(target_value), self._now())
+            index = StoredPackageKv(package_id, index_key, index_revision + 1, deepcopy(index_value), self._now())
+            completed = replace(run, status="completed", revision=run.revision + 1,
+                                snapshot=deepcopy(completion), updated_at=self._now())
+            self._kv[(package_id, target_key)] = target
+            self._kv[(package_id, index_key)] = index
+            self._runs[run_id] = completed
+            return deepcopy(completed)
+
+
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]
     ) -> StoredLegacyArchive:
@@ -332,8 +430,9 @@ class MemoryPackageRepo:
 class PostgresPackageRepo:
     """PostgreSQL 19 repository targeting 0001_foundation.sql Section 7 tables."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, admission_gate: Any | None = None) -> None:
         self._db = db
+        self.admission_gate = admission_gate
 
     @staticmethod
     def _cfg(r: tuple[Any, ...]) -> StoredPackageConfig:
@@ -403,18 +502,11 @@ class PostgresPackageRepo:
     ) -> StoredPackageRun:
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
+            if self.admission_gate is not None:
+                await self.admission_gate.require_submission(cur)
             if "operatorAction" in snapshot and owner_user_id is not None:
-                code_id = card_code_id_from_owner(owner_user_id)
-                if code_id is not None:
-                    # The same transaction admits the operation and reserves credit. Revocation
-                    # or package re-binding cannot slip between those two decisions.
-                    await cur.execute("""
-                        SELECT 1 FROM redeem_codes c JOIN redeem_batches b ON b.batch_id = c.batch_id
-                        WHERE c.code_id = %s AND c.status <> 'voided' AND b.package_id = %s
-                        AND (b.expires_at IS NULL OR b.expires_at > clock_timestamp()) FOR SHARE OF c,b
-                    """, (code_id, package_id))
-                    if not await cur.fetchone():
-                        raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
+                # Reuse the admission-time lock for the creation commit too.
+                await _require_card_package_lock(cur, owner_user_id, package_id)
             # Insert code_package_runs first with ON CONFLICT DO NOTHING so concurrent duplicates
             # serialize on the package_run_id PK lock before touching credit_accounts/credit_entries.
             await cur.execute(
@@ -498,6 +590,25 @@ class PostgresPackageRepo:
                 tuple(params),
             )
             return [self._run(r) for r in await cur.fetchall()]
+
+    async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                """
+                UPDATE code_package_runs SET snapshot_jsonb = snapshot_jsonb || %s::jsonb,
+                    revision = revision + 1, updated_at = clock_timestamp()
+                WHERE package_run_id = %s AND status = 'running'
+                  AND snapshot_jsonb->'releaseAdmissionGuard' = 'true'::jsonb
+                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits,
+                    settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                """,
+                (json.dumps({"admissionHold": evidence}), package_run_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise ApiError(409, "PACKAGE_HOLD_CONFLICT", "原父运行不再接受保留标记")
+            return self._run(row)
+
 
     async def finalize_package_run(
         self,
@@ -601,6 +712,67 @@ class PostgresPackageRepo:
             out = await cur.fetchone()
             assert out is not None
             return StoredPackageKv(out[0], out[1], int(out[2]), _loads_val(out[3]), _iso(out[4]))
+
+    async def create_private_ledger(
+        self, package_id: str, *, owner_id: str, run_id: str, completion: dict[str, Any],
+        target_key: str, target_value: dict[str, Any],
+        index_key: str, index_revision: int, index_value: dict[str, Any],
+        guard_key: str | None = None, guard_revision: int | None = None,
+    ) -> StoredPackageRun:
+        # One transaction for current owner grant, absence, immutable series revision,
+        # catalog CAS, and the exact existing free run's completion receipt.
+        checks = _creation_checks(target_key, index_key, index_revision, guard_key, guard_revision)
+        writes = ((target_key, 0, json.dumps(target_value, ensure_ascii=False)),
+                  (index_key, index_revision, json.dumps(index_value, ensure_ascii=False)))
+        async with self._db.write_tx() as cur:
+            await _require_card_package_lock(cur, owner_id, package_id, require_card=True)
+            await cur.execute("""
+                SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits,
+                       revision, snapshot_jsonb, created_at, updated_at
+                FROM code_package_runs WHERE package_run_id = %s FOR UPDATE
+            """, (run_id,))
+            row = await cur.fetchone()
+            _check_creation_run(self._run(row) if row is not None else None, package_id, owner_id, run_id,
+                                target_key, target_value, index_key, completion)
+            for key, expected in sorted(checks.items()):
+                await cur.execute(
+                    "SELECT revision FROM code_package_kv WHERE package_id = %s AND kv_key = %s FOR UPDATE",
+                    (package_id, key),
+                )
+                row = await cur.fetchone()
+                if (int(row[0]) if row else 0) != expected:
+                    raise _creation_conflict()
+            for key, expected, payload in writes:
+                if expected == 0:
+                    await cur.execute(
+                        """INSERT INTO code_package_kv (package_id, kv_key, revision, value_jsonb)
+                           VALUES (%s, %s, 1, %s::jsonb)
+                           ON CONFLICT (package_id, kv_key) DO NOTHING RETURNING revision""",
+                        (package_id, key, payload),
+                    )
+                else:
+                    await cur.execute(
+                        """UPDATE code_package_kv SET revision = revision + 1, value_jsonb = %s::jsonb,
+                               updated_at = clock_timestamp()
+                           WHERE package_id = %s AND kv_key = %s AND revision = %s RETURNING revision""",
+                        (payload, package_id, key, expected),
+                    )
+                saved = await cur.fetchone()
+                if saved is None or int(saved[0]) != expected + 1:
+                    raise _creation_conflict()
+            await cur.execute("""
+                UPDATE code_package_runs
+                SET status = 'completed', revision = revision + 1, snapshot_jsonb = %s::jsonb,
+                    updated_at = clock_timestamp()
+                WHERE package_run_id = %s AND status = 'running'
+                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits,
+                          revision, snapshot_jsonb, created_at, updated_at
+            """, (json.dumps(completion, ensure_ascii=False), run_id))
+            row = await cur.fetchone()
+            if row is None:
+                raise _creation_conflict()
+            return self._run(row)
+
 
     async def put_archive(
         self, *, kind: str, archive_id: str, owner_user_id: str | None, created_at: str, snapshot: dict[str, Any]

@@ -431,22 +431,29 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
       hookLine: "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，老板一律不修，还会当场退钱。",
       twistOrInsight: "拆开后盖才发现机芯根本没坏，是30年前事故发生那一刻父亲亲手拉出的表冠。",
       takeaway: "有些时间不是用来修复的，而是用来提醒活下来的人别忘掉的。",
-      story:
-        "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，老板一律不修。这天傍晚，26岁的林知夏把一只停在3点17分的旧怀表拍在柜台上，出价5000块非修不可。老板拧开后盖，却愣住了——里面的游丝和齿轮完好无损，表冠是被人故意拔出来卡死的。直到老板说出30年前那场3点17分的厂区事故，林知夏才明白，父亲当年留下的根本不是一块坏表。临走前，她没有把表冠按回去，而是亲手把它重新拉了出来。",
-      frameCount: 6,
+      story: [
+        "城中村修了30年表的店，有个怪规矩。",
+        "凡是停在凌晨3点17分的表，老板一律不修。",
+        "这天傍晚，26岁的林知夏推门进来。",
+        "她把一只停在3点17分的旧怀表拍在柜台上。",
+        "出价5000块，非修不可。",
+        "老板拧开后盖，手一下子停住了。",
+        "里面的游丝和齿轮完好无损。",
+        "表冠是被人故意拔出来卡死的。",
+        "老板沉默半晌，说出30年前那场3点17分的厂区事故。",
+        "林知夏这才明白，父亲留下的根本不是坏表。",
+        "临走前，她没有把表冠按回去。",
+        "而是亲手把它重新拉了出来。",
+      ].join("\n"),
+      frameCount: 8,
     });
     expect(audit.passed).toBe(true);
     expect(audit.score).toBeGreaterThanOrEqual(88);
     expect(audit.grade).toBe("S");
     expect(audit.clichesFound).toEqual([]);
-    expect(audit.beatPlan.map((b) => b.role)).toEqual([
-      "hook",
-      "setup",
-      "escalation",
-      "twist",
-      "cost",
-      "aftermath",
-    ]);
+    expect(audit.beatPlan[0].role).toBe("hook");
+    expect(audit.beatPlan.some((b) => b.role === "twist")).toBe(true);
+    expect(audit.beatPlan[audit.beatPlan.length - 1].role).toBe("aftermath");
   });
 
   test("strict narrative_gate inherited from series blocks weak stories and passes strong stories with beat roles", async () => {
@@ -490,10 +497,10 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
       },
     });
     expect(okRes.outputs.narrativeAudit.passed).toBe(true);
-    expect(okRes.outputs.frames).toHaveLength(6);
+    expect(okRes.outputs.frames.length).toBeGreaterThanOrEqual(6);
     expect(okRes.outputs.frames[0].beatRole).toBe("hook");
-    expect(okRes.outputs.frames[3].beatRole).toBe("twist");
-    expect(okRes.outputs.frames[5].beatRole).toBe("aftermath");
+    expect(okRes.outputs.frames.some((f) => f.beatRole === "twist")).toBe(true);
+    expect(okRes.outputs.frames[okRes.outputs.frames.length - 1].beatRole).toBe("aftermath");
 
     const summary = fw.storeMap.get("story-state")?.value;
     expect(summary.stories["凌晨三点档案 #1"].narrativePassed).toBe(true);
@@ -524,5 +531,105 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
     });
     const occurrences = shot.split("画面无文字").length - 1;
     expect(occurrences).toBe(1);
+  });
+});
+
+describe("story_video v3.3.0 — storyteller comic standard & default dylan voice", () => {
+  test("defaults Qwen TTS speaker to dylan in create_series and one-click create_story_video", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "说书人默认音色测试",
+        story_track: "silver_wisdom",
+      },
+    });
+    expect(sRes.outputs.voice).toBe("dylan");
+
+    await pkg.run({
+      action: "create_story_video",
+      inputs: {
+        story: "老周今年七十，退休金六千八。\n小儿子一开口，就要借二十万买车。\n老周没急着骂，先泡了壶老茶。",
+        image_prompts: "中景：七十岁老人在老客厅泡茶\n近景：茶杯热气腾腾",
+      },
+    });
+    const ttsCall = fw.sceneCalls.find((c) => c.scene === "tts");
+    expect(ttsCall).toBeDefined();
+    expect(ttsCall.inputValues.voice).toBe("dylan");
+  });
+
+  test("parseImagePrompts auto-splits long storyteller scripts beyond 8 frames up to 24 and deduplicates 画面无文字", async () => {
+    const { parseImagePrompts } = await import("../lib/script.mjs");
+    const lines = Array.from({ length: 30 }, (_, i) => `第${i + 1}步，老周把账本翻到第${i + 10}页，指着红字不说话。`);
+    const autoPrompts = parseImagePrompts("", lines, "");
+    expect(autoPrompts.length).toBeGreaterThan(12);
+    expect(autoPrompts.length).toBeLessThanOrEqual(24);
+
+    const explicitPrompts = parseImagePrompts(
+      "中景：老周低头翻账本，画面无文字。\n特写：红笔圈出的数字，画面无文字",
+      lines,
+      ""
+    );
+    expect(explicitPrompts).toHaveLength(2);
+    for (const p of explicitPrompts) {
+      expect(p.split("画面无文字").length - 1).toBe(1);
+    }
+  });
+
+  test("evaluateStoryCraft flags SUMMARY_STYLE_LINES and LOW_FRAME_DENSITY on 6-frame summary scripts, and awards S grade on dense short-line storyteller scripts", () => {
+    const summaryAudit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "退休金六千八的老周被两个儿子轮流要钱，最后用一张假存折试出了真心。",
+      twistOrInsight: "大儿子连夜把钱退回来，小儿子却只顾着催过户。",
+      takeaway: "晚年手里留一张底牌，比嘴上说一百句疼爱都管用。",
+      story:
+        "六十八岁的老周退休后每月拿着六千八百块退休金，平时节俭得连菜市场收摊前的打折青菜都要挑半天，却一直被两个儿子轮流找借口要钱。这天周末晚饭桌上，小儿子又提出想借二十万换新车，大儿子在一旁阴阳怪气地说爸偏心，气得老周当场放下筷子回屋拿出一张泛黄的存折。第二天一早，老周故意说自己炒股赔光了积蓄，还要把老房子抵押还债，结果小儿子当天就找借口搬回岳母家，只有平时闷声不响的大儿媳提着排骨汤敲开了门。",
+      frameCount: 6,
+    });
+    const summaryCodes = summaryAudit.issues.map((it) => it.code);
+    expect(summaryCodes).toContain("SUMMARY_STYLE_LINES");
+    expect(summaryCodes).toContain("LOW_FRAME_DENSITY");
+    expect(summaryAudit.pacing.avgLineChars).toBeGreaterThan(28);
+    expect(summaryAudit.pacing.estSecondsPerFrame).toBeGreaterThan(9.5);
+
+    const storytellerLines = [
+      "老周六十八岁，退休金六千八。",
+      "菜市场收摊前，他专挑打折青菜。",
+      "这天晚饭，小儿子把车钥匙拍在桌上。",
+      "爸，我想换辆新车，差二十万。",
+      "大儿子在旁边冷笑一声，筷子一放。",
+      "老周没接话，低头慢慢喝完半碗粥。",
+      "第二天一早，他给两个儿子群发了一条语音。",
+      "老房子抵押了，积蓄赔光了，还欠外债。",
+      "不到十分钟，小儿子电话打来。",
+      "爸，我媳妇刚生完，家里实在周转不开。",
+      "说完就挂了，连门都没登。",
+      "晚上七点，门铃却突然响了。",
+      "没想到门外站着大儿媳，手里拎着保温桶。",
+      "爸，刚炖的排骨汤，您先垫垫肚子。",
+      "她又从包里掏出一张银行卡放桌上。",
+      "里面有五万，先应应急，别急着卖房。",
+      "老周眼圈一红，从抽屉里拿出真存折。",
+      "卡你拿回去，这套房以后只写你们的名字。",
+      "晚年手里留张底牌，才看清谁是真孝顺。",
+    ];
+    const denseAudit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "退休金六千八的老周假装欠债破产，一夜试出两个儿子的真心。",
+      twistOrInsight: "平时最会说好话的小儿子秒挂电话，闷声不响的大儿媳连夜送来五万块和排骨汤。",
+      takeaway: "晚年手里留张底牌，才看清谁是真孝顺。",
+      story: storytellerLines.join("\n"),
+      frameCount: 16,
+    });
+    expect(denseAudit.passed).toBe(true);
+    expect(denseAudit.grade).toBe("S");
+    expect(denseAudit.score).toBeGreaterThanOrEqual(92);
+    const denseCodes = denseAudit.issues.map((it) => it.code);
+    expect(denseCodes).not.toContain("SUMMARY_STYLE_LINES");
+    expect(denseCodes).not.toContain("LOW_FRAME_DENSITY");
+    expect(denseAudit.pacing.avgLineChars).toBeLessThanOrEqual(22);
+    expect(denseAudit.pacing.estSecondsPerFrame).toBeLessThanOrEqual(8);
   });
 });

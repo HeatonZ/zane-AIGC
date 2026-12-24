@@ -212,7 +212,15 @@ export function evaluateStoryCraft({
   const fullText = String(story ?? "").trim();
   const lines = Array.isArray(storyLines) && storyLines.length
     ? storyLines.map((s) => String(s ?? "").trim()).filter(Boolean)
-    : fullText ? [fullText] : [];
+    : fullText
+      ? fullText
+          .replace(/\r\n/g, "\n")
+          .replace(/\r/g, "\n")
+          .split("\n")
+          .flatMap((line) => line.split(/(?<=[。！？；!?])/))
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
 
   const cleanHook = String(hookLine ?? "").trim();
   const cleanTwist = String(twistOrInsight ?? "").trim();
@@ -295,15 +303,39 @@ export function evaluateStoryCraft({
     }
   }
 
-  // 5. 篇幅节奏提醒
+  // 5. 说书人篇幅、短句动作化与切镜密度检查
   const charCount = fullText.replace(/\s+/g, "").length;
+  const lineCount = lines.length;
+  const avgLineChars = lineCount > 0 ? Number((charCount / lineCount).toFixed(1)) : 0;
+  const effectiveFrames = Math.max(1, Number(frameCount) || Math.min(24, lineCount || 6));
+  const estSeconds = Number((charCount / 3.2).toFixed(1));
+  const estSecondsPerFrame = charCount > 0 ? Number((estSeconds / effectiveFrames).toFixed(1)) : 0;
+
   if (charCount > 0 && charCount < 80) {
     score -= 6;
     issues.push({
       code: "STORY_TOO_SHORT",
       severity: "warn",
-      message: `正文仅 ${charCount} 字，较难完整展开「钩子 → 误导 → 反转 → 落点」结构。`,
-      suggestion: "建议 160–320 字（约 45–90 秒），配 5–6 张强反差静帧。",
+      message: `正文仅 ${charCount} 字，较难完整展开说书人「钩子 → 蓄力 → 反转 → 余韵」结构。`,
+      suggestion: "说书人标准建议 240–550 字（18–36 句短动作句，约 75–180 秒），配 12–24 张静帧（每张 5–8 秒）。",
+    });
+  }
+  if (charCount >= 120 && avgLineChars > 28) {
+    score -= 8;
+    issues.push({
+      code: "SUMMARY_STYLE_LINES",
+      severity: "warn",
+      message: `平均每句 ${avgLineChars} 字，偏长段梗概/新闻摘要味，缺少说书人一句一画面的动作张力。`,
+      suggestion: "拆成 10–18 字的短动作句，每句只写一个具体动作或细节（如“他顺坡走出半里，俯身听铜钱”）。",
+    });
+  }
+  if (charCount >= 120 && estSecondsPerFrame > 9.5) {
+    score -= 8;
+    issues.push({
+      code: "LOW_FRAME_DENSITY",
+      severity: "warn",
+      message: `当前仅 ${effectiveFrames} 张静帧，平均每张预计停留 ${estSecondsPerFrame} 秒（偏慢，像 PPT）。`,
+      suggestion: `说书人连环画标准建议每 5–8 秒换一张图，本篇（约 ${estSeconds} 秒）建议配 ${Math.min(24, Math.max(10, Math.round(estSeconds / 6.5)))} 张静帧。`,
     });
   }
 
@@ -330,6 +362,14 @@ export function evaluateStoryCraft({
     },
     clichesFound,
     blockingCount: blockingIssues.length,
+    pacing: {
+      charCount,
+      lineCount,
+      avgLineChars,
+      estSeconds,
+      frameCount: effectiveFrames,
+      estSecondsPerFrame,
+    },
     issues,
     beatPlan: assignFrameBeats(frameCount || 6).map((b, idx) => ({
       frameId: `f${String(idx + 1).padStart(2, "0")}`,

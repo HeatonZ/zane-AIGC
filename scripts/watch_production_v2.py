@@ -138,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     # the production JSON opts in explicitly. Control port 0 lets start.py bind an
     # ephemeral loopback port and publish `<data-dir>/runtime/control.json`.
     parser.add_argument("--hot-update-enabled", action="store_true")
+    parser.add_argument("--admission-pause-only", action="store_true")
     parser.add_argument("--update-root", default="")
     parser.add_argument("--control-port", type=int, default=0)
     parser.add_argument("--require-main-provenance", action="store_true")
@@ -154,6 +155,11 @@ def hotupdate_cmd_args(args: argparse.Namespace) -> list[str]:
     Raises ValueError when a hot-update config is incomplete; the caller turns
     that into a bounded JSON error exit before spawning any process.
     """
+    pause_only = getattr(args, "admission_pause_only", False)
+    if type(pause_only) is not bool:
+        raise ValueError("admissionPauseOnly must be a JSON boolean")
+    if pause_only and not (args.hot_update_enabled and args.require_main_provenance):
+        raise ValueError("admissionPauseOnly needs hot update with pinned main provenance")
     if not args.hot_update_enabled:
         return []
     root = str(args.update_root).strip()
@@ -166,6 +172,8 @@ def hotupdate_cmd_args(args: argparse.Namespace) -> list[str]:
             raise ValueError("provenance requires deploy_main_sha")
         cmd.append("--require-main-provenance")
         cmd.extend(["--deploy-main-sha", sha])
+    if pause_only:
+        cmd.append("--admission-pause-only")
     return cmd
 
 
@@ -186,6 +194,7 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "allowLanIngress": "allow_lan_ingress",
     "autoMigrate": "auto_migrate",
     "hotUpdateEnabled": "hot_update_enabled",
+    "admissionPauseOnly": "admission_pause_only",
     "updateRoot": "update_root",
     "controlPort": "control_port",
     "requireMainProvenance": "require_main_provenance",

@@ -27,6 +27,9 @@ import {
   syncSummary,
   updateDoc,
 } from "../state.mjs";
+// Conservative page count for detailed output, not a model limit.
+const SAFE_SHEET_BATCH_SIZE = 3;
+
 function formatSegmentId(index) {
   return "s" + String(index).padStart(2, "0");
 }
@@ -57,15 +60,15 @@ function sliceStoryForChunk(baseStory, chunkIdx, totalChunks) {
   const cleaned = String(baseStory || "").replace(/\r\n/g, "\n").trim();
   if (!cleaned || totalChunks <= 1) return cleaned;
   const paragraphs = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const units = paragraphs.length >= totalChunks
-    ? paragraphs
-    : cleaned.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const lines = cleaned.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const sentences = cleaned.split(/(?<=[。！？!?；;])|(?<=\.)(?=\s)/u).filter((s) => s.trim());
+  const units = paragraphs.length >= totalChunks ? paragraphs : lines.length >= totalChunks ? lines : sentences;
   if (units.length < totalChunks) return cleaned;
   const start = Math.floor((chunkIdx * units.length) / totalChunks);
   const end = chunkIdx === totalChunks - 1
     ? units.length
     : Math.max(start + 1, Math.floor(((chunkIdx + 1) * units.length) / totalChunks));
-  const sep = paragraphs.length >= totalChunks ? "\n\n" : "\n";
+  const sep = units === paragraphs ? "\n\n" : units === lines ? "\n" : "";
   return units.slice(start, end).join(sep);
 }
 
@@ -554,6 +557,29 @@ export async function generateStoryboard({ framework, inputs, log }) {
   let refFallbackSegments = [];
 
   const useDirectShotRender = explicitShots.length > 0 || inputs.direct_keyframe_mode === true;
+  const mayBatch = maxSheets > SAFE_SHEET_BATCH_SIZE && inputs.allow_chunk_retry !== false;
+  const prebatch = mayBatch && requestedMode === "auto" && !useDirectShotRender;
+
+  const normalizeChunkIndices = (rawBoards, baseOffset) => {
+    // Images are ordered with their boards. Only coherent local or global labels may
+    // describe that order; silently guessing an order can overwrite another segment.
+    if (rawBoards.some(board => !board || typeof board !== "object" || Array.isArray(board))) {
+      throw new Error("分镜批次包含无效页；未保存本批，未重发。");
+    }
+    for (const [field, format] of [["sheet_index", String], ["segment", formatSegmentId]]) {
+      const matches = (offset) => rawBoards.every((board, idx) => {
+        const value = board[field];
+        return value == null || value === "" || String(value) === format(offset + idx + 1);
+      });
+      if (!matches(0) && !matches(baseOffset)) {
+        throw new Error(`分镜批次 ${field} 编号与页序冲突；未保存本批，未重发。`);
+      }
+    }
+    return rawBoards.map((board, idx) => {
+      const sheet_index = baseOffset + idx + 1;
+      return { ...board, sheet_index, segment: formatSegmentId(sheet_index) };
+    });
+  };
 
   const normalizeBoardIndices = (rawBoards, baseOffset) => rawBoards.map((board, idx) => {
     const nextSheetIndex = baseOffset > 0
@@ -617,16 +643,23 @@ export async function generateStoryboard({ framework, inputs, log }) {
       ...(seed !== undefined ? { seed } : {}),
     });
 
-    const runAndSaveSheetBatch = async (storyText, sheetCount, batchOffset, batchTitle) => {
+    const runAndSaveSheetBatch = async (storyText, sheetCount, batchOffset, batchTitle, alignBoards = false) => {
       const res = await runBoundScene(framework, {
         scene: "storyboard",
         inputValues: buildSheetSceneInputs(storyText, sheetCount),
         title: batchTitle,
       });
-      const batchText = String(res.get("storyboard") || "").trim();
-      const batchBoardsRaw = Array.isArray(res.get("boards")) ? res.get("boards") : [];
-      const batchBoards = normalizeBoardIndices(batchBoardsRaw, batchOffset);
-      const batchRawImages = Array.isArray(res.images) ? res.images : [];
+      const boardOutput = res.get("boards") ?? res.get("storyboard");
+      const batchText = typeof res.get("storyboard") === "string" ? res.get("storyboard").trim() : "";
+      const batchBoardsRaw = Array.isArray(boardOutput) ? boardOutput : [];
+      const batchBoards = alignBoards
+        ? normalizeChunkIndices(batchBoardsRaw, batchOffset)
+        : normalizeBoardIndices(batchBoardsRaw, batchOffset);
+      if (alignBoards && (!batchBoards.length || batchBoards.length > sheetCount)) {
+        throw new Error(`分镜批次返回 ${batchBoards.length} 页，超出有效范围 1..${sheetCount}；未重发。`);
+      }
+      const returnedImages = Array.isArray(res.images) ? res.images : [];
+      const batchRawImages = alignBoards ? returnedImages.slice(0, batchBoards.length) : returnedImages;
       const batchSavedImages = [];
       for (let idx = 0; idx < batchRawImages.length; idx++) {
         const segId = batchBoards[idx]?.segment || formatSegmentId(batchBoards[idx]?.sheet_index || (batchOffset + idx + 1));
@@ -649,81 +682,62 @@ export async function generateStoryboard({ framework, inputs, log }) {
       };
     };
 
+    // Keep references, ratio and seed across batches. Never replay a paid batch.
+    const runSheetBatches = async () => {
+      const texts = [];
+      const count = Math.ceil(maxSheets / SAFE_SHEET_BATCH_SIZE);
+      for (let c = 0; c < count; c++) {
+        const limit = Math.min(SAFE_SHEET_BATCH_SIZE, maxSheets - c * SAFE_SHEET_BATCH_SIZE);
+        const offset = sheetOffset + boards.length;
+        const hint = `【分批第 ${c + 1}/${count} 批：生成至多 ${limit} 张，对应 ${formatSegmentId(offset + 1)}–${formatSegmentId(offset + limit)}；紧扣本批剧情】`;
+        const last = boards.at(-1);
+        const cut = [last?.cut_out, last?.summary].find((v) => typeof v === "string" && v.trim());
+        const handoff = cut ? `【衔接上批结尾，不重演】${cut.slice(0, 180)}` : "";
+        const slice = sliceStoryForChunk(baseStory, c, count);
+        const batchStory = [...prefixBlocks, hint, handoff, slice].filter(Boolean).join("\n\n");
+        const batch = await runAndSaveSheetBatch(batchStory, limit, offset,
+          `${episodeLabel(series, episodeNo)} 分镜设计（第 ${c + 1}/${count} 批）`, true);
+        sceneRunId ||= batch.runId;
+        if (batch.storyboardText) texts.push(batch.storyboardText);
+        boards.push(...batch.boards);
+        // Keep an omitted image slot from shifting the next batch onto the wrong board.
+        rawImages.push(...batch.boards.map((_, idx) => batch.rawImages[idx] ?? null));
+        savedImages.push(...batch.boards.map((_, idx) => batch.savedImages[idx] ?? null));
+        // max_sheets is an upper bound. A complete short story need not be repeated to fill it.
+        if (batch.boards.length < limit && slice === baseStory.replace(/\r\n/g, "\n").trim()) break;
+      }
+      storyboardText = texts.join("\n\n");
+    };
+
     try {
-      const firstBatch = await runAndSaveSheetBatch(
-        story,
-        maxSheets,
-        sheetOffset,
-        `${episodeLabel(series, episodeNo)} 分镜设计`,
-      );
-      sceneRunId = firstBatch.runId;
-      storyboardText = firstBatch.storyboardText;
-      boards = firstBatch.boards;
-      rawImages = firstBatch.rawImages;
-      savedImages = firstBatch.savedImages;
+      if (prebatch) {
+        await runSheetBatches();
+      } else {
+        const firstBatch = await runAndSaveSheetBatch(
+          story,
+          maxSheets,
+          sheetOffset,
+          `${episodeLabel(series, episodeNo)} 分镜设计`,
+        );
+        sceneRunId = firstBatch.runId;
+        storyboardText = firstBatch.storyboardText;
+        boards = firstBatch.boards;
+        rawImages = firstBatch.rawImages;
+        savedImages = firstBatch.savedImages;
+      }
     } catch (error) {
       const msg = String(error?.message ?? error);
       const diag = classifyUpstreamFailure(msg);
-      const canChunkRetry = diag.category === "SCHEMA_OR_PARSE"
-        && maxSheets > 3
-        && inputs.allow_chunk_retry !== false;
-      let chunkRecovered = false;
+      // Preserve the actionable upstream diagnosis; do not reissue paid or unacknowledged batches.
+      if (prebatch) throw new Error(`${msg}\n【失败分类：${diag.category}】${diag.advice}`);
+      const canChunkRetry = diag.category === "SCHEMA_OR_PARSE" && mayBatch;
       if (canChunkRetry) {
-        const chunkSize = 3;
-        const totalChunks = Math.ceil(maxSheets / chunkSize);
-        log?.("warn", "story_storyboard 输出截断，自动按每批 3 张分批续跑分镜表", {
-          episode: episodeLabel(series, episodeNo),
-          maxSheets,
-          sheetOffset,
-          totalChunks,
-          error: msg.slice(0, 200),
-        });
-        try {
-          const allTexts = [];
-          const allBoards = [];
-          const allRawImages = [];
-          const allSavedImages = [];
-          let firstChunkRunId = null;
-          let runningOffset = sheetOffset;
-          for (let c = 0; c < totalChunks; c++) {
-            const remaining = maxSheets - (c * chunkSize);
-            const batchCount = Math.min(chunkSize, remaining);
-            const slicedBase = sliceStoryForChunk(baseStory, c, totalChunks);
-            const batchHint = `【分批续跑第 ${c + 1}/${totalChunks} 批：请严格生成 ${batchCount} 张分镜图（对应 ${formatSegmentId(runningOffset + 1)}–${formatSegmentId(runningOffset + batchCount)}），紧扣下方本批剧情】`;
-            const batchStory = prefixBlocks.length
-              ? `${prefixBlocks.join("\n\n")}\n\n${batchHint}\n\n${slicedBase}`
-              : `${batchHint}\n\n${slicedBase}`;
-            const batchRes = await runAndSaveSheetBatch(
-              batchStory,
-              batchCount,
-              runningOffset,
-              `${episodeLabel(series, episodeNo)} 分镜设计（第 ${c + 1}/${totalChunks} 批）`,
-            );
-            if (!firstChunkRunId) firstChunkRunId = batchRes.runId;
-            if (batchRes.storyboardText) allTexts.push(batchRes.storyboardText);
-            allBoards.push(...batchRes.boards);
-            allRawImages.push(...batchRes.rawImages);
-            allSavedImages.push(...batchRes.savedImages);
-            runningOffset += Math.max(batchRes.boards.length, batchCount);
-          }
-          if (allBoards.length) {
-            sceneRunId = firstChunkRunId;
-            storyboardText = allTexts.join("\n\n");
-            boards = allBoards;
-            rawImages = allRawImages;
-            savedImages = allSavedImages;
-            chunkedRetry = true;
-            chunkRecovered = true;
-          }
-        } catch (chunkErr) {
-          log?.("warn", "分批 3 张分镜表续跑仍失败，继续尝试单格分镜直出降级", {
-            episode: episodeLabel(series, episodeNo),
-            error: String(chunkErr?.message ?? chunkErr).slice(0, 200),
-          });
-        }
+        log?.("warn", "分镜整批解析失败；改为分批，不重复已完成批次", { maxSheets, sheetOffset });
+        await runSheetBatches();
+        chunkedRetry = true;
       }
 
-      if (!chunkRecovered) {
+      if (!canChunkRetry) {
         const allowFallback = inputs.allow_fallback !== false;
         const fallbackBoards = allowFallback
           ? buildBoardsFromContext({
@@ -811,6 +825,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
         fallbackUsed,
         ...(fallbackReason ? { fallbackReason } : {}),
         ...(chunkedRetry ? { chunkedRetry: true } : {}),
+        ...(prebatch ? { prebatched: true } : {}),
         storyboard: mergedSb.storyboard,
         boards: mergedSb.boards,
         images: mergedSb.images,
@@ -868,6 +883,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
       storyboardMode: effectiveMode,
       sheetOffset,
       chunkedRetry,
+      ...(prebatch ? { prebatched: true } : {}),
       fallbackUsed,
       ...(fallbackReason ? { fallbackReason } : {}),
       ...(failedShots.length ? { failedShots } : {}),
