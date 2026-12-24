@@ -2071,7 +2071,7 @@ describe("drama_studio full pipeline", () => {
     ]);
   });
 
-  test("竖屏 9:16 ratio/mp 全链路强制透传归一化，以及单格全画幅分镜图直出/容错降级与关键帧 I2V 闭环", async () => {
+  test("竖屏 9:16 ratio/mp 全链路强制透传归一化，story_storyboard 失败直接报错不静默降级，显式 storyboard_shots 与关键帧 I2V 仍可闭环", async () => {
     const handlers = makeStandardHandlers();
     let imgIdx = 0;
     handlers.image = ({ runId, inputValues }) => {
@@ -2119,29 +2119,44 @@ describe("drama_studio full pipeline", () => {
       runId: "r916-2",
     });
 
-    // 2. story_storyboard 截断失败时自动降级为单格 9:16 全画幅分镜图逐段直出并持久化入库
-    const sbFallback = await pkg.run({
+    // 2. story_storyboard 截断失败时不得静默降级为单格关键帧，应直接抛出含失败分类的诊断错误且不触发 image 生图
+    await expect(
+      pkg.run({
+        action: "generate_storyboard",
+        inputs: {
+          series: "竖屏分镜闭环测试",
+          episode_no: "1",
+          max_sheets: 3,
+        },
+        runId: "r916-3",
+      }),
+    ).rejects.toThrow(/不静默降级/);
+    expect(mock.sceneCalls.filter(c => c.scene === "image")).toHaveLength(0);
+
+    // 3. 显式传 storyboard_shots 仍可逐段直出 9:16 单格分镜图
+    const sbDirect = await pkg.run({
       action: "generate_storyboard",
       inputs: {
         series: "竖屏分镜闭环测试",
         episode_no: "1",
-        max_sheets: 3,
+        storyboard_shots: [
+          { segment: "s01", summary: "大殿当众退婚", shot_type: "低机位近景", duration_sec: 4, speaker: "赵明轩", dialogue: "你配不上我！" },
+          { segment: "s02", summary: "苏清晚冷笑焚书", shot_type: "面部大特写", duration_sec: 3, speaker: "苏清晚", dialogue: "退婚？你也配。" },
+        ],
       },
-      runId: "r916-3",
+      runId: "r916-5",
     });
-    expect(sbFallback.outputs.fallbackUsed).toBe(true);
-    expect(sbFallback.outputs.ratio).toBe("9:16 (Portrait Widescreen)");
-    expect(sbFallback.outputs.storyboardMode).toBe("single_frame");
-    expect(sbFallback.outputs.boards).toHaveLength(3);
-    expect(sbFallback.outputs.images).toHaveLength(3);
-    expect(sbFallback.outputs.savedImages).toHaveLength(3);
-    expect(sbFallback.outputs.segmentsPlanned).toEqual(["s01", "s02", "s03"]);
+    expect(sbDirect.outputs.fallbackUsed).toBe(false);
+    expect(sbDirect.outputs.storyboardMode).toBe("single_frame");
+    expect(sbDirect.outputs.boards).toHaveLength(2);
+    expect(sbDirect.outputs.images).toHaveLength(2);
+    expect(sbDirect.outputs.ratio).toBe("9:16 (Portrait Widescreen)");
     const imgCalls = mock.sceneCalls.filter(c => c.scene === "image");
-    expect(imgCalls).toHaveLength(3);
+    expect(imgCalls).toHaveLength(2);
     expect(imgCalls[0].inputValues.ratio).toBe("9:16 (Portrait Widescreen)");
     expect(imgCalls[0].inputValues.images).toHaveLength(2);
 
-    // 3. run_segment 强制透传 9:16 ratio 与 mp，并能以 prev_frame_mode="keyframe" 直接消费刚生成的单格分镜关键帧图
+    // 4. run_segment 强制透传 9:16 ratio 与 mp，并能以 prev_frame_mode="keyframe" 消费显式生成的单格分镜图
     const seg1 = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -2162,24 +2177,6 @@ describe("drama_studio full pipeline", () => {
     expect(seg1.outputs.receipt.mp).toBe("0.98");
     expect(seg1.outputs.receipt.prevFrameMode).toBe("keyframe");
     expect(seg1.outputs.receipt.firstFrameSource).toBe("keyframe");
-
-    // 4. 也支持显式传 storyboard_shots 直接逐段出 9:16 分镜关键帧图（不走易截断的大 JSON）
-    const sbDirect = await pkg.run({
-      action: "generate_storyboard",
-      inputs: {
-        series: "竖屏分镜闭环测试",
-        episode_no: "1",
-        storyboard_shots: [
-          { segment: "s01", summary: "大殿当众退婚", shot_type: "低机位近景", duration_sec: 4, speaker: "赵明轩", dialogue: "你配不上我！" },
-          { segment: "s02", summary: "苏清晚冷笑焚书", shot_type: "面部大特写", duration_sec: 3, speaker: "苏清晚", dialogue: "退婚？你也配。" },
-        ],
-      },
-      runId: "r916-5",
-    });
-    expect(sbDirect.outputs.fallbackUsed).toBe(false);
-    expect(sbDirect.outputs.boards).toHaveLength(2);
-    expect(sbDirect.outputs.images).toHaveLength(2);
-    expect(sbDirect.outputs.ratio).toBe("9:16 (Portrait Widescreen)");
   });
 
   test("分镜图视觉主锚：Ref2V 优先保留分镜图不被截断并注入构图分工，支持缺图硬门禁与自动补图", async () => {

@@ -550,8 +550,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
   let boards = [];
   let rawImages = [];
   let savedImages = [];
-  let fallbackUsed = false;
-  let fallbackReason = null;
+  const fallbackUsed = false;
+  const fallbackReason = null;
   let chunkedRetry = false;
   let failedShots = [];
   let refFallbackSegments = [];
@@ -738,67 +738,16 @@ export async function generateStoryboard({ framework, inputs, log }) {
       }
 
       if (!canChunkRetry) {
-        const allowFallback = inputs.allow_fallback !== false;
-        const fallbackBoards = allowFallback
-          ? buildBoardsFromContext({
-              storyboardShots: [],
-              episodeDoc: epBefore,
-              baseStory,
-              maxSheets,
-              sheetOffset,
-              formatPreset,
-              style: effectiveStyle,
-              ratio: effectiveRatio,
-              bible: inherited.bible,
-              customPrompt: inherited.custom_prompt,
-              promptMode: inherited.prompt_mode,
-            })
-          : [];
-        if (allowFallback && fallbackBoards.length) {
-          log?.("warn", "story_storyboard 上游失败，自动降级为单格全画幅分镜图逐段直出", {
-            episode: episodeLabel(series, episodeNo),
-            category: diag.category,
-            error: msg.slice(0, 240),
-            fallbackCount: fallbackBoards.length,
-          });
-          try {
-            const rendered = await renderDirectSingleFrameBoards({
-              framework,
-              series,
-              episodeNo,
-              boards: fallbackBoards,
-              referenceImages,
-              ratio: effectiveRatio,
-              seed,
-              allowPartial: inputs.allow_partial === true,
-              log,
-            });
-            boards = fallbackBoards;
-            storyboardText = formatStoryboardMarkdown(boards, episodeLabel(series, episodeNo), "single_frame");
-            rawImages = rendered.rawImages;
-            savedImages = rendered.images;
-            sceneRunId = rendered.runIds[0] || null;
-            failedShots = rendered.failedShots;
-            refFallbackSegments = rendered.refFallbackSegments;
-            fallbackUsed = true;
-            fallbackReason = `${diag.category}: ${msg.slice(0, 200)}`;
-          } catch (fallbackErr) {
-            log?.("warn", "单格分镜直出降级同样失败，返回原始分镜诊断", {
-              error: String(fallbackErr?.message ?? fallbackErr).slice(0, 200),
-            });
-            const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
-            const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
-            throw new Error(
-              `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
-            );
-          }
-        } else {
-          const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
-          const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
-          throw new Error(
-            `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【降级路径】可直接调用 run_segment（MCP 工具名 produce_segment），传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
-          );
-        }
+        log?.("warn", "story_storyboard 上游失败，已禁用单格关键帧静默降级，直接返回诊断", {
+          episode: episodeLabel(series, episodeNo),
+          category: diag.category,
+          error: msg.slice(0, 240),
+        });
+        const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
+        const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
+        throw new Error(
+          `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【不静默降级】分镜图生成失败不会自动降级为单格关键帧；请先排查上游分镜/生图错误后重试，或直接调用 run_segment（MCP 工具名 produce_segment）传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
+        );
       }
     }
   }

@@ -894,7 +894,7 @@
             {
               "action": "generate_storyboard",
               "label": "2. 分镜拆段",
-              "description": "生成分镜脚本与 9:16 分镜关键帧图（支持单格全画幅/多格分镜表，自动容错降级并入库），派生本集待拍分段队列",
+              "description": "生成分镜脚本与 1–4 格分镜图（按剧情松紧灵活排格并入库，上游失败直接返回诊断不静默降级），派生本集待拍分段队列",
               "scope": "episode",
               "stateField": "stages.storyboard",
               "inputFields": [
@@ -1246,7 +1246,7 @@
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜脚本与分镜图（每段 1 张 1–4 格分镜图对应 1–4 个硬切镜头；auto 超过 3 张默认按每批至多 3 张生成，allow_chunk_retry=false 禁用分批；显式 sheet 先发整批。支持 max_sheets/sheet_offset/start_segment 分批续接；可切 single_frame 单格全画幅或传 storyboard_shots 逐段直出；保留单镜参考回退）。返回 contentAudit 与 suggestedOverlays。",
+          "description": "生成分镜脚本与分镜图（每段 1 张 1–4 格分镜图对应 1–4 个硬切镜头；auto 超过 3 张默认按每批至多 3 张生成，allow_chunk_retry=false 禁用分批；显式 sheet 先发整批。支持 max_sheets/sheet_offset/start_segment 分批续接；上游失败直接返回诊断，不静默降级为单格关键帧）。返回 contentAudit 与 suggestedOverlays。",
           "inputFields": [
             "series",
             "episode_no",
