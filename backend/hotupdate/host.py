@@ -222,6 +222,24 @@ class RuntimeHost:
                 )
         return resolved
 
+    def _resolve_origin_main_sha(self, source_root: Path) -> str | None:
+        try:
+            res = subprocess.run(
+                [
+                    "git", "-C", str(source_root), "rev-parse", "--verify", "--end-of-options",
+                    "refs/remotes/origin/main^{commit}",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=GIT_TIMEOUT_SECONDS,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+            )
+            sha = res.stdout.strip()
+            return sha or None
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return None
+
     def _check_provenance(self, manifest: SnapshotManifest) -> None:
         if not self.require_main_provenance:
             return
@@ -240,11 +258,14 @@ class RuntimeHost:
                 message="deploy_main_sha is configured but source_root is unavailable",
                 stage="provenance",
             )
+        target_sha = self._resolve_origin_main_sha(Path(source_root)) or self.deploy_main_sha
+        if manifest.source_sha == target_sha:
+            return
         try:
             subprocess.run(
                 [
                     "git", "-C", str(source_root), "merge-base", "--is-ancestor",
-                    manifest.source_sha, self.deploy_main_sha,
+                    manifest.source_sha, target_sha,
                 ],
                 check=True,
                 stdout=subprocess.DEVNULL,
@@ -261,7 +282,7 @@ class RuntimeHost:
         except (OSError, subprocess.CalledProcessError) as exc:
             raise HotUpdateError(
                 code="HOT_UPDATE_PROVENANCE_REQUIRED",
-                message=f"source {manifest.source_sha} is not an ancestor of deploy main {self.deploy_main_sha}",
+                message=f"source {manifest.source_sha} is not an ancestor of deploy main {target_sha}",
                 stage="provenance",
             ) from exc
 
