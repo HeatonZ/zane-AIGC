@@ -744,7 +744,8 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         img_run_2 = await self.store.get_run(UUID(data["imageRunIds"][1]))
         img_inputs_2 = (img_run_2.submission or {}).get("inputValues") or {}
         self.assertEqual(len(img_inputs_2.get("images") or []), 1)
-        self.assertIn("以参考图为画风与色调基准", img_inputs_2.get("prompt") or "")
+        self.assertIn("以参考图为绘画媒介与笔触基准", img_inputs_2.get("prompt") or "")
+        self.assertIn("光影冷暖与明暗随当前剧情场景自然变化", img_inputs_2.get("prompt") or "")
         self.assertIn("电影感插画", img_inputs_2.get("prompt") or "")
 
         # Speech rate & cues diagnostics returned

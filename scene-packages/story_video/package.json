@@ -1,9 +1,9 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.3.1",
-    "summary": "第三人称说书人连环画静帧工坊：内置强叙事引擎与说书人高密分镜标准（10–18 字短动作句、5–8 秒/镜、单集镜数不设上限、默认 dylan 说书人音色），支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与 4× 防抖合片。",
-    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 说书人连环画标准与强叙事引擎（v3.3.1）：默认说书人音色 dylan；内置 5 类高完播赛道（人性微悬疑/反转故事、中老年现实反转/晚年清醒、现代暗黑寓言、冷门真实历史/人物切片、反常识认知拆解），支持故事卖点三问（hook_line / twist_or_insight / takeaway）、高密分镜节奏质检（5–8 秒/张、10–18 字短动作句、单集静帧镜数不设上限）与 AI 陈词滥调门禁（narrative_gate: warn / strict）。\n2. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【说书人内容创作与验收硬规】\n- 短句动作化：每句 10–18 字，一句写一个具体动作或画面，靠动作层层蓄力，忌四五十字梗概式总结。\n- 高密分镜：每 5–8 秒换一张静帧（单集镜数不设上限，按篇幅自然配镜），避免单图停留超过 10 秒。\n- 严禁空镜慢抒情开场（如“深秋细雨蒙蒙的江南老街、青石板、老修表匠、泛黄信纸、背影渐远”）；前 3 秒必须抛出反常细节、具体数字或冲突。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
+    "version": "3.3.2",
+    "summary": "第三人称说书人连环画静帧工坊：内置强叙事引擎与说书人高密分镜标准（10–18 字短动作句、5–8 秒/镜、单集镜数不设上限、光影随剧情自适应、默认 dylan 说书人音色），支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与 4× 防抖合片。",
+    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 说书人连环画标准与强叙事引擎（v3.3.2）：默认说书人音色 dylan；内置 5 类高完播赛道（人性微悬疑/反转故事、中老年现实反转/晚年清醒、现代暗黑寓言、冷门真实历史/人物切片、反常识认知拆解），支持故事卖点三问（hook_line / twist_or_insight / takeaway）、高密分镜节奏质检（5–8 秒/张、10–18 字短动作句、单集静帧镜数不设上限）、光影随剧情自适应与 AI 陈词滥调门禁（narrative_gate: warn / strict）。\n2. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【说书人内容创作与验收硬规】\n- 短句动作化：每句 10–18 字，一句写一个具体动作或画面，靠动作层层蓄力，忌四五十字梗概式总结。\n- 高密分镜：每 5–8 秒换一张静帧（单集镜数不设上限，按篇幅自然配镜），避免单图停留超过 10 秒。\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光；不要对非惊悚题材一刀切添加“低饱和暖灰/青灰雨夜/阴森暗角”。\n- 严禁空镜慢抒情开场（如“深秋细雨蒙蒙的江南老街、青石板、老修表匠、泛黄信纸、背影渐远”）；前 3 秒必须抛出反常细节、具体数字或冲突。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
     "adminRuns": {
       "enabled": true,
       "label": "故事视频",
@@ -354,7 +354,7 @@
         "type": "text",
         "label": "自动配图画风（仅自动生图时生效）",
         "required": false,
-        "defaultValue": "电影感插画，柔和光影，细腻构图，画面无文字",
+        "defaultValue": "电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，画面无文字",
         "maximum": 160
       },
       {
@@ -538,7 +538,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "静帧故事视频全链路工具集（v3.3.1 说书人连环画标准）：默认 Qwen TTS 音色 dylan；内置 5 类高完播赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）、故事卖点三问（hook_line / twist_or_insight / takeaway）、高密分镜与短句动作化质检（建议每句 10–18 字、每 5–8 秒换一图、单集镜数不设上限）及 AI 味门禁（narrative_gate: warn / strict）。文字/数字/印章易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+      "description": "静帧故事视频全链路工具集（v3.3.2 说书人连环画标准）：默认 Qwen TTS 音色 dylan；内置 5 类高完播赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）、故事卖点三问（hook_line / twist_or_insight / takeaway）、高密分镜与短句动作化质检（建议每句 10–18 字、每 5–8 秒换一图、单集镜数不设上限）及 AI 味门禁（narrative_gate: warn / strict）。光影与色调随剧情场景自然变化：日常/白天/喜庆/温情题材保持明亮通透有烟火气，仅悬疑/怪谈/夜戏使用暗调，切勿对普通故事默认套用“低饱和暖灰/青灰雨夜”。文字/数字/印章易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
       "resources": [
         {
           "key": "story-state",

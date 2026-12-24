@@ -20,7 +20,7 @@ export function buildCharacterReferencePrompt(characterPrompt, style, { stylePre
   const clean = String(characterPrompt ?? "").trim();
   const styleText = resolveImageStyle(style, stylePreset, styleLock);
   const neg = String(styleNegative ?? "").trim();
-  const base = `角色与画风基准参考图，干净简约纯色背景，人物正面半身定妆照，五官清晰、服装完整，光线柔和自然，用于锁定全片角色外貌与画风一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`;
+  const base = `角色与画风基准参考图，干净简约纯色背景，人物正面半身定妆照，五官清晰、服装完整，光线明亮柔和自然，肤色通透有血色，用于锁定全片角色外貌与画风一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`;
   return neg ? `${base}；画面规避：${neg}` : base;
 }
 
@@ -29,7 +29,7 @@ export function buildSceneReferencePrompt(scenePrompt, style, { stylePreset = ""
   const styleText = resolveImageStyle(style, stylePreset, styleLock);
   const neg = String(styleNegative ?? "").trim();
   const parts = [
-    `场景与光影基准参考图，空镜大场景建立镜头，空间结构与色调稳定统一，用于锁定全片环境与氛围一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`,
+    `场景与画风基准参考图，空镜大场景建立镜头，空间结构与美术风格稳定统一，光影明暗贴合剧情本身氛围：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`,
   ];
   if (symbolicPropMode) {
     parts.push("；招牌与标牌改用无字图标或色块，严禁清晰中文或数字");
