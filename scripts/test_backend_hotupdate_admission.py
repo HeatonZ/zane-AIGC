@@ -632,7 +632,7 @@ class PackageAdmissionRecoveryTests(unittest.IsolatedAsyncioTestCase):
             runs.cancel_run = AsyncMock()
 
         runtime = PackageRuntime(None, runs, None, repo, data_dir=root, admission_gate=gate)
-        runtime._workflow = AsyncMock(return_value=(1, {"steps": [{"id": "f"}]}))
+        runtime._workflow = AsyncMock(return_value=(1, "version-1", {"steps": [{"id": "f"}]}))
         runtime._outputs = lambda run: []
 
         class Worker:
