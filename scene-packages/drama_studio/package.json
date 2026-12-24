@@ -257,6 +257,19 @@
         "defaultValue": "核心角色 + 主场景（推荐）"
       },
       {
+        "key": "target_characters",
+        "type": "json",
+        "label": "指定定妆/换装角色清单（可选；如 [\"唐欣妍\"]，单集换装时自动按角色名精准带入该角色已有定妆图锁脸，不混入其他角色）",
+        "required": false
+      },
+      {
+        "key": "reference_images",
+        "type": "image_list",
+        "label": "显式参考图（可选；单集换装或风格锁定需手动指定母图/旧定妆图时传入，默认不自动混入其他角色）",
+        "required": false,
+        "maximum": 16
+      },
+      {
         "key": "target_props",
         "type": "json",
         "label": "指定核心道具清单（可选；补拍道具时传字符串数组如 [\"半截暗铁断剑\",\"玄铁折扇\"] 或 [{name,description}]）",
@@ -814,7 +827,7 @@
             {
               "action": "design_visual_assets",
               "label": "1. 视觉资产定妆",
-              "description": "生成角色四视图设定页、主场景概念图或核心道具设定图（asset_scope='仅核心道具' 可配合 target_props 单独补拍道具参考图并增量合并）；全剧未定妆时写全剧默认，已有全剧定妆时默认仅覆盖本集",
+              "description": "生成角色四视图设定页、主场景概念图或核心道具设定图（换装可传 target_characters 或 reference_images 精准锁脸；asset_scope='仅核心道具' 可配合 target_props 补拍道具）；全剧未定妆时写全剧默认，已有全剧定妆时默认仅覆盖本集",
               "scope": "episode",
               "stateField": "stages.assets",
               "inputFields": [
@@ -823,6 +836,8 @@
                 "asset_mode",
                 "character_layout",
                 "asset_scope",
+                "target_characters",
+                "reference_images",
                 "target_props",
                 "prop_assets",
                 "max_assets",
@@ -1178,7 +1193,7 @@
         {
           "action": "generate_assets",
           "toolName": "design_visual_assets",
-          "description": "按本集剧本生成角色定妆、场景概念图与核心道具设定图；支持母图/四视图、asset_scope='仅核心道具' + target_props 单独补拍道具参考图（增量合并，不覆盖已有道具）及保存范围。",
+          "description": "按本集剧本生成角色定妆、场景概念图与核心道具设定图；单集换装可传 target_characters（按角色名精准捞取该角色已有图锁脸，不混入其他角色）或显式 reference_images；支持 asset_scope='仅核心道具' + target_props 补拍道具及保存范围。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1189,6 +1204,8 @@
             "asset_mode",
             "character_layout",
             "asset_scope",
+            "target_characters",
+            "reference_images",
             "target_props",
             "prop_assets",
             "max_assets",
