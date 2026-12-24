@@ -443,8 +443,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const boundVoicesUsed = voiceRefEntries
     .filter((entry) => entry.source === "character_bound")
     .map((entry) => entry.name);
-  if (voiceRefEntries.length) {
-    sceneInputs.audios = voiceRefEntries.map((entry) => entry.ref);
+  if (voiceRefEntries.length && !useFirstFrameLock) {
+    sceneInputs.audio_references = voiceRefEntries.map((entry) => entry.ref);
   }
   const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
   const characterRefEntries = refEntries.filter((entry) => entry.role === "character");

@@ -1591,7 +1591,7 @@ describe("drama_studio full pipeline", () => {
       runId: "an-4",
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
-    expect(vCall.inputValues.audios).toHaveLength(2);
+    expect(vCall.inputValues.audio_references).toHaveLength(2);
     expect(vCall.inputValues.prompt).toContain("<Audio 1>：角色参考音色（林晚）");
     expect(vCall.inputValues.prompt).toContain("<Audio 2>：角色参考音色（婆婆）");
     expect(vCall.inputValues.prompt).toContain("【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】");
@@ -3706,8 +3706,8 @@ describe("drama_studio full pipeline", () => {
     const videoCall = mock.sceneCalls.find((c) => c.scene === "video");
     expect(videoCall.inputValues.references).toHaveLength(1);
     expect(videoCall.inputValues.references[0].assetId).toBe("asset-hero");
-    expect(videoCall.inputValues.audios).toHaveLength(1);
-    expect(videoCall.inputValues.audios[0].assetId).toBe("voice-hero-1");
+    expect(videoCall.inputValues.audio_references).toHaveLength(1);
+    expect(videoCall.inputValues.audio_references[0].assetId).toBe("voice-hero-1");
     expect(segRes.outputs.receipt.castFilter).toEqual([heroEntityId]);
     expect(segRes.outputs.receipt.boundVoicesUsed).toEqual(["林深-四视图"]);
 
