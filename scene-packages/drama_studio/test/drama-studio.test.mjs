@@ -169,9 +169,9 @@ describe("drama_studio full pipeline", () => {
     const vCall1 = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall1.inputValues.time).toBe(8);
     expect(vCall1.inputValues.prompt).toContain("林深在雨夜撕开神秘包裹");
-    // The sheet remains in the episode, but only character and scene are model attachments.
-    expect(vCall1.inputValues.references.length).toBe(2);
-    expect(seg1.outputs.receipt).toMatchObject({ hasStoryboardImage: true, storyboardSheetSuppressed: true });
+    // 分镜图默认作为 Ref2VA 主锚与角色、场景图一起传给视频模型
+    expect(vCall1.inputValues.references.length).toBe(3);
+    expect(seg1.outputs.receipt).toMatchObject({ hasStoryboardImage: true, hasStoryboardRef: true });
 
     const seg2 = await pkg.run({
       action: "run_segment",
@@ -533,7 +533,7 @@ describe("drama_studio full pipeline", () => {
     expect(vCall.inputValues.prompt).toContain("<Picture 1>：角色定妆参考图（沈知微）");
     expect(vCall.inputValues.prompt).toContain("<Picture 2>：场景参考图（顾府喜堂）");
     expect(vCall.inputValues.prompt).toContain("<Picture 3>：核心道具参考图（深蓝军火账本）");
-    expect(vCall.inputValues.prompt).not.toContain("<Picture 4>：本段分镜参考图（s01）");
+    expect(vCall.inputValues.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
     expect(seg.outputs.action).toBe("run_segment");
     expect(seg.outputs.script).toBe("可读的视频描述正文");
     expect(seg.outputs.receipt).toMatchObject({
@@ -541,13 +541,12 @@ describe("drama_studio full pipeline", () => {
       targetSeconds: 8,
       fileCount: 1,
       symbolicPropMode: true,
-      refCount: 3,
+      refCount: 4,
       hasCharacterRef: true,
       hasSceneRef: true,
       hasPropRef: true,
-      hasStoryboardRef: false,
+      hasStoryboardRef: true,
       hasStoryboardImage: true,
-      storyboardSheetSuppressed: true,
       hasPrevLastFrameRef: false,
       prevLastFrameSegment: null,
       prevFrameMode: "reference",
@@ -568,6 +567,7 @@ describe("drama_studio full pipeline", () => {
         { picture: "<Picture 1>", role: "character", label: "角色定妆参考图（沈知微）" },
         { picture: "<Picture 2>", role: "scene", label: "场景参考图（顾府喜堂）" },
         { picture: "<Picture 3>", role: "prop", label: "核心道具参考图（深蓝军火账本）" },
+        { picture: "<Picture 4>", role: "storyboard", label: "本段分镜参考图（s01）" },
       ],
     });
   });
@@ -2480,11 +2480,12 @@ describe("drama_studio full pipeline", () => {
     expect(seg.outputs.receipt.prevFrameModeFallback).toContain("多格分镜表");
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.first_frame).toBeUndefined();
-    expect(vCall.inputValues.references).toBeUndefined();
-    expect(vCall.inputValues.prompt).toContain("全画幅硬切");
+    expect(vCall.inputValues.references).toHaveLength(1);
+    expect(vCall.inputValues.prompt).toContain("严禁多格分屏");
     expect(vCall.inputValues.prompt).toContain("低机位推门气浪掀衣");
-    expect(vCall.inputValues.prompt).not.toContain("Ref2V 多格分镜表主锚");
-    expect(seg.outputs.receipt.mode).toBe("T2VA");
+    expect(vCall.inputValues.prompt).toContain("<Picture 1>：本段分镜参考图（s01）");
+    expect(seg.outputs.receipt.mode).toBe("Ref2VA");
+    expect(seg.outputs.receipt.hasStoryboardRef).toBe(true);
   });
 
   test("契约一致性：所有 stageActions/mcp.actions 均有路由且无重复字段，design_visual_assets 与 review_segment 正常分发", async () => {
