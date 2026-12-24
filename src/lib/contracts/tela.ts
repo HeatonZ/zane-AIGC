@@ -5,7 +5,7 @@ export type TelaRole = (typeof TELA_ROLES)[number];
 export const TELA_DIRECTORIES = ["diffusion_models", "text_encoders", "vae", "loras"] as const;
 export type TelaDirectory = (typeof TELA_DIRECTORIES)[number];
 
-export const TELA_VRAM_BUDGETS = ["auto", "6gb", "8gb", "12gb", "16gb"] as const;
+export const TELA_VRAM_BUDGETS = ["auto", "6gb", "8gb", "12gb", "14gb", "16gb"] as const;
 export type TelaVramBudget = (typeof TELA_VRAM_BUDGETS)[number];
 
 export const telaRole = { options: TELA_ROLES };

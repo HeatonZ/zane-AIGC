@@ -197,7 +197,7 @@ const telaCapability: CapabilityDefinition = {
     { key: "refCache", label: "DnA 参考缓存", type: "select", options: ["off", "auto", "dna"], description: "仅 Ref2VA；auto 由 Tela 决定是否启用 DnA 参考 KV 缓存。" },
     { key: "attnQuant", label: "注意力量化", type: "select", options: ["fp8", "fp4"], description: "仅视频角色；fp4 需要 RTX 50 系 Blackwell（sm_120+），会有精度取舍。" },
     { key: "referenceMegapixels", label: "参考图上限（MP）", type: "number", defaultValue: 1, description: "范围 0.05–4，默认 1 MP；按原比例缩小每张参考图，不放大，引导视频不受影响。显式设置可调整。" },
-    { key: "vramBudget", label: "显存预算", type: "select", options: ["auto", "6gb", "8gb", "12gb", "16gb"] },
+    { key: "vramBudget", label: "显存预算", type: "select", options: ["auto", "6gb", "8gb", "12gb", "14gb", "16gb"] },
     { key: "knots", label: "Sigma 节点", type: "json", description: "可选，从 1 严格递减到 0，例如 [1,0.8,0.4,0]；步数如有设置，须等于节点数减一。", valueSchema: { type: "array", minItems: 2, maxItems: 201, items: { type: "number", minimum: 0, maximum: 1 } } },
   ],
   editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableOutputs: true, editableInputs: true },
