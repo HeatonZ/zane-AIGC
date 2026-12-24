@@ -756,6 +756,13 @@ export function findEntityHistory(doc, field, nameOrKey, seriesName = "") {
   return { entityKey: normalized, versions: [] };
 }
 
+const STATE_VARIANT_RE = /(未激活|未启动|休眠|暗淡|无光|灰白|爆发|激活|发光|雷光|觉醒|点燃|战损|黑化|破损|变装|换装)/;
+const GENERIC_ASSET_SPEAKER_RE = /^(?:os|旁白|画外音|解说|众人|人群|围观.*|路人.*|群众.*|弟子[甲乙丙丁戊]?|家长[甲乙丙丁戊]?|长老[甲乙丙丁戊]?|男孩|女孩|小女孩|小男孩|孩童|村民|宾客|侍卫|家丁)$/i;
+const INACTIVE_PROP_CONTEXT_RE = /(未激活|完全不发光|不发光|完全无光|灰白浑浊|严禁[^。；\n]{0,18}(?:发光|亮光|紫光|雷光|提前出现紫))/;
+const ACTIVE_PROP_CONTEXT_RE = /(雷灵根爆发|紫白雷光|雷光冲出|雷光吞没|猛然爆亮|瞬间爆亮|光爆压迫|冲击波扫开|球心紫光骤缩后猛冲|全面激活)/;
+const ACTIVE_PROP_NAME_RE = /(爆发|激活|发光|雷光|觉醒|点燃|充能)/;
+const INACTIVE_PROP_NAME_RE = /(未激活|未启动|无光|灰白|休眠|暗淡|熄灭)/;
+
 export function extractAssetEntityKey(ref, seriesName = "") {
   if (!ref || typeof ref !== "object") return "";
   let raw = String(ref.assetName || ref.name || "").trim();
@@ -764,8 +771,126 @@ export function extractAssetEntityKey(ref, seriesName = "") {
   if (seriesText && raw.startsWith(seriesText)) {
     raw = raw.slice(seriesText.length).replace(/^[\s\-—_：:]+/, "").trim();
   }
-  const head = raw.split(/[\-—_（(：:\s]/)[0].trim();
+  const head = raw.split(/[\-—_（(：:·\s]/)[0].trim();
+  if (!head) return "";
+  const parenMatch = raw.match(/[（(]([^）)]+)[）)]/);
+  const qualifier = parenMatch ? parenMatch[1].trim() : "";
+  if (qualifier && STATE_VARIANT_RE.test(qualifier)) {
+    return `${head}::${qualifier}`.toLowerCase();
+  }
   return head.toLowerCase();
+}
+
+export function filterPropsForContext(propAssets = [], contextText = "") {
+  const list = Array.isArray(propAssets) ? propAssets.filter(Boolean) : [];
+  const text = String(contextText || "");
+  if (!list.length || !text.trim()) {
+    return { filtered: list, excluded: [], mode: "none" };
+  }
+  const wantsInactive = INACTIVE_PROP_CONTEXT_RE.test(text);
+  const wantsActive = !wantsInactive && ACTIVE_PROP_CONTEXT_RE.test(text);
+  if (!wantsInactive && !wantsActive) {
+    return { filtered: list, excluded: [], mode: "none" };
+  }
+  const propName = (ref) => (typeof ref === "object" ? String(ref.assetName || ref.name || "") : String(ref || ""));
+  const hasInactiveVariant = list.some((ref) => INACTIVE_PROP_NAME_RE.test(propName(ref)));
+  const hasActiveVariant = list.some((ref) => ACTIVE_PROP_NAME_RE.test(propName(ref)) && !INACTIVE_PROP_NAME_RE.test(propName(ref)));
+
+  if (wantsInactive) {
+    const filtered = [];
+    const excluded = [];
+    for (const ref of list) {
+      const name = propName(ref);
+      const isInactive = INACTIVE_PROP_NAME_RE.test(name);
+      const isActive = !isInactive && ACTIVE_PROP_NAME_RE.test(name);
+      if (isActive) {
+        excluded.push({ name: name || assetRefIdentity(ref), reason: "本段要求道具未激活/不发光，自动排除爆发发光版参考图" });
+      } else {
+        filtered.push(ref);
+      }
+    }
+    return { filtered, excluded, mode: excluded.length ? "prefer_inactive" : "none" };
+  }
+
+  if (wantsActive && hasActiveVariant && hasInactiveVariant) {
+    const filtered = [];
+    const excluded = [];
+    for (const ref of list) {
+      const name = propName(ref);
+      if (INACTIVE_PROP_NAME_RE.test(name)) {
+        excluded.push({ name: name || assetRefIdentity(ref), reason: "本段为道具爆发高潮，自动排除未激活版参考图" });
+      } else {
+        filtered.push(ref);
+      }
+    }
+    return { filtered, excluded, mode: excluded.length ? "prefer_active" : "none" };
+  }
+  return { filtered: list, excluded: [], mode: "none" };
+}
+
+export function auditEpisodeAssetCoverage({ segments = {}, characterAssets = [], seriesName = "" } = {}) {
+  const segList = Array.isArray(segments)
+    ? segments.filter(Boolean)
+    : Object.values(segments || {}).filter((s) => s && typeof s === "object");
+  const chars = Array.isArray(characterAssets) ? characterAssets.filter(Boolean) : [];
+  const charMeta = chars.map((ref) => {
+    const rawName = typeof ref === "object" ? String(ref.assetName || ref.name || "") : "";
+    const key = extractAssetEntityKey(ref, seriesName);
+    const baseKey = key.includes("::") ? key.split("::")[0] : key;
+    const hasVoice = Boolean(typeof ref === "object" && ref.voiceRef);
+    return { rawName, key, baseKey, hasVoice };
+  });
+
+  const matchSpeaker = (speaker) => {
+    const sp = String(speaker || "").trim();
+    const spLow = sp.toLowerCase();
+    if (!spLow) return null;
+    return charMeta.find((c) => (
+      (c.key && (c.key === spLow || c.baseKey === spLow))
+      || (c.rawName && c.rawName.toLowerCase().includes(spLow))
+      || (c.baseKey && c.baseKey.length >= 2 && spLow.includes(c.baseKey))
+    )) || null;
+  };
+
+  const speakerCounts = new Map();
+  const missingImageSegments = [];
+  for (const seg of segList) {
+    const segId = String(seg.segment || "").trim();
+    if (segId && !seg.storyboard_image && !seg.keyframe_image) {
+      missingImageSegments.push(segId);
+    }
+    const speakers = Array.isArray(seg.speakers) ? seg.speakers : [];
+    for (const rawSp of speakers) {
+      const sp = String(rawSp || "").trim();
+      if (!sp || GENERIC_ASSET_SPEAKER_RE.test(sp)) continue;
+      speakerCounts.set(sp, (speakerCounts.get(sp) || 0) + 1);
+    }
+  }
+
+  const missingCharacterAssets = [];
+  const missingVoiceCharacters = [];
+  for (const [speaker, count] of speakerCounts.entries()) {
+    const matched = matchSpeaker(speaker);
+    if (!matched) {
+      missingCharacterAssets.push({ speaker, segmentCount: count });
+    } else if (!matched.hasVoice) {
+      missingVoiceCharacters.push({ speaker, assetName: matched.rawName || matched.baseKey, segmentCount: count });
+    }
+  }
+  missingCharacterAssets.sort((a, b) => b.segmentCount - a.segmentCount);
+  missingVoiceCharacters.sort((a, b) => b.segmentCount - a.segmentCount);
+
+  const warnings = [];
+  if (missingImageSegments.length) {
+    warnings.push(`以下分段缺少分镜图锚定（建议先补绘分镜图再出片）：${missingImageSegments.join("、")}`);
+  }
+  if (missingCharacterAssets.length) {
+    warnings.push(`以下高频/具名角色缺少定妆参考图（易导致分镜与视频换脸）：${missingCharacterAssets.map((x) => `${x.speaker}(${x.segmentCount}段)`).join("、")}`);
+  }
+  if (missingVoiceCharacters.length) {
+    warnings.push(`以下角色已定妆但尚未绑定专属音色（建议 generate_assets(asset_scope='仅角色音色') 补绑）：${missingVoiceCharacters.map((x) => x.speaker).join("、")}`);
+  }
+  return { missingImageSegments, missingCharacterAssets, missingVoiceCharacters, warnings };
 }
 
 export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [], seriesName = "") {

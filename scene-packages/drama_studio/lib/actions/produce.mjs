@@ -18,6 +18,8 @@ import { extractByType, extractTexts, runBoundScene, saveMediaAsset } from "../s
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
   assetRefIdentity,
+  auditEpisodeAssetCoverage,
+  filterPropsForContext,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
@@ -179,7 +181,15 @@ export async function runSegment({ framework, inputs, log, runId }) {
     });
   const activeCharacterAssets = castSelection.filtered;
   const activeSceneAssets = locationSelection.filtered;
-  const activePropAssets = propSelection.filtered;
+  const hasExplicitPropSelection = Boolean(retake?.props) || inputs.props !== undefined || inputs.prop_ids !== undefined;
+  const propContextText = `${brief || ""}
+${typeof inputs.director_notes === "string" ? inputs.director_notes : ""}
+${plannedSeg?.director_review?.director_notes || ""}`;
+  const propContextFilter = hasExplicitPropSelection
+    ? { filtered: propSelection.filtered, excluded: [] }
+    : filterPropsForContext(propSelection.filtered, propContextText);
+  const activePropAssets = propContextFilter.filtered;
+  const autoExcludedProps = propContextFilter.excluded;
 
 
   const explicitContinuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
@@ -881,7 +891,20 @@ export async function runSegment({ framework, inputs, log, runId }) {
       role: entry.role,
       label: entry.label,
     })),
+    ...(autoExcludedProps.length ? { excludedProps: autoExcludedProps } : {}),
   };
+  const segAssetCoverage = auditEpisodeAssetCoverage({
+    segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
+    characterAssets: activeCharacterAssets,
+    seriesName: series,
+  });
+  const assetWarnings = [...segAssetCoverage.warnings];
+  if (!segmentStoryboardImage && !segmentKeyframeImage && !explicitKeyframeRef && !assetWarnings.some((w) => w.includes("缺少分镜图"))) {
+    assetWarnings.unshift(`当前分段 ${segment} 缺少分镜图锚定，画面构图与连贯性可能漂移。`);
+  }
+  if (assetWarnings.length) {
+    receipt.assetWarnings = assetWarnings;
+  }
 
   return {
     outputs: {
@@ -897,6 +920,8 @@ export async function runSegment({ framework, inputs, log, runId }) {
       ...(lastFrame ? { lastFrame } : {}),
       ...(contactSheet ? { contactSheet } : {}),
       ...(qcReport ? { qc: qcReport } : {}),
+      ...(autoExcludedProps.length ? { excludedProps: autoExcludedProps } : {}),
+      ...(assetWarnings.length ? { assetWarnings } : {}),
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
       segmentsSoFar,
     },

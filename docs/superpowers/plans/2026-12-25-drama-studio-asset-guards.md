@@ -1,0 +1,6 @@
+# Drama Studio Systemic Asset & Storyboard Guards (v0.12.1)
+
+## Root Causes Addressed
+1. **State-variant asset overwrite (`lib/state.mjs`, `lib/preflight.mjs`)**: `extractAssetEntityKey` previously stripped all parenthetical qualifiers, causing state variants like `测灵球（未激活版）` and `测灵球（雷灵根爆发版）` to overwrite each other. Preserve state/variant qualifiers as `base::qualifier` while allowing base-name matching in `resolveSelectedAssets`.
+2. **Prop state spoiler leakage (`lib/state.mjs`, `lib/actions/storyboard.mjs`, `lib/actions/produce.mjs`)**: Auto-filter conflicting activated/glowing prop references when segment/batch context demands an unactivated/no-glow state (and vice versa for climax bursts), and support explicit `cast`/`location`/`props` scoping in `generate_storyboard`.
+3. **Silent missing storyboards, missing character assets & cross-batch visual drift (`lib/state.mjs`, `lib/actions/storyboard.mjs`, `lib/actions/produce.mjs`)**: Audit recurring named speakers without character assets or locked voices and segments without `storyboard_image`, inject a cross-batch visual/costume consistency lock into prebatched storyboard prompts, and surface structured `assetWarnings`, `missingImageSegments`, `missingCharacterAssets`, `missingVoiceCharacters`, and `excludedProps`.
