@@ -539,10 +539,20 @@ export async function runSegment({ framework, inputs, log, runId }) {
     parts.push("【这一段要拍什么】\n" + brief);
     if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
 
+    const lockedShotCount = beatsInfo.beatTimeline?.length > 0
+      ? beatsInfo.beatTimeline.length
+      : (Number.isFinite(panelCount) && panelCount >= 1 && panelCount <= 4 && videoStoryboardImage
+        ? Math.round(panelCount)
+        : 0);
+
     if (!isReplacePromptMode) {
       if (shotMode === "fast_cut") {
         parts.push(
           `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
+        );
+      } else if (lockedShotCount > 0) {
+        parts.push(
+          `【镜头数与分镜严格 1:1 锁定（必须恰好 ${lockedShotCount} 个 [Shot]）】本段已给定 ${lockedShotCount} 格分镜/节拍，最终视频提示词必须输出恰好 ${lockedShotCount} 个硬切镜头（[Shot 1] 到 [Shot ${lockedShotCount}]），严格按顺序一一对应分镜图第 1..${lockedShotCount} 格与下方对应 Beat；严禁把单个 Beat 或单格分镜再拆成多个 [Shot]（绝对不要多出 [Shot ${lockedShotCount + 1}]），也严禁合并少于 ${lockedShotCount} 个；同一 Beat 内的主体衔接与情绪推进请在同一 [Shot] 内连续描述，每个镜头只聚焦清晰视觉主体、具体物理动作与面部微表情变化。`,
         );
       } else {
         parts.push(
@@ -583,9 +593,12 @@ export async function runSegment({ framework, inputs, log, runId }) {
           + (isMultiPanelSheet
             ? `- 严禁多格分屏：虽然 <Picture ${storyboardIdx + 1}> 为多格分镜表，但成片必须是连续无边框的全画幅视频；请按分镜格顺序依次硬切呈现每个镜头，每一时刻只呈现一幅完整画面，严禁在视频中出现分格线、白边、漫画框或同时拼屏展示多格。\n`
             : "")
+          + (lockedShotCount > 0
+            ? `- 镜头数严格对齐：本段共 ${lockedShotCount} 格分镜，提示词必须严格输出恰好 ${lockedShotCount} 个 [Shot]（[Shot 1]..[Shot ${lockedShotCount}]），逐格一一对应，严禁私自多拆或合并镜头。\n`
+            : "")
           + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
         );
-    }
+      }
       }
 
     const rhythmLines = [
@@ -622,8 +635,11 @@ export async function runSegment({ framework, inputs, log, runId }) {
       const h3PreserveNote = h3Compiled?.block
         ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签。"
         : "。";
+      const shotConvergenceRule = lockedShotCount > 0
+        ? `严格锁定恰好 ${lockedShotCount} 个 [Shot]（[Shot 1]..[Shot ${lockedShotCount}]）与分镜格一一对应、严禁在单个 Beat 内再拆新镜头或合并少于 ${lockedShotCount} 个`
+        : "1–4 镜硬切、每镜聚焦单一清晰主体与动作";
       parts.push(
-        `【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（1–4 镜硬切、每镜聚焦单一清晰主体与动作），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词${h3PreserveNote}`,
+        `【提示词编译收敛原则】以上包含大量上下文与约束，请先消化、去重并裁决冲突，只提炼本段镜头真正可见/可听的正向拍摄语言（${shotConvergenceRule}），严禁将【…】元标题、未出镜背景科普或负向禁令清单照抄进最终视频提示词${h3PreserveNote}`,
       );
     }
     sceneInputs.prompt = parts.join("\n\n");
