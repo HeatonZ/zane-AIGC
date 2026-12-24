@@ -3853,4 +3853,130 @@ describe("drama_studio full pipeline", () => {
     // 5. 全程零次触发 video/image 场景调用
     expect(mock.sceneCalls).toHaveLength(0);
   });
+
+  test("道具参考图补拍与输入入口：asset_scope='仅核心道具' + target_props 增量合并，且 produce_segment 支持直传 prop_assets 与道具缺省自愈提示", async () => {
+    const handlers = makeStandardHandlers();
+    let vaCallIdx = 0;
+    handlers.visual_assets = ({ runId }) => {
+      vaCallIdx += 1;
+      if (vaCallIdx === 1) {
+        return {
+          runId,
+          status: "completed",
+          outputs: [
+            { key: "visual_bible", type: "text", value: "3D国漫道具设定" },
+            {
+              key: "assets",
+              type: "json",
+              // 故意把 asset_type 标成 character，验证仅核心道具模式下强制归一化为 prop
+              value: [
+                { asset_type: "character", name: "半截暗铁断剑" },
+                { asset_type: "prop", name: "玄铁折扇" },
+              ],
+            },
+            { key: "images", type: "image_list", value: ["/media/prop-sword.png", "/media/prop-fan.png"] },
+          ],
+        };
+      }
+      return {
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "visual_bible", type: "text", value: "3D国漫道具设定" },
+          { key: "assets", type: "json", value: [{ asset_type: "prop", name: "青玉令牌" }] },
+          { key: "images", type: "image_list", value: ["/media/prop-token.png"] },
+        ],
+      };
+    };
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "道具入口测试剧", series_bible: "冷青暮色3D玄幻演武台", format_preset: "3d_manju" },
+      runId: "prop-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "道具入口测试剧", episode_no: "1", script: "沈烬持半截暗铁断剑斩碎赵玄冥玄铁折扇。" },
+      runId: "prop-2",
+    });
+
+    // 1. 未录入道具时传 props 触发预检，fixHint 明确给出仅核心道具生成与直传 prop_assets 指引
+    await expect(
+      pkg.run({
+        action: "run_segment",
+        inputs: { series: "道具入口测试剧", episode_no: "1", segment: "s01", brief: "斩扇", props: ["半截暗铁断剑"] },
+        runId: "prop-err",
+      }),
+    ).rejects.toThrow(/design_visual_assets\(asset_scope='仅核心道具', target_props=\[\.\.\.\]\)[\s\S]*prop_assets/);
+
+    // 2. 即使传 asset_mode="two_stage"，asset_scope="仅核心道具" 也不跑角色母图，直接出 2 张道具图并落入 prop_assets
+    const gen1 = await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "道具入口测试剧",
+        episode_no: "1",
+        asset_mode: "two_stage",
+        asset_scope: "仅核心道具",
+        target_props: [
+          { name: "半截暗铁断剑", description: "仅剩半截参差暗铁残刃，无发光完整剑身" },
+          "玄铁折扇",
+        ],
+        save_scope: "series",
+      },
+      runId: "prop-3",
+    });
+    const vaCalls1 = mock.sceneCalls.filter((c) => c.scene === "visual_assets");
+    expect(vaCalls1).toHaveLength(1);
+    expect(vaCalls1[0].inputValues.asset_scope).toBe("仅核心道具");
+    expect(vaCalls1[0].inputValues.max_assets).toBe(2);
+    expect(vaCalls1[0].inputValues.script).toContain("核心道具设定图专拍标准");
+    expect(vaCalls1[0].inputValues.script).toContain("半截暗铁断剑");
+    expect(vaCalls1[0].inputValues.script).toContain("玄铁折扇");
+    expect(gen1.outputs.assets.every((a) => a.asset_type === "prop")).toBe(true);
+
+    // 3. 再次补拍单件新道具「青玉令牌」，验证增量合并（保留前两件道具）且参考图带入已有 prop_assets
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "道具入口测试剧",
+        episode_no: "1",
+        asset_scope: "仅核心道具",
+        target_props: ["青玉令牌"],
+        save_scope: "series",
+      },
+      runId: "prop-4",
+    });
+    const vaCalls2 = mock.sceneCalls.filter((c) => c.scene === "visual_assets");
+    expect(vaCalls2).toHaveLength(2);
+    expect(vaCalls2[1].inputValues.reference_images.length).toBeGreaterThanOrEqual(2);
+
+    const listed = await pkg.run({
+      action: "manage_assets",
+      inputs: { series: "道具入口测试剧", save_scope: "series", asset_op: "list" },
+      runId: "prop-5",
+    });
+    const propNames = listed.outputs.assets.prop_assets.map((item) => item.name);
+    expect(propNames).toContain("道具入口测试剧-半截暗铁断剑");
+    expect(propNames).toContain("道具入口测试剧-玄铁折扇");
+    expect(propNames).toContain("道具入口测试剧-青玉令牌");
+
+    // 4. produce_segment 支持直传 prop_assets 道具参考图并进入视频参考输入
+    await pkg.run({
+      action: "produce_segment",
+      inputs: {
+        series: "道具入口测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "断剑斩折扇",
+        prop_assets: [{ assetId: "direct-prop-1", assetVersion: 1, assetName: "临时断剑图", url: "/media/direct-prop.png" }],
+      },
+      runId: "prop-6",
+    });
+    const vidCall = mock.sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall).toBeTruthy();
+    const refsJson = JSON.stringify(vidCall.inputValues.references || []);
+    expect(refsJson).toContain("direct-prop-1");
+  });
 });

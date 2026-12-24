@@ -107,7 +107,9 @@ export function resolveSelectedAssets(assetList, selectors, { fieldLabel, inputK
       {
         fixHint: available.length
           ? `请改用已登记的资产 ID 或名称（可选：${availText}），或先调用 manage_assets(asset_op='list') 查看资产库。`
-          : `请先调用 design_visual_assets 或 manage_assets(asset_op='upsert') 录入${fieldLabel || "对应资产"}，或移除 ${inputKey} 参数。`,
+          : (inputKey === "props"
+            ? "请先调用 design_visual_assets(asset_scope='仅核心道具', target_props=[...]) 生成道具参考图，或调用 manage_assets(asset_op='upsert', asset_type='prop') 录入，或直接传 prop_assets / 移除 props 参数。"
+            : `请先调用 design_visual_assets 或 manage_assets(asset_op='upsert') 录入${fieldLabel || "对应资产"}，或移除 ${inputKey} 参数。`),
         suggestedInputs: available.length
           ? { [inputKey || "cast"]: list.slice(0, 2).map((ref) => (typeof ref === "object" ? (ref.entityId || ref.assetId || ref.assetName) : ref)) }
           : null,

@@ -38,8 +38,34 @@ function dedupeAssetRefs(refs = []) {
   }
   return out;
 }
+function isPropOnlyScope(rawScope) {
+  const text = String(rawScope || "").trim();
+  if (!text) return false;
+  return text.includes("道具") && !text.includes("角色") && !text.includes("场景");
+}
 
-async function runVisualAssetBatch({ framework, series, title, sceneInputs, nameSuffix = "", log }) {
+function normalizeTargetProps(raw) {
+  if (!raw) return [];
+  const items = Array.isArray(raw)
+    ? raw
+    : (typeof raw === "string"
+      ? raw.split(/[\n,，、;；]+/).map((s) => s.trim()).filter(Boolean)
+      : [raw]);
+  const out = [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      const name = item.trim();
+      if (name) out.push({ name, description: "" });
+    } else if (item && typeof item === "object") {
+      const name = String(item.name || item.assetName || item.title || "").trim();
+      const description = String(item.description || item.desc || item.prompt || "").trim();
+      if (name || description) out.push({ name: name || description.slice(0, 24), description });
+    }
+  }
+  return out;
+}
+
+async function runVisualAssetBatch({ framework, series, title, sceneInputs, nameSuffix = "", forceAssetType = "", log }) {
   const res = await runBoundScene(framework, {
     scene: "visual_assets",
     inputValues: sceneInputs,
@@ -53,10 +79,10 @@ async function runVisualAssetBatch({ framework, series, title, sceneInputs, name
   const savedSceneRefs = [];
   const savedPropRefs = [];
   const generatedRecords = [];
-
   for (let i = 0; i < images.length; i++) {
     const meta = assetsMeta[i] || { asset_type: "character", name: `资产${i + 1}` };
-    const assetLabel = `${meta.name || `资产${i + 1}`}${nameSuffix}`;
+    const resolvedType = forceAssetType || meta.asset_type || "character";
+    const assetLabel = `${meta.name || (resolvedType === "prop" ? `道具${i + 1}` : `资产${i + 1}`)}${nameSuffix}`;
     const savedRef = await saveMediaAsset(framework, {
       name: `${series}-${assetLabel}`,
       runId: res.runId,
@@ -67,13 +93,13 @@ async function runVisualAssetBatch({ framework, series, title, sceneInputs, name
     });
     generatedRecords.push({
       asset_index: i + 1,
-      asset_type: meta.asset_type || "character",
+      asset_type: resolvedType,
       name: assetLabel,
       ref: savedRef,
       url: images[i],
     });
-    if (meta.asset_type === "scene") savedSceneRefs.push(savedRef);
-    else if (meta.asset_type === "prop") savedPropRefs.push(savedRef);
+    if (resolvedType === "scene") savedSceneRefs.push(savedRef);
+    else if (resolvedType === "prop") savedPropRefs.push(savedRef);
     else savedCharacterRefs.push(savedRef);
   }
 
@@ -105,10 +131,13 @@ export async function generateAssets({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!script) throw new Error("请提供本集剧本/梗概（script / idea），或先运行 AI 创作故事 / 长文改编");
+  const propOnlyScope = isPropOnlyScope(inputs.asset_scope);
+  const targetProps = normalizeTargetProps(inputs.target_props);
+  const explicitPropRefs = Array.isArray(inputs.prop_assets) ? inputs.prop_assets.filter(Boolean) : [];
   const explicitMasters = Array.isArray(inputs.character_master_images)
     ? inputs.character_master_images.filter(Boolean)
     : [];
-  const assetMode = normalizeAssetMode(inputs.asset_mode, explicitMasters.length > 0);
+  const assetMode = propOnlyScope ? "standard" : normalizeAssetMode(inputs.asset_mode, explicitMasters.length > 0);
   const isReplacePromptMode = inherited.prompt_mode === "replace";
   const customPromptBlock = inherited.custom_prompt
     ? (isReplacePromptMode
@@ -125,6 +154,17 @@ export async function generateAssets({ framework, inputs, log }) {
   const symbolicPropGuidance = (!isReplacePromptMode && inherited.symbolic_prop_mode)
     ? "【文字道具符号化保底要求】当前已开启文字道具符号化模式：严禁在道具/牌匾/账本/平板屏幕/全息悬浮面板/印章/票据上生成可读中英文文字或具体金额数字（如三亿）；请一律改用大号高辨识度几何符文、抽象发光徽记、醒目色块/红章轮廓或留白表面表达其戏剧含义。"
     : "";
+  const propGuidanceLines = [];
+  if (propOnlyScope) {
+    propGuidanceLines.push("【核心道具设定图专拍标准】本阶段只生成核心道具的独立高清设定图：纯色中性背景、严禁出现人物或手部、居中完整展示道具几何轮廓、材质质感、战损/破损断口与标志性细节，严格保持与剧集统一画风一致。");
+  }
+  if (targetProps.length) {
+    const propListText = targetProps
+      .map((item, idx) => `${idx + 1}. ${item.name}${item.description ? `：${item.description}` : ""}`)
+      .join("\n");
+    propGuidanceLines.push(`【指定生成的核心道具清单（必须逐件对应输出，asset_type="prop"）】\n${propListText}`);
+  }
+  const propGuidance = propGuidanceLines.join("\n\n");
   const effectiveStyle = String(inherited.style || (isReplacePromptMode ? "" : formatPreset.defaultStyle) || "").trim();
   const effectiveRatio = inputs.asset_ratio || inherited.ratio || formatPreset.defaultRatio || "9:16 (Portrait Widescreen)";
   const seedField = inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== ""
@@ -180,30 +220,37 @@ export async function generateAssets({ framework, inputs, log }) {
       ...activeMasters,
       ...inherited.character_assets,
       ...inherited.scene_assets,
+      ...inherited.prop_assets,
+      ...explicitPropRefs,
     ]).slice(0, 16);
 
+    const defaultMaxAssets = propOnlyScope
+      ? Math.min(6, Math.max(1, targetProps.length || 2))
+      : 4;
     const sceneInputs = {
       script: [
         customPromptBlock,
         script,
-        characterModelingGuidance,
+        propOnlyScope ? "" : characterModelingGuidance,
         isDeriveFromMasters ? deriveLockGuidance : "",
+        propGuidance,
         symbolicPropGuidance,
       ].filter(Boolean).join("\n\n"),
       ...(effectiveStyle ? { style: effectiveStyle } : {}),
       asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
       character_layout: inputs.character_layout || "角色四视图 / 定妆设定页（特写+正/侧/背）",
-      max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || 4))),
+      max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || defaultMaxAssets))),
       ratio: effectiveRatio,
       ...(refImages.length ? { reference_images: refImages } : {}),
       ...seedField,
     };
-    log("info", "开始生成剧集视觉定妆资产", { series, assetMode, maxAssets: sceneInputs.max_assets, masterRefCount: activeMasters.length });
+    log("info", "开始生成剧集视觉定妆资产", { series, assetMode, propOnlyScope, targetPropCount: targetProps.length, maxAssets: sceneInputs.max_assets, masterRefCount: activeMasters.length });
     finalBatch = await runVisualAssetBatch({
       framework,
       series,
-      title: series + (isDeriveFromMasters ? " 锁脸衍生视觉资产" : " 视觉资产定妆"),
+      title: series + (propOnlyScope ? " 核心道具设定图" : (isDeriveFromMasters ? " 锁脸衍生视觉资产" : " 视觉资产定妆")),
       sceneInputs,
+      forceAssetType: propOnlyScope ? "prop" : "",
       log,
     });
   }
@@ -253,11 +300,12 @@ export async function generateAssets({ framework, inputs, log }) {
         archiveAssetVersions(sDoc, "scene_assets", savedSceneRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
       }
       if (savedPropRefs.length) {
-        if (Array.isArray(sDoc.prop_assets) && sDoc.prop_assets.length) {
-          archiveAssetVersions(sDoc, "prop_assets", sDoc.prop_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        const prevSeriesProps = Array.isArray(sDoc.prop_assets) ? sDoc.prop_assets : [];
+        if (prevSeriesProps.length) {
+          archiveAssetVersions(sDoc, "prop_assets", prevSeriesProps, { seriesName: series, source: "design_visual_assets_prev" });
         }
-        sDoc.prop_assets = savedPropRefs;
-        archiveAssetVersions(sDoc, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+        sDoc.prop_assets = mergeAssetRefsWithOverride(savedPropRefs, prevSeriesProps, series);
+        archiveAssetVersions(sDoc, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: propOnlyScope ? "prop_only" : assetMode });
       }
       sDoc.generated_assets = generatedRecords;
       sDoc.visual_bible = visualBible;
@@ -267,8 +315,8 @@ export async function generateAssets({ framework, inputs, log }) {
         archiveAssetVersions(sDoc, "scene_assets", savedSceneRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
       }
       if (savedPropRefs.length && (!Array.isArray(sDoc.prop_assets) || !sDoc.prop_assets.length)) {
-        sDoc.prop_assets = savedPropRefs;
-        archiveAssetVersions(sDoc, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+        sDoc.prop_assets = mergeAssetRefsWithOverride(savedPropRefs, Array.isArray(sDoc.prop_assets) ? sDoc.prop_assets : [], series);
+        archiveAssetVersions(sDoc, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: propOnlyScope ? "prop_only" : assetMode });
       }
     }
     sDoc.updatedAt = new Date().toISOString();
@@ -311,11 +359,12 @@ export async function generateAssets({ framework, inputs, log }) {
         archiveAssetVersions(ep, "scene_assets", savedSceneRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
       }
       if (savedPropRefs.length) {
-        if (Array.isArray(ep.prop_assets) && ep.prop_assets.length) {
-          archiveAssetVersions(ep, "prop_assets", ep.prop_assets, { seriesName: series, source: "design_visual_assets_prev" });
+        const prevEpProps = Array.isArray(ep.prop_assets) ? ep.prop_assets : [];
+        if (prevEpProps.length) {
+          archiveAssetVersions(ep, "prop_assets", prevEpProps, { seriesName: series, source: "design_visual_assets_prev" });
         }
-        ep.prop_assets = savedPropRefs;
-        archiveAssetVersions(ep, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
+        ep.prop_assets = mergeAssetRefsWithOverride(savedPropRefs, prevEpProps, series);
+        archiveAssetVersions(ep, "prop_assets", savedPropRefs, { seriesName: series, source: "design_visual_assets", note: propOnlyScope ? "prop_only" : assetMode });
       }
     },
     log,

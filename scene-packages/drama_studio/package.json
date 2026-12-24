@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.1.2",
+    "version": "3.1.3",
     "summary": "从剧本起稿、视觉定妆、分镜拆段到逐段出片与整集拼片的四阶段短剧工坊。",
     "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "adminRuns": {
@@ -251,9 +251,16 @@
           "核心角色 + 主场景（推荐）",
           "仅核心角色定妆",
           "仅主场景概念图",
+          "仅核心道具",
           "角色 + 场景 + 核心道具"
         ],
         "defaultValue": "核心角色 + 主场景（推荐）"
+      },
+      {
+        "key": "target_props",
+        "type": "json",
+        "label": "指定核心道具清单（可选；补拍道具时传字符串数组如 [\"半截暗铁断剑\",\"玄铁折扇\"] 或 [{name,description}]）",
+        "required": false
       },
       {
         "key": "max_assets",
@@ -807,7 +814,7 @@
             {
               "action": "design_visual_assets",
               "label": "1. 视觉资产定妆",
-              "description": "生成角色四视图设定页（默认 21:9：特写+正/侧/背）与主场景参考图；全剧未定妆时写全剧默认，已有全剧定妆时默认仅覆盖本集",
+              "description": "生成角色四视图设定页、主场景概念图或核心道具设定图（asset_scope='仅核心道具' 可配合 target_props 单独补拍道具参考图并增量合并）；全剧未定妆时写全剧默认，已有全剧定妆时默认仅覆盖本集",
               "scope": "episode",
               "stateField": "stages.assets",
               "inputFields": [
@@ -816,6 +823,8 @@
                 "asset_mode",
                 "character_layout",
                 "asset_scope",
+                "target_props",
+                "prop_assets",
                 "max_assets",
                 "save_scope",
                 "symbolic_prop_mode",
@@ -852,6 +861,7 @@
                 "asset_name",
                 "asset_id",
                 "asset_ref",
+                "prop_assets",
                 "asset_version",
                 "asset_note",
                 "voice_ref",
@@ -1153,6 +1163,7 @@
             "asset_name",
             "asset_id",
             "asset_ref",
+            "prop_assets",
             "asset_version",
             "asset_note",
             "voice_ref",
@@ -1167,7 +1178,7 @@
         {
           "action": "generate_assets",
           "toolName": "design_visual_assets",
-          "description": "按本集剧本生成角色定妆与场景参考，可选择母图、四视图、定妆范围及现有保存范围。",
+          "description": "按本集剧本生成角色定妆、场景概念图与核心道具设定图；支持母图/四视图、asset_scope='仅核心道具' + target_props 单独补拍道具参考图（增量合并，不覆盖已有道具）及保存范围。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1178,6 +1189,8 @@
             "asset_mode",
             "character_layout",
             "asset_scope",
+            "target_props",
+            "prop_assets",
             "max_assets",
             "save_scope",
             "symbolic_prop_mode",
@@ -1243,7 +1256,7 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；支持 cast/location/props 按角色实体 ID 自动装图与装配绑定 voiceRef 音色；内置 GPU 调用前静态预检与 fix_hint 自愈提示；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
+          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；支持 cast/location/props 按实体自动装图与装配绑定 voiceRef 音色，也支持直传 prop_assets 道具参考图；内置 GPU 调用前静态预检与 fix_hint 自愈提示；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1254,7 +1267,7 @@
             "cast",
             "location",
             "props",
-            "voice_reference_audio",
+            "prop_assets",
             "subject_state",
             "format_preset",
             "format_overrides",
