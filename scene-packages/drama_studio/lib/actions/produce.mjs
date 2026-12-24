@@ -633,7 +633,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
         parts.push(h3Compiled.block);
       }
       const h3PreserveNote = h3Compiled?.block
-        ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签。"
+        ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签；且 <d>[Chinese] ...</d> 标签内的中文台词必须逐字保留原中文汉字，严禁翻译成英文。"
         : "。";
       const shotConvergenceRule = lockedShotCount > 0
         ? `严格锁定恰好 ${lockedShotCount} 个 [Shot]（[Shot 1]..[Shot ${lockedShotCount}]）与分镜格一一对应、严禁在单个 Beat 内再拆新镜头或合并少于 ${lockedShotCount} 个`
