@@ -3979,4 +3979,74 @@ describe("drama_studio full pipeline", () => {
     const refsJson = JSON.stringify(vidCall.inputValues.references || []);
     expect(refsJson).toContain("direct-prop-1");
   });
+
+  test("v0.11.18 回归：四视图构图强制收口为「特写+正/侧/背」，且 standard 模式不自动挂载已有角色图污染新角色与空场景", async () => {
+    let callIdx = 0;
+    const mock = createMockFramework({
+      visual_assets: () => {
+        callIdx += 1;
+        return {
+          status: "completed",
+          outputs: [
+            { key: "visual_bible", type: "text", value: "视觉设定总表" },
+            {
+              key: "asset_list",
+              type: "json",
+              value: [{ asset_index: 1, asset_type: callIdx === 3 ? "scene" : "character", name: callIdx === 3 ? "柳府内室" : `角色${callIdx}` }],
+            },
+            { key: "images", type: "image_list", value: [`https://example.com/asset_${callIdx}.png`] },
+          ],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "防串图四视图测试", episode_no: "1", series_bible: "3D国漫设定", idea: "双女主对峙" },
+      runId: "iso-0",
+    });
+
+    // 1. 先生成角色1
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "防串图四视图测试", episode_no: "1", asset_scope: "仅核心角色", max_assets: 1, script: "角色1设定" },
+      runId: "iso-1",
+    });
+
+    // 2. 再生成角色2，并故意传入偏移的四视图字符串 -> 应收口为「特写+正/侧/背」，且不带入角色1的图作为 reference_images
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "防串图四视图测试",
+        episode_no: "1",
+        asset_scope: "仅核心角色",
+        max_assets: 1,
+        script: "角色2设定",
+        character_layout: "四个完整全身视角并排：正面、正侧面、背面、四分之三侧面（等身高、纯色背景、无文字）",
+      },
+      runId: "iso-2",
+    });
+    const char2Call = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[1];
+    expect(char2Call.inputValues.character_layout).toBe("角色四视图 / 定妆设定页（特写+正/侧/背）");
+    expect(char2Call.inputValues.reference_images).toBeUndefined();
+
+    // 3. 生成纯场景 -> 不应自动带入已有角色图
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "防串图四视图测试", episode_no: "1", asset_scope: "主场景", max_assets: 1, script: "空场景设定" },
+      runId: "iso-3",
+    });
+    const sceneCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[2];
+    expect(sceneCall.inputValues.reference_images).toBeUndefined();
+
+    // 4. 显式传入 use_existing_refs=true 时允许挂载已有资产
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "防串图四视图测试", episode_no: "1", asset_scope: "仅核心角色", max_assets: 1, script: "显式继承参考", use_existing_refs: true },
+      runId: "iso-4",
+    });
+    const optInCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[3];
+    expect(optInCall.inputValues.reference_images.length).toBeGreaterThanOrEqual(1);
+  });
 });
