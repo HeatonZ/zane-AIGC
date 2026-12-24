@@ -17,6 +17,24 @@ import {
   updateDoc,
 } from "../state.mjs";
 
+const DEFAULT_CHARACTER_FOURVIEW_LAYOUT = "角色四视图 / 定妆设定页（特写+正/侧/背）";
+
+function normalizeCharacterLayout(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return DEFAULT_CHARACTER_FOURVIEW_LAYOUT;
+  if (
+    text === "单人全身定妆照"
+    || text === "半身特写 + 全身对照"
+    || text.includes("单人全身")
+    || text.includes("单人高精")
+    || text.includes("正面特写定妆母图")
+    || text.includes("半身特写")
+  ) {
+    return text;
+  }
+  return DEFAULT_CHARACTER_FOURVIEW_LAYOUT;
+}
+
 function normalizeAssetMode(raw, hasExplicitMasters) {
   const text = String(raw || "").trim().toLowerCase();
   if (text === "hero_master" || text === "master" || text === "portrait_master") return "hero_master";
@@ -134,6 +152,7 @@ export async function generateAssets({ framework, inputs, log }) {
   const propOnlyScope = isPropOnlyScope(inputs.asset_scope);
   const targetProps = normalizeTargetProps(inputs.target_props);
   const explicitPropRefs = Array.isArray(inputs.prop_assets) ? inputs.prop_assets.filter(Boolean) : [];
+  const explicitRefs = Array.isArray(inputs.reference_images) ? inputs.reference_images.filter(Boolean) : [];
   const explicitMasters = Array.isArray(inputs.character_master_images)
     ? inputs.character_master_images.filter(Boolean)
     : [];
@@ -216,13 +235,23 @@ export async function generateAssets({ framework, inputs, log }) {
     if (assetMode === "derive_from_masters" && !activeMasters.length) {
       throw new Error("derive_from_masters 模式需要先有主角母图：请先运行 asset_mode=hero_master 或传入 character_master_images");
     }
-    const refImages = dedupeAssetRefs([
-      ...activeMasters,
-      ...inherited.character_assets,
-      ...inherited.scene_assets,
-      ...inherited.prop_assets,
-      ...explicitPropRefs,
-    ]).slice(0, 16);
+    const useExistingRefs = inputs.use_existing_refs === true;
+    const refImages = dedupeAssetRefs(
+      isDeriveFromMasters
+        ? [...activeMasters, ...explicitRefs, ...explicitPropRefs]
+        : propOnlyScope
+          ? [...inherited.prop_assets, ...explicitPropRefs, ...explicitRefs]
+          : useExistingRefs
+            ? [
+                ...activeMasters,
+                ...inherited.character_assets,
+                ...inherited.scene_assets,
+                ...inherited.prop_assets,
+                ...explicitPropRefs,
+                ...explicitRefs,
+              ]
+            : [...explicitRefs, ...explicitPropRefs],
+    ).slice(0, 16);
 
     const defaultMaxAssets = propOnlyScope
       ? Math.min(6, Math.max(1, targetProps.length || 2))
@@ -238,7 +267,7 @@ export async function generateAssets({ framework, inputs, log }) {
       ].filter(Boolean).join("\n\n"),
       ...(effectiveStyle ? { style: effectiveStyle } : {}),
       asset_scope: inputs.asset_scope || "核心角色 + 主场景（推荐）",
-      character_layout: inputs.character_layout || "角色四视图 / 定妆设定页（特写+正/侧/背）",
+      character_layout: normalizeCharacterLayout(inputs.character_layout),
       max_assets: Math.min(6, Math.max(1, Number(inputs.max_assets || defaultMaxAssets))),
       ratio: effectiveRatio,
       ...(refImages.length ? { reference_images: refImages } : {}),
