@@ -14,47 +14,47 @@
       {
         "key": "topic",
         "sceneId": "topic_ideation",
-        "versionId": "pub-topic-ideation-v1-20261218"
+        "versionId": "latest"
       },
       {
         "key": "story",
         "sceneId": "story_creation",
-        "versionId": "pub-story-creation-timeout-758a3c6e"
+        "versionId": "latest"
       },
       {
         "key": "adapt",
         "sceneId": "long_text_adaptation",
-        "versionId": "pub-long-text-adaptation-v1-20261218"
+        "versionId": "latest"
       },
       {
         "key": "plan",
         "sceneId": "short_video_design",
-        "versionId": "pub-short-video-director-v0410-9f6950b2"
+        "versionId": "latest"
       },
       {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
-        "versionId": "pub-visual-asset-design-4view-v0517"
+        "versionId": "latest"
       },
       {
         "key": "storyboard",
         "sceneId": "story_storyboard",
-        "versionId": "pub-story-storyboard-ref16-v059"
+        "versionId": "latest"
       },
       {
         "key": "image",
         "sceneId": "image_generation",
-        "versionId": "pub-image-generation-ref16-v059"
+        "versionId": "latest"
       },
       {
         "key": "video",
         "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
-        "versionId": "pub_h3_native6_v091"
+        "versionId": "latest"
       },
       {
         "key": "postproc",
         "sceneId": "video_postproc",
-        "versionId": "52ececef-67e6-4010-8f72-9532660f1a55"
+        "versionId": "latest"
       }
     ],
     "inputs": [
