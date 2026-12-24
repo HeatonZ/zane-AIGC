@@ -142,7 +142,7 @@ class TelaUpdateRequest(BaseModel):
     audioVae: str = ""
     imageVae: str = ""
     device: int = Field(default=0, ge=0, le=32)
-    vramBudget: Literal["auto", "6gb", "8gb", "12gb", "16gb"] = "auto"
+    vramBudget: Literal["auto", "6gb", "8gb", "12gb", "14gb", "16gb"] = "auto"
     timeoutMinutes: int = Field(default=30, ge=1, le=240)
     serveEnabled: bool = True
     serveIdleFreeSeconds: int = Field(default=1800, ge=0, le=3600)

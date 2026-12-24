@@ -1965,6 +1965,9 @@ class TelaProvider:
                     reproduced_from_name = reproduce_from.strip()
                 if base_meta is not None:
                     active_config, active_inputs = merge_reproduce_from_meta(active_config, active_inputs, base_meta)
+            latent_upscaler_override = active_inputs.get("latent_upscaler")
+            if isinstance(latent_upscaler_override, str) and latent_upscaler_override.strip():
+                active_config = {**active_config, "latentUpscaler": latent_upscaler_override.strip()}
             await self.validate_config(active_config)
             role = str(active_config.get("role") or "fl2va")
             settings = await self._settings_snapshot()

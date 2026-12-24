@@ -178,7 +178,7 @@ def _rife(source: Path, destination: Path, trim_start: int, target_fps: int, roo
     with av.open(str(source)) as container, av.open(str(destination), "w") as out, torch.inference_mode():
         stream = container.streams.video[0]
         source_rate = Fraction(stream.average_rate)
-        video = out.add_stream("libx264", rate=target_fps, options={"crf": "14", "preset": "slow"})
+        video = out.add_stream("libx264", rate=target_fps, options={"crf": "14", "preset": "fast"})
         video.width, video.height = stream.width, stream.height
         video.pix_fmt = "yuv420p"
         frames = iter(container.decode(stream))
@@ -270,19 +270,26 @@ def execute(
     ffmpeg = _ffmpeg_for(request["ffprobePath"])
     audio: Path | None = None
     rife_source = source
-    if info["hasAudio"] and request["output"]["keepAudio"]:
-        audio = work / "source-audio.m4a"
-        _trim_audio(ffmpeg, source, audio, request["trimStartFrames"] / info["fps"], work)
-        rife_source = work / "source-silent.mp4"
-        _mux(ffmpeg, source, None, rife_source, work)
     interpolated: Path = work / INTERPOLATED
-    interpolate(rife_source, interpolated, request["trimStartFrames"], request["targetFps"], request["rifeRoot"], request["rifeModelPath"])
-    if not interpolated.is_file():
-        _fail("VIDEO_POSTPROC_OUTPUT_INVALID", "RIFE 未生成补帧视频")
-    if audio is not None and request["output"]["keepAudio"]:
-        merged = work / "interpolated-audio.mp4"
-        _mux(ffmpeg, interpolated, audio, merged, work)
-        os.replace(merged, interpolated)
+    if request["trimStartFrames"] == 0 and abs(request["targetFps"] - info["fps"]) <= 0.01:
+        if info["hasAudio"] and not request["output"]["keepAudio"]:
+            _mux(ffmpeg, source, None, interpolated, work)
+        else:
+            import shutil
+            shutil.copyfile(source, interpolated)
+    else:
+        if info["hasAudio"] and request["output"]["keepAudio"]:
+            audio = work / "source-audio.m4a"
+            _trim_audio(ffmpeg, source, audio, request["trimStartFrames"] / info["fps"], work)
+            rife_source = work / "source-silent.mp4"
+            _mux(ffmpeg, source, None, rife_source, work)
+        interpolate(rife_source, interpolated, request["trimStartFrames"], request["targetFps"], request["rifeRoot"], request["rifeModelPath"])
+        if not interpolated.is_file():
+            _fail("VIDEO_POSTPROC_OUTPUT_INVALID", "RIFE 未生成补帧视频")
+        if audio is not None and request["output"]["keepAudio"]:
+            merged = work / "interpolated-audio.mp4"
+            _mux(ffmpeg, interpolated, audio, merged, work)
+            os.replace(merged, interpolated)
     kept_frames = info["frames"] - request["trimStartFrames"]
     expected_frames = round(kept_frames * request["targetFps"] / info["fps"])
     expected_duration = kept_frames / info["fps"]

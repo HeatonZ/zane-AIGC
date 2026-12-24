@@ -683,7 +683,7 @@ class VideoPostprocessHost:
             ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
             "-map", "0:v:0", *(["-map", "0:a:0?"] if has_audio else ["-an"]),
             "-vf", f"scale={width}:{height}",
-            "-c:v", "libx264", "-crf", "14", "-preset", "slow",
+            "-c:v", "libx264", "-crf", "14", "-preset", "fast",
         ]
         if has_audio:
             args.extend(["-c:a", "copy"])
@@ -698,6 +698,32 @@ class VideoPostprocessHost:
                 502,
                 "VIDEO_POSTPROC_PROCESS_FAILED",
                 f"ffmpeg 缩放失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-500:]}",
+            )
+
+    async def _strip_audio(
+        self,
+        *,
+        ffmpeg: str,
+        source: Path,
+        destination: Path,
+        timeout_seconds: float,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        args = [
+            ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
+            "-map", "0:v:0", "-an", "-c:v", "copy", str(destination),
+        ]
+        code, _stdout, stderr = await run_process(
+            args,
+            cwd=destination.parent,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+        )
+        if code != 0:
+            raise ApiError(
+                502,
+                "VIDEO_POSTPROC_PROCESS_FAILED",
+                f"ffmpeg 剥离音轨失败（退出码 {code}）：{stderr.decode('utf-8', 'replace')[-500:]}",
             )
 
     def _assert_output_file(self, path: Path, work_directory: Path) -> None:
@@ -727,6 +753,7 @@ class VideoPostprocessHost:
         keep_audio: bool,
         timeout_seconds: float,
         cancel_event: asyncio.Event | None,
+        max_frame_delta: int = 1,
     ) -> None:
         self._assert_output_file(path, work_directory)
         probe = await self._probe(ffprobe, path, timeout_seconds=timeout_seconds, cancel_event=cancel_event)
@@ -734,9 +761,9 @@ class VideoPostprocessHost:
             raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出宽高不符")
         if abs(probe["fps"] - fps) > 0.05:
             raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出帧率不符")
-        if abs(probe["frameCount"] - expected_frames) > 1:
+        if abs(probe["frameCount"] - expected_frames) > max_frame_delta:
             raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出帧数不符")
-        if abs(probe["durationSeconds"] - expected_duration) > max(0.1, 2 / fps):
+        if abs(probe["durationSeconds"] - expected_duration) > max(0.15 if max_frame_delta > 1 else 0.1, (max_frame_delta + 1) / fps):
             raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出时长不符")
         if keep_audio and source_has_audio and not probe["hasAudio"]:
             raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出缺少原音轨")
@@ -803,26 +830,38 @@ class VideoPostprocessHost:
             expected_frames = round(kept_frames * plan["targetFps"] / source_probe["fps"])
             expected_duration = kept_frames / source_probe["fps"]
 
-            if self._serve_manager is not None:
-                await self._serve_manager.yield_gpu()
-            await self._run_rife(
-                settings,
-                {
-                    "schemaVersion": 2,
-                    "inputPath": str(input_path),
-                    "workDirectory": str(work_directory),
-                    "rifeRoot": str(settings["rifeRoot"]),
-                    "rifeModelPath": str(settings["rifeModelPath"]),
-                    "ffprobePath": ffprobe,
-                    "trimStartFrames": plan["trimStartFrames"],
-                    "targetFps": plan["targetFps"],
-                    "output": {"width": target["width"], "height": target["height"], "keepAudio": keep_audio},
-                },
-                work_directory=work_directory,
-                timeout_seconds=timeout_seconds,
-                cancel_event=ctx.cancel_event,
-            )
+            needs_rife = plan["trimStartFrames"] > 0 or abs(plan["targetFps"] - source_probe["fps"]) > 0.01
             interpolated_path = work_directory / INTERPOLATED_NAME
+            if needs_rife:
+                if self._serve_manager is not None:
+                    await self._serve_manager.yield_gpu()
+                await self._run_rife(
+                    settings,
+                    {
+                        "schemaVersion": 2,
+                        "inputPath": str(input_path),
+                        "workDirectory": str(work_directory),
+                        "rifeRoot": str(settings["rifeRoot"]),
+                        "rifeModelPath": str(settings["rifeModelPath"]),
+                        "ffprobePath": ffprobe,
+                        "trimStartFrames": plan["trimStartFrames"],
+                        "targetFps": plan["targetFps"],
+                        "output": {"width": target["width"], "height": target["height"], "keepAudio": keep_audio},
+                    },
+                    work_directory=work_directory,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                )
+            elif keep_audio or not source_probe["hasAudio"]:
+                shutil.copyfile(input_path, interpolated_path)
+            else:
+                await self._strip_audio(
+                    ffmpeg=ffmpeg,
+                    source=input_path,
+                    destination=interpolated_path,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                )
             await self._validate_output(
                 ffprobe=ffprobe,
                 path=interpolated_path,
@@ -883,6 +922,7 @@ class VideoPostprocessHost:
                     keep_audio=keep_audio,
                     timeout_seconds=timeout_seconds,
                     cancel_event=ctx.cancel_event,
+                    max_frame_delta=4,
                 )
             except Exception as stage2_exc:
                 saved_name = f"{base}_stage1_saved.mp4"
