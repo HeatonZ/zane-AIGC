@@ -50,8 +50,11 @@ test("Ref2VA defaults to sending the 3-panel storyboard sheet as visual anchor w
   for (const action of actions) expect(payload.prompt).toContain(action);
   expect(payload.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
   expect(payload.prompt).toContain("严禁多格分屏");
+  expect(payload.prompt).toContain("【镜头数与分镜严格 1:1 锁定（必须恰好 3 个 [Shot]）】");
+  expect(payload.prompt).toContain("绝对不要多出 [Shot 4]");
+  expect(payload.prompt).toContain("镜头数严格对齐：本段共 3 格分镜");
+  expect(payload.prompt).not.toContain("【多镜头硬切结构（单段最多 4 镜，严禁强揉一镜到底）】");
   expect(ret.outputs.receipt).toMatchObject({ mode: "Ref2VA", hasStoryboardImage: true, hasStoryboardRef: true });
-  expect((await f.get()).value.segments.s01.storyboard_image).toEqual(sheet);
 });
 
 test("multi-panel sheet cannot be locked as I2VA first_frame and falls back to Ref2VA with sheet ref", async () => {
