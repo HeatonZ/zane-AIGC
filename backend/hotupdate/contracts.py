@@ -2,12 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from backend.hotupdate.snapshot import HotUpdateError
 
 _AUDIENCES = (("admin_app", "admin"), ("public_app", "user-only"))
 _METHODS = frozenset(("get", "post", "put", "patch", "delete", "head", "options"))
+_PATH_CONVERTER_RE = re.compile(r"\{([^{}:]+):[^{}]+\}")
+
+
+def _normalize_openapi_path(path: str) -> str:
+    return _PATH_CONVERTER_RE.sub(r"{\1}", path)
 
 
 def _canonical(value: Any) -> str:
@@ -41,7 +47,7 @@ def _metadata_map(document: dict[str, Any]) -> dict[tuple[str, str, str], dict[s
             continue
         key = (
             str(entry.get("method", "")).upper(),
-            str(entry.get("path", "")),
+            _normalize_openapi_path(str(entry.get("path", ""))),
             str(entry.get("opId", "")),
         )
         metadata[key] = entry
@@ -88,7 +94,7 @@ def _validate_public_surface(candidate: Any, document: dict[str, Any]) -> None:
     exposed = {(method, path) for method, path, _op_id in _operation_map(document)}
     registry = candidate.public_app.state.registry
     for operation in registry.operations:
-        if operation.access == "admin" and (operation.method, operation.path) in exposed:
+        if operation.access == "admin" and (operation.method, _normalize_openapi_path(operation.path)) in exposed:
             _raise(f"public app exposes admin operation: {operation.op_id}")
     for key, entry in _metadata_map(document).items():
         if entry.get("access") == "admin":
