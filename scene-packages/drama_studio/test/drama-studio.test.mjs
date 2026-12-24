@@ -2401,10 +2401,10 @@ describe("drama_studio full pipeline", () => {
     expect(prompt.indexOf("【这一段要拍什么】")).toBeLessThan(prompt.indexOf("【这一集的全局设定】"));
     expect(prompt.indexOf("【这一段要拍什么】")).toBeLessThan(prompt.indexOf("【声音轨硬约束"));
 
-    // 3. package.json 绑定新版视频提示词编译器版本
+    // 3. package.json 默认自动跟随各场景最新已发布版本
     const pkgJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const videoExec = pkgJson.zaneScenePackage.executors.find(e => e.key === "video");
-    expect(videoExec.versionId).toBe("pub_h3_native6_v091");
+    expect(videoExec.versionId).toBe("latest");
   });
 
   test("每段 4 镜 + 1 张四格分镜图标准：3D 漫剧默认 12s/上限 15s/sheet 模式，且多格分镜图禁止误作首帧硬锁", async () => {

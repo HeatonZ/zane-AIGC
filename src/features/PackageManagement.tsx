@@ -403,13 +403,14 @@ export default function PackageManagement({
           patchCode({ executors: codeExecutors.map((candidate, position) => position === index ? { ...candidate, versionId } : candidate) });
         }}>
           <option value="">请选择发布版本</option>
+          {entry.sceneId && <option value="latest">自动跟随最新发布版 (latest)</option>}
           {(entry.sceneId ? sceneVersions[entry.sceneId]?.versions ?? [] : []).map(version => <option key={version.id} value={version.id}>{version.version} · {version.publishedAt.slice(0, 10)}</option>)}
         </select>
         <button className="button button-outline" disabled={busy || codeExecutors.length <= 1} onClick={() => patchCode({ executors: codeExecutors.filter((_, position) => position !== index) })}>移除</button>
       </div>)}
       <div className="access-inline">
         <button className="button button-outline" disabled={busy || codeExecutors.length >= 32} onClick={() => patchCode({ executors: [...codeExecutors, { key: "scene_" + (codeExecutors.length + 1), sceneId: "", versionId: "" }] })}>加一个场景</button>
-        <small className="access-muted">发布版本固定，不会跟着场景后续改版漂移。</small>
+        <small className="access-muted">可选「自动跟随最新发布版 (latest)」，或锁定指定发布快照。</small>
       </div>
       <label className="package-confirm"><input type="checkbox" checked={selectedCode.config?.enabled ?? selectedCode.enabled} onChange={e => patchCode({ enabled: e.target.checked })} />启用这个包（禁用后不加载、用户面不出现，历史运行仍可查）</label>
 

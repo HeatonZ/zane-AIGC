@@ -220,7 +220,9 @@ class PackageRuntime:
         self._run_root = (data_dir / "runs").resolve()
         self._export_root = (data_dir / "package-exports").resolve()
 
-    async def _workflow(self, entry: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    async def _workflow(self, entry: dict[str, str]) -> tuple[int, str, dict[str, Any]]:
+        target_version_id = str(entry["versionId"]).strip()
+        follow_latest = target_version_id.lower() == "latest"
         cursor = None
         while True:
             try:
@@ -229,13 +231,22 @@ class PackageRuntime:
                 if error.status_code == 404:
                     raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "没有找到绑定的发布场景版本") from error
                 raise
+            if follow_latest:
+                if not page.items:
+                    raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "没有找到绑定的发布场景版本")
+                latest = max(page.items, key=lambda item: item.version)
+                detail = await self._scenes.get_version(entry["sceneId"], latest.version)
+                workflow = detail.snapshot.get("workflow")
+                if not isinstance(workflow, dict) or not workflow.get("steps"):
+                    raise ApiError(409, "INVALID_SCENE_VERSION", "发布快照缺少可执行工作流")
+                return latest.version, latest.publicationId, workflow
             for version in page.items:
-                if version.publicationId == entry["versionId"]:
+                if version.publicationId == target_version_id:
                     detail = await self._scenes.get_version(entry["sceneId"], version.version)
                     workflow = detail.snapshot.get("workflow")
                     if not isinstance(workflow, dict) or not workflow.get("steps"):
                         raise ApiError(409, "INVALID_SCENE_VERSION", "发布快照缺少可执行工作流")
-                    return version.version, workflow
+                    return version.version, version.publicationId, workflow
             cursor = page.nextCursor
             if cursor is None:
                 raise ApiError(404, "SCENE_VERSION_NOT_FOUND", "没有找到绑定的发布场景版本")
@@ -267,7 +278,7 @@ class PackageRuntime:
 
         if gate is not None:
             await wait_for_admission(None)
-        version, workflow = await self._workflow(entry)
+        version, resolved_version_id, workflow = await self._workflow(entry)
         inputs = payload.get("inputValues")
         if not isinstance(inputs, dict):
             raise ApiError(400, "INVALID_REQUEST", "场景输入必须为对象")
@@ -347,7 +358,7 @@ class PackageRuntime:
             if isinstance(exc, TimeoutError):
                 raise ApiError(504, "PACKAGE_SCENE_TIMEOUT", "等待场景子运行超时") from exc
             raise
-        return {"runId": run.runId, "sceneId": run.sceneId, "versionId": entry["versionId"],
+        return {"runId": run.runId, "sceneId": run.sceneId, "versionId": resolved_version_id,
                 "status": run.status, "error": run.error,
                 "outputs": self._outputs(run) if run.status == "completed" else []}
 

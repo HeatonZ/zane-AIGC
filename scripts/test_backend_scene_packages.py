@@ -142,16 +142,17 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             row = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=current.revision, workflow=workflow))
         published = False
         cursor = None
+        pub_id = f"pub-{scene_id}-v1" if str(entry["versionId"]).strip().lower() == "latest" else entry["versionId"]
         while True:
             page = await self.scenes.list_versions(scene_id, limit=100, cursor=cursor)
-            if any(version.publicationId == entry["versionId"] for version in page.items):
+            if any(version.publicationId == pub_id for version in page.items):
                 published = True
                 break
             cursor = page.nextCursor
             if cursor is None:
                 break
         if not published:
-            await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId=entry["versionId"]), actor_id=None)
+            await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId=pub_id), actor_id=None)
         if newer:
             workflow["steps"][0]["capabilityConfig"]["revisionMarker"] = "NEWER-MUST-NOT-RUN"
             row = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=row.revision, workflow=workflow))
@@ -188,6 +189,37 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed.settledCreditsUnits, 0)
         self.assertEqual((await self.credits.get_balance_summary(self.user.user_id))[0], 10000)
         self.assertEqual(self.provider.calls, [])
+    async def test_latest_version_id_tracks_newest_published_snapshot(self):
+        scene_id = "scene_latest_tracking_test"
+        wf1 = {
+            "inputs": [{"key": "prompt", "type": "textarea"}],
+            "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
+                       "capabilityConfig": {"mediaKind": "image", "revisionMarker": "v1"},
+                       "inputs": [{"key": "prompt", "sourceRef": "input.prompt"}],
+                       "outputs": [{"key": "result", "type": "image_list"}]}],
+        }
+        row = await self.scenes.create_scene(CreateSceneRequest(sceneId=scene_id, name="latest-test", workflow=wf1))
+        await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row.revision, publicationId="pub-latest-v1"), actor_id=None)
+        entry = {"key": "default", "sceneId": scene_id, "versionId": "latest"}
+        r1 = await self.runtime.run_scene(entry, {"inputValues": {"prompt": "a"}}, PackageExecution("drama_studio", "parent-1", self.user, self.user.user_id))
+        self.assertEqual(r1["status"], "completed")
+        self.assertEqual(r1["versionId"], "pub-latest-v1")
+        self.assertEqual(self.provider.calls[-1].config["revisionMarker"], "v1")
+
+        wf2 = {
+            "inputs": [{"key": "prompt", "type": "textarea"}],
+            "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
+                       "capabilityConfig": {"mediaKind": "image", "revisionMarker": "v2"},
+                       "inputs": [{"key": "prompt", "sourceRef": "input.prompt"}],
+                       "outputs": [{"key": "result", "type": "image_list"}]}],
+        }
+        current = await self.scenes._repo.get_scene(scene_id)
+        row2 = await self.scenes.update_scene(scene_id, UpdateSceneRequest(revision=current.revision, workflow=wf2))
+        await self.scenes.publish_scene(scene_id, PublishSceneRequest(revision=row2.revision, publicationId="pub-latest-v2"), actor_id=None)
+        r2 = await self.runtime.run_scene(entry, {"inputValues": {"prompt": "b"}}, PackageExecution("drama_studio", "parent-2", self.user, self.user.user_id))
+        self.assertEqual(r2["status"], "completed")
+        self.assertEqual(r2["versionId"], "pub-latest-v2")
+        self.assertEqual(self.provider.calls[-1].config["revisionMarker"], "v2")
 
     async def test_ai_image_fixed_publication_archive_and_single_settlement(self):
         await self.publish("ai_image", "default", newer=True)
