@@ -1,11 +1,16 @@
-"""Submit-time materialization of asset references into the current run's media archive."""
+"""Submit-time materialization of asset, cross-run, and inline image inputs into the current run's media archive."""
 from __future__ import annotations
 
+import base64
+import binascii
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import re
 from typing import Any, Protocol
+from urllib.parse import unquote
 import uuid
 
 from backend.core.errors import ApiError
@@ -18,6 +23,9 @@ class AssetMediaReader(Protocol):
     async def read_version_image_bytes(
         self, asset_id: str, version: int, *, principal: Principal
     ) -> AssetVersionBytes: ...
+
+
+CrossRunImageReader = Callable[[str, str], Awaitable[tuple[bytes, str]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +45,10 @@ _LEGACY_IMAGE_KEYS = frozenset(
 _IMAGE_INPUT_TYPES = frozenset({"image", "image_list"})
 _UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
+_RUN_MEDIA_URL_RE = re.compile(r"^/api/(?:v1(?:/self)?|workflows)/runs/([^/]+)/media/([^/?#]+)$")
+_DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.IGNORECASE | re.DOTALL)
+MAX_INLINE_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_CROSS_RUN_IMAGE_BYTES = 50 * 1024 * 1024
 _EXT_BY_MIME = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -64,11 +76,16 @@ def _declared_image_keys(workflow: dict[str, Any]) -> set[str]:
     return keys
 
 
+def _is_non_image_media_dict(value: dict[str, Any]) -> bool:
+    raw_kind = value.get("kind") or value.get("mediaKind")
+    return isinstance(raw_kind, str) and raw_kind not in ("", "image", "media")
+
+
 def _asset_reference(value: Any, *, field: str) -> tuple[str, int] | None:
     if not isinstance(value, dict):
         return None
-    # An existing path/url locator is already run-local; never replace it silently.
-    if any(key in value for key in ("locator", "path", "url")):
+    # An existing path/url/dataUrl locator is not an asset reference; never replace it as one.
+    if any(key in value for key in ("locator", "path", "url", "dataUrl")):
         return None
     has_id = isinstance(value.get("assetId"), str) and bool(value["assetId"])
     has_version = "assetVersion" in value
@@ -88,6 +105,109 @@ def _asset_reference(value: Any, *, field: str) -> tuple[str, int] | None:
     return asset_id, version
 
 
+def _inline_data_url(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value if value.lstrip().lower().startswith("data:") else None
+    if not isinstance(value, dict) or _is_non_image_media_dict(value):
+        return None
+    raw_data_url = value.get("dataUrl")
+    if isinstance(raw_data_url, str) and raw_data_url.lstrip().lower().startswith("data:"):
+        return raw_data_url
+    locator = value.get("locator")
+    if isinstance(locator, dict):
+        loc_type = locator.get("type")
+        loc_val = locator.get("value")
+        if (
+            loc_type in ("data_url", "dataUrl", "url")
+            and isinstance(loc_val, str)
+            and loc_val.lstrip().lower().startswith("data:")
+        ):
+            return loc_val
+    raw_url = value.get("url")
+    if isinstance(raw_url, str) and raw_url.lstrip().lower().startswith("data:"):
+        return raw_url
+    return None
+
+
+def _cross_run_media_ref(value: Any, *, current_run_id: str) -> tuple[str, str] | None:
+    url: str | None = None
+    if isinstance(value, str):
+        url = value
+    elif isinstance(value, dict):
+        if _is_non_image_media_dict(value):
+            return None
+        locator = value.get("locator")
+        if isinstance(locator, dict):
+            if locator.get("type") == "url" and isinstance(locator.get("value"), str):
+                url = locator["value"]
+        elif isinstance(value.get("url"), str):
+            url = value["url"]
+    if not isinstance(url, str):
+        return None
+    match = _RUN_MEDIA_URL_RE.fullmatch(url.strip())
+    if match is None:
+        return None
+    src_run_id = match.group(1)
+    if src_run_id == current_run_id:
+        return None
+    filename = unquote(match.group(2)).strip()
+    if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\0" in filename:
+        raise ApiError(400, "INVALID_MEDIA_REFERENCE", "跨运行媒体文件名无效")
+    return src_run_id, filename
+
+
+def _decode_image_data_url(data_url: str, *, field: str) -> tuple[bytes, str]:
+    match = _DATA_URL_RE.fullmatch(data_url.strip())
+    if match is None:
+        raise ApiError(
+            400,
+            "INVALID_IMAGE_DATA_URL",
+            f"输入字段 {field} 的 data URL 格式无效，仅支持 base64 编码的图片",
+        )
+    mime = match.group(1).strip().lower()
+    ext = _EXT_BY_MIME.get(mime)
+    if not ext:
+        raise ApiError(
+            400,
+            "INVALID_IMAGE_DATA_URL",
+            f"输入字段 {field} 的 data URL 图片类型不支持：{mime}",
+        )
+    payload_b64 = re.sub(r"\s+", "", match.group(2))
+    if not payload_b64:
+        raise ApiError(
+            400,
+            "INVALID_IMAGE_DATA_URL",
+            f"输入字段 {field} 的 base64 图片内容为空",
+        )
+    if (len(payload_b64) * 3) // 4 > MAX_INLINE_IMAGE_BYTES + 4:
+        raise ApiError(
+            413,
+            "IMAGE_TOO_LARGE",
+            f"输入字段 {field} 的内联图片超过 25MB 上限",
+        )
+    try:
+        raw = base64.b64decode(payload_b64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ApiError(
+            400,
+            "INVALID_IMAGE_DATA_URL",
+            f"输入字段 {field} 的 base64 图片解码失败",
+        ) from exc
+    if not raw:
+        raise ApiError(
+            400,
+            "INVALID_IMAGE_DATA_URL",
+            f"输入字段 {field} 的 base64 图片内容为空",
+        )
+    if len(raw) > MAX_INLINE_IMAGE_BYTES:
+        raise ApiError(
+            413,
+            "IMAGE_TOO_LARGE",
+            f"输入字段 {field} 的内联图片超过 25MB 上限",
+        )
+    return raw, ext
+
+
 def _safe_filename(payload: AssetVersionBytes) -> str:
     original = Path(str(payload.filename or "")).name
     stem = Path(original).stem
@@ -97,6 +217,17 @@ def _safe_filename(payload: AssetVersionBytes) -> str:
     safe_stem = _UNSAFE_NAME_RE.sub("-", stem).strip("-._")[:48] or "image"
     safe_asset = _UNSAFE_NAME_RE.sub("-", payload.asset_id).strip("-._")[:40] or "asset"
     return f"{safe_asset}-v{payload.version}-{safe_stem}{suffix}"[:120]
+
+
+def _safe_cross_run_filename(src_run_id: str, filename: str) -> str:
+    original = Path(str(filename or "")).name
+    stem = Path(original).stem
+    suffix = Path(original).suffix.lower()
+    if not _SAFE_SUFFIX_RE.fullmatch(suffix):
+        suffix = ".png"
+    safe_stem = _UNSAFE_NAME_RE.sub("-", stem).strip("-._")[:48] or "image"
+    safe_run = _UNSAFE_NAME_RE.sub("-", src_run_id).strip("-._")[:12] or "run"
+    return f"run-{safe_run}-{safe_stem}{suffix}"[:120]
 
 
 def _cleanup(created_paths: list[Path], created_dirs: list[Path]) -> None:
@@ -131,38 +262,100 @@ def contains_asset_references(input_values: dict[str, Any], workflow: dict[str, 
     return any(visit(input_values[key], field=key) for key in image_keys if key in input_values)
 
 
+def contains_inline_or_cross_run_media(
+    input_values: dict[str, Any],
+    workflow: dict[str, Any],
+    *,
+    current_run_id: Any,
+) -> bool:
+    """Detect inline data: URLs or cross-run /api/v1/runs/.../media/... URLs in image fields."""
+    if not isinstance(input_values, dict):
+        return False
+    image_keys = _declared_image_keys(workflow)
+    image_keys.update(key for key in _LEGACY_IMAGE_KEYS if key in input_values)
+    current_id = str(current_run_id)
+
+    def visit(value: Any) -> bool:
+        if _inline_data_url(value) is not None:
+            return True
+        if _cross_run_media_ref(value, current_run_id=current_id) is not None:
+            return True
+        if isinstance(value, list):
+            return any(visit(item) for item in value)
+        if isinstance(value, dict):
+            return any(visit(item) for item in value.values())
+        return False
+
+    return any(visit(input_values[key]) for key in image_keys if key in input_values)
+
+
 async def materialize_asset_references(
     input_values: dict[str, Any],
     *,
     workflow: dict[str, Any],
-    reader: AssetMediaReader,
-    principal: Principal,
+    reader: AssetMediaReader | None = None,
+    run_reader: CrossRunImageReader | None = None,
+    principal: Principal | None = None,
     run_id: Any,
     data_dir: Path,
 ) -> MaterializedAssetMedia:
-    """Read exact asset versions and return submit values with run-local image locators."""
+    """Materialize asset refs, cross-run image URLs, and inline data URLs into this run's media archive."""
     values = deepcopy(input_values) if isinstance(input_values, dict) else {}
     image_keys = _declared_image_keys(workflow)
     image_keys.update(key for key in _LEGACY_IMAGE_KEYS if key in values)
     if not image_keys:
         return MaterializedAssetMedia(values, (), (), ())
 
-    payloads: dict[tuple[str, int], AssetVersionBytes] = {}
-    filenames: dict[tuple[str, int], str] = {}
+    current_id = str(run_id)
+    files_to_write: dict[str, bytes] = {}
+    asset_filenames: dict[tuple[str, int], str] = {}
+    cross_run_filenames: dict[tuple[str, str], str] = {}
 
-    async def resolve(ref: tuple[str, int]) -> str:
-        if ref not in payloads:
+    async def resolve_asset(ref: tuple[str, int]) -> str:
+        if ref not in asset_filenames:
+            if reader is None:
+                raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考图")
+            if principal is None:
+                raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
             asset_id, version = ref
-            payloads[ref] = await reader.read_version_image_bytes(
+            payload = await reader.read_version_image_bytes(
                 asset_id, version, principal=principal
             )
-            filenames[ref] = _safe_filename(payloads[ref])
-        return filenames[ref]
+            filename = _safe_filename(payload)
+            asset_filenames[ref] = filename
+            files_to_write[filename] = payload.content
+        return asset_filenames[ref]
+
+    async def resolve_cross_run(ref: tuple[str, str]) -> str:
+        if ref not in cross_run_filenames:
+            if run_reader is None:
+                raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "无法读取跨运行媒体归档")
+            src_run_id, src_filename = ref
+            content, actual_name = await run_reader(src_run_id, src_filename)
+            filename = _safe_cross_run_filename(src_run_id, actual_name)
+            cross_run_filenames[ref] = filename
+            files_to_write[filename] = content
+        return cross_run_filenames[ref]
+
+    def resolve_inline(data_url: str, *, field: str) -> str:
+        content, ext = _decode_image_data_url(data_url, field=field)
+        digest = hashlib.sha256(content).hexdigest()[:16]
+        filename = f"inline-{digest}{ext}"
+        files_to_write[filename] = content
+        return filename
 
     async def rewrite(value: Any, *, field: str) -> Any:
         ref = _asset_reference(value, field=field)
         if ref is not None:
-            filename = await resolve(ref)
+            filename = await resolve_asset(ref)
+            return media_collection("image", [filename], run_id)["items"][0]
+        data_url = _inline_data_url(value)
+        if data_url is not None:
+            filename = resolve_inline(data_url, field=field)
+            return media_collection("image", [filename], run_id)["items"][0]
+        cross_ref = _cross_run_media_ref(value, current_run_id=current_id)
+        if cross_ref is not None:
+            filename = await resolve_cross_run(cross_ref)
             return media_collection("image", [filename], run_id)["items"][0]
         if isinstance(value, list):
             return [await rewrite(item, field=field) for item in value]
@@ -175,10 +368,10 @@ async def materialize_asset_references(
             continue
         values[key] = await rewrite(values[key], field=key)
 
-    if not payloads:
+    if not files_to_write:
         return MaterializedAssetMedia(values, (), (), ())
 
-    run_root = resolve_contained_path(data_dir / "runs", str(run_id))
+    run_root = resolve_contained_path(data_dir / "runs", current_id)
     runs_root = (data_dir / "runs").resolve()
     candidates = [runs_root, run_root, run_root / "outputs", run_root / "outputs" / "media"]
     created_dirs: list[Path] = []
@@ -188,19 +381,19 @@ async def materialize_asset_references(
             if not directory.exists():
                 created_dirs.append(directory)
                 directory.mkdir(parents=True, exist_ok=True)
-        for ref, payload in payloads.items():
-            target = resolve_contained_path(candidates[-1], filenames[ref])
+        for filename, content in files_to_write.items():
+            target = resolve_contained_path(candidates[-1], filename)
             if target.exists():
                 try:
                     existing = target.read_bytes()
                 except OSError as exc:
                     raise ApiError(502, "RUN_MEDIA_UNREADABLE", "运行媒体字节不可读") from exc
-                if existing != payload.content:
+                if existing != content:
                     raise ApiError(409, "RUN_MEDIA_CONFLICT", "运行媒体与指定素材版本不一致")
                 continue
             temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
             try:
-                temp.write_bytes(payload.content)
+                temp.write_bytes(content)
                 temp.replace(target)
             finally:
                 if temp.exists():
@@ -211,8 +404,9 @@ async def materialize_asset_references(
         raise
 
     materialized = tuple(
-        (ref[0], ref[1], filenames[ref]) for ref in payloads
+        (ref[0], ref[1], asset_filenames[ref]) for ref in asset_filenames
     )
     return MaterializedAssetMedia(
         values, tuple(created_paths), tuple(created_dirs), materialized
     )
+materialize_input_media = materialize_asset_references

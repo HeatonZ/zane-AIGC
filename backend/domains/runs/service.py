@@ -14,6 +14,7 @@ from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError, redact_error_text
 from backend.core.logging import bind_context, log
 from backend.core.media import serve_media_file
+from backend.core.mime import detect_media_mime_type
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import EpisodeChildAdmission, Principal, resolve_contained_path
 from backend.engine.contracts import step_capability_id
@@ -23,7 +24,13 @@ from backend.engine.rerun import plan_rerun
 from backend.engine.scene_expand import expand_workflow_scenes
 from backend.hotupdate.cancel import CancelRegistry
 
-from .asset_media import AssetMediaReader, contains_asset_references, materialize_asset_references
+from .asset_media import (
+    AssetMediaReader,
+    MAX_CROSS_RUN_IMAGE_BYTES,
+    contains_asset_references,
+    contains_inline_or_cross_run_media,
+    materialize_asset_references,
+)
 from .models import (
     CancelRunRequest,
     CreateSubscriptionEnvelope,
@@ -389,16 +396,27 @@ class RunService:
         if getattr(principal, "role", None) == "admin":
             reserve_units = 0
         materialized_paths: tuple[Path, ...] = ()
+        materialized_paths: tuple[Path, ...] = ()
         materialized_dirs: tuple[Path, ...] = ()
-        if contains_asset_references(submission_values, workflow_doc):
+        has_asset_refs = contains_asset_references(submission_values, workflow_doc)
+        has_inline_or_cross_run = contains_inline_or_cross_run_media(
+            submission_values, workflow_doc, current_run_id=run_uuid
+        )
+        if has_asset_refs or has_inline_or_cross_run:
             existing = await self._store.get_run(run_uuid) if req.runId.strip() else None
             if existing is None:
-                if self._asset_service is None:
-                    raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考图")
+                if has_asset_refs:
+                    if self._asset_service is None:
+                        raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考图")
+                    if principal is None:
+                        raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
                 if self._data_dir is None:
                     raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
-                if principal is None:
-                    raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
+                read_owner_scope = (
+                    None
+                    if getattr(principal, "role", None) == "admin"
+                    else owner_user_id
+                )
                 materialized = await materialize_asset_references(
                     submission_values,
                     workflow=workflow_doc,
@@ -406,6 +424,15 @@ class RunService:
                     principal=principal,
                     run_id=run_uuid,
                     data_dir=self._data_dir,
+                    **(
+                        {
+                            "run_reader": lambda src_run_id, filename: self._read_cross_run_image_bytes(
+                                src_run_id, filename, owner_scope=read_owner_scope
+                            )
+                        }
+                        if has_inline_or_cross_run
+                        else {}
+                    ),
                 )
                 submission_values = materialized.input_values
                 materialized_paths = materialized.created_paths
@@ -721,6 +748,47 @@ class RunService:
                     "outputs": deepcopy(replaced.get(d.stepId, {})),
                     "replaced": True,
                 }
+        rerun_materialized_paths: tuple[Path, ...] = ()
+        rerun_materialized_dirs: tuple[Path, ...] = ()
+        has_rerun_asset_refs = contains_asset_references(next_inputs, wf)
+        has_rerun_inline_or_cross_run = contains_inline_or_cross_run_media(
+            next_inputs, wf, current_run_id=new_uuid
+        )
+        if has_rerun_asset_refs or has_rerun_inline_or_cross_run:
+            existing_rerun = await self._store.get_run(new_uuid) if req.runId.strip() else None
+            if existing_rerun is None:
+                if has_rerun_asset_refs:
+                    if self._asset_service is None:
+                        raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考图")
+                    if principal is None:
+                        raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
+                if self._data_dir is None:
+                    raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
+                rerun_read_scope = (
+                    None
+                    if getattr(principal, "role", None) == "admin"
+                    else owner_scope
+                )
+                rerun_materialized = await materialize_asset_references(
+                    next_inputs,
+                    workflow=wf,
+                    reader=self._asset_service,
+                    principal=principal,
+                    run_id=new_uuid,
+                    data_dir=self._data_dir,
+                    **(
+                        {
+                            "run_reader": lambda src_run_id, filename: self._read_cross_run_image_bytes(
+                                src_run_id, filename, owner_scope=rerun_read_scope
+                            )
+                        }
+                        if has_rerun_inline_or_cross_run
+                        else {}
+                    ),
+                )
+                next_inputs = rerun_materialized.input_values
+                rerun_materialized_paths = rerun_materialized.created_paths
+                rerun_materialized_dirs = rerun_materialized.created_dirs
         steps = wf.get("steps") if isinstance(wf.get("steps"), list) else []
         sub_doc: dict[str, Any] = {"inputValues": next_inputs}
         snap_doc: dict[str, Any] = {
@@ -734,22 +802,36 @@ class RunService:
         rerun_reserve_units = _workflow_min_reserve_units(wf, next_inputs, req.maxReservedCreditsUnits)
         if getattr(principal, "role", None) == "admin":
             rerun_reserve_units = 0
-        created = await self._store.submit_run(
-            run_id=new_uuid,
-            project_key=src.project_key,
-            scene_id=src.scene_id,
-            scene_version=src.scene_version,
-            owner_user_id=owner_user_id or src.owner_user_id,
-            package_run_id=src.package_run_id,
-            resumed_from_run_id=None,
-            rerun_from_run_id=src.run_id,
-            step_count=len(steps),
-            max_reserved_credits=rerun_reserve_units,
-            submission=sub_doc,
-            snapshot=snap_doc,
-            max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,
-        )
-        with bind_context(runId=str(created.run_id), sceneId=created.scene_id, packageRunId=created.package_run_id):
+        try:
+            created = await self._store.submit_run(
+                run_id=new_uuid,
+                project_key=src.project_key,
+                scene_id=src.scene_id,
+                scene_version=src.scene_version,
+                owner_user_id=owner_user_id or src.owner_user_id,
+                package_run_id=src.package_run_id,
+                resumed_from_run_id=None,
+                rerun_from_run_id=src.run_id,
+                step_count=len(steps),
+                max_reserved_credits=rerun_reserve_units,
+                submission=sub_doc,
+                snapshot=snap_doc,
+                max_active_runs_per_user=self._max_active_per_user if owner_scope is not None else None,
+            )
+        except RunSubmissionUnconfirmed:
+            raise
+        except Exception:
+            for path in rerun_materialized_paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            for directory in reversed(rerun_materialized_dirs):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            raise
             log(
                 "info",
                 "run.rerun_submitted",
@@ -825,6 +907,60 @@ class RunService:
                 yield _frame(cur)
             if cur.status not in ACTIVE_RUN_STATUSES:
                 return
+
+    async def _read_cross_run_image_bytes(
+        self,
+        src_run_id: str,
+        filename: str,
+        *,
+        owner_scope: str | None,
+    ) -> tuple[bytes, str]:
+        row = await self._require_owned_run(src_run_id, owner_scope=owner_scope)
+        clean_name = filename.strip()
+        if not clean_name or "/" in clean_name or "\\" in clean_name or clean_name in (".", "..") or "\0" in clean_name:
+            raise ApiError(400, "INVALID_MEDIA_REFERENCE", "跨运行媒体文件名无效")
+        if not detect_media_mime_type(None, clean_name).startswith("image/"):
+            raise ApiError(400, "INVALID_MEDIA_REFERENCE", f"跨运行媒体不是支持的图片类型：{clean_name}")
+        roots: list[Path] = []
+        art = row.snapshot.get("artifacts") if isinstance(row.snapshot.get("artifacts"), dict) else {}
+        if not art and isinstance(row.submission.get("artifacts"), dict):
+            art = row.submission["artifacts"]
+        art_dir = str(art.get("directory") or "").strip() if isinstance(art, dict) else ""
+        if art_dir:
+            roots.append(Path(art_dir))
+        if row.project_key and row.project_key != "default":
+            roots.append(Path(row.project_key) / ".zane" / "runs" / str(row.run_id))
+        conf_dir = await self._configured_project_directory()
+        if conf_dir:
+            roots.append(Path(conf_dir) / ".zane" / "runs" / str(row.run_id))
+        if self._data_dir is not None:
+            roots.append(self._data_dir / "runs" / str(row.run_id))
+
+        target: Path | None = None
+        for root in roots:
+            if not root.exists():
+                continue
+            for rel in (f"outputs/media/{clean_name}", f"inputs/files/{clean_name}", f"media/{clean_name}", clean_name):
+                try:
+                    cand = resolve_contained_path(root, rel)
+                except ApiError:
+                    continue
+                if cand.is_file():
+                    target = cand
+                    break
+            if target is not None:
+                break
+        if target is None:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "跨运行参考图片文件不存在")
+        try:
+            size = target.stat().st_size
+            if size > MAX_CROSS_RUN_IMAGE_BYTES:
+                raise ApiError(413, "IMAGE_TOO_LARGE", "跨运行参考图片超过 50MB 上限")
+            return target.read_bytes(), clean_name
+        except ApiError:
+            raise
+        except OSError as exc:
+            raise ApiError(502, "RUN_MEDIA_UNREADABLE", "跨运行参考图片不可读") from exc
 
     async def read_run_media(
         self,

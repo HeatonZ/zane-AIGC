@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -15,9 +16,9 @@ from backend.core.errors import ApiError
 from backend.core.security import Principal
 from backend.domains.assets.repo import MemoryAssetRepo
 from backend.domains.assets.service import AssetService
-from backend.domains.runs.models import SubmitRunRequest
+from backend.domains.runs.models import CancelRunRequest, ExecuteRerunRequest, SubmitRunRequest
 from backend.domains.runs.service import RunService
-from backend.engine.archived_media import media_collection
+from backend.engine.archived_media import media_collection, resolve_media_files
 from backend.engine.contracts import ProviderContext
 from backend.engine.providers.core import HttpRequestProvider
 from backend.engine.queue import MemoryRunStore
@@ -274,6 +275,126 @@ class _AssetSubmitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(p.name for p in media_dir.iterdir() if p.is_file()), before)
         self.assertEqual(await self._submission(run_id), original)
         self.assertEqual(first.status, "queued")
+
+    async def test_cross_run_media_url_is_materialized_for_owner_and_admin(self) -> None:
+        src_run = await self._submit({"images": [{"assetId": "CHAR_FIXTURE", "assetVersion": 1}]})
+        src_inputs = await self._submission(src_run.runId)
+        src_item = src_inputs["images"][0]
+
+        # Owner submits a new run referencing the previous run's archived image URL.
+        dst_run = await self._submit(
+            {"references": [src_item]},
+            fields=[{"key": "references", "type": "image_list"}],
+        )
+        dst_inputs = await self._submission(dst_run.runId)
+        resolved = resolve_media_files(
+            dst_inputs["references"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / dst_run.runId,
+            max_items=9,
+        )
+        self.assertEqual(len(resolved), 1)
+        self.assertEqual(resolved[0].read_bytes(), self.v1)
+        self.assertIn(dst_run.runId, dst_inputs["references"][0]["locator"]["value"])
+
+        # Another non-admin user cannot reference someone else's run media.
+        with self.assertRaises(ApiError) as caught:
+            await self._submit(
+                {"references": [src_item]},
+                principal=self.other,
+                fields=[{"key": "references", "type": "image_list"}],
+            )
+        self.assertEqual(caught.exception.code, "OBJECT_NOT_FOUND")
+
+        # Admin can reference any run's archived media.
+        admin = Principal(user_id="admin-1", username="admin", role="admin", enabled=True)
+        admin_run = await self._submit(
+            {"references": [src_item["locator"]["value"]]},
+            principal=admin,
+            fields=[{"key": "references", "type": "image_list"}],
+        )
+        admin_inputs = await self._submission(admin_run.runId)
+        admin_resolved = resolve_media_files(
+            admin_inputs["references"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / admin_run.runId,
+            max_items=9,
+        )
+        self.assertEqual(len(admin_resolved), 1)
+        self.assertEqual(admin_resolved[0].read_bytes(), self.v1)
+
+    async def test_inline_data_url_shapes_are_materialized_and_validated(self) -> None:
+        b64_v1 = base64.b64encode(self.v1).decode("ascii")
+        b64_v2 = base64.b64encode(self.v2).decode("ascii")
+        data_url_v1 = f"data:image/png;base64,{b64_v1}"
+        data_url_v2 = f"data:image/png;base64,{b64_v2}"
+
+        run = await self._submit(
+            {
+                "references": [
+                    {"kind": "image", "dataUrl": data_url_v1},
+                    {"id": "ref-2", "kind": "image", "locator": {"type": "data_url", "value": data_url_v2}},
+                    data_url_v1,
+                ]
+            },
+            fields=[{"key": "references", "type": "image_list"}],
+        )
+        inputs = await self._submission(run.runId)
+        # Base64 payload should be replaced with run-local media locators in stored submission.
+        for item in inputs["references"]:
+            self.assertNotIn("base64,", str(item))
+            self.assertIn(f"/api/v1/runs/{run.runId}/media/inline-", item["locator"]["value"])
+        resolved = resolve_media_files(
+            inputs["references"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / run.runId,
+            max_items=9,
+        )
+        self.assertEqual([p.read_bytes() for p in resolved], [self.v1, self.v2, self.v1])
+
+        # Non-image MIME data URL is rejected before run creation.
+        runs_before = len(await self._runs())
+        with self.assertRaises(ApiError) as bad_mime:
+            await self._submit(
+                {"references": [{"kind": "image", "dataUrl": "data:text/plain;base64,aGVsbG8="}]},
+                fields=[{"key": "references", "type": "image_list"}],
+            )
+        self.assertEqual(bad_mime.exception.code, "INVALID_IMAGE_DATA_URL")
+        self.assertEqual(len(await self._runs()), runs_before)
+
+        # Malformed base64 is rejected before run creation.
+        with self.assertRaises(ApiError) as bad_b64:
+            await self._submit(
+                {"references": [{"kind": "image", "dataUrl": "data:image/png;base64,!!!not-b64!!!"}]},
+                fields=[{"key": "references", "type": "image_list"}],
+            )
+        self.assertEqual(bad_b64.exception.code, "INVALID_IMAGE_DATA_URL")
+        self.assertEqual(len(await self._runs()), runs_before)
+
+    async def test_execute_rerun_materializes_source_run_media_into_new_run(self) -> None:
+        src_run = await self._submit({"images": [{"assetId": "CHAR_FIXTURE", "assetVersion": 1}]})
+        await self.service.cancel_run(
+            src_run.runId,
+            CancelRunRequest(reason="test rerun"),
+            owner_scope=self.user.user_id,
+        )
+        rerun = await self.service.execute_rerun(
+            src_run.runId,
+            ExecuteRerunRequest(),
+            owner_user_id=self.user.user_id,
+            owner_scope=self.user.user_id,
+            principal=self.user,
+        )
+        rerun_inputs = await self._submission(rerun.runId)
+        resolved = resolve_media_files(
+            rerun_inputs["images"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / rerun.runId,
+            max_items=9,
+        )
+        self.assertEqual(len(resolved), 1)
+        self.assertEqual(resolved[0].read_bytes(), self.v1)
+        self.assertIn(rerun.runId, rerun_inputs["images"][0]["locator"]["value"])
 
 
 if __name__ == "__main__":
