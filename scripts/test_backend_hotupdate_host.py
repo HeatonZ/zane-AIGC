@@ -980,6 +980,49 @@ class TestHostConcurrencyBootstrap(_HostFixture):
             await host.start(self.snapshots["gen0"], release_id="gen0")
         self.assertEqual(host.current.generation_id, "gen_0")
         await host.close()
+    def test_contracts_normalize_starlette_path_converters(self) -> None:
+        from backend.hotupdate.contracts import _validate_existing_operations, _validate_public_surface
+
+        doc = {
+            "paths": {
+                "/api/v1/code-packages/{package_id}/admin-ui/{asset_path}": {
+                    "get": {"operationId": "get_code_package_admin_ui_asset", "responses": {"200": {"description": "ok"}}},
+                },
+            },
+            "x-zane-operations": [
+                {
+                    "opId": "get_code_package_admin_ui_asset",
+                    "method": "GET",
+                    "path": "/api/v1/code-packages/{package_id}/admin-ui/{asset_path:path}",
+                    "access": "admin",
+                },
+            ],
+            "components": {"schemas": {}},
+        }
+        # Matching Starlette :path metadata against OpenAPI stripped path must pass.
+        _validate_existing_operations(doc, doc)
+
+        # Public surface guard must also catch leaked admin routes that use :path converters.
+        leaked_candidate = types.SimpleNamespace(
+            public_app=types.SimpleNamespace(
+                state=types.SimpleNamespace(
+                    registry=types.SimpleNamespace(
+                        operations=[
+                            types.SimpleNamespace(
+                                op_id="get_code_package_admin_ui_asset",
+                                method="GET",
+                                path="/api/v1/code-packages/{package_id}/admin-ui/{asset_path:path}",
+                                access="admin",
+                            )
+                        ]
+                    )
+                )
+            )
+        )
+        with self.assertRaises(HotUpdateError) as leaked:
+            _validate_public_surface(leaked_candidate, {"paths": doc["paths"], "x-zane-operations": []})
+        self.assertEqual(leaked.exception.code, "HOT_UPDATE_CONTRACT_CHANGED")
+
 
 
 if __name__ == "__main__":
