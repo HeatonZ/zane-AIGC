@@ -33,7 +33,7 @@ RIFE 输出使用 libx264 CRF 14 / slow；RIFE 推理按 8 帧分块批量执行
 
 系统「工作流超时」是单步上限，默认 10 分钟会先于 runner 的 3600 秒设置终止长片，正式处理长视频前须在系统设置里调高到实际需要的时长。
 
-可导入的 v2 场景结构见 [`examples/scenes/video-postproc-seedvr2.json`](../../examples/scenes/video-postproc-seedvr2.json)。文件名保留历史名称，内容使用 Tela RelayVSR 标签。它仅供迁移草稿时参考；保留音轨与输出端口后，须由管理员核对当前草稿、校验并显式发布。
+可导入的 v2 场景结构见 [`examples/scenes/video-postproc-relayvsr.json`](../../examples/scenes/video-postproc-relayvsr.json)，内容使用 Tela RelayVSR 标签。它仅供迁移草稿时参考；保留音轨与输出端口后，须由管理员核对当前草稿、校验并显式发布。
 
 ## 隔离回归
 
