@@ -4049,4 +4049,94 @@ describe("drama_studio full pipeline", () => {
     const optInCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[3];
     expect(optInCall.inputValues.reference_images.length).toBeGreaterThanOrEqual(1);
   });
+
+  test("v0.11.19 回归：单集换装传 target_characters 精准只带入该角色参考图，新角色不带图，显式 reference_images 直接透传", async () => {
+    let callIdx = 0;
+    const mock = createMockFramework({
+      visual_assets: () => {
+        callIdx += 1;
+        const name = callIdx === 1 ? "唐欣妍（常服）" : (callIdx === 2 ? "柳茵茵（5岁）" : (callIdx === 3 ? "唐欣妍（战甲）" : "新配角"));
+        return {
+          status: "completed",
+          outputs: [
+            { key: "visual_bible", type: "text", value: "视觉设定总表" },
+            { key: "assets", type: "json", value: [{ asset_index: 1, asset_type: "character", name }] },
+            { key: "images", type: "image_list", value: [`https://example.com/swap_${callIdx}.png`] },
+          ],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "换装锁脸测试剧", episode_no: "1", series_bible: "3D国漫", idea: "第1集" },
+      runId: "swap-0",
+    });
+    // 全剧先存两位角色常服
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "换装锁脸测试剧", episode_no: "1", asset_scope: "仅核心角色", max_assets: 1, save_scope: "series", script: "唐欣妍常服" },
+      runId: "swap-1",
+    });
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series: "换装锁脸测试剧", episode_no: "1", asset_scope: "仅核心角色", target_characters: ["柳茵茵"], max_assets: 1, save_scope: "series", script: "柳茵茵常服" },
+      runId: "swap-2",
+    });
+    // 第2集给唐欣妍换战甲：传 target_characters=["唐欣妍"] -> 只带入唐欣妍自己的参考图，不混入柳茵茵
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "换装锁脸测试剧", episode_no: "2", idea: "第2集唐欣妍换战甲" },
+      runId: "swap-ep2",
+    });
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "换装锁脸测试剧",
+        episode_no: "2",
+        asset_scope: "仅核心角色",
+        target_characters: ["唐欣妍"],
+        script: "第2集唐欣妍穿玄金战甲",
+      },
+      runId: "swap-3",
+    });
+    const swapCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[2];
+    expect(swapCall.inputValues.reference_images).toHaveLength(1);
+    expect(swapCall.inputValues.reference_images[0].assetName).toContain("唐欣妍");
+    expect(swapCall.inputValues.reference_images[0].assetName).not.toContain("柳茵茵");
+    expect(swapCall.inputValues.script).toContain("仅按本次剧本/提示词更换服装与造型");
+    expect(swapCall.inputValues.max_assets).toBe(1);
+
+    // 传入全剧没有的新配角 -> 不带任何 reference_images
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "换装锁脸测试剧",
+        episode_no: "2",
+        asset_scope: "仅核心角色",
+        target_characters: ["新配角"],
+        script: "新配角出场",
+      },
+      runId: "swap-4",
+    });
+    const newCharCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[3];
+    expect(newCharCall.inputValues.reference_images).toBeUndefined();
+
+    // 显式传入 reference_images -> 直接透传
+    const manualRef = { assetId: "manual-ref-1", assetVersion: 1, assetName: "自定义母图", url: "/media/manual.png" };
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: {
+        series: "换装锁脸测试剧",
+        episode_no: "2",
+        asset_scope: "仅核心角色",
+        reference_images: [manualRef],
+        script: "按自定义母图换装",
+      },
+      runId: "swap-5",
+    });
+    const manualCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[4];
+    expect(manualCall.inputValues.reference_images).toEqual([manualRef]);
+  });
 });

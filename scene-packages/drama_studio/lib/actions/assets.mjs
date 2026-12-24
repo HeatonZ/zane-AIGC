@@ -62,6 +62,53 @@ function isPropOnlyScope(rawScope) {
   return text.includes("道具") && !text.includes("角色") && !text.includes("场景");
 }
 
+function normalizeTargetCharacters(raw) {
+  if (!raw) return [];
+  const items = Array.isArray(raw)
+    ? raw
+    : (typeof raw === "string"
+      ? raw.split(/[\n,，、;；]+/).map((s) => s.trim()).filter(Boolean)
+      : [raw]);
+  const out = [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      const name = item.trim();
+      if (name) out.push(name);
+    } else if (item && typeof item === "object") {
+      const name = String(item.name || item.assetName || item.title || "").trim();
+      if (name) out.push(name);
+    }
+  }
+  return Array.from(new Set(out));
+}
+
+function normalizeCharacterMatchKey(raw, series = "") {
+  let text = String(raw || "").trim();
+  if (series && text.startsWith(`${series}-`)) {
+    text = text.slice(series.length + 1);
+  }
+  text = text.replace(/-母图$/g, "").replace(/[（(][^）)]*[）)]/g, "").trim();
+  return text.toLowerCase();
+}
+
+function matchCharacterRefsByNames(refs = [], targetNames = [], series = "") {
+  if (!targetNames.length || !refs.length) return [];
+  const targets = targetNames
+    .map((n) => normalizeCharacterMatchKey(n, series))
+    .filter(Boolean);
+  if (!targets.length) return [];
+  return dedupeAssetRefs(
+    refs.filter((ref) => {
+      const rawName = typeof ref === "object"
+        ? (ref.assetName || ref.name || ref.label || "")
+        : String(ref || "");
+      const key = normalizeCharacterMatchKey(rawName, series);
+      if (!key) return false;
+      return targets.some((t) => key === t || key.includes(t) || t.includes(key));
+    }),
+  );
+}
+
 function normalizeTargetProps(raw) {
   if (!raw) return [];
   const items = Array.isArray(raw)
@@ -150,6 +197,7 @@ export async function generateAssets({ framework, inputs, log }) {
   ).trim();
   if (!script) throw new Error("请提供本集剧本/梗概（script / idea），或先运行 AI 创作故事 / 长文改编");
   const propOnlyScope = isPropOnlyScope(inputs.asset_scope);
+  const targetCharacters = normalizeTargetCharacters(inputs.target_characters);
   const targetProps = normalizeTargetProps(inputs.target_props);
   const explicitPropRefs = Array.isArray(inputs.prop_assets) ? inputs.prop_assets.filter(Boolean) : [];
   const explicitRefs = Array.isArray(inputs.reference_images) ? inputs.reference_images.filter(Boolean) : [];
@@ -236,9 +284,21 @@ export async function generateAssets({ framework, inputs, log }) {
       throw new Error("derive_from_masters 模式需要先有主角母图：请先运行 asset_mode=hero_master 或传入 character_master_images");
     }
     const useExistingRefs = inputs.use_existing_refs === true;
+    const matchedTargetCharRefs = targetCharacters.length
+      ? matchCharacterRefsByNames(
+          [...activeMasters, ...inherited.character_assets],
+          targetCharacters,
+          series,
+        )
+      : [];
+    const targetCharGuidance = targetCharacters.length
+      ? (matchedTargetCharRefs.length
+        ? `【指定角色换装/定妆目标】本次只生成以下角色：${targetCharacters.join("、")}。参考图仅为上述目标角色的已有定妆图，请严格保持其五官骨相、瞳色、年龄感与发型轮廓一致，仅按本次剧本/提示词更换服装与造型，严禁混入或生成其他角色。`
+        : `【指定角色定妆目标】本次只生成以下角色：${targetCharacters.join("、")}，严禁生成清单外的其他角色。`)
+      : "";
     const refImages = dedupeAssetRefs(
       isDeriveFromMasters
-        ? [...activeMasters, ...explicitRefs, ...explicitPropRefs]
+        ? [...activeMasters, ...matchedTargetCharRefs, ...explicitRefs, ...explicitPropRefs]
         : propOnlyScope
           ? [...inherited.prop_assets, ...explicitPropRefs, ...explicitRefs]
           : useExistingRefs
@@ -250,18 +310,19 @@ export async function generateAssets({ framework, inputs, log }) {
                 ...explicitPropRefs,
                 ...explicitRefs,
               ]
-            : [...explicitRefs, ...explicitPropRefs],
+            : [...matchedTargetCharRefs, ...explicitRefs, ...explicitPropRefs],
     ).slice(0, 16);
 
     const defaultMaxAssets = propOnlyScope
       ? Math.min(6, Math.max(1, targetProps.length || 2))
-      : 4;
+      : (targetCharacters.length ? Math.min(6, targetCharacters.length) : 4);
     const sceneInputs = {
       script: [
         customPromptBlock,
         script,
         propOnlyScope ? "" : characterModelingGuidance,
         isDeriveFromMasters ? deriveLockGuidance : "",
+        targetCharGuidance,
         propGuidance,
         symbolicPropGuidance,
       ].filter(Boolean).join("\n\n"),
@@ -318,7 +379,9 @@ export async function generateAssets({ framework, inputs, log }) {
         if (Array.isArray(sDoc.character_assets) && sDoc.character_assets.length) {
           archiveAssetVersions(sDoc, "character_assets", sDoc.character_assets, { seriesName: series, source: "design_visual_assets_prev" });
         }
-        sDoc.character_assets = savedCharacterRefs;
+        sDoc.character_assets = targetCharacters.length
+          ? mergeAssetRefsWithOverride(savedCharacterRefs, Array.isArray(sDoc.character_assets) ? sDoc.character_assets : [], series)
+          : savedCharacterRefs;
         archiveAssetVersions(sDoc, "character_assets", savedCharacterRefs, { seriesName: series, source: "design_visual_assets", note: assetMode });
       }
       if (savedSceneRefs.length) {
