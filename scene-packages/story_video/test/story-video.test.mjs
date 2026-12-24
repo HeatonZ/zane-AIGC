@@ -642,3 +642,40 @@ describe("story_video v3.3.0 — storyteller comic standard & default dylan voic
     expect(denseAudit.pacing.estSecondsPerFrame).toBeLessThanOrEqual(8);
   });
 });
+
+describe("story_video v3.3.2 — plot-adaptive lighting & anti-gloom defaults", () => {
+  test("non-horror presets follow plot lighting and guard against gloomy casts while horror/suspense presets stay intact", async () => {
+    const { DEFAULT_IMAGE_STYLE, STORY_STYLE_PRESETS } = await import("../lib/style_presets.mjs");
+
+    expect(DEFAULT_IMAGE_STYLE).toContain("随剧情场景自然变化");
+    for (const presetName of ["电影感叙事插画", "都市情感胶片", "年代写实电影"]) {
+      const preset = STORY_STYLE_PRESETS[presetName];
+      expect(preset.imageStyle).toContain("随剧情");
+      expect(preset.styleNegative).toContain("阴森发灰");
+      expect(preset.styleNegative).toContain("死黑暗角");
+    }
+    expect(STORY_STYLE_PRESETS["都市情感胶片"].imageStyle).not.toContain("柔和夜景散景灯光");
+    expect(STORY_STYLE_PRESETS["中式怪谈水墨"].imageStyle).toContain("幽暗青灰");
+    expect(STORY_STYLE_PRESETS["冷峻悬疑纪实"].imageStyle).toContain("冷峻写实");
+  });
+
+  test("composeShotPrompt locks character/medium without locking dark color tones across plot beats", async () => {
+    const { composeShotPrompt } = await import("../lib/style_presets.mjs");
+
+    const charShot = composeShotPrompt({
+      basePrompt: "全景：晴朗上午寿宴院子里热气腾腾",
+      stylePreset: "年代写实电影",
+      hasCharacterRef: true,
+    });
+    expect(charShot).toContain("光影冷暖与明暗随当前剧情场景自然变化");
+    expect(charShot).not.toContain("相同画风色调");
+
+    const anchorShot = composeShotPrompt({
+      basePrompt: "中景：午后阳光洒满厨房灶台",
+      stylePreset: "电影感叙事插画",
+      hasAnchorRef: true,
+    });
+    expect(anchorShot).toContain("光影冷暖与明暗随当前剧情场景自然变化");
+    expect(anchorShot).not.toContain("以参考图为画风与色调基准");
+  });
+});
