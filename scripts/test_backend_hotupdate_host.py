@@ -809,6 +809,77 @@ class TestBackendHotupdateHost(_HostFixture):
         self.assertEqual(approved_pin.current.source_sha, candidate_sha)
         self.assertEqual(result["current"]["generationId"], "gen_1")
 
+    @unittest.skipUnless(shutil.which("git"), "requires local Git archives")
+    async def test_provenance_allows_forward_hot_update_to_origin_main_and_rejects_unmerged_branch(self) -> None:
+        repo, updates = self.root / "source-forward", self.root / "forward-updates"
+        repo.mkdir()
+        updates.mkdir()
+
+        def git(*args: str) -> str:
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={self.root / 'no-hooks'}",
+                 "-c", "core.autocrlf=false", *args],
+                cwd=repo, text=True, stderr=subprocess.DEVNULL, timeout=20,
+            ).strip()
+
+        git("init", "--quiet", "--initial-branch=main", "--template=")
+        for path in self.snapshots["gen0"].rglob("*"):
+            if path.is_file() and path.name != "manifest.json":
+                dest = repo / path.relative_to(self.snapshots["gen0"])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
+        git("add", ".")
+        git("commit", "-qm", "release 0.11.3")
+        baseline_sha = git("rev-parse", "HEAD")
+
+        # Create a newer commit on main and advance refs/remotes/origin/main to it.
+        _write(repo / "package.json", _PACKAGE_JSON.replace("0.11.3", "0.11.4"))
+        git("add", "package.json")
+        git("commit", "-qm", "release 0.11.4")
+        next_main_sha = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", next_main_sha)
+
+        # Create an unmerged branch commit NOT reachable from refs/remotes/origin/main.
+        git("checkout", "-qb", "feature/unmerged", baseline_sha)
+        _write(repo / "package.json", _PACKAGE_JSON.replace("0.11.3", "0.11.9"))
+        git("add", "package.json")
+        git("commit", "-qm", "unmerged feature")
+        unmerged_sha = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+
+        baseline = updates / "baseline"
+        next_main = updates / "next-main"
+        unmerged = updates / "unmerged"
+        create_snapshot(repo, baseline_sha, baseline, release_id="baseline", provenance_mode="main", update_root=updates)
+        create_snapshot(repo, next_main_sha, next_main, release_id="next-main", provenance_mode="main", update_root=updates)
+        create_snapshot(repo, unmerged_sha, unmerged, release_id="unmerged", provenance_mode="main", update_root=updates)
+
+        loader = _FakeLoaderFactory(build_generation=lambda _context: {
+            "admin_app": _make_app(public=False),
+            "public_app": _make_app(public=True),
+            "executor": types.SimpleNamespace(execute_claimed=_noop_execute),
+            "close": lambda: None,
+        })
+        host = self.make_host(
+            settings=BackendSettings(source_root=repo, data_dir=self.root / "fake-data-forward"),
+            generation_factory=None, loader_factory=loader, update_root=updates,
+            require_main_provenance=True, deploy_main_sha=baseline_sha,
+        )
+        self.addAsyncCleanup(host.close)
+        await host.start(baseline, release_id="baseline")
+
+        # Unmerged branch commit is still rejected.
+        with self.assertRaises(HotUpdateError) as rejected:
+            await host.hot_update(unmerged, release_id="unmerged", expected_sha=unmerged_sha)
+        self.assertEqual(rejected.exception.code, "HOT_UPDATE_PROVENANCE_REQUIRED")
+        self.assertEqual(host.current.source_sha, baseline_sha)
+
+        # Forward hot-update to a newer commit on refs/remotes/origin/main succeeds without restart.
+        result = await host.hot_update(next_main, release_id="next-main", expected_sha=next_main_sha)
+        self.assertEqual(host.current.source_sha, next_main_sha)
+        self.assertEqual(result["current"]["generationId"], "gen_1")
+
     async def test_snapshot_outside_update_root_is_rejected(self) -> None:
         updates = self.root / "updates"
         updates.mkdir()
