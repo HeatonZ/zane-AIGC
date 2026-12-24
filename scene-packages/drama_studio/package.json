@@ -177,6 +177,13 @@
         "maximum": 12
       },
       {
+        "key": "storyboard_image",
+        "type": "image_list",
+        "label": "分镜参考图（可选；留空自动使用本段已生成分镜图，传入则覆盖）",
+        "required": false,
+        "maximum": 1
+      },
+      {
         "key": "voice_reference_audio",
         "type": "audio_list",
         "label": "参考音色（可选）",
@@ -771,6 +778,7 @@
           "segmentFields": [
             "segment",
             "brief",
+            "storyboard_image",
             "director_notes",
             "continuity_note",
             "target_seconds",
@@ -1273,7 +1281,7 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；支持 cast/location/props 按实体自动装图与装配绑定 voiceRef 音色，也支持直传 prop_assets 道具参考图；内置 GPU 调用前静态预检与 fix_hint 自愈提示；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
+          "description": "为指定剧集、集号与段号生成视频片段（默认以本段分镜图作为 Ref2VA 构图与分镜节奏主锚，也支持传 storyboard_image 覆盖本段分镜图；全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；支持 cast/location/props 按实体自动装图与装配绑定 voiceRef 音色，也支持直传 prop_assets 道具参考图；内置 GPU 调用前静态预检与 fix_hint 自愈提示；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1285,6 +1293,7 @@
             "location",
             "props",
             "prop_assets",
+            "storyboard_image",
             "subject_state",
             "format_preset",
             "format_overrides",

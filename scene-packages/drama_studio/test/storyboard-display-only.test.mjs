@@ -38,23 +38,23 @@ async function fixture() {
   return { mock, key, get, run, lastRequest };
 }
 
-test("Ref2VA excludes the known 3-panel sheet, not the text beats or distinct subjects", async () => {
+test("Ref2VA defaults to sending the 3-panel storyboard sheet as visual anchor with anti-grid prompt", async () => {
   const f = await fixture();
   const sheet = (await f.get()).value.segments.s01.storyboard_image;
   expect(sheet).toBeTruthy();
   const ret = await f.run({ prev_frame_mode: "reference",
     beats: actions.map((action) => ({ action, duration_sec: 2 })) });
   const payload = f.lastRequest();
-  expect(payload.references.map(ref => ref.assetId)).toEqual(["character", "location", "prop"]);
+  expect(payload.references.map(ref => ref.assetId)).toEqual(["character", "location", "prop", sheet.assetId]);
   expect(payload.first_frame).toBeUndefined();
   for (const action of actions) expect(payload.prompt).toContain(action);
-  expect(payload.prompt).not.toContain("多格分镜表主锚");
-  expect(ret.outputs.receipt).toMatchObject({ mode: "Ref2VA", hasStoryboardImage: true,
-    hasStoryboardRef: false, storyboardSheetSuppressed: true });
+  expect(payload.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
+  expect(payload.prompt).toContain("严禁多格分屏");
+  expect(ret.outputs.receipt).toMatchObject({ mode: "Ref2VA", hasStoryboardImage: true, hasStoryboardRef: true });
   expect((await f.get()).value.segments.s01.storyboard_image).toEqual(sheet);
 });
 
-test("legacy or explicit aliases cannot make a known composite the first frame", async () => {
+test("multi-panel sheet cannot be locked as I2VA first_frame and falls back to Ref2VA with sheet ref", async () => {
   const f = await fixture();
   const state = await f.get();
   const sheet = state.value.segments.s01.storyboard_image;
@@ -62,15 +62,27 @@ test("legacy or explicit aliases cannot make a known composite the first frame",
   await f.mock.framework.store.set(f.key, state.value, { expectedRevision: state.revision });
   const ret = await f.run({ prev_frame_mode: "keyframe", keyframe_image: { ...sheet }, prop_assets: [prop, sheet.url] });
   expect(f.lastRequest().first_frame).toBeUndefined();
-  expect(f.lastRequest().references.map(ref => ref.assetId)).toEqual(["character", "location", "prop"]);
-  expect(ret.outputs.receipt.hasStoryboardRef).toBe(false);
-  expect(ret.outputs.receipt.prevFrameModeFallback).toContain("只供审片");
+  expect(f.lastRequest().references.map(ref => ref.assetId)).toEqual(["character", "location", "prop", sheet.assetId]);
+  expect(ret.outputs.receipt.hasStoryboardRef).toBe(true);
+  expect(ret.outputs.receipt.prevFrameModeFallback).toContain("不能作为 I2VA 首帧硬锁");
 
   const differentVersion = { assetId: sheet.assetId, assetVersion: 2, url: "/fixture/vetted-single.png" };
   const explicit = await f.run({ keyframe_image: differentVersion, require_storyboard_image: true });
   expect(f.lastRequest().first_frame).toEqual([differentVersion]);
   expect(f.lastRequest().references).toBeUndefined();
   expect(explicit.outputs.receipt.firstFrameSource).toBe("keyframe");
+});
+
+test("explicit storyboard_image input overrides planned sheet and drives Ref2VA", async () => {
+  const f = await fixture();
+  const customBoard = { assetId: "custom-board-1", assetVersion: 1, url: "/fixture/custom-board.png" };
+  const ret = await f.run({ storyboard_image: [customBoard], require_storyboard_image: true });
+  const payload = f.lastRequest();
+  expect(payload.first_frame).toBeUndefined();
+  expect(payload.references.map(ref => ref.assetId)).toEqual(["character", "location", "prop", "custom-board-1"]);
+  expect(payload.prompt).toContain("<Picture 4>：本段分镜参考图（s01）");
+  expect(ret.outputs.receipt).toMatchObject({ mode: "Ref2VA", hasStoryboardImage: true, hasStoryboardRef: true });
+  expect((await f.get()).value.segments.s01.storyboard_image).toEqual(customBoard);
 });
 
 test("a recorded single panel still works as either a soft ref or isolated keyframe", async () => {
@@ -86,8 +98,9 @@ test("a recorded single panel still works as either a soft ref or isolated keyfr
   expect(hard.outputs.receipt.firstFrameSource).toBe("keyframe");
 });
 
-test("an explicit storyboard requirement rejects the review-only sheet before the video scene", async () => {
+test("require_storyboard_image passes with multi-panel sheet and rejects when no storyboard exists", async () => {
   const f = await fixture();
-  await expect(f.run({ require_storyboard_image: true })).rejects.toThrow("STORYBOARD_SINGLE_FRAME_REQUIRED");
-  expect(f.lastRequest()).toBeUndefined();
+  const ok = await f.run({ require_storyboard_image: true });
+  expect(ok.outputs.receipt.hasStoryboardRef).toBe(true);
+  await expect(f.run({ segment: "s03", brief: "补拍第三段", require_storyboard_image: true })).rejects.toThrow(/缺少分镜图/);
 });
