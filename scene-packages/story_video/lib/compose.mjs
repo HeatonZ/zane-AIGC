@@ -87,6 +87,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     throw new Error("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
   }
 
+  const plannedPrompts = uploadedImages.length
+    ? []
+    : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
   const narrativeGate = normalizeNarrativeGate(inputs.narrative_gate, "warn");
   let narrativeAudit = null;
   if (storyLines.length) {
@@ -97,7 +100,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       twistOrInsight: inputs.twist_or_insight,
       takeaway: inputs.takeaway,
       storyTrack: inputs.story_track,
-      frameCount: uploadedImages.length || Math.min(8, Math.max(1, storyLines.length)),
+      frameCount: uploadedImages.length || plannedPrompts.length || Math.max(1, storyLines.length),
     });
     if (narrativeGate === "strict" && !narrativeAudit.passed) {
       throw new Error(formatStrictGateError(narrativeAudit));
