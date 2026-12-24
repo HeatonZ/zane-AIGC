@@ -9,7 +9,6 @@ import {
 } from "./style_presets.mjs";
 import { assignFrameBeats } from "./narrative.mjs";
 
-const MAX_AUTO_IMAGES = 24;
 const CHARS_PER_AUTO_FRAME = 22;
 export { DEFAULT_IMAGE_STYLE };
 
@@ -142,24 +141,22 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
     .filter(Boolean);
 
   if (explicit.length) {
-    return explicit
-      .slice(0, MAX_AUTO_IMAGES)
-      .map((prompt) => {
-        if (prompt.includes(styleText)) return prompt;
-        const cleanPrompt = styleText.includes("画面无文字")
-          ? prompt.replace(/[，,\s]*画面无文字[。.\s]*$/, "")
-          : prompt;
-        return `${cleanPrompt}，${styleText}`;
-      });
+    return explicit.map((prompt) => {
+      if (prompt.includes(styleText)) return prompt;
+      const cleanPrompt = styleText.includes("画面无文字")
+        ? prompt.replace(/[，,\s]*画面无文字[。.\s]*$/, "")
+        : prompt;
+      return `${cleanPrompt}，${styleText}`;
+    });
   }
   if (!storyLines.length) return [];
 
   const totalChars = storyLines.reduce((sum, line) => sum + line.replace(/\s+/g, "").length, 0);
-  // 说书人连环画标准：每 5–8 秒（约 18–24 字）切一镜；短句多时允许高达 24 帧
-  const byLines = Math.min(MAX_AUTO_IMAGES, Math.max(1, storyLines.length));
-  const byChars = Math.min(MAX_AUTO_IMAGES, Math.max(1, Math.round(totalChars / CHARS_PER_AUTO_FRAME)));
+  // 说书人连环画标准：每 5–8 秒（约 18–24 字）切一镜；单集不设镜数上限，按篇幅自然切分
+  const byLines = Math.max(1, storyLines.length);
+  const byChars = Math.max(1, Math.round(totalChars / CHARS_PER_AUTO_FRAME));
   const targetCount = storyLines.length <= 8
-    ? Math.max(byLines, Math.min(MAX_AUTO_IMAGES, byChars))
+    ? Math.max(byLines, byChars)
     : Math.min(byLines, Math.max(Math.min(12, byLines), byChars));
   const step = storyLines.length / targetCount;
   const prompts = [];

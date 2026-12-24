@@ -560,22 +560,31 @@ describe("story_video v3.3.0 — storyteller comic standard & default dylan voic
     expect(ttsCall.inputValues.voice).toBe("dylan");
   });
 
-  test("parseImagePrompts auto-splits long storyteller scripts beyond 8 frames up to 24 and deduplicates 画面无文字", async () => {
+  test("parseImagePrompts has no 24-frame cap for auto-split or explicit prompts and deduplicates 画面无文字", async () => {
     const { parseImagePrompts } = await import("../lib/script.mjs");
-    const lines = Array.from({ length: 30 }, (_, i) => `第${i + 1}步，老周把账本翻到第${i + 10}页，指着红字不说话。`);
+    const lines = Array.from({ length: 40 }, (_, i) => `第${i + 1}步，老周把账本翻到第${i + 10}页，指着红字不说话。`);
     const autoPrompts = parseImagePrompts("", lines, "");
-    expect(autoPrompts.length).toBeGreaterThan(12);
-    expect(autoPrompts.length).toBeLessThanOrEqual(24);
+    expect(autoPrompts.length).toBeGreaterThan(24);
+    expect(autoPrompts.length).toBeLessThanOrEqual(lines.length);
 
-    const explicitPrompts = parseImagePrompts(
-      "中景：老周低头翻账本，画面无文字。\n特写：红笔圈出的数字，画面无文字",
-      lines,
-      ""
-    );
-    expect(explicitPrompts).toHaveLength(2);
+    const manyExplicit = Array.from({ length: 35 }, (_, i) => `中景：第${i + 1}镜老周低头翻账本，画面无文字。`).join("\n");
+    const explicitPrompts = parseImagePrompts(manyExplicit, lines, "");
+    expect(explicitPrompts).toHaveLength(35);
     for (const p of explicitPrompts) {
       expect(p.split("画面无文字").length - 1).toBe(1);
     }
+
+    const longAudit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "退休金六千八的老周用四十页旧账本拆穿了全家算计。",
+      twistOrInsight: "直到第四十页才露出真签名，原来当年房本早就做了公证。",
+      takeaway: "白纸黑字留底，晚年才不被拿捏。",
+      story: lines.join("\n"),
+      frameCount: 6,
+    });
+    const densityIssue = longAudit.issues.find((it) => it.code === "LOW_FRAME_DENSITY");
+    expect(densityIssue).toBeDefined();
+    expect(densityIssue.suggestion).toMatch(/建议配\s+(3\d|4\d)\s+张静帧/);
   });
 
   test("evaluateStoryCraft flags SUMMARY_STYLE_LINES and LOW_FRAME_DENSITY on 6-frame summary scripts, and awards S grade on dense short-line storyteller scripts", () => {

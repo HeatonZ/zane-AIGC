@@ -307,7 +307,7 @@ export function evaluateStoryCraft({
   const charCount = fullText.replace(/\s+/g, "").length;
   const lineCount = lines.length;
   const avgLineChars = lineCount > 0 ? Number((charCount / lineCount).toFixed(1)) : 0;
-  const effectiveFrames = Math.max(1, Number(frameCount) || Math.min(24, lineCount || 6));
+  const effectiveFrames = Math.max(1, Number(frameCount) || Math.max(1, lineCount || 6));
   const estSeconds = Number((charCount / 3.2).toFixed(1));
   const estSecondsPerFrame = charCount > 0 ? Number((estSeconds / effectiveFrames).toFixed(1)) : 0;
 
@@ -317,7 +317,7 @@ export function evaluateStoryCraft({
       code: "STORY_TOO_SHORT",
       severity: "warn",
       message: `正文仅 ${charCount} 字，较难完整展开说书人「钩子 → 蓄力 → 反转 → 余韵」结构。`,
-      suggestion: "说书人标准建议 240–550 字（18–36 句短动作句，约 75–180 秒），配 12–24 张静帧（每张 5–8 秒）。",
+      suggestion: "说书人标准建议 240 字以上（短动作句为主），按每 5–8 秒配 1 张静帧（单集镜数不设上限）。",
     });
   }
   if (charCount >= 120 && avgLineChars > 28) {
@@ -335,7 +335,7 @@ export function evaluateStoryCraft({
       code: "LOW_FRAME_DENSITY",
       severity: "warn",
       message: `当前仅 ${effectiveFrames} 张静帧，平均每张预计停留 ${estSecondsPerFrame} 秒（偏慢，像 PPT）。`,
-      suggestion: `说书人连环画标准建议每 5–8 秒换一张图，本篇（约 ${estSeconds} 秒）建议配 ${Math.min(24, Math.max(10, Math.round(estSeconds / 6.5)))} 张静帧。`,
+      suggestion: `说书人连环画标准建议每 5–8 秒换一张图，本篇（约 ${estSeconds} 秒）建议配 ${Math.max(10, Math.round(estSeconds / 6.5))} 张静帧（单集不设镜数上限）。`,
     });
   }
 

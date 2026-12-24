@@ -57,7 +57,6 @@ _EPISODE_FILENAME = "episode.mp4"
 _STORY_VIDEO_FILENAME = "story.mp4"
 _COMPOSE_TIMEOUT_SECONDS = 600
 _COMPOSE_SEGMENT_LIMIT = 200
-_STORY_MEDIA_LIMIT = 60
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
@@ -951,10 +950,10 @@ class PackageRuntime:
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
         raw_images = plan.get("images")
-        if not isinstance(raw_images, list) or not 1 <= len(raw_images) <= _STORY_MEDIA_LIMIT:
-            raise ApiError(400, "INVALID_EXPORT_PLAN", f"需要 1 至 {_STORY_MEDIA_LIMIT} 张图片")
+        if not isinstance(raw_images, list) or not raw_images:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "至少需要 1 张图片")
         raw_narrations = plan.get("narrationAudios")
-        if not isinstance(raw_narrations, list) or not 1 <= len(raw_narrations) <= _STORY_MEDIA_LIMIT:
+        if not isinstance(raw_narrations, list) or not raw_narrations:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "至少需要 1 条配音音频")
 
         width, height = resolve_canvas_dimensions(plan.get("ratio"))
