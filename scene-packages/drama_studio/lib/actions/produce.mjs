@@ -921,6 +921,7 @@ export async function selectTake({ framework, inputs, log }) {
       if (take.status !== "completed") throw new Error("只能选择已完成的历史版本");
       record.takes = takes;
       snapshotTake(record, take);
+      record.error = null;
       return { action: "select_take", takeId: take.takeId };
     },
     log,
