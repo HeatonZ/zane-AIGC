@@ -69,6 +69,7 @@ export async function runBoundScene(framework, { scene, inputValues, title }) {
     outputs,
     images: extractFinalByType(outputs, "image_list"),
     videos: extractFinalByType(outputs, "video_list"),
+    audios: extractFinalByType(outputs, "audio_list"),
     texts: extractTexts(outputs),
     get: (key) => extractOutput(outputs, key),
   };

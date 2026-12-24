@@ -14,6 +14,7 @@ import {
   seriesStoreKey,
   syncSeriesSummary,
   syncSummary,
+  toCompactAssetRef,
   updateDoc,
 } from "../state.mjs";
 
@@ -56,10 +57,235 @@ function dedupeAssetRefs(refs = []) {
   }
   return out;
 }
+
 function isPropOnlyScope(rawScope) {
   const text = String(rawScope || "").trim();
   if (!text) return false;
   return text.includes("道具") && !text.includes("角色") && !text.includes("场景");
+}
+
+function isVoiceOnlyScope(rawScope) {
+  const text = String(rawScope || "").trim();
+  if (!text) return false;
+  return (text.includes("音色") || text.includes("声音")) && !text.includes("场景") && !text.includes("道具");
+}
+
+function normalizeVoiceDescriptions(raw) {
+  if (!raw) return {};
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const key = normalizeCharacterMatchKey(k);
+    if (!key) continue;
+    if (typeof v === "string" && v.trim()) {
+      out[key] = { description: v.trim(), text: "" };
+    } else if (v && typeof v === "object") {
+      const description = String(v.description || v.voice_description || v.desc || v.note || "").trim();
+      const text = String(v.text || v.sample_text || v.line || "").trim();
+      if (description || text) out[key] = { description, text };
+    }
+  }
+  return out;
+}
+
+function extractCharacterDisplayName(ref, series = "") {
+  let raw = typeof ref === "object"
+    ? String(ref.assetName || ref.name || ref.label || "").trim()
+    : String(ref || "").trim();
+  if (series && raw.startsWith(`${series}-`)) raw = raw.slice(series.length + 1);
+  return raw.replace(/-母图$/g, "").replace(/-四视图$/g, "").trim() || raw;
+}
+
+function extractContextLineForCharacter(charName, sources = []) {
+  const cleanName = charName.replace(/[（(][^）)]*[）)]/g, "").trim();
+  if (!cleanName) return "";
+  for (const src of sources) {
+    if (!src) continue;
+    for (const rawLine of String(src).split(/\r?\n+/)) {
+      const line = rawLine.trim();
+      if (line.length >= 6 && line.includes(cleanName)) {
+        return line.slice(0, 160);
+      }
+    }
+  }
+  return "";
+}
+
+function extractSampleLineForCharacter(charName, script = "") {
+  const cleanName = charName.replace(/[（(][^）)]*[）)]/g, "").trim();
+  if (cleanName && script) {
+    const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const patterns = [
+      new RegExp(`${escaped}[^\\n「“"]{0,16}[：:]\\s*[「“"]([^」”"\\n]{6,48})[」”"]`),
+      new RegExp(`${escaped}[^\\n]{0,12}[：:]\\s*([^\\n]{6,40})`),
+    ];
+    for (const re of patterns) {
+      const m = String(script).match(re);
+      if (m?.[1] && /[\u4e00-\u9fff]/.test(m[1])) {
+        return m[1].trim();
+      }
+    }
+  }
+  return `我是${cleanName || charName}，今天这件事，我心里有数，不必多言。`;
+}
+
+function buildCharacterVoicePlan({ charName, record, visualBible, script, bible, voiceMap }) {
+  const key = normalizeCharacterMatchKey(charName);
+  const override = voiceMap[key] || Object.entries(voiceMap).find(([k]) => key.includes(k) || k.includes(key))?.[1] || null;
+  const metaDesc = String(record?.voice_description || record?.description || record?.prompt || "").trim();
+  const ctxLine = extractContextLineForCharacter(charName, [metaDesc, visualBible, bible, script]);
+  const voiceDescription = override?.description
+    || (ctxLine
+      ? `贴合角色「${charName}」人设的自然中文角色声线：${ctxLine}。吐字清晰自然，贴合年龄与性格，纯净干声无背景音。`
+      : `贴合角色「${charName}」的自然中文角色声线，吐字清晰，情绪自然克制，纯净干声无背景音。`);
+  const sampleText = override?.text || extractSampleLineForCharacter(charName, script);
+  return {
+    voice_description: voiceDescription.slice(0, 220),
+    text: sampleText.slice(0, 80),
+  };
+}
+
+async function ensureCharacterVoices({
+  framework,
+  series,
+  characterRefs = [],
+  existingCharacterRefs = [],
+  generatedRecords = [],
+  visualBible = "",
+  script = "",
+  bible = "",
+  voiceDescriptions = null,
+  regenerateVoices = false,
+  log,
+}) {
+  if (!characterRefs.length) {
+    return { characterRefs, characterVoices: [], voiceWarnings: [] };
+  }
+  const voiceMap = normalizeVoiceDescriptions(voiceDescriptions);
+  const existingByKey = new Map();
+  for (const ref of existingCharacterRefs) {
+    if (!ref || typeof ref !== "object" || !ref.voiceRef) continue;
+    const key = normalizeCharacterMatchKey(ref.assetName || ref.name || "", series);
+    if (key && !existingByKey.has(key)) existingByKey.set(key, ref);
+  }
+  const recordByKey = new Map();
+  for (const rec of generatedRecords) {
+    if (!rec || rec.asset_type !== "character") continue;
+    const key = normalizeCharacterMatchKey(rec.name || "", series);
+    if (key && !recordByKey.has(key)) recordByKey.set(key, rec);
+  }
+
+  const updatedRefs = [];
+  const characterVoices = [];
+  const voiceWarnings = [];
+  const generatedCacheByKey = new Map();
+
+  for (const ref of characterRefs) {
+    const displayName = extractCharacterDisplayName(ref, series);
+    const key = normalizeCharacterMatchKey(displayName, series);
+    const prevBound = (!regenerateVoices && ref && typeof ref === "object" && ref.voiceRef)
+      ? ref
+      : (!regenerateVoices && key ? existingByKey.get(key) : null);
+
+    if (prevBound?.voiceRef) {
+      const boundRef = toCompactAssetRef(ref, typeof ref === "object" ? (ref.assetName || "") : `${series}-${displayName}`, {
+        field: "character_assets",
+        seriesName: series,
+        voiceRef: prevBound.voiceRef,
+        ...(prevBound.voiceNote ? { voiceNote: prevBound.voiceNote } : {}),
+      }) || ref;
+      updatedRefs.push(boundRef);
+      characterVoices.push({
+        character: displayName,
+        voiceRef: prevBound.voiceRef,
+        voiceNote: prevBound.voiceNote || "",
+        reused: true,
+      });
+      continue;
+    }
+
+    if (key && generatedCacheByKey.has(key)) {
+      const cached = generatedCacheByKey.get(key);
+      const boundRef = toCompactAssetRef(ref, typeof ref === "object" ? (ref.assetName || "") : `${series}-${displayName}`, {
+        field: "character_assets",
+        seriesName: series,
+        voiceRef: cached.voiceRef,
+        voiceNote: cached.voiceNote,
+      }) || ref;
+      updatedRefs.push(boundRef);
+      characterVoices.push({ character: displayName, ...cached, reused: true });
+      continue;
+    }
+
+    const plan = buildCharacterVoicePlan({
+      charName: displayName,
+      record: key ? recordByKey.get(key) : null,
+      visualBible,
+      script,
+      bible,
+      voiceMap,
+    });
+    try {
+      log?.("info", "开始为角色生成锁定音色参考", { series, character: displayName });
+      const voiceRes = await runBoundScene(framework, {
+        scene: "voice",
+        title: `${series}-${displayName} 角色音色参考`,
+        inputValues: {
+          mode: "voice_design",
+          text: plan.text,
+          voice_description: plan.voice_description,
+          instruct: "自然清晰地说话，贴合角色年龄与性格，纯净干声，无背景音",
+        },
+      });
+      const rawAudio = voiceRes.audios?.[0] || (Array.isArray(voiceRes.get("audio")) ? voiceRes.get("audio")[0] : voiceRes.get("audio"));
+      if (!rawAudio) {
+        throw new Error("语音生成场景未返回音频文件");
+      }
+      const savedVoiceRef = await saveMediaAsset(framework, {
+        name: `${series}-${displayName}-音色参考`,
+        runId: voiceRes.runId,
+        outputKey: "audio",
+        mediaIndex: 0,
+        mediaValue: rawAudio,
+        log,
+      });
+      const voiceNote = plan.voice_description.slice(0, 80);
+      const boundRef = toCompactAssetRef(ref, typeof ref === "object" ? (ref.assetName || "") : `${series}-${displayName}`, {
+        field: "character_assets",
+        seriesName: series,
+        voiceRef: savedVoiceRef,
+        voiceNote,
+      }) || ref;
+      updatedRefs.push(boundRef);
+      const voiceEntry = {
+        character: displayName,
+        voiceRef: savedVoiceRef,
+        voiceNote,
+        sampleText: plan.text,
+        voiceRunId: voiceRes.runId,
+        reused: false,
+      };
+      if (key) generatedCacheByKey.set(key, { voiceRef: savedVoiceRef, voiceNote, sampleText: plan.text, voiceRunId: voiceRes.runId });
+      characterVoices.push(voiceEntry);
+    } catch (error) {
+      const errMsg = String(error?.message ?? error);
+      log?.("warn", "角色音色自动生成失败，已保留视觉定妆资产", { series, character: displayName, error: errMsg });
+      voiceWarnings.push(`角色「${displayName}」音色参考生成失败（${errMsg}），后续可通过 generate_assets(asset_scope='仅角色音色') 或 manage_assets(asset_op='bind_voice') 补绑。`);
+      updatedRefs.push(ref);
+    }
+  }
+
+  return { characterRefs: updatedRefs, characterVoices, voiceWarnings };
 }
 
 function normalizeTargetCharacters(raw) {
@@ -160,6 +386,9 @@ async function runVisualAssetBatch({ framework, series, title, sceneInputs, name
       asset_index: i + 1,
       asset_type: resolvedType,
       name: assetLabel,
+      ...(meta.description ? { description: meta.description } : {}),
+      ...(meta.prompt ? { prompt: meta.prompt } : {}),
+      ...(meta.voice_description ? { voice_description: meta.voice_description } : {}),
       ref: savedRef,
       url: images[i],
     });
@@ -195,8 +424,11 @@ export async function generateAssets({ framework, inputs, log }) {
       || inherited.bible
       || "",
   ).trim();
-  if (!script) throw new Error("请提供本集剧本/梗概（script / idea），或先运行 AI 创作故事 / 长文改编");
   const propOnlyScope = isPropOnlyScope(inputs.asset_scope);
+  const voiceOnlyScope = isVoiceOnlyScope(inputs.asset_scope);
+  const generateCharacterVoices = voiceOnlyScope || inputs.generate_character_voices !== false;
+  const regenerateVoices = inputs.regenerate_voices === true;
+  if (!script && !voiceOnlyScope) throw new Error("请提供本集剧本/梗概（script / idea），或先运行 AI 创作故事 / 长文改编");
   const targetCharacters = normalizeTargetCharacters(inputs.target_characters);
   const targetProps = normalizeTargetProps(inputs.target_props);
   const explicitPropRefs = Array.isArray(inputs.prop_assets) ? inputs.prop_assets.filter(Boolean) : [];
@@ -247,8 +479,27 @@ export async function generateAssets({ framework, inputs, log }) {
 
   let masterBatch = null;
   let finalBatch = null;
-
-  if (assetMode === "hero_master" || assetMode === "two_stage") {
+  if (voiceOnlyScope) {
+    const existingChars = dedupeAssetRefs([
+      ...(Array.isArray(epBefore.character_assets) ? epBefore.character_assets : []),
+      ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : []),
+    ]);
+    const targetVoiceChars = targetCharacters.length
+      ? matchCharacterRefsByNames(existingChars, targetCharacters, series)
+      : existingChars;
+    if (!targetVoiceChars.length) {
+      throw new Error("未找到可绑定音色的已有角色定妆资产；请先运行视觉资产定妆生成角色后再补生成音色。");
+    }
+    finalBatch = {
+      runId: "",
+      visualBible: seriesDoc?.visual_bible || inherited.bible || "",
+      images: [],
+      savedCharacterRefs: targetVoiceChars,
+      savedSceneRefs: [],
+      savedPropRefs: [],
+      generatedRecords: [],
+    };
+  } else if (assetMode === "hero_master" || assetMode === "two_stage") {
     const masterMax = Math.min(4, Math.max(1, Number(inputs.master_max_assets || (assetMode === "hero_master" ? (inputs.max_assets || 2) : 2))));
     const masterInputs = {
       script: [customPromptBlock, script, characterModelingGuidance, heroMasterGuidance].filter(Boolean).join("\n\n"),
@@ -271,7 +522,9 @@ export async function generateAssets({ framework, inputs, log }) {
     });
   }
 
-  if (assetMode === "hero_master") {
+  if (voiceOnlyScope) {
+    // finalBatch already populated from existing character assets above
+  } else if (assetMode === "hero_master") {
     finalBatch = masterBatch;
   } else {
     const activeMasters = dedupeAssetRefs([
@@ -364,9 +617,30 @@ export async function generateAssets({ framework, inputs, log }) {
     : (effectiveSaveScope === "episode"
       ? dedupeAssetRefs([...finalBatch.savedCharacterRefs])
       : dedupeAssetRefs([...persistedMasters, ...finalBatch.savedCharacterRefs]));
-  const savedCharacterRefs = baseCharacterRefs;
-  const savedSceneRefs = finalBatch.savedSceneRefs;
+  const existingCharsForVoiceReuse = dedupeAssetRefs([
+    ...(Array.isArray(epBefore.character_assets) ? epBefore.character_assets : []),
+    ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : []),
+  ]);
+  const voiceResult = generateCharacterVoices && !propOnlyScope && baseCharacterRefs.length
+    ? await ensureCharacterVoices({
+        framework,
+        series,
+        characterRefs: baseCharacterRefs,
+        existingCharacterRefs: existingCharsForVoiceReuse,
+        generatedRecords: masterBatch && assetMode === "two_stage"
+          ? [...masterBatch.generatedRecords, ...finalBatch.generatedRecords]
+          : finalBatch.generatedRecords,
+        visualBible,
+        script,
+        bible: inherited.bible,
+        voiceDescriptions: inputs.voice_descriptions,
+        regenerateVoices,
+        log,
+      })
+    : { characterRefs: baseCharacterRefs, characterVoices: [], voiceWarnings: [] };
+  const savedCharacterRefs = voiceResult.characterRefs;
   const savedPropRefs = finalBatch.savedPropRefs;
+  const savedSceneRefs = finalBatch.savedSceneRefs;
   const generatedRecords = masterBatch && assetMode === "two_stage"
     ? [...masterBatch.generatedRecords, ...finalBatch.generatedRecords]
     : finalBatch.generatedRecords;
@@ -476,6 +750,8 @@ export async function generateAssets({ framework, inputs, log }) {
       ...(masterBatch ? { masterAssets: masterBatch.generatedRecords } : {}),
       assets: generatedRecords,
       images: finalBatch.images,
+      ...(voiceResult.characterVoices.length ? { characterVoices: voiceResult.characterVoices } : {}),
+      ...(voiceResult.voiceWarnings.length ? { voiceWarnings: voiceResult.voiceWarnings } : {}),
       ...(assetMode === "hero_master"
         ? {
             nextStepHint: "请先验收主角母图颜值与骨相；满意后调用 generate_assets(asset_mode='derive_from_masters') 锁脸衍生四视图与主场景，不满意可直接重抽母图。",

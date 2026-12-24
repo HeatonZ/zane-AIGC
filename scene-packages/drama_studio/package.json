@@ -55,6 +55,11 @@
         "key": "postproc",
         "sceneId": "video_postproc",
         "versionId": "latest"
+      },
+      {
+        "key": "voice",
+        "sceneId": "voice_qwen3_tts",
+        "versionId": "latest"
       }
     ],
     "inputs": [
@@ -259,9 +264,30 @@
           "仅核心角色定妆",
           "仅主场景概念图",
           "仅核心道具",
+          "仅角色音色",
           "角色 + 场景 + 核心道具"
         ],
         "defaultValue": "核心角色 + 主场景（推荐）"
+      },
+      {
+        "key": "generate_character_voices",
+        "type": "boolean",
+        "label": "同步生成并锁定角色音色（默认开启；调用 Qwen3-TTS 为新角色生成参考干声并自动绑定到角色，后续生视频自动作为 <Audio N> 传入）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "voice_descriptions",
+        "type": "json",
+        "label": "角色音色描述覆盖（可选；按角色名指定声音描述与试音台词，如 {\"唐欣妍\":\"5岁小女孩清脆童声\"} 或 {\"唐欣妍\":{\"description\":\"...\",\"text\":\"...\"}}）",
+        "required": false
+      },
+      {
+        "key": "regenerate_voices",
+        "type": "boolean",
+        "label": "覆盖已有角色音色重新生成（默认关闭，仅给未绑定音色的角色自动生成）",
+        "required": false,
+        "defaultValue": false
       },
       {
         "key": "target_characters",
@@ -848,8 +874,10 @@
                 "reference_images",
                 "target_props",
                 "prop_assets",
-                "max_assets",
                 "save_scope",
+                "generate_character_voices",
+                "voice_descriptions",
+                "regenerate_voices",
                 "symbolic_prop_mode",
                 "custom_prompt",
                 "prompt_mode"
@@ -1216,8 +1244,10 @@
             "reference_images",
             "target_props",
             "prop_assets",
-            "max_assets",
             "save_scope",
+            "generate_character_voices",
+            "voice_descriptions",
+            "regenerate_voices",
             "symbolic_prop_mode",
             "custom_prompt",
             "prompt_mode"
