@@ -67,7 +67,9 @@ function assetMatchesSelector(ref, selector, seriesName) {
     if (rawName && (rawName === selLower || rawName.includes(selLower))) return true;
   }
   const key = extractAssetEntityKey(ref, seriesName);
-  if (key && (key === selLower || key === extractAssetEntityKey({ assetName: rawSel }, seriesName))) {
+  const baseKey = key.includes("::") ? key.split("::")[0] : key;
+  const selKey = extractAssetEntityKey({ assetName: rawSel }, seriesName);
+  if (key && (key === selLower || baseKey === selLower || key === selKey || (selKey && baseKey === selKey))) {
     return true;
   }
   return assetRefIdentity(ref).toLowerCase() === selLower;

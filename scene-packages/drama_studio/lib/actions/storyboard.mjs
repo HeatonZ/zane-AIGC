@@ -12,8 +12,11 @@ import {
   resolveFormatPreset,
 } from "../format_standards.mjs";
 import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
+import { resolveSelectedAssets } from "../preflight.mjs";
 import {
+  auditEpisodeAssetCoverage,
   createEmptyEpisode,
+  filterPropsForContext,
   createEmptySeries,
   episodeKey,
   episodeLabel,
@@ -531,12 +534,44 @@ export async function generateStoryboard({ framework, inputs, log }) {
   }
   const story = prefixBlocks.length ? `${prefixBlocks.join("\n\n")}\n\n${baseStory}` : baseStory;
 
-  const referenceImages = [
-    ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
-    ...inherited.character_assets,
-    ...inherited.scene_assets,
-    ...inherited.prop_assets,
-  ].slice(0, 16);
+  const castSelection = resolveSelectedAssets(inherited.character_assets, inputs.cast, {
+    fieldLabel: "角色资产（cast）", inputKey: "cast", seriesName: series,
+  });
+  const locationSelection = resolveSelectedAssets(inherited.scene_assets, inputs.location ?? inputs.scene_ids, {
+    fieldLabel: "场景资产（location）", inputKey: "location", seriesName: series,
+  });
+  const hasExplicitProps = inputs.props !== undefined || inputs.prop_ids !== undefined;
+  const propSelection = resolveSelectedAssets(inherited.prop_assets, inputs.props ?? inputs.prop_ids, {
+    fieldLabel: "道具资产（props）", inputKey: "props", seriesName: series,
+  });
+  const basePropAssets = propSelection.filtered;
+  const excludedProps = [];
+  const resolveBatchReferences = (batchText) => {
+    const propFilter = hasExplicitProps
+      ? { filtered: basePropAssets, excluded: [] }
+      : filterPropsForContext(basePropAssets, batchText);
+    for (const ex of propFilter.excluded) {
+      if (!excludedProps.some((e) => e.name === ex.name && e.reason === ex.reason)) {
+        excludedProps.push(ex);
+      }
+    }
+    return [
+      ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
+      ...castSelection.filtered,
+      ...locationSelection.filtered,
+      ...propFilter.filtered,
+    ].slice(0, 16);
+  };
+  const referenceImages = resolveBatchReferences(story);
+  const lockedCharacterNames = castSelection.filtered
+    .map((r) => (typeof r === "object" ? String(r.assetName || r.name || "").trim() : ""))
+    .filter(Boolean);
+  const lockedSceneNames = locationSelection.filtered
+    .map((r) => (typeof r === "object" ? String(r.assetName || r.name || "").trim() : ""))
+    .filter(Boolean);
+  const visualConsistencyLock = (lockedCharacterNames.length || lockedSceneNames.length)
+    ? `【跨页视觉与服装硬锁定】全程严格保持已定妆角色的服装配色、发型与年龄感（${lockedCharacterNames.join("、") || "参考图角色"}），主场景与昼夜光影基调统一（${lockedSceneNames.join("、") || "参考图场景"}），严禁在后半段漂移换衣或跳色温。`
+    : "";
   const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
   const maxSheets = Math.min(60, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
   const sheetOffset = resolveSheetOffset(inputs);
@@ -633,15 +668,23 @@ export async function generateStoryboard({ framework, inputs, log }) {
     failedShots = rendered.failedShots;
     refFallbackSegments = rendered.refFallbackSegments;
   } else {
-    const buildSheetSceneInputs = (storyText, sheetCount) => ({
-      story: storyText,
-      ...(effectiveStyle ? { style: effectiveStyle } : {}),
-      ...(referenceImages.length ? { reference_images: referenceImages } : {}),
-      ratio: effectiveRatio,
-      max_sheets: sheetCount,
-      show_labels: inputs.show_labels || "纯画面（无文字气泡）",
-      ...(seed !== undefined ? { seed } : {}),
-    });
+    const buildSheetSceneInputs = (storyText, sheetCount) => {
+      const batchRefs = resolveBatchReferences(storyText);
+      const lockedStory = visualConsistencyLock && !storyText.includes("【跨页视觉与服装硬锁定】")
+        ? `${visualConsistencyLock}
+
+${storyText}`
+        : storyText;
+      return {
+        story: lockedStory,
+        ...(effectiveStyle ? { style: effectiveStyle } : {}),
+        ...(batchRefs.length ? { reference_images: batchRefs } : {}),
+        ratio: effectiveRatio,
+        max_sheets: sheetCount,
+        show_labels: inputs.show_labels || "纯画面（无文字气泡）",
+        ...(seed !== undefined ? { seed } : {}),
+      };
+    };
 
     const runAndSaveSheetBatch = async (storyText, sheetCount, batchOffset, batchTitle, alignBoards = false) => {
       const res = await runBoundScene(framework, {
@@ -821,6 +864,11 @@ export async function generateStoryboard({ framework, inputs, log }) {
     formatPreset: formatPreset.key,
     formatOverrides: inherited.format_overrides,
   });
+  const assetCoverage = auditEpisodeAssetCoverage({
+    segments: epDoc.segments,
+    characterAssets: inherited.character_assets,
+    seriesName: series,
+  });
 
   return {
     outputs: {
@@ -844,6 +892,11 @@ export async function generateStoryboard({ framework, inputs, log }) {
       savedImages,
       segmentsPlanned,
       contentAudit,
+      ...(assetCoverage.missingImageSegments.length ? { missingImageSegments: assetCoverage.missingImageSegments } : {}),
+      ...(assetCoverage.missingCharacterAssets.length ? { missingCharacterAssets: assetCoverage.missingCharacterAssets } : {}),
+      ...(assetCoverage.missingVoiceCharacters.length ? { missingVoiceCharacters: assetCoverage.missingVoiceCharacters } : {}),
+      ...(excludedProps.length ? { excludedProps } : {}),
+      ...(assetCoverage.warnings.length ? { assetWarnings: assetCoverage.warnings } : {}),
       ...(suggestedOverlays.length ? { suggestedOverlays } : {}),
     },
   };
