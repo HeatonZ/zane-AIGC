@@ -1327,23 +1327,50 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
                     marker = self.root / "runs" / str(self.run_id) / "tela" / self.slot / "receipt.json"
                     marker.unlink(missing_ok=True)
 
-    async def test_unverified_media_rejected_before_start(self) -> None:
-        # Mock 成功不能确认真实 HTTP 媒体能力；不得启动、发送或丢弃输入。
+    async def test_image_reference_media_reaches_edits_endpoint_with_exact_sha(self) -> None:
+        # Provider -> TelaServeManager -> MockTransport：验证 image + references 走 POST /v1/images/edits JSON refs[]。
         ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
         ref.parent.mkdir(parents=True, exist_ok=True)
         ref.write_bytes(PNG)
-        manager = _FakeServeManager()
+        order: list[str] = []
+        payloads: list[dict[str, object]] = []
+        paths: list[str] = []
+        base_transport = _transport(order, payloads)
+
+        def _capture_path(request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith("/v1/images/"):
+                paths.append(request.url.path)
+            return base_transport.handle_request(request)
+
+        client = SafeHttpClient(transport=httpx.MockTransport(_capture_path), allow_loopback_hosts=True)
+        manager = TelaServeManager(
+            client=client,
+            process_factory=lambda command, **kwargs: _FakeProcess(command),
+            port_allocator=lambda: 43129,
+            health_poll_interval=0.01,
+        )
         provider = await self._provider(manager=manager)
         ctx = self._ctx("image", inputs={"references": {"items": [{"type": "path", "value": str(ref)}]}})
-        result = await provider.execute(ctx)
-        self.assertEqual(result.status, "failed", result.error_message)
-        self.assertEqual(result.error_code, "TELA_MEDIA_UNVERIFIED")
-        self.assertFalse(result.outcome_unknown)
-        self.assertEqual(manager.calls, [])
-        self.assertIsNone(self._marker())
-        self.assertEqual(self.runner_calls, [])
-        self.assertFalse(self._media_path("png").exists())
-
+        try:
+            result = await provider.execute(ctx)
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(paths, ["/v1/images/edits"])
+            self.assertEqual(len(payloads), 1)
+            refs = payloads[0].get("refs")
+            self.assertIsInstance(refs, list)
+            self.assertEqual(len(refs), 1)
+            header, encoded = refs[0].split(",", 1)
+            self.assertEqual(header, "data:image/png;base64")
+            decoded = base64.b64decode(encoded, validate=True)
+            self.assertEqual(decoded, ref.read_bytes())
+            self.assertEqual(sha256(decoded).hexdigest(), sha256(ref.read_bytes()).hexdigest())
+            self.assertEqual(self._media_path("png").read_bytes(), PNG)
+            marker = self._marker()
+            self.assertEqual(marker["state"], "completed")
+            self.assertEqual(marker["sha256"], sha256(PNG).hexdigest())
+            self.assertEqual(self.runner_calls, [])
+        finally:
+            await manager.stop()
     async def test_ref2va_reference_media_maps_to_serve_refs(self) -> None:
         # 只证明字段绑定符合当前 tela serve /v1/videos JSON refs[] 契约，不冒充真实生成验收。
         ref = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "ref.png"
