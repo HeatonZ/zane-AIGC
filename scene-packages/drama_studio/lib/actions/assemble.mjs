@@ -194,7 +194,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     const segId = segments[i];
     const planSeg = planSegments[i] || {};
     const segDoc = target.segments?.[segId] || {};
-    const rawDuration = Number(segDoc.qc?.durationSec ?? segDoc.target_seconds ?? formatPreset.recommendedSegmentSeconds ?? 5);
+    const rawDuration = Number(segDoc.qc?.probe?.durationSec ?? segDoc.qc?.durationSec ?? segDoc.target_seconds ?? formatPreset.recommendedSegmentSeconds ?? 5);
     const baseDur = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 5;
     let clipDur = baseDur;
     if (planSeg.durationSec != null && Number.isFinite(Number(planSeg.durationSec)) && Number(planSeg.durationSec) > 0) {
@@ -304,6 +304,19 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     : ((hasClippingRisk || bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
 
   const unreviewedSegments = segments.filter((segId) => resolveSegmentReviewStatus(target.segments?.[segId]) !== "passed");
+  const blockerSegments = segments.filter((segId) => {
+    const seg = target.segments?.[segId];
+    const activeTake = Array.isArray(seg?.takes) && seg?.activeTakeId
+      ? seg.takes.find((t) => t?.takeId === seg.activeTakeId)
+      : null;
+    const vr = activeTake?.visualReview || seg?.visualReview || seg?.visual_review;
+    return Boolean(vr && vr.ok !== false && vr.passed === false);
+  });
+  if (blockerSegments.length > 0 && inputs.allow_blocker_segments !== true) {
+    throw new Error(
+      `合片拦截：分段 ${blockerSegments.join("、")} 的当前选片未通过自动视觉审片（存在 blocker 级穿帮）；请先重拍或切回通过的 take，若确需强行合片做粗剪预览，请显式传入 allow_blocker_segments: true。`,
+    );
+  }
   if (inputs.require_reviewed === true && unreviewedSegments.length > 0) {
     throw new Error(
       `合片拦截（require_reviewed=true）：分段 ${unreviewedSegments.join("、")} 尚未通过 review_segment 视频审查；请先查看 openingSheet/contactSheet 并实听音轨后调用 review_segment(review_verdict="pass")。`,

@@ -605,3 +605,102 @@ test("bind_voice review regressions: nonexistent episode_no creates no ghost doc
   expect(ep1AfterUnbind.character_assets[0].voiceRef).toBeUndefined();
   expect(ep1AfterUnbind.character_assets[0].voiceNote).toBeUndefined();
 });
+
+test("voice plan skips visual art specs, detects child inside series_bible paragraph, and avoids non-speech sample lines", async () => {
+  const mock = createMockFramework({
+    voice: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "audio", type: "audio_list", value: [`/fixture/voice-${runId}.wav`] }],
+    }),
+  });
+  const pkg = createPackage(mock.framework);
+  const series = "魏家回归测试";
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "时代地点：架空大周朝。核心角色固定外观：魏逆生（十岁男童，瘦小，圆脸但眼神极冷）、族老（年迈白发长老）。",
+      visual_bible: "【全局美术规范】国漫3D高精电影级渲染（虚幻5级PBR：SSS通透肌肤、发丝根根分明带微动态）。角色：魏逆生、族老。",
+      character_assets: [
+        { assetId: "c-wei", assetVersion: 1, assetName: `${series}-魏逆生` },
+        { assetId: "c-elder", assetVersion: 1, assetName: `${series}-族老` },
+      ],
+    },
+  });
+  await pkg.run({
+    action: "create_episode",
+    inputs: {
+      series,
+      episode_no: "1",
+      script: "【出场：族老、魏逆生】\n魏逆生：十岁男童，瘦小，头身比约1:4，灰蓝旧袍洗得发白\n族老：族老、魏逆生】",
+    },
+  });
+  await pkg.run({
+    action: "generate_assets",
+    inputs: { series, episode_no: "1", asset_scope: "仅角色音色", regenerate_voices: true },
+  });
+  const voiceCalls = mock.sceneCalls.filter((c) => c.scene === "voice");
+  expect(voiceCalls).toHaveLength(2);
+  const weiCall = voiceCalls.find((c) => c.title.includes("魏逆生"));
+  const elderCall = voiceCalls.find((c) => c.title.includes("族老"));
+  expect(weiCall.inputValues.voice_description).toContain("男童");
+  expect(weiCall.inputValues.voice_description).not.toContain("全局美术规范");
+  expect(weiCall.inputValues.voice_description).not.toContain("PBR");
+  expect(weiCall.inputValues.text).not.toContain("头身比");
+  expect(weiCall.inputValues.instruct).toContain("幼童童声");
+
+  expect(elderCall.inputValues.voice_description).not.toContain("全局美术规范");
+  expect(elderCall.inputValues.text).not.toContain("】");
+});
+
+test("assemble_episode uses qc.probe.durationSec for timeline anchoring and blocks failed visualReview unless allow_blocker_segments=true", async () => {
+  const mock = createMockFramework();
+  const pkg = createPackage(mock.framework);
+  const series = "合片时长与穿帮门禁测试";
+  await pkg.run({ action: "create_series", inputs: { series, series_bible: "测试设定", style: "国漫3D" } });
+  await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "测试剧本" } });
+  const epKey = episodeStoreKey(series, "1");
+  const entry = await mock.framework.store.get(epKey);
+  entry.value.segments = {
+    s01: {
+      segment: "s01",
+      status: "completed",
+      sceneRunId: "run-s01",
+      files: ["/fixture/s01.mp4"],
+      target_seconds: 10,
+      qc: { probe: { durationSec: 12.25 }, passed: true },
+      activeTakeId: "t1",
+      takes: [{ takeId: "t1", status: "completed", visualReview: { ok: true, passed: true, score: 88 } }],
+    },
+    s02: {
+      segment: "s02",
+      status: "completed",
+      sceneRunId: "run-s02",
+      files: ["/fixture/s02.mp4"],
+      target_seconds: 15,
+      qc: { probe: { durationSec: 15.08 }, passed: true },
+      activeTakeId: "t2",
+      takes: [{ takeId: "t2", status: "completed", visualReview: { ok: true, passed: false, score: 55, blockerCount: 1 } }],
+    },
+  };
+  await mock.framework.store.set(epKey, entry.value, { expectedRevision: entry.revision });
+
+  await expect(
+    pkg.run({
+      action: "assemble_episode",
+      inputs: { series, episode_no: "1", sfx_tracks: [{ audio: "/fixture/sfx.wav", segment: "s02", at_sec: 1 }] },
+    }),
+  ).rejects.toThrow(/合片拦截.*s02/);
+
+  const res = await pkg.run({
+    action: "assemble_episode",
+    inputs: {
+      series,
+      episode_no: "1",
+      allow_blocker_segments: true,
+      sfx_tracks: [{ audio: "/fixture/sfx.wav", segment: "s02", at_sec: 1 }],
+    },
+  });
+  expect(res.outputs.sfxTimeline[0].startSec).toBe(13.25);
+});

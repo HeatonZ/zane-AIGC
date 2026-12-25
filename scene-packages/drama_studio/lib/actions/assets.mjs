@@ -168,33 +168,66 @@ function extractPureCharacterName(raw) {
   return stripCharacterAssetSuffix(raw).replace(/[（(][^）)]*[）)]/g, "").trim();
 }
 
+const VISUAL_ONLY_SPEC_RE = /【全局美术规范】|PBR|SSS通透|虚幻5|追光级|单排四格|四视图|三视图|无缝影棚底|后续分镜引用|镜头编号|调色统一|光源：|主光、|侧逆光|发丝与布料微动态|纸帛纤维|织物纤维/;
+const DIALOGUE_NON_SPEECH_RE = /[】\[\]【｜|]|^(?:[一二三四五六七八九十\d]+岁|核心外观|外貌|外观|身份|人设|生父|反派|同龄)|头身比|官袍|锦袍|比甲|发髻|山羊须|滚边|袖口|粗麻|布袍|发饰|高髻|薄唇|玉带|银钗/;
+const ELDER_ROLE_RE = /族老|长老|老者|老翁|老汉|老太|老妇|祖父|祖母|年迈|苍老|白发老/;
+
+function sanitizeVoiceContextSnippet(raw) {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+  text = text.replace(/后续分镜引用[：:][\s\S]*$/u, "").trim();
+  text = text.replace(/^[A-Za-z]\d+\s*[｜|]\s*character\s*[｜|]\s*/i, "").trim();
+  text = text.replace(/[，,；;、。]+$/u, "").trim();
+  return text.slice(0, 120);
+}
+
 function extractContextLineForCharacter(charName, sources = []) {
   const cleanName = extractPureCharacterName(charName);
   if (!cleanName) return "";
+  const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const anchoredColonRe = new RegExp(`(?:^|[。；;\\n\\s])(${escaped}\\s*(?:[（(][^）)]{0,24}[）)])?\\s*[：:][^。；;\\n]{4,140})`);
+  const anchoredParenRe = new RegExp(`${escaped}\\s*[（(]([^）)]{2,120})[）)]`);
+
+  let fallbackLine = "";
   for (const src of sources) {
     if (!src) continue;
-    for (const rawLine of String(src).split(/\r?\n+/)) {
-      const line = rawLine.trim();
-      if (line.length >= 6 && line.includes(cleanName)) {
-        return line.slice(0, 160);
+    const text = String(src);
+    const colonMatch = text.match(anchoredColonRe);
+    if (colonMatch?.[1]) {
+      const candidate = sanitizeVoiceContextSnippet(colonMatch[1]);
+      if (candidate && !VISUAL_ONLY_SPEC_RE.test(candidate)) return candidate;
+    }
+    const parenMatch = text.match(anchoredParenRe);
+    if (parenMatch?.[1]) {
+      const candidate = sanitizeVoiceContextSnippet(`${cleanName}（${parenMatch[1]}）`);
+      if (candidate && !VISUAL_ONLY_SPEC_RE.test(candidate)) return candidate;
+    }
+    for (const rawLine of text.split(/\r?\n+/)) {
+      const line = sanitizeVoiceContextSnippet(rawLine);
+      if (line.length >= 6 && line.includes(cleanName) && !VISUAL_ONLY_SPEC_RE.test(line)) {
+        if (!fallbackLine) fallbackLine = line;
       }
     }
   }
-  return "";
+  return fallbackLine;
 }
 
 function extractSampleLineForCharacter(charName, script = "") {
   const cleanName = extractPureCharacterName(charName);
   if (cleanName && script) {
     const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const patterns = [
-      new RegExp(`${escaped}[^\\n「“"]{0,16}[：:]\\s*[「“"]([^」”"\\n]{6,48})[」”"]`),
-      new RegExp(`${escaped}[^\\n]{0,12}[：:]\\s*([^\\n]{6,40})`),
-    ];
-    for (const re of patterns) {
-      const m = String(script).match(re);
-      if (m?.[1] && /[\u4e00-\u9fff]/.test(m[1])) {
-        return m[1].trim();
+    const quotedRe = new RegExp(`${escaped}[^\\n「“"]{0,16}[：:]\\s*[「“"]([^」”"\\n]{6,48})[」”"]`, "g");
+    for (const m of String(script).matchAll(quotedRe)) {
+      const cand = String(m?.[1] || "").trim();
+      if (cand && /[\u4e00-\u9fff]/.test(cand) && !DIALOGUE_NON_SPEECH_RE.test(cand)) {
+        return cand;
+      }
+    }
+    const plainRe = new RegExp(`(?:^|\\n)\\s*${escaped}[^\\n]{0,12}[：:]\\s*([^\\n]{6,40})`, "g");
+    for (const m of String(script).matchAll(plainRe)) {
+      const cand = String(m?.[1] || "").trim();
+      if (cand && /[\u4e00-\u9fff]/.test(cand) && !DIALOGUE_NON_SPEECH_RE.test(cand)) {
+        return cand;
       }
     }
   }
@@ -209,11 +242,15 @@ function buildCharacterVoicePlan({ charName, record, visualBible, script, bible,
   const pureName = extractPureCharacterName(charName) || stripCharacterAssetSuffix(charName) || charName;
   const key = normalizeCharacterMatchKey(charName);
   const override = voiceMap[key] || Object.entries(voiceMap).find(([k]) => key.includes(k) || k.includes(key))?.[1] || null;
-  const metaDesc = String(record?.voice_description || record?.description || record?.prompt || "").trim();
-  const ctxLine = extractContextLineForCharacter(charName, [metaDesc, visualBible, bible, script]);
+  const recordVoiceDesc = String(record?.voice_description || "").trim();
+  const recordDesc = String(record?.description || "").trim();
+  const recordPrompt = String(record?.prompt || "").trim();
+  const safePrompt = recordPrompt && !VISUAL_ONLY_SPEC_RE.test(recordPrompt) ? recordPrompt : "";
+  const metaDesc = [recordVoiceDesc, recordDesc, safePrompt].filter(Boolean).join(" ").trim();
+  const ctxLine = extractContextLineForCharacter(charName, [recordVoiceDesc, recordDesc, bible, script, visualBible, safePrompt]);
   const escapedPure = pureName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const ctxDefinesSubject = Boolean(
-    ctxLine && escapedPure && new RegExp(`^${escapedPure}\\s*(?:[（(][^）)]*[）)])?\\s*[：:，,\\s]`).test(ctxLine),
+    ctxLine && escapedPure && new RegExp(`^${escapedPure}\\s*(?:[（(][^）)]*[）)])?(?:$|[：:，,\\s])`).test(ctxLine),
   );
   const primaryProbe = `${charName} ${metaDesc}`;
   const ageProbe = CHILD_AGE_RE.test(primaryProbe) ? primaryProbe : (ctxDefinesSubject ? `${primaryProbe} ${ctxLine}` : primaryProbe);
@@ -227,6 +264,7 @@ function buildCharacterVoicePlan({ charName, record, visualBible, script, bible,
   }
   const isMaleChild = isChild && hasMaleChild && !hasFemaleChild;
   const ageLabel = childMatch?.[1] ? `${childMatch[1]}岁` : "幼龄";
+  const isElder = !isChild && ELDER_ROLE_RE.test(`${pureName} ${ctxLine}`);
 
   const defaultChildDesc = isMaleChild
     ? `贴合角色「${pureName}」的${ageLabel}小男孩稚嫩清脆男童童声，音调清亮灵动，吐字清晰，纯净干声无背景音。`
@@ -237,7 +275,9 @@ function buildCharacterVoicePlan({ charName, record, visualBible, script, bible,
       ? defaultChildDesc
       : (ctxLine
         ? `贴合角色「${pureName}」人设的自然中文角色声线：${ctxLine}。吐字清晰自然，贴合年龄与性格，纯净干声无背景音。`
-        : `贴合角色「${pureName}」的自然中文角色声线，吐字清晰，情绪自然克制，纯净干声无背景音。`));
+        : (isElder
+          ? `贴合角色「${pureName}」的苍老沉稳长者中文声线，音色浑厚低沉，吐字清晰，纯净干声无背景音。`
+          : `贴合角色「${pureName}」的自然中文角色声线，吐字清晰，情绪自然克制，纯净干声无背景音。`)));
   const sampleText = override?.text || extractSampleLineForCharacter(charName, script);
   const useChildInstruct = override?.description ? CHILD_AGE_RE.test(override.description) : isChild;
   const instruct = useChildInstruct

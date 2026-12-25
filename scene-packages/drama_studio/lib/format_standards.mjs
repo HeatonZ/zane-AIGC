@@ -1552,7 +1552,7 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
       ? Number(clip.durationSec)
       : (Number.isFinite(Number(clip.trimEnd)) && Number.isFinite(Number(clip.trimStart)) && Number(clip.trimEnd) > Number(clip.trimStart))
         ? Number(clip.trimEnd) - Number(clip.trimStart)
-        : Number(seg.qc?.durationSec || seg.target_seconds || board?.duration_sec || preset.recommendedSegmentSeconds);
+        : Number(seg.qc?.probe?.durationSec || seg.qc?.durationSec || seg.target_seconds || board?.duration_sec || preset.recommendedSegmentSeconds);
     const lines = [];
     if (Array.isArray(seg.dialogue_entries) && seg.dialogue_entries.length) {
       for (const item of seg.dialogue_entries) {
