@@ -1,0 +1,117 @@
+"""One-shot detached restart handoff helper.
+
+Waits for the outgoing RuntimeHost process PID to exit (releasing listening ports
+and PostgreSQL writer locks), then launches the replacement command detached.
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0x00000000
+
+
+def wait_for_pid(pid: int, timeout_seconds: float = 30.0) -> bool:
+    """Return True once ``pid`` has exited, or False if it is still running at timeout."""
+    if pid <= 0:
+        return True
+    if os.name == "nt":
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
+        if not handle:
+            return True
+        try:
+            wait_ms = max(0, int(timeout_seconds * 1000))
+            result = kernel32.WaitForSingleObject(handle, wait_ms)
+            return result == _WAIT_OBJECT_0
+        finally:
+            kernel32.CloseHandle(handle)
+
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def spawn_detached(command: Sequence[str], *, cwd: Path) -> int:
+    """Launch ``command`` detached with no inherited stdio or console window."""
+    kwargs: dict[str, object] = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(list(command), **kwargs)  # type: ignore[arg-type]
+    return int(proc.pid)
+
+
+def spawn_restart_handoff(
+    wait_pid: int,
+    command: Sequence[str],
+    *,
+    cwd: Path,
+    timeout_seconds: float = 30.0,
+) -> int:
+    """Spawn a detached one-shot helper that waits for ``wait_pid`` then runs ``command``."""
+    helper_cmd = [
+        sys.executable,
+        "-B",
+        str(Path(__file__).resolve()),
+        "--wait-pid",
+        str(wait_pid),
+        "--timeout",
+        str(timeout_seconds),
+        "--cwd",
+        str(cwd),
+        "--",
+        *command,
+    ]
+    return spawn_detached(helper_cmd, cwd=cwd)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wait-pid", type=int, required=True)
+    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--cwd", required=True)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    cmd = list(args.command)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        return 2
+    if not wait_for_pid(args.wait_pid, timeout_seconds=args.timeout):
+        return 1
+    spawn_detached(cmd, cwd=Path(args.cwd))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

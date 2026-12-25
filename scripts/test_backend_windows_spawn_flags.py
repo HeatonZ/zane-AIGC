@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # drop below this means a call site moved and this contract needs revisiting.
 AUDITED_FILES: dict[str, int] = {
     "scripts/start.py": 3,
+    "backend/hotupdate/auto_updater.py": 2,
     "backend/hotupdate/frontend.py": 1,
     "backend/hotupdate/preflight.py": 1,
     "backend/hotupdate/snapshot.py": 1,

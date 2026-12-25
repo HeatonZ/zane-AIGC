@@ -1,0 +1,384 @@
+"""Tests for built-in AutoUpdater, control endpoint, and runtime_config validation."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import types
+import unittest
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+from backend.contracts.openapi import export_openapi
+from backend.contracts.registry import OperationRegistry
+from backend.core.config import BackendSettings
+from backend.hotupdate.auto_updater import AutoUpdater, AutoUpdaterConfig
+from backend.hotupdate.control import create_control_app
+from backend.hotupdate.host import RuntimeHost
+from backend.hotupdate.snapshot import create_snapshot
+from scripts.runtime_config import apply_start_config_defaults, validate_hotupdate_config_args
+from scripts.start import build_cli_parser
+
+_PROTECTED = (
+    "backend/core/db.py", "backend/core/config.py", "backend/core/errors.py",
+    "backend/engine/queue.py", "backend/engine/scheduler.py",
+    "backend/engine/contracts.py", "backend/domains/credits/units.py",
+)
+_PACKAGE_JSON = '{"name":"fixture","private":true,"version":"0.15.2","scripts":{"start":"bun src.mjs"}}'
+
+
+class _Health(BaseModel):
+    status: str
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(
+        [
+            "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args,
+        ],
+        cwd=repo,
+        text=True,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+    ).strip()
+
+
+def _init_repo(repo: Path) -> str:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "--quiet", "--initial-branch=main", "--template=")
+    for rel in _PROTECTED:
+        _write(repo / rel, "base")
+    _write(repo / "backend/requirements.txt", "same")
+    _write(repo / "backend/migrations/0001_initial.sql", "SELECT 1")
+    _write(repo / "backend/domains/feature.py", "v = 1")
+    _write(repo / "package.json", _PACKAGE_JSON)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _commit_on_target(repo: Path, parent: str, rel: str, content: str, msg: str) -> str:
+    # Create a commit on a temporary branch so local main worktree stays at base.
+    branch = f"remote-sim-{abs(hash((parent, rel, msg))) % 100000}"
+    _git(repo, "branch", branch, parent)
+    _git(repo, "checkout", "-q", branch)
+    _write(repo / rel, content)
+    _git(repo, "add", rel)
+    _git(repo, "commit", "-qm", msg)
+    sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "branch", "-D", branch)
+    return sha
+
+
+def _make_app(*, public: bool) -> FastAPI:
+    app = FastAPI(openapi_url=None)
+    registry = OperationRegistry()
+    app.state.registry = registry
+
+    async def health() -> _Health:
+        return _Health(status="ok")
+
+    registry.operation(
+        op_id="health", method="GET", path="/api/health", access="public",
+        summary="health", response_model=_Health,
+    )(health)
+    app.add_api_route("/api/health", health, methods=["GET"], response_model=_Health, operation_id="health")
+
+    @app.get("/api/v1/openapi.json", include_in_schema=False)
+    async def openapi() -> dict[str, Any]:
+        return export_openapi(app, registry, audience="user-only" if public else "admin")
+
+    return app
+
+
+class _IdleDb:
+    def __init__(self, *, active_runs: int = 0, active_packages: int = 0) -> None:
+        self.is_open = True
+        self.active_runs = active_runs
+        self.active_packages = active_packages
+
+    async def close(self) -> None:
+        self.is_open = False
+
+    @asynccontextmanager
+    async def read_only_tx(self):
+        yield _IdleCursor(self)
+
+
+class _IdleCursor:
+    def __init__(self, db: _IdleDb) -> None:
+        self.db = db
+        self._result: Any = None
+
+    async def execute(self, sql: str, _params: Any = ()) -> None:
+        if "MAX(version)" in sql:
+            self._result = (1,)
+        elif "external_task_receipts" in sql:
+            self._result = (self.db.active_runs, self.db.active_packages, 0)
+        else:
+            raise AssertionError(f"unexpected SQL: {sql}")
+
+    async def fetchone(self) -> Any:
+        return self._result
+
+
+class _FakeRunStore:
+    async def claim_next(self, *_args: Any) -> None:
+        return None
+
+    async def recover_expired(self, *_args: Any, **_kwargs: Any) -> int:
+        return 0
+
+
+class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
+    async def _make_host(self, root: Path, repo: Path, updates: Path, base_sha: str, *, db: _IdleDb | None = None):
+        snap0 = updates / "baseline"
+        create_snapshot(repo, base_sha, snap0, release_id="base", provenance_mode="main", update_root=updates)
+        settings = BackendSettings(source_root=repo, data_dir=root / "data", release_id="base")
+
+        def build_gen(_ctx: Any) -> dict[str, Any]:
+            return {
+                "admin_app": _make_app(public=False),
+                "public_app": _make_app(public=True),
+                "executor": types.SimpleNamespace(execute_claimed=self._noop),
+                "close": lambda: None,
+            }
+
+        class _Loader:
+            def load_build_module(self) -> Any:
+                return types.SimpleNamespace(build_generation=build_gen)
+
+            def unload(self) -> None:
+                return None
+
+        host = RuntimeHost(
+            settings=settings,
+            db=db or _IdleDb(),
+            run_store=_FakeRunStore(),
+            scheduler=object(),
+            cancel_registry=object(),
+            loader_factory=lambda _s, _g: _Loader(),
+            update_root=updates,
+            retain_seconds=60.0,
+        )
+        await host.start(snap0, release_id="base")
+        self.addAsyncCleanup(host.close)
+        return host
+
+    async def test_hot_update_auto_gc_and_up_to_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, updates = root / "repo", root / "updates"
+            updates.mkdir()
+            base_sha = _init_repo(repo)
+            host = await self._make_host(root, repo, updates, base_sha)
+
+            # Create an old unreferenced snapshot to verify auto-GC removes it.
+            stale = updates / "stale-old"
+            _write(stale / "manifest.json", "{}")
+
+            feat_sha = _commit_on_target(repo, base_sha, "backend/domains/feature.py", "v = 2", "feat")
+            updater = AutoUpdater(
+                host,
+                AutoUpdaterConfig(enabled=True, auto_gc=True),
+                fetch_fn=lambda *_a: feat_sha,
+            )
+            host.attach_auto_updater(updater)
+
+            res = await updater.check_once()
+            self.assertEqual(res["state"], "updated")
+            self.assertEqual(host.current.source_sha, feat_sha)
+            self.assertFalse(stale.exists())
+            self.assertEqual(res["lastGcDeletedCount"], 1)
+
+            res2 = await updater.check_once()
+            self.assertEqual(res2["state"], "up_to_date")
+            self.assertEqual(host.status()["autoUpdate"]["state"], "up_to_date")
+
+    async def test_failed_sha_is_skipped_until_manual_or_new_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, updates = root / "repo", root / "updates"
+            updates.mkdir()
+            base_sha = _init_repo(repo)
+            host = await self._make_host(root, repo, updates, base_sha)
+            bad_sha = _commit_on_target(repo, base_sha, "backend/domains/feature.py", "v = 2", "feat")
+
+            calls = 0
+            orig_hot_update = host.hot_update
+
+            async def flaky(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("boom")
+                return await orig_hot_update(*args, **kwargs)
+
+            host.hot_update = flaky  # type: ignore[method-assign]
+            updater = AutoUpdater(host, AutoUpdaterConfig(enabled=True), fetch_fn=lambda *_a: bad_sha)
+            r1 = await updater.check_once(manual=False)
+            self.assertEqual(r1["state"], "failed")
+            self.assertEqual(r1["lastFailedSha"], bad_sha)
+
+            r2 = await updater.check_once(manual=False)
+            self.assertEqual(r2["state"], "skipped_failed")
+            self.assertEqual(calls, 1)
+
+            r3 = await updater.check_once(manual=True)
+            self.assertEqual(r3["state"], "updated")
+            self.assertEqual(calls, 2)
+
+    async def test_fetch_failure_is_non_fatal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, updates = root / "repo", root / "updates"
+            updates.mkdir()
+            base_sha = _init_repo(repo)
+            host = await self._make_host(root, repo, updates, base_sha)
+
+            def fail_fetch(*_a: Any) -> str:
+                raise RuntimeError("network offline")
+
+            updater = AutoUpdater(host, AutoUpdaterConfig(enabled=True), fetch_fn=fail_fetch)
+            res = await updater.check_once()
+            self.assertEqual(res["state"], "fetch_failed")
+            self.assertIn("network offline", res["lastError"])
+
+    async def test_dependency_change_stays_manual_restart_required(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, updates = root / "repo", root / "updates"
+            updates.mkdir()
+            base_sha = _init_repo(repo)
+            host = await self._make_host(root, repo, updates, base_sha)
+            dep_sha = _commit_on_target(repo, base_sha, "backend/requirements.txt", "changed==2.0", "deps")
+
+            shutdowns: list[bool] = []
+            updater = AutoUpdater(
+                host,
+                AutoUpdaterConfig(enabled=True, allow_restart=True, restart_command=("py", "start.py")),
+                request_shutdown=lambda: shutdowns.append(True),
+                fetch_fn=lambda *_a: dep_sha,
+            )
+            res = await updater.check_once()
+            self.assertEqual(res["state"], "manual_restart_required")
+            self.assertEqual(shutdowns, [])
+
+    async def test_protected_change_waits_for_idle_checks_dirty_then_self_restarts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, updates = root / "repo", root / "updates"
+            updates.mkdir()
+            base_sha = _init_repo(repo)
+            db = _IdleDb(active_packages=1)
+            host = await self._make_host(root, repo, updates, base_sha, db=db)
+            prot_sha = _commit_on_target(repo, base_sha, "backend/core/errors.py", "updated", "protected")
+
+            handoffs: list[tuple[int, tuple[str, ...]]] = []
+            shutdowns: list[bool] = []
+            updater = AutoUpdater(
+                host,
+                AutoUpdaterConfig(enabled=True, allow_restart=True, restart_command=("py", "start.py")),
+                request_shutdown=lambda: shutdowns.append(True),
+                fetch_fn=lambda *_a: prot_sha,
+                handoff_fn=lambda wait_pid, cmd, **_kw: handoffs.append((wait_pid, tuple(cmd))) or 12345,
+            )
+
+            # Active package row blocks restart.
+            r_busy = await updater.check_once()
+            self.assertEqual(r_busy["state"], "waiting_for_idle")
+            self.assertIn("db.packageRuns=1", r_busy["idleBlockers"])
+            self.assertEqual(handoffs, [])
+
+            # Dirty worktree blocks restart.
+            db.active_packages = 0
+            dirty_file = repo / "untracked.tmp"
+            dirty_file.write_text("dirty", encoding="utf-8")
+            r_dirty = await updater.check_once()
+            self.assertEqual(r_dirty["state"], "restart_blocked")
+            self.assertEqual(handoffs, [])
+            dirty_file.unlink()
+
+            # Idle + clean fast-forwards main, spawns handoff, requests shutdown.
+            r_restart = await updater.check_once()
+            self.assertEqual(r_restart["state"], "restarting")
+            self.assertTrue(r_restart["restarting"])
+            self.assertEqual(len(handoffs), 1)
+            self.assertEqual(shutdowns, [True])
+            self.assertEqual(_git(repo, "rev-parse", "HEAD"), prot_sha)
+
+    async def test_control_endpoint_triggers_manual_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, updates = root / "repo", root / "updates"
+            updates.mkdir()
+            base_sha = _init_repo(repo)
+            host = await self._make_host(root, repo, updates, base_sha)
+            updater = AutoUpdater(host, AutoUpdaterConfig(enabled=True), fetch_fn=lambda *_a: base_sha)
+            host.attach_auto_updater(updater)
+
+            app = create_control_app(host, token="tok")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctl") as client:
+                resp = await client.post("/auto-update/check", headers={"Authorization": "Bearer tok"})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["state"], "up_to_date")
+
+    @staticmethod
+    async def _noop(_claimed: Any) -> None:
+        return None
+
+
+class AutoUpdaterConfigValidationTests(unittest.TestCase):
+    def test_config_validation_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "workbench.json"
+            cfg.write_text(json.dumps({
+                "hotUpdateEnabled": True,
+                "updateRoot": str(root / "updates"),
+                "autoUpdateEnabled": True,
+                "autoUpdateIntervalSeconds": 60,
+                "autoUpdateAllowRestart": True,
+            }), encoding="utf-8")
+            args = apply_start_config_defaults(
+                build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
+            )
+            validate_hotupdate_config_args(args)
+            self.assertTrue(args.auto_update_enabled)
+            self.assertTrue(args.auto_update_allow_restart)
+
+            cfg.write_text(json.dumps({
+                "hotUpdateEnabled": True,
+                "updateRoot": str(root / "updates"),
+                "autoUpdateEnabled": True,
+                "autoUpdateIntervalSeconds": 2,
+            }), encoding="utf-8")
+            too_fast = apply_start_config_defaults(
+                build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
+            )
+            with self.assertRaises(ValueError):
+                validate_hotupdate_config_args(too_fast)
+
+            cfg.write_text(json.dumps({"autoUpdateAllowRestart": True}), encoding="utf-8")
+            no_auto = apply_start_config_defaults(
+                build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
+            )
+            with self.assertRaises(ValueError):
+                validate_hotupdate_config_args(no_auto)
+
+
+if __name__ == "__main__":
+    unittest.main()

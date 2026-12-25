@@ -28,7 +28,24 @@
 
 默认从干净工作树的 `HEAD` 生成初始快照；也可用 `--initial-snapshot` 复用已准备快照。开发/测试才用 `--allow-dirty-baseline` 或 `--allow-test-snapshot`，此时 `/status` 会明确标记基线不干净或来源非 `main`。`--require-main-provenance --deploy-main-sha <sha>` 用于生产来源门禁。
 
-## 日常一键流程（推荐）
+## 系统内置自动轮询热更新（推荐）
+
+在外部配置 JSON（如 `workbench.json`）中开启后，`RuntimeHost` 内部会定时执行 `git fetch origin main`（默认每 60 秒），无需任何外部脚本或手工操作：
+
+```json
+{
+  "autoUpdateEnabled": true,
+  "autoUpdateIntervalSeconds": 60,
+  "autoUpdateAllowRestart": true
+}
+```
+
+- **可热更提交**（业务后端、前端 `src/`、`public/`、`package.json` 仅顶层 `version` 变更）：自动从目标提交生成快照、构建校验（前端改动同步编译拉起新隔离 Bun 进程）、平滑热切（启用接单闸时自动 `--drain`）并自动 GC 旧快照；同一失败提交不会死循环重试。
+- **需重启提交**（受保护核心文件、带 `--auto-migrate` 的数据库迁移）：开启 `autoUpdateAllowRestart: true` 后会等待全站内存与数据库完全空闲，确认本地 `main` 工作树干净可快进（有迁移先做 `prerestart` 备份）后快进并用一次性 `scripts/restart_handoff.py` 受控自重启。
+- **依赖声明/锁变更**（`backend/requirements.txt`、`package.json` 非 `version` 字段）：绝不自动重启，状态标记为 `manual_restart_required`。
+- 可随时用 `hot_update.py status --config-file <cfg>` 查看 `autoUpdate` 状态，或用 `hot_update.py auto-check --config-file <cfg>` 立即触发一次检查。
+
+## 日常一键流程（手动）
 
 `scripts/hot_update.py` 和 `scripts/cutover_control.py` 均支持复用监控的外部 `--config-file`（或环境变量 `ZANE_CONFIG_FILE`），自动读取 `dataDir`、`updateRoot`、`databaseDsn`、`envFile`、`requireMainProvenance` 等字段；不必每次手拼一长串参数：
 

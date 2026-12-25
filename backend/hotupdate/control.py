@@ -102,6 +102,13 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
             drain_timeout_seconds=body.drain_timeout_seconds,
         )
 
+    @app.post("/auto-update/check")
+    async def auto_update_check() -> dict[str, Any]:
+        updater = getattr(host, "auto_updater", None)
+        if updater is None:
+            raise HotUpdateError("HOT_UPDATE_AUTO_DISABLED", "built-in auto-updater is not enabled", "auto")
+        return await updater.check_once(manual=True)
+
     admission = getattr(host, "admission_gate", None)
     if admission is not None:
         @app.exception_handler(ApiError)

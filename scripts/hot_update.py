@@ -483,6 +483,13 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_auto_check(args: argparse.Namespace) -> int:
+    with _client(args, timeout=max(HTTP_TIMEOUT_SECONDS, 120.0)) as client:
+        result = _parse_json(_raise_for_response(_request(client, "POST", "/auto-update/check")))
+        print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def _cmd_admission(args: argparse.Namespace) -> int:
     action = args.admission_action
     with _client(args) as client:
@@ -828,6 +835,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", parents=[common], help="print host status")
     status.set_defaults(func=_cmd_status)
+
+    auto_check = sub.add_parser("auto-check", parents=[common], help="trigger an immediate built-in auto-update check")
+    auto_check.set_defaults(func=_cmd_auto_check)
 
     admission = sub.add_parser("admission", parents=[common], help="inspect or pause/resume the local admission gate")
     admission.add_argument("admission_action", choices=("status", "drain", "seal", "reopen", "confirm-observed"))
