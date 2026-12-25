@@ -17,6 +17,7 @@ from backend.hotupdate.preflight import analyze_hotupdate_eligibility, build_aut
 from backend.hotupdate.snapshot import GIT_TIMEOUT_SECONDS, HotUpdateError, create_snapshot
 
 _BACKUP_TIMEOUT_SECONDS = 300
+_GC_GRACE_SECONDS = 120.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,12 +47,18 @@ def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _gc_unreferenced_snapshots(update_root: Path, snapshot_refs: dict[str, int]) -> list[str]:
-    """Delete snapshot directories under ``update_root`` no longer referenced by host."""
+def _gc_unreferenced_snapshots(
+    update_root: Path,
+    snapshot_refs: dict[str, int],
+    *,
+    grace_seconds: float = _GC_GRACE_SECONDS,
+) -> list[str]:
+    """Delete unreferenced snapshot directories older than ``grace_seconds``."""
     if not update_root.is_dir():
         return []
     resolved_root = update_root.resolve()
     referenced = {Path(path).resolve() for path in snapshot_refs}
+    cutoff = time.time() - max(0.0, grace_seconds)
     deleted: list[str] = []
     stack: list[Path] = [resolved_root]
     while stack:
@@ -60,9 +67,19 @@ def _gc_unreferenced_snapshots(update_root: Path, snapshot_refs: dict[str, int])
             entries = list(os.scandir(current))
         except OSError:
             continue
-        if current != resolved_root and any(entry.name == "manifest.json" and entry.is_file() for entry in entries):
+        manifest_entry = next(
+            (entry for entry in entries if entry.name == "manifest.json" and entry.is_file()),
+            None,
+        )
+        if current != resolved_root and manifest_entry is not None:
             resolved = current.resolve()
             if resolved != resolved_root and resolved.is_relative_to(resolved_root) and resolved not in referenced:
+                try:
+                    mtime = manifest_entry.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                if grace_seconds > 0 and mtime > cutoff:
+                    continue
                 shutil.rmtree(resolved, ignore_errors=True)
                 deleted.append(str(resolved))
             continue
@@ -170,7 +187,7 @@ class AutoUpdater:
     def _fetch_target_sha(self, repo_root: Path) -> str:
         if self._fetch_fn is not None:
             return self._fetch_fn(repo_root, self._config.remote, self._config.branch)
-        fetch = _run_git(repo_root, "fetch", "--no-tags", "--quiet", self._config.remote, self._config.branch)
+        fetch = _run_git(repo_root, "fetch", "--no-tags", "--quiet", "--", self._config.remote, self._config.branch)
         if fetch.returncode != 0:
             detail = (fetch.stderr or fetch.stdout or "").strip()[:200]
             raise HotUpdateError("HOT_UPDATE_FETCH_FAILED", f"git fetch failed: {detail}", "fetch")
@@ -189,15 +206,7 @@ class AutoUpdater:
                 if count > 0:
                     blockers.append(f"traffic.{key}={count}")
         except Exception:
-            current = getattr(self._host, "_current", None)
-            retained = getattr(self._host, "_retained", ())
-            live = [g for g in (current, *retained) if g is not None and not getattr(g, "closed", False)]
-            req = sum(getattr(g, "active_requests", 0) for g in live)
-            wrk = sum(getattr(g, "active_workers", 0) for g in live)
-            if req > 0:
-                blockers.append(f"traffic.activeRequests={req}")
-            if wrk > 0:
-                blockers.append(f"traffic.activeWorkers={wrk}")
+            blockers.append("traffic.unknown")
 
         db = getattr(self._host, "db", None)
         if db is not None and getattr(db, "is_open", False):
