@@ -842,7 +842,8 @@ ${storyText}`
           : [];
         const boardImage = savedImages[idx] || existing?.storyboard_image || null;
         const isSingleFrame = effectiveMode === "single_frame" || Number(board.panel_count) === 1;
-        const segBrief = existing?.brief || buildBriefFromBoard(board);
+        const freshBrief = buildBriefFromBoard(board);
+        const segBrief = freshBrief || existing?.brief || "";
         const segSpeakers = Array.isArray(board.speakers) ? board.speakers : [];
         const segAssetBinding = resolveSegmentAssetBindings({
           characterAssets: castSelection.filtered,
@@ -860,11 +861,11 @@ ${storyText}`
           segment: segId,
           brief: segBrief,
           director: extractBoardDirectorMeta(board) || existing?.director || null,
-          target_seconds: existing?.target_seconds || board.duration_sec || formatPreset.recommendedSegmentSeconds,
+          target_seconds: board.duration_sec || existing?.target_seconds || formatPreset.recommendedSegmentSeconds,
           panel_count: board.panel_count || (Array.isArray(board.panels) && board.panels.length ? board.panels.length : (isSingleFrame ? 1 : null)),
           storyboard_mode: effectiveMode,
           speakers: segSpeakers,
-          ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
+          dialogue_lines: dialogueLines,
           asset_manifest: segAssetBinding.manifest,
           storyboard_image: boardImage,
           ...(isSingleFrame && boardImage ? { keyframe_image: boardImage } : {}),
