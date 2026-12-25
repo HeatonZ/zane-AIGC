@@ -362,9 +362,65 @@ export function classifyUpstreamFailure(errorMessage) {
   };
 }
 
+export function buildStoryReviewChecklist(contentAudit = null) {
+  const checks = Array.isArray(contentAudit?.checks) ? contentAudit.checks : [];
+  const findFailed = (kw) => checks.filter((c) => !c.passed && String(c.dimension || "").includes(kw));
+  const formatItem = (dimension, check, kwList = []) => {
+    const failed = kwList.flatMap((kw) => findFailed(kw));
+    const uniqueFailed = Array.from(new Map(failed.map((c) => [c.dimension, c])).values());
+    return {
+      dimension,
+      passed: uniqueFailed.length === 0,
+      check: uniqueFailed.length
+        ? `${check}（自动审计未通过：${uniqueFailed.map((c) => c.detail || c.message || c.dimension).join("；")}）`
+        : check,
+    };
+  };
+  return [
+    formatItem(
+      "赌注与规则参照系前置",
+      "前 10 秒是否通过角色交锋把具体赌注/危机后果与衡量高低的明确参照系（门槛/及格线/对比对象）说透。",
+      ["赌注", "规则"],
+    ),
+    formatItem(
+      "冲突角色闭环（禁一次性路人甲）",
+      "开场挑衅/质疑者是否使用有名字或已定妆角色，并在反转后 1–2 镜切回同一位质疑者的破防反应。",
+      ["冲突角色闭环"],
+    ),
+    formatItem(
+      "剧情慢 × 分镜快微回合呼吸感",
+      "1 个核心微冲突是否拆成多轮蓄压—拉扯—翻面，且单段 9–10 秒优先安排 2–3 个同空间硬切镜头、避免静音水段。",
+      ["呼吸感", "水段", "快切", "钩子"],
+    ),
+    formatItem(
+      "高频对白潜台词 / 反口号",
+      "台词是否直指利益筹码与信息差，无空洞网文口号，单段说话人 ≤ 2 名，无第三人称旁白。",
+      ["口号", "旁白", "对白", "说话人"],
+    ),
+    formatItem(
+      "主角反差戏眼与爆款套路轮换",
+      "前 2 段是否落地带利益筹码或反差张力的金句/反套路动作，且多元爽点交替轮换不单调。",
+      ["主角", "爽点", "套路", "断章"],
+    ),
+    formatItem(
+      "无 BGM 真实气氛声场与符号化道具",
+      "是否写清真实物理环境音与群像声场（拒绝干瘪默片与非法 BGM），且文字/数字道具已做符号化保底。",
+      ["BGM", "音乐", "配乐"],
+    ),
+  ];
+}
+
 export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord, qc = null, styleLockInfo = null) {
   const director = segmentRecord?.director || {};
   const list = [
+    {
+      dimension: "开场前3秒防穿模/防扭身核验（密集帧 openingSheet）",
+      check: "逐帧核对 openingSheet（前 3 秒 4fps 密集帧）与本段分镜第 1 格：起帧朝向、机位和左右站位是否顺应分镜，有无 0.1–1.5 秒原地 180° 扭身形变、下肢穿进地面/台阶、垂直下沉出画或背景人群同步镜像克隆抬手。",
+    },
+    {
+      dimension: "音轨与角色年龄声线核验（必须实听实际音频）",
+      check: "实际试听成片音轨（绝不以台词脚本代替），核对每个说话人的音色年龄感（如 5 岁幼童奶音 vs 成年人）、男女声归属是否全程稳定，有无中途变声、串龄、嘴型错配或非法 BGM。",
+    },
     {
       dimension: "景别与构图",
       check: director.camera_plan

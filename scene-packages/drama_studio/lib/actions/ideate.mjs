@@ -149,6 +149,7 @@ export async function createStory({ framework, inputs, log }) {
       series_bible: seriesBible,
       formatPreset: formatPreset.key,
       story_json: storyJson,
+      nextActionHint: `剧情已生成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
   };
 }
@@ -234,6 +235,7 @@ export async function adaptSource({ framework, inputs, log }) {
       adaptation_markdown: adaptationMarkdown,
       episode_1_ready: episode1Ready,
       episodes_json: episodesJson,
+      nextActionHint: `改编剧情已生成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
   };
 }

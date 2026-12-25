@@ -737,6 +737,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         parts.push(
           `【Ref2V 分镜构图主锚与参考图分工（必须严格执行）】\n`
           + `- 构图与机位主锚：严格以 <Picture ${storyboardIdx + 1}>（本段分镜参考图）作为本镜头的画面构图、景别、机位角度、人物站位、光影氛围与动作起势基准，从该分镜构图自然起势运动，严禁无视分镜图随意更改景别或站位。\n`
+          + `- 起帧朝向与站位硬锁定（防前 2 秒扭身穿模）：[Shot 1] 的 0.00s 起帧机位、角色朝向（正面/侧面/背面）、左右站位与手部姿态必须 100% 顺应 <Picture ${storyboardIdx + 1}> 分镜第 1 格画面并自然起势微动；严禁写与分镜第 1 格相反的机位（如分镜为正面低机位跟拍却写反打背影），严禁在开场 1 秒内要求角色原地 180° 扭身或垂直下沉出画，严禁让静止围观群演同步做镜像克隆抬袖捂嘴等夸张起手动作。\n`
           + (isMultiPanelSheet
             ? `- 严禁多格分屏：虽然 <Picture ${storyboardIdx + 1}> 为多格分镜表，但成片必须是连续无边框的全画幅视频；请按分镜格顺序依次硬切呈现每个镜头，每一时刻只呈现一幅完整画面，严禁在视频中出现分格线、白边、漫画框或同时拼屏展示多格。\n`
             : "")
@@ -967,6 +968,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   let previewFrames = [];
   let lastFrame = null;
   let contactSheet = null;
+  let openingSheet = null;
   let qcReport = null;
   if (typeof framework?.localExport?.writePlan === "function") {
     try {
@@ -979,6 +981,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       if (kf && Array.isArray(kf.frames)) previewFrames = kf.frames;
       if (kf && kf.lastFrame) lastFrame = kf.lastFrame;
       if (kf && kf.contactSheet) contactSheet = kf.contactSheet;
+      if (kf && kf.openingSheet) openingSheet = kf.openingSheet;
       if (kf && kf.qc) qcReport = kf.qc;
     } catch (kfError) {
       log?.("warn", "成片抽帧预览失败（不影响主视频交付）", {
@@ -1012,11 +1015,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         previewFrames,
         lastFrame,
         ...(contactSheet ? { contactSheet } : {}),
+        ...(openingSheet ? { openingSheet } : {}),
         ...(qcReport ? { qc: qcReport } : {}),
         error: null,
       });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
-      if (!candidateOnly && usedPendingReviewNotes && record.director_review) {
+      if (!candidateOnly && (usedPendingReviewNotes || explicitDirectorNotes) && record.director_review?.pendingRetake) {
         record.director_review = {
           ...record.director_review,
           pendingRetake: false,
@@ -1073,6 +1077,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ...(prevFrameModeFallback ? { prevFrameModeFallback } : {}),
     previewFrameCount: previewFrames.length,
     hasContactSheet: Boolean(contactSheet),
+    hasOpeningSheet: Boolean(openingSheet),
+    reviewStatus: "pending",
     ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
     ...(hasExplicitDialogue && dialogueInfo.entries.length ? { dialogueLineCount: dialogueInfo.entries.length } : {}),
@@ -1137,10 +1143,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ...(previewFrames.length ? { previewFrames } : {}),
       ...(lastFrame ? { lastFrame } : {}),
       ...(contactSheet ? { contactSheet } : {}),
+      ...(openingSheet ? { openingSheet } : {}),
       ...(qcReport ? { qc: qcReport } : {}),
       ...(autoExcludedProps.length ? { excludedProps: autoExcludedProps } : {}),
       ...(assetWarnings.length ? { assetWarnings } : {}),
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
+      nextActionHint: `分段 ${segment} 已出片但尚未完成视频审查；请立即调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 并实听实际音轨核验无穿模无变声后，再给 review_verdict="pass" 或 "retake"。`,
       segmentsSoFar,
     },
   };

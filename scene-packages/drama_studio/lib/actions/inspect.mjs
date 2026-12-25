@@ -14,6 +14,8 @@ import {
   legacyTakes,
   loadDoc,
   resolveInheritedContext,
+  resolveSegmentReviewStatus,
+  resolveStoryReviewStatus,
   safeId,
   seriesStoreKey,
   snapshotTake,
@@ -74,12 +76,37 @@ function summarizeEpisodeFromSummary(epSum) {
 function computeNextAction({
   series,
   episodeNo,
+  hasStoryText,
+  storyReview,
   assets,
   assetCoverage,
   segments,
   staleRunningSegments,
   mergedFile,
 }) {
+  if (staleRunningSegments.length > 0) {
+    return {
+      tool: "reset_stale_segments",
+      reason: `检测到 ${staleRunningSegments.length} 个疑似卡死运行中的分段（${staleRunningSegments.map((s) => s.segment).join("、")}），建议先重置清理状态再继续出片。`,
+      suggestedArgs: { series, episode_no: episodeNo, force: false },
+    };
+  }
+  if (hasStoryText && storyReview?.status === "revise") {
+    return {
+      tool: "update_episode",
+      reason: `剧情审查未通过（待修订）${storyReview.directorNotes ? `：${storyReview.directorNotes}` : ""}；请先修订剧本并重新调用 review_story 复审。`,
+      suggestedArgs: { series, episode_no: episodeNo },
+    };
+  }
+  if (hasStoryText && segments.length === 0 && storyReview?.status !== "passed") {
+    return {
+      tool: "review_story",
+      reason: storyReview?.status === "stale"
+        ? "剧本内容已变更，原剧情审查已过期；建议先调用 review_story 复审剧情后再进入定妆与分镜。"
+        : "已有剧本/故事但尚未通过剧情审查，建议先调用 review_story 审查剧情与台词质量。",
+      suggestedArgs: { series, episode_no: episodeNo },
+    };
+  }
   const hasChars = assets.characters.length > 0;
   const hasScenes = assets.scenes.length > 0;
   if (!hasChars && !hasScenes) {
@@ -87,13 +114,6 @@ function computeNextAction({
       tool: "design_visual_assets",
       reason: "尚未生成角色与场景定妆资产，建议先定妆锁定全剧视觉与音色。",
       suggestedArgs: { series, episode_no: episodeNo },
-    };
-  }
-  if (staleRunningSegments.length > 0) {
-    return {
-      tool: "reset_stale_segments",
-      reason: `检测到 ${staleRunningSegments.length} 个疑似卡死运行中的分段（${staleRunningSegments.map((s) => s.segment).join("、")}），建议先重置清理状态再继续出片。`,
-      suggestedArgs: { series, episode_no: episodeNo, force: false },
     };
   }
   if (segments.length === 0) {
@@ -118,13 +138,29 @@ function computeNextAction({
       suggestedArgs: { series, episode_no: episodeNo, segment: missingSb[0].segment },
     };
   }
+  const pendingRetakeSeg = segments.find((s) => s.hasPendingReview);
+  if (pendingRetakeSeg) {
+    return {
+      tool: "produce_segment",
+      reason: `分段 ${pendingRetakeSeg.segment} 已有待执行的审片返工讲戏指令，建议重拍该段。`,
+      suggestedArgs: { series, episode_no: episodeNo, segment: pendingRetakeSeg.segment, dry_run: true },
+    };
+  }
+  const pendingVideoReview = segments.find((s) => s.status === "completed" && s.reviewStatus !== "passed");
+  if (pendingVideoReview) {
+    return {
+      tool: "review_segment",
+      reason: `分段 ${pendingVideoReview.segment} 已出片但当前版本尚未审片通过，请调用 review_segment 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 并实听音轨验收。`,
+      suggestedArgs: { series, episode_no: episodeNo, segment: pendingVideoReview.segment },
+    };
+  }
   const nextPending = segments.find((s) => s.status !== "completed" && s.status !== "running");
   if (nextPending) {
     const completedCount = segments.filter((s) => s.status === "completed").length;
     return {
       tool: "produce_segment",
       reason: completedCount > 0
-        ? `已完成 ${completedCount}/${segments.length} 段，建议先用 dry_run=true 预检下一段 ${nextPending.segment}，确认参考图与提示词后再正式出片（也可先调用 assemble_episode(allow_partial=true) 预览粗剪）。`
+        ? `已完成 ${completedCount}/${segments.length} 段且均已审片，建议先用 dry_run=true 预检下一段 ${nextPending.segment}，确认参考图与提示词后再正式出片（也可先调用 assemble_episode(allow_partial=true) 预览粗剪）。`
         : `分镜已就绪，建议先用 dry_run=true 预检 ${nextPending.segment}，确认参考图与提示词无误后再正式出片。`,
       suggestedArgs: { series, episode_no: episodeNo, segment: nextPending.segment, dry_run: true },
     };
@@ -132,7 +168,7 @@ function computeNextAction({
   if (segments.every((s) => s.status === "completed") && !mergedFile) {
     return {
       tool: "assemble_episode",
-      reason: `全部 ${segments.length} 段已出片，可立即合成为整集 MP4。`,
+      reason: `全部 ${segments.length} 段已出片并审片通过，可立即合成为整集 MP4。`,
       suggestedArgs: { series, episode_no: episodeNo },
     };
   }
@@ -280,6 +316,8 @@ export async function inspectEpisode({ framework, inputs }) {
           }
         : null,
       contactSheet: seg.contactSheet ? compactRefInfo(seg.contactSheet, series) : null,
+      openingSheet: seg.openingSheet ? compactRefInfo(seg.openingSheet, series) : null,
+      reviewStatus: resolveSegmentReviewStatus(seg),
       previewFrames: Array.isArray(seg.previewFrames)
         ? seg.previewFrames.slice(0, 4).map((f) => ({
             position: f.position || null,
@@ -314,20 +352,24 @@ export async function inspectEpisode({ framework, inputs }) {
     ? Math.min(100, Math.round((storyboardCount / totalSegments) * 20 + (completedCount / totalSegments) * 70 + (mergedFile ? 10 : 0)))
     : (assets.characters.length || assets.scenes.length ? 15 : 0);
 
+  const storyReview = resolveStoryReviewStatus(epDoc);
+  const reviewedCount = segments.filter((s) => s.reviewStatus === "passed").length;
   const stages = {
     story: Boolean(epDoc.story || epDoc.script || epDoc.idea),
+    storyReviewed: storyReview.status === "passed",
     assets: assets.characters.length > 0 || assets.scenes.length > 0,
     storyboard: Boolean(epDoc.storyboard) || storyboardCount > 0,
     storyboardCount,
     segmentsTotal: totalSegments,
     segmentsCompleted: completedCount,
+    segmentsReviewed: reviewedCount,
     segmentsRunning: runningCount,
     segmentsFailed: failedCount,
     segmentsDraft: draftCount,
     merged: Boolean(mergedFile),
   };
 
-  const scriptText = String(epDoc.script || epDoc.story?.downstream_story || epDoc.idea || "");
+  const scriptText = String(epDoc.script || epDoc.plan?.storyboard_story || epDoc.story?.downstream_story || epDoc.idea || "");
   const auditBoards = Array.isArray(epDoc.storyboard?.boards) && epDoc.storyboard.boards.length
     ? epDoc.storyboard.boards
     : segIds.map((segId, idx) => {
@@ -385,6 +427,7 @@ export async function inspectEpisode({ framework, inputs }) {
     assets,
     assetCoverage,
     contentAudit,
+    storyReview,
     segments,
     staleRunningSegments,
     mergedEpisode: {
@@ -397,6 +440,8 @@ export async function inspectEpisode({ framework, inputs }) {
     nextRecommendedAction: computeNextAction({
       series,
       episodeNo,
+      hasStoryText: Boolean(scriptText.trim()),
+      storyReview,
       assets,
       assetCoverage,
       segments,

@@ -1220,6 +1220,52 @@ class PackageRuntime:
                     "previewUrl": ref.get("previewUrl") if isinstance(ref, dict) else None,
                 })
 
+            # 前 3 秒 4fps 密集抽帧联系表（openingSheet），专门用于抓开场扭身、穿模与站位突变
+            opening_sheet: dict[str, Any] | None = None
+            try:
+                open_dur = min(3.0, duration if duration > 0 else 3.0)
+                open_frames = max(1, min(12, math.ceil(open_dur * 4)))
+                open_cols = min(4, open_frames)
+                open_rows = max(1, math.ceil(open_frames / open_cols))
+                opening_file = work_dir / "opening-sheet.png"
+                os_code, _os_out, _os_err = await run_process(
+                    [
+                        ffmpeg, "-nostdin", "-v", "error", "-y",
+                        "-i", str(video_path),
+                        "-t", "3",
+                        "-vf", f"fps=4,scale=320:-2,tile={open_cols}x{open_rows}",
+                        "-frames:v", "1",
+                        str(opening_file),
+                    ],
+                    cwd=work_dir,
+                    timeout_seconds=30,
+                )
+                if os_code == 0 and opening_file.is_file() and opening_file.stat().st_size > 0:
+                    os_saved = await self._assets.upload_asset(
+                        raw_bytes=opening_file.read_bytes(),
+                        raw_filename_header="opening-sheet.png",
+                        asset_id=None,
+                        name=f"{title}-opening-sheet",
+                        kind="image",
+                        project=execution.package_id,
+                        owner_user_id=execution.owner_user_id,
+                        expected_revision=None,
+                        enforce_quota=False,
+                    )
+                    os_ref = os_saved.reference
+                    opening_sheet = {
+                        "ref": os_ref,
+                        "assetId": os_ref.get("assetId") if isinstance(os_ref, dict) else None,
+                        "assetVersion": os_ref.get("assetVersion") if isinstance(os_ref, dict) else None,
+                        "previewUrl": os_ref.get("previewUrl") if isinstance(os_ref, dict) else None,
+                        "fps": 4,
+                        "windowSec": round(open_dur, 2),
+                        "columns": open_cols,
+                        "rows": open_rows,
+                    }
+            except Exception:
+                opening_sheet = None
+
             # 1fps 逐秒联系表（contact sheet），最多取前 30 秒，5 列排布
             try:
                 est_secs = max(1, min(30, math.ceil(duration) if duration > 0 else 1))
@@ -1288,6 +1334,7 @@ class PackageRuntime:
             "frames": frames,
             "lastFrame": end_frame,
             "contactSheet": contact_sheet,
+            "openingSheet": opening_sheet,
             "qc": qc_report,
             "durationSec": round(duration, 2),
         }

@@ -7,6 +7,7 @@ import {
   episodeStoreKey,
   loadDoc,
   resolveInheritedContext,
+  resolveSegmentReviewStatus,
   safeId,
   seriesStoreKey,
   syncSummary,
@@ -286,6 +287,16 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ? inputs.audio_limiter
     : ((hasClippingRisk || bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
 
+  const unreviewedSegments = segments.filter((segId) => resolveSegmentReviewStatus(target.segments?.[segId]) !== "passed");
+  if (inputs.require_reviewed === true && unreviewedSegments.length > 0) {
+    throw new Error(
+      `合片拦截（require_reviewed=true）：分段 ${unreviewedSegments.join("、")} 尚未通过 review_segment 视频审查；请先查看 openingSheet/contactSheet 并实听音轨后调用 review_segment(review_verdict="pass")。`,
+    );
+  }
+  const reviewWarning = unreviewedSegments.length > 0
+    ? `提示：本次合片包含 ${unreviewedSegments.length} 个未通过当前版本视频审查的分段（${unreviewedSegments.join("、")}），建议先调用 review_segment 核验开场密集帧与音轨。`
+    : null;
+
   const exportPlan = {
     kind: "episode-video",
     title: target.label || episodeLabel(series, episodeNo),
@@ -331,6 +342,8 @@ export async function rebuildEpisode({ framework, inputs, log }) {
         completedCount: segments.length,
         totalCount: totalRegisteredSegments || segments.length,
       } : {}),
+      unreviewedSegments,
+      ...(reviewWarning ? { reviewWarning } : {}),
       ...(autoAudioLimiterReason ? { autoAudioLimiterReason } : {}),
       ...(result.mode ? { mode: result.mode } : {}),
       ...(result.durationSec != null ? { durationSec: result.durationSec } : {}),

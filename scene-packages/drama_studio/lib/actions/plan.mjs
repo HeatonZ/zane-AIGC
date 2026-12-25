@@ -146,6 +146,7 @@ export async function designPlan({ framework, inputs, log }) {
       director_treatment: directorTreatment,
       plan_json: planJson,
       contentAudit,
+      nextActionHint: `节奏策划已完成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
   };
 }

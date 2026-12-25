@@ -304,6 +304,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
         status: "running",
         activeTakeId: "t-bad",
         storyboard_image: { assetId: "sb-1", assetVersion: 1 },
+        director_review: { takeId: "t-ok", verdict: "pass", at: "2020-01-01T00:10:00.000Z" },
         takes: [
           { takeId: "t-ok", status: "completed", sceneRunId: "r-ok", files: ["/api/v1/self/runs/r-ok/media/v1.mp4"], at: "2020-01-01T00:00:00.000Z" },
           { takeId: "t-bad", status: "running", at: "2020-01-01T01:00:00.000Z" },
@@ -670,5 +671,208 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const match = html.match(/<input[^>]*id="retake-inherit-prev"[^>]*>/);
     expect(match).toBeTruthy();
     expect(match[0]).not.toContain("checked");
+  });
+
+  test("v3.4.0 审剧情 + 审视频双闸门、openingSheet 密集帧与起帧防穿模硬锁", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const mock = createMockFramework({
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/seg.mp4`] },
+        ],
+      }),
+    });
+    mock.framework.localExport.writePlan = async (plan) => {
+      mock.exportPlans.push(structuredClone(plan));
+      if (plan.kind === "video-keyframes") {
+        return {
+          frames: [{ position: "start", timestampSec: 0, previewUrl: "/f/s.png" }],
+          lastFrame: { assetId: "lf-1", assetVersion: 1, previewUrl: "/f/e.png" },
+          contactSheet: { previewUrl: "/f/cs.png", fps: 1 },
+          openingSheet: { previewUrl: "/f/open.png", fps: 4, windowSec: 3.0, columns: 4, rows: 3 },
+          qc: { passed: true, warnings: [], probe: { width: 1920, height: 1080, fps: 24, durationSec: 10 } },
+        };
+      }
+      return { url: "/api/v1/self/exports/merged.mp4", mode: "concat_copy", durationSec: 10 };
+    };
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+
+    // 1. 建剧建集后尚未审剧情，inspect_episode 应优先推荐 review_story
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "双审查闸门剧", series_bible: "唐欣妍：5岁女童。", character_assets: [TANG_REF], scene_assets: [PLAZA_REF] },
+    });
+    const epCreated = await pkg.run({
+      action: "create_episode",
+      inputs: { series: "双审查闸门剧", episode_no: "1", script: "长老：未满十二岁滚下去！唐欣妍：过了怎么算？" },
+    });
+    expect(epCreated.nextActionHint).toContain("review_story");
+
+    const beforeStoryReview = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(beforeStoryReview.storyReview.status).toBe("pending");
+    expect(beforeStoryReview.nextRecommendedAction.tool).toBe("review_story");
+
+    // 2. review_story 退回修订 -> inspect 提示 update_episode；通过 -> 推荐 generate_storyboard
+    const storyRevise = await pkg.run({
+      action: "review_story",
+      inputs: { series: "双审查闸门剧", episode_no: "1", review_verdict: "revise", director_notes: "补强赌注后果" },
+    });
+    expect(storyRevise.outputs.storyChecklist).toHaveLength(6);
+    expect(storyRevise.outputs.storyReview.status).toBe("revise");
+    const afterRevise = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(afterRevise.nextRecommendedAction.tool).toBe("update_episode");
+
+    await pkg.run({
+      action: "review_story",
+      inputs: { series: "双审查闸门剧", episode_no: "1", review_verdict: "pass", director_notes: "剧情过审" },
+    });
+    const afterPass = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(afterPass.stages.storyReviewed).toBe(true);
+    expect(afterPass.nextRecommendedAction.tool).toBe("generate_storyboard");
+
+    // 修改剧本后自动变 stale
+    await pkg.run({
+      action: "update_episode",
+      inputs: { series: "双审查闸门剧", episode_no: "1", script: "长老：未满十二岁滚下山去！不准进宗门！唐欣妍：我偏要试试。" },
+    });
+    const afterEdit = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(afterEdit.storyReview.status).toBe("stale");
+    expect(afterEdit.nextRecommendedAction.tool).toBe("review_story");
+
+    // 3. 写入分镜并出片：提示词注入起帧朝向硬锁，回执含 openingSheet，inspect 优先推荐 review_segment
+    const eKey = stateMod.episodeStoreKey("双审查闸门剧", "1");
+    const epDoc = await mock.framework.store.get(eKey);
+    epDoc.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "draft",
+        brief: "正面低机位仰拍唐欣妍踏阶",
+        storyboard_image: { assetId: "sb-s01", assetVersion: 1, previewUrl: "/f/sb01.png" },
+        panel_count: 3,
+      },
+    };
+    await mock.framework.store.set(eKey, epDoc.value, { expectedRevision: epDoc.revision });
+
+    const prod = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "双审查闸门剧", episode_no: "1", segment: "s01", target_seconds: 10 },
+    });
+    const vidCall = mock.sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall.inputValues.prompt).toContain("起帧朝向与站位硬锁定");
+    expect(vidCall.inputValues.prompt).toContain("open [Shot 1] seamlessly from storyboard Panel 1 orientation");
+    expect(prod.outputs.openingSheet.fps).toBe(4);
+    expect(prod.outputs.receipt.hasOpeningSheet).toBe(true);
+    expect(prod.outputs.nextActionHint).toContain("review_segment");
+
+    // 4. 未审片时 inspect 推荐 review_segment；assemble 默认告警、require_reviewed=true 拦截
+    const beforeVidReview = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(beforeVidReview.segments[0].reviewStatus).toBe("pending");
+    expect(beforeVidReview.nextRecommendedAction.tool).toBe("review_segment");
+    await expect(
+      pkg.run({ action: "assemble_episode", inputs: { series: "双审查闸门剧", episode_no: "1", require_reviewed: true } }),
+    ).rejects.toThrow("require_reviewed=true");
+    const warnAssemble = await pkg.run({ action: "assemble_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(warnAssemble.outputs.unreviewedSegments).toEqual(["s01"]);
+    expect(warnAssemble.outputs.reviewWarning).toContain("s01");
+
+    // 5. review_segment 返回 openingSheet/storyboardImage/audioRefSummary/新增审片项，retake -> produce_segment，pass -> assemble_episode
+    const rv = await pkg.run({ action: "review_segment", inputs: { series: "双审查闸门剧", episode_no: "1", segment: "s01" } });
+    expect(rv.outputs.openingSheet.fps).toBe(4);
+    expect(rv.outputs.storyboardImage.assetId).toBe("sb-s01");
+    expect(rv.outputs.auditChecklist[0].dimension).toContain("开场前3秒防穿模");
+    expect(rv.outputs.auditChecklist[1].dimension).toContain("音轨与角色年龄声线");
+
+    await pkg.run({
+      action: "review_segment",
+      inputs: { series: "双审查闸门剧", episode_no: "1", segment: "s01", review_verdict: "retake", director_notes: "修正起帧正面朝向" },
+    });
+    const afterRetake = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(afterRetake.nextRecommendedAction.tool).toBe("produce_segment");
+    expect(afterRetake.segments[0].reviewStatus).toBe("retake");
+
+    await pkg.run({
+      action: "review_segment",
+      inputs: { series: "双审查闸门剧", episode_no: "1", segment: "s01", review_verdict: "pass" },
+    });
+    const afterVidPass = await pkg.run({ action: "inspect_episode", inputs: { series: "双审查闸门剧", episode_no: "1" } });
+    expect(afterVidPass.stages.segmentsReviewed).toBe(1);
+    expect(afterVidPass.nextRecommendedAction.tool).toBe("assemble_episode");
+
+    // 6. package.json 契约已注册 review_story
+    const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf8"));
+    expect(pkgJson.zaneScenePackage.version).toBe("3.4.0");
+    expect(pkgJson.zaneScenePackage.presentation.workspace.multiTurn.stageActions.some((a) => a.action === "review_story")).toBe(true);
+    expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.toolName === "review_story")).toBe(true);
+    const assembleAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "assemble_episode");
+    expect(assembleAction.inputFields).toContain("require_reviewed");
+  });
+
+  test("v3.4.0 评审回归：剧名含正则元字符不崩溃、无 notes retake 生效、历史 take 审片不污染活跃 take、storyChecklist 读取 detail", async () => {
+    const { buildStoryReviewChecklist } = await import("../lib/director.mjs");
+    const cl = buildStoryReviewChecklist({
+      checks: [{ dimension: "赌注与规则前置", passed: false, detail: "缺少明确门槛" }],
+    });
+    expect(cl[0].passed).toBe(false);
+    expect(cl[0].check).toContain("缺少明确门槛");
+
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    const trickySeries = "测试(第一季+特别篇";
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: trickySeries,
+        series_bible: "主角设定",
+        character_assets: [
+          { assetId: "c1", assetVersion: 1, assetName: `${trickySeries}-主角`, voiceRef: "/v/1.wav" },
+          { assetId: "c-empty", assetVersion: 1, url: "/no-name.png" },
+        ],
+      },
+    });
+    await pkg.run({ action: "create_episode", inputs: { series: trickySeries, episode_no: "1", script: "主角出场。" } });
+    const eKey = stateMod.episodeStoreKey(trickySeries, "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "completed",
+        activeTakeId: "t-new",
+        speakers: ["主角"],
+        files: ["/v/new.mp4"],
+        director_review: { takeId: "t-new", verdict: "pass", at: "2026-12-25T00:00:00.000Z" },
+        takes: [
+          { takeId: "t-old", status: "completed", files: ["/v/old.mp4"] },
+          { takeId: "t-new", status: "completed", files: ["/v/new.mp4"] },
+        ],
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    // 正则元字符剧名不崩溃，且空名资产不误匹配 speakers
+    const rv = await pkg.run({ action: "review_segment", inputs: { series: trickySeries, episode_no: "1", segment: "s01" } });
+    expect(rv.outputs.audioRefSummary).toHaveLength(1);
+    expect(rv.outputs.audioRefSummary[0].name).toBe("主角");
+
+    // 审查历史 take_id 不污染已通过的活跃 take
+    await pkg.run({
+      action: "review_segment",
+      inputs: { series: trickySeries, episode_no: "1", segment: "s01", take_id: "t-old", review_verdict: "retake", director_notes: "旧版有问题" },
+    });
+    const afterHist = (await mock.framework.store.get(eKey)).value;
+    expect(stateMod.resolveSegmentReviewStatus(afterHist.segments.s01)).toBe("passed");
+    expect(afterHist.segments.s01.takes.find((t) => t.takeId === "t-old").director_review.verdict).toBe("retake");
+
+    // 不带 director_notes 的 review_verdict='retake' 仍标记为 retake
+    const noNotesRetake = await pkg.run({
+      action: "review_segment",
+      inputs: { series: trickySeries, episode_no: "1", segment: "s01", review_verdict: "retake" },
+    });
+    expect(noNotesRetake.outputs.reviewStatus).toBe("retake");
+    expect(noNotesRetake.outputs.nextActionHint).toContain("待重拍");
   });
 });
