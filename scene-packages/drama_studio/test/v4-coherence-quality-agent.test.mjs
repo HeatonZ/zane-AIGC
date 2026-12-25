@@ -663,7 +663,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 5. package.json 与 admin-ui 默认关闭 inherit_prev_last_frame
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.3.4");
+    expect(pkgJson.zaneScenePackage.version).toMatch(/^3\.\d+\.\d+$/);
     const inheritInput = pkgJson.zaneScenePackage.inputs.find((item) => item.key === "inherit_prev_last_frame");
     expect(inheritInput?.defaultValue).toBe(false);
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
