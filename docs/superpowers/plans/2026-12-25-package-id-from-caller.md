@@ -10,9 +10,8 @@
 1. 给 `EpisodeChildAdmission` 增加必填无默认值字段 `package_id: str`（docstring 说明为「调用方声明的业务包 id」，缺参直接抛 `TypeError`，不偷偷回退）。当前代码库不存在 `EpisodeScope` 类，实际只有 `EpisodeChildAdmission`。
 2. `verify()` 改用 `self.package_id not in subject.package_ids`；`MemoryRunStore` 比较 `!= episode_admission.package_id`；`PostgresRunStore` SQL 改为 `b.package_id = %s` 与 `package_id = %s`，参数传 `episode_admission.package_id`。错误码 `EPISODE_OWNER_AUTH_CHANGED` / `EPISODE_SCOPE_REQUIRED`、文案、触发条件顺序不变。
 3. 调用链传参：
-   - `EpisodeWriteFence` 增加可选字段 `package_id: str | None = None`（默认 None 不猜业务包）。
-   - `operator_episode.py` 构造 `EpisodeWriteFence(..., package_id=PACKAGE)`。
-   - `service.py` 构造 `EpisodeChildAdmission` 时要求 `episode_fence.package_id` 非空（缺失则抛 `ApiError(403, "EPISODE_SCOPE_REQUIRED", ...)` 或 ValueError，不默认回退 `drama_studio`），并传入 `package_id=episode_fence.package_id`。
+   - `operator_episode.py` 构造并调用 `self.packages.start_run(PACKAGE, ...)`，`PACKAGE`（`"drama_studio"`）即调用方声明的业务包 id。
+   - `service.py` 的 `start_run` 已有必填位置参数 `package_id`（业务包侧传入），构造 `EpisodeChildAdmission` 时直接传入该 `package_id`；若 `episode_fence` 存在而 `package_id` 为空则 fail-closed 抛 `EPISODE_SCOPE_REQUIRED`，不默认回退。
    - 既有测试 `scripts/test_admin_owner_episodes.py` 两处直接构造显式补 `PACKAGE`。
 4. `package.json` 版本 `0.15.11` → `0.15.12`（仓库无 package-lock 跟踪文件）。
 

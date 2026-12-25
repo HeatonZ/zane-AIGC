@@ -340,7 +340,7 @@ class MemoryRunStore:
                 await episode_admission.verify(owner_user_id, package_run_id)
                 code_id = card_code_id_from_owner(episode_admission.owner_id)
                 if code_id is not None and (self._credit_repo is None or
-                    await self._credit_repo.active_package_for_code_id(code_id, self._now()) != "drama_studio"):
+                    await self._credit_repo.active_package_for_code_id(code_id, self._now()) != episode_admission.package_id):
                     raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
             if max_active_runs_per_user is not None and owner_user_id is not None:
                 active = sum(
@@ -1078,20 +1078,20 @@ class PostgresRunStore:
                     raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "当前部署无法在入队事务中核实该用户")
                 await cur.execute("""
                     SELECT 1 FROM redeem_codes c JOIN redeem_batches b ON b.batch_id = c.batch_id
-                    WHERE c.code_id = %s AND c.status <> 'voided' AND b.package_id = 'drama_studio'
+                    WHERE c.code_id = %s AND c.status <> 'voided' AND b.package_id = %s
                     AND (b.expires_at IS NULL OR b.expires_at > clock_timestamp()) FOR SHARE OF c,b
-                """, (code_id,))
+                """, (code_id, episode_admission.package_id))
                 if not await cur.fetchone():
                     raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
                 # The persisted parent must match this exact owner, episode and actor in the same
                 # transaction that inserts the child and reserves its credits.
                 await cur.execute("""
                     SELECT 1 FROM code_package_runs
-                    WHERE package_run_id = %s AND package_id = 'drama_studio' AND status = 'running'
+                    WHERE package_run_id = %s AND package_id = %s AND status = 'running'
                     AND owner_user_id = %s AND snapshot_jsonb->'operatorAction'->>'targetOwnerId' = %s
                     AND snapshot_jsonb->'operatorAction'->>'episodeRef' = %s
                     AND snapshot_jsonb->'operatorAction'->>'actorUserId' = %s FOR SHARE
-                """, (package_run_id, owner_user_id, owner_user_id, episode_admission.episode_ref, episode_admission.actor_id))
+                """, (package_run_id, episode_admission.package_id, owner_user_id, owner_user_id, episode_admission.episode_ref, episode_admission.actor_id))
                 if not await cur.fetchone():
                     raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "授权父任务已关闭或目标不符")
 
