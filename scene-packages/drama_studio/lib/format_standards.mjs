@@ -487,6 +487,36 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
   return "【声音轨硬约束（严禁任何音乐与配乐）】本段视频严禁生成任何背景音乐（BGM）、配乐、旋律、鼓点伴奏、乐器演奏或管弦/电子配乐（No background music, no BGM, no soundtrack, no musical score, no instruments）；声音轨只允许保留必要的角色原声对白与贴合画面动作的真实物理/环境音效（Dialogue and diegetic SFX/foley only）。";
 }
 
+const CALM_INACTIVE_SHOT_RE = /(?:暗沉|无光|未激活|尚未|平静|无特效|无雷光|无发光)/;
+const BURST_LIGHT_SHOT_RE = /(?<!无)(?<!没有)(?<!未)(?:雷光|闪电|雷电|炸亮|爆炸|爆发|金光|光柱|电光|火光|炫光|异象)/;
+const EXPLICIT_NO_BURST_RE = /(?:无特效|无雷光|无发光|无电光|无光|没有光)/;
+const STYLE_BURST_CLAUSE_TAIL_RE = /[+＋、，,]\s*[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*/g;
+const STYLE_BURST_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*?(?:[+＋、，,]\s*|$)/g;
+
+/** 判断单镜画面是否属于平静/未激活状态（不应被全局雷光/爆点风格词污染） */
+export function isCalmNonBurstShot(shotText) {
+  const txt = String(shotText || "");
+  if (!txt) return false;
+  if (EXPLICIT_NO_BURST_RE.test(txt)) return !/(?:骤然|炸亮|爆发|破防|猛然|轰然).{0,6}(?:金光|雷光|闪电|爆炸|光柱)/.test(txt);
+  if (BURST_LIGHT_SHOT_RE.test(txt)) return false;
+  return CALM_INACTIVE_SHOT_RE.test(txt) || true;
+}
+
+/** 对平静/未激活单镜净化全局 style 中的雷光/爆点词，避免跨镜色温与闪电跳变 */
+export function sanitizeStyleForNonBurstShot(style, shotText) {
+  const raw = String(style || "").trim();
+  if (!raw || !isCalmNonBurstShot(shotText)) return raw;
+  const cleaned = raw
+    .replace(STYLE_BURST_CLAUSE_TAIL_RE, "")
+    .replace(STYLE_BURST_CLAUSE_HEAD_RE, (m) => (m.startsWith("；") || m.startsWith(";") || m.startsWith("。") ? m[0] : ""))
+    .replace(/[+＋、，,]\s*(?=[；;。]|$)/g, "")
+    .replace(/([；;。])\s*[；;。]+/g, "$1")
+    .replace(/^\s*[+＋、，,；;。]+\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || raw;
+}
+
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;
 const CLIFFHANGER_SIGNAL_RE = /悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|危机|杀意|冷笑|来袭|倒计时|门开了|谁|余韵|细思极恐|推门|低语|断章|没想到|反锁|暗手|截胡/;
 const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|悬念|卡点|反转|真相|未完|黑影|突然|猛地|下一秒|竟然|原来|睁眼|亮出|锁定|杀意|来袭|门开了|推门|低语|断章|打脸|掀桌|撕碎|爽点|高光|逆转|暴露|底牌|碾压|霸气|反击|拆穿|绝杀|董事长|宗主|首富|身份|压迫|赌约|筹码|加码|立誓|轻蔑|质疑|强撑|变脸|破防|拱火|试探|反问|逼近|异常|冷眼|嘲弄|起哄|死契|当众|代价|反差|愣住|脸色|嘴硬|挑衅|逼问|蓄压|回怼|压制|预期违背|反套路|卡Bug|漏洞|脑补|迪化|截胡|护短|撑腰|信息差|噎住|语塞|反锁|录音|将计就计|暗手|失声|没想到/;

@@ -349,7 +349,7 @@ def detect_storyboard_panel_boxes(img: Any, expected_count: int = 0) -> list[tup
 
 
 def _crop_and_fit_canvas(img: Any, target_w: int, target_h: int) -> Any:
-    """Center-crop to target aspect ratio and resize cleanly without distortion."""
+    """Fit to target aspect ratio without distortion, biasing tall-to-wide crops upward to keep heads/faces."""
     from PIL import Image
 
     cw, ch = img.size
@@ -360,7 +360,7 @@ def _crop_and_fit_canvas(img: Any, target_w: int, target_h: int) -> Any:
         cropped = img.crop((off, 0, off + nw, ch))
     else:
         nh = max(1, int(round(cw / target_ratio)))
-        off = (ch - nh) // 2
+        off = int(round((ch - nh) * 0.22))
         cropped = img.crop((0, off, cw, off + nh))
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
 

@@ -1194,8 +1194,144 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.5.1");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.6.0");
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "storyboard_mode")?.options).toContain("panel_keyframes");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');
+  });
+
+  test("v3.6.0 I2V 逐镜原生串行起帧（panel_keyframes）、风格雷光净化与 per_panel 直用不拆拼图", async () => {
+    const { isCalmNonBurstShot, sanitizeStyleForNonBurstShot } = await import("../lib/format_standards.mjs");
+    const dirtyStyle = "3D国漫电影感横屏漫剧，16:9，高对比戏剧光影，青蓝冷调基底+紫白雷光爆点；角色外貌服装跨镜头严格一致。";
+    expect(isCalmNonBurstShot("骨龄石暗沉无光，唐欣妍五指自然贴石微笑")).toBe(true);
+    expect(isCalmNonBurstShot("骨龄石最下方凹槽骤然炸亮金光")).toBe(false);
+    expect(isCalmNonBurstShot("暗沉石碑骤然炸亮金光")).toBe(false);
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石暗沉无光，唐欣妍微笑")).not.toContain("雷光爆点");
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石暗沉无光，唐欣妍微笑")).toContain("青蓝冷调基底");
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石最下方凹槽骤然炸亮金光")).toContain("紫白雷光爆点");
+
+    const imageCalls = [];
+    const videoCalls = [];
+    const exportCalls = [];
+    const mock = createMockFramework({
+      image: ({ runId, inputValues }) => {
+        imageCalls.push({ runId, inputValues: structuredClone(inputValues) });
+        return {
+          runId,
+          status: "completed",
+          outputs: [{ key: "result", type: "image_list", value: [`/api/v1/self/runs/${runId}/media/kf.png`] }],
+        };
+      },
+      video: ({ runId, inputValues }) => {
+        videoCalls.push({ runId, inputValues: structuredClone(inputValues) });
+        return {
+          runId,
+          status: "completed",
+          outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/seg.mp4`] }],
+        };
+      },
+    });
+    mock.framework.localExport.writePlan = async (plan) => {
+      exportCalls.push(structuredClone(plan));
+      if (plan.kind === "concat-segment-clips") {
+        return {
+          file: "/api/v1/assets/stitched-seq/versions/1/media",
+          ref: { assetId: "stitched-seq", assetVersion: 1, previewUrl: "/api/v1/assets/stitched-seq/versions/1/media" },
+          frames: [{ position: "start", timestampSec: 0, previewUrl: "/f/s.png" }],
+          lastFrame: { assetId: "lf-seq", assetVersion: 1, previewUrl: "/f/e.png" },
+          contactSheet: { previewUrl: "/f/cs.png", fps: 1 },
+          openingSheet: { previewUrl: "/f/open.png", fps: 4, windowSec: 3 },
+          qc: { passed: true, warnings: [], probe: { width: 1920, height: 1080, fps: 24, durationSec: 10 } },
+        };
+      }
+      return { url: "/api/v1/self/exports/merged.mp4", mode: "concat_copy", durationSec: 10 };
+    };
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "串行起帧测试剧",
+        style: dirtyStyle,
+        ratio: "16:9 (Widescreen)",
+        series_bible: "唐欣妍：5岁女童。玄冥长老：50岁男长老。",
+        character_assets: [
+          { ...TANG_REF, voiceRef: "/v/txy.wav", voiceNote: "5岁奶音" },
+          { assetId: "elder-seq", assetVersion: 1, assetName: "串行起帧测试剧-玄冥长老", voiceRef: "/v/elder.wav", voiceNote: "威严男声" },
+        ],
+        scene_assets: [PLAZA_REF],
+      },
+    });
+    await pkg.run({ action: "create_episode", inputs: { series: "串行起帧测试剧", episode_no: "1", script: "唐欣妍登阶测灵。" } });
+    const eKey = stateMod.episodeStoreKey("串行起帧测试剧", "1");
+    const initDoc = await mock.framework.store.get(eKey);
+    const legacySheet = { assetId: "legacy-sheet-s03", assetVersion: 1, previewUrl: "/legacy-s03.png" };
+    initDoc.value.segments = {
+      s03: {
+        segment: "s03",
+        status: "draft",
+        storyboard_mode: "sheet",
+        panel_count: 3,
+        storyboard_image: legacySheet,
+        brief: "旧拼图 brief",
+      },
+    };
+    await mock.framework.store.set(eKey, initDoc.value, { expectedRevision: initDoc.revision });
+
+    // 1. 生成 3 张原生 16:9 串行起帧
+    const sbRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: {
+        series: "串行起帧测试剧",
+        episode_no: "1",
+        segment: "s03",
+        storyboard_mode: "panel_keyframes",
+        ratio: "16:9 (Widescreen)",
+        storyboard_shots: [
+          { panel_index: 1, shot_type: "极低机位仰拍", visual: "唐欣妍完整头顶双丸子头大步踏阶", speaker: "玄冥长老", dialogue: "装神弄鬼！", duration_sec: 3 },
+          { panel_index: 2, shot_type: "中近景", visual: "骨龄石正面5个暗淡凹槽，全碑无光，唐欣妍小手贴底槽微笑", speaker: "唐欣妍", dialogue: "急什么，石头醒了呢。", duration_sec: 3 },
+          { panel_index: 3, shot_type: "过肩中近景", visual: "延续镜2青蓝基调与5个凹槽，底槽刚透一丝微弱金光初醒，长老刚惊疑睁眼", speaker: "玄冥长老", dialogue: "这……怎么可能？！", duration_sec: 4 },
+        ],
+      },
+    });
+    expect(sbRes.outputs.storyboardMode).toBe("panel_keyframes");
+    expect(sbRes.outputs.segmentsPlanned).toEqual(["s03"]);
+    expect(imageCalls).toHaveLength(3);
+    expect(imageCalls[0].inputValues.prompt).toContain("I2V 0.00s 起始帧原则");
+    expect(imageCalls[0].inputValues.prompt).not.toContain("雷光爆点");
+    expect(imageCalls[1].inputValues.prompt).toContain("跨镜视觉连续性硬锁");
+    expect(imageCalls[1].inputValues.prompt).not.toContain("雷光爆点");
+    const savedKfs = sbRes.outputs.panelKeyframesBySegment.s03;
+    expect(savedKfs).toHaveLength(3);
+    expect(imageCalls[1].inputValues.images[0].assetId).toBe(savedKfs[0].assetId);
+    expect(imageCalls[2].inputValues.images[0].assetId).toBe(savedKfs[1].assetId);
+    // 原有 Ref2VA storyboard_image 必须保留未覆盖
+    const afterSb = (await mock.framework.store.get(eKey)).value;
+    expect(afterSb.segments.s03.storyboard_image.assetId).toBe("legacy-sheet-s03");
+    expect(afterSb.segments.s03.panel_keyframes_source).toBe("sequential_keyframes");
+
+    // 2. run_segment first_frame_refs/per_panel 直接复用 3 张原生起帧，不调用 split-storyboard-panels
+    const runRes = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "串行起帧测试剧",
+        episode_no: "1",
+        segment: "s03",
+        target_seconds: 10,
+        production_route: "first_frame_refs",
+        panel_split_mode: "per_panel",
+      },
+    });
+    expect(exportCalls.some((p) => p.kind === "split-storyboard-panels")).toBe(false);
+    expect(videoCalls).toHaveLength(3);
+    expect(videoCalls.map((c) => c.inputValues.first_frame[0].assetId)).toEqual(savedKfs.map((k) => k.assetId));
+    expect(videoCalls[1].inputValues.prompt).not.toContain("紫白雷光爆点");
+    expect(videoCalls[1].inputValues.prompt).toContain("【本镜状态克制锁】");
+    expect(videoCalls[2].inputValues.prompt).not.toContain("【本镜状态克制锁】");
+    expect(runRes.outputs.receipt.subClipCount).toBe(3);
+    // run_segment 执行后仍须保留 panel_keyframes_source === "sequential_keyframes" 不被旧 storyboard_image 覆盖
+    const afterRun = (await mock.framework.store.get(eKey)).value;
+    expect(afterRun.segments.s03.panel_keyframes_source).toBe("sequential_keyframes");
+    expect(afterRun.segments.s03.storyboard_image.assetId).toBe("legacy-sheet-s03");
   });
 });

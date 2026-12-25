@@ -990,3 +990,17 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
                     other_exec,
                 )
             self.assertEqual(caught.exception.status_code, 404)
+
+    def test_crop_and_fit_canvas_biases_tall_to_wide_crop_upward(self) -> None:
+        from PIL import Image, ImageDraw
+        from backend.domains.packages.runtime import _crop_and_fit_canvas
+
+        # Tall portrait (400x800): red head marker near top (y=120..220), blue body below
+        tall = Image.new("RGB", (400, 800), (20, 40, 180))
+        ImageDraw.Draw(tall).rectangle([150, 120, 250, 220], fill=(240, 30, 30))
+        fitted = _crop_and_fit_canvas(tall, 1280, 720)
+        self.assertEqual(fitted.size, (1280, 720))
+        # Red marker should remain visible in upper portion of the 16:9 crop (offset ~0.22*575=126)
+        sample = fitted.getpixel((640, 120))
+        self.assertGreater(sample[0], 200)
+        self.assertLess(sample[2], 80)
