@@ -97,8 +97,26 @@ function buildShotTimelineLines({
   const effectiveDialogueItems = Array.isArray(dialogueEntries) && dialogueEntries.length
     ? dialogueEntries
     : (Array.isArray(dialogueLines) ? dialogueLines : []);
-  const getAudioTag = (idx) => {
-    const binding = Array.isArray(speakerBindings) ? speakerBindings[idx] : null;
+  const getAudioTag = (idx, speakerName = "") => {
+    const bindings = Array.isArray(speakerBindings) ? speakerBindings : [];
+    const normSpeaker = normalizeSpeakerKey(speakerName);
+    if (normSpeaker && bindings.length) {
+      // Pass 1: exact normalized match first (avoids "长老" stealing "大长老")
+      for (const binding of bindings) {
+        const bn = normalizeSpeakerKey(binding?.speaker);
+        if (bn && bn === normSpeaker) return binding?.audio || "";
+      }
+      // Pass 2: substring fallback
+      for (const binding of bindings) {
+        const bn = normalizeSpeakerKey(binding?.speaker);
+        if (bn && (bn.includes(normSpeaker) || normSpeaker.includes(bn))) {
+          return binding?.audio || "";
+        }
+      }
+      // If a speaker was named explicitly and matches none of the bound voices, do not guess another speaker's voice
+      return "";
+    }
+    const binding = bindings[idx];
     return binding?.audio || "";
   };
 
@@ -108,7 +126,13 @@ function buildShotTimelineLines({
       ? [singleBeat.shot_type, singleBeat.camera_move || singleBeat.camera, singleBeat.visual || singleBeat.action || singleBeat.summary].filter(Boolean).join(", ")
       : String(brief || "").trim();
     const formattedLines = effectiveDialogueItems
-      .map((item, i) => formatDialogueLineForH3(item, i, speakerSubjectMap, allowInnerMonologue, getAudioTag(i)))
+      .map((item, i) => {
+        const rawText = item && typeof item === "object" ? String(item.line || "").trim() : String(item || "").trim();
+        const itemSpeaker = item && typeof item === "object"
+          ? String(item.speaker || singleBeat?.speaker || "").trim()
+          : (rawText.match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]/)?.[1]?.trim() || String(singleBeat?.speaker || "").trim());
+        return formatDialogueLineForH3(item, i, speakerSubjectMap, allowInnerMonologue, getAudioTag(i, itemSpeaker));
+      })
       .filter(Boolean);
     const dialogueSuffix = formattedLines.length ? ` ${formattedLines.join(" ")}` : "";
     return {
@@ -146,21 +170,28 @@ function buildShotTimelineLines({
       const sourceItem = matchedEntryIdx >= 0
         ? effectiveDialogueItems[matchedEntryIdx]
         : (beat.speaker ? `${beat.speaker}：${beat.dialogue}` : beat.dialogue);
+      const sourceSpeaker = sourceItem && typeof sourceItem === "object"
+        ? String(sourceItem.speaker || beat.speaker || "").trim()
+        : (String(sourceItem || "").match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]/)?.[1]?.trim() || String(beat.speaker || "").trim());
       beatDialogue = formatDialogueLineForH3(
         sourceItem,
         entryIdx,
         speakerSubjectMap,
         allowInnerMonologue,
-        getAudioTag(entryIdx),
+        getAudioTag(entryIdx, sourceSpeaker),
       );
       speakerCounter += 1;
     } else if (!anyBeatHasDialogue && i < effectiveDialogueItems.length) {
+      const fallbackItem = effectiveDialogueItems[i];
+      const fallbackSpeaker = fallbackItem && typeof fallbackItem === "object"
+        ? String(fallbackItem.speaker || beat.speaker || "").trim()
+        : (String(fallbackItem || "").match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]/)?.[1]?.trim() || String(beat.speaker || "").trim());
       beatDialogue = formatDialogueLineForH3(
-        effectiveDialogueItems[i],
+        fallbackItem,
         i,
         speakerSubjectMap,
         allowInnerMonologue,
-        getAudioTag(i),
+        getAudioTag(i, fallbackSpeaker),
       );
     }
     const prefix = i === 0
@@ -207,7 +238,7 @@ export function buildH3StructuredPromptBlock({
 
   if (isRefFamily) {
     if (mode === "i2va_ref2va") {
-      subjectDefLines.push("First Frame (locked 0.00s opening frame of [Shot 1]): exact visual composition, framing, lighting, character faces, and textures to open seamlessly from; do NOT renumber the first frame as <Picture 1>.");
+      subjectDefLines.push("First Frame (locked 0.00s opening frame of [Shot 1]): exact visual composition, framing, lighting, character faces, and textures to open seamlessly from; do NOT treat the first frame as a numbered reference picture.");
     }
     for (let i = 0; i < refEntries.length; i++) {
       const entry = refEntries[i];
@@ -267,7 +298,7 @@ export function buildH3StructuredPromptBlock({
       ? `${style ? `${style}. ` : ""}First-frame locked ${effectiveDuration}s sequence with character/scene/voice reference conditioning and ${timeline.shotCount} clean shot(s).`
       : `${style ? `${style}. ` : ""}Multi-reference ${effectiveDuration}s dramatic sequence with strict character/scene/storyboard lock and ${timeline.shotCount} clean hard-cut shot(s).`;
     const retentionText = mode === "i2va_ref2va"
-      ? "retention_analysis: Open [Shot 1] at 0.00 seconds seamlessly from the locked first frame preserving exact composition, lighting, textures, and facial fidelity; keep all defined <Picture N> subject/prop/scene identities and match <Audio M> voice timbres to speaking subjects; never render grid borders or text overlays."
+      ? "retention_analysis: Open [Shot 1] at 0.00 seconds seamlessly from the locked first frame preserving exact composition, lighting, textures, and facial fidelity; keep all defined subject/prop/scene identities from their source reference pictures and match reference audio voice timbres to speaking subjects; never render grid borders or text overlays."
       : "retention_analysis: Strictly preserve all defined subject facial features, costumes, props, and environment lighting from their source reference pictures; follow storyboard framing without rendering grid borders or text overlays; open [Shot 1] seamlessly from storyboard Panel 1 orientation and blocking to prevent early-frame morphing or clipping; match reference audio voice timbres to speaking subjects.";
     const sections = [
       headerLabel,
