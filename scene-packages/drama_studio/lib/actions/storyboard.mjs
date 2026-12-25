@@ -43,7 +43,9 @@ function resolveSheetOffset(inputs) {
     const n = Number(inputs.sheet_offset);
     if (Number.isFinite(n) && n >= 0) return Math.min(200, Math.floor(n));
   }
-  const startSeg = typeof inputs?.start_segment === "string" ? inputs.start_segment.trim() : "";
+  const startSeg = typeof inputs?.start_segment === "string"
+    ? inputs.start_segment.trim()
+    : (typeof inputs?.segment === "string" ? inputs.segment.trim() : "");
   if (startSeg) {
     const match = startSeg.match(/^s?0*(\d+)$/i);
     if (match) {
@@ -250,6 +252,7 @@ export function buildBoardsFromContext({
   if (planBeats.length) {
     return planBeats.slice(offset, offset + limit).map((beat, idx) => {
       const sheetIndex = offset + idx + 1;
+      const summary = String(beat.summary || beat.visual || beat.action || `第 ${sheetIndex} 镜`).trim();
       const action = String(beat.visual || beat.action || summary).trim();
       const shotType = String(beat.shot_type || beat.camera || "近景/特写").trim();
       const cameraMove = String(beat.camera_move || "电影感推进").trim();
@@ -580,12 +583,19 @@ export async function generateStoryboard({ framework, inputs, log }) {
     .map((r) => (typeof r === "object" ? String(r.assetName || r.name || "").trim() : ""))
     .filter(Boolean);
   const visualConsistencyLock = (lockedCharacterNames.length || lockedSceneNames.length)
-    ? `【跨页视觉与服装硬锁定】全程严格保持已定妆角色的服装配色、发型与年龄感（${lockedCharacterNames.join("、") || "参考图角色"}），主场景与昼夜光影基调统一（${lockedSceneNames.join("、") || "参考图场景"}），严禁在后半段漂移换衣或跳色温。`
+    ? `【跨页视觉与服装硬锁定】全程严格保持已定妆角色的服装配色、发型与年龄感（${lockedCharacterNames.join("、") || "参考图角色"}），服装领口、袖口、花纹与配饰必须 100% 忠实于角色定妆参考图，严禁擅自增减毛领、绒边或更改主配色；主场景与昼夜光影基调统一（${lockedSceneNames.join("、") || "参考图场景"}），严禁在后半段漂移换衣或跳色温。`
     : "";
+  const hasSingleSegmentTarget = Boolean(
+    typeof inputs?.segment === "string"
+    && inputs.segment.trim()
+    && (inputs.max_sheets === undefined || inputs.max_sheets === null || inputs.max_sheets === ""),
+  );
   const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
-  const maxSheets = Math.min(60, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
+  const maxSheets = hasSingleSegmentTarget
+    ? 1
+    : Math.min(60, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
   const sheetOffset = resolveSheetOffset(inputs);
-  const mergeMode = sheetOffset > 0 || inputs.merge_storyboard === true;
+  const mergeMode = sheetOffset > 0 || hasSingleSegmentTarget || inputs.merge_storyboard === true;
   const seed = (inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "")
     ? Number(inputs.seed)
     : undefined;
@@ -799,7 +809,7 @@ ${storyText}`
         const hasPlanStory = Boolean(epBefore.plan?.storyboard_story);
         const planHint = hasPlanStory ? "（可复用本集已生成的 plan.storyboard_story 拆分每段 1–3 个有序 beats）" : "";
         throw new Error(
-          `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【不静默降级】分镜图生成失败不会自动降级为单格关键帧；请先排查上游分镜/生图错误后重试，或直接调用 run_segment（MCP 工具名 produce_segment）传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
+          `${msg}\n【失败分类：${diag.category}】${diag.advice}\n【不静默降级】分镜图生成失败不会自动降级为单格关键帧；请先排查上游分镜/生图错误后重试，或直接调用 produce_segment（兼容动作名 run_segment）传入 series、episode_no、segment 与有序 beats（或 brief）逐段出片${planHint}。`,
         );
       }
     }
@@ -837,9 +847,29 @@ ${storyText}`
       boards.forEach((board, idx) => {
         const segId = board.segment || formatSegmentId(board.sheet_index || (sheetOffset + idx + 1));
         const existing = ep.segments[segId];
-        const dialogueLines = Array.isArray(board.panels)
-          ? board.panels.map((p) => String(p?.dialogue || "").trim()).filter(Boolean)
+        const normalizedPanels = Array.isArray(board.panels)
+          ? board.panels.map((p, pIdx) => ({
+              panel_index: Number(p?.panel_index) || (pIdx + 1),
+              ...(p?.panel_no ? { panel_no: String(p.panel_no).trim() } : {}),
+              shot_type: String(p?.shot_type || "").trim(),
+              camera: String(p?.camera || p?.camera_move || "").trim(),
+              visual: String(p?.visual || p?.action || "").trim(),
+              dialogue: String(p?.dialogue || "").trim(),
+              speaker: String(p?.speaker || "").trim(),
+              ...(Number.isFinite(Number(p?.duration_sec)) && Number(p.duration_sec) > 0
+                ? { duration_sec: Number(p.duration_sec) }
+                : {}),
+            }))
           : [];
+        const dialogueLines = normalizedPanels
+          .map((p) => {
+            if (!p.dialogue) return "";
+            if (p.speaker && !/^[^：:]{1,20}[：:]/.test(p.dialogue)) {
+              return `${p.speaker}：${p.dialogue}`;
+            }
+            return p.dialogue;
+          })
+          .filter(Boolean);
         const boardImage = savedImages[idx] || existing?.storyboard_image || null;
         const isSingleFrame = effectiveMode === "single_frame" || Number(board.panel_count) === 1;
         const freshBrief = buildBriefFromBoard(board);
@@ -862,8 +892,9 @@ ${storyText}`
           brief: segBrief,
           director: extractBoardDirectorMeta(board) || existing?.director || null,
           target_seconds: board.duration_sec || existing?.target_seconds || formatPreset.recommendedSegmentSeconds,
-          panel_count: board.panel_count || (Array.isArray(board.panels) && board.panels.length ? board.panels.length : (isSingleFrame ? 1 : null)),
+          panel_count: board.panel_count || (normalizedPanels.length ? normalizedPanels.length : (isSingleFrame ? 1 : null)),
           storyboard_mode: effectiveMode,
+          ...(normalizedPanels.length ? { panels: normalizedPanels } : {}),
           speakers: segSpeakers,
           dialogue_lines: dialogueLines,
           asset_manifest: segAssetBinding.manifest,

@@ -1,0 +1,398 @@
+import { describe, expect, test } from "bun:test";
+import createPackage from "../index.mjs";
+import { buildBoardsFromContext } from "../lib/actions/storyboard.mjs";
+import {
+  extractExplicitlyNegatedText,
+  resolveSegmentAssetBindings,
+  stripNegatedAssetMentions,
+} from "../lib/state.mjs";
+import { createMockFramework } from "./mock-framework.mjs";
+
+const TANG_REF = {
+  assetId: "char-tang",
+  assetVersion: 1,
+  assetName: "穿书恶毒女配推文片-唐欣妍（5岁）·定妆四视图设定页",
+  previewUrl: "/api/v1/assets/char-tang/versions/1/media",
+  voiceRef: "/api/v1/self/runs/voice-tang/media/tang.wav",
+  voiceNote: "5岁小女孩清脆童声",
+};
+const PLAZA_REF = {
+  assetId: "sc-plaza",
+  assetVersion: 1,
+  assetName: "穿书恶毒女配推文片-玄冥宗测灵广场",
+  previewUrl: "/api/v1/assets/sc-plaza/versions/1/media",
+};
+const ORB_INACTIVE_REF = {
+  assetId: "pr-orb-off",
+  assetVersion: 1,
+  assetName: "穿书恶毒女配推文片-测灵球（未激活版）·暗青铜三足底座",
+  previewUrl: "/api/v1/assets/pr-orb-off/versions/1/media",
+};
+const ORB_ACTIVE_REF = {
+  assetId: "pr-orb-on",
+  assetVersion: 1,
+  assetName: "穿书恶毒女配推文片-测灵球（雷灵根爆发版）",
+  previewUrl: "/api/v1/assets/pr-orb-on/versions/1/media",
+};
+const BONE_REF = {
+  assetId: "pr-bone",
+  assetVersion: 1,
+  assetName: "穿书恶毒女配推文片-骨龄石",
+  previewUrl: "/api/v1/assets/pr-bone/versions/1/media",
+};
+
+describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
+  test("否定提及剥离：画面中无测灵球/无骨龄石不会误绑道具，且覆盖旧脏 savedManifest，但不影响未激活状态筛选", () => {
+    const negText = "晨雾中的玄冥宗测灵广场台下排队区。画面中无测灵球、无骨龄石。";
+    expect(stripNegatedAssetMentions(negText)).not.toContain("测灵球");
+    expect(stripNegatedAssetMentions(negText)).not.toContain("骨龄石");
+    expect(extractExplicitlyNegatedText(negText)).toContain("无测灵球");
+
+    const bound = resolveSegmentAssetBindings({
+      characterAssets: [TANG_REF],
+      sceneAssets: [PLAZA_REF],
+      propAssets: [ORB_INACTIVE_REF, ORB_ACTIVE_REF, BONE_REF],
+      contextText: negText,
+      speakers: ["家长甲", "唐欣妍"],
+      seriesName: "穿书恶毒女配推文片",
+      // 模拟修复前旧分镜写入的脏 manifest
+      savedManifest: {
+        cast: ["唐欣妍（5岁）·定妆四视图设定页"],
+        location: ["玄冥宗测灵广场"],
+        props: ["测灵球（未激活版）·暗青铜三足底座", "骨龄石"],
+      },
+    });
+    expect(bound.propAssets).toEqual([]);
+    expect(bound.excludedAssets.some((x) => x.type === "prop" && x.name.includes("测灵球"))).toBe(true);
+    expect(bound.excludedAssets.some((x) => x.type === "prop" && x.name.includes("骨龄石"))).toBe(true);
+
+    // 确认状态变体筛选仍使用完整原文（「完全不发光」不会丢失）
+    const inactiveBound = resolveSegmentAssetBindings({
+      characterAssets: [TANG_REF],
+      sceneAssets: [PLAZA_REF],
+      propAssets: [ORB_INACTIVE_REF, ORB_ACTIVE_REF],
+      contextText: "高台测灵球完全不发光，灰白浑浊。",
+      speakers: ["执事弟子"],
+      seriesName: "穿书恶毒女配推文片",
+    });
+    expect(inactiveBound.propAssets.map((p) => p.assetId)).toEqual(["pr-orb-off"]);
+  });
+
+  test("s01 实证回归：dry_run=true 零副作用预检 + 派生 3 个 [Shot] + 内心 OS 精准识别并绑定 <Picture 1>/<Audio 1>", async () => {
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "恶毒女配回归",
+        series_bible: "修仙世界·玄冥宗测灵广场｜唐欣妍5岁红衣双丸子头",
+        style: "3D国漫电影感横屏漫剧，16:9",
+        ratio: "16:9 (Widescreen)",
+        character_assets: [TANG_REF],
+        scene_assets: [PLAZA_REF],
+        prop_assets: [ORB_INACTIVE_REF, BONE_REF],
+      },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "恶毒女配回归",
+        episode_no: "1",
+        script: "测灵台开场冲突",
+      },
+    });
+    // 写入与真实 s01 相同的多格分镜结构（无 panels 字段、dialogue_lines 不含说话人前缀）
+    const epDoc = await mock.framework.store.get((await mock.framework.store.get("episode-state")).value ? "ep_test" : "ep_test");
+    expect(epDoc).toBeNull();
+    const stateMod = await import("../lib/state.mjs");
+    const eKey = stateMod.episodeStoreKey("恶毒女配回归", "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments.s01 = {
+      segment: "s01",
+      status: "draft",
+      target_seconds: 8,
+      panel_count: 3,
+      storyboard_mode: "sheet",
+      storyboard_image: { assetId: "sb-01", assetVersion: 1, assetName: "s01-分镜图" },
+      speakers: ["家长甲", "唐欣妍"],
+      dialogue_lines: [
+        "哪来的小乞丐，穿身红衣也配站前头？",
+        "（第一人称内心OS，嘴唇完全闭合）抢？名额我还不用抢。",
+      ],
+      asset_manifest: {
+        cast: ["唐欣妍（5岁）·定妆四视图设定页"],
+        location: ["玄冥宗测灵广场"],
+        props: ["测灵球（未激活版）·暗青铜三足底座", "骨龄石"],
+      },
+      brief: [
+        "【本段导演调度】戏剧功能：开场钩子",
+        "S1-1｜手持中近景｜机位/运镜：略低机位｜晨雾排队区，家长甲挡在唐欣妍前冷笑。画面中无测灵球、无骨龄石。｜台词：哪来的小乞丐，穿身红衣也配站前头？",
+        "S1-2｜过肩急推中近景｜机位/运镜：过肩急推｜唐欣妍圆眼直视不退，嘴唇紧闭。",
+        "S1-3｜近景切换｜机位/运镜：平视近景｜唐欣妍松拳站回旗杆旁，嘴唇闭合。｜台词：（第一人称内心OS，嘴唇完全闭合）抢？名额我还不用抢。",
+      ].join("\n"),
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    const beforeVideoCalls = mock.sceneCalls.filter((c) => c.scene === "video").length;
+    const dry = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "恶毒女配回归", episode_no: "1", segment: "s01", dry_run: true },
+      runId: "dry-s01",
+    });
+
+    // 1. 零副作用：未调用视频模型，且分段仍为 draft
+    expect(mock.sceneCalls.filter((c) => c.scene === "video").length).toBe(beforeVideoCalls);
+    expect(dry.dryRun).toBe(true);
+    const afterEp = (await mock.framework.store.get(eKey)).value;
+    expect(afterEp.segments.s01.status).toBe("draft");
+
+    // 2. 否定提及道具已排除（只有角色 + 场景 + 分镜图 = 3 张）
+    expect(dry.refMapping.map((r) => r.role)).toEqual(["character", "scene", "storyboard"]);
+    expect(dry.excludedAssets.some((x) => x.name.includes("测灵球"))).toBe(true);
+    expect(dry.excludedAssets.some((x) => x.name.includes("骨龄石"))).toBe(true);
+
+    // 3. H3 派生恰好 3 个 [Shot] 与 3 格分镜严格 1:1
+    expect(dry.lockedShotCount).toBe(3);
+    expect(dry.h3ShotCount).toBe(3);
+    expect(dry.sceneInputsPreview.prompt).toContain("[Shot 1]");
+    expect(dry.sceneInputsPreview.prompt).toContain("[Shot 2]");
+    expect(dry.sceneInputsPreview.prompt).toContain("[Shot 3]");
+    expect(dry.sceneInputsPreview.prompt).toContain("3 clean hard-cut shot(s)");
+    expect(dry.sceneInputsPreview.prompt).not.toContain("preserving exact facial identity, hairstyle, costume, and material textures");
+    expect(dry.sceneInputsPreview.prompt).toContain("keep background crowd organic and varied");
+
+    // 4. 唐欣妍内心 OS 精确识别并绑定 <Picture 1> 和 <Audio 1>
+    expect(dry.speakerBindings[1].speaker).toBe("唐欣妍");
+    expect(dry.speakerBindings[1].mode).toBe("inner_monologue");
+    expect(dry.speakerBindings[1].picture).toBe("<Picture 1>");
+    expect(dry.speakerBindings[1].audio).toBe("<Audio 1>");
+    expect(dry.sceneInputsPreview.prompt).toContain("says in an off-screen voiceover (lips remain closed)");
+    expect(dry.sceneInputsPreview.prompt).toContain("<d>[Chinese] 抢？名额我还不用抢。</d>");
+    expect(dry.sceneInputsPreview.prompt).not.toContain("<d>[Chinese] （第一人称内心OS");
+  });
+
+  test("跨空间硬切默认跳过上一段尾帧防污染，显式 inherit_prev_last_frame=true 仍强制保留", async () => {
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "跨空间测试", series_bible: "玄冥宗测灵广场" },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "跨空间测试", episode_no: "1", script: "测试跨镜" },
+    });
+
+    const eKey = stateMod.episodeStoreKey("跨空间测试", "1");
+    const stored = await mock.framework.store.get(eKey);
+    const tailRef = { assetId: "s02-end", assetVersion: 1, previewUrl: "/api/v1/assets/s02-end/versions/1/media" };
+    stored.value.segments = {
+      s02: {
+        segment: "s02",
+        status: "completed",
+        sceneRunId: "r-s02",
+        files: ["/api/v1/self/runs/r-s02/media/s02.mp4"],
+        lastFrame: tailRef,
+        previewFrames: [{ position: "end", exactEnd: true, ref: tailRef }],
+        asset_manifest: { cast: ["唐欣妍"], location: ["台下排队区"], props: [] },
+      },
+      s03: {
+        segment: "s03",
+        status: "draft",
+        panel_count: 1,
+        target_seconds: 8,
+        director: { cut_in: "顺着唐欣妍视线直接切上测灵高台" },
+        brief: "高台测灵球灰白无光",
+        asset_manifest: { cast: [], location: ["测灵高台"], props: [] },
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    const autoDry = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "跨空间测试", episode_no: "1", segment: "s03", dry_run: true },
+    });
+    expect(autoDry.prevFrameDecision.used).toBe(false);
+    expect(autoDry.prevFrameDecision.skippedReason).toContain("切上测灵高台");
+
+    const forcedDry = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "跨空间测试", episode_no: "1", segment: "s03", dry_run: true, inherit_prev_last_frame: true },
+    });
+    expect(forcedDry.prevFrameDecision.used).toBe(true);
+  });
+
+  test("assemble_episode 支持 allow_partial 粗剪预览，且检测削波风险自动启用 audioLimiter", async () => {
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "部分合片测试", series_bible: "世界观" },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "部分合片测试", episode_no: "1", script: "测试部分合片" },
+    });
+    const eKey = stateMod.episodeStoreKey("部分合片测试", "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "completed",
+        sceneRunId: "run-s01",
+        files: ["/api/v1/self/runs/run-s01/media/s01.mp4"],
+        qc: { passed: true, audio: { clippingRisk: false } },
+      },
+      s07: {
+        segment: "s07",
+        status: "completed",
+        sceneRunId: "run-s07",
+        files: ["/api/v1/self/runs/run-s07/media/s07.mp4"],
+        qc: { passed: false, audio: { clippingRisk: true }, warnings: ["削波风险"] },
+      },
+      s15: {
+        segment: "s15",
+        status: "running",
+        packageRunId: "dead-run-15",
+        activeTakeId: "t-15",
+        takes: [{ takeId: "t-15", status: "running", at: "2020-01-01T00:00:00.000Z" }],
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    // 默认全量合片仍拦截，且给出 allow_partial 修复提示
+    await expect(
+      pkg.run({ action: "assemble_episode", inputs: { series: "部分合片测试", episode_no: "1" } }),
+    ).rejects.toThrow("allow_partial");
+
+    // allow_partial=true 成功拼出 s01+s07 并因 s07 clippingRisk 自动开启 audioLimiter
+    const partial = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "部分合片测试", episode_no: "1", allow_partial: true },
+    });
+    expect(partial.outputs.isPartial).toBe(true);
+    expect(partial.outputs.skippedSegments).toEqual(["s15"]);
+    expect(partial.outputs.segments).toEqual(["s01", "s07"]);
+    expect(partial.outputs.autoAudioLimiterReason).toContain("削波");
+    expect(mock.exportPlans[0].audioLimiter).toBe(true);
+  });
+
+  test("inspect_episode 与 reset_stale_segments 闭环：检测卡死段 → 推荐工具 → 清理恢复", async () => {
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "自愈测试", series_bible: "世界观", character_assets: [TANG_REF], scene_assets: [PLAZA_REF] },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "自愈测试", episode_no: "1", script: "测试自愈" },
+    });
+    const eKey = stateMod.episodeStoreKey("自愈测试", "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "running",
+        activeTakeId: "t-bad",
+        storyboard_image: { assetId: "sb-1", assetVersion: 1 },
+        takes: [
+          { takeId: "t-ok", status: "completed", sceneRunId: "r-ok", files: ["/api/v1/self/runs/r-ok/media/v1.mp4"], at: "2020-01-01T00:00:00.000Z" },
+          { takeId: "t-bad", status: "running", at: "2020-01-01T01:00:00.000Z" },
+        ],
+      },
+      s15: {
+        segment: "s15",
+        status: "running",
+        activeTakeId: "t-15",
+        storyboard_image: { assetId: "sb-15", assetVersion: 1 },
+        takes: [{ takeId: "t-15", status: "running", at: "2020-01-01T01:00:00.000Z" }],
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    const before = await pkg.run({ action: "inspect_episode", inputs: { series: "自愈测试", episode_no: "1" } });
+    expect(before.staleRunningSegments.length).toBe(2);
+    expect(before.nextRecommendedAction.tool).toBe("reset_stale_segments");
+
+    const reset = await pkg.run({ action: "reset_stale_segments", inputs: { series: "自愈测试", episode_no: "1" } });
+    expect(reset.resetCount).toBe(2);
+    const byId = Object.fromEntries(reset.resetSegments.map((r) => [r.segment, r]));
+    expect(byId.s01.nextStatus).toBe("completed");
+    expect(byId.s01.restoredToTakeId).toBe("t-ok");
+    expect(byId.s15.nextStatus).toBe("draft");
+
+    const after = await pkg.run({ action: "inspect_episode", inputs: { series: "自愈测试", episode_no: "1", segment: "s15" } });
+    expect(after.staleRunningSegments.length).toBe(0);
+    expect(after.nextRecommendedAction.tool).toBe("produce_segment");
+    expect(after.segmentDetail.segment).toBe("s15");
+  });
+
+  test("storyboard.mjs planBeats 不再抛 ReferenceError，且单段重绘 segment 原地保留其他段并持久化 panels/speaker", async () => {
+    const boards = buildBoardsFromContext({
+      storyboardShots: [],
+      episodeDoc: { plan: { plan_json: { beats: [{ visual: "镜头画面", dialogue: "台词", speaker: "林晚", duration_sec: 5 }] } } },
+      baseStory: "",
+      maxSheets: 3,
+      formatPreset: { recommendedSegmentSeconds: 5 },
+      style: "3D国漫",
+      ratio: "9:16 (Portrait Widescreen)",
+      bible: "世界观",
+    });
+    expect(boards.length).toBe(1);
+    expect(boards[0].summary).toBe("镜头画面");
+
+    const mock = createMockFramework({
+      storyboard: ({ inputValues }) => {
+        expect(inputValues.max_sheets).toBe(1);
+        return {
+          runId: "sb-redraw-s03",
+          status: "completed",
+          outputs: [
+            { key: "storyboard", type: "text", value: "重绘 s03" },
+            {
+              key: "boards",
+              type: "json",
+              value: [{
+                sheet_index: 1,
+                duration_sec: 8,
+                panel_count: 2,
+                speakers: ["执事弟子", "男童"],
+                summary: "高台测灵淘汰",
+                panels: [
+                  { panel_index: 1, shot_type: "近景", visual: "灰白测灵球无光", speaker: "执事弟子", dialogue: "无灵根。" },
+                  { panel_index: 2, shot_type: "全景", visual: "架走男童", speaker: "男童", dialogue: "再让我测一次！" },
+                ],
+              }],
+            },
+            { key: "result", type: "image_list", value: ["/api/v1/self/runs/sb-redraw-s03/media/s03.png"] },
+          ],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    await pkg.run({ action: "create_series", inputs: { series: "单段重绘剧", series_bible: "世界观" } });
+    await pkg.run({ action: "create_episode", inputs: { series: "单段重绘剧", episode_no: "1", script: "完整剧本" } });
+    const eKey = stateMod.episodeStoreKey("单段重绘剧", "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s01: { segment: "s01", status: "completed", brief: "保留第一段" },
+      s03: { segment: "s03", status: "draft", brief: "旧第三段" },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    await pkg.run({ action: "generate_storyboard", inputs: { series: "单段重绘剧", episode_no: "1", segment: "s03" } });
+    const updated = (await mock.framework.store.get(eKey)).value;
+    expect(updated.segments.s01.brief).toBe("保留第一段");
+    expect(updated.segments.s03.panels.length).toBe(2);
+    expect(updated.segments.s03.dialogue_lines).toEqual(["执事弟子：无灵根。", "男童：再让我测一次！"]);
+  });
+});

@@ -37,6 +37,8 @@ const ACTION_LABELS = {
   design_visual_assets: "视觉定妆",
   manage_assets: "资产库管理",
   generate_storyboard: "分镜设计",
+  inspect_episode: "全景检查",
+  reset_stale_segments: "清理卡死状态",
   run_segment: "分段出片",
   produce_segment: "分段出片",
   select_take: "多版选片",
@@ -98,6 +100,7 @@ const state = {
   confirmSeries: null,
   confirmCount: 0,
   deletingSeries: false,
+  retakeModal: null, // { series, episodeNo, segment, notes, inheritPrev }
 };
 
 function esc(val) {
@@ -464,7 +467,7 @@ async function ensureShardsLoadedForEpisode(ep, { force = false } = {}) {
   }
 }
 
-async function runPackageAction(inputs, label) {
+async function runPackageAction(inputs, label, { asyncWait = false } = {}) {
   if (state.busyAction) return;
   state.busyAction = label || inputs.action || "处理中";
   showError("");
@@ -477,7 +480,7 @@ async function runPackageAction(inputs, label) {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inputs }),
+        body: JSON.stringify({ inputs, ...(asyncWait ? { asyncMode: true } : {}) }),
       },
     );
     if (!startRes.ok) {
@@ -487,6 +490,17 @@ async function runPackageAction(inputs, label) {
     const accepted = await startRes.json();
     const runId = accepted?.packageRunId;
     if (!runId) throw new Error("未返回任务编号");
+    if (asyncWait && accepted?.status === "running") {
+      state.toastMessage = `${label}已提交后台执行（${runId.slice(0, 8)}），稍后自动刷新`;
+      setTimeout(() => {
+        if (state.toastMessage && state.toastMessage.includes(runId.slice(0, 8))) {
+          state.toastMessage = "";
+          renderMain();
+        }
+      }, 6000);
+      await refreshAll({ forceShards: true });
+      return;
+    }
     let finalDetail = accepted;
     for (let i = 0; i < 60; i += 1) {
       if (finalDetail?.status && finalDetail.status !== "running") break;
@@ -716,6 +730,10 @@ function renderStoryboardsTab(ws) {
                     : sb.brief
                       ? `<div class="sb-dialogue" title="${esc(sb.brief)}">${esc(sb.brief.slice(0, 80))}</div>`
                       : `<div class="ledger-sub">无台词/拍摄简报</div>`}
+                  <div class="asset-card-actions">
+                    <button type="button" class="btn btn-sm" data-redraw-storyboard="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: sb.segment }))}" ${state.busyAction ? "disabled" : ""}>重绘分镜</button>
+                    <button type="button" class="btn btn-sm btn-accent" data-open-retake="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: sb.segment, notes: sb.directorReview?.director_notes || "" }))}" ${state.busyAction ? "disabled" : ""}>出这一段</button>
+                  </div>
                 </div>
               </article>`;
             })
@@ -741,7 +759,7 @@ function renderVideosTab(ws) {
           </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
-          ${ws.episodeNo ? `<button type="button" class="btn btn-accent" data-assemble-episode="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo }))}" ${(!m.canAssemble || state.busyAction) ? "disabled" : ""}>${m.mergedFile ? "重新合成整集" : "合成当前已完成分段"}</button>` : ""}
+          ${ws.episodeNo ? `<button type="button" class="btn btn-accent" data-assemble-episode="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, allowPartial: m.missingSegments.length > 0, readyCount: m.readyCount, totalCount: m.totalCount }))}" ${(!m.canAssemble || state.busyAction) ? "disabled" : ""}>${m.mergedFile ? "重新合成整集" : (m.missingSegments.length > 0 ? `预览粗剪（已出 ${m.readyCount}/${m.totalCount} 段）` : "合成整集")}</button>` : ""}
         </div>
       </div>
       ${m.mergedFile
@@ -751,7 +769,10 @@ function renderVideosTab(ws) {
 
   const staleSegs = ws.videos.filter((v) => v.effectiveStatus === "stale_running");
   const staleBannerHtml = staleSegs.length
-    ? `<div class="info-banner warn">检测到 <strong>${staleSegs.length} 个分段</strong>（${esc(staleSegs.map((s) => s.segment).join("、"))}）在分集账本里仍标记为“运行中”，但对应底层任务已取消或失败。如果该段已有历史完成版本，可直接点卡片上的「恢复上一版」同步回正常状态。</div>`
+    ? `<div class="info-banner warn" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <span>检测到 <strong>${staleSegs.length} 个分段</strong>（${esc(staleSegs.map((s) => s.segment).join("、"))}）在分集账本里仍标记为“运行中”，但对应底层任务已取消或失败。</span>
+        <button type="button" class="btn btn-sm btn-accent" data-reset-stale="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo }))}" ${state.busyAction ? "disabled" : ""}>一键清理全部卡死状态</button>
+      </div>`
     : "";
 
   const filteredVideos = ws.videos.filter((v) => {
@@ -805,12 +826,16 @@ function renderVideosTab(ws) {
                   </div>
                   ${qcBits.length ? `<div class="qc-line">${esc(qcBits.join(" · "))}${v.qc && v.qc.warningCount ? ` · <span class="qc-warn">${v.qc.warningCount} 告警</span>` : ""}</div>` : ""}
                   ${v.effectiveStatus === "stale_running" && v.staleReason ? `<div class="stale-reason" title="${esc(v.staleReason)}">原任务已停：${esc(v.staleReason.slice(0, 48))}</div>` : ""}
+                  ${v.directorReview?.pendingRetake && v.directorReview?.director_notes ? `<div class="review-note-pill" title="${esc(v.directorReview.director_notes)}">待生效讲戏：${esc(v.directorReview.director_notes.slice(0, 48))}</div>` : ""}
                   ${v.dialogueLines.length ? `<div class="sb-dialogue" title="${esc(v.dialogueLines.join("\n"))}">${esc(v.dialogueLines[0])}</div>` : ""}
                   <div class="asset-card-actions">
-                    ${v.totalTakeCount > 1 ? `<button type="button" class="btn btn-sm btn-accent" data-open-takes="${esc(v.segment)}">多版选片 (${v.totalTakeCount})</button>` : ""}
-                    ${v.effectiveStatus === "stale_running" && v.fallbackTake ? `<button type="button" class="btn btn-sm btn-accent" data-select-take="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: v.segment, takeId: v.fallbackTake.takeId }))}" ${state.busyAction ? "disabled" : ""}>恢复上一版</button>` : ""}
+                    <button type="button" class="btn btn-sm btn-accent" data-open-retake="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: v.segment, notes: v.directorReview?.director_notes || "" }))}" ${state.busyAction ? "disabled" : ""}>${v.effectiveStatus === "completed" ? "讲戏重拍" : "出这一段"}</button>
+                    ${v.storyboardUrl ? `<button type="button" class="btn btn-sm" data-lightbox-url="${esc(v.storyboardUrl)}" data-lightbox-cap="${esc(`${v.segment} 分镜图`)}">对照分镜</button>` : ""}
+                    ${v.totalTakeCount > 1 ? `<button type="button" class="btn btn-sm" data-open-takes="${esc(v.segment)}">选片 (${v.totalTakeCount})</button>` : ""}
+                    ${v.effectiveStatus === "stale_running" && v.fallbackTake ? `<button type="button" class="btn btn-sm" data-select-take="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: v.segment, takeId: v.fallbackTake.takeId }))}" ${state.busyAction ? "disabled" : ""}>恢复上一版</button>` : ""}
+                    ${(v.effectiveStatus === "stale_running" || v.effectiveStatus === "running") ? `<button type="button" class="btn btn-sm" data-reset-stale="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: v.segment }))}" ${state.busyAction ? "disabled" : ""}>重置状态</button>` : ""}
                     ${v.contactSheetUrl ? `<button type="button" class="btn btn-sm" data-lightbox-url="${esc(v.contactSheetUrl)}" data-lightbox-cap="${esc(`${v.segment} 联系表`)}">联系表</button>` : ""}
-                    ${v.packageRunId ? `<button type="button" class="btn btn-sm" data-open-run="${esc(v.packageRunId)}">运行详情</button>` : ""}
+                    ${v.packageRunId ? `<button type="button" class="btn btn-sm" data-open-run="${esc(v.packageRunId)}">详情</button>` : ""}
                   </div>
                 </div>
               </article>`;
@@ -1008,6 +1033,44 @@ function renderBoard(metas) {
     else if (state.activeAssetTab === "props") tabContentHtml = renderSimpleAssetTab(ws, { kind: "props", title: "道具资产库", items: ws.props, emptyText: "尚未登记道具设定资产。" });
     else tabContentHtml = renderRunsTab(activeEp, ws);
 
+    const missingVoices = ws.characters.filter((c) => !c.voiceUrl).length;
+    const staleCount = ws.progress.staleRunningCount || 0;
+    const pipelineStripHtml = activeEp.episodeNo
+      ? `
+        <div class="pipeline-strip">
+          <div class="pipeline-step ${ws.script ? "is-done" : ""}">
+            <span class="p-step-num">1</span>
+            <div>
+              <div class="p-step-title">剧本与设定</div>
+              <div class="p-step-sub">${ws.script ? `${ws.script.length} 字` : "待补剧本"}</div>
+            </div>
+          </div>
+          <div class="pipeline-step ${(ws.characters.length || ws.scenes.length) ? (missingVoices ? "is-warn" : "is-done") : ""}">
+            <span class="p-step-num">2</span>
+            <div>
+              <div class="p-step-title">视觉定妆与音色</div>
+              <div class="p-step-sub">角色 ${ws.characters.length} · 音色 ${ws.boundVoiceCount}/${ws.characters.length}</div>
+            </div>
+            ${missingVoices ? `<button type="button" class="btn btn-sm" data-backfill-voices="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo }))}" ${state.busyAction ? "disabled" : ""}>补音色</button>` : ""}
+          </div>
+          <div class="pipeline-step ${(p.totalSegments > 0 && p.storyboardCount === p.totalSegments) ? "is-done" : (p.storyboardCount > 0 ? "is-warn" : "")}">
+            <span class="p-step-num">3</span>
+            <div>
+              <div class="p-step-title">分镜拆段</div>
+              <div class="p-step-sub">${p.storyboardCount}/${p.totalSegments} 段</div>
+            </div>
+          </div>
+          <div class="pipeline-step ${(p.merged || (p.totalSegments > 0 && p.completedCount === p.totalSegments)) ? "is-done" : (staleCount ? "is-warn" : "")}">
+            <span class="p-step-num">4</span>
+            <div>
+              <div class="p-step-title">出片与合片</div>
+              <div class="p-step-sub">${p.completedCount}/${p.totalSegments} 段${p.merged ? " · 已合片" : ""}</div>
+            </div>
+            ${staleCount ? `<button type="button" class="btn btn-sm" data-reset-stale="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo }))}" ${state.busyAction ? "disabled" : ""}>清卡死(${staleCount})</button>` : ""}
+          </div>
+        </div>`
+      : "";
+
     stageBodyHtml = `
       <section class="stage-card">
         <div class="episode-banner">
@@ -1022,6 +1085,7 @@ function renderBoard(metas) {
             ${state.toastMessage ? `<span class="pill pill-completed">${esc(state.toastMessage)}</span>` : ""}
           </div>
         </div>
+        ${pipelineStripHtml}
         <div class="asset-tabs" role="tablist">
           ${tabs
             .map(
@@ -1414,6 +1478,54 @@ async function cancelActiveRun() {
   }
 }
 
+function openRetakeModal(payload) {
+  state.retakeModal = {
+    series: payload.series,
+    episodeNo: payload.episodeNo,
+    segment: payload.segment,
+    notes: payload.notes || "",
+    inheritPrev: true,
+  };
+  const modal = document.getElementById("retake-modal");
+  const title = document.getElementById("retake-title");
+  const textarea = document.getElementById("retake-notes-input");
+  const inheritChk = document.getElementById("retake-inherit-prev");
+  if (!modal || !title || !textarea || !inheritChk) return;
+  title.textContent = `${payload.segment} · 出片 / 讲戏重拍`;
+  textarea.value = payload.notes || "";
+  inheritChk.checked = true;
+  modal.classList.remove("hidden");
+  textarea.focus();
+}
+
+function closeRetakeModal() {
+  state.retakeModal = null;
+  const modal = document.getElementById("retake-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function submitRetakeModal() {
+  if (!state.retakeModal) return;
+  const textarea = document.getElementById("retake-notes-input");
+  const inheritChk = document.getElementById("retake-inherit-prev");
+  const notes = textarea ? textarea.value.trim() : "";
+  const inheritPrev = inheritChk ? Boolean(inheritChk.checked) : true;
+  const { series, episodeNo, segment } = state.retakeModal;
+  closeRetakeModal();
+  void runPackageAction(
+    {
+      action: "run_segment",
+      series,
+      episode_no: episodeNo,
+      segment,
+      ...(notes ? { director_notes: notes } : {}),
+      inherit_prev_last_frame: inheritPrev,
+    },
+    `提交 ${segment} 出片`,
+    { asyncWait: true },
+  );
+}
+
 function openDeleteConfirm(series, count) {
   state.confirmSeries = series;
   state.confirmCount = count;
@@ -1669,18 +1781,111 @@ document.addEventListener("click", (e) => {
     e.stopPropagation();
     try {
       const payload = JSON.parse(assembleBtn.getAttribute("data-assemble-episode") || "{}");
-      if (!window.confirm(`确定合成《${payload.series}》第 ${payload.episodeNo} 集的当前已完成分段吗？`)) return;
+      const msg = payload.allowPartial
+        ? `确定先合成《${payload.series}》第 ${payload.episodeNo} 集的已完成分段（${payload.readyCount}/${payload.totalCount} 段）做粗剪预览吗？`
+        : `确定合成《${payload.series}》第 ${payload.episodeNo} 集的全部已完成分段吗？`;
+      if (!window.confirm(msg)) return;
       void runPackageAction(
         {
           action: "assemble_episode",
           series: payload.series,
           episode_no: payload.episodeNo,
+          ...(payload.allowPartial ? { allow_partial: true } : {}),
         },
-        `合成第 ${payload.episodeNo} 集`,
+        payload.allowPartial ? `预览粗剪第 ${payload.episodeNo} 集` : `合成第 ${payload.episodeNo} 集`,
       );
     } catch {
       // ignore
     }
+    return;
+  }
+
+  const redrawSbBtn = target.closest("[data-redraw-storyboard]");
+  if (redrawSbBtn) {
+    e.stopPropagation();
+    try {
+      const payload = JSON.parse(redrawSbBtn.getAttribute("data-redraw-storyboard") || "{}");
+      if (!window.confirm(`确定重绘 ${payload.segment} 的分镜图吗？（将原地更新该段，不清空其他段）`)) return;
+      void runPackageAction(
+        {
+          action: "generate_storyboard",
+          series: payload.series,
+          episode_no: payload.episodeNo,
+          segment: payload.segment,
+        },
+        `重绘 ${payload.segment} 分镜`,
+        { asyncWait: true },
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const resetStaleBtn = target.closest("[data-reset-stale]");
+  if (resetStaleBtn) {
+    e.stopPropagation();
+    try {
+      const payload = JSON.parse(resetStaleBtn.getAttribute("data-reset-stale") || "{}");
+      const desc = payload.segment
+        ? `确定重置 ${payload.segment} 的卡死运行状态吗？（有历史完成版会自动恢复，否则重置为待出片）`
+        : `确定一键清理本集所有卡死的 running 分段状态吗？`;
+      if (!window.confirm(desc)) return;
+      void runPackageAction(
+        {
+          action: "reset_stale_segments",
+          series: payload.series,
+          episode_no: payload.episodeNo,
+          ...(payload.segment ? { segment: payload.segment, force: true } : { force: true }),
+        },
+        payload.segment ? `重置 ${payload.segment} 状态` : "清理卡死状态",
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const backfillVoiceBtn = target.closest("[data-backfill-voices]");
+  if (backfillVoiceBtn) {
+    e.stopPropagation();
+    try {
+      const payload = JSON.parse(backfillVoiceBtn.getAttribute("data-backfill-voices") || "{}");
+      void runPackageAction(
+        {
+          action: "generate_assets",
+          series: payload.series,
+          episode_no: payload.episodeNo,
+          asset_scope: "仅角色音色",
+        },
+        "补生成角色音色",
+        { asyncWait: true },
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const openRetakeBtn = target.closest("[data-open-retake]");
+  if (openRetakeBtn) {
+    e.stopPropagation();
+    try {
+      const payload = JSON.parse(openRetakeBtn.getAttribute("data-open-retake") || "{}");
+      openRetakeModal(payload);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  if (target.id === "retake-cancel-btn" || target.id === "retake-modal") {
+    closeRetakeModal();
+    return;
+  }
+
+  if (target.id === "retake-ok-btn") {
+    submitRetakeModal();
     return;
   }
 
@@ -1808,7 +2013,9 @@ document.getElementById("refresh-btn").addEventListener("click", () => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (!document.getElementById("confirm-modal")?.classList.contains("hidden")) {
+    if (!document.getElementById("retake-modal")?.classList.contains("hidden")) {
+      closeRetakeModal();
+    } else if (!document.getElementById("confirm-modal")?.classList.contains("hidden")) {
       closeDeleteConfirm();
     } else if (!document.getElementById("lightbox").classList.contains("hidden")) {
       closeLightbox();

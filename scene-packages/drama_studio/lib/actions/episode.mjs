@@ -51,14 +51,13 @@ export async function createEpisode({ framework, inputs, log }) {
     if (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim()) sDoc.custom_prompt = inputs.custom_prompt.trim();
     if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
       sDoc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
+    }
     if (Array.isArray(inputs.payoff_styles)) {
       const joined = inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",");
       if (joined) sDoc.payoff_styles = joined;
     } else if (typeof inputs.payoff_styles === "string" && inputs.payoff_styles.trim()) {
       sDoc.payoff_styles = inputs.payoff_styles.trim();
     }
-    }
-    if (typeof inputs.director_treatment === "string" && inputs.director_treatment.trim()) sDoc.director_treatment = inputs.director_treatment.trim();
     if (!existingSeriesDoc?.value || !sDoc.ratio) {
       if (inputs.ratio) sDoc.ratio = normalizeRatioOption(inputs.ratio);
     }
@@ -109,8 +108,6 @@ export async function createEpisode({ framework, inputs, log }) {
       ep.custom_prompt = String(inputs.custom_prompt || updatedSeries.custom_prompt || "").trim();
       const rawMode = String(inputs.prompt_mode || updatedSeries.prompt_mode || "append").trim().toLowerCase();
       ep.prompt_mode = rawMode === "replace" ? "replace" : "append";
-      ep.director_style = String(inputs.director_style || updatedSeries.director_style || "").trim();
-      ep.director_treatment = String(inputs.director_treatment || updatedSeries.director_treatment || "").trim();
       ep.genre = String(inputs.genre || updatedSeries.genre || "").trim();
       if (typeof inputs.idea === "string" && inputs.idea.trim()) {
         ep.idea = inputs.idea.trim();

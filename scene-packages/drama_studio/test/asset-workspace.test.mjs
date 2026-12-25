@@ -177,4 +177,9 @@ test("buildEpisodeAssetWorkspace 按五大资产分区聚合、核对僵尸 runn
   assert.equal(ws.currentRuns.length, 1);
   assert.equal(ws.archivedRuns.length, 1);
   assert.equal(ws.archivedRuns[0].packageRunId, "old-pre-rebuild");
+
+  // 8. 新增字段透传（供讲戏重拍弹窗与 4 阶段流程条使用）
+  assert.ok(Array.isArray(s01.panels));
+  assert.equal(s01.directorReview, null);
+  assert.equal(ws.mergedEpisode.canAssemble, true);
 });

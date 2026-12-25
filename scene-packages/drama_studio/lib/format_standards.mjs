@@ -449,16 +449,18 @@ const PAYOFF_HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|
 const NARRATION_SIGNAL_RE = /旁白[：:]|画外音[：:]|纪录片式旁白|解说词|解说员|第三人称解说|旁白音|画外解说|配旁白|全片旁白/;
 const NARRATOR_SPEAKER_RE = /^(?:旁白|画外旁白|画外音|解说|解说员|narrator|voiceover|vo)$/i;
 const INNER_MODE_VALUE_RE = /^(?:inner_monologue|inner|monologue|os|thought|mind|内心|内心戏|内心独白|心声|心理活动)$/i;
-const INNER_SPEAKER_MARKER_RE = /[（(\[【]\s*(?:内心戏|内心独白|内心|心声|OS|os)\s*[）)\]】]/;
-const INNER_LINE_PREFIX_RE = /^(?:[（(\[【]\s*(?:内心戏|内心独白|内心|心声|OS|os)\s*[）)\]】]\s*)/;
+const INNER_SPEAKER_MARKER_RE = /[（(\[【][^）)\]】]{0,28}(?:内心戏|内心独白|内心\s*OS|内心|心声|(?<![A-Za-z])OS(?![A-Za-z]))[^）)\]】]{0,28}[）)\]】]/i;
+const INNER_LINE_PREFIX_RE = /^(?:[（(\[【][^）)\]】]{0,28}(?:内心戏|内心独白|内心\s*OS|内心|心声|(?<![A-Za-z])OS(?![A-Za-z]))[^）)\]】]{0,28}[）)\]】]\s*)+/i;
 const MUSIC_NEGATION_RE = /(?:严禁|禁止|不要|不加|不含|无|拒绝|避免[^，。；\n]{0,8})(?:任何)?(?:(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐)(?:[\/、与和及或（）()\s]+(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐))*)/g;
 const MUSIC_SIGNAL_RE = /背景音乐|BGM|bgm|配乐|插曲|伴奏|交响乐|管弦乐|钢琴曲|吉他配乐|鼓点配乐|燃向配乐|煽情配乐|电音配乐|音乐响起|音乐渐起|配乐响起|配乐起|BGM响起|响起[^，。；\n]{0,6}(?:音乐|旋律|配乐)/;
 
 function cleanEntityToken(raw) {
   return String(raw || "")
     .replace(/\.(mp3|wav|m4a|flac|ogg|aac|png|jpg|jpeg|webp)$/i, "")
-    .replace(/角色参考音色|参考音色|角色定妆参考图|定妆参考图|定妆照|定妆|参考图|三视图|设定图|音色|声纹|配音|参考/g, "")
-    .replace(/[（()）【】\[\]\-—_:\s]/g, "")
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/[·・][^·・]*(?:定妆|四视图|三视图|设定页|设定图|未激活版|爆发版).*$/g, "")
+    .replace(/角色参考音色|参考音色|角色定妆参考图|定妆参考图|定妆四视图设定页|四视图设定页|定妆照|四视图|设定页|设定图|定妆|参考图|三视图|音色|声纹|配音|参考/g, "")
+    .replace(/[（()）【】\[\]\-—_·・:\s]/g, "")
     .trim()
     .toLowerCase();
 }
@@ -511,21 +513,33 @@ export function normalizeDialogueEntries(rawDialogue, fallbackLines = [], fallba
     ? String(fallbackSpeakers[0] || "").trim()
     : "";
 
-  for (const item of list) {
+  const fallbackSpeakerList = Array.isArray(fallbackSpeakers)
+    ? fallbackSpeakers.map((s) => String(s || "").trim())
+    : [];
+  const canAlignByIndex = fallbackSpeakerList.length > 0 && fallbackSpeakerList.length === list.length;
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const item = list[idx];
+    const alignedSpeaker = canAlignByIndex ? fallbackSpeakerList[idx] : "";
     if (typeof item === "string") {
       const clean = item.trim();
       if (!clean) continue;
-      let speaker = singleSpeaker;
+      let speaker = alignedSpeaker || singleSpeaker;
       let line = clean;
       let mode = "dialogue";
-      const match = clean.match(/^([^：:]{1,20})[：:]\s*(.+)$/);
+      const hasInnerPrefix = INNER_LINE_PREFIX_RE.test(clean);
+      if (hasInnerPrefix) {
+        mode = "inner_monologue";
+        line = clean.replace(INNER_LINE_PREFIX_RE, "").trim();
+      }
+      const match = line.match(/^([^：:]{1,20})[：:]\s*(.+)$/);
       if (match) {
         speaker = match[1].trim();
         line = match[2].trim();
       }
       if (INNER_SPEAKER_MARKER_RE.test(speaker)) {
         mode = "inner_monologue";
-        speaker = speaker.replace(INNER_SPEAKER_MARKER_RE, "").trim() || singleSpeaker;
+        speaker = speaker.replace(INNER_SPEAKER_MARKER_RE, "").trim() || alignedSpeaker || singleSpeaker;
       }
       if (INNER_LINE_PREFIX_RE.test(line)) {
         mode = "inner_monologue";
@@ -536,7 +550,7 @@ export function normalizeDialogueEntries(rawDialogue, fallbackLines = [], fallba
     } else if (item && typeof item === "object") {
       let line = String(item.line ?? item.text ?? item.dialogue ?? "").trim();
       if (!line) continue;
-      let speaker = String(item.speaker ?? item.role ?? item.character ?? singleSpeaker).trim();
+      let speaker = String(item.speaker ?? item.role ?? item.character ?? (alignedSpeaker || singleSpeaker)).trim();
       const rawMode = String(item.mode ?? item.kind ?? item.type ?? "").trim();
       let mode = INNER_MODE_VALUE_RE.test(rawMode) ? "inner_monologue" : "dialogue";
       if (INNER_SPEAKER_MARKER_RE.test(speaker)) {

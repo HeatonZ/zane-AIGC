@@ -143,8 +143,6 @@ function compactSeriesRecord(sDoc) {
     director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
     ...(sDoc.custom_prompt ? { custom_prompt: String(sDoc.custom_prompt).slice(0, 600) } : {}),
     ...(sDoc.prompt_mode && sDoc.prompt_mode !== "append" ? { prompt_mode: sDoc.prompt_mode } : {}),
-    director_style: sDoc.director_style || "",
-    director_treatment: String(sDoc.director_treatment || "").slice(0, 600),
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
     mp: sDoc.mp || "0.98",
     symbolic_prop_mode: sDoc.symbolic_prop_mode !== false,
@@ -190,8 +188,6 @@ export function createEmptyEpisode(series, episodeNo) {
     custom_prompt: "",
     prompt_mode: "",
     style_negative: "",
-    director_style: "",
-    director_treatment: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
     symbolic_prop_mode: true,
@@ -937,6 +933,17 @@ function matchesTextOrSelectors(meta, textLower, speakerSet, explicitList = null
   return false;
 }
 
+const NEGATED_ASSET_CLAUSE_RE = /(?:画面中|本段|本镜|镜头中|场景中|全程|台上|台下)?(?:无|没有|未出现|不出现|不见|不含|严禁出现|禁止出现|不要出现|不得出现|未携带)[^。！？!\n；;]{0,36}/g;
+
+export function stripNegatedAssetMentions(text) {
+  return String(text || "").replace(NEGATED_ASSET_CLAUSE_RE, " ");
+}
+
+export function extractExplicitlyNegatedText(text) {
+  const matches = String(text || "").match(NEGATED_ASSET_CLAUSE_RE);
+  return matches ? matches.join("\n") : "";
+}
+
 export function resolveSegmentAssetBindings({
   characterAssets = [],
   sceneAssets = [],
@@ -952,10 +959,20 @@ export function resolveSegmentAssetBindings({
   const chars = Array.isArray(characterAssets) ? characterAssets.filter(Boolean) : [];
   const scenes = Array.isArray(sceneAssets) ? sceneAssets.filter(Boolean) : [];
   const props = Array.isArray(propAssets) ? propAssets.filter(Boolean) : [];
-  const textLower = String(contextText || "").toLowerCase();
+  const rawContext = String(contextText || "");
+  const positiveTextLower = stripNegatedAssetMentions(rawContext).toLowerCase();
+  const negatedTextLower = extractExplicitlyNegatedText(rawContext).toLowerCase();
   const speakerSet = new Set((Array.isArray(speakers) ? speakers : []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
-  const hasContext = Boolean(textLower.trim() || speakerSet.size);
+  const hasContext = Boolean(positiveTextLower.trim() || speakerSet.size);
   const manifestObj = savedManifest && typeof savedManifest === "object" ? savedManifest : null;
+
+  const isNegatedOnly = (meta) => {
+    if (!negatedTextLower || !meta.tokens.length) return false;
+    const hitNegated = meta.tokens.some((tok) => negatedTextLower.includes(tok));
+    if (!hitNegated) return false;
+    const hitPositive = meta.tokens.some((tok) => speakerSet.has(tok) || positiveTextLower.includes(tok));
+    return !hitPositive;
+  };
 
   const excludedAssets = [];
 
@@ -969,7 +986,7 @@ export function resolveSegmentAssetBindings({
       const dropped = [];
       for (const ref of chars) {
         const meta = extractMatchTokens(ref, seriesName);
-        if (!meta.tokens.length || matchesTextOrSelectors(meta, textLower, speakerSet, Array.isArray(manifestObj?.cast) ? manifestObj.cast : null)) {
+        if (!meta.tokens.length || matchesTextOrSelectors(meta, positiveTextLower, speakerSet, Array.isArray(manifestObj?.cast) ? manifestObj.cast : null)) {
           kept.push(ref);
         } else {
           dropped.push({ type: "character", name: meta.display || assetRefIdentity(ref), reason: "本段剧情与说话人未出现该角色，自动省略" });
@@ -991,7 +1008,7 @@ export function resolveSegmentAssetBindings({
       const dropped = [];
       for (const ref of scenes) {
         const meta = extractMatchTokens(ref, seriesName);
-        if (!meta.tokens.length || matchesTextOrSelectors(meta, textLower, speakerSet, Array.isArray(manifestObj?.location) ? manifestObj.location : null)) {
+        if (!meta.tokens.length || matchesTextOrSelectors(meta, positiveTextLower, speakerSet, Array.isArray(manifestObj?.location) ? manifestObj.location : null)) {
           kept.push(ref);
         } else {
           dropped.push({ type: "scene", name: meta.display || assetRefIdentity(ref), reason: "本段未切换到该场景，自动省略" });
@@ -1010,16 +1027,29 @@ export function resolveSegmentAssetBindings({
     }
   }
 
-  // 3. Props: in multi-prop episodes, prune named props not mentioned in segment text (or savedManifest.props),
-  // then apply state conflict filter (e.g. block glowing orb in unactivated scenes)
+  // 3. Props: reject explicitly negated props even if props.length === 1 or stale savedManifest listed them,
+  // then in multi-prop episodes prune named props not mentioned positively in segment text (or savedManifest.props),
+  // then apply state conflict filter using the FULL raw contextText (so "未激活/不发光" still works!)
   let candidateProps = props;
-  if (!explicitProps && props.length > 1) {
-    const namedCount = props.filter((r) => extractMatchTokens(r, seriesName).tokens.length > 0).length;
+  if (!explicitProps && props.length > 0) {
+    const afterNegation = [];
+    for (const ref of candidateProps) {
+      const meta = extractMatchTokens(ref, seriesName);
+      if (isNegatedOnly(meta)) {
+        excludedAssets.push({ type: "prop", name: meta.display || assetRefIdentity(ref), reason: "本段脚本明确声明画面中无该道具，已自动排除" });
+      } else {
+        afterNegation.push(ref);
+      }
+    }
+    candidateProps = afterNegation;
+  }
+  if (!explicitProps && candidateProps.length > 1) {
+    const namedCount = candidateProps.filter((r) => extractMatchTokens(r, seriesName).tokens.length > 0).length;
     if (namedCount > 0 && (Array.isArray(manifestObj?.props) || hasContext)) {
       const kept = [];
-      for (const ref of props) {
+      for (const ref of candidateProps) {
         const meta = extractMatchTokens(ref, seriesName);
-        if (!meta.tokens.length || matchesTextOrSelectors(meta, textLower, speakerSet, Array.isArray(manifestObj?.props) ? manifestObj.props : null)) {
+        if (!meta.tokens.length || matchesTextOrSelectors(meta, positiveTextLower, speakerSet, Array.isArray(manifestObj?.props) ? manifestObj.props : null)) {
           kept.push(ref);
         } else {
           excludedAssets.push({ type: "prop", name: meta.display || assetRefIdentity(ref), reason: "本段剧情未出现该道具，自动省略" });
@@ -1030,7 +1060,7 @@ export function resolveSegmentAssetBindings({
   }
   const propStateFilter = explicitProps
     ? { filtered: candidateProps, excluded: [], mode: "none" }
-    : filterPropsForContext(candidateProps, contextText);
+    : filterPropsForContext(candidateProps, rawContext);
   const boundProps = propStateFilter.filtered;
 
   const toLabel = (ref) => assetDisplayName(ref, seriesName) || extractAssetEntityKey(ref, seriesName) || assetRefIdentity(ref);

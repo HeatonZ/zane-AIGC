@@ -25,21 +25,54 @@ export function resolveH3Mode({ useFirstFrameLock = false, hasLastFrame = false,
   return "t2va";
 }
 
-function formatDialogueLineForH3(line, idx, speakerSubjectMap, allowInnerMonologue = true) {
-  const raw = String(line || "").trim();
-  if (!raw) return "";
-  const isOs = /(?:内心|OS|心声|独白|voiceover)/i.test(raw);
-  const match = raw.match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]\s*(.+)$/);
-  const speakerName = match ? match[1].trim() : "";
-  const spokenText = match ? match[2].trim() : raw;
-  const speakerTag = `(S${idx + 1})`;
-  const subjectPrefix = speakerName && speakerSubjectMap.has(speakerName)
-    ? `${speakerSubjectMap.get(speakerName)} ${speakerTag}`
-    : speakerTag;
-  if (isOs && allowInnerMonologue) {
-    return `${subjectPrefix} says in an off-screen voiceover (lips remain closed): <d>[Chinese] ${spokenText}</d>`;
+function normalizeSpeakerKey(raw) {
+  return String(raw || "")
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/[·・][^·・]*(?:定妆|四视图|三视图|设定页|设定图|未激活版|爆发版).*$/g, "")
+    .replace(/角色定妆参考图|定妆参考图|定妆四视图设定页|四视图设定页|定妆照|四视图|设定页|设定图|定妆|参考图|三视图/g, "")
+    .replace(/[·・\-—_\s]/g, "")
+    .trim()
+    .toLowerCase();
+}
+
+function lookupSpeakerSubject(speakerName, speakerSubjectMap) {
+  if (!speakerName) return "";
+  if (speakerSubjectMap.has(speakerName)) return speakerSubjectMap.get(speakerName);
+  const norm = normalizeSpeakerKey(speakerName);
+  if (!norm) return "";
+  if (speakerSubjectMap.has(norm)) return speakerSubjectMap.get(norm);
+  for (const [k, v] of speakerSubjectMap.entries()) {
+    const kn = normalizeSpeakerKey(k);
+    if (kn && (kn === norm || kn.includes(norm) || norm.includes(kn))) return v;
   }
-  return `${subjectPrefix} says: <d>[Chinese] ${spokenText}</d>`;
+  return "";
+}
+
+function formatDialogueLineForH3(lineOrEntry, idx, speakerSubjectMap, allowInnerMonologue = true, audioTag = "") {
+  const isEntryObj = lineOrEntry && typeof lineOrEntry === "object";
+  const raw = isEntryObj ? String(lineOrEntry.line || "").trim() : String(lineOrEntry || "").trim();
+  if (!raw) return "";
+  const isOs = isEntryObj
+    ? lineOrEntry.mode === "inner_monologue"
+    : /(?:内心|OS|心声|独白|voiceover)/i.test(raw);
+  const match = !isEntryObj ? raw.match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]\s*(.+)$/) : null;
+  const speakerName = isEntryObj
+    ? String(lineOrEntry.speaker || "").trim()
+    : (match ? match[1].trim() : "");
+  const spokenText = (isEntryObj ? raw : (match ? match[2].trim() : raw))
+    .replace(/^(?:[（(\[【][^）)\]】]{0,28}(?:内心戏|内心独白|内心\s*OS|内心|心声|(?<![A-Za-z])OS(?![A-Za-z]))[^）)\]】]{0,28}[）)\]】]\s*)+/i, "")
+    .trim();
+  if (!spokenText) return "";
+  const speakerTag = `(S${idx + 1})`;
+  const matchedSubject = lookupSpeakerSubject(speakerName, speakerSubjectMap);
+  const subjectPrefix = matchedSubject
+    ? `${matchedSubject} ${speakerTag}`
+    : (speakerName ? `${speakerName} ${speakerTag}` : speakerTag);
+  const voiceHint = audioTag ? ` using the timbre of ${audioTag}` : "";
+  if (isOs && allowInnerMonologue) {
+    return `${subjectPrefix} says in an off-screen voiceover (lips remain closed)${voiceHint}: <d>[Chinese] ${spokenText}</d>`;
+  }
+  return `${subjectPrefix} says${voiceHint}: <d>[Chinese] ${spokenText}</d>`;
 }
 
 function buildShotTimelineLines({
@@ -47,6 +80,8 @@ function buildShotTimelineLines({
   orderedBeats = [],
   durationSec = 12,
   dialogueLines = [],
+  dialogueEntries = [],
+  speakerBindings = [],
   speakerSubjectMap = new Map(),
   allowInnerMonologue = true,
   shotMode = "standard",
@@ -54,14 +89,21 @@ function buildShotTimelineLines({
   const cleanBeats = Array.isArray(orderedBeats)
     ? orderedBeats.filter((b) => b && typeof b === "object" && (b.visual || b.action || b.summary || b.dialogue))
     : [];
+  const effectiveDialogueItems = Array.isArray(dialogueEntries) && dialogueEntries.length
+    ? dialogueEntries
+    : (Array.isArray(dialogueLines) ? dialogueLines : []);
+  const getAudioTag = (idx) => {
+    const binding = Array.isArray(speakerBindings) ? speakerBindings[idx] : null;
+    return binding?.audio || "";
+  };
 
   if (shotMode === "fast_cut" || cleanBeats.length <= 1) {
     const singleBeat = cleanBeats[0];
     const desc = singleBeat
-      ? [singleBeat.shot_type, singleBeat.camera_move, singleBeat.visual || singleBeat.action || singleBeat.summary].filter(Boolean).join(", ")
+      ? [singleBeat.shot_type, singleBeat.camera_move || singleBeat.camera, singleBeat.visual || singleBeat.action || singleBeat.summary].filter(Boolean).join(", ")
       : String(brief || "").trim();
-    const formattedLines = (Array.isArray(dialogueLines) ? dialogueLines : [])
-      .map((line, i) => formatDialogueLineForH3(line, i, speakerSubjectMap, allowInnerMonologue))
+    const formattedLines = effectiveDialogueItems
+      .map((item, i) => formatDialogueLineForH3(item, i, speakerSubjectMap, allowInnerMonologue, getAudioTag(i)))
       .filter(Boolean);
     const dialogueSuffix = formattedLines.length ? ` ${formattedLines.join(" ")}` : "";
     return {
@@ -75,6 +117,8 @@ function buildShotTimelineLines({
   const stepSec = Number(durationSec) > 0 ? Number(durationSec) / slices.length : 3;
   const shotStrings = [];
   let cursor = 0;
+  let speakerCounter = 0;
+  const anyBeatHasDialogue = slices.some((b) => Boolean(b.dialogue && String(b.dialogue).trim()));
 
   for (let i = 0; i < slices.length; i++) {
     const beat = slices[i];
@@ -84,17 +128,36 @@ function buildShotTimelineLines({
       : stepSec;
     cursor = startSec + beatDur;
 
-    const visual = [beat.shot_type, beat.camera_move, beat.visual || beat.action || beat.summary]
+    const visual = [beat.shot_type, beat.camera_move || beat.camera, beat.visual || beat.action || beat.summary]
       .filter(Boolean)
       .join(", ");
-    const beatDialogue = beat.dialogue
-      ? formatDialogueLineForH3(
-          beat.speaker ? `${beat.speaker}：${beat.dialogue}` : beat.dialogue,
-          i,
-          speakerSubjectMap,
-          allowInnerMonologue,
-        )
-      : "";
+    let beatDialogue = "";
+    if (beat.dialogue && String(beat.dialogue).trim()) {
+      const matchedEntryIdx = effectiveDialogueItems.findIndex((item) => {
+        const text = item && typeof item === "object" ? String(item.line || "") : String(item || "");
+        return text && (String(beat.dialogue).includes(text) || text.includes(String(beat.dialogue).replace(/^[^：:]{1,20}[：:]\s*/, "").trim()));
+      });
+      const entryIdx = matchedEntryIdx >= 0 ? matchedEntryIdx : speakerCounter;
+      const sourceItem = matchedEntryIdx >= 0
+        ? effectiveDialogueItems[matchedEntryIdx]
+        : (beat.speaker ? `${beat.speaker}：${beat.dialogue}` : beat.dialogue);
+      beatDialogue = formatDialogueLineForH3(
+        sourceItem,
+        entryIdx,
+        speakerSubjectMap,
+        allowInnerMonologue,
+        getAudioTag(entryIdx),
+      );
+      speakerCounter += 1;
+    } else if (!anyBeatHasDialogue && i < effectiveDialogueItems.length) {
+      beatDialogue = formatDialogueLineForH3(
+        effectiveDialogueItems[i],
+        i,
+        speakerSubjectMap,
+        allowInnerMonologue,
+        getAudioTag(i),
+      );
+    }
     const prefix = i === 0
       ? "[Shot 1]"
       : `[Shot ${i + 1}] At ${formatH3Timestamp(startSec)},`;
@@ -114,6 +177,8 @@ export function buildH3StructuredPromptBlock({
   brief = "",
   orderedBeats = [],
   dialogueLines = [],
+  dialogueEntries = [],
+  speakerBindings = [],
   refEntries = [],
   voiceRefEntries = [],
   style = "",
@@ -143,8 +208,15 @@ export function buildH3StructuredPromptBlock({
         subjectIdx += 1;
         if (entry.role === "character" && entry.name) {
           speakerSubjectMap.set(entry.name, subTag);
+          const norm = normalizeSpeakerKey(entry.name);
+          if (norm) speakerSubjectMap.set(norm, subTag);
         }
-        subjectDefLines.push(`${subTag} is defined from ${picTag} (${entry.label}), preserving exact facial identity, hairstyle, costume, and material textures.`);
+        const preservationClause = entry.role === "scene"
+          ? "locking architectural layout, ground material, color palette, and natural atmospheric depth (keep background crowd organic and varied, never identical cloned figures in rigid rows)."
+          : entry.role === "prop"
+            ? "preserving exact silhouette, material texture, and activation state."
+            : "preserving exact facial identity, hairstyle, age proportions, and costume details (do not invent extra fur trim or unreferenced ornaments).";
+        subjectDefLines.push(`${subTag} is defined from ${picTag} (${entry.label}), ${preservationClause}`);
       }
     }
     for (let i = 0; i < voiceRefEntries.length; i++) {
@@ -158,6 +230,8 @@ export function buildH3StructuredPromptBlock({
     orderedBeats,
     durationSec: Number(effectiveDuration),
     dialogueLines,
+    dialogueEntries,
+    speakerBindings,
     speakerSubjectMap,
     allowInnerMonologue,
     shotMode,

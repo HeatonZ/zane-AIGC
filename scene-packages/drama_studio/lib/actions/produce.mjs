@@ -118,6 +118,104 @@ function pickRetakeAssets(available, pinned, role) {
   return { filtered, applied: true, matchedSelectors: filtered.map(ref => ref.assetId) };
 }
 
+function deriveBeatsFromSegment(plannedSeg, brief) {
+  if (Array.isArray(plannedSeg?.panels) && plannedSeg.panels.length > 0) {
+    return plannedSeg.panels
+      .filter((p) => p && typeof p === "object" && (p.visual || p.action || p.summary || p.dialogue))
+      .map((p, idx) => ({
+        order: Number(p.panel_index) || (idx + 1),
+        shot_type: String(p.shot_type || "").trim(),
+        camera_move: String(p.camera || p.camera_move || "").trim(),
+        visual: String(p.visual || p.action || p.summary || "").trim(),
+        dialogue: String(p.dialogue || "").trim(),
+        speaker: String(p.speaker || "").trim(),
+        ...(Number.isFinite(Number(p.duration_sec)) && Number(p.duration_sec) > 0
+          ? { duration_sec: Number(p.duration_sec) }
+          : {}),
+      }));
+  }
+  const lines = String(brief || "").replace(/\r\n/g, "\n").split("\n");
+  const parsed = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = line.match(/^(?:S?\d+-)?(\d+)｜(.+)$/i);
+    if (!m) continue;
+    const cols = m[2].split("｜").map((c) => c.trim()).filter(Boolean);
+    if (!cols.length) continue;
+    let shot_type = "";
+    let camera_move = "";
+    let dialogue = "";
+    let speaker = "";
+    const visualParts = [];
+    for (const col of cols) {
+      if (/^(?:机位\/运镜|机位|运镜)[：:]/.test(col)) {
+        camera_move = col.replace(/^(?:机位\/运镜|机位|运镜)[：:]\s*/, "").trim();
+      } else if (/^(?:台词|对白)[：:]/.test(col)) {
+        const dText = col.replace(/^(?:台词|对白)[：:]\s*/, "").trim();
+        const sm = dText.match(/^([^：:（(]{1,16})[：:]\s*(.+)$/);
+        if (sm && !/^(?:第一人称|内心|OS|心声)/i.test(sm[1])) {
+          speaker = sm[1].trim();
+          dialogue = sm[2].trim();
+        } else {
+          dialogue = dText;
+        }
+      } else if (!shot_type && col.length <= 24) {
+        shot_type = col;
+      } else {
+        visualParts.push(col);
+      }
+    }
+    const visual = visualParts.join("，").trim();
+    if (visual || dialogue) {
+      parsed.push({
+        order: Number(m[1]) || (parsed.length + 1),
+        shot_type,
+        camera_move,
+        visual,
+        dialogue,
+        speaker,
+      });
+    }
+  }
+  return parsed;
+}
+
+function summarizeBriefWithoutPanelLines(brief) {
+  const lines = String(brief || "").replace(/\r\n/g, "\n").split("\n");
+  const kept = lines.filter((raw) => {
+    const t = raw.trim();
+    if (!t) return false;
+    if (/^(?:S?\d+-)?\d+｜/i.test(t)) return false;
+    return true;
+  });
+  return kept.join("\n").trim();
+}
+
+const CROSS_SCENE_CUT_RE = /切上测灵高台|切上高台|转场|切换至|切到另一|闪回|回忆/;
+const SAME_SCENE_CONTINUITY_RE = /紧接上一段尾帧|延续上一段|同一排队区|原地延续/;
+
+function detectCrossSceneCutReason(epBefore, plannedSeg, prevSegmentId, brief) {
+  const cutIn = String(plannedSeg?.director?.cut_in || "").trim();
+  const sample = `${cutIn}\n${String(brief || "").slice(0, 260)}`;
+  if (CROSS_SCENE_CUT_RE.test(sample) && !SAME_SCENE_CONTINUITY_RE.test(sample)) {
+    return `本段存在明显跨空间硬切线索（${cutIn ? cutIn.slice(0, 36) : "转场/切上高台"}），已自动跳过上一段（${prevSegmentId}）尾帧防止旧构图污染`;
+  }
+  const prevLoc = Array.isArray(epBefore?.segments?.[prevSegmentId]?.asset_manifest?.location)
+    ? epBefore.segments[prevSegmentId].asset_manifest.location.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const curLoc = Array.isArray(plannedSeg?.asset_manifest?.location)
+    ? plannedSeg.asset_manifest.location.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  if (prevLoc.length > 0 && curLoc.length > 0) {
+    const prevSet = new Set(prevLoc);
+    const hasOverlap = curLoc.some((loc) => prevSet.has(loc));
+    if (!hasOverlap) {
+      return `本段场景（${curLoc.join("/")}）与上一段（${prevSegmentId}：${prevLoc.join("/")}）无重叠，已自动跳过尾帧衔接`;
+    }
+  }
+  return null;
+}
+
 export async function runSegment({ framework, inputs, log, runId }) {
   const retake = inputs._operator_retake_refs;
   const candidateOnly = Boolean(retake && typeof retake === "object" && !Array.isArray(retake));
@@ -223,11 +321,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ratio: effectiveRatio,
     mp: effectiveMp,
   };
+  const explicitInheritPrev = inputs.inherit_prev_last_frame === true;
   const inheritPrevLastFrame = inputs.inherit_prev_last_frame !== false;
-  const previousFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
+  const rawPreviousFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
   const requestedPrevFrameMode = typeof inputs.prev_frame_mode === "string"
     ? inputs.prev_frame_mode.trim().toLowerCase()
     : "reference";
+  const prevFrameSkippedReason = (rawPreviousFrame && !explicitInheritPrev && requestedPrevFrameMode === "reference")
+    ? detectCrossSceneCutReason(epBefore, plannedSeg, rawPreviousFrame.prevSegment, brief)
+    : null;
+  const previousFrame = prevFrameSkippedReason ? null : rawPreviousFrame;
   const explicitStoryboardInput = inputs.storyboard_image ?? null;
   const explicitStoryboardRef = Array.isArray(explicitStoryboardInput)
     ? (explicitStoryboardInput[0] || null)
@@ -520,16 +623,22 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
   const useH3StructuredPrompt = inputs.h3_structured_prompt !== false && !inherited.raw_prompt && !isReplacePromptMode;
+  const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief);
+  const effectiveH3Beats = orderedBeats.length
+    ? (Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats)
+    : derivedPanelBeats;
   const h3Compiled = useH3StructuredPrompt
     ? buildH3StructuredPromptBlock({
         useFirstFrameLock,
         hasLastFrame: Boolean(inputs.last_frame_image || inputs.last_frame),
         durationSec: sceneInputs.time,
         brief,
-        orderedBeats: Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats,
+        orderedBeats: effectiveH3Beats,
         dialogueLines: dialogueInfo.entries.length
           ? dialogueInfo.entries.map((entry) => entry.line)
           : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : []),
+        dialogueEntries: dialogueInfo.entries,
+        speakerBindings: dialogueInfo.speakerBindings,
         refEntries,
         voiceRefEntries,
         style: inherited.style || formatPreset.defaultStyle || "",
@@ -538,6 +647,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         shotMode,
       })
     : null;
+
+  const lockedShotCount = beatsInfo.beatTimeline?.length > 0
+    ? beatsInfo.beatTimeline.length
+    : (derivedPanelBeats.length > 0
+      ? derivedPanelBeats.length
+      : (Number.isFinite(panelCount) && panelCount >= 1 && panelCount <= 4 && videoStoryboardImage
+        ? Math.round(panelCount)
+        : 0));
 
   if (inherited.raw_prompt) {
     const rawParts = [inherited.raw_prompt];
@@ -560,14 +677,15 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         + inherited.custom_prompt,
       );
     }
-    parts.push("【这一段要拍什么】\n" + brief);
+    const slimBrief = (useH3StructuredPrompt && derivedPanelBeats.length > 0)
+      ? summarizeBriefWithoutPanelLines(brief)
+      : brief;
+    parts.push(
+      (useH3StructuredPrompt && derivedPanelBeats.length > 0)
+        ? "【本段导演调度摘要】\n" + (slimBrief || brief)
+        : "【这一段要拍什么】\n" + brief,
+    );
     if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
-
-    const lockedShotCount = beatsInfo.beatTimeline?.length > 0
-      ? beatsInfo.beatTimeline.length
-      : (Number.isFinite(panelCount) && panelCount >= 1 && panelCount <= 4 && videoStoryboardImage
-        ? Math.round(panelCount)
-        : 0);
 
     if (!isReplacePromptMode) {
       if (shotMode === "fast_cut") {
@@ -623,33 +741,54 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
         );
       }
-      }
-
-    const rhythmLines = [
-      `全集位置：${dirCtx.position}`,
-      dirCtx.beatRole ? `本段戏剧功能：${dirCtx.beatRole}` : "",
-      dirCtx.emotionArc ? `情绪曲线：${dirCtx.emotionArc}` : "",
-      dirCtx.nextCutHint ? `下段衔接预留：${dirCtx.nextCutHint}` : "",
-    ].filter(Boolean);
-    if (rhythmLines.length) {
-      parts.push("【本段在全集中的节奏定位】\n" + rhythmLines.join("\n"));
     }
-    if (inherited.bible) {
-      parts.push("【这一集的全局设定】\n" + inherited.bible);
+
+    if (useH3StructuredPrompt) {
+      if (dirCtx.position) {
+        parts.push(`【本段节奏位置】${dirCtx.position}${dirCtx.nextCutHint ? `｜${dirCtx.nextCutHint}` : ""}`);
+      }
+      if (inherited.bible) {
+        parts.push("【这一集的全局设定】\n" + inherited.bible.slice(0, 320));
+      }
+    } else {
+      const rhythmLines = [
+        `全集位置：${dirCtx.position}`,
+        dirCtx.beatRole ? `本段戏剧功能：${dirCtx.beatRole}` : "",
+        dirCtx.emotionArc ? `情绪曲线：${dirCtx.emotionArc}` : "",
+        dirCtx.nextCutHint ? `下段衔接预留：${dirCtx.nextCutHint}` : "",
+      ].filter(Boolean);
+      if (rhythmLines.length) {
+        parts.push("【本段在全集中的节奏定位】\n" + rhythmLines.join("\n"));
+      }
+      if (inherited.bible) {
+        parts.push("【这一集的全局设定】\n" + inherited.bible);
+      }
     }
     if (!isReplacePromptMode) {
       if (styleLockInfo.applied && styleLockInfo.block) {
         parts.push(styleLockInfo.block);
       }
       if (directorBlock) {
-        parts.push("【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock);
+        parts.push(
+          useH3StructuredPrompt
+            ? "【导演阐述与视听语言】" + (inherited.director_style || formatPreset.defaultDirectorStyle || "") + (inherited.director_treatment ? `｜${inherited.director_treatment.slice(0, 220)}` : "")
+            : "【导演阐述与视听语言（严格统一摄影、光影、表演与声画调性）】\n" + directorBlock,
+        );
       }
       if (inherited.symbolic_prop_mode) {
         parts.push(
           "【文字道具符号化保底（默认开启）】严禁在画面中渲染任何可读中英文文字、悬浮文字光幕/全息契约面板、具体金额或复杂印文；若剧情提及此类元素，请直接编译改写为无字发光几何符文、醒目色块或留白实体道具本体，文字交由后期 overlays 叠加，勿将禁令本身照抄进视频提示词。",
         );
       }
-      parts.push(formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides));
+      if (useH3StructuredPrompt) {
+        parts.push(
+          `【内容制作标准】${formatPreset.label}（单段推荐 ${formatPreset.recommendedSegmentSeconds}s；拒绝静音 MV 感，`
+          + (formatPreset.allowBackgroundMusic === false ? "全程无背景音乐/配乐，仅保留角色原声对白与音效；" : "")
+          + "【人物建模与精致颜值跨镜锁定】严格保持定妆图五官、发型、服饰与材质）。",
+        );
+      } else {
+        parts.push(formatStandardPromptBlock(formatPreset.key, "segment", inherited.format_overrides));
+      }
       if (audioConstraintBlock) {
         parts.push(audioConstraintBlock);
       }
@@ -667,6 +806,63 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       );
     }
     sceneInputs.prompt = parts.join("\n\n");
+  }
+
+  if (inputs.dry_run === true) {
+    const segAssetCoverage = auditEpisodeAssetCoverage({
+      segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
+      characterAssets: activeCharacterAssets,
+      seriesName: series,
+    });
+    const assetWarnings = [...segAssetCoverage.warnings];
+    if (!segmentStoryboardImage && !segmentKeyframeImage && !explicitKeyframeRef && !assetWarnings.some((w) => w.includes("缺少分镜图"))) {
+      assetWarnings.unshift(`当前分段 ${segment} 缺少分镜图锚定，画面构图与连贯性可能漂移。`);
+    }
+    const mode = useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA");
+    const dryPayload = {
+      action: "run_segment",
+      dryRun: true,
+      episode: label,
+      episodeKey: key,
+      segment,
+      sceneInputsPreview: {
+        time: sceneInputs.time,
+        ratio: sceneInputs.ratio,
+        mp: sceneInputs.mp,
+        mode,
+        refCount: assetRefs.length,
+        audioRefCount: voiceRefEntries.length,
+        promptLength: sceneInputs.prompt.length,
+        prompt: sceneInputs.prompt,
+      },
+      refMapping: refEntries.map((entry, idx) => ({
+        picture: `<Picture ${idx + 1}>`,
+        role: entry.role,
+        label: entry.label,
+      })),
+      audioRefMapping: voiceRefEntries.map((entry, idx) => ({
+        audio: `<Audio ${idx + 1}>`,
+        name: entry.name,
+        label: entry.label,
+      })),
+      speakerBindings: dialogueInfo.speakerBindings || [],
+      excludedAssets: autoExcludedAssets,
+      excludedProps: autoExcludedProps,
+      assetWarnings,
+      voiceAlignmentWarnings: dialogueInfo.voiceAlignmentWarnings || [],
+      narrationViolations: dialogueInfo.narrationViolations || [],
+      prevFrameDecision: {
+        used: prevFrameUsed,
+        prevSegment: prevFrameUsed ? prevLastFrame.prevSegment : (rawPreviousFrame?.prevSegment || null),
+        mode: prevFrameModeUsed,
+        ...(prevFrameSkippedReason ? { skippedReason: prevFrameSkippedReason } : {}),
+        ...(prevFrameModeFallback ? { fallback: prevFrameModeFallback } : {}),
+      },
+      h3ShotCount: h3Compiled ? h3Compiled.shotCount : null,
+      lockedShotCount,
+      assetManifest: segmentBinding.manifest,
+    };
+    return { ...dryPayload, outputs: dryPayload };
   }
 
   log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, ratio: sceneInputs.ratio, mp: sceneInputs.mp, refCount: assetRefs.length });
@@ -864,6 +1060,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       : {}),
     hasPrevLastFrameRef: prevFrameUsed,
     prevLastFrameSegment: prevFrameUsed ? prevLastFrame.prevSegment : null,
+    ...(prevFrameSkippedReason ? { prevFrameSkippedReason } : {}),
     ...(prevFrameUsed ? { prevFrameEvidence: prevLastFrame.exactEnd ? "decoded_final" : "legacy_near_end_sample" } : {}),
     prevFrameMode: prevFrameModeUsed,
     ...(firstFrameSource ? { firstFrameSource } : {}),

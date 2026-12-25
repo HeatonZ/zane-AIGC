@@ -1,11 +1,13 @@
 """Package-scoped Streamable HTTP MCP router exposing user-facing scene package tools and state resources."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
 import re
+import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 import uuid
@@ -41,11 +43,22 @@ if TYPE_CHECKING:
 _TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _MEDIA_INPUT_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 _RESERVED_TOOL_NAMES = frozenset(
-    {"get_run_status", "cancel_run", "list_runs", "estimate_cost", "get_account_credits", "upload_media", "view_run_image"}
+    {
+        "get_run_status",
+        "wait_run",
+        "cancel_run",
+        "list_runs",
+        "estimate_cost",
+        "get_account_credits",
+        "upload_media",
+        "view_run_image",
+        "view_asset_image",
+    }
 )
 _MAX_MCP_UPLOAD_BYTES = 8 * 1024 * 1024
 _MAX_MCP_VIEW_IMAGE_BYTES = 4 * 1024 * 1024
 _RUN_MEDIA_URL_RE = re.compile(r"^/api/v1/self/runs/([^/]+)/media/([^/?#]+)$")
+_ASSET_MEDIA_URL_RE = re.compile(r"^/api/v1/(?:self/)?assets/([^/]+)/versions/(\d+)/media(?:\?.*)?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +69,7 @@ class _ProjectedAction:
     input_schema: dict[str, Any]
     allowed_fields: tuple[str, ...]
     required_fields: tuple[str, ...]
+    read_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +223,7 @@ def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
         field_keys: list[str],
         req_keys: list[str],
         billable: bool,
+        read_only: bool = False,
     ) -> None:
         name = _sanitize_tool_name(raw_name, f"run_{pkg.packageId}")
         if name in used_names:
@@ -226,6 +241,7 @@ def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
                 input_schema=schema,
                 allowed_fields=allowed,
                 required_fields=required,
+                read_only=read_only,
             )
         )
 
@@ -249,6 +265,7 @@ def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
             else:
                 req_keys = [k for k in field_keys if bool(fields_by_key[k].get("required"))]
             billable = bool(entry.get("billable", planned_credits > 0))
+            read_only = bool(entry.get("readOnly", False))
             _register(
                 raw_name=raw_name,
                 action_val=action_val,
@@ -256,6 +273,7 @@ def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
                 field_keys=field_keys,
                 req_keys=req_keys,
                 billable=billable,
+                read_only=read_only,
             )
         if actions:
             return actions
@@ -405,6 +423,26 @@ def _auxiliary_tool_definitions(
             "annotations": {"readOnlyHint": True, "idempotentHint": True},
         },
         {
+            "name": "wait_run",
+            "description": f"有限等待「{pkg.title}」中的异步运行结束（默认 20 秒、最多 30 秒）；返回 timedOut=true 仅代表本次等待窗口耗尽，不是任务失败。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "packageRunId": {"type": "string", "minLength": 1, "description": "提交运行返回的 packageRunId"},
+                    "timeoutSeconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "default": 20,
+                        "description": "最大等待秒数（1–30，默认 20）",
+                    },
+                },
+                "required": ["packageRunId"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "idempotentHint": True},
+        },
+        {
             "name": "cancel_run",
             "description": f"取消当前账号在「{pkg.title}」中仍在运行的任务并退回未结算预扣积分。",
             "inputSchema": {
@@ -487,7 +525,7 @@ def _auxiliary_tool_definitions(
             {
                 "name": "view_run_image",
                 "description": (
-                    f"查看「{pkg.title}」运行生成的图片产物，返回标准 MCP image 内容块"
+                    f"查看「{pkg.title}」运行生成的图片产物（支持运行媒体与资产引用链接），返回标准 MCP image 内容块"
                     "供支持多模态视觉的客户端直接审图（单张上限 4 MiB）。"
                 ),
                 "inputSchema": {
@@ -502,6 +540,26 @@ def _auxiliary_tool_definitions(
                         },
                     },
                     "required": ["packageRunId"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            }
+        )
+    if has_assets:
+        tools.append(
+            {
+                "name": "view_asset_image",
+                "description": (
+                    f"按 assetId 与 version 直接查看「{pkg.title}」关联的角色定妆图、场景图、道具图、分镜图或联系表，"
+                    "返回标准 MCP image 内容块供多模态审图（单张上限 4 MiB）。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "assetId": {"type": "string", "minLength": 1, "description": "资产 ID（来自 inspect_episode 或运行结果）"},
+                        "version": {"type": "integer", "minimum": 1, "default": 1, "description": "资产版本号（默认 1）"},
+                    },
+                    "required": ["assetId"],
                     "additionalProperties": False,
                 },
                 "annotations": {"readOnlyHint": True, "idempotentHint": True},
@@ -567,6 +625,26 @@ def _base_tool_definitions(
             "annotations": {"readOnlyHint": True, "idempotentHint": True},
         },
         {
+            "name": "wait_run",
+            "description": "有限等待异步场景包运行结束（默认 20 秒、最多 30 秒）；返回 timedOut=true 仅代表本次等待窗口耗尽，不是任务失败。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "packageRunId": {"type": "string", "minLength": 1, "description": "提交运行返回的 packageRunId"},
+                    "timeoutSeconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "default": 20,
+                        "description": "最大等待秒数（1–30，默认 20）",
+                    },
+                },
+                "required": ["packageRunId"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "idempotentHint": True},
+        },
+        {
             "name": "cancel_run",
             "description": "按 packageRunId 取消当前账号运行中的场景包任务并退回未结算预扣积分。",
             "inputSchema": {
@@ -613,6 +691,22 @@ def _base_tool_definitions(
             }
         )
     if has_assets:
+        tools.append(
+            {
+                "name": "view_asset_image",
+                "description": "按 assetId 与 version 直接查看本人名下图片资产（定妆图、分镜图、联系表等），返回标准 MCP image 内容块（单张上限 4 MiB）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "assetId": {"type": "string", "minLength": 1, "description": "资产 ID"},
+                        "version": {"type": "integer", "minimum": 1, "default": 1, "description": "资产版本号（默认 1）"},
+                    },
+                    "required": ["assetId"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            }
+        )
         tools.append(
             {
                 "name": "upload_media",
@@ -680,6 +774,71 @@ async def _list_accessible_mcp_packages(
     return items
 
 
+async def _wait_for_package_run(
+    *,
+    run_id: str,
+    timeout_seconds: int,
+    expected_package_id: str | None,
+    principal: Principal,
+    package_service: CodePackageService,
+) -> dict[str, Any]:
+    timeout_s = max(1, min(30, int(timeout_seconds)))
+    deadline = time.monotonic() + timeout_s
+    while True:
+        detail = await package_service.get_self_run_by_id(principal, run_id)
+        if expected_package_id is not None and detail.packageId != expected_package_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "当前场景包下不存在该运行记录")
+        if detail.status not in ("queued", "running"):
+            outputs = await package_service.get_self_run_outputs(principal, run_id)
+            return {
+                **detail.model_dump(mode="json"),
+                "timedOut": False,
+                "mediaOutputs": [item.model_dump(mode="json") for item in outputs.items],
+            }
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            outputs = await package_service.get_self_run_outputs(principal, run_id)
+            return {
+                **detail.model_dump(mode="json"),
+                "timedOut": True,
+                "mediaOutputs": [item.model_dump(mode="json") for item in outputs.items],
+            }
+        await asyncio.sleep(min(1.0, remaining))
+
+
+async def _read_asset_image_payload(
+    *,
+    asset_id: str,
+    version: int,
+    principal: Principal,
+    asset_service: AssetService,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    media = await asset_service.read_version_media_bytes(
+        asset_id,
+        version,
+        expected_kind="image",
+        principal=principal,
+        max_bytes=_MAX_MCP_VIEW_IMAGE_BYTES,
+    )
+    return (
+        {
+            "assetId": media.asset_id,
+            "version": media.version,
+            "filename": media.filename,
+            "mimeType": media.mime_type,
+            "byteLength": len(media.content),
+            "url": f"/api/v1/assets/{media.asset_id}/versions/{media.version}/media",
+        },
+        [
+            {
+                "type": "image",
+                "data": base64.b64encode(media.content).decode("ascii"),
+                "mimeType": media.mime_type,
+            }
+        ],
+    )
+
+
 async def _read_run_image_payload(
     *,
     run_id: str,
@@ -688,6 +847,7 @@ async def _read_run_image_payload(
     principal: Principal,
     package_service: CodePackageService,
     run_service: RunService,
+    asset_service: AssetService | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     detail = await package_service.get_self_run_by_id(principal, run_id)
     if expected_package_id is not None and detail.packageId != expected_package_id:
@@ -703,6 +863,24 @@ async def _read_run_image_payload(
             f"图片索引越界（共 {len(image_items)} 张，索引范围 0–{len(image_items) - 1}）",
         )
     target_item = image_items[media_index]
+    asset_match = _ASSET_MEDIA_URL_RE.match(target_item.url)
+    if asset_match is not None and asset_service is not None:
+        meta, blocks = await _read_asset_image_payload(
+            asset_id=unquote(asset_match.group(1)),
+            version=int(asset_match.group(2)),
+            principal=principal,
+            asset_service=asset_service,
+        )
+        return (
+            {
+                "packageId": detail.packageId,
+                "packageRunId": detail.packageRunId,
+                "mediaIndex": media_index,
+                "totalImages": len(image_items),
+                **meta,
+            },
+            blocks,
+        )
     match = _RUN_MEDIA_URL_RE.match(target_item.url)
     if match is None:
         raise ApiError(400, "UNSUPPORTED_MEDIA_URL", "该图片产物不支持直接读取")
@@ -1016,7 +1194,7 @@ def create_package_mcp_router(
                     "name": act.tool_name,
                     "description": act.description,
                     "inputSchema": act.input_schema,
-                    "annotations": {"readOnlyHint": False, "idempotentHint": True},
+                    "annotations": {"readOnlyHint": act.read_only, "idempotentHint": True},
                 }
                 for act in actions
             ]
@@ -1282,6 +1460,24 @@ async def _dispatch_tool_call(
         )
         return cancelled.model_dump(mode="json"), []
 
+    if tool_name == "wait_run":
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        timeout_seconds = arguments.get("timeoutSeconds", 20)
+        if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not (1 <= timeout_seconds <= 30):
+            raise ApiError(400, "INVALID_REQUEST", "timeoutSeconds 必须为 1–30 的整数")
+        return (
+            await _wait_for_package_run(
+                run_id=run_id.strip(),
+                timeout_seconds=timeout_seconds,
+                expected_package_id=pkg.packageId,
+                principal=principal,
+                package_service=package_service,
+            ),
+            [],
+        )
+
     if tool_name == "view_run_image" and run_service is not None:
         run_id = arguments.get("packageRunId")
         if not isinstance(run_id, str) or not run_id.strip():
@@ -1296,6 +1492,21 @@ async def _dispatch_tool_call(
             principal=principal,
             package_service=package_service,
             run_service=run_service,
+            asset_service=asset_service,
+        )
+
+    if tool_name == "view_asset_image" and asset_service is not None:
+        asset_id = arguments.get("assetId")
+        if not isinstance(asset_id, str) or not asset_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 assetId")
+        version = arguments.get("version", 1)
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ApiError(400, "INVALID_REQUEST", "version 必须为正整数")
+        return await _read_asset_image_payload(
+            asset_id=asset_id.strip(),
+            version=version,
+            principal=principal,
+            asset_service=asset_service,
         )
 
     if tool_name == "list_runs":
@@ -1405,6 +1616,24 @@ async def _dispatch_base_tool_call(
         )
         return cancelled.model_dump(mode="json"), []
 
+    if tool_name == "wait_run":
+        run_id = arguments.get("packageRunId")
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 packageRunId")
+        timeout_seconds = arguments.get("timeoutSeconds", 20)
+        if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not (1 <= timeout_seconds <= 30):
+            raise ApiError(400, "INVALID_REQUEST", "timeoutSeconds 必须为 1–30 的整数")
+        return (
+            await _wait_for_package_run(
+                run_id=run_id.strip(),
+                timeout_seconds=timeout_seconds,
+                expected_package_id=None,
+                principal=principal,
+                package_service=package_service,
+            ),
+            [],
+        )
+
     if tool_name == "view_run_image" and run_service is not None:
         run_id = arguments.get("packageRunId")
         if not isinstance(run_id, str) or not run_id.strip():
@@ -1419,6 +1648,21 @@ async def _dispatch_base_tool_call(
             principal=principal,
             package_service=package_service,
             run_service=run_service,
+            asset_service=asset_service,
+        )
+
+    if tool_name == "view_asset_image" and asset_service is not None:
+        asset_id = arguments.get("assetId")
+        if not isinstance(asset_id, str) or not asset_id.strip():
+            raise ApiError(400, "INVALID_REQUEST", "缺少参数 assetId")
+        version = arguments.get("version", 1)
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ApiError(400, "INVALID_REQUEST", "version 必须为正整数")
+        return await _read_asset_image_payload(
+            asset_id=asset_id.strip(),
+            version=version,
+            principal=principal,
+            asset_service=asset_service,
         )
 
     if tool_name == "get_account_credits" and credit_service is not None:

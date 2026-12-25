@@ -302,6 +302,16 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         tools = {tool["name"]: tool["inputSchema"] for tool in listed}
         self.assertIn("design_visual_assets", tools)
         self.assertIn("manage_assets", tools)
+        self.assertIn("inspect_episode", tools)
+        self.assertIn("reset_stale_segments", tools)
+        self.assertIn("wait_run", tools)
+        self.assertIn("view_asset_image", tools)
+        by_name = {tool["name"]: tool for tool in listed}
+        self.assertTrue(by_name["inspect_episode"]["annotations"]["readOnlyHint"])
+        self.assertFalse(by_name["reset_stale_segments"]["annotations"]["readOnlyHint"])
+        self.assertIn("dry_run", tools["produce_segment"]["properties"])
+        self.assertIn("allow_partial", tools["assemble_episode"]["properties"])
+        self.assertIn("segment", tools["generate_storyboard"]["properties"])
         self.assertEqual(
             [tool["name"] for tool in listed if tool["name"].startswith("generate_storyboard")],
             ["generate_storyboard"],
@@ -408,6 +418,42 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         after_doc = json.loads(after["contents"][0]["text"])
         self.assertTrue(after_doc["initialized"])
         self.assertIn("猫老板", after_doc["value"]["series"])
+
+        # Test wait_run, view_asset_image, and view_run_image with asset URL
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16 + b"IHDR" + b"\x00" * 8
+        uploaded = await self.call_tool(
+            self.adm_client,
+            path,
+            "upload_media",
+            {
+                "fileName": "anchor.png",
+                "contentBase64": base64.b64encode(png_bytes).decode("ascii"),
+                "kind": "image",
+                "createId": "asset-anchor-1",
+            },
+        )
+        asset_id = uploaded.get("asset", {}).get("assetId") or uploaded.get("assetId") or "asset-anchor-1"
+        asset_img_rpc = await self.rpc(
+            self.adm_client,
+            path,
+            "tools/call",
+            name="view_asset_image",
+            arguments={"assetId": asset_id, "version": 1},
+        )
+        self.assertFalse(asset_img_rpc["isError"], asset_img_rpc)
+        self.assertEqual(asset_img_rpc["content"][1]["type"], "image")
+        self.assertEqual(base64.b64decode(asset_img_rpc["content"][1]["data"]), png_bytes)
+
+        wait_res = await self.call_tool(
+            self.adm_client,
+            path,
+            "wait_run",
+            {"packageRunId": submitted["packageRunId"] if "submitted" in locals() else (
+                await self.call_tool(self.adm_client, path, "create_series", {"series": "等待测试", "series_bible": "世界观"})
+            )["packageRunId"], "timeoutSeconds": 3},
+        )
+        self.assertEqual(wait_res["status"], "completed")
+        self.assertFalse(wait_res["timedOut"])
 
         # Calling produce_segment routes to action="run_segment", select_take routes to action="select_take"
         await self.call_tool(

@@ -145,7 +145,7 @@ export function validateSegmentPreflight({
       "MISSING_BRIEF",
       "请填写这一段要拍什么的剧情描述（brief）或有序节拍列表（beats）",
       {
-        fixHint: "请先运行 generate_storyboard 派生本段剧情，或在 run_segment 中直接传入 brief 或 beats。",
+        fixHint: "请先运行 generate_storyboard 派生本段剧情，或在 produce_segment 中直接传入 brief 或 beats。",
       },
     );
   }

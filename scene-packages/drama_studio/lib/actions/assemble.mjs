@@ -50,8 +50,11 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const autoJCutSec = inputs.auto_j_cut_sec != null && Number.isFinite(Number(inputs.auto_j_cut_sec))
     ? Math.max(0, Math.min(2.0, Number(inputs.auto_j_cut_sec)))
     : 0.2;
+  const allowPartial = inputs.allow_partial === true || inputs.completed_only === true;
   let planSegments;
   let segments;
+  let skippedSegments = [];
+  let totalRegisteredSegments = 0;
   if (rawClips.length > 0) {
     planSegments = [];
     segments = [];
@@ -91,10 +94,21 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     const ordered = Object.values(target.segments || {})
       .filter(seg => seg && typeof seg.segment === "string")
       .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
-    if (!ordered.length || ordered.some(seg => seg.status !== "completed" || !seg.sceneRunId)) {
+    totalRegisteredSegments = ordered.length;
+    const completed = ordered.filter(seg => seg.status === "completed" && seg.sceneRunId);
+    const incomplete = ordered.filter(seg => seg.status !== "completed" || !seg.sceneRunId);
+    if (!ordered.length) {
       throw new Error("所有已登记分段完成后才可拼片");
     }
-    planSegments = ordered.map((seg, idx) => {
+    if (incomplete.length > 0 && !allowPartial) {
+      throw new Error(`所有已登记分段完成后才可拼片；若需先拼出已完成分段做粗剪预览，请传 allow_partial: true（当前已完成 ${completed.length}/${ordered.length} 段）`);
+    }
+    if (allowPartial && completed.length === 0) {
+      throw new Error("当前尚无已完成分段可合片");
+    }
+    const targetList = allowPartial ? completed : ordered;
+    skippedSegments = allowPartial ? incomplete.map(seg => seg.segment) : [];
+    planSegments = targetList.map((seg, idx) => {
       const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
       return {
         runId: seg.sceneRunId,
@@ -105,7 +119,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
         ...(autoJCutSec > 0 && idx > 0 ? { jCutSec: autoJCutSec } : {}),
       };
     });
-    segments = ordered.map(seg => seg.segment);
+    segments = targetList.map(seg => seg.segment);
   }
 
   const explicitOverlays = rawOverlays
@@ -248,9 +262,16 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const bgmVolume = inputs.bgm_volume != null && Number.isFinite(Number(inputs.bgm_volume))
     ? Number(inputs.bgm_volume)
     : undefined;
+  const hasClippingRisk = segments.some((segId) => {
+    const seg = target.segments?.[segId];
+    return Boolean(seg?.qc?.audio?.clippingRisk === true || seg?.qc?.clippingRisk === true);
+  });
+  const autoAudioLimiterReason = (typeof inputs.audio_limiter !== "boolean" && hasClippingRisk)
+    ? "检测到分段存在音频削波风险，已自动启用 -1.0 dB 防削波限幅"
+    : null;
   const audioLimiter = typeof inputs.audio_limiter === "boolean"
     ? inputs.audio_limiter
-    : ((bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
+    : ((hasClippingRisk || bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
 
   const exportPlan = {
     kind: "episode-video",
@@ -291,6 +312,13 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       file: result.url,
       result: [result.url],
       segments,
+      ...(allowPartial ? {
+        isPartial: skippedSegments.length > 0,
+        skippedSegments,
+        completedCount: segments.length,
+        totalCount: totalRegisteredSegments || segments.length,
+      } : {}),
+      ...(autoAudioLimiterReason ? { autoAudioLimiterReason } : {}),
       ...(result.mode ? { mode: result.mode } : {}),
       ...(result.durationSec != null ? { durationSec: result.durationSec } : {}),
       ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
