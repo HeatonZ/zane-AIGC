@@ -1975,7 +1975,9 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.6.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.6.1");
+    expect(pkgJson.zaneScenePackage.description).toContain("v3.6.1");
+    expect(pkgJson.zaneScenePackage.description).not.toContain("v3.5.4");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" && e.sceneId === "story_logic_review")).toBe(true);
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "action").options).toContain("review_story");
     const wsAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "write_story");
@@ -1983,5 +1985,118 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     expect(wsAction.inputFields).toContain("audience");
     expect(wsAction.inputFields).toContain("auto_story_review");
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story")).toBe(true);
+  });
+
+  test("v3.6.1: normalizeLogicReview maps type/finding/array evidence and preserves empty blockers; skipped review does not overwrite prior failure; update_story clears stale logicReview; create_story returns logicReview", async () => {
+    // 1. Alias mapping + empty blocker preservation
+    const normalized = __test.normalizeLogicReview({
+      review: {
+        passed: true,
+        score: 42,
+        summary: "存在硬伤",
+        defects: [
+          {
+            severity: "blocker",
+            type: "physics_or_common_sense",
+            finding: "纯水泥不能通电驱动",
+            evidence: ["三天前换了电瓶。", "倒出一整块水泥墩子。"],
+            suggestion: "改为旧电芯+半块水泥配重",
+          },
+          {
+            severity: "blocker",
+            type: "empty_blocker",
+          },
+          {
+            severity: "minor",
+            type: "empty_minor",
+          },
+        ],
+        rewrite_brief: "重写造假原理",
+      },
+    });
+    expect(normalized.passed).toBe(false);
+    expect(normalized.blockerCount).toBe(2);
+    expect(normalized.defects).toHaveLength(2);
+    expect(normalized.defects[0]).toEqual({
+      severity: "blocker",
+      category: "physics_or_common_sense",
+      detail: "纯水泥不能通电驱动",
+      evidence: "三天前换了电瓶。 / 倒出一整块水泥墩子。",
+      fix: "改为旧电芯+半块水泥配重",
+    });
+
+    // 2. create_story returns top-level logicReview
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+    const created = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "防洗白测试",
+        episode_no: "1",
+        title: "测试",
+        story_track: "silver_wisdom",
+        hook_line: validStory.split("\n")[0],
+        twist_or_insight: "旧电芯配重。",
+        payoff_line: "假一赔三。",
+        takeaway: "别被表象骗。",
+        story: validStory,
+      },
+    });
+    expect("logicReview" in created.outputs).toBe(true);
+    expect(created.outputs.logicReview).toBeNull();
+
+    // 3. Persist failing review, then simulate skipped review -> must preserve prior failure
+    const origList = fw.scenes.list.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "story_review" }];
+    fw.scenes.run = async ({ scene }) => {
+      if (scene === "story_review") {
+        return {
+          runId: "run-rev-fail-1",
+          status: "completed",
+          outputs: [
+            {
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  passed: false,
+                  score: 38,
+                  summary: "硬伤未修",
+                  defects: [{ severity: "blocker", type: "physics_or_common_sense", finding: "纯水泥不通电", evidence: ["水泥墩子"] }],
+                  rewrite_brief: "修复物理常识",
+                },
+              },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${scene}`);
+    };
+    await pkg.run({ action: "review_story", inputs: { series: "防洗白测试", episode_no: "1" } });
+
+    fw.scenes.run = async () => ({
+      runId: "run-rev-bad-2",
+      status: "completed",
+      outputs: [{ key: "review", type: "json", value: "corrupt-json" }],
+    });
+    const skipped = await pkg.run({ action: "review_story", inputs: { series: "防洗白测试", episode_no: "1" } });
+    expect(skipped.outputs.persisted).toBe(false);
+    expect(skipped.outputs.logicReview.skipped).toBe(true);
+
+    const { storyStoreKey } = await import("../lib/state.mjs");
+    const afterSkip = (await fw.store.get(storyStoreKey("防洗白测试", "1"))).value;
+    expect(afterSkip.logicReview.skipped).toBe(false);
+    expect(afterSkip.logicReview.passed).toBe(false);
+    expect(afterSkip.logicReview.defects[0].category).toBe("physics_or_common_sense");
+    expect(afterSkip.logicReview.defects[0].detail).toBe("纯水泥不通电");
+    expect(afterSkip.narrativeAudit.grade).toBe("C");
+
+    // 4. update_story with new story (without auto_story_review) clears stale logicReview
+    await pkg.run({
+      action: "update_story",
+      inputs: { series: "防洗白测试", episode_no: "1", story: validStory + "\n结尾再加一句。" },
+    });
+    const afterUpdate = (await fw.store.get(storyStoreKey("防洗白测试", "1"))).value;
+    expect(afterUpdate.logicReview).toBeNull();
   });
 });

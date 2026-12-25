@@ -268,6 +268,9 @@ export async function createStory({ framework, inputs = {}, log }) {
       if (reviewRes && current.narrativeAudit) {
         current.narrativeAudit = mergeLogicReviewIntoAudit(current.narrativeAudit, reviewRes);
         current.logicReview = current.narrativeAudit.logicReview || null;
+        if (effectiveGate === "strict" && !current.narrativeAudit.passed) {
+          throw new Error(formatStrictGateError(current.narrativeAudit));
+        }
       }
     },
     log,
@@ -289,6 +292,7 @@ export async function createStory({ framework, inputs = {}, log }) {
       title: storyDoc.title || label,
       storyTrack: audit?.track?.id || storyDoc.story_track || "freeform",
       narrativeAudit: audit,
+      logicReview: storyDoc.logicReview || null,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       frames: storyDoc.frames.map((f) => ({
@@ -341,6 +345,7 @@ export async function updateStory({ framework, inputs = {}, log }) {
     }
   }
 
+  const hasNewStory = inputs.story !== undefined && String(inputs.story).trim() !== "";
   const { value: storyDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
@@ -350,6 +355,12 @@ export async function updateStory({ framework, inputs = {}, log }) {
       if (reviewRes && current.narrativeAudit) {
         current.narrativeAudit = mergeLogicReviewIntoAudit(current.narrativeAudit, reviewRes);
         current.logicReview = current.narrativeAudit.logicReview || null;
+        if (effectiveGate === "strict" && !current.narrativeAudit.passed) {
+          throw new Error(formatStrictGateError(current.narrativeAudit));
+        }
+      } else if (hasNewStory) {
+        // 正文已更新且本次未执行语义审稿时，清空旧正文遗留的审稿结论
+        current.logicReview = null;
       }
     },
     log,
@@ -442,7 +453,16 @@ export async function reviewStory({ framework, inputs = {}, log }) {
 
   const mergedAudit = mergeLogicReviewIntoAudit(baseAudit, reviewRes);
   const logicReview = mergedAudit.logicReview || null;
-  const shouldPersist = Boolean(existingStoryDoc && !storyDoc.deleted && !inlineStory);
+  const hasExistingValidLogicReview = Boolean(
+    storyDoc.logicReview && storyDoc.logicReview.skipped !== true,
+  );
+  // 瞬时故障/格式错误跳过时，若已有持久化审稿结论则保留旧记录，避免“洗白”既有未通过状态
+  const shouldPersist = Boolean(
+    existingStoryDoc
+    && !storyDoc.deleted
+    && !inlineStory
+    && (!reviewRes.skipped || !hasExistingValidLogicReview),
+  );
 
   if (shouldPersist) {
     const now = new Date().toISOString();
@@ -451,6 +471,9 @@ export async function reviewStory({ framework, inputs = {}, log }) {
       storyStoreKey(series, episodeNo),
       () => createEmptyStory(series, episodeNo),
       (current) => {
+        if (reviewRes.skipped && current.logicReview && current.logicReview.skipped !== true) {
+          return;
+        }
         current.narrativeAudit = mergedAudit;
         current.logicReview = logicReview;
         current.updatedAt = now;
@@ -464,6 +487,9 @@ export async function reviewStory({ framework, inputs = {}, log }) {
   const logicMsg = logicReview && !logicReview.skipped
     ? `逻辑审稿${logicReview.passed ? "通过" : "未通过"}（${logicReview.score}/100，blocker ${logicReview.blockerCount ?? 0} / major ${logicReview.majorCount ?? 0}）`
     : `逻辑审稿已跳过（${logicReview?.reason || "unavailable"}）`;
+  const preserveNote = (!shouldPersist && reviewRes.skipped && hasExistingValidLogicReview)
+    ? "（本次审稿跳过，已保留既有审稿记录）"
+    : "";
 
   return {
     outputs: {
@@ -477,7 +503,7 @@ export async function reviewStory({ framework, inputs = {}, log }) {
       storyTrack: mergedAudit.track?.id || ctx.story_track || "freeform",
       narrativeAudit: mergedAudit,
       logicReview,
-      message: `已完成「${label}」剧情逻辑与常识审稿：综合评级 ${mergedAudit.grade}（${mergedAudit.score}/100），${logicMsg}${shouldPersist ? "（已写回审稿记录，未改动正文、静帧与旁白缓存）" : ""}。`,
+      message: `已完成「${label}」剧情逻辑与常识审稿：综合评级 ${mergedAudit.grade}（${mergedAudit.score}/100），${logicMsg}${shouldPersist ? "（已写回审稿记录，未改动正文、静帧与旁白缓存）" : preserveNote}。`,
     },
   };
 }

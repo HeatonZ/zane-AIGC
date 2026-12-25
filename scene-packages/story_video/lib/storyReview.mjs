@@ -56,11 +56,15 @@ export function normalizeLogicReview(raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const rawSev = String(item.severity ?? "minor").trim().toLowerCase();
     const severity = VALID_SEVERITIES.has(rawSev) ? rawSev : "minor";
-    const category = String(item.category ?? "logic").trim() || "logic";
-    const evidence = String(item.evidence ?? "").trim();
-    const detail = String(item.detail ?? "").trim();
-    const fix = String(item.fix ?? "").trim();
-    if (!detail && !evidence) continue;
+    const category = String(item.category ?? item.type ?? "logic").trim() || "logic";
+    const rawEvidence = item.evidence;
+    const evidence = Array.isArray(rawEvidence)
+      ? rawEvidence.map((e) => String(e ?? "").trim()).filter(Boolean).join(" / ")
+      : String(rawEvidence ?? "").trim();
+    const detail = String(item.detail ?? item.finding ?? item.message ?? "").trim();
+    const fix = String(item.fix ?? item.suggestion ?? item.remediation ?? "").trim();
+    // 极致 fail-closed：非 blocker 无内容可跳过，blocker 即使 detail/evidence 为空也必须保留
+    if (!detail && !evidence && severity !== "blocker") continue;
     defects.push({ severity, category, evidence, detail, fix });
   }
 
