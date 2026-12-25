@@ -13,10 +13,12 @@ import {
 } from "../narrative.mjs";
 import { buildFramePlan, resolveImageStyle, splitStoryIntoLines } from "../script.mjs";
 import { runBoundScene } from "../sdk.mjs";
+import { mergeLogicReviewIntoAudit, runStoryLogicReview } from "../storyReview.mjs";
 import {
   createEmptySeries,
   createEmptyStory,
   loadDoc,
+  normalizeBool,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
@@ -235,9 +237,12 @@ export async function writeStory({ framework, inputs = {}, log }) {
     throw new Error("请填写故事灵感/梗概（idea），或在已有初稿上提供改稿要求（rewrite_instructions）");
   }
 
-  const maxRewriteRounds = Math.max(0, Math.min(2, Number(inputs.max_rewrite_rounds ?? 1)));
+  const maxRewriteRounds = Math.max(0, Math.min(2, Number(inputs.max_rewrite_rounds ?? 2)));
+  const autoStoryReview = normalizeBool(inputs.auto_story_review, true);
   const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
   const effectiveGate = inheritedSeriesGate === "strict" ? "strict" : normalizeNarrativeGate(inputs.narrative_gate, "strict");
+  const callerConstraints = String(inputs.constraints ?? "").trim();
+  const callerAudience = String(inputs.audience ?? "").trim();
 
   const mode = inputs.mode
     || (Number(episodeNo) > 1 && existingBible
@@ -251,6 +256,8 @@ export async function writeStory({ framework, inputs = {}, log }) {
   let storyJson = null;
   let brief = null;
   let audit = null;
+  let lastLogicReview = null;
+  let logicRewriteBrief = "";
   let plannedFrames = [];
   let rewriteRoundsUsed = 0;
 
@@ -262,10 +269,14 @@ export async function writeStory({ framework, inputs = {}, log }) {
       rewriteInstructions,
       rewriteIssues: attempt > 0 && audit ? audit.issues : [],
       existingDraft: attempt > 0 ? storyText : existingDraft,
+      constraints: callerConstraints,
+      audience: callerAudience,
+      symbolicPropMode: previewCtx.symbolic_prop_mode,
+      logicRewriteBrief: attempt > 0 ? logicRewriteBrief : "",
     });
     const fullPremise = `${premise}\n\n${promptBlock}`;
     // story_creation 的第二步 story_writer 仅接收 blueprint / mode / style_tone（不接收 premise），
-    // 因此必须把字数/句式硬覆盖与全部说书人规范/改稿意见同步写入 style_tone。
+    // 因此必须把字数/句式硬覆盖、调用方 constraints/audience 与全部说书人规范/改稿意见同步写入 style_tone。
     const baseTone = String(inputs.style_tone || `${track.label}；第三人称说书人短句口吻`).trim();
     const fullStyleTone = [
       baseTone,
@@ -281,7 +292,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
       ...(existingBible ? { existing_bible: existingBible } : {}),
     };
 
-    log?.("info", attempt === 0 ? "调用底层编剧场景创作故事" : `叙事质检未通过，启动第 ${attempt} 轮自动重写`, {
+    log?.("info", attempt === 0 ? "调用底层编剧场景创作故事" : `叙事/逻辑质检未通过，启动第 ${attempt} 轮自动重写`, {
       series,
       episodeNo,
       storyTrack: track.id,
@@ -312,6 +323,33 @@ export async function writeStory({ framework, inputs = {}, log }) {
       storyTrack: track.id,
       frameCount: plannedFrames.length || Math.max(1, storyLines.length),
     });
+
+    lastLogicReview = null;
+    logicRewriteBrief = "";
+    if (audit.blockingCount === 0 && autoStoryReview) {
+      const reviewRes = await runStoryLogicReview({
+        framework,
+        series,
+        episodeNo,
+        title: brief.title || existingStory.title || "",
+        story: storyText,
+        storyLines,
+        hookLine: brief.hookLine,
+        twistOrInsight: brief.twistOrInsight,
+        payoffLine: brief.payoffLine,
+        takeaway: brief.takeaway,
+        storyTrack: track.id,
+        constraints: callerConstraints,
+        seriesBible: String(lastRes.get("series_bible") || existingBible || "").trim(),
+        symbolicPropMode: previewCtx.symbolic_prop_mode,
+        log,
+      });
+      audit = mergeLogicReviewIntoAudit(audit, reviewRes);
+      lastLogicReview = audit.logicReview || null;
+      if (!audit.passed && lastLogicReview?.rewrite_brief) {
+        logicRewriteBrief = lastLogicReview.rewrite_brief;
+      }
+    }
 
     rewriteRoundsUsed = attempt;
     if (audit.passed) break;
@@ -387,6 +425,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
         doc.frames = reconcileFrames(doc.frames, planned);
       }
       doc.narrativeAudit = audit;
+      doc.logicReview = lastLogicReview;
       doc.writerMeta = {
         sceneRunId: lastRes.runId,
         rewriteRounds: rewriteRoundsUsed,
@@ -419,6 +458,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
       story: storyText,
       story_markdown: String(lastRes.get("story_markdown") || ""),
       narrativeAudit: audit,
+      logicReview: lastLogicReview,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       frames: storyDoc.frames.map((f) => ({
@@ -429,7 +469,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
         prompt: f.prompt,
         takeCount: f.takes.length,
       })),
-      message: `已由内置编剧生成「${label}」（${track.label}，自动改稿 ${rewriteRoundsUsed} 轮，叙事质检 ${audit.grade} ${audit.score}/100），共拆出 ${storyDoc.storyLines.length} 句与 ${storyDoc.frames.length} 镜，可直接进入定妆或逐镜出图。`,
+      message: `已由内置编剧生成「${label}」（${track.label}，自动改稿 ${rewriteRoundsUsed} 轮，叙事质检 ${audit.grade} ${audit.score}/100${lastLogicReview && !lastLogicReview.skipped ? `，逻辑审稿${lastLogicReview.passed ? "通过" : "未过"}` : ""}），共拆出 ${storyDoc.storyLines.length} 句与 ${storyDoc.frames.length} 镜，可直接进入定妆或逐镜出图。`,
     },
   };
 }
@@ -453,7 +493,10 @@ export async function adaptSource({ framework, inputs = {}, log }) {
     () => createEmptyStory(series, episodeNo),
   );
   const track = resolveStoryTrack(inputs.story_track || existingStory.story_track || seriesDoc.story_track);
-  const maxRewriteRounds = Math.max(0, Math.min(2, Number(inputs.max_rewrite_rounds ?? 1)));
+  const maxRewriteRounds = Math.max(0, Math.min(2, Number(inputs.max_rewrite_rounds ?? 2)));
+  const autoStoryReview = normalizeBool(inputs.auto_story_review, true);
+  const callerConstraints = String(inputs.constraints ?? "").trim();
+  const callerAudience = String(inputs.audience ?? "").trim();
   const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
   const effectiveGate = inheritedSeriesGate === "strict" ? "strict" : normalizeNarrativeGate(inputs.narrative_gate, "strict");
   const previewCtx = resolveInheritedContext(seriesDoc, existingStory, inputs);
@@ -466,6 +509,8 @@ export async function adaptSource({ framework, inputs = {}, log }) {
   let storyLines = [];
   let brief = null;
   let audit = null;
+  let lastLogicReview = null;
+  let logicRewriteBrief = "";
   let plannedFrames = [];
   let rewriteRoundsUsed = 0;
 
@@ -474,11 +519,12 @@ export async function adaptSource({ framework, inputs = {}, log }) {
       rewriteInstructions: inputs.rewrite_instructions,
       rewriteIssues: attempt > 0 && audit ? audit.issues : [],
       existingDraft: attempt > 0 ? storyText : "",
+      constraints: callerConstraints,
+      audience: callerAudience,
+      symbolicPropMode: previewCtx.symbolic_prop_mode,
+      logicRewriteBrief: attempt > 0 ? logicRewriteBrief : "",
     });
-    const keepRequirements = [
-      trackSpec,
-      typeof inputs.constraints === "string" ? inputs.constraints.trim() : "",
-    ].filter(Boolean).join("\n\n");
+    const keepRequirements = trackSpec;
 
     const sceneInputs = {
       source_text: sourceText,
@@ -524,6 +570,33 @@ export async function adaptSource({ framework, inputs = {}, log }) {
       storyTrack: track.id,
       frameCount: plannedFrames.length || Math.max(1, storyLines.length),
     });
+
+    lastLogicReview = null;
+    logicRewriteBrief = "";
+    if (audit.blockingCount === 0 && autoStoryReview) {
+      const reviewRes = await runStoryLogicReview({
+        framework,
+        series,
+        episodeNo,
+        title: brief.title || existingStory.title || "",
+        story: storyText,
+        storyLines,
+        hookLine: brief.hookLine,
+        twistOrInsight: brief.twistOrInsight,
+        payoffLine: brief.payoffLine,
+        takeaway: brief.takeaway,
+        storyTrack: track.id,
+        constraints: callerConstraints,
+        seriesBible: String(seriesDoc.series_bible || "").trim(),
+        symbolicPropMode: previewCtx.symbolic_prop_mode,
+        log,
+      });
+      audit = mergeLogicReviewIntoAudit(audit, reviewRes);
+      lastLogicReview = audit.logicReview || null;
+      if (!audit.passed && lastLogicReview?.rewrite_brief) {
+        logicRewriteBrief = lastLogicReview.rewrite_brief;
+      }
+    }
 
     rewriteRoundsUsed = attempt;
     if (audit.passed) break;
@@ -598,6 +671,7 @@ export async function adaptSource({ framework, inputs = {}, log }) {
         doc.frames = reconcileFrames(doc.frames, planned);
       }
       doc.narrativeAudit = audit;
+      doc.logicReview = lastLogicReview;
       doc.writerMeta = {
         sceneRunId: res.runId,
         adaptedFromLongText: true,
@@ -626,9 +700,10 @@ export async function adaptSource({ framework, inputs = {}, log }) {
       adaptation_markdown: adaptationMarkdown,
       episodes_json: episodesJson,
       narrativeAudit: audit,
+      logicReview: lastLogicReview,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
-      message: `已完成长文改编并写入「${storyLabel(series, episodeNo)}」（自动改稿 ${rewriteRoundsUsed} 轮，叙事质检 ${audit.grade} ${audit.score}/100，${storyDoc.frames.length} 镜）。`,
+      message: `已完成长文改编并写入「${storyLabel(series, episodeNo)}」（自动改稿 ${rewriteRoundsUsed} 轮，叙事质检 ${audit.grade} ${audit.score}/100${lastLogicReview && !lastLogicReview.skipped ? `，逻辑审稿${lastLogicReview.passed ? "通过" : "未过"}` : ""}，${storyDoc.frames.length} 镜）。`,
     },
   };
 }

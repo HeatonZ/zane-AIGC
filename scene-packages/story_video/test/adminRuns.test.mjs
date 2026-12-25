@@ -88,6 +88,7 @@ describe("story_video adminRuns projection", () => {
       ["ideate_topics", "爆款选题"],
       ["write_story", "内置编剧"],
       ["adapt_source", "长文改编"],
+      ["review_story", "剧情逻辑审稿"],
     ]) {
       const view = presentStoryAdminRun({
         run: {
@@ -104,5 +105,40 @@ describe("story_video adminRuns projection", () => {
       expect(view.subtitle).toContain("文案与设定");
       expect(view.badges.some((b) => b.label === label)).toBe(true);
     }
+  });
+
+  test("projects logicReview summary and detected defects in story audit section", () => {
+    const view = presentStoryAdminRun({
+      run: {
+        packageRunId: "pr-review-detail",
+        packageId: "story_video",
+        status: "completed",
+        snapshot: {
+          inputs: { action: "review_story", series: "电瓶·巷口修车铺", episode_no: "1" },
+          result: {
+            outputs: {
+              action: "review_story",
+              logicReview: {
+                skipped: false,
+                passed: false,
+                score: 38,
+                blockerCount: 2,
+                majorCount: 1,
+                summary: "纯水泥不能通电且赌注未兑现",
+                defects: [
+                  { severity: "blocker", category: "physics_or_common_sense", detail: "纯水泥无法通电驱动" },
+                  { severity: "blocker", category: "promise_payoff_mismatch", detail: "前赌十倍赔后只退原价" },
+                ],
+              },
+              message: "审稿未通过",
+            },
+          },
+        },
+      },
+    });
+    const auditSec = view.sections.find((s) => s.title === "故事卖点与叙事质检");
+    expect(auditSec).toBeTruthy();
+    expect(auditSec.items.some((it) => it.label === "逻辑审稿" && it.value.includes("未通过"))).toBe(true);
+    expect(auditSec.items.some((it) => it.label === "检出缺陷" && it.value.includes("纯水泥无法通电驱动"))).toBe(true);
   });
 });

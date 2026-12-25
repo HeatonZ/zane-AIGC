@@ -7,7 +7,7 @@
 - 平台底层场景层：
   - 新建并发布独立语义审稿场景 `story_logic_review`（单步 `core.llm`，`jsonSchema.strict: true`，两阶段先 `fact_audit` 后 `defects`，针对《电瓶·巷口修车铺 #1》阳性样本与逻辑自洽阴性样本做线上双样本校准）；
   - 增强 `story_creation` 与 `long_text_adaptation` 的提示词底线（物理/生活常识、反派智商、赌注对账、伏笔金句回扣、无字画面铁证与首句禁纯简历数字），不改变任何输入/输出契约。
-- `scene-packages/story_video`（`3.5.4 -> 3.6.0`）与根 `package.json`（`0.15.7 -> 0.15.8`）：
+- `scene-packages/story_video`（`3.5.4 -> 3.6.0`）与根 `package.json`（`0.15.8 -> 0.15.9`）：
   - 新增 `lib/storyReview.mjs`（`normalizeLogicReview`、`runStoryLogicReview`、`mergeLogicReviewIntoAudit`），未绑定场景或解析失败时优雅降级，存在 `blocker` 时 fail-closed 强制 `passed=false`；
   - 升级 `lib/narrative.mjs`：修正 `silver_wisdom.hookRule`，扩展 `buildStoryWriterPromptBlock` 接收 `constraints` / `audience` / `symbolicPropMode` / `logicRewriteBrief` 并补齐逻辑常识硬规范；新增轻量 `warn` 规则 `BIO_ONLY_OPENER` 与 `UNFULFILLED_MULTIPLIER_STAKE`；
   - 修复 `lib/actions/write.mjs` 丢弃 `constraints` / `audience` 的缺陷，并在 `write_story` / `adapt_source` 自动改稿循环中默认接入 `story_review`（`auto_story_review` 默认 `true`，`max_rewrite_rounds` 默认 `2`）；

@@ -7,6 +7,7 @@ const ACTION_META = {
   ideate_topics: { label: "爆款选题", stage: "文案与设定" },
   write_story: { label: "内置编剧", stage: "文案与设定" },
   adapt_source: { label: "长文改编", stage: "文案与设定" },
+  review_story: { label: "剧情逻辑审稿", stage: "文案与设定" },
   create_series: { label: "建系列", stage: "文案与设定" },
   update_series: { label: "更新系列设定", stage: "文案与设定" },
   delete_series: { label: "删除系列", stage: "文案与设定" },
@@ -99,6 +100,27 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   pushField(briefItems, "核心落点", inputs.takeaway || narrativeAudit?.brief?.takeaway);
   if (Array.isArray(narrativeAudit?.clichesFound) && narrativeAudit.clichesFound.length > 0) {
     pushField(briefItems, "AI 味告警", narrativeAudit.clichesFound.join("、"));
+  }
+  const logicReview = outputs.logicReview && typeof outputs.logicReview === "object"
+    ? outputs.logicReview
+    : (narrativeAudit?.logicReview && typeof narrativeAudit.logicReview === "object" ? narrativeAudit.logicReview : null);
+  if (logicReview && logicReview.skipped !== true) {
+    const verdict = logicReview.passed ? "通过" : "未通过";
+    pushField(
+      briefItems,
+      "逻辑审稿",
+      `${verdict}（${logicReview.score ?? "-"}/100，blocker ${logicReview.blockerCount ?? 0} / major ${logicReview.majorCount ?? 0}）`,
+    );
+    pushField(briefItems, "审稿摘要", logicReview.summary);
+    if (Array.isArray(logicReview.defects) && logicReview.defects.length > 0) {
+      const topDefects = logicReview.defects
+        .slice(0, 3)
+        .map((d) => `[${d.severity}] ${d.detail || d.category}`)
+        .join("；");
+      pushField(briefItems, "检出缺陷", topDefects);
+    }
+  } else if (logicReview?.skipped === true && logicReview.reason) {
+    pushField(briefItems, "逻辑审稿", `已跳过（${logicReview.reason}）`);
   }
   if (briefItems.length > 0) {
     sections.push({

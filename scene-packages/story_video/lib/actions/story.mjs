@@ -10,6 +10,7 @@ import {
   resolveStoryTrack,
 } from "../narrative.mjs";
 import { normalizeMediaList } from "../sdk.mjs";
+import { mergeLogicReviewIntoAudit, runStoryLogicReview } from "../storyReview.mjs";
 import {
   createEmptySeries,
   createEmptyStory,
@@ -190,6 +191,30 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   doc.updatedAt = now;
 }
 
+async function runOptionalCreateUpdateReview({ framework, series, episodeNo, storyDoc, seriesDoc, inputs, log }) {
+  if (!normalizeBool(inputs.auto_story_review, false)) return null;
+  if (!storyDoc.story) return null;
+  const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
+  const res = await runStoryLogicReview({
+    framework,
+    series,
+    episodeNo,
+    title: storyDoc.title || "",
+    story: storyDoc.story,
+    storyLines: storyDoc.storyLines || [],
+    hookLine: storyDoc.hook_line || "",
+    twistOrInsight: storyDoc.twist_or_insight || "",
+    payoffLine: storyDoc.payoff_line || "",
+    takeaway: storyDoc.takeaway || "",
+    storyTrack: ctx.story_track,
+    constraints: String(inputs.constraints ?? "").trim(),
+    seriesBible: ctx.series_bible || "",
+    symbolicPropMode: ctx.symbolic_prop_mode,
+    log,
+  });
+  return res;
+}
+
 export async function createStory({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
   const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
@@ -205,12 +230,45 @@ export async function createStory({ framework, inputs = {}, log }) {
     await syncSeriesSummary(framework, seriesDoc, log);
   }
 
+  const { value: prevStory } = await loadDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+  );
+  const candidate = structuredClone(prevStory);
+  applyStoryFields(candidate, seriesDoc, inputs);
+
+  const reviewRes = await runOptionalCreateUpdateReview({
+    framework,
+    series,
+    episodeNo,
+    storyDoc: candidate,
+    seriesDoc,
+    inputs,
+    log,
+  });
+  const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
+  const effectiveGate = inheritedSeriesGate === "strict"
+    ? "strict"
+    : normalizeNarrativeGate(inputs.narrative_gate || candidate.narrative_gate, "strict");
+  if (reviewRes && candidate.narrativeAudit) {
+    candidate.narrativeAudit = mergeLogicReviewIntoAudit(candidate.narrativeAudit, reviewRes);
+    candidate.logicReview = candidate.narrativeAudit.logicReview || null;
+    if (effectiveGate === "strict" && !candidate.narrativeAudit.passed) {
+      throw new Error(formatStrictGateError(candidate.narrativeAudit));
+    }
+  }
+
   const { value: storyDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (current) => {
       applyStoryFields(current, seriesDoc, inputs);
+      if (reviewRes && current.narrativeAudit) {
+        current.narrativeAudit = mergeLogicReviewIntoAudit(current.narrativeAudit, reviewRes);
+        current.logicReview = current.narrativeAudit.logicReview || null;
+      }
     },
     log,
   );
@@ -254,12 +312,45 @@ export async function updateStory({ framework, inputs = {}, log }) {
     seriesStoreKey(series),
     () => createEmptySeries(series),
   );
+  const { value: prevStory } = await loadDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+  );
+  const candidate = structuredClone(prevStory);
+  applyStoryFields(candidate, seriesDoc, inputs);
+
+  const reviewRes = await runOptionalCreateUpdateReview({
+    framework,
+    series,
+    episodeNo,
+    storyDoc: candidate,
+    seriesDoc,
+    inputs,
+    log,
+  });
+  const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
+  const effectiveGate = inheritedSeriesGate === "strict"
+    ? "strict"
+    : normalizeNarrativeGate(inputs.narrative_gate || candidate.narrative_gate, "strict");
+  if (reviewRes && candidate.narrativeAudit) {
+    candidate.narrativeAudit = mergeLogicReviewIntoAudit(candidate.narrativeAudit, reviewRes);
+    candidate.logicReview = candidate.narrativeAudit.logicReview || null;
+    if (effectiveGate === "strict" && !candidate.narrativeAudit.passed) {
+      throw new Error(formatStrictGateError(candidate.narrativeAudit));
+    }
+  }
+
   const { value: storyDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (current) => {
       applyStoryFields(current, seriesDoc, inputs);
+      if (reviewRes && current.narrativeAudit) {
+        current.narrativeAudit = mergeLogicReviewIntoAudit(current.narrativeAudit, reviewRes);
+        current.logicReview = current.narrativeAudit.logicReview || null;
+      }
     },
     log,
   );
@@ -276,10 +367,117 @@ export async function updateStory({ framework, inputs = {}, log }) {
       storyId: storyKey(series, episodeNo),
       storyTrack: audit?.track?.id || storyDoc.story_track || "freeform",
       narrativeAudit: audit,
+      logicReview: storyDoc.logicReview || null,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       narrationStale: Boolean(storyDoc.narration?.stale),
       message: `已更新「${storyLabel(series, episodeNo)}」文案与分镜规划${auditSuffix}。`,
+    },
+  };
+}
+
+/**
+ * 独立剧情逻辑与常识复审动作（review_story）：
+ * - 对已入库故事或直接传入的 story 文案运行规则质检 + story_logic_review 语义审稿；
+ * - 对已入库故事仅更新 logicReview、narrativeAudit、updatedAt，不改动 story、frames 或 narration.stale。
+ */
+export async function reviewStory({ framework, inputs = {}, log }) {
+  const series = safeId(inputs.series, "系列名");
+  const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+  const { value: seriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+  const { doc: existingStoryDoc, value: storyDoc } = await loadDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+  );
+
+  const inlineStory = inputs.story !== undefined ? String(inputs.story).trim() : "";
+  const effectiveStory = inlineStory || String(storyDoc.story || "").trim();
+  if (!effectiveStory) {
+    throw new Error(`未找到「${storyLabel(series, episodeNo)}」的正文，请先创作故事或直接传入 story 参数`);
+  }
+
+  const effectiveLines = inlineStory ? splitStoryIntoLines(inlineStory) : (Array.isArray(storyDoc.storyLines) && storyDoc.storyLines.length ? storyDoc.storyLines : splitStoryIntoLines(effectiveStory));
+  const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
+  const title = String(inputs.title || storyDoc.title || "").trim();
+  const hookLine = String(inputs.hook_line ?? storyDoc.hook_line ?? "").trim();
+  const twistOrInsight = String(inputs.twist_or_insight ?? storyDoc.twist_or_insight ?? "").trim();
+  const takeaway = String(inputs.takeaway ?? storyDoc.takeaway ?? "").trim();
+  const payoffLine = String(inputs.payoff_line ?? storyDoc.payoff_line ?? "").trim();
+  const constraints = String(inputs.constraints ?? "").trim();
+  const frameCount = Array.isArray(storyDoc.frames) && storyDoc.frames.length ? storyDoc.frames.length : Math.max(1, effectiveLines.length);
+
+  const baseAudit = evaluateStoryCraft({
+    story: effectiveStory,
+    storyLines: effectiveLines,
+    hookLine,
+    twistOrInsight,
+    takeaway,
+    payoffLine,
+    storyTrack: ctx.story_track,
+    frameCount,
+  });
+
+  const reviewRes = await runStoryLogicReview({
+    framework,
+    series,
+    episodeNo,
+    title,
+    story: effectiveStory,
+    storyLines: effectiveLines,
+    hookLine,
+    twistOrInsight,
+    payoffLine,
+    takeaway,
+    storyTrack: ctx.story_track,
+    constraints,
+    seriesBible: ctx.series_bible || "",
+    symbolicPropMode: ctx.symbolic_prop_mode,
+    log,
+  });
+
+  const mergedAudit = mergeLogicReviewIntoAudit(baseAudit, reviewRes);
+  const logicReview = mergedAudit.logicReview || null;
+  const shouldPersist = Boolean(existingStoryDoc && !storyDoc.deleted && !inlineStory);
+
+  if (shouldPersist) {
+    const now = new Date().toISOString();
+    const { value: updated } = await updateDoc(
+      framework,
+      storyStoreKey(series, episodeNo),
+      () => createEmptyStory(series, episodeNo),
+      (current) => {
+        current.narrativeAudit = mergedAudit;
+        current.logicReview = logicReview;
+        current.updatedAt = now;
+      },
+      log,
+    );
+    await syncStorySummary(framework, updated, log);
+  }
+
+  const label = storyLabel(series, episodeNo);
+  const logicMsg = logicReview && !logicReview.skipped
+    ? `逻辑审稿${logicReview.passed ? "通过" : "未通过"}（${logicReview.score}/100，blocker ${logicReview.blockerCount ?? 0} / major ${logicReview.majorCount ?? 0}）`
+    : `逻辑审稿已跳过（${logicReview?.reason || "unavailable"}）`;
+
+  return {
+    outputs: {
+      action: "review_story",
+      series,
+      episodeNo,
+      storyId: storyKey(series, episodeNo),
+      title: title || label,
+      persisted: shouldPersist,
+      passed: mergedAudit.passed,
+      storyTrack: mergedAudit.track?.id || ctx.story_track || "freeform",
+      narrativeAudit: mergedAudit,
+      logicReview,
+      message: `已完成「${label}」剧情逻辑与常识审稿：综合评级 ${mergedAudit.grade}（${mergedAudit.score}/100），${logicMsg}${shouldPersist ? "（已写回审稿记录，未改动正文、静帧与旁白缓存）" : ""}。`,
     },
   };
 }
