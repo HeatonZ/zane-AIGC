@@ -55,11 +55,12 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     doc.story_track = resolveStoryTrack(inputs.story_track).id;
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
-    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "warn");
+    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
   }
   if (inputs.hook_line !== undefined) doc.hook_line = String(inputs.hook_line ?? "").trim();
   if (inputs.twist_or_insight !== undefined) doc.twist_or_insight = String(inputs.twist_or_insight ?? "").trim();
   if (inputs.takeaway !== undefined) doc.takeaway = String(inputs.takeaway ?? "").trim();
+  if (inputs.payoff_line !== undefined) doc.payoff_line = String(inputs.payoff_line ?? "").trim();
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
   }
@@ -140,7 +141,7 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   }
 
   if (hasNewStory || hasNewPrompts || !Array.isArray(doc.frames) || !doc.frames.length) {
-    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle);
+    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle, ctx.story_track);
     if (planned.length) {
       doc.frames = reconcileFrames(doc.frames, planned);
     }
@@ -162,14 +163,15 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     });
   }
 
-  const effectiveGate = normalizeNarrativeGate(ctx.narrative_gate, "warn");
-  if (doc.story || doc.hook_line || doc.twist_or_insight || doc.takeaway) {
+  const effectiveGate = normalizeNarrativeGate(ctx.narrative_gate, "strict");
+  if (doc.story || doc.hook_line || doc.twist_or_insight || doc.takeaway || doc.payoff_line) {
     const audit = evaluateStoryCraft({
       story: doc.story,
       storyLines: doc.storyLines || [],
       hookLine: doc.hook_line,
       twistOrInsight: doc.twist_or_insight,
       takeaway: doc.takeaway,
+      payoffLine: doc.payoff_line,
       storyTrack: ctx.story_track,
       frameCount: doc.frames?.length || 6,
     });

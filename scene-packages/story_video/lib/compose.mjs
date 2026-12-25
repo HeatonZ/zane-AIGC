@@ -90,7 +90,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const plannedPrompts = uploadedImages.length
     ? []
     : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
-  const narrativeGate = normalizeNarrativeGate(inputs.narrative_gate, "warn");
+  const narrativeGate = normalizeNarrativeGate(inputs.narrative_gate, "strict");
   let narrativeAudit = null;
   if (storyLines.length) {
     narrativeAudit = evaluateStoryCraft({
@@ -99,6 +99,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       hookLine: inputs.hook_line,
       twistOrInsight: inputs.twist_or_insight,
       takeaway: inputs.takeaway,
+      payoffLine: inputs.payoff_line,
       storyTrack: inputs.story_track,
       frameCount: uploadedImages.length || plannedPrompts.length || Math.max(1, storyLines.length),
     });

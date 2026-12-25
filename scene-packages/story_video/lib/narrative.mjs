@@ -1,59 +1,74 @@
 /**
- * 故事视频强叙事引擎（v3.2.0）：
- * 1. 内置 4 类高完播静帧赛道模板（悬疑反转、现代暗黑寓言、冷门真实历史、反常识认知拆解）；
- * 2. 强制/建议「故事卖点三问」（hook_line / twist_or_insight / takeaway）；
- * 3. 5 拍短视频静帧骨架分配（hook → setup → escalation → twist → cost → aftermath）；
- * 4. AI 陈词滥调黑名单与空镜抒情开场检测，输出可量化叙事评分与修改建议。
+ * 故事视频强叙事引擎（v3.4.0）：
+ * 1. 内置 6 类高完播静帧赛道（5 类强冲突/密钩子/强爽点赛道 + 1 类 warm_chronicle 温情纪实克制赛道）与 freeform；
+ * 2. 强制「故事卖点三问」（hook_line / twist_or_insight / takeaway）与可选「爽点兑现」（payoff_line）；
+ * 3. 多波峰波浪节拍引擎（hook → setup → mini_hook → escalation → foreshadow → twist → payoff → cost → aftermath）；
+ * 4. 默认严格门禁（narrative_gate="strict"）：拦截 AI 散文套话、空洞机械动作流水账、中段钩子稀疏与爽点缺失。
  */
 
 export const STORY_TRACKS = {
   suspense_twist: {
     id: "suspense_twist",
     label: "人性微悬疑 / 反转故事",
+    styleMode: "punchy",
     recommendedStylePreset: "冷峻悬疑纪实",
-    hookRule: "第 1 句必须抛出反常规矩、异常物品或反常识行为（含具体数字/时间/细节），严禁空镜抒情开场。",
-    structure: "反常钩子 → 合理误导 → 线索升级 → 真相揭露（推翻前半段认知） → 有代价的抉择 → 克制留白",
-    meaningRule: "真相必须指向一个真实的人性困境或情感代价，而不是为了吓人而反转。",
+    hookRule: "第 1 句必须抛出反常规矩、异常物品或反常识行为（含具体数字/时间/利益冲突），严禁空镜抒情开场。",
+    structure: "反常强钩子 → 立局与误导 → 中段小钩子/新危机 → 线索加码与局部伏笔 → 绝境压迫 → 底牌拍脸大反转 → 爽点/因果兑现 → 短而狠的收束",
+    meaningRule: "真相必须推翻前半段认知并指向真实人性代价或因果反噬，既有强悬念拉扯，又有干脆利落的揭晓爽感。",
   },
   modern_fable: {
     id: "modern_fable",
     label: "现代暗黑寓言",
+    styleMode: "punchy",
     recommendedStylePreset: "电影感叙事插画",
-    hookRule: "第 1 句直接亮出荒诞但自洽的规则设定（如算法评分、时间交易、记忆赎当），立刻制造好奇。",
-    structure: "荒诞规则开场 → 主角尝到甜头 → 规则漏洞/代价浮现 → 讽刺性反噬 → 冷静留白映射现实",
-    meaningRule: "用极简设定照见当代真实困境（效率崇拜、消费异化、亲密关系算计），不说教但一针见血。",
+    hookRule: "第 1 句直接亮出荒诞但自洽的硬规则与利益筹码（如算法评分、时间交易、记忆赎当），立刻制造强好奇。",
+    structure: "荒诞硬规则钩子 → 主角尝甜头与欲望加码 → 规则漏洞小钩子 → 矛盾升级逼到死角 → 讽刺性大反转 → 反噬爽点兑现 → 一针见血收尾",
+    meaningRule: "用极简设定照见当代真实困境，让算计者自食恶果，不说教但一针见血。",
   },
   hidden_history: {
     id: "hidden_history",
     label: "冷门真实历史 / 人物切片",
+    styleMode: "punchy",
     recommendedStylePreset: "历史评书厚涂",
-    hookRule: "第 1 句给出精确年代/地点与反常识结果，直接建立信息密度与真实重量。",
-    structure: "反常识历史结果 → 还原当年死局 → 关键人物的孤注一掷 → 命运转折点 → 历史余波与对照",
-    meaningRule: "用具体数字与史实反差呈现时代洪流下的个体选择，让观众记住一个真实名字或事件。",
+    hookRule: "第 1 句给出精确年代/地点与反常识历史结果，直接建立信息密度与强冲突张力。",
+    structure: "反常识历史结果钩子 → 还原当年死局与对手压迫 → 首次破局小钩子 → 危局再升级 → 孤注一掷大反转 → 破局爽点与对手落败 → 历史余波对照",
+    meaningRule: "用具体数字与史实反差呈现绝境翻盘与个体抉择，让观众记住一个真实名字与狠绝瞬间。",
   },
   counter_intuitive: {
     id: "counter_intuitive",
     label: "反常识认知拆解",
+    styleMode: "punchy",
     recommendedStylePreset: "都市情感胶片",
-    hookRule: "第 1 句直接推翻一个大众习以为常的结论，或给出反直觉的真实数据/对比。",
-    structure: "推翻常识钩子 → 具象人物与案例 → 拆开隐蔽机制/盲区 → 认知翻转瞬间 → 可带走的锐利视角",
-    meaningRule: "看完必须能带走一个可复述、可转发讨论的清晰认知，而非空泛鸡汤。",
+    hookRule: "第 1 句直接推翻大众习以为常的结论，或给出反直觉的真实数据/利益对比。",
+    structure: "推翻常识强钩子 → 具象反差人物案例 → 抛出第一层盲区小钩子 → 利益机制步步拆解 → 认知暴击大反转 → 实操反杀/避坑爽点 → 可转发金句收尾",
+    meaningRule: "看完必须能带走一个可复述、能立刻用在现实博弈里的锐利认知，而非空泛鸡汤。",
   },
   silver_wisdom: {
     id: "silver_wisdom",
     label: "中老年现实反转 / 晚年清醒",
+    styleMode: "punchy",
     recommendedStylePreset: "年代写实电影",
-    hookRule: "第 1 句直接用大白话+具体岁数/金额/时间点抛出家庭或养老矛盾（如退休金、过户、拆迁款、旧欠条），严禁文艺抒情。",
-    structure: "现实痛点开场 → 旁人误解/家人算计 → 矛盾升级逼到墙角 → 老人亮出早年底牌/因果反转 → 体面立规矩 → 实在可转发的晚年忠告",
-    meaningRule: "不卖惨、不讲空道理，让 45–70 岁观众觉得通透解气、有真实避坑价值并愿意转发家族群。",
+    hookRule: "第 1 句直接用大白话+具体岁数/金额/家产赌注抛出家庭或养老矛盾（如退休金、过户、拆迁款、旧欠条），严禁文艺抒情。",
+    structure: "现实痛点立赌注 → 亲友嚣张加码/当众羞辱 → 老人埋伏笔小钩子 → 矛盾逼到墙角 → 老人亮硬底牌/证据拍脸大反转 → 反派当众吃瘪/赔钱/落败爽点兑现 → 实在通透的晚年规矩",
+    meaningRule: "不卖惨、不憋屈、不写无冲突流水账，必须有硬底牌反杀和反派付出具体代价的解气爽点，让观众通透解气并愿意转发。",
+  },
+  warm_chronicle: {
+    id: "warm_chronicle",
+    label: "温情纪实 / 克制人间",
+    styleMode: "restrained",
+    recommendedStylePreset: "温情绘本电影感",
+    hookRule: "第 1 句用具体生活细节、时间或反常习惯切入（如坚持十年的小动作、一张旧票据），避免泛泛空镜抒情。",
+    structure: "生活切口钩子 → 真实处境与日常细节 → 隐蔽线索/误解浮现 → 情感或认知转折 → 克制抉择与陪伴 → 温厚余味收束",
+    meaningRule: "保留温情纪实的克制质感，不强行制造恶毒反派或打脸爽点，但必须有真实细节锚点与一次可感知的情感/认知转折。",
   },
   freeform: {
     id: "freeform",
     label: "自由创作",
+    styleMode: "punchy",
     recommendedStylePreset: "电影感叙事插画",
-    hookRule: "前 3 秒抛出具体问题、冲突或反常细节，避免缓慢环境描写开场。",
-    structure: "强钩子 → 处境与阻力 → 关键转折 → 代价/落点 → 余味收尾",
-    meaningRule: "必须有明确的冲突与可感知的主题落点，避免无冲突散文流水账。",
+    hookRule: "前 3 秒抛出具体问题、利益冲突、赌注或反常细节，避免缓慢环境描写开场。",
+    structure: "强钩子 → 立局与阻力 → 中段小钩子/升级 → 关键大反转 → 爽点/代价兑现 → 利落收尾",
+    meaningRule: "必须有明确的冲突推进、信息差转折与可感知的爽点或主题落点，避免无冲突动作流水账。",
   },
 };
 
@@ -77,6 +92,10 @@ const TRACK_ALIAS_MAP = new Map([
   ["中老年现实反转", "silver_wisdom"],
   ["晚年清醒", "silver_wisdom"],
   ["中老年现实反转 / 晚年清醒", "silver_wisdom"],
+  ["warm_chronicle", "warm_chronicle"],
+  ["温情纪实", "warm_chronicle"],
+  ["克制人间", "warm_chronicle"],
+  ["温情纪实 / 克制人间", "warm_chronicle"],
   ["freeform", "freeform"],
   ["自由创作", "freeform"],
 ]);
@@ -85,32 +104,47 @@ export const BEAT_DEFS = {
   hook: {
     role: "hook",
     label: "开场强钩子",
-    visualHint: "强冲突或反常物件焦点镜头，立刻制造悬念，禁止慢节奏空镜抒情",
+    visualHint: "强冲突、赌注或反常物件焦点镜头，前 3 秒立刻抓人，严禁慢节奏空镜抒情",
   },
   setup: {
     role: "setup",
-    label: "处境与误导",
-    visualHint: "交代具体人物处境、职业与生活细节，埋下第一层预期",
+    label: "立局与筹码",
+    visualHint: "交代具体人物站位、利益筹码与第一层预期，避免无信息增量的机械动作堆砌",
+  },
+  mini_hook: {
+    role: "mini_hook",
+    label: "中段小钩子",
+    visualHint: "抛出新危机、嚣张加码、质问交锋或反常细节，每 4–5 镜强行拉回一次观众注意力",
   },
   escalation: {
     role: "escalation",
-    label: "矛盾升级",
-    visualHint: "阻力加剧或关键线索浮现，景别推近增强压迫感与信息密度",
+    label: "冲突加码",
+    visualHint: "阻力升级、对手步步紧逼或主角被逼到墙角，景别推近增强压迫感与情绪张力",
+  },
+  foreshadow: {
+    role: "foreshadow",
+    label: "伏笔 / 小反转",
+    visualHint: "亮出第一层反常证据、隐藏筹码或局部反击，打破单调直线铺垫",
   },
   twist: {
     role: "twist",
-    label: "真相反转",
-    visualHint: "打破前半段认知的揭示瞬间，光影或构图与前镜形成鲜明反差",
+    label: "核心大反转",
+    visualHint: "亮底牌、铁证拍脸或真相彻底翻盘的爆发瞬间，构图与神态与前镜形成强烈反差",
+  },
+  payoff: {
+    role: "payoff",
+    label: "爽点兑现",
+    visualHint: "全场态度 180° 翻转，反派当众吃瘪、傻眼、赔钱或落败，把压抑情绪彻底释放出来",
   },
   cost: {
     role: "cost",
-    label: "代价与抉择",
-    visualHint: "人物做出有真实代价的动作或决定，意义通过动作落地而非说教",
+    label: "代价与立规",
+    visualHint: "主角体面立规矩或做出有真实代价的决定，因果通过具体行动落地而非空洞说教",
   },
   aftermath: {
     role: "aftermath",
-    label: "克制留白",
-    visualHint: "克制收束与余味定格，给最后一句短而狠的旁白留出呼吸空间",
+    label: "收束与留钩",
+    visualHint: "干脆利落的金句定格或余韵收束，给最后一句短而狠的旁白留出呼吸空间",
   },
 };
 
@@ -146,9 +180,11 @@ export const AI_CLICHE_PHRASES = [
 ];
 
 const SOFT_OPENER_REGEX = /^(深秋|寒冬|冬日|初夏|春日|暮色|细雨|微雨|清晨|黄昏|夜幕降临|夜色渐深|很久以前|在一个|那一年(的)?(冬天|秋天|春天|夏天)?|江南|老街的)/;
-const HOOK_SIGNAL_REGEX = /([0-9一二三四五六七八九十百千万两]+(年|岁|天|小时|分钟|点|元|块|万|次|个|条|号|楼|米|公里)|？|\?|从不|一律|从来不|禁止|规矩|秘密|谎言|死|失踪|拒绝|退钱|只有|竟然|却|突然|每天|最后一次|没人知道|恰恰相反|其实|错了)/;
-const CONCRETE_DETAIL_REGEX = /([0-9]+|凌晨|点[0-9一二三四五六七八九十]+分|元|块钱|万元|公里|平米|楼|号|岁|年|合同|账本|发票|监控|病历|遗嘱|表冠|指纹|钥匙|档案|判决|车牌|工号)/;
-const TURNING_SIGNAL_REGEX = /(但|却|然而|直到|原来|其实|没想到|真相|反过来|恰恰|揭开|发现|竟然|偏偏|唯独|可|不过)/;
+const HOOK_SIGNAL_REGEX = /([0-9一二三四五六七八九十百千万两]+(年|岁|天|小时|分钟|点|元|块|万|次|个|条|号|楼|米|公里)|？|\?|从不|一律|从来不|禁止|规矩|秘密|谎言|死|失踪|拒绝|退钱|只有|竟然|却|突然|每天|最后一次|没人知道|恰恰相反|其实|错了|当场|赌|过户|拆迁|欠条|遗嘱|反咬|踢出)/;
+const CONCRETE_DETAIL_REGEX = /([0-9]+|凌晨|点[0-9一二三四五六七八九十]+分|元|块钱|万元|公里|平米|楼|号|岁|年|合同|账本|发票|监控|病历|遗嘱|表冠|指纹|钥匙|档案|判决|车牌|工号|录音|公证|存折|房本|欠条)/;
+const TURNING_SIGNAL_REGEX = /(但|却|然而|直到|原来|其实|没想到|真相|反过来|恰恰|揭开|发现|竟然|偏偏|唯独|可|不过|谁知|不料|话音刚落|下一秒|万万没想到|反转|露馅|穿帮|这才明白)/;
+const DIALOGUE_OR_STAKES_REGEX = /(“|”|"|：|:|？|\?|！|!|冷笑|质问|反问|怒吼|大喊|威胁|嘲笑|打赌|赌注|筹码|条件|合同|契约|公证|欠条|遗嘱|房本|退休金|拆迁款|出价|赔|退钱|万|块钱|元|底牌|铁证|录音|监控)/;
+const PAYOFF_SIGNAL_REGEX = /(当众|傻眼|变了脸|脸色大变|脸白|脸绿|哑口无言|说不出话|跪|求饶|赔|退钱|扣|开除|撤职|报警|起诉|公证|合同|欠条|录音|监控|铁证|底牌|真相大白|掌声|鸦雀无声|愣在原地|呆住|慌了|跌|摔|灰溜溜|狼狈|自食恶果|彻底翻盘|反杀|打脸|不敢吭声|低头|认错|签字|归还|净身出户|拉出来|没再动|空着|抬回|立规矩|说了算|彻底明白)/;
 
 export function resolveStoryTrack(rawTrack) {
   const key = String(rawTrack ?? "").trim();
@@ -157,15 +193,18 @@ export function resolveStoryTrack(rawTrack) {
   return STORY_TRACKS[normalized] || STORY_TRACKS.freeform;
 }
 
-export function normalizeNarrativeGate(rawGate, fallback = "warn") {
+export function normalizeNarrativeGate(rawGate, fallback = "strict") {
   const s = String(rawGate ?? "").trim().toLowerCase();
   if (["strict", "warn", "off"].includes(s)) return s;
   return fallback;
 }
 
-export function assignFrameBeats(totalFrames) {
+export function assignFrameBeats(totalFrames, { storyTrack = "" } = {}) {
   const n = Math.max(0, Number(totalFrames) || 0);
   if (n <= 0) return [];
+  const track = resolveStoryTrack(storyTrack);
+  const restrained = track.styleMode === "restrained";
+
   const patterns = {
     1: ["hook"],
     2: ["hook", "twist"],
@@ -177,15 +216,54 @@ export function assignFrameBeats(totalFrames) {
   if (patterns[n]) {
     return patterns[n].map((role) => ({ ...BEAT_DEFS[role] }));
   }
-  const roles = [];
-  for (let i = 0; i < n; i += 1) {
-    if (i === 0) roles.push("hook");
-    else if (i === n - 1) roles.push("aftermath");
-    else if (i === n - 2) roles.push("cost");
-    else if (i === Math.floor(n * 0.58)) roles.push("twist");
-    else if (i < Math.floor(n * 0.35)) roles.push("setup");
-    else roles.push("escalation");
+
+  const roles = new Array(n).fill("escalation");
+  roles[0] = "hook";
+  roles[n - 1] = "aftermath";
+  roles[n - 2] = "cost";
+
+  if (restrained) {
+    const twistIdx = Math.max(2, Math.min(n - 3, Math.floor(n * 0.62)));
+    const setupEnd = Math.max(1, Math.min(twistIdx - 1, Math.floor(n * 0.3)));
+    for (let i = 1; i <= setupEnd; i += 1) roles[i] = "setup";
+    roles[twistIdx] = "twist";
+    for (let i = setupEnd + 1; i < twistIdx; i += 1) {
+      roles[i] = (i - setupEnd) % 4 === 0 ? "foreshadow" : "escalation";
+    }
+    return roles.map((role) => ({ ...BEAT_DEFS[role] }));
   }
+
+  // 强冲突/密钩子赛道：多波峰波浪节奏（每 4–5 镜插入一次 mini_hook 或 foreshadow，大反转后紧接 payoff 爽点兑现）
+  const payoffIdx = n >= 8 ? n - 3 : -1;
+  const twistIdx = Math.max(3, Math.min((payoffIdx > 0 ? payoffIdx : n - 2) - 1, Math.floor(n * 0.66)));
+  const setupEnd = Math.max(1, Math.min(twistIdx - 2, Math.floor(n * 0.18)));
+
+  for (let i = 1; i <= setupEnd; i += 1) {
+    roles[i] = "setup";
+  }
+  roles[twistIdx] = "twist";
+  if (payoffIdx > 0) {
+    roles[payoffIdx] = "payoff";
+  }
+
+  let waveStep = 0;
+  for (let i = setupEnd + 1; i < twistIdx; i += 1) {
+    if (waveStep % 4 === 0) {
+      roles[i] = "mini_hook";
+    } else if (waveStep % 4 === 2) {
+      roles[i] = "foreshadow";
+    } else {
+      roles[i] = "escalation";
+    }
+    waveStep += 1;
+  }
+
+  if (payoffIdx > twistIdx + 1) {
+    for (let i = twistIdx + 1; i < payoffIdx; i += 1) {
+      roles[i] = (i - twistIdx) % 2 === 1 ? "payoff" : "escalation";
+    }
+  }
+
   return roles.map((role) => ({ ...BEAT_DEFS[role] }));
 }
 
@@ -205,10 +283,12 @@ export function evaluateStoryCraft({
   hookLine = "",
   twistOrInsight = "",
   takeaway = "",
+  payoffLine = "",
   storyTrack = "",
   frameCount = 0,
 } = {}) {
   const track = resolveStoryTrack(storyTrack);
+  const isRestrained = track.styleMode === "restrained";
   const fullText = String(story ?? "").trim();
   const lines = Array.isArray(storyLines) && storyLines.length
     ? storyLines.map((s) => String(s ?? "").trim()).filter(Boolean)
@@ -225,6 +305,7 @@ export function evaluateStoryCraft({
   const cleanHook = String(hookLine ?? "").trim();
   const cleanTwist = String(twistOrInsight ?? "").trim();
   const cleanTakeaway = String(takeaway ?? "").trim();
+  const cleanPayoff = String(payoffLine ?? "").trim();
   const firstLine = cleanHook || lines[0] || "";
 
   let score = 100;
@@ -241,7 +322,7 @@ export function evaluateStoryCraft({
       code: "MISSING_STORY_BRIEF",
       severity: "error",
       message: `缺少故事卖点三问：${missingBrief.join("、")}。`,
-      suggestion: "先用一句话分别写清前 3 秒钩子、中后段反转/洞察、以及结尾落点，再进入分帧与出图。",
+      suggestion: "先用一句话分别写清前 3 秒钩子、中后段反转/洞察、以及结尾落点（强冲突赛道建议同时补 payoff_line 写明反杀与代价），再进入分帧与出图。",
     });
   }
 
@@ -269,7 +350,7 @@ export function evaluateStoryCraft({
   }
 
   // 3. AI 陈词滥调黑名单扫描
-  const clichesFound = findAiCliches(`${fullText}\n${cleanHook}\n${cleanTwist}\n${cleanTakeaway}`);
+  const clichesFound = findAiCliches(`${fullText}\n${cleanHook}\n${cleanTwist}\n${cleanTakeaway}\n${cleanPayoff}`);
   if (clichesFound.length > 0) {
     const penalty = Math.min(30, clichesFound.length * 10);
     score -= penalty;
@@ -281,17 +362,36 @@ export function evaluateStoryCraft({
     });
   }
 
-  // 4. 转折与冲突密度检查（仅在正文超过 60 字时评估）
+  // 4. 转折、钩子密度、对话/筹码拉扯与爽点兑现检查
+  const charCount = fullText.replace(/\s+/g, "").length;
+  const lineCount = lines.length;
+  const turningLineCount = lines.filter((line) => TURNING_SIGNAL_REGEX.test(line)).length;
+  const dialogueOrStakesLineCount = lines.filter((line) => DIALOGUE_OR_STAKES_REGEX.test(line)).length;
+  const lateStartIdx = Math.floor(lines.length * 0.55);
+  const lateContext = `${lines.slice(lateStartIdx).join("\n")}\n${cleanTwist}\n${cleanPayoff}`;
+  const payoffSignalFound = PAYOFF_SIGNAL_REGEX.test(lateContext);
+
   if (fullText.length >= 60) {
     if (!TURNING_SIGNAL_REGEX.test(fullText)) {
-      score -= 15;
+      score -= 18;
       issues.push({
         code: "NO_TURNING_SIGNAL",
         severity: "error",
         message: "正文缺少明显的转折或认知翻转信号，容易沦为平铺直叙的流水账。",
-        suggestion: "在故事 55%–70% 处安排一次信息差揭露（用“直到/原来/但/却”打破前半段预期）。",
+        suggestion: isRestrained
+          ? "在故事中后段安排至少 1 次情感或认知转折（用“直到/原来/却/这才明白”打破前半段预期）。"
+          : "在故事中段与高潮处埋入多次信息差揭露（用“直到/原来/却/没想到/话音刚落”层层翻盘）。",
+      });
+    } else if (!isRestrained && charCount >= 240 && turningLineCount < 2) {
+      score -= 14;
+      issues.push({
+        code: "LOW_HOOK_DENSITY",
+        severity: "error",
+        message: `正文共 ${charCount} 字，但仅出现 ${turningLineCount} 处转折/信息差信号，中段钩子过稀、节奏偏平。`,
+        suggestion: "强冲突赛道每 120–150 字至少埋 1 次小危机、嚣张加码、伏笔小反转或意外揭露，形成多波峰拉扯。",
       });
     }
+
     if (!CONCRETE_DETAIL_REGEX.test(fullText)) {
       score -= 10;
       issues.push({
@@ -301,11 +401,29 @@ export function evaluateStoryCraft({
         suggestion: "至少补入 2 个具体可验证的细节锚点，让旁白和静帧画面有真实抓手。",
       });
     }
+
+    if (!isRestrained && lineCount >= 14 && charCount >= 180 && turningLineCount < 2 && dialogueOrStakesLineCount < 2) {
+      score -= 14;
+      issues.push({
+        code: "FLAT_ACTION_LIST",
+        severity: "error",
+        message: `正文连续堆砌 ${lineCount} 句机械动作，缺少台词交锋、利益筹码与悬念拉扯，像无声分镜提纲且偏空洞。`,
+        suggestion: "删掉连续无信息增量的过程动作（搬、放、端、站、走），改写为具体赌注、反派嚣张台词与主角步步设局反杀。",
+      });
+    }
+
+    if (!isRestrained && charCount >= 180 && !payoffSignalFound) {
+      score -= 12;
+      issues.push({
+        code: "WEAK_PAYOFF",
+        severity: charCount >= 240 ? "error" : "warn",
+        message: "后半段缺少清晰的爽点兑现或反派具体代价（如亮底牌、铁证拍脸、当众吃瘪/赔钱/落败或全场态度翻转）。",
+        suggestion: "在大反转后紧接写清爽点结果（也可补填 payoff_line），让压抑情绪彻底释放，避免草草收尾。",
+      });
+    }
   }
 
   // 5. 说书人篇幅、短句动作化与切镜密度检查
-  const charCount = fullText.replace(/\s+/g, "").length;
-  const lineCount = lines.length;
   const avgLineChars = lineCount > 0 ? Number((charCount / lineCount).toFixed(1)) : 0;
   const effectiveFrames = Math.max(1, Number(frameCount) || Math.max(1, lineCount || 6));
   const estSeconds = Number((charCount / 3.2).toFixed(1));
@@ -316,8 +434,8 @@ export function evaluateStoryCraft({
     issues.push({
       code: "STORY_TOO_SHORT",
       severity: "warn",
-      message: `正文仅 ${charCount} 字，较难完整展开说书人「钩子 → 蓄力 → 反转 → 余韵」结构。`,
-      suggestion: "说书人标准建议 240 字以上（短动作句为主），按每 5–8 秒配 1 张静帧（单集镜数不设上限）。",
+      message: `正文仅 ${charCount} 字，较难完整展开说书人「钩子 → 蓄力 → 反转 → 兑现」结构。`,
+      suggestion: "说书人标准建议 240 字以上，每 5–8 秒配 1 张静帧（单集镜数不设上限）。",
     });
   }
   if (charCount >= 120 && avgLineChars > 28) {
@@ -325,8 +443,8 @@ export function evaluateStoryCraft({
     issues.push({
       code: "SUMMARY_STYLE_LINES",
       severity: "warn",
-      message: `平均每句 ${avgLineChars} 字，偏长段梗概/新闻摘要味，缺少说书人一句一画面的动作张力。`,
-      suggestion: "拆成 10–18 字的短动作句，每句只写一个具体动作或细节（如“他顺坡走出半里，俯身听铜钱”）。",
+      message: `平均每句 ${avgLineChars} 字，偏长段梗概/新闻摘要味，缺少说书人利落推进的节奏张力。`,
+      suggestion: "拆成 12–22 字的利落短句，每句推进一个冲突、台词交锋或信息差细节。",
     });
   }
   if (charCount >= 120 && estSecondsPerFrame > 9.5) {
@@ -340,9 +458,10 @@ export function evaluateStoryCraft({
   }
 
   score = Math.max(0, Math.min(100, score));
-  const grade = score >= 88 ? "S" : score >= 75 ? "A" : score >= 65 ? "B" : "C";
   const blockingIssues = issues.filter((it) => it.severity === "error");
-  const passed = score >= 65 && blockingIssues.length === 0;
+  const passed = score >= 70 && blockingIssues.length === 0;
+  const rawGrade = score >= 88 ? "S" : score >= 78 ? "A" : score >= 70 ? "B" : "C";
+  const grade = passed ? rawGrade : "C";
 
   return {
     score,
@@ -351,6 +470,7 @@ export function evaluateStoryCraft({
     track: {
       id: track.id,
       label: track.label,
+      styleMode: track.styleMode || "punchy",
       structure: track.structure,
       recommendedStylePreset: track.recommendedStylePreset,
     },
@@ -358,7 +478,14 @@ export function evaluateStoryCraft({
       hookLine: cleanHook,
       twistOrInsight: cleanTwist,
       takeaway: cleanTakeaway,
+      payoffLine: cleanPayoff,
       complete: missingBrief.length === 0,
+    },
+    metrics: {
+      styleMode: track.styleMode || "punchy",
+      turningLineCount,
+      dialogueOrStakesLineCount,
+      payoffSignalFound,
     },
     clichesFound,
     blockingCount: blockingIssues.length,
@@ -371,7 +498,7 @@ export function evaluateStoryCraft({
       estSecondsPerFrame,
     },
     issues,
-    beatPlan: assignFrameBeats(frameCount || 6).map((b, idx) => ({
+    beatPlan: assignFrameBeats(frameCount || 6, { storyTrack: track.id }).map((b, idx) => ({
       frameId: `f${String(idx + 1).padStart(2, "0")}`,
       role: b.role,
       label: b.label,
@@ -387,6 +514,8 @@ export function formatStrictGateError(audit) {
   for (const item of audit.issues) {
     lines.push(`- [${item.severity === "error" ? "必改" : "建议"}] ${item.message} 改法：${item.suggestion}`);
   }
-  lines.push("请先按上述建议改写故事并补齐 hook_line / twist_or_insight / takeaway 后重新提交（如需先跳过门禁可传 narrative_gate=\"warn\"）。");
+  lines.push(
+    "请先按上述建议改写故事并补齐 hook_line / twist_or_insight / takeaway（强冲突赛道建议补 payoff_line）后重新提交；若本篇确属偏温情/纪实克制题材请切到 story_track=\"warm_chronicle\"（如需临时跳过门禁可传 narrative_gate=\"warn\" 或 \"off\"）。",
+  );
   return lines.join("\n");
 }

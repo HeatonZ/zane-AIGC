@@ -170,10 +170,10 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
   return prompts;
 }
 
-export function buildFramePlan(rawPrompts, storyLines, style) {
+export function buildFramePlan(rawPrompts, storyLines, style, storyTrack = "") {
   const prompts = parseImagePrompts(rawPrompts, storyLines, style);
   const total = prompts.length;
-  const beats = assignFrameBeats(total);
+  const beats = assignFrameBeats(total, { storyTrack });
   return prompts.map((prompt, idx) => {
     const frameId = `f${String(idx + 1).padStart(2, "0")}`;
     const start = total > 0 ? Math.floor((idx * storyLines.length) / total) : 0;
