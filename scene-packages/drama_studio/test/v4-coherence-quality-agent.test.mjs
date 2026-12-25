@@ -385,7 +385,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const stored = await mock.framework.store.get(eKey);
     stored.value.segments = {
       s01: { segment: "s01", status: "completed", brief: "保留第一段" },
-      s03: { segment: "s03", status: "draft", brief: "旧第三段" },
+      s03: { segment: "s03", status: "draft", brief: "旧第三段", director: { cut_out: "旧版残影出画定格" } },
     };
     await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
 
@@ -394,5 +394,33 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(updated.segments.s01.brief).toBe("保留第一段");
     expect(updated.segments.s03.panels.length).toBe(2);
     expect(updated.segments.s03.dialogue_lines).toEqual(["执事弟子：无灵根。", "男童：再让我测一次！"]);
+    expect(updated.segments.s03.director).toBeNull();
+  });
+
+  test("v3.3.1 衔接与空数组选择修复：props=[] 显式清空、H3 prev_last_frame 锁定 [Shot 1]", async () => {
+    const { resolveSelectedAssets } = await import("../lib/preflight.mjs");
+    const { buildH3StructuredPromptBlock } = await import("../lib/h3_prompt_compiler.mjs");
+
+    const emptyRes = resolveSelectedAssets([ORB_INACTIVE_REF, BONE_REF], [], {
+      fieldLabel: "道具",
+      inputKey: "props",
+    });
+    expect(emptyRes).toEqual({ filtered: [], applied: true, matchedSelectors: [] });
+
+    const compiled = buildH3StructuredPromptBlock({
+      durationSec: 8,
+      orderedBeats: [
+        { seconds: 4, visual: "唐欣妍踏上最后一级台阶" },
+        { seconds: 4, visual: "手按骨龄石金点亮起" },
+      ],
+      refEntries: [
+        { role: "character", name: "唐欣妍", label: "唐欣妍定妆图" },
+        { role: "storyboard", label: "s02分镜图" },
+        { role: "prev_last_frame", label: "s01尾帧" },
+      ],
+      style: "3D国漫",
+    });
+    expect(compiled.block).toContain("<Picture 3> is the exact opening continuity frame from the end of the previous segment (s01尾帧)");
+    expect(compiled.block).toContain("[Shot 1] Opening seamlessly from the exact end-frame composition, lighting, and pose of <Picture 3>, ");
   });
 });
