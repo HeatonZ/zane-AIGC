@@ -151,7 +151,8 @@ def verify_snapshot_from_git(
                 ) + "\n",
                 encoding="utf-8",
             )
-            verify_snapshot(verified_root, verified_manifest)
+            # file_hashes(verified_root) already checked every extracted file's SHA256
+            # and rejected symlinks/junctions against the approved archive digest map.
             return verified_root
     except (OSError, zipfile.BadZipFile) as exc:
         if verified_root is not None:

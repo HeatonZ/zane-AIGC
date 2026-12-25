@@ -1,7 +1,8 @@
 /** Opt-in source frontend. Python owns API, identity, database and generation lifecycle. */
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, normalize, sep } from "node:path";
 import { createInterface } from "node:readline";
 
 const expect = (value, message) => { if (!value) throw Error(message); };
@@ -12,20 +13,82 @@ const location = file => prefix + basename(file.replaceAll("\\", "/"));
 const digest = bytes => '"' + createHash("sha256").update(bytes).digest("hex") + '"';
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
 
-export async function compileFrontend(root, release, privateAdmin=false) {
-  expect(isAbsolute(root) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(release), "Invalid source root or release identity");
+function pickExportCondition(entry) {
+  if (typeof entry === "string") return entry;
+  if (!entry || typeof entry !== "object") return undefined;
+  for (const key of ["browser", "import", "module", "default"]) {
+    const picked = pickExportCondition(entry[key]);
+    if (picked) return picked;
+  }
+  return undefined;
+}
+
+function resolveExternalDep(specifier, depsRoot) {
+  const nmRoot = join(depsRoot, "node_modules");
+  const segments = specifier.split("/");
+  const pkgName = specifier.startsWith("@") ? segments.slice(0, 2).join("/") : segments[0];
+  const subpath = specifier.startsWith("@") ? segments.slice(2).join("/") : segments.slice(1).join("/");
+  const pkgDir = join(nmRoot, pkgName);
+  const pkgJsonPath = join(pkgDir, "package.json");
+  if (existsSync(pkgJsonPath)) {
+    const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    let rel;
+    if (subpath) {
+      if (pkg.exports && typeof pkg.exports === "object") {
+        rel = pickExportCondition(pkg.exports["./" + subpath]);
+      }
+    } else {
+      if (pkg.exports && typeof pkg.exports === "object") {
+        rel = typeof pkg.exports["."] === "undefined"
+          ? (Object.keys(pkg.exports).some(k => k.startsWith(".")) ? undefined : pickExportCondition(pkg.exports))
+          : pickExportCondition(pkg.exports["."]);
+      } else if (typeof pkg.exports === "string") {
+        rel = pkg.exports;
+      }
+      if (!rel && typeof pkg.module === "string") rel = pkg.module;
+    }
+    if (typeof rel === "string") {
+      const candidate = join(pkgDir, rel);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return Bun.resolveSync(specifier, depsRoot);
+}
+
+function externalDepsPlugin(depsRoot) {
+  const nmPrefix = normalize(join(depsRoot, "node_modules")) + sep;
+  return {
+    name: "zane-external-deps",
+    setup(build) {
+      build.onResolve({ filter: /^(?![./]|[A-Za-z]:[\\/]|\/)/ }, (args) => {
+        if (args.path.startsWith("node:")) return undefined;
+        if (args.importer && normalize(args.importer).startsWith(nmPrefix)) return undefined;
+        try {
+          return { path: resolveExternalDep(args.path, depsRoot) };
+        } catch {
+          return undefined;
+        }
+      });
+    },
+  };
+}
+
+export async function compileFrontend(root, release, privateAdmin=false, depsRoot=root) {
+  expect(isAbsolute(root) && isAbsolute(depsRoot) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(release), "Invalid source root or release identity");
   expect(typeof privateAdmin==="boolean","Invalid frontend profile");
   const entryName=privateAdmin?"private-source-admin.tsx":"main.tsx", entryPath=join(root,"src",entryName);
-  const lock=(await Bun.file(join(root,"package-lock.json")).json()).packages, resolve=createRequire(entryPath).resolve;
+  const lock=(await Bun.file(join(depsRoot,"package-lock.json")).json()).packages, resolve=createRequire(join(depsRoot,"package.json")).resolve;
   const appVersion=(await Bun.file(join(root,"package.json")).json()).version;
   for (const name of ["react","react-dom","lucide-react","scheduler"]) {
     const local=await Bun.file(resolve(name+"/package.json")).json();
     expect(local.version===lock["node_modules/"+name]?.version,"Preprovisioned frontend dependencies do not match the lock");
   }
+  const sameDeps = normalize(depsRoot) === normalize(root);
   // A browser receives only transformed browser code, never TSX, a source map or a dev handler.
   const {success, outputs, metafile} = await Bun.build({
     root, entrypoints:[entryPath], target:"browser", format:"esm",
     splitting:true, minify:true, sourcemap:"none", env:"disable", metafile:true,
+    ...(sameDeps ? {} : { plugins:[externalDepsPlugin(depsRoot)] }),
     publicPath:prefix, naming:{entry:"[name]-[hash].[ext]", chunk:"[name]-[hash].[ext]", asset:"[name]-[hash].[ext]"},
     define:{"process.env.NODE_ENV":'"production"', "__WORKBENCH_RELEASE__":JSON.stringify(release), "__APP_VERSION__":JSON.stringify(appVersion)},
   });
@@ -78,11 +141,11 @@ export async function compileFrontend(root, release, privateAdmin=false) {
 export async function startFrontend(env=process.env) {
   expect(Bun.version==="1.3.14" && env.NODE_ENV==="production" && env.BUN_RUNTIME_TRANSPILER_CACHE_PATH==="0","Use pinned Bun 1.3.14 in production mode with transpiler cache disabled");
   expect(!Object.keys(env).some(k=>/^(PG|ZANE_(?:QWEN_|SOURCE_SMOKE_|ADMIN_))|^(?:PYTHONPATH|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY)$/i.test(k)),"Do not pass backend credentials or proxy settings to the frontend");
-  const root=env.ZANE_SOURCE_ROOT, release=env.ZANE_RELEASE_ID;
-  expect(typeof root==="string" && typeof release==="string","Missing frontend configuration");
+  const root=env.ZANE_SOURCE_ROOT, release=env.ZANE_RELEASE_ID, depsRoot=env.ZANE_DEPS_ROOT || root;
+  expect(typeof root==="string" && typeof release==="string" && typeof depsRoot==="string","Missing frontend configuration");
   expect(env.ZANE_SOURCE_UI_PROFILE===undefined || env.ZANE_SOURCE_UI_PROFILE==="private-admin","Unknown frontend profile");
-  if(env.ZANE_SOURCE_UI_PROFILE==="private-admin")expect(Object.keys(env).every(k=>!/^ZANE_/i.test(k)||["ZANE_SOURCE_ROOT","ZANE_RELEASE_ID","ZANE_SOURCE_UI_PROFILE"].includes(k.toUpperCase())),"Private frontend received application configuration");
-  const files=await compileFrontend(root,release,env.ZANE_SOURCE_UI_PROFILE==="private-admin");
+  if(env.ZANE_SOURCE_UI_PROFILE==="private-admin")expect(Object.keys(env).every(k=>!/^ZANE_/i.test(k)||["ZANE_SOURCE_ROOT","ZANE_RELEASE_ID","ZANE_DEPS_ROOT","ZANE_SOURCE_UI_PROFILE"].includes(k.toUpperCase())),"Private frontend received application configuration");
+  const files=await compileFrontend(root,release,env.ZANE_SOURCE_UI_PROFILE==="private-admin",depsRoot);
   const server=Bun.serve({hostname:"127.0.0.1",port:0,development:false,fetch(request){
     const url=new URL(request.url), head=request.method==="HEAD";
     if(!(head||request.method==="GET"))return new Response(null,{status:405,headers:{allow:"GET, HEAD"}});

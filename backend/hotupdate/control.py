@@ -24,12 +24,16 @@ class _UpdateRequest(BaseModel):
     release_id: str = Field(alias="releaseId")
     expected_sha: str = Field(alias="expectedSha")
     validate_only: bool = Field(default=False, alias="validateOnly")
+    drain: bool = Field(default=False)
+    drain_timeout_seconds: float = Field(default=60.0, alias="drainTimeoutSeconds", gt=0, le=600)
 
 
 class _RollbackRequest(BaseModel):
     model_config = ConfigDict(strict=True)
 
     generation_id: str = Field(alias="generationId")
+    drain: bool = Field(default=False)
+    drain_timeout_seconds: float = Field(default=60.0, alias="drainTimeoutSeconds", gt=0, le=600)
 
 
 class _AdmissionRequest(BaseModel):
@@ -82,13 +86,21 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
     @app.post("/update")
     async def update(body: _UpdateRequest) -> dict[str, Any]:
         return await host.hot_update(
-            Path(body.snapshot_path), release_id=body.release_id,
-            expected_sha=body.expected_sha, validate_only=body.validate_only,
+            Path(body.snapshot_path),
+            release_id=body.release_id,
+            expected_sha=body.expected_sha,
+            validate_only=body.validate_only,
+            drain=body.drain,
+            drain_timeout_seconds=body.drain_timeout_seconds,
         )
 
     @app.post("/rollback")
     async def rollback(body: _RollbackRequest) -> dict[str, Any]:
-        return await host.rollback(body.generation_id)
+        return await host.rollback(
+            body.generation_id,
+            drain=body.drain,
+            drain_timeout_seconds=body.drain_timeout_seconds,
+        )
 
     admission = getattr(host, "admission_gate", None)
     if admission is not None:
@@ -110,7 +122,11 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
         @app.get("/admission/status")
         async def admission_status() -> dict[str, Any]:
             report = await admission.status(activity=host.admission_activity if managed else None)
-            return {**report, "sourceSha": host.admission_source_sha(), "releaseSwitchSupported": False}
+            return {
+                **report,
+                "sourceSha": host.admission_source_sha(),
+                "releaseSwitchSupported": bool(getattr(admission, "allow_release_switch", False)),
+            }
 
         @app.post("/admission/drain")
         async def admission_drain(body: _AdmissionRequest) -> dict[str, Any]:

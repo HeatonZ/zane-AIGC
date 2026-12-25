@@ -233,18 +233,54 @@ async def _run_rollback_check(*, dsn: str, target_migrations_dir: Path) -> dict[
         }
 
 
+def _load_config_dsn(config_file: str, *, source_root: Path = ROOT) -> str:
+    if not config_file.strip():
+        return ""
+    from scripts.watch_production_v2 import load_child_environment
+
+    cfg_path = Path(config_file).expanduser().resolve()
+    src = source_root.resolve()
+    if cfg_path == src or cfg_path.is_relative_to(src):
+        raise ValueError("config_file must reside outside source root")
+    if not cfg_path.is_file():
+        raise ValueError(f"config_file not found: {cfg_path}")
+    loaded = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(loaded, dict):
+        raise ValueError("config_file must contain a JSON object")
+    dsn = loaded.get("databaseDsn")
+    if isinstance(dsn, str) and dsn.strip():
+        return dsn.strip()
+    env_file = loaded.get("envFile")
+    if isinstance(env_file, str) and env_file.strip():
+        env = load_child_environment(env_file.strip(), dict(os.environ))
+        return env.get("ZANE_DATABASE_DSN", "").strip()
+    return ""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cutover and rollback verification CLI for backend v2.")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--config-file",
+        default=os.environ.get("ZANE_CONFIG_FILE", ""),
+        help="Optional external JSON config file supplying databaseDsn/envFile (or ZANE_CONFIG_FILE)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    pre = sub.add_parser("preflight", help="Read Git, schema, workflow and package work; does not stop admissions.")
+    pre = sub.add_parser(
+        "preflight", parents=[common],
+        help="Read Git, schema, workflow and package work; does not stop admissions.",
+    )
     pre.add_argument("--dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
     pre.add_argument("--sqlite", default="")
     pre.add_argument("--repo-root", default=str(ROOT))
     pre.add_argument("--require-clean-git", action="store_true")
     pre.add_argument("--migrations-dir", default="")
 
-    rb = sub.add_parser("rollback-check", help="Verify whether DB schema versions allow rolling back to target release.")
+    rb = sub.add_parser(
+        "rollback-check", parents=[common],
+        help="Verify whether DB schema versions allow rolling back to target release.",
+    )
     rb.add_argument("--dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
     rb.add_argument("--target-migrations-dir", required=True)
     return parser
@@ -253,8 +289,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     dsn = args.dsn.strip()
+    if not dsn and args.config_file.strip():
+        try:
+            dsn = _load_config_dsn(args.config_file)
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 2
     if not dsn:
-        print(json.dumps({"ok": False, "error": "Missing --dsn or ZANE_DATABASE_DSN"}))
+        print(json.dumps({"ok": False, "error": "Missing --dsn, --config-file, or ZANE_DATABASE_DSN"}))
         return 2
 
     if args.command == "preflight":

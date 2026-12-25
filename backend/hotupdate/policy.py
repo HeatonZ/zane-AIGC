@@ -120,10 +120,11 @@ def _reject_non_json_number(_token: str) -> None:
     raise ValueError("invalid JSON number")
 
 
-def _package_without_version(snapshot: Path, code: str) -> _PackageObject:
+def package_without_version_bytes(raw: bytes, code: str = "HOT_UPDATE_DEPENDENCY_CHANGED") -> _PackageObject:
+    """Parse ``package.json`` bytes and return its ordered structure excluding top-level ``version``."""
     try:
         obj = json.loads(
-            _snapshot_file_bytes(snapshot, _PACKAGE_JSON, code).decode("utf-8"),
+            raw.decode("utf-8"),
             object_pairs_hook=_ordered_package_keys,
             parse_int=_package_number,
             parse_float=_package_number,
@@ -144,6 +145,10 @@ def _package_without_version(snapshot: Path, code: str) -> _PackageObject:
             code=code, message="invalid snapshot package.json (expected valid JSON and top-level SemVer)",
             stage="policy",
         ) from exc
+
+
+def _package_without_version(snapshot: Path, code: str) -> _PackageObject:
+    return package_without_version_bytes(_snapshot_file_bytes(snapshot, _PACKAGE_JSON, code), code)
 
 
 def validate_dependency_locks(current_snapshot: Path, candidate_snapshot: Path) -> None:
