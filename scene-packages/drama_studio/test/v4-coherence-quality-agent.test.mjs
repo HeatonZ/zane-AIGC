@@ -954,6 +954,38 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     expect(compiledSpeakerMatch.block).toContain("<Subject 2> (S1) says using the timbre of <Audio 2>: <d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
     expect(stripValidMediaTags(compiledSpeakerMatch.block).normalize("NFKC")).not.toMatch(/<\s*\/?\s*(?:picture|video|audio)/i);
+    // 精确匹配优先于子串（长老不得截胡大长老），未知说话人不乱套用他人音色
+    const compiledExactMatch = buildH3StructuredPromptBlock({
+      useFirstFrameLock: true,
+      allowHybridMode: true,
+      durationSec: 3,
+      brief: "大长老开口",
+      orderedBeats: [{ visual: "大长老开口", speaker: "大长老", dialogue: "肃静！" }],
+      dialogueEntries: [{ speaker: "大长老", line: "肃静！", mode: "dialogue" }],
+      speakerBindings: [
+        { speaker: "长老", audio: "<Audio 1>" },
+        { speaker: "大长老", audio: "<Audio 2>" },
+      ],
+      voiceRefEntries: [
+        { name: "长老", label: "普通长老音" },
+        { name: "大长老", label: "大长老音" },
+      ],
+      shotMode: "fast_cut",
+    });
+    expect(compiledExactMatch.block).toContain("using the timbre of <Audio 2>: <d>[Chinese] 肃静！</d>");
+    const compiledUnmatchedSpeaker = buildH3StructuredPromptBlock({
+      useFirstFrameLock: true,
+      allowHybridMode: true,
+      durationSec: 3,
+      brief: "路人喊话",
+      orderedBeats: [{ visual: "路人喊话", speaker: "围观路人", dialogue: "快看！" }],
+      dialogueEntries: [{ speaker: "围观路人", line: "快看！", mode: "dialogue" }],
+      speakerBindings: [{ speaker: "唐欣妍", audio: "<Audio 1>" }],
+      voiceRefEntries: [{ name: "唐欣妍", label: "5岁奶音" }],
+      shotMode: "fast_cut",
+    });
+    expect(compiledUnmatchedSpeaker.block).not.toContain("using the timbre of <Audio 1>");
+    expect(compiledUnmatchedSpeaker.block).toContain("<d>[Chinese] 快看！</d>");
 
     // 2. review_segment 核验清单新增「分镜图逐格对照核验」
     const checklist = buildReviewAuditChecklist({ segment: "s03" }, null, null, null);
@@ -1121,6 +1153,43 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const epPlan = exportCalls.find((p) => p.kind === "episode-video");
     expect(epPlan).toBeTruthy();
     expect(epPlan.segments).toHaveLength(3);
+
+    // 3d. per_panel stripSpeakerPrefix 边界回归：时间冒号/引用冒号/无冒号自称不误删，带括号说话人前缀完整剥离
+    videoCalls.length = 0;
+    const edgeDoc = await mock.framework.store.get(eKey);
+    edgeDoc.value.segments.s03.brief = "四格边界回归";
+    edgeDoc.value.segments.s03.panel_count = 4;
+    edgeDoc.value.segments.s03.panels = [
+      { panel_index: 1, visual: "唐欣妍看天色", speaker: "唐欣妍", dialogue: "现在是10:30，我们快走！" },
+      { panel_index: 2, visual: "唐欣妍叮嘱", speaker: "唐欣妍", dialogue: "记住师父的话：千万别回头！" },
+      { panel_index: 3, visual: "唐欣妍立誓", speaker: "唐欣妍", dialogue: "唐欣妍不会认输的！" },
+      { panel_index: 4, visual: "唐欣妍冷笑", speaker: "唐欣妍", dialogue: "唐欣妍（冷笑）：滚出去！" },
+    ];
+    await mock.framework.store.set(eKey, edgeDoc.value, { expectedRevision: edgeDoc.revision });
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "双轨路线测试剧",
+        episode_no: "1",
+        segment: "s03",
+        target_seconds: 12,
+        production_route: "first_frame_refs",
+        panel_split_mode: "per_panel",
+        panel_keyframes: [
+          { assetId: "p1", assetVersion: 1, previewUrl: "/p1.png" },
+          { assetId: "p2", assetVersion: 1, previewUrl: "/p2.png" },
+          { assetId: "p3", assetVersion: 1, previewUrl: "/p3.png" },
+          { assetId: "p4", assetVersion: 1, previewUrl: "/p4.png" },
+        ],
+      },
+    });
+    expect(videoCalls).toHaveLength(4);
+    expect(videoCalls[0].inputValues.prompt).toContain("<d>[Chinese] 现在是10:30，我们快走！</d>");
+    expect(videoCalls[1].inputValues.prompt).toContain("<d>[Chinese] 记住师父的话：千万别回头！</d>");
+    expect(videoCalls[2].inputValues.prompt).toContain("<d>[Chinese] 唐欣妍不会认输的！</d>");
+    expect(videoCalls[3].inputValues.prompt).toContain("<d>[Chinese] 滚出去！</d>");
+    expect(videoCalls[3].inputValues.prompt).not.toContain("<d>[Chinese] 唐欣妍（冷笑）：");
+    expect(videoCalls[3].inputValues.prompt).not.toContain("<d>[Chinese] （冷笑）：");
 
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");

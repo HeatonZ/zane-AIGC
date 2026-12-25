@@ -101,12 +101,20 @@ function buildShotTimelineLines({
     const bindings = Array.isArray(speakerBindings) ? speakerBindings : [];
     const normSpeaker = normalizeSpeakerKey(speakerName);
     if (normSpeaker && bindings.length) {
+      // Pass 1: exact normalized match first (avoids "长老" stealing "大长老")
       for (const binding of bindings) {
         const bn = normalizeSpeakerKey(binding?.speaker);
-        if (bn && (bn === normSpeaker || bn.includes(normSpeaker) || normSpeaker.includes(bn))) {
+        if (bn && bn === normSpeaker) return binding?.audio || "";
+      }
+      // Pass 2: substring fallback
+      for (const binding of bindings) {
+        const bn = normalizeSpeakerKey(binding?.speaker);
+        if (bn && (bn.includes(normSpeaker) || normSpeaker.includes(bn))) {
           return binding?.audio || "";
         }
       }
+      // If a speaker was named explicitly and matches none of the bound voices, do not guess another speaker's voice
+      return "";
     }
     const binding = bindings[idx];
     return binding?.audio || "";

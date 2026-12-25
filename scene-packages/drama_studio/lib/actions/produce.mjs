@@ -1110,12 +1110,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         const rawSpoken = beat?.dialogue ? String(beat.dialogue).trim() : "";
         const stripSpeakerPrefix = (text, speaker) => {
           const sp = String(speaker || "").trim();
-          if (sp && text.startsWith(sp)) {
-            const rest = text.slice(sp.length).replace(/^[：:\s]+/, "").trim();
-            if (rest) return rest;
+          if (sp) {
+            const escaped = sp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const spRe = new RegExp(`^${escaped}(?:\\s*[（(][^）)]*[）)])?\\s*[：:]\\s*(.+)$`);
+            const sm = text.match(spRe);
+            return sm && sm[1] ? sm[1].trim() : text;
           }
-          const m = text.match(/^([^：:（(]{1,20})(?:[（(][^）)]*[）)])?[：:]\s*(.+)$/);
-          return m && m[2] ? m[2].trim() : text;
+          return text;
         };
         const cleanSpoken = rawSpoken ? stripSpeakerPrefix(rawSpoken, beat?.speaker) : "";
         const pDialogueItems = cleanSpoken
@@ -1129,7 +1130,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           orderedBeats: [{ ...beat, duration_sec: pDur, ...(cleanSpoken ? { dialogue: cleanSpoken } : {}) }],
           dialogueLines: pDialogueItems,
           dialogueEntries: cleanSpoken
-            ? [{ speaker: beat?.speaker || "", line: cleanSpoken, mode: /(?:内心|OS|心声)/i.test(rawSpoken) ? "inner_monologue" : "dialogue" }]
+            ? [{ speaker: beat?.speaker || "", line: cleanSpoken, mode: /(?:内心|OS|心声)/i.test(`${beat?.speaker || ""} ${rawSpoken}`) ? "inner_monologue" : "dialogue" }]
             : [],
           speakerBindings: pVoices.map((v, vi) => ({ speaker: v.name, audio: `<Audio ${vi + 1}>` })),
           refEntries: baseRefEntries,
