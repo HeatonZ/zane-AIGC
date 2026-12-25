@@ -18,7 +18,7 @@
 - `scene-packages/drama_studio/admin-ui/styles.css`：新增 `.secret-mask-input` 与 `.empty-state-actions`；将 `.board-layout` 双列断点放宽至 `721px` 以上。
 - `scene-packages/drama_studio/admin-ui/app.mjs`：补充 `review_segment` 中文标签；初始化时清空 `#search-input` 残留值并在交互时移除 `readonly`；筛选结果为空时展示当前筛选说明与“清空筛选”按钮。
 - `src/Application.tsx`：`accept()` 中按模式保留 `window.location.hash`（管理端保留 `#/...`，用户端保留非 `#/` hash）。
-- `package.json`（`0.14.1` → `0.14.2`）与 `scene-packages/drama_studio/package.json`（`3.4.0` → `3.4.1`）：按 `AGENTS.md` 升版。
+- `package.json`（`0.14.2` → `0.14.3`）与 `scene-packages/drama_studio/package.json`（`3.4.0` → `3.4.1`）：按 `AGENTS.md` 升版。
 - 单测：`scene-packages/drama_studio/test/v4-coherence-quality-agent.test.mjs` 与 `src/lib/userAccess.test.ts` 补充回归断言。
 
 ## 验证方式
