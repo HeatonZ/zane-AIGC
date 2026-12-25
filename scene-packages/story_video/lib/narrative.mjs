@@ -185,6 +185,20 @@ const CONCRETE_DETAIL_REGEX = /([0-9]+|凌晨|点[0-9一二三四五六七八九
 const TURNING_SIGNAL_REGEX = /(但|却|然而|直到|原来|其实|没想到|真相|反过来|恰恰|揭开|发现|竟然|偏偏|唯独|可|不过|谁知|不料|话音刚落|下一秒|万万没想到|反转|露馅|穿帮|这才明白|改口|不是[^。！？\n]{1,12}，?是|公证员|律师函|报派出所|报警|摊开|亮出|拍出|甩出|笑僵|脸色一变|脸色一紧|嘴唇发白|哑口无言|停在半空|猛地|先一步)/;
 const DIALOGUE_OR_STAKES_REGEX = /(“|”|"|：|:|？|\?|！|!|冷笑|质问|反问|怒吼|大喊|威胁|嘲笑|打赌|赌注|筹码|条件|合同|契约|公证|欠条|遗嘱|房本|退休金|拆迁款|出价|赔|退钱|万|块钱|元|底牌|铁证|录音|监控)/;
 const PAYOFF_SIGNAL_REGEX = /(当众|傻眼|变了脸|脸色大变|脸白|脸绿|哑口无言|说不出话|跪|求饶|赔|退钱|扣|开除|撤职|报警|起诉|公证|合同|欠条|录音|监控|铁证|底牌|真相大白|掌声|鸦雀无声|愣在原地|呆住|慌了|跌|摔|灰溜溜|狼狈|自食恶果|彻底翻盘|反杀|打脸|不敢吭声|低头|认错|签字|归还|净身出户|拉出来|没再动|空着|抬回|立规矩|说了算|彻底明白)/;
+const SCRIPT_COLON_QUOTED_REGEX = /^([\u4e00-\u9fa5]{1,5})(?:[（(][^）)\n]{1,10}[）)])?[：:]\s*[「『“"']/;
+const SCRIPT_COLON_STAGE_REGEX = /^([\u4e00-\u9fa5]{1,5})[（(][^）)\n]{1,10}[）)][：:]\s*\S/;
+const SPEECH_VERB_TAIL_REGEX = /(?:说|道|问|喊|叫|骂|笑|叹|哼|回|答|催|怒|吼|嘀咕|插话|冷笑|追问|反问|提醒|补充|开口|出声|打断|发话|摆手|抬头|低声|大声|轻声|高声|厉声|冷声|笑道|说道|问道|喊道|喝道)$/;
+
+export function isScriptColonDialogueLine(line) {
+  const s = String(line ?? "").trim();
+  if (!s) return false;
+  if (SCRIPT_COLON_STAGE_REGEX.test(s)) return true;
+  const m = s.match(SCRIPT_COLON_QUOTED_REGEX);
+  if (!m) return false;
+  const speaker = m[1] || "";
+  if (SPEECH_VERB_TAIL_REGEX.test(speaker)) return false;
+  return true;
+}
 
 export function resolveStoryTrack(rawTrack) {
   const key = String(rawTrack ?? "").trim();
@@ -368,6 +382,8 @@ export function evaluateStoryCraft({
   const lineCount = lines.length;
   const turningLineCount = lines.filter((line) => TURNING_SIGNAL_REGEX.test(line)).length;
   const dialogueOrStakesLineCount = lines.filter((line) => DIALOGUE_OR_STAKES_REGEX.test(line)).length;
+  const scriptColonLines = lines.filter((line) => isScriptColonDialogueLine(line));
+  const scriptColonLineCount = scriptColonLines.length;
   const lateStartIdx = Math.floor(lines.length * 0.55);
   const lateContext = `${lines.slice(lateStartIdx).join("\n")}\n${cleanTwist}\n${cleanPayoff}`;
   const payoffSignalFound = PAYOFF_SIGNAL_REGEX.test(lateContext);
@@ -410,6 +426,18 @@ export function evaluateStoryCraft({
         severity: "error",
         message: `正文连续堆砌 ${lineCount} 句机械动作，缺少台词交锋、利益筹码与悬念拉扯，像无声分镜提纲且偏空洞。`,
         suggestion: "删掉连续无信息增量的过程动作（搬、放、端、站、走），改写为具体赌注、反派嚣张台词与主角步步设局反杀。",
+      });
+    }
+
+    if (scriptColonLineCount > 0) {
+      const isBlocking = scriptColonLineCount >= 2;
+      score -= isBlocking ? 16 : 6;
+      const sample = scriptColonLines.slice(0, 2).map((s) => `「${s.slice(0, 18)}」`).join("、");
+      issues.push({
+        code: "SCRIPT_COLON_DIALOGUE",
+        severity: isBlocking ? "error" : "warn",
+        message: `正文出现 ${scriptColonLineCount} 处剧本式冒号对白（如 ${sample}），第三人称说书人配音朗读会生硬割裂。`,
+        suggestion: "把「人名：“台词”」改为自然第三人称说书句（如“陈叔拍桌喊道，今天不签字就别指望养老”或“老周笑着反问，账单你敢不敢当众对一遍”）。",
       });
     }
 
@@ -487,6 +515,7 @@ export function evaluateStoryCraft({
       turningLineCount,
       dialogueOrStakesLineCount,
       payoffSignalFound,
+      scriptColonLineCount,
     },
     clichesFound,
     blockingCount: blockingIssues.length,
@@ -534,6 +563,7 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
   const rules = [
     `【故事工坊 · 第三人称说书人硬规范（赛道：${track.label} / ${track.id}）】`,
     `- 叙事视角与句式：全文用第三人称说书人口吻直接讲故事，拆成 12–22 字的利落短句（总字数建议 260–480 字），禁止写镜头号/场次号/括号动作说明/旁白标签。`,
+    `- 禁止剧本式冒号对白：严禁出现「陈叔：「养老谁管？」」「儿媳：“不签别想走”」「老周（冷笑）：……」这类剧本对话体（TTS 说书朗读会生硬割裂）；人物台词必须自然揉进第三人称叙述句（如“儿子拍桌喊着今天不签字就不管养老”或“老周笑着问他敢不敢当众对账”）。`,
     `- 开场铁律：${track.hookRule}`,
     `- 节奏骨架：${track.structure}`,
     `- 核心落点：${track.meaningRule}`,

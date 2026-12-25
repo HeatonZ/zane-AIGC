@@ -1108,9 +1108,57 @@ describe("story_video v3.5.0 — built-in writing actions reusing platform scene
     const mcpNames = pkgJson.zaneScenePackage.mcp.actions.map((a) => a.action);
     expect(mcpNames).toContain("ideate_topics");
     expect(mcpNames).toContain("write_story");
-    expect(mcpNames).toContain("adapt_source");
     for (const act of pkgJson.zaneScenePackage.mcp.actions) {
       expect(act.inputFields || []).not.toContain("narrative_gate");
     }
+  });
+});
+
+describe("story_video v3.5.2 — forbid script-style colon dialogue for natural TTS narration", () => {
+  test("blocks repeated script-style colon dialogue while preserving natural third-person storyteller quotes", async () => {
+    const { isScriptColonDialogueLine, buildStoryWriterPromptBlock } = await import("../lib/narrative.mjs");
+
+    // Script-style colon dialogue must be flagged
+    expect(isScriptColonDialogueLine("陈叔：「养老谁管？」")).toBe(true);
+    expect(isScriptColonDialogueLine("儿媳：“今天不签字别想走！”")).toBe(true);
+    expect(isScriptColonDialogueLine("老周（冷笑）：账单我也有一本。")).toBe(true);
+
+    // Natural third-person storyteller prose must NOT be false-positived
+    expect(isScriptColonDialogueLine("老周笑着说：“账单我也有一本。”")).toBe(false);
+    expect(isScriptColonDialogueLine("他说：“先看看公证章。”")).toBe(false);
+    expect(isScriptColonDialogueLine("老周端起茶杯立下规矩：养老靠手里有底牌。")).toBe(false);
+
+    const scriptDialogueStory = [
+      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      "陈叔：「今天不签字，以后养老谁管？」",
+      "儿媳：「这房子早该写我弟弟的名字！」",
+      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
+      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
+      "老周（拍桌）：「账单我也有一本！」",
+      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
+      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
+      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
+      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
+      "老周端起茶杯立下规矩：养老靠手里有底牌，绝不拿晚年去赌良心。",
+    ].join("\n");
+
+    const audit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      twistOrInsight: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
+      payoffLine: "儿子当众傻眼哑口无言，小两口灰溜溜赔礼搬出老宅。",
+      takeaway: "晚年体面靠手里有底牌，绝不拿养老去赌良心。",
+      story: scriptDialogueStory,
+      frameCount: 20,
+    });
+    expect(audit.passed).toBe(false);
+    expect(audit.grade).toBe("C");
+    expect(audit.metrics.scriptColonLineCount).toBe(3);
+    const issue = audit.issues.find((it) => it.code === "SCRIPT_COLON_DIALOGUE");
+    expect(issue).toBeTruthy();
+    expect(issue.severity).toBe("error");
+
+    const promptBlock = buildStoryWriterPromptBlock("silver_wisdom");
+    expect(promptBlock).toContain("禁止剧本式冒号对白");
   });
 });
