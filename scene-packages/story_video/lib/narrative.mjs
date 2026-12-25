@@ -471,7 +471,16 @@ export function evaluateStoryCraft({
       code: "STORY_TOO_SHORT",
       severity: "warn",
       message: `正文仅 ${charCount} 字，较难完整展开说书人「钩子 → 蓄力 → 反转 → 兑现」结构。`,
-      suggestion: "说书人标准建议 240 字以上，每 5–8 秒配 1 张静帧（单集镜数不设上限）。",
+      suggestion: "单集静帧故事目标约 2 分钟（360–460 字）、最高不超过 3 分钟（≤576 字 / 180 秒），每 5–8 秒配 1 张静帧（单集镜数不设上限）。",
+    });
+  }
+  if (estSeconds > 180) {
+    score -= 18;
+    issues.push({
+      code: "STORY_TOO_LONG",
+      severity: "error",
+      message: `正文共 ${charCount} 字，预计时长约 ${estSeconds} 秒，已超过单集最高 3 分钟（180 秒）上限。`,
+      suggestion: "单集静帧故事目标约 2 分钟（360–460 字）、最高不超过 3 分钟（≤576 字 / 180 秒），请精简冗余桥段或拆到下一篇。",
     });
   }
   if (charCount >= 120 && avgLineChars > 28) {
@@ -569,7 +578,7 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
 
   const rules = [
     `【故事工坊 · 第三人称说书人硬规范（赛道：${track.label} / ${track.id}）】`,
-    `- 叙事视角与句式：全文用第三人称说书人口吻直接讲故事，拆成 12–22 字的利落短句（总字数建议 260–480 字），禁止写镜头号/场次号/括号动作说明/旁白标签。`,
+    `- 叙事视角与篇幅：默认 1 集完整讲完，目标成片约 2 分钟（360–460 字、22–32 句），最高严禁超过 3 分钟（≤576 字 / 180 秒）；全文用第三人称说书人口吻直接讲故事，拆成 12–22 字的利落短句，禁止写镜头号/场次号/括号动作说明/旁白标签。`,
     `- 禁止剧本式冒号对白：严禁出现「陈叔：「养老谁管？」」「儿媳：“不签别想走”」「老周（冷笑）：……」这类剧本对话体（TTS 说书朗读会生硬割裂）；人物台词必须自然揉进第三人称叙述句（如“儿子拍桌喊着今天不签字就不管养老”或“老周笑着问他敢不敢当众对账”）。`,
     `- 开场铁律：${track.hookRule}`,
     `- 节奏骨架：${track.structure}`,

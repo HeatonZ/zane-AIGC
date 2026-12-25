@@ -76,8 +76,8 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     ? String(inputs.transition || "crossfade")
     : "crossfade";
   const bgmVolume = clampBgmVolume(inputs.bgm_volume);
-  const rawImageMp = String(inputs.image_mp ?? "2").trim();
-  const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "2";
+  const rawImageMp = String(inputs.image_mp ?? "1").trim();
+  const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "1";
   const voiceInstruct = resolveEffectiveVoiceInstruct({
     stylePreset,
     voiceInstruct: inputs.voice_instruct,

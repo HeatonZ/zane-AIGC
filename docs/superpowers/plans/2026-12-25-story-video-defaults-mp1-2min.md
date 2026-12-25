@@ -2,7 +2,7 @@
 
 ## 范围
 
-将 `story_video` 的默认生图与篇幅参数调整为符合日常使用预期的默认值（`story_video` `3.5.3 -> 3.5.4`，根 `package.json` `0.14.2 -> 0.14.3`）：
+将 `story_video` 的默认生图与篇幅参数调整为符合日常使用预期的默认值（`story_video` `3.5.3 -> 3.5.4`，根 `package.json` `0.14.3 -> 0.14.4`）：
 
 1. **默认 `image_mp="1"`（配合 `provider="auto"` 智能路由）**
    - `state.mjs`：`normalizeMpOption` 默认回退 `"1"`；`createEmptySeries` 与 `resolveInheritedContext` 默认 `image_mp="1"`。

@@ -753,11 +753,11 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tts_inputs.get("speaker"), "dylan")
         self.assertEqual(tts_inputs.get("instruct"), "像聊天一样娓娓道来，语速偏慢")
 
-        # Default image_mp="2" and unified default style forwarded; shot 2 anchors to shot 1
+        # Default image_mp="1" (auto routing) and unified default style forwarded; shot 2 anchors to shot 1
         self.assertEqual(len(data.get("imageRunIds") or []), 2)
         img_run = await self.store.get_run(UUID(data["imageRunIds"][0]))
         img_inputs = (img_run.submission or {}).get("inputValues") or {}
-        self.assertEqual(img_inputs.get("mp"), "2")
+        self.assertEqual(img_inputs.get("mp"), "1")
         self.assertIn("第三人称叙事静帧画面", img_inputs.get("prompt") or "")
         self.assertIn("电影感插画", img_inputs.get("prompt") or "")
         self.assertFalse(img_inputs.get("images"))
