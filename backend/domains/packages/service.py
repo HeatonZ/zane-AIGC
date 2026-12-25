@@ -933,6 +933,8 @@ class CodePackageService:
         audit_fields = {"operatorAction": deepcopy(operator_audit)} if operator_audit is not None else {}
         if (episode_fence is None) != (operator_audit is None):
             raise ApiError(400, "EPISODE_SCOPE_REQUIRED", "缺少明确的管理操作目标")
+        if episode_fence is not None and not package_id:
+            raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "缺少声明的业务包 id")
         pkg_run_id = req.packageRunId.strip() or uuid.uuid4().hex
         if not _PKG_ID_RE.fullmatch(pkg_run_id):
             raise ApiError(400, "INVALID_REQUEST", "packageRunId 格式无效")
@@ -998,7 +1000,7 @@ class CodePackageService:
                 execution=PackageExecution(package_id, pkg_run_id, principal, owner_id,
                     EpisodeChildAdmission(
                         owner_id, pkg_run_id, operator_audit["episodeRef"], operator_audit["actorUserId"],
-                        episode_fence.reauthorize,
+                        episode_fence.reauthorize, package_id,
                     ) if episode_fence and operator_audit and owner_id else None,
                     release_parent_permit=permit,
                     is_cancel_requested=lambda: pkg_run_id in self._cancel_reasons,

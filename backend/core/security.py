@@ -35,12 +35,17 @@ class Principal:
 
 @dataclass(frozen=True, slots=True)
 class EpisodeChildAdmission:
-    """Internal only: never accepted from a request or from a package's JavaScript."""
+    """Internal only: never accepted from a request or from a package's JavaScript.
+
+    ``package_id`` is the business package id declared by the caller that constructed this
+    admission (required; never defaulted inside the platform core).
+    """
     owner_id: str
     parent_id: str
     episode_ref: str
     actor_id: str
     read_current_subject: Callable[[], Awaitable[Principal]]
+    package_id: str
 
     def check_target(self, owner_id: str | None, parent_id: str | None) -> None:
         if (owner_id, parent_id) != (self.owner_id, self.parent_id):
@@ -49,7 +54,7 @@ class EpisodeChildAdmission:
     async def verify(self, owner_id: str | None, parent_id: str | None) -> None:
         self.check_target(owner_id, parent_id)
         subject = await self.read_current_subject()
-        if subject.user_id != owner_id or subject.role != "user" or not subject.enabled or "drama_studio" not in subject.package_ids:
+        if subject.user_id != owner_id or subject.role != "user" or not subject.enabled or self.package_id not in subject.package_ids:
             raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
 
 

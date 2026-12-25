@@ -16,6 +16,7 @@ import httpx
 
 from backend.app import create_app
 from backend.core.config import BackendSettings
+from backend.core.errors import ApiError
 from backend.core.security import Principal
 from backend.domains.assets.repo import MemoryAssetRepo
 from backend.domains.assets.service import AssetService
@@ -915,7 +916,7 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
             if record is None:
                 raise ApiError(403,"EPISODE_OWNER_AUTH_CHANGED","test")
             return record
-        accept = EpisodeChildAdmission(owner,pid,"synthetic-episode-ref",self.admin.user_id,current)
+        accept = EpisodeChildAdmission(owner,pid,"synthetic-episode-ref",self.admin.user_id,current,PACKAGE)
         principal = await self.auth.resolve_operator_subject(owner)
         async def submit(rid):
             return await service.submit_run(SubmitRunRequest(runId=str(rid),sceneId="video",
@@ -947,7 +948,7 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         async def no_nested_db():
             raise AssertionError("No out-of-transaction auth lookup inside a live PG transaction")
         owner,pid,episode = "card:sample-a","synthetic-op-parent","synthetic-episode-ref"
-        gate = EpisodeChildAdmission(owner,pid,episode,self.admin.user_id,no_nested_db)
+        gate = EpisodeChildAdmission(owner,pid,episode,self.admin.user_id,no_nested_db,PACKAGE)
         for answers, denied in (([None,None],"EPISODE_OWNER_AUTH_CHANGED"),([None,(1,),None],"EPISODE_SCOPE_REQUIRED")):
             cursor = AsyncMock()
             cursor.fetchone.side_effect = answers
@@ -968,7 +969,7 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("UPDATE credit_accounts",sql)
             if denied=="EPISODE_SCOPE_REQUIRED":
                 self.assertIn("snapshot_jsonb->'operatorAction'->>'episodeRef'",sql)
-                self.assertEqual(cursor.execute.await_args.args[1],(pid,owner,owner,episode,self.admin.user_id))
+                self.assertEqual(cursor.execute.await_args.args[1],(pid,PACKAGE,owner,owner,episode,self.admin.user_id))
 
     async def test_postgres_transaction_rechecks_card_before_any_insert(self):
         from contextlib import asynccontextmanager
@@ -1072,3 +1073,124 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
                                value={**self.fixture,"deleted":True})
         self.assertEqual((await self.post("/actions",args)).status_code,404)
         self.assertFalse(self.repo._runs)
+
+
+class CallerDeclaredPackageIdTests(unittest.IsolatedAsyncioTestCase):
+    """Admission checks follow the caller-declared package_id, never a built-in package name."""
+
+    def _admission(self, owner: str, subject_package_ids: tuple[str, ...], package_id: str | None = None, *, omit_package_id: bool = False):
+        from backend.core.security import EpisodeChildAdmission
+        async def current():
+            return Principal(owner, "synthetic", "user", True, package_ids=subject_package_ids)
+        if omit_package_id:
+            return EpisodeChildAdmission(owner, "parent-run", "ep-ref", "actor-admin", current)  # type: ignore[call-arg]
+        assert package_id is not None
+        return EpisodeChildAdmission(owner, "parent-run", "ep-ref", "actor-admin", current, package_id)
+
+    async def test_admission_requires_explicit_package_id_argument(self):
+        from backend.core.security import EpisodeChildAdmission
+        async def current():
+            return Principal("u1", "u1", "user", True, package_ids=("drama_studio",))
+        with self.assertRaises(TypeError):
+            self._admission("u1", ("drama_studio",), omit_package_id=True)
+
+    async def test_verify_accepts_matching_declared_package_and_rejects_drama_only_owner(self):
+        ok_adm = self._admission("owner-1", ("demo_pack",), package_id="demo_pack")
+        await ok_adm.verify("owner-1", "parent-run")
+
+        mismatch = self._admission("owner-1", ("drama_studio",), package_id="demo_pack")
+        with self.assertRaises(ApiError) as ctx:
+            await mismatch.verify("owner-1", "parent-run")
+        self.assertEqual((ctx.exception.status_code, ctx.exception.code, ctx.exception.message),
+                         (403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效"))
+
+    async def _submit_memory(self, owner_id: str, card_code_id: str | None, card_pkg: str | None,
+                             declared_pkg: str, subject_pkgs: tuple[str, ...]):
+        from uuid import uuid4
+        from backend.domains.credits.repo import MemoryCreditRepo, StoredBatch
+        from backend.domains.runs.models import SubmitRunRequest
+        from backend.domains.runs.service import RunService
+        from backend.engine.queue import MemoryRunStore
+
+        credit = MemoryCreditRepo()
+        if card_code_id is not None and card_pkg is not None:
+            batch = StoredBatch("b-" + card_code_id, "synthetic", 1000, 1, card_pkg, None, None, "2000-01-01T00:00:00Z")
+            await credit.create_batch(batch, [(card_code_id, "hash-" + card_code_id, "PLAIN")])
+        queue = MemoryRunStore(credit_repo=credit)
+        service = RunService(queue)
+        adm = self._admission(owner_id, subject_pkgs, package_id=declared_pkg)
+        owner_principal = Principal(owner_id, owner_id, "user", True, package_ids=subject_pkgs)
+        return await service.submit_run(
+            SubmitRunRequest(runId=str(uuid4()), sceneId="video",
+                             workflow={"steps": [{"id": "s1", "unitCredits": 0}]}),
+            owner_user_id=owner_id, enforce_user_cap=False, principal=owner_principal,
+            package_run_id="parent-run", episode_admission=adm,
+        )
+
+    async def test_memory_submit_uses_declared_package_for_card_binding(self):
+        # Card owner bound to demo_pack, declared demo_pack -> admitted even without drama_studio.
+        ok = await self._submit_memory("card:demo-code", "demo-code", "demo_pack", "demo_pack", ("demo_pack",))
+        self.assertEqual(ok.status, "queued")
+
+        # Card owner bound to drama_studio only, declared demo_pack -> still 403 EPISODE_OWNER_AUTH_CHANGED.
+        with self.assertRaises(ApiError) as ctx:
+            await self._submit_memory("card:demo-code", "demo-code", "drama_studio", "demo_pack", ("drama_studio",))
+        self.assertEqual((ctx.exception.status_code, ctx.exception.code, ctx.exception.message),
+                         (403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效"))
+
+    def _pg_cursor(self, *, admitted: bool):
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+        cursor = AsyncMock()
+        # Answers: run-exists(None), redeem-card row, parent-run row, [insert returning...],
+        # event seq (0,), run subscriptions (empty fetchall).
+        now_iso = "2026-01-01T00:00:00+00:00"
+        run_row = (
+            "00000000-0000-0000-0000-000000000001", "default", "video", 1, "card:demo-code", "parent-run",
+            None, None, "queued", None, None, None, 1, 0, 0, 0, 1, "{}", "{}", now_iso, now_iso,
+        )
+        cursor.fetchone.side_effect = (
+            [None, (1,), (1,), run_row, (0,)] if admitted else [None, (1,)]
+        )
+        cursor.fetchall.return_value = []
+        class DB:
+            @asynccontextmanager
+            async def write_tx(self):
+                yield cursor
+        return cursor, DB()
+
+    async def test_pg_submit_binds_declared_package_in_sql_params(self):
+        from uuid import uuid4
+        from backend.engine.queue import PostgresRunStore
+
+        # demo_pack declared + DB rows admit -> commits; SQL params carry demo_pack, not a literal.
+        cursor, db = self._pg_cursor(admitted=True)
+        gate = self._admission("card:demo-code", ("demo_pack",), package_id="demo_pack")
+        row = await PostgresRunStore(db).submit_run(
+            run_id=uuid4(), project_key="default", scene_id="video", scene_version=1,
+            owner_user_id="card:demo-code", package_run_id="parent-run", resumed_from_run_id=None,
+            rerun_from_run_id=None, step_count=1, max_reserved_credits=0, submission={}, snapshot={},
+            episode_admission=gate,
+        )
+        self.assertEqual(row.status, "queued")
+        sql_calls = [(c.args[0], c.args[1]) for c in cursor.execute.await_args_list]
+        card_q = next(s for s in sql_calls if "FOR SHARE OF c,b" in s[0])
+        self.assertIn("b.package_id = %s", card_q[0])
+        self.assertNotIn("drama_studio", card_q[0])
+        self.assertIn("demo_pack", card_q[1])
+        parent_q = next(s for s in sql_calls if "code_package_runs" in s[0] and "FOR SHARE" in s[0])
+        self.assertIn("package_id = %s", parent_q[0])
+        self.assertNotIn("drama_studio", parent_q[0])
+        self.assertEqual(parent_q[1][1], "demo_pack")
+
+        # DB refuses demo_pack card binding -> 403 EPISODE_OWNER_AUTH_CHANGED even when drama_studio would pass.
+        cursor2, db2 = self._pg_cursor(admitted=False)
+        cursor2.fetchone.side_effect = [None, None]
+        with self.assertRaises(ApiError) as ctx:
+            await PostgresRunStore(db2).submit_run(
+                run_id=uuid4(), project_key="default", scene_id="video", scene_version=1,
+                owner_user_id="card:demo-code", package_run_id="parent-run", resumed_from_run_id=None,
+                rerun_from_run_id=None, step_count=1, max_reserved_credits=0, submission={}, snapshot={},
+                episode_admission=self._admission("card:demo-code", ("demo_pack",), package_id="demo_pack"),
+            )
+        self.assertEqual((ctx.exception.status_code, ctx.exception.code), (403, "EPISODE_OWNER_AUTH_CHANGED"))
