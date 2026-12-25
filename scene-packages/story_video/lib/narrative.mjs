@@ -195,8 +195,9 @@ export function resolveStoryTrack(rawTrack) {
 
 export function normalizeNarrativeGate(rawGate, fallback = "strict") {
   const s = String(rawGate ?? "").trim().toLowerCase();
-  if (["strict", "warn", "off"].includes(s)) return s;
-  return fallback;
+  if (s === "off") return "off";
+  if (s === "strict" || s === "warn") return "strict";
+  return fallback === "off" ? "off" : "strict";
 }
 
 export function assignFrameBeats(totalFrames, { storyTrack = "" } = {}) {
@@ -515,7 +516,7 @@ export function formatStrictGateError(audit) {
     lines.push(`- [${item.severity === "error" ? "必改" : "建议"}] ${item.message} 改法：${item.suggestion}`);
   }
   lines.push(
-    "请先按上述建议改写故事并补齐 hook_line / twist_or_insight / takeaway（强冲突赛道建议补 payoff_line）后重新提交；若本篇确属偏温情/纪实克制题材请切到 story_track=\"warm_chronicle\"（如需临时跳过门禁可传 narrative_gate=\"warn\" 或 \"off\"）。",
+    "请按上述「必改」项重写故事正文并补齐 hook_line / twist_or_insight / takeaway（强冲突赛道建议补 payoff_line）后重新提交；若本篇确属偏温情/纪实克制题材请切到 story_track=\"warm_chronicle\"。叙事门禁已锁定为 strict，不支持降级跳过。",
   );
   return lines.join("\n");
 }

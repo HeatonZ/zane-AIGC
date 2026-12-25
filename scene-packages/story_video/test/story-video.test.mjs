@@ -849,3 +849,82 @@ describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff cr
     expect(warmAudit.issues.map((i) => i.code)).not.toContain("LOW_HOOK_DENSITY");
   });
 });
+
+describe("story_video v3.4.1 — locked strict gate cannot be bypassed via warn or MCP", () => {
+  test("blocks narrative_gate=warn bypass, forbids story-level downgrade from strict series, and strips narrative_gate from MCP actions", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "防绕过严审系列",
+        story_track: "warm_chronicle",
+      },
+    });
+
+    const weakFlatStory = [
+      "一把花伞，被一只手折弯。",
+      "折伞的，是拆迁队工头。",
+      "齐奶奶两只手攥住伞柄。",
+      "工头一把将她推坐在地。",
+      "候车的人全停下脚步。",
+      "齐奶奶没喊，先摸伞骨。",
+      "工头抬手，让人拉起围挡。",
+      "一个中年女人挤过人群。",
+      "她把蓝布包一层层抖开。",
+      "围挡被人推回墙根。",
+      "站口拆了，伞还在。",
+    ].join("\n");
+
+    // Attempting to pass narrative_gate="warn" must STILL be blocked
+    let caughtErr = null;
+    try {
+      await pkg.run({
+        action: "create_story",
+        inputs: {
+          series: "防绕过严审系列",
+          episode_no: "1",
+          story_track: "warm_chronicle",
+          narrative_gate: "warn",
+          hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
+          twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
+          takeaway: "有人肯等，就不算走散。",
+          story: weakFlatStory,
+        },
+      });
+    } catch (err) {
+      caughtErr = err;
+    }
+    expect(caughtErr).toBeTruthy();
+    expect(String(caughtErr.message)).toContain("故事叙事门禁未通过");
+    expect(String(caughtErr.message)).not.toContain('narrative_gate="warn"');
+    expect(String(caughtErr.message)).not.toContain('或 "off"');
+
+    // Attempting to pass narrative_gate="off" on a strict series must STILL be blocked
+    await expect(
+      pkg.run({
+        action: "create_story",
+        inputs: {
+          series: "防绕过严审系列",
+          episode_no: "1",
+          narrative_gate: "off",
+          hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
+          twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
+          takeaway: "有人肯等，就不算走散。",
+          story: weakFlatStory,
+        },
+      }),
+    ).rejects.toThrow("故事叙事门禁未通过");
+
+    // Verify MCP actions no longer expose narrative_gate in inputFields
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
+    );
+    for (const act of pkgJson.zaneScenePackage.mcp.actions) {
+      expect(act.inputFields || []).not.toContain("narrative_gate");
+    }
+  });
+});

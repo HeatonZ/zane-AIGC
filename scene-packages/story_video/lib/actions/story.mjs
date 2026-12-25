@@ -55,7 +55,10 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     doc.story_track = resolveStoryTrack(inputs.story_track).id;
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
-    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
+    const seriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
+    const requestedGate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || seriesGate);
+    // 若所属系列为 strict，禁止单篇故事通过传 warn/off 降级绕过门禁
+    doc.narrative_gate = seriesGate === "strict" ? "strict" : requestedGate;
   }
   if (inputs.hook_line !== undefined) doc.hook_line = String(inputs.hook_line ?? "").trim();
   if (inputs.twist_or_insight !== undefined) doc.twist_or_insight = String(inputs.twist_or_insight ?? "").trim();
@@ -163,7 +166,8 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     });
   }
 
-  const effectiveGate = normalizeNarrativeGate(ctx.narrative_gate, "strict");
+  const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
+  const effectiveGate = inheritedSeriesGate === "strict" ? "strict" : normalizeNarrativeGate(ctx.narrative_gate, "strict");
   if (doc.story || doc.hook_line || doc.twist_or_insight || doc.takeaway || doc.payoff_line) {
     const audit = evaluateStoryCraft({
       story: doc.story,
