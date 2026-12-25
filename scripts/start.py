@@ -112,6 +112,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--control-port", type=int, default=0, help="loopback hot-update control port")
     parser.add_argument("--require-main-provenance", action="store_true")
     parser.add_argument("--deploy-main-sha", help="pinned deployed main commit used for provenance checks")
+    parser.add_argument("--auto-update-enabled", action="store_true",
+                        help="periodically fetch origin/main inside RuntimeHost and hot-update automatically")
+    parser.add_argument("--auto-update-interval", type=float, default=60.0,
+                        help="polling interval in seconds for built-in auto-updater (10-3600)")
+    parser.add_argument("--auto-update-allow-restart", action="store_true",
+                        help="allow idle self-restart when a non-hot-updatable commit lands on main")
+    parser.add_argument("--auto-update-remote", default="origin")
+    parser.add_argument("--auto-update-branch", default="main")
     return parser
 
 
@@ -450,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     scheduler = ResourceScheduler()
                     control_srv = None
+                    auto_updater = None
                     if baseline is not None:
                         import secrets
 
@@ -504,6 +513,32 @@ def main(argv: list[str] | None = None) -> int:
                         for srv in servers:
                             srv.should_exit = True
 
+                    if baseline is not None and args.auto_update_enabled:
+                        from backend.hotupdate.auto_updater import AutoUpdater, AutoUpdaterConfig
+
+                        resolved_cfg = (
+                            str(Path(args.config_file).expanduser().resolve())
+                            if str(args.config_file or "").strip() else None
+                        )
+                        restart_cmd: tuple[str, ...] = (
+                            (sys.executable, "-B", str(HERE / "scripts" / "start.py"), "--config-file", resolved_cfg)
+                            if resolved_cfg else ()
+                        )
+                        auto_updater = AutoUpdater(
+                            host,
+                            AutoUpdaterConfig(
+                                enabled=True,
+                                interval_seconds=float(args.auto_update_interval),
+                                remote=str(args.auto_update_remote or "origin"),
+                                branch=str(args.auto_update_branch or "main"),
+                                allow_restart=bool(args.auto_update_allow_restart),
+                                config_file=resolved_cfg,
+                                restart_command=restart_cmd,
+                            ),
+                            request_shutdown=_request_stop,
+                        )
+                        host.attach_auto_updater(auto_updater)
+
                     for sig in (signal.SIGINT, signal.SIGTERM):
                         resources.callback(signal.signal, sig, signal.signal(sig, _request_stop))
 
@@ -540,6 +575,9 @@ def main(argv: list[str] | None = None) -> int:
                             control_port = _bound_port(control_srv)
                             _publish_control_file(settings.data_dir, port=control_port, token=token)
                             event.update(controlPort=control_port, hotUpdateEnabled=True)
+                            if auto_updater is not None:
+                                auto_updater.start()
+                                event["autoUpdateEnabled"] = True
                             if admission_gate is not None and admission_gate.pause_enabled:
                                 if getattr(admission_gate, "allow_release_switch", False):
                                     event["admissionReleaseSwitch"] = True

@@ -221,8 +221,16 @@ class RuntimeHost:
         self._lifecycle_lock = asyncio.Lock()
         self._last_validation: dict[str, Any] | None = None
         self._dispatcher: RunDispatcher | None = None
+        self._auto_updater: Any | None = None
         self._closed = False
         self._generation_counter = 0
+
+    @property
+    def auto_updater(self) -> Any | None:
+        return self._auto_updater
+
+    def attach_auto_updater(self, updater: Any) -> None:
+        self._auto_updater = updater
 
     @property
     def current(self) -> GenerationBundle:
@@ -955,6 +963,7 @@ class RuntimeHost:
             "baselineProvenanceMode": self._baseline_provenance,
             "frontendManaged": self._frontend_factory is not None,
             "admission": admission_status,
+            "autoUpdate": self._auto_updater.status() if self._auto_updater is not None else None,
             "snapshotRefs": {str(path): count for path, count in self._snapshot_refs.items() if count > 0},
             "activeRequests": current.get("activeRequests", 0),
             "activeWorkers": current.get("activeWorkers", 0),
@@ -1047,6 +1056,8 @@ class RuntimeHost:
                 self._retirement_timer.cancel()
                 self._retirement_timer = None
             try:
+                if self._auto_updater is not None:
+                    await self._auto_updater.stop()
                 if self._dispatcher is not None:
                     await self._dispatcher.stop()
                     self._dispatcher = None

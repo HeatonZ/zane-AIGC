@@ -31,6 +31,11 @@ START_CONFIG_KEY_MAP: dict[str, str] = {
     "controlPort": "control_port",
     "requireMainProvenance": "require_main_provenance",
     "deployMainSha": "deploy_main_sha",
+    "autoUpdateEnabled": "auto_update_enabled",
+    "autoUpdateIntervalSeconds": "auto_update_interval",
+    "autoUpdateAllowRestart": "auto_update_allow_restart",
+    "autoUpdateRemote": "auto_update_remote",
+    "autoUpdateBranch": "auto_update_branch",
 }
 
 _BOOLEAN_KEYS = (
@@ -42,6 +47,8 @@ _BOOLEAN_KEYS = (
     "admissionPauseOnly",
     "admissionReleaseSwitch",
     "requireMainProvenance",
+    "autoUpdateEnabled",
+    "autoUpdateAllowRestart",
 )
 
 
@@ -105,6 +112,20 @@ def validate_hotupdate_config_args(args: argparse.Namespace) -> None:
         raise ValueError("admission control needs hot update with pinned main provenance")
     if args.hot_update_enabled and not str(getattr(args, "update_root", "") or "").strip():
         raise ValueError("hot update requires update_root")
+    auto_enabled = getattr(args, "auto_update_enabled", False)
+    auto_allow_restart = getattr(args, "auto_update_allow_restart", False)
+    if type(auto_enabled) is not bool:
+        raise ValueError("autoUpdateEnabled must be a JSON boolean")
+    if type(auto_allow_restart) is not bool:
+        raise ValueError("autoUpdateAllowRestart must be a JSON boolean")
+    if auto_enabled and not args.hot_update_enabled:
+        raise ValueError("autoUpdateEnabled requires hotUpdateEnabled")
+    if auto_allow_restart and not auto_enabled:
+        raise ValueError("autoUpdateAllowRestart requires autoUpdateEnabled")
+    if auto_enabled:
+        interval = float(getattr(args, "auto_update_interval", 60.0))
+        if not 10.0 <= interval <= 3600.0:
+            raise ValueError("autoUpdateIntervalSeconds must be between 10 and 3600")
 
 
 def apply_start_config_defaults(
