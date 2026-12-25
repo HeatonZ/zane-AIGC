@@ -60,6 +60,11 @@
         "key": "voice",
         "sceneId": "voice_qwen3_tts",
         "versionId": "latest"
+      },
+      {
+        "key": "visual_review",
+        "sceneId": "video_visual_review",
+        "versionId": "latest"
       }
     ],
     "inputs": [
@@ -623,6 +628,12 @@
         "label": "分镜图硬门禁（run_segment 可选；开启后若本段缺少分镜图则直接拦截提示先跑 generate_storyboard 或开启自动补图）",
         "required": false,
         "defaultValue": false
+      },
+      {
+        "key": "auto_review",
+        "type": "boolean",
+        "label": "自动多模态视觉审片（produce_segment 默认开启；review_segment 传 true 可对已有版本主动执行 VLM 穿帮复审）",
+        "required": false
       },
       {
         "key": "style_lock",
@@ -1523,7 +1534,8 @@
             "panel_split_mode",
             "panel_keyframes",
             "auto_generate_storyboard_image",
-            "require_storyboard_image"
+            "require_storyboard_image",
+            "auto_review"
           ],
           "requiredFields": [
             "series",
@@ -1552,12 +1564,13 @@
         {
           "action": "review_segment",
           "toolName": "review_segment",
-          "description": "导演视频审查与返工讲戏：返回开场 3 秒 4fps 密集帧 openingSheet、1fps contactSheet、首/中/尾抽帧、分镜图对照、本段角色音色摘要与审片核验清单；务必看密集帧防开场穿模并实听真实音轨后再给 review_verdict='pass' 或 'retake'+director_notes。",
+          "description": "导演视频审查与返工讲戏：返回开场 3 秒 4fps 密集帧 openingSheet、1fps contactSheet、首/中/尾抽帧、分镜图对照、本段角色音色摘要、自动视觉审片结果与审片核验清单；传 auto_review=true 可对指定版本主动触发 VLM 穿帮复审并自动标记 blocker 返工；务必实听真实音轨后再给 review_verdict='pass' 或 'retake'+director_notes。",
           "inputFields": [
             "series",
             "episode_no",
             "segment",
             "take_id",
+            "auto_review",
             "director_notes",
             "review_verdict"
           ],

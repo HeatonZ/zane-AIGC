@@ -359,6 +359,53 @@ class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await client.aclose()
 
+    async def test_materialized_plain_image_list_is_attached(self):
+        captured = {}
+
+        def handle(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "看到了 3 张图"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        repo = await settings()
+        run_id = uuid4()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / str(run_id) / "outputs" / "media"
+            media_dir.mkdir(parents=True)
+            for name, color in (("a.png", (255, 0, 0)), ("b.png", (0, 255, 0)), ("c.png", (0, 0, 255))):
+                Image.new("RGB", (32, 24), color).save(media_dir / name)
+            provider = DirectLlmProvider(http_client=client, settings_repo=repo, artifacts_root=Path(tmp))
+            plain_sheet = [
+                {"id": "a.png", "kind": "image", "filename": "a.png", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/a.png"}},
+                {"id": "b.png", "kind": "image", "filename": "b.png", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/b.png"}},
+            ]
+            single_item = {
+                "id": "c.png", "kind": "image", "filename": "c.png",
+                "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/c.png"},
+            }
+            try:
+                result = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text"},
+                    {
+                        "prompt": "按顺序看图",
+                        "opening_sheet": plain_sheet,
+                        "single_frame": single_item,
+                        "metadata_list": [{"shot": 1}],
+                    },
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(result.status, "completed", result.error_message)
+                content = captured["body"]["messages"][0]["content"]
+                self.assertIsInstance(content, list)
+                self.assertEqual(len(content), 4)
+                self.assertEqual(content[0]["text"], "按顺序看图")
+                self.assertTrue(all(
+                    part["type"] == "image_url" and part["image_url"]["url"].startswith("data:image/jpeg;base64,")
+                    for part in content[1:]
+                ))
+            finally:
+                await client.aclose()
+
 
 class DirectLlmLoopbackTests(unittest.IsolatedAsyncioTestCase):
     """A provider may be explicitly allowed to target a local http endpoint.

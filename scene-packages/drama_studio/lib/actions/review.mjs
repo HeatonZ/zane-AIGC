@@ -6,7 +6,9 @@ import {
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
 import { assertContentGate, auditEpisodeContent } from "../format_standards.mjs";
+import { runBoundScene } from "../sdk.mjs";
 import {
+  compactVisualReview,
   computeStoryFingerprint,
   createEmptyEpisode,
   createEmptySeries,
@@ -162,6 +164,174 @@ export async function reviewStory({ framework, inputs, log }) {
   };
 }
 
+function extractVisualReviewPayload(res) {
+  const candidates = [];
+  const byReview = res.get("review");
+  if (byReview !== undefined) candidates.push(byReview);
+  const byStep = res.get("visual_auditor");
+  if (byStep && typeof byStep === "object") candidates.push(byStep.review ?? byStep);
+  for (const out of res.outputs || []) {
+    if (!out) continue;
+    if (out.type === "json" && out.value !== undefined) candidates.push(out.value);
+    if ((out.type === "text" || typeof out.value === "string") && out.value) candidates.push(out.value);
+  }
+  for (const rawItem of candidates) {
+    let parsed = rawItem;
+    if (typeof parsed === "string") {
+      const cleaned = parsed.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+      if (!cleaned) continue;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch {
+        continue;
+      }
+    }
+    if (parsed && typeof parsed === "object") {
+      const obj = (parsed.review && typeof parsed.review === "object") ? parsed.review : parsed;
+      if ("passed" in obj || Array.isArray(obj.defects) || "score" in obj) return obj;
+    }
+  }
+  return null;
+}
+
+function buildVisualReviewBrief(segment, segRec) {
+  const lines = [];
+  const dur = segRec?.target_seconds != null ? `${segRec.target_seconds}s` : "";
+  lines.push(`分段：${segment}${dur ? `（目标时长 ${dur}）` : ""}`);
+  const speakers = Array.isArray(segRec?.speakers) ? segRec.speakers.filter(Boolean) : [];
+  if (speakers.length) lines.push(`出场说话人：${speakers.join("、")}`);
+  const panels = Array.isArray(segRec?.panels) ? segRec.panels : [];
+  if (panels.length) {
+    lines.push("分镜：");
+    for (let i = 0; i < panels.length; i++) {
+      const p = panels[i] || {};
+      const idx = p.panel_index || i + 1;
+      const parts = [p.shot_type, p.visual].filter(Boolean).join("｜");
+      const dlg = p.dialogue ? `｜台词：${p.speaker ? `${p.speaker}：` : ""}${p.dialogue}` : "";
+      lines.push(`${idx}｜${parts}${dlg}`);
+    }
+  } else if (segRec?.brief) {
+    lines.push(`拍摄简报：\n${String(segRec.brief).trim()}`);
+  }
+  return lines.join("\n").slice(0, 3500);
+}
+
+/**
+ * 调用 video_visual_review 多模态视觉审查场景：
+ * 只传入视频自身证据（opening_sheet + contact_sheet + preview_frames 全幅单帧），
+ * 避免混入多格角色四视图导致视觉注意分散。任何不可用/超时均优雅降级，不阻断主流程。
+ */
+export async function runAutoVisualReview({ framework, series, episodeNo, segment, take, segRec, log }) {
+  try {
+    if (!framework?.scenes || typeof framework.scenes.run !== "function") {
+      return { ok: false, skippedReason: "visual_review_scene_unavailable" };
+    }
+    const openingRef = take?.openingSheet?.ref || (take?.openingSheet?.assetId ? take.openingSheet : null);
+    const contactRef = take?.contactSheet?.ref || (take?.contactSheet?.assetId ? take.contactSheet : null);
+    const previewFrames = Array.isArray(take?.previewFrames)
+      ? take.previewFrames.filter((f) => f && f.ref).slice(0, 4)
+      : [];
+
+    if (!openingRef && !contactRef && !previewFrames.length) {
+      return { ok: false, skippedReason: "no_visual_evidence" };
+    }
+
+    const inputValues = {};
+    const guideLines = [];
+    let imgIdx = 1;
+    if (openingRef) {
+      inputValues.opening_sheet = [openingRef];
+      const cols = take.openingSheet?.columns || 4;
+      const rows = take.openingSheet?.rows || 3;
+      const fps = take.openingSheet?.fps || 4;
+      const win = take.openingSheet?.windowSec || 3;
+      guideLines.push(`图${imgIdx}：opening_sheet，视频前 ${win} 秒 ${fps}fps 密集帧拼图（${cols}列×${rows}行，按行从左到右排列）`);
+      imgIdx += 1;
+    }
+    if (contactRef) {
+      inputValues.contact_sheet = [contactRef];
+      const cols = take.contactSheet?.columns || 5;
+      const rows = take.contactSheet?.rows || 3;
+      const fps = take.contactSheet?.fps || 1;
+      guideLines.push(`图${imgIdx}：contact_sheet，全段 ${fps}fps 联系表拼图（${cols}列×${rows}行，按行从左到右对应每秒；末尾纯黑填充格属排版占位忽略）`);
+      imgIdx += 1;
+    }
+    if (previewFrames.length) {
+      inputValues.preview_frames = previewFrames.map((f) => f.ref);
+      for (const f of previewFrames) {
+        const pos = f.position || "frame";
+        const ts = f.timestampSec != null ? `${f.timestampSec}s` : (f.exactEnd ? "尾帧" : "");
+        guideLines.push(`图${imgIdx}：preview_frames，全幅高清单帧 ${pos}${ts ? `（${ts}）` : ""}`);
+        imgIdx += 1;
+      }
+    }
+    inputValues.brief = buildVisualReviewBrief(segment, segRec);
+    inputValues.image_guide = guideLines.join("\n");
+
+    const res = await runBoundScene(framework, {
+      scene: "visual_review",
+      inputValues,
+      title: `${episodeLabel(series, episodeNo)} ${segment} 自动视觉审片`,
+    });
+    const raw = extractVisualReviewPayload(res);
+    if (!raw) {
+      log?.("warn", "自动视觉审片未返回可解析的 JSON 结果", { segment, sceneRunId: res.runId });
+      return { ok: false, skippedReason: "invalid_visual_review_output" };
+    }
+
+    const defects = Array.isArray(raw.defects)
+      ? raw.defects
+        .filter((d) => d && typeof d === "object")
+        .map((d) => ({
+          shot: String(d.shot || "").trim(),
+          timestamp: String(d.timestamp || "").trim(),
+          severity: ["blocker", "major", "minor"].includes(String(d.severity || "").toLowerCase())
+            ? String(d.severity).toLowerCase()
+            : "major",
+          type: String(d.type || "visual_defect").trim(),
+          detail: String(d.detail || "").trim(),
+        }))
+      : [];
+    const blockerCount = defects.filter((d) => d.severity === "blocker").length;
+    const passed = raw.passed === true && blockerCount === 0;
+    const rawScore = raw.score;
+    const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
+      && Number.isFinite(Number(rawScore));
+    const score = validScore ? Math.max(0, Math.min(100, Math.round(Number(rawScore)))) : (passed ? 85 : 40);
+    const shotAudit = Array.isArray(raw.shot_audit || raw.shotAudit)
+      ? (raw.shot_audit || raw.shotAudit).filter((s) => s && typeof s === "object").slice(0, 12)
+      : [];
+    const summary = String(raw.summary || "").trim();
+    const suggestedDirectorNotes = String(raw.suggested_director_notes || raw.suggestedDirectorNotes || "").trim();
+
+    return {
+      ok: true,
+      passed,
+      score,
+      summary,
+      defectCount: defects.length,
+      blockerCount,
+      defects,
+      shotAudit,
+      suggestedDirectorNotes,
+      sceneRunId: res.runId || null,
+      at: new Date().toISOString(),
+    };
+  } catch (err) {
+    const reason = String(err?.message ?? err).slice(0, 240);
+    log?.("warn", "自动视觉审片已优雅跳过（不影响视频交付）", { segment, reason });
+    return { ok: false, skippedReason: reason };
+  }
+}
+
+function hasManualReviewForTake(review, takeId) {
+  if (!review || typeof review !== "object") return false;
+  if (review.source === "auto_visual_review") return false;
+  if (takeId && review.takeId && review.takeId !== takeId) return false;
+  const v = String(review.verdict || "").toLowerCase();
+  return v === "pass" || v === "retake" || Boolean(String(review.director_notes || "").trim());
+}
+
 /**
  * 导演审片回放与返工讲戏（review_segment）：
  * 1. 回传指定分段（或 take_id）的开场密集帧 openingSheet、1fps 联系表 contactSheet、
@@ -219,6 +389,76 @@ export async function reviewSegment({ framework, inputs, log }) {
   let savedReview = segRec.director_review || null;
   const reviewingTakeId = targetTake?.takeId || segRec.activeTakeId || null;
   const isReviewingActiveTake = !segRec.activeTakeId || !reviewingTakeId || reviewingTakeId === segRec.activeTakeId;
+  let storedVisualReview = targetTake?.visualReview
+    || (isReviewingActiveTake ? (segRec.visualReview || segRec.visual_review || null) : null);
+  let visualReviewSkippedReason = null;
+
+  if (inputs.auto_review === true && targetTake) {
+    const vr = await runAutoVisualReview({
+      framework,
+      series,
+      episodeNo,
+      segment,
+      take: targetTake,
+      segRec,
+      log,
+    });
+    if (vr.ok) {
+      storedVisualReview = vr;
+      const autoEntry = (!notes && !verdict && !vr.passed)
+        ? {
+            takeId: reviewingTakeId,
+            verdict: "retake",
+            director_notes: vr.suggestedDirectorNotes || vr.summary,
+            pendingRetake: true,
+            consumedByTakeId: null,
+            source: "auto_visual_review",
+            score: vr.score,
+            defectCount: vr.defects.length,
+            at: vr.at,
+          }
+        : null;
+      let stampedAutoReview = false;
+      const { value: vrEp } = await updateDoc(
+        framework,
+        episodeStoreKey(series, episodeNo),
+        () => createEmptyEpisode(series, episodeNo),
+        (ep) => {
+          const targetRec = ep.segments?.[segment];
+          if (!targetRec) return;
+          const histTake = Array.isArray(targetRec.takes)
+            ? targetRec.takes.find((item) => item.takeId === reviewingTakeId)
+            : null;
+          if (histTake) histTake.visualReview = vr;
+          if (isReviewingActiveTake) {
+            targetRec.visualReview = vr;
+            if (autoEntry && !hasManualReviewForTake(targetRec.director_review, reviewingTakeId)) {
+              targetRec.director_review = autoEntry;
+              stampedAutoReview = true;
+            }
+          } else if (autoEntry && histTake && !hasManualReviewForTake(histTake.director_review, reviewingTakeId)) {
+            histTake.director_review = autoEntry;
+            stampedAutoReview = true;
+          }
+        },
+        log,
+      );
+      await syncSummary(framework, vrEp, log, seriesDoc);
+      if (stampedAutoReview && autoEntry) savedReview = autoEntry;
+      log?.("info", "自动视觉审片完成", {
+        episode: label,
+        segment,
+        takeId: reviewingTakeId,
+        passed: vr.passed,
+        score: vr.score,
+        blockerCount: vr.blockerCount,
+        stampedAutoReview,
+      });
+    } else if (vr.skippedReason) {
+      visualReviewSkippedReason = vr.skippedReason;
+    }
+  }
+
   if (notes || verdict) {
     const effectiveVerdict = verdict || "retake";
     const reviewEntry = {
@@ -328,6 +568,8 @@ export async function reviewSegment({ framework, inputs, log }) {
       ...(endEvidence ? { endFrameEvidence: endEvidence.exactEnd ? "decoded_final" : "legacy_near_end_sample" } : {}),
       auditChecklist,
       directorReview: savedReview,
+      ...(storedVisualReview ? { visualReview: storedVisualReview, visualReviewSummary: compactVisualReview(storedVisualReview) } : {}),
+      ...(visualReviewSkippedReason ? { visualReviewSkippedReason } : {}),
       nextActionHint: reviewStatus === "passed"
         ? `分段 ${segment} 当前版本已审片通过；可调用 inspect_episode 查看下一步分段或整集合片。`
         : savedReview?.pendingRetake

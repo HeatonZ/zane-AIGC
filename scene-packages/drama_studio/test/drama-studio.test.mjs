@@ -2529,7 +2529,7 @@ describe("drama_studio full pipeline", () => {
     expect(runSegAction.inputFields).toContain("require_storyboard_image");
     const reviewAction = mcpActions.find(a => a.action === "review_segment");
     expect(reviewAction.toolName).toBe("review_segment");
-    expect(reviewAction.inputFields).toEqual(["series", "episode_no", "segment", "take_id", "director_notes", "review_verdict"]);
+    expect(reviewAction.inputFields).toEqual(["series", "episode_no", "segment", "take_id", "auto_review", "director_notes", "review_verdict"]);
 
     // 3. design_visual_assets 别名能正常路由至视觉资产定妆
     const mock = createMockFramework(makeStandardHandlers());
