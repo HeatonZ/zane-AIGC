@@ -236,7 +236,7 @@ async def _run_rollback_check(*, dsn: str, target_migrations_dir: Path) -> dict[
 def _load_config_dsn(config_file: str, *, source_root: Path = ROOT) -> str:
     if not config_file.strip():
         return ""
-    from scripts.watch_production_v2 import load_child_environment
+    from scripts.runtime_config import load_child_environment
 
     cfg_path = Path(config_file).expanduser().resolve()
     src = source_root.resolve()

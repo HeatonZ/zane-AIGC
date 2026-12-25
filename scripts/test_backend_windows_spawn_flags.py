@@ -1,6 +1,6 @@
 """Contract: headless Windows workbench children must not allocate console windows.
 
-The watchdog starts ``scripts/start.py`` detached without a console.  Every
+The launcher starts ``scripts/start.py`` detached without a console.  Every
 console-subsystem child (git, powershell, python helpers, ffmpeg) spawned on
 Windows must pass ``CREATE_NO_WINDOW`` in ``creationflags``; otherwise Windows
 allocates a visible console (Windows Terminal) window for each one.
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Minimum number of subprocess spawn calls expected in each audited file.  A
 # drop below this means a call site moved and this contract needs revisiting.
 AUDITED_FILES: dict[str, int] = {
-    "scripts/start.py": 2,
+    "scripts/start.py": 3,
     "backend/hotupdate/frontend.py": 1,
     "backend/hotupdate/preflight.py": 1,
     "backend/hotupdate/snapshot.py": 1,

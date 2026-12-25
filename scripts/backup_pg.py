@@ -23,7 +23,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from backend.core.errors import redact_error_text  # noqa: E402
-from scripts.watch_production_v2 import load_child_environment  # noqa: E402
+from scripts.runtime_config import load_child_environment  # noqa: E402
 
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _SAFE_DB_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -302,7 +302,7 @@ def run_backup(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Create and verify a PostgreSQL backup outside the source tree.")
-    parser.add_argument("--config-file", default="", help="External JSON config file (e.g. watch_production_v2 config)")
+    parser.add_argument("--config-file", default="", help="External JSON config file (e.g. workbench.json)")
     parser.add_argument("--env-file", default="", help="Optional external KEY=value env file")
     parser.add_argument("--database-dsn", default="", help="PostgreSQL DSN (fallback: config databaseDsn or ZANE_DATABASE_DSN)")
     parser.add_argument("--backup-dir", default="", help="Output directory outside source root (default: <dataDir>/backups/auto)")

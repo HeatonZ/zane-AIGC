@@ -86,7 +86,7 @@ flowchart TB
 
 ## 生产入口与源码外环境
 
-生产生命周期的四个固定脚本入口是 `scripts/watchdog-v2-hidden.vbs`（隐藏启动）、`scripts/watch_production_v2.py`（单实例监督）、`scripts/start.py`（进程编排）、`scripts/hot_update.py`（候选与回环控制操作）。调用关系、解释器选择和授权步骤见 [生产更新](../guides/production-updates.md#生产四入口与外部解释器)；不搬脚本，不改线上配置来配合目录整理。
+生产生命周期的固定脚本入口是 `scripts/start-hidden.vbs`（Windows 隐藏单次启动）、`scripts/install-autostart-task.ps1`（仅 `AtLogOn` 登录自启，无看门狗）、`scripts/start.py`（进程编排，原生支持 `--config-file`）、`scripts/hot_update.py`（候选与回环控制操作）。调用关系、解释器选择和授权步骤见 [生产更新](../guides/production-updates.md#生产入口与外部解释器)；不搬脚本，不改线上配置来配合目录整理。
 
 监听入口与上述脚本不同：管理端承载业务 HTTP/MCP 与静态代理；公共用户端按配置开启并共用服务；热更新控制端仅回环且独立鉴权；Bun 静态端仅回环，由 Python 代理访问。后两者不是第二套公开业务 API。
 

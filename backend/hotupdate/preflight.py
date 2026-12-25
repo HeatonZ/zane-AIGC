@@ -22,8 +22,8 @@ from backend.hotupdate.snapshot import GIT_TIMEOUT_SECONDS, HotUpdateError
 _HOST_FILES = frozenset(
     {
         "scripts/start.py",
-        "scripts/watch_production_v2.py",
-        "scripts/watchdog-v2-hidden.vbs",
+        "scripts/runtime_config.py",
+        "scripts/start-hidden.vbs",
     }
 )
 _HOST_PREFIX = "backend/hotupdate/"

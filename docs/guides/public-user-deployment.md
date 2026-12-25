@@ -16,7 +16,7 @@
   --public-host 127.0.0.1 --public-port 8800
 ```
 
-若使用 `scripts/watch_production_v2.py` 与外部配置 JSON，可在配置中设置 `"secureCookies": true`（命令行对应 `--secure-cookies`）。需要局域网直连时才将绑定地址设为非回环并显式加 `--allow-lan-ingress`。
+若使用 `scripts/start.py --config-file <外部配置JSON>`，可在配置中设置 `"secureCookies": true`（命令行对应 `--secure-cookies`）。需要局域网直连时才将绑定地址设为非回环并显式加 `--allow-lan-ingress`。
 
 ## 反向代理 / 内网穿透配置要点
 

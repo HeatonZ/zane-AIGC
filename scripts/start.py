@@ -65,6 +65,21 @@ def managed_bun_frontend(root: Path, release_id: str, bun_exe: str | None = None
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Start unified Zane backend v2 directly from source.")
     parser.add_argument(
+        "--config-file",
+        default="",
+        help="external JSON config file located outside source root (implies --backend-v2-preview --production)",
+    )
+    parser.add_argument(
+        "--env-file",
+        default="",
+        help="external literal KEY=value environment file located outside source root",
+    )
+    parser.add_argument(
+        "--bun-exe",
+        default=os.environ.get("ZANE_SOURCE_BUN", ""),
+        help="pinned Bun executable for isolated frontend/source.mjs",
+    )
+    parser.add_argument(
         "--backend-v2-preview",
         action="store_true",
         help="explicitly opt in to starting the backend listener directly from source",
@@ -78,7 +93,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--secure-cookies", action="store_true", help="mark session cookies with Secure attribute")
     parser.add_argument("--auto-migrate", action="store_true", help="apply pending PostgreSQL SQL migrations on startup")
     parser.add_argument("--database-dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
-    parser.add_argument("--release-id", default=os.environ.get("ZANE_RELEASE_ID", "dev-source"))
+    parser.add_argument("--release-id", default=os.environ.get("ZANE_RELEASE_ID", ""))
     parser.add_argument("--data-dir", default="")
     parser.add_argument("--packages-root", default=os.environ.get("ZANE_PACKAGES_ROOT", ""))
     parser.add_argument("--assets-root", default=os.environ.get("ZANE_ASSETS_ROOT", ""))
@@ -123,13 +138,16 @@ def _prepare_initial_snapshot(
             raise LauncherUnavailable("dirty worktree; --allow-dirty-baseline is only for development")
         deploy_sha = None
         if args.require_main_provenance:
-            if not args.deploy_main_sha:
-                raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: pass --deploy-main-sha")
-            try:
-                deploy_sha = git("rev-parse", "--verify", "--end-of-options", f"{args.deploy_main_sha}^{{commit}}")
-                git("merge-base", "--is-ancestor", deploy_sha, "refs/remotes/origin/main")
-            except subprocess.CalledProcessError as exc:
-                raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: deploy SHA must be on local origin/main") from exc
+            origin_main_sha = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+            if args.deploy_main_sha:
+                try:
+                    pinned_sha = git("rev-parse", "--verify", "--end-of-options", f"{args.deploy_main_sha}^{{commit}}")
+                    git("merge-base", "--is-ancestor", pinned_sha, origin_main_sha)
+                    deploy_sha = pinned_sha
+                except subprocess.CalledProcessError as exc:
+                    raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: deploy SHA must be on local origin/main") from exc
+            else:
+                deploy_sha = origin_main_sha
         if args.initial_snapshot is not None:
             initial = args.initial_snapshot.expanduser().resolve()
             if not database_configured and not args.allow_test_snapshot and deploy_sha is None:
@@ -139,11 +157,21 @@ def _prepare_initial_snapshot(
                 )
             return root, initial, deploy_sha, dirty
         commit = git("rev-parse", "--verify", "HEAD")
-        if deploy_sha is not None:
+        if args.require_main_provenance:
+            origin_main_sha = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
             try:
-                git("merge-base", "--is-ancestor", commit, deploy_sha)
+                git("merge-base", "--is-ancestor", commit, origin_main_sha)
             except subprocess.CalledProcessError as exc:
                 raise LauncherUnavailable("HOT_UPDATE_PROVENANCE_REQUIRED: HEAD is not on deployed main") from exc
+            # Allow restarting cleanly on any commit already merged into local origin/main,
+            # even when a stale config still lists an older deployMainSha.
+            if deploy_sha is not None and commit != deploy_sha:
+                try:
+                    git("merge-base", "--is-ancestor", deploy_sha, commit)
+                except subprocess.CalledProcessError:
+                    pass
+                else:
+                    deploy_sha = commit
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise LauncherUnavailable("could not verify the git baseline") from exc
 
@@ -223,11 +251,51 @@ def _publish_control_file(data_dir: Path, *, port: int, token: str) -> None:
         raise LauncherUnavailable(f"could not publish control file: {exc}") from exc
 
 
+def _default_release_id(source_root: Path) -> str:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(source_root), "rev-parse", "--short=7", "HEAD"],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return "dev-source"
+    return out or "dev-source"
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_cli_parser().parse_args(argv)
-    if not args.backend_v2_preview:
-        print("backend-v2: pass --backend-v2-preview to opt in; no listener started", file=sys.stderr)
+    from scripts.runtime_config import (
+        apply_start_config_defaults,
+        load_child_environment,
+        validate_hotupdate_config_args,
+    )
+
+    try:
+        args = apply_start_config_defaults(build_cli_parser(), argv, source_root=HERE)
+        validate_hotupdate_config_args(args)
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"backend-v2: invalid configuration: {exc}", file=sys.stderr)
         return 2
+    if not args.backend_v2_preview:
+        print("backend-v2: pass --backend-v2-preview or --config-file to opt in; no listener started", file=sys.stderr)
+        return 2
+
+    if args.env_file:
+        try:
+            loaded_env = load_child_environment(args.env_file, dict(os.environ), source_root=HERE)
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(f"backend-v2: env_file unavailable or invalid: {exc}", file=sys.stderr)
+            return 2
+        for key, value in loaded_env.items():
+            os.environ.setdefault(key, value)
+
+    if not str(args.release_id or "").strip():
+        args.release_id = _default_release_id(HERE)
 
     import asyncio
     from backend.core.config import BackendSettings
@@ -246,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     admission_enabled = bool(args.admission_pause_only or args.admission_release_switch)
     if admission_enabled and not (
         args.production and args.hot_update_enabled and args.require_main_provenance
-        and args.deploy_main_sha and args.data_dir and dsn
+        and args.data_dir and dsn
         and not args.allow_dirty_baseline and not args.allow_test_snapshot
     ):
         print("backend-v2: admission control requires production, a real database, persistent data, and pinned main",
@@ -266,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with ExitStack() as stack:
         data_dir = Path(args.data_dir) if args.data_dir else Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="zane-v2-data-")))
-        bun_executable = os.environ.get("ZANE_SOURCE_BUN")
+        bun_executable = str(args.bun_exe or "").strip() or os.environ.get("ZANE_SOURCE_BUN")
         if args.with_frontend and not bun_executable:
             bun_executable = shutil.which("bun")
         try:
