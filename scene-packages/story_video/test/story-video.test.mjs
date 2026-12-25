@@ -1504,3 +1504,159 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
     expect(typeof __test.resolveStoryTrack).toBe("function");
   });
 });
+
+describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m / max 3m", () => {
+  test("defaults image_mp to 1 across create_series, generate_assets, produce_frame, create_story_video and manifest", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "默认1MP系列", narrative_gate: "off" },
+    });
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "默认1MP系列",
+        episode_no: "1",
+        story: "第一句。第二句。",
+        image_prompts: "镜头一\n镜头二",
+      },
+    });
+    await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "默认1MP系列", character_prompt: "白发老人" },
+    });
+    await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "默认1MP系列", episode_no: "1", frame_id: "f01" },
+    });
+    await pkg.run({
+      inputs: {
+        story: "第一句。第二句。",
+        narrative_gate: "off",
+      },
+    });
+
+    const imgCalls = fw.sceneCalls.filter((c) => c.scene === "image");
+    expect(imgCalls.length).toBeGreaterThanOrEqual(4);
+    for (const c of imgCalls) {
+      expect(c.inputValues.provider).toBe("auto");
+      expect(c.inputValues.mp).toBe("1");
+    }
+
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
+    );
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "image_mp").defaultValue).toBe("1");
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "target_episodes").defaultValue).toBe(1);
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "episode_count").defaultValue).toBe(1);
+  });
+
+  test("write_story and adapt_source default to 1 episode, target 2m, max 3m, and STORY_TOO_LONG blocks >180s", async () => {
+    const fw = createMockFramework();
+    const origList = fw.scenes.list.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "story_writer" }, { key: "adapt" }];
+    const twoMinStory = [
+      "68岁陈叔刚拿到180万拆迁款，儿媳就当众拍桌逼他交出老铺房本。",
+      "她喊着钱必须进她账户，不签字以后生病就别指望家里人管。",
+      "亲戚们围在门口跟着帮腔，说陈叔留着老铺也是拖累儿子一家。",
+      "谁知陈叔没吵也没闹，只把裁剪台上的铁皮盒慢慢拉到身前。",
+      "儿媳冷笑以为他终于服软，还把提前备好的转让协议往前推了半尺。",
+      "陈叔当众反问是谁收了买家十万定金，儿媳脸上的笑一下僵住。",
+      "原来早在半年前，陈叔就把180万全部锁进了银行养老监管账户。",
+      "老铺也早去房管局办妥终身居住权，白纸黑字谁也别想赶他走。",
+      "他接着翻开蓝皮账本，三年转账回执贴得整齐，儿媳借走三十二万。",
+      "儿子装修垫付的八万也在其中，每一笔下面都按着两人的亲笔签名。",
+      "话音刚落，门外走进来两位公证员，当众宣读已经生效的养老公证。",
+      "满屋亲戚瞬间鸦雀无声，嚣张的小两口脸色发白、当场哑口无言。",
+      "儿媳慌忙低头赔礼，灰溜溜退回十万定金，连夜搬出了这条老街。",
+      "陈叔端起热茶立下规矩，晚年体面靠手里有底牌，绝不拿养老赌良心。",
+    ].join("\n");
+
+    fw.scenes.run = async ({ scene, inputValues }) => {
+      fw.sceneCalls.push({ scene, inputValues });
+      if (scene === "story_writer") {
+        return {
+          runId: "run-w-2m",
+          status: "completed",
+          outputs: [
+            {
+              key: "story_json",
+              type: "json",
+              value: {
+                blueprint: {
+                  series_title: "老铺底牌",
+                  logline: "晚年体面靠底牌。",
+                  episode_outlines: [{ opening_hook: "68岁陈叔刚拿到180万拆迁款，儿媳就逼他交房本。", cliffhanger_or_ending: "公证员当场宣读，反派哑口无言灰溜溜离开。" }],
+                },
+                written_episode: { episode_no: 1, episode_title: "第1集", story_body: twoMinStory },
+              },
+            },
+          ],
+        };
+      }
+      if (scene === "adapt") {
+        return {
+          runId: "run-a-1ep",
+          status: "completed",
+          outputs: [
+            {
+              key: "episodes_json",
+              type: "json",
+              value: {
+                episodes: [{
+                  episode_no: 1,
+                  episode_title: "改编单集",
+                  opening_hook: "68岁陈叔刚拿到180万拆迁款，儿媳就逼他交房本。",
+                  cliffhanger: "公证员当众宣读，小两口赔礼搬出老街。",
+                  adapted_story: twoMinStory,
+                }],
+              },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${scene}`);
+    };
+
+    const pkg = createPackage(fw);
+    const wRes = await pkg.run({
+      action: "write_story",
+      inputs: { series: "时长规范测试", story_track: "silver_wisdom", idea: "老铺反杀" },
+    });
+    expect(wRes.outputs.narrativeAudit.passed).toBe(true);
+    expect(wRes.outputs.narrativeAudit.pacing.estSeconds).toBeLessThanOrEqual(180);
+    const writerCall = fw.sceneCalls.find((c) => c.scene === "story_writer");
+    expect(writerCall.inputValues.mode).toBe("单集完整短故事");
+    expect(writerCall.inputValues.episode_count).toBe(1);
+    expect(writerCall.inputValues.style_tone).toContain("360–460 字");
+    expect(writerCall.inputValues.style_tone).toContain("最高严禁超过 3 分钟");
+
+    const aRes = await pkg.run({
+      action: "adapt_source",
+      inputs: { series: "时长规范测试", story_track: "silver_wisdom", source_text: "素材...", episode_seconds: 300 },
+    });
+    expect(aRes.outputs.narrativeAudit.passed).toBe(true);
+    const adaptCall = fw.sceneCalls.find((c) => c.scene === "adapt");
+    expect(adaptCall.inputValues.target_episodes).toBe(1);
+    expect(adaptCall.inputValues.episode_seconds).toBe(180);
+
+    // >3 min (estSeconds > 180, i.e. >576 non-space chars) must be blocked by STORY_TOO_LONG
+    const tooLong = `${twoMinStory}\n`.repeat(2);
+    const longAudit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "68岁陈叔刚拿到180万拆迁款，儿媳就逼他交房本。",
+      twistOrInsight: "陈叔亮出监管账户和公证。",
+      takeaway: "晚年体面靠手里有底牌。",
+      payoffLine: "反派当众哑口无言灰溜溜离开。",
+      story: tooLong,
+      frameCount: 40,
+    });
+    expect(longAudit.passed).toBe(false);
+    expect(longAudit.grade).toBe("C");
+    expect(longAudit.issues.some((it) => it.code === "STORY_TOO_LONG" && it.severity === "error")).toBe(true);
+  });
+});
