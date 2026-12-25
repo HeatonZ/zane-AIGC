@@ -1004,3 +1004,78 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         sample = fitted.getpixel((640, 120))
         self.assertGreater(sample[0], 200)
         self.assertLess(sample[2], 80)
+
+    async def test_compose_episode_supports_10min_limits_and_preserves_60_overlays(self) -> None:
+        from backend.domains.packages import runtime as pkg_runtime
+
+        self.assertGreaterEqual(pkg_runtime._COMPOSE_SEGMENT_LIMIT, 400)
+        self.assertGreaterEqual(pkg_runtime._COMPOSE_OVERLAY_LIMIT, 400)
+        self.assertGreaterEqual(pkg_runtime._COMPOSE_TIMEOUT_SECONDS, 1200)
+        self.assertGreaterEqual(pkg_runtime._EXPORT_LIMIT_BYTES, 2 * 1024 * 1024 * 1024)
+
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
+        uploaded_video = await self.assets.upload_asset(
+            raw_bytes=mp4_bytes,
+            raw_filename_header="seg-10min.mp4",
+            asset_id=None,
+            name="seg-10min.mp4",
+            kind="video",
+            project="drama_studio",
+            owner_user_id=self.user.user_id,
+            expected_revision=None,
+            enforce_quota=False,
+        )
+        asset_url = (
+            f"/api/v1/assets/{uploaded_video.reference['assetId']}"
+            f"/versions/{uploaded_video.reference['assetVersion']}/media"
+        )
+        seg_run_id = str(uuid4())
+        seg_detail = mock.Mock(
+            runId=seg_run_id,
+            status="completed",
+            ownerUserId=self.user.user_id,
+            packageRunId="pkg-run-seg-10m",
+            outputs=[],
+            steps=[],
+            workflow={"steps": []},
+        )
+        fake_pkg_run = mock.Mock(package_id="drama_studio", owner_user_id=self.user.user_id)
+        ep_exec = PackageExecution("drama_studio", "pkg-run-assemble-10m", self.user, self.user.user_id)
+        captured_overlays: list = []
+
+        def fake_build_args(**kwargs):
+            captured_overlays.extend(kwargs.get("overlays") or [])
+            return (["ffmpeg", "-y", str(kwargs["output_path"])], 600.0)
+
+        async def fake_run_process(cmd, **_kwargs):
+            exe = Path(cmd[0]).name.lower()
+            if "ffprobe" in exe:
+                payload = json.dumps({
+                    "format": {"duration": "600.0"},
+                    "streams": [{"codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"},
+                                {"codec_type": "audio"}],
+                }).encode("utf-8")
+                return 0, payload, b""
+            out = Path(cmd[-1])
+            if str(out) != "-":
+                out.write_bytes(mp4_bytes)
+            return 0, b"", b""
+
+        overlays = [
+            {"type": "text", "text": f"字幕{i}", "startSec": float(i * 2), "endSec": float(i * 2 + 1.5)}
+            for i in range(60)
+        ]
+        with (
+            mock.patch.object(self.runtime._packages, "get_package_run", return_value=fake_pkg_run),
+            mock.patch.object(self.runs, "get_run", return_value=seg_detail),
+            mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"),
+            mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"),
+            mock.patch("backend.domains.packages.runtime.build_episode_ffmpeg_args", side_effect=fake_build_args),
+            mock.patch("backend.domains.packages.runtime.run_process", side_effect=fake_run_process),
+        ):
+            composed = await self.runtime._compose_episode(
+                {"kind": "episode-video", "segments": [{"runId": seg_run_id, "files": [asset_url]}], "overlays": overlays},
+                ep_exec,
+            )
+            self.assertEqual(composed["mode"], "nle_master")
+            self.assertEqual(len(captured_overlays), 60)

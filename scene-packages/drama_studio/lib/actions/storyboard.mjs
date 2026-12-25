@@ -5,9 +5,11 @@ import {
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
 import {
+  MAX_STORYBOARD_SHEETS,
   assertContentGate,
   auditEpisodeContent,
   deriveAutoOverlaysFromEpisode,
+  deriveTargetBeatsForDuration,
   formatStandardPromptBlock,
   resolveFormatPreset,
   sanitizeStyleForNonBurstShot,
@@ -207,7 +209,7 @@ export function buildBoardsFromContext({
   customPrompt = "",
   promptMode = "append",
 }) {
-  const limit = Math.min(60, Math.max(1, Number(maxSheets || 6)));
+  const limit = Math.min(MAX_STORYBOARD_SHEETS, Math.max(1, Number(maxSheets || 6)));
   const offset = Math.max(0, Math.floor(Number(sheetOffset || 0)));
   const defaultSec = Math.max(3, Math.min(15, Math.round(Number(formatPreset?.recommendedSegmentSeconds || 5))));
   const explicit = parseStoryboardShotsInput(storyboardShots);
@@ -813,10 +815,30 @@ export async function generateStoryboard({ framework, inputs, log }) {
     && inputs.segment.trim()
     && (inputs.max_sheets === undefined || inputs.max_sheets === null || inputs.max_sheets === ""),
   );
-  const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets;
+  const hasExplicitStoryInput = Boolean(
+    (typeof inputs.story === "string" && inputs.story.trim())
+    || (typeof inputs.script === "string" && inputs.script.trim())
+    || (typeof inputs.idea === "string" && inputs.idea.trim())
+    || explicitBrief,
+  );
+  const planBeatsForBatch = Array.isArray(epBefore.plan?.plan_json?.beats) ? epBefore.plan.plan_json.beats : [];
+  const planAssetsHeader = Array.isArray(epBefore.plan?.plan_json?.assets) && epBefore.plan.plan_json.assets.length
+    ? "【固定角色与场景外观设定（全片严格保持一致）】\n"
+      + epBefore.plan.plan_json.assets.map((a) => `- ${a.name || ""}（${a.asset_type === "scene" ? "场景" : a.asset_type === "prop" ? "道具" : "角色"}）：${a.visual_anchors || ""}`).join("\n")
+    : "";
+  const recommendedSheets = epBefore.plan?.plan_json?.recommended_max_sheets || planBeatsForBatch.length;
+  const derivedEpisodeSheets = (inherited.episode_seconds || formatPreset.appliedOverrides?.recommendedEpisodeSeconds)
+    ? deriveTargetBeatsForDuration(
+        inherited.episode_seconds || formatPreset.appliedOverrides.recommendedEpisodeSeconds,
+        formatPreset,
+      )
+    : 0;
   const maxSheets = hasSingleSegmentTarget
     ? 1
-    : Math.min(60, Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || 6)));
+    : Math.min(
+        MAX_STORYBOARD_SHEETS,
+        Math.max(1, Number(inputs.max_sheets || explicitShots.length || recommendedSheets || inherited.target_beats || derivedEpisodeSheets || 6)),
+      );
   const sheetOffset = resolveSheetOffset(inputs);
   const mergeMode = sheetOffset > 0 || hasSingleSegmentTarget || inputs.merge_storyboard === true;
   const seed = (inputs.seed !== undefined && inputs.seed !== null && inputs.seed !== "")
@@ -836,7 +858,10 @@ export async function generateStoryboard({ framework, inputs, log }) {
 
   const useDirectShotRender = storyboardMode !== "panel_keyframes" && (explicitShots.length > 0 || inputs.direct_keyframe_mode === true);
   const mayBatch = maxSheets > SAFE_SHEET_BATCH_SIZE && inputs.allow_chunk_retry !== false;
-  const prebatch = mayBatch && requestedMode === "auto" && !useDirectShotRender && storyboardMode !== "panel_keyframes";
+  const prebatch = mayBatch
+    && (requestedMode === "auto" || (requestedMode === "sheet" && maxSheets > 20))
+    && !useDirectShotRender
+    && storyboardMode !== "panel_keyframes";
 
   const normalizeChunkIndices = (rawBoards, baseOffset) => {
     // Images are ordered with their boards. Only coherent local or global labels may
@@ -1133,7 +1158,17 @@ ${storyText}`
         const last = boards.at(-1);
         const cut = [last?.cut_out, last?.summary].find((v) => typeof v === "string" && v.trim());
         const handoff = cut ? `【衔接上批结尾，不重演】${cut.slice(0, 180)}` : "";
-        const slice = sliceStoryForChunk(baseStory, c, count);
+        const sliceFromPlan = !hasExplicitStoryInput && planBeatsForBatch.length >= offset + 1
+          ? [
+              planAssetsHeader,
+              ...planBeatsForBatch.slice(offset, offset + limit).map((b, idx) => {
+                const beatNo = Number(b?.beat_index) || (offset + idx + 1);
+                const sp = Array.isArray(b?.speakers) && b.speakers.length ? b.speakers.join("、") : "无";
+                return `第 ${beatNo} 段【${b?.stage || ""}｜${b?.duration_sec || formatPreset.recommendedSegmentSeconds}秒｜说话人：${sp}】\n画面与动作：${b?.visual_action || b?.visual || b?.action || ""}\n台词/旁白：${b?.dialogue_or_vo || b?.dialogue || "无对白"}\n情绪与声音：${b?.emotion_and_sound || ""}`;
+              }),
+            ].filter(Boolean).join("\n\n")
+          : "";
+        const slice = sliceFromPlan || sliceStoryForChunk(baseStory, c, count);
         const batchStory = [...prefixBlocks, hint, handoff, slice].filter(Boolean).join("\n\n");
         const batch = await runAndSaveSheetBatch(batchStory, limit, offset,
           `${episodeLabel(series, episodeNo)} 分镜设计（第 ${c + 1}/${count} 批）`, true);

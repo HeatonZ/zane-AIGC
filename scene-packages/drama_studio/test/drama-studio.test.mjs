@@ -2627,7 +2627,7 @@ describe("drama_studio full pipeline", () => {
     });
     await pkg.run({
       action: "design_plan",
-      inputs: { series: "五分钟拆碎测试", episode_no: "1", target_seconds: 300, target_beats: 28 },
+      inputs: { series: "五分钟拆碎测试", episode_no: "1", target_seconds: 300, target_beats: 28, allow_chunk_retry: false },
       runId: "ma-3",
     });
     const planCall = mock.sceneCalls.find(c => c.scene === "plan");
@@ -4153,5 +4153,185 @@ describe("drama_studio full pipeline", () => {
     });
     const manualCall = mock.sceneCalls.filter((c) => c.scene === "visual_assets")[4];
     expect(manualCall.inputValues.reference_images).toEqual([manualRef]);
+  });
+
+  test("单集最高支持 10 分钟（600 秒）：自动推导拍数、多幕分批策划、长集分镜续接与长文改编兼容", async () => {
+    const planCalls = [];
+    const sbCalls = [];
+    const adaptCalls = [];
+    const handlers = makeStandardHandlers();
+    handlers.story = ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [
+        { key: "series_bible", type: "text", value: "十分钟长剧设定" },
+        { key: "downstream_story", type: "text", value: "完整长剧第一集剧情" },
+        { key: "story_markdown", type: "text", value: "# 第一集" },
+        { key: "story_json", type: "json", value: { blueprint: { episode_outlines: [] } } },
+      ],
+    });
+    handlers.adapt = ({ inputValues, runId }) => {
+      adaptCalls.push(inputValues);
+      if (Number(inputValues.episode_seconds) > 120) {
+        throw new Error("episode_seconds 不能大于 120（maximum: 120）");
+      }
+      return {
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "adaptation_markdown", type: "text", value: "# 长文改编" },
+          { key: "episode_1_ready", type: "text", value: "第一集十分钟改编稿" },
+          { key: "episodes_json", type: "json", value: { episodes: [{ episode_no: 1, episode_title: "第一集" }] } },
+        ],
+      };
+    };
+    handlers.plan = ({ inputValues, runId }) => {
+      planCalls.push(inputValues);
+      const beatCount = Number(inputValues.target_beats || 5);
+      const secTotal = Number(inputValues.target_seconds || 60);
+      const perBeat = Math.round(secTotal / beatCount);
+      const beats = Array.from({ length: beatCount }, (_, idx) => ({
+        beat_index: idx + 1,
+        stage: idx === 0 ? "开场钩子" : (idx === beatCount - 1 ? "断章钩子" : "蓄压反转"),
+        duration_sec: idx === beatCount - 1 ? Math.max(4, secTotal - perBeat * (beatCount - 1)) : perBeat,
+        speakers: ["主角"],
+        visual_action: `第 ${idx + 1} 拍冲突画面`,
+        dialogue_or_vo: `主角：第 ${idx + 1} 句台词`,
+        emotion_and_sound: "冷笑、人群倒吸冷气",
+      }));
+      return {
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "plan_markdown", type: "text", value: `# 幕策划（${beatCount}拍）` },
+          { key: "storyboard_story", type: "text", value: beats.map((b) => b.visual_action).join("\n") },
+          { key: "style_brief", type: "text", value: "3D国漫电影感" },
+          {
+            key: "plan_json",
+            type: "json",
+            value: {
+              title: "十分钟神作",
+              logline: "长集测试",
+              total_seconds: beats.reduce((s, b) => s + b.duration_sec, 0),
+              recommended_max_sheets: beats.length,
+              hook: { visual_hook: "冲突开场", audio_or_line_hook: "第一句见血" },
+              conflict_arc: { core_conflict: "验资打脸", ending_hook: `本幕悬念${planCalls.length}` },
+              visual_impacts: [{ beat_index: 2, title: "名场面", visual_spectacle: "气浪炸裂" }],
+              assets: [{ asset_type: "character", name: "主角", visual_anchors: "黑衣冷峻" }],
+              beats,
+            },
+          },
+        ],
+      };
+    };
+    handlers.storyboard = ({ inputValues, runId }) => {
+      sbCalls.push(inputValues);
+      const count = Number(inputValues.max_sheets || 3);
+      const boards = Array.from({ length: count }, (_, idx) => ({
+        sheet_index: idx + 1,
+        duration_sec: 12,
+        panel_count: 2,
+        summary: `分镜页${sbCalls.length}-${idx + 1}`,
+        speakers: ["主角"],
+        panels: [{ panel_no: "1", visual: "动作", dialogue: "台词", speaker: "主角" }, { panel_no: "2", visual: "反应", dialogue: "", speaker: "" }],
+      }));
+      return {
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "storyboard", type: "text", value: `批次${sbCalls.length}` },
+          { key: "boards", type: "json", value: boards },
+          { key: "result", type: "image_list", value: boards.map((_, idx) => `/media/${runId}-${idx}.png`) },
+        ],
+      };
+    };
+
+    const mock = createMockFramework(handlers);
+    const pkg = createPackage(mock.framework);
+
+    // 1) 超出 600 秒应直接报错拦截
+    await expect(pkg.run({
+      action: "create_series",
+      inputs: { series: "越界测试", series_bible: "测试", episode_seconds: 601 },
+      runId: "err-1",
+    })).rejects.toThrow(/600/);
+
+    // 2) format_overrides 仅指定 recommendedEpisodeSeconds: 600 时自动重算 recommendedBeatsCount=50
+    const { resolveFormatPreset } = await import("../lib/format_standards.mjs");
+    const longPreset = resolveFormatPreset("3d_manju", { recommendedEpisodeSeconds: 600 });
+    expect(longPreset.recommendedBeatsCount).toBe(50);
+
+    // 3) 建剧建集（600 秒），验证 create_story 篇幅指引 & design_plan 自动拆 4 幕（50 拍）
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "十分钟测试剧", series_bible: "玄幻大殿多幕反转", episode_seconds: 600 },
+      runId: "ten-1",
+    });
+    const storyRes = await pkg.run({
+      action: "create_story",
+      inputs: { series: "十分钟测试剧", episode_no: "1", idea: "宗门大比多幕逆袭", episode_seconds: 600 },
+      runId: "ten-2",
+    });
+    expect(storyRes.outputs.targetEpisodeSeconds).toBe(600);
+    const storyCall = mock.sceneCalls.find((c) => c.scene === "story");
+    expect(storyCall.inputValues.premise).toContain("600 秒");
+    expect(storyCall.inputValues.premise).toContain("10 分钟");
+
+    const planRes = await pkg.run({
+      action: "design_plan",
+      inputs: { series: "十分钟测试剧", episode_no: "1", episode_seconds: 600 },
+      runId: "ten-3",
+    });
+    expect(planRes.outputs.batched).toBe(true);
+    expect(planRes.outputs.actCount).toBe(4);
+    expect(planRes.outputs.targetSeconds).toBe(600);
+    expect(planRes.outputs.targetBeats).toBe(50);
+    expect(planRes.outputs.plannedBeats).toBe(50);
+    expect(planRes.outputs.plannedSeconds).toBe(600);
+    expect(planRes.outputs.plan_json.beats).toHaveLength(50);
+    expect(planRes.outputs.plan_json.beats[0].beat_index).toBe(1);
+    expect(planRes.outputs.plan_json.beats[49].beat_index).toBe(50);
+    expect(planRes.outputs.plan_json.recommended_max_sheets).toBe(50);
+    expect(planRes.outputs.plan_json.assets).toHaveLength(1);
+    // 第 2 幕应平移 visual_impacts beat_index，且每幕 <= 180s / <= 15 拍
+    expect(planCalls.map((c) => c.target_beats)).toEqual([13, 13, 12, 12]);
+    expect(planCalls.every((c) => c.target_seconds <= 180 && c.target_beats <= 15)).toBe(true);
+    expect(planRes.outputs.plan_json.visual_impacts[1].beat_index).toBe(15);
+    expect(planCalls[1].constraints).toContain("承接上一幕结尾");
+
+    // 4) sheet 模式 max_sheets=50（>20）自动分批按每批 3 张续接，最终产出 50 段
+    const sbRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "十分钟测试剧", episode_no: "1", storyboard_mode: "sheet" },
+      runId: "ten-4",
+    });
+    expect(sbRes.outputs.prebatched).toBe(true);
+    expect(sbRes.outputs.segmentsPlanned).toHaveLength(50);
+    expect(sbRes.outputs.segmentsPlanned[0]).toBe("s01");
+    expect(sbRes.outputs.segmentsPlanned[49]).toBe("s50");
+    expect(sbCalls.every((c) => c.max_sheets <= 3)).toBe(true);
+
+    // 5) inspect_episode 正确返回 episodeSeconds / targetBeats / plannedDurationSec
+    const insp = await pkg.run({
+      action: "inspect_episode",
+      inputs: { series: "十分钟测试剧", episode_no: "1" },
+      runId: "ten-5",
+    });
+    expect(insp.outputs.episodeSeconds).toBe(600);
+    expect(insp.outputs.targetBeats).toBe(50);
+    expect(insp.outputs.plannedDurationSec).toBe(600);
+
+    // 6) adapt_source 传 600s 遇上游 120s 限制时自动降参数重试并保留 600s 要求
+    const adaptRes = await pkg.run({
+      action: "adapt_long_text",
+      inputs: { series: "十分钟改编剧", episode_no: "1", idea: "长篇小说第一章全文", episode_seconds: 600 },
+      runId: "ten-6",
+    });
+    expect(adaptCalls).toHaveLength(2);
+    expect(adaptCalls[0].episode_seconds).toBe(600);
+    expect(adaptCalls[1].episode_seconds).toBe(120);
+    expect(adaptCalls[1].keep_requirements).toContain("600 秒");
+    expect(adaptRes.outputs.targetEpisodeSeconds).toBe(600);
+    expect(adaptRes.outputs.sceneLimitNote).toContain("120");
   });
 });

@@ -6,7 +6,7 @@
  * - series:<series>：剧集级档案（世界观圣经、画风、系列分集大纲、跨集继承的定妆资产与音色）。
  * - episode:<series>#<epNo>：单集详细档案（故事、策划、分镜结构、分段与 takes 历史）。
  */
-import { resolveFormatPreset } from "./format_standards.mjs";
+import { parseEpisodeSeconds, parseTargetBeats, resolveFormatPreset } from "./format_standards.mjs";
 export const CANONICAL_RATIO_MAP = {
   "1:1": "1:1 (Square)",
   "2:3": "2:3 (Portrait Photo)",
@@ -123,6 +123,8 @@ export function createEmptySeries(series) {
     payoff_styles: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
+    episode_seconds: null,
+    target_beats: null,
     symbolic_prop_mode: true,
     character_masters: [],
     prop_assets: [],
@@ -145,6 +147,8 @@ function compactSeriesRecord(sDoc) {
     ...(sDoc.prompt_mode && sDoc.prompt_mode !== "append" ? { prompt_mode: sDoc.prompt_mode } : {}),
     ratio: sDoc.ratio || "9:16 (Portrait Widescreen)",
     mp: sDoc.mp || "0.98",
+    ...(sDoc.episode_seconds != null ? { episode_seconds: sDoc.episode_seconds } : {}),
+    ...(sDoc.target_beats != null ? { target_beats: sDoc.target_beats } : {}),
     symbolic_prop_mode: sDoc.symbolic_prop_mode !== false,
     character_masters: Array.isArray(sDoc.character_masters) ? sDoc.character_masters : [],
     character_assets: Array.isArray(sDoc.character_assets) ? sDoc.character_assets : [],
@@ -190,6 +194,8 @@ export function createEmptyEpisode(series, episodeNo) {
     style_negative: "",
     ratio: "9:16 (Portrait Widescreen)",
     mp: "0.98",
+    episode_seconds: null,
+    target_beats: null,
     symbolic_prop_mode: true,
     plan: null,
     storyboard: null,
@@ -545,6 +551,8 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       idea: typeof episodeDoc.idea === "string" ? episodeDoc.idea.slice(0, 400) : "",
       ratio: episodeDoc.ratio,
       mp: episodeDoc.mp,
+      ...(episodeDoc.episode_seconds != null ? { episode_seconds: episodeDoc.episode_seconds } : {}),
+      ...(episodeDoc.target_beats != null ? { target_beats: episodeDoc.target_beats } : {}),
       symbolic_prop_mode: episodeDoc.symbolic_prop_mode !== false,
       character_assets: Array.isArray(episodeDoc.character_assets) ? episodeDoc.character_assets : [],
       scene_assets: Array.isArray(episodeDoc.scene_assets) ? episodeDoc.scene_assets : [],
@@ -1310,6 +1318,14 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     inputs.mp ?? episodeDoc?.mp ?? seriesDoc?.mp,
     "0.98",
   );
+  const episodeSeconds = parseEpisodeSeconds(
+    inputs.episode_seconds ?? episodeDoc?.episode_seconds ?? seriesDoc?.episode_seconds,
+    { strict: false },
+  );
+  const targetBeats = parseTargetBeats(
+    inputs.target_beats ?? episodeDoc?.target_beats ?? seriesDoc?.target_beats,
+    { strict: false },
+  );
 
   const customPrompt = (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim())
     || (typeof episodeDoc?.custom_prompt === "string" && episodeDoc.custom_prompt.trim())
@@ -1374,6 +1390,8 @@ export function resolveInheritedContext(inputs, episodeDoc, seriesDoc) {
     payoff_styles: payoffStyles,
     ratio,
     mp,
+    episode_seconds: episodeSeconds,
+    target_beats: targetBeats,
     symbolic_prop_mode: symbolicPropMode,
     character_masters: pickList("character_masters"),
     character_assets: resolvedCharacterAssets,

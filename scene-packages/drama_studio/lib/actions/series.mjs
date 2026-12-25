@@ -1,4 +1,4 @@
-import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
+import { parseEpisodeSeconds, parseFormatOverrides, parseTargetBeats, resolveFormatPreset } from "../format_standards.mjs";
 import {
   SUMMARY_KEY,
   archiveAssetVersions,
@@ -65,6 +65,12 @@ export async function createSeries({ framework, inputs, log }) {
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio, preset.defaultRatio || "9:16 (Portrait Widescreen)");
       else if (inputs.format_preset && preset.defaultRatio) doc.ratio = normalizeRatioOption(preset.defaultRatio);
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") doc.mp = normalizeMpOption(inputs.mp);
+      if (inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== "") {
+        doc.episode_seconds = parseEpisodeSeconds(inputs.episode_seconds, { strict: true });
+      }
+      if (inputs.target_beats !== undefined && inputs.target_beats !== null && inputs.target_beats !== "") {
+        doc.target_beats = parseTargetBeats(inputs.target_beats, { strict: true });
+      }
       if (typeof inputs.symbolic_prop_mode === "boolean") doc.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const assetKey of ASSET_FIELDS) {
         if (Array.isArray(inputs[assetKey]) && inputs[assetKey].length) {
@@ -121,6 +127,16 @@ export async function updateSeries({ framework, inputs, log }) {
       }
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio);
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") doc.mp = normalizeMpOption(inputs.mp);
+      if (inputs.episode_seconds !== undefined) {
+        doc.episode_seconds = (inputs.episode_seconds === null || inputs.episode_seconds === "")
+          ? null
+          : parseEpisodeSeconds(inputs.episode_seconds, { strict: true });
+      }
+      if (inputs.target_beats !== undefined) {
+        doc.target_beats = (inputs.target_beats === null || inputs.target_beats === "")
+          ? null
+          : parseTargetBeats(inputs.target_beats, { strict: true });
+      }
       for (const assetKey of ASSET_FIELDS) {
         if (Array.isArray(inputs[assetKey])) {
           if (Array.isArray(doc[assetKey]) && doc[assetKey].length) {
