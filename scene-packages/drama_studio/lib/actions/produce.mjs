@@ -14,7 +14,7 @@ import {
 } from "../format_standards.mjs";
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
-import { extractByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
+import { extractFinalByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
   assetRefIdentity,
@@ -927,7 +927,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     });
     finishedRunId = res.runId;
     outputs = res.outputs;
-    files = extractByType(outputs, "video_list");
+    files = extractFinalByType(outputs, "video_list");
     if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
   } catch (error) {
     const failedRes = await updateDoc(

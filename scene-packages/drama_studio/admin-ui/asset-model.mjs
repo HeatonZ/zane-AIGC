@@ -180,13 +180,15 @@ function summarizeQc(qc) {
   };
 }
 
-function extractFirstVideoUrl(files) {
+export function extractFirstVideoUrl(files) {
   if (!Array.isArray(files)) return "";
+  const urls = [];
   for (const f of files) {
     const url = typeof f === "string" ? toAdminMediaUrl(f) : resolveAssetMediaUrl(f);
-    if (url) return url;
+    if (url) urls.push(url);
   }
-  return "";
+  const upscaled = urls.find((u) => /-upscaled\.(?:mp4|mov|webm|mkv)(?:[?#]|$)/i.test(u));
+  return upscaled || urls[0] || "";
 }
 
 function extractRunErrorMessage(run) {
