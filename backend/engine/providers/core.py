@@ -706,15 +706,17 @@ class DirectLlmProvider:
     def _is_media_item(item: Any, kind: str) -> bool:
         if not isinstance(item, dict):
             return False
-        item_kind = str(item.get("kind") or item.get("mediaKind") or "").lower()
+        item_kind = str(item.get("kind") or item.get("mediaKind") or "")
         if item_kind != kind:
             return False
         locator = item.get("locator")
-        return (
-            (isinstance(locator, dict) and isinstance(locator.get("value"), str))
-            or isinstance(item.get("path"), str)
-            or isinstance(item.get("url"), str)
-        )
+        if isinstance(locator, dict) and isinstance(locator.get("value"), str) and locator["value"].strip():
+            return True
+        path_val = item.get("path")
+        if isinstance(path_val, str) and path_val.strip():
+            return True
+        url_val = item.get("url")
+        return isinstance(url_val, str) and url_val.strip().startswith(("/api/v1/runs/", "/api/workflows/runs/"))
 
     @classmethod
     def _collect_media_values(cls, inputs: dict[str, Any], kind: str) -> list[Any]:

@@ -343,13 +343,20 @@ function compactQcSummary(qc) {
 
 export function compactVisualReview(vr) {
   if (!vr || typeof vr !== "object") return null;
-  const defects = Array.isArray(vr.defects) ? vr.defects.slice(0, 8) : [];
-  const blockerCount = defects.filter((d) => String(d?.severity || "").toLowerCase() === "blocker").length;
+  const allDefects = Array.isArray(vr.defects) ? vr.defects : [];
+  const blockerCount = allDefects.filter((d) => String(d?.severity || "").toLowerCase() === "blocker").length;
+  const defects = [
+    ...allDefects.filter((d) => String(d?.severity || "").toLowerCase() === "blocker"),
+    ...allDefects.filter((d) => String(d?.severity || "").toLowerCase() !== "blocker"),
+  ].slice(0, 8);
+  const rawScore = vr.score;
+  const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
+    && Number.isFinite(Number(rawScore));
   return {
-    passed: Boolean(vr.passed) && blockerCount === 0,
-    ...(Number.isFinite(Number(vr.score)) ? { score: Math.max(0, Math.min(100, Math.round(Number(vr.score)))) } : {}),
+    passed: vr.passed === true && blockerCount === 0,
+    ...(validScore ? { score: Math.max(0, Math.min(100, Math.round(Number(rawScore)))) } : {}),
     ...(vr.summary ? { summary: String(vr.summary).slice(0, 400) } : {}),
-    defectCount: defects.length,
+    defectCount: allDefects.length,
     blockerCount,
     defects,
     ...(vr.suggestedDirectorNotes ? { suggestedDirectorNotes: String(vr.suggestedDirectorNotes).slice(0, 600) } : {}),

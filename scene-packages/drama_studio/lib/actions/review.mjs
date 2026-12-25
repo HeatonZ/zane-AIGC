@@ -293,9 +293,11 @@ export async function runAutoVisualReview({ framework, series, episodeNo, segmen
         }))
       : [];
     const blockerCount = defects.filter((d) => d.severity === "blocker").length;
-    const passed = Boolean(raw.passed) && blockerCount === 0;
-    const rawScore = Number(raw.score);
-    const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : (passed ? 85 : 40);
+    const passed = raw.passed === true && blockerCount === 0;
+    const rawScore = raw.score;
+    const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
+      && Number.isFinite(Number(rawScore));
+    const score = validScore ? Math.max(0, Math.min(100, Math.round(Number(rawScore)))) : (passed ? 85 : 40);
     const shotAudit = Array.isArray(raw.shot_audit || raw.shotAudit)
       ? (raw.shot_audit || raw.shotAudit).filter((s) => s && typeof s === "object").slice(0, 12)
       : [];
@@ -320,6 +322,14 @@ export async function runAutoVisualReview({ framework, series, episodeNo, segmen
     log?.("warn", "自动视觉审片已优雅跳过（不影响视频交付）", { segment, reason });
     return { ok: false, skippedReason: reason };
   }
+}
+
+function hasManualReviewForTake(review, takeId) {
+  if (!review || typeof review !== "object") return false;
+  if (review.source === "auto_visual_review") return false;
+  if (takeId && review.takeId && review.takeId !== takeId) return false;
+  const v = String(review.verdict || "").toLowerCase();
+  return v === "pass" || v === "retake" || Boolean(String(review.director_notes || "").trim());
 }
 
 /**
@@ -377,10 +387,11 @@ export async function reviewSegment({ framework, inputs, log }) {
     : (rawVerdict === "retake" || rawVerdict === "revise" || notes ? "retake" : "");
 
   let savedReview = segRec.director_review || null;
-  let storedVisualReview = targetTake?.visualReview || segRec.visualReview || segRec.visual_review || null;
-  let visualReviewSkippedReason = null;
   const reviewingTakeId = targetTake?.takeId || segRec.activeTakeId || null;
   const isReviewingActiveTake = !segRec.activeTakeId || !reviewingTakeId || reviewingTakeId === segRec.activeTakeId;
+  let storedVisualReview = targetTake?.visualReview
+    || (isReviewingActiveTake ? (segRec.visualReview || segRec.visual_review || null) : null);
+  let visualReviewSkippedReason = null;
 
   if (inputs.auto_review === true && targetTake) {
     const vr = await runAutoVisualReview({
@@ -394,8 +405,7 @@ export async function reviewSegment({ framework, inputs, log }) {
     });
     if (vr.ok) {
       storedVisualReview = vr;
-      const shouldAutoStampRetake = !notes && !verdict && !vr.passed;
-      const autoEntry = shouldAutoStampRetake
+      const autoEntry = (!notes && !verdict && !vr.passed)
         ? {
             takeId: reviewingTakeId,
             verdict: "retake",
@@ -408,6 +418,7 @@ export async function reviewSegment({ framework, inputs, log }) {
             at: vr.at,
           }
         : null;
+      let stampedAutoReview = false;
       const { value: vrEp } = await updateDoc(
         framework,
         episodeStoreKey(series, episodeNo),
@@ -415,22 +426,25 @@ export async function reviewSegment({ framework, inputs, log }) {
         (ep) => {
           const targetRec = ep.segments?.[segment];
           if (!targetRec) return;
-          if (Array.isArray(targetRec.takes)) {
-            const t = targetRec.takes.find((item) => item.takeId === reviewingTakeId);
-            if (t) t.visualReview = vr;
-          }
+          const histTake = Array.isArray(targetRec.takes)
+            ? targetRec.takes.find((item) => item.takeId === reviewingTakeId)
+            : null;
+          if (histTake) histTake.visualReview = vr;
           if (isReviewingActiveTake) {
             targetRec.visualReview = vr;
-            if (autoEntry) targetRec.director_review = autoEntry;
-          } else if (autoEntry && Array.isArray(targetRec.takes)) {
-            const t = targetRec.takes.find((item) => item.takeId === reviewingTakeId);
-            if (t) t.director_review = autoEntry;
+            if (autoEntry && !hasManualReviewForTake(targetRec.director_review, reviewingTakeId)) {
+              targetRec.director_review = autoEntry;
+              stampedAutoReview = true;
+            }
+          } else if (autoEntry && histTake && !hasManualReviewForTake(histTake.director_review, reviewingTakeId)) {
+            histTake.director_review = autoEntry;
+            stampedAutoReview = true;
           }
         },
         log,
       );
       await syncSummary(framework, vrEp, log, seriesDoc);
-      if (autoEntry) savedReview = autoEntry;
+      if (stampedAutoReview && autoEntry) savedReview = autoEntry;
       log?.("info", "自动视觉审片完成", {
         episode: label,
         segment,
@@ -438,6 +452,7 @@ export async function reviewSegment({ framework, inputs, log }) {
         passed: vr.passed,
         score: vr.score,
         blockerCount: vr.blockerCount,
+        stampedAutoReview,
       });
     } else if (vr.skippedReason) {
       visualReviewSkippedReason = vr.skippedReason;

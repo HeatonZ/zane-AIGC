@@ -1465,11 +1465,18 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
             tk.visualReview = vr;
             if (autoEntry && candidateOnly) tk.director_review = autoEntry;
           }
-          if (rec.activeTakeId === takeId) {
+          const isActiveTake = rec.activeTakeId === takeId;
+          if (isActiveTake) {
             rec.visualReview = vr;
           }
-          if (autoEntry && !candidateOnly) {
-            rec.director_review = autoEntry;
+          if (autoEntry && !candidateOnly && isActiveTake) {
+            const existing = rec.director_review;
+            const hasManual = existing && existing.source !== "auto_visual_review"
+              && (!existing.takeId || existing.takeId === takeId)
+              && (existing.verdict === "pass" || existing.verdict === "retake" || Boolean(String(existing.director_notes || "").trim()));
+            if (!hasManual) {
+              rec.director_review = autoEntry;
+            }
           }
         },
         log,

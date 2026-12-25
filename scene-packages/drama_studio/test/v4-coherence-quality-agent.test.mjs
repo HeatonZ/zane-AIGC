@@ -1652,7 +1652,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(rvAuto.outputs.reviewStatus).toBe("retake");
     expect(rvAuto.outputs.directorReview.source).toBe("auto_visual_review");
 
-    // 4. 显式 manual review_verdict='pass' 时不被 auto_review blocker 覆盖
+    // 4. 显式 manual review_verdict='pass' 时不被 auto_review blocker 覆盖，且后续无参 auto_review=true 也不得覆盖已有的 manual pass
     const rvManual = await pkg.run({
       action: "review_segment",
       inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", auto_review: true, review_verdict: "pass" },
@@ -1660,6 +1660,29 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(rvManual.outputs.visualReview.passed).toBe(false);
     expect(rvManual.outputs.reviewStatus).toBe("passed");
     expect(rvManual.outputs.directorReview.verdict).toBe("pass");
+
+    const rvAfterManual = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", auto_review: true },
+    });
+    expect(rvAfterManual.outputs.reviewStatus).toBe("passed");
+    expect(rvAfterManual.outputs.directorReview.verdict).toBe("pass");
+
+    // 4b. compactVisualReview fail-closed：第 9 条 blocker 不被 slice(0,8) 丢弃，score: null 不伪造 0，passed: "false" 不放行
+    const compacted = stateMod.compactVisualReview({
+      passed: true,
+      score: null,
+      defects: [
+        ...Array.from({ length: 8 }, (_, idx) => ({ shot: `S${idx}`, severity: "minor", type: "m", detail: "minor" })),
+        { shot: "S9", severity: "blocker", type: "duplicate_character", detail: "blocker at index 8" },
+      ],
+    });
+    expect(compacted.passed).toBe(false);
+    expect(compacted.defectCount).toBe(9);
+    expect(compacted.blockerCount).toBe(1);
+    expect(compacted.defects[0].severity).toBe("blocker");
+    expect("score" in compacted).toBe(false);
+    expect(stateMod.compactVisualReview({ passed: "false", defects: [] }).passed).toBe(false);
 
     // 5. visual_review 场景不可用时优雅降级，不阻断视频交付
     visualReviewBehavior = "throw";
