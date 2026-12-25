@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import createPackage from "../index.mjs";
-import { episodeStoreKey, seriesStoreKey } from "../lib/state.mjs";
+import { assetRefIdentity, episodeStoreKey, mergeAssetRefsWithOverride, seriesStoreKey } from "../lib/state.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
 
 test("generate_assets auto-generates & locks character voices via voice_qwen3_tts and run_segment passes audio_references in Ref2VA", async () => {
@@ -282,4 +282,242 @@ test("adult/teen ages (15/25/二十五/110岁) and '少年' context never falsel
 
   const epDoc = (await mock.framework.store.get(episodeStoreKey(series, "1"))).value;
   expect(epDoc.character_assets.some((c) => c.assetId === "c-new")).toBe(true);
+});
+
+test("save_scope='series' voice regeneration syncs overridden episode & preserves full cast when override=false", async () => {
+  const mock = createMockFramework({
+    voice: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "audio", type: "audio_list", value: [`/fixture/synced-${runId}.wav`] }],
+    }),
+  });
+  const pkg = createPackage(mock.framework);
+  const series = "全剧音色同步测试";
+  const oldTxyVoice = "/api/v1/self/runs/old-adult/media/v.wav";
+  const elderVoice = "/api/v1/self/runs/elder/media/v.wav";
+
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "唐欣妍：5岁小女孩。\n玄冥宗为首长老：50岁威严长老。",
+      character_assets: [
+        {
+          assetId: "18750c5dfa74498e",
+          assetVersion: 1,
+          assetName: `${series}-唐欣妍（5岁）·定妆四视图设定页`,
+          previewUrl: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+          voiceRef: oldTxyVoice,
+        },
+        {
+          url: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+          assetName: `${series}-唐欣妍（5岁）·定妆四视图设定页`,
+          voiceRef: oldTxyVoice,
+        },
+        {
+          assetId: "decaa8bcad01475c",
+          assetVersion: 1,
+          assetName: `${series}-玄冥宗为首长老`,
+          previewUrl: "/api/v1/assets/decaa8bcad01475c/versions/1/media",
+          voiceRef: elderVoice,
+        },
+      ],
+    },
+  });
+  await pkg.run({
+    action: "create_episode",
+    inputs: { series, episode_no: "1", script: "唐欣妍：「急什么，石头醒了呢。」" },
+  });
+  await pkg.run({
+    action: "create_episode",
+    inputs: { series, episode_no: "2", script: "唐欣妍：「走着瞧。」" },
+  });
+
+  // Episode 1 has character_assets_override=true with stale old voice
+  const ep1Key = episodeStoreKey(series, "1");
+  const ep1Entry = await mock.framework.store.get(ep1Key);
+  ep1Entry.value.character_assets_override = true;
+  ep1Entry.value.character_assets = [
+    {
+      assetId: "18750c5dfa74498e",
+      assetVersion: 1,
+      assetName: `${series}-唐欣妍（5岁）·定妆四视图设定页`,
+      previewUrl: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+      voiceRef: oldTxyVoice,
+      voiceNote: "旧成年误配音色",
+    },
+    {
+      assetId: "92c59b5522c84969",
+      assetVersion: 1,
+      assetName: `${series}-萧毅墨`,
+      voiceRef: "/api/v1/self/runs/xym/media/v.wav",
+    },
+  ];
+  await mock.framework.store.set(ep1Key, ep1Entry.value, { expectedRevision: ep1Entry.revision });
+
+  await pkg.run({
+    action: "generate_assets",
+    inputs: {
+      series,
+      episode_no: "1",
+      asset_scope: "仅角色音色",
+      save_scope: "series",
+      target_characters: ["唐欣妍"],
+      regenerate_voices: true,
+    },
+  });
+
+  // Series doc deduped the duplicate URL-only唐欣妍 and updated voiceRef
+  const seriesDoc = (await mock.framework.store.get(seriesStoreKey(series))).value;
+  expect(seriesDoc.character_assets).toHaveLength(2);
+  const sTxy = seriesDoc.character_assets.find((c) => c.assetId === "18750c5dfa74498e");
+  expect(sTxy?.voiceRef).not.toBe(oldTxyVoice);
+
+  // Overridden episode 1 synced 唐欣妍's new voice while keeping override=true and 萧毅墨
+  const ep1After = (await mock.framework.store.get(ep1Key)).value;
+  expect(ep1After.character_assets_override).toBe(true);
+  expect(ep1After.character_assets).toHaveLength(2);
+  expect(ep1After.character_assets.find((c) => c.assetId === "18750c5dfa74498e").voiceRef).toEqual(sTxy.voiceRef);
+  expect(ep1After.character_assets.find((c) => c.assetId === "92c59b5522c84969").voiceRef).toBe("/api/v1/self/runs/xym/media/v.wav");
+
+  // Non-overridden episode 2 retains full series cast rather than being narrowed to target_characters
+  await pkg.run({
+    action: "generate_assets",
+    inputs: {
+      series,
+      episode_no: "2",
+      asset_scope: "仅角色音色",
+      save_scope: "series",
+      target_characters: ["唐欣妍"],
+      regenerate_voices: true,
+    },
+  });
+  const ep2After = (await mock.framework.store.get(episodeStoreKey(series, "2"))).value;
+  expect(ep2After.character_assets_override).toBe(false);
+  expect(ep2After.character_assets).toHaveLength(2);
+  expect(ep2After.character_assets.some((c) => c.assetId === "decaa8bcad01475c")).toBe(true);
+});
+
+test("assetRefIdentity & mergeAssetRefsWithOverride collapse URL-only asset duplicates in favor of assetId objects", () => {
+  const withId = {
+    assetId: "18750c5dfa74498e",
+    assetVersion: 1,
+    assetName: "测试剧-唐欣妍",
+    previewUrl: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+  };
+  const urlOnly = {
+    url: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+    assetName: "测试剧-唐欣妍",
+  };
+  expect(assetRefIdentity(withId)).toBe("18750c5dfa74498e");
+  expect(assetRefIdentity(urlOnly)).toBe("18750c5dfa74498e");
+  expect(assetRefIdentity("/api/v1/assets/18750c5dfa74498e/versions/1/media")).toBe("18750c5dfa74498e");
+
+  const merged = mergeAssetRefsWithOverride([urlOnly, withId], [], "测试剧");
+  expect(merged).toHaveLength(1);
+  expect(merged[0].assetId).toBe("18750c5dfa74498e");
+});
+
+test("manage_assets bind_voice at series scope syncs overridden episode & dedupes duplicate URL-only entries", async () => {
+  const mock = createMockFramework();
+  const pkg = createPackage(mock.framework);
+  const series = "绑定音色同步测试";
+  const newVoice = "/api/v1/self/runs/new-5yo/media/voice.wav";
+
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "唐欣妍：5岁女童。",
+      character_assets: [
+        {
+          url: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+          assetName: `${series}-唐欣妍（5岁）`,
+          voiceRef: "/api/v1/self/runs/old/media/v.wav",
+        },
+        {
+          assetId: "18750c5dfa74498e",
+          assetVersion: 1,
+          assetName: `${series}-唐欣妍（5岁）`,
+          previewUrl: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+          voiceRef: "/api/v1/self/runs/old/media/v.wav",
+        },
+      ],
+    },
+  });
+  await pkg.run({
+    action: "create_episode",
+    inputs: { series, episode_no: "1", script: "唐欣妍登场。" },
+  });
+  const epKey = episodeStoreKey(series, "1");
+  const epEntry = await mock.framework.store.get(epKey);
+  epEntry.value.character_assets_override = true;
+  epEntry.value.character_assets = [
+    {
+      assetId: "18750c5dfa74498e",
+      assetVersion: 1,
+      assetName: `${series}-唐欣妍（5岁）`,
+      previewUrl: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+      voiceRef: "/api/v1/self/runs/old/media/v.wav",
+    },
+  ];
+  await mock.framework.store.set(epKey, epEntry.value, { expectedRevision: epEntry.revision });
+
+  const res = await pkg.run({
+    action: "manage_assets",
+    inputs: {
+      series,
+      episode_no: "1",
+      asset_op: "bind_voice",
+      asset_type: "character",
+      save_scope: "series",
+      asset_id: "18750c5dfa74498e",
+      voice_ref: newVoice,
+      voice_note: "5岁小女孩奶音",
+    },
+  });
+  expect(res.outputs.result.episodeVoiceSynced).toBe(true);
+
+  const sDoc = (await mock.framework.store.get(seriesStoreKey(series))).value;
+  expect(sDoc.character_assets).toHaveLength(1);
+  expect(sDoc.character_assets[0].assetId).toBe("18750c5dfa74498e");
+  expect(sDoc.character_assets[0].voiceRef).toBe(newVoice);
+
+  const eDoc = (await mock.framework.store.get(epKey)).value;
+  expect(eDoc.character_assets[0].voiceRef).toBe(newVoice);
+  expect(eDoc.character_assets[0].voiceNote).toBe("5岁小女孩奶音");
+});
+
+test("male child whose gender is only in series_bible definition line selects male child voice template", async () => {
+  const mock = createMockFramework({
+    voice: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "audio", type: "audio_list", value: [`/fixture/boy-${runId}.wav`] }],
+    }),
+  });
+  const pkg = createPackage(mock.framework);
+  const series = "男童定义行回退测试";
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "小明（5岁）：男童，玄冥宗外门机灵弟子。",
+      character_assets: [
+        { assetId: "c-ming", assetVersion: 1, assetName: `${series}-小明（5岁）` },
+      ],
+    },
+  });
+  await pkg.run({
+    action: "create_episode",
+    inputs: { series, episode_no: "1", script: "小明：「师姐等我！」" },
+  });
+  await pkg.run({
+    action: "generate_assets",
+    inputs: { series, episode_no: "1", asset_scope: "仅角色音色", regenerate_voices: true },
+  });
+  const voiceCall = mock.sceneCalls.find((c) => c.scene === "voice");
+  expect(voiceCall.inputValues.voice_description).toContain("男童");
+  expect(voiceCall.inputValues.voice_description).not.toContain("女童");
 });

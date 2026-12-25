@@ -630,10 +630,24 @@ export function getAssetFieldFromType(rawType) {
   return field;
 }
 
+const ASSET_URL_ID_RE = /\/api\/v1\/assets\/([A-Za-z0-9_-]+)\/versions\//;
+
+function extractAssetIdFromUrl(value) {
+  if (typeof value !== "string" || !value) return "";
+  const match = value.match(ASSET_URL_ID_RE);
+  return match ? match[1] : "";
+}
+
 export function assetRefIdentity(ref) {
   if (!ref) return "";
-  if (typeof ref === "object") return String(ref.assetId || ref.url || JSON.stringify(ref));
-  return String(ref);
+  if (typeof ref === "object") {
+    if (ref.assetId) return String(ref.assetId);
+    const urlId = extractAssetIdFromUrl(ref.url) || extractAssetIdFromUrl(ref.previewUrl);
+    if (urlId) return urlId;
+    return String(ref.url || JSON.stringify(ref));
+  }
+  const text = String(ref);
+  return extractAssetIdFromUrl(text) || text;
 }
 
 const ENTITY_ID_PREFIX_MAP = {
@@ -1082,18 +1096,39 @@ export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [],
   const overrides = Array.isArray(overrideList) ? overrideList.filter(Boolean) : [];
   const fallbacks = Array.isArray(fallbackList) ? fallbackList.filter(Boolean) : [];
   if (!overrides.length) return fallbacks;
-  if (!fallbacks.length) return overrides;
+
+  const dedupeList = (list) => {
+    const seen = new Map();
+    const out = [];
+    for (const ref of list) {
+      const id = assetRefIdentity(ref);
+      if (id && seen.has(id)) {
+        const prevIdx = seen.get(id);
+        const prevRef = out[prevIdx];
+        const prevHasAssetId = Boolean(prevRef && typeof prevRef === "object" && prevRef.assetId);
+        const curHasAssetId = Boolean(ref && typeof ref === "object" && ref.assetId);
+        if (!prevHasAssetId && curHasAssetId) {
+          out[prevIdx] = ref;
+        }
+        continue;
+      }
+      if (id) seen.set(id, out.length);
+      out.push(ref);
+    }
+    return out;
+  };
+
+  if (!fallbacks.length) return dedupeList(overrides);
 
   const hasNamedOverride = overrides.some((ref) => Boolean(extractAssetEntityKey(ref, seriesName)));
-  if (!hasNamedOverride) return overrides;
+  if (!hasNamedOverride) return dedupeList(overrides);
 
-  const seenIds = new Set();
+  const seenIds = new Map();
   const overriddenKeys = new Set();
   const out = [];
-  for (const ref of overrides) {
+  for (const ref of dedupeList(overrides)) {
     const id = assetRefIdentity(ref);
-    if (id && seenIds.has(id)) continue;
-    if (id) seenIds.add(id);
+    if (id) seenIds.set(id, out.length);
     const key = extractAssetEntityKey(ref, seriesName);
     if (key) overriddenKeys.add(key);
     out.push(ref);
@@ -1103,7 +1138,7 @@ export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [],
     if (id && seenIds.has(id)) continue;
     const key = extractAssetEntityKey(ref, seriesName);
     if (key && overriddenKeys.has(key)) continue;
-    if (id) seenIds.add(id);
+    if (id) seenIds.set(id, out.length);
     out.push(ref);
   }
   return out;

@@ -2,11 +2,13 @@ import { formatCharacterModelingBlock, resolveFormatPreset } from "../format_sta
 import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import {
   archiveAssetVersions,
+  assetRefIdentity,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
   episodeLabel,
   episodeStoreKey,
+  extractAssetEntityKey,
   loadDoc,
   mergeAssetRefsWithOverride,
   resolveInheritedContext,
@@ -46,16 +48,66 @@ function normalizeAssetMode(raw, hasExplicitMasters) {
 }
 
 function dedupeAssetRefs(refs = []) {
-  const seen = new Set();
+  const seen = new Map();
   const out = [];
   for (const ref of refs) {
     if (!ref) continue;
-    const key = typeof ref === "object" ? (ref.assetId || ref.url || JSON.stringify(ref)) : String(ref);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const key = assetRefIdentity(ref);
+    if (key && seen.has(key)) {
+      const prevIdx = seen.get(key);
+      const prev = out[prevIdx];
+      const prevHasAssetId = Boolean(prev && typeof prev === "object" && prev.assetId);
+      const curHasAssetId = Boolean(ref && typeof ref === "object" && ref.assetId);
+      if (!prevHasAssetId && curHasAssetId) {
+        out[prevIdx] = ref;
+      }
+      continue;
+    }
+    if (key) seen.set(key, out.length);
     out.push(ref);
   }
   return out;
+}
+
+function syncEpisodeCharacterVoices(epChars = [], updatedRefs = [], seriesName = "") {
+  if (!Array.isArray(epChars) || !epChars.length || !Array.isArray(updatedRefs) || !updatedRefs.length) {
+    return { nextList: epChars, changed: false };
+  }
+  const byIdentity = new Map();
+  const byEntityId = new Map();
+  const byEntityKey = new Map();
+  for (const ref of updatedRefs) {
+    if (!ref || typeof ref !== "object" || !ref.voiceRef) continue;
+    const id = assetRefIdentity(ref);
+    if (id && !byIdentity.has(id)) byIdentity.set(id, ref);
+    if (ref.entityId && !byEntityId.has(ref.entityId)) byEntityId.set(ref.entityId, ref);
+    const entityKey = extractAssetEntityKey(ref, seriesName);
+    if (entityKey && !byEntityKey.has(entityKey)) byEntityKey.set(entityKey, ref);
+  }
+  let changed = false;
+  const nextList = epChars.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const id = assetRefIdentity(item);
+    const entityKey = extractAssetEntityKey(item, seriesName);
+    const matched = (id && byIdentity.get(id))
+      || (item.entityId && byEntityId.get(item.entityId))
+      || (entityKey && byEntityKey.get(entityKey))
+      || null;
+    if (!matched?.voiceRef) return item;
+    const nextVoiceRef = matched.voiceRef;
+    const nextVoiceNote = matched.voiceNote;
+    const sameRef = JSON.stringify(item.voiceRef ?? null) === JSON.stringify(nextVoiceRef ?? null);
+    const sameNote = (item.voiceNote ?? undefined) === (nextVoiceNote ?? undefined);
+    if (sameRef && sameNote) return item;
+    changed = true;
+    return toCompactAssetRef(item, item.assetName || "", {
+      field: "character_assets",
+      seriesName,
+      voiceRef: nextVoiceRef,
+      ...(nextVoiceNote !== undefined ? { voiceNote: nextVoiceNote } : {}),
+    }) || item;
+  });
+  return { nextList: changed ? dedupeAssetRefs(nextList) : epChars, changed };
 }
 
 function isPropOnlyScope(rawScope) {
@@ -167,8 +219,12 @@ function buildCharacterVoicePlan({ charName, record, visualBible, script, bible,
   const ageProbe = CHILD_AGE_RE.test(primaryProbe) ? primaryProbe : (ctxDefinesSubject ? `${primaryProbe} ${ctxLine}` : primaryProbe);
   const childMatch = ageProbe.match(CHILD_AGE_RE);
   const isChild = Boolean(childMatch);
-  const hasFemaleChild = FEMALE_CHILD_RE.test(ageProbe);
-  const hasMaleChild = MALE_CHILD_RE.test(ageProbe);
+  let hasFemaleChild = FEMALE_CHILD_RE.test(ageProbe);
+  let hasMaleChild = MALE_CHILD_RE.test(ageProbe);
+  if (isChild && !hasFemaleChild && !hasMaleChild && ctxDefinesSubject && ctxLine) {
+    hasFemaleChild = FEMALE_CHILD_RE.test(ctxLine);
+    hasMaleChild = MALE_CHILD_RE.test(ctxLine);
+  }
   const isMaleChild = isChild && hasMaleChild && !hasFemaleChild;
   const ageLabel = childMatch?.[1] ? `${childMatch[1]}岁` : "幼龄";
 
@@ -651,11 +707,13 @@ export async function generateAssets({ framework, inputs, log }) {
     ...explicitMasters,
     ...(Array.isArray(seriesDoc?.character_masters) ? seriesDoc.character_masters : []),
   ]);
-  const baseCharacterRefs = assetMode === "hero_master"
-    ? dedupeAssetRefs([...masterBatch.savedCharacterRefs, ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : [])])
-    : (effectiveSaveScope === "episode"
-      ? dedupeAssetRefs([...finalBatch.savedCharacterRefs])
-      : dedupeAssetRefs([...persistedMasters, ...finalBatch.savedCharacterRefs]));
+  const baseCharacterRefs = voiceOnlyScope
+    ? dedupeAssetRefs([...finalBatch.savedCharacterRefs])
+    : assetMode === "hero_master"
+      ? dedupeAssetRefs([...masterBatch.savedCharacterRefs, ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : [])])
+      : (effectiveSaveScope === "episode"
+        ? dedupeAssetRefs([...finalBatch.savedCharacterRefs])
+        : dedupeAssetRefs([...persistedMasters, ...finalBatch.savedCharacterRefs]));
   const existingCharsForVoiceReuse = dedupeAssetRefs([
     ...(Array.isArray(epBefore.character_assets) ? epBefore.character_assets : []),
     ...(Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : []),
@@ -755,9 +813,20 @@ export async function generateAssets({ framework, inputs, log }) {
         }
       } else {
         if (persistedMasters.length) ep.character_masters = persistedMasters;
-        if (savedCharacterRefs.length && ep.character_assets_override !== true) {
-          ep.character_assets = savedCharacterRefs;
-          ep.character_assets_override = false;
+        if (savedCharacterRefs.length) {
+          if (ep.character_assets_override !== true) {
+            ep.character_assets = Array.isArray(updatedSeries?.character_assets) && updatedSeries.character_assets.length
+              ? updatedSeries.character_assets
+              : savedCharacterRefs;
+            ep.character_assets_override = false;
+          } else if ((voiceOnlyScope || regenerateVoices) && Array.isArray(ep.character_assets) && ep.character_assets.length) {
+            const synced = syncEpisodeCharacterVoices(ep.character_assets, savedCharacterRefs, series);
+            if (synced.changed) {
+              archiveAssetVersions(ep, "character_assets", ep.character_assets, { seriesName: series, source: "design_visual_assets_voice_sync_prev" });
+              ep.character_assets = synced.nextList;
+              archiveAssetVersions(ep, "character_assets", savedCharacterRefs, { seriesName: series, source: "design_visual_assets_voice_sync", note: "sync_from_series" });
+            }
+          }
         }
       }
       if (savedSceneRefs.length) {
