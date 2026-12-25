@@ -20,6 +20,7 @@ import {
   assetRefIdentity,
   auditEpisodeAssetCoverage,
   filterPropsForContext,
+  resolveSegmentAssetBindings,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
@@ -179,17 +180,30 @@ export async function runSegment({ framework, inputs, log, runId }) {
     || resolveSelectedAssets(inherited.prop_assets, inputs.props ?? inputs.prop_ids, {
       fieldLabel: "道具资产（props）", inputKey: "props", seriesName: series,
     });
-  const activeCharacterAssets = castSelection.filtered;
-  const activeSceneAssets = locationSelection.filtered;
-  const hasExplicitPropSelection = Boolean(retake?.props) || inputs.props !== undefined || inputs.prop_ids !== undefined;
-  const propContextText = `${brief || ""}
+  const hasExplicitCastSelection = Boolean(retake?.cast) || inputs.cast !== undefined || (Array.isArray(inputs.character_assets) && inputs.character_assets.length > 0);
+  const hasExplicitLocationSelection = Boolean(retake?.location) || inputs.location !== undefined || inputs.scene_ids !== undefined || (Array.isArray(inputs.scene_assets) && inputs.scene_assets.length > 0);
+  const hasExplicitPropSelection = Boolean(retake?.props) || inputs.props !== undefined || inputs.prop_ids !== undefined || (Array.isArray(inputs.prop_assets) && inputs.prop_assets.length > 0);
+  const segContextText = `${brief || ""}
+${Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines.join("\n") : ""}
 ${typeof inputs.director_notes === "string" ? inputs.director_notes : ""}
 ${plannedSeg?.director_review?.director_notes || ""}`;
-  const propContextFilter = hasExplicitPropSelection
-    ? { filtered: propSelection.filtered, excluded: [] }
-    : filterPropsForContext(propSelection.filtered, propContextText);
-  const activePropAssets = propContextFilter.filtered;
-  const autoExcludedProps = propContextFilter.excluded;
+  const segmentBinding = resolveSegmentAssetBindings({
+    characterAssets: castSelection.filtered,
+    sceneAssets: locationSelection.filtered,
+    propAssets: propSelection.filtered,
+    contextText: segContextText,
+    speakers: plannedSeg?.speakers || [],
+    seriesName: series,
+    savedManifest: plannedSeg?.asset_manifest || null,
+    explicitCast: hasExplicitCastSelection,
+    explicitLocation: hasExplicitLocationSelection,
+    explicitProps: hasExplicitPropSelection,
+  });
+  const activeCharacterAssets = segmentBinding.characterAssets;
+  const activeSceneAssets = segmentBinding.sceneAssets;
+  const activePropAssets = segmentBinding.propAssets;
+  const autoExcludedProps = segmentBinding.excludedProps;
+  const autoExcludedAssets = segmentBinding.excludedAssets;
 
 
   const explicitContinuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
@@ -892,6 +906,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       label: entry.label,
     })),
     ...(autoExcludedProps.length ? { excludedProps: autoExcludedProps } : {}),
+    ...(autoExcludedAssets.length ? { excludedAssets: autoExcludedAssets } : {}),
+    assetManifest: segmentBinding.manifest,
   };
   const segAssetCoverage = auditEpisodeAssetCoverage({
     segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},

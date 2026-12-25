@@ -17,6 +17,7 @@ import {
   auditEpisodeAssetCoverage,
   createEmptyEpisode,
   filterPropsForContext,
+  resolveSegmentAssetBindings,
   createEmptySeries,
   episodeKey,
   episodeLabel,
@@ -540,6 +541,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const locationSelection = resolveSelectedAssets(inherited.scene_assets, inputs.location ?? inputs.scene_ids, {
     fieldLabel: "场景资产（location）", inputKey: "location", seriesName: series,
   });
+  const hasExplicitCast = inputs.cast !== undefined;
+  const hasExplicitLocation = inputs.location !== undefined || inputs.scene_ids !== undefined;
   const hasExplicitProps = inputs.props !== undefined || inputs.prop_ids !== undefined;
   const propSelection = resolveSelectedAssets(inherited.prop_assets, inputs.props ?? inputs.prop_ids, {
     fieldLabel: "道具资产（props）", inputKey: "props", seriesName: series,
@@ -547,19 +550,26 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const basePropAssets = propSelection.filtered;
   const excludedProps = [];
   const resolveBatchReferences = (batchText) => {
-    const propFilter = hasExplicitProps
-      ? { filtered: basePropAssets, excluded: [] }
-      : filterPropsForContext(basePropAssets, batchText);
-    for (const ex of propFilter.excluded) {
+    const bound = resolveSegmentAssetBindings({
+      characterAssets: castSelection.filtered,
+      sceneAssets: locationSelection.filtered,
+      propAssets: basePropAssets,
+      contextText: batchText,
+      seriesName: series,
+      explicitCast: hasExplicitCast,
+      explicitLocation: hasExplicitLocation,
+      explicitProps: hasExplicitProps,
+    });
+    for (const ex of bound.excludedProps) {
       if (!excludedProps.some((e) => e.name === ex.name && e.reason === ex.reason)) {
         excludedProps.push(ex);
       }
     }
     return [
       ...(Array.isArray(inputs.reference_images) ? inputs.reference_images : []),
-      ...castSelection.filtered,
-      ...locationSelection.filtered,
-      ...propFilter.filtered,
+      ...bound.characterAssets,
+      ...bound.sceneAssets,
+      ...bound.propAssets,
     ].slice(0, 16);
   };
   const referenceImages = resolveBatchReferences(story);
@@ -832,16 +842,30 @@ ${storyText}`
           : [];
         const boardImage = savedImages[idx] || existing?.storyboard_image || null;
         const isSingleFrame = effectiveMode === "single_frame" || Number(board.panel_count) === 1;
+        const segBrief = existing?.brief || buildBriefFromBoard(board);
+        const segSpeakers = Array.isArray(board.speakers) ? board.speakers : [];
+        const segAssetBinding = resolveSegmentAssetBindings({
+          characterAssets: castSelection.filtered,
+          sceneAssets: locationSelection.filtered,
+          propAssets: basePropAssets,
+          contextText: `${segBrief}\n${dialogueLines.join("\n")}`,
+          speakers: segSpeakers,
+          seriesName: series,
+          explicitCast: hasExplicitCast,
+          explicitLocation: hasExplicitLocation,
+          explicitProps: hasExplicitProps,
+        });
         ep.segments[segId] = {
           ...(existing || { segment: segId, status: "draft", takes: [] }),
           segment: segId,
-          brief: existing?.brief || buildBriefFromBoard(board),
+          brief: segBrief,
           director: extractBoardDirectorMeta(board) || existing?.director || null,
           target_seconds: existing?.target_seconds || board.duration_sec || formatPreset.recommendedSegmentSeconds,
           panel_count: board.panel_count || (Array.isArray(board.panels) && board.panels.length ? board.panels.length : (isSingleFrame ? 1 : null)),
           storyboard_mode: effectiveMode,
-          speakers: Array.isArray(board.speakers) ? board.speakers : [],
+          speakers: segSpeakers,
           ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
+          asset_manifest: segAssetBinding.manifest,
           storyboard_image: boardImage,
           ...(isSingleFrame && boardImage ? { keyframe_image: boardImage } : {}),
         };
