@@ -487,11 +487,13 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
   return "【声音轨硬约束（严禁任何音乐与配乐）】本段视频严禁生成任何背景音乐（BGM）、配乐、旋律、鼓点伴奏、乐器演奏或管弦/电子配乐（No background music, no BGM, no soundtrack, no musical score, no instruments）；声音轨只允许保留必要的角色原声对白与贴合画面动作的真实物理/环境音效（Dialogue and diegetic SFX/foley only）。";
 }
 
-const CALM_INACTIVE_SHOT_RE = /(?:暗沉|无光|未激活|尚未|平静|无特效|无雷光|无发光)/;
 const BURST_LIGHT_SHOT_RE = /(?<!无)(?<!没有)(?<!未)(?:雷光|闪电|雷电|炸亮|爆炸|爆发|金光|光柱|电光|火光|炫光|异象)/;
+const LIGHTNING_SHOT_RE = /(?<!无)(?<!没有)(?<!未)(?:雷光|闪电|雷电|电光|紫光|雷霆|惊雷)/;
 const EXPLICIT_NO_BURST_RE = /(?:无特效|无雷光|无发光|无电光|无光|没有光)/;
 const STYLE_BURST_CLAUSE_TAIL_RE = /[+＋、，,]\s*[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*/g;
 const STYLE_BURST_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*?(?:[+＋、，,]\s*|$)/g;
+const STYLE_LIGHTNING_CLAUSE_TAIL_RE = /[+＋、，,]\s*[^+＋；;，,。]*?(?:雷光|闪电|雷电|电光)[^+＋；;，,。]*/g;
+const STYLE_LIGHTNING_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|电光)[^+＋；;，,。]*?(?:[+＋、，,]\s*|$)/g;
 
 /** 判断单镜画面是否属于平静/未激活状态（不应被全局雷光/爆点风格词污染） */
 export function isCalmNonBurstShot(shotText) {
@@ -499,22 +501,37 @@ export function isCalmNonBurstShot(shotText) {
   if (!txt) return false;
   if (EXPLICIT_NO_BURST_RE.test(txt)) return !/(?:骤然|炸亮|爆发|破防|猛然|轰然).{0,6}(?:金光|雷光|闪电|爆炸|光柱)/.test(txt);
   if (BURST_LIGHT_SHOT_RE.test(txt)) return false;
-  return CALM_INACTIVE_SHOT_RE.test(txt) || true;
+  return true;
 }
 
-/** 对平静/未激活单镜净化全局 style 中的雷光/爆点词，避免跨镜色温与闪电跳变 */
+/** 清理全局 style 中与当前镜头光效不符的爆点/雷光词，避免跨镜色温与无关紫电跳变 */
 export function sanitizeStyleForNonBurstShot(style, shotText) {
   const raw = String(style || "").trim();
-  if (!raw || !isCalmNonBurstShot(shotText)) return raw;
-  const cleaned = raw
-    .replace(STYLE_BURST_CLAUSE_TAIL_RE, "")
-    .replace(STYLE_BURST_CLAUSE_HEAD_RE, (m) => (m.startsWith("；") || m.startsWith(";") || m.startsWith("。") ? m[0] : ""))
+  if (!raw) return raw;
+  const tidy = (s) => s
     .replace(/[+＋、，,]\s*(?=[；;。]|$)/g, "")
     .replace(/([；;。])\s*[；;。]+/g, "$1")
     .replace(/^\s*[+＋、，,；;。]+\s*/, "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned || raw;
+  if (isCalmNonBurstShot(shotText)) {
+    const cleaned = tidy(
+      raw
+        .replace(STYLE_BURST_CLAUSE_TAIL_RE, "")
+        .replace(STYLE_BURST_CLAUSE_HEAD_RE, (m) => (m.startsWith("；") || m.startsWith(";") || m.startsWith("。") ? m[0] : "")),
+    );
+    return cleaned || raw;
+  }
+  // 含金光等非雷电爆发时，剥离全局风格中的雷光/闪电/电光词，防止串出无关紫电
+  if (shotText && !LIGHTNING_SHOT_RE.test(String(shotText))) {
+    const cleaned = tidy(
+      raw
+        .replace(STYLE_LIGHTNING_CLAUSE_TAIL_RE, "")
+        .replace(STYLE_LIGHTNING_CLAUSE_HEAD_RE, (m) => (m.startsWith("；") || m.startsWith(";") || m.startsWith("。") ? m[0] : "")),
+    );
+    return cleaned || raw;
+  }
+  return raw;
 }
 
 const HOOK_SIGNAL_RE = /冲突|羞辱|退婚|巴掌|危机|爆发|骤变|血|雷|崩塌|剑|怒|嘲讽|冷笑|震惊|坠落|爆炸|异象|反杀|倒计时|破壳|苏醒|逼宫|抓|吼|刺|砸|撞|碎|死|跪|滚|亮牌|惊|诡异|巨影|失踪|警报|黑影|社死|反差/;

@@ -1194,7 +1194,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.6.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.6.1");
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "storyboard_mode")?.options).toContain("panel_keyframes");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');
@@ -1208,7 +1208,8 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(isCalmNonBurstShot("暗沉石碑骤然炸亮金光")).toBe(false);
     expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石暗沉无光，唐欣妍微笑")).not.toContain("雷光爆点");
     expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石暗沉无光，唐欣妍微笑")).toContain("青蓝冷调基底");
-    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石最下方凹槽骤然炸亮金光")).toContain("紫白雷光爆点");
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石最下方凹槽骤然炸亮金光")).not.toContain("紫白雷光爆点");
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "天降紫白雷光劈裂石碑")).toContain("紫白雷光爆点");
 
     const imageCalls = [];
     const videoCalls = [];
@@ -1333,5 +1334,119 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const afterRun = (await mock.framework.store.get(eKey)).value;
     expect(afterRun.segments.s03.panel_keyframes_source).toBe("sequential_keyframes");
     expect(afterRun.segments.s03.storyboard_image.assetId).toBe("legacy-sheet-s03");
+  });
+
+  test("v3.6.1 打磨 Ref2VA 单次整段主力路线：多张全画幅逐镜锚定、自动补说话人音色绑定、金光场景去雷电与标签合规", async () => {
+    const { sanitizeStyleForNonBurstShot } = await import("../lib/format_standards.mjs");
+    const dirtyStyle = "3D国漫电影感横屏漫剧，16:9，高对比戏剧光影，青蓝冷调基底+紫白雷光爆点；角色外貌服装跨镜头严格一致。";
+    // 含金光但无雷电时，应剥离雷光爆点词；明确含雷电时保留
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石最下方凹槽骤然炸亮金光")).not.toContain("雷光爆点");
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石最下方凹槽骤然炸亮金光")).toContain("青蓝冷调基底");
+    expect(sanitizeStyleForNonBurstShot(dirtyStyle, "天降紫白雷光劈裂石碑")).toContain("紫白雷光爆点");
+
+    const videoCalls = [];
+    const mock = createMockFramework({
+      video: ({ runId, inputValues }) => {
+        videoCalls.push({ runId, inputValues: structuredClone(inputValues) });
+        return {
+          runId,
+          status: "completed",
+          outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/seg.mp4`] }],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "Ref2VA打磨测试剧",
+        style: dirtyStyle,
+        ratio: "16:9 (Widescreen)",
+        series_bible: "唐欣妍：5岁女童。玄冥宗为首长老：50岁男长老。",
+        character_assets: [
+          { ...TANG_REF, voiceRef: "/v/txy.wav", voiceNote: "5岁奶音" },
+          { assetId: "elder-r2v", assetVersion: 1, assetName: "Ref2VA打磨测试剧-玄冥宗为首长老", voiceRef: "/v/elder.wav", voiceNote: "威严男声" },
+        ],
+        scene_assets: [PLAZA_REF],
+        prop_assets: [{ assetId: "stele-r2v", assetVersion: 1, assetName: "Ref2VA打磨测试剧-骨龄石" }],
+      },
+    });
+    await pkg.run({ action: "create_episode", inputs: { series: "Ref2VA打磨测试剧", episode_no: "1", script: "唐欣妍登阶测灵。" } });
+    const eKey = stateMod.episodeStoreKey("Ref2VA打磨测试剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.segments = {
+      s03: {
+        segment: "s03",
+        status: "draft",
+        storyboard_mode: "panel_keyframes",
+        panel_count: 3,
+        storyboard_image: { assetId: "old-sheet-r2v", assetVersion: 1, previewUrl: "/old-sheet.png" },
+        panel_keyframes_source: "sequential_keyframes",
+        panel_keyframes: [
+          { panelIndex: 1, ref: { assetId: "k1-r2v", assetVersion: 1, previewUrl: "/k1.png" } },
+          { panelIndex: 2, ref: { assetId: "k2-r2v", assetVersion: 1, previewUrl: "/k2.png" } },
+          { panelIndex: 3, ref: { assetId: "k3-r2v", assetVersion: 1, previewUrl: "/k3.png" } },
+        ],
+        // 故意模拟旧数据 dialogue_lines 丢了说话人前缀
+        dialogue_lines: ["装神弄鬼，快滚下来省得丢人！", "急什么，石头醒了呢。", "这……怎么可能？！"],
+        speakers: ["玄冥宗为首长老", "唐欣妍"],
+        panels: [
+          { panel_index: 1, shot_type: "极低机位仰拍", visual: "唐欣妍踏阶，长老冷视", speaker: "玄冥宗为首长老", dialogue: "装神弄鬼，快滚下来省得丢人！", duration_sec: 3 },
+          { panel_index: 2, shot_type: "中近景", visual: "骨龄石5个暗淡凹槽，唐欣妍小手贴底槽微笑", speaker: "唐欣妍", dialogue: "急什么，石头醒了呢。", duration_sec: 3 },
+          { panel_index: 3, shot_type: "过肩中近景", visual: "最底凹槽炸亮金光，长老震惊", speaker: "玄冥宗为首长老", dialogue: "这……怎么可能？！", duration_sec: 4 },
+        ],
+        brief: "唐欣妍在玄冥宗测灵广场踏阶碰骨龄石。",
+      },
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+
+    // 1. 默认 Ref2VA 单次 10 秒整段生成：直喂 4 资产 + 3 原生起帧（共 7 图 ≤ 9），不传 first_frame
+    const res = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "Ref2VA打磨测试剧",
+        episode_no: "1",
+        segment: "s03",
+        target_seconds: 10,
+      },
+    });
+    expect(videoCalls).toHaveLength(1);
+    const call = videoCalls[0].inputValues;
+    expect(call.first_frame).toBeUndefined();
+    expect(call.references).toHaveLength(7);
+    expect(call.references.slice(4).map((r) => r.assetId)).toEqual(["k1-r2v", "k2-r2v", "k3-r2v"]);
+    expect(call.audio_references).toHaveLength(2);
+    // [Shot 1..3] 一一锚定 <Picture 5..7>
+    expect(call.prompt).toContain("Opening seamlessly from the exact framing, composition, and orientation of <Picture 5>");
+    expect(call.prompt).toContain("matching the exact framing, layout, and prop geometry of <Picture 6>");
+    expect(call.prompt).toContain("matching the exact framing, layout, and prop geometry of <Picture 7>");
+    // 说话人与音色精准绑定，不再出现 画面内角色1 / audio: null
+    expect(res.outputs.receipt.speakerBindings[0].speaker).toBe("玄冥宗为首长老");
+    expect(res.outputs.receipt.speakerBindings[0].audio).toBe("<Audio 2>");
+    expect(res.outputs.receipt.speakerBindings[1].speaker).toBe("唐欣妍");
+    expect(res.outputs.receipt.speakerBindings[1].audio).toBe("<Audio 1>");
+    expect(call.prompt).toContain("using the timbre of <Audio 2>: <d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
+    expect(call.prompt).toContain("using the timbre of <Audio 1>: <d>[Chinese] 急什么，石头醒了呢。</d>");
+    expect(call.prompt).toContain("using the timbre of <Audio 2>: <d>[Chinese] 这……怎么可能？！</d>");
+    // 金光场景剥离雷光爆点词 + 肢体与光点锁
+    expect(call.prompt).not.toContain("紫白雷光爆点");
+    expect(call.prompt).toContain("never floating disembodied hands");
+    expect(call.prompt).toContain("never drift an activated bottom glow upward");
+    // 通过 tela_video_parameters 标签校验正则
+    const stripValidTags = (t) => t.replace(/<(?:Picture|Audio|Video) [1-9]\d*>/g, "");
+    expect(stripValidTags(call.prompt).normalize("NFKC")).not.toMatch(/<\s*\/?\s*(?:picture|video|audio)/i);
+
+    // 2. 无 sequential_keyframes 时仍回退原有单张 storyboard_image
+    const fallbackDoc = await mock.framework.store.get(eKey);
+    fallbackDoc.value.segments.s03.panel_keyframes_source = null;
+    fallbackDoc.value.segments.s03.panel_keyframes = [];
+    await mock.framework.store.set(eKey, fallbackDoc.value, { expectedRevision: fallbackDoc.revision });
+    const dryFallback = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "Ref2VA打磨测试剧", episode_no: "1", segment: "s03", target_seconds: 10, dry_run: true },
+    });
+    expect(dryFallback.outputs.refMapping.some((r) => r.role === "storyboard")).toBe(true);
+    expect(dryFallback.outputs.refMapping.some((r) => r.role === "storyboard_panel")).toBe(false);
   });
 });

@@ -571,12 +571,31 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           };
         }),
       ];
+  const hasSequentialKeyframes = plannedSeg?.panel_keyframes_source === "sequential_keyframes"
+    && Array.isArray(plannedSeg?.panel_keyframes)
+    && plannedSeg.panel_keyframes.length > 0
+    && Boolean(plannedSeg.panel_keyframes[0]?.ref);
+  const availPanelRefSlots = Math.max(0, 9 - headRefEntries.length - (prevLastFrame ? 1 : 0));
+  const useSequentialPanelsInRef2va = !isFirstFrameRefsRoute
+    && !useFirstFrameLock
+    && !explicitStoryboardRef
+    && hasSequentialKeyframes
+    && plannedSeg.panel_keyframes.length <= 4
+    && plannedSeg.panel_keyframes.length <= availPanelRefSlots;
   const tailRefEntries = (useFirstFrameLock && !keepRefsWithFirstFrame)
     ? []
     : [
-        ...(videoStoryboardImage && !isPerPanelRoute
-          ? [{ ref: videoStoryboardImage, role: "storyboard", name: segment, label: `本段分镜参考图（${segment}）` }]
-          : []),
+        ...(useSequentialPanelsInRef2va
+          ? plannedSeg.panel_keyframes.map((kf, idx) => ({
+              ref: kf.ref,
+              role: "storyboard_panel",
+              panelIndex: Number(kf.panelIndex) || (idx + 1),
+              name: `${segment}-镜${Number(kf.panelIndex) || (idx + 1)}`,
+              label: `第 ${Number(kf.panelIndex) || (idx + 1)} 镜全画幅构图参考图（${segment} 镜${Number(kf.panelIndex) || (idx + 1)}）`,
+            }))
+          : (videoStoryboardImage && !isPerPanelRoute
+            ? [{ ref: videoStoryboardImage, role: "storyboard", name: segment, label: `本段分镜参考图（${segment}）` }]
+            : [])),
         ...(prevLastFrame && !isPerPanelRoute
           ? [{
               ref: prevLastFrame.lastFrame,
@@ -600,10 +619,6 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     throw new PreflightError("RETAKE_REFERENCE_UNAVAILABLE", "本段当前模式不能采用全部指定参考图，请核对参考素材");
   }
   const prevFrameUsed = usePrevLastFirstFrame || refEntries.some(entry => entry.role === "prev_last_frame");
-  const hasSequentialKeyframes = plannedSeg?.panel_keyframes_source === "sequential_keyframes"
-    && Array.isArray(plannedSeg?.panel_keyframes)
-    && plannedSeg.panel_keyframes.length > 0
-    && Boolean(plannedSeg.panel_keyframes[0]?.ref);
   let autoSplitPanelKeyframes = null;
   let autoSplitPanelKeyframesSource = null;
   if (useFirstFrameRefsFirstPanel && !isPerPanelRoute) {
@@ -691,11 +706,33 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     sceneInputs.audio_references = voiceRefEntries.map((entry) => entry.ref);
   }
   const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
+  const parsedBriefPanelBeats = parseBriefPanelLines(brief);
+  const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief, { explicitBrief: explicitBriefChanged });
+  const effectiveH3Beats = orderedBeats.length
+    ? (Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats)
+    : derivedPanelBeats;
+  const derivedDialogueLines = [];
+  const derivedSpeakers = [];
+  for (const beat of effectiveH3Beats) {
+    const rawLine = beat?.dialogue ? String(beat.dialogue).trim() : "";
+    const sp = beat?.speaker ? String(beat.speaker).trim() : "";
+    if (sp && !derivedSpeakers.includes(sp)) derivedSpeakers.push(sp);
+    if (!rawLine) continue;
+    let clean = rawLine;
+    if (sp) {
+      const esc = sp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = rawLine.match(new RegExp(`^${esc}(?:\\s*[（(][^）)]*[）)])?\\s*[：:]\\s*(.+)$`));
+      if (m && m[1]) clean = m[1].trim();
+      derivedDialogueLines.push(`${sp}：${clean}`);
+    } else {
+      derivedDialogueLines.push(clean);
+    }
+  }
   const characterRefEntries = refEntries.filter((entry) => entry.role === "character");
   const dialogueInfo = buildCharacterDialogueBlock({
     dialogueInput: inputs.dialogue,
-    plannedDialogueLines: plannedSeg?.dialogue_lines,
-    plannedSpeakers: plannedSeg?.speakers,
+    plannedDialogueLines: derivedDialogueLines.length ? derivedDialogueLines : plannedSeg?.dialogue_lines,
+    plannedSpeakers: derivedSpeakers.length ? derivedSpeakers : plannedSeg?.speakers,
     voiceRefEntries,
     characterRefEntries,
     allowNarration: formatPreset.allowNarration === true,
@@ -726,8 +763,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ? "fast_cut"
     : "standard";
 
+  const segmentVisualContext = [
+    brief,
+    ...effectiveH3Beats.map((b) => [b?.shot_type, b?.visual, b?.action].filter(Boolean).join(" ")),
+  ].join("\n");
+  const effectiveSegmentStyle = sanitizeStyleForNonBurstShot(
+    inherited.style || formatPreset.defaultStyle || "",
+    segmentVisualContext,
+  );
   const styleLockInfo = buildStyleLockBlock({
-    style: inherited.style || formatPreset.defaultStyle,
+    style: effectiveSegmentStyle,
     styleLock: inherited.style_lock,
     styleNegative: inherited.style_negative || formatPreset.styleLockNegative,
   });
@@ -740,11 +785,6 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
   const useH3StructuredPrompt = inputs.h3_structured_prompt !== false && !inherited.raw_prompt && !isReplacePromptMode;
-  const parsedBriefPanelBeats = parseBriefPanelLines(brief);
-  const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief, { explicitBrief: explicitBriefChanged });
-  const effectiveH3Beats = orderedBeats.length
-    ? (Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats)
-    : derivedPanelBeats;
   const h3Compiled = useH3StructuredPrompt
     ? buildH3StructuredPromptBlock({
         useFirstFrameLock,
@@ -759,7 +799,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         speakerBindings: dialogueInfo.speakerBindings,
         refEntries,
         voiceRefEntries,
-        style: inherited.style || formatPreset.defaultStyle || "",
+        style: effectiveSegmentStyle,
         allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
         allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
         shotMode,
@@ -851,7 +891,17 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         + mappingLines.join("\n"),
       );
       const storyboardIdx = refEntries.findIndex((entry) => entry.role === "storyboard");
-      if (storyboardIdx >= 0) {
+      const panelRefMappings = refEntries
+        .map((entry, idx) => (entry.role === "storyboard_panel" ? `[Shot ${entry.panelIndex || 1}]=<Picture ${idx + 1}>` : null))
+        .filter(Boolean);
+      if (panelRefMappings.length > 0 && storyboardIdx < 0) {
+        parts.push(
+          `【Ref2V 多张全画幅逐镜锚定（单次整段生成，声画一体连贯）】\n`
+          + `- 逐镜全画幅构图锁定：${panelRefMappings.join("，")}；请严格按顺序一次性连续生成整段 ${sceneInputs.time}s 视频，每个 [Shot] 从对应参考图的机位角度、站位、光影与道具孔槽几何起势运动，整段共享同一环境底噪、流畅运动惯性与自然 J-cut 声画过渡，严禁停顿真空、分格线或白边。\n`
+          + `- 肢体与状态约束：手部必须自然连着手臂与躯干（严禁浮空断手）；道具发光点位严格固定（如仅最底孔亮光，严禁漂移到顶部）；围观群演保持自然差异化微动，避免泥土灰团粒子。\n`
+          + "- 颜值与场景锁：人物五官骨相、发型与服饰细节严格对齐角色定妆参考图，空间材质与道具外观严格对齐场景/道具参考图。",
+        );
+      } else if (storyboardIdx >= 0) {
         parts.push(
           `【Ref2V 分镜构图主锚与参考图分工（必须严格执行）】\n`
           + `- 构图与机位主锚：严格以 <Picture ${storyboardIdx + 1}>（本段分镜参考图）作为本镜头的画面构图、景别、机位角度、人物站位、光影氛围与动作起势基准，从该分镜构图自然起势运动，严禁无视分镜图随意更改景别或站位。\n`
