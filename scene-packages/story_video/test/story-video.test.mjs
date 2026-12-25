@@ -100,6 +100,7 @@ describe("story_video v3.0.0 — backward-compatible one-click mode", () => {
           { assetId: "img-2", assetVersion: 1 },
         ],
         voice_audio: [{ assetId: "aud-1", assetVersion: 1 }],
+        bgm_mode: "auto",
       },
     });
 
@@ -1160,5 +1161,346 @@ describe("story_video v3.5.2 — forbid script-style colon dialogue for natural 
 
     const promptBlock = buildStoryWriterPromptBlock("silver_wisdom");
     expect(promptBlock).toContain("禁止剧本式冒号对白");
+  });
+});
+
+describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
+  test("updateDoc retries on real backend PACKAGE_KV_CONFLICT / 存储键版本冲突 error", async () => {
+    const { updateDoc, isKvConflictError } = await import("../lib/state.mjs");
+    const err = new Error("存储键版本冲突");
+    err.code = "PACKAGE_KV_CONFLICT";
+    expect(isKvConflictError(err)).toBe(true);
+
+    const fw = createMockFramework();
+    let calls = 0;
+    const origSet = fw.store.set.bind(fw.store);
+    fw.store.set = async (key, value, opts) => {
+      calls += 1;
+      if (calls === 1) {
+        const conflict = new Error("存储键版本冲突");
+        conflict.code = "PACKAGE_KV_CONFLICT";
+        throw conflict;
+      }
+      return origSet(key, value, opts);
+    };
+
+    const res = await updateDoc(fw, "story_test", () => ({ count: 0 }), (doc) => {
+      doc.count += 1;
+    });
+    expect(calls).toBe(2);
+    expect(res.value.count).toBe(1);
+  });
+
+  test("parallel produce_frame calls preserve both frames takes without overwriting, and nextTakeId stays monotonic past 20", async () => {
+    const { nextTakeId } = await import("../lib/state.mjs");
+    const twentyTakes = Array.from({ length: 20 }, (_, i) => ({ takeId: `take-${String(i + 5).padStart(2, "0")}` }));
+    expect(nextTakeId(twentyTakes, "take")).toBe("take-25");
+
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "并发测试系列", narrative_gate: "off" },
+    });
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "并发测试系列",
+        episode_no: "1",
+        story: "第一镜。第二镜。",
+        image_prompts: "镜头一\n镜头二",
+      },
+    });
+
+    // Gate both image calls so both load the initial storyDoc before either writes back
+    let releaseFirst;
+    let bothStartedResolve;
+    let startedCount = 0;
+    const bothStarted = new Promise((r) => { bothStartedResolve = r; });
+    const waitRelease = new Promise((r) => { releaseFirst = r; });
+    const origRun = fw.scenes.run.bind(fw.scenes);
+    fw.scenes.run = async (args) => {
+      if (args.scene === "image") {
+        startedCount += 1;
+        if (startedCount === 2) bothStartedResolve();
+        await waitRelease;
+      }
+      return origRun(args);
+    };
+
+    const p1 = pkg.run({ action: "produce_frame", inputs: { series: "并发测试系列", episode_no: "1", frame_id: "f01" } });
+    const p2 = pkg.run({ action: "produce_frame", inputs: { series: "并发测试系列", episode_no: "1", frame_id: "f02" } });
+    await bothStarted;
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.outputs.takeId).toBe("take-01");
+    expect(r2.outputs.takeId).toBe("take-01");
+
+    const summary = (await fw.store.get("story-state")).value;
+    const st = summary.stories["并发测试系列 #1"];
+    const f1 = st.frames.find((f) => f.frameId === "f01");
+    const f2 = st.frames.find((f) => f.frameId === "f02");
+    expect(f1.hasImage).toBe(true);
+    expect(f2.hasImage).toBe(true);
+  });
+
+  test("adapt_source reads adapted_story for ep 2, strips wrapper headers on fallback, and auto-rewrites", async () => {
+    const fw = createMockFramework();
+    let adaptAttempt = 0;
+    const goodPunchy = [
+      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
+      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
+      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
+      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
+      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
+      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
+      "老周端起茶杯立下规矩，养老靠手里有底牌，绝不拿晚年去赌良心。",
+    ].join("\n");
+    const flatBody = [
+      "老周蹲下托起蒸笼。",
+      "他把蒸笼一层层码好。",
+      "老厨班六个人站在门外。",
+      "老班的家伙卸在墙根。",
+      "老周抱起砖蹲在墙外。",
+      "六个人递砖砌起新灶。",
+      "老周划着火柴塞进灶膛。",
+      "灶膛里慢慢冒出火苗。",
+      "大锅里倒进两桶清水。",
+      "大家吃完面条慢慢散了。",
+    ].join("\n");
+
+    const origList = fw.scenes.list.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "adapt" }];
+    fw.scenes.run = async ({ scene, inputValues }) => {
+      if (scene === "adapt") {
+        adaptAttempt += 1;
+        fw.sceneCalls.push({ scene, inputValues });
+        const ep2Body = adaptAttempt === 1 ? flatBody : goodPunchy;
+        return {
+          runId: `run-adapt-${adaptAttempt}`,
+          status: "completed",
+          outputs: [
+            { key: "adaptation_markdown", type: "text", value: "# 改编" },
+            { key: "episode_1_ready", type: "text", value: "【改编系列与本集】测试\n【前3秒抓手】钩子\n【本集改编剧情】\n这是第一集。\n【集尾断章钩子】悬念" },
+            {
+              key: "episodes_json",
+              type: "json",
+              value: {
+                episodes: [
+                  { episode_no: 1, episode_title: "第1集", opening_hook: "第一集开场。", cliffhanger: "第一集反转。", adapted_story: "第一集正文。" },
+                  { episode_no: 2, episode_title: "第2集", opening_hook: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。", cliffhanger: "老周亮出三十万垫资欠条和公证遗嘱。", adapted_story: ep2Body },
+                ],
+              },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected scene ${scene}`);
+    };
+
+    const pkg = createPackage(fw);
+    const res = await pkg.run({
+      action: "adapt_source",
+      inputs: {
+        series: "改编测试",
+        episode_no: "2",
+        story_track: "silver_wisdom",
+        source_text: "原始长文...",
+        style_preset: "年代写实电影",
+      },
+    });
+    expect(res.outputs.rewriteRounds).toBe(1);
+    expect(res.outputs.story).toContain("老宅过户");
+    expect(res.outputs.story).not.toContain("这是第一集");
+    expect(res.outputs.story).not.toContain("【改编系列与本集】");
+    expect(fw.sceneCalls[1].inputValues.keep_requirements).toContain("上轮初稿未通过严格质检");
+  });
+
+  test("write_story injects storyteller rules into style_tone, aligns frameCount, persists style, and catches soft actual first line", async () => {
+    const fw = createMockFramework();
+    const origList = fw.scenes.list.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "story_writer" }];
+    const goodBody = [
+      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
+      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
+      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
+      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
+      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
+      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
+      "老周端起茶杯立下规矩，养老靠手里有底牌，绝不拿晚年去赌良心。",
+    ].join("\n");
+    fw.scenes.run = async ({ scene, inputValues }) => {
+      if (scene === "story_writer") {
+        fw.sceneCalls.push({ scene, inputValues });
+        return {
+          runId: "run-w-1",
+          status: "completed",
+          outputs: [
+            { key: "series_bible", type: "text", value: "【作品名】老周" },
+            {
+              key: "story_json",
+              type: "json",
+              value: {
+                blueprint: {
+                  series_title: "老周亮底牌",
+                  logline: "晚年体面靠底牌。",
+                  episode_outlines: [{ opening_hook: "七十岁老周被逼交出180万。", cliffhanger_or_ending: "公证遗嘱反杀。" }],
+                },
+                written_episode: { episode_no: 1, episode_title: "第1集", story_body: goodBody },
+              },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${scene}`);
+    };
+
+    const pkg = createPackage(fw);
+    const res = await pkg.run({
+      action: "write_story",
+      inputs: {
+        series: "风格持久化测试",
+        episode_no: "1",
+        story_track: "silver_wisdom",
+        idea: "寿宴过户反杀",
+        style_preset: "年代写实电影",
+        style_lock: "35mm胶片颗粒",
+      },
+    });
+    expect(fw.sceneCalls[0].inputValues.style_tone).toContain("故事工坊");
+    expect(fw.sceneCalls[0].inputValues.style_tone).toContain("硬覆盖");
+    expect(res.outputs.narrativeAudit.pacing.frameCount).toBe(res.outputs.frameCount);
+
+    const summary = (await fw.store.get("story-state")).value;
+    expect(summary.series["风格持久化测试"].style_preset).toBe("年代写实电影");
+
+    // Soft scenic actual first line must be caught even when hook_line is punchy
+    const audit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "68岁陈叔被逼交出180万拆迁款。",
+      twistOrInsight: "陈叔亮出公证遗嘱反杀。",
+      takeaway: "晚年靠手里有底牌。",
+      payoffLine: "反派当众哑口无言灰溜溜离开。",
+      story: "清晨，街风卷灰。\n" + goodBody,
+      frameCount: 10,
+    });
+    expect(audit.passed).toBe(false);
+    expect(audit.issues.some((it) => it.code === "SOFT_SCENIC_OPENER")).toBe(true);
+  });
+
+  test("with_cover uses runImageScene fallback, style_preset beats default image_style, bgm_mode=upload fails closed, manage_assets supports asset_version, and manifest is clean", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+    const origRun = fw.scenes.run.bind(fw.scenes);
+    let coverAttempts = 0;
+    fw.scenes.run = async ({ scene, inputValues, title }) => {
+      if (scene === "image" && String(title).includes("封面")) {
+        coverAttempts += 1;
+        fw.sceneCalls.push({ scene, inputValues, title });
+        if (coverAttempts === 1) {
+          throw new Error("TELA_MEDIA_UNVERIFIED: references blocked");
+        }
+        return {
+          runId: "run-cover-fallback",
+          status: "completed",
+          outputs: [{ key: "result", type: "image_list", value: ["/api/v1/self/runs/run-cover-fallback/media/cover.png"] }],
+        };
+      }
+      return origRun({ scene, inputValues, title });
+    };
+
+    const { DEFAULT_IMAGE_STYLE, DEFAULT_VOICE_INSTRUCT } = await import("../lib/style_presets.mjs");
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "预设覆盖测试",
+        style_preset: "中式怪谈水墨",
+        image_style: DEFAULT_IMAGE_STYLE,
+        voice_instruct: DEFAULT_VOICE_INSTRUCT,
+      },
+    });
+    expect(sRes.outputs.imageStyle).toContain("新中式工笔水墨");
+
+    // Same-ms update_series must NOT downgrade strict gate
+    const sUpd = await pkg.run({
+      action: "update_series",
+      inputs: { series: "预设覆盖测试", narrative_gate: "off" },
+    });
+    expect(sUpd.outputs.narrativeGate).toBe("strict");
+
+    // manage_assets upsert with asset_id + asset_version & previewUrl
+    await pkg.run({
+      action: "manage_assets",
+      inputs: {
+        series: "预设覆盖测试",
+        save_scope: "series",
+        asset_op: "upsert",
+        asset_type: "character",
+        asset_name: "老道",
+        asset_id: "asset-dao",
+        asset_version: 2,
+      },
+    });
+    const listRes = await pkg.run({
+      action: "manage_assets",
+      inputs: { series: "预设覆盖测试", save_scope: "series", asset_op: "list" },
+    });
+    expect(listRes.outputs.characterAssets[0]).toEqual({ assetId: "asset-dao", assetVersion: 2, assetName: "老道" });
+
+    // with_cover fallback via runImageScene
+    const oneClick = await pkg.run({
+      inputs: {
+        story: "第一句。第二句。",
+        narrative_gate: "off",
+        images: ["/api/v1/assets/img-1/versions/1/media"],
+        voice_audio: ["/api/v1/assets/aud-1/versions/1/media"],
+        with_cover: true,
+        image_mp: "2",
+      },
+    });
+    expect(oneClick.outputs.cover).toContain("run-cover-fallback");
+    const coverCalls = fw.sceneCalls.filter((c) => String(c.title).includes("封面"));
+    expect(coverCalls).toHaveLength(2);
+    expect(coverCalls[0].inputValues.mp).toBe("1");
+    expect(coverCalls[0].inputValues.images).toEqual([{ assetId: "img-1", assetVersion: 1 }]);
+    expect(coverCalls[1].inputValues.images).toBeUndefined();
+    expect(oneClick.outputs.hasBgm).toBe(false);
+
+    // bgm_mode=upload without bgm_audio must fail closed
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "预设覆盖测试",
+        episode_no: "1",
+        hook_line: "子时三刻钟响三次，没人敢开门。",
+        twist_or_insight: "原来敲钟的是当年失踪的守钟人。",
+        takeaway: "规矩背后往往藏着未说出口的真相。",
+        story: "子时三刻钟响三次，没人敢开门。原来敲钟的是当年失踪的守钟人。",
+        bgm_mode: "upload",
+      },
+    });
+    await expect(
+      pkg.run({ action: "generate_bgm", inputs: { series: "预设覆盖测试", episode_no: "1" } }),
+    ).rejects.toThrow("自备配乐");
+
+    // package.json manifest hygiene
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
+    );
+    const actionOpts = pkgJson.zaneScenePackage.inputs.find((i) => i.key === "action").options;
+    expect(new Set(actionOpts).size).toBe(actionOpts.length);
+    expect(actionOpts).toContain("create_story");
+    expect(actionOpts).toContain("delete_series");
+    expect(actionOpts).toContain("manage_assets");
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "image_style").defaultValue).toBeUndefined();
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "voice_instruct").defaultValue).toBeUndefined();
+    const coverAct = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "generate_cover");
+    expect(coverAct.toolName).toBe("generate_cover");
+    expect(pkgJson.zaneScenePackage.presentation.workspace.badge).toBe("STORY STUDIO");
+    expect(typeof __test.resolveStoryTrack).toBe("function");
   });
 });

@@ -27,6 +27,7 @@ import {
   syncStorySummary,
   updateDoc,
 } from "../state.mjs";
+import { isDefaultOrPresetStyle } from "../style_presets.mjs";
 
 const TRACK_TO_EMOTION_TONE = {
   suspense_twist: "悬疑猎奇 / 细思极恐",
@@ -58,14 +59,24 @@ const TRACK_TO_ADAPT_STYLE = {
   freeform: "悬疑解说 / 故事推文",
 };
 
+const WRAPPER_TAG_LINE_RE = /^【(?:作品名|作品与本集|本集标题|分集大纲|核心卖点|改编系列与本集|前3秒抓手|统一视觉资产锚点|核心人物与场景固定视觉设定|本集改编剧情|本集完整剧情正文|视觉冲击重点|集尾断章钩子|重点视觉画面提示)】/;
+const TRAILING_SECTION_RE = /\n?【(?:视觉冲击重点|集尾断章钩子|重点视觉画面提示)】[\s\S]*$/;
+
 function cleanStoryBody(raw) {
   let text = String(raw || "").trim();
   if (!text) return "";
   // 去掉可能混入的 Markdown 标题或代码块围栏
   text = text.replace(/^```(?:markdown|text|md)?\s*/i, "").replace(/\s*```$/i, "").trim();
-  // 去掉开头的 # 标题行
+  // 若传入的是 episode_1_ready / downstream_story 这类包装稿，只截取正文段落
+  for (const marker of ["【本集改编剧情】", "【本集完整剧情正文】"]) {
+    const idx = text.indexOf(marker);
+    if (idx >= 0) {
+      text = text.slice(idx + marker.length).replace(TRAILING_SECTION_RE, "").trim();
+      break;
+    }
+  }
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const filtered = lines.filter((l) => !/^#{1,4}\s+/.test(l) && !/^【(?:作品名|本集标题|分集大纲|核心卖点)】/.test(l));
+  const filtered = lines.filter((l) => !/^#{1,4}\s+/.test(l) && !WRAPPER_TAG_LINE_RE.test(l));
   return (filtered.length ? filtered : lines).join("\n").trim();
 }
 
@@ -107,7 +118,9 @@ function deriveBriefFields({ storyText, storyLines, storyJson, episodesJson, inp
     inputs.twist_or_insight
     || bp.core_twist
     || outline.twist
+    || outline.cliffhanger_or_ending
     || matchedEp.cliffhanger
+    || outline.plot_beats
     || bp.logline
     || (storyLines.length >= 4 ? storyLines[Math.floor(storyLines.length * 0.7)] : "")
     || "",
@@ -116,6 +129,7 @@ function deriveBriefFields({ storyText, storyLines, storyJson, episodesJson, inp
   const payoffLine = String(
     inputs.payoff_line
     || outline.payoff
+    || outline.cliffhanger_or_ending
     || ep.ending_state_for_next
     || (storyLines.length >= 3 ? storyLines[Math.max(0, storyLines.length - 2)] : "")
     || "",
@@ -237,7 +251,11 @@ export async function writeStory({ framework, inputs = {}, log }) {
   let storyJson = null;
   let brief = null;
   let audit = null;
+  let plannedFrames = [];
   let rewriteRoundsUsed = 0;
+
+  const previewCtx = resolveInheritedContext(seriesDoc, existingStory, inputs);
+  const previewStyle = resolveImageStyle(previewCtx.image_style, previewCtx.style_preset, previewCtx.style_lock);
 
   for (let attempt = 0; attempt <= maxRewriteRounds; attempt++) {
     const promptBlock = buildStoryWriterPromptBlock(track.id, {
@@ -246,12 +264,20 @@ export async function writeStory({ framework, inputs = {}, log }) {
       existingDraft: attempt > 0 ? storyText : existingDraft,
     });
     const fullPremise = `${premise}\n\n${promptBlock}`;
+    // story_creation 的第二步 story_writer 仅接收 blueprint / mode / style_tone（不接收 premise），
+    // 因此必须把字数/句式硬覆盖与全部说书人规范/改稿意见同步写入 style_tone。
+    const baseTone = String(inputs.style_tone || `${track.label}；第三人称说书人短句口吻`).trim();
+    const fullStyleTone = [
+      baseTone,
+      "【硬覆盖】忽略默认 600–1200 字剧本要求：story_body 严格控制在 260–460 字、18–32 句第三人称说书人利落短句（每句 12–22 字），严禁写成「角色名：「台词」」剧本对话体，严禁空镜/环境慢抒情开场。",
+      promptBlock,
+    ].join("\n\n");
     const sceneInputs = {
       premise: fullPremise,
       mode,
       genre,
       episode_count: Math.max(1, Math.min(12, Number(inputs.episode_count) || 1)),
-      style_tone: String(inputs.style_tone || `${track.label}；第三人称说书人短句口吻`).trim(),
+      style_tone: fullStyleTone,
       ...(existingBible ? { existing_bible: existingBible } : {}),
     };
 
@@ -274,6 +300,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
     storyJson = extracted.storyJson;
     storyLines = splitStoryIntoLines(storyText);
     brief = deriveBriefFields({ storyText, storyLines, storyJson, inputs, episodeNo });
+    plannedFrames = buildFramePlan(inputs.image_prompts, storyLines, previewStyle, track.id);
 
     audit = evaluateStoryCraft({
       story: storyText,
@@ -283,7 +310,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
       takeaway: brief.takeaway,
       payoffLine: brief.payoffLine,
       storyTrack: track.id,
-      frameCount: Math.max(6, storyLines.length),
+      frameCount: plannedFrames.length || Math.max(1, storyLines.length),
     });
 
     rewriteRoundsUsed = attempt;
@@ -308,6 +335,17 @@ export async function writeStory({ framework, inputs = {}, log }) {
       if (!s.story_track || s.story_track === "freeform" || inputs.story_track) {
         s.story_track = track.id;
       }
+      if (inputs.style_preset && String(inputs.style_preset).trim() && (!existingSeriesExists || !s.style_preset)) {
+        s.style_preset = String(inputs.style_preset).trim();
+      }
+      if (inputs.image_style && String(inputs.image_style).trim() && (!existingSeriesExists || isDefaultOrPresetStyle(s.image_style))) {
+        s.image_style = resolveImageStyle(inputs.image_style, inputs.style_preset || s.style_preset, inputs.style_lock ?? s.style_lock);
+      } else if (inputs.style_preset && (!existingSeriesExists || isDefaultOrPresetStyle(s.image_style))) {
+        s.image_style = resolveImageStyle("", inputs.style_preset, "");
+      }
+      if (inputs.style_lock !== undefined && (!existingSeriesExists || !s.style_lock)) {
+        s.style_lock = String(inputs.style_lock ?? "").trim();
+      }
       s.updatedAt = now;
     },
     log,
@@ -326,6 +364,17 @@ export async function writeStory({ framework, inputs = {}, log }) {
       doc.twist_or_insight = brief.twistOrInsight;
       doc.takeaway = brief.takeaway;
       doc.payoff_line = brief.payoffLine;
+      if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
+        doc.style_preset = String(inputs.style_preset).trim();
+      }
+      if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
+        doc.image_style = String(inputs.image_style).trim();
+      } else if (inputs.style_preset && String(inputs.style_preset).trim()) {
+        doc.image_style = resolveImageStyle("", String(inputs.style_preset).trim(), "");
+      }
+      if (inputs.style_lock !== undefined) {
+        doc.style_lock = String(inputs.style_lock ?? "").trim();
+      }
       if (doc.story && doc.story !== storyText && doc.narration?.source === "tts") {
         doc.narration.stale = true;
       }
@@ -393,60 +442,93 @@ export async function adaptSource({ framework, inputs = {}, log }) {
     throw new Error("请粘贴需要改编的原始长文或小说（source_text / idea）");
   }
 
-  const { value: seriesDoc } = await loadDoc(
+  const { doc: existingSeriesExists, value: seriesDoc } = await loadDoc(
     framework,
     seriesStoreKey(series),
     () => createEmptySeries(series),
   );
-  const track = resolveStoryTrack(inputs.story_track || seriesDoc.story_track);
-  const trackSpec = buildStoryWriterPromptBlock(track.id, {
-    rewriteInstructions: inputs.rewrite_instructions,
-  });
-  const keepRequirements = [
-    trackSpec,
-    typeof inputs.constraints === "string" ? inputs.constraints.trim() : "",
-  ].filter(Boolean).join("\n\n");
-
-  const sceneInputs = {
-    source_text: sourceText,
-    target_episodes: Math.max(1, Math.min(12, Number(inputs.target_episodes || inputs.episode_count) || 3)),
-    episode_seconds: Math.max(30, Math.min(300, Number(inputs.episode_seconds) || 90)),
-    adaptation_style: inputs.adaptation_style || TRACK_TO_ADAPT_STYLE[track.id] || "悬疑解说 / 故事推文",
-    keep_requirements: keepRequirements,
-  };
-
-  log?.("info", "调用底层长文改编场景拆集", { series, episodeNo, storyTrack: track.id });
-  const res = await runBoundScene(framework, {
-    scene: "adapt",
-    inputValues: sceneInputs,
-    title: `${series} 长文改编`,
-    log,
-  });
-
-  const episodesJson = res.get("episodes_json") || null;
-  const adaptationMarkdown = String(res.get("adaptation_markdown") || "").trim();
-  const episode1Ready = String(res.get("episode_1_ready") || "").trim();
-  const epList = Array.isArray(episodesJson?.episodes) ? episodesJson.episodes : [];
-  const epIdx = Math.max(0, (Number(episodeNo) || 1) - 1);
-  const targetEp = epList[epIdx] || epList[0] || null;
-  const rawBody = targetEp?.story_body || targetEp?.script || episode1Ready || adaptationMarkdown;
-  const storyText = cleanStoryBody(rawBody);
-  const storyLines = splitStoryIntoLines(storyText);
-  const brief = deriveBriefFields({ storyText, storyLines, episodesJson, inputs, episodeNo });
-
-  const audit = evaluateStoryCraft({
-    story: storyText,
-    storyLines,
-    hookLine: brief.hookLine,
-    twistOrInsight: brief.twistOrInsight,
-    takeaway: brief.takeaway,
-    payoffLine: brief.payoffLine,
-    storyTrack: track.id,
-    frameCount: Math.max(6, storyLines.length),
-  });
-
+  const { value: existingStory } = await loadDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+  );
+  const track = resolveStoryTrack(inputs.story_track || existingStory.story_track || seriesDoc.story_track);
+  const maxRewriteRounds = Math.max(0, Math.min(2, Number(inputs.max_rewrite_rounds ?? 1)));
   const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
   const effectiveGate = inheritedSeriesGate === "strict" ? "strict" : normalizeNarrativeGate(inputs.narrative_gate, "strict");
+  const previewCtx = resolveInheritedContext(seriesDoc, existingStory, inputs);
+  const previewStyle = resolveImageStyle(previewCtx.image_style, previewCtx.style_preset, previewCtx.style_lock);
+
+  let res = null;
+  let episodesJson = null;
+  let adaptationMarkdown = "";
+  let storyText = "";
+  let storyLines = [];
+  let brief = null;
+  let audit = null;
+  let plannedFrames = [];
+  let rewriteRoundsUsed = 0;
+
+  for (let attempt = 0; attempt <= maxRewriteRounds; attempt++) {
+    const trackSpec = buildStoryWriterPromptBlock(track.id, {
+      rewriteInstructions: inputs.rewrite_instructions,
+      rewriteIssues: attempt > 0 && audit ? audit.issues : [],
+      existingDraft: attempt > 0 ? storyText : "",
+    });
+    const keepRequirements = [
+      trackSpec,
+      typeof inputs.constraints === "string" ? inputs.constraints.trim() : "",
+    ].filter(Boolean).join("\n\n");
+
+    const sceneInputs = {
+      source_text: sourceText,
+      target_episodes: Math.max(1, Math.min(12, Number(inputs.target_episodes || inputs.episode_count) || 3)),
+      episode_seconds: Math.max(30, Math.min(300, Number(inputs.episode_seconds) || 90)),
+      adaptation_style: inputs.adaptation_style || TRACK_TO_ADAPT_STYLE[track.id] || "悬疑解说 / 故事推文",
+      keep_requirements: keepRequirements,
+    };
+
+    log?.("info", attempt === 0 ? "调用底层长文改编场景拆集" : `长文改编质检未通过，启动第 ${attempt} 轮自动重写`, {
+      series,
+      episodeNo,
+      storyTrack: track.id,
+      attempt,
+    });
+    res = await runBoundScene(framework, {
+      scene: "adapt",
+      inputValues: sceneInputs,
+      title: `${series} 长文改编${attempt === 0 ? "" : ` 自动改稿#${attempt}`}`,
+      log,
+    });
+
+    episodesJson = res.get("episodes_json") || null;
+    adaptationMarkdown = String(res.get("adaptation_markdown") || "").trim();
+    const episode1Ready = String(res.get("episode_1_ready") || "").trim();
+    const epList = Array.isArray(episodesJson?.episodes) ? episodesJson.episodes : [];
+    const epIdx = Math.max(0, (Number(episodeNo) || 1) - 1);
+    const targetEp = epList[epIdx] || epList[0] || null;
+    // 线上 long_text_adaptation 的实际输出字段名为 adapted_story
+    const rawBody = targetEp?.adapted_story || targetEp?.story_body || targetEp?.script || episode1Ready || adaptationMarkdown;
+    storyText = cleanStoryBody(rawBody);
+    storyLines = splitStoryIntoLines(storyText);
+    brief = deriveBriefFields({ storyText, storyLines, episodesJson, inputs, episodeNo });
+    plannedFrames = buildFramePlan(inputs.image_prompts, storyLines, previewStyle, track.id);
+
+    audit = evaluateStoryCraft({
+      story: storyText,
+      storyLines,
+      hookLine: brief.hookLine,
+      twistOrInsight: brief.twistOrInsight,
+      takeaway: brief.takeaway,
+      payoffLine: brief.payoffLine,
+      storyTrack: track.id,
+      frameCount: plannedFrames.length || Math.max(1, storyLines.length),
+    });
+
+    rewriteRoundsUsed = attempt;
+    if (audit.passed) break;
+  }
+
   if (effectiveGate === "strict" && !audit.passed) {
     throw new Error(formatStrictGateError(audit));
   }
@@ -464,6 +546,17 @@ export async function adaptSource({ framework, inputs = {}, log }) {
     (s) => {
       if (derivedBible && !s.series_bible) s.series_bible = derivedBible;
       if (!s.story_track || s.story_track === "freeform" || inputs.story_track) s.story_track = track.id;
+      if (inputs.style_preset && String(inputs.style_preset).trim() && (!existingSeriesExists || !s.style_preset)) {
+        s.style_preset = String(inputs.style_preset).trim();
+      }
+      if (inputs.image_style && String(inputs.image_style).trim() && (!existingSeriesExists || isDefaultOrPresetStyle(s.image_style))) {
+        s.image_style = resolveImageStyle(inputs.image_style, inputs.style_preset || s.style_preset, inputs.style_lock ?? s.style_lock);
+      } else if (inputs.style_preset && (!existingSeriesExists || isDefaultOrPresetStyle(s.image_style))) {
+        s.image_style = resolveImageStyle("", inputs.style_preset, "");
+      }
+      if (inputs.style_lock !== undefined && (!existingSeriesExists || !s.style_lock)) {
+        s.style_lock = String(inputs.style_lock ?? "").trim();
+      }
       s.updatedAt = now;
     },
     log,
@@ -482,6 +575,20 @@ export async function adaptSource({ framework, inputs = {}, log }) {
       doc.twist_or_insight = brief.twistOrInsight;
       doc.takeaway = brief.takeaway;
       doc.payoff_line = brief.payoffLine;
+      if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
+        doc.style_preset = String(inputs.style_preset).trim();
+      }
+      if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
+        doc.image_style = String(inputs.image_style).trim();
+      } else if (inputs.style_preset && String(inputs.style_preset).trim()) {
+        doc.image_style = resolveImageStyle("", String(inputs.style_preset).trim(), "");
+      }
+      if (inputs.style_lock !== undefined) {
+        doc.style_lock = String(inputs.style_lock ?? "").trim();
+      }
+      if (doc.story && doc.story !== storyText && doc.narration?.source === "tts") {
+        doc.narration.stale = true;
+      }
       doc.story = storyText;
       doc.storyLines = storyLines;
       const ctx = resolveInheritedContext(updatedSeries, doc, inputs);
@@ -494,6 +601,7 @@ export async function adaptSource({ framework, inputs = {}, log }) {
       doc.writerMeta = {
         sceneRunId: res.runId,
         adaptedFromLongText: true,
+        rewriteRounds: rewriteRoundsUsed,
         updatedAt: now,
       };
       doc.deleted = false;
@@ -513,13 +621,14 @@ export async function adaptSource({ framework, inputs = {}, log }) {
       title: storyDoc.title,
       storyTrack: track.id,
       sceneRunId: res.runId,
+      rewriteRounds: rewriteRoundsUsed,
       story: storyText,
       adaptation_markdown: adaptationMarkdown,
       episodes_json: episodesJson,
       narrativeAudit: audit,
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
-      message: `已完成长文改编并写入「${storyLabel(series, episodeNo)}」（叙事质检 ${audit.grade} ${audit.score}/100，${storyDoc.frames.length} 镜）。`,
+      message: `已完成长文改编并写入「${storyLabel(series, episodeNo)}」（自动改稿 ${rewriteRoundsUsed} 轮，叙事质检 ${audit.grade} ${audit.score}/100，${storyDoc.frames.length} 镜）。`,
     },
   };
 }

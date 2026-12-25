@@ -321,7 +321,6 @@ export function evaluateStoryCraft({
   const cleanTwist = String(twistOrInsight ?? "").trim();
   const cleanTakeaway = String(takeaway ?? "").trim();
   const cleanPayoff = String(payoffLine ?? "").trim();
-  const firstLine = cleanHook || lines[0] || "";
 
   let score = 100;
   const issues = [];
@@ -341,27 +340,35 @@ export function evaluateStoryCraft({
     });
   }
 
-  // 2. 前 3 秒钩子力度检查（反空镜抒情开场）
-  if (firstLine) {
-    const isSoftOpener = SOFT_OPENER_REGEX.test(firstLine) && !HOOK_SIGNAL_REGEX.test(firstLine);
-    const lacksHookSignal = firstLine.length >= 8 && !HOOK_SIGNAL_REGEX.test(firstLine);
-    if (isSoftOpener) {
-      score -= 22;
-      issues.push({
-        code: "SOFT_SCENIC_OPENER",
-        severity: "error",
-        message: `开场句「${firstLine.slice(0, 28)}…」偏空镜/环境慢抒情，短视频前 3 秒容易划走。`,
-        suggestion: track.hookRule,
-      });
-    } else if (lacksHookSignal) {
-      score -= 10;
-      issues.push({
-        code: "WEAK_HOOK",
-        severity: "warn",
-        message: `开场句「${firstLine.slice(0, 28)}…」缺少明确反常细节、具体数字或冲突信号。`,
-        suggestion: track.hookRule,
-      });
-    }
+  // 2. 前 3 秒钩子力度检查（同时检查 hook_line 与正文实际首句 lines[0]，防止 hook_line 掩盖正文空镜开场）
+  const actualFirstLine = lines[0] || "";
+  const openerCandidates = [];
+  if (actualFirstLine) openerCandidates.push(actualFirstLine);
+  if (cleanHook && cleanHook !== actualFirstLine) openerCandidates.push(cleanHook);
+
+  const softOpenerHit = openerCandidates.find(
+    (line) => SOFT_OPENER_REGEX.test(line) && !HOOK_SIGNAL_REGEX.test(line),
+  );
+  const weakHookHit = !softOpenerHit
+    ? openerCandidates.find((line) => line.length >= 8 && !HOOK_SIGNAL_REGEX.test(line))
+    : null;
+
+  if (softOpenerHit) {
+    score -= 22;
+    issues.push({
+      code: "SOFT_SCENIC_OPENER",
+      severity: "error",
+      message: `开场句「${softOpenerHit.slice(0, 28)}…」偏空镜/环境慢抒情，短视频前 3 秒容易划走。`,
+      suggestion: track.hookRule,
+    });
+  } else if (weakHookHit) {
+    score -= 10;
+    issues.push({
+      code: "WEAK_HOOK",
+      severity: "warn",
+      message: `开场句「${weakHookHit.slice(0, 28)}…」缺少明确反常细节、具体数字或冲突信号。`,
+      suggestion: track.hookRule,
+    });
   }
 
   // 3. AI 陈词滥调黑名单扫描

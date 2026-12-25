@@ -100,22 +100,64 @@ export async function loadDoc(framework, key, fallbackFactory) {
   return { doc, value, revision: doc?.revision ?? 0 };
 }
 
+export function isKvConflictError(error) {
+  if (!error) return false;
+  const code = String(error?.code || "");
+  if (code === "PACKAGE_KV_CONFLICT" || /CONFLICT/i.test(code)) return true;
+  const msg = String(error?.message ?? error ?? "");
+  return /CONFLICT|409|已被修改|版本冲突/i.test(msg);
+}
+
+const ASSET_PREVIEW_URL_RE = /^\/api\/v1\/(?:self\/)?assets\/([^/?#]+)\/versions\/(\d+)\/media(?:\?.*)?$/;
+
+export function parseAssetPreviewUrl(value) {
+  if (typeof value !== "string") return null;
+  const m = ASSET_PREVIEW_URL_RE.exec(value.trim());
+  if (!m) return null;
+  const assetVersion = Number(m[2]);
+  if (!Number.isInteger(assetVersion) || assetVersion <= 0) return null;
+  try {
+    return { assetId: decodeURIComponent(m[1]), assetVersion };
+  } catch {
+    return null;
+  }
+}
+
+export function nextTakeId(takes = [], prefix = "take") {
+  const list = Array.isArray(takes) ? takes : [];
+  const re = new RegExp(`^${prefix}-(\\d+)$`);
+  let maxSeen = 0;
+  for (const item of list) {
+    const id = String(item?.takeId || "").trim();
+    const m = re.exec(id);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeen) maxSeen = n;
+    }
+  }
+  const next = Math.max(maxSeen, list.length) + 1;
+  return `${prefix}-${String(next).padStart(2, "0")}`;
+}
+
 export async function updateDoc(framework, key, fallbackFactory, mutate, log) {
   if (!hasStore(framework)) {
     const value = fallbackFactory();
     const result = await mutate(value, 0);
     return { value, result };
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const maxAttempts = 5;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const { value, revision } = await loadDoc(framework, key, fallbackFactory);
     const result = await mutate(value, revision);
     try {
       await framework.store.set(key, value, { expectedRevision: revision });
       return { value, result };
     } catch (error) {
-      const conflict = /CONFLICT|409|已被修改/.test(String(error && error.message ? error.message : error));
-      if (!conflict || attempt === 2) throw error;
+      const conflict = isKvConflictError(error);
+      if (!conflict || attempt === maxAttempts - 1) throw error;
       log?.("warn", "故事账本写入遇到并发冲突，重读最新 revision 后重试", { key, attempt: attempt + 1 });
+      const delayMs = 30 + attempt * 40 + Math.floor(Math.random() * 40);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw new Error(`故事账本写入失败：${key}`);
@@ -222,17 +264,55 @@ export function toCompactAssetRef(item, fallbackName = "") {
   if (typeof item === "string") {
     const url = item.trim();
     if (!url) return null;
-    return { url, ...(fallbackName ? { assetName: fallbackName } : {}) };
+    const parsed = parseAssetPreviewUrl(url);
+    return {
+      ...(parsed ? { assetId: parsed.assetId, assetVersion: parsed.assetVersion } : {}),
+      url,
+      ...(fallbackName ? { assetName: fallbackName } : {}),
+    };
   }
   if (typeof item === "object") {
     const out = {};
     if (item.assetId) out.assetId = String(item.assetId).trim();
     if (Number(item.assetVersion) > 0) out.assetVersion = Number(item.assetVersion);
-    if (item.url && String(item.url).trim()) out.url = String(item.url).trim();
+    const rawUrl = (typeof item.url === "string" && item.url.trim())
+      ? item.url.trim()
+      : ((typeof item.previewUrl === "string" && item.previewUrl.trim()) ? item.previewUrl.trim() : "");
+    if (rawUrl) out.url = rawUrl;
+    if ((!out.assetId || !out.assetVersion) && rawUrl) {
+      const parsed = parseAssetPreviewUrl(rawUrl);
+      if (parsed) {
+        if (!out.assetId) out.assetId = parsed.assetId;
+        if (!out.assetVersion) out.assetVersion = parsed.assetVersion;
+      }
+    }
     const name = String(item.assetName || item.name || fallbackName || "").trim();
     if (name) out.assetName = name;
     if (!out.assetId && !out.url) return null;
     return out;
+  }
+  return null;
+}
+
+export function toRuntimeMediaRef(ref) {
+  if (!ref) return null;
+  if (typeof ref === "string") {
+    const trimmed = ref.trim();
+    if (!trimmed) return null;
+    const parsed = parseAssetPreviewUrl(trimmed);
+    return parsed || trimmed;
+  }
+  if (typeof ref === "object") {
+    if (ref.assetId && Number(ref.assetVersion) > 0) {
+      return { assetId: String(ref.assetId).trim(), assetVersion: Number(ref.assetVersion) };
+    }
+    const rawUrl = (typeof ref.url === "string" && ref.url.trim())
+      ? ref.url.trim()
+      : ((typeof ref.previewUrl === "string" && ref.previewUrl.trim()) ? ref.previewUrl.trim() : "");
+    if (rawUrl) {
+      const parsed = parseAssetPreviewUrl(rawUrl);
+      return parsed || rawUrl;
+    }
   }
   return null;
 }

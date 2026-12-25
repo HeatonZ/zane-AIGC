@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.5.2",
+    "version": "3.5.3",
     "summary": "第三人称说书人连环画静帧工坊：内置编剧起稿与自动改稿（复用平台 topic_ideation / story_creation / long_text_adaptation 底层场景）、强叙事多波峰 strict 门禁（保留 warm_chronicle 温情纪实赛道）、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
     "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 强叙事多波峰引擎与严格门禁（v3.4.0）：默认说书人音色 dylan；默认开启 narrative_gate=strict 严格质检；内置 5 类强冲突高爽感赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）+ 1 类温情纪实克制赛道（warm_chronicle），强制校验卖点三问（hook_line / twist_or_insight / takeaway）与中段钩子密度、爽点兑现（可选 payoff_line）及空洞流水账拦截。\n2. 一键直出（create_story_video）：粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n\n【说书人内容创作与验收硬规（v3.4.0）】\n- 拒绝空洞动作流水账：每句 12–22 字，必须推进一步信息差、台词交锋、利益筹码或冲突升级；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作。\n- 密集钩子与多波峰爽点：中长篇每 4–6 镜（约 120–150 字）必须抛 1 个小钩子/新危机/嚣张加码或局部伏笔；强冲突赛道走「强钩立赌注 → 羞辱加码 → 伏笔小反转 → 绝境压迫 → 底牌拍脸大反转 → 反派吃瘪/赔钱/落败爽点兑现 → 金句收尾」闭环。\n- 温情纪实分流：偏温情/纪实克制题材请显式选择 story_track=warm_chronicle，保留真实细节与克制余味，不强行硬塞打脸爽点。\n- 默认门禁 strict：未通过叙事质检直接打回，请按返回的 issues 逐条改写后再提交（MCP 渠道已锁定 strict 门禁，不支持 Agent 自行降级绕过）。\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
     "adminRuns": {
@@ -50,16 +50,17 @@
         "required": false,
         "options": [
           "create_story_video",
-          "create_series",
-          "update_series",
-          "create_story_video",
           "ideate_topics",
           "write_story",
           "adapt_source",
           "create_series",
+          "update_series",
+          "delete_series",
+          "create_story",
           "update_story",
           "delete_story",
           "generate_assets",
+          "manage_assets",
           "produce_frame",
           "select_frame_take",
           "generate_cover",
@@ -344,10 +345,9 @@
       {
         "key": "voice_instruct",
         "type": "textarea",
-        "label": "配音语气与语速（未传配音时生效）",
+        "label": "配音语气与语速（未传配音时生效；留空则自动跟随风格预设）",
         "required": false,
-        "defaultValue": "第三人称说书人讲故事，节奏利落有张力，吐字干脆清晰，冲突和反转前微顿蓄力、亮底牌时加重语气，不拖沓不播音腔",
-        "placeholder": "控制说书人旁白的语速与情绪，例如：第三人称说书人讲故事，节奏利落有张力，吐字干脆清晰，冲突和反转前微顿蓄力、亮底牌时加重语气，不拖沓不播音腔"
+        "placeholder": "留空自动跟随风格预设；例如：第三人称说书人讲故事，节奏利落有张力，吐字干脆清晰，冲突和反转前微顿蓄力、亮底牌时加重语气，不拖沓不播音腔"
       },
       {
         "key": "voice_reference",
@@ -378,9 +378,9 @@
       {
         "key": "image_style",
         "type": "text",
-        "label": "自动配图画风（仅自动生图时生效）",
+        "label": "自动配图画风（仅自动生图时生效；留空则自动跟随风格预设）",
         "required": false,
-        "defaultValue": "电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，画面无文字",
+        "placeholder": "留空自动跟随风格预设；例如：电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，画面无文字",
         "maximum": 160
       },
       {
@@ -479,6 +479,19 @@
         "label": "资产 ID（manage_assets upsert/remove 可选）",
         "required": false,
         "maximum": 80
+      },
+      {
+        "key": "asset_version",
+        "type": "number",
+        "label": "资产版本号（manage_assets upsert 用，默认 1）",
+        "required": false
+      },
+      {
+        "key": "asset_ref",
+        "type": "text",
+        "label": "资产引用 URL（manage_assets upsert 用，如 /api/v1/assets/<id>/versions/<v>/media）",
+        "required": false,
+        "maximum": 500
       },
       {
         "key": "target_version",
@@ -603,6 +616,7 @@
         "subline": "既可单页一键成片，也可按系列沉淀定妆参考、逐镜抽卡选图、复用缓存旁白快速重合成 MP4。"
       },
       "workspace": {
+        "badge": "STORY STUDIO",
         "title": "故事视频",
         "subtitle": "默认第三人称说书人视角：支持一键直出或按系列/篇目分阶段精修静帧与音轨。",
         "emptyHint": "填好左侧故事文案和配图后点「生成故事视频」，成片会直接出现在这里。",
@@ -945,6 +959,8 @@
             "asset_type",
             "asset_name",
             "asset_id",
+            "asset_version",
+            "asset_ref",
             "target_version"
           ],
           "requiredFields": [
@@ -996,6 +1012,7 @@
         },
         {
           "action": "generate_cover",
+          "toolName": "generate_cover",
           "description": "为指定故事独立生成电影海报级封面图（继承系列/篇目画风锁、定妆参考与已选静帧，支持独立封面画幅如 3:4 / 9:16 / 16:9），追加新版本 cover-NN 并设为当前选中。",
           "inputFields": [
             "series",

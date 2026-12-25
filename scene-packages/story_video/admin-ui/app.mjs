@@ -5,7 +5,7 @@
 const PACKAGE_ID = new URLSearchParams(window.location.search).get("packageId") || "story_video";
 
 const STAGES = [
-  { key: "story", num: "01", label: "文案与设定", actions: new Set(["create_series", "update_series", "delete_series", "create_story", "update_story", "delete_story"]) },
+  { key: "story", num: "01", label: "文案与设定", actions: new Set(["ideate_topics", "write_story", "adapt_source", "create_series", "update_series", "delete_series", "create_story", "update_story", "delete_story"]) },
   { key: "assets", num: "02", label: "定妆资产", actions: new Set(["generate_assets", "manage_assets"]) },
   { key: "media", num: "03", label: "配音与静帧", actions: new Set(["synthesize_voice", "generate_bgm", "produce_frame", "select_frame_take"]) },
   { key: "cover", num: "04", label: "封面制作", actions: new Set(["generate_cover", "select_cover_take"]) },
@@ -14,6 +14,9 @@ const STAGES = [
 
 const ACTION_LABELS = {
   create_story_video: "一键直出",
+  ideate_topics: "爆款选题",
+  write_story: "内置编剧",
+  adapt_source: "长文改编",
   create_series: "建系列",
   update_series: "更新系列",
   delete_series: "删除系列",
@@ -145,7 +148,11 @@ function extractMeta(run) {
   }
   if (Array.isArray(outputs.assets)) {
     outputs.assets.forEach((a, i) => {
-      const u = typeof a === "string" ? a : a?.url;
+      const u = typeof a === "string"
+        ? a
+        : (a?.url || a?.previewUrl || (a?.assetId && Number(a?.assetVersion) > 0
+            ? `/api/v1/assets/${encodeURIComponent(a.assetId)}/versions/${a.assetVersion}/media`
+            : ""));
       if (u) pushUnique(images, u, a?.assetName || `参考资产 #${i + 1}`);
     });
   }
@@ -507,35 +514,63 @@ async function openDrawer(runId) {
   }
 }
 
+async function readErrorMessage(res) {
+  try {
+    const data = await res.json();
+    return data?.error?.message || data?.message || data?.detail || `HTTP ${res.status}`;
+  } catch {
+    return `HTTP ${res.status}`;
+  }
+}
+
 async function cancelActiveRun() {
   if (!state.drawerRunId) return;
-  await fetch(
-    `/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs/${encodeURIComponent(state.drawerRunId)}/cancel`,
-    {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: "管理员在故事视频审片台取消" }),
-    },
-  );
-  await fetchRuns();
-  await openDrawer(state.drawerRunId);
+  const errEl = document.getElementById("error-banner");
+  errEl.classList.add("hidden");
+  try {
+    const res = await fetch(
+      `/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs/${encodeURIComponent(state.drawerRunId)}/cancel`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "管理员在故事视频审片台取消" }),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(await readErrorMessage(res));
+    }
+    await fetchRuns();
+    await openDrawer(state.drawerRunId);
+  } catch (err) {
+    errEl.textContent = `取消任务失败：${err instanceof Error ? err.message : String(err)}`;
+    errEl.classList.remove("hidden");
+  }
 }
 
 async function executeDeleteSeries() {
   const series = state.confirmSeries;
   if (!series || state.deletingSeries) return;
+  const errEl = document.getElementById("error-banner");
+  errEl.classList.add("hidden");
   state.deletingSeries = true;
   try {
-    await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs`, {
+    const res = await fetch(`/api/v1/code-packages/${encodeURIComponent(PACKAGE_ID)}/runs`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ inputs: { action: "delete_series", series } }),
     });
+    if (!res.ok) {
+      throw new Error(await readErrorMessage(res));
+    }
     state.confirmSeries = null;
     document.getElementById("confirm-modal").classList.add("hidden");
     await fetchRuns();
+  } catch (err) {
+    document.getElementById("confirm-modal").classList.add("hidden");
+    errEl.textContent = `软删除系列失败：${err instanceof Error ? err.message : String(err)}`;
+    errEl.classList.remove("hidden");
   } finally {
     state.deletingSeries = false;
   }
