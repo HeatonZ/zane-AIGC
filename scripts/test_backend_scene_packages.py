@@ -855,3 +855,41 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             ),
             "自定义标题",
         )
+
+    def test_detect_storyboard_panel_boxes_supports_3panel_L_and_2x2_and_2panel(self) -> None:
+        from PIL import Image, ImageDraw
+        from backend.domains.packages.runtime import detect_storyboard_panel_boxes
+
+        # 3-panel L-layout: full vertical divider + right-half horizontal divider
+        canvas = Image.new("RGB", (800, 400), (0, 0, 0))
+        d = ImageDraw.Draw(canvas)
+        d.rectangle([398, 0, 402, 399], fill=(255, 255, 255))
+        d.rectangle([403, 198, 799, 202], fill=(255, 255, 255))
+        boxes3 = detect_storyboard_panel_boxes(canvas, expected_count=3)
+        self.assertEqual(len(boxes3), 3)
+        self.assertLessEqual(boxes3[0][2], 396)
+        self.assertEqual(boxes3[0][3], 400)
+        self.assertGreaterEqual(boxes3[1][0], 405)
+        self.assertLessEqual(boxes3[1][3], 196)
+        self.assertGreaterEqual(boxes3[2][1], 205)
+
+        # 2x2 4-panel grid
+        grid = Image.new("RGB", (800, 400), (0, 0, 0))
+        dg = ImageDraw.Draw(grid)
+        dg.rectangle([398, 0, 402, 399], fill=(255, 255, 255))
+        dg.rectangle([0, 198, 799, 202], fill=(255, 255, 255))
+        boxes4 = detect_storyboard_panel_boxes(grid, expected_count=4)
+        self.assertEqual(len(boxes4), 4)
+        self.assertLessEqual(boxes4[0][2], 396)
+        self.assertLessEqual(boxes4[0][3], 196)
+        self.assertGreaterEqual(boxes4[3][0], 405)
+        self.assertGreaterEqual(boxes4[3][1], 205)
+
+        # 2-panel side-by-side
+        two = Image.new("RGB", (800, 400), (0, 0, 0))
+        dt = ImageDraw.Draw(two)
+        dt.rectangle([398, 0, 402, 399], fill=(255, 255, 255))
+        boxes2 = detect_storyboard_panel_boxes(two, expected_count=2)
+        self.assertEqual(len(boxes2), 2)
+        self.assertLessEqual(boxes2[0][2], 396)
+        self.assertGreaterEqual(boxes2[1][0], 405)

@@ -1505,6 +1505,55 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(refs), 1)
         self.assertTrue(str(refs[0]).startswith("data:video/mp4;base64,"))
 
+    async def test_ref2va_first_frame_with_refs_and_audio_submits_both_fields(self) -> None:
+        self.run_id = uuid4()
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        first = files_dir / "first.png"
+        char_ref = files_dir / "char.png"
+        voice_ref = files_dir / "voice.wav"
+        first.write_bytes(PNG)
+        char_ref.write_bytes(PNG)
+        voice_ref.write_bytes(b"RIFF1111WAVEfmt ")
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(
+            self._ctx(
+                "ref2va",
+                inputs={
+                    "frames": 49,
+                    "audio": "generate",
+                    "first_frame": {"items": [{"type": "path", "value": str(first)}]},
+                    "references": {"items": [{"type": "path", "value": str(char_ref)}]},
+                    "audio_reference": {"items": [{"type": "path", "value": str(voice_ref)}]},
+                },
+            )
+        )
+        self.assertEqual(result.status, "completed", result.error_message)
+        render_calls = [c for c in manager.calls if c[0] == "video"]
+        self.assertEqual(len(render_calls), 1)
+        fields = render_calls[0][2]["fields"]
+        self.assertTrue(str(fields.get("first_frame") or "").startswith("data:image/png;base64,"))
+        self.assertNotIn("last_frame", fields)
+        refs = fields.get("refs") or []
+        self.assertEqual(len(refs), 2)
+        self.assertTrue(str(refs[0]).startswith("data:image/png;base64,"))
+        self.assertTrue(str(refs[1]).startswith("data:audio/wav;base64,"))
+
+    async def test_ref2va_last_frame_still_rejected(self) -> None:
+        self.run_id = uuid4()
+        last = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "last.png"
+        last.parent.mkdir(parents=True, exist_ok=True)
+        last.write_bytes(PNG)
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        result = await provider.execute(
+            self._ctx("ref2va", inputs={"frames": 49, "last_frame": {"items": [{"type": "path", "value": str(last)}]}})
+        )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_code, "TELA_INVALID_INPUT")
+        self.assertEqual(manager.calls, [])
+
     async def test_unverified_generation_media_still_rejected_before_start(self) -> None:
         cases = (
             ("ref2va", "audio_input", "forced.wav", b"audio", {"audio": "forced"}),

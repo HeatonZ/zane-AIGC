@@ -87,6 +87,14 @@
           <h3 id="retake-title" class="confirm-title">出片 / 讲戏重拍</h3>
           <p class="confirm-desc">可选填写本段导演返工讲戏指令（将作为最高优先级注入视频提示词）；提交后将在后台异步执行。</p>
           <textarea id="retake-notes-input" class="retake-textarea" rows="4" placeholder="例如：高台测灵球全程灰白不发光，镜头推近唐欣妍眼神，内心OS嘴唇闭合。"></textarea>
+          <label style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12.5px">
+            <span>出片路线</span>
+            <select id="retake-route-select" class="status-select">
+              <option value="ref2va">默认 Ref2VA（分镜构图软锚，保留原路线）</option>
+              <option value="first_frame_refs:first_panel">首帧+参考（锁第1格首帧 + 保留参考图/音色）</option>
+              <option value="first_frame_refs:per_panel">逐格首帧+参考（每格1:1首帧出片后拼接，最高还原）</option>
+            </select>
+          </label>
           <label class="toggle-chip" style="margin-top:8px;align-self:flex-start">
             <input id="retake-inherit-prev" type="checkbox" />
             <span>承接上一段尾帧（默认关闭，短剧快切按需开启）</span>

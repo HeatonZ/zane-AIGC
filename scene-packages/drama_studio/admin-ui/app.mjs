@@ -826,6 +826,7 @@ function renderVideosTab(ws) {
                   <div class="media-card-top">
                     <span class="media-card-title"><span class="seg-badge">${esc(v.segment)}</span>${v.totalTakeCount ? ` <span class="ledger-sub">${v.totalTakeCount} 版</span>` : ""}</span>
                     <span class="pill pill-${esc(v.effectiveStatus)}">${esc(STATUS_LABELS[v.effectiveStatus] || v.effectiveStatus)}</span>
+                    ${v.productionRoute === "first_frame_refs" ? `<span class="pill pill-accent">${v.panelSplitMode === "per_panel" ? "逐格首帧" : "首帧+参考"}</span>` : ""}
                     ${v.reviewStatus === "passed" ? `<span class="pill pill-completed">已审通过</span>` : (v.reviewStatus === "retake" ? `<span class="pill pill-failed">待重拍</span>` : (v.effectiveStatus === "completed" ? `<span class="pill pill-running">待审片</span>` : ""))}
                   </div>
                   ${qcBits.length ? `<div class="qc-line">${esc(qcBits.join(" · "))}${v.qc && v.qc.warningCount ? ` · <span class="qc-warn">${v.qc.warningCount} 告警</span>` : ""}</div>` : ""}
@@ -1273,6 +1274,7 @@ function renderTakesDrawer() {
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 <strong>版本 #${t.index}</strong>
                 ${t.isActive ? `<span class="pill pill-completed">当前采纳</span>` : ""}
+                ${t.productionRoute === "first_frame_refs" ? `<span class="pill pill-accent">${t.panelSplitMode === "per_panel" ? "逐格首帧" : "首帧+参考"}</span>` : ""}
                 <span class="pill pill-${esc(t.status)}">${esc(STATUS_LABELS[t.status] || t.status)}</span>
               </div>
               <span class="ledger-sub">${esc(formatTime(t.at))}</span>
@@ -1514,10 +1516,12 @@ function openRetakeModal(payload) {
   const modal = document.getElementById("retake-modal");
   const title = document.getElementById("retake-title");
   const textarea = document.getElementById("retake-notes-input");
+  const routeSelect = document.getElementById("retake-route-select");
   const inheritChk = document.getElementById("retake-inherit-prev");
   if (!modal || !title || !textarea || !inheritChk) return;
   title.textContent = `${payload.segment} · 出片 / 讲戏重拍`;
   textarea.value = payload.notes || "";
+  if (routeSelect) routeSelect.value = "ref2va";
   inheritChk.checked = false;
   modal.classList.remove("hidden");
   textarea.focus();
@@ -1532,10 +1536,17 @@ function closeRetakeModal() {
 function submitRetakeModal() {
   if (!state.retakeModal) return;
   const textarea = document.getElementById("retake-notes-input");
+  const routeSelect = document.getElementById("retake-route-select");
   const inheritChk = document.getElementById("retake-inherit-prev");
   const notes = textarea ? textarea.value.trim() : "";
+  const routeRaw = routeSelect ? String(routeSelect.value || "ref2va") : "ref2va";
   const inheritPrev = inheritChk ? Boolean(inheritChk.checked) : false;
   const { series, episodeNo, segment } = state.retakeModal;
+  const routeInputs = routeRaw === "first_frame_refs:first_panel"
+    ? { production_route: "first_frame_refs", panel_split_mode: "first_panel" }
+    : routeRaw === "first_frame_refs:per_panel"
+      ? { production_route: "first_frame_refs", panel_split_mode: "per_panel" }
+      : {};
   closeRetakeModal();
   void runPackageAction(
     {
@@ -1544,6 +1555,7 @@ function submitRetakeModal() {
       episode_no: episodeNo,
       segment,
       ...(notes ? { director_notes: notes } : {}),
+      ...routeInputs,
       inherit_prev_last_frame: inheritPrev,
     },
     `提交 ${segment} 出片`,

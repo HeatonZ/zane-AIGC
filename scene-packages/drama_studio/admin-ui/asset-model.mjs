@@ -258,6 +258,8 @@ export function buildEpisodeAssetWorkspace({
           error: t?.error || staleReason || "",
           packageRunId: t?.packageRunId || null,
           sceneRunId: t?.sceneRunId || null,
+          productionRoute: t?.productionRoute || "",
+          panelSplitMode: t?.panelSplitMode || "",
           qc: summarizeQc(t?.qc),
         };
       })
@@ -349,6 +351,8 @@ export function buildEpisodeAssetWorkspace({
       totalTakeCount: normalizedTakes.length,
       completedTakeCount: normalizedTakes.filter((t) => t.status === "completed").length,
       packageRunId: seg.packageRunId || activeTake?.packageRunId || null,
+      productionRoute: seg.productionRoute || activeTake?.productionRoute || "",
+      panelSplitMode: seg.panelSplitMode || activeTake?.panelSplitMode || "",
       brief: String(seg.brief || ""),
       dialogueLines,
       speakers,

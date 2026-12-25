@@ -208,6 +208,163 @@ def _media_input(value: Any, key: str) -> Any:
     raise ApiError(400, "INVALID_ASSET_REFERENCE", f"{key} 需要固定版本的素材引用")
 
 
+def _find_divider_spans(mask_1d: list[float], *, threshold: float = 0.80, min_pos: int = 8, max_pos: int | None = None) -> list[tuple[int, int]]:
+    """Find contiguous runs where the fraction of near-white pixels exceeds threshold."""
+    end_limit = len(mask_1d) if max_pos is None else min(len(mask_1d), max_pos)
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for idx in range(max(0, min_pos), max(0, end_limit)):
+        if mask_1d[idx] >= threshold:
+            if start is None:
+                start = idx
+        elif start is not None:
+            if idx - start >= 2:
+                spans.append((start, idx - 1))
+            start = None
+    if start is not None and end_limit - start >= 2:
+        spans.append((start, end_limit - 1))
+    return spans
+
+
+def detect_storyboard_panel_boxes(img: Any, expected_count: int = 0) -> list[tuple[int, int, int, int]]:
+    """Detect panel crop boxes (x0, y0, x1, y1) inside a white-divided storyboard sheet.
+
+    Supports L-layouts (3 panels: left full + right 2-stack, or left 2-stack + right full),
+    top-full + bottom-2-col, 2x2 4-panel grids, 1xN strips, and Nx1 stacks. Falls back to
+    an equal split matching expected_count when clear divider lines are absent.
+    Accepts a PIL.Image.Image (zero numpy dependency).
+    """
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    pixels = rgb.tobytes()
+    stride = w * 3
+
+    def _is_white(x: int, y: int) -> bool:
+        off = y * stride + x * 3
+        return pixels[off] > 230 and pixels[off + 1] > 230 and pixels[off + 2] > 230
+
+    def _col_white_frac(x: int, y0: int = 0, y1: int | None = None) -> float:
+        end_y = h if y1 is None else y1
+        span = end_y - y0
+        if span <= 0:
+            return 0.0
+        hits = 0
+        for y in range(y0, end_y):
+            if _is_white(x, y):
+                hits += 1
+        return hits / span
+
+    def _row_white_frac(y: int, x0: int = 0, x1: int | None = None) -> float:
+        end_x = w if x1 is None else x1
+        span = end_x - x0
+        if span <= 0:
+            return 0.0
+        hits = 0
+        base = y * stride
+        for x in range(x0, end_x):
+            off = base + x * 3
+            if pixels[off] > 230 and pixels[off + 1] > 230 and pixels[off + 2] > 230:
+                hits += 1
+        return hits / span
+
+    margin = 4
+    border_x = max(8, w // 20)
+    border_y = max(8, h // 20)
+
+    def _pick_center(spans: list[tuple[int, int]], total: int) -> tuple[int, int] | None:
+        if not spans:
+            return None
+        mid = total / 2.0
+        return min(spans, key=lambda sp: abs(((sp[0] + sp[1]) / 2.0) - mid))
+
+    col_means = [_col_white_frac(x) if border_x <= x < w - border_x else 0.0 for x in range(w)]
+    row_means = [_row_white_frac(y) if border_y <= y < h - border_y else 0.0 for y in range(h)]
+    full_v = _find_divider_spans(col_means, threshold=0.80, min_pos=border_x, max_pos=w - border_x)
+    full_h = _find_divider_spans(row_means, threshold=0.80, min_pos=border_y, max_pos=h - border_y)
+
+    if full_v and full_h:
+        vs = _pick_center(full_v, w)
+        hs = _pick_center(full_h, h)
+        assert vs is not None and hs is not None
+        lx1, rx0 = max(0, vs[0] - margin), min(w, vs[1] + 1 + margin)
+        ty1, by0 = max(0, hs[0] - margin), min(h, hs[1] + 1 + margin)
+        boxes = [(0, 0, lx1, ty1), (rx0, 0, w, ty1), (0, by0, lx1, h), (rx0, by0, w, h)]
+        return boxes[:expected_count] if expected_count in (1, 2, 3) else boxes
+
+    if len(full_v) >= 2 and expected_count in (0, 3, 4):
+        cuts = [0]
+        for sp in full_v[: expected_count - 1 if expected_count > 1 else len(full_v)]:
+            cuts.extend([max(0, sp[0] - margin), min(w, sp[1] + 1 + margin)])
+        cuts.append(w)
+        return [(cuts[i], 0, cuts[i + 1], h) for i in range(0, len(cuts) - 1, 2) if cuts[i + 1] > cuts[i] + 16]
+
+    if full_v:
+        vs = _pick_center(full_v, w)
+        assert vs is not None
+        lx1, rx0 = max(0, vs[0] - margin), min(w, vs[1] + 1 + margin)
+        right_row_means = [_row_white_frac(y, rx0, w) if border_y <= y < h - border_y else 0.0 for y in range(h)]
+        left_row_means = [_row_white_frac(y, 0, lx1) if border_y <= y < h - border_y else 0.0 for y in range(h)]
+        right_h = _find_divider_spans(right_row_means, threshold=0.80, min_pos=border_y, max_pos=h - border_y)
+        left_h = _find_divider_spans(left_row_means, threshold=0.80, min_pos=border_y, max_pos=h - border_y)
+        if right_h and expected_count != 2:
+            hs = _pick_center(right_h, h)
+            assert hs is not None
+            return [(0, 0, lx1, h), (rx0, 0, w, max(0, hs[0] - margin)), (rx0, min(h, hs[1] + 1 + margin), w, h)]
+        if left_h and expected_count != 2:
+            hs = _pick_center(left_h, h)
+            assert hs is not None
+            return [(0, 0, lx1, max(0, hs[0] - margin)), (0, min(h, hs[1] + 1 + margin), lx1, h), (rx0, 0, w, h)]
+        return [(0, 0, lx1, h), (rx0, 0, w, h)]
+
+    if full_h:
+        hs = _pick_center(full_h, h)
+        assert hs is not None
+        ty1, by0 = max(0, hs[0] - margin), min(h, hs[1] + 1 + margin)
+        bot_col_means = [_col_white_frac(x, by0, h) if border_x <= x < w - border_x else 0.0 for x in range(w)]
+        top_col_means = [_col_white_frac(x, 0, ty1) if border_x <= x < w - border_x else 0.0 for x in range(w)]
+        bot_v = _find_divider_spans(bot_col_means, threshold=0.80, min_pos=border_x, max_pos=w - border_x)
+        if bot_v and expected_count != 2:
+            vs = _pick_center(bot_v, w)
+            assert vs is not None
+            return [(0, 0, w, ty1), (0, by0, max(0, vs[0] - margin), h), (min(w, vs[1] + 1 + margin), by0, w, h)]
+        top_v = _find_divider_spans(top_col_means, threshold=0.80, min_pos=border_x, max_pos=w - border_x)
+        if top_v and expected_count != 2:
+            vs = _pick_center(top_v, w)
+            assert vs is not None
+            return [(0, 0, max(0, vs[0] - margin), ty1), (min(w, vs[1] + 1 + margin), 0, w, ty1), (0, by0, w, h)]
+        return [(0, 0, w, ty1), (0, by0, w, h)]
+
+    # Fallback: equal split matching expected_count
+    count = max(1, min(4, int(expected_count or 1)))
+    if count == 1:
+        return [(0, 0, w, h)]
+    if count == 2:
+        hw = w // 2
+        return [(0, 0, hw, h), (hw, 0, w, h)]
+    if count == 3:
+        hw, hh = w // 2, h // 2
+        return [(0, 0, hw, h), (hw, 0, w, hh), (hw, hh, w, h)]
+    hw, hh = w // 2, h // 2
+    return [(0, 0, hw, hh), (hw, 0, w, hh), (0, hh, hw, h), (hw, hh, w, h)]
+
+
+def _crop_and_fit_canvas(img: Any, target_w: int, target_h: int) -> Any:
+    """Center-crop to target aspect ratio and resize cleanly without distortion."""
+    from PIL import Image
+
+    cw, ch = img.size
+    target_ratio = target_w / target_h
+    if cw / ch > target_ratio:
+        nw = max(1, int(round(ch * target_ratio)))
+        off = (cw - nw) // 2
+        cropped = img.crop((off, 0, off + nw, ch))
+    else:
+        nh = max(1, int(round(cw / target_ratio)))
+        off = (ch - nh) // 2
+        cropped = img.crop((0, off, cw, off + nh))
+    return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
 class PackageRuntime:
     def __init__(self, scenes: SceneService, runs: RunService, assets: AssetService,
                  packages: PackageRepository, *, data_dir: Path, video_postproc: Any = None,
@@ -1155,6 +1312,16 @@ class PackageRuntime:
         if not chosen:
             raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
         video_path = chosen[0]
+        title = str(plan.get("title") or run.runId[:8]).strip() or run.runId[:8]
+        return await self._extract_keyframes_from_path(video_path, title=title, execution=execution)
+
+    async def _extract_keyframes_from_path(
+        self,
+        video_path: Path,
+        *,
+        title: str,
+        execution: PackageExecution,
+    ) -> dict[str, Any]:
         ffmpeg = await self._ffmpeg_path()
         probe_data: dict[str, Any] | None = None
         try:
@@ -1185,7 +1352,6 @@ class PackageRuntime:
             specs = [("start", 0.0)]
         if duration > 0:
             specs.append(("end", None))
-        title = str(plan.get("title") or run.runId[:8]).strip() or run.runId[:8]
         work_dir = self._export_path(execution.package_run_id, f".keyframes-{uuid4().hex[:8]}")
         frames: list[dict[str, Any]] = []
         contact_sheet: dict[str, Any] | None = None
@@ -1347,6 +1513,167 @@ class PackageRuntime:
             "durationSec": round(duration, 2),
         }
 
+    async def _split_storyboard_panels(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        """Split a multi-panel storyboard image along white dividers and upload clean canvas-fitted panels."""
+        parent = await self._packages.get_package_run(execution.package_run_id) if execution.package_run_id else None
+        if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        image_ref = plan.get("image")
+        if not image_ref:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "拆格需要提供 storyboard image")
+        expected_raw = plan.get("expectedCount")
+        expected_count = int(expected_raw) if isinstance(expected_raw, (int, float)) and expected_raw > 0 else 0
+        ratio_raw = str(plan.get("ratio") or "16:9").split(" ")[0].strip()
+        target_w, target_h = resolve_canvas_dimensions(ratio_raw)
+        if target_w >= target_h:
+            target_w, target_h = 1280, 720
+        elif target_h > target_w:
+            target_w, target_h = 720, 1280
+        else:
+            target_w, target_h = 1024, 1024
+        title = str(plan.get("title") or "storyboard").strip() or "storyboard"
+        work_dir = self._export_path(execution.package_run_id, f".split-{uuid4().hex[:8]}")
+        work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            src_path = await self._materialize_story_media(image_ref, "image", execution, work_dir, "sheet")
+            from io import BytesIO
+            from PIL import Image
+
+            with Image.open(src_path) as im:
+                rgb_im = im.convert("RGB")
+                src_w, src_h = rgb_im.size
+                boxes = detect_storyboard_panel_boxes(rgb_im, expected_count=expected_count)
+                if expected_count > 0 and len(boxes) > expected_count:
+                    boxes = boxes[:expected_count]
+                panels: list[dict[str, Any]] = []
+                for idx, box in enumerate(boxes, start=1):
+                    crop = rgb_im.crop(box)
+                    fitted = _crop_and_fit_canvas(crop, target_w, target_h)
+                    buf = BytesIO()
+                    fitted.save(buf, format="PNG")
+                    saved = await self._assets.upload_asset(
+                        raw_bytes=buf.getvalue(),
+                        raw_filename_header=f"panel-{idx}.png",
+                        asset_id=None,
+                        name=f"{title}-panel-{idx}",
+                        kind="image",
+                        project=execution.package_id,
+                        owner_user_id=execution.owner_user_id,
+                        expected_revision=None,
+                        enforce_quota=False,
+                    )
+                    ref = saved.reference
+                    panels.append({
+                        "panelIndex": idx,
+                        "box": list(box),
+                        "width": target_w,
+                        "height": target_h,
+                        "ref": ref,
+                        "assetId": ref.get("assetId") if isinstance(ref, dict) else None,
+                        "assetVersion": ref.get("assetVersion") if isinstance(ref, dict) else None,
+                        "previewUrl": ref.get("previewUrl") if isinstance(ref, dict) else None,
+                    })
+            return {"panels": panels, "sourceSize": [src_w, src_h], "panelCount": len(panels)}
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    async def _concat_segment_clips(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        """Concatenate 1-12 completed panel sub-clips into one segment MP4 asset and extract QC/keyframes."""
+        parent = await self._packages.get_package_run(execution.package_run_id) if execution.package_run_id else None
+        if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+            raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        clips = plan.get("clips")
+        if not isinstance(clips, list) or not 1 <= len(clips) <= 12:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "需要 1 至 12 段已完成子镜头视频")
+        paths: list[Path] = []
+        for clip in clips:
+            run_id = clip.get("runId") if isinstance(clip, dict) else None
+            if not isinstance(run_id, str) or not run_id:
+                raise ApiError(400, "INVALID_EXPORT_PLAN", "子镜头缺少运行 ID")
+            try:
+                run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+            except ApiError as error:
+                if error.status_code == 404:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "子镜头运行不存在") from error
+                raise
+            pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
+            if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
+                    or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
+                raise ApiError(404, "OBJECT_NOT_FOUND", "子镜头运行不存在")
+            approved: list[Path] = []
+            for output in self._outputs(run):
+                if output["type"] != "video_list":
+                    continue
+                for url in output["value"]:
+                    path = self._archive_file(url, run.runId, "video")
+                    if path is not None and path.suffix.lower() == ".mp4":
+                        approved.append(path)
+            listed = clip.get("files")
+            chosen: list[Path] = []
+            if isinstance(listed, list) and listed:
+                for url in listed:
+                    path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
+                    if path is None or path not in approved:
+                        raise ApiError(404, "OBJECT_NOT_FOUND", "子镜头视频不是已归档产物")
+                    if path not in chosen:
+                        chosen.append(path)
+            else:
+                chosen = list(dict.fromkeys(approved))
+            if not chosen:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "子镜头没有已归档的 MP4 视频")
+            paths.append(chosen[0])
+
+        ffmpeg = await self._ffmpeg_path()
+        title = str(plan.get("title") or "segment").strip() or "segment"
+        work_dir = self._export_path(execution.package_run_id, f".concat-seg-{uuid4().hex[:8]}")
+        work_dir.mkdir(parents=True, exist_ok=True)
+        list_path = work_dir / "concat.txt"
+        out_path = work_dir / "segment-merged.mp4"
+        try:
+            list_path.write_text(
+                "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
+                encoding="utf-8",
+            )
+            code, _stdout, _stderr = await run_process(
+                [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
+                 "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(out_path)],
+                cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+            )
+            if code != 0 or not out_path.is_file() or out_path.stat().st_size <= 0:
+                code2, _stdout2, stderr2 = await run_process(
+                    [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                     "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", str(out_path)],
+                    cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                )
+                if code2 != 0 or not out_path.is_file() or out_path.stat().st_size <= 0:
+                    detail = stderr2.decode("utf-8", "replace")[-300:]
+                    raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 子镜头拼接失败：{detail or code2}")
+            raw_bytes = out_path.read_bytes()
+            if b"ftyp" not in raw_bytes[:12]:
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
+            saved = await self._assets.upload_asset(
+                raw_bytes=raw_bytes,
+                raw_filename_header="segment-merged.mp4",
+                asset_id=None,
+                name=f"{title}-merged",
+                kind="video",
+                project=execution.package_id,
+                owner_user_id=execution.owner_user_id,
+                expected_revision=None,
+                enforce_quota=False,
+            )
+            ref = saved.reference
+            kf = await self._extract_keyframes_from_path(out_path, title=title, execution=execution)
+            return {
+                "file": ref.get("previewUrl") if isinstance(ref, dict) else None,
+                "ref": ref,
+                "clipCount": len(paths),
+                **kf,
+            }
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
     async def write_export(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
@@ -1354,6 +1681,10 @@ class PackageRuntime:
             return await self._compose_episode(plan, execution)
         if plan.get("kind") == "video-keyframes" and execution.package_id in ("drama_studio", "drama_episode"):
             return await self._extract_video_keyframes(plan, execution)
+        if plan.get("kind") == "split-storyboard-panels" and execution.package_id in ("drama_studio", "drama_episode"):
+            return await self._split_storyboard_panels(plan, execution)
+        if plan.get("kind") == "concat-segment-clips" and execution.package_id in ("drama_studio", "drama_episode"):
+            return await self._concat_segment_clips(plan, execution)
         if plan.get("kind") == "story-video" and execution.package_id == "story_video":
             return await self._compose_story_video(plan, execution)
         if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":

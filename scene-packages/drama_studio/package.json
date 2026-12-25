@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.4.1",
+    "version": "3.5.0",
     "summary": "从剧本起稿与剧情审查、视觉定妆、分镜拆段到逐段出片、开场密集帧审片与整集拼片的双审查短剧工坊。",
     "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "adminRuns": {
@@ -513,6 +513,35 @@
           "first_frame",
           "keyframe"
         ]
+      },
+      {
+        "key": "production_route",
+        "type": "select",
+        "label": "出片路线（ref2va=默认原路线，分镜图作构图软锚；first_frame_refs=新路线 I2VA+Ref2VA 首帧硬锁并保留角色参考图与音色锁）",
+        "required": false,
+        "options": [
+          "ref2va",
+          "first_frame_refs",
+          "i2va_refs"
+        ],
+        "defaultValue": "ref2va"
+      },
+      {
+        "key": "panel_split_mode",
+        "type": "select",
+        "label": "首帧+参考分镜拆格模式（仅 production_route=first_frame_refs 时生效：first_panel=锁第1格首帧单次生成；per_panel=自动拆2–4格逐镜首帧出片并无损拼接）",
+        "required": false,
+        "options": [
+          "first_panel",
+          "per_panel"
+        ],
+        "defaultValue": "first_panel"
+      },
+      {
+        "key": "panel_keyframes",
+        "type": "image_list",
+        "label": "可选：逐格独立关键帧图列表（per_panel 模式下若已手工准备各格 16:9 高清图可直接传入，跳过自动裁格）",
+        "required": false
       },
       {
         "key": "storyboard_mode",
@@ -1449,6 +1478,9 @@
             "symbolic_prop_mode",
             "inherit_prev_last_frame",
             "prev_frame_mode",
+            "production_route",
+            "panel_split_mode",
+            "panel_keyframes",
             "auto_generate_storyboard_image",
             "require_storyboard_image"
           ],

@@ -69,6 +69,29 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   let segments;
   let skippedSegments = [];
   let totalRegisteredSegments = 0;
+  const expandSegmentClips = (seg, { jCutSec = 0, explicitTrim = null } = {}) => {
+    const segTrim = explicitTrim || (seg.trim && typeof seg.trim === "object" ? seg.trim : null);
+    const hasTrim = segTrim && (segTrim.trimStart != null || segTrim.trimEnd != null || segTrim.durationSec != null);
+    if (!hasTrim && Array.isArray(seg.subClips) && seg.subClips.length > 0) {
+      const validSubs = seg.subClips.filter((sub) => sub && sub.runId && Array.isArray(sub.files) && sub.files.length > 0);
+      if (validSubs.length > 0) {
+        return validSubs.map((sub, subIdx) => ({
+          runId: sub.runId,
+          files: prioritizeUpscaledFiles(sub.files),
+          ...(subIdx === 0 && jCutSec > 0 ? { jCutSec } : {}),
+        }));
+      }
+    }
+    return [{
+      runId: seg.sceneRunId,
+      files: prioritizeUpscaledFiles(seg.files),
+      ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
+      ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
+      ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
+      ...(jCutSec > 0 ? { jCutSec } : {}),
+    }];
+  };
+
   if (rawClips.length > 0) {
     planSegments = [];
     segments = [];
@@ -81,27 +104,28 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       if (!seg || seg.status !== "completed" || !seg.sceneRunId) {
         throw new Error(`剪辑单引用的分段未完成或不存在：${segId}`);
       }
-      const entry = { runId: seg.sceneRunId, files: prioritizeUpscaledFiles(seg.files) };
       const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
       const trimStart = item.trim_start ?? item.trimStart ?? item.in_sec ?? segTrim?.trimStart;
       const trimEnd = item.trim_end ?? item.trimEnd ?? item.out_sec ?? segTrim?.trimEnd;
       const durationSec = item.duration_sec ?? item.durationSec ?? segTrim?.durationSec;
       const jCutSec = item.j_cut_sec ?? item.jCutSec;
       const lCutSec = item.l_cut_sec ?? item.lCutSec;
-      if (trimStart != null && Number.isFinite(Number(trimStart))) entry.trimStart = Math.max(0, Number(trimStart));
-      if (trimEnd != null && Number.isFinite(Number(trimEnd))) entry.trimEnd = Math.max(0, Number(trimEnd));
-      if (durationSec != null && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0) {
-        entry.durationSec = Number(durationSec);
-      }
-      if (jCutSec != null && Number.isFinite(Number(jCutSec)) && Number(jCutSec) > 0) {
-        entry.jCutSec = Math.min(2.0, Number(jCutSec));
-      } else if (autoJCutSec > 0 && planSegments.length > 0) {
-        entry.jCutSec = autoJCutSec;
-      }
+      const resolvedJCut = jCutSec != null && Number.isFinite(Number(jCutSec)) && Number(jCutSec) > 0
+        ? Math.min(2.0, Number(jCutSec))
+        : (autoJCutSec > 0 && planSegments.length > 0 ? autoJCutSec : 0);
+      const explicitTrim = {
+        ...(trimStart != null && Number.isFinite(Number(trimStart)) ? { trimStart: Math.max(0, Number(trimStart)) } : {}),
+        ...(trimEnd != null && Number.isFinite(Number(trimEnd)) ? { trimEnd: Math.max(0, Number(trimEnd)) } : {}),
+        ...(durationSec != null && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0 ? { durationSec: Number(durationSec) } : {}),
+      };
+      const expanded = expandSegmentClips(seg, {
+        jCutSec: resolvedJCut,
+        explicitTrim: Object.keys(explicitTrim).length ? explicitTrim : null,
+      });
       if (lCutSec != null && Number.isFinite(Number(lCutSec)) && Number(lCutSec) > 0) {
-        entry.lCutSec = Math.min(2.0, Number(lCutSec));
+        expanded[expanded.length - 1].lCutSec = Math.min(2.0, Number(lCutSec));
       }
-      planSegments.push(entry);
+      planSegments.push(...expanded);
       segments.push(segId);
     }
   } else {
@@ -122,17 +146,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     }
     const targetList = allowPartial ? completed : ordered;
     skippedSegments = allowPartial ? incomplete.map(seg => seg.segment) : [];
-    planSegments = targetList.map((seg, idx) => {
-      const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
-      return {
-        runId: seg.sceneRunId,
-        files: prioritizeUpscaledFiles(seg.files),
-        ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
-        ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
-        ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
-        ...(autoJCutSec > 0 && idx > 0 ? { jCutSec: autoJCutSec } : {}),
-      };
-    });
+    planSegments = targetList.flatMap((seg, idx) =>
+      expandSegmentClips(seg, { jCutSec: autoJCutSec > 0 && idx > 0 ? autoJCutSec : 0 }),
+    );
     segments = targetList.map(seg => seg.segment);
   }
 

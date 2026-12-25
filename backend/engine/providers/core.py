@@ -1755,11 +1755,15 @@ class McpToolProvider:
 #   and renders Ref2VA end-to-end with 6s Blender previs MP4 guide.
 # - `POST /v1/images/edits` accepts `data:image/png;base64,...` in `refs[]`
 #   and renders a valid PNG end-to-end with minimax-h3-image-nvfp4.
+# - `POST /v1/videos` accepts `first_frame` (data:image/png;base64,...) together
+#   with `refs[]` (character PNG + WAV voice ref) on hybrid nvfp4 checkpoints
+#   (verified live 2026-12-25: HTTP 202, audio_refs count=1 mode=generate,
+#   4.46s @ 1024x608 in 46.5s, Frame 0 locked to Panel 2, 5yo voice preserved).
 # Every other generation media field stays unverified and must fail closed
 # before startup/submission.
 TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
     "image": frozenset({"references"}),
-    "ref2va": frozenset({"references", "audio_reference", "guide"}),
+    "ref2va": frozenset({"references", "audio_reference", "guide", "first_frame"}),
 }
 _TELA_STARTUP_STEP_FLAGS = TELA_STARTUP_STEP_FLAGS
 _TELA_WINDOWS_EMBED_PROMPT_LIMIT = TELA_WINDOWS_EMBED_PROMPT_LIMIT
@@ -2019,7 +2023,7 @@ class TelaProvider:
             audio = active_inputs.get("audio")
             if (kind == "image" and (guides or sounds or audio_refs or first_frames or last_frames or (frames is not None and frames != 1) or (audio is not None and audio != "none"))) or \
                 (kind == "video" and frames is not None and (not isinstance(frames, int) or frames < 5 or frames > 10000)) or \
-                (role == "fl2va" and (references or guides or audio_refs)) or (role == "ref2va" and (first_frames or last_frames)) or \
+                (role == "fl2va" and (references or guides or audio_refs)) or (role == "ref2va" and last_frames) or \
                 (audio == "forced" and not guides and not sounds) or (sounds and audio != "forced") or \
                 (audio_refs and audio is not None and audio != "generate"):
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela 帧数、角色与媒体组合不匹配")
