@@ -303,6 +303,7 @@ export interface PackagePresentation {
   resultLabels?: { sectionTitle?: string; emptyHint?: string; cta?: string };
   layout?: "page" | "workspace";
   workspace?: {
+    badge?: string;
     title?: string;
     subtitle?: string;
     resultTitle?: string;

@@ -6,10 +6,12 @@ import { buildCoverPrompt } from "../script.mjs";
 import { normalizeMediaList, runImageScene } from "../sdk.mjs";
 import {
   appendCoverTake,
+  assetRefIdentity,
   createEmptySeries,
   createEmptyStory,
   getSelectedFrameImage,
   loadDoc,
+  nextTakeId,
   normalizeRatioOption,
   resolveInheritedContext,
   safeId,
@@ -17,25 +19,27 @@ import {
   storyKey,
   storyStoreKey,
   syncStorySummary,
+  toRuntimeMediaRef,
   updateDoc,
 } from "../state.mjs";
 import { resolveEffectiveNegative, resolveEffectiveStyle } from "../style_presets.mjs";
 
 function collectCoverReferences(ctx, storyDoc, extraRefs = []) {
-  const manualRefs = normalizeMediaList(extraRefs);
-  const charRefs = (ctx.character_assets || []).map((r) => r.url || r).filter(Boolean);
-  const sceneRefs = (ctx.scene_assets || []).map((r) => r.url || r).filter(Boolean);
+  const manualRefs = normalizeMediaList(extraRefs).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const charRefs = (ctx.character_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const sceneRefs = (ctx.scene_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const frameRefs = (storyDoc.frames || [])
-    .map((f) => getSelectedFrameImage(f))
+    .map((f) => toRuntimeMediaRef(getSelectedFrameImage(f)))
     .filter(Boolean)
     .slice(0, 2);
 
   const combined = [];
   const seen = new Set();
-  for (const url of [...manualRefs, ...charRefs, ...sceneRefs, ...frameRefs]) {
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
-    combined.push(url);
+  for (const ref of [...manualRefs, ...charRefs, ...sceneRefs, ...frameRefs]) {
+    const id = assetRefIdentity(ref);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    combined.push(ref);
     if (combined.length >= 16) break;
   }
   return {
@@ -95,25 +99,28 @@ export async function generateCover({ framework, inputs = {}, log }) {
     log,
   });
 
-  const existingTakes = Array.isArray(storyDoc.cover?.takes) ? storyDoc.cover.takes : [];
-  const nextSeq = existingTakes.length + 1;
-  const takeId = `cover-${String(nextSeq).padStart(2, "0")}`;
-  const take = {
-    takeId,
-    image: res.media[0],
-    runId: res.runId,
-    prompt: finalPrompt,
-    ratio: coverRatio,
-    createdAt: new Date().toISOString(),
-  };
-
+  const createdAt = new Date().toISOString();
+  const coverImage = res.media[0];
+  let assignedTakeId = "";
   const { value: savedDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (doc) => {
-      appendCoverTake(doc, take, String(inputs.cover_prompt || "").trim());
-      doc.updatedAt = take.createdAt;
+      assignedTakeId = nextTakeId(doc.cover?.takes || [], "cover");
+      appendCoverTake(
+        doc,
+        {
+          takeId: assignedTakeId,
+          image: coverImage,
+          runId: res.runId,
+          prompt: finalPrompt,
+          ratio: coverRatio,
+          createdAt,
+        },
+        String(inputs.cover_prompt || "").trim(),
+      );
+      doc.updatedAt = createdAt;
     },
     log,
   );
@@ -125,9 +132,9 @@ export async function generateCover({ framework, inputs = {}, log }) {
       series,
       episodeNo,
       storyId: storyKey(series, episodeNo),
-      takeId,
-      cover: take.image,
-      image: take.image,
+      takeId: assignedTakeId,
+      cover: coverImage,
+      image: coverImage,
       ratio: coverRatio,
       runId: res.runId,
       refCount: refs.length,
@@ -139,7 +146,7 @@ export async function generateCover({ framework, inputs = {}, log }) {
         symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
         visualVerified: false,
       },
-      message: `已完成「${series} 第${episodeNo}篇」封面出图（${takeId}，画幅 ${coverRatio.split(" ")[0]}），请人工看图确认。`,
+      message: `已完成「${series} 第${episodeNo}篇」封面出图（${assignedTakeId}，画幅 ${coverRatio.split(" ")[0]}），请人工看图确认。`,
     },
   };
 }

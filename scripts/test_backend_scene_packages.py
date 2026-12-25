@@ -322,6 +322,23 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.media_type, "video/mp4")
             self.assertIn(b"ftypmp42story-video", response.raw_body)
 
+            admin_user = Principal("admin-1", "admin", "admin", True, package_ids=())
+            admin_response = await self.service.read_export(admin_user, "story_video", run.packageRunId)
+            self.assertEqual(admin_response.media_type, "video/mp4")
+            self.assertIn(b"ftypmp42story-video", admin_response.raw_body)
+
+            # Verify /api/v1/assets/<id>/versions/<v>/media previewUrl strings are accepted
+            img_preview = f"/api/v1/assets/{uploaded_img.reference['assetId']}/versions/{uploaded_img.reference['assetVersion']}/media"
+            aud_preview = f"/api/v1/assets/{uploaded_audio.reference['assetId']}/versions/{uploaded_audio.reference['assetVersion']}/media"
+            url_run = await self.run_package("story_video", {
+                "story": "素材链接测试。",
+                "narrative_gate": "off",
+                "images": [img_preview],
+                "voice_audio": [aud_preview],
+                "bgm_mode": "none",
+            })
+            self.assertEqual(url_run.status, "completed", url_run.snapshot)
+
             with self.assertRaises(ApiError):
                 await self.service.read_export(self.other, "story_video", run.packageRunId)
 
