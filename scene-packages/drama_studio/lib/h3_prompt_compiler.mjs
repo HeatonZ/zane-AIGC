@@ -18,9 +18,14 @@ export function formatH3Timestamp(seconds) {
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(3).padStart(6, "0")}`;
 }
 
-export function resolveH3Mode({ useFirstFrameLock = false, hasLastFrame = false, refEntries = [] } = {}) {
+export function resolveH3Mode({ useFirstFrameLock = false, hasLastFrame = false, refEntries = [], voiceRefEntries = [], allowHybridMode = false } = {}) {
   if (useFirstFrameLock && hasLastFrame) return "fl2va";
-  if (useFirstFrameLock) return "i2va";
+  if (useFirstFrameLock) {
+    const hasRefs = (Array.isArray(refEntries) && refEntries.length > 0)
+      || (Array.isArray(voiceRefEntries) && voiceRefEntries.length > 0);
+    if (allowHybridMode && hasRefs) return "i2va_ref2va";
+    return "i2va";
+  }
   if (Array.isArray(refEntries) && refEntries.length > 0) return "ref2va";
   return "t2va";
 }
@@ -185,8 +190,10 @@ export function buildH3StructuredPromptBlock({
   allowBackgroundMusic = false,
   allowInnerMonologue = true,
   shotMode = "standard",
+  allowHybridMode = false,
 } = {}) {
-  const mode = resolveH3Mode({ useFirstFrameLock, hasLastFrame, refEntries });
+  const mode = resolveH3Mode({ useFirstFrameLock, hasLastFrame, refEntries, voiceRefEntries, allowHybridMode });
+  const isRefFamily = mode === "ref2va" || mode === "i2va_ref2va";
   const effectiveDuration = Math.max(2, Number(durationSec) || 12).toFixed(2);
   const soundscape = "Crisp diegetic ambient atmosphere, realistic physical foley (footsteps, cloth rustle, prop impacts, subtle breaths), no repeated dialogue.";
   const nonDiegeticMusic = allowBackgroundMusic
@@ -198,7 +205,10 @@ export function buildH3StructuredPromptBlock({
   let prevFramePicTag = null;
   let subjectIdx = 1;
 
-  if (mode === "ref2va") {
+  if (isRefFamily) {
+    if (mode === "i2va_ref2va") {
+      subjectDefLines.push("First Frame (locked 0.00s opening frame of [Shot 1]): exact visual composition, framing, lighting, character faces, and textures to open seamlessly from; do NOT renumber the first frame as <Picture 1>.");
+    }
     for (let i = 0; i < refEntries.length; i++) {
       const entry = refEntries[i];
       const picTag = `<Picture ${i + 1}>`;
@@ -241,15 +251,29 @@ export function buildH3StructuredPromptBlock({
     shotMode,
   });
 
-  if (mode === "ref2va") {
-    const detailedText = (prevFramePicTag && /^\[Shot 1\]\s+/.test(timeline.text))
-      ? timeline.text.replace(/^\[Shot 1\]\s+/, `[Shot 1] Opening seamlessly from the exact end-frame composition, lighting, and pose of ${prevFramePicTag}, `)
+  if (isRefFamily) {
+    const openingPrefix = mode === "i2va_ref2va" && !/^\[Shot 1\]\s+Opening seamlessly/i.test(timeline.text)
+      ? "[Shot 1] Opening seamlessly from the exact first frame, "
+      : (prevFramePicTag && /^\[Shot 1\]\s+/.test(timeline.text)
+        ? `[Shot 1] Opening seamlessly from the exact end-frame composition, lighting, and pose of ${prevFramePicTag}, `
+        : "");
+    const detailedText = openingPrefix
+      ? timeline.text.replace(/^\[Shot 1\]\s+/, openingPrefix)
       : timeline.text;
+    const headerLabel = mode === "i2va_ref2va"
+      ? "【MiniMax-H3 I2VA+Ref2VA Official Structured Prompt】"
+      : "【MiniMax-H3 Ref2VA Official Structured Prompt】";
+    const summaryText = mode === "i2va_ref2va"
+      ? `${style ? `${style}. ` : ""}First-frame locked ${effectiveDuration}s sequence with character/scene/voice reference conditioning and ${timeline.shotCount} clean shot(s).`
+      : `${style ? `${style}. ` : ""}Multi-reference ${effectiveDuration}s dramatic sequence with strict character/scene/storyboard lock and ${timeline.shotCount} clean hard-cut shot(s).`;
+    const retentionText = mode === "i2va_ref2va"
+      ? "retention_analysis: Open [Shot 1] at 0.00 seconds seamlessly from the locked first frame preserving exact composition, lighting, textures, and facial fidelity; keep all defined <Picture N> subject/prop/scene identities and match <Audio M> voice timbres to speaking subjects; never render grid borders or text overlays."
+      : "retention_analysis: Strictly preserve all defined subject facial features, costumes, props, and environment lighting from their source reference pictures; follow storyboard framing without rendering grid borders or text overlays; open [Shot 1] seamlessly from storyboard Panel 1 orientation and blocking to prevent early-frame morphing or clipping; match reference audio voice timbres to speaking subjects.";
     const sections = [
-      "【MiniMax-H3 Ref2VA Official Structured Prompt】",
+      headerLabel,
       `subject_definitions:\n${subjectDefLines.join("\n")}`,
-      `summary: ${style ? `${style}. ` : ""}Multi-reference ${effectiveDuration}s dramatic sequence with strict character/scene/storyboard lock and ${timeline.shotCount} clean hard-cut shot(s).`,
-      "retention_analysis: Strictly preserve all defined subject facial features, costumes, props, and environment lighting from their source reference pictures; follow storyboard framing without rendering grid borders or text overlays; open [Shot 1] seamlessly from storyboard Panel 1 orientation and blocking to prevent early-frame morphing or clipping; match reference audio voice timbres to speaking subjects.",
+      `summary: ${summaryText}`,
+      retentionText,
       `detailed_description: ${detailedText}`,
       `overall_soundscape: ${soundscape}`,
       `non_diegetic_music: ${nonDiegeticMusic}`,

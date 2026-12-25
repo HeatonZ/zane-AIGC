@@ -881,7 +881,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const path = await import("node:path");
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.4.1");
+    expect(pkgJson.zaneScenePackage.version).toMatch(/^3\.\d+\.\d+$/);
 
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).not.toMatch(/type\s*=\s*["']password["']/i);
@@ -903,5 +903,198 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(css).toContain(".secret-mask-input");
     expect(css).toContain("-webkit-text-security: disc");
     expect(css).toContain("@media (max-width: 720px)");
+  });
+
+  test("v3.5.0 首帧+参考（first_frame_refs / I2VA+Ref2VA）双轨路线、拆格拼接、brief 覆盖旧 panels 与逐格审片", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { buildReviewAuditChecklist } = await import("../lib/director.mjs");
+    const { resolveH3Mode, buildH3StructuredPromptBlock } = await import("../lib/h3_prompt_compiler.mjs");
+
+    // 1. h3_prompt_compiler 支持 i2va_ref2va，不改写原 ref2va / i2va
+    expect(resolveH3Mode({ useFirstFrameLock: true, refEntries: [{ role: "character", name: "唐欣妍" }], allowHybridMode: true })).toBe("i2va_ref2va");
+    expect(resolveH3Mode({ useFirstFrameLock: true, refEntries: [{ role: "character", name: "唐欣妍" }] })).toBe("i2va");
+    expect(resolveH3Mode({ useFirstFrameLock: false, refEntries: [{ role: "character", name: "唐欣妍" }] })).toBe("ref2va");
+    const compiledHybrid = buildH3StructuredPromptBlock({
+      useFirstFrameLock: true,
+      allowHybridMode: true,
+      durationSec: 4,
+      brief: "唐欣妍按石微笑",
+      orderedBeats: [{ visual: "唐欣妍按石微笑", speaker: "唐欣妍", dialogue: "急什么，石头醒了呢。" }],
+      refEntries: [{ role: "character", name: "唐欣妍", label: "角色定妆参考图（唐欣妍）" }],
+      voiceRefEntries: [{ name: "唐欣妍", label: "5岁奶音" }],
+      shotMode: "fast_cut",
+    });
+    expect(compiledHybrid.mode).toBe("i2va_ref2va");
+    expect(compiledHybrid.block).toContain("do NOT renumber the first frame as <Picture 1>");
+    expect(compiledHybrid.block).toContain("Opening seamlessly from the exact first frame");
+
+    // 2. review_segment 核验清单新增「分镜图逐格对照核验」
+    const checklist = buildReviewAuditChecklist({ segment: "s03" }, null, null, null);
+    expect(checklist.some((item) => item.dimension.includes("分镜图逐格对照核验"))).toBe(true);
+
+    // 3. 完整双轨测试：default ref2va 不受影响；first_frame_refs (first_panel & per_panel) 端到端闭环
+    const videoCalls = [];
+    const exportCalls = [];
+    const mock = createMockFramework({
+      video: ({ runId, inputValues }) => {
+        videoCalls.push({ runId, inputValues });
+        return {
+          runId,
+          status: "completed",
+          outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/seg.mp4`] }],
+        };
+      },
+    });
+    mock.framework.localExport.writePlan = async (plan) => {
+      exportCalls.push(structuredClone(plan));
+      if (plan.kind === "split-storyboard-panels") {
+        return {
+          panels: [
+            { panelIndex: 1, ref: { assetId: "p1", assetVersion: 1, previewUrl: "/p1.png" } },
+            { panelIndex: 2, ref: { assetId: "p2", assetVersion: 1, previewUrl: "/p2.png" } },
+            { panelIndex: 3, ref: { assetId: "p3", assetVersion: 1, previewUrl: "/p3.png" } },
+          ],
+          panelCount: 3,
+        };
+      }
+      if (plan.kind === "concat-segment-clips") {
+        return {
+          file: "/api/v1/assets/stitched/versions/1/media",
+          ref: { assetId: "stitched", assetVersion: 1, previewUrl: "/api/v1/assets/stitched/versions/1/media" },
+          frames: [{ position: "start", timestampSec: 0, previewUrl: "/f/s.png" }],
+          lastFrame: { assetId: "lf-1", assetVersion: 1, previewUrl: "/f/e.png" },
+          contactSheet: { previewUrl: "/f/cs.png", fps: 1 },
+          openingSheet: { previewUrl: "/f/open.png", fps: 4, windowSec: 3 },
+          qc: { passed: true, warnings: [], probe: { width: 1920, height: 1080, fps: 24, durationSec: 10 } },
+        };
+      }
+      if (plan.kind === "video-keyframes") {
+        return {
+          frames: [{ position: "start", timestampSec: 0, previewUrl: "/f/s.png" }],
+          lastFrame: { assetId: "lf-2", assetVersion: 1, previewUrl: "/f/e.png" },
+          contactSheet: { previewUrl: "/f/cs.png", fps: 1 },
+          openingSheet: { previewUrl: "/f/open.png", fps: 4, windowSec: 3 },
+          qc: { passed: true, warnings: [], probe: { width: 1920, height: 1080, fps: 24, durationSec: 10 } },
+        };
+      }
+      return { url: "/api/v1/self/exports/merged.mp4", mode: "concat_copy", durationSec: 10 };
+    };
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "双轨路线测试剧",
+        series_bible: "唐欣妍：5岁女童。玄冥长老：50岁男长老。",
+        character_assets: [
+          { ...TANG_REF, voiceRef: "/v/txy.wav", voiceNote: "5岁奶音" },
+          { assetId: "elder-1", assetVersion: 1, assetName: "双轨路线测试剧-玄冥长老", voiceRef: "/v/elder.wav", voiceNote: "威严男声" },
+        ],
+        scene_assets: [PLAZA_REF],
+      },
+    });
+    await pkg.run({ action: "create_episode", inputs: { series: "双轨路线测试剧", episode_no: "1", script: "唐欣妍登阶。" } });
+    const eKey = stateMod.episodeStoreKey("双轨路线测试剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.segments = {
+      s03: {
+        segment: "s03",
+        status: "draft",
+        storyboard_mode: "sheet",
+        panel_count: 3,
+        storyboard_image: { assetId: "sb-s03", assetVersion: 1, previewUrl: "/sb-s03.png" },
+        brief: "旧brief",
+        panels: [
+          { panel_index: 1, visual: "旧反打背影穿模镜头", speaker: "玄冥长老", dialogue: "快滚！" },
+          { panel_index: 2, visual: "旧手部镜头", speaker: "唐欣妍", dialogue: "急什么。" },
+          { panel_index: 3, visual: "旧光点镜头", speaker: "玄冥长老", dialogue: "不可能！" },
+        ],
+      },
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+
+    const newBrief = [
+      "剧情概要：严格对齐分镜 3 格",
+      "S03-1｜低角度英雄仰拍｜机位/运镜：极低机位正面微推｜唐欣妍占画面 65% 正面踏阶，长老紧贴右后肩抱臂｜台词：玄冥长老：装神弄鬼，快滚下来省得丢人！",
+      "S03-2｜双主体近景｜机位/运镜：静止微推｜左石右人，唐欣妍小手按石侧脸微笑｜台词：唐欣妍：急什么，石头醒了呢。",
+      "S03-3｜过肩爆发景｜机位/运镜：锁死过肩构图｜骨龄石仅最下方1颗金点亮，长老瞪眼张嘴｜台词：玄冥长老：这……怎么可能？！",
+    ].join("\n");
+
+    // 3a. 默认 ref2va 仍不传 first_frame，且新 brief 覆盖旧 panels
+    const dryRef = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "双轨路线测试剧", episode_no: "1", segment: "s03", brief: newBrief, target_seconds: 10, dry_run: true },
+    });
+    expect(dryRef.outputs.productionRoute).toBe("ref2va");
+    expect(dryRef.outputs.sceneInputsPreview.mode).toBe("Ref2VA");
+    expect(dryRef.outputs.sceneInputsPreview.hasFirstFrame).toBe(false);
+    expect(dryRef.outputs.sceneInputsPreview.prompt).not.toContain("旧反打背影穿模镜头");
+    expect(dryRef.outputs.sceneInputsPreview.prompt).toContain("低角度英雄仰拍");
+
+    // 3b. first_frame_refs + first_panel：裁第1格锁 first_frame，同时保留 references 与 audio_references
+    videoCalls.length = 0;
+    exportCalls.length = 0;
+    const fpRun = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "双轨路线测试剧",
+        episode_no: "1",
+        segment: "s03",
+        brief: newBrief,
+        target_seconds: 10,
+        production_route: "first_frame_refs",
+        panel_split_mode: "first_panel",
+      },
+    });
+    expect(exportCalls.some((p) => p.kind === "split-storyboard-panels")).toBe(true);
+    expect(videoCalls).toHaveLength(1);
+    expect(videoCalls[0].inputValues.first_frame).toHaveLength(1);
+    expect(videoCalls[0].inputValues.first_frame[0].assetId).toBe("p1");
+    expect(videoCalls[0].inputValues.references.length).toBeGreaterThanOrEqual(2);
+    expect(videoCalls[0].inputValues.audio_references.length).toBeGreaterThanOrEqual(1);
+    expect(fpRun.outputs.receipt.mode).toBe("I2VA_Ref2VA");
+    expect(fpRun.outputs.receipt.productionRoute).toBe("first_frame_refs");
+    // 同时确认显式 brief 覆盖并更新了存储的 record.panels
+    const afterFp = (await mock.framework.store.get(eKey)).value;
+    expect(afterFp.segments.s03.panels[0].visual).toContain("唐欣妍占画面 65% 正面踏阶");
+
+    // 3c. first_frame_refs + per_panel：3 格逐镜首帧出片 + 拼接 + assemble_episode 自动展开 subClips
+    videoCalls.length = 0;
+    exportCalls.length = 0;
+    const ppRun = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "双轨路线测试剧",
+        episode_no: "1",
+        segment: "s03",
+        brief: newBrief,
+        target_seconds: 10,
+        production_route: "first_frame_refs",
+        panel_split_mode: "per_panel",
+      },
+    });
+    expect(videoCalls).toHaveLength(3);
+    expect(videoCalls.map((c) => c.inputValues.first_frame[0].assetId)).toEqual(["p1", "p2", "p3"]);
+    expect(videoCalls.every((c) => Array.isArray(c.inputValues.audio_references) && c.inputValues.audio_references.length >= 1)).toBe(true);
+    expect(videoCalls.map((c) => c.inputValues.time)).toEqual([3, 3, 4]);
+    expect(exportCalls.some((p) => p.kind === "concat-segment-clips" && p.clips.length === 3)).toBe(true);
+    expect(ppRun.outputs.receipt.subClipCount).toBe(3);
+    expect(ppRun.outputs.receipt.hasOpeningSheet).toBe(true);
+    expect(ppRun.outputs.openingSheet).toBeTruthy();
+
+    // 3d. assemble_episode 展开 subClips 为 3 条底层子运行片段
+    exportCalls.length = 0;
+    await pkg.run({ action: "assemble_episode", inputs: { series: "双轨路线测试剧", episode_no: "1" } });
+    const epPlan = exportCalls.find((p) => p.kind === "episode-video");
+    expect(epPlan).toBeTruthy();
+    expect(epPlan.segments).toHaveLength(3);
+
+    // 4. package.json 与 admin-ui 契约核对
+    const pkgDir = path.resolve(import.meta.dir, "..");
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+    expect(pkgJson.zaneScenePackage.version).toBe("3.5.0");
+    const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
+    expect(html).toContain('id="retake-route-select"');
   });
 });

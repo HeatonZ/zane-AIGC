@@ -855,3 +855,138 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             ),
             "自定义标题",
         )
+
+    def test_detect_storyboard_panel_boxes_supports_3panel_L_and_2x2_and_2panel(self) -> None:
+        from PIL import Image, ImageDraw
+        from backend.domains.packages.runtime import detect_storyboard_panel_boxes
+
+        # 3-panel L-layout: full vertical divider + right-half horizontal divider
+        canvas = Image.new("RGB", (800, 400), (0, 0, 0))
+        d = ImageDraw.Draw(canvas)
+        d.rectangle([398, 0, 402, 399], fill=(255, 255, 255))
+        d.rectangle([403, 198, 799, 202], fill=(255, 255, 255))
+        boxes3 = detect_storyboard_panel_boxes(canvas, expected_count=3)
+        self.assertEqual(len(boxes3), 3)
+        self.assertLessEqual(boxes3[0][2], 396)
+        self.assertEqual(boxes3[0][3], 400)
+        self.assertGreaterEqual(boxes3[1][0], 405)
+        self.assertLessEqual(boxes3[1][3], 196)
+        self.assertGreaterEqual(boxes3[2][1], 205)
+
+        # 2x2 4-panel grid
+        grid = Image.new("RGB", (800, 400), (0, 0, 0))
+        dg = ImageDraw.Draw(grid)
+        dg.rectangle([398, 0, 402, 399], fill=(255, 255, 255))
+        dg.rectangle([0, 198, 799, 202], fill=(255, 255, 255))
+        boxes4 = detect_storyboard_panel_boxes(grid, expected_count=4)
+        self.assertEqual(len(boxes4), 4)
+        self.assertLessEqual(boxes4[0][2], 396)
+        self.assertLessEqual(boxes4[0][3], 196)
+        self.assertGreaterEqual(boxes4[3][0], 405)
+        self.assertGreaterEqual(boxes4[3][1], 205)
+
+        # 2-panel side-by-side
+        two = Image.new("RGB", (800, 400), (0, 0, 0))
+        dt = ImageDraw.Draw(two)
+        dt.rectangle([398, 0, 402, 399], fill=(255, 255, 255))
+        boxes2 = detect_storyboard_panel_boxes(two, expected_count=2)
+        self.assertEqual(len(boxes2), 2)
+        self.assertLessEqual(boxes2[0][2], 396)
+        self.assertGreaterEqual(boxes2[1][0], 405)
+
+    async def test_compose_episode_supports_owner_scoped_video_asset_url_and_blocks_other_user(self) -> None:
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00stitched-per-panel"
+        uploaded_video = await self.assets.upload_asset(
+            raw_bytes=mp4_bytes,
+            raw_filename_header="s03-stitched.mp4",
+            asset_id=None,
+            name="s03-stitched.mp4",
+            kind="video",
+            project="drama_studio",
+            owner_user_id=self.user.user_id,
+            expected_revision=None,
+            enforce_quota=False,
+        )
+        asset_url = (
+            f"/api/v1/assets/{uploaded_video.reference['assetId']}"
+            f"/versions/{uploaded_video.reference['assetVersion']}/media"
+        )
+        seg_run_id = str(uuid4())
+        seg_detail = mock.Mock(
+            runId=seg_run_id,
+            status="completed",
+            ownerUserId=self.user.user_id,
+            packageRunId="pkg-run-seg-ffr",
+            outputs=[],
+            steps=[],
+            workflow={"steps": []},
+        )
+        fake_pkg_run = mock.Mock(package_id="drama_studio", owner_user_id=self.user.user_id)
+        ep_exec = PackageExecution("drama_studio", "pkg-run-assemble-ffr", self.user, self.user.user_id)
+
+        async def fake_run_process(cmd, **_kwargs):
+            exe = Path(cmd[0]).name.lower()
+            if "ffprobe" in exe:
+                payload = json.dumps({
+                    "format": {"duration": "8.0"},
+                    "streams": [{"codec_type": "video", "width": 1024, "height": 608, "r_frame_rate": "24/1"},
+                                {"codec_type": "audio"}],
+                }).encode("utf-8")
+                return 0, payload, b""
+            out = Path(cmd[-1])
+            if str(out) != "-":
+                out.write_bytes(mp4_bytes)
+            return 0, b"", b""
+
+        with (
+            mock.patch.object(self.runtime._packages, "get_package_run", return_value=fake_pkg_run),
+            mock.patch.object(self.runs, "get_run", return_value=seg_detail),
+            mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"),
+            mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"),
+            mock.patch("backend.domains.packages.runtime.run_process", side_effect=fake_run_process),
+        ):
+            # 1. concat_copy without trim
+            composed_copy = await self.runtime._compose_episode(
+                {"kind": "episode-video", "segments": [{"runId": seg_run_id, "files": [asset_url]}]},
+                ep_exec,
+            )
+            self.assertEqual(composed_copy["mode"], "concat_copy")
+            self.assertEqual(composed_copy["segments"], 1)
+
+            # 2. nle_master with trimStart/trimEnd
+            composed_nle = await self.runtime._compose_episode(
+                {
+                    "kind": "episode-video",
+                    "segments": [{"runId": seg_run_id, "files": [asset_url], "trimStart": 0.5, "trimEnd": 4.0}],
+                    "audioLimiter": False,
+                },
+                ep_exec,
+            )
+            self.assertEqual(composed_nle["mode"], "nle_master")
+            self.assertEqual(composed_nle["segments"], 1)
+
+            export_dir = self.runtime._export_path(ep_exec.package_run_id, "episode.mp4").parent
+            self.assertEqual([p.name for p in export_dir.iterdir() if p.name.startswith(".nle-")], [])
+
+        # 3. Cross-user video asset URL is rejected with 404
+        other_seg_detail = mock.Mock(
+            runId=seg_run_id,
+            status="completed",
+            ownerUserId=self.other.user_id,
+            packageRunId="pkg-run-seg-other",
+            outputs=[],
+            steps=[],
+            workflow={"steps": []},
+        )
+        other_pkg_run = mock.Mock(package_id="drama_studio", owner_user_id=self.other.user_id)
+        other_exec = PackageExecution("drama_studio", "pkg-run-assemble-other", self.other, self.other.user_id)
+        with (
+            mock.patch.object(self.runtime._packages, "get_package_run", return_value=other_pkg_run),
+            mock.patch.object(self.runs, "get_run", return_value=other_seg_detail),
+        ):
+            with self.assertRaises(ApiError) as caught:
+                await self.runtime._compose_episode(
+                    {"kind": "episode-video", "segments": [{"runId": seg_run_id, "files": [asset_url]}]},
+                    other_exec,
+                )
+            self.assertEqual(caught.exception.status_code, 404)

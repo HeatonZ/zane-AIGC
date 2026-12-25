@@ -422,6 +422,10 @@ export function buildReviewAuditChecklist(segmentRecord, prevSegmentRecord, qc =
       check: "实际试听成片音轨（绝不以台词脚本代替），核对每个说话人的音色年龄感（如 5 岁幼童奶音 vs 成年人）、男女声归属是否全程稳定，有无中途变声、串龄、嘴型错配或非法 BGM。",
     },
     {
+      dimension: "分镜图逐格对照核验（景别/光点与道具状态/表情强度）",
+      check: "逐格将成片 contactSheet/关键帧 与本段分镜图并排对照：每格景别是否拉太远、主体占比是否一致、道具发光点位置/激活态是否跳位（如底点误跳碑顶）、关键人物表情强度是否到位且无多余烟雾贴片。",
+    },
+    {
       dimension: "景别与构图",
       check: director.camera_plan
         ? `核对是否执行了预定运镜与构图：${director.camera_plan}`

@@ -118,22 +118,7 @@ function pickRetakeAssets(available, pinned, role) {
   return { filtered, applied: true, matchedSelectors: filtered.map(ref => ref.assetId) };
 }
 
-function deriveBeatsFromSegment(plannedSeg, brief) {
-  if (Array.isArray(plannedSeg?.panels) && plannedSeg.panels.length > 0) {
-    return plannedSeg.panels
-      .filter((p) => p && typeof p === "object" && (p.visual || p.action || p.summary || p.dialogue))
-      .map((p, idx) => ({
-        order: Number(p.panel_index) || (idx + 1),
-        shot_type: String(p.shot_type || "").trim(),
-        camera_move: String(p.camera || p.camera_move || "").trim(),
-        visual: String(p.visual || p.action || p.summary || "").trim(),
-        dialogue: String(p.dialogue || "").trim(),
-        speaker: String(p.speaker || "").trim(),
-        ...(Number.isFinite(Number(p.duration_sec)) && Number(p.duration_sec) > 0
-          ? { duration_sec: Number(p.duration_sec) }
-          : {}),
-      }));
-  }
+function parseBriefPanelLines(brief) {
   const lines = String(brief || "").replace(/\r\n/g, "\n").split("\n");
   const parsed = [];
   for (const rawLine of lines) {
@@ -178,6 +163,78 @@ function deriveBeatsFromSegment(plannedSeg, brief) {
     }
   }
   return parsed;
+}
+
+function deriveBeatsFromSegment(plannedSeg, brief, { explicitBrief = false } = {}) {
+  const parsedFromBrief = parseBriefPanelLines(brief);
+  if (explicitBrief && parsedFromBrief.length > 0) {
+    return parsedFromBrief;
+  }
+  if (Array.isArray(plannedSeg?.panels) && plannedSeg.panels.length > 0) {
+    return plannedSeg.panels
+      .filter((p) => p && typeof p === "object" && (p.visual || p.action || p.summary || p.dialogue))
+      .map((p, idx) => ({
+        order: Number(p.panel_index) || (idx + 1),
+        shot_type: String(p.shot_type || "").trim(),
+        camera_move: String(p.camera || p.camera_move || "").trim(),
+        visual: String(p.visual || p.action || p.summary || "").trim(),
+        dialogue: String(p.dialogue || "").trim(),
+        speaker: String(p.speaker || "").trim(),
+        ...(Number.isFinite(Number(p.duration_sec)) && Number(p.duration_sec) > 0
+          ? { duration_sec: Number(p.duration_sec) }
+          : {}),
+      }));
+  }
+  return parsedFromBrief;
+}
+
+function computePanelDurations(totalSeconds, panelCount) {
+  const count = Math.max(1, panelCount);
+  const minTotal = count * 3;
+  const target = Math.max(minTotal, Math.min(30, Math.round(Number(totalSeconds) || minTotal)));
+  const base = Math.floor(target / count);
+  const rem = target - base * count;
+  const durations = [];
+  for (let i = 0; i < count; i++) {
+    durations.push(base + (i >= count - rem ? 1 : 0));
+  }
+  return durations;
+}
+
+function extractPanelBriefLine(beat, idx) {
+  const bits = [
+    beat?.shot_type ? String(beat.shot_type).trim() : "",
+    beat?.camera_move || beat?.camera ? `机位/运镜：${String(beat.camera_move || beat.camera).trim()}` : "",
+    beat?.visual || beat?.action || beat?.summary ? String(beat.visual || beat.action || beat.summary).trim() : "",
+    beat?.dialogue ? `台词：${beat.speaker ? `${beat.speaker}：` : ""}${String(beat.dialogue).trim()}` : "",
+  ].filter(Boolean);
+  return `${idx + 1}｜${bits.join("｜")}`;
+}
+
+function filterVoiceEntriesForPanel(voiceEntries, panelText, speakerName) {
+  if (!Array.isArray(voiceEntries) || !voiceEntries.length) return [];
+  const haystack = `${speakerName || ""}\n${panelText || ""}`;
+  const matched = voiceEntries.filter((entry) => {
+    const cleanName = String(entry?.name || "")
+      .replace(/[（(][^）)]*[）)]/g, "")
+      .replace(/·.*$/, "")
+      .trim();
+    if (!cleanName) return false;
+    return haystack.includes(cleanName) || (speakerName && (speakerName.includes(cleanName) || cleanName.includes(speakerName)));
+  });
+  return matched.length ? matched : voiceEntries;
+}
+
+function normalizeBriefPanelRecords(parsedBeats, segment) {
+  return parsedBeats.map((b, idx) => ({
+    panel_index: idx + 1,
+    panel_no: `${segment.toUpperCase()}-${idx + 1}`,
+    shot_type: b.shot_type || "",
+    camera: b.camera_move || "",
+    visual: b.visual || "",
+    speaker: b.speaker || "",
+    dialogue: b.dialogue || "",
+  }));
 }
 
 function summarizeBriefWithoutPanelLines(brief) {
@@ -245,8 +302,18 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
   const plannedSeg = epBefore.segments?.[segment];
   const orderedBeats = normalizeOrderedBeats(inputs.beats);
-  const rawBrief = (typeof inputs.brief === "string" && inputs.brief.trim())
-    || (typeof plannedSeg?.brief === "string" ? plannedSeg.brief.trim() : "");
+  const inputBriefRaw = typeof inputs.brief === "string" ? inputs.brief.trim() : "";
+  const storedBriefRaw = typeof plannedSeg?.brief === "string" ? plannedSeg.brief.trim() : "";
+  const explicitBriefChanged = Boolean(inputBriefRaw && inputBriefRaw !== storedBriefRaw);
+  const rawBrief = inputBriefRaw || storedBriefRaw;
+  const rawRoute = String(inputs.production_route || "").trim().toLowerCase();
+  const productionRoute = (rawRoute === "first_frame_refs" || rawRoute === "i2va_refs") ? "first_frame_refs" : "ref2va";
+  const rawSplitMode = String(inputs.panel_split_mode || "").trim().toLowerCase();
+  const panelSplitMode = productionRoute === "first_frame_refs"
+    ? (rawSplitMode === "per_panel" ? "per_panel" : "first_panel")
+    : "none";
+  const isFirstFrameRefsRoute = productionRoute === "first_frame_refs";
+  const isPerPanelRoute = isFirstFrameRefsRoute && panelSplitMode === "per_panel";
   const prelimSeconds = Number(inputs.target_seconds ?? plannedSeg?.target_seconds) || formatPreset.recommendedSegmentSeconds;
   const beatsInfo = buildTemporalBeatsBlock(orderedBeats, rawBrief, prelimSeconds);
   const brief = rawBrief || beatsInfo.derivedBrief;
@@ -448,24 +515,30 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const prevLastFrame = previousFrame && !isMultiPanelAlias(previousFrame.lastFrame) ? previousFrame : null;
   const wantsFirstFrameLock = requestedPrevFrameMode === "first_frame";
   const wantsKeyframeLock = Boolean(explicitKeyframeRef) || requestedPrevFrameMode === "keyframe";
-  const useKeyframeFirstFrame = Boolean(activeKeyframeRef);
+  const useFirstFrameRefsFirstPanel = isFirstFrameRefsRoute && !isPerPanelRoute;
+  const useKeyframeFirstFrame = Boolean(activeKeyframeRef) || (useFirstFrameRefsFirstPanel && Boolean(segmentKeyframeImage || (!isMultiPanelSheet && videoStoryboardImage) || isMultiPanelSheet));
   const usePrevLastFirstFrame = !useKeyframeFirstFrame && wantsFirstFrameLock && prevLastFrame?.exactEnd === true;
-  const useFirstFrameLock = useKeyframeFirstFrame || usePrevLastFirstFrame;
-  const firstFrameSource = useKeyframeFirstFrame
-    ? "keyframe"
-    : (usePrevLastFirstFrame ? "prev_last_frame" : null);
-  const prevFrameModeUsed = useKeyframeFirstFrame
-    ? "keyframe"
-    : (usePrevLastFirstFrame ? "first_frame" : "reference");
-  const prevFrameModeFallback = wantsKeyframeLock && !activeKeyframeRef
-    ? (isMultiPanelSheet
-      ? "本段为多格分镜表，不能作为 I2VA 首帧硬锁；已自动改用 Ref2VA 模式并以分镜图作为构图主锚发送。"
-      : "未找到本段关键帧/分镜参考图，已自动回退为 reference 模式。")
-    : (wantsFirstFrameLock && !prevLastFrame
-      ? "未找到上一段尾帧（例如首段 s01），已自动回退为 reference 模式。"
-      : (wantsFirstFrameLock && !useKeyframeFirstFrame && prevLastFrame && !prevLastFrame.exactEnd
-        ? "上一段仅有旧版近尾采样，已降为参考图，不做精确首帧锁定。" : null));
-  const headRefEntries = useFirstFrameLock
+  const useFirstFrameLock = useKeyframeFirstFrame || usePrevLastFirstFrame || isPerPanelRoute;
+  const firstFrameSource = isPerPanelRoute
+    ? "storyboard_panels"
+    : (useFirstFrameRefsFirstPanel
+      ? (explicitKeyframeRef ? "keyframe" : (isMultiPanelSheet ? "storyboard_panel_1_crop" : "storyboard_single_frame"))
+      : (useKeyframeFirstFrame ? "keyframe" : (usePrevLastFirstFrame ? "prev_last_frame" : null)));
+  const prevFrameModeUsed = isFirstFrameRefsRoute
+    ? (isPerPanelRoute ? "per_panel_first_frame" : "first_frame_refs")
+    : (useKeyframeFirstFrame ? "keyframe" : (usePrevLastFirstFrame ? "first_frame" : "reference"));
+  const prevFrameModeFallback = isFirstFrameRefsRoute
+    ? null
+    : (wantsKeyframeLock && !activeKeyframeRef
+      ? (isMultiPanelSheet
+        ? "本段为多格分镜表，不能作为 I2VA 首帧硬锁；已自动改用 Ref2VA 模式并以分镜图作为构图主锚发送。"
+        : "未找到本段关键帧/分镜参考图，已自动回退为 reference 模式。")
+      : (wantsFirstFrameLock && !prevLastFrame
+        ? "未找到上一段尾帧（例如首段 s01），已自动回退为 reference 模式。"
+        : (wantsFirstFrameLock && !useKeyframeFirstFrame && prevLastFrame && !prevLastFrame.exactEnd
+          ? "上一段仅有旧版近尾采样，已降为参考图，不做精确首帧锁定。" : null)));
+  const keepRefsWithFirstFrame = isFirstFrameRefsRoute;
+  const headRefEntries = (useFirstFrameLock && !keepRefsWithFirstFrame)
     ? []
     : [
         ...activeCharacterAssets.map((ref, idx) => {
@@ -496,13 +569,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           };
         }),
       ];
-  const tailRefEntries = useFirstFrameLock
+  const tailRefEntries = (useFirstFrameLock && !keepRefsWithFirstFrame)
     ? []
     : [
-        ...(videoStoryboardImage
+        ...(videoStoryboardImage && !isPerPanelRoute
           ? [{ ref: videoStoryboardImage, role: "storyboard", name: segment, label: `本段分镜参考图（${segment}）` }]
           : []),
-        ...(prevLastFrame
+        ...(prevLastFrame && !isPerPanelRoute
           ? [{
               ref: prevLastFrame.lastFrame,
               role: "prev_last_frame",
@@ -516,7 +589,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const isExplicit = (ref) => explicitRefs.some(item => item.assetId === ref?.assetId && item.assetVersion === ref?.assetVersion);
   const allowedHeads = headRefEntries.filter(entry => !(videoStoryboardImage && sameImageSource(entry.ref, videoStoryboardImage)));
   if (explicitRefs.length) allowedHeads.sort((a, b) => Number(isExplicit(b.ref)) - Number(isExplicit(a.ref)));
-  const refEntries = useFirstFrameLock ? [] : [...allowedHeads.slice(0, headBudget), ...tailRefEntries];
+  const refEntries = (useFirstFrameLock && !keepRefsWithFirstFrame) ? [] : [...allowedHeads.slice(0, headBudget), ...tailRefEntries];
   // The same pinned image may also exist in an inherited slot or the prior tail.
   // Canonicalize every occurrence before delivery to the child asset resolver.
   const assetRefs = refEntries.map(({ ref }) =>
@@ -525,11 +598,37 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     throw new PreflightError("RETAKE_REFERENCE_UNAVAILABLE", "本段当前模式不能采用全部指定参考图，请核对参考素材");
   }
   const prevFrameUsed = usePrevLastFirstFrame || refEntries.some(entry => entry.role === "prev_last_frame");
-  if (useKeyframeFirstFrame && activeKeyframeRef) {
+  let autoSplitPanelKeyframes = null;
+  if (useFirstFrameRefsFirstPanel && !isPerPanelRoute) {
+    let resolvedFirst = explicitKeyframeRef || (!isMultiPanelSheet ? (segmentKeyframeImage || videoStoryboardImage) : null);
+    if (!resolvedFirst && isMultiPanelSheet && inputs.dry_run !== true) {
+      const cachedPanels = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
+      const cacheMatchesSheet = cachedPanels.length > 0 && cachedPanels[0]?.ref
+        && (!plannedSeg?.panel_keyframes_source || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
+      if (cacheMatchesSheet) {
+        resolvedFirst = cachedPanels[0].ref;
+        autoSplitPanelKeyframes = cachedPanels;
+      } else if (typeof framework?.localExport?.writePlan === "function") {
+        const splitRes = await framework.localExport.writePlan({
+          kind: "split-storyboard-panels",
+          image: segmentStoryboardImage,
+          expectedCount: Number.isFinite(panelCount) && panelCount >= 1 ? panelCount : 3,
+          ratio: sceneInputs.ratio,
+          title: `${label}-${segment}`,
+        });
+        if (Array.isArray(splitRes?.panels) && splitRes.panels[0]?.ref) {
+          resolvedFirst = splitRes.panels[0].ref;
+          autoSplitPanelKeyframes = splitRes.panels;
+        }
+      }
+    }
+    if (resolvedFirst) sceneInputs.first_frame = [resolvedFirst];
+    if (assetRefs.length) sceneInputs.references = assetRefs;
+  } else if (useKeyframeFirstFrame && activeKeyframeRef && !isPerPanelRoute) {
     sceneInputs.first_frame = [activeKeyframeRef];
   } else if (usePrevLastFirstFrame && prevLastFrame) {
     sceneInputs.first_frame = [prevLastFrame.lastFrame];
-  } else if (assetRefs.length) {
+  } else if (assetRefs.length && !isPerPanelRoute) {
     sceneInputs.references = assetRefs;
   }
   const explicitInputVoices = Array.isArray(inputs.voice_reference_audio) && inputs.voice_reference_audio.length
@@ -575,7 +674,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const boundVoicesUsed = voiceRefEntries
     .filter((entry) => entry.source === "character_bound")
     .map((entry) => entry.name);
-  if (voiceRefEntries.length && !useFirstFrameLock) {
+  if (voiceRefEntries.length && (!useFirstFrameLock || keepRefsWithFirstFrame)) {
     sceneInputs.audio_references = voiceRefEntries.map((entry) => entry.ref);
   }
   const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
@@ -628,7 +727,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
   const useH3StructuredPrompt = inputs.h3_structured_prompt !== false && !inherited.raw_prompt && !isReplacePromptMode;
-  const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief);
+  const parsedBriefPanelBeats = parseBriefPanelLines(brief);
+  const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief, { explicitBrief: explicitBriefChanged });
   const effectiveH3Beats = orderedBeats.length
     ? (Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats)
     : derivedPanelBeats;
@@ -650,6 +750,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
         allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
         shotMode,
+        allowHybridMode: isFirstFrameRefsRoute,
       })
     : null;
 
@@ -718,7 +819,11 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       parts.push(subjectStateInfo.block);
     }
 
-    if (useKeyframeFirstFrame) {
+    if (useFirstFrameRefsFirstPanel) {
+      parts.push(
+        "【首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA 新路线）】本段 [Shot 1] 的 0.00s 起帧已硬锁定为 first_frame（不占 <Picture 1> 编号）；请 100% 顺应首帧构图、光影、角色五官与纹理自然起势微动，同时严格按 <Picture 1..N> 保持角色/场景/道具一致性，按 <Audio 1..M> 锁定对应角色原声对白音色，严禁开场扭身、穿模或跳切重构。",
+      );
+    } else if (useKeyframeFirstFrame) {
       parts.push(
         "【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】本段首帧已严格锁定为本镜头专属高清关键帧图；请直接从该帧构图、人物精致五官建模与光影自然起势运动，严禁开场跳切、重构背景、换人或脸部降级漂移。",
       );
@@ -824,18 +929,40 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (!segmentStoryboardImage && !segmentKeyframeImage && !explicitKeyframeRef && !assetWarnings.some((w) => w.includes("缺少分镜图"))) {
       assetWarnings.unshift(`当前分段 ${segment} 缺少分镜图锚定，画面构图与连贯性可能漂移。`);
     }
-    const mode = useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA");
+    const hasFirstFrame = Boolean(sceneInputs.first_frame?.length) || (isFirstFrameRefsRoute && Boolean(segmentStoryboardImage || explicitKeyframeRef));
+    const mode = isFirstFrameRefsRoute && hasFirstFrame
+      ? "I2VA_Ref2VA"
+      : (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"));
+    let panelPlans = null;
+    if (isPerPanelRoute && effectiveH3Beats.length > 0) {
+      const pDurations = computePanelDurations(sceneInputs.time, effectiveH3Beats.length);
+      panelPlans = effectiveH3Beats.slice(0, 4).map((beat, idx) => {
+        const panelLine = extractPanelBriefLine(beat, idx);
+        const pVoices = filterVoiceEntriesForPanel(voiceRefEntries, panelLine, beat?.speaker || "");
+        return {
+          panelIndex: idx + 1,
+          durationSec: pDurations[idx],
+          speaker: beat?.speaker || "",
+          line: panelLine,
+          audioRefs: pVoices.map((v, vi) => ({ audio: `<Audio ${vi + 1}>`, name: v.name })),
+        };
+      });
+    }
     const dryPayload = {
       action: "run_segment",
       dryRun: true,
       episode: label,
       episodeKey: key,
       segment,
+      productionRoute,
+      panelSplitMode,
+      ...(panelPlans ? { panelPlans } : {}),
       sceneInputsPreview: {
         time: sceneInputs.time,
         ratio: sceneInputs.ratio,
         mp: sceneInputs.mp,
         mode,
+        hasFirstFrame,
         refCount: assetRefs.length,
         audioRefCount: voiceRefEntries.length,
         promptLength: sceneInputs.prompt.length,
@@ -861,6 +988,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         used: prevFrameUsed,
         prevSegment: prevFrameUsed ? prevLastFrame.prevSegment : (availablePreviousFrame?.prevSegment || null),
         mode: prevFrameModeUsed,
+        ...(firstFrameSource ? { firstFrameSource } : {}),
         ...(prevFrameSkippedReason ? { skippedReason: prevFrameSkippedReason } : {}),
         ...(prevFrameModeFallback ? { fallback: prevFrameModeFallback } : {}),
       },
@@ -871,7 +999,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     return { ...dryPayload, outputs: dryPayload };
   }
 
-  log("info", "开始出这一段", { episode: label, segment, seconds: sceneInputs.time, ratio: sceneInputs.ratio, mp: sceneInputs.mp, refCount: assetRefs.length });
+  log("info", "开始出这一段", { episode: label, segment, productionRoute, panelSplitMode, seconds: sceneInputs.time, ratio: sceneInputs.ratio, mp: sceneInputs.mp, refCount: assetRefs.length });
   const takeId = crypto.randomUUID();
   const { value: runningEp } = await updateDoc(
     framework,
@@ -887,6 +1015,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         status: "running",
         packageRunId: runId,
         sceneRunId: null,
+        productionRoute,
+        panelSplitMode,
         files: [],
         outputs: [],
         wroteScript: true,
@@ -899,6 +1029,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ep.segments[segment] = record;
       if (candidateOnly) return;
       record.brief = brief;
+      if (explicitBriefChanged && parsedBriefPanelBeats.length > 0) {
+        record.panels = normalizeBriefPanelRecords(parsedBriefPanelBeats, segment);
+      }
+      if (autoSplitPanelKeyframes && autoSplitPanelKeyframes.length > 0) {
+        record.panel_keyframes = autoSplitPanelKeyframes;
+        if (segmentStoryboardImage) record.panel_keyframes_source = segmentStoryboardImage;
+      }
       if (hasExplicitDialogue && dialogueInfo.entries.length) {
         record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
         record.dialogue_entries = dialogueInfo.entries;
@@ -925,16 +1062,139 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   let finishedRunId = null;
   let outputs = [];
   let files = [];
+  let subClips = null;
+  let splitPanelKeyframesUsed = autoSplitPanelKeyframes;
+  let concatKfBundle = null;
   try {
-    const res = await runBoundScene(framework, {
-      scene: "video",
-      inputValues: sceneInputs,
-      title: label + " " + segment,
-    });
-    finishedRunId = res.runId;
-    outputs = res.outputs;
-    files = extractFinalByType(outputs, "video_list");
-    if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
+    if (isPerPanelRoute) {
+      const panelBeats = effectiveH3Beats.slice(0, 4);
+      if (!panelBeats.length) {
+        throw new Error("per_panel 首帧路线需要至少 1–4 格分镜节拍（请在 brief 写明分镜行或先运行 generate_storyboard）");
+      }
+      const explicitPanelKfs = Array.isArray(inputs.panel_keyframes) ? inputs.panel_keyframes.filter(Boolean) : [];
+      const cachedPanelsForPer = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
+      const perCacheValid = cachedPanelsForPer.length >= panelBeats.length
+        && (!plannedSeg?.panel_keyframes_source || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
+      let panelKeyframes = explicitPanelKfs.length
+        ? explicitPanelKfs.map((ref, idx) => ({ panelIndex: idx + 1, ref }))
+        : (perCacheValid ? cachedPanelsForPer : []);
+      if (panelKeyframes.length < panelBeats.length) {
+        if (!segmentStoryboardImage || typeof framework?.localExport?.writePlan !== "function") {
+          throw new Error("per_panel 模式缺少分镜图或 panel_keyframes，无法拆分单格首帧");
+        }
+        const splitRes = await framework.localExport.writePlan({
+          kind: "split-storyboard-panels",
+          image: segmentStoryboardImage,
+          expectedCount: panelBeats.length,
+          ratio: sceneInputs.ratio,
+          title: `${label}-${segment}`,
+        });
+        panelKeyframes = Array.isArray(splitRes?.panels) ? splitRes.panels : [];
+      }
+      if (panelKeyframes.length < panelBeats.length) {
+        throw new Error(`分镜拆格数量不足：需要 ${panelBeats.length} 格，实际获得 ${panelKeyframes.length} 格`);
+      }
+      splitPanelKeyframesUsed = panelKeyframes;
+      const panelDurations = computePanelDurations(sceneInputs.time, panelBeats.length);
+      const collectedSubClips = [];
+      const collectedOutputs = [];
+      const baseRefEntries = refEntries.filter((entry) => entry.role !== "storyboard" && entry.role !== "prev_last_frame");
+
+      for (let pIdx = 0; pIdx < panelBeats.length; pIdx++) {
+        const beat = panelBeats[pIdx];
+        const kfRef = panelKeyframes[pIdx]?.ref || panelKeyframes[pIdx];
+        const pDur = panelDurations[pIdx];
+        const panelLine = extractPanelBriefLine(beat, pIdx);
+        const pText = `${beat?.visual || ""}\n${beat?.dialogue || ""}\n${beat?.speaker || ""}`;
+        const pVoices = filterVoiceEntriesForPanel(voiceRefEntries, pText, beat?.speaker || "");
+        const pDialogueItems = beat?.dialogue
+          ? [beat.speaker ? `${beat.speaker}：${beat.dialogue}` : String(beat.dialogue)]
+          : [];
+        const pH3 = buildH3StructuredPromptBlock({
+          useFirstFrameLock: true,
+          hasLastFrame: false,
+          durationSec: pDur,
+          brief: panelLine,
+          orderedBeats: [{ ...beat, duration_sec: pDur }],
+          dialogueLines: pDialogueItems,
+          dialogueEntries: pDialogueItems.map((line) => ({ speaker: beat?.speaker || "", line, mode: /(?:内心|OS|心声)/i.test(line) ? "inner_monologue" : "dialogue" })),
+          speakerBindings: pVoices.map((v, vi) => ({ speaker: v.name, audio: `<Audio ${vi + 1}>` })),
+          refEntries: baseRefEntries,
+          voiceRefEntries: pVoices,
+          style: inherited.style || formatPreset.defaultStyle || "",
+          allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
+          allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
+          shotMode: "fast_cut",
+          allowHybridMode: true,
+        });
+        const panelPromptParts = [];
+        if (directorNotes) panelPromptParts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
+        panelPromptParts.push("【本镜首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA）】本镜 0.00s 起帧已硬锁定为本分镜格 16:9 独立高清图（first_frame，不占 <Picture 1> 编号）；严格保留首帧构图、光影、角色五官、道具激活位置与纹理自然微动，严禁跳切或变形。");
+        panelPromptParts.push(`【第 ${pIdx + 1}/${panelBeats.length} 镜拍摄简报（时长 ${pDur}s）】\n${panelLine}`);
+        if (baseRefEntries.length) {
+          panelPromptParts.push("【参考图编号对照】\n" + baseRefEntries.map((entry, ri) => `<Picture ${ri + 1}>：${entry.label}`).join("\n"));
+        }
+        if (pVoices.length) {
+          panelPromptParts.push("【参考音色编号对照】\n" + pVoices.map((entry, vi) => `<Audio ${vi + 1}>：${entry.label}`).join("\n"));
+        }
+        if (styleLockInfo.applied && styleLockInfo.block) panelPromptParts.push(styleLockInfo.block);
+        if (audioConstraintBlock) panelPromptParts.push(audioConstraintBlock);
+        panelPromptParts.push(pH3.block);
+        panelPromptParts.push("【提示词编译收敛原则】只提炼本镜单一连续画面真正可见/可听的正向拍摄语言（严格 1 个 [Shot 1]），严禁抄入【…】元标题或负向禁令清单；保留 <d>[Chinese] ...</d> 原中文对白逐字不变。");
+
+        const panelInputs = {
+          time: pDur,
+          ratio: sceneInputs.ratio,
+          mp: sceneInputs.mp,
+          target_fps: sceneInputs.target_fps,
+          first_frame: [kfRef],
+          ...(baseRefEntries.length ? { references: baseRefEntries.map((e) => e.ref) } : {}),
+          ...(pVoices.length ? { audio_references: pVoices.map((e) => e.ref) } : {}),
+          prompt: panelPromptParts.join("\n\n"),
+        };
+        const pRes = await runBoundScene(framework, {
+          scene: "video",
+          inputValues: panelInputs,
+          title: `${label} ${segment} 镜${pIdx + 1}`,
+        });
+        const pFiles = extractFinalByType(pRes.outputs, "video_list");
+        if (!pFiles.length) throw new Error(`第 ${pIdx + 1} 镜跑完了但没有已归档视频`);
+        collectedSubClips.push({
+          panelIndex: pIdx + 1,
+          runId: pRes.runId,
+          files: pFiles,
+          durationSec: pDur,
+        });
+        collectedOutputs.push(...(pRes.outputs || []));
+      }
+
+      if (typeof framework?.localExport?.writePlan !== "function") {
+        throw new Error("当前环境缺少 localExport，无法拼接逐格首帧子镜头");
+      }
+      const stitched = await framework.localExport.writePlan({
+        kind: "concat-segment-clips",
+        clips: collectedSubClips.map((c) => ({ runId: c.runId, files: c.files })),
+        title: `${label} ${segment}`,
+      });
+      if (!stitched?.file) {
+        throw new Error("子镜头拼接完成但未返回合成视频路径");
+      }
+      subClips = collectedSubClips;
+      finishedRunId = collectedSubClips[0].runId;
+      outputs = collectedOutputs;
+      files = [stitched.file];
+      concatKfBundle = stitched;
+    } else {
+      const res = await runBoundScene(framework, {
+        scene: "video",
+        inputValues: sceneInputs,
+        title: label + " " + segment,
+      });
+      finishedRunId = res.runId;
+      outputs = res.outputs;
+      files = extractFinalByType(outputs, "video_list");
+      if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
+    }
   } catch (error) {
     const failedRes = await updateDoc(
       framework,
@@ -970,7 +1230,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   let contactSheet = null;
   let openingSheet = null;
   let qcReport = null;
-  if (typeof framework?.localExport?.writePlan === "function") {
+  if (concatKfBundle) {
+    if (Array.isArray(concatKfBundle.frames)) previewFrames = concatKfBundle.frames;
+    if (concatKfBundle.lastFrame) lastFrame = concatKfBundle.lastFrame;
+    if (concatKfBundle.contactSheet) contactSheet = concatKfBundle.contactSheet;
+    if (concatKfBundle.openingSheet) openingSheet = concatKfBundle.openingSheet;
+    if (concatKfBundle.qc) qcReport = concatKfBundle.qc;
+  } else if (typeof framework?.localExport?.writePlan === "function") {
     try {
       const kf = await framework.localExport.writePlan({
         kind: "video-keyframes",
@@ -1004,12 +1270,19 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       const record = ep.segments[segment] ?? { segment, takes: [] };
       if (!Array.isArray(record.takes)) record.takes = [];
       ep.segments[segment] = record;
+      if (splitPanelKeyframesUsed && splitPanelKeyframesUsed.length > 0 && !candidateOnly) {
+        record.panel_keyframes = splitPanelKeyframesUsed;
+        if (segmentStoryboardImage) record.panel_keyframes_source = segmentStoryboardImage;
+      }
       const take = record.takes.find(item => item.takeId === takeId);
       if (!take) return;
       Object.assign(take, {
         status: "completed",
         packageRunId: runId,
         sceneRunId: finishedRunId,
+        productionRoute,
+        panelSplitMode,
+        ...(subClips ? { subClips } : {}),
         files,
         outputs,
         previewFrames,
@@ -1050,7 +1323,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   });
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
   const receipt = {
-    mode: extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA")),
+    mode: isFirstFrameRefsRoute ? "I2VA_Ref2VA" : (extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"))),
+    productionRoute,
+    panelSplitMode,
+    ...(subClips ? { subClipCount: subClips.length } : {}),
     ratio: sceneInputs.ratio,
     mp: sceneInputs.mp,
     targetSeconds: sceneInputs.time,
@@ -1231,6 +1507,8 @@ export async function upscaleSegment({ framework, inputs, log, runId }) {
         outputs: res.outputs,
         upscaledFile: upscaledList[0],
         error: null,
+        ...(seg.productionRoute ? { productionRoute: seg.productionRoute } : {}),
+        ...(seg.panelSplitMode ? { panelSplitMode: seg.panelSplitMode } : {}),
         wroteScript: false,
       };
       takes.push(take);
@@ -1431,6 +1709,8 @@ export async function trimTake({ framework, inputs, log, runId }) {
         trim: trimSpec,
         ...(trimmedFile ? { trimmedFile } : {}),
         trimmedFromTakeId: sourceTake.takeId,
+        ...(sourceTake.productionRoute ? { productionRoute: sourceTake.productionRoute } : {}),
+        ...(sourceTake.panelSplitMode ? { panelSplitMode: sourceTake.panelSplitMode } : {}),
         wroteScript: false,
         error: null,
       };
