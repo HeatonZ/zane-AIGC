@@ -804,7 +804,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
 
     // 6. package.json 契约已注册 review_story
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.4.0");
+    expect(pkgJson.zaneScenePackage.version).toMatch(/^3\.\d+\.\d+$/);
     expect(pkgJson.zaneScenePackage.presentation.workspace.multiTurn.stageActions.some((a) => a.action === "review_story")).toBe(true);
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.toolName === "review_story")).toBe(true);
     const assembleAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "assemble_episode");
@@ -874,5 +874,34 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     expect(noNotesRetake.outputs.reviewStatus).toBe("retake");
     expect(noNotesRetake.outputs.nextActionHint).toContain("待重拍");
+  });
+
+  test("v3.4.1 admin-ui 防密码管理器误填搜索框、review_segment 中文标签与空筛选恢复", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const pkgDir = path.resolve(import.meta.dir, "..");
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+    expect(pkgJson.zaneScenePackage.version).toBe("3.4.1");
+
+    const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
+    expect(html).not.toMatch(/type\s*=\s*["']password["']/i);
+    const searchMatch = html.match(/<input[^>]*id="search-input"[^>]*>/);
+    expect(searchMatch).toBeTruthy();
+    expect(searchMatch[0]).toContain('autocomplete="off"');
+    expect(searchMatch[0]).toContain("readonly");
+    const opKeyMatch = html.match(/<input[^>]*id="op-key"[^>]*>/);
+    expect(opKeyMatch).toBeTruthy();
+    expect(opKeyMatch[0]).toContain('autocomplete="off"');
+    expect(opKeyMatch[0]).toContain("secret-mask-input");
+
+    const appJs = fs.readFileSync(path.join(pkgDir, "admin-ui/app.mjs"), "utf8");
+    expect(appJs).toContain('review_segment: "视频审查"');
+    expect(appJs).toContain('removeAttribute("readonly")');
+    expect(appJs).toContain("data-clear-filters");
+
+    const css = fs.readFileSync(path.join(pkgDir, "admin-ui/styles.css"), "utf8");
+    expect(css).toContain(".secret-mask-input");
+    expect(css).toContain("-webkit-text-security: disc");
+    expect(css).toContain("@media (max-width: 720px)");
   });
 });
