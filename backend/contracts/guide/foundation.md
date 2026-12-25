@@ -4,7 +4,7 @@
 
 ## 功能覆盖
 
-每个功能列出它使用的操作名与副作用。HTTP 方法与路径不再在这里重复：见 ai-tools.md 与 ai-openapi.json，也可用 get_workbench 的 features[].operations 或 list_capabilities 实时读取。
+每个功能列出它使用的操作名与副作用。HTTP 方法与路径不再在这里重复：见 ai-operations.md（HTTP 操作目录）与 ai-openapi.json；MCP 实际暴露面见 ai-tools.md。也可用 get_workbench 的 features[].operations 或 list_capabilities 实时读取。
 
 ### workflow-step-fallback
 
@@ -868,4 +868,4 @@ core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 
 ## 后续功能要求
 
 新业务功能必须同步交付AI操作面、schema/响应/恢复规则、功能矩阵、手册及真实 HTTP/MCP 隔离回归；完成条件见 [AI开发规范](design/ai-development.md)，仓库根AGENTS.md和PR检查表已纳入约定。
-详细参数见 [OpenAPI](ai-openapi.json)，操作与恢复见 [操作手册](ai-operator.md)，工具目录见 [AI工具](ai-tools.md)。
+详细参数见 [OpenAPI](ai-openapi.json)，操作与恢复见 [操作手册](ai-operator.md)，MCP 工具面见 [MCP 工具面](ai-tools.md)，HTTP 操作目录见 [HTTP 操作目录](ai-operations.md)。

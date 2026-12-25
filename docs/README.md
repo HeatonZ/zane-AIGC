@@ -6,7 +6,7 @@
 
 | 层 | 放什么 | 判定标准 |
 | --- | --- | --- |
-| `docs/` 根 | 只有本索引和 5 个 AI 契约生成物 | 手写文档一律不放根目录；生成物路径固定，不要手编或移动。 |
+| `docs/` 根 | 只有本索引和 6 个 AI 契约生成物 | 手写文档一律不放根目录；生成物路径固定，不要手编或移动。 |
 | `guides/` | 运维 runbook、功能使用、安装与配置说明 | 回答“怎么做”，以可执行步骤为主。 |
 | `design/` | 架构、总体设计、领域契约与验收规范 | 回答“为什么这样设计、边界是什么”，长期有效。 |
 | `archive/` | 历史报告、事故、研究、日期化测量 | 只记录当时事实，不随当前版本更新；不当作现行操作手册。 |
@@ -190,12 +190,13 @@
 
 ## 生成物（不要手编）
 
-以下 5 个文件固定在 `docs/` 根，由 `bun run docs:ai` 从 `backend/` 单一契约源生成，**不要手动编辑或移动**。路径固定是因为它们由 `bun run docs:ai` 生成，并由 `bun run docs:ai:check` 校验（部分文件还被 MCP 指南或契约测试引用）；改契约应改 `backend/contracts/` 生成源后重新生成，并用 `bun run docs:ai:check` 校验漂移。
+以下 6 个文件固定在 `docs/` 根，由 `bun run docs:ai` 从 `backend/` 单一契约源生成，**不要手动编辑或移动**。路径固定是因为它们由 `bun run docs:ai` 生成，并由 `bun run docs:ai:check` 校验（部分文件还被 MCP 指南或契约测试引用）；改契约应改 `backend/contracts/` 生成源后重新生成，并用 `bun run docs:ai:check` 校验漂移。
 
 - [ai-foundation.md](ai-foundation.md) — AI 基础能力与业务操作覆盖。
 - [ai-operator.md](ai-operator.md) — AI 工作台操作手册（伞式目录）。
 - [ai-operator-changelog.md](ai-operator-changelog.md) — AI 操作手册的历史版本变更记录。
-- [ai-tools.md](ai-tools.md) — AI 工具目录与 HTTP 方法、副作用说明。
+- [ai-tools.md](ai-tools.md) — MCP 工具面：实际挂载的入口与工具清单。
+- [ai-operations.md](ai-operations.md) — HTTP 操作目录（含每个操作的 MCP 投影字段）。
 - [ai-openapi.json](ai-openapi.json) — 机器可读的 OpenAPI 契约。
 
 ## 归属规则与脚本

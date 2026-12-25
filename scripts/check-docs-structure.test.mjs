@@ -23,7 +23,7 @@ function fixture() {
   ]) write(name);
   for (const name of [
     "README.md", "ai-foundation.md", "ai-operator.md", "ai-operator-changelog.md",
-    "ai-tools.md", "ai-openapi.json",
+    "ai-tools.md", "ai-operations.md", "ai-openapi.json",
   ]) write(path.join("docs", name));
   for (const directory of ["docs/guides", "docs/design", "docs/archive", "docs/superpowers/plans", "docs/superpowers/specs"]) {
     mkdirSync(path.join(root, directory), { recursive: true });
@@ -31,7 +31,7 @@ function fixture() {
   return { root, write };
 }
 
-test("docs 根只允许索引、5 个生成物与子目录", () => {
+test("docs 根只允许索引、6 个生成物与子目录", () => {
   const { root, write } = fixture();
   write("docs/guides/guide.md", "# guide\n");
   assert.deepEqual(checkDocsStructure(root), []);

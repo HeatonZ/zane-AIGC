@@ -1,8 +1,9 @@
 """Generate the versioned AI contract documents from backend/ sources.
 
-The five artifacts under docs/ are generated artifacts: static prose lives in
-backend/contracts/guide/, the tool catalogue and OpenAPI document come from the
-backend OperationRegistry. Never edit docs/ai-* by hand; run ``bun run docs:ai``.
+The six artifacts under docs/ are generated artifacts: static prose lives in
+backend/contracts/guide/, the MCP tool surface and the per-operation catalogue
+come from the backend code and OperationRegistry. Never edit docs/ai-* by hand;
+run ``bun run docs:ai``.
 """
 from __future__ import annotations
 
@@ -20,12 +21,20 @@ AI_DOCUMENTS = (
     "docs/ai-operator.md",
     "docs/ai-operator-changelog.md",
     "docs/ai-tools.md",
+    "docs/ai-operations.md",
     "docs/ai-openapi.json",
 )
 
+OPERATIONS_HEADER = (
+    "# HTTP 操作目录（含 MCP 投影）\n\n"
+    "由 bun run docs:ai 生成；不要直接编辑。这里逐个列出后端 OperationRegistry 的 HTTP 操作及其 `MCP：` 投影字段；"
+    "真正挂载的 MCP 工具面见 ai-tools.md，请求/响应参数见 ai-openapi.json。\n\n"
+)
+
 TOOLS_HEADER = (
-    "# AI 工具目录\n\n"
-    "由 bun run docs:ai 生成；不要直接编辑。参数细节见 ai-openapi.json，流程/恢复见 ai-operator.md。\n\n"
+    "# MCP 工具面\n\n"
+    "由 bun run docs:ai 生成；不要直接编辑。这里只列服务器实际挂载的 MCP 入口与工具；"
+    "全部 HTTP 操作（含 MCP 投影）见 ai-operations.md，请求/响应参数见 ai-openapi.json。\n\n"
 )
 
 
@@ -78,9 +87,9 @@ def _build_admin_app() -> Any:
     return admin_app
 
 
-def render_tool_catalogue(registry: Any) -> str:
+def render_operation_catalogue(registry: Any) -> str:
     """Describe every live backend operation, including its MCP projection."""
-    lines = [TOOLS_HEADER.rstrip("\n"), ""]
+    lines = [OPERATIONS_HEADER.rstrip("\n"), ""]
     for op in registry.operations:
         lines.extend(
             [
@@ -99,8 +108,79 @@ def render_tool_catalogue(registry: Any) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _table_cell(value: object) -> str:
+    """Collapse text to a single table cell so generated tables stay parseable."""
+    return " ".join(str(value or "-").split()).replace("|", "\\|")
+
+
+def render_mcp_tools(registry: Any | None = None) -> str:
+    """Describe only the MCP endpoints and tools the server actually mounts.
+
+    Base tools come from ``package_mcp._base_tool_definitions`` and operator
+    tools from ``operator_episode.TOOLS``; the HTTP surface is never presented
+    as if all of it were reachable over MCP.
+    """
+    from backend.contracts.package_mcp import _base_tool_definitions
+    from backend.domains.packages.operator_episode import TOOLS as operator_tools
+
+    base_tools = _base_tool_definitions(has_credits=True, has_assets=True, has_runs=True)
+    operator_names = sorted(operator_tools)
+    summaries: dict[str, str] = {}
+    if registry is not None:
+        summaries = {op.mcp_tool: op.summary for op in registry.operations if op.mcp_tool}
+    lines = [
+        TOOLS_HEADER.rstrip("\n"),
+        "",
+        "## 入口",
+        "",
+        "| 入口 | 工具来源 | 当前工具数 | 说明 |",
+        "| --- | --- | --- | --- |",
+        f"| `POST /mcp` | `package_mcp._base_tool_definitions` | {len(base_tools)} |"
+        " 账号基础工具；账号只解析出唯一可用场景包时，同一路径改为直接服务该包的工具集 |",
+        "| `POST /mcp/packages/{package_id}` | 该包 `package.json` 的 `zaneScenePackage.mcp.actions[].toolName` |"
+        " 按包动态 | 场景包工具；包在运行时安装，用 `list_packages` 或 `zane://packages` 读取当前账号的包与工具名 |",
+        f"| `POST /mcp/admin/drama-episodes` | `operator_episode.TOOLS` | {len(operator_names)} |"
+        " 运营分集工具；要求 admin 角色与分集操作凭据 |",
+        "",
+        f"## `POST /mcp` 基础工具（{len(base_tools)}）",
+        "",
+        "| 工具 | 读/写 | 说明 |",
+        "| --- | --- | --- |",
+    ]
+    for tool in base_tools:
+        read_only = (tool.get("annotations") or {}).get("readOnlyHint")
+        lines.append(
+            f"| `{tool['name']}` | {'read' if read_only else 'write'} | {_table_cell(tool.get('description'))} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"## `POST /mcp/admin/drama-episodes` 运营工具（{len(operator_names)}）",
+            "",
+            "要求 admin 角色，并携带该管理入口的分集操作凭据；普通管理员凭证不可用。",
+            "",
+            "| 工具 | 说明 |",
+            "| --- | --- |",
+        ]
+    )
+    for name in operator_names:
+        lines.append(f"| `{name}` | {_table_cell(summaries.get(name))} |")
+    lines.extend(
+        [
+            "",
+            "## `POST /mcp/packages/{package_id}` 场景包工具（按包动态）",
+            "",
+            "场景包在运行时安装，工具清单由包内 `package.json` 的 `zaneScenePackage.mcp.actions[].toolName` 决定，"
+            "因此这里不固定列出。接入时先用 `list_packages` 工具或 `zane://packages` 资源读取当前账号可用的包、"
+            "`/mcp/packages/{package_id}` 路径与工具名；改名或新增动作以已安装包为准。",
+            "",
+        ]
+    )
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def render_ai_contracts() -> dict[str, str]:
-    """Return the five generated documents keyed by their docs/ relative path."""
+    """Return the six generated documents keyed by their docs/ relative path."""
     from backend.contracts.openapi import export_openapi
 
     app = _build_admin_app()
@@ -110,7 +190,8 @@ def render_ai_contracts() -> dict[str, str]:
     result["docs/ai-foundation.md"] = (GUIDE_DIR / "foundation.md").read_text(encoding="utf-8")
     result["docs/ai-operator.md"] = (GUIDE_DIR / "operator.md").read_text(encoding="utf-8")
     result["docs/ai-operator-changelog.md"] = (GUIDE_DIR / "operator-changelog.md").read_text(encoding="utf-8")
-    result["docs/ai-tools.md"] = render_tool_catalogue(registry)
+    result["docs/ai-tools.md"] = render_mcp_tools(registry)
+    result["docs/ai-operations.md"] = render_operation_catalogue(registry)
     openapi = export_openapi(app, registry, audience="admin")
     result["docs/ai-openapi.json"] = json.dumps(openapi, ensure_ascii=False, separators=(",", ":")) + "\n"
     return {key: value.replace("\r\n", "\n") for key, value in result.items()}
