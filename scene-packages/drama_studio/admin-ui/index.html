@@ -39,7 +39,7 @@
               <option value="completed">已完成</option>
               <option value="failed">失败</option>
             </select>
-            <input id="search-input" class="search-input" type="search" placeholder="搜索剧名 / 集数 / 分段 / Run ID..." />
+            <input id="search-input" class="search-input" type="search" name="drama-studio-filter-query" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" readonly placeholder="搜索剧名 / 集数 / 分段 / Run ID..." />
           </div>
           <label class="toggle-chip" title="显示已删除剧集或分集的历史运行记录">
             <input id="show-deleted-toggle" type="checkbox" />
@@ -55,8 +55,8 @@
         <summary>按归属管理现有分集</summary>
         <p>选择卡券或用户的记录 ID，不要填卡密。操作保持原归属，生成与合片沿用该归属已有的计费规则。</p>
         <label>归属类型 <select id="op-kind"><option value="card">卡券</option><option value="user">用户</option></select></label>
-        <label>记录 ID <input id="op-owner" autocomplete="off"></label>
-        <label>管理操作凭据 <input id="op-key" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>记录 ID <input id="op-owner" name="zane-episode-owner-record-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other"></label>
+        <label>管理操作凭据 <input id="op-key" class="secret-mask-input" type="text" name="zane-episode-operator-credential" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other"></label>
         <button type="button" id="op-list">读取该归属的分集</button>
         <label>分集 <select id="op-episode"></select></label>
         <label>分段 <select id="op-segment"></select></label>

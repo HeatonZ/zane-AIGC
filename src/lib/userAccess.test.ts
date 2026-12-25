@@ -108,3 +108,10 @@ test("发码：同批次ID返回原结果，成功后才轮换新ID", async () =
   // 界面要如实提示「未新建」，不能让用户以为又发了一批。
   assert.match(credits, /未新建/);
 });
+
+test("管理端登录态恢复时保留 #/ 路由 hash，避免刷新丢掉短剧工坊运行记录页面", async () => {
+  const root = await readFile("src/Application.tsx", "utf8");
+  assert.match(root, /const hash = window\.location\.hash \|\| "";/);
+  assert.match(root, /hash\.startsWith\("#\/"\) \? hash : ""/);
+  assert.match(root, /replaceState\(null, "", \(nextMode === "admin" \? "\/admin" : "\/app"\) \+ preservedHash\)/);
+});

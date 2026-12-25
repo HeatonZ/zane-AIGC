@@ -209,6 +209,11 @@ select {
   max-width: 100%;
 }
 
+.secret-mask-input {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+
 .btn {
   height: 30px;
   padding: 0 12px;
@@ -324,7 +329,13 @@ select {
   align-items: start;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1040px) {
+  .board-layout {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
   .board-layout {
     grid-template-columns: 1fr;
   }
@@ -949,6 +960,12 @@ select {
   background: var(--surface);
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius);
+}
+
+.empty-state-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
 }
 
 .load-more-wrap {

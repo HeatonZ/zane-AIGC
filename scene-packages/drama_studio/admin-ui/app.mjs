@@ -43,6 +43,7 @@ const ACTION_LABELS = {
   reset_stale_segments: "清理卡死状态",
   run_segment: "分段出片",
   produce_segment: "分段出片",
+  review_segment: "视频审查",
   select_take: "多版选片",
   upscale_segment: "超分增强",
   rebuild_episode: "整集拼片",
@@ -962,10 +963,30 @@ function renderFallbackRunsStage(activeEp) {
     ${renderRunsTab(activeEp, null)}`;
 }
 
+function hasActiveFilters() {
+  return Boolean(
+    state.search.trim() ||
+    state.seriesFilter !== "all" ||
+    state.ownerFilter !== "all" ||
+    state.statusFilter !== "all",
+  );
+}
+
+function renderEmptyRunsState(totalRunCount) {
+  if (totalRunCount > 0 && hasActiveFilters()) {
+    const q = state.search.trim();
+    const detail = q
+      ? `当前搜索词：「${esc(q)}」，已加载记录总计 ${totalRunCount} 条，未命中匹配结果。`
+      : `当前筛选条件下未命中匹配结果（已加载记录总计 ${totalRunCount} 条）。`;
+    return `<div class="empty-state"><div>${detail}</div><div class="empty-state-actions"><button type="button" class="btn btn-primary" data-clear-filters="1">清空筛选</button></div></div>`;
+  }
+  return `<div class="empty-state">暂无匹配的短剧工坊任务记录。</div>`;
+}
+
 function renderBoard(metas) {
   const { groups, activeEp } = getActiveEpisodeFromMetas(metas);
   if (!activeEp) {
-    return `<div class="empty-state">暂无匹配的短剧工坊任务记录。</div>`;
+    return renderEmptyRunsState(state.runs.length);
   }
 
   // Trigger lazy shard fetch for selected local-owner episode
@@ -1133,7 +1154,7 @@ function renderBoard(metas) {
 
 function renderTimeline(metas) {
   if (!metas.length) {
-    return `<div class="empty-state">暂无匹配的短剧工坊任务记录。</div>`;
+    return renderEmptyRunsState(state.runs.length);
   }
   return `
     <section class="stage-card">
@@ -1691,6 +1712,25 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const clearFiltersBtn = target.closest("[data-clear-filters]");
+  if (clearFiltersBtn) {
+    state.search = "";
+    state.seriesFilter = "all";
+    state.ownerFilter = "all";
+    state.statusFilter = "all";
+    state.selectedEpisodeKey = null;
+    const sInput = document.getElementById("search-input");
+    const stSelect = document.getElementById("status-select");
+    const owSelect = document.getElementById("owner-select");
+    const srSelect = document.getElementById("series-select");
+    if (sInput) sInput.value = "";
+    if (stSelect) stSelect.value = "all";
+    if (owSelect) owSelect.value = "all";
+    if (srSelect) srSelect.value = "all";
+    renderMain();
+    return;
+  }
+
   const assetTab = target.closest("[data-asset-tab]");
   if (assetTab) {
     state.activeAssetTab = assetTab.getAttribute("data-asset-tab") || "videos";
@@ -1984,10 +2024,20 @@ document.addEventListener("change", (e) => {
   }
 });
 
-document.getElementById("search-input").addEventListener("input", (e) => {
-  state.search = e.target.value || "";
-  renderMain();
-});
+const searchInputEl = document.getElementById("search-input");
+if (searchInputEl) {
+  if (searchInputEl.value) searchInputEl.value = "";
+  const unlockSearchInput = () => {
+    searchInputEl.removeAttribute("readonly");
+  };
+  searchInputEl.addEventListener("pointerdown", unlockSearchInput);
+  searchInputEl.addEventListener("focus", unlockSearchInput);
+  searchInputEl.addEventListener("keydown", unlockSearchInput);
+  searchInputEl.addEventListener("input", (e) => {
+    state.search = e.target.value || "";
+    renderMain();
+  });
+}
 
 document.getElementById("status-select").addEventListener("change", (e) => {
   state.statusFilter = e.target.value || "all";

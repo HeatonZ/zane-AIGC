@@ -20,7 +20,11 @@ export default function Application() {
       ? "user"
       : (account.role === "admin" && window.location.pathname !== "/app" ? "admin" : "user");
     setError(""); setCurrentActor(account.id); setUser(account); setMode(nextMode);
-    window.history.replaceState(null, "", nextMode === "admin" ? "/admin" : "/app");
+    const hash = window.location.hash || "";
+    const preservedHash = nextMode === "admin"
+      ? (hash.startsWith("#/") ? hash : "")
+      : (hash.startsWith("#") && !hash.startsWith("#/") ? hash : "");
+    window.history.replaceState(null, "", (nextMode === "admin" ? "/admin" : "/app") + preservedHash);
   }
 
   // 会话恢复：hash 里带着绑定服务时继续直达（刷新不丢）。
