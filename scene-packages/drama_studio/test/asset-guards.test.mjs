@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import createPackage from "../index.mjs";
 import {
   auditEpisodeAssetCoverage,
+  episodeStoreKey,
   extractAssetEntityKey,
   filterPropsForContext,
   mergeAssetRefsWithOverride,
@@ -184,4 +185,59 @@ test("resolveSegmentAssetBindings 按分段剧情自动裁剪无关角色/场景
   expect(s03.sceneAssets.map((x) => x.assetId)).toEqual(["sc1"]);
   expect(s03.propAssets.map((x) => x.assetId)).toEqual(["p1"]);
   expect(s03.excludedProps).toHaveLength(1);
+});
+
+test("重画分镜时同步覆盖旧 brief 与旧 dialogue_lines，避免台词与画面两张皮", async () => {
+  let sbCallCount = 0;
+  const mock = createMockFramework({
+    storyboard: ({ runId }) => {
+      sbCallCount += 1;
+      const isFirst = sbCallCount === 1;
+      return {
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "storyboard", type: "text", value: isFirst ? "旧版分镜" : "新版分镜" },
+          {
+            key: "boards",
+            type: "json",
+            value: [
+              {
+                sheet_index: 1,
+                segment: "s01",
+                duration_sec: isFirst ? 8 : 7,
+                panel_count: 2,
+                speakers: ["唐欣妍"],
+                summary: isFirst ? "旧剧情：小乞丐抢名额" : "新剧情：唐欣妍冷眼看排队",
+                panels: isFirst
+                  ? [{ panel_index: 1, action: "旧动作", dialogue: "哪来的小乞丐？", speaker: "家长甲" }]
+                  : [{ panel_index: 1, action: "新动作：无台词静默对峙", dialogue: "", speaker: "" }],
+              },
+            ],
+          },
+          { key: "images", type: "image_list", value: [`/fixture/sb_${sbCallCount}.png`] },
+        ],
+      };
+    },
+  });
+  const pkg = createPackage(mock.framework);
+  const series = "分镜同步测试";
+  await pkg.run({
+    action: "create_episode",
+    inputs: { series, episode_no: "1", series_bible: "测试设定", ratio: "16:9 (Widescreen)", script: "测试剧本" },
+  });
+  await pkg.run({
+    action: "generate_storyboard",
+    inputs: { series, episode_no: "1", start_segment: "s01", max_sheets: 1, story: "旧剧情" },
+  });
+  await pkg.run({
+    action: "generate_storyboard",
+    inputs: { series, episode_no: "1", start_segment: "s01", max_sheets: 1, story: "新剧情" },
+  });
+  const epDoc = await mock.framework.store.get(episodeStoreKey(series, "1"));
+  const s01 = epDoc?.value?.segments?.s01;
+  expect(s01?.brief).toContain("新剧情：唐欣妍冷眼看排队");
+  expect(s01?.brief).not.toContain("旧剧情");
+  expect(s01?.dialogue_lines).toEqual([]);
+  expect(s01?.target_seconds).toBe(7);
 });
