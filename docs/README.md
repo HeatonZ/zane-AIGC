@@ -99,6 +99,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-25：[移除看门狗并改为纯登录自启](superpowers/plans/2026-12-25-remove-watchdog-direct-autostart.md) — 删除 `watch_production_v2.py` 与 `watchdog-v2-hidden.vbs`，由 `start.py --config-file` 直接启动并仅保留单次 `AtLogOn` 自启。
 - 2026-12-25：[热更新模块全面升级](superpowers/plans/2026-12-25-hotupdate-overhaul.md) — 一键部署与诊断 CLI、前端跟随热更、向后兼容契约校验与接单闸排空切换。
 - 2026-12-25：[短剧工坊连贯性、成片质量与 Agent 易用性改造](superpowers/plans/2026-12-25-drama-studio-coherence-quality-agent.md) — 基于《穿书恶毒女配推文片》第 1 集实证诊断的道具误绑、H3 提示词 1:1 派生、部分合片、Agent 工具与看板升级。
 - 2026-12-23：[热更新启动前的任务核验与排空](superpowers/plans/2026-12-23-hotupdate-drain-preflight.md) — 双层任务只读预检、接单闸与故障恢复边界。

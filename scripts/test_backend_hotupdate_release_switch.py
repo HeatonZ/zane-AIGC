@@ -24,7 +24,8 @@ from backend.hotupdate.admission import AdmissionGate
 from backend.hotupdate.control import create_control_app
 from backend.hotupdate.host import GenerationBundle, RuntimeHost
 from backend.hotupdate.snapshot import HotUpdateError
-from scripts.watch_production_v2 import _apply_config_defaults, build_parser, hotupdate_cmd_args
+from scripts.runtime_config import apply_start_config_defaults, validate_hotupdate_config_args
+from scripts.start import build_cli_parser
 
 _SOURCE_SHA = "a" * 40
 _PROTECTED = (
@@ -305,10 +306,11 @@ class ReleaseSwitchTests(unittest.IsolatedAsyncioTestCase):
         return None
 
 
-class WatchdogReleaseSwitchConfigTests(unittest.TestCase):
+class StartReleaseSwitchConfigTests(unittest.TestCase):
     def test_release_switch_flag_and_mutual_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            cfg = Path(directory) / "watchdog.json"
+            root = Path(directory)
+            cfg = root / "workbench.json"
             cfg.write_text(json.dumps({
                 "hotUpdateEnabled": True,
                 "updateRoot": "F:/updates",
@@ -316,10 +318,12 @@ class WatchdogReleaseSwitchConfigTests(unittest.TestCase):
                 "deployMainSha": _SOURCE_SHA,
                 "admissionReleaseSwitch": True,
             }), encoding="utf-8")
-            args = _apply_config_defaults(build_parser(), ["--config-file", str(cfg)])
-            flags = hotupdate_cmd_args(args)
-            self.assertIn("--admission-release-switch", flags)
-            self.assertNotIn("--admission-pause-only", flags)
+            args = apply_start_config_defaults(
+                build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
+            )
+            validate_hotupdate_config_args(args)
+            self.assertTrue(args.admission_release_switch)
+            self.assertFalse(args.admission_pause_only)
 
             cfg.write_text(json.dumps({
                 "hotUpdateEnabled": True,
@@ -329,9 +333,11 @@ class WatchdogReleaseSwitchConfigTests(unittest.TestCase):
                 "admissionPauseOnly": True,
                 "admissionReleaseSwitch": True,
             }), encoding="utf-8")
-            both = _apply_config_defaults(build_parser(), ["--config-file", str(cfg)])
+            both = apply_start_config_defaults(
+                build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
+            )
             with self.assertRaises(ValueError):
-                hotupdate_cmd_args(both)
+                validate_hotupdate_config_args(both)
 
 
 if __name__ == "__main__":

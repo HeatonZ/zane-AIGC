@@ -2,16 +2,16 @@
 
 生产只部署经 PR 合入 `main` 的提交。部署前核对当前分支为 `main`、工作树干净、`HEAD` 与目标提交一致；部署入口限制来源为 `main`。本机操作前用已配置的 `ZANE_ADMIN_TOKEN` 或 MCP 只读核验，不要直接改生产库。
 
-## 生产四入口与外部解释器
+## 生产入口与外部解释器
 
 | 固定入口 | 职责与调用关系 |
 | --- | --- |
-| `scripts/watchdog-v2-hidden.vbs` | Windows 隐藏启动包装，从源码相对位置找到 `watch_production_v2.py`；读取源码外 JSON 的 `python`，其次使用 `ZANE_V2_PYTHON`，最后回落 `python.exe`。 |
-| `scripts/watch_production_v2.py` | 单实例监督、健康探测与有界重启；通过选定解释器调用 `scripts/start.py`，按外部配置显式传递前端、公共端与热更新参数。 |
-| `scripts/start.py` | 编排 Python admin/public、可选回环热更新控制端及隔离 Bun 前端进程（热更新模式下按需重编并随 generation 切换）；不安装依赖，不创建第二套业务状态。 |
-| `scripts/hot_update.py` | 显式 check/deploy/prepare/validate/apply/status/rollback/gc；支持复用外部 `--config-file`（或 `ZANE_CONFIG_FILE`）；控制操作使用源码外 `<data-dir>/runtime/control.json`，不替代 watchdog 启动第二个宿主。 |
+| `scripts/start-hidden.vbs` | Windows 隐藏启动包装（单次直接启动，无看门狗/无轮询）；读取源码外 JSON 的 `python`，其次使用 `ZANE_V2_PYTHON`，最后回落 `python.exe`，直接执行 `start.py --config-file <cfg>`。 |
+| `scripts/install-autostart-task.ps1` | 注册仅 `AtLogOn` 单次触发的 Windows 登录自启任务（无重复周期触发器、无看门狗重启）。 |
+| `scripts/start.py` | 编排 Python admin/public、可选回环热更新控制端及隔离 Bun 前端进程（热更新模式下按需重编并随 generation 切换）；原生支持 `--config-file <外部JSON>` 与 `--env-file`；不安装依赖，不创建第二套业务状态。 |
+| `scripts/hot_update.py` | 显式 check/deploy/prepare/validate/apply/status/rollback/gc；支持复用外部 `--config-file`（或 `ZANE_CONFIG_FILE`）；控制操作使用源码外 `<data-dir>/runtime/control.json`。 |
 
-监督链为 `watchdog-v2-hidden.vbs → watch_production_v2.py → start.py`；`hot_update.py` 是独立的操作入口。`scripts/cutover_control.py` 另做切换前置核验与 schema 回退兼容检查，不是常驻业务服务。整理源码时保持这些路径和外部配置不变，不移动或重装生产解释器。
+启动链为 `start-hidden.vbs → start.py --config-file <workbench.json>`（不再使用看门狗轮询或自动重启）；`hot_update.py` 是独立的热更新操作入口。`scripts/cutover_control.py` 另做切换前置核验与 schema 回退兼容检查，不是常驻业务服务。整理源码时保持这些路径和外部配置不变，不移动或重装生产解释器。
 
 开发沿用现有源码外 dev venv；生产解释器由既有外部 JSON/监督配置指定。下列手动命令中的 `ZANE_PYTHON` 应指向相应环境的已有解释器，不等同于 VBS 的 `ZANE_V2_PYTHON` 回退项。`scripts/setup_backend_venv.py` 也要求 venv 位于源码树外；不要在 checkout 内创建 venv。数据、日志、模型与快照目录同样不随源码搬迁。
 

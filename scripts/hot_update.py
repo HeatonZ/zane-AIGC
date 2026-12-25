@@ -71,7 +71,7 @@ def load_external_config(config_file: str | None, *, source_root: Path = ROOT) -
         raise CliError("config_file must contain a JSON object", code="HOT_UPDATE_CONFIG_INVALID", exit_code=2)
     cfg = dict(loaded)
     if not str(cfg.get("databaseDsn") or "").strip() and str(cfg.get("envFile") or "").strip():
-        from scripts.watch_production_v2 import load_child_environment
+        from scripts.runtime_config import load_child_environment
 
         try:
             env = load_child_environment(str(cfg["envFile"]).strip(), dict(os.environ))

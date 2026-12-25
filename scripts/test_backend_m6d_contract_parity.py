@@ -38,7 +38,7 @@ from backend.engine.executor import WorkflowExecutor
 from backend.engine.providers.core import build_default_provider_registry
 from backend.engine.queue import MemoryRunStore
 from backend.engine.scheduler import ResourceScheduler
-from scripts import watch_production_v2
+from scripts import runtime_config, start
 
 
 def _make_package(pkg_root: Path, pkg_id: str = "alpha_pkg") -> None:
@@ -501,20 +501,20 @@ class TestM6dContractParity(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_watchdog_config_reads_utf8_bom_and_styles_has_no_google_fonts(self) -> None:
+    def test_runtime_config_reads_utf8_bom_and_styles_has_no_google_fonts(self) -> None:
         css = (ROOT / "src" / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn("fonts.googleapis.com", css)
 
         cfg_parent = Path(tempfile.gettempdir()) / f"m6d-bom-{uuid.uuid4().hex[:8]}"
         cfg_parent.mkdir(parents=True, exist_ok=True)
-        cfg_file = cfg_parent / "watchdog.json"
+        cfg_file = cfg_parent / "workbench.json"
         try:
             cfg_file.write_bytes(b"\xef\xbb\xbf" + json.dumps({"adminPort": 8799}).encode("utf-8"))
-            ns = watch_production_v2._apply_config_defaults(
-                watch_production_v2.build_parser(),
-                ["--config-file", str(cfg_file), "--check-only"],
+            ns = runtime_config.apply_start_config_defaults(
+                start.build_cli_parser(),
+                ["--config-file", str(cfg_file)],
             )
-            self.assertEqual(ns.admin_port, 8799)
+            self.assertEqual(ns.port, 8799)
         finally:
             cfg_file.unlink(missing_ok=True)
             cfg_parent.rmdir()
