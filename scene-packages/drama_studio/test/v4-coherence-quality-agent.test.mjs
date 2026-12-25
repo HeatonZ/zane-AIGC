@@ -172,7 +172,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(dry.sceneInputsPreview.prompt).not.toContain("<d>[Chinese] （第一人称内心OS");
   });
 
-  test("跨空间硬切默认跳过上一段尾帧防污染，显式 inherit_prev_last_frame=true 仍强制保留", async () => {
+  test("默认跳过上一段尾帧防短剧快切串构图，显式 inherit_prev_last_frame=true 仍强制保留", async () => {
     const mock = createMockFramework();
     const pkg = createPackage(mock.framework);
     const stateMod = await import("../lib/state.mjs");
@@ -216,7 +216,8 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       inputs: { series: "跨空间测试", episode_no: "1", segment: "s03", dry_run: true },
     });
     expect(autoDry.prevFrameDecision.used).toBe(false);
-    expect(autoDry.prevFrameDecision.skippedReason).toContain("切上测灵高台");
+    expect(autoDry.prevFrameDecision.prevSegment).toBe("s02");
+    expect(autoDry.prevFrameDecision.skippedReason).toContain("默认不承接上一段");
 
     const forcedDry = await pkg.run({
       action: "run_segment",
@@ -582,5 +583,92 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(insp.outputs.contentAudit).toBeTruthy();
     expect(insp.outputs.contentAudit.warnings.length).toBeGreaterThanOrEqual(2);
     expect(insp.outputs.contentAudit.failedChecks.some((c) => c.dimension.includes("冲突角色闭环"))).toBe(true);
+  });
+
+  test("v3.3.4 短剧/漫剧爆款套路库、剧情慢×分镜快规则、评审尾项修复与默认关闭尾帧衔接", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const {
+      PAYOFF_TYPE_LIBRARY,
+      auditEpisodeContent,
+      formatStandardPromptBlock,
+    } = await import("../lib/format_standards.mjs");
+    const { DIRECTOR_STYLE_PRESETS } = await import("../lib/director.mjs");
+
+    // 1. 提示词与导演预设覆盖「剧情慢 × 分镜快」「非 BGM 真实气氛声场」「爆款套路库」，replace 模式仍完整绕过
+    for (const stage of ["story", "plan", "storyboard"]) {
+      const blk = formatStandardPromptBlock("3d_manju", stage);
+      expect(blk).toContain("剧情慢 × 分镜快双轨节奏");
+      expect(blk).toContain("高频交锋对白 + 非 BGM 真实气氛声场");
+      expect(blk).toContain("短剧/漫剧爆款常用套路库");
+    }
+    expect(formatStandardPromptBlock("3d_manju", "story", null, { promptMode: "replace", customPrompt: "完全自定义" }))
+      .not.toContain("短剧/漫剧爆款常用套路库");
+    expect(DIRECTOR_STYLE_PRESETS["3D漫剧国漫爽燃流"].pacing).toContain("剧情慢");
+    expect(DIRECTOR_STYLE_PRESETS["3D漫剧国漫爽燃流"].sound).toContain("非 BGM 真实环境与群像声场");
+    expect(DIRECTOR_STYLE_PRESETS["强反转爽剧快切流"].pacing).toContain("剧情慢");
+
+    // 2. PAYOFF_TYPE_LIBRARY 新增 3 个经典套路条目
+    const keys = PAYOFF_TYPE_LIBRARY.map((item) => item.key);
+    expect(keys).toContain("countdown_os");
+    expect(keys).toContain("reverse_bet_trap");
+    expect(keys).toContain("fake_dud_reveal");
+
+    // 3. DISPOSABLE_NPC_RE 捕获围观群众/围观弟子，且不误伤超 6 字含甲/乙/丙/丁的正式命名角色
+    const crowdAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      storyText: "未满十二岁直接滚下山。",
+      boards: [
+        { sheet_index: 1, duration_sec: 10, speakers: ["围观群众"], summary: "嘲讽挑衅", panels: [{ visual: "冷笑", speaker: "围观群众", dialogue: "五岁也配？" }] },
+        { sheet_index: 2, duration_sec: 10, speakers: ["唐欣妍"], summary: "立赌反问", panels: [{ visual: "歪头", speaker: "唐欣妍", dialogue: "过了怎么算？" }] },
+        { sheet_index: 3, duration_sec: 10, speakers: ["为首长老"], summary: "首金骤亮震惊", panels: [{ visual: "僵住", speaker: "为首长老", dialogue: "怎么可能！" }] },
+      ],
+    });
+    expect(crowdAudit.checks.some((c) => c.dimension.includes("冲突角色闭环") && !c.passed)).toBe(true);
+
+    const longNameAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      storyText: "未满十二岁直接滚下山。",
+      boards: [
+        { sheet_index: 1, duration_sec: 10, speakers: ["玄冥宗内门护法陆甲"], summary: "立规羞辱", panels: [{ visual: "冷笑", speaker: "玄冥宗内门护法陆甲", dialogue: "未满十二岁滚下去！" }] },
+        { sheet_index: 2, duration_sec: 10, speakers: ["唐欣妍"], summary: "立赌反问", panels: [{ visual: "歪头", speaker: "唐欣妍", dialogue: "过了你跪迎？" }] },
+        { sheet_index: 3, duration_sec: 10, speakers: ["为首长老"], summary: "首金骤亮震惊", panels: [{ visual: "僵住", speaker: "为首长老", dialogue: "怎么可能！" }] },
+      ],
+    });
+    expect(longNameAudit.checks.some((c) => c.dimension.includes("冲突角色闭环") && !c.passed)).toBe(false);
+
+    // 4. inspect_episode 在无 storyboard.boards 回退路径下透传 panel_count
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const st = await import("../lib/state.mjs");
+    await pkg.run({ action: "create_series", inputs: { series: "回退分镜计数剧", series_bible: "修仙" } });
+    await pkg.run({ action: "create_episode", inputs: { series: "回退分镜计数剧", episode_no: "1", script: "未满十二岁直接滚下山。" } });
+    const eKey = st.episodeStoreKey("回退分镜计数剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "draft",
+        target_seconds: 5,
+        panel_count: 3,
+        speakers: ["为首长老"],
+        dialogue_lines: ["未满十二岁滚下去！"],
+        brief: "广场立规羞辱",
+      },
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+    const insp = await pkg.run({ action: "inspect_episode", inputs: { series: "回退分镜计数剧", episode_no: "1" } });
+    expect(insp.outputs.contentAudit.failedChecks.some((c) => c.dimension === "单段镜头呼吸感")).toBe(true);
+
+    // 5. package.json 与 admin-ui 默认关闭 inherit_prev_last_frame
+    const pkgDir = path.resolve(import.meta.dir, "..");
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+    expect(pkgJson.zaneScenePackage.version).toBe("3.3.4");
+    const inheritInput = pkgJson.zaneScenePackage.inputs.find((item) => item.key === "inherit_prev_last_frame");
+    expect(inheritInput?.defaultValue).toBe(false);
+    const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
+    const match = html.match(/<input[^>]*id="retake-inherit-prev"[^>]*>/);
+    expect(match).toBeTruthy();
+    expect(match[0]).not.toContain("checked");
   });
 });
