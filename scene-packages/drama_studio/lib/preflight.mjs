@@ -6,6 +6,7 @@
  * 让 Agent 一次修正参数而不空跑浪费算力。
  */
 import { CANONICAL_RATIO_MAP, assetRefIdentity, extractAssetEntityKey } from "./state.mjs";
+import { MAX_SPEAKERS_PER_SEGMENT } from "./format_standards.mjs";
 
 const SUPPORTED_PREV_FRAME_MODES = new Set(["reference", "first_frame", "keyframe"]);
 const CANONICAL_RATIO_VALUES = new Set(Object.values(CANONICAL_RATIO_MAP));
@@ -208,12 +209,12 @@ export function validateSegmentPreflight({
     }
   }
 
-  if (Array.isArray(explicitDialogueSpeakers) && explicitDialogueSpeakers.length > 2) {
+  if (Array.isArray(explicitDialogueSpeakers) && explicitDialogueSpeakers.length > MAX_SPEAKERS_PER_SEGMENT) {
     throw new PreflightError(
       "TOO_MANY_SPEAKERS",
-      `单段显式台词包含 ${explicitDialogueSpeakers.length} 名说话人（${explicitDialogueSpeakers.join("、")}），超出单段最多 2 名说话人的稳定上限`,
+      `单段显式台词包含 ${explicitDialogueSpeakers.length} 名说话人（${explicitDialogueSpeakers.join("、")}），超出单段最多 ${MAX_SPEAKERS_PER_SEGMENT} 名说话人/声音的稳定上限`,
       {
-        fixHint: "请拆分为两个连续分段，或精简本段台词至最多 2 名说话人，避免音色与口型错位。",
+        fixHint: `请拆分为两个连续分段，或精简本段台词至最多 ${MAX_SPEAKERS_PER_SEGMENT} 名说话人/声音，避免音色与口型错位。`,
       },
     );
   }

@@ -7,10 +7,14 @@ import {
   normalizeOrderedBeats,
 } from "../director.mjs";
 import {
+  MAX_SPEAKERS_PER_SEGMENT,
+  MAX_VOICES_PER_SEGMENT,
   buildAudioConstraintBlock,
   buildCharacterDialogueBlock,
   formatStandardPromptBlock,
   isCalmNonBurstShot,
+  matchSpeakerToIndexedRef,
+  normalizeDialogueEntries,
   resolveFormatPreset,
   sanitizeStyleForNonBurstShot,
 } from "../format_standards.mjs";
@@ -352,8 +356,17 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const hasExplicitCastSelection = Boolean(retake?.cast) || inputs.cast !== undefined || (Array.isArray(inputs.character_assets) && inputs.character_assets.length > 0);
   const hasExplicitLocationSelection = Boolean(retake?.location) || inputs.location !== undefined || inputs.scene_ids !== undefined || (Array.isArray(inputs.scene_assets) && inputs.scene_assets.length > 0);
   const hasExplicitPropSelection = Boolean(retake?.props) || inputs.props !== undefined || inputs.prop_ids !== undefined || (Array.isArray(inputs.prop_assets) && inputs.prop_assets.length > 0);
+  const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
+  const earlyExplicitDialogueEntries = hasExplicitDialogue ? normalizeDialogueEntries(inputs.dialogue) : [];
+  const earlyExplicitSpeakers = Array.from(
+    new Set(earlyExplicitDialogueEntries.map((entry) => entry.speaker).filter(Boolean)),
+  );
+  const earlyExplicitDialogueText = earlyExplicitDialogueEntries
+    .map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
+    .join("\n");
   const segContextText = `${brief || ""}
 ${Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines.join("\n") : ""}
+${earlyExplicitDialogueText}
 ${typeof inputs.director_notes === "string" ? inputs.director_notes : ""}
 ${plannedSeg?.director_review?.director_notes || ""}`;
   const segmentBinding = resolveSegmentAssetBindings({
@@ -361,7 +374,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     sceneAssets: locationSelection.filtered,
     propAssets: propSelection.filtered,
     contextText: segContextText,
-    speakers: plannedSeg?.speakers || [],
+    speakers: Array.from(new Set([...(Array.isArray(plannedSeg?.speakers) ? plannedSeg.speakers : []), ...earlyExplicitSpeakers])),
     seriesName: series,
     savedManifest: plannedSeg?.asset_manifest || null,
     explicitCast: hasExplicitCastSelection,
@@ -700,15 +713,6 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       pushVoiceEntry({ ref, name: displayName, label: `角色参考音色（${displayName}）`, source: "inherited" });
     }
   }
-  const voiceRefEntries = mergedVoiceEntries.slice(0, 3);
-  const boundVoicesUsed = voiceRefEntries
-    .filter((entry) => entry.source === "character_bound")
-    .map((entry) => entry.name);
-  const audioRefsForPrompt = (!useFirstFrameLock || keepRefsWithFirstFrame) ? voiceRefEntries : [];
-  if (audioRefsForPrompt.length) {
-    sceneInputs.audio_references = audioRefsForPrompt.map((entry) => entry.ref);
-  }
-  const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
   const parsedBriefPanelBeats = parseBriefPanelLines(brief);
   const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief, { explicitBrief: explicitBriefChanged });
   const effectiveH3Beats = orderedBeats.length
@@ -738,6 +742,34 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       derivedDialogueLines.push(clean);
     }
   }
+  const activeSegmentSpeakers = Array.from(
+    new Set([
+      ...earlyExplicitSpeakers,
+      ...derivedSpeakers,
+      ...(Array.isArray(plannedSeg?.speakers) ? plannedSeg.speakers : []),
+    ]),
+  );
+  let prioritizedVoices = mergedVoiceEntries;
+  if (mergedVoiceEntries.length > MAX_VOICES_PER_SEGMENT && activeSegmentSpeakers.length > 0) {
+    const explicitEntries = mergedVoiceEntries.filter((entry) => entry.source === "input");
+    const nonExplicit = mergedVoiceEntries.filter((entry) => entry.source !== "input");
+    const speakingMatched = [];
+    const otherEntries = [];
+    for (const entry of nonExplicit) {
+      const matched = activeSegmentSpeakers.some((sp) => matchSpeakerToIndexedRef(sp, [entry]) !== null);
+      if (matched) speakingMatched.push(entry);
+      else otherEntries.push(entry);
+    }
+    prioritizedVoices = [...explicitEntries, ...speakingMatched, ...otherEntries];
+  }
+  const voiceRefEntries = prioritizedVoices.slice(0, MAX_VOICES_PER_SEGMENT);
+  const boundVoicesUsed = voiceRefEntries
+    .filter((entry) => entry.source === "character_bound")
+    .map((entry) => entry.name);
+  const audioRefsForPrompt = (!useFirstFrameLock || keepRefsWithFirstFrame) ? voiceRefEntries : [];
+  if (audioRefsForPrompt.length) {
+    sceneInputs.audio_references = audioRefsForPrompt.map((entry) => entry.ref);
+  }
   const characterRefEntries = refEntries.filter((entry) => entry.role === "character");
   const dialogueInfo = buildCharacterDialogueBlock({
     dialogueInput: inputs.dialogue,
@@ -752,7 +784,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     const explicitSpeakers = Array.from(
       new Set(dialogueInfo.entries.map((entry) => entry.speaker).filter(Boolean)),
     );
-    if (explicitSpeakers.length > 2) {
+    if (explicitSpeakers.length > MAX_SPEAKERS_PER_SEGMENT) {
       validateSegmentPreflight({ inputs, effectiveRatio, effectiveMp, formatPreset, brief, explicitDialogueSpeakers: explicitSpeakers });
     }
   }
