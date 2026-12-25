@@ -423,4 +423,40 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(compiled.block).toContain("<Picture 3> is the exact opening continuity frame from the end of the previous segment (s01尾帧)");
     expect(compiled.block).toContain("[Shot 1] Opening seamlessly from the exact end-frame composition, lighting, and pose of <Picture 3>, ");
   });
+
+  test("v3.3.2 超分主片优先：produce_segment 选最终 video_list，extractFirstVideoUrl 优先播放 -upscaled.mp4", async () => {
+    const { extractFirstVideoUrl } = await import("../admin-ui/asset-model.mjs");
+    expect(extractFirstVideoUrl([
+      "/api/v1/self/runs/r1/media/tela-raw.mp4",
+      "/api/v1/self/runs/r1/media/video-postproc-upscaled.mp4",
+      "/api/v1/self/runs/r1/media/video-postproc-interpolated.mp4",
+    ])).toContain("video-postproc-upscaled.mp4");
+
+    const mock = createMockFramework({
+      video: async () => ({
+        runId: "vid-hd-01",
+        status: "completed",
+        outputs: [
+          { key: "raw_video", type: "video_list", value: ["/api/v1/self/runs/vid-hd-01/media/tela-raw.mp4"] },
+          { key: "result", type: "video_list", value: ["/api/v1/self/runs/vid-hd-01/media/video-postproc-upscaled.mp4"] },
+        ],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+    await pkg.run({ action: "create_series", inputs: { series: "超分主片剧", series_bible: "世界观" } });
+    await pkg.run({ action: "create_episode", inputs: { series: "超分主片剧", episode_no: "1", mp: "2" } });
+    await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "超分主片剧",
+        episode_no: "1",
+        segment: "s01",
+        target_seconds: 8,
+        brief: "镜头1｜唐欣妍走上台阶。镜头2｜停步仰望骨龄石。",
+      },
+    });
+    const stateMod = await import("../lib/state.mjs");
+    const epSaved = (await mock.framework.store.get(stateMod.episodeStoreKey("超分主片剧", "1"))).value;
+    expect(epSaved.segments.s01.files).toEqual(["/api/v1/self/runs/vid-hd-01/media/video-postproc-upscaled.mp4"]);
+  });
 });

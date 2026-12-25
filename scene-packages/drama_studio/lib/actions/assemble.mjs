@@ -30,6 +30,19 @@ function parseJsonArrayInput(raw, fieldName) {
   return parsed;
 }
 
+function fileEntryUrl(item) {
+  if (typeof item === "string") return item;
+  if (!item || typeof item !== "object") return "";
+  return String(item.previewUrl || item.url || item.locator?.value || "");
+}
+
+function prioritizeUpscaledFiles(files) {
+  if (!Array.isArray(files) || files.length <= 1) return files;
+  const upscaledIdx = files.findIndex((item) => /-upscaled\.(?:mp4|mov|webm|mkv)(?:[?#]|$)/i.test(fileEntryUrl(item)));
+  if (upscaledIdx <= 0) return files;
+  return [files[upscaledIdx], ...files.slice(0, upscaledIdx), ...files.slice(upscaledIdx + 1)];
+}
+
 export async function rebuildEpisode({ framework, inputs, log }) {
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
@@ -67,7 +80,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       if (!seg || seg.status !== "completed" || !seg.sceneRunId) {
         throw new Error(`剪辑单引用的分段未完成或不存在：${segId}`);
       }
-      const entry = { runId: seg.sceneRunId, files: seg.files };
+      const entry = { runId: seg.sceneRunId, files: prioritizeUpscaledFiles(seg.files) };
       const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
       const trimStart = item.trim_start ?? item.trimStart ?? item.in_sec ?? segTrim?.trimStart;
       const trimEnd = item.trim_end ?? item.trimEnd ?? item.out_sec ?? segTrim?.trimEnd;
@@ -112,7 +125,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       const segTrim = seg.trim && typeof seg.trim === "object" ? seg.trim : null;
       return {
         runId: seg.sceneRunId,
-        files: seg.files,
+        files: prioritizeUpscaledFiles(seg.files),
         ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
         ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
         ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
