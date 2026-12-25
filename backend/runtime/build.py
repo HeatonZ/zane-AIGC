@@ -197,6 +197,10 @@ def build_apps(
         "manage_worker_lifecycle": manage_worker_lifecycle,
         "admission_gate": context.admission_gate,
         "local_only": context.local_only,
+        # frontend/source.mjs stays pinned to the host's boot release across backend-only
+        # hot updates, so /api/v1/self/runtime-release must report the served frontend
+        # release rather than the hot-updated generation release.
+        "frontend_release_id": context.settings.release_id,
     }
     admin_app = create_app(
         context.generation_settings,

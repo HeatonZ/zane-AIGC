@@ -291,6 +291,7 @@ def register_ops_routes(
     *,
     db: Database | None = None,
     frontend_ready: bool = False,
+    frontend_release_id: str | None = None,
     log_max_rows: int = 200_000,
 ) -> OperationRegistry:
     """Register operational endpoints onto the unified single-source OperationRegistry."""
@@ -358,7 +359,7 @@ def register_ops_routes(
     async def get_runtime_release(ctx: RequestContext) -> RuntimeReleaseResponse:
         assert ctx.principal is not None
         return RuntimeReleaseResponse(
-            releaseId=settings.release_id,
+            releaseId=frontend_release_id or settings.release_id,
             actorId=ctx.principal.user_id,
             role=ctx.principal.role,
         )
