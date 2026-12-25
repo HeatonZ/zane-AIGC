@@ -43,6 +43,17 @@ INTERPOLATED_NAME = "interpolated.mp4"
 UPSCALED_NAME = "upscaled.mp4"
 RELAY_VSR_CHUNK_THRESHOLD_SECONDS = 45.0
 RELAY_VSR_CHUNK_SECONDS = 30.0
+_STANDARD_DELIVERY_SIZES: frozenset[tuple[int, int]] = frozenset(
+    {
+        (1920, 1080), (1080, 1920),
+        (2560, 1440), (1440, 2560),
+        (3840, 2160), (2160, 3840),
+        (1440, 1080), (1080, 1440),
+        (1620, 1080), (1080, 1620),
+        (1080, 1080),
+    }
+)
+_STANDARD_GRID_ASPECT_TOLERANCE = 0.04
 _TELA_KEY = "tela"
 _PLAN_FIELDS = frozenset({"schemaVersion", "operation", "source", "trimStartFrames", "targetFps", "output"})
 _OUTPUT_FIELDS = frozenset({"width", "height", "keepAudio"})
@@ -199,6 +210,16 @@ def resolve_video_postproc_target(
         raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "RelayVSR 目标短边不能小于源视频短边")
     expected = relay_vsr_target_dimensions(source_width, source_height, target_short)
     if expected["width"] != width or expected["height"] != height:
+        same_orientation = (
+            (width == height and source_width == source_height)
+            or (width > height and source_width > source_height)
+            or (width < height and source_width < source_height)
+        )
+        source_ratio = source_width / source_height
+        target_ratio = width / height
+        ratio_delta = abs(target_ratio - source_ratio) / source_ratio
+        if (width, height) in _STANDARD_DELIVERY_SIZES and same_orientation and ratio_delta <= _STANDARD_GRID_ASPECT_TOLERANCE:
+            return {"width": width, "height": height}
         raise ApiError(
             400,
             "VIDEO_POSTPROC_INPUT_INVALID",
@@ -682,7 +703,7 @@ class VideoPostprocessHost:
         args = [
             ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
             "-map", "0:v:0", *(["-map", "0:a:0?"] if has_audio else ["-an"]),
-            "-vf", f"scale={width}:{height}",
+            "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1",
             "-c:v", "libx264", "-crf", "14", "-preset", "fast",
         ]
         if has_audio:
