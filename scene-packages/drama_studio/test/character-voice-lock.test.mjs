@@ -202,3 +202,84 @@ test("strip asset suffixes & enforce child voice age without wiping other cast m
   expect(savedTxy.voiceRef).not.toEqual(txyOldVoice);
   expect(savedElder.voiceRef).toEqual(elderVoice);
 });
+
+test("adult/teen ages (15/25/二十五/110岁) and '少年' context never falsely trigger child voice; override=false preserves latest series cast", async () => {
+  const mock = createMockFramework({
+    voice: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "audio", type: "audio_list", value: [`/fixture/v-${runId}.wav`] }],
+    }),
+  });
+  const pkg = createPackage(mock.framework);
+  const series = "年龄边界与全剧成员保留测试";
+
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: [
+        "林清月：25岁冷艳师姐，与15岁师妹和110岁太上长老同门。",
+        "苏小满（5岁）：小女孩望着台上的少年冷哼。",
+        "周明（二十五岁）：沉稳青年。",
+      ].join("\n"),
+      character_assets: [
+        { assetId: "c-lin", assetVersion: 1, assetName: `${series}-林清月（25岁）` },
+        { assetId: "c-su", assetVersion: 1, assetName: `${series}-苏小满（5岁）·定妆四视图设定页` },
+        { assetId: "c-zhou", assetVersion: 1, assetName: `${series}-周明（二十五岁）` },
+        { assetId: "c-old", assetVersion: 1, assetName: `${series}-玄冥长老（110岁）` },
+      ],
+    },
+  });
+  await pkg.run({
+    action: "create_episode",
+    inputs: { series, episode_no: "1", script: "众人聚集测灵广场。" },
+  });
+
+  // Simulate series gaining a brand-new character while ep.character_assets is stale & override=false
+  const sKey = seriesStoreKey(series);
+  const sDocObj = await mock.framework.store.get(sKey);
+  sDocObj.value.character_assets.push({
+    assetId: "c-new",
+    assetVersion: 1,
+    assetName: `${series}-新登场执事`,
+    voiceRef: { assetId: "v-new", assetVersion: 1, url: "/fixture/new.wav" },
+  });
+  await mock.framework.store.set(sKey, sDocObj.value, { expectedRevision: sDocObj.revision });
+
+  await pkg.run({
+    action: "generate_assets",
+    inputs: {
+      series,
+      episode_no: "1",
+      asset_scope: "仅角色音色",
+      target_characters: ["林清月", "苏小满", "周明", "玄冥长老"],
+      regenerate_voices: true,
+      voice_descriptions: {
+        玄冥长老: { description: "苍老浑厚的百岁老者男声", text: "且慢。" },
+      },
+    },
+  });
+  const calls = mock.sceneCalls.filter((c) => c.scene === "voice");
+  expect(calls).toHaveLength(4);
+  const byDesc = (kw) => calls.find((c) => c.inputValues.voice_description.includes(kw));
+
+  const linCall = byDesc("林清月");
+  expect(linCall.inputValues.voice_description).not.toContain("童声");
+  expect(linCall.inputValues.instruct).not.toContain("幼童童声");
+
+  const zhouCall = byDesc("周明");
+  expect(zhouCall.inputValues.voice_description).not.toContain("童声");
+  expect(zhouCall.inputValues.instruct).not.toContain("幼童童声");
+
+  const oldCall = byDesc("百岁老者");
+  expect(oldCall.inputValues.instruct).not.toContain("幼童童声");
+
+  const suCall = byDesc("5岁小女孩");
+  expect(suCall).toBeTruthy();
+  expect(suCall.inputValues.voice_description).not.toContain("男童");
+  expect(suCall.inputValues.instruct).toContain("幼童童声");
+
+  const epDoc = (await mock.framework.store.get(episodeStoreKey(series, "1"))).value;
+  expect(epDoc.character_assets.some((c) => c.assetId === "c-new")).toBe(true);
+});

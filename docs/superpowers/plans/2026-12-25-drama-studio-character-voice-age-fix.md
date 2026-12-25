@@ -8,8 +8,10 @@
 ## 改动范围
 - `docs/superpowers/plans/2026-12-25-drama-studio-character-voice-age-fix.md`
 - `scene-packages/drama_studio/lib/actions/assets.mjs`
+- `scene-packages/drama_studio/lib/state.mjs`
 - `scene-packages/drama_studio/package.json`（`3.3.4` → `3.3.5`）
 - `scene-packages/drama_studio/test/character-voice-lock.test.mjs`
+- `scene-packages/drama_studio/test/v4-coherence-quality-agent.test.mjs`
 - `package.json`（`0.13.6` → `0.13.7`）
 
 ## 验证方式

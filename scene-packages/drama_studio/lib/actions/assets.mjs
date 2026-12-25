@@ -98,7 +98,7 @@ function normalizeVoiceDescriptions(raw) {
   return out;
 }
 
-const CHARACTER_ASSET_SUFFIX_RE = /(?:[·・\-—_]\s*(?:定妆四视图设定页|四视图设定页|三视图设定页|定妆三视图设定页|定妆设定页|定妆四视图|定妆三视图|四视图|三视图|定妆照|设定页|设定图|母图)|-母图|-四视图|-三视图)+$/g;
+const CHARACTER_ASSET_SUFFIX_RE = /(?:[·・\-—_]\s*(?:定妆四视图设定页|四视图设定页|三视图设定页|定妆三视图设定页|定妆设定页|定妆四视图|定妆三视图|四视图|三视图|定妆照|设定页|设定图|母图))$/;
 
 function stripCharacterAssetSuffix(raw) {
   return String(raw || "").trim().replace(CHARACTER_ASSET_SUFFIX_RE, "").trim();
@@ -149,8 +149,9 @@ function extractSampleLineForCharacter(charName, script = "") {
   return `我是${cleanName || stripCharacterAssetSuffix(charName)}，今天这件事，我心里有数，不必多言。`;
 }
 
-const CHILD_AGE_RE = /([1-9]|10|[一二三四五六七八九十])\s*岁|奶团|奶娃|幼童|女童|男童|小女孩|小男孩|萝莉/;
-const MALE_CHILD_RE = /男童|小男孩|男孩|小公子|小少爷|少年/;
+const CHILD_AGE_RE = /(?<![0-9一二三四五六七八九十百千万两零])(10|[1-9]|[一二三四五六七八九十])\s*岁|奶团|奶娃|幼童|女童|男童|小女孩|小男孩|萝莉/;
+const FEMALE_CHILD_RE = /女童|小女孩|女孩|小公主|小姑娘|萝莉|奶团/;
+const MALE_CHILD_RE = /男童|小男孩|男孩|小公子|小少爷/;
 
 function buildCharacterVoicePlan({ charName, record, visualBible, script, bible, voiceMap }) {
   const pureName = extractPureCharacterName(charName) || stripCharacterAssetSuffix(charName) || charName;
@@ -158,15 +159,22 @@ function buildCharacterVoicePlan({ charName, record, visualBible, script, bible,
   const override = voiceMap[key] || Object.entries(voiceMap).find(([k]) => key.includes(k) || k.includes(key))?.[1] || null;
   const metaDesc = String(record?.voice_description || record?.description || record?.prompt || "").trim();
   const ctxLine = extractContextLineForCharacter(charName, [metaDesc, visualBible, bible, script]);
-  const ageProbe = `${charName} ${metaDesc} ${ctxLine}`;
+  const escapedPure = pureName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ctxDefinesSubject = Boolean(
+    ctxLine && escapedPure && new RegExp(`^${escapedPure}\\s*(?:[（(][^）)]*[）)])?\\s*[：:，,\\s]`).test(ctxLine),
+  );
+  const primaryProbe = `${charName} ${metaDesc}`;
+  const ageProbe = CHILD_AGE_RE.test(primaryProbe) ? primaryProbe : (ctxDefinesSubject ? `${primaryProbe} ${ctxLine}` : primaryProbe);
   const childMatch = ageProbe.match(CHILD_AGE_RE);
   const isChild = Boolean(childMatch);
-  const isMaleChild = isChild && MALE_CHILD_RE.test(ageProbe);
+  const hasFemaleChild = FEMALE_CHILD_RE.test(ageProbe);
+  const hasMaleChild = MALE_CHILD_RE.test(ageProbe);
+  const isMaleChild = isChild && hasMaleChild && !hasFemaleChild;
   const ageLabel = childMatch?.[1] ? `${childMatch[1]}岁` : "幼龄";
 
   const defaultChildDesc = isMaleChild
-    ? `${ageLabel}小男孩稚嫩清脆男童童声，音调清亮灵动，吐字清晰，绝非成年男声${ctxLine ? `（人设：${ctxLine.slice(0, 80)}）` : ""}，纯净干声无背景音。`
-    : `${ageLabel}小女孩软糯清脆稚嫩女童童声，音调清亮偏高、奶气灵动，吐字清晰，绝非成年女声${ctxLine ? `（人设：${ctxLine.slice(0, 80)}）` : ""}，纯净干声无背景音。`;
+    ? `贴合角色「${pureName}」的${ageLabel}小男孩稚嫩清脆男童童声，音调清亮灵动，吐字清晰，纯净干声无背景音。`
+    : `贴合角色「${pureName}」的${ageLabel}小女孩软糯清脆稚嫩女童童声，音调清亮偏高、奶气灵动，吐字清晰，纯净干声无背景音。`;
 
   const voiceDescription = override?.description
     || (isChild
@@ -175,7 +183,8 @@ function buildCharacterVoicePlan({ charName, record, visualBible, script, bible,
         ? `贴合角色「${pureName}」人设的自然中文角色声线：${ctxLine}。吐字清晰自然，贴合年龄与性格，纯净干声无背景音。`
         : `贴合角色「${pureName}」的自然中文角色声线，吐字清晰，情绪自然克制，纯净干声无背景音。`));
   const sampleText = override?.text || extractSampleLineForCharacter(charName, script);
-  const instruct = isChild
+  const useChildInstruct = override?.description ? CHILD_AGE_RE.test(override.description) : isChild;
+  const instruct = useChildInstruct
     ? "用稚嫩清脆的幼童童声自然清晰说话，贴合幼龄角色，纯净干声，无背景音"
     : "自然清晰地说话，贴合角色年龄与性格，纯净干声，无背景音";
   return {
@@ -733,9 +742,9 @@ export async function generateAssets({ framework, inputs, log }) {
           const prevEpOverrides = ep.character_assets_override === true && Array.isArray(ep.character_assets)
             ? ep.character_assets
             : (targetCharacters.length
-              ? (Array.isArray(ep.character_assets) && ep.character_assets.length
-                ? ep.character_assets
-                : (Array.isArray(seriesDoc?.character_assets) ? seriesDoc.character_assets : []))
+              ? (Array.isArray(seriesDoc?.character_assets) && seriesDoc.character_assets.length
+                ? seriesDoc.character_assets
+                : (Array.isArray(ep.character_assets) ? ep.character_assets : []))
               : []);
           if (prevEpOverrides.length) {
             archiveAssetVersions(ep, "character_assets", prevEpOverrides, { seriesName: series, source: "design_visual_assets_prev" });
