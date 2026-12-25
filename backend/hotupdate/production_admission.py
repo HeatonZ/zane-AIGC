@@ -93,12 +93,21 @@ async def hold_production_writer(db: Any) -> AsyncIterator[ProductionWriter]:
 
 
 async def prepare_production_admission(
-    db: Any, writer: ProductionWriter, *, enabled: bool,
+    db: Any,
+    writer: ProductionWriter,
+    *,
+    enabled: bool,
+    allow_release_switch: bool = False,
 ) -> AdmissionGate:
     """Every managed or ordinary PostgreSQL launcher keeps an ownership guard."""
     if writer.db is not db:
         raise RuntimeError("production writer does not belong to the runtime database")
-    gate = AdmissionGate(db, production_writer=writer, pause_enabled=enabled)
+    gate = AdmissionGate(
+        db,
+        production_writer=writer,
+        pause_enabled=enabled,
+        allow_release_switch=allow_release_switch,
+    )
     async with db.write_tx() as cursor:
         # Wait for transactions admitted under a previous launcher to leave.
         await writer.lock_foundation(cursor, exclusive=True)

@@ -22,8 +22,14 @@ HERE = Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-_BLOCKED_FRONTEND_PREFIXES = ("PG", "ZANE_QWEN_", "ZANE_SOURCE_SMOKE_", "ZANE_ADMIN_", "ZANE_DATABASE_")
-_BLOCKED_FRONTEND_KEYS = frozenset({"PYTHONPATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
+from backend.hotupdate.frontend import (
+    FrontendUnavailable,
+    assert_clean_frontend_env as _assert_clean_frontend_env,
+    frontend_env as _frontend_env,
+    make_static_proxy,
+    managed_bun_frontend as _managed_bun_frontend,
+    start_managed_frontend,
+)
 
 
 class LauncherUnavailable(Exception):
@@ -32,135 +38,28 @@ class LauncherUnavailable(Exception):
 
 def frontend_env(root: Path, release_id: str, scratch: str, environ: dict[str, str]) -> dict[str, str]:
     """Build a minimal isolated environment for Bun frontend compilation with zero backend secrets."""
-    keep = (
-        "SYSTEMROOT",
-        "SystemRoot",
-        "WINDIR",
-        "SystemDrive",
-        "PATHEXT",
-        "COMSPEC",
-        "ComSpec",
-        "PROCESSOR_ARCHITECTURE",
-        "NUMBER_OF_PROCESSORS",
-    )
-    system_dir = environ.get("SystemRoot") or environ.get("WINDIR")
-    if os.name == "nt" and not system_dir:
-        raise LauncherUnavailable("Windows runtime directory unavailable")
-    base = {k: environ[k] for k in keep if k in environ}
-    return {
-        **base,
-        "PATH": str(Path(system_dir) / "System32") if os.name == "nt" else os.defpath,
-        "TEMP": scratch,
-        "TMP": scratch,
-        "TMPDIR": scratch,
-        "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0",
-        "NODE_ENV": "production",
-        "DO_NOT_TRACK": "1",
-        "NO_COLOR": "1",
-        "ZANE_SOURCE_ROOT": str(root),
-        "ZANE_RELEASE_ID": release_id,
-    }
+    try:
+        return _frontend_env(root, release_id, scratch, environ)
+    except FrontendUnavailable as exc:
+        raise LauncherUnavailable(str(exc)) from exc
 
 
 def assert_clean_frontend_env(env: dict[str, str]) -> None:
     """Verify no database, backend credential, or proxy environment leaks to Bun."""
-    for key in env:
-        upper = key.upper()
-        if any(upper.startswith(p) for p in _BLOCKED_FRONTEND_PREFIXES) or upper in _BLOCKED_FRONTEND_KEYS:
-            raise LauncherUnavailable(f"Blocked credential/proxy key in frontend env: {key}")
-
-
-def _wait_frontend_ready(child: subprocess.Popen[bytes], release_id: str) -> int:
-    lines: queue.Queue[bytes] = queue.Queue(1)
-    threading.Thread(target=lambda: lines.put(child.stdout.readline(2048) if child.stdout else b""), daemon=True).start()
     try:
-        raw = lines.get(timeout=18)
-    except queue.Empty as exc:
-        raise LauncherUnavailable("frontend readiness timed out") from exc
-    if not raw:
-        raise LauncherUnavailable("frontend exited before readiness")
-    try:
-        hello = json.loads(raw)
-        port = hello["port"]
-        if not (
-            hello.get("event") == "ready"
-            and hello.get("component") == "frontend"
-            and hello.get("release") == release_id
-            and type(port) is int
-            and 0 < port < 65536
-        ):
-            raise ValueError
-        return port
-    except (ValueError, KeyError, TypeError) as exc:
-        raise LauncherUnavailable("invalid frontend readiness receipt") from exc
+        _assert_clean_frontend_env(env)
+    except FrontendUnavailable as exc:
+        raise LauncherUnavailable(str(exc)) from exc
 
 
 @contextmanager
 def managed_bun_frontend(root: Path, release_id: str, bun_exe: str | None = None):
     """Launch frontend/source.mjs in an isolated temp cwd and tear it down deterministically."""
-    exe = bun_exe or shutil.which("bun")
-    if not exe or not Path(exe).is_file():
-        raise LauncherUnavailable("set ZANE_SOURCE_BUN to the pinned Bun executable")
-    if Path(tempfile.gettempdir()).resolve().is_relative_to(root.resolve()):
-        raise LauncherUnavailable("temporary files must reside outside source root")
-    with tempfile.TemporaryDirectory(prefix="zane-v2-fe-") as scratch:
-        env = frontend_env(root, release_id, scratch, os.environ)
-        assert_clean_frontend_env(env)
-        # On Windows the Bun frontend is a console child. Without this flag the
-        # shell launcher allocates a visible console window (Windows Terminal)
-        # that stays on the user's desktop for the whole production lifetime.
-        child = subprocess.Popen(
-            [exe, "run", "--no-env-file", "--no-install", str(root / "frontend" / "source.mjs")],
-            cwd=scratch,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-        )
-        try:
-            port = _wait_frontend_ready(child, release_id)
-            yield child, port
-        finally:
-            try:
-                if child.stdin:
-                    child.stdin.write(b"stop\n")
-                    child.stdin.flush()
-                    child.stdin.close()
-            except OSError:
-                pass
-            try:
-                child.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                child.terminate()
-                try:
-                    child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=2)
-
-
-def make_static_proxy(frontend_port: int):
-    """Create an async static proxy bound to localhost:frontend_port without forwarding credentials."""
-    from backend.app import ProxiedAsset
-
-    def _fetch(method: str, path: str) -> ProxiedAsset | None:
-        conn = http.client.HTTPConnection("127.0.0.1", frontend_port, timeout=6)
-        try:
-            conn.request(method, path)
-            resp = conn.getresponse()
-            body = resp.read()
-            headers = {k.lower(): v for k, v in resp.getheaders()}
-            return ProxiedAsset(status_code=resp.status, body=body, headers=headers)
-        finally:
-            conn.close()
-
-    async def proxy(method: str, path: str) -> ProxiedAsset | None:
-        import anyio
-
-        return await anyio.to_thread.run_sync(_fetch, method, path)
-
-    return proxy
+    try:
+        with _managed_bun_frontend(root, release_id, bun_exe) as yielded:
+            yield yielded
+    except FrontendUnavailable as exc:
+        raise LauncherUnavailable(str(exc)) from exc
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
@@ -188,6 +87,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hot-update-enabled", action="store_true", help="host backend generations behind stable listeners")
     parser.add_argument("--admission-pause-only", action="store_true",
                         help="explicitly enable the production pause/resume controller; never apply releases")
+    parser.add_argument("--admission-release-switch", action="store_true",
+                        help="enable the production admission gate with automated drain-then-switch releases")
     parser.add_argument("--update-root", type=Path, help="directory containing managed update snapshots")
     parser.add_argument("--initial-snapshot", type=Path, help="reuse a prepared snapshot instead of archiving HEAD")
     parser.add_argument("--allow-test-snapshot", action="store_true",
@@ -338,12 +239,17 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     dsn = args.database_dsn.strip() or None
-    if args.admission_pause_only and not (
+    if args.admission_pause_only and args.admission_release_switch:
+        print("backend-v2: --admission-pause-only and --admission-release-switch are mutually exclusive",
+              file=sys.stderr)
+        return 2
+    admission_enabled = bool(args.admission_pause_only or args.admission_release_switch)
+    if admission_enabled and not (
         args.production and args.hot_update_enabled and args.require_main_provenance
         and args.deploy_main_sha and args.data_dir and dsn
         and not args.allow_dirty_baseline and not args.allow_test_snapshot
     ):
-        print("backend-v2: admission pause requires production, a real database, persistent data, and pinned main",
+        print("backend-v2: admission control requires production, a real database, persistent data, and pinned main",
               file=sys.stderr)
         return 2
     cli_args = argv if argv is not None else sys.argv[1:]
@@ -419,11 +325,15 @@ def main(argv: list[str] | None = None) -> int:
         def _bound_port(server: uvicorn.Server) -> int:
             return server.servers[0].sockets[0].getsockname()[1]
 
-        def _serve(frontend_port: int | None) -> int:
+        def _serve(frontend_port: int | None, *, managed_frontend: bool = False) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
+            fe_factory = (
+                (lambda snap, rel: start_managed_frontend(snap, rel, deps_root=HERE, bun_exe=settings.bun_executable))
+                if managed_frontend else None
+            )
             build_options = dict(
                 secure_cookies=args.secure_cookies,
-                frontend_ready=frontend_port is not None,
+                frontend_ready=frontend_port is not None or managed_frontend,
                 static_proxy=proxy,
                 trusted_origin=None,  # The source launcher has no fixed external origin.
             )
@@ -448,7 +358,10 @@ def main(argv: list[str] | None = None) -> int:
                         try:
                             await _apply_database_migrations()
                             admission_gate = await prepare_production_admission(
-                                db, writer, enabled=args.admission_pause_only,
+                                db,
+                                writer,
+                                enabled=admission_enabled,
+                                allow_release_switch=bool(args.admission_release_switch),
                             )
                         except Exception as exc:
                             raise LauncherUnavailable(
@@ -476,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
                             auto_migrate=args.auto_migrate, baseline_dirty=dirty,
                             packages_root=resolved_packages, assets_root=resolved_assets,
                             update_root=update_root, require_main_provenance=args.require_main_provenance,
-                            deploy_main_sha=deploy_sha, admission_gate=admission_gate, **build_options,
+                            deploy_main_sha=deploy_sha, admission_gate=admission_gate,
+                            frontend_factory=fe_factory, **build_options,
                         )
                         resources.push_async_callback(host.close)
                         await host.start(snapshot, release_id=settings.release_id)
@@ -538,8 +452,10 @@ def main(argv: list[str] | None = None) -> int:
                             "port": _bound_port(admin_srv),
                             "release": settings.release_id,
                             "dbVerified": bool(db is not None and db.is_open),
-                            "frontendReady": frontend_port is not None,
+                            "frontendReady": frontend_port is not None or managed_frontend,
                         }
+                        if managed_frontend:
+                            event["frontendHotUpdate"] = True
                         if pub_srv is not None:
                             event["publicHost"] = settings.public_host or settings.host
                             event["publicPort"] = _bound_port(pub_srv)
@@ -548,7 +464,10 @@ def main(argv: list[str] | None = None) -> int:
                             _publish_control_file(settings.data_dir, port=control_port, token=token)
                             event.update(controlPort=control_port, hotUpdateEnabled=True)
                             if admission_gate is not None and admission_gate.pause_enabled:
-                                event["admissionPauseOnly"] = True
+                                if getattr(admission_gate, "allow_release_switch", False):
+                                    event["admissionReleaseSwitch"] = True
+                                else:
+                                    event["admissionPauseOnly"] = True
                         print(json.dumps(event, separators=(",", ":")), flush=True)
                         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                         for task in done:
@@ -575,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
                 args, settings.release_id, database_configured=db is not None,
             ) if args.hot_update_enabled else None
             if args.with_frontend:
+                if baseline is not None:
+                    return _serve(None, managed_frontend=True)
                 with managed_bun_frontend(HERE, settings.release_id, settings.bun_executable) as (_child, fe_port):
                     return _serve(fe_port)
             return _serve(None)

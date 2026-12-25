@@ -33,6 +33,7 @@ class GenerationBuildContext:
     # source IP and every request runs as the fixed local owner. Defaults on.
     local_only: bool = True
     admission_gate: Any | None = None
+    frontend_release_id: str | None = None
 
 
 def build_services(context: GenerationBuildContext) -> dict[str, Any]:
@@ -197,10 +198,9 @@ def build_apps(
         "manage_worker_lifecycle": manage_worker_lifecycle,
         "admission_gate": context.admission_gate,
         "local_only": context.local_only,
-        # frontend/source.mjs stays pinned to the host's boot release across backend-only
-        # hot updates, so /api/v1/self/runtime-release must report the served frontend
-        # release rather than the hot-updated generation release.
-        "frontend_release_id": context.settings.release_id,
+        # Report the served frontend release (which matches the active ManagedFrontend
+        # when frontend hot-update is enabled, or the host's boot release otherwise).
+        "frontend_release_id": context.frontend_release_id or context.settings.release_id,
     }
     admin_app = create_app(
         context.generation_settings,

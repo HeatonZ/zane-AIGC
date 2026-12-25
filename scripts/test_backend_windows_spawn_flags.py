@@ -19,10 +19,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # Minimum number of subprocess spawn calls expected in each audited file.  A
 # drop below this means a call site moved and this contract needs revisiting.
 AUDITED_FILES: dict[str, int] = {
-    "scripts/start.py": 3,
+    "scripts/start.py": 2,
+    "backend/hotupdate/frontend.py": 1,
+    "backend/hotupdate/preflight.py": 1,
     "backend/hotupdate/snapshot.py": 1,
     "backend/hotupdate/host.py": 1,
-    "scripts/hot_update.py": 2,
+    "scripts/hot_update.py": 3,
     "scripts/tela_lease_lifecycle.py": 3,
     "scripts/video_postproc_runner.py": 1,
     "backend/engine/providers/core.py": 1,

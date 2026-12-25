@@ -139,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ephemeral loopback port and publish `<data-dir>/runtime/control.json`.
     parser.add_argument("--hot-update-enabled", action="store_true")
     parser.add_argument("--admission-pause-only", action="store_true")
+    parser.add_argument("--admission-release-switch", action="store_true")
     parser.add_argument("--update-root", default="")
     parser.add_argument("--control-port", type=int, default=0)
     parser.add_argument("--require-main-provenance", action="store_true")
@@ -156,10 +157,15 @@ def hotupdate_cmd_args(args: argparse.Namespace) -> list[str]:
     that into a bounded JSON error exit before spawning any process.
     """
     pause_only = getattr(args, "admission_pause_only", False)
+    release_switch = getattr(args, "admission_release_switch", False)
     if type(pause_only) is not bool:
         raise ValueError("admissionPauseOnly must be a JSON boolean")
-    if pause_only and not (args.hot_update_enabled and args.require_main_provenance):
-        raise ValueError("admissionPauseOnly needs hot update with pinned main provenance")
+    if type(release_switch) is not bool:
+        raise ValueError("admissionReleaseSwitch must be a JSON boolean")
+    if pause_only and release_switch:
+        raise ValueError("admissionPauseOnly and admissionReleaseSwitch are mutually exclusive")
+    if (pause_only or release_switch) and not (args.hot_update_enabled and args.require_main_provenance):
+        raise ValueError("admission control needs hot update with pinned main provenance")
     if not args.hot_update_enabled:
         return []
     root = str(args.update_root).strip()
@@ -174,6 +180,8 @@ def hotupdate_cmd_args(args: argparse.Namespace) -> list[str]:
         cmd.extend(["--deploy-main-sha", sha])
     if pause_only:
         cmd.append("--admission-pause-only")
+    if release_switch:
+        cmd.append("--admission-release-switch")
     return cmd
 
 
@@ -190,11 +198,9 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "secureCookies": "secure_cookies",
     "autoMigrate": "auto_migrate",
     "envFile": "env_file",
-    "withFrontend": "with_frontend",
-    "allowLanIngress": "allow_lan_ingress",
-    "autoMigrate": "auto_migrate",
     "hotUpdateEnabled": "hot_update_enabled",
     "admissionPauseOnly": "admission_pause_only",
+    "admissionReleaseSwitch": "admission_release_switch",
     "updateRoot": "update_root",
     "controlPort": "control_port",
     "requireMainProvenance": "require_main_provenance",

@@ -8,8 +8,8 @@
 | --- | --- |
 | `scripts/watchdog-v2-hidden.vbs` | Windows 隐藏启动包装，从源码相对位置找到 `watch_production_v2.py`；读取源码外 JSON 的 `python`，其次使用 `ZANE_V2_PYTHON`，最后回落 `python.exe`。 |
 | `scripts/watch_production_v2.py` | 单实例监督、健康探测与有界重启；通过选定解释器调用 `scripts/start.py`，按外部配置显式传递前端、公共端与热更新参数。 |
-| `scripts/start.py` | 编排 Python admin/public、可选回环热更新控制端及独立 Bun 静态进程；不安装依赖，不创建第二套业务状态。 |
-| `scripts/hot_update.py` | 显式 prepare/validate/apply/status/rollback/gc；控制操作使用源码外 `<data-dir>/runtime/control.json`，不替代 watchdog 启动第二个宿主。 |
+| `scripts/start.py` | 编排 Python admin/public、可选回环热更新控制端及隔离 Bun 前端进程（热更新模式下按需重编并随 generation 切换）；不安装依赖，不创建第二套业务状态。 |
+| `scripts/hot_update.py` | 显式 check/deploy/prepare/validate/apply/status/rollback/gc；支持复用外部 `--config-file`（或 `ZANE_CONFIG_FILE`）；控制操作使用源码外 `<data-dir>/runtime/control.json`，不替代 watchdog 启动第二个宿主。 |
 
 监督链为 `watchdog-v2-hidden.vbs → watch_production_v2.py → start.py`；`hot_update.py` 是独立的操作入口。`scripts/cutover_control.py` 另做切换前置核验与 schema 回退兼容检查，不是常驻业务服务。整理源码时保持这些路径和外部配置不变，不移动或重装生产解释器。
 
@@ -28,11 +28,33 @@
 
 默认从干净工作树的 `HEAD` 生成初始快照；也可用 `--initial-snapshot` 复用已准备快照。开发/测试才用 `--allow-dirty-baseline` 或 `--allow-test-snapshot`，此时 `/status` 会明确标记基线不干净或来源非 `main`。`--require-main-provenance --deploy-main-sha <sha>` 用于生产来源门禁。
 
-## 准备候选
+## 日常一键流程（推荐）
 
-在隔离快照上准备并验证，不读取当前工作树，不切换生产监听：
+`scripts/hot_update.py` 和 `scripts/cutover_control.py` 均支持复用监控的外部 `--config-file`（或环境变量 `ZANE_CONFIG_FILE`），自动读取 `dataDir`、`updateRoot`、`databaseDsn`、`envFile`、`requireMainProvenance` 等字段；不必每次手拼一长串参数：
 
 ```powershell
+# 1. 秒级预判：只读对比当前宿主与目标提交（默认 origin/main），判断是否可热更以及是否需要重编前端
+& $env:ZANE_PYTHON -B scripts/hot_update.py check --config-file <外部配置JSON>
+
+# 2. 预演验证（不切换、不备份；校验完自动清理临时快照）
+& $env:ZANE_PYTHON -B scripts/hot_update.py deploy --config-file <外部配置JSON> --dry-run
+
+# 3. 一键热更新：check → preflight → backup_pg(predeploy) → 自动命名 prepare → validate → apply(宿主支持时自动 --drain) → 核验 → gc
+& $env:ZANE_PYTHON -B scripts/hot_update.py deploy --config-file <外部配置JSON>
+```
+
+- 命中受保护文件、依赖声明/锁、`package.json` 非顶层 `version` 字段或数据库迁移时，`check` 与 `deploy` 会立即返回退出码 `2` 并列出需重启原因，不会白跑备份和快照打包。
+- 当前宿主若已运行在目标提交上，`deploy` 默认幂等返回 `action=noop`（可用 `--force` 强行重新发布）。
+- 仅 `src/`、`public/`、`index.html`、`frontend/source.mjs`、`package.json` 发生变动且宿主以 `--with-frontend --hot-update-enabled` 运行时，新 generation 会从宿主依赖树（`ZANE_DEPS_ROOT`）编译并拉起隔离 Bun 前端，随 generation 原子切换/回滚，旧代排空后自动释放旧前端；纯后端改动直接复用现有前端进程。`/api/v1/self/runtime-release` 始终报告当前 generation 实际提供的前端版本。
+
+## 准备候选（分步手动）
+
+需要分步执行时，在隔离快照上准备并验证，不读取当前工作树，不切换生产监听：
+
+```powershell
+# --commit、--release-id、--dest 均可省略：默认取 origin/main（或 dev 模式下取 HEAD）并自动生成唯一 releaseId 与快照目录
+& $env:ZANE_PYTHON -B scripts/hot_update.py prepare --config-file <外部配置JSON>
+
 & $env:ZANE_PYTHON -B scripts/hot_update.py prepare `
   --commit <main 合并提交 SHA> --dest <快照路径> `
   --release-id <发布标识> --provenance main `
@@ -45,27 +67,34 @@
 
 `prepare` 用 `git archive` 固定提交并写入 `manifest.json`（提交、发布标识、文件 SHA256 清单）；`validate` 在隔离命名空间执行构建与契约检查。快照必须位于配置的 `--update-root` 下；缺少受保护来源、锁定文件不一致或校验失败都不得切换。
 
-根 `package.json` 只有合法的顶层 `version` 变化，不再被当作依赖变更。启动/构建脚本、包管理器、运行时版本、依赖和其它字段（包括会改变条件导出语义的键顺序）必须不变；非法 JSON、重复键或无效版本会被拒绝。版本豁免不是发布授权：`prepare` 的 `--deploy-main-sha` 不会更新现役 RuntimeHost 启动时校验的 SHA。现役宿主依然只接收该批准 SHA 或其祖先的真实 Git 快照，旧宿主也不会因加载新一代业务代码而换成新版宿主策略。
+契约门禁已升级为**向后兼容校验**：允许新增端点、新增 `mcpTool`、修改文档说明、新增可选请求字段/参数、放宽输入必填或扩大输入 `enum`、新增响应字段或收窄响应 `enum`；仍然严格阻断删除/重命名端点、修改 `access`、删改已有 `mcpTool`、破坏性类型/必填变更以及公共端泄露管理端接口。
+
+根 `package.json` 只有合法的顶层 `version` 变化，不再被当作依赖变更。启动/构建脚本、包管理器、运行时版本、依赖和其它字段（包括会改变条件导出语义的键顺序）必须不变；非法 JSON、重复键或无效版本会被拒绝。版本豁免不是发布授权：`prepare` 的 `--deploy-main-sha` 不会更新现役 RuntimeHost 启动时校验的 SHA。现役宿主依然只接收该批准 SHA 或 `origin/main` 祖先的真实 Git 快照，旧宿主也不会因加载新一代业务代码而换成新版宿主策略。
 
 ## 切换、核验和回退
 
-切换前由操作者确认没有待审核、在途或准备中的任务，并核验实际进程身份和备份。代码在候选验证通过后立即提升 current，端口不变；旧请求与已领取任务继续引用旧 generation，保留期从旧代 active requests/active workers 均归零时开始计时，随后才释放旧代。不能把旧代排空计时当作提升前自动空闲检查：
+外部监控配置中设置 `"admissionReleaseSwitch": true`（对应 `start.py --admission-release-switch`，与 `--admission-pause-only` 互斥）后，宿主启用自动排空切换协议：
 
-`scripts/cutover_control.py preflight` 只读检查 Git、schema 和同一次数据库快照里的 `pgActiveRuns`、`pgActivePackageRuns`。即使子任务已经结束，只要场景包父任务还在保存结果或结算，就不能算空闲。缺表、异常状态和读不到的结果会标为 `pgDrainObservation.status=unknown` 并阻断预检。即使显示 `no_nonterminal_rows_observed`，也只代表当时没读到未终态记录；`admissionFenced=false`，不代表已停止接新任务或可以自动切换。首次安装新的稳定宿主仍需单独维护确认。
+- 候选构建、契约检查和健康检查先在 `open` 接单态完成，不占用业务排空时间；校验失败不会触碰接单闸。
+- 传入 `--drain`（`deploy` 在宿主支持时自动开启）后，宿主自动执行 `open → draining → 等待已接任务与包回调归零 → sealed → 原子切换前后端 → reopen`；若超出 `--drain-timeout`（默认 60s），自动 `reopen` 恢复旧版接单并报出阻塞项（`HOT_UPDATE_DRAIN_TIMEOUT`）。
+- 若宿主在 `draining`/`sealed` 期间意外崩溃重启，不会自动重新接单，保持 `uncertain=true` 供人工核查。
+- 仍使用旧版 `--admission-pause-only` 时，维持原有人工 `confirm-observed / drain / seal / reopen` 门禁，直接 `apply/rollback` 会被拒绝。
+
+切换前仍应确认备份与进程身份。`scripts/cutover_control.py preflight` 同样支持 `--config-file`，只读检查 Git、schema 和同一次数据库快照里的 `pgActiveRuns`、`pgActivePackageRuns`。即使子任务已经结束，只要场景包父任务还在保存结果或结算，就不能算空闲。缺表、异常状态和读不到的结果会标为 `pgDrainObservation.status=unknown` 并阻断预检。即使显示 `no_nonterminal_rows_observed`，也只代表当时没读到未终态记录；未启用接单闸时 `admissionFenced=false`，不代表已停止接新任务。首次安装新的稳定宿主仍需单独维护确认。
 
 ```powershell
 & $env:ZANE_PYTHON -B scripts/hot_update.py apply `
-  --snapshot <快照路径> --data-dir <受管数据目录>
+  --snapshot <快照路径> --config-file <外部配置JSON> --drain --drain-timeout 60
 
 & $env:ZANE_PYTHON -B scripts/hot_update.py status `
-  --data-dir <受管数据目录>
+  --config-file <外部配置JSON>
 ```
 
-`status` 输出 JSON（`current`、`lastValidation`、`retainedGenerations`、`snapshotRefs` 等）。只有 current 的 `sourceSha` 与候选 manifest 一致且校验通过才算成功。`apply` 在超时时只报错、不自动恢复；回执未知时也必须先停止后续变更，再读取 `status` 核实 current 到底是什么，**不假定仍是旧 generation，不换发布标识重复提交**。如需回退，必须从 `retainedGenerations` 中选一个已确认保留的目标旧 generation id，不能用 current 的 id；command 只接受 retained 目标：
+`status` 输出 JSON（`current`、`frontendManaged`、`admission`、`lastValidation`、`retainedGenerations`、`snapshotRefs` 等）。只有 current 的 `sourceSha` 与候选 manifest 一致且校验通过才算成功。`apply` 在超时时只报错、不自动恢复；回执未知时也必须先停止后续变更，再读取 `status` 核实 current 到底是什么，**不假定仍是旧 generation，不换发布标识重复提交**。如需回退，必须从 `retainedGenerations` 中选一个已确认保留的目标旧 generation id，不能用 current 的 id；command 只接受 retained 目标：
 
 ```powershell
 & $env:ZANE_PYTHON -B scripts/hot_update.py rollback `
-  --generation-id <generationId> --data-dir <受管数据目录>
+  --generation-id <generationId> --config-file <外部配置JSON> --drain
 ```
 
 `gc` 只删除 `/status` 不再引用的快照；不要手工删除仍被引用的 generation 目录。
@@ -92,7 +121,7 @@ pg_restore --clean --if-exists --no-owner --no-privileges --dbname "<目标数�
 
 - 单个 RuntimeHost 进程内以唯一包名加载 generation，不用 `importlib.reload`；受保护模块直接别名到宿主模块，避免类身份和异常类型分裂。
 - `package-lock.json` 是宿主本地预置文件，不纳入 Git 跟踪，不包含在热更新快照里；前端启动仍以它校验本机依赖。根包非版本配置、`backend/requirements.txt` 的变化或缺失仍阻断切换。快照若携带 `bun.lock`、`bun.lockb` 或根/后端的 `uv.lock`，这些锁也必须逐字节相同。来源、受保护模块、迁移与契约门禁不变。
-- 旧 generation 只关闭自己拥有的资源，不关闭共享连接池、队列或调度器。Bun 静态进程由启动器单独管理，Python generation 提升不自动重编译或重启前端；生命周期细节见 [源码架构](../design/source-architecture.md#稳定宿主与-generation)。
+- 旧 generation 只关闭自己拥有的资源，不关闭共享连接池、队列或调度器；若前端随该代新建且无其他代引用，则在旧代排空关闭后一并停止对应隔离 Bun 进程。生命周期细节见 [源码架构](../design/source-architecture.md#稳定宿主与-generation)。
 - 当前后端没有自动 `needs_attention` 状态实现；遇到数据库 schema 变化、候选身份不明或停机/激活回执未知，按人工停止规则处理：暂停后续部署与配置变更，保存 `status`/日志并人工核查；不自动恢复数据库、不重复提交发布标识、不手工删除仍被快照引用或保留的 generation。
 - 部署验证：`bun run ci:local`、`bun run test:python`、`bun run docs:ai:check`、`bun run ai:doctor` 都在候选提交上执行；结果必须记录提交 SHA，不能沿用历史结果。
 - 真实切换前按 [ai-handover.md](ai-handover.md) 做只读核验，并确认空闲任务和备份。内部机制见 [backend-hot-update-design.md](../superpowers/specs/2026-12-11-backend-hot-update-design.md)。

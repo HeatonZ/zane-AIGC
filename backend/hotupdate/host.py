@@ -12,10 +12,14 @@ import shutil
 import subprocess
 import time
 from typing import Any, Callable
+from uuid import uuid4
 
+from backend.core.errors import ApiError
 from backend.core.logging import log
 from backend.engine.dispatcher import RunDispatcher, RunTarget
+from backend.hotupdate.admission import format_drain_blockers
 from backend.hotupdate.contracts import validate_contracts
+from backend.hotupdate.frontend import frontend_snapshot_changed
 from backend.hotupdate.policy import (
     protected_alias_modules,
     validate_dependency_locks,
@@ -33,6 +37,7 @@ from backend.hotupdate.snapshot import (
 
 _APP_PATHS = (("/api/health", 200), ("/api/v1/openapi.json", 200))
 _DRAIN_POLL_SECONDS = 0.05
+_DRAIN_SWITCH_POLL_SECONDS = 0.2
 _PROJECT_KEY = "default"
 _logger = logging.getLogger(__name__)
 
@@ -67,6 +72,8 @@ class GenerationBundle:
     public_app: Any
     executor: Any
     close: Callable[[], None] = field(default=lambda: None)
+    frontend_release_id: str | None = field(default=None)
+    frontend_handle: Any | None = field(default=None, repr=False)
     active_requests: int = field(default=0, init=False)
     active_workers: int = field(default=0, init=False)
     retiring: bool = field(default=False, init=False)
@@ -110,6 +117,24 @@ async def _check_health(generation: GenerationBundle) -> None:
                     message=f"{attribute} {path} returned {response.status_code}",
                     stage="health",
                 )
+    if generation.frontend_handle is not None:
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=generation.admin_app), base_url="http://generation.local"
+            ) as client:
+                response = await client.get("/")
+        except Exception as exc:
+            raise HotUpdateError(
+                code="HOT_UPDATE_HEALTH_CHECK_FAILED",
+                message=f"admin_app / failed: {exc}",
+                stage="health",
+            ) from exc
+        if response.status_code != 200:
+            raise HotUpdateError(
+                code="HOT_UPDATE_HEALTH_CHECK_FAILED",
+                message=f"admin_app / returned {response.status_code}",
+                stage="health",
+            )
 
 
 class RuntimeHost:
@@ -131,6 +156,7 @@ class RuntimeHost:
         assets_root: Path | None = None,
         static_proxy: Any | None = None,
         frontend_ready: bool = False,
+        frontend_factory: Callable[[Path, str], Any] | None = None,
         secure_cookies: bool = False,
         trusted_origin: str | None = None,
         update_root: Path | None = None,
@@ -180,6 +206,7 @@ class RuntimeHost:
         self.assets_root = assets_root
         self.static_proxy = static_proxy
         self.frontend_ready = frontend_ready
+        self._frontend_factory = frontend_factory
         self.secure_cookies = secure_cookies
         self.trusted_origin = trusted_origin
         self.update_root = update_root.resolve() if update_root is not None else None
@@ -287,7 +314,12 @@ class RuntimeHost:
             ) from exc
 
     def _attach_loader_close(
-        self, built: GenerationBundle, loader: Any, *, owned_snapshot: Path | None = None,
+        self,
+        built: GenerationBundle,
+        loader: Any,
+        *,
+        owned_snapshot: Path | None = None,
+        frontend_handle: Any | None = None,
     ) -> None:
         original_close = getattr(built, "close", None)
         released = False
@@ -306,15 +338,22 @@ class RuntimeHost:
                     if callable(unload):
                         unload()
                 finally:
-                    if owned_snapshot is not None:
-                        shutil.rmtree(owned_snapshot, ignore_errors=True)
+                    try:
+                        if frontend_handle is not None:
+                            frontend_handle.release()
+                    finally:
+                        if owned_snapshot is not None:
+                            shutil.rmtree(owned_snapshot, ignore_errors=True)
 
         built.close = close
 
-    def _build_context(self, *, release_id: str) -> Any:
+    def _build_context(self, *, release_id: str, frontend_handle: Any | None = None) -> Any:
         from backend.runtime.build import GenerationBuildContext
 
         settings = self.settings.model_copy(update={"release_id": release_id})
+        static_proxy = frontend_handle.proxy if frontend_handle is not None else self.static_proxy
+        frontend_ready = True if frontend_handle is not None else self.frontend_ready
+        frontend_release_id = getattr(frontend_handle, "release_id", None)
         return GenerationBuildContext(
             settings=self.settings,
             generation_settings=settings,
@@ -326,12 +365,27 @@ class RuntimeHost:
             packages_root=self.packages_root,
             assets_root=self.assets_root,
             bun_executable=getattr(self.settings, "bun_executable", None),
-            static_proxy=self.static_proxy,
-            frontend_ready=self.frontend_ready,
+            static_proxy=static_proxy,
+            frontend_ready=frontend_ready,
+            frontend_release_id=frontend_release_id,
             secure_cookies=self.secure_cookies,
             trusted_origin=self.trusted_origin,
             admission_gate=self.admission_gate,
         )
+
+    def _acquire_frontend(self, code_snapshot: Path, release_id: str) -> Any | None:
+        if self._frontend_factory is None:
+            return None
+        current = self._current
+        current_handle = getattr(current, "frontend_handle", None) if current is not None else None
+        if (
+            current is not None
+            and current_handle is not None
+            and not getattr(current_handle, "closed", False)
+            and not frontend_snapshot_changed(current.snapshot_root, code_snapshot)
+        ):
+            return current_handle.retain()
+        return self._frontend_factory(code_snapshot, release_id)
 
     def _build_bundle(
         self,
@@ -365,6 +419,13 @@ class RuntimeHost:
                 stage="snapshot",
             )
         code_snapshot = verified_snapshot or snapshot
+        frontend_handle: Any | None = None
+        try:
+            frontend_handle = self._acquire_frontend(code_snapshot, release_id)
+        except BaseException:
+            if verified_snapshot is not None:
+                shutil.rmtree(verified_snapshot, ignore_errors=True)
+            raise
         loader = self._loader(code_snapshot, generation_id)
         try:
             if self._generation_factory is not None:
@@ -376,7 +437,9 @@ class RuntimeHost:
                 )
             else:
                 build_module = loader.load_build_module()
-                result = build_module.build_generation(self._build_context(release_id=release_id))
+                result = build_module.build_generation(
+                    self._build_context(release_id=release_id, frontend_handle=frontend_handle)
+                )
                 if self.admission_gate is not None:
                     services = result.get("services", {})
                     if any(
@@ -400,6 +463,8 @@ class RuntimeHost:
                     close=result["close"],
                 )
         except BaseException:
+            if frontend_handle is not None:
+                frontend_handle.release()
             if verified_snapshot is not None:
                 shutil.rmtree(verified_snapshot, ignore_errors=True)
             unload = getattr(loader, "unload", None)
@@ -410,7 +475,11 @@ class RuntimeHost:
         built.generation_id = generation_id
         built.release_id = release_id
         built.source_sha = manifest.source_sha
-        self._attach_loader_close(built, loader, owned_snapshot=verified_snapshot)
+        built.frontend_handle = frontend_handle
+        built.frontend_release_id = getattr(frontend_handle, "release_id", None)
+        self._attach_loader_close(
+            built, loader, owned_snapshot=verified_snapshot, frontend_handle=frontend_handle
+        )
         return built
 
     async def _prepare_bundle(self, snapshot: Path, **kwargs: Any) -> GenerationBundle:
@@ -574,6 +643,117 @@ class RuntimeHost:
         if next_check is not None:
             self._retirement_timer = loop.call_later(next_check, self._schedule_retirement)
 
+    async def _drain_and_run_switch(
+        self,
+        *,
+        action_label: str,
+        drain: bool,
+        drain_timeout_seconds: float,
+        switch_fn: Callable[[], None],
+    ) -> None:
+        gate = self.admission_gate
+        if gate is None:
+            switch_fn()
+            return
+        if not gate.pause_enabled:
+            await gate.require_release_writer()
+            switch_fn()
+            return
+        if not getattr(gate, "allow_release_switch", False):
+            raise HotUpdateError(
+                code="HOT_UPDATE_ADMISSION_STAGED",
+                message=f"the pause-only admission gate does not authorize a {action_label}",
+                stage="lifecycle",
+            )
+        report = await gate.status()
+        if report.get("unconfirmed"):
+            raise HotUpdateError(
+                code="ADMISSION_STATE_UNAVAILABLE",
+                message="admission gate state is unconfirmed; confirm observed state first",
+                stage="drain",
+            )
+        phase = report.get("phase")
+        epoch = report.get("epoch")
+        if phase == "sealed" and not drain:
+            switch_fn()
+            return
+        if phase == "open" and not drain:
+            raise HotUpdateError(
+                code="HOT_UPDATE_DRAIN_REQUIRED",
+                message=f"admission gate is open; pass drain=True or drain and seal before {action_label}",
+                stage="drain",
+            )
+        if phase != "open":
+            raise HotUpdateError(
+                code="HOT_UPDATE_ADMISSION_BUSY",
+                message=f"admission gate is in phase {phase!r}; cannot start {action_label}",
+                stage="drain",
+            )
+
+        op_id = uuid4()
+        drain_state = await gate.begin(op_id, epoch)
+        draining_epoch = drain_state["epoch"]
+        deadline = time.monotonic() + drain_timeout_seconds
+        workers = self.admission_worker_count
+        activity = self.admission_activity if gate.production_writer is not None else None
+        sealed_state: dict[str, Any] | None = None
+        try:
+            while True:
+                try:
+                    sealed_state = await gate.seal(
+                        op_id, draining_epoch, workers=workers, activity=activity
+                    )
+                    break
+                except ApiError as exc:
+                    if exc.code != "ADMISSION_NOT_DRAINED":
+                        raise
+                    if time.monotonic() >= deadline:
+                        blockers = "unknown"
+                        with suppress(Exception):
+                            status_activity = activity
+                            if status_activity is None and self._dispatcher is not None and self._dispatcher.running:
+                                status_activity = self.admission_activity
+                            latest = await gate.status(activity=status_activity)
+                            blockers = format_drain_blockers(latest)
+                        with suppress(Exception):
+                            await gate.reopen(op_id, draining_epoch)
+                        raise HotUpdateError(
+                            code="HOT_UPDATE_DRAIN_TIMEOUT",
+                            message=(
+                                f"timed out waiting for active work to drain before {action_label}: "
+                                f"{blockers}"
+                            ),
+                            stage="drain",
+                        ) from None
+                    await asyncio.sleep(_DRAIN_SWITCH_POLL_SECONDS)
+        except HotUpdateError:
+            raise
+        except BaseException:
+            try:
+                await gate.reopen(op_id, draining_epoch)
+            except Exception as reopen_exc:
+                log(
+                    "warn",
+                    "hotupdate.drain_reopen_failed",
+                    errorType=type(reopen_exc).__name__,
+                )
+            raise
+
+        assert sealed_state is not None
+        sealed_epoch = sealed_state["epoch"]
+        switch_fn()
+        try:
+            await gate.reopen(op_id, sealed_epoch)
+        except Exception as exc:
+            raise HotUpdateError(
+                code="HOT_UPDATE_REOPEN_FAILED",
+                message=(
+                    f"{action_label} succeeded but reopening admission failed; "
+                    f"inspect /admission/status and reopen epoch {sealed_epoch}"
+                ),
+                stage="drain",
+            ) from exc
+
     async def hot_update(
         self,
         snapshot: Path,
@@ -581,6 +761,8 @@ class RuntimeHost:
         release_id: str,
         expected_sha: str,
         validate_only: bool = False,
+        drain: bool = False,
+        drain_timeout_seconds: float = 60.0,
     ) -> dict[str, Any]:
         # Serialize promotions and rollback so admission, validation against the
         # current generation, and the retained limit are consistent.
@@ -588,12 +770,14 @@ class RuntimeHost:
             self._check_running()
             if self.admission_gate is not None and not validate_only:
                 if self.admission_gate.pause_enabled:
-                    raise HotUpdateError(
-                        code="HOT_UPDATE_ADMISSION_STAGED",
-                        message="the pause-only admission gate does not authorize a release switch",
-                        stage="lifecycle",
-                    )
-                await self.admission_gate.require_release_writer()
+                    if not getattr(self.admission_gate, "allow_release_switch", False):
+                        raise HotUpdateError(
+                            code="HOT_UPDATE_ADMISSION_STAGED",
+                            message="the pause-only admission gate does not authorize a release switch",
+                            stage="lifecycle",
+                        )
+                else:
+                    await self.admission_gate.require_release_writer()
             self._schedule_retirement()
             if len(self._retained) >= self.max_retained_generations:
                 raise HotUpdateError(
@@ -604,6 +788,7 @@ class RuntimeHost:
             validation = {"releaseId": release_id, "expectedSha": expected_sha, "validateOnly": validate_only}
             candidate = None
             stage = "snapshot"
+            promoted = False
             try:
                 resolved = self._check_update_root(snapshot)
                 stage = "build"
@@ -615,7 +800,7 @@ class RuntimeHost:
                 await self._validate_candidate(candidate)
                 stage = "health"
                 await _check_health(candidate)
-                if self.admission_gate is not None and not validate_only:
+                if not validate_only and self.admission_gate is not None and not self.admission_gate.pause_enabled:
                     await self.admission_gate.require_release_writer()
             except BaseException as exc:
                 if candidate is not None:
@@ -640,31 +825,55 @@ class RuntimeHost:
             if validate_only:
                 self._close_bundle(candidate)
                 return self.status()
-            self._generation_counter += 1
-            previous = self.current
-            self._current = candidate
-            candidate.activated_at = time.time()
-            self._retire(previous)
-            log(
-                "info",
-                "hotupdate.activated",
-                releaseId=release_id[:96],
-                generationId=candidate.generation_id,
-                previousGenerationId=previous.generation_id,
-            )
+
+            def _promote() -> None:
+                nonlocal promoted
+                self._generation_counter += 1
+                previous = self.current
+                self._current = candidate
+                candidate.activated_at = time.time()
+                self._retire(previous)
+                promoted = True
+                log(
+                    "info",
+                    "hotupdate.activated",
+                    releaseId=release_id[:96],
+                    generationId=candidate.generation_id,
+                    previousGenerationId=previous.generation_id,
+                )
+
+            try:
+                await self._drain_and_run_switch(
+                    action_label="release switch",
+                    drain=drain,
+                    drain_timeout_seconds=drain_timeout_seconds,
+                    switch_fn=_promote,
+                )
+            except BaseException:
+                if not promoted:
+                    self._close_bundle(candidate)
+                raise
             return self.status()
 
-    async def rollback(self, generation_id: str) -> dict[str, Any]:
+    async def rollback(
+        self,
+        generation_id: str,
+        *,
+        drain: bool = False,
+        drain_timeout_seconds: float = 60.0,
+    ) -> dict[str, Any]:
         async with self._lifecycle_lock:
             self._check_running()
             if self.admission_gate is not None:
                 if self.admission_gate.pause_enabled:
-                    raise HotUpdateError(
-                        code="HOT_UPDATE_ADMISSION_STAGED",
-                        message="the pause-only admission gate does not authorize a rollback",
-                        stage="lifecycle",
-                    )
-                await self.admission_gate.require_release_writer()
+                    if not getattr(self.admission_gate, "allow_release_switch", False):
+                        raise HotUpdateError(
+                            code="HOT_UPDATE_ADMISSION_STAGED",
+                            message="the pause-only admission gate does not authorize a rollback",
+                            stage="lifecycle",
+                        )
+                else:
+                    await self.admission_gate.require_release_writer()
             self._schedule_retirement()
             target = next(
                 (generation for generation in self._retained if generation.generation_id == generation_id),
@@ -676,13 +885,22 @@ class RuntimeHost:
                     message=f"generation is not retained for rollback: {generation_id}",
                     stage="lifecycle",
                 )
-            self._retained.remove(target)
-            outgoing = self.current
-            self._current = target
-            target.retiring = False
-            target.retired_at = None
-            target._drained_since = None
-            self._retire(outgoing)
+
+            def _swap_back() -> None:
+                self._retained.remove(target)
+                outgoing = self.current
+                self._current = target
+                target.retiring = False
+                target.retired_at = None
+                target._drained_since = None
+                self._retire(outgoing)
+
+            await self._drain_and_run_switch(
+                action_label="rollback",
+                drain=drain,
+                drain_timeout_seconds=drain_timeout_seconds,
+                switch_fn=_swap_back,
+            )
             return self.status()
 
     @staticmethod
@@ -690,6 +908,7 @@ class RuntimeHost:
         return {
             "generationId": generation.generation_id,
             "releaseId": generation.release_id,
+            "frontendReleaseId": generation.frontend_release_id,
             "sourceSha": generation.source_sha,
             "snapshotRoot": str(generation.snapshot_root),
             "activeRequests": generation.active_requests,
@@ -706,6 +925,7 @@ class RuntimeHost:
         current: dict[str, Any] = {
             "generationId": None,
             "releaseId": None,
+            "frontendReleaseId": None,
             "sourceSha": None,
             "activeRequests": 0,
             "activeWorkers": 0,
@@ -718,6 +938,13 @@ class RuntimeHost:
                 for generation in self._retained
                 if not generation.closed
             ]
+        admission_status: dict[str, Any] | None = None
+        if self.admission_gate is not None:
+            admission_status = {
+                "pauseEnabled": bool(self.admission_gate.pause_enabled),
+                "releaseSwitchSupported": bool(getattr(self.admission_gate, "allow_release_switch", False)),
+                "uncertain": bool(self.admission_gate.uncertain),
+            }
         return {
             "current": current,
             "previous": retained[-1] if retained else None,
@@ -726,6 +953,8 @@ class RuntimeHost:
             "retainedCount": len(retained),
             "baselineDirty": self.baseline_dirty,
             "baselineProvenanceMode": self._baseline_provenance,
+            "frontendManaged": self._frontend_factory is not None,
+            "admission": admission_status,
             "snapshotRefs": {str(path): count for path, count in self._snapshot_refs.items() if count > 0},
             "activeRequests": current.get("activeRequests", 0),
             "activeWorkers": current.get("activeWorkers", 0),
