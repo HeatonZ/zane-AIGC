@@ -3,6 +3,7 @@
  * - inspect_episode：单次调用返回剧集/分集/分段全景进度、资产覆盖度、疑似卡死段、可合片状态与下一步推荐动作。
  * - reset_stale_segments：安全清理卡死在 running 状态的孤儿 take，有历史完成版则回滚至最新完成版，否则重置为 draft。
  */
+import { auditEpisodeContent } from "../format_standards.mjs";
 import {
   auditEpisodeAssetCoverage,
   createEmptyEpisode,
@@ -327,6 +328,38 @@ export async function inspectEpisode({ framework, inputs }) {
   };
 
   const scriptText = String(epDoc.script || epDoc.story?.downstream_story || epDoc.idea || "");
+  const auditBoards = Array.isArray(epDoc.storyboard?.boards) && epDoc.storyboard.boards.length
+    ? epDoc.storyboard.boards
+    : segIds.map((segId, idx) => {
+        const rec = epDoc.segments?.[segId] || {};
+        return {
+          segment: segId,
+          sheet_index: idx + 1,
+          duration_sec: rec.target_seconds,
+          speakers: Array.isArray(rec.speakers) ? rec.speakers : [],
+          summary: rec.brief || "",
+          beat_role: rec.director?.beat_role || "",
+          cut_out: rec.director?.cut_out || "",
+          panels: Array.isArray(rec.panels) && rec.panels.length
+            ? rec.panels
+            : (Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.map((line) => ({ dialogue: line })) : []),
+        };
+      });
+  const fullContentAudit = auditEpisodeContent({
+    formatPreset: inherited.format_preset,
+    formatOverrides: inherited.format_overrides,
+    storyText: scriptText,
+    planJson: epDoc.plan?.plan_json || null,
+    boards: auditBoards,
+    segments: epDoc.segments || {},
+  });
+  const contentAudit = {
+    score: fullContentAudit.score,
+    level: fullContentAudit.level,
+    warnings: fullContentAudit.warnings,
+    recommendations: fullContentAudit.recommendations,
+    failedChecks: (fullContentAudit.checks || []).filter((c) => !c.passed),
+  };
   const payload = {
     action: "inspect_episode",
     scope: "episode",
@@ -350,6 +383,7 @@ export async function inspectEpisode({ framework, inputs }) {
     completionPct,
     assets,
     assetCoverage,
+    contentAudit,
     segments,
     staleRunningSegments,
     mergedEpisode: {
