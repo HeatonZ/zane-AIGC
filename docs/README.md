@@ -99,6 +99,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-25：[短剧工坊连贯性、成片质量与 Agent 易用性改造](superpowers/plans/2026-12-25-drama-studio-coherence-quality-agent.md) — 基于《穿书恶毒女配推文片》第 1 集实证诊断的道具误绑、H3 提示词 1:1 派生、部分合片、Agent 工具与看板升级。
 - 2026-12-23：[热更新启动前的任务核验与排空](superpowers/plans/2026-12-23-hotupdate-drain-preflight.md) — 双层任务只读预检、接单闸与故障恢复边界。
 - 2026-12-16：[Tela 0.5.23 CU134 隔离验证](superpowers/plans/2026-12-16-tela-0523-upgrade.md) — 单进程 serve 验证与文档 Draft PR；不部署、不合并。
 - 2026-12-17：[嵌套场景能力（core.scene）](superpowers/plans/2026-12-17-nested-scene.md) — 场景内联复用已发布场景，默认跟踪最新已发布版并支持固定版本。
