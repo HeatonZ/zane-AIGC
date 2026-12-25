@@ -1,8 +1,8 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.5.4",
-    "summary": "第三人称说书人连环画静帧工坊：内置编剧起稿与自动改稿（复用平台 topic_ideation / story_creation / long_text_adaptation 底层场景）、强叙事多波峰 strict 门禁（保留 warm_chronicle 温情纪实赛道）、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
+    "version": "3.6.0",
+    "summary": "第三人称说书人连环画静帧工坊：内置编剧起稿与自动改稿（复用平台 topic_ideation / story_creation / long_text_adaptation / story_logic_review 底层场景）、语义逻辑常识质检（review_story）与强叙事多波峰 strict 门禁、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
     "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 强叙事多波峰引擎与严格门禁（v3.5.4）：默认说书人音色 dylan；默认单集（1 集完整讲完）、目标成片约 2 分钟（360–460 字）/ 最高 3 分钟（≤576 字 / 180 秒）；默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认开启 narrative_gate=strict 严格质检；内置 5 类强冲突高爽感赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）+ 1 类温情纪实克制赛道（warm_chronicle），强制校验卖点三问（hook_line / twist_or_insight / takeaway）与中段钩子密度、爽点兑现（可选 payoff_line）及空洞流水账拦截。\n2. 一键直出（create_story_video）：粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n\n【说书人内容创作与验收硬规（v3.5.4）】\n- 篇幅硬规：默认 1 集完整讲完，目标约 2 分钟（360–460 字），最高不超过 3 分钟（≤180 秒 / 576 字）。\n- 拒绝空洞动作流水账：每句 12–22 字，必须推进一步信息差、台词交锋、利益筹码或冲突升级；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作。\n- 密集钩子与多波峰爽点：中长篇每 4–6 镜（约 120–150 字）必须抛 1 个小钩子/新危机/嚣张加码或局部伏笔；强冲突赛道走「强钩立赌注 → 羞辱加码 → 伏笔小反转 → 绝境压迫 → 底牌拍脸大反转 → 反派吃瘪/赔钱/落败爽点兑现 → 金句收尾」闭环。\n- 温情纪实分流：偏温情/纪实克制题材请显式选择 story_track=warm_chronicle，保留真实细节与克制余味，不强行硬塞打脸爽点。\n- 默认门禁 strict：未通过叙事质检直接打回，请按返回的 issues 逐条改写后再提交（MCP 渠道已锁定 strict 门禁，不支持 Agent 自行降级绕过）。\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
     "adminRuns": {
       "enabled": true,
@@ -24,6 +24,11 @@
       {
         "key": "adapt",
         "sceneId": "long_text_adaptation",
+        "versionId": "latest"
+      },
+      {
+        "key": "story_review",
+        "sceneId": "story_logic_review",
         "versionId": "latest"
       },
       {
@@ -58,6 +63,7 @@
           "delete_series",
           "create_story",
           "update_story",
+          "review_story",
           "delete_story",
           "generate_assets",
           "manage_assets",
@@ -571,7 +577,7 @@
       {
         "key": "audience",
         "type": "text",
-        "label": "目标受众（可选；ideate_topics 使用）",
+        "label": "目标受众（可选；ideate_topics / write_story / adapt_source 使用）",
         "required": false,
         "maximum": 60
       },
@@ -585,7 +591,13 @@
       {
         "key": "constraints",
         "type": "textarea",
-        "label": "额外创作约束（可选；ideate_topics / adapt_source 使用）",
+        "label": "额外创作约束（可选；ideate_topics / write_story / adapt_source / review_story 使用）",
+        "required": false
+      },
+      {
+        "key": "auto_story_review",
+        "type": "boolean",
+        "label": "自动语义逻辑与常识审稿（write_story / adapt_source 默认开启，命中 blocker 自动重写；create_story / update_story 传 true 开启）",
         "required": false
       }
     ],
@@ -633,7 +645,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "静帧故事视频全链路工具集（v3.5.4 内置编剧 + 强叙事多波峰标准）：默认 image_mp=1（auto 智能路由）、默认 1 集单篇完整讲完、目标约 2 分钟（360–460 字）/ 最高 3 分钟（≤180 秒）；内置 ideate_topics（爆款选题）、write_story（按赛道规范写故事并在质检不过时自动改稿）、adapt_source（长文改编，默认单集），复用平台底层写作场景；默认 Qwen TTS 音色 dylan、叙事门禁锁定 strict（空洞流水账/缺中段钩子/缺爽点/超时直接拦截打回；偏温情纪实请选 story_track=warm_chronicle）。光影随剧情自然变化，文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+      "description": "静帧故事视频全链路工具集（v3.6.0 内置编剧 + 语义逻辑常识审稿 + 强叙事多波峰标准）：默认 image_mp=1（auto 智能路由）、默认 1 集单篇完整讲完、目标约 2 分钟（360–460 字）/ 最高 3 分钟（≤180 秒）；内置 ideate_topics（爆款选题）、write_story（透传 constraints/audience 并默认跑 story_logic_review 语义审稿，未过自动改稿）、adapt_source（长文改编，默认单集）、review_story（对存量/新稿做独立逻辑常识体检，不改动正文与静帧）；默认 Qwen TTS 音色 dylan、叙事门禁锁定 strict（偏温情纪实请选 story_track=warm_chronicle）。光影随剧情自然变化，文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
@@ -704,7 +716,7 @@
         {
           "action": "write_story",
           "toolName": "write_story",
-          "description": "调用平台底层编剧场景（story_creation）按故事工坊规范起稿或改稿（默认 1 集、目标 2 分钟 360–460 字 / 最高 3 分钟），自动执行 strict 叙事质检并在未过审时自动重写自愈，通过后自动落库并拆出静帧队列。",
+          "description": "调用平台底层编剧场景（story_creation）按故事工坊规范起稿或改稿（默认 1 集、目标 2 分钟 360–460 字 / 最高 3 分钟），透传 constraints / audience，自动执行正则叙事质检 + story_logic_review 语义逻辑与常识审稿并在未过审时自动重写自愈，通过后自动落库并拆出静帧队列。",
           "inputFields": [
             "series",
             "episode_no",
@@ -713,7 +725,10 @@
             "story_track",
             "series_bible",
             "story",
+            "audience",
+            "constraints",
             "rewrite_instructions",
+            "auto_story_review",
             "episode_count",
             "hook_line",
             "twist_or_insight",
@@ -731,7 +746,7 @@
         {
           "action": "adapt_source",
           "toolName": "adapt_source",
-          "description": "调用平台底层长文改编场景（long_text_adaptation）将长文或小说改编为符合故事工坊 strict 叙事标准的单集或分篇故事（默认 1 集、目标 2 分钟 / 最高 3 分钟）并落库。",
+          "description": "调用平台底层长文改编场景（long_text_adaptation）将长文或小说改编为符合故事工坊 strict 叙事与语义逻辑审稿标准的单集或分篇故事（默认 1 集、目标 2 分钟 / 最高 3 分钟）并落库。",
           "inputFields": [
             "series",
             "episode_no",
@@ -739,8 +754,10 @@
             "idea",
             "story_track",
             "target_episodes",
+            "audience",
             "rewrite_instructions",
-            "constraints"
+            "constraints",
+            "auto_story_review"
           ],
           "requiredFields": [
             "series"
@@ -830,7 +847,7 @@
         {
           "action": "create_story",
           "toolName": "create_story",
-          "description": "在指定系列下创建一篇故事：默认 strict 严格执行叙事质检（检查前 3 秒钩子、中段钩子密度、爽点兑现、空洞动作流水账与 AI 味黑名单；未达标直接拦截打回；偏温情纪实请选 story_track=warm_chronicle），自动切分字幕并按多波峰节拍（hook→setup→mini_hook→escalation→foreshadow→twist→payoff→cost→aftermath）初始化静帧队列。",
+          "description": "在指定系列下创建一篇故事：默认 strict 严格执行叙事质检（检查前 3 秒钩子、中段钩子密度、爽点兑现、空洞动作流水账与 AI 味黑名单；传 auto_story_review=true 可同时执行语义逻辑与常识审稿；偏温情纪实请选 story_track=warm_chronicle），自动切分字幕并按多波峰节拍（hook→setup→mini_hook→escalation→foreshadow→twist→payoff→cost→aftermath）初始化静帧队列。",
           "inputFields": [
             "series",
             "episode_no",
@@ -841,6 +858,8 @@
             "takeaway",
             "payoff_line",
             "story",
+            "constraints",
+            "auto_story_review",
             "image_prompts",
             "images",
             "voice_audio",
@@ -872,7 +891,7 @@
         {
           "action": "update_story",
           "toolName": "update_story",
-          "description": "更新已有故事的卖点三问、文案、分镜提示词或参数，重新执行叙事质检并保留既有静帧历史版本。",
+          "description": "更新已有故事的卖点三问、文案、分镜提示词或参数，重新执行叙事质检（传 auto_story_review=true 可同时执行语义逻辑与常识审稿）并保留既有静帧历史版本。",
           "inputFields": [
             "series",
             "episode_no",
@@ -883,6 +902,8 @@
             "takeaway",
             "payoff_line",
             "story",
+            "constraints",
+            "auto_story_review",
             "image_prompts",
             "style_preset",
             "image_style",
@@ -907,6 +928,28 @@
             "episode_no"
           ],
           "billable": false
+        },
+        {
+          "action": "review_story",
+          "toolName": "review_story",
+          "description": "对已入库故事或传入故事文本执行独立剧情逻辑与常识审稿（调用 story_logic_review），专查物理常识硬伤、反派降智、赌注未兑现、因果时间线断裂、金句缺铺垫与无文字场景文字铁证依赖；仅写回审稿结论，不改动正文、静帧与旁白缓存。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "title",
+            "story",
+            "story_track",
+            "hook_line",
+            "twist_or_insight",
+            "takeaway",
+            "payoff_line",
+            "constraints",
+            "symbolic_prop_mode"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": true
         },
         {
           "action": "delete_story",

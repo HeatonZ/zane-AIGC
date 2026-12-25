@@ -219,6 +219,7 @@ export function createEmptyStory(series, episodeNo) {
     takeaway: "",
     payoff_line: "",
     narrativeAudit: null,
+    logicReview: null,
     story: "",
     storyLines: [],
     style_preset: "",

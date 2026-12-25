@@ -1660,3 +1660,328 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
     expect(longAudit.issues.some((it) => it.code === "STORY_TOO_LONG" && it.severity === "error")).toBe(true);
   });
 });
+
+describe("story_video v3.6.0 — logic review gate, constraints forwarding & review_story", () => {
+  const validStory = [
+    "老周刚换了三天的新电瓶掉电鼓包，修车铺钱胖子堵门骂他自己充坏的。",
+    "钱胖子指着半条街嚷嚷，当初卖货时就说沉就是料足，退货门都没有。",
+    "老周没吵，只提出拿工具当众拆壳验货，周围街坊立刻起哄逼老板表态。",
+    "钱胖子吃准老头舍不得砸坏花三百八买的电瓶，被架住只能硬顶假一赔三。",
+    "老周借来扳手断开电源线，顺着旧撬痕掀开盖子，露出旧电芯和半块水泥配重。",
+    "没想到钱胖子反咬说是老周半路掉包，老周翻转壳底露出他家独有的暗红防水胶。",
+    "原来昨天老周去隔壁镇修车看穿猫腻，连夜约来同样被坑的十几户老人。",
+    "一挥手十几辆车推进巷口，师傅挨个撬开全是同款红胶与水泥配重。",
+    "众人掏出手机要叫市场监管来查，钱胖子慌得手抖、钥匙串滑落在地。",
+    "在全街见证下钱胖子当众照着假一赔三赔钱，老周按人头点清递回各人手里。",
+    "该谁的钱一分都不能少，嘴上吹沉是料足，拆开原来全是压秤的水泥。",
+  ].join("\n");
+
+  test("normalizeLogicReview enforces fail-closed when any blocker exists", () => {
+    const normalized = __test.normalizeLogicReview({
+      review: {
+        passed: true,
+        score: 90,
+        summary: "模型误报通过",
+        defects: [
+          {
+            severity: "blocker",
+            category: "physics_or_common_sense",
+            evidence: "倒出一整块水泥墩子",
+            detail: "纯水泥无法通电",
+            fix: "改为旧电芯+半块水泥配重",
+          },
+        ],
+        rewrite_brief: "改为旧电芯配重",
+      },
+    });
+    expect(normalized.passed).toBe(false);
+    expect(normalized.blockerCount).toBe(1);
+    expect(normalized.rewrite_brief).toBe("改为旧电芯配重");
+  });
+
+  test("evaluateStoryCraft emits BIO_ONLY_OPENER and UNFULFILLED_MULTIPLIER_STAKE warnings", () => {
+    const dianpingLike = [
+      "七十岁的老周，退休金两千八。",
+      "三天前他换了块电瓶，三百八。",
+      "钱胖子当着半条街放话，验出问题十倍赔。",
+      "突然老周把壳子磕开，倒出一整块水泥墩子。",
+      "没想到钱胖子反咬一口，说是老头自己灌的。",
+      "直到这时钱胖子才明白，手抖着退回三百八。",
+      "老周把最后一叠钱点清递回各人手里。",
+      "新电瓶沉是料足，原来料是水泥。",
+    ].join("\n");
+    const audit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "七十岁的老周，退休金两千八。",
+      twistOrInsight: "电瓶里灌的是水泥。",
+      takeaway: "沉是料足原来料是水泥。",
+      payoffLine: "老板退钱。",
+      story: dianpingLike,
+      frameCount: 8,
+    });
+    const codes = audit.issues.map((it) => it.code);
+    expect(codes).toContain("BIO_ONLY_OPENER");
+    expect(codes).toContain("UNFULFILLED_MULTIPLIER_STAKE");
+  });
+
+  test("write_story forwards constraints/audience, auto-rewrites on story_review blocker, and passes round 2", async () => {
+    const fw = createMockFramework();
+    const origList = fw.scenes.list.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "story_writer" }, { key: "story_review" }];
+    let writerCallCount = 0;
+    let reviewCallCount = 0;
+    fw.scenes.run = async ({ scene, inputValues }) => {
+      fw.sceneCalls.push({ scene, inputValues });
+      if (scene === "story_writer") {
+        writerCallCount += 1;
+        return {
+          runId: `run-w-${writerCallCount}`,
+          status: "completed",
+          outputs: [
+            {
+              key: "story_json",
+              type: "json",
+              value: {
+                blueprint: {
+                  series_title: "沉的不是料，是水泥",
+                  logline: "晚年防坑靠较真。",
+                  episode_outlines: [
+                    { opening_hook: validStory.split("\n")[0], cliffhanger_or_ending: "假一赔三当场赔付。" },
+                  ],
+                },
+                written_episode: { episode_no: 1, episode_title: "第1集", story_body: validStory },
+              },
+            },
+          ],
+        };
+      }
+      if (scene === "story_review") {
+        reviewCallCount += 1;
+        if (reviewCallCount === 1) {
+          return {
+            runId: "run-rev-1",
+            status: "completed",
+            outputs: [
+              {
+                key: "review",
+                type: "json",
+                value: {
+                  review: {
+                    passed: false,
+                    score: 45,
+                    summary: "初稿存在反派降智漏洞",
+                    defects: [
+                      {
+                        severity: "blocker",
+                        category: "character_motivation",
+                        evidence: "放话假一赔三",
+                        detail: "缺少反派敢赌的误判理由",
+                        fix: "交代他吃准老人不敢砸",
+                      },
+                    ],
+                    rewrite_brief: "补充反派吃准老周舍不得砸坏电瓶的误判心理",
+                  },
+                },
+              },
+            ],
+          };
+        }
+        return {
+          runId: "run-rev-2",
+          status: "completed",
+          outputs: [
+            {
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  passed: true,
+                  score: 92,
+                  summary: "逻辑自洽，常识过关",
+                  defects: [],
+                  rewrite_brief: "",
+                },
+              },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${scene}`);
+    };
+
+    const pkg = createPackage(fw);
+    const res = await pkg.run({
+      action: "write_story",
+      inputs: {
+        series: "逻辑审稿测试",
+        story_track: "silver_wisdom",
+        idea: "黑心修车铺水泥电瓶",
+        audience: "50-70岁中老年短视频观众",
+        constraints: "前3秒必须是公开冲突；严禁纯水泥驱动车辆",
+      },
+    });
+    expect(res.outputs.rewriteRounds).toBe(1);
+    expect(res.outputs.logicReview.passed).toBe(true);
+    expect(res.outputs.narrativeAudit.passed).toBe(true);
+
+    const writerCalls = fw.sceneCalls.filter((c) => c.scene === "story_writer");
+    expect(writerCalls).toHaveLength(2);
+    expect(writerCalls[0].inputValues.premise).toContain("50-70岁中老年短视频观众");
+    expect(writerCalls[0].inputValues.premise).toContain("严禁纯水泥驱动车辆");
+    expect(writerCalls[0].inputValues.style_tone).toContain("50-70岁中老年短视频观众");
+    expect(writerCalls[0].inputValues.style_tone).toContain("严禁纯水泥驱动车辆");
+    expect(writerCalls[1].inputValues.style_tone).toContain("补充反派吃准老周舍不得砸坏电瓶的误判心理");
+  });
+
+  test("write_story blocks strictly when logic review blocker persists past max_rewrite_rounds", async () => {
+    const fw = createMockFramework();
+    const origList = fw.scenes.list.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "story_writer" }, { key: "story_review" }];
+    fw.scenes.run = async ({ scene }) => {
+      if (scene === "story_writer") {
+        return {
+          runId: "run-w-block",
+          status: "completed",
+          outputs: [
+            {
+              key: "story_json",
+              type: "json",
+              value: {
+                blueprint: { series_title: "测试", logline: "测试", episode_outlines: [{ opening_hook: validStory.split("\n")[0], cliffhanger_or_ending: "赔付" }] },
+                written_episode: { episode_no: 1, episode_title: "第1集", story_body: validStory },
+              },
+            },
+          ],
+        };
+      }
+      if (scene === "story_review") {
+        return {
+          runId: "run-rev-block",
+          status: "completed",
+          outputs: [
+            {
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  passed: false,
+                  score: 30,
+                  summary: "存在硬伤",
+                  defects: [
+                    { severity: "blocker", category: "physics_or_common_sense", evidence: "水泥", detail: "纯水泥不能通电", fix: "改成旧电芯加水泥配重" },
+                  ],
+                  rewrite_brief: "修复物理常识硬伤",
+                },
+              },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${scene}`);
+    };
+    const pkg = createPackage(fw);
+    await expect(
+      pkg.run({
+        action: "write_story",
+        inputs: { series: "阻断测试", story_track: "silver_wisdom", idea: "水泥电瓶", max_rewrite_rounds: 0 },
+      }),
+    ).rejects.toThrow("纯水泥不能通电");
+  });
+
+  test("story_review gracefully skips on invalid output and review_story never mutates story/frames/narration", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "复审无副作用",
+        episode_no: "1",
+        title: "电瓶测试",
+        story_track: "silver_wisdom",
+        hook_line: validStory.split("\n")[0],
+        twist_or_insight: "旧电芯加水泥配重。",
+        payoff_line: "假一赔三赔钱。",
+        takeaway: "嘴上吹沉是料足，拆开全是水泥。",
+        story: validStory,
+      },
+    });
+    await pkg.run({
+      action: "synthesize_voice",
+      inputs: { series: "复审无副作用", episode_no: "1" },
+    });
+    const origList = fw.scenes.list.bind(fw.scenes);
+    const origRun = fw.scenes.run.bind(fw.scenes);
+    fw.scenes.list = () => [...origList(), { key: "story_review" }];
+    fw.scenes.run = async ({ scene, inputValues, title }) => {
+      if (scene === "story_review") {
+        return {
+          runId: "run-rev-bad",
+          status: "completed",
+          outputs: [{ key: "review", type: "json", value: "not-valid-json" }],
+        };
+      }
+      return origRun({ scene, inputValues, title });
+    };
+    const skippedRes = await pkg.run({
+      action: "review_story",
+      inputs: { series: "复审无副作用", episode_no: "1" },
+    });
+    expect(skippedRes.outputs.logicReview.skipped).toBe(true);
+    expect(skippedRes.outputs.persisted).toBe(true);
+
+    // Now return a failing review and confirm story, frames and narration.stale remain untouched
+    const { storyStoreKey } = await import("../lib/state.mjs");
+    const beforeDoc = (await fw.store.get(storyStoreKey("复审无副作用", "1"))).value;
+    fw.scenes.run = async ({ scene, inputValues, title }) => {
+      if (scene === "story_review") {
+        return {
+          runId: "run-rev-fail",
+          status: "completed",
+          outputs: [
+            {
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  passed: false,
+                  score: 40,
+                  summary: "存在硬伤",
+                  defects: [{ severity: "blocker", category: "promise_payoff_mismatch", evidence: "假一赔三", detail: "赌注未兑现", fix: "补赔付" }],
+                  rewrite_brief: "补足兑现",
+                },
+              },
+            },
+          ],
+        };
+      }
+      return origRun({ scene, inputValues, title });
+    };
+
+    const failRes = await pkg.run({
+      action: "review_story",
+      inputs: { series: "复审无副作用", episode_no: "1" },
+    });
+    expect(failRes.outputs.passed).toBe(false);
+    expect(failRes.outputs.narrativeAudit.grade).toBe("C");
+    const afterDoc = (await fw.store.get(storyStoreKey("复审无副作用", "1"))).value;
+    expect(afterDoc.story).toBe(beforeDoc.story);
+    expect(afterDoc.frames).toEqual(beforeDoc.frames);
+    expect(afterDoc.narration.stale).toBeFalsy();
+    expect(afterDoc.logicReview.passed).toBe(false);
+    expect(afterDoc.logicReview.blockerCount).toBe(1);
+
+    // Manifest check
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
+    expect(pkgJson.zaneScenePackage.version).toBe("3.6.0");
+    expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" && e.sceneId === "story_logic_review")).toBe(true);
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "action").options).toContain("review_story");
+    const wsAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "write_story");
+    expect(wsAction.inputFields).toContain("constraints");
+    expect(wsAction.inputFields).toContain("audience");
+    expect(wsAction.inputFields).toContain("auto_story_review");
+    expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story")).toBe(true);
+  });
+});

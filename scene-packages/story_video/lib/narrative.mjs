@@ -48,7 +48,7 @@ export const STORY_TRACKS = {
     label: "中老年现实反转 / 晚年清醒",
     styleMode: "punchy",
     recommendedStylePreset: "年代写实电影",
-    hookRule: "第 1 句直接用大白话+具体岁数/金额/家产赌注抛出家庭或养老矛盾（如退休金、过户、拆迁款、旧欠条），严禁文艺抒情。",
+    hookRule: "第 1 句必须直接抛出具体的公开冲突事件、羞辱动作、利益赌注或反常异常本身；严禁仅靠“某岁+退休金多少”做纯人物简历开场（岁数与金额必须直接绑在冲突事件上）。",
     structure: "现实痛点立赌注 → 亲友嚣张加码/当众羞辱 → 老人埋伏笔小钩子 → 矛盾逼到墙角 → 老人亮硬底牌/证据拍脸大反转 → 反派当众吃瘪/赔钱/落败爽点兑现 → 实在通透的晚年规矩",
     meaningRule: "不卖惨、不憋屈、不写无冲突流水账，必须有硬底牌反杀和反派付出具体代价的解气爽点，让观众通透解气并愿意转发。",
   },
@@ -188,6 +188,10 @@ const PAYOFF_SIGNAL_REGEX = /(当众|傻眼|变了脸|脸色大变|脸白|脸绿
 const SCRIPT_COLON_QUOTED_REGEX = /^([\u4e00-\u9fa5]{1,5})(?:[（(][^）)\n]{1,10}[）)])?[：:]\s*[「『“"']/;
 const SCRIPT_COLON_STAGE_REGEX = /^([\u4e00-\u9fa5]{1,5})[（(][^）)\n]{1,10}[）)][：:]\s*\S/;
 const SPEECH_VERB_TAIL_REGEX = /(?:说|道|问|喊|叫|骂|笑|叹|哼|回|答|催|怒|吼|嘀咕|插话|冷笑|追问|反问|提醒|补充|开口|出声|打断|发话|摆手|抬头|低声|大声|轻声|高声|厉声|冷声|笑道|说道|问道|喊道|喝道)$/;
+const BIO_OPENER_REGEX = /([0-9一二三四五六七八九十百]+岁|老人|大爷|大妈|老头|老太太|老[一-龥])[^。！？\n]{0,18}(退休金|工资|月薪|存款|低保|养老金)/;
+const OPENER_CONFLICT_REGEX = /(逼|拦|抢|骂|砸|告|退钱|退货|退款|退还|退婚|退租|踹|骗|鼓包|掀翻|赌|却|竟|突然|从不|只有|当众|反咬|踢出|被|赶|撕|摔|报警|过户|拆迁|欠条|遗嘱|？|\?|！|!)/;
+const MULTIPLIER_STAKE_REGEX = /(十倍赔|百倍赔|赔十倍|赔百倍|假一赔十|假一赔三|退一赔三|双倍赔|赔双倍)/;
+const MULTIPLIER_PAYOFF_REGEX = /(十倍|百倍|三倍|双倍|翻倍|假一赔|退一赔|报警|市监|工商|查封|关门|罚款|拘留|抵债|赔惨|倾家荡产)/;
 
 export function isScriptColonDialogueLine(line) {
   const s = String(line ?? "").trim();
@@ -465,6 +469,25 @@ export function evaluateStoryCraft({
   const estSeconds = Number((charCount / 3.2).toFixed(1));
   const estSecondsPerFrame = charCount > 0 ? Number((estSeconds / effectiveFrames).toFixed(1)) : 0;
 
+  if (!isRestrained && charCount >= 80 && actualFirstLine && BIO_OPENER_REGEX.test(actualFirstLine) && !OPENER_CONFLICT_REGEX.test(actualFirstLine)) {
+    score -= 8;
+    issues.push({
+      code: "BIO_ONLY_OPENER",
+      severity: "warn",
+      message: `首句「${actualFirstLine.slice(0, 28)}」偏纯人物简历/收入介绍，缺少冲突动作或反常事件，容易浪费前 3 秒。`,
+      suggestion: "把岁数与金额直接绑进冲突动作（例如“老周刚花三百八换了三天的新电瓶鼓包了，修车铺老板反倒堵门骂他自己充坏的”）。",
+    });
+  }
+  if (!isRestrained && MULTIPLIER_STAKE_REGEX.test(fullText) && !MULTIPLIER_PAYOFF_REGEX.test(lateContext)) {
+    score -= 8;
+    issues.push({
+      code: "UNFULFILLED_MULTIPLIER_STAKE",
+      severity: "warn",
+      message: "前文立下了明确的倍数赔偿赌注（如十倍赔/退一赔三/双倍赔），但后半段未看到对应倍数赔付或升级惩戒兑现。",
+      suggestion: "保持赌注与兑现严格对账：要么前文改为“假一赔原价/当众全退”，要么后半段明确兑现倍数赔付或监管/报警惩戒。",
+    });
+  }
+
   if (charCount > 0 && charCount < 80) {
     score -= 6;
     issues.push({
@@ -575,6 +598,10 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
   const rewriteIssues = Array.isArray(options.rewriteIssues) ? options.rewriteIssues : [];
   const rewriteInstructions = String(options.rewriteInstructions || "").trim();
   const existingDraft = String(options.existingDraft || "").trim();
+  const constraintsText = String(options.constraints || "").trim();
+  const audienceText = String(options.audience || "").trim();
+  const symbolicPropMode = Boolean(options.symbolicPropMode);
+  const logicRewriteBrief = String(options.logicRewriteBrief || "").trim();
 
   const rules = [
     `【故事工坊 · 第三人称说书人硬规范（赛道：${track.label} / ${track.id}）】`,
@@ -584,6 +611,25 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
     `- 节奏骨架：${track.structure}`,
     `- 核心落点：${track.meaningRule}`,
   ];
+
+  if (audienceText) {
+    rules.push(`- 目标受众：${audienceText}（用词、常识、生活细节必须贴合该群体日常经验，绝不能出现一眼穿帮的伪常识）。`);
+  }
+
+  rules.push(
+    "【逻辑与常识自洽铁律（写前必自检）】",
+    "- 物理与生活常识自洽：核心道具与事件必须符合基本物理和生活常识（如纯水泥不能通电骑行或鼓包，骗局应写“翻新旧电芯+半块水泥配重”这类真实可信的手法）；拆解/取证动作须有合理工具与操作过程。",
+    "- 反派智商在线：反派绝不能明知自己卖假货却无缘由主动喊“十倍赔”且坐看对方拆穿；若要设计当众对赌，必须交代反派的合理误判或防拆心理（例如吃准对方舍不得砸坏花钱买的东西、以为封胶严实拆不开、以为没人能证明货源）。",
+    "- 赌注与兑现严格对账：前文立下什么赌注/惩罚条件（如假一赔三、十倍赔、查封），后文必须明确兑现相应赔付或监管/报警升级惩戒；严禁前脚喊十倍赔、后脚只退原价了事。",
+    "- 因果时间线与金句回扣：主角提前准备反杀筹码或召集证人，必须交代怎么发现真相的与时间来源；结尾压轴金句的关键词（如“沉是料足”）必须在前文有明确台词或情节铺垫，绝不能结尾凭空冒出。",
+    "- 视觉铁证无文字依赖：" + (symbolicPropMode
+      ? "当前已开启无可读文字/符号化约束，核心反转与取证严禁只靠“收据文字/壳底编号”核对，必须设计肉眼可见的物理特征铁证（如独有色漆/防水封胶、特殊焊点、同款模具）。"
+      : "若画面要求无可读文字/招牌，核心反转与取证优先采用肉眼可见的物理特征（如色漆/封胶/磨损痕迹），避免高度依赖清晰文字或数字编号。"),
+  );
+
+  if (constraintsText) {
+    rules.push(`【调用方额外硬约束（必须严格遵守）】\n${constraintsText}`);
+  }
 
   if (isRestrained) {
     rules.push(
@@ -602,6 +648,10 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
 
   if (rewriteInstructions) {
     rules.push(`- 定向改稿要求：${rewriteInstructions}`);
+  }
+
+  if (logicRewriteBrief) {
+    rules.push("【语义逻辑审稿整改指令（必须逐条修复）】", logicRewriteBrief);
   }
 
   if (rewriteIssues.length) {

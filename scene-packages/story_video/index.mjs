@@ -17,9 +17,10 @@ import { generateBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
 import { generateCover, selectCoverTake } from "./lib/actions/cover.mjs";
 import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
-import { createStory, deleteStory, updateStory } from "./lib/actions/story.mjs";
+import { createStory, deleteStory, reviewStory, updateStory } from "./lib/actions/story.mjs";
 import { adaptSource, ideateTopics, writeStory } from "./lib/actions/write.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
+import { mergeLogicReviewIntoAudit, normalizeLogicReview } from "./lib/storyReview.mjs";
 import { createStoryVideo } from "./lib/compose.mjs";
 import {
   buildCoverPrompt,
@@ -48,6 +49,7 @@ export default function createPackage(framework) {
     delete_series: (ctx) => deleteSeries(ctx),
     create_story: (ctx) => createStory(ctx),
     update_story: (ctx) => updateStory(ctx),
+    review_story: (ctx) => reviewStory(ctx),
     delete_story: (ctx) => deleteStory(ctx),
     generate_assets: (ctx) => generateAssets(ctx),
     manage_assets: (ctx) => manageAssets(ctx),
@@ -86,4 +88,6 @@ export const __test = {
   assignFrameBeats,
   buildStoryWriterPromptBlock,
   findAiCliches,
+  normalizeLogicReview,
+  mergeLogicReviewIntoAudit,
 };
