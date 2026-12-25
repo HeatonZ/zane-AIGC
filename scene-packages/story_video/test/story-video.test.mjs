@@ -928,3 +928,189 @@ describe("story_video v3.4.1 — locked strict gate cannot be bypassed via warn 
     }
   });
 });
+
+describe("story_video v3.5.0 — built-in writing actions reusing platform scenes", () => {
+  test("ideate_topics, write_story (with auto-rewrite self-healing), adapt_source and manifest bindings", async () => {
+    const fw = createMockFramework();
+    let writeAttempt = 0;
+    const goodPunchyStory = [
+      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      "“今天不签字，以后生病别指望我花一分钱！”儿子把合同拍在桌上。",
+      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
+      "她逼着老周按手印，声称老周早年欠他们夫妻的装修钱还没还清。",
+      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
+      "“账单真巧，我也带了一本。”老周从布袋里掏出三张银行转账回执。",
+      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
+      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
+      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
+      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
+      "老周端起茶杯立下规矩：养老靠手里有底牌，绝不拿晚年去赌良心。",
+    ].join("\n");
+
+    const baseList = fw.scenes.list;
+    const baseRun = fw.scenes.run;
+    fw.scenes.list = () => [
+      ...baseList(),
+      { key: "topic" },
+      { key: "story_writer" },
+      { key: "adapt" },
+    ];
+    fw.scenes.run = async ({ scene, inputValues, title }) => {
+      if (scene === "topic") {
+        fw.sceneCalls.push({ scene, inputValues, title, runId: "run-topic-1" });
+        return {
+          runId: "run-topic-1",
+          status: "completed",
+          outputs: [
+            { key: "topics_markdown", type: "text", value: "# 选题\n1. 寿宴过户反杀" },
+            { key: "top_idea", type: "text", value: "七十岁老周寿宴被逼过户，亮出公证遗嘱反杀" },
+            { key: "topics_json", type: "json", value: [{ title: "寿宴过户反杀" }] },
+          ],
+        };
+      }
+      if (scene === "story_writer") {
+        writeAttempt += 1;
+        fw.sceneCalls.push({ scene, inputValues, title, runId: `run-writer-${writeAttempt}` });
+        const draftBody = writeAttempt === 1
+          ? [
+              "老周蹲下，双手托起笼底。",
+              "他把蒸笼一层层码好。",
+              "老厨班六个人站在门外。",
+              "老班的家伙卸在墙根。",
+              "老周抱起砖，蹲在院墙外。",
+              "六个人递砖，一块块砌灶。",
+              "老周划着火柴，塞进灶膛。",
+              "灶膛里慢慢冒出火苗。",
+              "大锅里倒进两桶清水。",
+              "大家吃完面条慢慢散了。",
+            ].join("\n")
+          : goodPunchyStory;
+        return {
+          runId: `run-writer-${writeAttempt}`,
+          status: "completed",
+          outputs: [
+            { key: "series_bible", type: "text", value: "【作品名】寿宴亮底牌\n【主角】老周，七十岁退休技师" },
+            { key: "story_markdown", type: "text", value: `# 第1集\n${draftBody}` },
+            { key: "downstream_story", type: "text", value: draftBody },
+            {
+              key: "story_json",
+              type: "json",
+              value: {
+                blueprint: {
+                  series_title: "寿宴亮底牌",
+                  logline: "晚年体面靠手里有底牌，绝不拿养老去赌良心。",
+                  core_twist: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
+                  episode_outlines: [
+                    {
+                      episode_no: 1,
+                      opening_hook: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+                      payoff: "儿子当众傻眼哑口无言，小两口灰溜溜赔礼搬出老宅。",
+                    },
+                  ],
+                },
+                written_episode: {
+                  episode_no: 1,
+                  episode_title: "寿宴亮底牌",
+                  story_body: draftBody,
+                },
+              },
+            },
+          ],
+        };
+      }
+      if (scene === "adapt") {
+        fw.sceneCalls.push({ scene, inputValues, title, runId: "run-adapt-1" });
+        return {
+          runId: "run-adapt-1",
+          status: "completed",
+          outputs: [
+            { key: "adaptation_markdown", type: "text", value: "# 改编\n" + goodPunchyStory },
+            { key: "episode_1_ready", type: "text", value: goodPunchyStory },
+            {
+              key: "episodes_json",
+              type: "json",
+              value: {
+                shared_assets: [{ name: "老周", visual_anchors: "白发中山装老者" }],
+                episodes: [
+                  {
+                    episode_no: 1,
+                    episode_title: "改编第一篇",
+                    opening_hook: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+                    cliffhanger: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
+                    story_body: goodPunchyStory,
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      }
+      return baseRun({ scene, inputValues, title });
+    };
+
+    const pkg = createPackage(fw);
+
+    // 1. ideate_topics
+    const topicRes = await pkg.run({
+      action: "ideate_topics",
+      inputs: { idea: "银发养老反杀", story_track: "silver_wisdom", count: 5 },
+    });
+    expect(topicRes.outputs.action).toBe("ideate_topics");
+    expect(topicRes.outputs.top_idea).toContain("老周");
+    const topicCall = fw.sceneCalls.find((c) => c.scene === "topic");
+    expect(topicCall.inputValues.emotion_tone).toBe("强反转 / 爽感");
+    expect(topicCall.inputValues.constraints).toContain("故事工坊");
+
+    // 2. write_story: first draft fails strict audit -> auto-rewrites once -> passes & saves
+    const writeRes = await pkg.run({
+      action: "write_story",
+      inputs: {
+        series: "内置编剧测试",
+        episode_no: "1",
+        story_track: "silver_wisdom",
+        idea: "七十岁老周寿宴被逼过户，亮出公证遗嘱反杀",
+      },
+    });
+    expect(writeRes.outputs.action).toBe("write_story");
+    expect(writeRes.outputs.rewriteRounds).toBe(1);
+    expect(writeRes.outputs.narrativeAudit.passed).toBe(true);
+    expect(writeRes.outputs.frameCount).toBeGreaterThanOrEqual(8);
+    expect(writeRes.outputs.series_bible).toContain("老周");
+    const writerCalls = fw.sceneCalls.filter((c) => c.scene === "story_writer");
+    expect(writerCalls.length).toBe(2);
+    expect(writerCalls[1].inputValues.premise).toContain("上轮初稿未通过严格质检");
+
+    // 3. adapt_source
+    const adaptRes = await pkg.run({
+      action: "adapt_source",
+      inputs: {
+        series: "长文改编测试",
+        episode_no: "1",
+        story_track: "silver_wisdom",
+        source_text: "原始长文素材...",
+        target_episodes: 3,
+      },
+    });
+    expect(adaptRes.outputs.action).toBe("adapt_source");
+    expect(adaptRes.outputs.narrativeAudit.passed).toBe(true);
+    expect(adaptRes.outputs.frameCount).toBeGreaterThanOrEqual(8);
+
+    // 4. Verify package.json binds topic / story_writer / adapt and exposes MCP actions without narrative_gate
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
+    );
+    const execKeys = pkgJson.zaneScenePackage.executors.map((e) => e.key);
+    expect(execKeys).toContain("topic");
+    expect(execKeys).toContain("story_writer");
+    expect(execKeys).toContain("adapt");
+    const mcpNames = pkgJson.zaneScenePackage.mcp.actions.map((a) => a.action);
+    expect(mcpNames).toContain("ideate_topics");
+    expect(mcpNames).toContain("write_story");
+    expect(mcpNames).toContain("adapt_source");
+    for (const act of pkgJson.zaneScenePackage.mcp.actions) {
+      expect(act.inputFields || []).not.toContain("narrative_gate");
+    }
+  });
+});
