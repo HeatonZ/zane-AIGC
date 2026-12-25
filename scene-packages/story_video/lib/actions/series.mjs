@@ -35,7 +35,10 @@ function applySeriesFields(doc, inputs) {
     doc.story_track = resolveStoryTrack(inputs.story_track).id;
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
-    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
+    const requestedGate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
+    // 禁止对已创建的系列从 strict 降级绕过门禁
+    const isExistingStrict = Boolean(doc.createdAt) && doc.updatedAt !== doc.createdAt && (doc.narrative_gate || "strict") === "strict";
+    doc.narrative_gate = isExistingStrict ? "strict" : requestedGate;
   }
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
