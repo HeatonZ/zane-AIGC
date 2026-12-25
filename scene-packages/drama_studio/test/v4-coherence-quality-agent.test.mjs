@@ -926,8 +926,34 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       shotMode: "fast_cut",
     });
     expect(compiledHybrid.mode).toBe("i2va_ref2va");
-    expect(compiledHybrid.block).toContain("do NOT renumber the first frame as <Picture 1>");
+    expect(compiledHybrid.block).toContain("do NOT treat the first frame as a numbered reference picture");
     expect(compiledHybrid.block).toContain("Opening seamlessly from the exact first frame");
+    const stripValidMediaTags = (text) => text.replace(/<(?:Picture|Audio|Video) [1-9]\d*>/g, "");
+    expect(stripValidMediaTags(compiledHybrid.block).normalize("NFKC")).not.toMatch(/<\s*\/?\s*(?:picture|video|audio)/i);
+    // 多音色并行时必须按 speaker 名称匹配而非按台词索引取 <Audio 1>
+    const compiledSpeakerMatch = buildH3StructuredPromptBlock({
+      useFirstFrameLock: true,
+      allowHybridMode: true,
+      durationSec: 3,
+      brief: "玄冥宗为首长老冷视唐欣妍",
+      orderedBeats: [{ visual: "玄冥宗为首长老冷视唐欣妍", speaker: "玄冥宗为首长老", dialogue: "装神弄鬼，快滚下来省得丢人！" }],
+      dialogueEntries: [{ speaker: "玄冥宗为首长老", line: "装神弄鬼，快滚下来省得丢人！", mode: "dialogue" }],
+      speakerBindings: [
+        { speaker: "唐欣妍（5岁）·定妆四视图设定页", audio: "<Audio 1>" },
+        { speaker: "玄冥宗为首长老", audio: "<Audio 2>" },
+      ],
+      refEntries: [
+        { role: "character", name: "唐欣妍（5岁）·定妆四视图设定页", label: "唐欣妍" },
+        { role: "character", name: "玄冥宗为首长老", label: "玄冥宗为首长老" },
+      ],
+      voiceRefEntries: [
+        { name: "唐欣妍（5岁）·定妆四视图设定页", label: "5岁奶音" },
+        { name: "玄冥宗为首长老", label: "威严男声" },
+      ],
+      shotMode: "fast_cut",
+    });
+    expect(compiledSpeakerMatch.block).toContain("<Subject 2> (S1) says using the timbre of <Audio 2>: <d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
+    expect(stripValidMediaTags(compiledSpeakerMatch.block).normalize("NFKC")).not.toMatch(/<\s*\/?\s*(?:picture|video|audio)/i);
 
     // 2. review_segment 核验清单新增「分镜图逐格对照核验」
     const checklist = buildReviewAuditChecklist({ segment: "s03" }, null, null, null);
@@ -1055,6 +1081,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(videoCalls[0].inputValues.audio_references.length).toBeGreaterThanOrEqual(1);
     expect(fpRun.outputs.receipt.mode).toBe("I2VA_Ref2VA");
     expect(fpRun.outputs.receipt.productionRoute).toBe("first_frame_refs");
+    expect(stripValidMediaTags(videoCalls[0].inputValues.prompt).normalize("NFKC")).not.toMatch(/<\s*\/?\s*(?:picture|video|audio)/i);
     // 同时确认显式 brief 覆盖并更新了存储的 record.panels
     const afterFp = (await mock.framework.store.get(eKey)).value;
     expect(afterFp.segments.s03.panels[0].visual).toContain("唐欣妍占画面 65% 正面踏阶");
@@ -1077,6 +1104,11 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(videoCalls).toHaveLength(3);
     expect(videoCalls.map((c) => c.inputValues.first_frame[0].assetId)).toEqual(["p1", "p2", "p3"]);
     expect(videoCalls.every((c) => Array.isArray(c.inputValues.audio_references) && c.inputValues.audio_references.length >= 1)).toBe(true);
+    expect(videoCalls.every((c) => !/<\s*\/?\s*(?:picture|video|audio)/i.test(stripValidMediaTags(c.inputValues.prompt).normalize("NFKC")))).toBe(true);
+    expect(videoCalls[0].inputValues.prompt).toContain("using the timbre of <Audio 1>: <d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
+    expect(videoCalls[0].inputValues.prompt).toContain("角色绑定音色（玄冥长老｜威严男声）");
+    expect(videoCalls[0].inputValues.prompt).not.toContain("<d>[Chinese] 玄冥长老：");
+    expect(videoCalls[1].inputValues.prompt).toContain("using the timbre of <Audio 1>: <d>[Chinese] 急什么，石头醒了呢。</d>");
     expect(videoCalls.map((c) => c.inputValues.time)).toEqual([3, 3, 4]);
     expect(exportCalls.some((p) => p.kind === "concat-segment-clips" && p.clips.length === 3)).toBe(true);
     expect(ppRun.outputs.receipt.subClipCount).toBe(3);
@@ -1093,7 +1125,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.5.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.5.1");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');
   });

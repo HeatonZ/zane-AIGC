@@ -821,7 +821,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
 
     if (useFirstFrameRefsFirstPanel) {
       parts.push(
-        "【首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA 新路线）】本段 [Shot 1] 的 0.00s 起帧已硬锁定为 first_frame（不占 <Picture 1> 编号）；请 100% 顺应首帧构图、光影、角色五官与纹理自然起势微动，同时严格按 <Picture 1..N> 保持角色/场景/道具一致性，按 <Audio 1..M> 锁定对应角色原声对白音色，严禁开场扭身、穿模或跳切重构。",
+        "【首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA 新路线）】本段 [Shot 1] 的 0.00s 起帧已硬锁定为 first_frame（不占参考图编号）；请 100% 顺应首帧构图、光影、角色五官与纹理自然起势微动，同时严格按已提供的参考图编号保持角色/场景/道具一致性，按已提供的参考音色编号锁定对应角色原声对白音色，严禁开场扭身、穿模或跳切重构。",
       );
     } else if (useKeyframeFirstFrame) {
       parts.push(
@@ -1107,17 +1107,30 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         const panelLine = extractPanelBriefLine(beat, pIdx);
         const pText = `${beat?.visual || ""}\n${beat?.dialogue || ""}\n${beat?.speaker || ""}`;
         const pVoices = filterVoiceEntriesForPanel(voiceRefEntries, pText, beat?.speaker || "");
-        const pDialogueItems = beat?.dialogue
-          ? [beat.speaker ? `${beat.speaker}：${beat.dialogue}` : String(beat.dialogue)]
+        const rawSpoken = beat?.dialogue ? String(beat.dialogue).trim() : "";
+        const stripSpeakerPrefix = (text, speaker) => {
+          const sp = String(speaker || "").trim();
+          if (sp && text.startsWith(sp)) {
+            const rest = text.slice(sp.length).replace(/^[：:\s]+/, "").trim();
+            if (rest) return rest;
+          }
+          const m = text.match(/^([^：:（(]{1,20})(?:[（(][^）)]*[）)])?[：:]\s*(.+)$/);
+          return m && m[2] ? m[2].trim() : text;
+        };
+        const cleanSpoken = rawSpoken ? stripSpeakerPrefix(rawSpoken, beat?.speaker) : "";
+        const pDialogueItems = cleanSpoken
+          ? [beat.speaker ? `${beat.speaker}：${cleanSpoken}` : cleanSpoken]
           : [];
         const pH3 = buildH3StructuredPromptBlock({
           useFirstFrameLock: true,
           hasLastFrame: false,
           durationSec: pDur,
           brief: panelLine,
-          orderedBeats: [{ ...beat, duration_sec: pDur }],
+          orderedBeats: [{ ...beat, duration_sec: pDur, ...(cleanSpoken ? { dialogue: cleanSpoken } : {}) }],
           dialogueLines: pDialogueItems,
-          dialogueEntries: pDialogueItems.map((line) => ({ speaker: beat?.speaker || "", line, mode: /(?:内心|OS|心声)/i.test(line) ? "inner_monologue" : "dialogue" })),
+          dialogueEntries: cleanSpoken
+            ? [{ speaker: beat?.speaker || "", line: cleanSpoken, mode: /(?:内心|OS|心声)/i.test(rawSpoken) ? "inner_monologue" : "dialogue" }]
+            : [],
           speakerBindings: pVoices.map((v, vi) => ({ speaker: v.name, audio: `<Audio ${vi + 1}>` })),
           refEntries: baseRefEntries,
           voiceRefEntries: pVoices,
@@ -1129,7 +1142,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         });
         const panelPromptParts = [];
         if (directorNotes) panelPromptParts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
-        panelPromptParts.push("【本镜首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA）】本镜 0.00s 起帧已硬锁定为本分镜格 16:9 独立高清图（first_frame，不占 <Picture 1> 编号）；严格保留首帧构图、光影、角色五官、道具激活位置与纹理自然微动，严禁跳切或变形。");
+        panelPromptParts.push("【本镜首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA）】本镜 0.00s 起帧已硬锁定为本分镜格 16:9 独立高清图（first_frame，不占参考图编号）；严格保留首帧构图、光影、角色五官、道具激活位置与纹理自然微动，严禁跳切或变形。");
         panelPromptParts.push(`【第 ${pIdx + 1}/${panelBeats.length} 镜拍摄简报（时长 ${pDur}s）】\n${panelLine}`);
         if (baseRefEntries.length) {
           panelPromptParts.push("【参考图编号对照】\n" + baseRefEntries.map((entry, ri) => `<Picture ${ri + 1}>：${entry.label}`).join("\n"));
