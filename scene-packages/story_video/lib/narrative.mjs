@@ -520,3 +520,54 @@ export function formatStrictGateError(audit) {
   );
   return lines.join("\n");
 }
+
+/**
+ * 为底层编剧场景（story_creation / long_text_adaptation / topic_ideation）编译故事工坊硬规范提示块。
+ */
+export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
+  const track = resolveStoryTrack(storyTrack);
+  const isRestrained = track.styleMode === "restrained";
+  const rewriteIssues = Array.isArray(options.rewriteIssues) ? options.rewriteIssues : [];
+  const rewriteInstructions = String(options.rewriteInstructions || "").trim();
+  const existingDraft = String(options.existingDraft || "").trim();
+
+  const rules = [
+    `【故事工坊 · 第三人称说书人硬规范（赛道：${track.label} / ${track.id}）】`,
+    `- 叙事视角与句式：全文用第三人称说书人口吻直接讲故事，拆成 12–22 字的利落短句（总字数建议 260–480 字），禁止写镜头号/场次号/括号动作说明/旁白标签。`,
+    `- 开场铁律：${track.hookRule}`,
+    `- 节奏骨架：${track.structure}`,
+    `- 核心落点：${track.meaningRule}`,
+  ];
+
+  if (isRestrained) {
+    rules.push(
+      "- 温情纪实纪律：用具体物件、时间、微动作与真实对话推进，保留克制温厚的余味，不硬塞恶毒反派或打脸爽点；但全文必须有 1 次明确的情感或认知转折。",
+    );
+  } else {
+    rules.push(
+      "- 密集钩子与爽点铁律：每 4–6 句（约 120–150 字）必须抛出 1 个中段小钩子/新危机/嚣张加码或反常细节；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作流水账。",
+      "- 反转与爽点闭环：后半段必须有清晰转折信号（突然/其实/没想到/直到/原来）并紧接硬底牌拍脸、反派当众吃瘪/赔钱/落败或全场态度 180° 翻转的解气爽点，最后用 1 句狠而实在的金句收束。",
+    );
+  }
+
+  rules.push(
+    `- 禁用陈词滥调：严禁出现「${AI_CLICHE_PHRASES.slice(0, 10).join(" / ")}」等 AI 散文套话。`,
+  );
+
+  if (rewriteInstructions) {
+    rules.push(`- 定向改稿要求：${rewriteInstructions}`);
+  }
+
+  if (rewriteIssues.length) {
+    rules.push("【上轮初稿未通过严格质检，本次重写必须逐条修正以下问题】");
+    for (const item of rewriteIssues) {
+      rules.push(`- [${item.severity === "error" ? "必改" : "建议"}] ${item.message} 改法：${item.suggestion}`);
+    }
+  }
+
+  if (existingDraft) {
+    rules.push("【待重写初稿参考（保留核心人物与好设定，彻底修复节奏、钩子与爽点短板）】", existingDraft.slice(0, 1200));
+  }
+
+  return rules.join("\n");
+}

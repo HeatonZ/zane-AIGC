@@ -27,6 +27,14 @@ export function extractMedia(outputs, targetType) {
   return list;
 }
 
+export function extractOutput(outputs, key) {
+  let hit = undefined;
+  for (const item of outputs || []) {
+    if (item && item.key === key) hit = item.value;
+  }
+  return hit;
+}
+
 export function normalizeMediaList(raw) {
   if (!raw) return [];
   const arr = Array.isArray(raw) ? raw : [raw];
@@ -52,8 +60,14 @@ export async function runBoundScene(framework, { scene, inputValues, title, expe
   if (expectType && !media.length) {
     throw new Error(`工作台场景「${scene}」已完成但未返回 ${expectType} 产物`);
   }
+  const outputs = Array.isArray(finished.outputs) ? finished.outputs : [];
   log?.("info", `子场景「${scene}」完成`, { sceneRunId: finished.runId, count: media.length });
-  return { runId: finished.runId, outputs: finished.outputs || [], media };
+  return {
+    runId: finished.runId,
+    outputs,
+    media,
+    get: (key) => extractOutput(outputs, key),
+  };
 }
 
 function isTelaReferenceBlockedError(err) {
