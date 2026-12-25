@@ -314,6 +314,7 @@ export function buildEpisodeAssetWorkspace({
       brief: String(seg.brief || ""),
       speakers,
       dialogueLines,
+      assetManifest: seg.asset_manifest && typeof seg.asset_manifest === "object" ? seg.asset_manifest : null,
       effectiveStatus,
     });
 

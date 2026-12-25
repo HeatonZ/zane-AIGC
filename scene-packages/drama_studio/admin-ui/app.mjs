@@ -706,6 +706,11 @@ function renderStoryboardsTab(ws) {
                 </div>
                 <div class="sb-card-body">
                   ${metaBits.length ? `<div class="sb-meta">${esc(metaBits.join(" · "))}</div>` : ""}
+                  ${sb.assetManifest ? `<div class="sb-meta">${esc([
+                    sb.assetManifest.cast?.length ? `角色:${sb.assetManifest.cast.join("/")}` : "",
+                    sb.assetManifest.location?.length ? `场景:${sb.assetManifest.location.join("/")}` : "",
+                    sb.assetManifest.props?.length ? `道具:${sb.assetManifest.props.join("/")}` : "道具:无",
+                  ].filter(Boolean).join(" · "))}</div>` : ""}
                   ${sb.dialogueLines.length
                     ? `<div class="sb-dialogue" title="${esc(sb.dialogueLines.join("\n"))}">${esc(sb.dialogueLines.slice(0, 2).join(" / "))}</div>`
                     : sb.brief

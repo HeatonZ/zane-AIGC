@@ -5,6 +5,7 @@ import {
   extractAssetEntityKey,
   filterPropsForContext,
   mergeAssetRefsWithOverride,
+  resolveSegmentAssetBindings,
 } from "../lib/state.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
 
@@ -138,4 +139,49 @@ test("端到端：generate_storyboard 与 run_segment 自动过滤剧透发光�
   expect(vidRes.outputs.excludedProps).toHaveLength(1);
   expect(vidRes.outputs.assetWarnings.some((w) => w.includes("缺少分镜图"))).toBe(true);
   expect(vidRes.outputs.assetWarnings.some((w) => w.includes("仁风"))).toBe(true);
+});
+
+test("resolveSegmentAssetBindings 按分段剧情自动裁剪无关角色/场景/道具，实现零多余参考图", () => {
+  const series = "穿书恶毒女配推文片";
+  const chars = [
+    { assetId: "c1", assetName: `${series}-唐欣妍（5岁）·定妆四视图设定页` },
+    { assetId: "c2", assetName: `${series}-仁风` },
+    { assetId: "c3", assetName: `${series}-玄冥宗太上长老·萧毅墨` },
+  ];
+  const scenes = [
+    { assetId: "sc1", assetName: `${series}-玄冥宗测灵广场` },
+    { assetId: "sc2", assetName: `${series}-云雪峰大殿` },
+  ];
+  const props = [
+    { assetId: "p1", assetName: `${series}-测灵球（未激活版）` },
+    { assetId: "p2", assetName: `${series}-测灵球（雷灵根爆发版）` },
+    { assetId: "p3", assetName: `${series}-骨龄石` },
+  ];
+
+  // s01：排队现场，只出现唐欣妍，未提到测灵球/骨龄石/云雪峰大殿
+  const s01 = resolveSegmentAssetBindings({
+    characterAssets: chars,
+    sceneAssets: scenes,
+    propAssets: props,
+    contextText: "玄冥宗测灵广场晨雾排队，家长甲羞辱唐欣妍，唐欣妍收拳入队。",
+    speakers: ["家长甲", "唐欣妍"],
+    seriesName: series,
+  });
+  expect(s01.characterAssets.map((x) => x.assetId)).toEqual(["c1"]);
+  expect(s01.sceneAssets.map((x) => x.assetId)).toEqual(["sc1"]);
+  expect(s01.propAssets).toEqual([]);
+
+  // s03：测灵台，出现仁风与未激活测灵球，严禁出现爆发版测灵球或无关角色
+  const s03 = resolveSegmentAssetBindings({
+    characterAssets: chars,
+    sceneAssets: scenes,
+    propAssets: props,
+    contextText: "玄冥宗测灵广场高台，男孩按上未激活的灰白浑浊测灵球完全不发光，仁风冷淡宣判。",
+    speakers: ["仁风"],
+    seriesName: series,
+  });
+  expect(s03.characterAssets.map((x) => x.assetId)).toEqual(["c2"]);
+  expect(s03.sceneAssets.map((x) => x.assetId)).toEqual(["sc1"]);
+  expect(s03.propAssets.map((x) => x.assetId)).toEqual(["p1"]);
+  expect(s03.excludedProps).toHaveLength(1);
 });

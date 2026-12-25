@@ -893,6 +893,161 @@ export function auditEpisodeAssetCoverage({ segments = {}, characterAssets = [],
   return { missingImageSegments, missingCharacterAssets, missingVoiceCharacters, warnings };
 }
 
+function assetDisplayName(ref, seriesName = "") {
+  if (!ref || typeof ref !== "object") return "";
+  let raw = String(ref.assetName || ref.name || "").trim();
+  const seriesText = String(seriesName || "").trim();
+  if (seriesText && raw.startsWith(seriesText)) {
+    raw = raw.slice(seriesText.length).replace(/^[\s\-—_：:]+/, "").trim();
+  }
+  return raw;
+}
+
+function extractMatchTokens(ref, seriesName = "") {
+  const key = extractAssetEntityKey(ref, seriesName);
+  const baseKey = key.includes("::") ? key.split("::")[0] : key;
+  const display = assetDisplayName(ref, seriesName);
+  const tokens = new Set();
+  if (baseKey && baseKey.length >= 2) tokens.add(baseKey);
+  // Split compound names like "玄冥宗太上长老·萧毅墨" into ["玄冥宗太上长老", "萧毅墨"]
+  for (const part of display.split(/[·・\-—_（(）)：:\s]+/)) {
+    const t = part.trim().toLowerCase();
+    if (t.length >= 2 && !/^(定妆|四视图|设定页|三视图|参考图|未激活版|爆发版|雷灵根爆发版|暗青铜三足底座)$/.test(t)) {
+      tokens.add(t);
+    }
+  }
+  return { key, baseKey, display, tokens: Array.from(tokens) };
+}
+function matchesExplicitList(meta, explicitList) {
+  if (!Array.isArray(explicitList) || !explicitList.length) return false;
+  const wanted = explicitList.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+  return wanted.some((w) => (
+    (meta.key && (meta.key === w || meta.baseKey === w))
+    || (meta.display && meta.display.toLowerCase().includes(w))
+    || meta.tokens.some((t) => t === w || w.includes(t))
+  ));
+}
+
+function matchesTextOrSelectors(meta, textLower, speakerSet, explicitList = null) {
+  if (!meta.tokens.length) return true; // unnamed fixture ref: keep for backwards compatibility
+  if (matchesExplicitList(meta, explicitList)) return true;
+  for (const tok of meta.tokens) {
+    if (speakerSet.has(tok) || textLower.includes(tok)) return true;
+  }
+  return false;
+}
+
+export function resolveSegmentAssetBindings({
+  characterAssets = [],
+  sceneAssets = [],
+  propAssets = [],
+  contextText = "",
+  speakers = [],
+  seriesName = "",
+  savedManifest = null,
+  explicitCast = false,
+  explicitLocation = false,
+  explicitProps = false,
+} = {}) {
+  const chars = Array.isArray(characterAssets) ? characterAssets.filter(Boolean) : [];
+  const scenes = Array.isArray(sceneAssets) ? sceneAssets.filter(Boolean) : [];
+  const props = Array.isArray(propAssets) ? propAssets.filter(Boolean) : [];
+  const textLower = String(contextText || "").toLowerCase();
+  const speakerSet = new Set((Array.isArray(speakers) ? speakers : []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
+  const hasContext = Boolean(textLower.trim() || speakerSet.size);
+  const manifestObj = savedManifest && typeof savedManifest === "object" ? savedManifest : null;
+
+  const excludedAssets = [];
+
+  // 1. Characters: in multi-character episodes, bind only characters mentioned in savedManifest.cast or segment text/speakers
+  // (fall back to keeping all when 0 characters match so generic/establishing briefs never drop protagonist refs)
+  let boundChars = chars;
+  if (!explicitCast && chars.length > 1) {
+    const namedCount = chars.filter((r) => extractMatchTokens(r, seriesName).tokens.length > 0).length;
+    if (namedCount > 0 && (Array.isArray(manifestObj?.cast) || hasContext)) {
+      const kept = [];
+      const dropped = [];
+      for (const ref of chars) {
+        const meta = extractMatchTokens(ref, seriesName);
+        if (!meta.tokens.length || matchesTextOrSelectors(meta, textLower, speakerSet, Array.isArray(manifestObj?.cast) ? manifestObj.cast : null)) {
+          kept.push(ref);
+        } else {
+          dropped.push({ type: "character", name: meta.display || assetRefIdentity(ref), reason: "本段剧情与说话人未出现该角色，自动省略" });
+        }
+      }
+      if (kept.length > 0) {
+        boundChars = kept;
+        excludedAssets.push(...dropped);
+      }
+    }
+  }
+
+  // 2. Scenes: bind only matching scene(s); if none explicitly named in text, keep first scene as lighting anchor
+  let boundScenes = scenes;
+  if (!explicitLocation && scenes.length > 1) {
+    const namedCount = scenes.filter((r) => extractMatchTokens(r, seriesName).tokens.length > 0).length;
+    if (namedCount > 0 && (Array.isArray(manifestObj?.location) || hasContext)) {
+      const kept = [];
+      const dropped = [];
+      for (const ref of scenes) {
+        const meta = extractMatchTokens(ref, seriesName);
+        if (!meta.tokens.length || matchesTextOrSelectors(meta, textLower, speakerSet, Array.isArray(manifestObj?.location) ? manifestObj.location : null)) {
+          kept.push(ref);
+        } else {
+          dropped.push({ type: "scene", name: meta.display || assetRefIdentity(ref), reason: "本段未切换到该场景，自动省略" });
+        }
+      }
+      if (kept.length) {
+        boundScenes = kept;
+        excludedAssets.push(...dropped);
+      } else {
+        boundScenes = [scenes[0]];
+        for (const ref of scenes.slice(1)) {
+          const meta = extractMatchTokens(ref, seriesName);
+          excludedAssets.push({ type: "scene", name: meta.display || assetRefIdentity(ref), reason: "本段未点名场景，保留主场景并省略其余场景" });
+        }
+      }
+    }
+  }
+
+  // 3. Props: in multi-prop episodes, prune named props not mentioned in segment text (or savedManifest.props),
+  // then apply state conflict filter (e.g. block glowing orb in unactivated scenes)
+  let candidateProps = props;
+  if (!explicitProps && props.length > 1) {
+    const namedCount = props.filter((r) => extractMatchTokens(r, seriesName).tokens.length > 0).length;
+    if (namedCount > 0 && (Array.isArray(manifestObj?.props) || hasContext)) {
+      const kept = [];
+      for (const ref of props) {
+        const meta = extractMatchTokens(ref, seriesName);
+        if (!meta.tokens.length || matchesTextOrSelectors(meta, textLower, speakerSet, Array.isArray(manifestObj?.props) ? manifestObj.props : null)) {
+          kept.push(ref);
+        } else {
+          excludedAssets.push({ type: "prop", name: meta.display || assetRefIdentity(ref), reason: "本段剧情未出现该道具，自动省略" });
+        }
+      }
+      candidateProps = kept;
+    }
+  }
+  const propStateFilter = explicitProps
+    ? { filtered: candidateProps, excluded: [], mode: "none" }
+    : filterPropsForContext(candidateProps, contextText);
+  const boundProps = propStateFilter.filtered;
+
+  const toLabel = (ref) => assetDisplayName(ref, seriesName) || extractAssetEntityKey(ref, seriesName) || assetRefIdentity(ref);
+  return {
+    characterAssets: boundChars,
+    sceneAssets: boundScenes,
+    propAssets: boundProps,
+    excludedProps: propStateFilter.excluded,
+    excludedAssets,
+    manifest: {
+      cast: boundChars.map(toLabel).filter(Boolean),
+      location: boundScenes.map(toLabel).filter(Boolean),
+      props: boundProps.map(toLabel).filter(Boolean),
+    },
+  };
+}
+
 export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [], seriesName = "") {
   const overrides = Array.isArray(overrideList) ? overrideList.filter(Boolean) : [];
   const fallbacks = Array.isArray(fallbackList) ? fallbackList.filter(Boolean) : [];
