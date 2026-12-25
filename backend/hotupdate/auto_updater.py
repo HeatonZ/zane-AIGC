@@ -18,6 +18,10 @@ from backend.hotupdate.snapshot import GIT_TIMEOUT_SECONDS, HotUpdateError, crea
 
 _BACKUP_TIMEOUT_SECONDS = 300
 _GC_GRACE_SECONDS = 120.0
+# Historical non-terminal rows must not block restarts forever: only rows whose
+# updated_at falls inside these windows count as active work.
+_IDLE_RUN_WINDOW_SECONDS = 2 * 60 * 60
+_IDLE_RECEIPT_WINDOW_SECONDS = 24 * 60 * 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,12 +220,20 @@ class AutoUpdater:
                         """
                         SELECT
                             (SELECT count(*) FROM runs
-                             WHERE status IS NULL OR status NOT IN ('completed','failed','cancelled','stale')),
+                             WHERE (status IS NULL OR status NOT IN ('completed','failed','cancelled','stale'))
+                               AND updated_at >= clock_timestamp() - (%s * interval '1 second')),
                             (SELECT count(*) FROM code_package_runs
-                             WHERE status IS NULL OR status NOT IN ('completed','failed')),
+                             WHERE (status IS NULL OR status NOT IN ('completed','failed'))
+                               AND updated_at >= clock_timestamp() - (%s * interval '1 second')),
                             (SELECT count(*) FROM external_task_receipts
-                             WHERE state IS NULL OR state NOT IN ('completed','failed'))
-                        """
+                             WHERE (state IS NULL OR state NOT IN ('completed','failed'))
+                               AND updated_at >= clock_timestamp() - (%s * interval '1 second'))
+                        """,
+                        (
+                            _IDLE_RUN_WINDOW_SECONDS,
+                            _IDLE_RUN_WINDOW_SECONDS,
+                            _IDLE_RECEIPT_WINDOW_SECONDS,
+                        ),
                     )
                     row = await cursor.fetchone()
                 if row is None or len(row) != 3:
