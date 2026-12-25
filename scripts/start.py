@@ -293,6 +293,15 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         for key, value in loaded_env.items():
             os.environ.setdefault(key, value)
+        # Re-read env-backed defaults that were empty before env_file was loaded.
+        if not str(args.database_dsn or "").strip():
+            args.database_dsn = os.environ.get("ZANE_DATABASE_DSN", "")
+        if not str(args.release_id or "").strip():
+            args.release_id = os.environ.get("ZANE_RELEASE_ID", "")
+        if not str(args.packages_root or "").strip():
+            args.packages_root = os.environ.get("ZANE_PACKAGES_ROOT", "")
+        if not str(args.assets_root or "").strip():
+            args.assets_root = os.environ.get("ZANE_ASSETS_ROOT", "")
 
     if not str(args.release_id or "").strip():
         args.release_id = _default_release_id(HERE)

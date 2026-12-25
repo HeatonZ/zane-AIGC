@@ -26,7 +26,9 @@ if (-not (Test-Path -LiteralPath $vbsPath -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $resolvedConfig -PathType Leaf)) {
     throw "Config file not found: $resolvedConfig"
 }
-if ($resolvedConfig.StartsWith($repoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+$repoRootPrefix = $repoRoot.TrimEnd([char[]] @('\', '/')) + [System.IO.Path]::DirectorySeparatorChar
+if ($resolvedConfig.Equals($repoRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+    $resolvedConfig.StartsWith($repoRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "ConfigFile must reside outside source root: $repoRoot"
 }
 

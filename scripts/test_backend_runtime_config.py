@@ -119,6 +119,39 @@ class RuntimeConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_hotupdate_config_args(args)
 
+    def test_env_file_supplies_database_dsn_and_roots_after_parse(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env_file = root / "providers.env"
+            env_file.write_text(
+                "ZANE_DATABASE_DSN=postgresql://from-env-file/db\n"
+                "ZANE_RELEASE_ID=rel-from-env\n"
+                f"ZANE_PACKAGES_ROOT={root / 'pkgs'}\n"
+                f"ZANE_ASSETS_ROOT={root / 'assets'}\n",
+                encoding="utf-8",
+            )
+            cfg = root / "workbench.json"
+            cfg.write_text(json.dumps({"envFile": str(env_file)}), encoding="utf-8")
+
+            from scripts.start import main as start_main
+
+            captured_env: dict[str, str] = {}
+
+            def _stop_early(_self, **_kwargs):
+                raise ValueError("stop-test")
+
+            with patch.dict(os.environ, {}, clear=False):
+                for key in ("ZANE_DATABASE_DSN", "ZANE_RELEASE_ID", "ZANE_PACKAGES_ROOT", "ZANE_ASSETS_ROOT"):
+                    os.environ.pop(key, None)
+                with (
+                    patch("scripts.start.HERE", root / "source"),
+                    patch("backend.core.config.BackendSettings", side_effect=lambda **kw: captured_env.update(kw) or _stop_early(None)),
+                ):
+                    code = start_main(["--config-file", str(cfg)])
+            self.assertEqual(code, 2)
+            self.assertEqual(captured_env["database_dsn"], "postgresql://from-env-file/db")
+            self.assertEqual(captured_env["release_id"], "rel-from-env")
+
 
 class StartProvenanceBaselineTests(unittest.TestCase):
     def test_head_ahead_of_stale_deploy_sha_but_on_origin_main_is_allowed(self) -> None:
