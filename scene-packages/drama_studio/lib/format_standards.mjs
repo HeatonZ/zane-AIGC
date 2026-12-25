@@ -80,23 +80,27 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 60,
     recommendedBeatsCount: 5,
     payoffIntervalSeconds: 10,
-    minDialogueRatio: 0.45,
+    minDialogueRatio: 0.8,
+    minDialogueLinesPer10s: 1.2,
+    minStoryDialogueRatio: 0.45,
     allowNarration: false,
     allowInnerMonologue: true,
     allowBackgroundMusic: false,
-    auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 },
+    auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFFFFF", speakerPrefix: false },
     storyRules: [
       "【0–3秒必杀入戏】严禁世界观旁白和慢热铺垫！首帧直接砸进高冲突/羞辱/退婚/危机/异象名场面（先爆冲突、再在对抗中自然交代身份）。",
+      "【对白驱动主线（对白占比 ≥ 60%–70%，拒绝默片式剧情）】整集剧情以角色你来我往的当面交锋对白与第一人称内心 OS 为主体（对白/OS 占比 ≥ 60%–70%），动作描写只做台词前后的微表情与物理反馈，禁止大段纯动作流水账或哑剧式推进。",
       "【严禁第三人称旁白，允许第一人称内心戏】禁止第三人称上帝视角旁白、画外音复述剧情或纪录片式解说！必须由画面内角色直接张口说第一人称台词，或用该角色本人声线的第一人称内心独白/心声（OS，角色闭嘴、以眼神与微表情配合）推进冲突。",
-      "【高密度短句金句】单句台词 ≤ 14 字，句句带立场、压迫、嘲讽或信息差；拒绝寒暄与说明书式解释；每集至少安排 1 句强情绪反杀金句与 1 句反差第一人称内心 OS。",
+      "【高密度短句金句】单句台词 ≤ 14 字，句句带立场、压迫、嘲讽或信息差；拒绝寒暄与说明书式解释；每轮冲突回合以 2–4 句短促交锋对白/OS 推进，每集安排多句强情绪反杀金句与反差第一人称内心 OS。",
       "【单核事件拆碎，拒绝名场面跑马灯】一集只聚焦 1 个核心冲突事件（最多 1 主 1 副），通过「蓄压（轻视/加码立赌/拱火）→ 小爽（局部反刺/微异常）→ 反扑（反派强撑升级）→ 大爽（彻底破防/阶梯变脸）→ 断章钩子」的多轮微回合把一件事演透，严禁无铺垫连切多个大事件或堆砌高光集锦。",
       "【剧情慢 × 分镜快双轨节奏】严格区分“剧情推进速度”与“分镜剪辑节奏”：1 个核心微冲突应跨 3–4 段深挖蓄压、拉扯与翻面（禁跑马灯快进），但单段 9–10 秒内优先安排 3 个同空间硬切镜头（每镜约 3 秒：极端低机位压迫 ↔ 手/眼/道具微距 ↔ 围观/反派反应反打），兼顾剧情深度与快切抓力。",
-      "【高频交锋对白 + 非 BGM 真实气氛声场】单段优先 2–3 句短促带锋芒的对白/第一人称 OS（单句 ≤ 14 字、10 秒总字数控制在 30–40 字留出音效气口，单段说话人 ≤ 2 名保音色锁定，且同一 3 秒镜头内避免同一角色既张口说话又切闭嘴 OS 引发口型冲突）；在严禁 BGM 的前提下，强制在 sound_design 与画面动作中写出真实物理环境音与群像声场（风雪/旌旗、器物坠地、脚步回荡、人群哄笑→起哄→0.3 秒骤静→倒吸冷气、器物低鸣），严禁把无 BGM 拍成干瘪真空默片。",
+      "【高频交锋对白 + 非 BGM 真实气氛声场】单段（10–12 秒）优先 2–4 句紧凑交锋对白/第一人称 OS（单句 ≤ 14 字、总字数约 35–60 字留出 0.3 秒反转音效气口，单段说话人 ≤ 2 名保音色锁定，且同一 3 秒镜头内避免同一角色既张口说话又切闭嘴 OS 引发口型冲突）；在严禁 BGM 的前提下，强制在 sound_design 与画面动作中写出真实物理环境音与群像声场（风雪/旌旗、器物坠地、脚步回荡、人群哄笑→起哄→0.3 秒骤静→倒吸冷气、器物低鸣），严禁把无 BGM 拍成干瘪真空默片。",
       "【短剧/漫剧爆款常用套路库】按剧情有机组合 5 套高留存经典结构（不生硬喊口号）：① 黄金 3 秒死局倒计时 + 穿书/弹幕式内心 OS（开局即生死危机与内外反差）；② 踩一捧一 + 反派立死规 + 围观拱火（先立门槛参照系与全场嘲讽压迫）；③ 装乖反杀 + 反向加码架火烤（主角反问顺杆挖坑，逼反派当众立毒誓自己跳坑）；④ 先抑一拍再翻面（高潮前先给 1 秒假落空与台下爆笑，再 0.3 秒骤静炸出首兆、死卡反派笑容僵死强断章）；⑤ 嘴硬质疑 → 二次加倍打脸 → 围观迪化脑补 → 大人物意外护短（阶梯释放，不一口气抖完）。",
       "【3D 漫剧视觉奇观与阶梯反应并重】视觉奇观（灵压气浪、瞳孔微距、神兵体积光等）必须服务于冲突爆发节点，切忌无蓄力干炸；爆发前后必须给足反派与围观者的阶梯式变脸反应（轻蔑→狐疑→嘴硬→破防）。",
     ],
     storyboardRules: [
+      "【对白驱动分镜（≥80% 分段含台词交锋）】至少 80% 的分段必须承载明确对白/OS 交锋（每段 10–12 秒优先 2–4 句、正反打切镜），严禁拆镜时删空台词或改拍静音动作戏。",
       "【3D 漫剧 1–4 镜硬切节奏】每段 10–12 秒（上限 15 秒）按剧情松紧灵活拆为 1–4 个高张力硬切镜头（对应 1 张 1–4 格分镜图，最多 4 镜，不硬凑），交替使用「极端低机位仰拍压迫 → 瞳孔/嘴角/手部微距大特写 → 反派/围观者震惊反打 → 能量爆发全景」，严禁慢动作壁纸镜头。",
       "【表演具体到微表情与物理反馈】禁止只写“震惊/霸气/愤怒”，必须写清瞳孔骤缩、衣发被气浪掀飞、指节捏白、嘴角冷勾、后退半步等可拍物理动作。",
       "【文字/数值/身份卡交后期叠加】角色身份头衔、修为等级、大额金额、宗门红章与对白字幕不要强行在画面里画死，保持画面干净并在台词/面板里写清文本，交由 assemble_episode overlays 精准压屏。",
@@ -121,22 +125,26 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 60,
     recommendedBeatsCount: 5,
     payoffIntervalSeconds: 10,
-    minDialogueRatio: 0.55,
+    minDialogueRatio: 0.85,
+    minDialogueLinesPer10s: 1.5,
+    minStoryDialogueRatio: 0.55,
     allowNarration: false,
     allowInnerMonologue: true,
     allowBackgroundMusic: false,
-    auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 30, cliffhanger: 25 },
+    auditWeights: { openingHook: 25, pacing: 15, dialogueDensity: 35, cliffhanger: 25 },
     subtitleStyle: { position: "bottom", fontSize: 44, color: "#FFE866", speakerPrefix: false },
     storyRules: [
       "【0–3秒极端冲突开场】开局即羞辱、背叛、抓奸、逼债、退婚或离谱身份反差，零废话零背景介绍，第一句台词即见血。",
+      "【对白驱动主线（对白占比 ≥ 65%–75%，拒绝默片式剧情）】爽剧核心是高频对手戏交锋，整集正文以角色你来我往的对白/第一人称 OS 为主体（占比 ≥ 65%–75%），动作描写仅衬托微表情、道具动作与反差张力。",
       "【严禁第三人称旁白，允许第一人称内心戏】短剧绝不能拍成“电影解说”或“纪录片旁白”！冲突与反转由剧中角色当面对呛说出，必要时可使用角色本人音色的第一人称内心戏/心声（OS，角色闭嘴给眼神特写）。",
-      "【高张力对手戏台词】单句 ≤ 14 字、节奏如机关枪，句句直刺利益或尊严痛点，禁止客套寒暄与长篇说教。",
+      "【高张力对手戏台词】单句 ≤ 14 字、节奏如机关枪，句句直刺利益或尊严痛点，禁止客套寒暄与长篇说教；每轮冲突回合以 2–4 句短促交锋对白/OS 推进，每集安排多句反杀金句与反差内心 OS。",
       "【剧情慢 × 分镜快双轨节奏】1 个核心微冲突跨 3–4 段深挖蓄压、拉扯与翻面（禁跑马灯快进），单段 9–10 秒内优先安排 3 个同空间硬切镜头（每镜约 3 秒，正反打与证据/微表情特写高频交替）。",
-      "【高频交锋对白 + 非 BGM 真实气氛声场】单段优先 2–3 句锋利对白/OS（10 秒总字数控制在 30–40 字、说话人 ≤ 2 名、同镜禁混开口与闭嘴 OS）；严禁 BGM 的同时写清现场环境音与群像反应声（摔杯、耳光、人群倒吸冷气、0.3 秒骤静），杜绝干瘪默片。",
+      "【高频交锋对白 + 非 BGM 真实气氛声场】单段（10–12 秒）优先 2–4 句锋利交锋对白/OS（总字数约 35–60 字、留出 0.3 秒反转音效气口、说话人 ≤ 2 名、同镜禁混开口与闭嘴 OS）；严禁 BGM 的同时写清现场环境音与群像反应声（摔杯、耳光、人群倒吸冷气、0.3 秒骤静），杜绝干瘪默片。",
       "【短剧/漫剧爆款常用套路库】按剧情有机组合：① 黄金 3 秒死局倒计时 + 反差内心 OS；② 踩一捧一 + 立死规 + 围观拱火；③ 装乖反杀 + 反向加码架火立毒誓；④ 先抑一拍假落空再骤静翻面强断章；⑤ 嘴硬质疑 → 二次打脸 → 迪化脑补 → 大人物意外护短。",
       "【强记忆道具与身份锚点】每集绑定 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）推动反转。",
     ],
     storyboardRules: [
+      "【对白驱动分镜（≥85% 分段含台词交锋）】至少 85% 的分段必须承载锋利对白/OS 正反打交锋（每段 10–12 秒优先 2–4 句），严禁把爽剧拆成静音过场。",
       "【密集正反打 1–4 镜快切】每段 10–12 秒按冲突节奏灵活安排 1–4 个锋利硬切镜头（对应 1 张 1–4 格分镜图），高频切换「主角冷眼近景 → 反派嚣张/呆滞反应脸 → 关键证据特写 → 全场哗然反打」。",
       "【9:16 竖屏安全区纪律】人物眼部位于画面上 1/3 黄金线，下方预留 18% 压屏字幕区，核心动作居中不被手机底部遮挡。",
       "【单核事件拆碎与强记忆道具拉扯】一集只打透 1 个核心事件，围绕 1–2 个高辨识视觉证据（黑卡、红章合同、婚书、亲子鉴定、玉佩等）设计多轮加码与反转拉扯，绝不做无铺垫的名场面跑马灯。",
@@ -160,7 +168,9 @@ export const FORMAT_PRESETS = {
     maxRecommendedSegmentSeconds: 15,
     recommendedEpisodeSeconds: 60,
     recommendedBeatsCount: 5,
-    minDialogueRatio: 0.5,
+    minDialogueRatio: 0.8,
+    minDialogueLinesPer10s: 1.3,
+    minStoryDialogueRatio: 0.5,
     allowNarration: false,
     allowInnerMonologue: true,
     allowBackgroundMusic: false,
@@ -168,10 +178,12 @@ export const FORMAT_PRESETS = {
     subtitleStyle: { position: "bottom", fontSize: 42, color: "#FFF4A3", speakerPrefix: true },
     storyRules: [
       "【0–3秒反差炸场】开场用强烈人设反差、社死瞬间、逆天外挂或爽燃宣言瞬间抓人，节奏轻快毒舌。",
+      "【对白驱动主线（对白占比 ≥ 60%–70%，拒绝默片式剧情）】以角色密集对话交锋与第一人称内心吐槽 OS 为剧情主体（占比 ≥ 60%–70%），表情/动作描写服务于反差笑点与情绪转折。",
       "【严禁第三人称解说旁白】必须以角色直接对话与第一人称内心吐槽推进，禁止上帝视角旁白复述画面。",
-      "【短促网感金句】台词简短带梗、有记忆点（单句 ≤ 14 字），善用“表面平静 + 内心狂飙”双层表达。",
+      "【短促网感金句】台词简短带梗、有记忆点（单句 ≤ 14 字），善用“表面平静 + 内心狂飙”双层表达；每轮冲突回合以 2–4 句短促交锋对白/OS 推进，每集安排多句反杀金句与反差内心 OS。",
     ],
     storyboardRules: [
+      "【对白驱动分镜（≥80% 分段含台词交锋）】至少 80% 的分段必须承载对白/内心吐槽交锋（每段 10–12 秒优先 2–4 句），以正反打与表情反差承接台词节奏。",
       "【漫画 1–4 格分镜语法】大胆使用斜构图、大特写黑边、速度线冲击、Q版/黑化瞬间反差切镜；每段 10–12 秒按剧情需要灵活规划 1–4 个硬切镜头（对应 1 张 1–4 格分镜图），保持明快节奏。",
       "【清晰色块与情绪背景】紧张/社死/爆发时刻用抽象情绪色块、闪电/暗影压顶强化喜剧或燃感。",
       "【字幕/吐槽花字后期叠加】对白与内心吐槽交由后期 overlays 叠加，严禁让模型在画面里手绘乱码气泡文字。",
@@ -196,18 +208,22 @@ export const FORMAT_PRESETS = {
     recommendedEpisodeSeconds: 60,
     recommendedBeatsCount: 5,
     payoffIntervalSeconds: 10,
-    minDialogueRatio: 0.65,
+    minDialogueRatio: 0.85,
+    minDialogueLinesPer10s: 1.5,
+    minStoryDialogueRatio: 0.55,
     allowNarration: true,
     allowInnerMonologue: true,
     allowBackgroundMusic: false,
-    auditWeights: { openingHook: 25, pacing: 25, dialogueDensity: 30, cliffhanger: 20 },
+    auditWeights: { openingHook: 25, pacing: 20, dialogueDensity: 35, cliffhanger: 20 },
     subtitleStyle: { position: "bottom", fontSize: 46, color: "#FFE033", speakerPrefix: true },
     storyRules: [
       "【0–3秒强信息量炸开】首句旁白或对白直接抛出核心冲突、奇葩设定或致命悬念，第一时间锁住完播。",
+      "【对白驱动主线（对白占比 ≥ 65%–75%，拒绝默片式剧情）】动态漫高度依赖密集配音台词推进，整集正文对白/OS/配音占比 ≥ 65%–75%，每轮冲突回合以 2–4 句紧凑交锋台词推进，多埋金句与反差内心 OS。",
       "【高密度台词与快进推进】以高密度配音对白 + 关键帧局部动效高速推进剧情，10 秒内必有小反转或金句爆点，结尾强断章卡点。",
       "【适合动态漫的动作设计】聚焦单镜头强构图冲击与局部动态（眼神骤变、拔刀亮光、气浪震屏、人物闪入），避免要求复杂多体长镜头打斗。",
     ],
     storyboardRules: [
+      "【对白驱动分镜（≥85% 分段含台词交锋）】至少 85% 的分段必须承载高密度配音对白/OS（每段 10–12 秒优先 2–4 句），严禁留出无台词慢动作水段。",
       "【1–4 格推拉与震屏语法】每段 10–12 秒按节奏灵活拆为 1–4 个精绘强构图分镜（对应 1 张 1–4 格分镜图），通过急推眼神、缓慢拉远揭示全貌、局部特效（雷电/血雾/星芒）制造动感。",
       "【留出压屏花字区】画面下方与人物头侧保持干净低杂乱，所有台词、旁白与吐槽花字交由 assemble_episode overlays 精准压屏。",
     ],
@@ -232,6 +248,8 @@ export const FORMAT_PRESETS = {
     recommendedBeatsCount: 5,
     payoffIntervalSeconds: null,
     minDialogueRatio: 0.2,
+    minDialogueLinesPer10s: 0,
+    minStoryDialogueRatio: 0,
     allowNarration: false,
     allowInnerMonologue: true,
     allowBackgroundMusic: false,
@@ -275,6 +293,8 @@ export function parseFormatOverrides(raw) {
     ["recommendedBeatsCount", MIN_EPISODE_BEATS, MAX_EPISODE_BEATS],
     ["payoffIntervalSeconds", 4, 30],
     ["minDialogueRatio", 0, 1],
+    ["minDialogueLinesPer10s", 0, 10],
+    ["minStoryDialogueRatio", 0, 1],
   ];
   for (const [key, min, max] of numFields) {
     if (obj[key] !== undefined && obj[key] !== null && obj[key] !== "") {
@@ -480,8 +500,13 @@ export function formatStandardPromptBlock(
     rules.push(
       "【剧情慢 × 分镜快双轨节奏】1 个核心微冲突应跨 3–4 段深挖蓄压、拉扯与翻面（禁跑马灯快进），但单段 9–10 秒内优先安排 3 个同空间硬切镜头（每镜约 3 秒：极端低机位压迫 ↔ 手/眼/道具微距 ↔ 围观/反派反应反打），兼顾剧情深度与快切抓力。",
     );
+    if (Number(preset.minDialogueRatio || 0) >= 0.6) {
+      rules.push(
+        `【以对白为主导推进剧情（严禁哑剧式空描写）】短剧/漫剧的核心观感来自角色当面对峙、你来我往的语言交锋与第一人称内心 OS，剧情正文中角色对白/OS 必须占主体（≥ 60%–70% 篇幅），用台词直接亮明矛盾、立赌注、戳痛点、反转打脸，动作描写只服务于台词前后的微表情与物理反馈；除极少数 1 个纯视觉大爆点外，至少 ${Math.round(preset.minDialogueRatio * 100)}% 的节拍/分段必须包含明确对白，每 10–12 秒分段优先写足 2–4 句紧凑交锋台词/OS（总字数约 35–60 字），禁止把整集写成大段纯动作流水账或每段仅敷衍 1 句短台词。`,
+      );
+    }
     rules.push(
-      "【高频交锋对白 + 非 BGM 真实气氛声场】单段优先 2–3 句短促带锋芒的对白/第一人称 OS（单句 ≤ 14 字、10 秒总字数 30–40 字留出音效气口、单段说话人 ≤ 2 名保音色锁定，且同一 3 秒镜头内避免同一角色既张口说话又切闭嘴 OS 引发口型冲突）；严禁 BGM 时必须在 sound_design 与动作描述里写清真实物理环境音与群像声场（风雪/旌旗、器物坠地、脚步回荡、人群哄笑→起哄→0.3 秒骤静→倒吸冷气、器物低鸣），严禁把无 BGM 拍成干瘪真空默片。",
+      "【高频交锋对白 + 非 BGM 真实气氛声场】单段（10–12 秒）优先 2–4 句紧凑交锋对白/第一人称 OS（单句 ≤ 14 字、总字数约 35–60 字留出 0.3 秒反转音效气口、单段说话人 ≤ 2 名保音色锁定，且同一 3 秒镜头内避免同一角色既张口说话又切闭嘴 OS 引发口型冲突）；严禁 BGM 时必须在 sound_design 与动作描述里写清真实物理环境音与群像声场（风雪/旌旗、器物坠地、脚步回荡、人群哄笑→起哄→0.3 秒骤静→倒吸冷气、器物低鸣），严禁把无 BGM 拍成干瘪真空默片。",
     );
     rules.push(
       "【短剧/漫剧爆款常用套路库】有机组合 5 套高留存经典结构（不生硬喊口号）：① 黄金 3 秒死局倒计时 + 穿书/弹幕式内心 OS；② 踩一捧一 + 反派立死规 + 围观拱火；③ 装乖反杀 + 反向加码架火烤（逼反派当众立毒誓自己跳坑）；④ 先抑一拍再翻面（1 秒假落空与哄笑 → 0.3 秒骤静炸出首兆、死卡反派笑容僵死强断章）；⑤ 嘴硬质疑 → 二次加倍打脸 → 围观迪化脑补 → 大人物意外护短。",
@@ -863,6 +888,143 @@ export function buildCharacterDialogueBlock({
     narrationViolations,
   };
 }
+const DIALOGUE_PLACEHOLDER_RE = /^(?:无|无对白|无台词|无语音|暂无|留白|沉默|无声|none|n\/a|null|-+|—+)$/i;
+const QUOTED_SPEECH_RE = /[「『“]([^」』”\r\n]+)[」』”]/g;
+const NON_SPEAKER_LABEL_RE = /^(?:剧情概要|画面风格|画面内容|景别|运镜|机位|机位\/运镜|音效|声音|环境音|氛围|旁白|画外旁白|画外音|解说|解说员|注意|提示|要求|备注|说明|标题|片名|场景|地点|时间|人物|角色|道具|风格|节奏|情绪|动作|画面|镜号|转场|出画定格|入画衔接|戏剧功能|情绪曲线|运镜与动机|表演执导|声画与静默|第\s*\d+\s*[段拍幕集镜]|S\d+(?:-\d+)?)$/i;
+const COLON_SPEAKER_LINE_RE = /^([^：:]{1,22})[：:]\s*(.+)$/;
+const EMBEDDED_DIALOGUE_TAG_RE = /(?:^|[｜|；;\s])(?:台词|对白)[：:]\s*([^｜|\r\n]+)/g;
+
+function isRealDialogueText(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return false;
+  const stripped = clean.replace(/[（(\[【][^）)\]】]*[）)\]】]/g, "").trim();
+  if (!stripped) return false;
+  return !DIALOGUE_PLACEHOLDER_RE.test(stripped);
+}
+
+/**
+ * 将单段或单格的对白字段拆分为真实有效的台词句数组（过滤“无/无对白/N/A”等占位词）。
+ */
+export function extractDialogueUtterances(raw) {
+  const items = [];
+  if (Array.isArray(raw)) {
+    for (const el of raw) {
+      if (el && typeof el === "object") {
+        items.push(...extractDialogueUtterances(el.line ?? el.text ?? el.dialogue ?? el.dialogue_or_vo ?? ""));
+      } else {
+        items.push(...extractDialogueUtterances(el));
+      }
+    }
+    return items;
+  }
+  const text = String(raw || "").trim();
+  if (!text || !isRealDialogueText(text)) return [];
+  const lines = text.split(/\r?\n|\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (!isRealDialogueText(line)) continue;
+    const quoted = Array.from(line.matchAll(QUOTED_SPEECH_RE))
+      .map((m) => String(m[1] || "").trim())
+      .filter((s) => isRealDialogueText(s));
+    if (quoted.length >= 2) {
+      items.push(...quoted);
+    } else {
+      items.push(line);
+    }
+  }
+  return items;
+}
+
+/**
+ * 统计剧本正文（纯文本）中的对白句数与对白字符/行数占比，用于 create_story / review_story 阶段审计。
+ */
+export function measureStoryDialogueStats(storyText = "") {
+  const rawLines = String(storyText || "").replace(/\r\n/g, "\n").split("\n");
+  let totalLines = 0;
+  let dialogueBearingLines = 0;
+  let dialogueLineCount = 0;
+  let totalChars = 0;
+  let dialogueChars = 0;
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#{1,6}\s+/.test(line)) continue;
+    if (/^【[^】]+】$/.test(line)) continue;
+    if (/^[-*_]{3,}$/.test(line)) continue;
+
+    const lineCompactLen = line.replace(/\s+/g, "").length;
+    if (!lineCompactLen) continue;
+    totalLines += 1;
+    totalChars += lineCompactLen;
+
+    let lineDialogueChars = 0;
+    let lineUtteranceCount = 0;
+
+    // 1. 优先识别分镜简报里的「｜台词：...」
+    const tagMatches = Array.from(line.matchAll(EMBEDDED_DIALOGUE_TAG_RE));
+    if (tagMatches.length) {
+      for (const m of tagMatches) {
+        const utterances = extractDialogueUtterances(m[1]);
+        for (const u of utterances) {
+          const cleanU = u.replace(/^[^：:]{1,20}[：:]\s*/, "").replace(/\s+/g, "");
+          if (cleanU) {
+            lineDialogueChars += cleanU.length;
+            lineUtteranceCount += 1;
+          }
+        }
+      }
+    }
+
+    // 2. 识别整行「角色名（可选动作/内心OS）：台词」
+    if (lineUtteranceCount === 0) {
+      const strippedPrefix = line.replace(/^[-*•\d]+[.)、\s]+/, "").trim();
+      const colonMatch = strippedPrefix.match(COLON_SPEAKER_LINE_RE);
+      if (colonMatch) {
+        const rawSpeaker = colonMatch[1].trim();
+        const bareSpeaker = rawSpeaker.replace(/[（(\[【][^）)\]】]*[）)\]】]/g, "").trim();
+        const payload = colonMatch[2].trim();
+        if (bareSpeaker && !NON_SPEAKER_LABEL_RE.test(bareSpeaker) && isRealDialogueText(payload)) {
+          const utterances = extractDialogueUtterances(payload);
+          for (const u of utterances) {
+            const cleanU = u.replace(/\s+/g, "");
+            if (cleanU) {
+              lineDialogueChars += cleanU.length;
+              lineUtteranceCount += 1;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. 回退识别正文内嵌成对引号对白（同行不重复计次）
+    if (lineUtteranceCount === 0) {
+      const quoted = Array.from(line.matchAll(QUOTED_SPEECH_RE))
+        .map((m) => String(m[1] || "").trim())
+        .filter((s) => isRealDialogueText(s));
+      for (const q of quoted) {
+        lineDialogueChars += q.replace(/\s+/g, "").length;
+        lineUtteranceCount += 1;
+      }
+    }
+
+    if (lineUtteranceCount > 0) {
+      dialogueBearingLines += 1;
+      dialogueLineCount += lineUtteranceCount;
+      dialogueChars += Math.min(lineCompactLen, lineDialogueChars);
+    }
+  }
+
+  return {
+    totalLines,
+    dialogueBearingLines,
+    dialogueLineCount,
+    totalChars,
+    dialogueChars,
+    dialogueCharRatio: totalChars > 0 ? Math.round((dialogueChars / totalChars) * 1000) / 1000 : 0,
+    dialogueLineRatio: totalLines > 0 ? Math.round((dialogueBearingLines / totalLines) * 1000) / 1000 : 0,
+  };
+}
+
 export function auditEpisodeContent({
   formatPreset,
   formatOverrides = null,
@@ -922,25 +1084,137 @@ export function auditEpisodeContent({
     }
   }
 
-  // 3. 对白信息密度检查（按体裁动态要求，避免误杀电影感奇观短片）
+  // 3. 对白信息密度检查（覆盖分镜 boards、策划 planJson.beats、纯剧本 storyText 三阶段，避免盲区；按体裁动态要求）
+  const minLinesPer10s = Number(preset.minDialogueLinesPer10s || 0);
+  const minStoryRatio = Number(preset.minStoryDialogueRatio || 0);
+  const planBeats = Array.isArray(planJson?.beats)
+    ? planJson.beats
+    : (Array.isArray(planJson?.segments) ? planJson.segments : []);
+
   if (boardList.length) {
-    const boardsWithDialogue = boardList.filter((b) => {
-      if (Array.isArray(b.speakers) && b.speakers.length) return true;
-      if (Array.isArray(b.panels) && b.panels.some((p) => String(p.dialogue || "").trim().length > 0)) return true;
-      return false;
-    }).length;
+    let boardsWithDialogue = 0;
+    let totalDialogueLines = 0;
+    let totalDurationSec = 0;
+    let hasMeasurableLines = false;
+
+    for (const b of boardList) {
+      const durRaw = Number(b?.duration_sec || preset.recommendedSegmentSeconds);
+      totalDurationSec += Number.isFinite(durRaw) && durRaw > 0 ? durRaw : preset.recommendedSegmentSeconds;
+
+      const hasPanels = Array.isArray(b?.panels) && b.panels.length > 0;
+      const hasDialogueLines = Array.isArray(b?.dialogue_lines) && b.dialogue_lines.length > 0;
+      const hasDirectDialogue = b?.dialogue !== undefined && b?.dialogue !== null && String(b.dialogue).trim() !== "";
+      const utterances = [];
+
+      if (hasPanels) {
+        hasMeasurableLines = true;
+        for (const p of b.panels) {
+          utterances.push(...extractDialogueUtterances(p?.dialogue ?? p?.line ?? ""));
+        }
+      }
+      if (!utterances.length && hasDialogueLines) {
+        hasMeasurableLines = true;
+        utterances.push(...extractDialogueUtterances(b.dialogue_lines));
+      }
+      if (!utterances.length && hasDirectDialogue) {
+        hasMeasurableLines = true;
+        utterances.push(...extractDialogueUtterances(b.dialogue));
+      }
+
+      if (utterances.length > 0) {
+        boardsWithDialogue += 1;
+        totalDialogueLines += utterances.length;
+      } else if (!hasPanels && !hasDialogueLines && !hasDirectDialogue && Array.isArray(b?.speakers) && b.speakers.some((s) => String(s || "").trim())) {
+        // 仅当该 board 完全没有 panels / dialogue_lines / dialogue 字段时，才回退看 speakers
+        boardsWithDialogue += 1;
+      }
+    }
+
     const ratio = boardsWithDialogue / boardList.length;
-    const dialogueOk = ratio >= preset.minDialogueRatio;
+    const linesPer10s = totalDurationSec > 0
+      ? Math.round(((totalDialogueLines / totalDurationSec) * 10) * 100) / 100
+      : 0;
+    const ratioOk = ratio >= preset.minDialogueRatio;
+    const densityOk = !hasMeasurableLines || minLinesPer10s <= 0 || linesPer10s >= minLinesPer10s;
+    const dialogueOk = ratioOk && densityOk;
+    const densityDetail = hasMeasurableLines
+      ? `，共 ${totalDialogueLines} 句 / ${Math.round(totalDurationSec)}s（${linesPer10s} 句/10s${minLinesPer10s > 0 ? `，标准 ≥ ${minLinesPer10s} 句/10s` : ""}）`
+      : "";
     checks.push({
       dimension: "对白与情绪密度",
       weight: weights.dialogueDensity,
       passed: dialogueOk,
-      detail: `${boardsWithDialogue}/${boardList.length} 段含对白（${Math.round(ratio * 100)}%，标准 ≥ ${Math.round(preset.minDialogueRatio * 100)}%）`,
+      detail: `${boardsWithDialogue}/${boardList.length} 段含对白（${Math.round(ratio * 100)}%，标准 ≥ ${Math.round(preset.minDialogueRatio * 100)}%）${densityDetail}`,
     });
     if (!dialogueOk) {
       score -= weights.dialogueDensity;
-      warnings.push(`对白占比仅 ${Math.round(ratio * 100)}%，低于 ${preset.label} 建议的 ${Math.round(preset.minDialogueRatio * 100)}%，存在“静音 MV 拼图感”风险。`);
-      recommendations.push("为关键镜头补充 ≤14 字强立场短句台词或反差内心 OS，并在 assemble_episode 开启 auto_subtitles 叠加精准中文字幕。");
+      const issues = [];
+      if (!ratioOk) {
+        issues.push(`含对白段占比仅 ${Math.round(ratio * 100)}%（标准 ≥ ${Math.round(preset.minDialogueRatio * 100)}%）`);
+      }
+      if (!densityOk) {
+        issues.push(`台词密度仅 ${linesPer10s} 句/10s（标准 ≥ ${minLinesPer10s} 句/10s）`);
+      }
+      warnings.push(`对白密度不足：${issues.join("，")}，低于 ${preset.label} 对白主导标准。`);
+      recommendations.push("为每 10–12 秒分段补足 2–4 句紧凑交锋台词或反差内心 OS，减少纯动作默片段落，并在 assemble_episode 开启 auto_subtitles。");
+    }
+  } else if (planBeats.length) {
+    let beatsWithDialogue = 0;
+    let totalDialogueLines = 0;
+    let totalDurationSec = 0;
+    for (const beat of planBeats) {
+      const durRaw = Number(beat?.duration_sec ?? beat?.seconds ?? preset.recommendedSegmentSeconds);
+      totalDurationSec += Number.isFinite(durRaw) && durRaw > 0 ? durRaw : preset.recommendedSegmentSeconds;
+      const utterances = extractDialogueUtterances(
+        beat?.dialogue_or_vo ?? beat?.dialogue ?? beat?.line ?? beat?.lines ?? "",
+      );
+      if (utterances.length > 0) {
+        beatsWithDialogue += 1;
+        totalDialogueLines += utterances.length;
+      }
+    }
+    const ratio = beatsWithDialogue / planBeats.length;
+    const linesPer10s = totalDurationSec > 0
+      ? Math.round(((totalDialogueLines / totalDurationSec) * 10) * 100) / 100
+      : 0;
+    const ratioOk = ratio >= preset.minDialogueRatio;
+    const densityOk = minLinesPer10s <= 0 || linesPer10s >= minLinesPer10s;
+    const dialogueOk = ratioOk && densityOk;
+    checks.push({
+      dimension: "对白与情绪密度",
+      weight: weights.dialogueDensity,
+      passed: dialogueOk,
+      detail: `${beatsWithDialogue}/${planBeats.length} 拍含对白（${Math.round(ratio * 100)}%，标准 ≥ ${Math.round(preset.minDialogueRatio * 100)}%），共 ${totalDialogueLines} 句 / ${Math.round(totalDurationSec)}s（${linesPer10s} 句/10s${minLinesPer10s > 0 ? `，标准 ≥ ${minLinesPer10s} 句/10s` : ""}）`,
+    });
+    if (!dialogueOk) {
+      score -= weights.dialogueDensity;
+      const issues = [];
+      if (!ratioOk) {
+        issues.push(`含对白节拍占比仅 ${Math.round(ratio * 100)}%（标准 ≥ ${Math.round(preset.minDialogueRatio * 100)}%）`);
+      }
+      if (!densityOk) {
+        issues.push(`台词密度仅 ${linesPer10s} 句/10s（标准 ≥ ${minLinesPer10s} 句/10s）`);
+      }
+      warnings.push(`策划对白密度不足：${issues.join("，")}，低于 ${preset.label} 对白主导标准。`);
+      recommendations.push("请改写策划节拍，将关键冲突改为角色当面交锋台词与第一人称 OS（每 10–12 秒 2–4 句），并在 dialogue_or_vo 逐字写全。");
+    }
+  } else if (minStoryRatio > 0 && String(storyText || "").trim()) {
+    const stats = measureStoryDialogueStats(storyText);
+    if (stats.totalChars >= 80) {
+      const ratioOk = stats.dialogueCharRatio >= minStoryRatio || stats.dialogueLineRatio >= minStoryRatio;
+      const countOk = stats.dialogueLineCount >= 2;
+      const dialogueOk = ratioOk && countOk;
+      checks.push({
+        dimension: "对白与情绪密度",
+        weight: weights.dialogueDensity,
+        passed: dialogueOk,
+        detail: `剧本识别出 ${stats.dialogueLineCount} 句对白（字符占比 ${Math.round(stats.dialogueCharRatio * 100)}%，含对白行占比 ${Math.round(stats.dialogueLineRatio * 100)}%，标准 ≥ ${Math.round(minStoryRatio * 100)}% 且 ≥ 2 句）`,
+      });
+      if (!dialogueOk) {
+        score -= weights.dialogueDensity;
+        warnings.push(`当前剧本对白过少（${stats.dialogueLineCount} 句，字符占比 ${Math.round(stats.dialogueCharRatio * 100)}% / 行占比 ${Math.round(stats.dialogueLineRatio * 100)}%），低于 ${preset.label} 标准（≥ ${Math.round(minStoryRatio * 100)}%）。`);
+        recommendations.push("当前剧本对白过少，请改写为以角色对白交锋为主体（对白占比 ≥ 60%–70%）的对手戏剧本，使用「角色名（简短动作）：台词」推进核心冲突。");
+      }
     }
   }
 

@@ -260,9 +260,11 @@ export function buildBoardsFromContext({
       const action = String(beat.visual || beat.action || summary).trim();
       const shotType = String(beat.shot_type || beat.camera || "近景/特写").trim();
       const cameraMove = String(beat.camera_move || "电影感推进").trim();
-      const dialogue = String(beat.dialogue || beat.line || "").trim();
-      const speaker = String(beat.speaker || "").trim();
-      const speakers = speaker ? [speaker] : [];
+      const dialogue = String(beat.dialogue || beat.dialogue_or_vo || beat.line || "").trim();
+      const speakers = Array.isArray(beat.speakers) && beat.speakers.length
+        ? beat.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 2)
+        : (beat.speaker ? [String(beat.speaker).trim()] : []);
+      const speaker = String(beat.speaker || speakers[0] || "").trim();
       const durationSec = Math.max(3, Math.min(15, Math.round(Number(beat.duration_sec || beat.seconds || defaultSec))));
       return {
         sheet_index: sheetIndex,
@@ -751,6 +753,11 @@ export async function generateStoryboard({ framework, inputs, log }) {
     prefixBlocks.push(`【导演阐述与视听语言（分镜景别、运镜、表演与剪辑点必须严格体现）】\n${directorBlock}`);
   }
   if (!isReplacePromptMode) {
+    if (Number(formatPreset.minDialogueRatio || 0) >= 0.6) {
+      prefixBlocks.push(
+        `【分镜对白保留与对白驱动硬约束】必须完整承接上游剧本/策划中的全部对白与第一人称内心 OS，严禁在拆镜时删空台词或改拍静音动作戏；至少 ${Math.round(formatPreset.minDialogueRatio * 100)}% 的分镜页须含实质对白（每页优先 2–4 句紧凑交锋台词/OS、1–2 名说话人，以正反打和微表情反差承接台词节奏）。`,
+      );
+    }
     if (storyboardMode === "single_frame") {
       prefixBlocks.push(
         `【单格全画幅关键帧分镜约束】每张分镜图严格只画 1 格完整全画幅电影画面（panel_count 必须为 1，严禁多格拼图/分栏/漫画边框/文字气泡），画幅严格按 ${effectiveRatio} 构图；每张的 image_prompt 精炼控制在 120 字以内以防截断。`,

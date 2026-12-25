@@ -205,6 +205,12 @@ export async function designPlan({ framework, inputs, log }) {
     payoffStyles: inherited.payoff_styles,
   });
   const constraintParts = standardBlock ? [standardBlock] : [];
+  const dialogueFirstEnabled = inherited.prompt_mode !== "replace" && Number(formatPreset.minDialogueRatio || 0) >= 0.6;
+  if (dialogueFirstEnabled) {
+    constraintParts.push(
+      `【策划对白主导与逐字保留硬要求】全集至少 ${Math.round(formatPreset.minDialogueRatio * 100)}% 的节拍必须包含实质对白（dialogue_or_vo 逐字写全，禁止只写“争执/嘲讽”概述）；每个 10–12 秒节拍安排 2–4 句紧凑交锋台词/第一人称 OS（总字数约 35–60 字、单拍说话人 ≤ 2 名），并在 storyboard_story 中逐字保留全部台词，严禁删减压缩成纯动作梗概。`,
+    );
+  }
   if (inherited.bible) {
     constraintParts.push(
       "【全局设定（角色外观、服装、标志性特征与核心道具必须严格遵守，不得擅自更改）】\n" + inherited.bible,
@@ -305,6 +311,9 @@ export async function designPlan({ framework, inputs, log }) {
         `【长集自动分幕策划：第 ${actIdx + 1}/${actCount} 幕】本集总目标 ${targetSeconds} 秒 / ${targetBeats} 拍。本幕对应全局第 ${startBeat}–${endBeat} 拍，目标 ${actSeconds} 秒 / 恰好 ${actBeats} 拍。`,
         `【本幕戏剧定位】${buildActRole(actIdx, actCount)}`,
       ];
+      if (dialogueFirstEnabled) {
+        actConstraintLines.push("【本幕对白密度硬锁】本幕同样保持以角色对白交锋为主导（每 10–12 秒 2–4 句、逐字写入 dialogue_or_vo），不得在中后幕退化为无台词动作串烧。");
+      }
       if (prevAct) {
         const handoffBits = [];
         if (prevEndingHook) handoffBits.push(`上幕结尾钩子：${prevEndingHook}`);

@@ -1,5 +1,7 @@
 import { classifyUpstreamFailure } from "../director.mjs";
 import {
+  assertContentGate,
+  auditEpisodeContent,
   formatStandardPromptBlock,
   parseEpisodeSeconds,
   resolveFormatPreset,
@@ -55,7 +57,10 @@ export async function createStory({ framework, inputs, log }) {
   if (!premise) throw new Error("请填写故事灵感或本集方向（idea / premise）");
   const { value: existingSeries } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
   const existingBible = String(inputs.existing_bible || inputs.series_bible || existingSeries.series_bible || "").trim();
-  const formatPreset = resolveFormatPreset(inputs.format_preset || existingSeries.format_preset);
+  const formatPreset = resolveFormatPreset(
+    inputs.format_preset || existingSeries.format_preset,
+    inputs.format_overrides || existingSeries.format_overrides || null,
+  );
   const customPrompt = (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim())
     || (typeof existingSeries.custom_prompt === "string" && existingSeries.custom_prompt.trim())
     || "";
@@ -74,21 +79,30 @@ export async function createStory({ framework, inputs, log }) {
   );
   const baseStyleTone = String(inputs.style || existingSeries.style || formatPreset.defaultStyle).trim();
 
+  const dialogueScriptDirective = promptMode !== "replace" && Number(formatPreset.minDialogueRatio || 0) >= 0.6
+    ? `【硬覆盖：对白驱动对手戏剧本（忽略「少写独白/对白精炼避免水字数/纯画面散文」默认倾向）】本集必须以角色当面对白交锋与第一人称内心 OS 为绝对主体（对白/OS 字符占比 ≥ 60%–70%）：统一采用「角色名（简短动作/微表情）：「台词」」的对手戏剧本流写作，每轮冲突回合至少安排 4–8 句短促带锋芒的交锋对白/OS（单句 ≤ 14 字、每 10–12 秒对应 2–4 句），动作与景物描写仅服务于台词前后的微表情与物理反馈；严禁第三人称旁白复述剧情，严禁写成大段无对白的纯画面散文。`
+    : "";
   const targetEpisodeSeconds = inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== ""
     ? parseEpisodeSeconds(inputs.episode_seconds, { strict: true })
     : (inputs.target_seconds !== undefined && inputs.target_seconds !== null && inputs.target_seconds !== ""
       ? parseEpisodeSeconds(inputs.target_seconds, { strict: true })
       : parseEpisodeSeconds(existingSeries.episode_seconds, { strict: false }));
   const longEpisodeHint = targetEpisodeSeconds && targetEpisodeSeconds > 90
-    ? `【单集目标时长与篇幅】本集目标约 ${targetEpisodeSeconds} 秒（${Math.round((targetEpisodeSeconds / 60) * 10) / 10} 分钟），请按多幕递进结构展开足够饱满的冲突回合与细节交锋，建议正文约 ${Math.round(targetEpisodeSeconds * 5.5)}–${Math.round(targetEpisodeSeconds * 8.5)} 字，避免压缩成 600–1200 字短梗概。`
+    ? `【单集目标时长与篇幅】本集目标约 ${targetEpisodeSeconds} 秒（${Math.round((targetEpisodeSeconds / 60) * 10) / 10} 分钟），请按多幕递进结构展开足够饱满的高密度角色对白交锋回合与细节拉扯，建议正文约 ${Math.round(targetEpisodeSeconds * 5.5)}–${Math.round(targetEpisodeSeconds * 8.5)} 字（其中对白/OS 占 ≥ 60%–70%），避免压缩成 600–1200 字短梗概。`
     : "";
-  const storyPremiseParts = [premise, longEpisodeHint, storyStandard].filter(Boolean);
+  const storyPremiseParts = [premise, dialogueScriptDirective, longEpisodeHint, storyStandard].filter(Boolean);
+  // story_creation 的第二步 story_writer 仅接收 mode / style_tone / blueprint（不接收 premise），
+  // 因此必须将对白主导硬覆盖、长集篇幅与标准块同步注入 style_tone（replace 模式仅透传自定义提示词）。
+  const styleToneParts = promptMode === "replace"
+    ? [baseStyleTone, storyStandard].filter(Boolean)
+    : [baseStyleTone, dialogueScriptDirective, longEpisodeHint, storyStandard].filter(Boolean);
+  const fullStyleTone = styleToneParts.join("\n\n");
   const sceneInputs = {
     premise: storyPremiseParts.join("\n\n"),
     mode: inputs.mode || (existingBible ? "续写下一集（基于已有设定与前情）" : "系列剧 / 漫剧（世界观 + 分集大纲 + 首集正文）"),
     genre: inputs.genre || "悬疑反转",
     ...(inputs.episode_count ? { episode_count: Number(inputs.episode_count) } : { episode_count: 3 }),
-    ...(baseStyleTone ? { style_tone: baseStyleTone } : {}),
+    ...(fullStyleTone ? { style_tone: fullStyleTone } : {}),
     ...(existingBible ? { existing_bible: existingBible } : {}),
   };
 
@@ -151,6 +165,12 @@ export async function createStory({ framework, inputs, log }) {
     log,
   );
   await syncSummary(framework, epDoc, log);
+  const contentAudit = auditEpisodeContent({
+    formatPreset: formatPreset.key,
+    formatOverrides: inputs.format_overrides || existingSeries.format_overrides || null,
+    storyText: downstreamStory || storyMarkdown,
+  });
+  assertContentGate(contentAudit, inputs.strict_content_gate === true);
 
   return {
     outputs: {
@@ -164,6 +184,7 @@ export async function createStory({ framework, inputs, log }) {
       formatPreset: formatPreset.key,
       ...(targetEpisodeSeconds != null ? { targetEpisodeSeconds } : {}),
       story_json: storyJson,
+      contentAudit,
       nextActionHint: `剧情已生成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
   };
@@ -175,7 +196,10 @@ export async function adaptSource({ framework, inputs, log }) {
   const sourceText = String(inputs.source_text || inputs.idea || "").trim();
   if (!sourceText) throw new Error("请粘贴需要改编的原始长文或小说内容（idea / source_text）");
   const { value: existingSeriesForAdapt } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
-  const formatPreset = resolveFormatPreset(inputs.format_preset || existingSeriesForAdapt.format_preset);
+  const formatPreset = resolveFormatPreset(
+    inputs.format_preset || existingSeriesForAdapt.format_preset,
+    inputs.format_overrides || existingSeriesForAdapt.format_overrides || null,
+  );
   const rawAdaptSeconds = (inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== "")
     ? inputs.episode_seconds
     : (inputs.target_seconds !== undefined && inputs.target_seconds !== null && inputs.target_seconds !== "")
@@ -189,11 +213,15 @@ export async function adaptSource({ framework, inputs, log }) {
   const adaptPayoffStyles = Array.isArray(inputs.payoff_styles)
     ? inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",")
     : String(inputs.payoff_styles || "").trim();
+  const adaptDialogueDirective = promptMode !== "replace" && Number(formatPreset.minDialogueRatio || 0) >= 0.6
+    ? "【改编对白主导硬要求】把原著心理描写、背景说明与慢叙述最大限度转化为角色当面交锋对白与第一人称内心 OS；每集正文以「角色名（简短动作）：「台词」」为主体（对白/OS 占比 ≥ 60%–70%，每 10–12 秒对应 2–4 句紧凑交锋），严禁第三人称旁白或删减原著高光对手戏。"
+    : "";
   const adaptDurationHint = targetEpisodeSeconds > 120
     ? `【长集目标时长要求】每集实际剧情体量必须支撑约 ${targetEpisodeSeconds} 秒（${Math.round((targetEpisodeSeconds / 60) * 10) / 10} 分钟），建议每集保留约 ${Math.round(targetEpisodeSeconds * 5.5)}–${Math.round(targetEpisodeSeconds * 8.5)} 字的有效对白与动作交锋（按单拍 12 秒约 ${Math.round(targetEpisodeSeconds / 12)} 拍编排多幕冲突）。`
     : "";
   const keepParts = [
     formatStandardPromptBlock(formatPreset.key, "story", inputs.format_overrides || existingSeriesForAdapt.format_overrides || null, { customPrompt, promptMode, payoffStyles: adaptPayoffStyles }),
+    adaptDialogueDirective,
     adaptDurationHint,
     typeof inputs.keep_requirements === "string" && inputs.keep_requirements.trim() ? inputs.keep_requirements.trim() : "",
   ].filter(Boolean);
@@ -271,6 +299,12 @@ export async function adaptSource({ framework, inputs, log }) {
     log,
   );
   await syncSummary(framework, epDoc, log);
+  const contentAudit = auditEpisodeContent({
+    formatPreset: formatPreset.key,
+    formatOverrides: inputs.format_overrides || existingSeriesForAdapt.format_overrides || null,
+    storyText: episode1Ready || adaptationMarkdown,
+  });
+  assertContentGate(contentAudit, inputs.strict_content_gate === true);
 
   return {
     outputs: {
@@ -282,6 +316,7 @@ export async function adaptSource({ framework, inputs, log }) {
       episode_1_ready: episode1Ready,
       episodes_json: episodesJson,
       targetEpisodeSeconds,
+      contentAudit,
       ...(sceneLimitNote ? { sceneLimitNote } : {}),
       nextActionHint: `改编剧情已生成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
