@@ -87,6 +87,8 @@ function buildShotTimelineLines({
   dialogueLines = [],
   dialogueEntries = [],
   speakerBindings = [],
+  fallbackVoiceBindings = [],
+  allowAudioTags = true,
   speakerSubjectMap = new Map(),
   panelPicMap = new Map(),
   allowInnerMonologue = true,
@@ -99,16 +101,19 @@ function buildShotTimelineLines({
     ? dialogueEntries
     : (Array.isArray(dialogueLines) ? dialogueLines : []);
   const getAudioTag = (idx, speakerName = "") => {
+    if (!allowAudioTags) return "";
     const bindings = Array.isArray(speakerBindings) ? speakerBindings : [];
+    const fallbacks = Array.isArray(fallbackVoiceBindings) ? fallbackVoiceBindings : [];
+    const namePool = [...bindings.filter((b) => b && b.audio), ...fallbacks.filter((b) => b && b.audio)];
     const normSpeaker = normalizeSpeakerKey(speakerName);
-    if (normSpeaker && bindings.length) {
+    if (normSpeaker && namePool.length) {
       // Pass 1: exact normalized match first (avoids "长老" stealing "大长老")
-      for (const binding of bindings) {
+      for (const binding of namePool) {
         const bn = normalizeSpeakerKey(binding?.speaker);
         if (bn && bn === normSpeaker) return binding?.audio || "";
       }
       // Pass 2: substring fallback
-      for (const binding of bindings) {
+      for (const binding of namePool) {
         const bn = normalizeSpeakerKey(binding?.speaker);
         if (bn && (bn.includes(normSpeaker) || normSpeaker.includes(bn))) {
           return binding?.audio || "";
@@ -117,6 +122,7 @@ function buildShotTimelineLines({
       // If a speaker was named explicitly and matches none of the bound voices, do not guess another speaker's voice
       return "";
     }
+    // Unnamed line: index the UNFILTERED original speakerBindings so indices never shift or duplicate
     const binding = bindings[idx];
     return binding?.audio || "";
   };
@@ -282,10 +288,9 @@ export function buildH3StructuredPromptBlock({
     }
   }
 
-  const effectiveSpeakerBindings = [
-    ...(Array.isArray(speakerBindings) ? speakerBindings.filter((b) => b && b.audio) : []),
-    ...voiceRefEntries.map((v, vi) => ({ speaker: v?.name || "", audio: `<Audio ${vi + 1}>` })),
-  ];
+  const fallbackVoiceBindings = isRefFamily
+    ? voiceRefEntries.map((v, vi) => ({ speaker: v?.name || "", audio: `<Audio ${vi + 1}>` }))
+    : [];
 
   const timeline = buildShotTimelineLines({
     brief,
@@ -293,7 +298,9 @@ export function buildH3StructuredPromptBlock({
     durationSec: Number(effectiveDuration),
     dialogueLines,
     dialogueEntries,
-    speakerBindings: effectiveSpeakerBindings,
+    speakerBindings,
+    fallbackVoiceBindings,
+    allowAudioTags: isRefFamily,
     speakerSubjectMap,
     panelPicMap,
     allowInnerMonologue,

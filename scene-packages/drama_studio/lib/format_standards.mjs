@@ -491,9 +491,9 @@ const BURST_LIGHT_SHOT_RE = /(?<!无)(?<!没有)(?<!未)(?:雷光|闪电|雷电|
 const LIGHTNING_SHOT_RE = /(?<!无)(?<!没有)(?<!未)(?:雷光|闪电|雷电|电光|紫光|雷霆|惊雷)/;
 const EXPLICIT_NO_BURST_RE = /(?:无特效|无雷光|无发光|无电光|无光|没有光)/;
 const STYLE_BURST_CLAUSE_TAIL_RE = /[+＋、，,]\s*[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*/g;
-const STYLE_BURST_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*?(?:[+＋、，,]\s*|$)/g;
+const STYLE_BURST_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*?(?:[+＋、，,；;。]\s*|$)/g;
 const STYLE_LIGHTNING_CLAUSE_TAIL_RE = /[+＋、，,]\s*[^+＋；;，,。]*?(?:雷光|闪电|雷电|电光)[^+＋；;，,。]*/g;
-const STYLE_LIGHTNING_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|电光)[^+＋；;，,。]*?(?:[+＋、，,]\s*|$)/g;
+const STYLE_LIGHTNING_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|电光)[^+＋；;，,。]*?(?:[+＋、，,；;。]\s*|$)/g;
 
 /** 判断单镜画面是否属于平静/未激活状态（不应被全局雷光/爆点风格词污染） */
 export function isCalmNonBurstShot(shotText) {
@@ -512,6 +512,7 @@ export function sanitizeStyleForNonBurstShot(style, shotText) {
     .replace(/[+＋、，,]\s*(?=[；;。]|$)/g, "")
     .replace(/([；;。])\s*[；;。]+/g, "$1")
     .replace(/^\s*[+＋、，,；;。]+\s*/, "")
+    .replace(/\s*[+＋、，,；;]+\s*$/, "")
     .replace(/\s+/g, " ")
     .trim();
   if (isCalmNonBurstShot(shotText)) {

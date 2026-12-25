@@ -1194,7 +1194,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.6.1");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.6.2");
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "storyboard_mode")?.options).toContain("panel_keyframes");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');
@@ -1448,5 +1448,50 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     expect(dryFallback.outputs.refMapping.some((r) => r.role === "storyboard")).toBe(true);
     expect(dryFallback.outputs.refMapping.some((r) => r.role === "storyboard_panel")).toBe(false);
+
+    // 3. PR #306 复审回归：i2va 无 audio_references 时严禁泄露 <Audio 1>；匿名台词不因过滤/拼接发生下标错位；分号分隔雷光词净化无残留
+    const { buildH3StructuredPromptBlock } = await import("../lib/h3_prompt_compiler.mjs");
+    const i2vaCompiled = buildH3StructuredPromptBlock({
+      useFirstFrameLock: true,
+      allowHybridMode: false,
+      durationSec: 4,
+      brief: "唐欣妍微笑",
+      orderedBeats: [{ visual: "唐欣妍微笑", speaker: "唐欣妍", dialogue: "急什么。" }],
+      dialogueLines: ["唐欣妍：急什么。"],
+      dialogueEntries: [{ speaker: "唐欣妍", line: "急什么。", mode: "dialogue" }],
+      voiceRefEntries: [{ name: "唐欣妍", label: "5岁奶音" }],
+      shotMode: "fast_cut",
+    });
+    expect(i2vaCompiled.mode).toBe("i2va");
+    expect(i2vaCompiled.block).not.toMatch(/<Audio \d+>/);
+
+    const unnamedCompiled = buildH3StructuredPromptBlock({
+      useFirstFrameLock: false,
+      durationSec: 6,
+      brief: "两句匿名台词",
+      orderedBeats: [
+        { visual: "镜1", dialogue: "第一句。" },
+        { visual: "镜2", dialogue: "第二句。" },
+      ],
+      dialogueEntries: [
+        { speaker: "", line: "第一句。", mode: "dialogue" },
+        { speaker: "", line: "第二句。", mode: "dialogue" },
+      ],
+      speakerBindings: [
+        { speaker: "画面内角色1", audio: null },
+        { speaker: "乙", audio: "<Audio 2>" },
+      ],
+      refEntries: [{ role: "character", name: "甲", label: "甲" }],
+      voiceRefEntries: [{ name: "甲", label: "甲音" }, { name: "乙", label: "乙音" }],
+    });
+    expect(unnamedCompiled.block).toContain("(S1) says: <d>[Chinese] 第一句。</d>");
+    expect(unnamedCompiled.block).toContain("(S2) says using the timbre of <Audio 2>: <d>[Chinese] 第二句。</d>");
+
+    const semi1 = sanitizeStyleForNonBurstShot("青蓝冷调基底；紫白雷光爆点；角色一致。", "骨龄石炸亮金光");
+    const semi2 = sanitizeStyleForNonBurstShot("青蓝冷调基底；紫白雷光爆点", "骨龄石炸亮金光");
+    expect(semi1).not.toContain("紫白雷光爆点");
+    expect(semi1).toContain("青蓝冷调基底");
+    expect(semi1).toContain("角色一致");
+    expect(semi2).toBe("青蓝冷调基底");
   });
 });

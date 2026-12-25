@@ -574,7 +574,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const hasSequentialKeyframes = plannedSeg?.panel_keyframes_source === "sequential_keyframes"
     && Array.isArray(plannedSeg?.panel_keyframes)
     && plannedSeg.panel_keyframes.length > 0
-    && Boolean(plannedSeg.panel_keyframes[0]?.ref);
+    && plannedSeg.panel_keyframes.every((kf) => Boolean(kf?.ref));
   const availPanelRefSlots = Math.max(0, 9 - headRefEntries.length - (prevLastFrame ? 1 : 0));
   const useSequentialPanelsInRef2va = !isFirstFrameRefsRoute
     && !useFirstFrameLock
@@ -702,8 +702,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const boundVoicesUsed = voiceRefEntries
     .filter((entry) => entry.source === "character_bound")
     .map((entry) => entry.name);
-  if (voiceRefEntries.length && (!useFirstFrameLock || keepRefsWithFirstFrame)) {
-    sceneInputs.audio_references = voiceRefEntries.map((entry) => entry.ref);
+  const audioRefsForPrompt = (!useFirstFrameLock || keepRefsWithFirstFrame) ? voiceRefEntries : [];
+  if (audioRefsForPrompt.length) {
+    sceneInputs.audio_references = audioRefsForPrompt.map((entry) => entry.ref);
   }
   const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
   const parsedBriefPanelBeats = parseBriefPanelLines(brief);
@@ -720,9 +721,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (!rawLine) continue;
     let clean = rawLine;
     if (sp) {
-      const esc = sp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const m = rawLine.match(new RegExp(`^${esc}(?:\\s*[（(][^）)]*[）)])?\\s*[：:]\\s*(.+)$`));
-      if (m && m[1]) clean = m[1].trim();
+      const bareSp = sp.replace(/[（(][^）)]*[）)]/g, "").trim();
+      const candidates = [sp, ...(bareSp && bareSp !== sp ? [bareSp] : [])];
+      for (const cand of candidates) {
+        const esc = cand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const m = rawLine.match(new RegExp(`^${esc}(?:\\s*[（(][^）)]*[）)])?\\s*[：:]\\s*(.+)$`));
+        if (m && m[1]) {
+          clean = m[1].trim();
+          break;
+        }
+      }
       derivedDialogueLines.push(`${sp}：${clean}`);
     } else {
       derivedDialogueLines.push(clean);
@@ -733,7 +741,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     dialogueInput: inputs.dialogue,
     plannedDialogueLines: derivedDialogueLines.length ? derivedDialogueLines : plannedSeg?.dialogue_lines,
     plannedSpeakers: derivedSpeakers.length ? derivedSpeakers : plannedSeg?.speakers,
-    voiceRefEntries,
+    voiceRefEntries: audioRefsForPrompt,
     characterRefEntries,
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
@@ -798,7 +806,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         dialogueEntries: dialogueInfo.entries,
         speakerBindings: dialogueInfo.speakerBindings,
         refEntries,
-        voiceRefEntries,
+        voiceRefEntries: audioRefsForPrompt,
         style: effectiveSegmentStyle,
         allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
         allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
