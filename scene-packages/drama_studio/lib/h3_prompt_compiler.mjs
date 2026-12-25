@@ -195,14 +195,18 @@ export function buildH3StructuredPromptBlock({
 
   const speakerSubjectMap = new Map();
   const subjectDefLines = [];
+  let prevFramePicTag = null;
   let subjectIdx = 1;
 
   if (mode === "ref2va") {
     for (let i = 0; i < refEntries.length; i++) {
       const entry = refEntries[i];
       const picTag = `<Picture ${i + 1}>`;
-      if (entry.role === "storyboard" || entry.role === "prev_last_frame") {
-        subjectDefLines.push(`${picTag} is the composition and continuity reference anchor (${entry.label}).`);
+      if (entry.role === "prev_last_frame") {
+        prevFramePicTag = picTag;
+        subjectDefLines.push(`${picTag} is the exact opening continuity frame from the end of the previous segment (${entry.label}); [Shot 1] MUST open seamlessly from this exact camera angle, lighting, character pose, and spatial layout before advancing.`);
+      } else if (entry.role === "storyboard") {
+        subjectDefLines.push(`${picTag} is the visual framing and shot-layout reference (${entry.label}; follow framing only, never render panel borders or text).`);
       } else {
         const subTag = `<Subject ${subjectIdx}>`;
         subjectIdx += 1;
@@ -238,12 +242,15 @@ export function buildH3StructuredPromptBlock({
   });
 
   if (mode === "ref2va") {
+    const detailedText = (prevFramePicTag && /^\[Shot 1\]\s+/.test(timeline.text))
+      ? timeline.text.replace(/^\[Shot 1\]\s+/, `[Shot 1] Opening seamlessly from the exact end-frame composition, lighting, and pose of ${prevFramePicTag}, `)
+      : timeline.text;
     const sections = [
       "【MiniMax-H3 Ref2VA Official Structured Prompt】",
       `subject_definitions:\n${subjectDefLines.join("\n")}`,
       `summary: ${style ? `${style}. ` : ""}Multi-reference ${effectiveDuration}s dramatic sequence with strict character/scene/storyboard lock and ${timeline.shotCount} clean hard-cut shot(s).`,
       "retention_analysis: Strictly preserve all defined subject facial features, costumes, props, and environment lighting from their source reference pictures; follow storyboard framing without rendering grid borders or text overlays; match reference audio voice timbres to speaking subjects.",
-      `detailed_description: ${timeline.text}`,
+      `detailed_description: ${detailedText}`,
       `overall_soundscape: ${soundscape}`,
       `non_diegetic_music: ${nonDiegeticMusic}`,
     ];

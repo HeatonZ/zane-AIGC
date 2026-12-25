@@ -77,6 +77,9 @@ function assetMatchesSelector(ref, selector, seriesName) {
 
 export function resolveSelectedAssets(assetList, selectors, { fieldLabel, inputKey, seriesName = "" } = {}) {
   const list = Array.isArray(assetList) ? assetList.filter(Boolean) : [];
+  if (Array.isArray(selectors) && selectors.length === 0) {
+    return { filtered: [], applied: true, matchedSelectors: [] };
+  }
   const wanted = parseSelectorList(selectors);
   if (!wanted.length) {
     return { filtered: list, applied: false, matchedSelectors: [] };

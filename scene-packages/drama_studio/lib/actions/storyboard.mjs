@@ -890,7 +890,7 @@ ${storyText}`
           ...(existing || { segment: segId, status: "draft", takes: [] }),
           segment: segId,
           brief: segBrief,
-          director: extractBoardDirectorMeta(board) || existing?.director || null,
+          director: extractBoardDirectorMeta(board) || null,
           target_seconds: board.duration_sec || existing?.target_seconds || formatPreset.recommendedSegmentSeconds,
           panel_count: board.panel_count || (normalizedPanels.length ? normalizedPanels.length : (isSingleFrame ? 1 : null)),
           storyboard_mode: effectiveMode,
