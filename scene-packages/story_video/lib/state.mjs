@@ -33,7 +33,7 @@ export function normalizeRatioOption(value, fallback = "9:16 (Portrait Widescree
   return raw;
 }
 
-export function normalizeMpOption(value, fallback = "2") {
+export function normalizeMpOption(value, fallback = "1") {
   const raw = String(value ?? "").trim();
   return ["1", "2", "4"].includes(raw) ? raw : fallback;
 }
@@ -179,7 +179,7 @@ export function createEmptySeries(series) {
     style_negative: "",
     symbolic_prop_mode: false,
     ratio: "9:16 (Portrait Widescreen)",
-    image_mp: "2",
+    image_mp: "1",
     voice: "dylan",
     voice_instruct: DEFAULT_VOICE_INSTRUCT,
     voice_reference: [],
@@ -408,7 +408,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     style_negative: pickStr("style_negative", ""),
     symbolic_prop_mode: pickBool("symbolic_prop_mode", false),
     ratio: normalizeRatioOption(pickStr("ratio", "9:16 (Portrait Widescreen)")),
-    image_mp: normalizeMpOption(pickStr("image_mp", "2")),
+    image_mp: normalizeMpOption(pickStr("image_mp", "1")),
     voice: pickStr("voice", "dylan"),
     voice_instruct: pickStr("voice_instruct", DEFAULT_VOICE_INSTRUCT),
     voice_reference: voiceReference,

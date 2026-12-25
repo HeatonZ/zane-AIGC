@@ -269,7 +269,7 @@ export async function writeStory({ framework, inputs = {}, log }) {
     const baseTone = String(inputs.style_tone || `${track.label}；第三人称说书人短句口吻`).trim();
     const fullStyleTone = [
       baseTone,
-      "【硬覆盖】忽略默认 600–1200 字剧本要求：story_body 严格控制在 260–460 字、18–32 句第三人称说书人利落短句（每句 12–22 字），严禁写成「角色名：「台词」」剧本对话体，严禁空镜/环境慢抒情开场。",
+      "【硬覆盖】默认单集完整讲完（1 集），忽略默认 600–1200 字剧本要求：story_body 目标成片 2 分钟（严格控制在 360–460 字、22–32 句，最高严禁超过 3 分钟 / 576 字），全程第三人称说书人利落短句（每句 12–22 字），严禁写成「角色名：「台词」」剧本对话体，严禁空镜/环境慢抒情开场。",
       promptBlock,
     ].join("\n\n");
     const sceneInputs = {
@@ -482,8 +482,8 @@ export async function adaptSource({ framework, inputs = {}, log }) {
 
     const sceneInputs = {
       source_text: sourceText,
-      target_episodes: Math.max(1, Math.min(12, Number(inputs.target_episodes || inputs.episode_count) || 3)),
-      episode_seconds: Math.max(30, Math.min(300, Number(inputs.episode_seconds) || 90)),
+      target_episodes: Math.max(1, Math.min(12, Number(inputs.target_episodes || inputs.episode_count) || 1)),
+      episode_seconds: Math.max(60, Math.min(180, Number(inputs.episode_seconds) || 120)),
       adaptation_style: inputs.adaptation_style || TRACK_TO_ADAPT_STYLE[track.id] || "悬疑解说 / 故事推文",
       keep_requirements: keepRequirements,
     };
