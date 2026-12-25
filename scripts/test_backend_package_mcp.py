@@ -328,6 +328,9 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({"asset_op", "asset_type", "asset_version"} <= tools["manage_assets"]["properties"].keys())
         self.assertTrue({"storyboard_shots", "max_sheets", "sheet_offset", "start_segment"} <=
                         tools["generate_storyboard"]["properties"].keys())
+        self.assertEqual(tools["generate_storyboard"]["properties"]["max_sheets"]["maximum"], 100)
+        self.assertEqual(tools["design_short_video"]["properties"]["episode_seconds"]["maximum"], 600)
+        self.assertEqual(tools["design_short_video"]["properties"]["target_beats"]["maximum"], 100)
         self.assertEqual(self.worker.calls, [])  # discovery must not submit any action
 
         base = {"series": "隔离制作", "episode_no": "1"}

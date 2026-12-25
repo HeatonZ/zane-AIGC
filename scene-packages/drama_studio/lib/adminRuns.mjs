@@ -80,6 +80,12 @@ export function presentDramaAdminRun({ run, childRuns = [] } = {}) {
   if (episodeNo) pushField(summaryFields, "集号", `第 ${episodeNo} 集`);
   pushField(summaryFields, "分段", segment);
   pushField(summaryFields, "画幅", inputs.ratio);
+  if (str(inputs.episode_seconds || receipt.episodeSeconds)) {
+    pushField(summaryFields, "单集目标时长", `${str(inputs.episode_seconds || receipt.episodeSeconds)} 秒`);
+  }
+  if (str(inputs.target_beats || receipt.targetBeats)) {
+    pushField(summaryFields, "目标节拍数", `${str(inputs.target_beats || receipt.targetBeats)} 拍`);
+  }
   if (str(inputs.target_seconds || receipt.targetSeconds)) {
     pushField(summaryFields, "目标时长", `${str(inputs.target_seconds || receipt.targetSeconds)} 秒`);
   }

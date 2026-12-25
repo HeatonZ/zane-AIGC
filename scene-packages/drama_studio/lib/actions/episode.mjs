@@ -1,4 +1,4 @@
-import { parseFormatOverrides, resolveFormatPreset } from "../format_standards.mjs";
+import { parseEpisodeSeconds, parseFormatOverrides, parseTargetBeats, resolveFormatPreset } from "../format_standards.mjs";
 import {
   archiveAssetVersions,
   createEmptyEpisode,
@@ -63,6 +63,14 @@ export async function createEpisode({ framework, inputs, log }) {
     }
     if (!existingSeriesDoc?.value || !sDoc.mp) {
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") sDoc.mp = normalizeMpOption(inputs.mp);
+    }
+    if (inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== "") {
+      const parsedEpSec = parseEpisodeSeconds(inputs.episode_seconds, { strict: true });
+      if (!existingSeriesDoc?.value || sDoc.episode_seconds == null) sDoc.episode_seconds = parsedEpSec;
+    }
+    if (inputs.target_beats !== undefined && inputs.target_beats !== null && inputs.target_beats !== "") {
+      const parsedBeats = parseTargetBeats(inputs.target_beats, { strict: true });
+      if (!existingSeriesDoc?.value || sDoc.target_beats == null) sDoc.target_beats = parsedBeats;
     }
     if (typeof inputs.symbolic_prop_mode === "boolean") {
       sDoc.symbolic_prop_mode = inputs.symbolic_prop_mode;
@@ -129,6 +137,12 @@ export async function createEpisode({ framework, inputs, log }) {
         resolveFormatPreset(ep.format_preset, ep.format_overrides).defaultRatio || "9:16 (Portrait Widescreen)",
       );
       ep.mp = normalizeMpOption(inputs.mp ?? updatedSeries.mp, "0.98");
+      ep.episode_seconds = (inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== "")
+        ? parseEpisodeSeconds(inputs.episode_seconds, { strict: true })
+        : (updatedSeries.episode_seconds ?? null);
+      ep.target_beats = (inputs.target_beats !== undefined && inputs.target_beats !== null && inputs.target_beats !== "")
+        ? parseTargetBeats(inputs.target_beats, { strict: true })
+        : (updatedSeries.target_beats ?? null);
       ep.symbolic_prop_mode = typeof inputs.symbolic_prop_mode === "boolean"
         ? inputs.symbolic_prop_mode
         : updatedSeries.symbolic_prop_mode !== false;
@@ -191,6 +205,16 @@ export async function updateEpisode({ framework, inputs, log }) {
       }
       if (inputs.ratio) ep.ratio = normalizeRatioOption(inputs.ratio);
       if (inputs.mp !== undefined && inputs.mp !== null && inputs.mp !== "") ep.mp = normalizeMpOption(inputs.mp);
+      if (inputs.episode_seconds !== undefined) {
+        ep.episode_seconds = (inputs.episode_seconds === null || inputs.episode_seconds === "")
+          ? null
+          : parseEpisodeSeconds(inputs.episode_seconds, { strict: true });
+      }
+      if (inputs.target_beats !== undefined) {
+        ep.target_beats = (inputs.target_beats === null || inputs.target_beats === "")
+          ? null
+          : parseTargetBeats(inputs.target_beats, { strict: true });
+      }
       if (typeof inputs.symbolic_prop_mode === "boolean") ep.symbolic_prop_mode = inputs.symbolic_prop_mode;
       for (const field of ["character_assets", "scene_assets", "prop_assets", "voice_reference_audio"]) {
         if (Array.isArray(inputs[field])) {

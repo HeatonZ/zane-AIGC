@@ -1,5 +1,9 @@
 import { classifyUpstreamFailure } from "../director.mjs";
-import { formatStandardPromptBlock, resolveFormatPreset } from "../format_standards.mjs";
+import {
+  formatStandardPromptBlock,
+  parseEpisodeSeconds,
+  resolveFormatPreset,
+} from "../format_standards.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
   createEmptyEpisode,
@@ -70,8 +74,17 @@ export async function createStory({ framework, inputs, log }) {
   );
   const baseStyleTone = String(inputs.style || existingSeries.style || formatPreset.defaultStyle).trim();
 
+  const targetEpisodeSeconds = inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== ""
+    ? parseEpisodeSeconds(inputs.episode_seconds, { strict: true })
+    : (inputs.target_seconds !== undefined && inputs.target_seconds !== null && inputs.target_seconds !== ""
+      ? parseEpisodeSeconds(inputs.target_seconds, { strict: true })
+      : parseEpisodeSeconds(existingSeries.episode_seconds, { strict: false }));
+  const longEpisodeHint = targetEpisodeSeconds && targetEpisodeSeconds > 90
+    ? `【单集目标时长与篇幅】本集目标约 ${targetEpisodeSeconds} 秒（${Math.round((targetEpisodeSeconds / 60) * 10) / 10} 分钟），请按多幕递进结构展开足够饱满的冲突回合与细节交锋，建议正文约 ${Math.round(targetEpisodeSeconds * 5.5)}–${Math.round(targetEpisodeSeconds * 8.5)} 字，避免压缩成 600–1200 字短梗概。`
+    : "";
+  const storyPremiseParts = [premise, longEpisodeHint, storyStandard].filter(Boolean);
   const sceneInputs = {
-    premise: storyStandard ? `${premise}\n\n${storyStandard}` : premise,
+    premise: storyPremiseParts.join("\n\n"),
     mode: inputs.mode || (existingBible ? "续写下一集（基于已有设定与前情）" : "系列剧 / 漫剧（世界观 + 分集大纲 + 首集正文）"),
     genre: inputs.genre || "悬疑反转",
     ...(inputs.episode_count ? { episode_count: Number(inputs.episode_count) } : { episode_count: 3 }),
@@ -127,6 +140,7 @@ export async function createStory({ framework, inputs, log }) {
       if (!ep.director_style) ep.director_style = formatPreset.defaultDirectorStyle;
       if (inputs.ratio) ep.ratio = inputs.ratio;
       if (inputs.mp) ep.mp = inputs.mp;
+      if (targetEpisodeSeconds != null) ep.episode_seconds = targetEpisodeSeconds;
       ep.story = {
         sceneRunId: res.runId,
         downstream_story: downstreamStory,
@@ -148,6 +162,7 @@ export async function createStory({ framework, inputs, log }) {
       downstream_story: downstreamStory,
       series_bible: seriesBible,
       formatPreset: formatPreset.key,
+      ...(targetEpisodeSeconds != null ? { targetEpisodeSeconds } : {}),
       story_json: storyJson,
       nextActionHint: `剧情已生成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
@@ -159,30 +174,60 @@ export async function adaptSource({ framework, inputs, log }) {
   const episodeNo = safeId(inputs.episode_no || "1", "集号");
   const sourceText = String(inputs.source_text || inputs.idea || "").trim();
   if (!sourceText) throw new Error("请粘贴需要改编的原始长文或小说内容（idea / source_text）");
-  const formatPreset = resolveFormatPreset(inputs.format_preset);
+  const { value: existingSeriesForAdapt } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const formatPreset = resolveFormatPreset(inputs.format_preset || existingSeriesForAdapt.format_preset);
+  const rawAdaptSeconds = (inputs.episode_seconds !== undefined && inputs.episode_seconds !== null && inputs.episode_seconds !== "")
+    ? inputs.episode_seconds
+    : (inputs.target_seconds !== undefined && inputs.target_seconds !== null && inputs.target_seconds !== "")
+      ? inputs.target_seconds
+      : existingSeriesForAdapt.episode_seconds;
+  const targetEpisodeSeconds = rawAdaptSeconds !== undefined && rawAdaptSeconds !== null && rawAdaptSeconds !== ""
+    ? parseEpisodeSeconds(rawAdaptSeconds, { strict: true })
+    : formatPreset.recommendedEpisodeSeconds;
   const customPrompt = typeof inputs.custom_prompt === "string" ? inputs.custom_prompt.trim() : "";
   const promptMode = String(inputs.prompt_mode || "append").trim().toLowerCase() === "replace" ? "replace" : "append";
   const adaptPayoffStyles = Array.isArray(inputs.payoff_styles)
     ? inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",")
     : String(inputs.payoff_styles || "").trim();
+  const adaptDurationHint = targetEpisodeSeconds > 120
+    ? `【长集目标时长要求】每集实际剧情体量必须支撑约 ${targetEpisodeSeconds} 秒（${Math.round((targetEpisodeSeconds / 60) * 10) / 10} 分钟），建议每集保留约 ${Math.round(targetEpisodeSeconds * 5.5)}–${Math.round(targetEpisodeSeconds * 8.5)} 字的有效对白与动作交锋（按单拍 12 秒约 ${Math.round(targetEpisodeSeconds / 12)} 拍编排多幕冲突）。`
+    : "";
   const keepParts = [
-    formatStandardPromptBlock(formatPreset.key, "story", inputs.format_overrides || null, { customPrompt, promptMode, payoffStyles: adaptPayoffStyles }),
+    formatStandardPromptBlock(formatPreset.key, "story", inputs.format_overrides || existingSeriesForAdapt.format_overrides || null, { customPrompt, promptMode, payoffStyles: adaptPayoffStyles }),
+    adaptDurationHint,
     typeof inputs.keep_requirements === "string" && inputs.keep_requirements.trim() ? inputs.keep_requirements.trim() : "",
   ].filter(Boolean);
   const sceneInputs = {
     source_text: sourceText,
     target_episodes: Number(inputs.target_episodes || 3),
-    episode_seconds: Number(inputs.episode_seconds || inputs.target_seconds || formatPreset.recommendedEpisodeSeconds),
+    episode_seconds: targetEpisodeSeconds,
     adaptation_style: inputs.adaptation_style || `${formatPreset.label}改编`,
     ...(keepParts.length ? { keep_requirements: keepParts.join("\n\n") } : {}),
   };
 
-  log("info", "开始长文改编拆集", { series, targetEpisodes: sceneInputs.target_episodes });
-  const res = await runBoundScene(framework, {
-    scene: "adapt",
-    inputValues: sceneInputs,
-    title: series + " 长文改编拆集",
-  });
+  log("info", "开始长文改编拆集", { series, targetEpisodes: sceneInputs.target_episodes, episodeSeconds: targetEpisodeSeconds });
+  let sceneLimitNote = null;
+  let res;
+  try {
+    res = await runBoundScene(framework, {
+      scene: "adapt",
+      inputValues: sceneInputs,
+      title: series + " 长文改编拆集",
+    });
+  } catch (err) {
+    const msg = String(err?.message ?? err);
+    if (targetEpisodeSeconds > 120 && /120|maximum|不能大于|episode_seconds/i.test(msg)) {
+      sceneLimitNote = `上游长文改编场景单次 episode_seconds 上限为 120 秒，已按 120 秒参数重试并在 keep_requirements 中保留完整 ${targetEpisodeSeconds} 秒篇幅要求。`;
+      log("warn", sceneLimitNote, { series, targetEpisodeSeconds });
+      res = await runBoundScene(framework, {
+        scene: "adapt",
+        inputValues: { ...sceneInputs, episode_seconds: 120 },
+        title: series + " 长文改编拆集",
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const adaptationMarkdown = String(res.get("adaptation_markdown") || "").trim();
   const episode1Ready = String(res.get("episode_1_ready") || "").trim();
@@ -215,6 +260,7 @@ export async function adaptSource({ framework, inputs, log }) {
       if (styleSuggestion) ep.style = styleSuggestion;
       if (inputs.ratio) ep.ratio = inputs.ratio;
       if (inputs.mp) ep.mp = inputs.mp;
+      ep.episode_seconds = targetEpisodeSeconds;
       ep.story = {
         sceneRunId: res.runId,
         downstream_story: episode1Ready,
@@ -235,6 +281,8 @@ export async function adaptSource({ framework, inputs, log }) {
       adaptation_markdown: adaptationMarkdown,
       episode_1_ready: episode1Ready,
       episodes_json: episodesJson,
+      targetEpisodeSeconds,
+      ...(sceneLimitNote ? { sceneLimitNote } : {}),
       nextActionHint: `改编剧情已生成，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。`,
     },
   };

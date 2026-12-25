@@ -1194,7 +1194,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.6.2");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.7.0");
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "storyboard_mode")?.options).toContain("panel_keyframes");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');

@@ -1,9 +1,9 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.6.2",
+    "version": "3.7.0",
     "summary": "从剧本起稿与剧情审查、视觉定妆、分镜拆段到逐段出片、开场密集帧审片与整集拼片的双审查短剧工坊。",
-    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
+    "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本（支持单集 15–600 秒 / 最高 10 分钟、2–100 拍，超单批上限自动分幕策划并合并）。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列（支持最多 100 页分镜自动分批续接）。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "adminRuns": {
       "enabled": true,
       "label": "短剧工坊",
@@ -158,7 +158,25 @@
         "label": "目标时长（秒）",
         "required": false,
         "defaultValue": 12,
-        "placeholder": "分段默认 12 秒（范围 3–30）；短视频策划阶段默认 45 秒"
+        "placeholder": "分段默认 12 秒（范围 3–30）；策划阶段单集时长建议改用 episode_seconds（15–600 秒）"
+      },
+      {
+        "key": "episode_seconds",
+        "type": "number",
+        "label": "单集目标时长（秒）",
+        "required": false,
+        "minimum": 15,
+        "maximum": 600,
+        "placeholder": "15–600 秒（最高 10 分钟）；留空按体裁默认（60 秒），策划超 180 秒自动分幕"
+      },
+      {
+        "key": "target_beats",
+        "type": "number",
+        "label": "目标节拍数（拍）",
+        "required": false,
+        "minimum": 2,
+        "maximum": 100,
+        "placeholder": "2–100 拍；留空按单集时长自动推导（如 600 秒 → 50 拍）"
       },
       {
         "key": "character_assets",
@@ -565,10 +583,10 @@
       {
         "key": "max_sheets",
         "type": "number",
-        "label": "本次分镜总张数上限（默认 6；auto 长分镜可分批完成，不增加总页数）",
+        "label": "本次分镜总张数上限（1–100，默认按策划/单集时长自动推导，超单批上限自动分批续接）",
         "required": false,
         "minimum": 1,
-        "maximum": 60
+        "maximum": 100
       },
       {
         "key": "allow_chunk_retry",
@@ -858,6 +876,8 @@
             "director_treatment",
             "ratio",
             "mp",
+            "episode_seconds",
+            "target_beats",
             "symbolic_prop_mode",
             "character_assets",
             "scene_assets",
@@ -866,6 +886,8 @@
           ],
           "episodeCreateFields": [
             "episode_no",
+            "episode_seconds",
+            "target_beats",
             "idea",
             "script"
           ],
@@ -922,7 +944,8 @@
                 "genre",
                 "style",
                 "ratio",
-                "mp"
+                "mp",
+                "episode_seconds"
               ]
             },
             {
@@ -937,7 +960,8 @@
                 "genre",
                 "style",
                 "ratio",
-                "mp"
+                "mp",
+                "episode_seconds"
               ]
             },
             {
@@ -990,6 +1014,8 @@
                 "voice_reference_audio",
                 "idea",
                 "style",
+                "episode_seconds",
+                "target_beats",
                 "custom_prompt",
                 "prompt_mode"
               ]
@@ -1027,6 +1053,7 @@
                 "ratio",
                 "storyboard_mode",
                 "allow_chunk_retry",
+                "max_sheets",
                 "storyboard_shots",
                 "segment"
               ]
@@ -1122,6 +1149,8 @@
             "director_treatment",
             "ratio",
             "mp",
+            "episode_seconds",
+            "target_beats",
             "symbolic_prop_mode",
             "character_assets",
             "scene_assets",
@@ -1151,6 +1180,8 @@
             "director_treatment",
             "ratio",
             "mp",
+            "episode_seconds",
+            "target_beats",
             "symbolic_prop_mode",
             "character_assets",
             "scene_assets",
@@ -1189,7 +1220,8 @@
             "genre",
             "style",
             "ratio",
-            "mp"
+            "mp",
+            "episode_seconds"
           ],
           "requiredFields": [
             "series",
@@ -1209,7 +1241,8 @@
             "genre",
             "style",
             "ratio",
-            "mp"
+            "mp",
+            "episode_seconds"
           ],
           "requiredFields": [
             "series",
@@ -1237,6 +1270,8 @@
             "director_treatment",
             "ratio",
             "mp",
+            "episode_seconds",
+            "target_beats",
             "symbolic_prop_mode"
           ],
           "requiredFields": [
@@ -1265,6 +1300,8 @@
             "prompt_mode",
             "ratio",
             "mp",
+            "episode_seconds",
+            "target_beats",
             "symbolic_prop_mode"
           ],
           "requiredFields": [
@@ -1392,7 +1429,7 @@
         {
           "action": "design_short_video",
           "toolName": "design_short_video",
-          "description": "（可选兼容）对本集剧本进行独立短视频钩子与节拍润色；常规主流程可直接由剧本进入 design_visual_assets 与 generate_storyboard，无需必经此步。",
+          "description": "（可选兼容）对本集剧本进行短视频钩子与节拍策划；支持 episode_seconds（15–600 秒，最高 10 分钟）与 target_beats（2–100 拍），超过单批上限（180 秒或 15 拍）且 allow_chunk_retry!=false 时自动分幕策划并合并。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1404,7 +1441,10 @@
             "style",
             "director_style",
             "director_treatment",
-            "target_seconds"
+            "episode_seconds",
+            "target_beats",
+            "target_seconds",
+            "allow_chunk_retry"
           ],
           "requiredFields": [
             "series",

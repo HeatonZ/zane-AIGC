@@ -51,13 +51,18 @@ _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/
 _ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
 _MEDIA_KINDS = {"image", "video", "audio"}
 _SCENE_TIMEOUT_SECONDS = 2100
-_EXPORT_LIMIT_BYTES = 512 * 1024 * 1024
+_EXPORT_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 _EXPORT_MEDIA_LIMIT = 200
 _EXPORT_FILENAME = "story-edit-package.zip"
 _EPISODE_FILENAME = "episode.mp4"
 _STORY_VIDEO_FILENAME = "story.mp4"
-_COMPOSE_TIMEOUT_SECONDS = 600
-_COMPOSE_SEGMENT_LIMIT = 200
+_COMPOSE_TIMEOUT_SECONDS = 1200
+_COMPOSE_SEGMENT_LIMIT = 400
+_COMPOSE_OVERLAY_LIMIT = 400
+_COMPOSE_SFX_LIMIT = 100
+_COMPOSE_FX_LIMIT = 150
+_COMPOSE_DUB_LIMIT = 100
+_VIDEO_QC_TIMEOUT_SECONDS = 180
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
                    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
@@ -782,7 +787,7 @@ class PackageRuntime:
                     "-f", "null", "-",
                 ],
                 cwd=work_dir,
-                timeout_seconds=45,
+                timeout_seconds=_VIDEO_QC_TIMEOUT_SECONDS,
             )
             return parse_video_qc_output(q_err.decode("utf-8", "replace"), probe_data)
         except Exception:
@@ -794,7 +799,7 @@ class PackageRuntime:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
         segments = plan.get("segments")
         if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
-            raise ApiError(400, "INVALID_EXPORT_PLAN", "需要 1 至 200 个已完成分段")
+            raise ApiError(400, "INVALID_EXPORT_PLAN", f"需要 1 至 {_COMPOSE_SEGMENT_LIMIT} 个已完成分段")
         # Support owner-scoped video assets (e.g. stitched per-panel segment MP4s)
         target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -920,7 +925,7 @@ class PackageRuntime:
                 )
             raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
             overlay_specs: list[EpisodeOverlaySpec] = []
-            for item in raw_overlays[:40]:
+            for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]:
                 if not isinstance(item, dict):
                     continue
                 txt = str(item.get("text") or "").strip()
@@ -945,7 +950,7 @@ class PackageRuntime:
                 bgm_path = await self._materialize_story_media(plan["bgmAudio"], "audio", execution, work_dir, "bgm")
             sfx_specs: list[EpisodeSfxSpec] = []
             raw_sfx = plan.get("sfxTracks") if isinstance(plan.get("sfxTracks"), list) else []
-            for idx, item in enumerate(raw_sfx[:20]):
+            for idx, item in enumerate(raw_sfx[:_COMPOSE_SFX_LIMIT]):
                 if not isinstance(item, dict) or not item.get("audio"):
                     continue
                 sfx_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"sfx-{idx}")
@@ -959,7 +964,7 @@ class PackageRuntime:
 
             fx_specs: list[EpisodeFxSpec] = []
             raw_fx = plan.get("fxEvents") if isinstance(plan.get("fxEvents"), list) else []
-            for item in raw_fx[:40]:
+            for item in raw_fx[:_COMPOSE_FX_LIMIT]:
                 if not isinstance(item, dict):
                     continue
                 kind = str(item.get("type") or item.get("kind") or "").strip().lower()
@@ -976,7 +981,7 @@ class PackageRuntime:
 
             dub_specs: list[EpisodeDubSpec] = []
             raw_dub = plan.get("dubTracks") if isinstance(plan.get("dubTracks"), list) else []
-            for idx, item in enumerate(raw_dub[:20]):
+            for idx, item in enumerate(raw_dub[:_COMPOSE_DUB_LIMIT]):
                 if not isinstance(item, dict) or not item.get("audio"):
                     continue
                 dub_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"dub-{idx}")

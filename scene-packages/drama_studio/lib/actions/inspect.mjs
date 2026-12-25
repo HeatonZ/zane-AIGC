@@ -228,6 +228,8 @@ export async function inspectEpisode({ framework, inputs }) {
       seriesBible: seriesDoc.series_bible || "",
       ratio: seriesDoc.ratio || "",
       mp: seriesDoc.mp || "",
+      episodeSeconds: seriesDoc.episode_seconds ?? null,
+      targetBeats: seriesDoc.target_beats ?? null,
       symbolicPropMode: seriesDoc.symbolic_prop_mode !== false,
       assets: seriesAssets,
       episodes,
@@ -403,6 +405,9 @@ export async function inspectEpisode({ framework, inputs }) {
     recommendations: fullContentAudit.recommendations,
     failedChecks: (fullContentAudit.checks || []).filter((c) => !c.passed),
   };
+  const plannedDurationSec = Math.round(
+    segments.reduce((sum, seg) => sum + (Number(seg.targetSeconds) > 0 ? Number(seg.targetSeconds) : 0), 0) * 10,
+  ) / 10;
   const payload = {
     action: "inspect_episode",
     scope: "episode",
@@ -417,6 +422,9 @@ export async function inspectEpisode({ framework, inputs }) {
     directorTreatment: inherited.director_treatment,
     ratio: inherited.ratio,
     mp: inherited.mp,
+    episodeSeconds: inherited.episode_seconds ?? epDoc.plan?.plan_json?.target_seconds ?? null,
+    targetBeats: inherited.target_beats ?? epDoc.plan?.plan_json?.target_beats ?? null,
+    plannedDurationSec,
     symbolicPropMode: inherited.symbolic_prop_mode,
     scriptSummary: {
       length: scriptText.length,

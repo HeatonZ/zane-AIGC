@@ -10,6 +10,59 @@
  */
 
 export const DEFAULT_FORMAT_PRESET = "3d_manju";
+export const MIN_EPISODE_SECONDS = 15;
+export const MAX_EPISODE_SECONDS = 600;
+export const MIN_EPISODE_BEATS = 2;
+export const MAX_EPISODE_BEATS = 100;
+export const MAX_STORYBOARD_SHEETS = 100;
+
+export function parseEpisodeSeconds(raw, { strict = false } = {}) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    if (strict) throw new Error(`单集目标时长 episode_seconds 无效（${raw}），请填写 ${MIN_EPISODE_SECONDS}–${MAX_EPISODE_SECONDS} 秒（最高 10 分钟）之间的数字`);
+    return null;
+  }
+  const rounded = Math.round(n);
+  if (rounded < MIN_EPISODE_SECONDS || rounded > MAX_EPISODE_SECONDS) {
+    if (strict) {
+      throw new Error(`单集目标时长超出支持范围（${rounded} 秒）：单集支持 ${MIN_EPISODE_SECONDS}–${MAX_EPISODE_SECONDS} 秒（最高 10 分钟）`);
+    }
+    return Math.min(MAX_EPISODE_SECONDS, Math.max(MIN_EPISODE_SECONDS, rounded));
+  }
+  return rounded;
+}
+
+export function parseTargetBeats(raw, { strict = false } = {}) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    if (strict) throw new Error(`目标节拍数 target_beats 无效（${raw}），请填写 ${MIN_EPISODE_BEATS}–${MAX_EPISODE_BEATS} 之间的整数`);
+    return null;
+  }
+  const rounded = Math.round(n);
+  if (rounded < MIN_EPISODE_BEATS || rounded > MAX_EPISODE_BEATS) {
+    if (strict) {
+      throw new Error(`目标节拍数超出支持范围（${rounded} 拍）：支持 ${MIN_EPISODE_BEATS}–${MAX_EPISODE_BEATS} 拍`);
+    }
+    return Math.min(MAX_EPISODE_BEATS, Math.max(MIN_EPISODE_BEATS, rounded));
+  }
+  return rounded;
+}
+
+export function deriveTargetBeatsForDuration(targetSeconds, formatPreset = null, explicitTargetBeats = null) {
+  const explicit = parseTargetBeats(explicitTargetBeats, { strict: false });
+  if (explicit !== null) return explicit;
+  const sec = parseEpisodeSeconds(targetSeconds, { strict: false }) ?? Number(formatPreset?.recommendedEpisodeSeconds || 60);
+  const recSeg = Math.max(4, Number(formatPreset?.recommendedSegmentSeconds || 12));
+  const maxSeg = Math.max(recSeg, Number(formatPreset?.maxRecommendedSegmentSeconds || 15));
+  const derived = Math.max(
+    MIN_EPISODE_BEATS,
+    Math.round(sec / recSeg),
+    Math.ceil(sec / maxSeg),
+  );
+  return Math.min(MAX_EPISODE_BEATS, derived);
+}
 
 export const FORMAT_PRESETS = {
   "3d_manju": {
@@ -218,8 +271,8 @@ export function parseFormatOverrides(raw) {
   const numFields = [
     ["recommendedSegmentSeconds", 2, 20],
     ["maxRecommendedSegmentSeconds", 2.5, 25],
-    ["recommendedEpisodeSeconds", 15, 600],
-    ["recommendedBeatsCount", 2, 60],
+    ["recommendedEpisodeSeconds", MIN_EPISODE_SECONDS, MAX_EPISODE_SECONDS],
+    ["recommendedBeatsCount", MIN_EPISODE_BEATS, MAX_EPISODE_BEATS],
     ["payoffIntervalSeconds", 4, 30],
     ["minDialogueRatio", 0, 1],
   ];
@@ -294,13 +347,17 @@ export function resolveFormatPreset(raw, rawOverrides = null) {
 
   const overrides = parseFormatOverrides(rawOverrides);
   if (!overrides) return base;
-  return {
+  const resolved = {
     ...base,
     ...overrides,
     auditWeights: { ...base.auditWeights, ...(overrides.auditWeights || {}) },
     subtitleStyle: { ...base.subtitleStyle, ...(overrides.subtitleStyle || {}) },
     appliedOverrides: overrides,
   };
+  if (overrides.recommendedEpisodeSeconds !== undefined && overrides.recommendedBeatsCount === undefined) {
+    resolved.recommendedBeatsCount = deriveTargetBeatsForDuration(resolved.recommendedEpisodeSeconds, resolved);
+  }
+  return resolved;
 }
 
 export const PAYOFF_TYPE_LIBRARY = [
@@ -432,7 +489,7 @@ export function formatStandardPromptBlock(
   }
   if (stage === "story" || stage === "plan") {
     rules.push(
-      "【单核事件拆碎与微回合呼吸感（严禁名场面跑马灯）】一集（哪怕 3–5 分钟）只聚焦 1 个核心冲突事件（最多 1 主 1 副），严禁无铺垫连切多个大事件或做成高光集锦；必须把同一件事拆碎成多轮递进微回合——先用 1–2 轮有效蓄压（轻视、加码赌注、当众立誓、围观拱火、信息差刺痛）把张力压紧，再通过局部反刺与反派强撑升级拉扯，最后集中释放大爽点与阶梯式变脸反应，结尾留新钩子。",
+      "【单核事件拆碎与微回合呼吸感（严禁名场面跑马灯）】支持 1–10 分钟单集：1–3 分钟聚焦 1 个核心冲突事件（最多 1 主 1 副），3–10 分钟按多幕递进展开 1–2 个强关联核心冲突，每幕仍保持多轮微回合拉扯；严禁无铺垫连切多个大事件或做成高光集锦——先用 1–2 轮有效蓄压（轻视、加码赌注、当众立誓、围观拱火、信息差刺痛）把张力压紧，再通过局部反刺与反派强撑升级拉扯，最后集中释放大爽点与阶梯式变脸反应，结尾留新钩子。",
     );
     rules.push(
       "【反口号化、强戏剧潜台词】严禁空洞网文口号式台词（如“记住这名字”“我是废物？”“抢光女主资源”）；台词必须直指具体利益筹码、当面反讽或致命信息差，让情绪靠动作反差、停顿与微表情演透，绝不靠角色喊口号。",
