@@ -186,9 +186,15 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
             base_sha = _init_repo(repo)
             host = await self._make_host(root, repo, updates, base_sha)
 
-            # Create an old unreferenced snapshot to verify auto-GC removes it.
+            # Create an old unreferenced snapshot (aged past GC grace window)
+            # and a brand-new unreferenced snapshot (must be preserved during grace window).
+            import time as _time
             stale = updates / "stale-old"
             _write(stale / "manifest.json", "{}")
+            old_ts = _time.time() - 600.0
+            os.utime(stale / "manifest.json", (old_ts, old_ts))
+            fresh = updates / "fresh-manual"
+            _write(fresh / "manifest.json", "{}")
 
             feat_sha = _commit_on_target(repo, base_sha, "backend/domains/feature.py", "v = 2", "feat")
             updater = AutoUpdater(
@@ -202,6 +208,7 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["state"], "updated")
             self.assertEqual(host.current.source_sha, feat_sha)
             self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists())
             self.assertEqual(res["lastGcDeletedCount"], 1)
 
             res2 = await updater.check_once()
@@ -378,6 +385,35 @@ class AutoUpdaterConfigValidationTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 validate_hotupdate_config_args(no_auto)
+
+            cfg.write_text(json.dumps({
+                "hotUpdateEnabled": True,
+                "updateRoot": str(root / "updates"),
+                "autoUpdateEnabled": True,
+                "autoUpdateRemote": "--upload-pack=bad",
+            }), encoding="utf-8")
+            bad_remote = apply_start_config_defaults(
+                build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
+            )
+            with self.assertRaises(ValueError):
+                validate_hotupdate_config_args(bad_remote)
+
+    def test_restart_handoff_wait_for_pid_handles_access_denied_and_missing(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from scripts import restart_handoff
+
+        if os.name == "nt":
+            fake_k32 = MagicMock()
+            fake_k32.OpenProcess.return_value = 0
+            with patch("scripts.restart_handoff.ctypes.WinDLL", return_value=fake_k32):
+                # ERROR_ACCESS_DENIED (5) must fail closed (treat as alive).
+                with patch("scripts.restart_handoff.ctypes.get_last_error", return_value=5):
+                    self.assertFalse(restart_handoff._win32_wait_for_pid(999999, 0.1))
+                # ERROR_INVALID_PARAMETER (87) confirms PID exited.
+                with patch("scripts.restart_handoff.ctypes.get_last_error", return_value=87):
+                    self.assertTrue(restart_handoff._win32_wait_for_pid(999999, 0.1))
+            # Self PID with 0s timeout must return False.
+            self.assertFalse(restart_handoff.wait_for_pid(os.getpid(), 0.0))
 
 
 if __name__ == "__main__":

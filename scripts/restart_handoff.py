@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
@@ -16,23 +17,43 @@ import time
 
 _SYNCHRONIZE = 0x00100000
 _WAIT_OBJECT_0 = 0x00000000
+_WAIT_TIMEOUT = 0x00000102
+_ERROR_INVALID_PARAMETER = 87
+_MAX_WAIT_MS = 0xFFFFFFFE  # Clamp below INFINITE (0xFFFFFFFF).
+
+
+def _win32_wait_for_pid(pid: int, timeout_seconds: float) -> bool:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
+    if not handle:
+        # Only ERROR_INVALID_PARAMETER confirms the PID no longer exists;
+        # ERROR_ACCESS_DENIED or other failures must fail closed (treat as alive).
+        return ctypes.get_last_error() == _ERROR_INVALID_PARAMETER
+    try:
+        wait_ms = min(_MAX_WAIT_MS, max(0, int(timeout_seconds * 1000)))
+        result = kernel32.WaitForSingleObject(handle, wait_ms)
+        if result == _WAIT_OBJECT_0:
+            return True
+        if result == _WAIT_TIMEOUT:
+            return False
+        return False
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def wait_for_pid(pid: int, timeout_seconds: float = 30.0) -> bool:
-    """Return True once ``pid`` has exited, or False if it is still running at timeout."""
+    """Return True once ``pid`` has exited, or False if still alive or unverifiable."""
     if pid <= 0:
         return True
     if os.name == "nt":
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
-        if not handle:
-            return True
-        try:
-            wait_ms = max(0, int(timeout_seconds * 1000))
-            result = kernel32.WaitForSingleObject(handle, wait_ms)
-            return result == _WAIT_OBJECT_0
-        finally:
-            kernel32.CloseHandle(handle)
+        return _win32_wait_for_pid(pid, timeout_seconds)
 
     deadline = time.monotonic() + max(0.0, timeout_seconds)
     while True:

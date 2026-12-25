@@ -123,9 +123,19 @@ def validate_hotupdate_config_args(args: argparse.Namespace) -> None:
     if auto_allow_restart and not auto_enabled:
         raise ValueError("autoUpdateAllowRestart requires autoUpdateEnabled")
     if auto_enabled:
-        interval = float(getattr(args, "auto_update_interval", 60.0))
+        raw_interval = getattr(args, "auto_update_interval", 60.0)
+        if raw_interval is None or type(raw_interval) is bool:
+            raise ValueError("autoUpdateIntervalSeconds must be a number between 10 and 3600")
+        try:
+            interval = float(raw_interval)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("autoUpdateIntervalSeconds must be a number between 10 and 3600") from exc
         if not 10.0 <= interval <= 3600.0:
             raise ValueError("autoUpdateIntervalSeconds must be between 10 and 3600")
+        for label, attr in (("autoUpdateRemote", "auto_update_remote"), ("autoUpdateBranch", "auto_update_branch")):
+            val = str(getattr(args, attr, "") or "").strip()
+            if not val or val.startswith("-"):
+                raise ValueError(f"{label} must be a non-empty git ref without leading '-'")
 
 
 def apply_start_config_defaults(
