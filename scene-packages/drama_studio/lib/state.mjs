@@ -630,10 +630,41 @@ export function getAssetFieldFromType(rawType) {
   return field;
 }
 
+const ASSET_URL_ID_RE = /\/api\/v1\/assets\/([A-Za-z0-9_-]+)\/versions\/([0-9]+)\//;
+
+function extractAssetIdFromUrl(value) {
+  if (typeof value !== "string" || !value) return "";
+  const match = value.match(ASSET_URL_ID_RE);
+  return match ? match[1] : "";
+}
+
+function extractAssetVersionFromUrl(value) {
+  if (typeof value !== "string" || !value) return null;
+  const match = value.match(ASSET_URL_ID_RE);
+  return match ? Number(match[2]) : null;
+}
+
 export function assetRefIdentity(ref) {
   if (!ref) return "";
-  if (typeof ref === "object") return String(ref.assetId || ref.url || JSON.stringify(ref));
-  return String(ref);
+  if (typeof ref === "object") {
+    if (ref.assetId) return String(ref.assetId);
+    const urlId = extractAssetIdFromUrl(ref.url) || extractAssetIdFromUrl(ref.previewUrl);
+    if (urlId) return urlId;
+    return String(ref.url || JSON.stringify(ref));
+  }
+  const text = String(ref);
+  return extractAssetIdFromUrl(text) || text;
+}
+
+export function assetRefVersionKey(ref) {
+  if (!ref) return null;
+  if (typeof ref === "object") {
+    if (ref.assetVersion !== undefined && ref.assetVersion !== null) return ref.assetVersion;
+    const urlVer = extractAssetVersionFromUrl(ref.url) ?? extractAssetVersionFromUrl(ref.previewUrl);
+    if (urlVer !== null) return urlVer;
+    return null;
+  }
+  return extractAssetVersionFromUrl(String(ref));
 }
 
 const ENTITY_ID_PREFIX_MAP = {
@@ -706,10 +737,16 @@ export function archiveAssetVersions(doc, field, refs = [], { seriesName = "", s
     if (!Array.isArray(bucket[entityKey])) bucket[entityKey] = [];
     const history = bucket[entityKey];
     const latest = history[history.length - 1];
-    if (latest && assetRefIdentity(latest.ref ?? latest) === id) continue;
-
+    const latestRef = latest?.ref ?? latest;
+    const sameId = latest && assetRefIdentity(latestRef) === id;
+    const sameVersion = sameId && assetRefVersionKey(latestRef) === assetRefVersionKey(ref);
     const nextVer = history.length ? Math.max(...history.map(h => Number(h.version || 0))) + 1 : 1;
     const refObj = typeof ref === "object" ? ref : { url: String(ref) };
+    const latestVoice = latestRef && typeof latestRef === "object" ? JSON.stringify(latestRef.voiceRef ?? null) : "null";
+    const curVoice = typeof refObj.voiceRef !== "undefined" ? JSON.stringify(refObj.voiceRef ?? null) : "null";
+    const latestNote = latestRef && typeof latestRef === "object" ? String(latestRef.voiceNote || "") : "";
+    const curNote = String(refObj.voiceNote || "");
+    if (sameVersion && latestVoice === curVoice && latestNote === curNote) continue;
     history.push({
       version: nextVer,
       assetId: refObj.assetId || null,
@@ -1082,28 +1119,51 @@ export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [],
   const overrides = Array.isArray(overrideList) ? overrideList.filter(Boolean) : [];
   const fallbacks = Array.isArray(fallbackList) ? fallbackList.filter(Boolean) : [];
   if (!overrides.length) return fallbacks;
-  if (!fallbacks.length) return overrides;
+
+  const dedupeList = (list) => {
+    const seen = new Map();
+    const out = [];
+    for (const ref of list) {
+      const id = assetRefIdentity(ref);
+      if (id && seen.has(id)) {
+        const prevIdx = seen.get(id);
+        const prevRef = out[prevIdx];
+        const prevHasAssetId = Boolean(prevRef && typeof prevRef === "object" && prevRef.assetId);
+        const curHasAssetId = Boolean(ref && typeof ref === "object" && ref.assetId);
+        const prevVer = assetRefVersionKey(prevRef);
+        const curVer = assetRefVersionKey(ref);
+        if ((!prevHasAssetId && curHasAssetId) || (prevHasAssetId && curHasAssetId && curVer !== null && prevVer !== null && Number(curVer) > Number(prevVer))) {
+          out[prevIdx] = ref;
+        }
+        continue;
+      }
+      if (id) seen.set(id, out.length);
+      out.push(ref);
+    }
+    return out;
+  };
+
+  if (!fallbacks.length) return dedupeList(overrides);
 
   const hasNamedOverride = overrides.some((ref) => Boolean(extractAssetEntityKey(ref, seriesName)));
-  if (!hasNamedOverride) return overrides;
+  if (!hasNamedOverride) return dedupeList(overrides);
 
-  const seenIds = new Set();
+  const seenIds = new Map();
   const overriddenKeys = new Set();
   const out = [];
-  for (const ref of overrides) {
+  for (const ref of dedupeList(overrides)) {
     const id = assetRefIdentity(ref);
-    if (id && seenIds.has(id)) continue;
-    if (id) seenIds.add(id);
+    if (id) seenIds.set(id, out.length);
     const key = extractAssetEntityKey(ref, seriesName);
     if (key) overriddenKeys.add(key);
     out.push(ref);
   }
-  for (const ref of fallbacks) {
+  for (const ref of dedupeList(fallbacks)) {
     const id = assetRefIdentity(ref);
     if (id && seenIds.has(id)) continue;
     const key = extractAssetEntityKey(ref, seriesName);
     if (key && overriddenKeys.has(key)) continue;
-    if (id) seenIds.add(id);
+    if (id) seenIds.set(id, out.length);
     out.push(ref);
   }
   return out;

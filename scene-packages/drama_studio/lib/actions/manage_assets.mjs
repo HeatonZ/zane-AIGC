@@ -119,6 +119,31 @@ function matchesTarget(ref, { targetKey, targetNameLower, targetId, seriesName }
   return Boolean(rawName && rawName.includes(targetNameLower));
 }
 
+function dedupeCharacterRefsPreferAssetId(refs = [], preferredRef = null) {
+  const preferredId = preferredRef ? assetRefIdentity(preferredRef) : "";
+  const seen = new Map();
+  const out = [];
+  for (const ref of refs) {
+    if (!ref) continue;
+    const key = assetRefIdentity(ref);
+    if (key && seen.has(key)) {
+      const prevIdx = seen.get(key);
+      const prev = out[prevIdx];
+      const prevHasAssetId = Boolean(prev && typeof prev === "object" && prev.assetId);
+      const curHasAssetId = Boolean(ref && typeof ref === "object" && ref.assetId);
+      if (key === preferredId && ref === preferredRef) {
+        out[prevIdx] = ref;
+      } else if (key !== preferredId && !prevHasAssetId && curHasAssetId) {
+        out[prevIdx] = ref;
+      }
+      continue;
+    }
+    if (key) seen.set(key, out.length);
+    out.push(ref);
+  }
+  return out;
+}
+
 export async function manageAssets({ framework, inputs, log }) {
   const series = safeId(inputs.series, "剧名");
   const hasEpisodeNo = inputs.episode_no !== undefined && inputs.episode_no !== null && String(inputs.episode_no).trim() !== "";
@@ -261,7 +286,11 @@ export async function manageAssets({ framework, inputs, log }) {
         );
       }
       const prevItem = currentList[idx];
-      const updatedChar = toCompactAssetRef(prevItem, assetName, {
+      const targetIdentity = assetRefIdentity(prevItem) || assetId;
+      const preferredBase = (!prevItem.assetId && targetIdentity)
+        ? (currentList.find((item) => item && typeof item === "object" && item.assetId && assetRefIdentity(item) === targetIdentity) || prevItem)
+        : prevItem;
+      const updatedChar = toCompactAssetRef(preferredBase, assetName || prevItem.assetName || "", {
         field: "character_assets",
         seriesName: series,
         voiceRef,
@@ -270,12 +299,18 @@ export async function manageAssets({ framework, inputs, log }) {
       archiveAssetVersions(doc, field, [prevItem], { seriesName: series, source: "manage_bind_voice_prev" });
       const nextList = [...currentList];
       nextList[idx] = updatedChar;
+      const dedupedList = dedupeCharacterRefsPreferAssetId(nextList, updatedChar);
       archiveAssetVersions(doc, field, [updatedChar], { seriesName: series, source: "manage_bind_voice", note });
-      doc[field] = nextList;
+      doc[field] = dedupedList;
       mutateResult = {
         entityId: updatedChar.entityId || null,
         character: updatedChar,
         voiceBound: Boolean(updatedChar.voiceRef),
+        voiceRef,
+        voiceNote,
+        targetId: assetRefIdentity(updatedChar) || assetId,
+        targetNameLower,
+        targetKey,
       };
     } else if (op === "remove") {
       if (!assetName && !assetId) {
@@ -344,10 +379,78 @@ export async function manageAssets({ framework, inputs, log }) {
   };
 
   let updatedDoc = null;
+  let episodeVoiceSynced = false;
   if (targetScope === "series") {
     const res = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), applyMutation, log);
     updatedDoc = res.value;
     await syncSeriesSummary(framework, updatedDoc, log);
+    if (op === "bind_voice" && epDoc && mutateResult) {
+      const boundVoiceRef = mutateResult.voiceRef;
+      const boundVoiceNote = mutateResult.voiceNote;
+      const boundEntityId = mutateResult.entityId;
+      const boundTargetKey = extractAssetEntityKey(mutateResult.character, series) || mutateResult.targetKey;
+      const boundTargetIdLower = String(mutateResult.targetId || assetRefIdentity(mutateResult.character) || "").toLowerCase();
+      if (epDoc.character_assets_override === true && Array.isArray(epDoc.character_assets) && epDoc.character_assets.length) {
+        const epMatches = epDoc.character_assets.some((item) => {
+          if (!item || typeof item !== "object") return false;
+          const itemIdLower = assetRefIdentity(item).toLowerCase();
+          if (boundTargetIdLower && itemIdLower === boundTargetIdLower) return true;
+          if (boundEntityId && item.entityId === boundEntityId) return true;
+          const itemKey = extractAssetEntityKey(item, series);
+          return Boolean(boundTargetKey && itemKey && itemKey === boundTargetKey);
+        });
+        if (epMatches) {
+          const { value: syncedEp } = await updateDoc(
+            framework,
+            episodeStoreKey(series, episodeNo),
+            () => createEmptyEpisode(series, episodeNo),
+            (ep) => {
+              episodeVoiceSynced = false;
+              if (ep.deleted || ep.character_assets_override !== true || !Array.isArray(ep.character_assets) || !ep.character_assets.length) return;
+              const epIdx = ep.character_assets.findIndex((item) => {
+                if (!item || typeof item !== "object") return false;
+                const itemIdLower = assetRefIdentity(item).toLowerCase();
+                if (boundTargetIdLower && itemIdLower === boundTargetIdLower) return true;
+                if (boundEntityId && item.entityId === boundEntityId) return true;
+                const itemKey = extractAssetEntityKey(item, series);
+                return Boolean(boundTargetKey && itemKey && itemKey === boundTargetKey);
+              });
+              if (epIdx < 0) return;
+              const prevEpItem = ep.character_assets[epIdx];
+              const epTargetIdentity = assetRefIdentity(prevEpItem);
+              const epPreferredBase = (!prevEpItem.assetId && epTargetIdentity)
+                ? (ep.character_assets.find((item) => item && typeof item === "object" && item.assetId && assetRefIdentity(item) === epTargetIdentity) || prevEpItem)
+                : prevEpItem;
+              const updatedEpChar = toCompactAssetRef(epPreferredBase, assetName || prevEpItem.assetName || "", {
+                field: "character_assets",
+                seriesName: series,
+                voiceRef: boundVoiceRef,
+                voiceNote: boundVoiceNote,
+              });
+              archiveAssetVersions(ep, "character_assets", [prevEpItem], { seriesName: series, source: "manage_bind_voice_sync_prev" });
+              const nextEpList = [...ep.character_assets];
+              nextEpList[epIdx] = updatedEpChar;
+              ep.character_assets = dedupeCharacterRefsPreferAssetId(nextEpList, updatedEpChar);
+              archiveAssetVersions(ep, "character_assets", [updatedEpChar], { seriesName: series, source: "manage_bind_voice_sync", note: note || "sync_from_series" });
+              ep.updatedAt = new Date().toISOString();
+              episodeVoiceSynced = true;
+            },
+            log,
+          );
+          if (episodeVoiceSynced) {
+            await syncSummary(framework, syncedEp, log, updatedDoc);
+          }
+        }
+      }
+    }
+    if (op === "bind_voice" && mutateResult) {
+      mutateResult = {
+        entityId: mutateResult.entityId,
+        character: mutateResult.character,
+        voiceBound: mutateResult.voiceBound,
+        ...(hasEpisodeNo ? { episodeVoiceSynced } : {}),
+      };
+    }
   } else {
     const res = await updateDoc(framework, episodeStoreKey(series, episodeNo), () => createEmptyEpisode(series, episodeNo), applyMutation, log);
     updatedDoc = res.value;
