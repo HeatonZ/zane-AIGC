@@ -88,6 +88,9 @@ describe("MultiTurnWorkspace helpers", () => {
     expect(episodeStageBlockReason(whole, [done, { status: "completed" }])).toContain("1/2");
     expect(episodeStageBlockReason(whole, [done, done, done, done])).toBeUndefined();
     expect(episodeStageBlockReason({ ...whole, inputFields: ["clips"] }, [done, draft])).toBeUndefined();
+    expect(episodeStageBlockReason({ ...whole, inputFields: ["auto_subtitles", "allow_partial"] }, [])).toContain("先出片");
+    expect(episodeStageBlockReason({ ...whole, inputFields: ["auto_subtitles", "allow_partial"] }, [done, draft])).toBeUndefined();
+    expect(episodeStageBlockReason({ ...whole, inputFields: ["auto_subtitles", "allow_partial"] }, [draft, draft])).toContain("至少 1 段");
   });
 
   test("legacy summary restores only the selected series' own episode identity", () => {

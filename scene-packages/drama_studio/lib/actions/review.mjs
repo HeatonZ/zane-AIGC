@@ -143,8 +143,8 @@ export async function reviewSegment({ framework, inputs, log }) {
       auditChecklist,
       directorReview: savedReview,
       nextActionHint: savedReview?.pendingRetake
-        ? `已保存返工讲戏指令；直接调用 run_segment（segment="${segment}"）即可自动带入该指令重拍。`
-        : "请查看 previewFrames（首/中/尾帧）与视频核验以上审片项；如需重拍，可传入 director_notes 调用 review_segment 记录意见，或直接带 director_notes 调用 run_segment 重拍。",
+        ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
+        : "请查看 previewFrames（首/中/尾帧）与视频核验以上审片项；如需重拍，可传入 director_notes 调用 review_segment 记录意见，或直接带 director_notes 调用 produce_segment 重拍。",
     },
   };
 }

@@ -62,6 +62,9 @@ export function episodeStageBlockReason(stage: MultiTurnStageAction, clips: read
   if (stage.action === "assemble_episode" && !stage.inputFields?.includes("clips")) {
     if (clips.length === 0) return "先出片，再合片";
     const ready = clips.filter(clip => clip.status === "completed" && clip.sceneRunId).length;
+    if (stage.inputFields?.includes("allow_partial")) {
+      return ready > 0 ? undefined : "需至少 1 段已完成才可合片";
+    }
     return ready === clips.length ? undefined : `全部分段出片后才可合片（${ready}/${clips.length} 可合片）`;
   }
   return clips.some(clip => clip.status === "completed") ? undefined : "需已出片分段";

@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.2.3",
+    "version": "3.3.0",
     "summary": "从剧本起稿、视觉定妆、分镜拆段到逐段出片与整集拼片的四阶段短剧工坊。",
     "description": "使用 AIGC 工作台 SDK 构建的独立短剧代码子工程（纯 Bun + ESM）：\n\n1. 源头起稿：支持爆款选题孵化、原创故事与分集创作、长文/小说改编拆集，或直接手动建集。\n2. 节奏策划：自动设计前 3 秒双钩子、冲突弧线、视觉冲击名场面与 4–15 秒节拍脚本。\n3. 视觉定妆：按剧集沉淀角色与场景参考图，后续分集自动继承，无需重复上传。\n4. 分镜拆段：生成 1–4 格分镜图并自动派生本集待拍分段队列。\n5. 逐段出片与合片：逐段生成视频、自动抽取首/中/尾关键帧供验收、多版本抽卡选片、可选超分补帧，最后本地无损拼接整集 MP4。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：create_story 超时或失败可直接改用 create_episode 手动建集；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 逐段出片。",
     "adminRuns": {
@@ -172,7 +172,8 @@
         "type": "image_list",
         "label": "场景资产（可选）",
         "required": false,
-        "placeholder": "分段默认 12 秒（范围 3–30）；短视频策划阶段默认 60 秒（支持最长 600 秒 / 10 分钟单集）"
+        "placeholder": "可选；视觉定妆自动沉淀到剧集",
+        "maximum": 12
       },
       {
         "key": "prop_assets",
@@ -721,6 +722,44 @@
         "type": "text",
         "label": "裁切备注（trim_take 可选）",
         "required": false
+      },
+      {
+        "key": "payoff_styles",
+        "label": "爽点组合偏好（可选）",
+        "type": "text",
+        "required": false,
+        "placeholder": "留空默认每集轮换 >=3 种（含预期违背）；可填：unexpected_twist,info_gap,rule_exploit,overthinking_recoil,last_second_turn,unexpected_ally,sharp_clapback,layered_reveal",
+        "help": "可填逗号分隔的爽点类型 ID 或中文名称，留空则由系统按 8 种多元爽点库自动轮换，避免连续重复套路。"
+      },
+      {
+        "key": "dry_run",
+        "type": "boolean",
+        "label": "零算力预检（produce_segment 可选；仅返回实际发送的提示词、参考图映射、音色绑定与排错告警，不扣费不调 GPU）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "allow_partial",
+        "type": "boolean",
+        "label": "仅合成已完成分段做粗剪预览（assemble_episode 可选；跳过尚未完成的分段）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "force",
+        "type": "boolean",
+        "label": "强制重置（reset_stale_segments 可选；忽略卡死时间阈值立即重置）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "min_age_minutes",
+        "type": "number",
+        "label": "疑似卡死超时阈值分钟数（reset_stale_segments 可选，默认 15 分钟）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 1440,
+        "defaultValue": 15
       }
     ],
     "entry": "index.mjs",
@@ -921,13 +960,6 @@
               ]
             },
             {
-              "action": "delete_episode",
-              "label": "删除本集",
-              "description": "删除指定分集档案（保留剧集全局设定与底层素材库，不影响其他分集，之后可重新创建同集号）",
-              "scope": "episode",
-              "inputFields": []
-            },
-            {
               "action": "generate_storyboard",
               "label": "2. 分镜拆段",
               "description": "生成分镜脚本与 1–4 格分镜图（按剧情松紧灵活排格并入库，上游失败直接返回诊断不静默降级），派生本集待拍分段队列",
@@ -940,18 +972,29 @@
                 "ratio",
                 "storyboard_mode",
                 "allow_chunk_retry",
-                "storyboard_shots"
+                "storyboard_shots",
+                "segment"
               ]
             },
             {
               "action": "assemble_episode",
               "label": "3. 整集合片",
-              "description": "把本集已出片分段合成 MP4。关闭自动字幕，不会给对白另加文字；已画进源视频的文字不会被抹去。",
+              "description": "把本集已出片分段合成 MP4。开启 allow_partial 可先预览已完成分段粗剪；关闭自动字幕不会给对白另加文字。",
               "scope": "episode",
               "stateField": "stages.merged",
-              "inputFields": ["auto_subtitles"],
+              "inputFields": [
+                "auto_subtitles",
+                "allow_partial"
+              ],
               "showInputFields": true,
               "requiresCompletedSegment": true
+            },
+            {
+              "action": "delete_episode",
+              "label": "删除本集",
+              "description": "删除指定分集档案（保留剧集全局设定与底层素材库，不影响其他分集，之后可重新创建同集号）",
+              "scope": "episode",
+              "inputFields": []
             },
             {
               "action": "review_segment",
@@ -998,7 +1041,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "短剧工坊全链路工具集：建剧、选题/故事/改编、短视频策划、视觉定妆、分镜拆段、逐段出片、选片、超分补帧与整集合片。硬约束：全程严禁背景音乐/配乐，仅保留必要角色原声对白与音效；文字/金额/印章易乱码请开 symbolic_prop_mode；小物件需带人物同框；强情绪写具体五官动作；create_story/generate_storyboard 失败可分别降级至 create_episode / produce_segment(brief)。",
+      "description": "短剧工坊全链路工具集（Agent 标准调用顺序：① inspect_episode 查看剧集/分集全景与 nextRecommendedAction → ② create_series / create_episode / update_episode 建剧建集 → ③ design_visual_assets 定妆并自动锁音色（或 asset_scope='仅角色音色' 补音色）→ ④ generate_storyboard 拆段与出分镜（传 segment 可单段原地重绘）→ ⑤ produce_segment(dry_run=true) 零算力预检后正式出片，配合 wait_run 等待完成与 view_run_image/view_asset_image 看图审片 → ⑥ assemble_episode 整集合片或 allow_partial=true 粗剪预览；卡死分段用 reset_stale_segments 一键清理）。硬约束：全程严禁背景音乐/配乐，仅保留必要角色原声对白与音效；文字/金额/印章易乱码请开 symbolic_prop_mode；小物件需带人物同框；强情绪写具体五官动作。",
       "resources": [
         {
           "key": "episode-state",
@@ -1188,6 +1231,38 @@
           "billable": false
         },
         {
+          "action": "inspect_episode",
+          "toolName": "inspect_episode",
+          "description": "只读全景仪表盘：返回剧集/分集完整进度、资产与音色覆盖度、各分段分镜/QC/说话人状态、疑似卡死段以及下一步推荐动作（nextRecommendedAction）；传入 segment 可查看单段完整 brief、panels 与 takes。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "segment"
+          ],
+          "requiredFields": [
+            "series"
+          ],
+          "billable": false,
+          "readOnly": true
+        },
+        {
+          "action": "reset_stale_segments",
+          "toolName": "reset_stale_segments",
+          "description": "清理卡死在 running 状态的孤儿分段/take：有已完成历史版则自动恢复至最新完成版，无历史完成版则重置为 draft 以便重拍；默认跳过 15 分钟内更新的任务防止误操作，确认卡死可传 force=true。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "segment",
+            "min_age_minutes",
+            "force"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
+        },
+        {
           "action": "delete_episode",
           "toolName": "delete_episode",
           "description": "删除指定剧集下的某一分集档案（写入墓碑标记并从 episode-state 总览移除，自动切换 activeEpisode；保留剧集全局设定与底层素材库，不影响其他分集，之后可重建同集号）。",
@@ -1238,6 +1313,7 @@
             "style",
             "ratio",
             "asset_mode",
+            "max_assets",
             "character_layout",
             "asset_scope",
             "target_characters",
@@ -1284,10 +1360,11 @@
         {
           "action": "generate_storyboard",
           "toolName": "generate_storyboard",
-          "description": "生成分镜脚本与分镜图（每段 1 张 1–4 格分镜图对应 1–4 个硬切镜头；auto 超过 3 张默认按每批至多 3 张生成，allow_chunk_retry=false 禁用分批；显式 sheet 先发整批。支持 max_sheets/sheet_offset/start_segment 分批续接；上游失败直接返回诊断，不静默降级为单格关键帧）。返回 contentAudit 与 suggestedOverlays。",
+          "description": "生成分镜脚本与分镜图（每段 1 张 1–4 格分镜图对应 1–4 个硬切镜头；传 segment 可原地单段重绘不清空其他段；auto 超过 3 张默认按每批至多 3 张生成，allow_chunk_retry=false 禁用分批；显式 sheet 先发整批。支持 max_sheets/sheet_offset/start_segment 分批续接；上游失败直接返回诊断，不静默降级为单格关键帧）。返回 contentAudit 与 suggestedOverlays。",
           "inputFields": [
             "series",
             "episode_no",
+            "segment",
             "format_preset",
             "format_overrides",
             "strict_content_gate",
@@ -1311,11 +1388,12 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（默认以本段分镜图作为 Ref2VA 构图与分镜节奏主锚，也支持传 storyboard_image 覆盖本段分镜图；全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；支持 cast/location/props 按实体自动装图与装配绑定 voiceRef 音色，也支持直传 prop_assets 道具参考图；内置 GPU 调用前静态预检与 fix_hint 自愈提示；支持 beats 有序节拍、voice_reference_audio、subject_state、style_lock；自动抽帧、contactSheet 与 ffmpeg 质检 qc）。默认 inherit_prev_last_frame=true，支持 prev_frame_mode 与 director_notes。",
+          "description": "为指定剧集、集号与段号生成视频片段（建议先传 dry_run=true 零算力预检实际提示词、参考图映射与说话人/音色绑定，确认无误再正式出片）。默认以本段分镜图作为 Ref2VA 构图与分镜节奏主锚；全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；内置 GPU 调用前静态预检与 fix_hint 自愈提示；自动抽帧、contactSheet 与 ffmpeg 质检 qc；跨空间硬切默认自动跳过上一段尾帧防污染（显式传 inherit_prev_last_frame=true 可强制保留）。",
           "inputFields": [
             "series",
             "episode_no",
             "segment",
+            "dry_run",
             "brief",
             "beats",
             "dialogue",
@@ -1428,10 +1506,11 @@
         {
           "action": "assemble_episode",
           "toolName": "assemble_episode",
-          "description": "将本集分段合成为完整 MP4：默认无损快拼；传入 clips（精确裁切与节奏重排）、overlays / auto_subtitles / subtitle_style（后期精准叠加自适应中文字幕/金额数字/红章）、keep_original_audio/sfx_tracks（原声对白与独立音效混音；默认禁止 bgm_audio 配乐）或 audio_limiter（-1.0 dB 防削波限幅）时自动切换至精剪母带管线并返回成片 qc 质检报告。",
+          "description": "将本集分段合成为完整 MP4：默认无损快拼（传 allow_partial=true 可先合并已完成分段预览粗剪）；检测到分段音频削波风险自动启用 -1.0 dB 限幅；传入 clips（精确裁切与节奏重排）、overlays / auto_subtitles / subtitle_style、keep_original_audio/sfx_tracks 时自动切换至精剪母带管线并返回成片 qc 质检报告。",
           "inputFields": [
             "series",
             "episode_no",
+            "allow_partial",
             "clips",
             "overlays",
             "auto_subtitles",
@@ -1451,15 +1530,5 @@
         }
       ]
     }
-  },
-  "inputs": [
-    {
-      "key": "payoff_styles",
-      "label": "爽点组合偏好（可选）",
-      "type": "text",
-      "required": false,
-      "placeholder": "留空默认每集轮换 >=3 种（含预期违背）；可填：unexpected_twist,info_gap,rule_exploit,overthinking_recoil,last_second_turn,unexpected_ally,sharp_clapback,layered_reveal",
-      "help": "可填逗号分隔的爽点类型 ID 或中文名称，留空则由系统按 8 种多元爽点库自动轮换，避免连续重复套路。"
-    }
-  ]
+  }
 }
