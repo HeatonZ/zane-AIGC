@@ -571,7 +571,13 @@ class CodePackageService:
     def _effective_summary(self, man: LoadedPackageManifest, cfg: StoredPackageConfig | None) -> CodePackageSummary:
         ov = cfg.config if cfg is not None else {}
         enabled = bool(ov.get("enabled", True))
-        raw_execs = ov.get("executors") if isinstance(ov.get("executors"), list) else man.executors
+        if isinstance(ov.get("executors"), list):
+            saved_execs = list(ov["executors"])
+            saved_keys = {str(e.get("key") or "") for e in saved_execs if isinstance(e, dict)}
+            missing_manifest = [deepcopy(e) for e in man.executors if str(e.get("key") or "") not in saved_keys]
+            raw_execs = saved_execs + missing_manifest
+        else:
+            raw_execs = man.executors
         execs = [ExecutorEntryModel.model_validate(e) for e in raw_execs]
         pricing = deepcopy(ov["pricing"]) if isinstance(ov.get("pricing"), dict) else deepcopy(man.pricing)
         pres = deepcopy(ov["presentation"]) if isinstance(ov.get("presentation"), dict) else deepcopy(man.presentation)

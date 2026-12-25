@@ -182,6 +182,7 @@ def create_app(
     public_user_only: bool = False,
     is_public_entry: bool = False,
     frontend_ready: bool = False,
+    frontend_release_id: str | None = None,
     static_proxy: StaticProxyFn | None = None,
     tela_serve_manager: Any | None = None,
     local_only: bool = True,
@@ -205,6 +206,7 @@ def create_app(
         settings,
         db=db,
         frontend_ready=frontend_ready,
+        frontend_release_id=frontend_release_id,
         log_max_rows=get_runtime().max_rows,
     )
     if auth_service is not None:
