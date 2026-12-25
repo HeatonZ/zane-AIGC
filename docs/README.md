@@ -99,6 +99,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-25：[短剧工坊对白主导剧情设计升级](superpowers/plans/2026-12-25-drama-studio-dialogue-first.md) — 打通 `story_writer` `style_tone` 硬覆盖，升级对白比例/密度预设与三阶段审计，修复策划到分镜的 `dialogue_or_vo` 继承。
 - 2026-12-25：[短剧工坊单集最高支持 10 分钟（600 秒）改造](superpowers/plans/2026-12-25-drama-studio-10min-episode.md) — 解除 5 拍 × 15 秒 = 75 秒封顶，支持自动推导拍数、多幕分批策划、长集分镜续接与后端 10 分钟合片上限扩容。
 - 2026-12-25：[系统内置自动轮询热更新与空闲受控自重启](superpowers/plans/2026-12-25-builtin-auto-update.md) — `RuntimeHost` 内置定时 `git fetch`、平滑热切、自动 GC 与空闲受控自重启。
 - 2026-12-25：[移除看门狗并改为纯登录自启](superpowers/plans/2026-12-25-remove-watchdog-direct-autostart.md) — 删除 `watch_production_v2.py` 与 `watchdog-v2-hidden.vbs`，由 `start.py --config-file` 直接启动并仅保留单次 `AtLogOn` 自启。
