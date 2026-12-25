@@ -88,6 +88,7 @@ function buildShotTimelineLines({
   dialogueEntries = [],
   speakerBindings = [],
   speakerSubjectMap = new Map(),
+  panelPicMap = new Map(),
   allowInnerMonologue = true,
   shotMode = "standard",
 }) {
@@ -197,7 +198,13 @@ function buildShotTimelineLines({
     const prefix = i === 0
       ? "[Shot 1]"
       : `[Shot ${i + 1}] At ${formatH3Timestamp(startSec)},`;
-    shotStrings.push(`${prefix} ${visual}.${beatDialogue ? ` ${beatDialogue}` : ""}`);
+    const panelPicTag = panelPicMap.get(i + 1);
+    const panelAnchor = panelPicTag
+      ? (i === 0
+        ? `Opening seamlessly from the exact framing, composition, and orientation of ${panelPicTag}, `
+        : `matching the exact framing, layout, and prop geometry of ${panelPicTag}, `)
+      : "";
+    shotStrings.push(`${prefix} ${panelAnchor}${visual}.${beatDialogue ? ` ${beatDialogue}` : ""}`);
   }
 
   return {
@@ -232,6 +239,7 @@ export function buildH3StructuredPromptBlock({
     : "N/A";
 
   const speakerSubjectMap = new Map();
+  const panelPicMap = new Map();
   const subjectDefLines = [];
   let prevFramePicTag = null;
   let subjectIdx = 1;
@@ -246,6 +254,10 @@ export function buildH3StructuredPromptBlock({
       if (entry.role === "prev_last_frame") {
         prevFramePicTag = picTag;
         subjectDefLines.push(`${picTag} is the exact opening continuity frame from the end of the previous segment (${entry.label}); [Shot 1] MUST open seamlessly from this exact camera angle, lighting, character pose, and spatial layout before advancing.`);
+      } else if (entry.role === "storyboard_panel") {
+        const pIdx = Number(entry.panelIndex) || (panelPicMap.size + 1);
+        panelPicMap.set(pIdx, picTag);
+        subjectDefLines.push(`${picTag} is the exact full-frame composition, framing, lighting, and prop-state reference for [Shot ${pIdx}] (${entry.label}); [Shot ${pIdx}] MUST open cleanly from this exact camera angle, subject blocking, and prop geometry without panel borders or text.`);
       } else if (entry.role === "storyboard") {
         subjectDefLines.push(`${picTag} is the visual framing and shot-layout reference (${entry.label}; follow framing only, never render panel borders or text). [Shot 1] MUST open from Panel 1's exact camera direction, subject facing orientation, left/right blocking, and relaxed background crowd posture without sudden 180-degree turns, contradictory reverse angles, floor clipping, or synchronized cloned crowd gestures.`);
       } else {
@@ -270,14 +282,20 @@ export function buildH3StructuredPromptBlock({
     }
   }
 
+  const effectiveSpeakerBindings = [
+    ...(Array.isArray(speakerBindings) ? speakerBindings.filter((b) => b && b.audio) : []),
+    ...voiceRefEntries.map((v, vi) => ({ speaker: v?.name || "", audio: `<Audio ${vi + 1}>` })),
+  ];
+
   const timeline = buildShotTimelineLines({
     brief,
     orderedBeats,
     durationSec: Number(effectiveDuration),
     dialogueLines,
     dialogueEntries,
-    speakerBindings,
+    speakerBindings: effectiveSpeakerBindings,
     speakerSubjectMap,
+    panelPicMap,
     allowInnerMonologue,
     shotMode,
   });
@@ -285,7 +303,7 @@ export function buildH3StructuredPromptBlock({
   if (isRefFamily) {
     const openingPrefix = mode === "i2va_ref2va" && !/^\[Shot 1\]\s+Opening seamlessly/i.test(timeline.text)
       ? "[Shot 1] Opening seamlessly from the exact first frame, "
-      : (prevFramePicTag && /^\[Shot 1\]\s+/.test(timeline.text)
+      : (prevFramePicTag && /^\[Shot 1\]\s+/.test(timeline.text) && !panelPicMap.has(1)
         ? `[Shot 1] Opening seamlessly from the exact end-frame composition, lighting, and pose of ${prevFramePicTag}, `
         : "");
     const detailedText = openingPrefix
@@ -299,7 +317,7 @@ export function buildH3StructuredPromptBlock({
       : `${style ? `${style}. ` : ""}Multi-reference ${effectiveDuration}s dramatic sequence with strict character/scene/storyboard lock and ${timeline.shotCount} clean hard-cut shot(s).`;
     const retentionText = mode === "i2va_ref2va"
       ? "retention_analysis: Open [Shot 1] at 0.00 seconds seamlessly from the locked first frame preserving exact composition, lighting, textures, and facial fidelity; keep all defined subject/prop/scene identities from their source reference pictures and match reference audio voice timbres to speaking subjects; never render grid borders or text overlays."
-      : "retention_analysis: Strictly preserve all defined subject facial features, costumes, props, and environment lighting from their source reference pictures; follow storyboard framing without rendering grid borders or text overlays; open [Shot 1] seamlessly from storyboard Panel 1 orientation and blocking to prevent early-frame morphing or clipping; match reference audio voice timbres to speaking subjects.";
+      : "retention_analysis: Strictly preserve all defined subject facial features, costumes, props, and environment lighting from their source reference pictures; follow storyboard framing without rendering grid borders or text overlays; open [Shot 1] seamlessly from storyboard Panel 1 orientation and blocking to prevent early-frame morphing or clipping; keep hands and limbs naturally attached to arms and torsos (never floating disembodied hands); preserve exact prop geometry and light-indicator positions (never drift an activated bottom glow upward); keep background figures organic and varied without synchronized cloned gestures, and avoid muddy dust-cloud artifacts; match reference audio voice timbres to speaking subjects.";
     const sections = [
       headerLabel,
       `subject_definitions:\n${subjectDefLines.join("\n")}`,

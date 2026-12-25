@@ -3375,8 +3375,8 @@ describe("drama_studio full pipeline", () => {
     expect(vCall1.inputValues.prompt).toContain("non_diegetic_music: N/A");
     expect(vCall1.inputValues.prompt).toContain("[Shot 1]");
     expect(vCall1.inputValues.prompt).toContain("[Shot 2] At 00:04.000,");
-    expect(vCall1.inputValues.prompt).toContain("<Subject 1> (S1) says: <d>[Chinese] 这局你输定了。</d>");
-    expect(vCall1.inputValues.prompt).toContain("says in an off-screen voiceover (lips remain closed): <d>[Chinese] 底牌还没亮完呢。</d>");
+    expect(vCall1.inputValues.prompt).toContain("<Subject 1> (S1) says using the timbre of <Audio 1>: <d>[Chinese] 这局你输定了。</d>");
+    expect(vCall1.inputValues.prompt).toContain("says in an off-screen voiceover (lips remain closed) using the timbre of <Audio 1>: <d>[Chinese] 底牌还没亮完呢。</d>");
     expect(seg1.outputs.receipt.h3StructuredPrompt).toBe(true);
     expect(seg1.outputs.receipt.h3PromptMode).toBe("ref2va");
     expect(seg1.outputs.receipt.h3ShotCount).toBe(2);
