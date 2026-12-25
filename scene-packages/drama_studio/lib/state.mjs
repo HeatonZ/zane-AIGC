@@ -767,7 +767,7 @@ export function extractAssetEntityKey(ref, seriesName = "") {
   if (seriesText && raw.startsWith(seriesText)) {
     raw = raw.slice(seriesText.length).replace(/^[\s\-—_：:]+/, "").trim();
   }
-  const head = raw.split(/[\-—_（(：:·\s]/)[0].trim();
+  const head = raw.split(/[\-—_（(：:·・\s]/)[0].trim();
   if (!head) return "";
   const parenMatch = raw.match(/[（(]([^）)]+)[）)]/);
   const qualifier = parenMatch ? parenMatch[1].trim() : "";
