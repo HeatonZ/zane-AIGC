@@ -470,9 +470,9 @@ class AssetService:
         principal: Principal,
         max_bytes: int | None = None,
     ) -> AssetVersionBytes:
-        """Read exact image/audio bytes under the submitter's authority."""
-        if expected_kind not in ("image", "audio"):
-            raise ApiError(400, "INVALID_ASSET_REQUEST", "仅支持读取图片或音频素材")
+        """Read exact image/audio/video bytes under the submitter's authority."""
+        if expected_kind not in ("image", "audio", "video"):
+            raise ApiError(400, "INVALID_ASSET_REQUEST", "仅支持读取图片、音频或视频素材")
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise ApiError(400, "INVALID_ASSET_REQUEST", "素材版本无效")
         if not isinstance(asset_id, str) or not _SAFE_ID_RE.fullmatch(asset_id):
@@ -482,7 +482,7 @@ class AssetService:
         row = await self._repo.get_asset(asset_id)
         if row is None or (principal.role != "admin" and row.owner_user_id != principal.user_id):
             raise ApiError(404, "OBJECT_NOT_FOUND", "素材不存在")
-        kind_label = "图片" if expected_kind == "image" else "音频"
+        kind_label = {"image": "图片", "audio": "音频", "video": "视频"}[expected_kind]
         if row.kind != expected_kind:
             raise ApiError(400, "INVALID_ASSET_MEDIA", f"参考素材不是{kind_label}")
         version_entry = _find_version_entry(row, version)
@@ -497,9 +497,12 @@ class AssetService:
             raise ApiError(502, "ASSET_MEDIA_UNREADABLE", "素材字节不可读") from exc
         if not content:
             raise ApiError(502, "ASSET_MEDIA_UNREADABLE", "素材字节为空")
-        limit = max_bytes if max_bytes is not None else (
-            MAX_REFERENCE_IMAGE_BYTES if expected_kind == "image" else 64 * 1024 * 1024
-        )
+        default_limits = {
+            "image": MAX_REFERENCE_IMAGE_BYTES,
+            "audio": 64 * 1024 * 1024,
+            "video": 256 * 1024 * 1024,
+        }
+        limit = max_bytes if max_bytes is not None else default_limits[expected_kind]
         if len(content) > limit:
             mb = max(1, limit // (1024 * 1024))
             raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", f"参考{kind_label}超过 {mb}MB")
@@ -512,8 +515,11 @@ class AssetService:
         if expected_kind == "image":
             if not mime_type.startswith("image/") and not _looks_like_image_bytes(content):
                 raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是图片")
-        elif not mime_type.startswith("audio/"):
-            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是音频")
+        elif expected_kind == "audio":
+            if not mime_type.startswith("audio/"):
+                raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是音频")
+        elif not mime_type.startswith("video/") and b"ftyp" not in content[:16]:
+            raise ApiError(400, "INVALID_ASSET_MEDIA", "参考素材不是视频")
         digest = hashlib.sha256(content).hexdigest()
         expected = str(version_entry.get("sha256") or "").strip().lower()
         if expected and expected != digest:

@@ -603,7 +603,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     let resolvedFirst = explicitKeyframeRef || (!isMultiPanelSheet ? (segmentKeyframeImage || videoStoryboardImage) : null);
     if (!resolvedFirst && isMultiPanelSheet && inputs.dry_run !== true) {
       const cachedPanels = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
-      if (cachedPanels.length > 0 && cachedPanels[0]?.ref) {
+      const cacheMatchesSheet = cachedPanels.length > 0 && cachedPanels[0]?.ref
+        && (!plannedSeg?.panel_keyframes_source || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
+      if (cacheMatchesSheet) {
         resolvedFirst = cachedPanels[0].ref;
         autoSplitPanelKeyframes = cachedPanels;
       } else if (typeof framework?.localExport?.writePlan === "function") {
@@ -927,7 +929,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (!segmentStoryboardImage && !segmentKeyframeImage && !explicitKeyframeRef && !assetWarnings.some((w) => w.includes("缺少分镜图"))) {
       assetWarnings.unshift(`当前分段 ${segment} 缺少分镜图锚定，画面构图与连贯性可能漂移。`);
     }
-    const mode = isFirstFrameRefsRoute
+    const hasFirstFrame = Boolean(sceneInputs.first_frame?.length) || (isFirstFrameRefsRoute && Boolean(segmentStoryboardImage || explicitKeyframeRef));
+    const mode = isFirstFrameRefsRoute && hasFirstFrame
       ? "I2VA_Ref2VA"
       : (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"));
     let panelPlans = null;
@@ -959,7 +962,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         ratio: sceneInputs.ratio,
         mp: sceneInputs.mp,
         mode,
-        hasFirstFrame: Boolean(sceneInputs.first_frame?.length) || (isFirstFrameRefsRoute && Boolean(segmentStoryboardImage || explicitKeyframeRef)),
+        hasFirstFrame,
         refCount: assetRefs.length,
         audioRefCount: voiceRefEntries.length,
         promptLength: sceneInputs.prompt.length,
@@ -1031,6 +1034,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       }
       if (autoSplitPanelKeyframes && autoSplitPanelKeyframes.length > 0) {
         record.panel_keyframes = autoSplitPanelKeyframes;
+        if (segmentStoryboardImage) record.panel_keyframes_source = segmentStoryboardImage;
       }
       if (hasExplicitDialogue && dialogueInfo.entries.length) {
         record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
@@ -1068,11 +1072,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         throw new Error("per_panel 首帧路线需要至少 1–4 格分镜节拍（请在 brief 写明分镜行或先运行 generate_storyboard）");
       }
       const explicitPanelKfs = Array.isArray(inputs.panel_keyframes) ? inputs.panel_keyframes.filter(Boolean) : [];
+      const cachedPanelsForPer = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
+      const perCacheValid = cachedPanelsForPer.length >= panelBeats.length
+        && (!plannedSeg?.panel_keyframes_source || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
       let panelKeyframes = explicitPanelKfs.length
         ? explicitPanelKfs.map((ref, idx) => ({ panelIndex: idx + 1, ref }))
-        : (Array.isArray(plannedSeg?.panel_keyframes) && plannedSeg.panel_keyframes.length >= panelBeats.length
-          ? plannedSeg.panel_keyframes
-          : []);
+        : (perCacheValid ? cachedPanelsForPer : []);
       if (panelKeyframes.length < panelBeats.length) {
         if (!segmentStoryboardImage || typeof framework?.localExport?.writePlan !== "function") {
           throw new Error("per_panel 模式缺少分镜图或 panel_keyframes，无法拆分单格首帧");
@@ -1267,6 +1272,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ep.segments[segment] = record;
       if (splitPanelKeyframesUsed && splitPanelKeyframesUsed.length > 0 && !candidateOnly) {
         record.panel_keyframes = splitPanelKeyframesUsed;
+        if (segmentStoryboardImage) record.panel_keyframes_source = segmentStoryboardImage;
       }
       const take = record.takes.find(item => item.takeId === takeId);
       if (!take) return;
@@ -1501,6 +1507,8 @@ export async function upscaleSegment({ framework, inputs, log, runId }) {
         outputs: res.outputs,
         upscaledFile: upscaledList[0],
         error: null,
+        ...(seg.productionRoute ? { productionRoute: seg.productionRoute } : {}),
+        ...(seg.panelSplitMode ? { panelSplitMode: seg.panelSplitMode } : {}),
         wroteScript: false,
       };
       takes.push(take);
@@ -1701,6 +1709,8 @@ export async function trimTake({ framework, inputs, log, runId }) {
         trim: trimSpec,
         ...(trimmedFile ? { trimmedFile } : {}),
         trimmedFromTakeId: sourceTake.takeId,
+        ...(sourceTake.productionRoute ? { productionRoute: sourceTake.productionRoute } : {}),
+        ...(sourceTake.panelSplitMode ? { panelSplitMode: sourceTake.panelSplitMode } : {}),
         wroteScript: false,
         error: null,
       };

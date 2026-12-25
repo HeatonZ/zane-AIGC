@@ -795,80 +795,92 @@ class PackageRuntime:
         segments = plan.get("segments")
         if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "需要 1 至 200 个已完成分段")
-        clip_entries: list[tuple[Path, dict[str, Any]]] = []
-        for segment in segments:
-            run_id = segment.get("runId") if isinstance(segment, dict) else None
-            if not isinstance(run_id, str) or not run_id:
-                raise ApiError(400, "INVALID_EXPORT_PLAN", "分段缺少运行 ID")
-            try:
-                run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
-            except ApiError as error:
-                if error.status_code == 404:
-                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在") from error
-                raise
-            pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
-            if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
-                    or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
-                raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在")
-            approved: list[Path] = []
-            for output in self._outputs(run):
-                if output["type"] != "video_list":
-                    continue
-                for url in output["value"]:
-                    path = self._archive_file(url, run.runId, "video")
-                    if path is not None and path.suffix.lower() == ".mp4":
-                        approved.append(path)
-            listed = segment.get("files")
-            chosen: list[Path] = []
-            if isinstance(listed, list) and listed:
-                for url in listed:
-                    path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
-                    if path is None or path not in approved:
-                        raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
-                    if path not in chosen:
-                        chosen.append(path)
-            else:
-                chosen = list(dict.fromkeys(approved))
-            if not chosen:
-                raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
-            for p in chosen:
-                clip_entries.append((p, segment))
-
-        paths = [p for p, _ in clip_entries]
-        ffmpeg = await self._ffmpeg_path()
+        # Support owner-scoped video assets (e.g. stitched per-panel segment MP4s)
         target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(target.name + ".part")
-        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
-
-        if not needs_nle_pipeline(plan):
-            list_path = target.with_name("concat.txt")
-            list_path.write_text(
-                "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
-                encoding="utf-8",
-            )
-            try:
-                code, _stdout, stderr = await run_process(
-                    [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
-                     "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
-                    cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
-                )
-                if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
-                    detail = stderr.decode("utf-8", "replace")[-300:]
-                    raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 合成失败：{detail or code}")
-                with temp.open("rb") as handle:
-                    head = handle.read(12)
-                if b"ftyp" not in head:
-                    raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
-                os.replace(temp, target)
-            finally:
-                temp.unlink(missing_ok=True)
-                list_path.unlink(missing_ok=True)
-            return {"url": url, "segments": len(paths), "mode": "concat_copy"}
-
         work_dir = target.parent / f".nle-{uuid4().hex[:8]}"
         work_dir.mkdir(parents=True, exist_ok=True)
+        clip_entries: list[tuple[Path, dict[str, Any]]] = []
         try:
+            for seg_idx, segment in enumerate(segments):
+                run_id = segment.get("runId") if isinstance(segment, dict) else None
+                if not isinstance(run_id, str) or not run_id:
+                    raise ApiError(400, "INVALID_EXPORT_PLAN", "分段缺少运行 ID")
+                try:
+                    run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+                except ApiError as error:
+                    if error.status_code == 404:
+                        raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在") from error
+                    raise
+                pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
+                if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
+                        or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在")
+                approved: list[Path] = []
+                for output in self._outputs(run):
+                    if output["type"] != "video_list":
+                        continue
+                    for url in output["value"]:
+                        path = self._archive_file(url, run.runId, "video")
+                        if path is not None and path.suffix.lower() == ".mp4":
+                            approved.append(path)
+                listed = segment.get("files")
+                chosen: list[Path] = []
+                if isinstance(listed, list) and listed:
+                    for file_idx, url in enumerate(listed):
+                        asset_match = _ASSET_MEDIA_URL.fullmatch(url) if isinstance(url, str) else None
+                        if asset_match is not None:
+                            asset_path = await self._materialize_story_media(
+                                {"assetId": asset_match.group(1), "assetVersion": int(asset_match.group(2))},
+                                "video",
+                                execution,
+                                work_dir,
+                                f"seg-asset-{seg_idx}-{file_idx}",
+                            )
+                            if asset_path not in chosen:
+                                chosen.append(asset_path)
+                            continue
+                        path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
+                        if path is None or path not in approved:
+                            raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
+                        if path not in chosen:
+                            chosen.append(path)
+                else:
+                    chosen = list(dict.fromkeys(approved))
+                if not chosen:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
+                for p in chosen:
+                    clip_entries.append((p, segment))
+
+            paths = [p for p, _ in clip_entries]
+            ffmpeg = await self._ffmpeg_path()
+            url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+
+            if not needs_nle_pipeline(plan):
+                list_path = target.with_name("concat.txt")
+                list_path.write_text(
+                    "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
+                    encoding="utf-8",
+                )
+                try:
+                    code, _stdout, stderr = await run_process(
+                        [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
+                         "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
+                        cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                    )
+                    if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
+                        detail = stderr.decode("utf-8", "replace")[-300:]
+                        raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"ffmpeg 合成失败：{detail or code}")
+                    with temp.open("rb") as handle:
+                        head = handle.read(12)
+                    if b"ftyp" not in head:
+                        raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
+                    os.replace(temp, target)
+                finally:
+                    temp.unlink(missing_ok=True)
+                    list_path.unlink(missing_ok=True)
+                return {"url": url, "segments": len(paths), "mode": "concat_copy"}
             clip_specs: list[EpisodeClipSpec] = []
             canvas_w = 720
             canvas_h = 1280
@@ -1036,7 +1048,6 @@ class PackageRuntime:
             "fxCount": len(fx_specs),
             "dubCount": len(dub_specs),
             "audioLimiter": audio_limiter,
-            "audioLimiter": audio_limiter,
             **({"qc": qc} if qc is not None else {}),
         }
 
@@ -1109,8 +1120,9 @@ class PackageRuntime:
                     asset_id, version, expected_kind=kind, principal=principal
                 )
                 suffix = Path(loaded.filename).suffix.lower()
-                if suffix not in _MEDIA_SUFFIXES:
-                    suffix = ".png" if kind == "image" else ".wav"
+                allowed_suffixes = {".mp4", ".mov", ".webm", ".mkv"} if kind == "video" else _MEDIA_SUFFIXES
+                if suffix not in allowed_suffixes:
+                    suffix = ".mp4" if kind == "video" else (".png" if kind == "image" else ".wav")
                 dest = resolve_contained_path(work_dir, f"{stem}{suffix}")
                 dest.write_bytes(loaded.content)
                 return dest
@@ -1525,7 +1537,7 @@ class PackageRuntime:
         expected_count = int(expected_raw) if isinstance(expected_raw, (int, float)) and expected_raw > 0 else 0
         ratio_raw = str(plan.get("ratio") or "16:9").split(" ")[0].strip()
         target_w, target_h = resolve_canvas_dimensions(ratio_raw)
-        if target_w >= target_h:
+        if target_w > target_h:
             target_w, target_h = 1280, 720
         elif target_h > target_w:
             target_w, target_h = 720, 1280
