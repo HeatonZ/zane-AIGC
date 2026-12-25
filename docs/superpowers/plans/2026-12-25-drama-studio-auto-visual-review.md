@@ -8,6 +8,8 @@
 
 ## 涉及文件
 - `package.json`
+- `backend/engine/providers/core.py`（修复 `DirectLlmProvider._multimodal_content` 仅接受 `__zaneRuntime: "media"` 包装而静默丢弃 `materialize_asset_references` 产出的纯 `list[dict]` / 单项媒体对象的缺陷）
+- `scripts/test_backend_direct_llm.py`
 - `scene-packages/drama_studio/package.json`
 - `scene-packages/drama_studio/lib/state.mjs`
 - `scene-packages/drama_studio/lib/actions/review.mjs`

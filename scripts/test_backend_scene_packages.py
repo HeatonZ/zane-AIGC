@@ -119,19 +119,23 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, package_id, key, *, newer=False):
         entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
         scene_id = entry["sceneId"]
-        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "image"
+        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "json" if key == "visual_review" else "image"
+        output_type = "json" if kind == "json" else kind + "_list"
+        output_key = "review" if kind == "json" else "result"
         workflow = {
             "inputs": [{"key": k, "type": t} for k, t in [
                 ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
                 ("shots", "json"), ("content", "textarea"), ("provider", "select"), ("mp", "select"),
                 ("ratio", "select"), ("model", "select"), ("time", "number"),
-                ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list")]],
+                ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list"),
+                ("opening_sheet", "image_list"), ("contact_sheet", "image_list"), ("preview_frames", "image_list"),
+                ("brief", "textarea"), ("image_guide", "textarea")]],
             "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
                        "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
                        "inputs": [{"key": k, "sourceRef": f"input.{k}"} for k in
                                   ("prompt", "reference_images", "shots", "content", "provider", "mp",
                                    "ratio", "model", "time", "images")],
-                       "outputs": [{"key": "result", "type": kind + "_list"}]}],
+                       "outputs": [{"key": output_key, "type": output_type}]}],
         }
         try:
             row = await self.scenes.create_scene(CreateSceneRequest(sceneId=scene_id, name="fixture", workflow=workflow))
@@ -177,7 +181,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 17)
+        self.assertEqual(len(bindings()), 18)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:

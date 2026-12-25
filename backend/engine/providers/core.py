@@ -702,17 +702,40 @@ class DirectLlmProvider:
                 raise ApiError(400, "LLM_VIDEO_FRAME_EXTRACTION_FAILED", "视频无法解码或没有可用画面")
             return frames
 
+    @staticmethod
+    def _is_media_item(item: Any, kind: str) -> bool:
+        if not isinstance(item, dict):
+            return False
+        item_kind = str(item.get("kind") or item.get("mediaKind") or "").lower()
+        if item_kind != kind:
+            return False
+        locator = item.get("locator")
+        return (
+            (isinstance(locator, dict) and isinstance(locator.get("value"), str))
+            or isinstance(item.get("path"), str)
+            or isinstance(item.get("url"), str)
+        )
+
+    @classmethod
+    def _collect_media_values(cls, inputs: dict[str, Any], kind: str) -> list[Any]:
+        collected: list[Any] = []
+        for value in inputs.values():
+            if (
+                isinstance(value, dict)
+                and value.get("__zaneRuntime") == "media"
+                and value.get("mediaKind") == kind
+                and isinstance(value.get("items"), list)
+            ):
+                collected.append(value)
+            elif cls._is_media_item(value, kind):
+                collected.append([value])
+            elif isinstance(value, list) and value and all(cls._is_media_item(item, kind) for item in value):
+                collected.append(value)
+        return collected
+
     async def _multimodal_content(self, ctx: ProviderContext, prompt: str, protocol: str) -> list[dict[str, Any]] | str:
-        image_values = [
-            value for value in ctx.inputs.values()
-            if isinstance(value, dict) and value.get("__zaneRuntime") == "media"
-            and value.get("mediaKind") == "image" and isinstance(value.get("items"), list)
-        ]
-        video_values = [
-            value for value in ctx.inputs.values()
-            if isinstance(value, dict) and value.get("__zaneRuntime") == "media"
-            and value.get("mediaKind") == "video" and isinstance(value.get("items"), list)
-        ]
+        image_values = self._collect_media_values(ctx.inputs, "image")
+        video_values = self._collect_media_values(ctx.inputs, "video")
         if not image_values and not video_values:
             return prompt
         if self._artifacts_root is None:

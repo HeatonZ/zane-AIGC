@@ -1194,7 +1194,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.6.2");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.7.0");
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "storyboard_mode")?.options).toContain("panel_keyframes");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');
@@ -1493,5 +1493,182 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(semi1).toContain("青蓝冷调基底");
     expect(semi1).toContain("角色一致");
     expect(semi2).toBe("青蓝冷调基底");
+  });
+
+  test("v3.7.0 自动多模态视觉审片：blocker 自动标 retake 并注入下一轮 director_notes、pass 保持 pending 待实听、manual 判决不被覆盖、场景不可用优雅降级", async () => {
+    const stateMod = await import("../lib/state.mjs");
+    const mock = createMockFramework({
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [`/api/v1/runs/${runId}/media/out.mp4`] }],
+      }),
+    });
+    const originalRun = mock.framework.scenes.run;
+    mock.framework.localExport.writePlan = async (plan) => {
+      mock.exportPlans.push(structuredClone(plan));
+      if (plan.kind === "video-keyframes") {
+        return {
+          frames: [
+            { position: "start", timestampSec: 0, ref: { assetId: "f-start", assetVersion: 1 }, previewUrl: "/f/s.png" },
+            { position: "mid", timestampSec: 5, ref: { assetId: "f-mid", assetVersion: 1 }, previewUrl: "/f/m.png" },
+            { position: "end", exactEnd: true, ref: { assetId: "f-end", assetVersion: 1 }, previewUrl: "/f/e.png" },
+          ],
+          lastFrame: { assetId: "f-end", assetVersion: 1 },
+          openingSheet: { fps: 4, windowSec: 3, columns: 4, rows: 3, ref: { assetId: "os-1", assetVersion: 1 }, previewUrl: "/f/os.png" },
+          contactSheet: { fps: 1, columns: 5, rows: 3, ref: { assetId: "cs-1", assetVersion: 1 }, previewUrl: "/f/cs.png" },
+          qc: { passed: true, warningCount: 0, warnings: [], probe: { durationSec: 10 }, audio: { clippingRisk: false } },
+        };
+      }
+      return { url: "/api/v1/self/packages/drama_studio/runs/export-1/export", segments: plan.segments?.length || 0 };
+    };
+    let visualReviewBehavior = "blocker";
+    const visualReviewCalls = [];
+    const videoPrompts = [];
+
+    mock.framework.scenes.run = async (args) => {
+      if (args.scene === "visual_review") {
+        visualReviewCalls.push(args);
+        if (visualReviewBehavior === "throw") {
+          throw new Error("SCENE_VERSION_NOT_FOUND");
+        }
+        if (visualReviewBehavior === "blocker") {
+          return {
+            runId: "vr-run-blocker",
+            status: "completed",
+            outputs: [
+              {
+                key: "review",
+                type: "json",
+                value: {
+                  review: {
+                    shot_audit: [{ shot: "Shot 3", tiles: "图2 第2行第2–5格；图5 end单帧", visible_subjects: "#1 左侧长老 #2 女童 #3 右侧长老", notes: "双长老" }],
+                    passed: true, // 故意测 fail-closed：含 blocker 时必须强制 false
+                    score: 42,
+                    summary: "第3镜出现同一长老双分身穿帮",
+                    defects: [{ shot: "Shot 3", timestamp: "6.4s–10.1s", severity: "blocker", type: "duplicate_character", detail: "左侧前景虚化长老与右侧长老为同一角色" }],
+                    suggested_director_notes: "移除 Shot 3 左前景虚化长老侧影，保持单主体长老在右侧",
+                  },
+                },
+              },
+            ],
+          };
+        }
+        return {
+          runId: "vr-run-pass",
+          status: "completed",
+          outputs: [
+            {
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  shot_audit: [{ shot: "Shot 3", tiles: "图2 第2行第2–5格", visible_subjects: "#1 女童 #2 长老", notes: "正常" }],
+                  passed: true,
+                  score: 92,
+                  summary: "三镜无视觉穿帮",
+                  defects: [],
+                  suggested_director_notes: "",
+                },
+              },
+            },
+          ],
+        };
+      }
+      if (args.scene === "video") {
+        videoPrompts.push(args.inputValues.prompt);
+      }
+      return originalRun(args);
+    };
+
+    const pkg = createPackage(mock.framework);
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "自动视觉审片剧",
+        series_bible: "3D漫剧",
+        character_assets: [{ assetId: "char-1", assetVersion: 1, assetName: "自动视觉审片剧-唐欣妍" }],
+      },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", script: "长老喝斥，唐欣妍触碑亮光。" },
+    });
+    await pkg.run({
+      action: "review_story",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", review_verdict: "pass" },
+    });
+    const eKey = stateMod.episodeStoreKey("自动视觉审片剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.segments = {
+      s03: {
+        segment: "s03",
+        status: "draft",
+        target_seconds: 10,
+        brief: "Shot 3 骨龄石亮金光，长老震惊",
+        storyboard_image: { assetId: "sb-s03", assetVersion: 1, previewUrl: "/f/sb03.png" },
+      },
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+
+    // 1. run_segment 命中 blocker：自动置 retake + pendingRetake + director_notes，且 fail-closed
+    const r1 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(visualReviewCalls).toHaveLength(1);
+    expect(visualReviewCalls[0].inputValues.opening_sheet).toHaveLength(1);
+    expect(visualReviewCalls[0].inputValues.contact_sheet).toHaveLength(1);
+    expect(visualReviewCalls[0].inputValues.preview_frames.length).toBeGreaterThanOrEqual(1);
+    expect(visualReviewCalls[0].inputValues.image_guide).toContain("图1：opening_sheet");
+    expect(r1.outputs.visualReview.passed).toBe(false);
+    expect(r1.outputs.visualReview.blockerCount).toBe(1);
+    expect(r1.outputs.receipt.reviewStatus).toBe("retake");
+    expect(r1.outputs.receipt.visualVerified).toBe(true);
+    expect(r1.outputs.nextActionHint).toContain("director_notes");
+    const after1 = await pkg.run({ action: "inspect_episode", inputs: { series: "自动视觉审片剧", episode_no: "1" } });
+    expect(after1.segments[0].reviewStatus).toBe("retake");
+    expect(after1.nextRecommendedAction.tool).toBe("produce_segment");
+
+    // 2. 下一轮 run_segment 自动带入 VLM 生成的 director_notes；视觉通过后保持 reviewStatus="pending" 等实听
+    visualReviewBehavior = "pass";
+    const r2 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(videoPrompts[1]).toContain("移除 Shot 3 左前景虚化长老侧影");
+    expect(r2.outputs.visualReview.passed).toBe(true);
+    expect(r2.outputs.visualReview.score).toBe(92);
+    expect(r2.outputs.receipt.reviewStatus).toBe("pending");
+    expect(r2.outputs.receipt.visualVerified).toBe(true);
+
+    // 3. review_segment(auto_review: true) 对已有版本复审：无 manual verdict 时自动标 retake
+    visualReviewBehavior = "blocker";
+    const rvAuto = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", auto_review: true },
+    });
+    expect(rvAuto.outputs.visualReview.passed).toBe(false);
+    expect(rvAuto.outputs.reviewStatus).toBe("retake");
+    expect(rvAuto.outputs.directorReview.source).toBe("auto_visual_review");
+
+    // 4. 显式 manual review_verdict='pass' 时不被 auto_review blocker 覆盖
+    const rvManual = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", auto_review: true, review_verdict: "pass" },
+    });
+    expect(rvManual.outputs.visualReview.passed).toBe(false);
+    expect(rvManual.outputs.reviewStatus).toBe("passed");
+    expect(rvManual.outputs.directorReview.verdict).toBe("pass");
+
+    // 5. visual_review 场景不可用时优雅降级，不阻断视频交付
+    visualReviewBehavior = "throw";
+    const rFallback = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动视觉审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rFallback.outputs.receipt.reviewStatus).toBe("pending");
+    expect(rFallback.outputs.receipt.visualVerified).toBe(false);
+    expect(rFallback.outputs.receipt.visualReviewSkippedReason).toContain("SCENE_VERSION_NOT_FOUND");
   });
 });

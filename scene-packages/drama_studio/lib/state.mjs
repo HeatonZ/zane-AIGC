@@ -253,9 +253,9 @@ export function snapshotTake(segmentRecord, take) {
   if (Array.isArray(take.outputs)) {
     take.outputs = sanitizeSegmentOutputs(take.outputs);
   }
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
-    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode"].includes(field)) delete segmentRecord[field];
+    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode"].includes(field)) delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
@@ -341,11 +341,29 @@ function compactQcSummary(qc) {
   };
 }
 
+export function compactVisualReview(vr) {
+  if (!vr || typeof vr !== "object") return null;
+  const defects = Array.isArray(vr.defects) ? vr.defects.slice(0, 8) : [];
+  const blockerCount = defects.filter((d) => String(d?.severity || "").toLowerCase() === "blocker").length;
+  return {
+    passed: Boolean(vr.passed) && blockerCount === 0,
+    ...(Number.isFinite(Number(vr.score)) ? { score: Math.max(0, Math.min(100, Math.round(Number(vr.score)))) } : {}),
+    ...(vr.summary ? { summary: String(vr.summary).slice(0, 400) } : {}),
+    defectCount: defects.length,
+    blockerCount,
+    defects,
+    ...(vr.suggestedDirectorNotes ? { suggestedDirectorNotes: String(vr.suggestedDirectorNotes).slice(0, 600) } : {}),
+    ...(vr.sceneRunId ? { sceneRunId: vr.sceneRunId } : {}),
+    ...(vr.at ? { at: vr.at } : {}),
+  };
+}
+
 function compactDirectorReview(rev) {
   if (!rev || typeof rev !== "object") return null;
   return {
     ...(rev.verdict ? { verdict: rev.verdict } : {}),
     ...(rev.director_notes ? { director_notes: String(rev.director_notes).slice(0, 400) } : {}),
+    ...(rev.source ? { source: rev.source } : {}),
     pendingRetake: Boolean(rev.pendingRetake),
     ...(rev.consumedByTakeId ? { consumedByTakeId: rev.consumedByTakeId } : {}),
     ...(rev.takeId ? { takeId: rev.takeId } : {}),
@@ -481,6 +499,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       contactSheet: rec.contactSheet ? { ref: rec.contactSheet.ref || null, previewUrl: rec.contactSheet.previewUrl || null } : null,
       openingSheet: rec.openingSheet ? { ref: rec.openingSheet.ref || null, previewUrl: rec.openingSheet.previewUrl || null } : null,
       qc: compactQcSummary(rec.qc),
+      visualReview: compactVisualReview(rec.visualReview || rec.visual_review),
       storyboard_image: rec.storyboard_image || null,
       keyframe_image: rec.keyframe_image || null,
       director_review: compactDirectorReview(rec.director_review),
