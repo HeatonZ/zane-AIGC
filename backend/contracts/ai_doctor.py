@@ -13,9 +13,15 @@ import sys
 from pathlib import Path
 
 from backend.contracts.ai_docs import AI_DOCUMENTS, write_or_check
+from backend.contracts.package_mcp import _base_tool_definitions
+from backend.domains.packages.operator_episode import TOOLS as OPERATOR_TOOLS
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE_DIR = ROOT / "backend" / "contracts" / "guide"
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 def doctor(root: Path) -> dict[str, object]:
@@ -36,10 +42,15 @@ def doctor(root: Path) -> dict[str, object]:
     check("non-empty HTTP surface", bool(paths), f"{len(paths)} paths")
     op_ids = [operation.get("opId") for operation in operations]
     check("unique operation ids", len(op_ids) == len(set(op_ids)))
-    tools_md = (root / "docs" / "ai-tools.md").read_text(encoding="utf-8")
-    headings = set(re.findall(r"^## (\S+)", tools_md, re.MULTILINE))
-    missing = [op_id for op_id in op_ids if op_id not in headings]
-    check("tool catalogue covers every operation", not missing, ", ".join(missing[:5]))
+    operations_md = _read_text(root / "docs" / "ai-operations.md")
+    operation_headings = set(re.findall(r"^## (\S+)", operations_md, re.MULTILINE))
+    missing = [op_id for op_id in op_ids if op_id not in operation_headings]
+    check("operation catalogue covers every operation", not missing, ", ".join(missing[:5]))
+    tools_md = _read_text(root / "docs" / "ai-tools.md")
+    base_tools = _base_tool_definitions(has_credits=True, has_assets=True, has_runs=True)
+    mounted_tools = [tool["name"] for tool in base_tools] + sorted(OPERATOR_TOOLS)
+    missing_tools = [name for name in mounted_tools if name not in tools_md]
+    check("MCP tool surface lists every mounted tool", not missing_tools, ", ".join(missing_tools[:5]))
     mcp_tools = sum(1 for operation in operations if operation.get("mcpTool"))
     check("MCP tools are published", mcp_tools > 0, f"{mcp_tools} MCP tools")
 
@@ -61,6 +72,7 @@ def doctor(root: Path) -> dict[str, object]:
         "operations": len(op_ids),
         "httpPaths": len(paths),
         "mcpTools": mcp_tools,
+        "mountedTools": len(mounted_tools),
         "guideResources": len(guides),
         "failures": failures,
         "next": "bun run docs:ai" if failures else "HTTP/MCP 契约与后端一致；未执行生成。",

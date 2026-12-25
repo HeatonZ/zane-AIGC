@@ -18,7 +18,7 @@ const ROOT_WHITELIST = new Set([
 
 const DOCS_ROOT_WHITELIST = new Set([
   "README.md", "ai-foundation.md", "ai-operator.md", "ai-operator-changelog.md",
-  "ai-tools.md", "ai-openapi.json",
+  "ai-tools.md", "ai-operations.md", "ai-openapi.json",
 ]);
 
 // Legacy files grandfathered in by the 2026-12-11 restructure: they were moved

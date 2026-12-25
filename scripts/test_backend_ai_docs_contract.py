@@ -1,4 +1,4 @@
-"""Regression tests: the five docs/ai-* artifacts come from backend sources only."""
+"""Regression tests: the six docs/ai-* artifacts come from backend sources only."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -40,9 +40,17 @@ class AiDocsContractTest(unittest.TestCase):
         documents = self.documents
         app_doc = documents["docs/ai-openapi.json"]
         self.assertIn('"x-zane-audience":"admin"', app_doc)
-        for operation in _operations(app_doc):
-            self.assertIn(f"## {operation['opId']}", documents["docs/ai-tools.md"])
-        self.assertIn("bun run docs:ai", documents["docs/ai-tools.md"])
+        operations = _operations(app_doc)
+        operations_md = documents["docs/ai-operations.md"]
+        tools_md = documents["docs/ai-tools.md"]
+        for operation in operations:
+            self.assertIn(f"## {operation['opId']}", operations_md)
+            self.assertNotIn(f"## {operation['opId']}", tools_md)
+        self.assertEqual(operations_md.count("\n## "), len(operations))
+        for name in _mounted_tool_names():
+            self.assertIn(name, tools_md)
+        self.assertIn("bun run docs:ai", operations_md)
+        self.assertIn("bun run docs:ai", tools_md)
 
     def test_export_ignores_tmpdir_inside_source_root(self) -> None:
         with patch.dict(os.environ, {"TMPDIR": str(ROOT), "TEMP": str(ROOT), "TMP": str(ROOT)}):
@@ -67,6 +75,15 @@ def _operations(app_doc: str):  # pragma: no cover - small helper kept local to 
     import json
 
     return json.loads(app_doc)["x-zane-operations"]
+
+
+def _mounted_tool_names() -> list[str]:
+    """Derive the documented MCP tool surface from the code that mounts it."""
+    from backend.contracts.package_mcp import _base_tool_definitions
+    from backend.domains.packages.operator_episode import TOOLS
+
+    base = [tool["name"] for tool in _base_tool_definitions(has_credits=True, has_assets=True, has_runs=True)]
+    return base + sorted(TOOLS)
 
 
 if __name__ == "__main__":
