@@ -372,7 +372,7 @@ export function buildStoryReviewChecklist(contentAudit = null) {
       dimension,
       passed: uniqueFailed.length === 0,
       check: uniqueFailed.length
-        ? `${check}（自动审计未通过：${uniqueFailed.map((c) => c.message || c.dimension).join("；")}）`
+        ? `${check}（自动审计未通过：${uniqueFailed.map((c) => c.detail || c.message || c.dimension).join("；")}）`
         : check,
     };
   };

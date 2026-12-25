@@ -429,9 +429,9 @@ export function resolveSegmentReviewStatus(segRecord) {
   if (!segRecord || typeof segRecord !== "object") return "draft";
   const status = String(segRecord.status || "draft").toLowerCase();
   const rev = segRecord.director_review;
-  if (rev && rev.pendingRetake) return "retake";
+  const takeMatches = !segRecord.activeTakeId || !rev?.takeId || rev.takeId === segRecord.activeTakeId;
+  if (rev && takeMatches && (rev.pendingRetake || rev.verdict === "retake")) return "retake";
   if (status === "completed") {
-    const takeMatches = !segRecord.activeTakeId || !rev?.takeId || rev.takeId === segRecord.activeTakeId;
     if (rev?.verdict === "pass" && takeMatches) return "passed";
     return "pending";
   }

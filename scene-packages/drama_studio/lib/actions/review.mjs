@@ -217,12 +217,15 @@ export async function reviewSegment({ framework, inputs, log }) {
     : (rawVerdict === "retake" || rawVerdict === "revise" || notes ? "retake" : "");
 
   let savedReview = segRec.director_review || null;
+  const reviewingTakeId = targetTake?.takeId || segRec.activeTakeId || null;
+  const isReviewingActiveTake = !segRec.activeTakeId || !reviewingTakeId || reviewingTakeId === segRec.activeTakeId;
   if (notes || verdict) {
+    const effectiveVerdict = verdict || "retake";
     const reviewEntry = {
-      takeId: targetTake?.takeId || segRec.activeTakeId || null,
-      verdict: verdict || "retake",
+      takeId: reviewingTakeId,
+      verdict: effectiveVerdict,
       director_notes: notes,
-      pendingRetake: (verdict || "retake") === "retake" && Boolean(notes),
+      pendingRetake: effectiveVerdict === "retake" && Boolean(notes),
       consumedByTakeId: null,
       at: new Date().toISOString(),
     };
@@ -233,7 +236,13 @@ export async function reviewSegment({ framework, inputs, log }) {
       (ep) => {
         if (!ep.segments || typeof ep.segments !== "object") ep.segments = {};
         if (!ep.segments[segment]) return;
-        ep.segments[segment].director_review = reviewEntry;
+        const targetRec = ep.segments[segment];
+        if (isReviewingActiveTake) {
+          targetRec.director_review = reviewEntry;
+        } else if (Array.isArray(targetRec.takes)) {
+          const histTake = targetRec.takes.find((t) => t.takeId === reviewingTakeId);
+          if (histTake) histTake.director_review = reviewEntry;
+        }
       },
       log,
     );
@@ -254,23 +263,28 @@ export async function reviewSegment({ framework, inputs, log }) {
     : (Array.isArray(evidence.files) ? evidence.files : []);
   const storyboardImage = segRec.storyboard_image || segRec.keyframe_image || null;
   const speakers = Array.isArray(segRec.speakers) ? segRec.speakers : [];
+  const seriesPrefix = `${series}-`;
   const audioRefSummary = (Array.isArray(inherited.character_assets) ? inherited.character_assets : [])
     .filter((c) => {
       if (!c || typeof c !== "object") return false;
       if (!speakers.length) return true;
       const keyName = extractAssetEntityKey(c, series);
       const baseName = keyName.includes("::") ? keyName.split("::")[0] : keyName;
+      if (!baseName) return false;
       return speakers.some((sp) => {
         const spLow = String(sp || "").trim().toLowerCase();
         return spLow && (spLow === baseName || spLow.includes(baseName) || baseName.includes(spLow));
       });
     })
-    .map((c) => ({
-      name: String(c.assetName || c.name || "").replace(new RegExp(`^${series}-`), ""),
-      hasVoice: Boolean(c.voiceRef),
-      ...(c.voiceRef ? { voiceRef: c.voiceRef } : {}),
-      ...(c.voiceNote ? { voiceNote: c.voiceNote } : {}),
-    }));
+    .map((c) => {
+      const rawName = String(c.assetName || c.name || "");
+      return {
+        name: rawName.startsWith(seriesPrefix) ? rawName.slice(seriesPrefix.length) : rawName,
+        hasVoice: Boolean(c.voiceRef),
+        ...(c.voiceRef ? { voiceRef: c.voiceRef } : {}),
+        ...(c.voiceNote ? { voiceNote: c.voiceNote } : {}),
+      };
+    });
   const effectiveTakeId = targetTake?.takeId || segRec.activeTakeId || null;
   const reviewStatus = resolveSegmentReviewStatus({
     ...segRec,
@@ -318,7 +332,9 @@ export async function reviewSegment({ framework, inputs, log }) {
         ? `分段 ${segment} 当前版本已审片通过；可调用 inspect_episode 查看下一步分段或整集合片。`
         : savedReview?.pendingRetake
           ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
-          : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage 并实听真实视频音轨（核对角色年龄声线与无中途变声）；通过后调用 review_segment(review_verdict='pass')，若发现穿模或变声请传 review_verdict='retake' 与 director_notes。",
+          : reviewStatus === "retake"
+            ? `分段 ${segment} 已标记为待重拍；请调整参数或补充 director_notes 后调用 produce_segment（segment="${segment}"）重拍。`
+            : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage 并实听真实视频音轨（核对角色年龄声线与无中途变声）；通过后调用 review_segment(review_verdict='pass')，若发现穿模或变声请传 review_verdict='retake' 与 director_notes。",
     },
   };
 }

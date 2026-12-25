@@ -335,11 +335,13 @@ export function buildEpisodeAssetWorkspace({
       fallbackTake: effectiveStatus === "stale_running" ? latestCompletedTake : null,
       contactSheetUrl: resolveAssetMediaUrl(seg.contactSheet) || activeTake?.contactSheetUrl || "",
       openingSheetUrl: resolveAssetMediaUrl(seg.openingSheet) || activeTake?.openingSheetUrl || "",
-      reviewStatus: seg.director_review?.pendingRetake
-        ? "retake"
-        : (effectiveStatus === "completed" && seg.director_review?.verdict === "pass" && (!activeTakeId || !seg.director_review.takeId || seg.director_review.takeId === activeTakeId)
-          ? "passed"
-          : (effectiveStatus === "completed" ? "pending" : effectiveStatus)),
+      reviewStatus: (() => {
+        const rev = seg.director_review;
+        const takeMatches = !activeTakeId || !rev?.takeId || rev.takeId === activeTakeId;
+        if (rev && takeMatches && (rev.pendingRetake || rev.verdict === "retake")) return "retake";
+        if (effectiveStatus === "completed" && rev?.verdict === "pass" && takeMatches) return "passed";
+        return effectiveStatus === "completed" ? "pending" : effectiveStatus;
+      })(),
       lastFrameUrl: resolveAssetMediaUrl(seg.lastFrame) || activeTake?.lastFrameUrl || "",
       storyboardUrl,
       qc: activeTake?.qc || summarizeQc(seg.qc),

@@ -17,7 +17,7 @@
 - `scene-packages/drama_studio/lib/actions/assemble.mjs`：检测未审分段返回 `unreviewedSegments`/`reviewWarning`，支持 `require_reviewed=true` 阻断。
 - `scene-packages/drama_studio/lib/actions/{ideate,plan,episode}.mjs`：剧情/剧本更新后返回 `nextActionHint` 引导先执行 `review_story`。
 - `scene-packages/drama_studio/index.mjs`、`lib/adminRuns.mjs`、`admin-ui/{asset-model.mjs,app.mjs}`、`package.json`（`3.4.0`）、根目录 `package.json`（`0.14.0`）。
-- 测试：`scene-packages/drama_studio/test/v4-coherence-quality-agent.test.mjs` 及 Python `openingSheet` 抽帧测试。
+- 测试：`scene-packages/drama_studio/test/v4-coherence-quality-agent.test.mjs` 与 `bun run test:python` 回归。
 
 ## 验证方式
 - `bun test scene-packages/drama_studio/test/`

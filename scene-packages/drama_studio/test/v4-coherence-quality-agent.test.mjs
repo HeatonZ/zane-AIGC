@@ -807,5 +807,72 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(pkgJson.zaneScenePackage.version).toBe("3.4.0");
     expect(pkgJson.zaneScenePackage.presentation.workspace.multiTurn.stageActions.some((a) => a.action === "review_story")).toBe(true);
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.toolName === "review_story")).toBe(true);
+    const assembleAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "assemble_episode");
+    expect(assembleAction.inputFields).toContain("require_reviewed");
+  });
+
+  test("v3.4.0 评审回归：剧名含正则元字符不崩溃、无 notes retake 生效、历史 take 审片不污染活跃 take、storyChecklist 读取 detail", async () => {
+    const { buildStoryReviewChecklist } = await import("../lib/director.mjs");
+    const cl = buildStoryReviewChecklist({
+      checks: [{ dimension: "赌注与规则前置", passed: false, detail: "缺少明确门槛" }],
+    });
+    expect(cl[0].passed).toBe(false);
+    expect(cl[0].check).toContain("缺少明确门槛");
+
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    const trickySeries = "测试(第一季+特别篇";
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: trickySeries,
+        series_bible: "主角设定",
+        character_assets: [
+          { assetId: "c1", assetVersion: 1, assetName: `${trickySeries}-主角`, voiceRef: "/v/1.wav" },
+          { assetId: "c-empty", assetVersion: 1, url: "/no-name.png" },
+        ],
+      },
+    });
+    await pkg.run({ action: "create_episode", inputs: { series: trickySeries, episode_no: "1", script: "主角出场。" } });
+    const eKey = stateMod.episodeStoreKey(trickySeries, "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "completed",
+        activeTakeId: "t-new",
+        speakers: ["主角"],
+        files: ["/v/new.mp4"],
+        director_review: { takeId: "t-new", verdict: "pass", at: "2026-12-25T00:00:00.000Z" },
+        takes: [
+          { takeId: "t-old", status: "completed", files: ["/v/old.mp4"] },
+          { takeId: "t-new", status: "completed", files: ["/v/new.mp4"] },
+        ],
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    // 正则元字符剧名不崩溃，且空名资产不误匹配 speakers
+    const rv = await pkg.run({ action: "review_segment", inputs: { series: trickySeries, episode_no: "1", segment: "s01" } });
+    expect(rv.outputs.audioRefSummary).toHaveLength(1);
+    expect(rv.outputs.audioRefSummary[0].name).toBe("主角");
+
+    // 审查历史 take_id 不污染已通过的活跃 take
+    await pkg.run({
+      action: "review_segment",
+      inputs: { series: trickySeries, episode_no: "1", segment: "s01", take_id: "t-old", review_verdict: "retake", director_notes: "旧版有问题" },
+    });
+    const afterHist = (await mock.framework.store.get(eKey)).value;
+    expect(stateMod.resolveSegmentReviewStatus(afterHist.segments.s01)).toBe("passed");
+    expect(afterHist.segments.s01.takes.find((t) => t.takeId === "t-old").director_review.verdict).toBe("retake");
+
+    // 不带 director_notes 的 review_verdict='retake' 仍标记为 retake
+    const noNotesRetake = await pkg.run({
+      action: "review_segment",
+      inputs: { series: trickySeries, episode_no: "1", segment: "s01", review_verdict: "retake" },
+    });
+    expect(noNotesRetake.outputs.reviewStatus).toBe("retake");
+    expect(noNotesRetake.outputs.nextActionHint).toContain("待重拍");
   });
 });

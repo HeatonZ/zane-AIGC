@@ -1020,7 +1020,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         error: null,
       });
       if (record.activeTakeId === takeId) snapshotTake(record, take);
-      if (!candidateOnly && usedPendingReviewNotes && record.director_review) {
+      if (!candidateOnly && (usedPendingReviewNotes || explicitDirectorNotes) && record.director_review?.pendingRetake) {
         record.director_review = {
           ...record.director_review,
           pendingRetake: false,

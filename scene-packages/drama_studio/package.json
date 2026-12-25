@@ -1559,6 +1559,7 @@
             "series",
             "episode_no",
             "allow_partial",
+            "require_reviewed",
             "clips",
             "overlays",
             "auto_subtitles",

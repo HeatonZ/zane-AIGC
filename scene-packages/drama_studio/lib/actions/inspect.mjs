@@ -369,7 +369,7 @@ export async function inspectEpisode({ framework, inputs }) {
     merged: Boolean(mergedFile),
   };
 
-  const scriptText = String(epDoc.script || epDoc.story?.downstream_story || epDoc.idea || "");
+  const scriptText = String(epDoc.script || epDoc.plan?.storyboard_story || epDoc.story?.downstream_story || epDoc.idea || "");
   const auditBoards = Array.isArray(epDoc.storyboard?.boards) && epDoc.storyboard.boards.length
     ? epDoc.storyboard.boards
     : segIds.map((segId, idx) => {
