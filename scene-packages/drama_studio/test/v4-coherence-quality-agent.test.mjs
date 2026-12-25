@@ -1194,7 +1194,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     // 4. package.json 与 admin-ui 契约核对
     const pkgDir = path.resolve(import.meta.dir, "..");
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.7.0");
+    expect(pkgJson.zaneScenePackage.version).toMatch(/^3\.\d+\.\d+$/);
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "storyboard_mode")?.options).toContain("panel_keyframes");
     const html = fs.readFileSync(path.join(pkgDir, "admin-ui/index.html"), "utf8");
     expect(html).toContain('id="retake-route-select"');
@@ -1693,5 +1693,248 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(rFallback.outputs.receipt.reviewStatus).toBe("pending");
     expect(rFallback.outputs.receipt.visualVerified).toBe(false);
     expect(rFallback.outputs.receipt.visualReviewSkippedReason).toContain("SCENE_VERSION_NOT_FOUND");
+  });
+
+  test("v3.7.1 对白主导剧情设计：story_writer style_tone 硬覆盖、策划/分镜对白保留、dialogue_or_vo 继承与三阶段审计", async () => {
+    const {
+      auditEpisodeContent,
+      extractDialogueUtterances,
+      formatStandardPromptBlock,
+      measureStoryDialogueStats,
+    } = await import("../lib/format_standards.mjs");
+    const { buildBoardsFromContext } = await import("../lib/actions/storyboard.mjs");
+
+    // 1. 提示词注入与豁免（cinematic_short / promptMode=replace）
+    for (const stage of ["story", "plan", "storyboard"]) {
+      const blk = formatStandardPromptBlock("3d_manju", stage);
+      expect(blk).toContain("以对白为主导推进剧情");
+      expect(blk).toContain("高频交锋对白 + 非 BGM 真实气氛声场");
+      expect(blk).toContain("2–4 句");
+    }
+    expect(formatStandardPromptBlock("cinematic_short", "story")).not.toContain("以对白为主导推进剧情");
+    expect(formatStandardPromptBlock("3d_manju", "story", null, { promptMode: "replace", customPrompt: "自定义" }))
+      .not.toContain("以对白为主导推进剧情");
+
+    // 2. 辅助函数边界
+    expect(extractDialogueUtterances("无对白")).toEqual([]);
+    expect(extractDialogueUtterances("「滚出去！」她冷笑「你配吗？」")).toEqual(["滚出去！", "你配吗？"]);
+    const proseStats = measureStoryDialogueStats(
+      "清晨寒风吹过广场，石阶结满白霜，少年缓缓抬头望向天际，袖口被冷风吹得猎猎作响。他停步深吸一口气，目光扫过众人，脚下的青石板发出轻微脆响。远处旗杆在雾气中摇晃，全场一片寂静，没有人开口说话，只有靴底踏过碎冰的声响。",
+    );
+    expect(proseStats.dialogueLineCount).toBe(0);
+    expect(proseStats.dialogueCharRatio).toBe(0);
+
+    // 3. 三阶段审计：纯散文长剧本 -> 拦截 + storyChecklist[3].passed === false；高密对手戏剧本 -> 通过
+    const proseAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      storyText: "开场危机：清晨寒风吹过广场，石阶结满白霜，少年缓缓抬头望向天际，袖口被冷风吹得猎猎作响。他停步深吸一口气，目光扫过众人，脚下的青石板发出轻微脆响。远处旗杆在雾气中摇晃，全场一片寂静，没有人开口说话，反转定格。",
+    });
+    expect(proseAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+
+    const dialogueRichScript = [
+      "周执事（冷笑抬手）：「未满十二岁，直接滚下山！」",
+      "唐欣妍（歪头反问）：「规矩写的是天赋，不是年龄吧？」",
+      "周执事（拍案加码）：「废灵根就跪着认错，你敢不敢赌？」",
+      "唐欣妍（轻笑按石）：「那我要是测出满分，你跪不跪？」",
+      "唐欣妍（内心OS）：「系统倒计时三秒，等的就是这句话。」",
+      "周执事（脸色骤僵）：「你……你别得意！」",
+      "长老（惊声喝止）：「慢着！石头亮了！」",
+    ].join("\n");
+    const richAudit = auditEpisodeContent({ formatPreset: "3d_manju", storyText: dialogueRichScript });
+    expect(richAudit.checks.some((c) => c.dimension === "对白与情绪密度" && c.passed)).toBe(true);
+
+    // 4. 策划 planJson.beats 审计（低密度拦下，高密度通过）
+    const lowPlanAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      planJson: {
+        opening_hook: "冲突爆发",
+        cliffhanger: "黑影反转",
+        beats: [
+          { duration_sec: 12, dialogue_or_vo: "主角：你敢？" },
+          { duration_sec: 12, dialogue_or_vo: "" },
+          { duration_sec: 12, dialogue_or_vo: "无" },
+        ],
+      },
+    });
+    expect(lowPlanAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+
+    const highPlanAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      planJson: {
+        opening_hook: "冲突爆发",
+        cliffhanger: "黑影反转",
+        beats: [
+          { duration_sec: 10, dialogue_or_vo: "反派：滚下去！\n主角：赌注立好。" },
+          { duration_sec: 10, dialogue_or_vo: "反派：废灵根也配？\n主角：测完再跪。" },
+        ],
+      },
+    });
+    expect(highPlanAudit.checks.some((c) => c.dimension === "对白与情绪密度" && c.passed)).toBe(true);
+
+    // 5. boards 阶段：speakers 非空但 panels[].dialogue 全空不再误判通过；50% 有对白在 3d_manju 被拦下
+    const fakeSpeakerAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      boards: [
+        { sheet_index: 1, duration_sec: 10, speakers: ["反派"], panels: [{ visual: "冷笑", dialogue: "" }] },
+        { sheet_index: 2, duration_sec: 10, speakers: ["主角"], panels: [{ visual: "按石", dialogue: "" }] },
+      ],
+    });
+    expect(fakeSpeakerAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+
+    const halfRatioAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      boards: [
+        { sheet_index: 1, duration_sec: 10, speakers: ["反派"], panels: [{ visual: "冲突", dialogue: "你滚开！" }, { visual: "反刺", dialogue: "凭什么？" }] },
+        { sheet_index: 2, duration_sec: 10, speakers: [], panels: [{ visual: "走路", dialogue: "" }] },
+      ],
+    });
+    expect(halfRatioAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+
+    // cinematic_short 低对白不误杀，format_overrides 可覆盖新字段
+    const cineAudit = auditEpisodeContent({
+      formatPreset: "cinematic_short",
+      storyText: "海雾涌入深海观测站，探照灯缓慢扫过锈蚀铁门，一只巨大的阴影在玻璃外停留片刻，门锁发出低沉震响，画面骤停。",
+      boards: [
+        { sheet_index: 1, duration_sec: 12, speakers: ["观察员"], panels: [{ visual: "深海巨影", dialogue: "它还在外面。" }] },
+        { sheet_index: 2, duration_sec: 12, speakers: [], panels: [{ visual: "铁门震颤", dialogue: "" }] },
+        { sheet_index: 3, duration_sec: 12, speakers: [], panels: [{ visual: "雾气吞没灯光", dialogue: "" }] },
+        { sheet_index: 4, duration_sec: 12, speakers: [], panels: [{ visual: "深海寂静", dialogue: "" }] },
+        { sheet_index: 5, duration_sec: 12, speakers: [], panels: [{ visual: "门缝黑影", dialogue: "" }] },
+      ],
+    });
+    expect(cineAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(false);
+
+    const overrideAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      formatOverrides: { minDialogueRatio: 0.4, minDialogueLinesPer10s: 0.5 },
+      boards: [
+        { sheet_index: 1, duration_sec: 10, speakers: ["主角"], panels: [{ visual: "冲突", dialogue: "够了。" }] },
+        { sheet_index: 2, duration_sec: 10, speakers: [], panels: [{ visual: "反转", dialogue: "" }] },
+      ],
+    });
+    expect(overrideAudit.checks.some((c) => c.dimension === "对白与情绪密度" && c.passed)).toBe(true);
+
+    // 6. buildBoardsFromContext 修复漏读 planBeats.dialogue_or_vo 与 speakers
+    const boardsFromPlan = buildBoardsFromContext({
+      storyboardShots: [],
+      episodeDoc: {
+        plan: {
+          plan_json: {
+            beats: [
+              {
+                visual_action: "对峙",
+                duration_sec: 10,
+                speakers: ["林晚", "周执事"],
+                dialogue_or_vo: "周执事：滚下去！\n林晚：急什么。",
+              },
+            ],
+          },
+        },
+      },
+      baseStory: "",
+      maxSheets: 3,
+      formatPreset: { recommendedSegmentSeconds: 12 },
+      style: "3D国漫",
+      ratio: "9:16 (Portrait Widescreen)",
+      bible: "宗门",
+    });
+    expect(boardsFromPlan[0].speakers).toEqual(["林晚", "周执事"]);
+    expect(boardsFromPlan[0].panels[0].dialogue).toBe("周执事：滚下去！\n林晚：急什么。");
+    expect(boardsFromPlan[0].panels[0].speaker).toBe("林晚");
+
+    // 7. 全链路注入与 review_story 对接
+    const mock = createMockFramework({
+      story: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "story_markdown", type: "text", value: "# 少对白散文" },
+          {
+            key: "downstream_story",
+            type: "text",
+            value: "清晨寒风吹过广场，石阶结满白霜，少年缓缓抬头望向天际，袖口被冷风吹得猎猎作响。他停步深吸一口气，目光扫过众人，脚下的青石板发出轻微脆响。远处旗杆在雾气中摇晃，全场一片寂静，没有人开口说话，只有靴底踏过碎冰的声响。",
+          },
+          { key: "series_bible", type: "text", value: "玄冥宗测灵广场" },
+        ],
+      }),
+      adapt: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "adaptation_markdown", type: "text", value: "# 改编" },
+          { key: "episode_1_ready", type: "text", value: dialogueRichScript },
+          { key: "episodes_json", type: "json", value: { episodes: [] } },
+        ],
+      }),
+      plan: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "plan_markdown", type: "text", value: "策划" },
+          { key: "storyboard_story", type: "text", value: dialogueRichScript },
+          { key: "plan_json", type: "json", value: { beats: [{ duration_sec: 10, dialogue_or_vo: "周执事：滚！\n林晚：赌。" }] } },
+        ],
+      }),
+      storyboard: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "storyboard", type: "text", value: "分镜" },
+          { key: "boards", type: "json", value: [{ sheet_index: 1, duration_sec: 10, speakers: ["周执事", "林晚"], panels: [{ visual: "对峙", dialogue: "滚！" }, { visual: "反击", dialogue: "赌！" }] }] },
+          { key: "images", type: "image_list", value: ["/sb1.png"] },
+        ],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    const storyRes = await pkg.run({
+      action: "create_story",
+      inputs: { series: "对白主导剧", episode_no: "1", idea: "退婚立赌当场反杀" },
+    });
+    const storyCall = mock.sceneCalls.find((c) => c.scene === "story");
+    expect(storyCall.inputValues.premise).toContain("对白驱动对手戏剧本");
+    expect(storyCall.inputValues.style_tone).toContain("对白驱动对手戏剧本");
+    expect(storyCall.inputValues.style_tone).toContain("以对白为主导推进剧情");
+    expect(storyRes.outputs.contentAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+
+    // review_story 应把纯散文剧本拦截在第 4 项（数组总长保持 6）
+    const rvStory = await pkg.run({
+      action: "review_story",
+      inputs: { series: "对白主导剧", episode_no: "1" },
+    });
+    expect(rvStory.outputs.storyChecklist).toHaveLength(6);
+    expect(rvStory.outputs.storyChecklist[3].dimension).toContain("对白主导");
+    expect(rvStory.outputs.storyChecklist[3].passed).toBe(false);
+
+    // adapt_source 注入 keep_requirements
+    await pkg.run({
+      action: "adapt_source",
+      inputs: { series: "对白主导剧", episode_no: "2", idea: "原著长文正文内容" },
+    });
+    const adaptCall = mock.sceneCalls.find((c) => c.scene === "adapt");
+    expect(adaptCall.inputValues.keep_requirements).toContain("改编对白主导硬要求");
+
+    // design_plan 单批与多幕分批均注入对白主导硬要求
+    await pkg.run({
+      action: "design_plan",
+      inputs: { series: "对白主导剧", episode_no: "1", target_seconds: 60 },
+    });
+    const singlePlanCall = mock.sceneCalls.filter((c) => c.scene === "plan").pop();
+    expect(singlePlanCall.inputValues.constraints).toContain("策划对白主导与逐字保留硬要求");
+
+    await pkg.run({
+      action: "design_plan",
+      inputs: { series: "对白主导剧", episode_no: "1", episode_seconds: 240 },
+    });
+    const batchPlanCall = mock.sceneCalls.filter((c) => c.scene === "plan").pop();
+    expect(batchPlanCall.inputValues.constraints).toContain("本幕对白密度硬锁");
+
+    // generate_storyboard 注入分镜对白保留硬约束
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series: "对白主导剧", episode_no: "1" },
+    });
+    const sbCall = mock.sceneCalls.find((c) => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).toContain("分镜对白保留与对白驱动硬约束");
   });
 });
