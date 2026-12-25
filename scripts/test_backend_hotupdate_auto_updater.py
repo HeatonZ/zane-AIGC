@@ -18,7 +18,12 @@ from pydantic import BaseModel
 from backend.contracts.openapi import export_openapi
 from backend.contracts.registry import OperationRegistry
 from backend.core.config import BackendSettings
-from backend.hotupdate.auto_updater import AutoUpdater, AutoUpdaterConfig
+from backend.hotupdate.auto_updater import (
+    AutoUpdater,
+    AutoUpdaterConfig,
+    _IDLE_RECEIPT_WINDOW_SECONDS,
+    _IDLE_RUN_WINDOW_SECONDS,
+)
 from backend.hotupdate.control import create_control_app
 from backend.hotupdate.host import RuntimeHost
 from backend.hotupdate.snapshot import create_snapshot
@@ -130,6 +135,71 @@ class _IdleCursor:
             self._result = (self.db.active_runs, self.db.active_packages, 0)
         else:
             raise AssertionError(f"unexpected SQL: {sql}")
+
+    async def fetchone(self) -> Any:
+        return self._result
+
+
+_TERMINAL_STATUSES = {
+    "runs": {"completed", "failed", "cancelled", "stale"},
+    "code_package_runs": {"completed", "failed"},
+    "external_task_receipts": {"completed", "failed"},
+}
+
+
+class _WindowedIdleDb:
+    """In-memory stand-in for the idle-check SQL that honours ``updated_at`` windows."""
+
+    def __init__(
+        self,
+        *,
+        runs: list[tuple[str | None, float]] = (),
+        package_runs: list[tuple[str | None, float]] = (),
+        receipts: list[tuple[str | None, float]] = (),
+    ) -> None:
+        self.is_open = True
+        self.rows = {
+            "runs": list(runs),
+            "code_package_runs": list(package_runs),
+            "external_task_receipts": list(receipts),
+        }
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def close(self) -> None:
+        self.is_open = False
+
+    @asynccontextmanager
+    async def read_only_tx(self):
+        yield _WindowedIdleCursor(self)
+
+
+class _WindowedIdleCursor:
+    def __init__(self, db: _WindowedIdleDb) -> None:
+        self.db = db
+        self._result: Any = None
+
+    async def execute(self, sql: str, params: Any = ()) -> None:
+        bound = tuple(params)
+        self.db.executed.append((sql, bound))
+        if "external_task_receipts" not in sql:
+            raise AssertionError(f"unexpected SQL: {sql}")
+        if sql.count("%s") != len(bound) or len(bound) != 3:
+            raise AssertionError(f"expected 3 bound window params, got {bound!r} for SQL: {sql}")
+        windowed = sql.count("updated_at") >= 3
+        counts: list[int] = []
+        for table, window_seconds in zip(
+            ("runs", "code_package_runs", "external_task_receipts"), bound, strict=True
+        ):
+            terminal = _TERMINAL_STATUSES[table]
+            count = 0
+            for status, age_seconds in self.db.rows[table]:
+                if status is not None and status in terminal:
+                    continue
+                if windowed and age_seconds > window_seconds:
+                    continue
+                count += 1
+            counts.append(count)
+        self._result = tuple(counts)
 
     async def fetchone(self) -> Any:
         return self._result
@@ -326,6 +396,64 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(handoffs), 1)
             self.assertEqual(shutdowns, [True])
             self.assertEqual(_git(repo, "rev-parse", "HEAD"), prot_sha)
+
+    async def _idle_blockers(self, db: _WindowedIdleDb) -> tuple[list[str], list[tuple[str, tuple[Any, ...]]]]:
+        host = types.SimpleNamespace(admission_activity=lambda: {}, db=db)
+        updater = AutoUpdater(host, AutoUpdaterConfig(enabled=True))
+        return await updater._check_idle_for_restart(), db.executed
+
+    async def test_idle_check_ignores_historical_non_terminal_rows(self) -> None:
+        three_days = 3 * 24 * 60 * 60
+        db = _WindowedIdleDb(
+            runs=[("running", three_days)],
+            package_runs=[("running", three_days)],
+            receipts=[("submitted", three_days)],
+        )
+        blockers, executed = await self._idle_blockers(db)
+        self.assertEqual(blockers, [])
+        self.assertEqual(len(executed), 1)
+
+    async def test_idle_check_counts_recent_non_terminal_rows(self) -> None:
+        db = _WindowedIdleDb(
+            runs=[("running", 60.0), ("completed", 60.0)],
+            package_runs=[("running", 60.0), ("failed", 60.0)],
+            receipts=[("submitted", 60.0), ("completed", 60.0)],
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, ["db.runs=1", "db.packageRuns=1", "db.externalReceipts=1"])
+
+    async def test_idle_check_window_boundaries(self) -> None:
+        db = _WindowedIdleDb(
+            runs=[
+                ("running", _IDLE_RUN_WINDOW_SECONDS),
+                ("queued", _IDLE_RUN_WINDOW_SECONDS + 1),
+            ],
+            package_runs=[("running", _IDLE_RUN_WINDOW_SECONDS + 1)],
+            receipts=[
+                ("submitted", _IDLE_RECEIPT_WINDOW_SECONDS),
+                ("unknown", _IDLE_RECEIPT_WINDOW_SECONDS + 1),
+            ],
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, ["db.runs=1", "db.externalReceipts=1"])
+
+    async def test_idle_check_sql_binds_recent_window_parameters(self) -> None:
+        db = _WindowedIdleDb()
+        _, executed = await self._idle_blockers(db)
+        self.assertEqual(len(executed), 1)
+        sql, params = executed[0]
+        self.assertEqual(_IDLE_RUN_WINDOW_SECONDS, 2 * 60 * 60)
+        self.assertEqual(_IDLE_RECEIPT_WINDOW_SECONDS, 24 * 60 * 60)
+        self.assertEqual(
+            params,
+            (_IDLE_RUN_WINDOW_SECONDS, _IDLE_RUN_WINDOW_SECONDS, _IDLE_RECEIPT_WINDOW_SECONDS),
+        )
+        self.assertEqual(sql.count("%s"), 3)
+        self.assertEqual(sql.count("updated_at"), 3)
+        for table in ("FROM runs", "FROM code_package_runs", "FROM external_task_receipts"):
+            self.assertIn(table, sql)
+        for literal in ("7200", "86400", "2 hours", "24 hours", "interval '2", "interval '24"):
+            self.assertNotIn(literal, sql)
 
     async def test_control_endpoint_triggers_manual_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
