@@ -1158,7 +1158,7 @@ export function mergeAssetRefsWithOverride(overrideList = [], fallbackList = [],
     if (key) overriddenKeys.add(key);
     out.push(ref);
   }
-  for (const ref of fallbacks) {
+  for (const ref of dedupeList(fallbacks)) {
     const id = assetRefIdentity(ref);
     if (id && seenIds.has(id)) continue;
     const key = extractAssetEntityKey(ref, seriesName);

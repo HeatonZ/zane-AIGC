@@ -379,6 +379,7 @@ test("save_scope='series' voice regeneration syncs overridden episode & preserve
   expect(ep1After.character_assets_override).toBe(true);
   expect(ep1After.character_assets).toHaveLength(2);
   expect(ep1After.character_assets.find((c) => c.assetId === "18750c5dfa74498e").voiceRef).toEqual(sTxy.voiceRef);
+  expect(ep1After.character_assets.find((c) => c.assetId === "18750c5dfa74498e").voiceNote).toBe(sTxy.voiceNote);
   expect(ep1After.character_assets.find((c) => c.assetId === "92c59b5522c84969").voiceRef).toBe("/api/v1/self/runs/xym/media/v.wav");
 
   // Non-overridden episode 2 retains full series cast rather than being narrowed to target_characters
@@ -520,4 +521,87 @@ test("male child whose gender is only in series_bible definition line selects ma
   const voiceCall = mock.sceneCalls.find((c) => c.scene === "voice");
   expect(voiceCall.inputValues.voice_description).toContain("男童");
   expect(voiceCall.inputValues.voice_description).not.toContain("女童");
+});
+
+test("bind_voice review regressions: nonexistent episode_no creates no ghost doc, entity_id preserves assetId, unbind_voice clears synced episode", async () => {
+  const mock = createMockFramework();
+  const pkg = createPackage(mock.framework);
+  const series = "绑定音色边界回归";
+
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "唐欣妍：5岁女童。",
+      character_assets: [
+        {
+          url: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+          assetName: `${series}-唐欣妍（5岁）`,
+          entityId: "char_txy_01",
+          voiceRef: "/api/v1/self/runs/old/media/v.wav",
+          voiceNote: "旧备注",
+        },
+        {
+          assetId: "18750c5dfa74498e",
+          assetVersion: 1,
+          assetName: `${series}-唐欣妍（5岁）`,
+          entityId: "char_txy_01",
+          previewUrl: "/api/v1/assets/18750c5dfa74498e/versions/1/media",
+          voiceRef: "/api/v1/self/runs/old/media/v.wav",
+          voiceNote: "旧备注",
+        },
+      ],
+    },
+  });
+
+  // 1. Passing nonexistent episode_no must NOT create a ghost episode doc
+  const ghostRes = await pkg.run({
+    action: "manage_assets",
+    inputs: {
+      series,
+      episode_no: "99",
+      asset_op: "bind_voice",
+      asset_type: "character",
+      save_scope: "series",
+      entity_id: "char_txy_01",
+      voice_ref: "/api/v1/self/runs/new-5yo/media/voice.wav",
+      voice_note: "5岁奶音",
+    },
+  });
+  expect(ghostRes.outputs.result.episodeVoiceSynced).toBe(false);
+  expect(await mock.framework.store.get(episodeStoreKey(series, "99"))).toBeNull();
+
+  // 2. Binding by entity_id must keep the assetId object instead of downgrading to URL-only
+  const sDocAfterBind = (await mock.framework.store.get(seriesStoreKey(series))).value;
+  expect(sDocAfterBind.character_assets).toHaveLength(1);
+  expect(sDocAfterBind.character_assets[0].assetId).toBe("18750c5dfa74498e");
+  expect(sDocAfterBind.character_assets[0].voiceRef).toBe("/api/v1/self/runs/new-5yo/media/voice.wav");
+  expect(sDocAfterBind.character_assets[0].voiceNote).toBe("5岁奶音");
+
+  // 3. unbind_voice at series scope syncs removal to overridden episode 1
+  await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "唐欣妍登场。" } });
+  const ep1Key = episodeStoreKey(series, "1");
+  const ep1Entry = await mock.framework.store.get(ep1Key);
+  ep1Entry.value.character_assets_override = true;
+  ep1Entry.value.character_assets = [sDocAfterBind.character_assets[0]];
+  await mock.framework.store.set(ep1Key, ep1Entry.value, { expectedRevision: ep1Entry.revision });
+
+  const unbindRes = await pkg.run({
+    action: "manage_assets",
+    inputs: {
+      series,
+      episode_no: "1",
+      asset_op: "bind_voice",
+      asset_type: "character",
+      save_scope: "series",
+      asset_id: "18750c5dfa74498e",
+      unbind_voice: true,
+      voice_note: "",
+    },
+  });
+  expect(unbindRes.outputs.result.episodeVoiceSynced).toBe(true);
+  expect(unbindRes.outputs.result.voiceBound).toBe(false);
+  const ep1AfterUnbind = (await mock.framework.store.get(ep1Key)).value;
+  expect(ep1AfterUnbind.character_assets[0].voiceRef).toBeUndefined();
+  expect(ep1AfterUnbind.character_assets[0].voiceNote).toBeUndefined();
 });

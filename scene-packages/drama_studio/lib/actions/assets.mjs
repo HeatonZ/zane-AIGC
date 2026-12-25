@@ -104,7 +104,7 @@ function syncEpisodeCharacterVoices(epChars = [], updatedRefs = [], seriesName =
       field: "character_assets",
       seriesName,
       voiceRef: nextVoiceRef,
-      ...(nextVoiceNote !== undefined ? { voiceNote: nextVoiceNote } : {}),
+      voiceNote: nextVoiceNote ?? "",
     }) || item;
   });
   return { nextList: changed ? dedupeAssetRefs(nextList) : epChars, changed };
