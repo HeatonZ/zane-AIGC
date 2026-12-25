@@ -19,6 +19,8 @@ const ACTION_META = {
   generate_assets: { label: "视觉定妆", stage: "视觉定妆" },
   design_visual_assets: { label: "视觉定妆", stage: "视觉定妆" },
   manage_assets: { label: "资产库管理", stage: "视觉定妆" },
+  review_story: { label: "剧情审查", stage: "剧本与设定" },
+  audit_story: { label: "剧情审查", stage: "剧本与设定" },
   review_segment: { label: "分段审片", stage: "分段出片" },
   run_segment: { label: "分段出片", stage: "分段出片" },
   produce_segment: { label: "分段出片", stage: "分段出片" },

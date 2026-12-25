@@ -1,19 +1,25 @@
 import {
   buildReviewAuditChecklist,
   buildSegmentDirectorContext,
+  buildStoryReviewChecklist,
   buildStyleLockBlock,
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
+import { assertContentGate, auditEpisodeContent } from "../format_standards.mjs";
 import {
+  computeStoryFingerprint,
   createEmptyEpisode,
   createEmptySeries,
   episodeKey,
   episodeLabel,
   episodeStoreKey,
+  extractAssetEntityKey,
   legacyTakes,
   loadDoc,
   resolveInheritedContext,
   resolvePreviousSegmentLastFrame,
+  resolveSegmentReviewStatus,
+  resolveStoryReviewStatus,
   takeEndEvidence,
   safeId,
   seriesStoreKey,
@@ -22,11 +28,146 @@ import {
   updateDoc,
 } from "../state.mjs";
 
+function buildAuditBoardsFromEpisode(epDoc, segIds) {
+  if (Array.isArray(epDoc.storyboard?.boards) && epDoc.storyboard.boards.length) {
+    return epDoc.storyboard.boards;
+  }
+  return segIds.map((segId, idx) => {
+    const rec = epDoc.segments?.[segId] || {};
+    return {
+      segment: segId,
+      sheet_index: idx + 1,
+      duration_sec: rec.target_seconds,
+      panel_count: rec.panel_count,
+      speakers: Array.isArray(rec.speakers) ? rec.speakers : [],
+      summary: rec.brief || "",
+      beat_role: rec.director?.beat_role || "",
+      cut_out: rec.director?.cut_out || "",
+      panels: Array.isArray(rec.panels) && rec.panels.length
+        ? rec.panels
+        : (Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.map((line) => ({ dialogue: line })) : []),
+    };
+  });
+}
+
+/**
+ * 剧情与剧本审查闸门（review_story）：
+ * 1. 对当前剧本/梗概/分镜策划运行自动内容审计并输出 6 维结构化剧情审查清单；
+ * 2. 传入 review_verdict（pass / revise）或 director_notes 可持久化记录剧情审查意见与文本指纹；
+ *    后续若修改剧本导致指纹变化，inspect_episode 会自动将审查状态标记为 stale 提示复审。
+ */
+export async function reviewStory({ framework, inputs, log }) {
+  const series = safeId(inputs.series, "剧名");
+  const episodeNo = safeId(inputs.episode_no || "1", "集号");
+  const key = episodeKey(series, episodeNo);
+  const label = episodeLabel(series, episodeNo);
+
+  const { doc: existingEpDoc, value: epBefore } = await loadDoc(
+    framework,
+    episodeStoreKey(series, episodeNo),
+    () => createEmptyEpisode(series, episodeNo),
+  );
+  if (!existingEpDoc || !existingEpDoc.value || epBefore.deleted) {
+    throw new Error("未找到这一集，请先建集或创作故事");
+  }
+  const { value: seriesDoc } = await loadDoc(framework, seriesStoreKey(series), () => createEmptySeries(series));
+  const inherited = resolveInheritedContext(inputs, epBefore, seriesDoc);
+
+  const scriptText = String(
+    epBefore.script
+      || epBefore.plan?.storyboard_story
+      || epBefore.story?.downstream_story
+      || epBefore.idea
+      || "",
+  ).trim();
+  if (!scriptText) {
+    throw new Error("当前分集尚无剧本或故事内容，请先调用 create_story / create_episode / update_episode 写入剧情");
+  }
+
+  const segIds = sortSegmentIds(epBefore.segments || {});
+  const auditBoards = buildAuditBoardsFromEpisode(epBefore, segIds);
+  const contentAudit = auditEpisodeContent({
+    formatPreset: inherited.format_preset,
+    formatOverrides: inherited.format_overrides,
+    storyText: scriptText,
+    planJson: epBefore.plan?.plan_json || null,
+    boards: auditBoards,
+    segments: epBefore.segments || {},
+  });
+  const failedChecks = (contentAudit.checks || []).filter((c) => !c.passed);
+  const storyChecklist = buildStoryReviewChecklist(contentAudit);
+  const fingerprint = computeStoryFingerprint(epBefore);
+
+  const notes = typeof inputs.director_notes === "string" ? inputs.director_notes.trim() : "";
+  const rawVerdict = typeof inputs.review_verdict === "string" ? inputs.review_verdict.trim().toLowerCase() : "";
+  const verdict = rawVerdict === "pass" || rawVerdict === "approved"
+    ? "pass"
+    : (rawVerdict === "revise" || rawVerdict === "retake" || rawVerdict === "reject" || notes ? "revise" : "");
+
+  if (verdict === "pass" && inputs.strict_content_gate === true) {
+    assertContentGate(contentAudit, true);
+  }
+
+  let savedEp = epBefore;
+  if (verdict || notes) {
+    const entry = {
+      verdict: verdict || "revise",
+      director_notes: notes,
+      score: contentAudit.score,
+      level: contentAudit.level,
+      failedCheckCount: failedChecks.length,
+      storyFingerprint: fingerprint,
+      at: new Date().toISOString(),
+    };
+    const { value: updatedEp } = await updateDoc(
+      framework,
+      episodeStoreKey(series, episodeNo),
+      () => createEmptyEpisode(series, episodeNo),
+      (ep) => {
+        ep.story_review = entry;
+        ep.updatedAt = new Date().toISOString();
+      },
+      log,
+    );
+    await syncSummary(framework, updatedEp, log, seriesDoc);
+    savedEp = updatedEp;
+    log?.("info", "已记录剧情审查结论", { episode: label, verdict: entry.verdict, score: entry.score });
+  }
+
+  const storyReview = resolveStoryReviewStatus(savedEp);
+  const passed = storyReview.status === "passed";
+  return {
+    outputs: {
+      action: "review_story",
+      episode: label,
+      episodeKey: key,
+      scriptLength: scriptText.length,
+      scriptPreview: scriptText.slice(0, 600),
+      contentAudit: {
+        score: contentAudit.score,
+        level: contentAudit.level,
+        warnings: contentAudit.warnings,
+        recommendations: contentAudit.recommendations,
+        failedChecks,
+      },
+      storyChecklist,
+      storyReview,
+      passed,
+      nextActionHint: passed
+        ? "剧情审查已通过；可进入 design_visual_assets（视觉定妆与锁音色）或 generate_storyboard（分镜拆段）。"
+        : storyReview.status === "revise"
+          ? `剧情审查未通过（待修订）：请按审查意见调用 update_episode 修改本集剧本（script），再重新调用 review_story 复审。`
+          : "请逐项核对 storyChecklist 与 contentAudit，确认无误后调用 review_story(review_verdict='pass') 放行，或传 review_verdict='revise' + director_notes 退回修订。",
+    },
+  };
+}
+
 /**
  * 导演审片回放与返工讲戏（review_segment）：
- * 1. 回传指定分段（或 take_id）的首/中/尾关键帧、上一段尾帧对比、本段导演调度意图与审片核验清单；
+ * 1. 回传指定分段（或 take_id）的开场密集帧 openingSheet、1fps 联系表 contactSheet、
+ *    首/中/尾关键帧、分镜图与本段角色音色摘要、上一段尾帧对比、导演调度意图与审片核验清单；
  * 2. 若传入 director_notes（导演现场讲戏/返工修改指令）或 review_verdict，则持久化记录到该分段，
- *    下一次调用 run_segment 时将自动带入该返工指令，形成「拍 → 看片 → 讲戏重拍」闭环。
+ *    下一次调用 run_segment 时将自动带入该返工指令，形成「拍 → 看片（含密集帧+实听） → 讲戏重拍」闭环。
  */
 export async function reviewSegment({ framework, inputs, log }) {
   const series = safeId(inputs.series, "剧名");
@@ -96,7 +237,7 @@ export async function reviewSegment({ framework, inputs, log }) {
       },
       log,
     );
-    await syncSummary(framework, updatedEp, log);
+    await syncSummary(framework, updatedEp, log, seriesDoc);
     savedReview = reviewEntry;
     log?.("info", "已记录导演审片与讲戏意见", { episode: label, segment, verdict: reviewEntry.verdict });
   }
@@ -107,9 +248,36 @@ export async function reviewSegment({ framework, inputs, log }) {
   const endEvidence = takeEndEvidence(evidence);
   const lastFrame = endEvidence?.lastFrame || null;
   const contactSheet = evidence.trim ? null : (evidence.contactSheet || null);
+  const openingSheet = evidence.trim ? null : (evidence.openingSheet || null);
   const qc = evidence.trim && !evidence.trim.qcFromEditedFile ? null : (evidence.qc || null);
   const videoFiles = evidence.trim ? (evidence.trimmedFile ? [evidence.trimmedFile] : [])
     : (Array.isArray(evidence.files) ? evidence.files : []);
+  const storyboardImage = segRec.storyboard_image || segRec.keyframe_image || null;
+  const speakers = Array.isArray(segRec.speakers) ? segRec.speakers : [];
+  const audioRefSummary = (Array.isArray(inherited.character_assets) ? inherited.character_assets : [])
+    .filter((c) => {
+      if (!c || typeof c !== "object") return false;
+      if (!speakers.length) return true;
+      const keyName = extractAssetEntityKey(c, series);
+      const baseName = keyName.includes("::") ? keyName.split("::")[0] : keyName;
+      return speakers.some((sp) => {
+        const spLow = String(sp || "").trim().toLowerCase();
+        return spLow && (spLow === baseName || spLow.includes(baseName) || baseName.includes(spLow));
+      });
+    })
+    .map((c) => ({
+      name: String(c.assetName || c.name || "").replace(new RegExp(`^${series}-`), ""),
+      hasVoice: Boolean(c.voiceRef),
+      ...(c.voiceRef ? { voiceRef: c.voiceRef } : {}),
+      ...(c.voiceNote ? { voiceNote: c.voiceNote } : {}),
+    }));
+  const effectiveTakeId = targetTake?.takeId || segRec.activeTakeId || null;
+  const reviewStatus = resolveSegmentReviewStatus({
+    ...segRec,
+    activeTakeId: effectiveTakeId,
+    status: targetTake?.status || segRec.status || "draft",
+    director_review: savedReview,
+  });
   const styleLockInfo = buildStyleLockBlock({
     style: inherited.style,
     styleLock: inherited.style_lock,
@@ -123,17 +291,21 @@ export async function reviewSegment({ framework, inputs, log }) {
       episode: label,
       episodeKey: key,
       segment,
-      takeId: targetTake?.takeId || segRec.activeTakeId || null,
+      takeId: effectiveTakeId,
       status: targetTake?.status || segRec.status || "draft",
+      reviewStatus,
       position: dirCtx.position,
       directorStyle: inherited.director_style || "",
       directorTreatment: treatmentBlock,
       directorMeta: segRec.director || null,
       brief: segRec.brief || "",
       videoFiles,
+      ...(storyboardImage ? { storyboardImage } : {}),
+      ...(audioRefSummary.length ? { audioRefSummary } : {}),
       ...(evidence.trim ? { frameNote: "裁切版未重新抽取关键帧，请以裁后视频审片，不使用原版尾帧续拍。" } : {}),
       previewFrames,
       lastFrame,
+      ...(openingSheet ? { openingSheet } : {}),
       ...(contactSheet ? { contactSheet } : {}),
       ...(qc ? { qc } : {}),
       prevSegment: dirCtx.prevSegment,
@@ -142,9 +314,11 @@ export async function reviewSegment({ framework, inputs, log }) {
       ...(endEvidence ? { endFrameEvidence: endEvidence.exactEnd ? "decoded_final" : "legacy_near_end_sample" } : {}),
       auditChecklist,
       directorReview: savedReview,
-      nextActionHint: savedReview?.pendingRetake
-        ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
-        : "请查看 previewFrames（首/中/尾帧）与视频核验以上审片项；如需重拍，可传入 director_notes 调用 review_segment 记录意见，或直接带 director_notes 调用 produce_segment 重拍。",
+      nextActionHint: reviewStatus === "passed"
+        ? `分段 ${segment} 当前版本已审片通过；可调用 inspect_episode 查看下一步分段或整集合片。`
+        : savedReview?.pendingRetake
+          ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
+          : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage 并实听真实视频音轨（核对角色年龄声线与无中途变声）；通过后调用 review_segment(review_verdict='pass')，若发现穿模或变声请传 review_verdict='retake' 与 director_notes。",
     },
   };
 }

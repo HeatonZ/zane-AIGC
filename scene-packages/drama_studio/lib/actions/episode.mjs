@@ -138,7 +138,15 @@ export async function createEpisode({ framework, inputs, log }) {
 
   await syncSummary(framework, epDoc, log, updatedSeries);
   log?.("info", "分集档案已创建", { series, episodeNo, episodeKey: key });
-  return { action: "create_episode", episodeKey: key, episode: label, series };
+  return {
+    action: "create_episode",
+    episodeKey: key,
+    episode: label,
+    series,
+    ...(epDoc.script || epDoc.idea
+      ? { nextActionHint: `本集已创建，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 审查剧情与台词质量并确认通过，再进入定妆与分镜。` }
+      : {}),
+  };
 }
 
 export async function updateEpisode({ framework, inputs, log }) {
@@ -221,6 +229,9 @@ export async function updateEpisode({ framework, inputs, log }) {
       episode: label,
       characterAssetsOverride: Boolean(epDoc.character_assets_override),
       character_assets: epDoc.character_assets || [],
+      ...(typeof inputs.script === "string" && inputs.script.trim()
+        ? { nextActionHint: `本集剧本已更新，建议先调用 review_story(series="${series}", episode_no="${episodeNo}") 复审剧情与台词质量，再进入定妆/分镜。` }
+        : {}),
     },
   };
 }

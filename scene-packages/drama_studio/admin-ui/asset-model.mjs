@@ -252,6 +252,7 @@ export function buildEpisodeAssetWorkspace({
           isActive: Boolean(activeTakeId && t?.takeId === activeTakeId),
           videoUrl: extractFirstVideoUrl(t?.files),
           contactSheetUrl: resolveAssetMediaUrl(t?.contactSheet),
+          openingSheetUrl: resolveAssetMediaUrl(t?.openingSheet),
           lastFrameUrl: resolveAssetMediaUrl(t?.lastFrame),
           at: t?.at || null,
           error: t?.error || staleReason || "",
@@ -333,6 +334,12 @@ export function buildEpisodeAssetWorkspace({
       activeVideoUrl,
       fallbackTake: effectiveStatus === "stale_running" ? latestCompletedTake : null,
       contactSheetUrl: resolveAssetMediaUrl(seg.contactSheet) || activeTake?.contactSheetUrl || "",
+      openingSheetUrl: resolveAssetMediaUrl(seg.openingSheet) || activeTake?.openingSheetUrl || "",
+      reviewStatus: seg.director_review?.pendingRetake
+        ? "retake"
+        : (effectiveStatus === "completed" && seg.director_review?.verdict === "pass" && (!activeTakeId || !seg.director_review.takeId || seg.director_review.takeId === activeTakeId)
+          ? "passed"
+          : (effectiveStatus === "completed" ? "pending" : effectiveStatus)),
       lastFrameUrl: resolveAssetMediaUrl(seg.lastFrame) || activeTake?.lastFrameUrl || "",
       storyboardUrl,
       qc: activeTake?.qc || summarizeQc(seg.qc),

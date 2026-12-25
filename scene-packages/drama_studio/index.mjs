@@ -16,7 +16,7 @@ import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs
 import { inspectEpisode, resetStaleSegments } from "./lib/actions/inspect.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, trimTake, upscaleSegment } from "./lib/actions/produce.mjs";
-import { reviewSegment } from "./lib/actions/review.mjs";
+import { reviewSegment, reviewStory } from "./lib/actions/review.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { generateStoryboard } from "./lib/actions/storyboard.mjs";
 
@@ -40,6 +40,8 @@ export default function createPackage(framework) {
     generate_assets: (ctx) => generateAssets(ctx),
     design_visual_assets: (ctx) => generateAssets(ctx),
     generate_storyboard: (ctx) => generateStoryboard(ctx),
+    review_story: (ctx) => reviewStory(ctx),
+    audit_story: (ctx) => reviewStory(ctx),
     review_segment: (ctx) => reviewSegment(ctx),
     run_segment: (ctx) => runSegment(ctx),
     produce_segment: (ctx) => runSegment(ctx),

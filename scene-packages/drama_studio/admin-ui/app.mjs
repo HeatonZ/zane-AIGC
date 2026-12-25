@@ -14,7 +14,7 @@ import {
 const PACKAGE_ID = new URLSearchParams(window.location.search).get("packageId") || "drama_studio";
 
 const STAGES = [
-  { key: "ideate", num: "01", label: "剧本与设定", actions: new Set(["create_series", "update_series", "delete_series", "ideate_topics", "create_story", "adapt_source", "adapt_long_text", "create_episode", "update_episode", "delete_episode", "design_plan", "design_short_video"]) },
+  { key: "ideate", num: "01", label: "剧本与设定", actions: new Set(["create_series", "update_series", "delete_series", "ideate_topics", "create_story", "adapt_source", "adapt_long_text", "create_episode", "update_episode", "delete_episode", "design_plan", "design_short_video", "review_story", "audit_story"]) },
   { key: "assets", num: "02", label: "视觉定妆", actions: new Set(["generate_assets", "design_visual_assets", "manage_assets"]) },
   { key: "storyboard", num: "03", label: "分镜拆段", actions: new Set(["generate_storyboard"]) },
   { key: "produce", num: "04", label: "出片与合片", actions: new Set(["run_segment", "produce_segment", "review_segment", "select_take", "upscale_segment", "rebuild_episode", "assemble_episode"]) },
@@ -33,6 +33,8 @@ const ACTION_LABELS = {
   delete_episode: "删除分集",
   design_plan: "节奏润色（可选）",
   design_short_video: "节奏润色（可选）",
+  review_story: "剧情审查",
+  audit_story: "剧情审查",
   generate_assets: "视觉定妆",
   design_visual_assets: "视觉定妆",
   manage_assets: "资产库管理",
@@ -823,6 +825,7 @@ function renderVideosTab(ws) {
                   <div class="media-card-top">
                     <span class="media-card-title"><span class="seg-badge">${esc(v.segment)}</span>${v.totalTakeCount ? ` <span class="ledger-sub">${v.totalTakeCount} 版</span>` : ""}</span>
                     <span class="pill pill-${esc(v.effectiveStatus)}">${esc(STATUS_LABELS[v.effectiveStatus] || v.effectiveStatus)}</span>
+                    ${v.reviewStatus === "passed" ? `<span class="pill pill-completed">已审通过</span>` : (v.reviewStatus === "retake" ? `<span class="pill pill-failed">待重拍</span>` : (v.effectiveStatus === "completed" ? `<span class="pill pill-running">待审片</span>` : ""))}
                   </div>
                   ${qcBits.length ? `<div class="qc-line">${esc(qcBits.join(" · "))}${v.qc && v.qc.warningCount ? ` · <span class="qc-warn">${v.qc.warningCount} 告警</span>` : ""}</div>` : ""}
                   ${v.effectiveStatus === "stale_running" && v.staleReason ? `<div class="stale-reason" title="${esc(v.staleReason)}">原任务已停：${esc(v.staleReason.slice(0, 48))}</div>` : ""}
@@ -834,6 +837,7 @@ function renderVideosTab(ws) {
                     ${v.totalTakeCount > 1 ? `<button type="button" class="btn btn-sm" data-open-takes="${esc(v.segment)}">选片 (${v.totalTakeCount})</button>` : ""}
                     ${v.effectiveStatus === "stale_running" && v.fallbackTake ? `<button type="button" class="btn btn-sm" data-select-take="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: v.segment, takeId: v.fallbackTake.takeId }))}" ${state.busyAction ? "disabled" : ""}>恢复上一版</button>` : ""}
                     ${(v.effectiveStatus === "stale_running" || v.effectiveStatus === "running") ? `<button type="button" class="btn btn-sm" data-reset-stale="${esc(JSON.stringify({ series: ws.series, episodeNo: ws.episodeNo, segment: v.segment }))}" ${state.busyAction ? "disabled" : ""}>重置状态</button>` : ""}
+                    ${v.openingSheetUrl ? `<button type="button" class="btn btn-sm" data-lightbox-url="${esc(v.openingSheetUrl)}" data-lightbox-cap="${esc(`${v.segment} 开场3秒密集帧(4fps)`)}">开场帧</button>` : ""}
                     ${v.contactSheetUrl ? `<button type="button" class="btn btn-sm" data-lightbox-url="${esc(v.contactSheetUrl)}" data-lightbox-cap="${esc(`${v.segment} 联系表`)}">联系表</button>` : ""}
                     ${v.packageRunId ? `<button type="button" class="btn btn-sm" data-open-run="${esc(v.packageRunId)}">详情</button>` : ""}
                   </div>

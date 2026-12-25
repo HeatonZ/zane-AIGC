@@ -253,9 +253,9 @@ export function snapshotTake(segmentRecord, take) {
   if (Array.isArray(take.outputs)) {
     take.outputs = sanitizeSegmentOutputs(take.outputs);
   }
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
-    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile"].includes(field)) delete segmentRecord[field];
+    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile"].includes(field)) delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
@@ -270,7 +270,7 @@ export function legacyTakes(record) {
     sceneRunId: record.sceneRunId,
     files: record.files,
     outputs: record.outputs || [],
-    ...Object.fromEntries(["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "qc", "trim", "trimmedFile"]
+    ...Object.fromEntries(["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile"]
       .filter(key => record[key] !== undefined).map(key => [key, record[key]])),
     error: record.error || null,
     wroteScript: Boolean(record.wroteScript),
@@ -382,6 +382,75 @@ function pruneSummaryToBudget(summary, activeKey = null) {
   }
 }
 
+export function computeStoryFingerprint(episodeDoc) {
+  const text = String(
+    episodeDoc?.script
+      || episodeDoc?.plan?.storyboard_story
+      || episodeDoc?.story?.downstream_story
+      || episodeDoc?.idea
+      || "",
+  ).trim();
+  if (!text) return "";
+  return hashStoreToken(text);
+}
+
+export function resolveStoryReviewStatus(episodeDoc) {
+  const review = episodeDoc?.story_review;
+  const currentFp = computeStoryFingerprint(episodeDoc);
+  if (!review || typeof review !== "object" || !review.verdict) {
+    return {
+      status: "pending",
+      stale: false,
+      verdict: null,
+      score: null,
+      level: null,
+      failedCheckCount: 0,
+      directorNotes: "",
+      at: null,
+    };
+  }
+  const verdict = String(review.verdict || "").toLowerCase();
+  const storedFp = String(review.storyFingerprint || "");
+  const stale = Boolean(verdict === "pass" && currentFp && storedFp && currentFp !== storedFp);
+  const status = stale ? "stale" : (verdict === "pass" ? "passed" : "revise");
+  return {
+    status,
+    stale,
+    verdict,
+    score: review.score ?? null,
+    level: review.level || null,
+    failedCheckCount: Number(review.failedCheckCount || 0),
+    directorNotes: String(review.director_notes || ""),
+    at: review.at || null,
+  };
+}
+
+export function resolveSegmentReviewStatus(segRecord) {
+  if (!segRecord || typeof segRecord !== "object") return "draft";
+  const status = String(segRecord.status || "draft").toLowerCase();
+  const rev = segRecord.director_review;
+  if (rev && rev.pendingRetake) return "retake";
+  if (status === "completed") {
+    const takeMatches = !segRecord.activeTakeId || !rev?.takeId || rev.takeId === segRecord.activeTakeId;
+    if (rev?.verdict === "pass" && takeMatches) return "passed";
+    return "pending";
+  }
+  return status === "running" ? "running" : (status === "failed" ? "failed" : "draft");
+}
+
+function compactStoryReview(review) {
+  if (!review || typeof review !== "object") return null;
+  return {
+    verdict: review.verdict || null,
+    score: review.score ?? null,
+    level: review.level || null,
+    failedCheckCount: Number(review.failedCheckCount || 0),
+    director_notes: review.director_notes ? String(review.director_notes).slice(0, 300) : "",
+    storyFingerprint: review.storyFingerprint || "",
+    at: review.at || null,
+  };
+}
+
 export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) {
   const key = episodeDoc.key;
   const segments = sortSegmentIds(episodeDoc.segments);
@@ -410,17 +479,21 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       previewFrames: Array.isArray(rec.previewFrames) ? rec.previewFrames.slice(0, 6).map(compactPreviewFrame) : [],
       lastFrame: rec.lastFrame || null,
       contactSheet: rec.contactSheet ? { ref: rec.contactSheet.ref || null, previewUrl: rec.contactSheet.previewUrl || null } : null,
+      openingSheet: rec.openingSheet ? { ref: rec.openingSheet.ref || null, previewUrl: rec.openingSheet.previewUrl || null } : null,
       qc: compactQcSummary(rec.qc),
       storyboard_image: rec.storyboard_image || null,
       keyframe_image: rec.keyframe_image || null,
       director_review: compactDirectorReview(rec.director_review),
+      reviewStatus: resolveSegmentReviewStatus(rec),
       target_seconds: rec.target_seconds ?? null,
       error: rec.error ? String(rec.error).slice(0, 300) : null,
       at: rec.at || null,
     };
   }
+  const storyReviewState = resolveStoryReviewStatus(episodeDoc);
   const stages = {
     story: Boolean(episodeDoc.story || episodeDoc.script || episodeDoc.idea),
+    storyReviewed: storyReviewState.status === "passed",
     plan: Boolean(episodeDoc.plan),
     assets: Boolean(
       episodeDoc.visual_assets
@@ -430,6 +503,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
     storyboard: Boolean(episodeDoc.storyboard),
     segmentsTotal: segments.length,
     segmentsCompleted: segments.filter(id => episodeDoc.segments[id]?.status === "completed").length,
+    segmentsReviewed: segments.filter(id => resolveSegmentReviewStatus(episodeDoc.segments[id]) === "passed").length,
     merged: Boolean(episodeDoc.mergedAt),
   };
 
@@ -477,6 +551,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       prop_assets: Array.isArray(episodeDoc.prop_assets) ? episodeDoc.prop_assets : [],
       voice_reference_audio: Array.isArray(episodeDoc.voice_reference_audio) ? episodeDoc.voice_reference_audio : [],
       stages,
+      story_review: compactStoryReview(episodeDoc.story_review),
       segments: compactSegments,
       mergedAt: episodeDoc.mergedAt || null,
       mergedFile: episodeDoc.mergedFile || null,

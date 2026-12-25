@@ -583,8 +583,8 @@ export async function generateStoryboard({ framework, inputs, log }) {
     .map((r) => (typeof r === "object" ? String(r.assetName || r.name || "").trim() : ""))
     .filter(Boolean);
   const visualConsistencyLock = (lockedCharacterNames.length || lockedSceneNames.length)
-    ? `【跨页视觉与服装硬锁定】全程严格保持已定妆角色的服装配色、发型与年龄感（${lockedCharacterNames.join("、") || "参考图角色"}），服装领口、袖口、花纹与配饰必须 100% 忠实于角色定妆参考图，严禁擅自增减毛领、绒边或更改主配色；主场景与昼夜光影基调统一（${lockedSceneNames.join("、") || "参考图场景"}），严禁在后半段漂移换衣或跳色温。`
-    : "";
+    ? `【跨页视觉与服装硬锁定】全程严格保持已定妆角色的服装配色、发型与年龄感（${lockedCharacterNames.join("、") || "参考图角色"}），服装领口、袖口、花纹与配饰必须 100% 忠实于角色定妆参考图，严禁擅自增减毛领、绒边或更改主配色；主场景与昼夜光影基调统一（${lockedSceneNames.join("、") || "参考图场景"}），严禁在后半段漂移换衣或跳色温。\n【第1格文字与画面朝向一致硬锁】每页分镜第 1 格的文字描述（机位正面/反打/侧拍、角色朝向与左右站位、背景围观者姿态）必须与实际绘制出的分镜图第 1 格完全一致，严禁文字写反打机位/背影、画面却画成正面仰拍。`
+    : "【第1格文字与画面朝向一致硬锁】每页分镜第 1 格的文字描述（机位正面/反打/侧拍、角色朝向与左右站位、背景围观者姿态）必须与实际绘制出的分镜图第 1 格完全一致，严禁文字写反打机位/背影、画面却画成正面仰拍。";
   const hasSingleSegmentTarget = Boolean(
     typeof inputs?.segment === "string"
     && inputs.segment.trim()
