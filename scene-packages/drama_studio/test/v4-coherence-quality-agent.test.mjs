@@ -1205,6 +1205,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const dirtyStyle = "3D国漫电影感横屏漫剧，16:9，高对比戏剧光影，青蓝冷调基底+紫白雷光爆点；角色外貌服装跨镜头严格一致。";
     expect(isCalmNonBurstShot("骨龄石暗沉无光，唐欣妍五指自然贴石微笑")).toBe(true);
     expect(isCalmNonBurstShot("骨龄石最下方凹槽骤然炸亮金光")).toBe(false);
+    expect(isCalmNonBurstShot("暗沉石碑骤然炸亮金光")).toBe(false);
     expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石暗沉无光，唐欣妍微笑")).not.toContain("雷光爆点");
     expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石暗沉无光，唐欣妍微笑")).toContain("青蓝冷调基底");
     expect(sanitizeStyleForNonBurstShot(dirtyStyle, "骨龄石最下方凹槽骤然炸亮金光")).toContain("紫白雷光爆点");
@@ -1328,5 +1329,9 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(videoCalls[1].inputValues.prompt).toContain("【本镜状态克制锁】");
     expect(videoCalls[2].inputValues.prompt).not.toContain("【本镜状态克制锁】");
     expect(runRes.outputs.receipt.subClipCount).toBe(3);
+    // run_segment 执行后仍须保留 panel_keyframes_source === "sequential_keyframes" 不被旧 storyboard_image 覆盖
+    const afterRun = (await mock.framework.store.get(eKey)).value;
+    expect(afterRun.segments.s03.panel_keyframes_source).toBe("sequential_keyframes");
+    expect(afterRun.segments.s03.storyboard_image.assetId).toBe("legacy-sheet-s03");
   });
 });

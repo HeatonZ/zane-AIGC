@@ -488,7 +488,8 @@ export function buildAudioConstraintBlock({ allowBackgroundMusic = false } = {})
 }
 
 const CALM_INACTIVE_SHOT_RE = /(?:暗沉|无光|未激活|尚未|平静|无特效|无雷光|无发光)/;
-const BURST_LIGHT_SHOT_RE = /(?:雷光|闪电|雷电|炸亮|爆炸|爆发|金光|光柱|电光|火光|炫光|异象)/;
+const BURST_LIGHT_SHOT_RE = /(?<!无)(?<!没有)(?<!未)(?:雷光|闪电|雷电|炸亮|爆炸|爆发|金光|光柱|电光|火光|炫光|异象)/;
+const EXPLICIT_NO_BURST_RE = /(?:无特效|无雷光|无发光|无电光|无光|没有光)/;
 const STYLE_BURST_CLAUSE_TAIL_RE = /[+＋、，,]\s*[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*/g;
 const STYLE_BURST_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷光|闪电|雷电|爆点|爆炸|强光|火光)[^+＋；;，,。]*?(?:[+＋、，,]\s*|$)/g;
 
@@ -496,8 +497,9 @@ const STYLE_BURST_CLAUSE_HEAD_RE = /(?:^|[；;。]\s*)[^+＋；;，,。]*?(?:雷
 export function isCalmNonBurstShot(shotText) {
   const txt = String(shotText || "");
   if (!txt) return false;
-  if (CALM_INACTIVE_SHOT_RE.test(txt)) return true;
-  return !BURST_LIGHT_SHOT_RE.test(txt);
+  if (EXPLICIT_NO_BURST_RE.test(txt)) return !/(?:骤然|炸亮|爆发|破防|猛然|轰然).{0,6}(?:金光|雷光|闪电|爆炸|光柱)/.test(txt);
+  if (BURST_LIGHT_SHOT_RE.test(txt)) return false;
+  return CALM_INACTIVE_SHOT_RE.test(txt) || true;
 }
 
 /** 对平静/未激活单镜净化全局 style 中的雷光/爆点词，避免跨镜色温与闪电跳变 */

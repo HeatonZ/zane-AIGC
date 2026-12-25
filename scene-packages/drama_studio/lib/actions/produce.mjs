@@ -605,10 +605,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     && plannedSeg.panel_keyframes.length > 0
     && Boolean(plannedSeg.panel_keyframes[0]?.ref);
   let autoSplitPanelKeyframes = null;
+  let autoSplitPanelKeyframesSource = null;
   if (useFirstFrameRefsFirstPanel && !isPerPanelRoute) {
     let resolvedFirst = explicitKeyframeRef || (hasSequentialKeyframes ? plannedSeg.panel_keyframes[0].ref : (!isMultiPanelSheet ? (segmentKeyframeImage || videoStoryboardImage) : null));
     if (hasSequentialKeyframes && !explicitKeyframeRef) {
       autoSplitPanelKeyframes = plannedSeg.panel_keyframes;
+      autoSplitPanelKeyframesSource = "sequential_keyframes";
     }
     if (!resolvedFirst && isMultiPanelSheet && inputs.dry_run !== true) {
       const cachedPanels = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
@@ -617,6 +619,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       if (cacheMatchesSheet) {
         resolvedFirst = cachedPanels[0].ref;
         autoSplitPanelKeyframes = cachedPanels;
+        autoSplitPanelKeyframesSource = plannedSeg?.panel_keyframes_source || segmentStoryboardImage || null;
       } else if (typeof framework?.localExport?.writePlan === "function") {
         const splitRes = await framework.localExport.writePlan({
           kind: "split-storyboard-panels",
@@ -628,6 +631,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         if (Array.isArray(splitRes?.panels) && splitRes.panels[0]?.ref) {
           resolvedFirst = splitRes.panels[0].ref;
           autoSplitPanelKeyframes = splitRes.panels;
+          autoSplitPanelKeyframesSource = segmentStoryboardImage || null;
         }
       }
     }
@@ -1044,7 +1048,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       }
       if (autoSplitPanelKeyframes && autoSplitPanelKeyframes.length > 0) {
         record.panel_keyframes = autoSplitPanelKeyframes;
-        if (segmentStoryboardImage) record.panel_keyframes_source = segmentStoryboardImage;
+        if (autoSplitPanelKeyframesSource) record.panel_keyframes_source = autoSplitPanelKeyframesSource;
       }
       if (hasExplicitDialogue && dialogueInfo.entries.length) {
         record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
@@ -1074,6 +1078,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   let files = [];
   let subClips = null;
   let splitPanelKeyframesUsed = autoSplitPanelKeyframes;
+  let splitPanelKeyframesSourceUsed = autoSplitPanelKeyframesSource;
   let concatKfBundle = null;
   try {
     if (isPerPanelRoute) {
@@ -1088,6 +1093,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       let panelKeyframes = explicitPanelKfs.length
         ? explicitPanelKfs.map((ref, idx) => ({ panelIndex: idx + 1, ref }))
         : (perCacheValid ? cachedPanelsForPer : []);
+      let resolvedPerSource = explicitPanelKfs.length
+        ? "explicit"
+        : (perCacheValid ? (plannedSeg?.panel_keyframes_source || segmentStoryboardImage || null) : null);
       if (panelKeyframes.length < panelBeats.length) {
         if (!segmentStoryboardImage || typeof framework?.localExport?.writePlan !== "function") {
           throw new Error("per_panel 模式缺少分镜图或 panel_keyframes，无法拆分单格首帧");
@@ -1100,11 +1108,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           title: `${label}-${segment}`,
         });
         panelKeyframes = Array.isArray(splitRes?.panels) ? splitRes.panels : [];
+        resolvedPerSource = segmentStoryboardImage || null;
       }
       if (panelKeyframes.length < panelBeats.length) {
         throw new Error(`分镜拆格数量不足：需要 ${panelBeats.length} 格，实际获得 ${panelKeyframes.length} 格`);
       }
       splitPanelKeyframesUsed = panelKeyframes;
+      splitPanelKeyframesSourceUsed = resolvedPerSource;
       const panelDurations = computePanelDurations(sceneInputs.time, panelBeats.length);
       const collectedSubClips = [];
       const collectedOutputs = [];
@@ -1307,7 +1317,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ep.segments[segment] = record;
       if (splitPanelKeyframesUsed && splitPanelKeyframesUsed.length > 0 && !candidateOnly) {
         record.panel_keyframes = splitPanelKeyframesUsed;
-        if (segmentStoryboardImage) record.panel_keyframes_source = segmentStoryboardImage;
+        if (splitPanelKeyframesSourceUsed) record.panel_keyframes_source = splitPanelKeyframesSourceUsed;
       }
       const take = record.takes.find(item => item.takeId === takeId);
       if (!take) return;
