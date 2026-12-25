@@ -14,7 +14,7 @@ import {
   splitSubtitleCues,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
-import { normalizeBool, normalizeRatioOption } from "./state.mjs";
+import { normalizeBool, normalizeRatioOption, toRuntimeMediaRef } from "./state.mjs";
 import {
   resolveEffectiveNegative,
   resolveEffectiveVoiceInstruct,
@@ -41,11 +41,11 @@ function clampBgmVolume(value) {
 
 export async function createStoryVideo({ framework, inputs = {}, log = framework.log }) {
   const storyLines = splitStoryIntoLines(inputs.story);
-  const uploadedImages = normalizeMediaList(inputs.images);
-  const uploadedReferenceImages = normalizeMediaList(inputs.reference_images);
-  const uploadedVoice = normalizeMediaList(inputs.voice_audio);
-  const voiceRef = normalizeMediaList(inputs.voice_reference);
-  const uploadedBgm = normalizeMediaList(inputs.bgm_audio);
+  const uploadedImages = normalizeMediaList(inputs.images).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const uploadedReferenceImages = normalizeMediaList(inputs.reference_images).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const uploadedVoice = normalizeMediaList(inputs.voice_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const voiceRef = normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const uploadedBgm = normalizeMediaList(inputs.bgm_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const characterPrompt = String(inputs.character_prompt ?? "").trim();
   const stylePreset = String(inputs.style_preset ?? "").trim();
   const styleLock = String(inputs.style_lock ?? "").trim();
@@ -66,9 +66,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const subtitleColor = VALID_COLORS.has(String(inputs.subtitle_color || "white_outline"))
     ? String(inputs.subtitle_color || "white_outline")
     : "white_outline";
-  const bgmMode = VALID_BGM_MODES.has(String(inputs.bgm_mode || "auto"))
-    ? String(inputs.bgm_mode || "auto")
-    : "auto";
+  const bgmMode = VALID_BGM_MODES.has(String(inputs.bgm_mode || "none"))
+    ? String(inputs.bgm_mode || "none")
+    : "none";
   const motion = VALID_MOTIONS.has(String(inputs.motion || "ken_burns"))
     ? String(inputs.motion || "ken_burns")
     : "ken_burns";
@@ -260,8 +260,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       hasCharacterRef: uploadedReferenceImages.length > 0 || Boolean(characterReferenceImage),
       hasAnchorRef: coverRefs.length > 0,
     });
-    const coverRes = await runBoundScene(framework, {
-      scene: "image",
+    const coverRes = await runImageScene(framework, {
       inputValues: {
         provider: "auto",
         prompt: coverPromptText,
@@ -270,7 +269,6 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         ...(coverRefs.length ? { images: coverRefs } : {}),
       },
       title: "故事视频封面",
-      expectType: "image_list",
       log,
     });
     coverImage = coverRes.media[0];

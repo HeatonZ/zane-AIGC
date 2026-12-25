@@ -4,6 +4,9 @@
  */
 
 const ACTION_META = {
+  ideate_topics: { label: "爆款选题", stage: "文案与设定" },
+  write_story: { label: "内置编剧", stage: "文案与设定" },
+  adapt_source: { label: "长文改编", stage: "文案与设定" },
   create_series: { label: "建系列", stage: "文案与设定" },
   update_series: { label: "更新系列设定", stage: "文案与设定" },
   delete_series: { label: "删除系列", stage: "文案与设定" },

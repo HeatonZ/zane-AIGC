@@ -82,8 +82,8 @@ export const __test = {
   estimateBgmSeconds,
   buildDefaultBgmCaption,
   evaluateStoryCraft,
+  resolveStoryTrack,
   assignFrameBeats,
   buildStoryWriterPromptBlock,
-  findAiCliches,
   findAiCliches,
 };

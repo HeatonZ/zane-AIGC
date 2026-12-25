@@ -21,6 +21,8 @@ import {
   updateDoc,
 } from "../state.mjs";
 import {
+  DEFAULT_IMAGE_STYLE,
+  DEFAULT_VOICE_INSTRUCT,
   isDefaultOrPresetStyle,
   isDefaultOrPresetVoiceInstruct,
   resolveEffectiveStyle,
@@ -28,7 +30,7 @@ import {
 } from "../style_presets.mjs";
 import { normalizeNarrativeGate, resolveStoryTrack } from "../narrative.mjs";
 
-function applySeriesFields(doc, inputs) {
+function applySeriesFields(doc, inputs, revision = 0) {
   const now = new Date().toISOString();
   if (inputs.series_bible !== undefined) doc.series_bible = String(inputs.series_bible ?? "").trim();
   if (inputs.story_track !== undefined && String(inputs.story_track).trim()) {
@@ -36,16 +38,18 @@ function applySeriesFields(doc, inputs) {
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
     const requestedGate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
-    // 禁止对已创建的系列从 strict 降级绕过门禁
-    const isExistingStrict = Boolean(doc.createdAt) && doc.updatedAt !== doc.createdAt && (doc.narrative_gate || "strict") === "strict";
+    // 禁止对已创建的系列从 strict 降级绕过门禁（基于 revision 判断，避免同毫秒创建/更新绕过）
+    const isExistingStrict = revision > 0 && (doc.narrative_gate || "strict") === "strict";
     doc.narrative_gate = isExistingStrict ? "strict" : requestedGate;
   }
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
   }
-  if (inputs.image_style !== undefined && String(inputs.image_style).trim()) {
-    doc.image_style = String(inputs.image_style).trim();
-  } else if (inputs.style_preset && isDefaultOrPresetStyle(doc.image_style)) {
+  const incomingStyle = inputs.image_style !== undefined ? String(inputs.image_style ?? "").trim() : "";
+  const isDefaultStyleInput = incomingStyle === DEFAULT_IMAGE_STYLE;
+  if (incomingStyle && !(inputs.style_preset && isDefaultStyleInput)) {
+    doc.image_style = incomingStyle;
+  } else if (inputs.style_preset && (isDefaultOrPresetStyle(doc.image_style) || isDefaultStyleInput)) {
     doc.image_style = resolveEffectiveStyle({ stylePreset: doc.style_preset });
   }
   if (inputs.style_lock !== undefined) doc.style_lock = String(inputs.style_lock ?? "").trim();
@@ -62,9 +66,11 @@ function applySeriesFields(doc, inputs) {
   if (inputs.voice !== undefined && String(inputs.voice).trim()) {
     doc.voice = String(inputs.voice).trim();
   }
-  if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
-    doc.voice_instruct = String(inputs.voice_instruct).trim();
-  } else if (inputs.style_preset && isDefaultOrPresetVoiceInstruct(doc.voice_instruct)) {
+  const incomingVoiceInstruct = inputs.voice_instruct !== undefined ? String(inputs.voice_instruct ?? "").trim() : "";
+  const isDefaultVoiceInput = incomingVoiceInstruct === DEFAULT_VOICE_INSTRUCT;
+  if (incomingVoiceInstruct && !(inputs.style_preset && isDefaultVoiceInput)) {
+    doc.voice_instruct = incomingVoiceInstruct;
+  } else if (inputs.style_preset && (isDefaultOrPresetVoiceInstruct(doc.voice_instruct) || isDefaultVoiceInput)) {
     doc.voice_instruct = resolveEffectiveVoiceInstruct({ stylePreset: doc.style_preset });
   }
   if (inputs.subtitle_position !== undefined && String(inputs.subtitle_position).trim()) {
@@ -127,8 +133,8 @@ export async function createSeries({ framework, inputs = {}, log }) {
     framework,
     key,
     () => createEmptySeries(series),
-    (current) => {
-      applySeriesFields(current, inputs);
+    (current, revision) => {
+      applySeriesFields(current, inputs, revision);
     },
     log,
   );
@@ -162,8 +168,8 @@ export async function updateSeries({ framework, inputs = {}, log }) {
     framework,
     key,
     () => createEmptySeries(series),
-    (current) => {
-      applySeriesFields(current, inputs);
+    (current, revision) => {
+      applySeriesFields(current, inputs, revision);
     },
     log,
   );

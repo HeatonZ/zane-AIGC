@@ -187,7 +187,11 @@ export async function manageAssets({ framework, inputs = {}, log }) {
       : inputs.asset_ref
         ? [inputs.asset_ref]
         : inputs.asset_id
-          ? [{ assetId: String(inputs.asset_id).trim(), assetName: inputs.asset_name }]
+          ? [{
+              assetId: String(inputs.asset_id).trim(),
+              assetVersion: Math.max(1, Number(inputs.asset_version) || 1),
+              assetName: inputs.asset_name,
+            }]
           : [];
     const incoming = rawRefs
       .map((item) => toCompactAssetRef(item, inputs.asset_name || "参考资产"))

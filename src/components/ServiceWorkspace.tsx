@@ -45,7 +45,7 @@ export function ServiceWorkspace({ presentation, title, summary, form, result, h
     <header className="sws-head">
       {onBack && <button type="button" className="sws-back" onClick={onBack} aria-label="返回全部服务">← 全部服务</button>}
       <div className="sws-head-copy">
-        {rail && <div className="sws-brand"><span className="sws-brand-mark" aria-hidden="true">✦</span><span className="sws-badge">IMAGE STUDIO</span></div>}
+        {rail && <div className="sws-brand"><span className="sws-brand-mark" aria-hidden="true">✦</span><span className="sws-badge">{workspace.badge ?? "IMAGE STUDIO"}</span></div>}
         <h1>{workspace.title ?? title}</h1>
         <p>{workspace.subtitle ?? summary ?? ""}</p>
       <div className="sws-head-meta">

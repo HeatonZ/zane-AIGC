@@ -6,29 +6,42 @@ import { buildAnchoredShotPrompt } from "../script.mjs";
 import { normalizeMediaList, runImageScene } from "../sdk.mjs";
 import {
   appendFrameTake,
+  assetRefIdentity,
   createEmptySeries,
   createEmptyStory,
   getSelectedFrameImage,
   loadDoc,
+  nextTakeId,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
   storyKey,
   storyStoreKey,
   syncStorySummary,
+  toRuntimeMediaRef,
   updateDoc,
 } from "../state.mjs";
 import { resolveEffectiveNegative, resolveEffectiveStyle } from "../style_presets.mjs";
 
 function collectActiveReferences(ctx, storyDoc, extraRefs = []) {
-  const charRefs = (ctx.character_assets || []).map((r) => r.url || r).filter(Boolean);
-  const sceneRefs = (ctx.scene_assets || []).map((r) => r.url || r).filter(Boolean);
-  const manualRefs = normalizeMediaList(extraRefs);
-  const combined = [...manualRefs, ...charRefs, ...sceneRefs];
-  if (combined.length) {
-    return { refs: combined.slice(0, 16), hasCharacterRef: manualRefs.length > 0 || charRefs.length > 0 };
+  const charRefs = (ctx.character_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const sceneRefs = (ctx.scene_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const manualRefs = normalizeMediaList(extraRefs).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const combined = [];
+  const seen = new Set();
+  for (const ref of [...manualRefs, ...charRefs, ...sceneRefs]) {
+    const id = assetRefIdentity(ref);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    combined.push(ref);
+    if (combined.length >= 16) break;
   }
-  const firstCompleted = (storyDoc.frames || []).map((f) => getSelectedFrameImage(f)).find(Boolean);
+  if (combined.length) {
+    return { refs: combined, hasCharacterRef: manualRefs.length > 0 || charRefs.length > 0 };
+  }
+  const firstCompleted = (storyDoc.frames || [])
+    .map((f) => toRuntimeMediaRef(getSelectedFrameImage(f)))
+    .find(Boolean);
   if (firstCompleted) {
     return { refs: [firstCompleted], hasCharacterRef: false };
   }
@@ -58,41 +71,41 @@ export async function produceFrame({ framework, inputs = {}, log }) {
     styleNegative: ctx.style_negative,
   });
 
-  const frames = Array.isArray(storyDoc.frames) ? storyDoc.frames : [];
+  const workingFrames = Array.isArray(storyDoc.frames) ? structuredClone(storyDoc.frames) : [];
   let targetIndices = [];
   if (targetFrameId.toLowerCase() === "all") {
-    targetIndices = frames
+    targetIndices = workingFrames
       .map((f, idx) => (!getSelectedFrameImage(f) ? idx : -1))
       .filter((idx) => idx >= 0);
-    if (!targetIndices.length && frames.length) {
-      targetIndices = frames.map((_, idx) => idx);
+    if (!targetIndices.length && workingFrames.length) {
+      targetIndices = workingFrames.map((_, idx) => idx);
     }
   } else {
-    const idx = frames.findIndex((f) => f.frameId === targetFrameId);
+    const idx = workingFrames.findIndex((f) => f.frameId === targetFrameId);
     if (idx >= 0) {
       targetIndices = [idx];
     } else if (inputs.frame_prompt && String(inputs.frame_prompt).trim()) {
-      frames.push({
+      workingFrames.push({
         frameId: targetFrameId,
-        index: frames.length + 1,
+        index: workingFrames.length + 1,
         text: String(inputs.frame_text || "").trim(),
         prompt: String(inputs.frame_prompt).trim(),
         selectedTakeId: null,
         takes: [],
       });
-      targetIndices = [frames.length - 1];
+      targetIndices = [workingFrames.length - 1];
     } else {
       throw new Error(`未找到静帧「${targetFrameId}」，请先调用 create_story 或传 frame_prompt`);
     }
   }
 
-  const produced = [];
+  const generatedItems = [];
   for (const idx of targetIndices) {
-    const frame = frames[idx];
+    const frame = workingFrames[idx];
     const overridePrompt = targetIndices.length === 1 && inputs.frame_prompt && String(inputs.frame_prompt).trim()
       ? String(inputs.frame_prompt).trim()
       : frame.prompt;
-    const { refs, hasCharacterRef } = collectActiveReferences(ctx, { frames }, inputs.reference_images);
+    const { refs, hasCharacterRef } = collectActiveReferences(ctx, { frames: workingFrames }, inputs.reference_images);
     const finalPrompt = buildAnchoredShotPrompt(overridePrompt, effectiveStyle, {
       hasCharacterRef,
       hasAnchorRef: refs.length > 0,
@@ -101,7 +114,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       styleNegative: effectiveNegative,
       symbolicPropMode: ctx.symbolic_prop_mode,
       shotIndex: idx,
-      totalShots: frames.length,
+      totalShots: workingFrames.length,
     });
 
     const res = await runImageScene(framework, {
@@ -116,37 +129,73 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       log,
     });
 
-    const nextSeq = (Array.isArray(frame.takes) ? frame.takes.length : 0) + 1;
-    const takeId = `take-${String(nextSeq).padStart(2, "0")}`;
-    const take = {
-      takeId,
-      image: res.media[0],
+    const createdAt = new Date().toISOString();
+    const image = res.media[0];
+    generatedItems.push({
+      frameId: frame.frameId,
+      text: frame.text || "",
+      overridePrompt,
+      image,
       runId: res.runId,
       prompt: finalPrompt,
-      createdAt: new Date().toISOString(),
-    };
-    frame.prompt = overridePrompt;
-    appendFrameTake(frame, take);
-    produced.push({
-      frameId: frame.frameId,
-      takeId,
-      image: take.image,
-      runId: res.runId,
       refCount: refs.length,
+      createdAt,
+    });
+    // Update local working copy only so subsequent frames in the same "all" batch can anchor to it.
+    appendFrameTake(frame, {
+      takeId: nextTakeId(frame.takes, "take"),
+      image,
+      runId: res.runId,
+      prompt: finalPrompt,
+      createdAt,
     });
   }
 
+  let producedByFrameId = new Map();
   const { value: savedDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (doc) => {
-      doc.frames = frames;
+      producedByFrameId = new Map();
+      if (!Array.isArray(doc.frames)) doc.frames = [];
+      for (const item of generatedItems) {
+        let targetFrame = doc.frames.find((f) => f && f.frameId === item.frameId);
+        if (!targetFrame) {
+          targetFrame = {
+            frameId: item.frameId,
+            index: doc.frames.length + 1,
+            text: item.text,
+            prompt: item.overridePrompt,
+            selectedTakeId: null,
+            takes: [],
+          };
+          doc.frames.push(targetFrame);
+        }
+        const takeId = nextTakeId(targetFrame.takes, "take");
+        if (item.overridePrompt) targetFrame.prompt = item.overridePrompt;
+        appendFrameTake(targetFrame, {
+          takeId,
+          image: item.image,
+          runId: item.runId,
+          prompt: item.prompt,
+          createdAt: item.createdAt,
+        });
+        producedByFrameId.set(item.frameId, takeId);
+      }
       doc.updatedAt = new Date().toISOString();
     },
     log,
   );
   await syncStorySummary(framework, savedDoc, log);
+
+  const produced = generatedItems.map((item) => ({
+    frameId: item.frameId,
+    takeId: producedByFrameId.get(item.frameId),
+    image: item.image,
+    runId: item.runId,
+    refCount: item.refCount,
+  }));
 
   const last = produced[produced.length - 1];
   return {

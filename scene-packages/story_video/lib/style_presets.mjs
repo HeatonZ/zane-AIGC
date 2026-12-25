@@ -105,7 +105,10 @@ export function resolveEffectiveStyle({ stylePreset = "", imageStyle = "", style
   const preset = resolveStylePreset(stylePreset);
   const custom = String(imageStyle || "").trim();
   const lock = String(styleLock || "").trim();
-  const base = custom || preset?.imageStyle || DEFAULT_IMAGE_STYLE;
+  const effectiveCustom = (preset && custom === DEFAULT_IMAGE_STYLE && preset.imageStyle !== DEFAULT_IMAGE_STYLE)
+    ? ""
+    : custom;
+  const base = effectiveCustom || preset?.imageStyle || DEFAULT_IMAGE_STYLE;
   if (lock && !base.includes(lock)) {
     return `${base}，画风硬锁定：${lock}`;
   }
@@ -114,9 +117,11 @@ export function resolveEffectiveStyle({ stylePreset = "", imageStyle = "", style
 
 export function resolveEffectiveVoiceInstruct({ stylePreset = "", voiceInstruct = "" } = {}) {
   const custom = String(voiceInstruct || "").trim();
-  if (custom) return custom;
   const preset = resolveStylePreset(stylePreset);
-  return preset?.voiceInstruct || DEFAULT_VOICE_INSTRUCT;
+  if (custom && !(preset && custom === DEFAULT_VOICE_INSTRUCT && preset.voiceInstruct !== DEFAULT_VOICE_INSTRUCT)) {
+    return custom;
+  }
+  return preset?.voiceInstruct || custom || DEFAULT_VOICE_INSTRUCT;
 }
 
 export function resolveEffectiveNegative({ stylePreset = "", styleNegative = "" } = {}) {

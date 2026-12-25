@@ -82,4 +82,27 @@ describe("story_video adminRuns projection", () => {
     expect(view.sections.some((s) => s.title === "封面画面描述")).toBe(true);
     expect(view.sections.some((s) => s.title === "执行回执摘要")).toBe(true);
   });
+
+  test("projects v3.5 writing actions with Chinese labels and 文案与设定 stage", () => {
+    for (const [action, label] of [
+      ["ideate_topics", "爆款选题"],
+      ["write_story", "内置编剧"],
+      ["adapt_source", "长文改编"],
+    ]) {
+      const view = presentStoryAdminRun({
+        run: {
+          packageRunId: `pr-${action}`,
+          packageId: "story_video",
+          status: "completed",
+          snapshot: {
+            inputs: { action, series: "测试系列", episode_no: "1" },
+            result: { outputs: { action, message: "ok" } },
+          },
+        },
+      });
+      expect(view.title).toContain(label);
+      expect(view.subtitle).toContain("文案与设定");
+      expect(view.badges.some((b) => b.label === label)).toBe(true);
+    }
+  });
 });

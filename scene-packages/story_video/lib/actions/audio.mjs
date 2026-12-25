@@ -14,6 +14,7 @@ import {
   storyKey,
   storyStoreKey,
   syncStorySummary,
+  toRuntimeMediaRef,
   updateDoc,
 } from "../state.mjs";
 import { resolveEffectiveVoiceInstruct } from "../style_presets.mjs";
@@ -28,7 +29,7 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     () => createEmptyStory(series, episodeNo),
   );
   const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
-  const uploadedVoice = normalizeMediaList(inputs.voice_audio);
+  const uploadedVoice = normalizeMediaList(inputs.voice_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
 
   let narration;
   if (uploadedVoice.length) {
@@ -47,8 +48,8 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
       throw new Error("当前故事尚未写入文案，请先调用 create_story 或上传 voice_audio");
     }
     const voiceRef = normalizeMediaList(inputs.voice_reference).length
-      ? normalizeMediaList(inputs.voice_reference)
-      : (ctx.voice_reference || []).map((r) => r.url || r).filter(Boolean);
+      ? normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean)
+      : (ctx.voice_reference || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
     const voiceInstruct = resolveEffectiveVoiceInstruct({
       stylePreset: ctx.style_preset,
       voiceInstruct: ctx.voice_instruct,
@@ -114,7 +115,7 @@ export async function generateBgm({ framework, inputs = {}, log }) {
     () => createEmptyStory(series, episodeNo),
   );
   const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
-  const uploadedBgm = normalizeMediaList(inputs.bgm_audio);
+  const uploadedBgm = normalizeMediaList(inputs.bgm_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
 
   let bgm;
   if (uploadedBgm.length) {
@@ -127,6 +128,9 @@ export async function generateBgm({ framework, inputs = {}, log }) {
       updatedAt: new Date().toISOString(),
     };
   } else {
+    if (ctx.bgm_mode === "upload") {
+      throw new Error("已选择使用自备配乐（upload），请上传「自备配乐」音频");
+    }
     const lines = Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines : [];
     const caption = buildDefaultBgmCaption(ctx.bgm_prompt, lines, ctx.style_preset);
     const durationSeconds = estimateBgmSeconds(lines);

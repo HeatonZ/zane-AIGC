@@ -48,6 +48,7 @@ from .story_video_compose import (
 )
 
 _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)")
+_ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
 _MEDIA_KINDS = {"image", "video", "audio"}
 _SCENE_TIMEOUT_SECONDS = 2100
 _EXPORT_LIMIT_BYTES = 512 * 1024 * 1024
@@ -411,6 +412,9 @@ class PackageRuntime:
             if isinstance(asset_id, str) and asset_id and type(version) is int and version > 0:
                 return {"assetId": asset_id, "assetVersion": version}
         if isinstance(value, str):
+            asset_match = _ASSET_MEDIA_URL.fullmatch(value.strip())
+            if asset_match is not None and int(asset_match.group(2)) > 0:
+                return {"assetId": unquote(asset_match.group(1)), "assetVersion": int(asset_match.group(2))}
             match = _ARCHIVE_URL.fullmatch(value)
             if match is not None:
                 src_run = await self._source_run(match[1], execution)
@@ -934,6 +938,10 @@ class PackageRuntime:
         work_dir: Path,
         stem: str,
     ) -> Path:
+        if isinstance(source, str):
+            asset_match = _ASSET_MEDIA_URL.fullmatch(source.strip())
+            if asset_match is not None and int(asset_match.group(2)) > 0:
+                source = {"assetId": unquote(asset_match.group(1)), "assetVersion": int(asset_match.group(2))}
         if isinstance(source, dict):
             asset_id, version = source.get("assetId"), source.get("assetVersion")
             if isinstance(asset_id, str) and asset_id and type(version) is int and version > 0:
@@ -1401,7 +1409,7 @@ class PackageRuntime:
     ) -> OperationResult:
         parent = await self._packages.get_package_run(package_run_id)
         if (parent is None or parent.status != "completed" or parent.package_id != package_id
-                or parent.owner_user_id != principal.user_id):
+                or (principal.role != "admin" and parent.owner_user_id != principal.user_id)):
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
 
         def _serve(path: Path, media_type: str, filename: str, disposition: str) -> OperationResult:
