@@ -5,6 +5,7 @@ import {
   formatDirectorTreatmentBlock,
 } from "../director.mjs";
 import {
+  MAX_SPEAKERS_PER_SEGMENT,
   MAX_STORYBOARD_SHEETS,
   assertContentGate,
   auditEpisodeContent,
@@ -224,7 +225,7 @@ export function buildBoardsFromContext({
       const dialogue = String(shot.dialogue || "").trim();
       const speaker = String(shot.speaker || "").trim();
       const speakers = Array.isArray(shot.speakers)
-        ? shot.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 2)
+        ? shot.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, MAX_SPEAKERS_PER_SEGMENT)
         : (speaker ? [speaker] : []);
       const durationSec = Math.max(3, Math.min(15, Math.round(Number(shot.duration_sec || shot.target_seconds || defaultSec))));
       const imagePrompt = String(shot.image_prompt || "").trim()
@@ -262,7 +263,7 @@ export function buildBoardsFromContext({
       const cameraMove = String(beat.camera_move || "电影感推进").trim();
       const dialogue = String(beat.dialogue || beat.dialogue_or_vo || beat.line || "").trim();
       const speakers = Array.isArray(beat.speakers) && beat.speakers.length
-        ? beat.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 2)
+        ? beat.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, MAX_SPEAKERS_PER_SEGMENT)
         : (beat.speaker ? [String(beat.speaker).trim()] : []);
       const speaker = String(beat.speaker || speakers[0] || "").trim();
       const durationSec = Math.max(3, Math.min(15, Math.round(Number(beat.duration_sec || beat.seconds || defaultSec))));
@@ -295,7 +296,7 @@ export function buildBoardsFromContext({
       const rec = episodeDoc.segments[segId];
       const summary = String(rec.brief || "").trim();
       const dialogue = Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.join(" / ") : "";
-      const speakers = Array.isArray(rec.speakers) ? rec.speakers.slice(0, 2) : [];
+      const speakers = Array.isArray(rec.speakers) ? rec.speakers.slice(0, MAX_SPEAKERS_PER_SEGMENT) : [];
       const durationSec = Math.max(3, Math.min(15, Math.round(Number(rec.target_seconds || defaultSec))));
       return {
         sheet_index: offset + idx + 1,
@@ -755,7 +756,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
   if (!isReplacePromptMode) {
     if (Number(formatPreset.minDialogueRatio || 0) >= 0.6) {
       prefixBlocks.push(
-        `【分镜对白保留与对白驱动硬约束】必须完整承接上游剧本/策划中的全部对白与第一人称内心 OS，严禁在拆镜时删空台词或改拍静音动作戏；至少 ${Math.round(formatPreset.minDialogueRatio * 100)}% 的分镜页须含实质对白（每页优先 2–4 句紧凑交锋台词/OS、1–2 名说话人，以正反打和微表情反差承接台词节奏）。`,
+        `【分镜对白保留与对白驱动硬约束】必须完整承接上游剧本/策划中的全部对白与第一人称内心 OS，严禁在拆镜时删空台词或改拍静音动作戏；至少 ${Math.round(formatPreset.minDialogueRatio * 100)}% 的分镜页须含实质对白（每页优先 2–4 句紧凑交锋台词/OS、1–3 名说话人，以正反打和微表情反差承接台词节奏）。`,
       );
     }
     if (storyboardMode === "single_frame") {

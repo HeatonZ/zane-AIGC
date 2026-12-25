@@ -3846,7 +3846,27 @@ describe("drama_studio full pipeline", () => {
       }),
     ).rejects.toThrow(/\[PREFLIGHT:UNKNOWN_ASSET_REF\].*char_11111111/);
 
-    // 4. 超过 2 名显式说话人
+    // 4a. 3 名显式说话人允许通过预检（dry_run 零算力）
+    const threeSpeakerDry = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "预检测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "三人争执",
+        dry_run: true,
+        dialogue: [
+          { speaker: "甲", text: "一" },
+          { speaker: "乙", text: "二" },
+          { speaker: "丙", text: "三" },
+        ],
+      },
+      runId: "pf-5a",
+    });
+    expect(threeSpeakerDry.outputs.dryRun).toBe(true);
+    expect(threeSpeakerDry.outputs.speakerBindings).toHaveLength(3);
+
+    // 4b. 超过 3 名显式说话人仍被拦截
     await expect(
       pkg.run({
         action: "run_segment",
@@ -3854,16 +3874,17 @@ describe("drama_studio full pipeline", () => {
           series: "预检测试剧",
           episode_no: "1",
           segment: "s01",
-          brief: "三人争执",
+          brief: "四人争执",
           dialogue: [
             { speaker: "甲", text: "一" },
             { speaker: "乙", text: "二" },
             { speaker: "丙", text: "三" },
+            { speaker: "丁", text: "四" },
           ],
         },
-        runId: "pf-5",
+        runId: "pf-5b",
       }),
-    ).rejects.toThrow(/\[PREFLIGHT:TOO_MANY_SPEAKERS\].*修复建议/);
+    ).rejects.toThrow(/\[PREFLIGHT:TOO_MANY_SPEAKERS\].*3.*修复建议/);
 
     // 5. 全程零次触发 video/image 场景调用
     expect(mock.sceneCalls).toHaveLength(0);

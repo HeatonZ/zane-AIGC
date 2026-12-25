@@ -27,7 +27,7 @@
 ## 验证方式
 
 - `bun test scene-packages/drama_studio/test/`
-- `$env:ZANE_PYTHON = "F:\code\zane-drama\Python\bin\python.exe"; bun run ci:local`
+- `$env:ZANE_PYTHON = "F:\code\zane-drama\.local\venv\Scripts\python.exe"; bun run ci:local`
 
 ## 边界与风险
 

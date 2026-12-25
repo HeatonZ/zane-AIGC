@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import createPackage from "../index.mjs";
 import { buildBoardsFromContext } from "../lib/actions/storyboard.mjs";
+import { buildStoryReviewChecklist } from "../lib/director.mjs";
+import { formatStandardPromptBlock } from "../lib/format_standards.mjs";
 import {
   extractExplicitlyNegatedText,
   resolveSegmentAssetBindings,
@@ -1936,5 +1938,183 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     const sbCall = mock.sceneCalls.find((c) => c.scene === "storyboard");
     expect(sbCall.inputValues.story).toContain("分镜对白保留与对白驱动硬约束");
+  });
+
+  test("v3.7.2 单段支持 3 个声音/说话人：Ref2VA 三音色对齐、4 角色同场优先发声角色音色、分镜保留 3 人与规则文案同步", async () => {
+    const videoCalls = [];
+    const mock = createMockFramework({
+      video: ({ runId, inputValues }) => {
+        videoCalls.push(inputValues);
+        return {
+          runId,
+          status: "completed",
+          outputs: [{ key: "video", type: "video_list", value: [{ url: `/api/v1/self/runs/${runId}/media/out.mp4`, kind: "video" }] }],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+
+    const charA = { assetId: "c-a", assetVersion: 1, assetName: "三声测试剧-林晚", voiceRef: "/v/linwan.wav", voiceNote: "清冷女声" };
+    const charB = { assetId: "c-b", assetVersion: 1, assetName: "三声测试剧-沉默路人", voiceRef: "/v/silent.wav", voiceNote: "低沉男声" };
+    const charC = { assetId: "c-c", assetVersion: 1, assetName: "三声测试剧-周执事", voiceRef: "/v/zhou.wav", voiceNote: "尖锐男声" };
+    const charD = { assetId: "c-d", assetVersion: 1, assetName: "三声测试剧-大长老", voiceRef: "/v/elder.wav", voiceNote: "苍老威严男声" };
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "三声测试剧",
+        series_bible: "四人同场对峙。",
+        format_preset: "3d_manju",
+        character_assets: [charA, charB, charC, charD],
+      },
+      runId: "v3-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "三声测试剧", episode_no: "1" },
+      runId: "v3-2",
+    });
+
+    // 1) Ref2VA 单段 3 名说话人（含 1 句内心 OS）+ 3 路参考音色一一对齐
+    const res3 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "三声测试剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "广场上众人对峙",
+        cast: ["c-a", "c-c", "c-d"],
+        dialogue: [
+          { speaker: "林晚", line: "这赌约我接下了。", mode: "dialogue" },
+          { speaker: "周执事", line: "别后悔！", mode: "dialogue" },
+          { speaker: "大长老", line: "这丫头不简单。", mode: "inner_monologue" },
+        ],
+        target_seconds: 12,
+      },
+      runId: "v3-3",
+    });
+    const call3 = videoCalls[0];
+    expect(call3.audio_references).toEqual(["/v/linwan.wav", "/v/zhou.wav", "/v/elder.wav"]);
+    expect(res3.outputs.receipt.audioRefMapping).toHaveLength(3);
+    expect(res3.outputs.receipt.audioRefMapping.map((m) => m.audio)).toEqual(["<Audio 1>", "<Audio 2>", "<Audio 3>"]);
+    expect(res3.outputs.receipt.speakerBindings.map((b) => `${b.speaker}:${b.audio}`)).toEqual([
+      "林晚:<Audio 1>",
+      "周执事:<Audio 2>",
+      "大长老:<Audio 3>",
+    ]);
+    expect(res3.outputs.receipt.voiceAlignmentWarnings).toBeUndefined();
+    expect(call3.prompt).toContain("using the timbre of <Audio 1>");
+    expect(call3.prompt).toContain("using the timbre of <Audio 2>");
+    expect(call3.prompt).toContain("using the timbre of <Audio 3>");
+    expect(call3.prompt).toContain("严禁多人同时张口叠声或互换声线");
+
+    // 2) 4 角色同场但仅 1/3/4 发声，第 2 名沉默角色不得挤占 3 路音色配额
+    const res4 = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "三声测试剧",
+        episode_no: "1",
+        segment: "s02",
+        brief: "林晚、沉默路人、周执事、大长老同时站立在广场上",
+        cast: ["c-a", "c-b", "c-c", "c-d"],
+        dialogue: [
+          { speaker: "林晚", line: "开始吧。" },
+          { speaker: "周执事", line: "看好了！" },
+          { speaker: "大长老", line: "肃静。" },
+        ],
+        target_seconds: 12,
+      },
+      runId: "v3-4",
+    });
+    const call4 = videoCalls[1];
+    expect(call4.audio_references).toEqual(["/v/linwan.wav", "/v/zhou.wav", "/v/elder.wav"]);
+    expect(res4.outputs.receipt.speakerBindings.map((b) => `${b.speaker}:${b.audio}`)).toEqual([
+      "林晚:<Audio 1>",
+      "周执事:<Audio 2>",
+      "大长老:<Audio 3>",
+    ]);
+
+    // 2b) 未显式传 cast 且 brief 未点全角色名时，earlyExplicitSpeakers 仍能保住全部 3 名发声角色及其音色
+    const resNoCast = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "三声测试剧",
+        episode_no: "1",
+        segment: "s03",
+        brief: "广场对峙",
+        dialogue: [
+          { speaker: "林晚", line: "动手吧。" },
+          { speaker: "周执事", line: "找死！" },
+          { speaker: "大长老", line: "慢着。" },
+        ],
+        target_seconds: 12,
+      },
+      runId: "v3-4b",
+    });
+    const callNoCast = videoCalls[2];
+    expect(callNoCast.audio_references).toEqual(["/v/linwan.wav", "/v/zhou.wav", "/v/elder.wav"]);
+    expect(resNoCast.outputs.receipt.speakerBindings.map((b) => `${b.speaker}:${b.audio}`)).toEqual([
+      "林晚:<Audio 1>",
+      "周执事:<Audio 2>",
+      "大长老:<Audio 3>",
+    ]);
+
+    // 3) 分镜推导保留全部 3 名说话人，不被 slice(0, 2) 截断
+    const boardsFromShots = buildBoardsFromContext({
+      storyboardShots: [{ sheet_index: 1, summary: "三人交锋", speakers: ["林晚", "周执事", "大长老"] }],
+      episodeDoc: {},
+      baseStory: "",
+      maxSheets: 3,
+      formatPreset: { recommendedSegmentSeconds: 12 },
+      style: "3D",
+      ratio: "9:16 (Portrait Widescreen)",
+      bible: "",
+    });
+    expect(boardsFromShots[0].speakers).toEqual(["林晚", "周执事", "大长老"]);
+
+    const boardsFromPlan = buildBoardsFromContext({
+      storyboardShots: null,
+      episodeDoc: {
+        plan: {
+          plan_json: {
+            beats: [{ summary: "三人对峙", speakers: ["林晚", "周执事", "大长老"], dialogue_or_vo: "来吧" }],
+          },
+        },
+      },
+      baseStory: "",
+      maxSheets: 3,
+      formatPreset: { recommendedSegmentSeconds: 12 },
+      style: "3D",
+      ratio: "9:16 (Portrait Widescreen)",
+      bible: "",
+    });
+    expect(boardsFromPlan[0].speakers).toEqual(["林晚", "周执事", "大长老"]);
+
+    const boardsFromSegs = buildBoardsFromContext({
+      storyboardShots: null,
+      episodeDoc: {
+        segments: {
+          s01: { segment: "s01", brief: "三人同场", speakers: ["林晚", "周执事", "大长老"], dialogue_lines: ["一", "二", "三"] },
+        },
+      },
+      baseStory: "",
+      maxSheets: 3,
+      formatPreset: { recommendedSegmentSeconds: 12 },
+      style: "3D",
+      ratio: "9:16 (Portrait Widescreen)",
+      bible: "",
+    });
+    expect(boardsFromSegs[0].speakers).toEqual(["林晚", "周执事", "大长老"]);
+
+    // 4) 提示词规则与审查清单文案均已更新为 ≤ 3 名
+    const storyBlock3d = formatStandardPromptBlock("3d_manju", "story");
+    expect(storyBlock3d).toContain("单段说话人 ≤ 3 名");
+    expect(storyBlock3d).not.toContain("单段说话人 ≤ 2 名");
+    const storyBlockShuang = formatStandardPromptBlock("vertical_shuangju", "story");
+    expect(storyBlockShuang).toContain("说话人 ≤ 3 名");
+    expect(storyBlockShuang).not.toContain("说话人 ≤ 2 名");
+    const checklist = buildStoryReviewChecklist();
+    expect(checklist[3].check).toContain("单段说话人 ≤ 3 名");
+    expect(checklist[3].check).not.toContain("单段说话人 ≤ 2 名");
   });
 });

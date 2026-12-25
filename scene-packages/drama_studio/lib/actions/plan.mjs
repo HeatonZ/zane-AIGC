@@ -208,7 +208,7 @@ export async function designPlan({ framework, inputs, log }) {
   const dialogueFirstEnabled = inherited.prompt_mode !== "replace" && Number(formatPreset.minDialogueRatio || 0) >= 0.6;
   if (dialogueFirstEnabled) {
     constraintParts.push(
-      `【策划对白主导与逐字保留硬要求】全集至少 ${Math.round(formatPreset.minDialogueRatio * 100)}% 的节拍必须包含实质对白（dialogue_or_vo 逐字写全，禁止只写“争执/嘲讽”概述）；每个 10–12 秒节拍安排 2–4 句紧凑交锋台词/第一人称 OS（总字数约 35–60 字、单拍说话人 ≤ 2 名），并在 storyboard_story 中逐字保留全部台词，严禁删减压缩成纯动作梗概。`,
+      `【策划对白主导与逐字保留硬要求】全集至少 ${Math.round(formatPreset.minDialogueRatio * 100)}% 的节拍必须包含实质对白（dialogue_or_vo 逐字写全，禁止只写“争执/嘲讽”概述）；每个 10–12 秒节拍安排 2–4 句紧凑交锋台词/第一人称 OS（总字数约 35–60 字、单拍说话人 ≤ 3 名），并在 storyboard_story 中逐字保留全部台词，严禁删减压缩成纯动作梗概。`,
     );
   }
   if (inherited.bible) {
