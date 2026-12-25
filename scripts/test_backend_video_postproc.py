@@ -418,10 +418,45 @@ class VideoPostprocPlanTests(unittest.TestCase):
         self.assertEqual(relay_vsr_target_dimensions(320, 240, 1080), {"width": 1440, "height": 1080})
         self.assertEqual(resolve_video_postproc_target(720, 1280, None), {"width": 1080, "height": 1920})
         self.assertEqual(resolve_video_postproc_target(320, 240, {"width": 640, "height": 480}), {"width": 640, "height": 480})
+        # Standard delivery sizes tolerate small 32px-grid aspect rounding (<= 4%) with matching orientation.
+        self.assertEqual(resolve_video_postproc_target(1344, 768, {"width": 1920, "height": 1080}), {"width": 1920, "height": 1080})
+        self.assertEqual(resolve_video_postproc_target(768, 1344, {"width": 1080, "height": 1920}), {"width": 1080, "height": 1920})
+        self.assertEqual(resolve_video_postproc_target(1152, 896, {"width": 1440, "height": 1080}), {"width": 1440, "height": 1080})
+        # Opposite orientation or non-standard aspect mismatch must still be rejected.
+        with self.assertRaises(ApiError):
+            resolve_video_postproc_target(1344, 768, {"width": 1080, "height": 1920})
         with self.assertRaises(ApiError):
             resolve_video_postproc_target(320, 240, {"width": 640, "height": 470})
         with self.assertRaises(ApiError):
             resolve_video_postproc_target(1280, 720, {"width": 640, "height": 360})
+
+    def test_resize_uses_lanczos_cover_crop_and_square_sar(self) -> None:
+        from pathlib import Path
+        from unittest.mock import AsyncMock, patch
+        import asyncio
+        from backend.engine.providers.video_postproc import VideoPostprocessHost
+
+        host = VideoPostprocessHost()
+        fake_run = AsyncMock(return_value=(0, b"", b""))
+        with patch("backend.engine.providers.video_postproc.run_process", fake_run):
+            asyncio.run(
+                host._resize(
+                    ffmpeg="ffmpeg",
+                    source=Path("in.mp4"),
+                    destination=Path("out.mp4"),
+                    width=1920,
+                    height=1080,
+                    has_audio=True,
+                    timeout_seconds=30,
+                    cancel_event=None,
+                )
+            )
+        argv = fake_run.await_args.args[0]
+        vf_index = argv.index("-vf") + 1
+        self.assertEqual(
+            argv[vf_index],
+            "scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080,setsar=1",
+        )
 
 
 class GpuPoolTests(unittest.TestCase):
