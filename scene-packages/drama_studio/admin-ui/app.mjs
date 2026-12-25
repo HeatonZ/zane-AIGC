@@ -1484,7 +1484,7 @@ function openRetakeModal(payload) {
     episodeNo: payload.episodeNo,
     segment: payload.segment,
     notes: payload.notes || "",
-    inheritPrev: true,
+    inheritPrev: false,
   };
   const modal = document.getElementById("retake-modal");
   const title = document.getElementById("retake-title");
@@ -1493,7 +1493,7 @@ function openRetakeModal(payload) {
   if (!modal || !title || !textarea || !inheritChk) return;
   title.textContent = `${payload.segment} · 出片 / 讲戏重拍`;
   textarea.value = payload.notes || "";
-  inheritChk.checked = true;
+  inheritChk.checked = false;
   modal.classList.remove("hidden");
   textarea.focus();
 }
@@ -1509,7 +1509,7 @@ function submitRetakeModal() {
   const textarea = document.getElementById("retake-notes-input");
   const inheritChk = document.getElementById("retake-inherit-prev");
   const notes = textarea ? textarea.value.trim() : "";
-  const inheritPrev = inheritChk ? Boolean(inheritChk.checked) : true;
+  const inheritPrev = inheritChk ? Boolean(inheritChk.checked) : false;
   const { series, episodeNo, segment } = state.retakeModal;
   closeRetakeModal();
   void runPackageAction(

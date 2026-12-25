@@ -336,6 +336,7 @@ export async function inspectEpisode({ framework, inputs }) {
           segment: segId,
           sheet_index: idx + 1,
           duration_sec: rec.target_seconds,
+          panel_count: rec.panel_count,
           speakers: Array.isArray(rec.speakers) ? rec.speakers : [],
           summary: rec.brief || "",
           beat_role: rec.director?.beat_role || "",

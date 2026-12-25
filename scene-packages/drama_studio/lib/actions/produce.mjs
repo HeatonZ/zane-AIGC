@@ -321,15 +321,20 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ratio: effectiveRatio,
     mp: effectiveMp,
   };
-  const explicitInheritPrev = inputs.inherit_prev_last_frame === true;
-  const inheritPrevLastFrame = inputs.inherit_prev_last_frame !== false;
-  const rawPreviousFrame = inheritPrevLastFrame ? resolvePreviousSegmentLastFrame(epBefore, segment) : null;
   const requestedPrevFrameMode = typeof inputs.prev_frame_mode === "string"
     ? inputs.prev_frame_mode.trim().toLowerCase()
     : "reference";
-  const prevFrameSkippedReason = (rawPreviousFrame && !explicitInheritPrev && requestedPrevFrameMode === "reference")
-    ? detectCrossSceneCutReason(epBefore, plannedSeg, rawPreviousFrame.prevSegment, brief)
-    : null;
+  const explicitInheritPrev = inputs.inherit_prev_last_frame === true;
+  const inheritPrevLastFrame = inputs.inherit_prev_last_frame === false
+    ? false
+    : (explicitInheritPrev || requestedPrevFrameMode === "first_frame");
+  const availablePreviousFrame = resolvePreviousSegmentLastFrame(epBefore, segment);
+  const rawPreviousFrame = inheritPrevLastFrame ? availablePreviousFrame : null;
+  const prevFrameSkippedReason = !inheritPrevLastFrame && availablePreviousFrame
+    ? `默认不承接上一段（${availablePreviousFrame.prevSegment}）尾帧（短剧快切以角色定妆、场景与本段分镜图为主锚；如需连续单镜头尾帧衔接，请显式传入 inherit_prev_last_frame=true）`
+    : ((rawPreviousFrame && !explicitInheritPrev && requestedPrevFrameMode === "reference")
+      ? detectCrossSceneCutReason(epBefore, plannedSeg, rawPreviousFrame.prevSegment, brief)
+      : null);
   const previousFrame = prevFrameSkippedReason ? null : rawPreviousFrame;
   const explicitStoryboardInput = inputs.storyboard_image ?? null;
   const explicitStoryboardRef = Array.isArray(explicitStoryboardInput)
@@ -853,7 +858,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       narrationViolations: dialogueInfo.narrationViolations || [],
       prevFrameDecision: {
         used: prevFrameUsed,
-        prevSegment: prevFrameUsed ? prevLastFrame.prevSegment : (rawPreviousFrame?.prevSegment || null),
+        prevSegment: prevFrameUsed ? prevLastFrame.prevSegment : (availablePreviousFrame?.prevSegment || null),
         mode: prevFrameModeUsed,
         ...(prevFrameSkippedReason ? { skippedReason: prevFrameSkippedReason } : {}),
         ...(prevFrameModeFallback ? { fallback: prevFrameModeFallback } : {}),
