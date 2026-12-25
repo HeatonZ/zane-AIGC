@@ -389,6 +389,17 @@ export function formatStandardPromptBlock(
         ? preset.segmentRules
         : [...preset.storyRules, ...preset.storyboardRules.slice(0, 1)];
   const rules = [...baseRules];
+  if (stage === "story" || stage === "plan" || stage === "storyboard") {
+    rules.push(
+      "【赌注前置 + 规则参照系（拒绝悬空爽点）】前 10 秒必须通过角色交锋把「具体赌注/危机后果」与「衡量高低的明确参照系（门槛、及格线、对比对象成绩）」说透；严禁不立规则就直接亮底牌，严禁只靠旁观者大喊“好厉害/才几岁”硬替观众解释爽点。",
+    );
+    rules.push(
+      "【冲突角色闭环（谁立靶子谁挨打脸，禁用一次性路人甲）】开场挑衅、质疑或立赌的角色必须优先使用有名字、有定妆或后续持续出场的角色（严禁在 s01 塞入骂完就永久消失的一次性路人甲）；反转高潮后 1–2 个镜头内必须切回同一位质疑者的阶梯破防反应（得意→僵死→失色/语塞），严禁“A 挑衅、从未露面的 B 震惊”的断链写法。",
+    );
+    rules.push(
+      "【主角人设反差戏眼（拒绝工具人冷面与空洞口号）】主角不得只会皱眉瞪眼或默默走路，必须紧扣剧名核心反差（如外软内狠、表面乖巧 vs 毒舌反杀/内心吐槽），前 2 段内至少落地 1 句带具体利益筹码或反差张力的金句/反套路动作；严禁空洞网文口号（如「拿稳满级开局」「记住这名字」「我是废物？」）。",
+    );
+  }
   if (stage === "story" || stage === "plan") {
     rules.push(
       "【单核事件拆碎与微回合呼吸感（严禁名场面跑马灯）】一集（哪怕 3–5 分钟）只聚焦 1 个核心冲突事件（最多 1 主 1 副），严禁无铺垫连切多个大事件或做成高光集锦；必须把同一件事拆碎成多轮递进微回合——先用 1–2 轮有效蓄压（轻视、加码赌注、当众立誓、围观拱火、信息差刺痛）把张力压紧，再通过局部反刺与反派强撑升级拉扯，最后集中释放大爽点与阶梯式变脸反应，结尾留新钩子。",
@@ -398,6 +409,9 @@ export function formatStandardPromptBlock(
     );
   }
   if (stage === "plan" || stage === "storyboard") {
+    rules.push(
+      "【单段 2–3 镜呼吸感 + 禁止动作机械腰斩与静音水段】8–12 秒单段优先安排 2–3 个可读镜头（每镜约 3–4 秒），避免 8 秒内硬塞 4 镜跳戏；严禁把同一个单一微动作（如亮金点/走路）机械腰斩成两段纯过场，每段必须有明确的新信息、新台词/OS 或情绪翻面，严禁整段零对白、零新冲突的纯走路/纯发光水段。",
+    );
     rules.push(
       "【画面具体可拍 + 单段 1–4 镜硬切结构】严禁写不可拍的抽象概念词（如“灰白线框”“气运金线”“眼底嫉恨一闪”），一律改写为具体物理光影、材质破坏、道具交互与面部肌肉微动作；每段按 1–4 个独立硬切镜头（Shot 1 → Shot 2…，最多 4 镜）编排，每个镜头写清「景别 + 单一主体动作 + 情绪转折 + 对应台词」，严禁把多个切镜动作揉成一整段推拉甩镜一镜到底。",
     );
@@ -453,6 +467,9 @@ const INNER_SPEAKER_MARKER_RE = /[（(\[【][^）)\]】]{0,28}(?:内心戏|内�
 const INNER_LINE_PREFIX_RE = /^(?:[（(\[【][^）)\]】]{0,28}(?:内心戏|内心独白|内心\s*OS|内心|心声|(?<![A-Za-z])OS(?![A-Za-z]))[^）)\]】]{0,28}[）)\]】]\s*)+/i;
 const MUSIC_NEGATION_RE = /(?:严禁|禁止|不要|不加|不含|无|拒绝|避免[^，。；\n]{0,8})(?:任何)?(?:(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐)(?:[\/、与和及或（）()\s]+(?:背景音乐|音乐|配乐|BGM|bgm|旋律|伴奏|插曲|乐器|管弦乐|交响乐))*)/g;
 const MUSIC_SIGNAL_RE = /背景音乐|BGM|bgm|配乐|插曲|伴奏|交响乐|管弦乐|钢琴曲|吉他配乐|鼓点配乐|燃向配乐|煽情配乐|电音配乐|音乐响起|音乐渐起|配乐响起|配乐起|BGM响起|响起[^，。；\n]{0,6}(?:音乐|旋律|配乐)/;
+const SLOGAN_CLICHE_RE = /记住这(?:个)?名字|拿稳满级开局|满级开局|我是废物[？?]?|抢光女主资源|走上人生巅峰|我命由我不由天|莫欺少年穷|三十年河东/;
+const DISPOSABLE_NPC_RE = /^(?:(?:路人|家长|旁人|围观|群众|男童|女孩|男孩|少年|大汉|妇人)(?:少年|男孩|女孩|甲|乙|丙|丁|A|B|\d)?|.*(?:路人|甲|乙|丙|丁))$/;
+const STAKES_OR_RULE_RE = /规矩|门槛|及格|淘汰|赶出|退婚|三年|废柴|废灵根|死罪|死局|死契|必死|会死|冻死|去死|找死|拼死|弄死|赌约|立赌|赌局|对赌|赔偿|赔礼|滚出去|滚下|滚蛋|逐出|不配|也配|配不配|资格|性命|一条命|保命|要命|筹码|代价|十岁|十二岁|契约|违约|下山|休书|家主|宗主|名额|禁令|禁地|年限|底线|条件|规则|标准|立誓/;
 
 function cleanEntityToken(raw) {
   return String(raw || "")
@@ -909,6 +926,147 @@ export function auditEpisodeContent({
       score -= 15;
       warnings.push(`中段存在超过 ${maxPayoffGap}s 的无推进空档（${deadWindows.join("、")}），存在无效水戏风险。`);
       recommendations.push(`砍掉空档区间的寒暄、走路背影或重复交代镜头，在每个 ${maxPayoffGap}s 窗口内补入至少 1 个有效蓄压（加码/立赌/拱火/信息差）或爽点/变脸/微钩子节拍。`);
+    }
+  }
+
+  // 8. 空洞网文口号检测
+  const fullDramaText = [
+    String(storyText || ""),
+    ...boardList.map((b) => [
+      b?.summary || "",
+      ...(Array.isArray(b?.panels) ? b.panels.map((p) => `${p?.visual || ""} ${p?.dialogue || ""}`) : []),
+    ].join(" ")),
+  ].join("\n");
+  const sloganMatch = fullDramaText.match(SLOGAN_CLICHE_RE);
+  const sloganOk = !sloganMatch;
+  checks.push({
+    dimension: "反空洞口号台词",
+    weight: 10,
+    passed: sloganOk,
+    detail: sloganOk
+      ? "未检测到空洞网文口号式台词"
+      : `检测到空洞网文口号「${sloganMatch[0]}」，缺乏具体利益筹码或人设反差`,
+  });
+  if (!sloganOk) {
+    score -= 10;
+    warnings.push(`检测到空洞网文口号「${sloganMatch[0]}」：易让观众觉得悬浮塑料，建议改为具体赌注、利益筹码或反差金句。`);
+    recommendations.push("删除空洞口号词，改写为直指具体死局/筹码的对手戏台词或毒舌反刺 OS。");
+  }
+
+  // 9. 一次性路人反派断链检测（至少 3 段时生效）
+  if (boardList.length >= 3) {
+    const firstBoard = boardList[0] || {};
+    const firstSpeakers = Array.from(new Set([
+      ...(Array.isArray(firstBoard.speakers) ? firstBoard.speakers : []),
+      ...(Array.isArray(firstBoard.panels) ? firstBoard.panels.map((p) => p?.speaker) : []),
+    ].map((s) => String(s || "").trim()).filter(Boolean)));
+    const disposableFirst = firstSpeakers.filter((s) => DISPOSABLE_NPC_RE.test(s));
+    if (disposableFirst.length) {
+      const restText = boardList.slice(1).map((b) => [
+        ...(Array.isArray(b?.speakers) ? b.speakers : []),
+        b?.summary || "",
+        b?.cut_out || "",
+        ...(Array.isArray(b?.panels) ? b.panels.map((p) => `${p?.speaker || ""} ${p?.visual || ""}`) : []),
+      ].join(" ")).join("\n");
+      const vanished = disposableFirst.filter((name) => !restText.includes(name));
+      const loopClosed = vanished.length === 0;
+      checks.push({
+        dimension: "冲突角色闭环（谁立靶子谁被打脸）",
+        weight: 10,
+        passed: loopClosed,
+        detail: loopClosed
+          ? "开场质疑/挑衅角色在后续分段有持续出场与反打闭环"
+          : `开场一次性路人角色（${vanished.join("、")}）在后续分段彻底消失，缺少被打脸反打`,
+      });
+      if (!loopClosed) {
+        score -= 10;
+        warnings.push(`冲突断链：s01 挑衅角色「${vanished.join("、")}」在后续分段再未出现，导致立了靶子没打脸。`);
+        recommendations.push("优先改用有名字/有定妆的常驻反派或执事出场挑衅，并在高潮反转后切回同一人的破防僵脸反打。");
+      }
+    }
+  }
+
+  // 10. 单段镜头过密检测（≥3 镜且平均 < 2.0s/镜）
+  if (boardList.length >= 1) {
+    const crowded = [];
+    boardList.forEach((b, idx) => {
+      const pCount = Array.isArray(b?.panels) ? b.panels.length : Number(b?.panel_count || 0);
+      const dur = Number(b?.duration_sec || preset.recommendedSegmentSeconds);
+      if (pCount >= 3 && Number.isFinite(dur) && dur > 0 && dur / pCount < 2.0) {
+        const segId = b?.segment || `s${String(b?.sheet_index || idx + 1).padStart(2, "0")}`;
+        crowded.push(`${segId}(${dur}s/${pCount}镜≈${(dur / pCount).toFixed(1)}s)`);
+      }
+    });
+    const shotPaceOk = crowded.length === 0;
+    if (!shotPaceOk) {
+      checks.push({
+        dimension: "单段镜头呼吸感",
+        weight: 10,
+        passed: false,
+        detail: `以下分段平均每镜低于 2.0s，节奏过密易跳戏：${crowded.join("、")}`,
+      });
+      score -= 10;
+      warnings.push(`单段镜头过密（${crowded.join("、")}），观众来不及看清表情与动作。`);
+      recommendations.push("8–12 秒分段优先控制在 2–3 个清晰镜头（每镜 3–4 秒），或拆分为多段展开。");
+    }
+  }
+
+  // 11. 中段静音零信息水段检测（仅对 ≥3 段且要求对白密度的体裁）
+  if (boardList.length >= 3 && Number(preset.minDialogueRatio) >= 0.4) {
+    const fillers = [];
+    for (let i = 1; i < boardList.length - 1; i++) {
+      const b = boardList[i] || {};
+      const hasDlg = (Array.isArray(b.speakers) && b.speakers.some((s) => String(s || "").trim()))
+        || (Array.isArray(b.panels) && b.panels.some((p) => String(p?.dialogue || "").trim().length > 0));
+      const bText = [
+        b.beat_role || "",
+        b.summary || "",
+        b.cut_out || "",
+        ...(Array.isArray(b.panels) ? b.panels.map((p) => `${p?.visual || ""} ${p?.dialogue || ""}`) : []),
+      ].join(" ");
+      if (!hasDlg && !PAYOFF_HOOK_SIGNAL_RE.test(bText)) {
+        fillers.push(b.segment || `s${String(b.sheet_index || i + 1).padStart(2, "0")}`);
+      }
+    }
+    const noFiller = fillers.length === 0;
+    checks.push({
+      dimension: "禁止静音零信息水段",
+      weight: 10,
+      passed: noFiller,
+      detail: noFiller
+        ? "中段均携带对白/OS 或有效冲突推进信号"
+        : `检测到零对白且无新冲突推进的过场水段：${fillers.join("、")}`,
+    });
+    if (!noFiller) {
+      score -= 10;
+      warnings.push(`检测到疑似注水过场段（${fillers.join("、")}）：整段无对白且无新冲突/信息增量。`);
+      recommendations.push("合并纯走路/纯发光过场，或补入推进因果与立人设的短句台词/内心 OS。");
+    }
+  }
+
+  // 12. 前两段规则参照系与赌注前置检测（≥3 段时生效）
+  if (boardList.length >= 3) {
+    const firstTwoText = [
+      String(storyText || "").slice(0, 400),
+      ...boardList.slice(0, 2).map((b) => [
+        b?.beat_role || "",
+        b?.summary || "",
+        ...(Array.isArray(b?.panels) ? b.panels.map((p) => `${p?.visual || ""} ${p?.dialogue || ""}`) : []),
+      ].join(" ")),
+    ].join(" ");
+    const hasStakesOrRule = STAKES_OR_RULE_RE.test(firstTwoText);
+    checks.push({
+      dimension: "前两段赌注与规则参照系",
+      weight: 10,
+      passed: hasStakesOrRule,
+      detail: hasStakesOrRule
+        ? "前两段已建立具体赌注/危机后果或规则门槛参照"
+        : "前两段未见明确赌注/规则门槛/对比参照，后续反转易变成“悬空爽点”",
+    });
+    if (!hasStakesOrRule) {
+      score -= 10;
+      warnings.push("前两段缺少「赌注后果」或「规则门槛参照系」，观众可能看不懂高潮到底有多厉害。");
+      recommendations.push("在 s01–s02 通过对手戏台词先立清规矩/门槛与失败代价，再掀底牌打脸。");
     }
   }
 

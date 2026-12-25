@@ -459,4 +459,128 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     const epSaved = (await mock.framework.store.get(stateMod.episodeStoreKey("超分主片剧", "1"))).value;
     expect(epSaved.segments.s01.files).toEqual(["/api/v1/self/runs/vid-hd-01/media/video-postproc-upscaled.mp4"]);
   });
+
+  test("v3.3.3 编剧规则升级：赌注规则前置、冲突角色闭环、反口号、禁静音水段与 inspect_episode contentAudit", async () => {
+    const { auditEpisodeContent, formatStandardPromptBlock } = await import("../lib/format_standards.mjs");
+
+    // 1. 提示词注入与 replace 绕过
+    for (const stage of ["story", "plan", "storyboard"]) {
+      const blk = formatStandardPromptBlock("3d_manju", stage);
+      expect(blk).toContain("赌注前置 + 规则参照系");
+      expect(blk).toContain("冲突角色闭环");
+      expect(blk).toContain("主角人设反差戏眼");
+    }
+    expect(formatStandardPromptBlock("3d_manju", "storyboard")).toContain("单段 2–3 镜呼吸感");
+    expect(formatStandardPromptBlock("3d_manju", "story", null, { promptMode: "replace", customPrompt: "自定义" }))
+      .not.toContain("赌注前置 + 规则参照系");
+
+    // 2. 劣质剧本应被精准检出全部 5 项问题
+    const badAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      storyText: "穿书成恶毒女配？拿稳满级开局。",
+      boards: [
+        {
+          sheet_index: 1,
+          duration_sec: 8,
+          speakers: ["路人少年"],
+          summary: "广场相遇",
+          panels: [
+            { shot_type: "中景", visual: "路人少年抬手", speaker: "路人少年", dialogue: "你太小了。" },
+            { shot_type: "近景", visual: "唐欣妍皱眉走路", speaker: "唐欣妍", dialogue: "拿稳满级开局。" },
+          ],
+        },
+        {
+          sheet_index: 2,
+          duration_sec: 8,
+          speakers: [],
+          summary: "继续走路发呆",
+          panels: [
+            { shot_type: "远景", visual: "缓步走向石阶", dialogue: "" },
+            { shot_type: "近景", visual: "石面发光", dialogue: "" },
+          ],
+        },
+        {
+          sheet_index: 3,
+          duration_sec: 5,
+          speakers: ["仁风"],
+          summary: "突然收尾反转",
+          panels: [
+            { shot_type: "近景", visual: "镜头一", dialogue: "厉害！" },
+            { shot_type: "近景", visual: "镜头二", dialogue: "" },
+            { shot_type: "全景", visual: "镜头三", dialogue: "" },
+          ],
+        },
+      ],
+    });
+    const failedDims = badAudit.checks.filter((c) => !c.passed).map((c) => c.dimension);
+    expect(failedDims).toContain("反空洞口号台词");
+    expect(failedDims).toContain("冲突角色闭环（谁立靶子谁被打脸）");
+    expect(failedDims).toContain("单段镜头呼吸感");
+    expect(failedDims).toContain("禁止静音零信息水段");
+    expect(failedDims).toContain("前两段赌注与规则参照系");
+
+    // 3. 合格剧本（立门槛 + 常驻执事闭环打脸 + 2镜/8s + 反差金句 + 断章钩子）应得满分
+    const goodAudit = auditEpisodeContent({
+      formatPreset: "3d_manju",
+      storyText: "未满十岁不得入宗，不合格直接逐出山门。",
+      boards: [
+        {
+          sheet_index: 1,
+          duration_sec: 8,
+          speakers: ["周执事", "唐欣妍"],
+          beat_role: "0-3秒立赌约冲突",
+          summary: "周执事搬出十二岁门槛羞辱赶人",
+          panels: [
+            { visual: "周执事冷笑指向山门", speaker: "周执事", dialogue: "宗门规矩未满十二岁直接滚下山！" },
+            { visual: "唐欣妍乖巧歪头冷声反刺", speaker: "唐欣妍", dialogue: "规矩写的是天赋，不是年龄。" },
+          ],
+        },
+        {
+          sheet_index: 2,
+          duration_sec: 8,
+          speakers: ["唐欣妍", "周执事"],
+          beat_role: "加码赌注反刺",
+          summary: "唐欣妍当众反问赌约，周执事冷笑加码",
+          panels: [
+            { visual: "周执事不屑冷笑挥袖", speaker: "周执事", dialogue: "测出废灵根你就跪着认错！" },
+            { visual: "唐欣妍眼神骤冷抬手按石", speaker: "唐欣妍", dialogue: "那若是满分呢？" },
+          ],
+        },
+        {
+          sheet_index: 3,
+          duration_sec: 8,
+          speakers: ["周执事"],
+          beat_role: "打脸反打与断章悬念",
+          summary: "五金点全亮，周执事脸色惨白语塞僵死，远处长老突然御剑而来",
+          panels: [
+            { visual: "周执事冷笑僵死脸色惨白后退", speaker: "周执事", dialogue: "这……不可能！" },
+            { visual: "高空骤然亮起剑影悬停", speaker: "", dialogue: "" },
+          ],
+        },
+      ],
+    });
+    expect(goodAudit.score).toBe(100);
+    expect(goodAudit.level).toBe("commercial_ready");
+
+    // 4. inspect_episode 自动透出 contentAudit
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    const st = await import("../lib/state.mjs");
+    await pkg.run({ action: "create_series", inputs: { series: "编剧审计剧", series_bible: "修仙" } });
+    await pkg.run({ action: "create_episode", inputs: { series: "编剧审计剧", episode_no: "1", script: "穿书后我要拿稳满级开局。" } });
+    const eKey = st.episodeStoreKey("编剧审计剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.storyboard = {
+      boards: [
+        { sheet_index: 1, duration_sec: 8, speakers: ["路人少年"], summary: "挑衅", panels: [{ visual: "冷笑", speaker: "路人少年", dialogue: "滚开。" }] },
+        { sheet_index: 2, duration_sec: 8, speakers: [], summary: "走路", panels: [{ visual: "上台阶", dialogue: "" }] },
+        { sheet_index: 3, duration_sec: 8, speakers: ["仁风"], summary: "惊呼", panels: [{ visual: "震惊", speaker: "仁风", dialogue: "厉害！" }] },
+      ],
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+    const insp = await pkg.run({ action: "inspect_episode", inputs: { series: "编剧审计剧", episode_no: "1" } });
+    expect(insp.outputs.contentAudit).toBeTruthy();
+    expect(insp.outputs.contentAudit.warnings.length).toBeGreaterThanOrEqual(2);
+    expect(insp.outputs.contentAudit.failedChecks.some((c) => c.dimension.includes("冲突角色闭环"))).toBe(true);
+  });
 });
