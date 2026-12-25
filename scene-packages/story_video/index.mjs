@@ -18,6 +18,7 @@ import { generateCover, selectCoverTake } from "./lib/actions/cover.mjs";
 import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { createStory, deleteStory, updateStory } from "./lib/actions/story.mjs";
+import { adaptSource, ideateTopics, writeStory } from "./lib/actions/write.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
 import { createStoryVideo } from "./lib/compose.mjs";
 import {
@@ -30,6 +31,7 @@ import {
 } from "./lib/script.mjs";
 import {
   assignFrameBeats,
+  buildStoryWriterPromptBlock,
   evaluateStoryCraft,
   findAiCliches,
   resolveStoryTrack,
@@ -38,6 +40,9 @@ import {
 export default function createPackage(framework) {
   const handlers = {
     create_story_video: (ctx) => createStoryVideo(ctx),
+    ideate_topics: (ctx) => ideateTopics(ctx),
+    write_story: (ctx) => writeStory(ctx),
+    adapt_source: (ctx) => adaptSource(ctx),
     create_series: (ctx) => createSeries(ctx),
     update_series: (ctx) => updateSeries(ctx),
     delete_series: (ctx) => deleteSeries(ctx),
@@ -77,7 +82,8 @@ export const __test = {
   estimateBgmSeconds,
   buildDefaultBgmCaption,
   evaluateStoryCraft,
-  resolveStoryTrack,
   assignFrameBeats,
+  buildStoryWriterPromptBlock,
+  findAiCliches,
   findAiCliches,
 };
