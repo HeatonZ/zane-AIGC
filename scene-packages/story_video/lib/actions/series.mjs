@@ -35,7 +35,7 @@ function applySeriesFields(doc, inputs) {
     doc.story_track = resolveStoryTrack(inputs.story_track).id;
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
-    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "warn");
+    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
   }
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
@@ -138,7 +138,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       series,
       storyTrack: trackGuide.id,
       storyTrackLabel: trackGuide.label,
-      narrativeGate: doc.narrative_gate || "warn",
+      narrativeGate: doc.narrative_gate || "strict",
       trackGuide,
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
@@ -147,7 +147,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
-      message: `已保存系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "warn"}），后续故事将自动继承画风、音色与定妆参考资产。`,
+      message: `已保存系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "strict"}），后续故事将自动继承画风、音色与定妆参考资产。`,
     },
   };
 }
@@ -172,7 +172,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       series,
       storyTrack: trackGuide.id,
       storyTrackLabel: trackGuide.label,
-      narrativeGate: doc.narrative_gate || "warn",
+      narrativeGate: doc.narrative_gate || "strict",
       trackGuide,
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
@@ -181,7 +181,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
-      message: `已更新系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "warn"}）。`,
+      message: `已更新系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "strict"}）。`,
     },
   };
 }

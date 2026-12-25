@@ -1,9 +1,9 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.3.2",
-    "summary": "第三人称说书人连环画静帧工坊：内置强叙事引擎与说书人高密分镜标准（10–18 字短动作句、5–8 秒/镜、单集镜数不设上限、光影随剧情自适应、默认 dylan 说书人音色），支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与 4× 防抖合片。",
-    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 说书人连环画标准与强叙事引擎（v3.3.2）：默认说书人音色 dylan；内置 5 类高完播赛道（人性微悬疑/反转故事、中老年现实反转/晚年清醒、现代暗黑寓言、冷门真实历史/人物切片、反常识认知拆解），支持故事卖点三问（hook_line / twist_or_insight / takeaway）、高密分镜节奏质检（5–8 秒/张、10–18 字短动作句、单集静帧镜数不设上限）、光影随剧情自适应与 AI 陈词滥调门禁（narrative_gate: warn / strict）。\n2. 一键直出（create_story_video）：兼容极简单页体验，粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用，调整静帧/字幕/动效后零重复配音成本快速重合成 MP4。\n\n【说书人内容创作与验收硬规】\n- 短句动作化：每句 10–18 字，一句写一个具体动作或画面，靠动作层层蓄力，忌四五十字梗概式总结。\n- 高密分镜：每 5–8 秒换一张静帧（单集镜数不设上限，按篇幅自然配镜），避免单图停留超过 10 秒。\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光；不要对非惊悚题材一刀切添加“低饱和暖灰/青灰雨夜/阴森暗角”。\n- 严禁空镜慢抒情开场（如“深秋细雨蒙蒙的江南老街、青石板、老修表匠、泛黄信纸、背影渐远”）；前 3 秒必须抛出反常细节、具体数字或冲突。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode。\n- 回执中 visualVerified=false 表示尚未人工看图/看片验收，请结合静帧画廊、封面预览与成片播放器核对。",
+    "version": "3.4.0",
+    "summary": "第三人称说书人连环画静帧工坊：内置强叙事多波峰引擎（默认 strict 严格门禁、密集小钩子与爽点兑现质检、保留 warm_chronicle 温情纪实赛道、光影随剧情自适应、默认 dylan 说书人音色），支持系列继承、定妆资产库、逐镜抽卡选图、故事封面制作与 4× 防抖合片。",
+    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 强叙事多波峰引擎与严格门禁（v3.4.0）：默认说书人音色 dylan；默认开启 narrative_gate=strict 严格质检；内置 5 类强冲突高爽感赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）+ 1 类温情纪实克制赛道（warm_chronicle），强制校验卖点三问（hook_line / twist_or_insight / takeaway）与中段钩子密度、爽点兑现（可选 payoff_line）及空洞流水账拦截。\n2. 一键直出（create_story_video）：粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n\n【说书人内容创作与验收硬规（v3.4.0）】\n- 拒绝空洞动作流水账：每句 12–22 字，必须推进一步信息差、台词交锋、利益筹码或冲突升级；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作。\n- 密集钩子与多波峰爽点：中长篇每 4–6 镜（约 120–150 字）必须抛 1 个小钩子/新危机/嚣张加码或局部伏笔；强冲突赛道走「强钩立赌注 → 羞辱加码 → 伏笔小反转 → 绝境压迫 → 底牌拍脸大反转 → 反派吃瘪/赔钱/落败爽点兑现 → 金句收尾」闭环。\n- 温情纪实分流：偏温情/纪实克制题材请显式选择 story_track=warm_chronicle，保留真实细节与克制余味，不强行硬塞打脸爽点。\n- 默认门禁 strict：未通过叙事质检直接打回，请按返回的 issues 逐条改写后再提交（仅测试或特殊场景可手动传 narrative_gate=warn/off）。\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
     "adminRuns": {
       "enabled": true,
       "label": "故事视频",
@@ -92,6 +92,7 @@
           "hidden_history",
           "counter_intuitive",
           "silver_wisdom",
+          "warm_chronicle",
           "freeform"
         ],
         "defaultValue": "freeform"
@@ -99,14 +100,14 @@
       {
         "key": "narrative_gate",
         "type": "select",
-        "label": "叙事质量门禁（warn 输出质检评分与建议 / strict 未过审拒绝创建 / off 关闭）",
+        "label": "叙事质量门禁（默认 strict 未过审直接打回重写 / warn 仅输出评分建议 / off 关闭）",
         "required": false,
         "options": [
-          "warn",
           "strict",
+          "warn",
           "off"
         ],
-        "defaultValue": "warn"
+        "defaultValue": "strict"
       },
       {
         "key": "hook_line",
@@ -131,6 +132,14 @@
         "required": false,
         "placeholder": "例如：有些时间不是用来修复的，而是用来提醒活下来的人别忘掉的。",
         "maximum": 120
+      },
+      {
+        "key": "payoff_line",
+        "type": "text",
+        "label": "故事卖点四：爽点兑现与反派代价（强冲突赛道建议填写；温情纪实赛道可留空）",
+        "required": false,
+        "placeholder": "例如：老人当众亮出三年前的公证遗嘱和转账铁证，嚣张的儿子媳妇哑口无言、灰溜溜搬出老宅。",
+        "maximum": 160
       },
       {
         "key": "story",
@@ -320,8 +329,8 @@
         "type": "textarea",
         "label": "配音语气与语速（未传配音时生效）",
         "required": false,
-        "defaultValue": "第三人称说书人娓娓道来地讲故事，沉稳有画面感，语速稍慢，自然停顿，不播音腔，句尾沉稳落下",
-        "placeholder": "控制说书人旁白的语速与情绪，例如：第三人称说书人娓娓道来地讲故事，沉稳有画面感，语速稍慢，自然停顿，不播音腔，句尾沉稳落下"
+        "defaultValue": "第三人称说书人讲故事，节奏利落有张力，吐字干脆清晰，冲突和反转前微顿蓄力、亮底牌时加重语气，不拖沓不播音腔",
+        "placeholder": "控制说书人旁白的语速与情绪，例如：第三人称说书人讲故事，节奏利落有张力，吐字干脆清晰，冲突和反转前微顿蓄力、亮底牌时加重语气，不拖沓不播音腔"
       },
       {
         "key": "voice_reference",
@@ -538,7 +547,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "静帧故事视频全链路工具集（v3.3.2 说书人连环画标准）：默认 Qwen TTS 音色 dylan；内置 5 类高完播赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）、故事卖点三问（hook_line / twist_or_insight / takeaway）、高密分镜与短句动作化质检（建议每句 10–18 字、每 5–8 秒换一图、单集镜数不设上限）及 AI 味门禁（narrative_gate: warn / strict）。光影与色调随剧情场景自然变化：日常/白天/喜庆/温情题材保持明亮通透有烟火气，仅悬疑/怪谈/夜戏使用暗调，切勿对普通故事默认套用“低饱和暖灰/青灰雨夜”。文字/数字/印章易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+      "description": "静帧故事视频全链路工具集（v3.4.0 强叙事多波峰标准）：默认 Qwen TTS 音色 dylan、默认叙事门禁 narrative_gate=strict（空洞流水账/缺中段钩子/缺爽点直接拦截打回）；内置 5 类强冲突爽感赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）+ 1 类温情纪实克制赛道（warm_chronicle）。写文案时每句必须推进信息差、台词交锋或筹码变化，严禁连续堆砌无冲突机械动作；中长篇每 120–150 字埋 1 个小钩子/转折，大反转后写清爽点兑现（可选填 payoff_line）。光影随剧情自然变化，文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
@@ -558,6 +567,7 @@
             "hook_line",
             "twist_or_insight",
             "takeaway",
+            "payoff_line",
             "images",
             "voice_audio",
             "ratio",
@@ -593,7 +603,7 @@
         {
           "action": "create_series",
           "toolName": "create_series",
-          "description": "新建故事系列并保存全局设定（叙事赛道 story_track、叙事门禁 narrative_gate、画风预设、画风锁、负向词、说书人音色、字幕、画幅、symbolic_prop_mode 与参考资产），后续故事自动继承并返回该赛道的 5 拍创作模板。",
+          "description": "新建故事系列并保存全局设定（叙事赛道 story_track、叙事门禁 narrative_gate 默认 strict、画风预设、画风锁、负向词、说书人音色、字幕、画幅、symbolic_prop_mode 与参考资产），后续故事自动继承并返回该赛道的多波峰创作模板。",
           "inputFields": [
             "series",
             "series_bible",
@@ -675,7 +685,7 @@
         {
           "action": "create_story",
           "toolName": "create_story",
-          "description": "在指定系列下创建一篇故事：强制执行叙事质检（检查前 3 秒钩子、信息差反转、核心落点与 AI 味黑名单；narrative_gate=strict 时未达标直接拦截），自动切分字幕并按 5 拍结构（hook→setup→escalation→twist→cost→aftermath）初始化静帧队列。",
+          "description": "在指定系列下创建一篇故事：默认 strict 严格执行叙事质检（检查前 3 秒钩子、中段钩子密度、爽点兑现、空洞动作流水账与 AI 味黑名单；未达标直接拦截打回；偏温情纪实请选 story_track=warm_chronicle），自动切分字幕并按多波峰节拍（hook→setup→mini_hook→escalation→foreshadow→twist→payoff→cost→aftermath）初始化静帧队列。",
           "inputFields": [
             "series",
             "episode_no",
@@ -685,6 +695,7 @@
             "hook_line",
             "twist_or_insight",
             "takeaway",
+            "payoff_line",
             "story",
             "image_prompts",
             "images",
@@ -727,6 +738,7 @@
             "hook_line",
             "twist_or_insight",
             "takeaway",
+            "payoff_line",
             "story",
             "image_prompts",
             "style_preset",

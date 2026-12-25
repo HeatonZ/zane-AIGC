@@ -298,6 +298,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
                 "story": "雨夜里，老猫推开了阁楼的窗。\n它看见桌上放着一封旧信。",
+                "narrative_gate": "off",
                 "images": [uploaded_img.reference],
                 "voice_audio": [uploaded_audio.reference],
                 "bgm_mode": "auto",
@@ -326,6 +327,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
 
             denied = await self.run_package("story_video", {
                 "story": "偷用他人素材",
+                "narrative_gate": "off",
                 "images": [uploaded_img.reference],
                 "voice_audio": [uploaded_audio.reference],
                 "bgm_mode": "none",
@@ -667,6 +669,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
                 "story": "夜风吹过长街。",
+                "narrative_gate": "off",
                 "images": [uploaded_img.reference],
                 "voice": "dylan",
                 "bgm_mode": "auto",
@@ -716,6 +719,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
                 "story": "夜风吹过长街。远处的灯火渐渐亮起。",
+                "narrative_gate": "off",
                 "voice": "dylan",
                 "voice_instruct": "像聊天一样娓娓道来，语速偏慢",
                 "bgm_mode": "none",
@@ -773,6 +777,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
                 "story": "这天，她又多摆一副碗筷。她不说话，把筷子摆正。",
+                "narrative_gate": "off",
                 "character_prompt": "七十岁银发中国老太太，穿深蓝色棉袄，神情慈祥克制",
                 "image_style": "温暖写实数字插画，暖黄灯光，画面无文字",
                 "bgm_mode": "none",

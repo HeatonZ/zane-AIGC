@@ -94,6 +94,7 @@ describe("story_video v3.0.0 — backward-compatible one-click mode", () => {
     const res = await pkg.run({
       inputs: {
         story: "第一句故事。\n第二句故事。",
+        narrative_gate: "off",
         images: [
           { assetId: "img-1", assetVersion: 1 },
           { assetId: "img-2", assetVersion: 1 },
@@ -122,6 +123,7 @@ describe("story_video v3.0.0 — backward-compatible one-click mode", () => {
     const res = await pkg.run({
       inputs: {
         story: "清晨的巷口飘着豆浆香。\n老人笑着递来一碗热汤。",
+        narrative_gate: "off",
         image_prompts: "清晨老街巷口\n热气腾腾的豆浆摊",
         subtitle_position: "bottom",
         subtitle_size: "xlarge",
@@ -162,6 +164,7 @@ describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
       action: "create_series",
       inputs: {
         series: "深夜茶馆怪谈",
+        narrative_gate: "off",
         style_preset: "中式怪谈水墨",
         style_lock: "宣纸青灰墨韵",
         symbolic_prop_mode: true,
@@ -552,6 +555,7 @@ describe("story_video v3.3.0 — storyteller comic standard & default dylan voic
       action: "create_story_video",
       inputs: {
         story: "老周今年七十，退休金六千八。\n小儿子一开口，就要借二十万买车。\n老周没急着骂，先泡了壶老茶。",
+        narrative_gate: "off",
         image_prompts: "中景：七十岁老人在老客厅泡茶\n近景：茶杯热气腾腾",
       },
     });
@@ -677,5 +681,171 @@ describe("story_video v3.3.2 — plot-adaptive lighting & anti-gloom defaults", 
     });
     expect(anchorShot).toContain("光影冷暖与明暗随当前剧情场景自然变化");
     expect(anchorShot).not.toContain("以参考图为画风与色调基准");
+  });
+});
+
+describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff craft & warm_chronicle track", () => {
+  test("defaults narrative_gate to strict in create_series, create_story and create_story_video", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    const sRes = await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "默认严审测试",
+        story_track: "silver_wisdom",
+      },
+    });
+    expect(sRes.outputs.narrativeGate).toBe("strict");
+
+    await expect(
+      pkg.run({
+        action: "create_story",
+        inputs: {
+          series: "默认严审测试",
+          episode_no: "1",
+          story: "老周蹲下码好蒸笼，抱起砖砌灶，划着火柴塞进灶膛，端上面条。",
+        },
+      }),
+    ).rejects.toThrow("故事叙事门禁未通过");
+
+    await expect(
+      pkg.run({
+        action: "create_story_video",
+        inputs: {
+          story: "老周蹲下码好蒸笼，抱起砖砌灶。",
+        },
+      }),
+    ).rejects.toThrow("故事叙事门禁未通过");
+  });
+
+  test("blocks hollow mechanical action-list stories, flags low hook density & weak payoff, and caps failed grade at C", () => {
+    const hollowActionStory = [
+      "老周蹲下，双手托起笼底。",
+      "他把蒸笼一层层码好。",
+      "老厨班六个人站在门外。",
+      "老班的家伙卸在墙根。",
+      "老周抱起砖，蹲在院墙外。",
+      "六个人递砖，一块块砌灶。",
+      "老周划着火柴，塞进灶膛。",
+      "灶膛里慢慢冒出火苗。",
+      "大锅里倒进两桶清水。",
+      "帮工撕开袋子倒进锅里。",
+      "第一盘菜端上大圆桌。",
+      "大家夹起筷子尝了一口。",
+      "众人把筷子慢慢放回桌上。",
+      "老周转身掀开木头笼盖。",
+      "白色蒸汽从笼屉里冒出来。",
+      "长寿面盛进旧碗端上桌子。",
+      "院子里的人排起队伍拿碗。",
+      "餐车慢慢开出村口远去了。",
+    ].join("\n");
+
+    const audit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "70岁老厨师老周带着六口木蒸笼来办寿宴。",
+      twistOrInsight: "老周靠手艺赢得了寿宴。",
+      takeaway: "手艺比省事更重要。",
+      story: hollowActionStory,
+      frameCount: 18,
+    });
+    expect(audit.passed).toBe(false);
+    expect(audit.grade).toBe("C");
+    const codes = audit.issues.map((it) => it.code);
+    expect(codes).toContain("NO_TURNING_SIGNAL");
+    expect(codes).toContain("FLAT_ACTION_LIST");
+    expect(codes).toContain("WEAK_PAYOFF");
+
+    const sparseTurnStory = [
+      "七十岁老周退休金六千八，儿子当众逼他把老宅过户给小舅子。",
+      "儿子拍着桌子喊，今天不签字，以后养老别指望我管一分钱。",
+      "一屋亲戚跟着帮腔，说老人留着房子也没用，不如早点给年轻人。",
+      "儿媳把过户合同甩到饭桌上，顺手拿走了老周的身份证和户口本。",
+      "老周低头喝了口茶，慢悠悠翻开抽屉里的旧文件袋，一句话没说。",
+      "客厅里的挂钟滴答响了十分钟，全家人以为老周终于要低头签字。",
+      "儿子得意地拧开签字笔盖，把笔硬塞进老周手里催着快点按手印。",
+      "老周却把三年前的公证遗嘱和三十万拆迁款明细拍在了饭桌正中。",
+      "全家人看清公证章和借款签字，儿子当众傻眼，脸涨得通红。",
+      "亲戚们瞬间鸦雀无声，儿媳灰溜溜把身份证放回桌上不敢再吭声。",
+      "老周收回房本立下规矩，房子归自己住，谁想占便宜一分也别想。",
+    ].join("\n");
+    const sparseAudit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "七十岁老周退休金六千八，儿子当众逼他把老宅过户给小舅子。",
+      twistOrInsight: "老周却拍出三年前的公证遗嘱和三十万欠条。",
+      takeaway: "晚年体面靠底牌，不靠赌良心。",
+      payoffLine: "儿子当众傻眼哑口无言，儿媳灰溜溜归还证件。",
+      story: sparseTurnStory,
+      frameCount: 14,
+    });
+    expect(sparseAudit.passed).toBe(false);
+    expect(sparseAudit.issues.map((i) => i.code)).toContain("LOW_HOOK_DENSITY");
+  });
+
+  test("passes dense multi-hook & payoff punchy stories with wave beatPlan and supports restrained warm_chronicle track", async () => {
+    const { DEFAULT_VOICE_INSTRUCT } = await import("../lib/style_presets.mjs");
+    expect(DEFAULT_VOICE_INSTRUCT).toContain("节奏利落");
+    expect(DEFAULT_VOICE_INSTRUCT).not.toContain("语速稍慢");
+
+    const punchyStory = [
+      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      "“今天不签字，以后生病别指望我花一分钱！”儿子把合同拍在桌上。",
+      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
+      "她逼着老周按手印，声称老周早年欠他们夫妻的装修钱还没还清。",
+      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
+      "“账单真巧，我也带了一本。”老周从布袋里掏出三张银行转账回执。",
+      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
+      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
+      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
+      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
+      "老周端起茶杯立下规矩：养老靠手里有底牌，绝不拿晚年去赌良心。",
+    ].join("\n");
+
+    const punchyAudit = __test.evaluateStoryCraft({
+      storyTrack: "silver_wisdom",
+      hookLine: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
+      twistOrInsight: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
+      payoffLine: "儿子当众傻眼哑口无言，小两口灰溜溜赔礼搬出老宅。",
+      takeaway: "晚年体面靠手里有底牌，绝不拿养老去赌良心。",
+      story: punchyStory,
+      frameCount: 24,
+    });
+    expect(punchyAudit.passed).toBe(true);
+    expect(["S", "A"]).toContain(punchyAudit.grade);
+    expect(punchyAudit.metrics.turningLineCount).toBeGreaterThanOrEqual(2);
+    expect(punchyAudit.metrics.payoffSignalFound).toBe(true);
+
+    const roles = punchyAudit.beatPlan.map((b) => b.role);
+    expect(roles[0]).toBe("hook");
+    expect(roles).toContain("mini_hook");
+    expect(roles).toContain("foreshadow");
+    expect(roles).toContain("twist");
+    expect(roles).toContain("payoff");
+    expect(roles[roles.length - 1]).toBe("aftermath");
+
+    const warmStory = [
+      "社区裁缝铺的陈阿婆坚持了18年，每天早晨6点半准时给校服免费钉扣子。",
+      "街坊们一直以为她是闲得无聊，连新搬来的年轻妈妈也觉得她图个热闹。",
+      "这天中午，一个高三男生捧着洗得发白的蓝校服跑进来，急着要补开线的袖口。",
+      "陈阿婆戴上老花镜一针一线缝好，顺手塞给他两颗热乎的煮鸡蛋。",
+      "直到男生考上大学回来送录取通知书，街坊们才从社区档案里知道真相。",
+      "原来18年前那个冬天，陈阿婆的小孙子走丢时，正是路过的中学老师脱下校服护住了孩子。",
+      "从那以后，她把每一件送来修补的校服，都当成当年那份善意的延续。",
+      "那天傍晚，裁缝铺门口第一次多了一排学生悄悄留下的鲜花和手写贺卡。",
+    ].join("\n");
+
+    const warmAudit = __test.evaluateStoryCraft({
+      storyTrack: "warm_chronicle",
+      hookLine: "社区裁缝铺的陈阿婆坚持18年，每天早6点半免费给学生钉校服扣子。",
+      twistOrInsight: "直到男生考上大学回来，街坊才发现18年前是中学老师用校服护住过她走丢的孙子。",
+      takeaway: "真正长久的善意从不张扬，只是安静地一针一线传下去。",
+      story: warmStory,
+      frameCount: 16,
+    });
+    expect(warmAudit.passed).toBe(true);
+    expect(warmAudit.track.id).toBe("warm_chronicle");
+    expect(warmAudit.track.styleMode).toBe("restrained");
+    expect(warmAudit.issues.map((i) => i.code)).not.toContain("WEAK_PAYOFF");
+    expect(warmAudit.issues.map((i) => i.code)).not.toContain("LOW_HOOK_DENSITY");
   });
 });
