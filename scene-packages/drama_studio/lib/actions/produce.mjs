@@ -10,7 +10,9 @@ import {
   buildAudioConstraintBlock,
   buildCharacterDialogueBlock,
   formatStandardPromptBlock,
+  isCalmNonBurstShot,
   resolveFormatPreset,
+  sanitizeStyleForNonBurstShot,
 } from "../format_standards.mjs";
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
@@ -598,13 +600,20 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     throw new PreflightError("RETAKE_REFERENCE_UNAVAILABLE", "本段当前模式不能采用全部指定参考图，请核对参考素材");
   }
   const prevFrameUsed = usePrevLastFirstFrame || refEntries.some(entry => entry.role === "prev_last_frame");
+  const hasSequentialKeyframes = plannedSeg?.panel_keyframes_source === "sequential_keyframes"
+    && Array.isArray(plannedSeg?.panel_keyframes)
+    && plannedSeg.panel_keyframes.length > 0
+    && Boolean(plannedSeg.panel_keyframes[0]?.ref);
   let autoSplitPanelKeyframes = null;
   if (useFirstFrameRefsFirstPanel && !isPerPanelRoute) {
-    let resolvedFirst = explicitKeyframeRef || (!isMultiPanelSheet ? (segmentKeyframeImage || videoStoryboardImage) : null);
+    let resolvedFirst = explicitKeyframeRef || (hasSequentialKeyframes ? plannedSeg.panel_keyframes[0].ref : (!isMultiPanelSheet ? (segmentKeyframeImage || videoStoryboardImage) : null));
+    if (hasSequentialKeyframes && !explicitKeyframeRef) {
+      autoSplitPanelKeyframes = plannedSeg.panel_keyframes;
+    }
     if (!resolvedFirst && isMultiPanelSheet && inputs.dry_run !== true) {
       const cachedPanels = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
       const cacheMatchesSheet = cachedPanels.length > 0 && cachedPanels[0]?.ref
-        && (!plannedSeg?.panel_keyframes_source || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
+        && (!plannedSeg?.panel_keyframes_source || plannedSeg.panel_keyframes_source === "sequential_keyframes" || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
       if (cacheMatchesSheet) {
         resolvedFirst = cachedPanels[0].ref;
         autoSplitPanelKeyframes = cachedPanels;
@@ -929,7 +938,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (!segmentStoryboardImage && !segmentKeyframeImage && !explicitKeyframeRef && !assetWarnings.some((w) => w.includes("缺少分镜图"))) {
       assetWarnings.unshift(`当前分段 ${segment} 缺少分镜图锚定，画面构图与连贯性可能漂移。`);
     }
-    const hasFirstFrame = Boolean(sceneInputs.first_frame?.length) || (isFirstFrameRefsRoute && Boolean(segmentStoryboardImage || explicitKeyframeRef));
+    const hasFirstFrame = Boolean(sceneInputs.first_frame?.length)
+      || (isFirstFrameRefsRoute && Boolean(hasSequentialKeyframes || segmentStoryboardImage || explicitKeyframeRef));
     const mode = isFirstFrameRefsRoute && hasFirstFrame
       ? "I2VA_Ref2VA"
       : (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"));
@@ -1074,7 +1084,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       const explicitPanelKfs = Array.isArray(inputs.panel_keyframes) ? inputs.panel_keyframes.filter(Boolean) : [];
       const cachedPanelsForPer = Array.isArray(plannedSeg?.panel_keyframes) ? plannedSeg.panel_keyframes : [];
       const perCacheValid = cachedPanelsForPer.length >= panelBeats.length
-        && (!plannedSeg?.panel_keyframes_source || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
+        && (!plannedSeg?.panel_keyframes_source || plannedSeg.panel_keyframes_source === "sequential_keyframes" || sameImageSource(plannedSeg.panel_keyframes_source, segmentStoryboardImage));
       let panelKeyframes = explicitPanelKfs.length
         ? explicitPanelKfs.map((ref, idx) => ({ panelIndex: idx + 1, ref }))
         : (perCacheValid ? cachedPanelsForPer : []);
@@ -1122,6 +1132,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         const pDialogueItems = cleanSpoken
           ? [beat.speaker ? `${beat.speaker}：${cleanSpoken}` : cleanSpoken]
           : [];
+        const rawPanelStyle = inherited.style || formatPreset.defaultStyle || "";
+        const panelStyle = sanitizeStyleForNonBurstShot(rawPanelStyle, pText);
+        const panelStyleLockInfo = buildStyleLockBlock({
+          style: panelStyle,
+          styleLock: inherited.style_lock,
+          styleNegative: inherited.style_negative || formatPreset.styleLockNegative,
+        });
+        const panelIsCalm = isCalmNonBurstShot(pText);
         const pH3 = buildH3StructuredPromptBlock({
           useFirstFrameLock: true,
           hasLastFrame: false,
@@ -1135,7 +1153,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           speakerBindings: pVoices.map((v, vi) => ({ speaker: v.name, audio: `<Audio ${vi + 1}>` })),
           refEntries: baseRefEntries,
           voiceRefEntries: pVoices,
-          style: inherited.style || formatPreset.defaultStyle || "",
+          style: panelStyle,
           allowBackgroundMusic: formatPreset.allowBackgroundMusic === true,
           allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
           shotMode: "fast_cut",
@@ -1145,13 +1163,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         if (directorNotes) panelPromptParts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
         panelPromptParts.push("【本镜首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA）】本镜 0.00s 起帧已硬锁定为本分镜格 16:9 独立高清图（first_frame，不占参考图编号）；严格保留首帧构图、光影、角色五官、道具激活位置与纹理自然微动，严禁跳切或变形。");
         panelPromptParts.push(`【第 ${pIdx + 1}/${panelBeats.length} 镜拍摄简报（时长 ${pDur}s）】\n${panelLine}`);
+        if (panelIsCalm) {
+          panelPromptParts.push("【本镜状态克制锁】本镜严格保持当前光线色温与道具未激活状态直到镜头结束，严禁提前出现闪电、雷光、爆炸或剧烈色温跳变，以确保自然衔接到下一镜起帧。");
+        }
         if (baseRefEntries.length) {
           panelPromptParts.push("【参考图编号对照】\n" + baseRefEntries.map((entry, ri) => `<Picture ${ri + 1}>：${entry.label}`).join("\n"));
         }
         if (pVoices.length) {
           panelPromptParts.push("【参考音色编号对照】\n" + pVoices.map((entry, vi) => `<Audio ${vi + 1}>：${entry.label}`).join("\n"));
         }
-        if (styleLockInfo.applied && styleLockInfo.block) panelPromptParts.push(styleLockInfo.block);
+        if (panelStyleLockInfo.applied && panelStyleLockInfo.block) panelPromptParts.push(panelStyleLockInfo.block);
         if (audioConstraintBlock) panelPromptParts.push(audioConstraintBlock);
         panelPromptParts.push(pH3.block);
         panelPromptParts.push("【提示词编译收敛原则】只提炼本镜单一连续画面真正可见/可听的正向拍摄语言（严格 1 个 [Shot 1]），严禁抄入【…】元标题或负向禁令清单；保留 <d>[Chinese] ...</d> 原中文对白逐字不变。");

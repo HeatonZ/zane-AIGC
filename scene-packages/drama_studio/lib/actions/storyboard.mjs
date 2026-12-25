@@ -10,10 +10,12 @@ import {
   deriveAutoOverlaysFromEpisode,
   formatStandardPromptBlock,
   resolveFormatPreset,
+  sanitizeStyleForNonBurstShot,
 } from "../format_standards.mjs";
 import { runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import { resolveSelectedAssets } from "../preflight.mjs";
 import {
+  assetRefIdentity,
   auditEpisodeAssetCoverage,
   createEmptyEpisode,
   filterPropsForContext,
@@ -354,6 +356,225 @@ export function buildBoardsFromContext({
   });
 }
 
+function parseBriefPanelLinesForStoryboard(brief) {
+  const lines = String(brief || "").replace(/\r\n/g, "\n").split("\n");
+  const parsed = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = line.match(/^(?:S?\d+-)?(\d+)｜(.+)$/i);
+    if (!m) continue;
+    const cols = m[2].split("｜").map((c) => c.trim()).filter(Boolean);
+    if (!cols.length) continue;
+    let shot_type = "";
+    let camera = "";
+    let dialogue = "";
+    let speaker = "";
+    const visualParts = [];
+    for (const col of cols) {
+      if (/^机位\/运镜[：:]/.test(col)) {
+        camera = col.replace(/^机位\/运镜[：:]\s*/, "").trim();
+      } else if (/^台词[：:]/.test(col)) {
+        const rawDiag = col.replace(/^台词[：:]\s*/, "").trim();
+        const dm = rawDiag.match(/^([^：:]{1,20})[：:]\s*(.+)$/);
+        if (dm) {
+          speaker = dm[1].trim();
+          dialogue = dm[2].trim();
+        } else {
+          dialogue = rawDiag;
+        }
+      } else if (!shot_type) {
+        shot_type = col;
+      } else {
+        visualParts.push(col);
+      }
+    }
+    parsed.push({
+      panel_index: Number(m[1]) || (parsed.length + 1),
+      shot_type,
+      camera,
+      visual: visualParts.join("；") || shot_type,
+      dialogue,
+      speaker,
+    });
+  }
+  return parsed.slice(0, 4);
+}
+
+export function buildSequentialPanelKeyframePrompt({
+  panel,
+  panelIndex,
+  totalPanels,
+  prevPanel = null,
+  segSummary = "",
+  style = "",
+  ratio = "16:9 (Widescreen)",
+  bible = "",
+  lockedCharacterNames = [],
+  lockedSceneNames = [],
+  customPrompt = "",
+  promptMode = "append",
+}) {
+  const visual = String(panel?.opening_frame_prompt || panel?.image_prompt || panel?.visual || panel?.action || segSummary || "").trim();
+  const shotType = String(panel?.shot_type || "").trim();
+  const camera = String(panel?.camera || panel?.camera_move || "").trim();
+  const panelText = [shotType, camera, visual, panel?.dialogue || ""].filter(Boolean).join(" ");
+  const safeStyle = sanitizeStyleForNonBurstShot(style, panelText);
+  const openingDiscipline = `【I2V 0.00s 起始帧原则（严禁提前画高潮结果）】本图将直接作为第 ${panelIndex}/${totalPanels} 镜视频的第 0.00 秒起帧：严格画该镜头「刚切入/动作起势瞬间」的画面状态，严禁提前画出镜头中后段才发生的强光爆炸、雷电特效或终态高潮表情，把动态爆发留给视频模型演绎。`;
+  const continuityLock = panelIndex > 1 && prevPanel
+    ? `【跨镜视觉连续性硬锁（紧承上一镜）】第 1 张参考图是紧邻上一镜（第 ${panelIndex - 1}/${totalPanels} 镜）的真实起帧画面：本镜必须 100% 延续上一镜的昼夜天色、环境雾气与冷暖色温基调、角色五官发型服饰（严禁换衣或增减配饰）、道具完整几何结构（例如石碑/器物表面的凹槽孔洞数量与排布必须前后完全一致，严禁前一镜光面、后一镜突现孔洞）以及空间方位关系，仅按下方本镜机位自然切景。`
+    : "";
+  const fullFrameGuard = `纯电影单格全画幅画面（${ratio}），严禁多格拼图、分屏白边、漫画框线、文字气泡或水印。`;
+  const isReplace = String(promptMode || "append").trim().toLowerCase() === "replace";
+  const shotDesc = (panel?.opening_frame_prompt || panel?.image_prompt)
+    ? visual
+    : [
+        shotType ? `景别：${shotType}` : "",
+        camera ? `机位/构图：${camera}` : "",
+        visual,
+      ].filter(Boolean).join("；");
+  const castLine = lockedCharacterNames.length || lockedSceneNames.length
+    ? `角色与场景锁定：${[lockedCharacterNames.join("、"), lockedSceneNames.join("、")].filter(Boolean).join("；")}，外貌服饰与场景材质严格一致。`
+    : "";
+  return [
+    isReplace ? String(customPrompt || "").trim() : "",
+    openingDiscipline,
+    continuityLock,
+    shotDesc ? `本镜 0.00s 画面：${shotDesc}` : "",
+    !isReplace && String(customPrompt || "").trim() ? `补充要求：${String(customPrompt || "").trim()}` : "",
+    safeStyle ? `画面风格：${safeStyle}` : "",
+    castLine,
+    bible && panelIndex === 1 ? `世界观与角色要点：${String(bible).slice(0, 160)}` : "",
+    fullFrameGuard,
+  ].filter(Boolean).join("\n");
+}
+
+function dedupeImageRefs(refs) {
+  const out = [];
+  const seen = new Set();
+  for (const ref of refs) {
+    if (!ref) continue;
+    const key = assetRefIdentity(ref) || (typeof ref === "string" ? ref : JSON.stringify(ref));
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
+  }
+  return out;
+}
+
+async function renderSequentialPanelKeyframes({
+  framework,
+  series,
+  episodeNo,
+  segId,
+  panels,
+  segSummary,
+  resolveBatchReferences,
+  style,
+  ratio,
+  bible,
+  lockedCharacterNames,
+  lockedSceneNames,
+  customPrompt,
+  promptMode,
+  seed,
+  log,
+}) {
+  const keyframes = [];
+  const rawImages = [];
+  const runIds = [];
+  let prevSavedRef = null;
+  let prevPanel = null;
+  for (let pIdx = 0; pIdx < panels.length; pIdx++) {
+    const panel = panels[pIdx];
+    const panelContextText = [
+      segSummary,
+      panel?.shot_type || "",
+      panel?.camera || panel?.camera_move || "",
+      panel?.visual || panel?.action || "",
+      panel?.opening_frame_prompt || panel?.image_prompt || "",
+      panel?.dialogue || "",
+      panel?.speaker || "",
+    ].filter(Boolean).join("\n");
+    const prompt = buildSequentialPanelKeyframePrompt({
+      panel,
+      panelIndex: pIdx + 1,
+      totalPanels: panels.length,
+      prevPanel,
+      segSummary,
+      style,
+      ratio,
+      bible,
+      lockedCharacterNames,
+      lockedSceneNames,
+      customPrompt,
+      promptMode,
+    });
+    const baseRefs = resolveBatchReferences(panelContextText);
+    const panelImages = dedupeImageRefs(prevSavedRef ? [prevSavedRef, ...baseRefs] : baseRefs).slice(0, 16);
+    const baseInputs = {
+      provider: "auto",
+      prompt,
+      ratio,
+      mp: "1",
+      skip_crop: "true",
+      ...(seed !== undefined ? { seed } : {}),
+    };
+    let imgRes = null;
+    try {
+      imgRes = await runBoundScene(framework, {
+        scene: "image",
+        inputValues: {
+          ...baseInputs,
+          ...(panelImages.length ? { images: panelImages } : {}),
+        },
+        title: `${episodeLabel(series, episodeNo)} ${segId} 镜${pIdx + 1} 首帧`,
+      });
+    } catch (err) {
+      if (panelImages.length > 0 && isTelaImageRefRejectedError(err)) {
+        log?.("warn", "串行首帧图带参考图回退 Tela 被拒，改用无参考图重试该镜", {
+          episode: episodeLabel(series, episodeNo),
+          segment: segId,
+          panelIndex: pIdx + 1,
+          error: String(err?.message ?? err).slice(0, 200),
+        });
+        imgRes = await runBoundScene(framework, {
+          scene: "image",
+          inputValues: baseInputs,
+          title: `${episodeLabel(series, episodeNo)} ${segId} 镜${pIdx + 1} 首帧（无参考图回退）`,
+        });
+      } else {
+        throw err;
+      }
+    }
+    const rawImg = imgRes.images?.[0] || null;
+    if (!rawImg) {
+      throw new Error(`第 ${pIdx + 1} 镜串行起帧未返回有效图片（${segId}）`);
+    }
+    runIds.push(imgRes.runId);
+    rawImages.push(rawImg);
+    const saved = await saveMediaAsset(framework, {
+      name: `${series}-ep${episodeNo}-${segId}-镜${pIdx + 1}-首帧`,
+      runId: imgRes.runId,
+      outputKey: "result",
+      mediaIndex: 0,
+      mediaValue: rawImg,
+      log,
+    });
+    const entry = {
+      panelIndex: pIdx + 1,
+      ref: saved,
+      assetId: saved?.assetId || null,
+      assetVersion: saved?.assetVersion || 1,
+      previewUrl: saved?.previewUrl || null,
+      source: "sequential_keyframes",
+    };
+    keyframes.push(entry);
+    prevSavedRef = saved;
+    prevPanel = panel;
+  }
+  return { keyframes, rawImages, runIds };
+}
+
 function formatStoryboardMarkdown(boards, episodeTitle, mode) {
   const header = `# ${episodeTitle} 分镜脚本（${mode === "single_frame" ? "单格全画幅关键帧模式" : "多格分镜表模式"}）`;
   const sections = boards.map((board, idx) => {
@@ -484,23 +705,25 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const effectiveStyle = String(inherited.style || formatPreset.defaultStyle || "").trim();
 
   const requestedMode = String(inputs.storyboard_mode || "auto").trim().toLowerCase();
-  const storyboardMode = (requestedMode === "single_frame" || requestedMode === "sheet")
+  const storyboardMode = (requestedMode === "single_frame" || requestedMode === "sheet" || requestedMode === "panel_keyframes")
     ? requestedMode
     : "sheet";
 
   const explicitShots = parseStoryboardShotsInput(inputs.storyboard_shots);
+  const explicitBrief = typeof inputs.brief === "string" ? inputs.brief.trim() : "";
   const baseStory = String(
     inputs.story
       || inputs.script
       || inputs.idea
+      || explicitBrief
       || epBefore.script
       || epBefore.plan?.storyboard_story
       || epBefore.story?.downstream_story
       || epBefore.idea
-      || (explicitShots.length ? explicitShots.map((s) => s.summary || s.action || "").filter(Boolean).join("\n") : "")
+      || (explicitShots.length ? explicitShots.map((s) => s.summary || s.action || s.visual || "").filter(Boolean).join("\n") : "")
       || "",
   ).trim();
-  if (!baseStory && !explicitShots.length) {
+  if (!baseStory && !explicitShots.length && storyboardMode !== "panel_keyframes") {
     throw new Error("请提供本集剧本/剧情内容或 storyboard_shots，或先运行故事创作 / 长文改编");
   }
   const isReplacePromptMode = inherited.prompt_mode === "replace";
@@ -611,9 +834,9 @@ export async function generateStoryboard({ framework, inputs, log }) {
   let failedShots = [];
   let refFallbackSegments = [];
 
-  const useDirectShotRender = explicitShots.length > 0 || inputs.direct_keyframe_mode === true;
+  const useDirectShotRender = storyboardMode !== "panel_keyframes" && (explicitShots.length > 0 || inputs.direct_keyframe_mode === true);
   const mayBatch = maxSheets > SAFE_SHEET_BATCH_SIZE && inputs.allow_chunk_retry !== false;
-  const prebatch = mayBatch && requestedMode === "auto" && !useDirectShotRender;
+  const prebatch = mayBatch && requestedMode === "auto" && !useDirectShotRender && storyboardMode !== "panel_keyframes";
 
   const normalizeChunkIndices = (rawBoards, baseOffset) => {
     // Images are ordered with their boards. Only coherent local or global labels may
@@ -646,6 +869,160 @@ export async function generateStoryboard({ framework, inputs, log }) {
       ...(board?.segment ? { segment: board.segment } : (baseOffset > 0 ? { segment: formatSegmentId(nextSheetIndex) } : {})),
     };
   });
+
+  if (storyboardMode === "panel_keyframes") {
+    const requestedSegId = typeof inputs?.segment === "string" && inputs.segment.trim() ? inputs.segment.trim() : "";
+    const existingSegIds = sortSegmentIds(epBefore.segments || {});
+    let targetSegIds = [];
+    if (requestedSegId) {
+      targetSegIds = [requestedSegId];
+    } else if (explicitShots.some((item) => item.segment && Array.isArray(item.panels))) {
+      targetSegIds = explicitShots
+        .filter((item) => item.segment && Array.isArray(item.panels))
+        .map((item) => String(item.segment).trim())
+        .slice(0, maxSheets);
+    } else if (existingSegIds.length) {
+      targetSegIds = existingSegIds.slice(sheetOffset, sheetOffset + maxSheets);
+    }
+    if (!targetSegIds.length) {
+      throw new Error("panel_keyframes 模式需要指定 segment 或先存在已拆段的分集段落");
+    }
+
+    const panelKeyframesBySegment = {};
+    const panelResultsBySeg = {};
+    const allRunIds = [];
+    for (const segId of targetSegIds) {
+      const existingSeg = epBefore.segments?.[segId] || null;
+      let resolvedPanels = [];
+      let segSummary = String(existingSeg?.brief || "").trim();
+      const matchedSegShot = explicitShots.find((item) => String(item.segment || "").trim() === segId && Array.isArray(item.panels));
+      if (matchedSegShot) {
+        resolvedPanels = matchedSegShot.panels.slice(0, 4);
+        if (matchedSegShot.summary) segSummary = String(matchedSegShot.summary).trim();
+      } else if (requestedSegId && explicitShots.length && !explicitShots.some((item) => Array.isArray(item.panels))) {
+        resolvedPanels = explicitShots.slice(0, 4);
+      } else if (explicitBrief) {
+        resolvedPanels = parseBriefPanelLinesForStoryboard(explicitBrief);
+        segSummary = explicitBrief;
+      } else if (Array.isArray(existingSeg?.panels) && existingSeg.panels.length) {
+        resolvedPanels = existingSeg.panels.slice(0, 4);
+      } else if (existingSeg?.brief) {
+        resolvedPanels = parseBriefPanelLinesForStoryboard(existingSeg.brief);
+      }
+      if (!resolvedPanels.length) {
+        throw new Error(`分段 ${segId} 未解析出 1–4 镜节拍，请在 storyboard_shots / brief 传入逐镜描述`);
+      }
+      const normalizedPanels = resolvedPanels.map((p, pIdx) => ({
+        panel_index: Number(p?.panel_index) || (pIdx + 1),
+        ...(p?.panel_no ? { panel_no: String(p.panel_no).trim() } : {}),
+        shot_type: String(p?.shot_type || "").trim(),
+        camera: String(p?.camera || p?.camera_move || "").trim(),
+        visual: String(p?.visual || p?.action || p?.summary || "").trim(),
+        dialogue: String(p?.dialogue || "").trim(),
+        speaker: String(p?.speaker || "").trim(),
+        ...(p?.opening_frame_prompt ? { opening_frame_prompt: String(p.opening_frame_prompt).trim() } : {}),
+        ...(p?.image_prompt ? { image_prompt: String(p.image_prompt).trim() } : {}),
+        ...(Number.isFinite(Number(p?.duration_sec)) && Number(p.duration_sec) > 0
+          ? { duration_sec: Number(p.duration_sec) }
+          : {}),
+      }));
+      const rendered = await renderSequentialPanelKeyframes({
+        framework,
+        series,
+        episodeNo,
+        segId,
+        panels: normalizedPanels,
+        segSummary,
+        resolveBatchReferences,
+        style: effectiveStyle,
+        ratio: effectiveRatio,
+        bible: inherited.bible,
+        lockedCharacterNames,
+        lockedSceneNames,
+        customPrompt: inherited.custom_prompt,
+        promptMode: inherited.prompt_mode,
+        seed,
+        log,
+      });
+      panelKeyframesBySegment[segId] = rendered.keyframes;
+      panelResultsBySeg[segId] = { panels: normalizedPanels, keyframes: rendered.keyframes, segSummary };
+      allRunIds.push(...rendered.runIds);
+      rawImages.push(...rendered.rawImages);
+      savedImages.push(...rendered.keyframes.map((k) => k.ref));
+    }
+    sceneRunId = allRunIds[0] || null;
+
+    const { value: seqDoc } = await updateDoc(
+      framework,
+      episodeStoreKey(series, episodeNo),
+      () => createEmptyEpisode(series, episodeNo),
+      (ep) => {
+        if (!ep.series_bible && inherited.bible) {
+          ep.series_bible = inherited.bible;
+          ep.bible = inherited.bible;
+        }
+        ep.ratio = effectiveRatio;
+        ep.mp = inherited.mp;
+        ep.segments = (ep.segments && typeof ep.segments === "object") ? ep.segments : {};
+        for (const segId of targetSegIds) {
+          const existing = ep.segments[segId] || { segment: segId, status: "draft", takes: [] };
+          const info = panelResultsBySeg[segId];
+          const dialogueLines = info.panels
+            .map((p) => {
+              if (!p.dialogue) return "";
+              if (p.speaker && !/^[^：:]{1,20}[：:]/.test(p.dialogue)) return `${p.speaker}：${p.dialogue}`;
+              return p.dialogue;
+            })
+            .filter(Boolean);
+          const speakers = Array.from(new Set(info.panels.map((p) => p.speaker).filter(Boolean)));
+          const generatedBrief = info.panels
+            .map((p, idx) => {
+              const parts = [
+                `${p.panel_index || (idx + 1)}`,
+                p.shot_type || "",
+                p.camera ? `机位/运镜：${p.camera}` : "",
+                p.visual || "",
+                p.dialogue ? `台词：${p.speaker ? `${p.speaker}：` : ""}${p.dialogue}` : "",
+              ].filter(Boolean);
+              return parts.join("｜");
+            })
+            .join("\n");
+          const shouldReplaceBrief = Boolean(explicitBrief || explicitShots.length);
+          ep.segments[segId] = {
+            ...existing,
+            segment: segId,
+            storyboard_mode: "panel_keyframes",
+            panels: info.panels,
+            panel_count: info.panels.length,
+            panel_keyframes: info.keyframes,
+            panel_keyframes_source: "sequential_keyframes",
+            // Preserve existing storyboard_image untouched for legacy Ref2VA route
+            storyboard_image: existing.storyboard_image || info.keyframes[0]?.ref || null,
+            ...(shouldReplaceBrief ? { brief: explicitBrief || generatedBrief } : {}),
+            ...(speakers.length ? { speakers } : {}),
+            ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
+          };
+        }
+      },
+      log,
+    );
+    await syncSummary(framework, seqDoc, log);
+    return {
+      outputs: {
+        action: "generate_storyboard",
+        episode: episodeLabel(series, episodeNo),
+        episodeKey: episodeKey(series, episodeNo),
+        sceneRunId,
+        ratio: effectiveRatio,
+        storyboardMode: "panel_keyframes",
+        segmentsPlanned: targetSegIds,
+        panelKeyframesBySegment,
+        images: rawImages,
+        savedImages,
+        ...(excludedProps.length ? { excludedProps } : {}),
+      },
+    };
+  }
 
   if (useDirectShotRender) {
     boards = buildBoardsFromContext({
