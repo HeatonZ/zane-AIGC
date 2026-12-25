@@ -19,6 +19,17 @@ _LATENT_UPSCALER_RE = re.compile(
 )
 _VIDEO_PRESET_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 _DISTILLED_CHECKPOINT_RE = re.compile(r"(?:turbo|distill|4step|8step|fusion)", re.IGNORECASE)
+_SPLIT_LATENT_UPSCALER_RE = re.compile(r":[1-9]\d*\+[1-9]\d*(?::|$)")
+
+
+def is_tela_split_latent_upscaler(value: Any) -> bool:
+    """Return True when latentUpscaler uses two-stage split mode (`:<S1>+<S2>`)."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text or text.lower() in {"off", "none"}:
+        return False
+    return bool(_SPLIT_LATENT_UPSCALER_RE.search(text))
 
 TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency", "cuda-graph"})
 TELA_WINDOWS_EMBED_PROMPT_LIMIT = 3000
@@ -185,6 +196,7 @@ def preflight_tela_config(
     config: dict[str, Any],
     *,
     prompt_len: int = 0,
+    frames: int | None = None,
     runtime_probe: dict[str, Any] | None = None,
     checkpoint_name: str | None = None,
 ) -> dict[str, Any]:
@@ -270,6 +282,21 @@ def preflight_tela_config(
     if eff_latent not in (None, "off") and eff_spectral not in (None, False, "off"):
         add_error("L2", "TELA_INVALID_CONFIG", "Tela latentUpscaler 不能与 spectral 同时启用")
 
+    eff_window_frames = effective.get("windowFrames")
+    if (
+        isinstance(frames, int)
+        and not isinstance(frames, bool)
+        and isinstance(eff_window_frames, int)
+        and not isinstance(eff_window_frames, bool)
+        and eff_window_frames > 0
+        and frames > eff_window_frames
+        and is_tela_split_latent_upscaler(eff_latent)
+    ):
+        add_error(
+            "L2",
+            "TELA_INVALID_CONFIG",
+            f"Tela latentUpscaler 的 split 模式（:<S1>+<S2>）与滑窗（frames={frames} > windowFrames={eff_window_frames}）互斥，请调大 windowFrames、缩短 frames 或关闭 split 模式",
+        )
     eff_step_cache = effective.get("stepCache")
     if eff_step_cache == "liteca" and isinstance(steps, int) and steps < 10:
         add_error("L2", "TELA_INVALID_CONFIG", "Tela stepCache=liteca 要求 steps >= 10")

@@ -39,6 +39,7 @@ from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 from backend.engine.tela_foundation import (
     TELA_STARTUP_STEP_FLAGS,
     TELA_WINDOWS_EMBED_PROMPT_LIMIT,
+    is_tela_split_latent_upscaler,
     merge_reproduce_from_meta,
     preflight_tela_config,
     probe_tela_runtime,
@@ -2056,6 +2057,22 @@ class TelaProvider:
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela serve 视频必须显式提供 frames")
             if seed is not None and (not isinstance(seed, int) or seed < -1):
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela seed 必须是大于等于 -1 的整数")
+            window_frames = active_config.get("windowFrames")
+            if (
+                kind == "video"
+                and isinstance(frames, int)
+                and not isinstance(frames, bool)
+                and isinstance(window_frames, int)
+                and not isinstance(window_frames, bool)
+                and window_frames > 0
+                and frames > window_frames
+                and is_tela_split_latent_upscaler(active_config.get("latentUpscaler"))
+            ):
+                raise ApiError(
+                    400,
+                    "TELA_INVALID_INPUT",
+                    f"Tela latentUpscaler 的 split 模式（:<S1>+<S2>）不能与滑窗（frames={frames} > windowFrames={window_frames}）同时启用，请调大 windowFrames、缩短 frames 或关闭 split 模式",
+                )
 
             request_payload = {
                 "settings": settings,

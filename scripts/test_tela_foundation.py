@@ -193,6 +193,76 @@ class TelaFoundationTests(unittest.TestCase):
             self.assertEqual(meta2["reproducedFrom"], meta1["filename"])
             self.assertEqual(meta2["effectiveConfig"]["videoVaeDecodeQuant"], "fp16")
             self.assertEqual(meta2["effectiveConfig"]["spark"], False)
+    def test_preflight_rejects_split_latent_upscaler_with_context_windowing(self) -> None:
+        split_cfg = {
+            "role": "ref2va",
+            "windowFrames": 245,
+            "latentUpscaler": "h3_upscaler_lms_v0.1_fp32.safetensors:8+3:size=768x1344",
+        }
+        bad = preflight_tela_config(split_cfg, frames=277)
+        self.assertFalse(bad["ok"])
+        self.assertTrue(any(e["code"] == "TELA_INVALID_CONFIG" and "split" in e["message"] for e in bad["errors"]))
+
+        ok_within_window = preflight_tela_config({**split_cfg, "windowFrames": 365}, frames=362)
+        self.assertTrue(ok_within_window["ok"], ok_within_window["errors"])
+
+        ok_denoise_window = preflight_tela_config(
+            {"role": "ref2va", "windowFrames": 245, "latentUpscaler": "h3_upscaler_lms_v0.1_fp32.safetensors:denoise=0.3"},
+            frames=277,
+        )
+        self.assertTrue(ok_denoise_window["ok"], ok_denoise_window["errors"])
+
+    def test_provider_rejects_split_latent_upscaler_above_window_frames_before_submit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "tela.exe"
+            exe.write_bytes(b"fake")
+            models = root / "models"
+            (models / "diffusion_models").mkdir(parents=True)
+            (models / "diffusion_models" / "h3_ref2va.safetensors").write_bytes(b"ckpt")
+            (models / "text_encoders").mkdir()
+            (models / "text_encoders" / "qwen.safetensors").write_bytes(b"te")
+            (models / "vae").mkdir()
+            (models / "vae" / "vvae.safetensors").write_bytes(b"vv")
+            (models / "vae" / "avae.safetensors").write_bytes(b"av")
+
+            settings = {
+                "enabled": True,
+                "executablePath": str(exe),
+                "modelsPath": str(models),
+                "checkpoints": {"ref2va": "h3_ref2va.safetensors"},
+                "textEncoder": "qwen.safetensors",
+                "videoVae": "vvae.safetensors",
+                "audioVae": "avae.safetensors",
+                "serveEnabled": True,
+            }
+            settings_repo = AsyncMock()
+            settings_repo = _FakeSettingsRepo(settings)
+            serve = AsyncMock()
+            serve.ensure_started = AsyncMock()
+            serve.render_video = AsyncMock(return_value=MP4_BYTES)
+
+            provider = TelaProvider(settings_repo=settings_repo, artifacts_root=root, serve_manager=serve)
+            ctx = ProviderContext(
+                run_id=uuid4(),
+                step_id="seg_long",
+                item_key="0",
+                inputs={
+                    "prompt": "A long cinematic shot",
+                    "frames": 277,
+                    "size": "576x1056",
+                    "latent_upscaler": "h3_upscaler_lms_v0.1_fp32.safetensors:8+3:size=768x1344",
+                },
+                config={"role": "ref2va", "windowFrames": 245},
+                cancel_event=asyncio.Event(),
+            )
+            out = asyncio.run(provider.execute(ctx))
+            self.assertEqual(out.status, "failed")
+            self.assertEqual(out.error_code, "TELA_INVALID_INPUT")
+            self.assertFalse(out.outcome_unknown)
+            serve.ensure_started.assert_not_awaited()
+            serve.render_video.assert_not_awaited()
+
 
 
 if __name__ == "__main__":
