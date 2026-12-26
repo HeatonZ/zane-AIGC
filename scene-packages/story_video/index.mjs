@@ -65,13 +65,13 @@ export default function createPackage(framework) {
   };
 
   return {
-    async run({ inputs = {}, log = framework.log, runId, action } = {}) {
+    async run({ inputs = {}, log = framework.log, runId, action, signal } = {}) {
       const effectiveAction = action || inputs.action || "create_story_video";
       const handler = handlers[effectiveAction];
       if (!handler) {
         throw new Error(`不支持的故事视频操作：${String(effectiveAction)}`);
       }
-      return handler({ framework, inputs, log, runId, action: effectiveAction });
+      return handler({ framework, inputs, log, runId, action: effectiveAction, signal });
     },
     adminRuns: {
       presentRun: (ctx) => presentStoryAdminRun(ctx),

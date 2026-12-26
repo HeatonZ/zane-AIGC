@@ -56,6 +56,39 @@ function readLine() {
 let rpcSeq = 0;
 const pendingReplies = new Map();
 
+const CANCEL_METHOD = "$/cancel";
+let activeAbortController = null;
+let cancelBeforeStart = false;
+
+function requestCancel() {
+  const controller = activeAbortController;
+  if (controller) {
+    if (!controller.signal.aborted) {
+      try {
+        controller.abort("cancelled");
+      } catch {
+        /* abort listeners must not break the control loop */
+      }
+    }
+    return;
+  }
+  cancelBeforeStart = true;
+}
+
+function attachAbortController() {
+  const controller = new AbortController();
+  activeAbortController = controller;
+  if (cancelBeforeStart) {
+    cancelBeforeStart = false;
+    controller.abort("cancelled");
+  }
+  return controller;
+}
+
+function releaseAbortController(controller) {
+  if (activeAbortController === controller) activeAbortController = null;
+}
+
 function writeMessage(obj) {
   writeStdout(JSON.stringify(obj) + "\n");
 }
@@ -457,7 +490,7 @@ async function runPackage(params) {
   const entryPath = String(params.entryPath || "");
   const { framework, logFn, flushLogs } = buildFramework(params);
   const instance = await loadPackage(entryPath, framework);
-  const controller = new AbortController();
+  const controller = attachAbortController();
   const timeoutMs = Math.max(200, Math.min(2400000, Number(params.timeoutMs ?? 60000)));
   const inputs = params.inputs && typeof params.inputs === "object" ? params.inputs : {};
   const runInput = {
@@ -468,15 +501,25 @@ async function runPackage(params) {
     log: logFn,
   };
   let timer;
+  let timedOut = false;
+  const timeoutError = () => makeError("CODE_TIMEOUT", "JS Worker 执行超时");
   try {
     const p = Promise.resolve(instance.run(runInput));
     const t = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        controller.abort();
-        reject(makeError("PACKAGE_RUN_TIMEOUT", "场景包执行超时"));
+        timedOut = true;
+        controller.abort("timeout");
+        reject(timeoutError());
       }, timeoutMs);
     });
-    const out = await Promise.race([p, t]);
+    let out;
+    try {
+      out = await Promise.race([p, t]);
+    } catch (err) {
+      if (timedOut) throw timeoutError();
+      throw err;
+    }
+    if (timedOut) throw timeoutError();
     await flushLogs();
     const serialized = JSON.stringify(out ?? {});
     if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
@@ -485,6 +528,7 @@ async function runPackage(params) {
     return { result: serialized ? JSON.parse(serialized) : {} };
   } finally {
     if (timer) clearTimeout(timer);
+    releaseAbortController(controller);
   }
 }
 
@@ -497,20 +541,44 @@ async function runPackageHook(params) {
   if (typeof hook !== "function") {
     return { skipped: true, reason: `hook_not_defined:${hookName}`, result: null };
   }
-  const controller = new AbortController();
-  const out = await hook({
-    action: hookName,
-    inputs: params.inputs ?? {},
-    runId: String(params.runId || ""),
-    signal: controller.signal,
-    log: logFn,
-  });
-  await flushLogs();
-  const serialized = JSON.stringify(out ?? {});
-  if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
-    throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包钩子输出体积超出 1 MiB 限制");
+  const controller = attachAbortController();
+  const timeoutMs = Math.max(200, Math.min(2400000, Number(params.timeoutMs ?? 30000)));
+  let timer;
+  let timedOut = false;
+  const timeoutError = () => makeError("CODE_TIMEOUT", "JS Worker 执行超时");
+  try {
+    const p = Promise.resolve(hook({
+      action: hookName,
+      inputs: params.inputs ?? {},
+      runId: String(params.runId || ""),
+      signal: controller.signal,
+      log: logFn,
+    }));
+    const t = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort("timeout");
+        reject(timeoutError());
+      }, timeoutMs);
+    });
+    let out;
+    try {
+      out = await Promise.race([p, t]);
+    } catch (err) {
+      if (timedOut) throw timeoutError();
+      throw err;
+    }
+    if (timedOut) throw timeoutError();
+    await flushLogs();
+    const serialized = JSON.stringify(out ?? {});
+    if (typeof serialized === "string" && Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_BYTES) {
+      throw makeError("PACKAGE_OUTPUT_TOO_LARGE", "场景包钩子输出体积超出 1 MiB 限制");
+    }
+    return { skipped: false, result: serialized ? JSON.parse(serialized) : {} };
+  } finally {
+    if (timer) clearTimeout(timer);
+    releaseAbortController(controller);
   }
-  return { skipped: false, result: serialized ? JSON.parse(serialized) : {} };
 }
 
 async function presentAdminRuns(params) {
@@ -565,6 +633,10 @@ async function main() {
       } else {
         waiter.resolve(msg.result);
       }
+      continue;
+    }
+    if (msg && msg.method === CANCEL_METHOD) {
+      requestCancel();
       continue;
     }
     if (!msg || !msg.method || msg.id === undefined) continue;

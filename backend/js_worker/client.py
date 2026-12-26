@@ -20,6 +20,13 @@ _MAX_LIST_ENTRIES = 500
 _MAX_READ_TEXT_BYTES = 1024 * 1024
 _MAX_PATH_LEN = 1024
 _MAX_WORKER_LINE_BYTES = 4 * 1024 * 1024
+# Single-line JSON-RPC control notification (no id) asking the worker to abort
+# its current invocation; the worker keeps answering on the same stdout pipe.
+_CANCEL_FRAME_METHOD = "$/cancel"
+_CANCEL_FRAME_REQUEST_ID = "main"
+# Give the worker a bounded grace period to run signal-listener cleanup before
+# the host falls back to terminating the Bun process.
+_CANCEL_GRACE_SECONDS = 1.5
 
 
 class JsWorkerError(RuntimeError):
@@ -229,11 +236,18 @@ class BunJsWorkerClient:
                         line = line[: _MAX_WORKER_LINE_BYTES + 1]
                     return line
 
+                stdin_lock = asyncio.Lock()
+
+                async def _write_line(payload: dict[str, Any]) -> None:
+                    assert proc.stdin is not None
+                    line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+                    async with stdin_lock:
+                        await asyncio.to_thread(proc.stdin.write, line)
+                        await asyncio.to_thread(proc.stdin.flush)
+
                 async def _communicate() -> dict[str, Any]:
                     assert proc.stdin is not None and proc.stdout is not None
-                    req_line = (json.dumps({"jsonrpc": "2.0", "id": "main", "method": method, "params": params}) + "\n").encode("utf-8")
-                    await asyncio.to_thread(proc.stdin.write, req_line)
-                    await asyncio.to_thread(proc.stdin.flush)
+                    await _write_line({"jsonrpc": "2.0", "id": "main", "method": method, "params": params})
 
                     while True:
                         try:
@@ -269,19 +283,36 @@ class BunJsWorkerClient:
                                 reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": aerr.code, "message": aerr.message}}
                             except Exception as exc:
                                 reply = {"jsonrpc": "2.0", "id": cb_id, "error": {"code": "HOST_CALLBACK_FAILED", "message": str(exc)}}
-                            await asyncio.to_thread(proc.stdin.write, (json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
-                            await asyncio.to_thread(proc.stdin.flush)
+                            await _write_line(reply)
 
                 comm_task = asyncio.create_task(_communicate())
                 cancel_task = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
                 tasks = {comm_task} | ({cancel_task} if cancel_task is not None else set())
+
+                async def _graceful_cancel() -> None:
+                    try:
+                        await _write_line({
+                            "jsonrpc": "2.0",
+                            "method": _CANCEL_FRAME_METHOD,
+                            "params": {"requestId": _CANCEL_FRAME_REQUEST_ID},
+                        })
+                    except Exception:
+                        return
+                    await asyncio.wait({comm_task}, timeout=_CANCEL_GRACE_SECONDS)
+
                 try:
                     done, _pending = await asyncio.wait(
                         tasks,
                         timeout=timeout_seconds,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
+                except asyncio.CancelledError:
+                    if not comm_task.done():
+                        await _graceful_cancel()
+                    raise
+                else:
                     if cancel_event is not None and cancel_event.is_set():
+                        await _graceful_cancel()
                         raise asyncio.CancelledError("Run cancelled during Bun worker execution")
                     if comm_task not in done:
                         raise JsWorkerError("CODE_TIMEOUT", "JS Worker 执行超时")

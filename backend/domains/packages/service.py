@@ -115,6 +115,10 @@ PackageExportReadFn = Callable[..., Awaitable[OperationResult]]
 ChildRunsReaderFn = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 _PACKAGE_TIMEOUT_SECONDS = 2400.0
+_HOOK_TIMEOUT_SECONDS = 30.0
+# The runner owns the first timeout so abort() and structured cleanup happen in JS;
+# the Python-side process timeout must outlive it by a small fixed buffer.
+_JS_WORKER_TIMEOUT_BUFFER_SECONDS = 5.0
 _LEASE_TTL_SECONDS = 60
 _LEASE_HEARTBEAT_SECONDS = 10
 _ORPHAN_SWEEP_INTERVAL_SECONDS = 60
@@ -1110,7 +1114,7 @@ class CodePackageService:
                         "inputs": deepcopy(merged_inputs),
                         "timeoutMs": int(_PACKAGE_TIMEOUT_SECONDS * 1000),
                     },
-                    timeout_seconds=_PACKAGE_TIMEOUT_SECONDS,
+                    timeout_seconds=_PACKAGE_TIMEOUT_SECONDS + _JS_WORKER_TIMEOUT_BUFFER_SECONDS,
                     callbacks=cb,
                 )
                 completion = {
@@ -1362,8 +1366,9 @@ class CodePackageService:
                     "entryPath": str(man.entry_path),
                     "executors": executors,
                     "inputs": deepcopy(req.inputs),
+                    "timeoutMs": int(_HOOK_TIMEOUT_SECONDS * 1000),
                 },
-                timeout_seconds=30.0,
+                timeout_seconds=_HOOK_TIMEOUT_SECONDS + _JS_WORKER_TIMEOUT_BUFFER_SECONDS,
                 callbacks=cb,
             )
         return RunTaskHookResponse(
