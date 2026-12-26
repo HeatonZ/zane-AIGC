@@ -8,6 +8,7 @@ import {
 import { assertContentGate, auditEpisodeContent } from "../format_standards.mjs";
 import { runBoundScene } from "../sdk.mjs";
 import {
+  compactAudioReview,
   compactVisualReview,
   computeStoryFingerprint,
   createEmptyEpisode,
@@ -324,9 +325,324 @@ export async function runAutoVisualReview({ framework, series, episodeNo, segmen
   }
 }
 
+const AUDIO_REVIEW_VERIFICATION_NOTE = "仅核对对白文字；音色一致性、情绪与是否混入 BGM 未验证，需人工实听";
+const AUDIO_UNVERIFIED_DEFECT_RE = /voice|timbre|gender|age|speaker|bgm|music|emotion|tone|音色|声线|变声|性别|年龄|配乐|背景音乐|BGM|情绪|语气/i;
+const AUDIO_ALLOWED_BLOCKER_TYPES = new Set(["no_speech", "missing_line", "replaced_line", "garbled"]);
+
+export function isAutoReviewSource(src) {
+  return src === "auto_visual_review" || src === "auto_audio_review" || src === "auto_av_review";
+}
+
+export function buildAutoReviewEntry({ takeId, visual, audio }) {
+  const vFail = Boolean(visual?.ok && !visual.passed);
+  const aFail = Boolean(audio?.ok && !audio.passed);
+  if (!vFail && !aFail) return null;
+  const source = vFail && aFail ? "auto_av_review" : (vFail ? "auto_visual_review" : "auto_audio_review");
+  const noteParts = [];
+  if (vFail) {
+    const vNote = String(visual.suggestedDirectorNotes || visual.summary || "").trim();
+    if (vNote) noteParts.push(`【画面】${vNote}`);
+  }
+  if (aFail) {
+    const aNote = String(audio.suggestedDirectorNotes || audio.summary || "").trim();
+    if (aNote) noteParts.push(`【声音】${aNote}`);
+  }
+  const scores = [];
+  if (vFail && Number.isFinite(Number(visual.score))) scores.push(Number(visual.score));
+  if (aFail && Number.isFinite(Number(audio.score))) scores.push(Number(audio.score));
+  const defectCount = (vFail ? (Array.isArray(visual.defects) ? visual.defects.length : 0) : 0)
+    + (aFail ? (Array.isArray(audio.defects) ? audio.defects.length : 0) : 0);
+  return {
+    takeId,
+    verdict: "retake",
+    director_notes: noteParts.join("\n"),
+    pendingRetake: true,
+    consumedByTakeId: null,
+    source,
+    ...(scores.length ? { score: Math.min(...scores) } : {}),
+    defectCount,
+    at: new Date().toISOString(),
+  };
+}
+
+function extractAudioReviewPayload(res) {
+  const candidates = [];
+  const byReview = res.get("review");
+  if (byReview !== undefined) candidates.push(byReview);
+  const byStep = res.get("audio_auditor");
+  if (byStep && typeof byStep === "object") candidates.push(byStep.review ?? byStep);
+  for (const out of res.outputs || []) {
+    if (!out) continue;
+    if (out.type === "json" && out.value !== undefined) candidates.push(out.value);
+    if ((out.type === "text" || typeof out.value === "string") && out.value) candidates.push(out.value);
+  }
+  for (const rawItem of candidates) {
+    let parsed = rawItem;
+    if (typeof parsed === "string") {
+      const cleaned = parsed.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+      if (!cleaned) continue;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch {
+        continue;
+      }
+    }
+    if (parsed && typeof parsed === "object") {
+      const obj = (parsed.review && typeof parsed.review === "object") ? parsed.review : parsed;
+      if ("passed" in obj || Array.isArray(obj.defects) || Array.isArray(obj.transcript) || "score" in obj) return obj;
+    }
+  }
+  return null;
+}
+
+function buildAudioReviewBrief(segment, segRec) {
+  const lines = [];
+  const dur = segRec?.target_seconds != null ? `${segRec.target_seconds}s` : "";
+  lines.push(`分段：${segment}${dur ? `（目标时长 ${dur}）` : ""}`);
+  const expectedLines = [];
+  const panels = Array.isArray(segRec?.panels) ? segRec.panels : [];
+  for (const p of panels) {
+    if (!p || typeof p !== "object") continue;
+    const dlg = String(p.dialogue || "").trim();
+    if (!dlg) continue;
+    expectedLines.push({
+      speaker: String(p.speaker || "").trim(),
+      text: dlg,
+    });
+  }
+  if (expectedLines.length) {
+    lines.push("期望台词（按顺序）：");
+    expectedLines.forEach((entry, idx) => {
+      lines.push(`${idx + 1}. ${entry.speaker ? `${entry.speaker}：` : ""}${entry.text}`);
+    });
+  } else {
+    lines.push("期望台词：无显式台词（若存在对白请如实转写）。");
+  }
+  return {
+    text: lines.join("\n").slice(0, 3500),
+    expectedLineCount: expectedLines.length,
+    expectedText: expectedLines.map((entry) => entry.text).join(""),
+  };
+}
+
+function normalizeDialogueForCoverage(text) {
+  return String(text || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}\s]+/gu, "")
+    .slice(0, 600);
+}
+
+function computeDialogueCoverage(expectedText, heardText) {
+  const a = normalizeDialogueForCoverage(expectedText);
+  const b = normalizeDialogueForCoverage(heardText);
+  if (!a.length) return null;
+  if (!b.length) return 0;
+  const m = a.length;
+  const n = b.length;
+  let prev = new Uint16Array(n + 1);
+  let curr = new Uint16Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    const ch = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      if (ch === b.charCodeAt(j - 1)) curr[j] = prev[j - 1] + 1;
+      else curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1];
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    curr.fill(0);
+  }
+  return Number(Math.max(0, Math.min(1, prev[n] / m)).toFixed(2));
+}
+
+function buildAudioSignalMeta(qc) {
+  if (!qc || typeof qc !== "object") return {};
+  return {
+    ...(Array.isArray(qc.silenceGaps) ? { silenceGaps: qc.silenceGaps } : {}),
+    ...(qc.probe?.hasAudio !== undefined ? { hasAudio: qc.probe.hasAudio } : {}),
+  };
+}
+
+/**
+ * 调用 video_audio_review 场景进行音轨信号预检 + ASR 对白逐句转写核对：
+ * 当前网关会将 input_audio 预处理为文本转写，因此仅可靠核对对白内容，
+ * 不验证音色一致性、情绪或 BGM。任何不可用/超时均优雅降级，不阻断主流程。
+ */
+export async function runAutoAudioReview({ framework, series, episodeNo, segment, take, segRec, log }) {
+  try {
+    if (!framework?.scenes || typeof framework.scenes.run !== "function") {
+      return { ok: false, skippedReason: "audio_review_scene_unavailable" };
+    }
+    const videoFile = take?.trim ? take.trimmedFile : (Array.isArray(take?.files) ? take.files[0] : null);
+    if (!videoFile) {
+      return { ok: false, skippedReason: "no_video_file" };
+    }
+
+    const briefInfo = buildAudioReviewBrief(segment, segRec);
+    const qc = take?.qc || null;
+    const hasAudioFlag = qc?.probe?.hasAudio ?? qc?.audio?.hasAudio;
+    const meanVolumeDb = qc?.audio?.meanVolumeDb;
+    const isMissingTrack = hasAudioFlag === false;
+    const isEffectivelySilent = typeof meanVolumeDb === "number" && Number.isFinite(meanVolumeDb) && meanVolumeDb <= -55;
+    const signal = buildAudioSignalMeta(qc);
+
+    if (briefInfo.expectedLineCount > 0 && (isMissingTrack || isEffectivelySilent)) {
+      const defectType = isMissingTrack ? "no_audio_track" : "silent_audio";
+      const detail = isMissingTrack ? "成片未检测到音轨，但本段包含期望对白" : `成片音轨近似静音（meanVolumeDb=${meanVolumeDb} dB），但本段包含期望对白`;
+      return {
+        ok: true,
+        passed: false,
+        score: 0,
+        summary: detail,
+        defectCount: 1,
+        blockerCount: 1,
+        defects: [{ timestamp: "0s–end", severity: "blocker", type: defectType, detail }],
+        transcript: [],
+        lineAudit: [],
+        dialogueCoverage: 0,
+        suggestedDirectorNotes: "成片缺少对白音轨，重拍时必须生成角色原声对白",
+        signal,
+        voiceVerified: false,
+        bgmVerified: false,
+        verificationNote: AUDIO_REVIEW_VERIFICATION_NOTE,
+        sceneRunId: null,
+        at: new Date().toISOString(),
+      };
+    }
+
+    const res = await runBoundScene(framework, {
+      scene: "audio_review",
+      inputValues: {
+        video: [videoFile],
+        brief: briefInfo.text,
+      },
+      title: `${episodeLabel(series, episodeNo)} ${segment} 自动声音审片`,
+    });
+    const raw = extractAudioReviewPayload(res);
+    if (!raw) {
+      log?.("warn", "自动声音审片未返回可解析的 JSON 结果", { segment, sceneRunId: res.runId });
+      return { ok: false, skippedReason: "invalid_audio_review_output" };
+    }
+
+    const transcript = Array.isArray(raw.transcript)
+      ? raw.transcript
+        .filter((item) => item && typeof item === "object" && String(item.text || "").trim())
+        .slice(0, 20)
+        .map((item) => ({
+          ...(item.start != null ? { start: item.start } : {}),
+          ...(item.end != null ? { end: item.end } : {}),
+          text: String(item.text || "").trim(),
+        }))
+      : [];
+    const lineAudit = Array.isArray(raw.line_audit || raw.lineAudit)
+      ? (raw.line_audit || raw.lineAudit).filter((item) => item && typeof item === "object").slice(0, 20)
+      : [];
+
+    const defects = Array.isArray(raw.defects)
+      ? raw.defects
+        .filter((d) => d && typeof d === "object")
+        .map((d) => {
+          const type = String(d.type || "audio_defect").trim();
+          const detail = String(d.detail || "").trim();
+          const rawSev = String(d.severity || "major").toLowerCase();
+          let severity = ["blocker", "major", "minor"].includes(rawSev) ? rawSev : "major";
+          let unverified = false;
+          if (AUDIO_UNVERIFIED_DEFECT_RE.test(type) || AUDIO_UNVERIFIED_DEFECT_RE.test(detail)) {
+            severity = "minor";
+            unverified = true;
+          } else if (severity === "blocker" && !AUDIO_ALLOWED_BLOCKER_TYPES.has(type.toLowerCase())) {
+            severity = "major";
+          }
+          return {
+            timestamp: String(d.timestamp || "").trim(),
+            severity,
+            type,
+            detail,
+            ...(unverified ? { unverified: true } : {}),
+          };
+        })
+      : [];
+
+    if (briefInfo.expectedLineCount === 0 && isMissingTrack && !defects.some((d) => d.type === "no_audio_track")) {
+      defects.push({
+        timestamp: "0s–end",
+        severity: "major",
+        type: "no_audio_track",
+        detail: "成片未检测到音轨（本段无显式台词）",
+      });
+    }
+
+    if (
+      briefInfo.expectedLineCount > 0
+      && transcript.length === 0
+      && !defects.some((d) => String(d.type || "").toLowerCase() === "no_speech")
+    ) {
+      defects.push({
+        timestamp: "0s–end",
+        severity: "blocker",
+        type: "no_speech",
+        detail: "本段存在期望台词，但音频转写未识别到任何人声对白",
+      });
+    }
+
+    const heardText = transcript.map((item) => item.text).join("");
+    const dialogueCoverage = computeDialogueCoverage(briefInfo.expectedText, heardText);
+    const normalizedExpectedLen = normalizeDialogueForCoverage(briefInfo.expectedText).length;
+    const preCoverageBlockers = defects.filter((d) => d.severity === "blocker").length;
+    if (
+      normalizedExpectedLen >= 8
+      && dialogueCoverage !== null
+      && dialogueCoverage < 0.35
+      && preCoverageBlockers === 0
+    ) {
+      defects.push({
+        timestamp: "0s–end",
+        severity: "major",
+        type: "dialogue_coverage_low",
+        detail: `对白转写覆盖率偏低（${Math.round(dialogueCoverage * 100)}%），请复核是否漏句或识别偏差`,
+      });
+    }
+
+    const blockerCount = defects.filter((d) => d.severity === "blocker").length;
+    const passed = raw.passed === true && blockerCount === 0;
+    const rawScore = raw.score;
+    const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
+      && Number.isFinite(Number(rawScore));
+    const score = validScore ? Math.max(0, Math.min(100, Math.round(Number(rawScore)))) : (passed ? 85 : 40);
+    const summary = String(raw.summary || "").trim();
+    const suggestedDirectorNotes = String(raw.suggested_director_notes || raw.suggestedDirectorNotes || "").trim()
+      || (defects.find((d) => d.severity === "blocker")?.detail || "");
+
+    return {
+      ok: true,
+      passed,
+      score,
+      summary,
+      defectCount: defects.length,
+      blockerCount,
+      defects,
+      transcript,
+      lineAudit,
+      ...(dialogueCoverage !== null ? { dialogueCoverage } : {}),
+      suggestedDirectorNotes,
+      signal,
+      voiceVerified: false,
+      bgmVerified: false,
+      verificationNote: AUDIO_REVIEW_VERIFICATION_NOTE,
+      sceneRunId: res.runId || null,
+      at: new Date().toISOString(),
+    };
+  } catch (err) {
+    const reason = String(err?.message ?? err).slice(0, 240);
+    log?.("warn", "自动声音审片已优雅跳过（不影响视频交付）", { segment, reason });
+    return { ok: false, skippedReason: reason };
+  }
+}
+
 function hasManualReviewForTake(review, takeId) {
   if (!review || typeof review !== "object") return false;
-  if (review.source === "auto_visual_review") return false;
+  if (isAutoReviewSource(review.source)) return false;
   if (takeId && review.takeId && review.takeId !== takeId) return false;
   const v = String(review.verdict || "").toLowerCase();
   return v === "pass" || v === "retake" || Boolean(String(review.director_notes || "").trim());
@@ -392,31 +708,39 @@ export async function reviewSegment({ framework, inputs, log }) {
   let storedVisualReview = targetTake?.visualReview
     || (isReviewingActiveTake ? (segRec.visualReview || segRec.visual_review || null) : null);
   let visualReviewSkippedReason = null;
+  let storedAudioReview = targetTake?.audioReview
+    || (isReviewingActiveTake ? (segRec.audioReview || null) : null);
+  let audioReviewSkippedReason = null;
 
   if (inputs.auto_review === true && targetTake) {
-    const vr = await runAutoVisualReview({
-      framework,
-      series,
-      episodeNo,
-      segment,
-      take: targetTake,
-      segRec,
-      log,
-    });
-    if (vr.ok) {
-      storedVisualReview = vr;
-      const autoEntry = (!notes && !verdict && !vr.passed)
-        ? {
-            takeId: reviewingTakeId,
-            verdict: "retake",
-            director_notes: vr.suggestedDirectorNotes || vr.summary,
-            pendingRetake: true,
-            consumedByTakeId: null,
-            source: "auto_visual_review",
-            score: vr.score,
-            defectCount: vr.defects.length,
-            at: vr.at,
-          }
+    const [vr, ar] = await Promise.all([
+      runAutoVisualReview({
+        framework,
+        series,
+        episodeNo,
+        segment,
+        take: targetTake,
+        segRec,
+        log,
+      }),
+      runAutoAudioReview({
+        framework,
+        series,
+        episodeNo,
+        segment,
+        take: targetTake,
+        segRec,
+        log,
+      }),
+    ]);
+    if (vr.ok) storedVisualReview = vr;
+    else if (vr.skippedReason) visualReviewSkippedReason = vr.skippedReason;
+    if (ar.ok) storedAudioReview = ar;
+    else if (ar.skippedReason) audioReviewSkippedReason = ar.skippedReason;
+
+    if (vr.ok || ar.ok) {
+      const autoEntry = (!notes && !verdict)
+        ? buildAutoReviewEntry({ takeId: reviewingTakeId, visual: vr, audio: ar })
         : null;
       let stampedAutoReview = false;
       const { value: vrEp } = await updateDoc(
@@ -429,9 +753,15 @@ export async function reviewSegment({ framework, inputs, log }) {
           const histTake = Array.isArray(targetRec.takes)
             ? targetRec.takes.find((item) => item.takeId === reviewingTakeId)
             : null;
-          if (histTake) histTake.visualReview = vr;
+          if (vr.ok) {
+            if (histTake) histTake.visualReview = vr;
+            if (isReviewingActiveTake) targetRec.visualReview = vr;
+          }
+          if (ar.ok) {
+            if (histTake) histTake.audioReview = ar;
+            if (isReviewingActiveTake) targetRec.audioReview = ar;
+          }
           if (isReviewingActiveTake) {
-            targetRec.visualReview = vr;
             if (autoEntry && !hasManualReviewForTake(targetRec.director_review, reviewingTakeId)) {
               targetRec.director_review = autoEntry;
               stampedAutoReview = true;
@@ -445,17 +775,14 @@ export async function reviewSegment({ framework, inputs, log }) {
       );
       await syncSummary(framework, vrEp, log, seriesDoc);
       if (stampedAutoReview && autoEntry) savedReview = autoEntry;
-      log?.("info", "自动视觉审片完成", {
+      log?.("info", "自动视听审片完成", {
         episode: label,
         segment,
         takeId: reviewingTakeId,
-        passed: vr.passed,
-        score: vr.score,
-        blockerCount: vr.blockerCount,
+        visualPassed: vr.ok ? vr.passed : null,
+        audioPassed: ar.ok ? ar.passed : null,
         stampedAutoReview,
       });
-    } else if (vr.skippedReason) {
-      visualReviewSkippedReason = vr.skippedReason;
     }
   }
 
@@ -570,13 +897,15 @@ export async function reviewSegment({ framework, inputs, log }) {
       directorReview: savedReview,
       ...(storedVisualReview ? { visualReview: storedVisualReview, visualReviewSummary: compactVisualReview(storedVisualReview) } : {}),
       ...(visualReviewSkippedReason ? { visualReviewSkippedReason } : {}),
+      ...(storedAudioReview ? { audioReview: storedAudioReview, audioReviewSummary: compactAudioReview(storedAudioReview) } : {}),
+      ...(audioReviewSkippedReason ? { audioReviewSkippedReason } : {}),
       nextActionHint: reviewStatus === "passed"
         ? `分段 ${segment} 当前版本已审片通过；可调用 inspect_episode 查看下一步分段或整集合片。`
         : savedReview?.pendingRetake
           ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
           : reviewStatus === "retake"
             ? `分段 ${segment} 已标记为待重拍；请调整参数或补充 director_notes 后调用 produce_segment（segment="${segment}"）重拍。`
-            : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage 并实听真实视频音轨（核对角色年龄声线与无中途变声）；通过后调用 review_segment(review_verdict='pass')，若发现穿模或变声请传 review_verdict='retake' 与 director_notes。",
+            : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage，结合自动视觉与声音审片结果（声音审片仅核对音轨信号与对白文字），并实听真实视频音轨确认音色一致性、情绪与是否混入 BGM；通过后调用 review_segment(review_verdict='pass')，若发现穿模、漏句或变声请传 review_verdict='retake' 与 director_notes。",
     },
   };
 }

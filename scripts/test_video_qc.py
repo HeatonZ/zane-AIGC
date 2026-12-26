@@ -78,10 +78,32 @@ class VideoQcParseTest(unittest.TestCase):
             ],
         }
         qc = parse_video_qc_output("", probe)
-        self.assertTrue(qc["passed"])
+        self.assertFalse(qc["passed"])
         self.assertFalse(qc["probe"]["hasAudio"])
+        self.assertFalse(qc["audio"]["hasAudio"])
+        self.assertTrue(any("未检测到音轨" in w for w in qc["warnings"]))
         self.assertIsNone(qc["audio"]["maxVolumeDb"])
         self.assertFalse(qc["audio"]["clippingRisk"])
+
+    def test_silencedetect_parses_silence_gaps(self) -> None:
+        probe = {
+            "format": {"duration": "6.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 720, "height": 1280, "avg_frame_rate": "24/1"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+        }
+        stderr = (
+            "[Parsed_volumedetect_2 @ 0x1] mean_volume: -20.0 dB\n"
+            "[Parsed_volumedetect_2 @ 0x1] max_volume: -3.0 dB\n"
+            "[silencedetect @ 0x2] silence_start: 1.0\n"
+            "[silencedetect @ 0x2] silence_end: 3.2 | silence_duration: 2.2\n"
+        )
+        qc = parse_video_qc_output(stderr, probe)
+        self.assertFalse(qc["passed"])
+        self.assertTrue(qc["audio"]["hasAudio"])
+        self.assertEqual(qc["silenceGaps"], [{"startSec": 1.0, "endSec": 3.2, "durationSec": 2.2}])
+        self.assertTrue(any("长静音断层" in w for w in qc["warnings"]))
 
 
 if __name__ == "__main__":

@@ -177,6 +177,9 @@ def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = 
     if silence_gaps:
         spans = ", ".join(f"{g['startSec']}s–{g['endSec']}s({g['durationSec']}s)" for g in silence_gaps[:4])
         warnings.append(f"检测到长静音断层（{len(silence_gaps)} 处 ≥ 1.5s）：{spans}，建议补充现场音效或剪短空尾帧")
+    has_audio = probe.get("hasAudio") if probe else None
+    if has_audio is False:
+        warnings.append("未检测到音轨（成片无声）")
 
     return {
         "passed": len(warnings) == 0,
@@ -187,6 +190,7 @@ def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = 
         "freezeFrames": freeze_frames,
         "silenceGaps": silence_gaps,
         "audio": {
+            "hasAudio": has_audio,
             "meanVolumeDb": mean_db,
             "maxVolumeDb": max_db,
             "clippingRisk": clipping_risk,
@@ -1508,7 +1512,7 @@ class PackageRuntime:
                         ffmpeg, "-nostdin", "-hide_banner", "-v", "info",
                         "-i", str(video_path),
                         "-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=0.003:d=0.6",
-                        "-af", "volumedetect",
+                        "-af", "volumedetect,silencedetect=n=-40dB:d=1.5",
                         "-f", "null", "-",
                     ],
                     cwd=work_dir,

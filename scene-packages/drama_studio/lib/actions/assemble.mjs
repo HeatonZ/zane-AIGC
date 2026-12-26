@@ -310,11 +310,12 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ? seg.takes.find((t) => t?.takeId === seg.activeTakeId)
       : null;
     const vr = activeTake?.visualReview || seg?.visualReview || seg?.visual_review;
-    return Boolean(vr && vr.ok !== false && vr.passed === false);
+    const ar = activeTake?.audioReview || seg?.audioReview;
+    return Boolean((vr && vr.ok !== false && vr.passed === false) || (ar && ar.ok !== false && ar.passed === false));
   });
   if (blockerSegments.length > 0 && inputs.allow_blocker_segments !== true) {
     throw new Error(
-      `合片拦截：分段 ${blockerSegments.join("、")} 的当前选片未通过自动视觉审片（存在 blocker 级穿帮）；请先重拍或切回通过的 take，若确需强行合片做粗剪预览，请显式传入 allow_blocker_segments: true。`,
+      `合片拦截：分段 ${blockerSegments.join("、")} 的当前选片未通过自动视听审片（画面或声音存在 blocker）；请先重拍或切回通过的 take，若确需强行合片做粗剪预览，请显式传入 allow_blocker_segments: true。`,
     );
   }
   if (inputs.require_reviewed === true && unreviewedSegments.length > 0) {

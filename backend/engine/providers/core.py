@@ -455,6 +455,10 @@ class DirectLlmProvider:
         if raw_schema not in (None, ""):
             if self._parse_json_schema_config(raw_schema) is None:
                 raise ApiError(400, "INVALID_LLM_CONFIG", "jsonSchema 必须为非空 JSON 对象")
+        raw_video_media = config.get("videoMedia")
+        if raw_video_media not in (None, ""):
+            if raw_video_media not in {"frames", "audio", "both"}:
+                raise ApiError(400, "INVALID_LLM_CONFIG", "videoMedia 必须为 frames、audio 或 both")
 
     async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str, bool]:
         if self._settings is None:
@@ -704,6 +708,29 @@ class DirectLlmProvider:
             return frames
 
     @staticmethod
+    def _extract_audio_track(path: Path) -> bytes:
+        """Extract at most 120 seconds of mono 16kHz PCM WAV audio using ffmpeg."""
+        ffmpeg = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise ApiError(503, "LLM_AUDIO_DECODER_UNAVAILABLE", "处理音频附件需要配置 ffmpeg")
+        with tempfile.TemporaryDirectory(prefix="zane-llm-audio-") as tmp:
+            out_path = Path(tmp) / "audio.wav"
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                     "-map", "0:a:0", "-vn", "-sn", "-dn", "-t", "120",
+                     "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", str(out_path)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    timeout=30, check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise ApiError(502, "LLM_AUDIO_EXTRACTION_FAILED", "音频提取失败或超时") from exc
+            if proc.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+                raise ApiError(400, "LLM_AUDIO_TRACK_MISSING", "附件没有可用音轨")
+            return out_path.read_bytes()
+
+    @staticmethod
     def _is_media_item(item: Any, kind: str) -> bool:
         if not isinstance(item, dict):
             return False
@@ -739,7 +766,8 @@ class DirectLlmProvider:
     async def _multimodal_content(self, ctx: ProviderContext, prompt: str, protocol: str) -> list[dict[str, Any]] | str:
         image_values = self._collect_media_values(ctx.inputs, "image")
         video_values = self._collect_media_values(ctx.inputs, "video")
-        if not image_values and not video_values:
+        audio_values = self._collect_media_values(ctx.inputs, "audio")
+        if not image_values and not video_values and not audio_values:
             return prompt
         if self._artifacts_root is None:
             raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "多模态附件归档目录未配置")
@@ -747,8 +775,13 @@ class DirectLlmProvider:
         run_dir = (root / str(ctx.run_id)).resolve()
         if run_dir == root or not run_dir.is_relative_to(root):
             raise ApiError(400, "ARTIFACTS_UNAVAILABLE", "多模态附件归档路径越界")
+        video_media = str(ctx.config.get("videoMedia") or "frames")
+        include_frames = video_media in {"frames", "both"}
+        include_video_audio = video_media in {"audio", "both"}
         encoded_images: list[tuple[str, str]] = []
+        encoded_audios: list[tuple[str, str]] = []
         total_bytes = 0
+        total_audio_bytes = 0
         raw_mp = ctx.config.get("maxImageMegapixels")
         max_image_pixels = (
             int(round(float(raw_mp) * 1_000_000))
@@ -788,27 +821,45 @@ class DirectLlmProvider:
         for value in video_values:
             paths = resolve_media_files(value, kind="video", run_dir=run_dir, max_items=4)
             for path in paths:
-                for frame in await asyncio.to_thread(self._extract_video_frames, path):
-                    try:
-                        with Image.open(BytesIO(frame)) as source:
-                            source.load()
-                            image = source.convert("RGB")
-                            image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
-                            buffer = BytesIO()
-                            image.save(buffer, format="JPEG", quality=80, optimize=True)
-                            data = buffer.getvalue()
-                    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-                        raise ApiError(502, "LLM_VIDEO_FRAME_INVALID", "视频抽取的画面无效") from exc
-                    total_bytes += len(data)
-                    if total_bytes > 10 * 1024 * 1024:
-                        raise ApiError(400, "LLM_IMAGE_BUDGET_EXCEEDED", "图片和视频帧压缩后总量超过 10MB")
-                    encoded_images.append(("image/jpeg", base64.b64encode(data).decode("ascii")))
+                if include_frames:
+                    for frame in await asyncio.to_thread(self._extract_video_frames, path):
+                        try:
+                            with Image.open(BytesIO(frame)) as source:
+                                source.load()
+                                image = source.convert("RGB")
+                                image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+                                buffer = BytesIO()
+                                image.save(buffer, format="JPEG", quality=80, optimize=True)
+                                data = buffer.getvalue()
+                        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                            raise ApiError(502, "LLM_VIDEO_FRAME_INVALID", "视频抽取的画面无效") from exc
+                        total_bytes += len(data)
+                        if total_bytes > 10 * 1024 * 1024:
+                            raise ApiError(400, "LLM_IMAGE_BUDGET_EXCEEDED", "图片和视频帧压缩后总量超过 10MB")
+                        encoded_images.append(("image/jpeg", base64.b64encode(data).decode("ascii")))
+                if include_video_audio:
+                    audio_bytes = await asyncio.to_thread(self._extract_audio_track, path)
+                    total_audio_bytes += len(audio_bytes)
+                    if total_audio_bytes > 12 * 1024 * 1024:
+                        raise ApiError(400, "LLM_AUDIO_BUDGET_EXCEEDED", "音频附件总量超过 12MB")
+                    encoded_audios.append(("wav", base64.b64encode(audio_bytes).decode("ascii")))
+        for value in audio_values:
+            paths = resolve_media_files(value, kind="audio", run_dir=run_dir, max_items=4)
+            for path in paths:
+                audio_bytes = await asyncio.to_thread(self._extract_audio_track, path)
+                total_audio_bytes += len(audio_bytes)
+                if total_audio_bytes > 12 * 1024 * 1024:
+                    raise ApiError(400, "LLM_AUDIO_BUDGET_EXCEEDED", "音频附件总量超过 12MB")
+                encoded_audios.append(("wav", base64.b64encode(audio_bytes).decode("ascii")))
         if protocol == "anthropic":
+            if encoded_audios:
+                raise ApiError(400, "LLM_AUDIO_UNSUPPORTED", "anthropic 协议不支持音频附件")
             content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
             content.extend({"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}} for mime, encoded in encoded_images)
             return content
         content = [{"type": "text", "text": prompt}]
         content.extend({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}} for mime, encoded in encoded_images)
+        content.extend({"type": "input_audio", "input_audio": {"data": encoded, "format": fmt}} for fmt, encoded in encoded_audios)
         return content
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
