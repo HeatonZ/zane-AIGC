@@ -284,7 +284,8 @@ def preflight_tela_config(
 
     eff_window_frames = effective.get("windowFrames")
     if (
-        isinstance(frames, int)
+        role != "image"
+        and isinstance(frames, int)
         and not isinstance(frames, bool)
         and isinstance(eff_window_frames, int)
         and not isinstance(eff_window_frames, bool)

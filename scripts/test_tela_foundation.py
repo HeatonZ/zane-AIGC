@@ -16,6 +16,7 @@ from backend.engine.tela_foundation import (
     artifact_meta_path,
     clear_probe_cache,
     derive_tela_capabilities,
+    is_tela_split_latent_upscaler,
     parse_tela_version,
     preflight_tela_config,
     probe_tela_runtime,
@@ -211,6 +212,19 @@ class TelaFoundationTests(unittest.TestCase):
             frames=277,
         )
         self.assertTrue(ok_denoise_window["ok"], ok_denoise_window["errors"])
+
+        ok_image_role = preflight_tela_config(
+            {"role": "image", "windowFrames": 245, "latentUpscaler": "x:8+3"},
+            frames=277,
+        )
+        self.assertTrue(ok_image_role["ok"], ok_image_role["errors"])
+
+    def test_is_tela_split_latent_upscaler_boundaries(self) -> None:
+        for value in (None, "", "  ", "off", "OFF", "none", "h3_upscaler.safetensors", "h3:denoise=0.3",
+                      "h3:split=0.5", "h3:1+2.5", "h3:0+3", "h3:8+0", "h3:8+3.5"):
+            self.assertFalse(is_tela_split_latent_upscaler(value), value)
+        for value in ("h3_upscaler.safetensors:8+3:size=768x1344", "model:8+3", "model:16+9:size=1024x1024"):
+            self.assertTrue(is_tela_split_latent_upscaler(value), value)
 
     def test_provider_rejects_split_latent_upscaler_above_window_frames_before_submit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

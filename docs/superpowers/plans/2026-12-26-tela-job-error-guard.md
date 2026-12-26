@@ -11,7 +11,7 @@
 1. `_extract_job_error()` 只接受 dict 形态的 `error.message` / `error.error` / `error.detail` 或顶层 `detail` / `message`，经 `_redact_text()` 脱敏、空白折叠并截断 400 字符。
 2. 视频提交非 200/202：解析 detail 并记录 `tela.serve.video_submit_failed`；4xx 视为请求本身可修正，`keep_process=True`；5xx 仍停止进程。轮询中 `status=failed`：记录 `tela.serve.video_job_failed`，消息带上 detail，并保留进程由空闲定时器回收。
 3. `_SPLIT_LATENT_UPSCALER_RE = r":[1-9]\d*\+[1-9]\d*(?::|$)"` 只匹配 `<模型>:<S1>+<S2>[:...]` 形态；`off` / `none` / 非字符串一律 False。
-4. 守卫条件统一为：`kind=video`、`frames` 为正整数、`windowFrames` 为正整数、`frames > windowFrames`、`latentUpscaler` 为 split 形态。命中即报错，提示调大 `windowFrames`、缩短 `frames` 或关闭 split。
+4. 守卫条件：preflight 侧用 `role != "image"` 门控，provider 侧用 `kind == "video"` 门控；两者都要求 `frames` 为正整数、`windowFrames` 为正整数、`frames > windowFrames`、`latentUpscaler` 为 split 形态。命中即报错，提示调大 `windowFrames`、缩短 `frames` 或关闭 split。
 
 ## 验证方式
 - 定向：`ZANE_PYTHON=<dev python> python -B -m unittest scripts.test_backend_tela_serve scripts.test_tela_foundation`。
