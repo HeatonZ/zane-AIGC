@@ -26,6 +26,7 @@ from backend.engine.queue import RunSubmissionUnconfirmed
 from backend.engine.archived_media import media_collection, media_items
 from backend.engine.providers.video_postproc import run_process
 
+from .extensions import ExtensionRegistry, get_default_extension_registry
 from .episode_compose import (
     EpisodeClipSpec,
     EpisodeDubSpec,
@@ -196,9 +197,6 @@ def parse_video_qc_output(stderr_text: str, probe_data: dict[str, Any] | None = 
             "clippingRisk": clipping_risk,
         },
     }
-
-
-_ASSET_SAVE_PACKAGES = frozenset({"story_video", "drama_studio", "drama_episode"})
 
 
 def _flag_enabled(value: Any) -> bool:
@@ -377,7 +375,9 @@ def _crop_and_fit_canvas(img: Any, target_w: int, target_h: int) -> Any:
 class PackageRuntime:
     def __init__(self, scenes: SceneService, runs: RunService, assets: AssetService,
                  packages: PackageRepository, *, data_dir: Path, video_postproc: Any = None,
-                 admission_gate: Any | None = None) -> None:
+                 admission_gate: Any | None = None,
+                 extensions: ExtensionRegistry | None = None) -> None:
+        self._extensions = extensions if extensions is not None else get_default_extension_registry()
         self._scenes = scenes
         self._runs = runs
         self._assets = assets
@@ -681,7 +681,8 @@ class PackageRuntime:
         return run
     async def save_asset(self, request: Any, _media: Any, execution: PackageExecution) -> dict[str, Any]:
         source = request.get("source") if isinstance(request, dict) else None
-        if execution.package_id not in _ASSET_SAVE_PACKAGES or not isinstance(source, dict):
+        contract = self._extensions.for_package(execution.package_id)
+        if contract is None or not contract.asset_save or not isinstance(source, dict):
             raise ApiError(400, "INVALID_ASSET_REFERENCE", "需要已归档的来源图片")
         run_id, key, index = source.get("runId"), source.get("outputKey"), source.get("mediaIndex", 0)
         if not isinstance(run_id, str) or not isinstance(key, str) or type(index) is not int or index < 0:
@@ -1281,7 +1282,7 @@ class PackageRuntime:
             temp.unlink(missing_ok=True)
             shutil.rmtree(work_dir, ignore_errors=True)
 
-        url = f"/api/v1/self/packages/story_video/runs/{execution.package_run_id}/export"
+        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
         return {
             "url": url,
             "duration": round(total_duration, 2),
@@ -1698,18 +1699,20 @@ class PackageRuntime:
     async def write_export(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
         if not isinstance(plan, dict) or execution.package_run_id is None:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "导出需要有效场景包运行")
-        if plan.get("kind") == "episode-video" and execution.package_id in ("drama_studio", "drama_episode"):
-            return await self._compose_episode(plan, execution)
-        if plan.get("kind") == "video-keyframes" and execution.package_id in ("drama_studio", "drama_episode"):
-            return await self._extract_video_keyframes(plan, execution)
-        if plan.get("kind") == "split-storyboard-panels" and execution.package_id in ("drama_studio", "drama_episode"):
-            return await self._split_storyboard_panels(plan, execution)
-        if plan.get("kind") == "concat-segment-clips" and execution.package_id in ("drama_studio", "drama_episode"):
-            return await self._concat_segment_clips(plan, execution)
-        if plan.get("kind") == "story-video" and execution.package_id == "story_video":
-            return await self._compose_story_video(plan, execution)
-        if execution.package_id != "story_video" or plan.get("kind") != "story-timeline":
+        contract = self._extensions.for_package(execution.package_id)
+        kind = plan.get("kind")
+        if contract is None or kind not in contract.export_kinds:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
+        handlers = {
+            "episode-video": self._compose_episode,
+            "video-keyframes": self._extract_video_keyframes,
+            "split-storyboard-panels": self._split_storyboard_panels,
+            "concat-segment-clips": self._concat_segment_clips,
+            "story-video": self._compose_story_video,
+        }
+        handler = handlers.get(kind) if isinstance(kind, str) else None
+        if handler is not None:
+            return await handler(plan, execution)
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
@@ -1744,7 +1747,7 @@ class PackageRuntime:
         except BaseException:
             target.unlink(missing_ok=True)
             raise
-        url = f"/api/v1/self/packages/story_video/runs/{execution.package_run_id}/export"
+        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
         return {"srt": {"path": "subtitles.srt"}, "fcpxml": {"path": "timeline.fcpxml"},
                 "bundle": {"path": url}, "entries": list(entries)}
 
@@ -1786,15 +1789,13 @@ class PackageRuntime:
                 media_type=res.media_type,
             )
 
-        if package_id in ("drama_studio", "drama_episode"):
-            path = self._export_path(package_run_id, _EPISODE_FILENAME)
-            if not path.is_file():
-                raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
-            return _serve(path, "video/mp4", _EPISODE_FILENAME, "inline")
-        if package_id == "story_video":
-            video_path = self._export_path(package_run_id, _STORY_VIDEO_FILENAME)
+        contract = self._extensions.for_package(package_id)
+        if contract is not None and contract.export_video_filename is not None:
+            video_path = self._export_path(package_run_id, contract.export_video_filename)
             if video_path.is_file():
-                return _serve(video_path, "video/mp4", _STORY_VIDEO_FILENAME, "inline")
+                return _serve(video_path, "video/mp4", contract.export_video_filename, "inline")
+            if contract.export_strict_video:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
         path = self._export_path(package_run_id)
         if not path.is_file():
             raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
