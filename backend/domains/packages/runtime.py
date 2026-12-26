@@ -14,6 +14,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from backend.contracts.registry import OperationResult
+from backend.core.error_text import extract_error_code
 from backend.core.errors import ApiError
 from backend.core.media import SECURITY_MEDIA_HEADERS, detect_media_mime_type, serve_media_file
 from backend.core.security import Principal, resolve_contained_path
@@ -517,8 +518,10 @@ class PackageRuntime:
             if isinstance(exc, TimeoutError):
                 raise ApiError(504, "PACKAGE_SCENE_TIMEOUT", "等待场景子运行超时") from exc
             raise
+        run_snap = getattr(run, "snapshot", None)
+        error_code = extract_error_code(run_snap.get("error")) if isinstance(run_snap, dict) else None
         return {"runId": run.runId, "sceneId": run.sceneId, "versionId": resolved_version_id,
-                "status": run.status, "error": run.error,
+                "status": run.status, "error": run.error, "errorCode": error_code,
                 "outputs": self._outputs(run) if run.status == "completed" else []}
 
     async def _cancel(self, run_id: str, execution: PackageExecution, *, missing_ok: bool = True) -> None:

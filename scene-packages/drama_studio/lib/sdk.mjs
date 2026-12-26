@@ -61,7 +61,11 @@ export function extractTexts(outputs) {
 export async function runBoundScene(framework, { scene, inputValues, title }) {
   const finished = await framework.scenes.run({ scene, inputValues, title });
   if (!finished || finished.status !== "completed") {
-    throw new Error("工作台场景「" + scene + "」执行失败：" + (finished?.error || finished?.status || "unknown"));
+    const err = new Error("工作台场景「" + scene + "」执行失败：" + (finished?.error || finished?.status || "unknown"));
+    if (typeof finished?.errorCode === "string" && finished.errorCode.trim()) {
+      err.code = finished.errorCode;
+    }
+    throw err;
   }
   const outputs = Array.isArray(finished.outputs) ? finished.outputs : [];
   return {

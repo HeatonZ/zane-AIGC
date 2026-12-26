@@ -176,6 +176,21 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
         self.assertEqual(parsed["api_key"], "[REDACTED]")
         self.assertNotIn(secret, err["message"])
 
+    async def test_escaped_quote_secret_and_basic_auth_fully_redacted(self) -> None:
+        part1, part2 = "sk-abc1234567890", "tail_secret_piece"
+        # JSON string whose secret contains an escaped quote
+        raw_json = json.dumps({"api_key": part1 + '"' + part2, "message": "真实病因保留"}, ensure_ascii=False)
+        err = await self._run_with_error(JsWorkerError("WORKER_ERROR", raw_json))
+        parsed = json.loads(err["message"])
+        self.assertEqual(parsed["message"], "真实病因保留")
+        self.assertEqual(parsed["api_key"], "[REDACTED]")
+        self.assertNotIn(part2, err["message"])
+
+        b64 = "dXNlcjpzZWNyZXQtcGFzc3dvcmQ="  # test fixture base64
+        err_basic = await self._run_with_error(JsWorkerError("WORKER_ERROR", f"401 Unauthorized Authorization: Basic {b64}"))
+        self.assertNotIn(b64, err_basic["message"])
+        self.assertIn("401 Unauthorized", err_basic["message"])
+
     async def test_bearer_and_url_userinfo_credentials_redacted(self) -> None:
         bearer_secret = BEARER + "secret-abcdef123456"
         raw = f"upstream 502 via https://user:pw123456@example.com/v1 Authorization: Bearer {bearer_secret}"
@@ -211,7 +226,7 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
 
     async def test_secret_before_truncation_boundary_is_redacted(self) -> None:
         secret = TOK + "boundary_secret_123456789"
-        text = ("前置诊断 " * 900) + f" token={secret} " + ("后续堆栈细节\n" * 300)
+        text = ("前置诊断 " * 600) + f" token={secret} " + ("后续堆栈细节\n" * 300)
         err = await self._run_with_error(JsWorkerError("WORKER_ERROR", text))
         self.assertIs(err.get("truncated"), True)
         self.assertNotIn(secret, err["message"])
