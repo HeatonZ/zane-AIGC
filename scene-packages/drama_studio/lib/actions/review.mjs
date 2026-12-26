@@ -326,7 +326,7 @@ export async function runAutoVisualReview({ framework, series, episodeNo, segmen
 }
 
 const AUDIO_REVIEW_VERIFICATION_NOTE = "仅核对对白文字；音色一致性、情绪与是否混入 BGM 未验证，需人工实听";
-const AUDIO_UNVERIFIED_DEFECT_RE = /voice|timbre|gender|age|speaker|bgm|music|emotion|tone|音色|声线|变声|性别|年龄|配乐|背景音乐|BGM|情绪|语气/i;
+const AUDIO_UNVERIFIED_DEFECT_RE = /(?<![a-z])(?:voice|timbre|gender|age|speaker|bgm|music|emotion|tone)(?![a-z])|音色|声线|变声|性别|年龄|配乐|背景音乐|BGM|情绪|语气/i;
 const AUDIO_ALLOWED_BLOCKER_TYPES = new Set(["no_speech", "missing_line", "replaced_line", "garbled"]);
 
 export function isAutoReviewSource(src) {
@@ -511,6 +511,28 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
       };
     }
 
+    if (briefInfo.expectedLineCount === 0 && isMissingTrack) {
+      const detail = "成片未检测到音轨（本段无显式台词）";
+      return {
+        ok: true,
+        passed: true,
+        score: 75,
+        summary: detail,
+        defectCount: 1,
+        blockerCount: 0,
+        defects: [{ timestamp: "0s–end", severity: "major", type: "no_audio_track", detail }],
+        transcript: [],
+        lineAudit: [],
+        suggestedDirectorNotes: "",
+        signal,
+        voiceVerified: false,
+        bgmVerified: false,
+        verificationNote: AUDIO_REVIEW_VERIFICATION_NOTE,
+        sceneRunId: null,
+        at: new Date().toISOString(),
+      };
+    }
+
     const res = await runBoundScene(framework, {
       scene: "audio_review",
       inputValues: {
@@ -548,10 +570,12 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
           const rawSev = String(d.severity || "major").toLowerCase();
           let severity = ["blocker", "major", "minor"].includes(rawSev) ? rawSev : "major";
           let unverified = false;
-          if (AUDIO_UNVERIFIED_DEFECT_RE.test(type) || AUDIO_UNVERIFIED_DEFECT_RE.test(detail)) {
+          const lowerType = type.toLowerCase();
+          const isAllowedBlockerType = AUDIO_ALLOWED_BLOCKER_TYPES.has(lowerType);
+          if (AUDIO_UNVERIFIED_DEFECT_RE.test(type) || (!isAllowedBlockerType && AUDIO_UNVERIFIED_DEFECT_RE.test(detail))) {
             severity = "minor";
             unverified = true;
-          } else if (severity === "blocker" && !AUDIO_ALLOWED_BLOCKER_TYPES.has(type.toLowerCase())) {
+          } else if (severity === "blocker" && !isAllowedBlockerType) {
             severity = "major";
           }
           return {
@@ -564,14 +588,8 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
         })
       : [];
 
-    if (briefInfo.expectedLineCount === 0 && isMissingTrack && !defects.some((d) => d.type === "no_audio_track")) {
-      defects.push({
-        timestamp: "0s–end",
-        severity: "major",
-        type: "no_audio_track",
-        detail: "成片未检测到音轨（本段无显式台词）",
-      });
-    }
+    const rawHadUnverifiedDowngrade = defects.some((d) => d.unverified === true);
+    const rawHasVerifiedNonMinor = defects.some((d) => !d.unverified && d.severity !== "minor");
 
     if (
       briefInfo.expectedLineCount > 0
@@ -605,14 +623,16 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
     }
 
     const blockerCount = defects.filter((d) => d.severity === "blocker").length;
-    const passed = raw.passed === true && blockerCount === 0;
+    const passed = blockerCount === 0 && (raw.passed === true || (rawHadUnverifiedDowngrade && !rawHasVerifiedNonMinor));
     const rawScore = raw.score;
     const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
       && Number.isFinite(Number(rawScore));
     const score = validScore ? Math.max(0, Math.min(100, Math.round(Number(rawScore)))) : (passed ? 85 : 40);
     const summary = String(raw.summary || "").trim();
-    const suggestedDirectorNotes = String(raw.suggested_director_notes || raw.suggestedDirectorNotes || "").trim()
-      || (defects.find((d) => d.severity === "blocker")?.detail || "");
+    const suggestedDirectorNotes = passed
+      ? ""
+      : (String(raw.suggested_director_notes || raw.suggestedDirectorNotes || "").trim()
+        || (defects.find((d) => d.severity === "blocker")?.detail || ""));
 
     return {
       ok: true,

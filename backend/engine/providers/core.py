@@ -457,7 +457,7 @@ class DirectLlmProvider:
                 raise ApiError(400, "INVALID_LLM_CONFIG", "jsonSchema 必须为非空 JSON 对象")
         raw_video_media = config.get("videoMedia")
         if raw_video_media not in (None, ""):
-            if raw_video_media not in {"frames", "audio", "both"}:
+            if not isinstance(raw_video_media, str) or raw_video_media not in {"frames", "audio", "both"}:
                 raise ApiError(400, "INVALID_LLM_CONFIG", "videoMedia 必须为 frames、audio 或 both")
 
     async def _provider_settings(self, config: dict[str, Any]) -> tuple[str, str, str, str, bool]:
@@ -778,6 +778,8 @@ class DirectLlmProvider:
         video_media = str(ctx.config.get("videoMedia") or "frames")
         include_frames = video_media in {"frames", "both"}
         include_video_audio = video_media in {"audio", "both"}
+        if protocol == "anthropic" and (audio_values or (video_values and include_video_audio)):
+            raise ApiError(400, "LLM_AUDIO_UNSUPPORTED", "anthropic 协议不支持音频附件")
         encoded_images: list[tuple[str, str]] = []
         encoded_audios: list[tuple[str, str]] = []
         total_bytes = 0

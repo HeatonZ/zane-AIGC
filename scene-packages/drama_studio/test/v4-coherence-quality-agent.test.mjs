@@ -1700,7 +1700,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
   test("v3.8.0 自动声音审片：对白转写核对、信号预检短路、防御性降级、双审合并与合片拦截", async () => {
     const stateMod = await import("../lib/state.mjs");
     const mock = createMockFramework({
-      videoResult: (runId) => ({
+      video: ({ runId }) => ({
         runId,
         status: "completed",
         outputs: [{ key: "video", type: "video_list", value: [`/api/v1/runs/${runId}/media/out.mp4`] }],
@@ -2058,7 +2058,200 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       action: "assemble_episode",
       inputs: { series: "自动声音审片剧", episode_no: "1", allow_blocker_segments: true },
     });
-    expect(asmAllowed.outputs.action).toBe("assemble_episode");
+    expect(asmAllowed.outputs.action).toBe("rebuild_episode");
+    expect(asmAllowed.outputs.segments).toContain("s03");
+  });
+
+  test("v3.8.1 自动声音审片回归：词边界防误降级、未验证缺陷清空后 passed 修正与无台词无音轨短路", async () => {
+    const stateMod = await import("../lib/state.mjs");
+    const audioCalls = [];
+    let audioPayload = null;
+    let qcHasAudio = true;
+    let qcMeanVolumeDb = -20.0;
+    const mock = createMockFramework({
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [{ url: `/api/v1/self/runs/${runId}/media/out.mp4`, kind: "video" }] }],
+      }),
+    });
+    mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "video-keyframes") {
+        return {
+          frames: [{ position: "start", timestampSec: 0, previewUrl: "/f/s.png" }],
+          lastFrame: { assetId: "lf-ar", assetVersion: 1, previewUrl: "/f/e.png" },
+          contactSheet: { previewUrl: "/f/cs.png", fps: 1 },
+          openingSheet: { previewUrl: "/f/open.png", fps: 4, windowSec: 3 },
+          qc: {
+            passed: qcHasAudio,
+            warnings: qcHasAudio ? [] : ["未检测到音轨（成片无声）"],
+            probe: { width: 1920, height: 1080, fps: 24, durationSec: 10, hasAudio: qcHasAudio },
+            audio: { hasAudio: qcHasAudio, meanVolumeDb: qcMeanVolumeDb, maxVolumeDb: qcHasAudio ? -3.0 : -91.0, clippingRisk: false },
+          },
+        };
+      }
+      return { url: "/api/v1/self/exports/merged.mp4", mode: "concat_copy", durationSec: 10 };
+    };
+    const originalRun = mock.framework.scenes.run.bind(mock.framework.scenes);
+    mock.framework.scenes.run = async (args) => {
+      if (args.scene === "visual_review") {
+        return {
+          runId: "vr-ok-v381",
+          status: "completed",
+          outputs: [{
+            key: "review",
+            type: "json",
+            value: {
+              review: { passed: true, score: 90, summary: "画面正常", defects: [], suggested_director_notes: "" },
+            },
+          }],
+        };
+      }
+      if (args.scene === "audio_review") {
+        audioCalls.push(args);
+        return {
+          runId: `ar-v381-${audioCalls.length}`,
+          status: "completed",
+          outputs: [{ key: "review", type: "json", value: { review: audioPayload } }],
+        };
+      }
+      return originalRun(args);
+    };
+
+    const pkg = createPackage(mock.framework);
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "声音回归剧",
+        series_bible: "3D漫剧",
+        character_assets: [{ assetId: "char-1", assetVersion: 1, assetName: "声音回归剧-魏逆生" }],
+      },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "声音回归剧", episode_no: "1", script: "对白与无台词测试。" },
+    });
+    await pkg.run({
+      action: "review_story",
+      inputs: { series: "声音回归剧", episode_no: "1", review_verdict: "pass" },
+    });
+    const eKey = stateMod.episodeStoreKey("声音回归剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.segments = {
+      s01: {
+        segment: "s01",
+        status: "draft",
+        target_seconds: 10,
+        brief: "两人就嫁妆交锋",
+        panels: [
+          { panel_index: 1, speaker: "魏逆生", dialogue: "我娘的嫁妆，也一起过到你名下？" },
+          { panel_index: 2, speaker: "魏明德", dialogue: "嫁妆，先归族里代管。" },
+        ],
+        storyboard_image: { assetId: "sb-s01", assetVersion: 1, previewUrl: "/f/sb01.png" },
+      },
+      s02: {
+        segment: "s02",
+        status: "draft",
+        target_seconds: 8,
+        brief: "空镜风雪庭院",
+        panels: [{ panel_index: 1, speaker: "", dialogue: "" }],
+        storyboard_image: { assetId: "sb-s02", assetVersion: 1, previewUrl: "/f/sb02.png" },
+      },
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+
+    // (1) missing_line blocker 的 detail 含 speaker / message / 背景音乐时不被误降级
+    audioPayload = {
+      transcript: [{ start: 1.0, end: 3.0, text: "我娘的嫁妆，也一起过到你名下？" }],
+      line_audit: [],
+      defects: [
+        { timestamp: "3s–6s", severity: "blocker", type: "missing_line", detail: "The speaker missed the message / 被背景音乐掩盖" },
+      ],
+      passed: false,
+      score: 40,
+      summary: "缺失第2句台词",
+      suggested_director_notes: "补齐第2句台词",
+    };
+    const r1 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "声音回归剧", episode_no: "1", segment: "s01", target_seconds: 10 },
+    });
+    expect(r1.outputs.audioReview.passed).toBe(false);
+    expect(r1.outputs.audioReview.blockerCount).toBe(1);
+    expect(r1.outputs.audioReview.defects[0].severity).toBe("blocker");
+    expect(r1.outputs.audioReview.defects[0].unverified).toBeUndefined();
+
+    // (2) dialogue_issue (major) 的 detail 含 coverage / message / stage 不被 age 误命中降级
+    audioPayload = {
+      transcript: [
+        { start: 0.5, end: 3.5, text: "我娘的嫁妆，也一起过到你名下？" },
+        { start: 3.8, end: 6.2, text: "嫁妆，先归族里代管。" },
+      ],
+      line_audit: [],
+      defects: [
+        { timestamp: "2s–4s", severity: "major", type: "dialogue_issue", detail: "Low coverage on the message stage" },
+      ],
+      passed: true,
+      score: 78,
+      summary: "存在覆盖波动",
+      suggested_director_notes: "",
+    };
+    const r2 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "声音回归剧", episode_no: "1", segment: "s01", target_seconds: 10 },
+    });
+    expect(r2.outputs.audioReview.defects[0].severity).toBe("major");
+    expect(r2.outputs.audioReview.defects[0].unverified).toBeUndefined();
+
+    // (3) 模型返回 passed: false 且 defects 仅含 voice_mismatch blocker -> 修正 passed=true、清空 suggestedDirectorNotes、pending 且合片放行
+    audioPayload = {
+      transcript: [
+        { start: 0.5, end: 3.5, text: "我娘的嫁妆，也一起过到你名下？" },
+        { start: 3.8, end: 6.2, text: "嫁妆，先归族里代管。" },
+      ],
+      line_audit: [],
+      defects: [
+        { timestamp: "0.5s–3.5s", severity: "blocker", type: "voice_mismatch", detail: "听起来像青年女性" },
+      ],
+      passed: false,
+      score: 60,
+      summary: "怀疑音色不一致",
+      suggested_director_notes: "请调整音色",
+    };
+    const r3 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "声音回归剧", episode_no: "1", segment: "s01", target_seconds: 10 },
+    });
+    expect(r3.outputs.audioReview.defects[0].severity).toBe("minor");
+    expect(r3.outputs.audioReview.defects[0].unverified).toBe(true);
+    expect(r3.outputs.audioReview.blockerCount).toBe(0);
+    expect(r3.outputs.audioReview.passed).toBe(true);
+    expect(r3.outputs.audioReview.suggestedDirectorNotes).toBe("");
+    expect(r3.outputs.receipt.reviewStatus).toBe("pending");
+
+    // (4) 无显式台词且 qc.probe.hasAudio=false -> 短路返回 ok:true, passed:true, blockerCount:0, major no_audio_track 且不调用 audio_review
+    const callsBeforeNoDialogue = audioCalls.length;
+    qcHasAudio = false;
+    qcMeanVolumeDb = -91.0;
+    const r4 = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "声音回归剧", episode_no: "1", segment: "s02", target_seconds: 8 },
+    });
+    expect(audioCalls.length).toBe(callsBeforeNoDialogue);
+    expect(r4.outputs.audioReview.ok).toBe(true);
+    expect(r4.outputs.audioReview.passed).toBe(true);
+    expect(r4.outputs.audioReview.blockerCount).toBe(0);
+    expect(r4.outputs.audioReview.defects).toHaveLength(1);
+    expect(r4.outputs.audioReview.defects[0].type).toBe("no_audio_track");
+    expect(r4.outputs.audioReview.defects[0].severity).toBe("major");
+
+    // (3) + (4) 均 passed=true，合片应放行不拦截
+    const asmOk = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "声音回归剧", episode_no: "1" },
+    });
+    expect(asmOk.outputs.action).toBe("rebuild_episode");
+    expect(asmOk.outputs.segments).toEqual(["s01", "s02"]);
   });
 
   test("v3.7.1 对白主导剧情设计：story_writer style_tone 硬覆盖、策划/分镜对白保留、dialogue_or_vo 继承与三阶段审计", async () => {
