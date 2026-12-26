@@ -257,6 +257,43 @@ function summarizeBriefWithoutPanelLines(brief) {
   return kept.join("\n").trim();
 }
 
+function stripInlineDialogueFromBrief(brief) {
+  return String(brief || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return "";
+      if (/^(?:S?\d+-)?\d+｜/i.test(trimmed)) {
+        return trimmed
+          .split("｜")
+          .filter((col) => !/^(?:台词|对白)[：:]/.test(col.trim()))
+          .join("｜")
+          .trim();
+      }
+      return line;
+    })
+    .filter((line) => line !== "")
+    .join("\n")
+    .trim();
+}
+
+function distributeEntriesToPanels(entries, panelCount) {
+  const buckets = Array.from({ length: panelCount }, () => []);
+  const m = Array.isArray(entries) ? entries.length : 0;
+  if (!m || panelCount <= 0) return buckets;
+  if (m <= panelCount) {
+    for (let k = 0; k < m; k++) buckets[k].push(entries[k]);
+    return buckets;
+  }
+  for (let i = 0; i < panelCount; i++) {
+    const start = Math.floor((i * m) / panelCount);
+    const end = Math.floor(((i + 1) * m) / panelCount);
+    for (let k = start; k < end; k++) buckets[i].push(entries[k]);
+  }
+  return buckets;
+}
+
 const CROSS_SCENE_CUT_RE = /切上测灵高台|切上高台|转场|切换至|切到另一|闪回|回忆/;
 const SAME_SCENE_CONTINUITY_RE = /紧接上一段尾帧|延续上一段|同一排队区|原地延续/;
 
@@ -772,15 +809,35 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     sceneInputs.audio_references = audioRefsForPrompt.map((entry) => entry.ref);
   }
   const characterRefEntries = refEntries.filter((entry) => entry.role === "character");
+  const hasStoredDialogueEntries = Array.isArray(plannedSeg?.dialogue_entries) && plannedSeg.dialogue_entries.length > 0;
+  const storedDialogueEntries = hasStoredDialogueEntries ? plannedSeg.dialogue_entries : [];
+  const storedEntrySpeakers = Array.from(
+    new Set(storedDialogueEntries.map((entry) => String(entry?.speaker || "").trim()).filter(Boolean)),
+  );
+  const storedDialogueSource = (explicitBriefChanged && derivedDialogueLines.length)
+    ? derivedDialogueLines
+    : (hasStoredDialogueEntries
+      ? storedDialogueEntries
+      : (derivedDialogueLines.length ? derivedDialogueLines : plannedSeg?.dialogue_lines));
+  const storedSpeakersSource = (explicitBriefChanged && derivedSpeakers.length)
+    ? derivedSpeakers
+    : (hasStoredDialogueEntries
+      ? (storedEntrySpeakers.length ? storedEntrySpeakers : plannedSeg?.speakers)
+      : (derivedSpeakers.length ? derivedSpeakers : plannedSeg?.speakers));
   const dialogueInfo = buildCharacterDialogueBlock({
     dialogueInput: inputs.dialogue,
-    plannedDialogueLines: derivedDialogueLines.length ? derivedDialogueLines : plannedSeg?.dialogue_lines,
-    plannedSpeakers: derivedSpeakers.length ? derivedSpeakers : plannedSeg?.speakers,
+    plannedDialogueLines: storedDialogueSource,
+    plannedSpeakers: storedSpeakersSource,
     voiceRefEntries: audioRefsForPrompt,
     characterRefEntries,
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
+  const explicitDialogueOverride = Boolean(hasExplicitDialogue && dialogueInfo.entries.length > 0)
+    || Boolean(!explicitBriefChanged && hasStoredDialogueEntries);
+  const briefForPrompt = (explicitDialogueOverride && !explicitBriefChanged)
+    ? stripInlineDialogueFromBrief(brief)
+    : brief;
   if (hasExplicitDialogue && dialogueInfo.entries.length) {
     const explicitSpeakers = Array.from(
       new Set(dialogueInfo.entries.map((entry) => entry.speaker).filter(Boolean)),
@@ -833,10 +890,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         useFirstFrameLock,
         hasLastFrame: Boolean(inputs.last_frame_image || inputs.last_frame),
         durationSec: sceneInputs.time,
-        brief,
+        brief: briefForPrompt,
         orderedBeats: effectiveH3Beats,
         dialogueLines: dialogueInfo.entries.length
-          ? dialogueInfo.entries.map((entry) => entry.line)
+          ? dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
           : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : []),
         dialogueEntries: dialogueInfo.entries,
         speakerBindings: dialogueInfo.speakerBindings,
@@ -847,6 +904,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
         shotMode,
         allowHybridMode: isFirstFrameRefsRoute,
+        explicitDialogueOverride,
       })
     : null;
 
@@ -888,12 +946,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       );
     }
     const slimBrief = (useH3StructuredPrompt && derivedPanelBeats.length > 0)
-      ? summarizeBriefWithoutPanelLines(brief)
-      : brief;
+      ? summarizeBriefWithoutPanelLines(briefForPrompt)
+      : briefForPrompt;
     parts.push(
       (useH3StructuredPrompt && derivedPanelBeats.length > 0)
-        ? "【本段导演调度摘要】\n" + (slimBrief || brief)
-        : "【这一段要拍什么】\n" + brief,
+        ? "【本段导演调度摘要】\n" + (slimBrief || briefForPrompt)
+        : "【这一段要拍什么】\n" + briefForPrompt,
     );
     if (continuity) parts.push("【上一段结束时的画面状态】\n" + continuity);
 
@@ -917,6 +975,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       parts.push(beatsInfo.block);
     }
     if (dialogueInfo.block) {
+      if (hasExplicitDialogue && dialogueInfo.entries.length > 0) {
+        parts.push("【台词优先级声明】以下显式传入的 dialogue 数组为本段唯一权威台词，覆盖 brief 或分镜格中的任何冲突台词。");
+      }
       parts.push(dialogueInfo.block);
     }
     if (subjectStateInfo.block) {
@@ -1152,10 +1213,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         if (autoSplitPanelKeyframesSource) record.panel_keyframes_source = autoSplitPanelKeyframesSource;
       }
       if (hasExplicitDialogue && dialogueInfo.entries.length) {
-        record.dialogue_lines = dialogueInfo.entries.map((entry) => entry.line);
+        record.dialogue_lines = dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line));
         record.dialogue_entries = dialogueInfo.entries;
         const spokenSpeakers = Array.from(new Set(dialogueInfo.entries.map((entry) => entry.speaker).filter(Boolean)));
         if (spokenSpeakers.length) record.speakers = spokenSpeakers;
+        if (Array.isArray(record.panels) && record.panels.length && !explicitBriefChanged) {
+          record.panels = record.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }));
+        }
       }
       record.target_seconds = seconds;
       if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
@@ -1220,29 +1284,55 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       const collectedSubClips = [];
       const collectedOutputs = [];
       const baseRefEntries = refEntries.filter((entry) => entry.role !== "storyboard" && entry.role !== "prev_last_frame");
+      const panelBeatsHaveDialogue = panelBeats.some((b) => Boolean(b?.dialogue && String(b.dialogue).trim()));
+      const perPanelUseEntries = dialogueInfo.entries.length > 0 && (explicitDialogueOverride || !panelBeatsHaveDialogue);
+      const panelEntryBuckets = perPanelUseEntries
+        ? distributeEntriesToPanels(dialogueInfo.entries, panelBeats.length)
+        : null;
 
       for (let pIdx = 0; pIdx < panelBeats.length; pIdx++) {
         const beat = panelBeats[pIdx];
         const kfRef = panelKeyframes[pIdx]?.ref || panelKeyframes[pIdx];
         const pDur = panelDurations[pIdx];
-        const panelLine = extractPanelBriefLine(beat, pIdx);
-        const pText = `${beat?.visual || ""}\n${beat?.dialogue || ""}\n${beat?.speaker || ""}`;
-        const pVoices = filterVoiceEntriesForPanel(voiceRefEntries, pText, beat?.speaker || "");
-        const rawSpoken = beat?.dialogue ? String(beat.dialogue).trim() : "";
-        const stripSpeakerPrefix = (text, speaker) => {
-          const sp = String(speaker || "").trim();
-          if (sp) {
-            const escaped = sp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const spRe = new RegExp(`^${escaped}(?:\\s*[（(][^）)]*[）)])?\\s*[：:]\\s*(.+)$`);
-            const sm = text.match(spRe);
-            return sm && sm[1] ? sm[1].trim() : text;
-          }
-          return text;
-        };
-        const cleanSpoken = rawSpoken ? stripSpeakerPrefix(rawSpoken, beat?.speaker) : "";
-        const pDialogueItems = cleanSpoken
-          ? [beat.speaker ? `${beat.speaker}：${cleanSpoken}` : cleanSpoken]
-          : [];
+        let panelLine;
+        let pText;
+        let pVoices;
+        let pDialogueItems;
+        let pDialogueEntries;
+        let pOrderedBeat;
+        if (panelEntryBuckets) {
+          const pAssignedEntries = panelEntryBuckets[pIdx];
+          panelLine = extractPanelBriefLine({ ...beat, dialogue: "", speaker: "" }, pIdx);
+          pDialogueItems = pAssignedEntries.map((e) => (e.speaker ? `${e.speaker}：${e.line}` : e.line));
+          pDialogueEntries = pAssignedEntries;
+          const pSpeakerNames = Array.from(new Set(pAssignedEntries.map((e) => e.speaker).filter(Boolean))).join("、");
+          pText = `${beat?.visual || ""}\n${pDialogueItems.join("\n")}\n${pSpeakerNames}`;
+          pVoices = filterVoiceEntriesForPanel(voiceRefEntries, pText, pAssignedEntries[0]?.speaker || "");
+          pOrderedBeat = { ...beat, duration_sec: pDur, dialogue: "", speaker: "" };
+        } else {
+          panelLine = extractPanelBriefLine(beat, pIdx);
+          pText = `${beat?.visual || ""}\n${beat?.dialogue || ""}\n${beat?.speaker || ""}`;
+          pVoices = filterVoiceEntriesForPanel(voiceRefEntries, pText, beat?.speaker || "");
+          const rawSpoken = beat?.dialogue ? String(beat.dialogue).trim() : "";
+          const stripSpeakerPrefix = (text, speaker) => {
+            const sp = String(speaker || "").trim();
+            if (sp) {
+              const escaped = sp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const spRe = new RegExp(`^${escaped}(?:\\s*[（(][^）)]*[）)])?\\s*[：:]\\s*(.+)$`);
+              const sm = text.match(spRe);
+              return sm && sm[1] ? sm[1].trim() : text;
+            }
+            return text;
+          };
+          const cleanSpoken = rawSpoken ? stripSpeakerPrefix(rawSpoken, beat?.speaker) : "";
+          pDialogueItems = cleanSpoken
+            ? [beat.speaker ? `${beat.speaker}：${cleanSpoken}` : cleanSpoken]
+            : [];
+          pDialogueEntries = cleanSpoken
+            ? [{ speaker: beat?.speaker || "", line: cleanSpoken, mode: /(?:内心|OS|心声)/i.test(`${beat?.speaker || ""} ${rawSpoken}`) ? "inner_monologue" : "dialogue" }]
+            : [];
+          pOrderedBeat = { ...beat, duration_sec: pDur, ...(cleanSpoken ? { dialogue: cleanSpoken } : {}) };
+        }
         const rawPanelStyle = inherited.style || formatPreset.defaultStyle || "";
         const panelStyle = sanitizeStyleForNonBurstShot(rawPanelStyle, pText);
         const panelStyleLockInfo = buildStyleLockBlock({
@@ -1256,11 +1346,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           hasLastFrame: false,
           durationSec: pDur,
           brief: panelLine,
-          orderedBeats: [{ ...beat, duration_sec: pDur, ...(cleanSpoken ? { dialogue: cleanSpoken } : {}) }],
+          orderedBeats: [pOrderedBeat],
           dialogueLines: pDialogueItems,
-          dialogueEntries: cleanSpoken
-            ? [{ speaker: beat?.speaker || "", line: cleanSpoken, mode: /(?:内心|OS|心声)/i.test(`${beat?.speaker || ""} ${rawSpoken}`) ? "inner_monologue" : "dialogue" }]
-            : [],
+          dialogueEntries: pDialogueEntries,
           speakerBindings: pVoices.map((v, vi) => ({ speaker: v.name, audio: `<Audio ${vi + 1}>` })),
           refEntries: baseRefEntries,
           voiceRefEntries: pVoices,
@@ -1269,6 +1357,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
           shotMode: "fast_cut",
           allowHybridMode: true,
+          explicitDialogueOverride: Boolean(panelEntryBuckets),
         });
         const panelPromptParts = [];
         if (safeDirectorNotes) panelPromptParts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + safeDirectorNotes);

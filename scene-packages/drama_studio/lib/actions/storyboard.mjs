@@ -1,5 +1,6 @@
 import {
   buildDirectorBriefFromBoard,
+  buildVisualBriefFromBoard,
   classifyUpstreamFailure,
   extractBoardDirectorMeta,
   formatDirectorTreatmentBlock,
@@ -115,6 +116,67 @@ function mergeStoryboardEntries(existingStoryboard, nextBoards, nextImages, next
 
 function buildBriefFromBoard(board) {
   return buildDirectorBriefFromBoard(board);
+}
+
+function formatDialogueEntryLine(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  const line = String(entry.line ?? entry.text ?? entry.dialogue ?? "").trim();
+  if (!line) return "";
+  const speaker = String(entry.speaker ?? entry.role ?? entry.character ?? "").trim();
+  if (speaker && !/^[^：:]{1,20}[：:]/.test(line)) return `${speaker}：${line}`;
+  return line;
+}
+
+function extractPreservedDialogue(existing) {
+  const existingDialogueEntries = Array.isArray(existing?.dialogue_entries)
+    ? existing.dialogue_entries.filter((e) => e && typeof e === "object")
+    : [];
+  const existingDialogueLines = Array.isArray(existing?.dialogue_lines)
+    ? existing.dialogue_lines.map((l) => String(l || "").trim()).filter(Boolean)
+    : [];
+  const entryLines = existingDialogueEntries.map(formatDialogueEntryLine).filter(Boolean);
+  const existingPanelDialogueLines = Array.isArray(existing?.panels)
+    ? existing.panels
+        .map((p) => {
+          const dlg = String(p?.dialogue || "").trim();
+          if (!dlg) return "";
+          const sp = String(p?.speaker || "").trim();
+          return (sp && !/^[^：:]{1,20}[：:]/.test(dlg)) ? `${sp}：${dlg}` : dlg;
+        })
+        .filter(Boolean)
+    : [];
+  const existingBriefDialogueLines = existing?.brief
+    ? parseBriefPanelLinesForStoryboard(existing.brief)
+        .map((p) => {
+          const dlg = String(p?.dialogue || "").trim();
+          if (!dlg) return "";
+          const sp = String(p?.speaker || "").trim();
+          return (sp && !/^[^：:]{1,20}[：:]/.test(dlg)) ? `${sp}：${dlg}` : dlg;
+        })
+        .filter(Boolean)
+    : [];
+  const preservedDialogueLines = existingDialogueLines.length
+    ? existingDialogueLines
+    : (entryLines.length
+      ? entryLines
+      : (existingPanelDialogueLines.length ? existingPanelDialogueLines : existingBriefDialogueLines));
+  const entrySpeakers = Array.from(
+    new Set(existingDialogueEntries.map((e) => String(e.speaker || "").trim()).filter(Boolean)),
+  );
+  const existingSpeakers = Array.isArray(existing?.speakers) && existing.speakers.length
+    ? existing.speakers.map((s) => String(s || "").trim()).filter(Boolean)
+    : entrySpeakers;
+  const hasPreservedDialogue = existingDialogueEntries.length > 0 || preservedDialogueLines.length > 0;
+  const wasAlreadyStoryboarded = Boolean(existing?.storyboard_image)
+    || (Array.isArray(existing?.panels) && existing.panels.length > 0)
+    || Array.isArray(existing?.dialogue_lines);
+  return {
+    existingDialogueEntries,
+    preservedDialogueLines,
+    existingSpeakers,
+    hasPreservedDialogue,
+    wasAlreadyStoryboarded,
+  };
 }
 
 function parseStoryboardShotsInput(raw) {
@@ -818,10 +880,10 @@ export async function generateStoryboard({ framework, inputs, log }) {
   const visualConsistencyLock = (lockedCharacterNames.length || lockedSceneNames.length)
     ? `【跨页视觉与服装硬锁定】全程严格保持已定妆角色的服装配色、发型与年龄感（${lockedCharacterNames.join("、") || "参考图角色"}），服装领口、袖口、花纹与配饰必须 100% 忠实于角色定妆参考图，严禁擅自增减毛领、绒边或更改主配色；主场景与昼夜光影基调统一（${lockedSceneNames.join("、") || "参考图场景"}），严禁在后半段漂移换衣或跳色温。\n【第1格文字与画面朝向一致硬锁】每页分镜第 1 格的文字描述（机位正面/反打/侧拍、角色朝向与左右站位、背景围观者姿态）必须与实际绘制出的分镜图第 1 格完全一致，严禁文字写反打机位/背影、画面却画成正面仰拍。`
     : "【第1格文字与画面朝向一致硬锁】每页分镜第 1 格的文字描述（机位正面/反打/侧拍、角色朝向与左右站位、背景围观者姿态）必须与实际绘制出的分镜图第 1 格完全一致，严禁文字写反打机位/背影、画面却画成正面仰拍。";
+  const requestedSegment = typeof inputs?.segment === "string" ? inputs.segment.trim() : "";
   const hasSingleSegmentTarget = Boolean(
-    typeof inputs?.segment === "string"
-    && inputs.segment.trim()
-    && (inputs.max_sheets === undefined || inputs.max_sheets === null || inputs.max_sheets === ""),
+    requestedSegment
+    && (inputs.max_sheets === undefined || inputs.max_sheets === null || inputs.max_sheets === "" || Number(inputs.max_sheets) === 1),
   );
   const hasExplicitStoryInput = Boolean(
     (typeof inputs.story === "string" && inputs.story.trim())
@@ -896,10 +958,13 @@ export async function generateStoryboard({ framework, inputs, log }) {
     const nextSheetIndex = baseOffset > 0
       ? (baseOffset + idx + 1)
       : (Number(board?.sheet_index) || (idx + 1));
+    const anchoredSegment = (hasSingleSegmentTarget && rawBoards.length === 1)
+      ? requestedSegment
+      : (board?.segment ? board.segment : (baseOffset > 0 ? formatSegmentId(nextSheetIndex) : undefined));
     return {
       ...board,
       sheet_index: nextSheetIndex,
-      ...(board?.segment ? { segment: board.segment } : (baseOffset > 0 ? { segment: formatSegmentId(nextSheetIndex) } : {})),
+      ...(anchoredSegment ? { segment: anchoredSegment } : {}),
     };
   });
 
@@ -1020,21 +1085,50 @@ export async function generateStoryboard({ framework, inputs, log }) {
               return parts.join("｜");
             })
             .join("\n");
-          const shouldReplaceBrief = Boolean(explicitBrief || explicitShots.length);
-          ep.segments[segId] = {
+          const visualBrief = buildVisualBriefFromBoard({
+            summary: info.segSummary,
+            panels: info.panels,
+          });
+          const overwriteBriefRequested = inputs.overwrite_brief === true || Boolean(explicitBrief);
+          const explicitShotsHaveDialogue = explicitShots.some(
+            (s) => Boolean(String(s?.dialogue || "").trim())
+              || (Array.isArray(s?.panels) && s.panels.some((p) => Boolean(String(p?.dialogue || "").trim()))),
+          );
+          const preserved = extractPreservedDialogue(existing);
+          const shouldPreserveBrief = !overwriteBriefRequested && typeof existing.brief === "string" && existing.brief.trim().length > 0;
+          const shouldPreserveDialogue = !overwriteBriefRequested
+            && !explicitShotsHaveDialogue
+            && (preserved.hasPreservedDialogue || preserved.wasAlreadyStoryboarded);
+          const finalPanels = shouldPreserveDialogue
+            ? info.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }))
+            : info.panels;
+          const finalDialogueLines = shouldPreserveDialogue ? preserved.preservedDialogueLines : dialogueLines;
+          const finalSpeakers = shouldPreserveDialogue
+            ? (preserved.existingSpeakers.length ? preserved.existingSpeakers : (preserved.hasPreservedDialogue ? [] : speakers))
+            : speakers;
+          const nextSeg = {
             ...existing,
             segment: segId,
             storyboard_mode: "panel_keyframes",
-            panels: info.panels,
-            panel_count: info.panels.length,
+            visual_brief: visualBrief,
+            panels: finalPanels,
+            panel_count: finalPanels.length,
             panel_keyframes: info.keyframes,
             panel_keyframes_source: "sequential_keyframes",
             // Preserve existing storyboard_image untouched for legacy Ref2VA route
             storyboard_image: existing.storyboard_image || info.keyframes[0]?.ref || null,
-            ...(shouldReplaceBrief ? { brief: explicitBrief || generatedBrief } : {}),
-            ...(speakers.length ? { speakers } : {}),
-            ...(dialogueLines.length ? { dialogue_lines: dialogueLines } : {}),
+            ...(!shouldPreserveBrief && (overwriteBriefRequested || !existing.brief)
+              ? { brief: explicitBrief || generatedBrief }
+              : {}),
+            speakers: finalSpeakers,
+            dialogue_lines: finalDialogueLines,
           };
+          if (shouldPreserveDialogue && preserved.existingDialogueEntries.length) {
+            nextSeg.dialogue_entries = preserved.existingDialogueEntries;
+          } else if (!shouldPreserveDialogue) {
+            delete nextSeg.dialogue_entries;
+          }
+          ep.segments[segId] = nextSeg;
         }
       },
       log,
@@ -1071,6 +1165,9 @@ export async function generateStoryboard({ framework, inputs, log }) {
       customPrompt: inherited.custom_prompt,
       promptMode: inherited.prompt_mode,
     });
+    if (hasSingleSegmentTarget && boards.length === 1) {
+      boards = [{ ...boards[0], segment: requestedSegment }];
+    }
     if (!boards.length) {
       throw new Error("未能解析出任何有效分镜镜头，请检查 storyboard_shots 或剧情内容");
     }
@@ -1236,6 +1333,9 @@ ${storyText}`
   }
 
   const effectiveMode = (useDirectShotRender || fallbackUsed) ? "single_frame" : storyboardMode;
+  let effectiveBoards = boards;
+  const overwriteBriefRequested = inputs.overwrite_brief === true || Boolean(explicitBrief);
+  const explicitShotsHaveDialogue = explicitShots.some((s) => Boolean(String(s?.dialogue || "").trim()));
 
   const { value: epDoc } = await updateDoc(
     framework,
@@ -1248,24 +1348,12 @@ ${storyText}`
       }
       ep.ratio = effectiveRatio;
       ep.mp = inherited.mp;
-      const mergedSb = (mergeMode && ep.storyboard && Array.isArray(ep.storyboard.boards))
-        ? mergeStoryboardEntries(ep.storyboard, boards, savedImages, storyboardText)
-        : { boards, images: savedImages, storyboard: storyboardText };
-      ep.storyboard = {
-        sceneRunId,
-        mode: effectiveMode,
-        fallbackUsed,
-        ...(fallbackReason ? { fallbackReason } : {}),
-        ...(chunkedRetry ? { chunkedRetry: true } : {}),
-        ...(prebatch ? { prebatched: true } : {}),
-        storyboard: mergedSb.storyboard,
-        boards: mergedSb.boards,
-        images: mergedSb.images,
-        at: new Date().toISOString(),
-      };
       ep.segments = (ep.segments && typeof ep.segments === "object") ? ep.segments : {};
+      const nextSanitizedBoards = [];
       boards.forEach((board, idx) => {
-        const segId = board.segment || formatSegmentId(board.sheet_index || (sheetOffset + idx + 1));
+        const segId = (hasSingleSegmentTarget && boards.length === 1)
+          ? requestedSegment
+          : (board.segment || formatSegmentId(board.sheet_index || (sheetOffset + idx + 1)));
         const existing = ep.segments[segId];
         const normalizedPanels = Array.isArray(board.panels)
           ? board.panels.map((p, pIdx) => ({
@@ -1293,46 +1381,99 @@ ${storyText}`
         const boardImage = savedImages[idx] || existing?.storyboard_image || null;
         const isSingleFrame = effectiveMode === "single_frame" || Number(board.panel_count) === 1;
         const freshBrief = buildBriefFromBoard(board);
-        const segBrief = freshBrief || existing?.brief || "";
+        const visualBrief = buildVisualBriefFromBoard(board);
         const segSpeakers = Array.isArray(board.speakers) ? board.speakers : [];
+
+        const isSingleSegmentRedraw = hasSingleSegmentTarget && Boolean(existing);
+        const preserved = isSingleSegmentRedraw ? extractPreservedDialogue(existing) : null;
+        const shouldPreserveBrief = Boolean(
+          isSingleSegmentRedraw
+          && !overwriteBriefRequested
+          && typeof existing?.brief === "string"
+          && existing.brief.trim().length > 0,
+        );
+        const shouldPreserveDialogue = Boolean(
+          isSingleSegmentRedraw
+          && !overwriteBriefRequested
+          && !explicitShotsHaveDialogue
+          && (preserved.hasPreservedDialogue || preserved.wasAlreadyStoryboarded),
+        );
+
+        const segBrief = shouldPreserveBrief ? existing.brief : (explicitBrief || freshBrief || existing?.brief || "");
+        const finalDialogueLines = shouldPreserveDialogue ? preserved.preservedDialogueLines : dialogueLines;
+        const finalSpeakers = shouldPreserveDialogue
+          ? (preserved.existingSpeakers.length ? preserved.existingSpeakers : (preserved.hasPreservedDialogue ? [] : segSpeakers))
+          : segSpeakers;
+        const finalPanels = shouldPreserveDialogue
+          ? normalizedPanels.map((p) => ({ ...p, dialogue: "", speaker: "" }))
+          : normalizedPanels;
+
         const segAssetBinding = resolveSegmentAssetBindings({
           characterAssets: castSelection.filtered,
           sceneAssets: locationSelection.filtered,
           propAssets: basePropAssets,
-          contextText: `${segBrief}\n${dialogueLines.join("\n")}`,
-          speakers: segSpeakers,
+          contextText: [visualBrief, segBrief, finalDialogueLines.join("\n")].filter(Boolean).join("\n"),
+          speakers: finalSpeakers,
           seriesName: series,
           explicitCast: hasExplicitCast,
           explicitLocation: hasExplicitLocation,
           explicitProps: hasExplicitProps,
         });
-        ep.segments[segId] = {
+        const nextSeg = {
           ...(existing || { segment: segId, status: "draft", takes: [] }),
           segment: segId,
           brief: segBrief,
+          visual_brief: visualBrief,
           director: extractBoardDirectorMeta(board) || null,
           target_seconds: board.duration_sec || existing?.target_seconds || formatPreset.recommendedSegmentSeconds,
-          panel_count: board.panel_count || (normalizedPanels.length ? normalizedPanels.length : (isSingleFrame ? 1 : null)),
+          panel_count: board.panel_count || (finalPanels.length ? finalPanels.length : (isSingleFrame ? 1 : null)),
           storyboard_mode: effectiveMode,
-          ...(normalizedPanels.length ? { panels: normalizedPanels } : {}),
-          speakers: segSpeakers,
-          dialogue_lines: dialogueLines,
+          ...(finalPanels.length ? { panels: finalPanels } : {}),
+          speakers: finalSpeakers,
+          dialogue_lines: finalDialogueLines,
           asset_manifest: segAssetBinding.manifest,
           storyboard_image: boardImage,
           ...(isSingleFrame && boardImage ? { keyframe_image: boardImage } : {}),
         };
+        if (shouldPreserveDialogue && preserved.existingDialogueEntries.length) {
+          nextSeg.dialogue_entries = preserved.existingDialogueEntries;
+        } else if (!shouldPreserveDialogue) {
+          delete nextSeg.dialogue_entries;
+        }
+        ep.segments[segId] = nextSeg;
+        nextSanitizedBoards.push(
+          shouldPreserveDialogue
+            ? { ...board, segment: segId, panels: finalPanels, dialogue_lines: finalDialogueLines, speakers: finalSpeakers }
+            : { ...board, segment: segId },
+        );
       });
+      effectiveBoards = nextSanitizedBoards;
+      const mergedSb = (mergeMode && ep.storyboard && Array.isArray(ep.storyboard.boards))
+        ? mergeStoryboardEntries(ep.storyboard, nextSanitizedBoards, savedImages, storyboardText)
+        : { boards: nextSanitizedBoards, images: savedImages, storyboard: storyboardText };
+      ep.storyboard = {
+        sceneRunId,
+        mode: effectiveMode,
+        fallbackUsed,
+        ...(fallbackReason ? { fallbackReason } : {}),
+        ...(chunkedRetry ? { chunkedRetry: true } : {}),
+        ...(prebatch ? { prebatched: true } : {}),
+        storyboard: mergedSb.storyboard,
+        boards: mergedSb.boards,
+        images: mergedSb.images,
+        at: new Date().toISOString(),
+      };
     },
     log,
   );
   await syncSummary(framework, epDoc, log);
-  const segmentsPlanned = boards.map((b, i) => b.segment || formatSegmentId(b.sheet_index || (sheetOffset + i + 1)));
+  const segmentsPlanned = effectiveBoards.map((b, i) => b.segment || formatSegmentId(b.sheet_index || (sheetOffset + i + 1)));
   const contentAudit = auditEpisodeContent({
     formatPreset: formatPreset.key,
     formatOverrides: inherited.format_overrides,
     storyText: storyboardText || baseStory,
     planJson: epDoc.plan?.plan_json || null,
-    boards,
+    boards: effectiveBoards,
     segments: epDoc.segments,
   });
   assertContentGate(contentAudit, inputs.strict_content_gate === true);
@@ -1363,7 +1504,7 @@ ${storyText}`
       ...(refFallbackSegments.length ? { refFallbackSegments } : {}),
       formatPreset: formatPreset.key,
       storyboard: storyboardText,
-      boards,
+      boards: effectiveBoards,
       images: rawImages,
       savedImages,
       segmentsPlanned,

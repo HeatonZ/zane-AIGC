@@ -385,6 +385,7 @@ export async function inspectEpisode({ framework, inputs }) {
           summary: rec.brief || "",
           beat_role: rec.director?.beat_role || "",
           cut_out: rec.director?.cut_out || "",
+          dialogue_lines: Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines : [],
           panels: Array.isArray(rec.panels) && rec.panels.length
             ? rec.panels
             : (Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.map((line) => ({ dialogue: line })) : []),
@@ -467,11 +468,13 @@ export async function inspectEpisode({ framework, inputs }) {
       segment: targetSeg,
       status: segRec.status || "draft",
       brief: segRec.brief || "",
+      visualBrief: segRec.visual_brief || "",
       panels: Array.isArray(segRec.panels) ? segRec.panels : [],
       director: segRec.director || null,
       directorReview: segRec.director_review || null,
       speakers: Array.isArray(segRec.speakers) ? segRec.speakers : [],
       dialogueLines: Array.isArray(segRec.dialogue_lines) ? segRec.dialogue_lines : [],
+      dialogueEntries: Array.isArray(segRec.dialogue_entries) ? segRec.dialogue_entries : [],
       assetManifest: segRec.asset_manifest || null,
       takes: legacyTakes(segRec).map((t, i) => ({
         index: i + 1,
