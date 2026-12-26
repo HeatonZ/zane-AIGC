@@ -253,9 +253,9 @@ describe("builtin scene and workflow values match pre-decoupling baseline", () =
       description: "已有图包流程保留；新场景用通用逐项执行 + 基础ComfyUI 直接生成包含文字与版式的完整图片，数据编排用 core.code，不为每个商品场景定制执行器。",
     } as unknown as SceneModule);
 
-    expect(defaultWorkflows.commerce_ai).toEqual(commerceAi.workflow);
-    expect(defaultWorkflows.basic_image_layout).toEqual(basicLayout.workflow);
-    expect(defaultWorkflows.commerce_pack).toEqual(commercePack.workflow);
-    expect(defaultWorkflows.image_to_image).toEqual(imageToImage.workflow);
+    expect(defaultWorkflows.commerce_ai).toEqual(commerceAi.workflow as unknown as WorkflowDefinition);
+    expect(defaultWorkflows.basic_image_layout).toEqual(basicLayout.workflow as unknown as WorkflowDefinition);
+    expect(defaultWorkflows.commerce_pack).toEqual(commercePack.workflow as unknown as WorkflowDefinition);
+    expect(defaultWorkflows.image_to_image).toEqual(imageToImage.workflow as unknown as WorkflowDefinition);
   });
 });
