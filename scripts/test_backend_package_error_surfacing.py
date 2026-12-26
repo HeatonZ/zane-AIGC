@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 from typing import Any
 import unittest
@@ -190,6 +191,36 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
         err_basic = await self._run_with_error(JsWorkerError("WORKER_ERROR", f"401 Unauthorized Authorization: Basic {b64}"))
         self.assertNotIn(b64, err_basic["message"])
         self.assertIn("401 Unauthorized", err_basic["message"])
+
+    async def test_unclosed_quote_secret_redacted_to_end_of_line(self) -> None:
+        leaked_tail = "unclosed quote secret words should not leak"
+        raw = f'password="{leaked_tail}\n下一行病因保留 message: 第3段为空'
+        err = await self._run_with_error(JsWorkerError("WORKER_ERROR", raw))
+        self.assertNotIn("unclosed", err["message"])
+        self.assertNotIn("secret words should not leak", err["message"])
+        self.assertIn("password=", err["message"])
+        self.assertIn("[REDACTED]", err["message"])
+        self.assertIn("下一行病因保留 message: 第3段为空", err["message"])
+
+    async def test_sanitizer_regexes_are_linear_on_adversarial_inputs(self) -> None:
+        from backend.core.error_text import sanitize_package_error_text
+
+        samples = [
+            "a" * 65536,
+            "http://user:" + "a" * 65000,
+            "http://" + "a" * 64000,
+            "password=\"" + "a\\\"" * 20000,
+            "token=" + '"' * 30000,
+            "api_key: " + "x" * 65000 + " ",
+            ("password=abc " * 6000),
+            ("a" * 500 + " ") * 120,
+        ]
+        for idx, sample in enumerate(samples):
+            start = time.perf_counter()
+            cleaned, _ = sanitize_package_error_text(sample)
+            elapsed = time.perf_counter() - start
+            self.assertLess(elapsed, 0.5, f"sample#{idx} sanitizer took {elapsed:.3f}s (>0.5s budget)")
+            self.assertLessEqual(len(cleaned), 4000)
 
     async def test_bearer_and_url_userinfo_credentials_redacted(self) -> None:
         bearer_secret = BEARER + "secret-abcdef123456"
@@ -486,6 +517,28 @@ class PackageMcpErrorSurfacingTests(_TempServiceMixin, unittest.IsolatedAsyncioT
         self.assertFalse(cr["isError"])
         self.assertIs(cr["structuredContent"]["ok"], True)
         self.assertIs(cr["structuredContent"].get("cancelled"), True)
+
+    async def test_failed_cancel_reason_fallback_uses_top_level_cancel_reason(self) -> None:
+        from backend.contracts.package_mcp import _run_result_envelope
+
+        data = {
+            "packageRunId": "run-cancel-reason-only",
+            "packageId": "pkg_err",
+            "status": "failed",
+            "cancelReason": "user_cancelled",
+            "snapshot": {"cancelReason": None},
+        }
+        body, is_error = _run_result_envelope(data, "rid-1")
+        self.assertFalse(is_error)
+        self.assertIs(body["ok"], True)
+        self.assertIs(body.get("cancelled"), True)
+        self.assertEqual(body["error"]["code"], "PACKAGE_RUN_CANCELLED")
+
+        # Running run with cancelReason on top level must NOT be treated as cancelled terminal.
+        running = dict(data, status="running")
+        r_body, r_is_error = _run_result_envelope(running, "rid-2")
+        self.assertFalse(r_is_error)
+        self.assertNotIn("cancelled", r_body)
 
     async def test_duplicate_client_request_id_remains_error_unchanged(self) -> None:
         req_id = f"dup-{uuid4().hex[:8]}"

@@ -92,7 +92,11 @@ def _run_result_envelope(data: dict[str, Any], rid: str) -> tuple[dict[str, Any]
     is_cancelled = (
         status == "cancelled"
         or code == "PACKAGE_RUN_CANCELLED"
-        or (status == "failed" and not raw_error and bool(snapshot.get("cancelReason")))
+        or (
+            status == "failed"
+            and not raw_error
+            and bool(data.get("cancelReason") or snapshot.get("cancelReason"))
+        )
     )
     if is_cancelled:
         return (
