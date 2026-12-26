@@ -41,7 +41,7 @@
 
 ## 做法
 
-1. 字节复制 4 个 JSON 到 `src/builtin/scenes/`（同名文件），`scenes.ts` / `workflows.ts` 的相对 import 改为 `./builtin/scenes/<name>.json`，其余代码一行不动。
+1. 字节复制 4 个 JSON 到 `src/builtin/scenes/`（同名文件），`scenes.ts` / `workflows.ts` 的相对 import 改为 `../builtin/scenes/<name>.json`，其余代码一行不动。
 2. 新增 `src/builtinScenes.test.ts`（`bun:test` + `node:fs` + `node:path` + `node:crypto` + `typescript` compiler API）：
    - AST 解析全部 `src/` 下源文件（含 `scenes.ts`、`workflows.ts`）的 `ImportDeclaration` / `ExportDeclaration` / 动态 `import()` / `require()`，断言解析后的路径都位于仓库 `src/` 内、无任何指向 `examples/` 的模块说明符（相对路径按 POSIX 规范化后落在 `src/` 内）。
    - 断言 `defaultScenes`、`defaultWorkflows` 与上述修改前 SHA-256 常量完全一致，并断言场景数量、ID/标题顺序、每个 workflow 的 step 数与 step id 列表与基线一致。
