@@ -1988,7 +1988,7 @@ describe("drama_studio full pipeline", () => {
     expect(hmRes.outputs.assetMode).toBe("hero_master");
     expect(hmRes.outputs.nextStepHint).toContain("derive_from_masters");
 
-    // 3. run_segment：s01 用 2 秒单镜头关键帧 I2V 快切，s02 用 3 秒正常出片
+    // 3. run_segment：s01 用 3 秒（视频场景最短时长）单镜头关键帧 I2V 快切，s02 用 3 秒正常出片
     const s01 = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -1997,17 +1997,17 @@ describe("drama_studio full pipeline", () => {
         segment: "s01",
         brief: "林晚瞳孔骤缩冷笑特写",
         keyframe_image: { assetId: "kf-s01", assetVersion: 1, mediaKind: "image" },
-        target_seconds: 2,
+        target_seconds: 3,
       },
       runId: "pro-5",
     });
     const vCall1 = mock.sceneCalls.filter(c => c.scene === "video")[0];
-    expect(vCall1.inputValues.time).toBe(2);
+    expect(vCall1.inputValues.time).toBe(3);
     expect(vCall1.inputValues.first_frame).toHaveLength(1);
     expect(vCall1.inputValues.first_frame[0].assetId).toBe("kf-s01");
     expect(vCall1.inputValues.references).toBeUndefined();
     expect(vCall1.inputValues.prompt).toContain("【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】");
-    expect(vCall1.inputValues.prompt).toContain("【2 秒单镜头快切纪律】");
+    expect(vCall1.inputValues.prompt).toContain("【3 秒单镜头快切纪律】");
     expect(s01.outputs.receipt.firstFrameSource).toBe("keyframe");
     expect(s01.outputs.receipt.shotMode).toBe("fast_cut");
     expect(s01.outputs.receipt.mode).toBe("I2VA");
@@ -3828,7 +3828,7 @@ describe("drama_studio full pipeline", () => {
       }),
     ).rejects.toThrow(/\[PREFLIGHT:INVALID_RATIO\].*修复建议/);
 
-    // 2. 超出 Tela 2–30 秒范围的 target_seconds
+    // 2. 超出视频场景 3–30 秒范围的 target_seconds
     await expect(
       pkg.run({
         action: "run_segment",

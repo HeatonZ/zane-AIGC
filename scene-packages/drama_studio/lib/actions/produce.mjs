@@ -50,6 +50,21 @@ import {
   updateDoc,
 } from "../state.mjs";
 
+function isExplicitEmptyDialogueInput(raw) {
+  if (Array.isArray(raw)) return raw.length === 0;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!text.startsWith("[")) return false;
+    try {
+      const parsed = JSON.parse(text);
+      return Array.isArray(parsed) && parsed.length === 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function extractGenerationMode(outputs) {
   for (const item of outputs || []) {
     if (!item) continue;
@@ -395,6 +410,7 @@ export async function runSegment({ framework, inputs, log, runId }) {
   const hasExplicitLocationSelection = Boolean(retake?.location) || inputs.location !== undefined || inputs.scene_ids !== undefined || (Array.isArray(inputs.scene_assets) && inputs.scene_assets.length > 0);
   const hasExplicitPropSelection = Boolean(retake?.props) || inputs.props !== undefined || inputs.prop_ids !== undefined || (Array.isArray(inputs.prop_assets) && inputs.prop_assets.length > 0);
   const hasExplicitDialogue = inputs.dialogue != null && inputs.dialogue !== "";
+  const explicitEmptyDialogue = hasExplicitDialogue && isExplicitEmptyDialogueInput(inputs.dialogue);
   const earlyExplicitDialogueEntries = hasExplicitDialogue ? normalizeDialogueEntries(inputs.dialogue) : [];
   const earlyExplicitSpeakers = Array.from(
     new Set(earlyExplicitDialogueEntries.map((entry) => entry.speaker).filter(Boolean)),
@@ -753,9 +769,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   }
   const parsedBriefPanelBeats = parseBriefPanelLines(brief);
   const derivedPanelBeats = orderedBeats.length ? [] : deriveBeatsFromSegment(plannedSeg, brief, { explicitBrief: explicitBriefChanged });
-  const effectiveH3Beats = orderedBeats.length
+  const effectiveH3BeatsRaw = orderedBeats.length
     ? (Array.isArray(inputs.beats) && inputs.beats.length ? inputs.beats : orderedBeats)
     : derivedPanelBeats;
+  const effectiveH3Beats = explicitEmptyDialogue
+    ? effectiveH3BeatsRaw.map((beat) => ({ ...beat, dialogue: "", speaker: "" }))
+    : effectiveH3BeatsRaw;
   const derivedDialogueLines = [];
   const derivedSpeakers = [];
   for (const beat of effectiveH3Beats) {
@@ -826,14 +845,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       : (derivedSpeakers.length ? derivedSpeakers : plannedSeg?.speakers));
   const dialogueInfo = buildCharacterDialogueBlock({
     dialogueInput: inputs.dialogue,
-    plannedDialogueLines: storedDialogueSource,
-    plannedSpeakers: storedSpeakersSource,
+    plannedDialogueLines: explicitEmptyDialogue ? [] : storedDialogueSource,
+    plannedSpeakers: explicitEmptyDialogue ? [] : storedSpeakersSource,
     voiceRefEntries: audioRefsForPrompt,
     characterRefEntries,
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
-  const explicitDialogueOverride = Boolean(hasExplicitDialogue && dialogueInfo.entries.length > 0)
+  const explicitDialogueOverride = hasExplicitDialogue
     || Boolean(!explicitBriefChanged && hasStoredDialogueEntries);
   const briefForPrompt = (explicitDialogueOverride && !explicitBriefChanged)
     ? stripInlineDialogueFromBrief(brief)
@@ -850,7 +869,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
     ? Math.round(wanted)
     : formatPreset.recommendedSegmentSeconds;
-  sceneInputs.time = Math.min(30, Math.max(2, seconds));
+  sceneInputs.time = Math.min(30, Math.max(3, seconds));
   const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
   const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
     ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议控制在 ${formatPreset.recommendedSegmentSeconds}s 左右（每段 1–4 镜硬切，单段不超过 ${maxRecommendedSec}s）。`
@@ -894,7 +913,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         orderedBeats: effectiveH3Beats,
         dialogueLines: dialogueInfo.entries.length
           ? dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
-          : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : []),
+          : (hasExplicitDialogue ? [] : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : [])),
         dialogueEntries: dialogueInfo.entries,
         speakerBindings: dialogueInfo.speakerBindings,
         refEntries,
@@ -1220,8 +1239,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         if (Array.isArray(record.panels) && record.panels.length && !explicitBriefChanged) {
           record.panels = record.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }));
         }
+      } else if (explicitEmptyDialogue) {
+        record.dialogue_lines = [];
+        record.dialogue_entries = [];
+        record.brief = stripInlineDialogueFromBrief(brief);
+        record.speakers = [];
+        if (Array.isArray(record.panels) && record.panels.length) {
+          record.panels = record.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }));
+        }
       }
-      record.target_seconds = seconds;
+      record.target_seconds = sceneInputs.time;
       if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
       if (explicitStoryboardRef) {
         record.storyboard_image = explicitStoryboardRef;
