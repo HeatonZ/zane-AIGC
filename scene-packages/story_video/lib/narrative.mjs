@@ -1,9 +1,11 @@
 /**
- * 故事视频强叙事引擎（v3.4.0）：
- * 1. 内置 6 类高完播静帧赛道（5 类强冲突/密钩子/强爽点赛道 + 1 类 warm_chronicle 温情纪实克制赛道）与 freeform；
+ * 故事视频强叙事引擎（v3.7.0）：
+ * 1. 内置 6 类高完播静帧赛道（按赛道拆开 payoffMode：仅 silver_wisdom 走强冲突打脸爽点校验，
+ *    suspense_twist / modern_fable / hidden_history / counter_intuitive / freeform 各自按悬念翻盘、
+ *    反讽洞察、历史余波、认知颠覆等模式独立校验，warm_chronicle 保持温情纪实克制）；
  * 2. 强制「故事卖点三问」（hook_line / twist_or_insight / takeaway）与可选「爽点兑现」（payoff_line）；
- * 3. 多波峰波浪节拍引擎（hook → setup → mini_hook → escalation → foreshadow → twist → payoff → cost → aftermath）；
- * 4. 默认严格门禁（narrative_gate="strict"）：拦截 AI 散文套话、空洞机械动作流水账、中段钩子稀疏与爽点缺失。
+ * 3. 分赛道波浪节拍引擎与严格门禁（narrative_gate="strict"）；
+ * 4. 基于近期已入库故事的结构级防同质化机制（extractStoryPatternProfile / buildAntiRepetitionBlock）。
  */
 
 export const STORY_TRACKS = {
@@ -11,53 +13,59 @@ export const STORY_TRACKS = {
     id: "suspense_twist",
     label: "人性微悬疑 / 反转故事",
     styleMode: "punchy",
+    payoffMode: "revelation",
     recommendedStylePreset: "冷峻悬疑纪实",
-    hookRule: "第 1 句必须抛出反常规矩、异常物品或反常识行为（含具体数字/时间/利益冲突），严禁空镜抒情开场。",
-    structure: "反常强钩子 → 立局与误导 → 中段小钩子/新危机 → 线索加码与局部伏笔 → 绝境压迫 → 底牌拍脸大反转 → 爽点/因果兑现 → 短而狠的收束",
-    meaningRule: "真相必须推翻前半段认知并指向真实人性代价或因果反噬，既有强悬念拉扯，又有干脆利落的揭晓爽感。",
+    hookRule: "第 1 句直接抛出反常规矩、异常物件、错位线索或悬案切口（含具体时间/数字/反常细节），严禁空镜抒情开场。",
+    structure: "异常谜面钩子 → 立局与第一层误导 → 中段新疑点/认知动摇 → 局部伏笔回收 → 谜底翻盘大反转 → 因果落地与余韵收束",
+    meaningRule: "真相必须推翻前半段认知（可为细思极恐、善意误会、身份错位或局中局），不强制安排恶霸当众赔钱打脸。",
   },
   modern_fable: {
     id: "modern_fable",
     label: "现代暗黑寓言",
     styleMode: "punchy",
+    payoffMode: "irony_insight",
     recommendedStylePreset: "电影感叙事插画",
-    hookRule: "第 1 句直接亮出荒诞但自洽的硬规则与利益筹码（如算法评分、时间交易、记忆赎当），立刻制造强好奇。",
-    structure: "荒诞硬规则钩子 → 主角尝甜头与欲望加码 → 规则漏洞小钩子 → 矛盾升级逼到死角 → 讽刺性大反转 → 反噬爽点兑现 → 一针见血收尾",
-    meaningRule: "用极简设定照见当代真实困境，让算计者自食恶果，不说教但一针见血。",
+    hookRule: "第 1 句直接亮出荒诞但自洽的硬规则、隐性交易或反常代价，立刻制造强好奇。",
+    structure: "荒诞硬规则钩子 → 入局尝甜头与欲望加码 → 规则裂缝小钩子 → 处境逼仄 → 讽刺性大反转 → 规则反噬或黑色幽默留白",
+    meaningRule: "用极简设定照见当代真实困境，允许荒诞、反讽或留白惊醒，不说教，不硬塞围观群众打脸戏码。",
   },
   hidden_history: {
     id: "hidden_history",
     label: "冷门真实历史 / 人物切片",
     styleMode: "punchy",
+    payoffMode: "historical_resonance",
     recommendedStylePreset: "历史评书厚涂",
-    hookRule: "第 1 句给出精确年代/地点与反常识历史结果，直接建立信息密度与强冲突张力。",
-    structure: "反常识历史结果钩子 → 还原当年死局与对手压迫 → 首次破局小钩子 → 危局再升级 → 孤注一掷大反转 → 破局爽点与对手落败 → 历史余波对照",
-    meaningRule: "用具体数字与史实反差呈现绝境翻盘与个体抉择，让观众记住一个真实名字与狠绝瞬间。",
+    hookRule: "第 1 句给出精确年代/地点与反常识历史结果，直接建立信息密度与时代张力。",
+    structure: "反常识历史结果钩子 → 还原当年困局与各方博弈 → 首次转机小钩子 → 局势升级 → 关键抉择或破局反转 → 历史余波与命运对照",
+    meaningRule: "用具体数字与史实反差呈现个体抉择与时代重量，让观众记住真实人物与命运切片，不套市井恶霸打脸模板。",
   },
   counter_intuitive: {
     id: "counter_intuitive",
     label: "反常识认知拆解",
     styleMode: "punchy",
+    payoffMode: "cognitive_flip",
     recommendedStylePreset: "都市情感胶片",
-    hookRule: "第 1 句直接推翻大众习以为常的结论，或给出反直觉的真实数据/利益对比。",
-    structure: "推翻常识强钩子 → 具象反差人物案例 → 抛出第一层盲区小钩子 → 利益机制步步拆解 → 认知暴击大反转 → 实操反杀/避坑爽点 → 可转发金句收尾",
-    meaningRule: "看完必须能带走一个可复述、能立刻用在现实博弈里的锐利认知，而非空泛鸡汤。",
+    hookRule: "第 1 句直接推翻大众习以为常的判断，或给出反直觉的真实数据/利益对比。",
+    structure: "推翻常识强钩子 → 具象反差案例 → 抛出第一层盲区小钩子 → 利益/心理机制步步拆解 → 认知暴击反转 → 现实博弈洞察收束",
+    meaningRule: "重点是拆透底层逻辑与利益机制，让观众带走可复述的锐利认知，无需靠当众羞辱与围观打脸凑爽感。",
   },
   silver_wisdom: {
     id: "silver_wisdom",
     label: "中老年现实反转 / 晚年清醒",
     styleMode: "punchy",
+    payoffMode: "confrontation_payoff",
     recommendedStylePreset: "年代写实电影",
-    hookRule: "第 1 句必须直接抛出具体的公开冲突事件、羞辱动作、利益赌注或反常异常本身；严禁仅靠“某岁+退休金多少”做纯人物简历开场（岁数与金额必须直接绑在冲突事件上）。",
-    structure: "现实痛点立赌注 → 亲友嚣张加码/当众羞辱 → 老人埋伏笔小钩子 → 矛盾逼到墙角 → 老人亮硬底牌/证据拍脸大反转 → 反派当众吃瘪/赔钱/落败爽点兑现 → 实在通透的晚年规矩",
-    meaningRule: "不卖惨、不憋屈、不写无冲突流水账，必须有硬底牌反杀和反派付出具体代价的解气爽点，让观众通透解气并愿意转发。",
+    hookRule: "第 1 句必须直接切入具体冲突事件、利益赌注或反常局面；严禁仅靠“某岁+退休金多少”做纯人物简历开场（岁数与金额须绑在具体事件上）。",
+    structure: "现实痛点立赌注 → 对手施压或局势升级 → 埋下反制伏笔小钩子 → 矛盾逼近临界点 → 亮出关键底牌/策略翻盘 → 局势逆转与代价兑现 → 通透落点收束",
+    meaningRule: "不卖惨、不憋屈、不写无冲突流水账，必须有清晰反制与具体结果兑现；反制手段不必局限为单一实物验真，也可用规则博弈、信息差或主动布局。",
   },
   warm_chronicle: {
     id: "warm_chronicle",
     label: "温情纪实 / 克制人间",
     styleMode: "restrained",
+    payoffMode: "restrained",
     recommendedStylePreset: "温情绘本电影感",
-    hookRule: "第 1 句用具体生活细节、时间或反常习惯切入（如坚持十年的小动作、一张旧票据），避免泛泛空镜抒情。",
+    hookRule: "第 1 句用具体生活细节、时间或反常习惯切入，避免泛泛空镜抒情。",
     structure: "生活切口钩子 → 真实处境与日常细节 → 隐蔽线索/误解浮现 → 情感或认知转折 → 克制抉择与陪伴 → 温厚余味收束",
     meaningRule: "保留温情纪实的克制质感，不强行制造恶毒反派或打脸爽点，但必须有真实细节锚点与一次可感知的情感/认知转折。",
   },
@@ -65,10 +73,11 @@ export const STORY_TRACKS = {
     id: "freeform",
     label: "自由创作",
     styleMode: "punchy",
+    payoffMode: "flexible",
     recommendedStylePreset: "电影感叙事插画",
     hookRule: "前 3 秒抛出具体问题、利益冲突、赌注或反常细节，避免缓慢环境描写开场。",
-    structure: "强钩子 → 立局与阻力 → 中段小钩子/升级 → 关键大反转 → 爽点/代价兑现 → 利落收尾",
-    meaningRule: "必须有明确的冲突推进、信息差转折与可感知的爽点或主题落点，避免无冲突动作流水账。",
+    structure: "强钩子 → 立局与阻力 → 中段小钩子/升级 → 关键反转 → 因果落地或认知落点 → 利落收尾",
+    meaningRule: "必须有明确的冲突推进、信息差转折与可感知的结局落点（可为爽点兑现、真相揭晓、反讽留白或情感反转），避免无冲突流水账。",
   },
 };
 
@@ -185,6 +194,7 @@ const CONCRETE_DETAIL_REGEX = /([0-9]+|凌晨|点[0-9一二三四五六七八九
 const TURNING_SIGNAL_REGEX = /(但|却|然而|直到|原来|其实|没想到|真相|反过来|恰恰|揭开|发现|竟然|偏偏|唯独|可|不过|谁知|不料|话音刚落|下一秒|万万没想到|反转|露馅|穿帮|这才明白|改口|不是[^。！？\n]{1,12}，?是|公证员|律师函|报派出所|报警|摊开|亮出|拍出|甩出|笑僵|脸色一变|脸色一紧|嘴唇发白|哑口无言|停在半空|猛地|先一步)/;
 const DIALOGUE_OR_STAKES_REGEX = /(“|”|"|：|:|？|\?|！|!|冷笑|质问|反问|怒吼|大喊|威胁|嘲笑|打赌|赌注|筹码|条件|合同|契约|公证|欠条|遗嘱|房本|退休金|拆迁款|出价|赔|退钱|万|块钱|元|底牌|铁证|录音|监控)/;
 const PAYOFF_SIGNAL_REGEX = /(当众|傻眼|变了脸|脸色大变|脸白|脸绿|哑口无言|说不出话|跪|求饶|赔|退钱|扣|开除|撤职|报警|起诉|公证|合同|欠条|录音|监控|铁证|底牌|真相大白|掌声|鸦雀无声|愣在原地|呆住|慌了|跌|摔|灰溜溜|狼狈|自食恶果|彻底翻盘|反杀|打脸|不敢吭声|低头|认错|签字|归还|净身出户|拉出来|没再动|空着|抬回|立规矩|说了算|彻底明白)/;
+const REVELATION_SIGNAL_REGEX = /(真相|原来|其实|这才明白|恍然|水落石出|揭开|揭晓|破案|查明|身份|冒充|局中局|反噬|代价|宿命|史料|档案|记录|机制|规律|本质|底层|误会|善意|恩人|救过|护住|照旧|一切如常|细思极恐|毛骨悚然|不寒而栗|自食其果|空欢喜|一场空|反转|翻盘|颠覆|改写|算计|布局|圈套|漏洞|盲区|看穿|识破|答反|露馅|穿帮|结果却|竟然是|并非|压根不是)/;
 const SCRIPT_COLON_QUOTED_REGEX = /^([\u4e00-\u9fa5]{1,5})(?:[（(][^）)\n]{1,10}[）)])?[：:]\s*[「『“"']/;
 const SCRIPT_COLON_STAGE_REGEX = /^([\u4e00-\u9fa5]{1,5})[（(][^）)\n]{1,10}[）)][：:]\s*\S/;
 const SPEECH_VERB_TAIL_REGEX = /(?:说|道|问|喊|叫|骂|笑|叹|哼|回|答|催|怒|吼|嘀咕|插话|冷笑|追问|反问|提醒|补充|开口|出声|打断|发话|摆手|抬头|低声|大声|轻声|高声|厉声|冷声|笑道|说道|问道|喊道|喝道)$/;
@@ -252,9 +262,10 @@ export function assignFrameBeats(totalFrames, { storyTrack = "" } = {}) {
     return roles.map((role) => ({ ...BEAT_DEFS[role] }));
   }
 
-  // 强冲突/密钩子赛道：多波峰波浪节奏（每 4–5 镜插入一次 mini_hook 或 foreshadow，大反转后紧接 payoff 爽点兑现）
-  const payoffIdx = n >= 8 ? n - 3 : -1;
-  const twistIdx = Math.max(3, Math.min((payoffIdx > 0 ? payoffIdx : n - 2) - 1, Math.floor(n * 0.66)));
+  const usesConfrontationPayoff = track.payoffMode === "confrontation_payoff";
+  // 强冲突打脸赛道保留 payoff 拍；悬疑/寓言/历史/反常识/自由赛道在 twist 后直接接因果落地与余韵收束
+  const payoffIdx = usesConfrontationPayoff && n >= 8 ? n - 3 : -1;
+  const twistIdx = Math.max(3, Math.min((payoffIdx > 0 ? payoffIdx : n - 2) - 1, Math.floor(n * (usesConfrontationPayoff ? 0.66 : 0.68))));
   const setupEnd = Math.max(1, Math.min(twistIdx - 2, Math.floor(n * 0.18)));
 
   for (let i = 1; i <= setupEnd; i += 1) {
@@ -397,7 +408,12 @@ export function evaluateStoryCraft({
   const scriptColonLineCount = scriptColonLines.length;
   const lateStartIdx = Math.floor(lines.length * 0.55);
   const lateContext = `${lines.slice(lateStartIdx).join("\n")}\n${cleanTwist}\n${cleanPayoff}`;
-  const payoffSignalFound = PAYOFF_SIGNAL_REGEX.test(lateContext);
+  const payoffMode = track.payoffMode || (isRestrained ? "restrained" : "flexible");
+  const hasConfrontationPayoff = PAYOFF_SIGNAL_REGEX.test(lateContext);
+  const hasRevelationOrInsight = REVELATION_SIGNAL_REGEX.test(lateContext) || TURNING_SIGNAL_REGEX.test(lateContext);
+  const payoffSignalFound = payoffMode === "confrontation_payoff"
+    ? hasConfrontationPayoff
+    : (payoffMode === "restrained" ? true : (hasConfrontationPayoff || hasRevelationOrInsight));
 
   if (fullText.length >= 60) {
     if (!TURNING_SIGNAL_REGEX.test(fullText)) {
@@ -416,7 +432,7 @@ export function evaluateStoryCraft({
         code: "LOW_HOOK_DENSITY",
         severity: "error",
         message: `正文共 ${charCount} 字，但仅出现 ${turningLineCount} 处转折/信息差信号，中段钩子过稀、节奏偏平。`,
-        suggestion: "强冲突赛道每 120–150 字至少埋 1 次小危机、嚣张加码、伏笔小反转或意外揭露，形成多波峰拉扯。",
+        suggestion: "强冲突赛道每 120–150 字至少埋 1 次小危机、局势变化、伏笔小反转或意外揭露，形成多波峰拉扯。",
       });
     }
 
@@ -436,7 +452,7 @@ export function evaluateStoryCraft({
         code: "FLAT_ACTION_LIST",
         severity: "error",
         message: `正文连续堆砌 ${lineCount} 句机械动作，缺少台词交锋、利益筹码与悬念拉扯，像无声分镜提纲且偏空洞。`,
-        suggestion: "删掉连续无信息增量的过程动作（搬、放、端、站、走），改写为具体赌注、反派嚣张台词与主角步步设局反杀。",
+        suggestion: "删掉连续无信息增量的过程动作（搬、放、端、站、走），改写为具体赌注、观点交锋或信息差推进。",
       });
     }
 
@@ -448,17 +464,26 @@ export function evaluateStoryCraft({
         code: "SCRIPT_COLON_DIALOGUE",
         severity: isBlocking ? "error" : "warn",
         message: `正文出现 ${scriptColonLineCount} 处剧本式冒号对白（如 ${sample}），第三人称说书人配音朗读会生硬割裂。`,
-        suggestion: "把「人名：“台词”」改为自然第三人称说书句（如“陈叔拍桌喊道，今天不签字就别指望养老”或“老周笑着反问，账单你敢不敢当众对一遍”）。",
+        suggestion: "把「角色名：“台词”」改为自然第三人称说书句（将对话揉入叙述动作与语气中，不写剧本冒号体）。",
       });
     }
 
     if (!isRestrained && charCount >= 180 && !payoffSignalFound) {
       score -= 12;
+      const payoffHint = payoffMode === "confrontation_payoff"
+        ? {
+            message: "后半段缺少清晰的爽点兑现或对手具体代价（如亮底牌、反制落地、局势逆转或结果兑现）。",
+            suggestion: "在大反转后紧接写清反制结果与具体代价（也可补填 payoff_line），避免草草收尾。",
+          }
+        : {
+            message: "后半段缺少清晰的反转揭晓、认知颠覆或因果落地信号，结尾落点偏虚。",
+            suggestion: "在后半段明确给出真相翻盘、机制拆解、规则反噬或命运余波，让前文铺垫形成闭环（无需强行套用恶霸吃瘪打脸）。",
+          };
       issues.push({
         code: "WEAK_PAYOFF",
         severity: charCount >= 240 ? "error" : "warn",
-        message: "后半段缺少清晰的爽点兑现或反派具体代价（如亮底牌、铁证拍脸、当众吃瘪/赔钱/落败或全场态度翻转）。",
-        suggestion: "在大反转后紧接写清爽点结果（也可补填 payoff_line），让压抑情绪彻底释放，避免草草收尾。",
+        message: payoffHint.message,
+        suggestion: payoffHint.suggestion,
       });
     }
   }
@@ -475,13 +500,14 @@ export function evaluateStoryCraft({
       code: "BIO_ONLY_OPENER",
       severity: "warn",
       message: `首句「${actualFirstLine.slice(0, 28)}」偏纯人物简历/收入介绍，缺少冲突动作或反常事件，容易浪费前 3 秒。`,
-      suggestion: "把岁数与金额直接绑进冲突动作（例如“老周刚花三百八换了三天的新电瓶鼓包了，修车铺老板反倒堵门骂他自己充坏的”）。",
+      suggestion: "把年龄、身份或金额直接绑进具体冲突动作、反常规则或悬念事件中开场，不要先念人物档案。",
     });
   }
   if (!isRestrained && MULTIPLIER_STAKE_REGEX.test(fullText) && !MULTIPLIER_PAYOFF_REGEX.test(lateContext)) {
     score -= 8;
     issues.push({
       code: "UNFULFILLED_MULTIPLIER_STAKE",
+      severity: "warn",
       severity: "warn",
       message: "前文立下了明确的倍数赔偿赌注（如十倍赔/退一赔三/双倍赔），但后半段未看到对应倍数赔付或升级惩戒兑现。",
       suggestion: "保持赌注与兑现严格对账：要么前文改为“假一赔原价/当众全退”，要么后半段明确兑现倍数赔付或监管/报警惩戒。",
@@ -512,7 +538,7 @@ export function evaluateStoryCraft({
       code: "SUMMARY_STYLE_LINES",
       severity: "warn",
       message: `平均每句 ${avgLineChars} 字，偏长段梗概/新闻摘要味，缺少说书人利落推进的节奏张力。`,
-      suggestion: "拆成 12–22 字的利落短句，每句推进一个冲突、台词交锋或信息差细节。",
+      suggestion: "改用长短句交错的自然说书节奏（平均每句 12–24 字），每句推进一个冲突、台词交锋或信息差细节。",
     });
   }
   if (charCount >= 120 && estSecondsPerFrame > 9.5) {
@@ -539,6 +565,7 @@ export function evaluateStoryCraft({
       id: track.id,
       label: track.label,
       styleMode: track.styleMode || "punchy",
+      payoffMode,
       structure: track.structure,
       recommendedStylePreset: track.recommendedStylePreset,
     },
@@ -590,11 +617,196 @@ export function formatStrictGateError(audit) {
 }
 
 /**
+ * 从单篇已入库故事中提取轻量“结构原型指纹”，用于跨篇反同质化检测。
+ */
+const ELDER_PROTAGONIST_RE = /(七十|六[十零一二三四五六七八九]|八十|老人|老头|老太太|大爷|大妈|奶奶|阿婆|阿公|桂婆|桂嫂|退休金|白发|银发|晚年|老[周郑陈王李张赵刘孙吴])/;
+const PUBLIC_HUMILIATION_OPENER_RE = /(踹翻|踢翻|推坐|一把推|指着.{0,8}鼻子|一巴掌拍|拍桌|堵门骂|当众羞辱|赶出门|推出门|掀翻|甩下|堵住楼道|贴在.{0,6}门上)/;
+const MYSTERY_OR_RULE_OPENER_RE = /(失踪|秘密|规矩|禁止|从不|悬案|异常|交易|评分|契约|遗嘱|档案|年代|反常识|没人知道|恰恰相反)/;
+const PHYSICAL_EVIDENCE_TWIST_RE = /(亮出|掏出|掀开|拧开|拆开|抖开|拍出|露出|半截|断指|铜指套|花砖|水泥|钥匙串|手印|井盖|水阀|铜钉碗|存折|居住权证|公证|铁证|物理特征|色漆|模具)/;
+const CROWD_BACKUP_RE = /(围观|众人|街坊|邻居|老工友|摊主|满街|一院|全楼|十几[户个辆]|呼啦|炸开|围上来|拍手|掌声|鸦雀无声)/;
+const VILLAIN_HUMILIATED_RE = /(傻眼|哑口无言|手抖|灰溜溜|狼狈|赔礼|退钱|赔清|抬回|一句话也说不出来|不敢吭声|脸一僵|脸色大变|跌进|踉跄退)/;
+const PARALLEL_APHORISM_RE = /(能[^。！？\n]{1,10}[，,][^。！？\n]{1,14}(?:不能|借不|挪不|改不|压不住)|不是[^。！？\n]{2,14}[，,。]?\s*是[^。！？\n]{2,14}|谁说[^。！？\n]{2,14}[，,][^。！？\n]{2,14})/;
+const RECURRING_NAME_RE = /(老[周郑陈王李张赵刘孙吴钱林黄马徐]|[周郑陈王李张赵刘孙吴钱林黄马徐](?:阿姨|奶奶|大爷|大妈|师傅|工头|老板|阿婆|伯|叔)|桂[婆嫂])/;
+
+const PATTERN_LABELS = {
+  elder_protagonist: "隐忍/硬骨头中老年主角",
+  public_humiliation: "恶霸当众推搡/踹翻/指鼻羞辱开场",
+  physical_evidence_reveal: "当众亮出无字实物/物理铁证翻盘",
+  crowd_backup: "围观街坊/工友/摊主围上来助阵收场",
+  villain_humiliated: "反派当众傻眼/手抖/灰溜溜认栽",
+  parallel_aphorism: "结尾两句对称大白话金句说教",
+};
+
+const TRACK_ALTERNATIVE_ARCHETYPES = {
+  suspense_twist: [
+    "双人封闭空间心理博弈/信息差推理（无围观群众、无肢体羞辱）",
+    "善意误会或视角错位反转（前半段以为是算计/恶意，后半段揭示完全相反的动机）",
+    "时间线错位/身份嵌套局中局（靠对话破绽、行为逻辑或记忆偏差翻盘，而非掏出实物验真）",
+  ],
+  modern_fable: [
+    "荒诞规则下的黑色幽默反讽（主角因遵守或钻营规则而陷入自我悖论，留白收尾）",
+    "当代职场/城市生活里的隐性交易寓言（非传统市井恶霸，冲突来自系统规则或人际默契）",
+    "轻悬疑荒诞寓言（用一个反常小设定推进，结尾冷峻回味而非喊金句）",
+  ],
+  hidden_history: [
+    "冷门历史人物的两难抉择与命运余波（重时代反差与人物克制，不写市井打脸）",
+    "小人物撬动大事件的历史切片（以真实年代、制度与细节取胜，结尾留历史对照）",
+  ],
+  counter_intuitive: [
+    "行业/生活反直觉机制拆解（用具体对照案例揭示反常识规律，不靠受气翻盘）",
+    "博弈论/心理学视角下的巧破局（主角主动用规则或预期差化解僵局，不演当众羞辱）",
+  ],
+  silver_wisdom: [
+    "主动设局/信息差博弈（主角不是先挨欺负再隐忍，而是早看透局势用温和方式化解）",
+    "代际/邻里观念碰撞后的清醒边界（不把对手写成脸谱化恶霸，冲突更贴近真实人性）",
+    "老友/夫妻/群体协作完成一件意想不到的事（爽点来自成事本身，而非反派吃瘪）",
+  ],
+  warm_chronicle: [
+    "陌生人之间的错位善意与跨时间回响（克制白描，无拆迁/恶霸/围挡对抗）",
+    "日常微小习惯背后的动人秘密（聚焦两三个人物的细腻互动与余韵收束）",
+  ],
+  freeform: [
+    "非弱者受气视角的悬念/智斗/荒诞/温情错位叙事（刻意避开单一打脸公式）",
+  ],
+};
+
+export function extractStoryPatternProfile(doc = {}) {
+  const title = String(doc?.title || "").trim();
+  const series = String(doc?.series || "").trim();
+  const storyTrack = String(doc?.story_track || doc?.storyTrack || "").trim();
+  const hook = String(doc?.hook_line || "").trim();
+  const twist = String(doc?.twist_or_insight || "").trim();
+  const payoff = String(doc?.payoff_line || "").trim();
+  const takeaway = String(doc?.takeaway || "").trim();
+  const story = String(doc?.story || "").trim();
+  const lines = story ? story.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+  const headText = `${title}\n${hook}\n${lines.slice(0, 4).join("\n")}`;
+  const tailText = `${lines.slice(-4).join("\n")}\n${payoff}\n${takeaway}`;
+  const fullText = `${title}\n${hook}\n${twist}\n${payoff}\n${takeaway}\n${story}`;
+
+  const patterns = [];
+  const protagonist = ELDER_PROTAGONIST_RE.test(headText) || ELDER_PROTAGONIST_RE.test(fullText)
+    ? "elder_protagonist"
+    : "other";
+  if (protagonist === "elder_protagonist") patterns.push("elder_protagonist");
+
+  const openerType = PUBLIC_HUMILIATION_OPENER_RE.test(headText)
+    ? "public_humiliation"
+    : (MYSTERY_OR_RULE_OPENER_RE.test(headText) ? "mystery_or_rule" : "other");
+  if (openerType === "public_humiliation") patterns.push("public_humiliation");
+
+  const twistMechanism = PHYSICAL_EVIDENCE_TWIST_RE.test(`${twist}\n${story}`)
+    ? "physical_evidence_reveal"
+    : "other";
+  if (twistMechanism === "physical_evidence_reveal") patterns.push("physical_evidence_reveal");
+
+  const crowdBackup = CROWD_BACKUP_RE.test(`${payoff}\n${story}`);
+  if (crowdBackup) patterns.push("crowd_backup");
+
+  const villainHumiliated = VILLAIN_HUMILIATED_RE.test(tailText);
+  if (villainHumiliated) patterns.push("villain_humiliated");
+
+  const hasParallelAphorism = PARALLEL_APHORISM_RE.test(tailText);
+  if (hasParallelAphorism) patterns.push("parallel_aphorism");
+
+  const nameMatch = fullText.match(RECURRING_NAME_RE);
+  const leadName = nameMatch ? nameMatch[1] : "";
+
+  return {
+    title: title || series || "未命名故事",
+    series,
+    storyTrack,
+    protagonist,
+    openerType,
+    twistMechanism,
+    crowdBackup,
+    villainHumiliated,
+    hasParallelAphorism,
+    leadName,
+    patterns,
+  };
+}
+
+export function buildAntiRepetitionBlock(recentStories = [], { currentTrack = "" } = {}) {
+  const list = Array.isArray(recentStories) ? recentStories.filter(Boolean).slice(0, 8) : [];
+  if (!list.length) {
+    return {
+      block: "",
+      analyzedCount: 0,
+      overloadedPatterns: [],
+      recentTitles: [],
+      recurringNames: [],
+    };
+  }
+
+  const profiles = list.map((doc) => extractStoryPatternProfile(doc));
+  const counts = new Map();
+  const nameCounts = new Map();
+  for (const p of profiles) {
+    for (const pat of p.patterns) {
+      counts.set(pat, (counts.get(pat) || 0) + 1);
+    }
+    if (p.leadName) {
+      nameCounts.set(p.leadName, (nameCounts.get(p.leadName) || 0) + 1);
+    }
+  }
+
+  const threshold = profiles.length >= 2 ? 2 : 1;
+  const overloadedPatterns = [...counts.entries()]
+    .filter(([, cnt]) => cnt >= threshold)
+    .sort((a, b) => b[1] - a[1])
+    .map(([pat]) => pat);
+
+  const recurringNames = [...nameCounts.entries()]
+    .filter(([, cnt]) => cnt >= 2)
+    .map(([name]) => name);
+
+  const recentTitles = profiles.map((p) => p.title);
+  const track = resolveStoryTrack(currentTrack);
+  const alternatives = TRACK_ALTERNATIVE_ARCHETYPES[track.id] || TRACK_ALTERNATIVE_ARCHETYPES.freeform;
+
+  const lines = [
+    `【近期已入库故事 · 结构级防同质化禁令（已扫描最近 ${profiles.length} 篇）】`,
+    `- 近期已产出篇目（严禁换道具/换职业套壳复写）：${profiles.slice(0, 6).map((p) => {
+      const tags = p.patterns.slice(0, 3).map((k) => PATTERN_LABELS[k] || k).join("+");
+      return `《${p.title}》${tags ? `(${tags})` : ""}`;
+    }).join("；")}。`,
+  ];
+
+  if (overloadedPatterns.length) {
+    const desc = overloadedPatterns
+      .map((pat) => `${PATTERN_LABELS[pat] || pat}（近 ${profiles.length} 篇出现 ${counts.get(pat)} 次）`)
+      .join("；");
+    lines.push(
+      `- 近期高频过载套路：${desc}。`,
+      `- 强制破局要求：本篇不得继续沿用上述过载套路的组合，至少必须在【主角年龄/身份视角、开场冲突驱动、核心反转机制、收尾方式】中彻底切换 2–3 个维度；严禁再用“不吵不闹受气 → 掏出旧实物铁证 → 街坊围观 → 反派傻眼认栽 → 对称双句金句”整套模板。`,
+    );
+  }
+
+  if (recurringNames.length) {
+    lines.push(`- 近期高频撞车人名/称呼（本篇禁用）：${recurringNames.join("、")}。`);
+  }
+
+  lines.push(
+    `- 本赛道（${track.label}）优先考虑的差异化叙事原型：${alternatives.join(" / ")}。`,
+  );
+
+  return {
+    block: lines.join("\n"),
+    analyzedCount: profiles.length,
+    overloadedPatterns,
+    recentTitles,
+    recurringNames,
+  };
+}
+
+/**
  * 为底层编剧场景（story_creation / long_text_adaptation / topic_ideation）编译故事工坊硬规范提示块。
  */
 export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
   const track = resolveStoryTrack(storyTrack);
   const isRestrained = track.styleMode === "restrained";
+  const payoffMode = track.payoffMode || (isRestrained ? "restrained" : "flexible");
   const rewriteIssues = Array.isArray(options.rewriteIssues) ? options.rewriteIssues : [];
   const rewriteInstructions = String(options.rewriteInstructions || "").trim();
   const existingDraft = String(options.existingDraft || "").trim();
@@ -602,30 +814,35 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
   const audienceText = String(options.audience || "").trim();
   const symbolicPropMode = Boolean(options.symbolicPropMode);
   const logicRewriteBrief = String(options.logicRewriteBrief || "").trim();
+  const antiRepetitionBlock = String(options.antiRepetitionBlock || "").trim();
 
   const rules = [
     `【故事工坊 · 第三人称说书人硬规范（赛道：${track.label} / ${track.id}）】`,
-    `- 叙事视角与篇幅：默认 1 集完整讲完，目标成片约 2 分钟（360–460 字、22–32 句），最高严禁超过 3 分钟（≤576 字 / 180 秒）；全文用第三人称说书人口吻直接讲故事，拆成 12–22 字的利落短句，禁止写镜头号/场次号/括号动作说明/旁白标签。`,
-    `- 禁止剧本式冒号对白：严禁出现「陈叔：「养老谁管？」」「儿媳：“不签别想走”」「老周（冷笑）：……」这类剧本对话体（TTS 说书朗读会生硬割裂）；人物台词必须自然揉进第三人称叙述句（如“儿子拍桌喊着今天不签字就不管养老”或“老周笑着问他敢不敢当众对账”）。`,
+    `- 叙事视角与篇幅：默认 1 集完整讲完，目标成片约 2 分钟（360–460 字、约 20–32 句），最高严禁超过 3 分钟（≤576 字 / 180 秒）；全文用第三人称说书人口吻直接讲故事，长短句自然错落（平均每句 12–24 字，避免新闻摘要式长段落，也避免机械电报体），禁止写镜头号/场次号/括号动作说明/旁白标签。`,
+    `- 禁止剧本式冒号对白：严禁出现「角色名：“台词”」或「角色名（神态）：台词」这类剧本对话体（TTS 说书朗读会生硬割裂）；人物话语须自然揉进第三人称叙述句中，保留符合角色性格的鲜活口吻。`,
     `- 开场铁律：${track.hookRule}`,
     `- 节奏骨架：${track.structure}`,
     `- 核心落点：${track.meaningRule}`,
   ];
 
   if (audienceText) {
-    rules.push(`- 目标受众：${audienceText}（用词、常识、生活细节必须贴合该群体日常经验，绝不能出现一眼穿帮的伪常识）。`);
+    rules.push(`- 目标受众：${audienceText}（用词、常识、生活细节必须贴合该群体日常经验，绝不能出现一眼穿帮的伪常识；但主角身份与视角不必局限于受众本身）。`);
   }
 
   rules.push(
     "【逻辑与常识自洽铁律（写前必自检）】",
-    "- 物理与生活常识自洽：核心道具与事件必须符合基本物理和生活常识（如纯水泥不能通电骑行或鼓包，骗局应写“翻新旧电芯+半块水泥配重”这类真实可信的手法）；拆解/取证动作须有合理工具与操作过程。",
-    "- 反派智商在线：反派绝不能明知自己卖假货却无缘由主动喊“十倍赔”且坐看对方拆穿；若要设计当众对赌，必须交代反派的合理误判或防拆心理（例如吃准对方舍不得砸坏花钱买的东西、以为封胶严实拆不开、以为没人能证明货源）。",
-    "- 赌注与兑现严格对账：前文立下什么赌注/惩罚条件（如假一赔三、十倍赔、查封），后文必须明确兑现相应赔付或监管/报警升级惩戒；严禁前脚喊十倍赔、后脚只退原价了事。",
-    "- 因果时间线与金句回扣：主角提前准备反杀筹码或召集证人，必须交代怎么发现真相的与时间来源；结尾压轴金句的关键词（如“沉是料足”）必须在前文有明确台词或情节铺垫，绝不能结尾凭空冒出。",
-    "- 视觉铁证无文字依赖：" + (symbolicPropMode
-      ? "当前已开启无可读文字/符号化约束，核心反转与取证严禁只靠“收据文字/壳底编号”核对，必须设计肉眼可见的物理特征铁证（如独有色漆/防水封胶、特殊焊点、同款模具）。"
-      : "若画面要求无可读文字/招牌，核心反转与取证优先采用肉眼可见的物理特征（如色漆/封胶/磨损痕迹），避免高度依赖清晰文字或数字编号。"),
+    "- 物理与生活常识自洽：核心道具、行业操作与事件必须符合基本物理和生活常识，拆解、核验或博弈过程须有合理依据与操作路径。",
+    "- 对手智商在线：对手或反派绝不能毫无理由地自曝弱点或主动送人头；若涉及对赌或施压，必须交代其合理误判与侥幸心理。",
+    "- 赌注与兑现严格对账：前文立下什么赌注、约定或惩罚条件，后文必须给出清晰对账与交代，不能虎头蛇尾。",
+    "- 因果时间线与伏笔回扣：主角提前掌握的线索、证人或后手必须交代来源与时间线；结尾点题词须在前文有自然铺垫，不凭空冒出。",
+    "- 视觉表达无文字依赖：" + (symbolicPropMode
+      ? "当前已开启无可读文字/符号化约束，核心画面与关键线索避免依赖清晰可读的招牌、字据或编号；反转可通过人物行为反差、信息差、时间线错位或肉眼可辨的视觉细节呈现，不必篇篇硬凑“实物验真”。"
+      : "若画面要求无可读文字/招牌，关键线索优先通过人物行动、行为破绽、关系错位或直观视觉细节呈现，避免高度依赖清晰小字或编号。"),
   );
+
+  if (antiRepetitionBlock) {
+    rules.push(antiRepetitionBlock);
+  }
 
   if (constraintsText) {
     rules.push(`【调用方额外硬约束（必须严格遵守）】\n${constraintsText}`);
@@ -635,10 +852,15 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
     rules.push(
       "- 温情纪实纪律：用具体物件、时间、微动作与真实对话推进，保留克制温厚的余味，不硬塞恶毒反派或打脸爽点；但全文必须有 1 次明确的情感或认知转折。",
     );
+  } else if (payoffMode === "confrontation_payoff") {
+    rules.push(
+      "- 密集钩子与反制节奏：每 4–6 句（约 120–150 字）抛出 1 个中段小钩子、局势变化或反常细节；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作流水账。",
+      "- 反转与结果闭环：后半段必须有清晰转折信号（突然/其实/没想到/直到/原来）并紧接清晰反制与具体结果兑现；结尾自然收束，不必篇篇套用两句对称金句。",
+    );
   } else {
     rules.push(
-      "- 密集钩子与爽点铁律：每 4–6 句（约 120–150 字）必须抛出 1 个中段小钩子/新危机/嚣张加码或反常细节；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作流水账。",
-      "- 反转与爽点闭环：后半段必须有清晰转折信号（突然/其实/没想到/直到/原来）并紧接硬底牌拍脸、反派当众吃瘪/赔钱/落败或全场态度 180° 翻转的解气爽点，最后用 1 句狠而实在的金句收束。",
+      "- 多波峰信息差节奏：每 4–6 句（约 120–150 字）推进 1 次新疑点、信息差变化或局势升级；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作流水账。",
+      "- 赛道专属收束：后半段必须有清晰的反转揭晓、认知颠覆、规则反噬或命运对照，结尾按故事气质自然收尾（留白、细节呼应、反问或冷峻点题均可），绝不强塞恶霸当众赔钱打脸或套路对称金句。",
     );
   }
 
@@ -662,7 +884,7 @@ export function buildStoryWriterPromptBlock(storyTrack, options = {}) {
   }
 
   if (existingDraft) {
-    rules.push("【待重写初稿参考（保留核心人物与好设定，彻底修复节奏、钩子与爽点短板）】", existingDraft.slice(0, 1200));
+    rules.push("【待重写初稿参考（保留核心人物与好设定，彻底修复节奏、逻辑与同质化短板）】", existingDraft.slice(0, 1200));
   }
 
   return rules.join("\n");

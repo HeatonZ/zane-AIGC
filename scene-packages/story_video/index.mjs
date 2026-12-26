@@ -32,8 +32,10 @@ import {
 } from "./lib/script.mjs";
 import {
   assignFrameBeats,
+  buildAntiRepetitionBlock,
   buildStoryWriterPromptBlock,
   evaluateStoryCraft,
+  extractStoryPatternProfile,
   findAiCliches,
   resolveStoryTrack,
 } from "./lib/narrative.mjs";
@@ -81,12 +83,13 @@ export const __test = {
   parseImagePrompts,
   buildFramePlan,
   buildCoverPrompt,
-  estimateBgmSeconds,
-  buildDefaultBgmCaption,
   evaluateStoryCraft,
   resolveStoryTrack,
   assignFrameBeats,
   buildStoryWriterPromptBlock,
+  extractStoryPatternProfile,
+  buildAntiRepetitionBlock,
+  findAiCliches,
   findAiCliches,
   normalizeLogicReview,
   mergeLogicReviewIntoAudit,

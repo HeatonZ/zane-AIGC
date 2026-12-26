@@ -5,6 +5,7 @@
  * 执行 strict 叙事质检 + 自动重写自愈（最多 2 轮）。
  */
 import {
+  buildAntiRepetitionBlock,
   buildStoryWriterPromptBlock,
   evaluateStoryCraft,
   formatStrictGateError,
@@ -15,8 +16,11 @@ import { buildFramePlan, resolveImageStyle, splitStoryIntoLines } from "../scrip
 import { runBoundScene } from "../sdk.mjs";
 import { mergeLogicReviewIntoAudit, runStoryLogicReview } from "../storyReview.mjs";
 import {
+  SUMMARY_KEY,
   createEmptySeries,
   createEmptyStory,
+  createEmptySummary,
+  hasStore,
   loadDoc,
   normalizeBool,
   resolveInheritedContext,
@@ -171,12 +175,58 @@ function reconcileFrames(existingFrames = [], plannedFrames = []) {
   });
 }
 
+async function loadRecentStorySnapshots(
+  framework,
+  { excludeSeries = "", excludeEpisodeNo = "", limit = 6, log } = {},
+) {
+  if (!hasStore(framework)) return [];
+  try {
+    const { value: summary } = await loadDoc(framework, SUMMARY_KEY, createEmptySummary);
+    const storiesMap = summary?.stories && typeof summary.stories === "object" ? summary.stories : {};
+    const excludeKey = excludeSeries && excludeEpisodeNo ? storyKey(excludeSeries, excludeEpisodeNo) : "";
+    const entries = Object.values(storiesMap)
+      .filter((item) => item && typeof item === "object" && !item.deleted && item.series && item.episode_no)
+      .filter((item) => !excludeKey || storyKey(item.series, item.episode_no) !== excludeKey)
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+      .slice(0, Math.max(1, Math.min(12, Number(limit) || 6)));
+
+    if (!entries.length) return [];
+
+    const docs = await Promise.all(
+      entries.map(async (item) => {
+        try {
+          const { doc, value } = await loadDoc(
+            framework,
+            storyStoreKey(item.series, item.episode_no),
+            () => createEmptyStory(item.series, item.episode_no),
+          );
+          if (!doc || !value || value.deleted) return null;
+          return value;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return docs.filter((d) => d && (d.story || d.title || d.hook_line));
+  } catch (error) {
+    log?.("warn", "读取近期故事结构指纹失败，已跳过防同质化上下文", {
+      reason: String(error?.message || error || "").slice(0, 160),
+    });
+    return [];
+  }
+}
+
 export async function ideateTopics({ framework, inputs = {}, log }) {
   const niche = String(inputs.idea || inputs.niche || inputs.series || "").trim();
   if (!niche) throw new Error("请填写选题方向、关键词或脑洞（idea）");
 
   const track = resolveStoryTrack(inputs.story_track);
-  const trackSpec = buildStoryWriterPromptBlock(track.id);
+  const recentStories = await loadRecentStorySnapshots(framework, { limit: 6, log });
+  const antiRepetition = buildAntiRepetitionBlock(recentStories, { currentTrack: track.id });
+  const trackSpec = buildStoryWriterPromptBlock(track.id, {
+    audience: typeof inputs.audience === "string" ? inputs.audience.trim() : "",
+    antiRepetitionBlock: antiRepetition.block,
+  });
   const mergedConstraints = [
     trackSpec,
     typeof inputs.constraints === "string" ? inputs.constraints.trim() : "",
@@ -190,7 +240,12 @@ export async function ideateTopics({ framework, inputs = {}, log }) {
     constraints: mergedConstraints,
   };
 
-  log?.("info", "开始孵化故事工坊选题", { niche: niche.slice(0, 32), storyTrack: track.id });
+  log?.("info", "开始孵化故事工坊选题", {
+    niche: niche.slice(0, 32),
+    storyTrack: track.id,
+    recentStoriesAnalyzed: antiRepetition.analyzedCount,
+    overloadedPatterns: antiRepetition.overloadedPatterns,
+  });
   const res = await runBoundScene(framework, {
     scene: "topic",
     inputValues: sceneInputs,
@@ -206,11 +261,16 @@ export async function ideateTopics({ framework, inputs = {}, log }) {
       topics_markdown: String(res.get("topics_markdown") || ""),
       top_idea: String(res.get("top_idea") || ""),
       topics_json: res.get("topics_json") || [],
+      antiRepetition: {
+        analyzedCount: antiRepetition.analyzedCount,
+        overloadedPatterns: antiRepetition.overloadedPatterns,
+        recurringNames: antiRepetition.recurringNames,
+        recentTitles: antiRepetition.recentTitles,
+      },
       message: `已完成「${track.label}」赛道选题孵化，可直接选用 top_idea 调用 write_story 成稿。`,
     },
   };
 }
-
 export async function writeStory({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
   const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
@@ -263,6 +323,13 @@ export async function writeStory({ framework, inputs = {}, log }) {
 
   const previewCtx = resolveInheritedContext(seriesDoc, existingStory, inputs);
   const previewStyle = resolveImageStyle(previewCtx.image_style, previewCtx.style_preset, previewCtx.style_lock);
+  const recentStories = await loadRecentStorySnapshots(framework, {
+    excludeSeries: series,
+    excludeEpisodeNo: episodeNo,
+    limit: 6,
+    log,
+  });
+  const antiRepetition = buildAntiRepetitionBlock(recentStories, { currentTrack: track.id });
 
   for (let attempt = 0; attempt <= maxRewriteRounds; attempt++) {
     const promptBlock = buildStoryWriterPromptBlock(track.id, {
@@ -273,14 +340,15 @@ export async function writeStory({ framework, inputs = {}, log }) {
       audience: callerAudience,
       symbolicPropMode: previewCtx.symbolic_prop_mode,
       logicRewriteBrief: attempt > 0 ? logicRewriteBrief : "",
+      antiRepetitionBlock: antiRepetition.block,
     });
     const fullPremise = `${premise}\n\n${promptBlock}`;
     // story_creation 的第二步 story_writer 仅接收 blueprint / mode / style_tone（不接收 premise），
     // 因此必须把字数/句式硬覆盖、调用方 constraints/audience 与全部说书人规范/改稿意见同步写入 style_tone。
-    const baseTone = String(inputs.style_tone || `${track.label}；第三人称说书人短句口吻`).trim();
+    const baseTone = String(inputs.style_tone || `${track.label}；第三人称说书人口吻`).trim();
     const fullStyleTone = [
       baseTone,
-      "【硬覆盖】默认单集完整讲完（1 集），忽略默认 600–1200 字剧本要求：story_body 目标成片 2 分钟（严格控制在 360–460 字、22–32 句，最高严禁超过 3 分钟 / 576 字），全程第三人称说书人利落短句（每句 12–22 字），严禁写成「角色名：「台词」」剧本对话体，严禁空镜/环境慢抒情开场。",
+      "【硬覆盖】默认单集完整讲完（1 集），忽略默认 600–1200 字剧本要求：story_body 目标成片 2 分钟（严格控制在 360–460 字、约 20–32 句，最高严禁超过 3 分钟 / 576 字），全程第三人称说书人口吻、长短句自然错落（平均每句 12–24 字），严禁写成「角色名：“台词”」剧本对话体，严禁空镜/环境慢抒情开场。",
       promptBlock,
     ].join("\n\n");
     const sceneInputs = {
@@ -459,6 +527,12 @@ export async function writeStory({ framework, inputs = {}, log }) {
       story_markdown: String(lastRes.get("story_markdown") || ""),
       narrativeAudit: audit,
       logicReview: lastLogicReview,
+      antiRepetition: {
+        analyzedCount: antiRepetition.analyzedCount,
+        overloadedPatterns: antiRepetition.overloadedPatterns,
+        recurringNames: antiRepetition.recurringNames,
+        recentTitles: antiRepetition.recentTitles,
+      },
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       frames: storyDoc.frames.map((f) => ({

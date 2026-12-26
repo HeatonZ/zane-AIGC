@@ -1975,7 +1975,7 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.6.1");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.7.0");
     expect(pkgJson.zaneScenePackage.description).toContain("v3.6.1");
     expect(pkgJson.zaneScenePackage.description).not.toContain("v3.5.4");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" && e.sceneId === "story_logic_review")).toBe(true);
@@ -2100,3 +2100,244 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     expect(afterUpdate.logicReview).toBeNull();
   });
 });
+
+describe("story_video v3.7.0 — per-track payoff decoupling, anchor cleanup, and structural anti-repetition", () => {
+  test("suspense_twist and modern_fable pass with revelation/irony without villain-humiliation payoff, while removing old case anchors", () => {
+    const suspenseStory = [
+      "凌晨三点十七分，值班护士林清发现四号病房的呼叫铃连续响了三次，可床位表上那间房空了整整半年。",
+      "她推开房门，窗台只留着一只还没凉透的搪瓷杯，杯沿朝向走廊一侧。",
+      "林清翻开夜班交接本，却发现前两周的值班记录里，凡是周四凌晨都有人补签过一次巡房。",
+      "她怀疑有人偷偷溜进医院过夜，于是调出楼道监控核对过去三十天的画面。",
+      "然而画面里根本没有外人，每周四准时走进四号病房的，竟然是已经退休两年的老护士长。",
+      "原来半年前最后一位住在这间房的独居病人临终前总怕黑，老护士长以为新来的值班员会漏查这间空房。",
+      "她每次都趁凌晨悄悄来放一杯热水、顺手把松动的窗锁扣紧，却忘了呼叫铃的感应线早就受潮短路。",
+      "真相揭晓那一刻，林清没有惊动任何人，只是默默在四号房门把上挂了块写着已巡检的木牌。",
+    ].join("\n");
+
+    const suspenseAudit = __test.evaluateStoryCraft({
+      storyTrack: "suspense_twist",
+      hookLine: "凌晨三点十七分，空了半年的四号病房呼叫铃连续响了三次。",
+      twistOrInsight: "监控里半夜进房的不是陌生人，而是放心不下独居病人的退休老护士长。",
+      takeaway: "很多看似反常的谜团背后，藏着的是一份没来得及道别的惦记。",
+      story: suspenseStory,
+      frameCount: 16,
+    });
+    expect(suspenseAudit.passed).toBe(true);
+    expect(suspenseAudit.track.payoffMode).toBe("revelation");
+    expect(suspenseAudit.issues.map((i) => i.code)).not.toContain("WEAK_PAYOFF");
+    expect(suspenseAudit.beatPlan.map((b) => b.role)).not.toContain("payoff");
+
+    const fableStory = [
+      "新搬来的智能门禁有一条怪规矩：业主必须每天对镜头微笑满三秒，才能刷开单元门。",
+      "刚装上的头一周，整栋楼的住户都在门口对着屏幕练习标准露齿笑，连快递员都夸这小区礼貌。",
+      "可到了第十天，住三楼的程序员发现系统把他的皱眉识别成了故障，直接锁死了他的外卖柜权限。",
+      "为了不被扣分，大家开始在电梯口互相提醒别拉着脸，谁也不敢在楼下叹气或打电话吵架。",
+      "直到某天暴雨停电，门禁系统彻底黑屏，所有被困在门厅里的人反而同时松了一口气。",
+      "原来这套评分机制压根没让邻里更亲近，只是用便利换走了每个人卸下防备的权利。",
+      "第二天物业修好主板重新上线，门厅里再也没人对着镜头演戏，大家宁愿多走两百米绕后门。",
+    ].join("\n");
+
+    const fableAudit = __test.evaluateStoryCraft({
+      storyTrack: "modern_fable",
+      hookLine: "新搬来的智能门禁规定每天必须对镜头微笑满三秒才能进门。",
+      twistOrInsight: "暴雨停电门禁黑屏那一刻，所有住户才发现评分机制只是用便利换走了真实情绪。",
+      takeaway: "当体面变成被考核的指标，最先消失的往往是人与人真正的松弛。",
+      story: fableStory,
+      frameCount: 14,
+    });
+    expect(fableAudit.passed).toBe(true);
+    expect(fableAudit.track.payoffMode).toBe("irony_insight");
+    expect(fableAudit.issues.map((i) => i.code)).not.toContain("WEAK_PAYOFF");
+
+    for (const trackId of ["suspense_twist", "modern_fable", "silver_wisdom", "counter_intuitive"]) {
+      const promptBlock = __test.buildStoryWriterPromptBlock(trackId);
+      expect(promptBlock).not.toContain("水泥配重");
+      expect(promptBlock).not.toContain("沉是料足");
+      expect(promptBlock).not.toContain("陈叔");
+      expect(promptBlock).not.toContain("老周");
+    }
+  });
+
+  test("ideate_topics and write_story auto-inject structural anti-repetition rules from recent stored stories", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    const repeatedTemplate1 = [
+      "七十岁的老周刚把三百八的新车推到门口，修车铺老板就指着他鼻子骂他自己用坏的。",
+      "老周不争不吵，蹲下拧开四颗螺丝，当众亮出里头的旧铁证。",
+      "街坊邻居呼啦围上来，修车铺老板当众傻眼，手抖着把钱退清。",
+      "纸面能改，良心不能；钱能骗来，人心骗不走。",
+    ].join("\n");
+    const repeatedTemplate2 = [
+      "七十四岁的老周刚说了一句围挡占道，工头就一把推坐他在土堆上指着鼻子要证据。",
+      "老周不吵不闹，第二天带着十几个街坊踩开浮土，当众亮出四十年前的花砖铁证。",
+      "围观众人炸开，工头哑口无言灰溜溜把围挡抬回原位。",
+      "图纸能改，脚底板不能；不是路让着人，是人守着路。",
+    ].join("\n");
+
+    // Seed two recent homogenized stories directly into store
+    const {
+      SUMMARY_KEY,
+      createEmptyStory,
+      createEmptySummary,
+      storyKey,
+      storyStoreKey,
+    } = await import("../lib/state.mjs");
+
+    const s1 = {
+      ...createEmptyStory("旧案甲", "1"),
+      title: "旧案甲标题",
+      story_track: "silver_wisdom",
+      hook_line: "七十岁的老周被老板指着鼻子骂。",
+      twist_or_insight: "老周当众亮出实物铁证。",
+      payoff_line: "老板当众傻眼退钱，街坊围上来叫好。",
+      takeaway: "纸面能改，良心不能。",
+      story: repeatedTemplate1,
+      updatedAt: "2026-12-26T08:00:00.000Z",
+    };
+    const s2 = {
+      ...createEmptyStory("旧案乙", "1"),
+      title: "旧案乙标题",
+      story_track: "counter_intuitive",
+      hook_line: "七十四岁的老周被工头一把推坐在土堆上。",
+      twist_or_insight: "老周当众亮出四十年前的花砖铁证。",
+      payoff_line: "工头哑口无言灰溜溜认栽。",
+      takeaway: "图纸能改，脚底板不能。",
+      story: repeatedTemplate2,
+      updatedAt: "2026-12-26T09:00:00.000Z",
+    };
+    await fw.store.set(storyStoreKey("旧案甲", "1"), s1);
+    await fw.store.set(storyStoreKey("旧案乙", "1"), s2);
+    const summary = createEmptySummary();
+    summary.stories[storyKey("旧案甲", "1")] = {
+      storyId: storyKey("旧案甲", "1"),
+      series: "旧案甲",
+      episode_no: "1",
+      title: s1.title,
+      updatedAt: s1.updatedAt,
+    };
+    summary.stories[storyKey("旧案乙", "1")] = {
+      storyId: storyKey("旧案乙", "1"),
+      series: "旧案乙",
+      episode_no: "1",
+      title: s2.title,
+      updatedAt: s2.updatedAt,
+    };
+    await fw.store.set(SUMMARY_KEY, summary);
+
+    const freshStory = [
+      "凌晨两点十分，气象站值班员林澈收到一条来自十年前停用监测点的异常气压读数。",
+      "站长以为只是旧传感器受潮误报，劝他直接清掉警报继续补觉。",
+      "可林澈核对过去五年台风档案时，却发现每次海湾起暗涌前六小时，这个废站都会先跳一次同样的数值。",
+      "更反常的是，传感器线路早在三年前就被拆光，根本不可能自己回传数据。",
+      "他冒雨骑车赶到防波堤，终于在铁箱后看见一个正在手动拨动机械浮标的陌生背影。",
+      "原来对方是当年负责建站的老工程师，退休后一直自费维护着这台不联网的机械水位计。",
+      "每次发现暗涌征兆，他就用备用短波台发出一串老编码，只为提醒夜班值守的年轻人提前封闸。",
+      "真相揭开后，林澈没有拆除那台旧机器，而是把它正式编进了新系统的第一道预警。",
+    ].join("\n");
+
+    const baseList = fw.scenes.list;
+    fw.scenes.list = () => [
+      ...baseList(),
+      { key: "topic" },
+      { key: "story_writer" },
+      { key: "story_review" },
+    ];
+
+    fw.scenes.run = async ({ scene, inputValues, title }) => {
+      fw.sceneCalls.push({ scene, inputValues, title });
+      if (scene === "topic") {
+        return {
+          runId: "run-topic-anti-rep",
+          status: "completed",
+          outputs: [
+            { key: "topics_markdown", type: "markdown", value: "# 选题" },
+            { key: "top_idea", type: "text", value: "凌晨气象站异常编码" },
+            { key: "topics_json", type: "json", value: [{ title: "异常编码" }] },
+          ],
+        };
+      }
+      if (scene === "story_writer") {
+        return {
+          runId: "run-writer-anti-rep",
+          status: "completed",
+          outputs: [
+            {
+              key: "story_json",
+              type: "json",
+              value: {
+                blueprint: {
+                  series_title: "海湾夜哨",
+                  logline: "停用十年的监测站半夜发来警报，背后藏着老工程师十年的沉默守护。",
+                  core_twist: "信号不是机器故障，而是退休工程师手动发出的暗涌预警。",
+                },
+                written_episode: {
+                  episode_title: "停用站点的短波",
+                  story_body: freshStory,
+                },
+              },
+            },
+            { key: "story_markdown", type: "markdown", value: freshStory },
+          ],
+        };
+      }
+      if (scene === "story_review") {
+        return {
+          runId: "run-review-anti-rep",
+          status: "completed",
+          outputs: [
+            { key: "review", type: "json", value: { passed: true, score: 92, summary: "逻辑自洽", defects: [] } },
+          ],
+        };
+      }
+      throw new Error(`unexpected scene: ${scene}`);
+    };
+
+    // 1. ideate_topics injects anti-repetition block
+    const topicRes = await pkg.run({
+      action: "ideate_topics",
+      inputs: { idea: "城市悬念故事", story_track: "suspense_twist" },
+    });
+    expect(topicRes.outputs.antiRepetition.analyzedCount).toBe(2);
+    expect(topicRes.outputs.antiRepetition.overloadedPatterns).toContain("elder_protagonist");
+    expect(topicRes.outputs.antiRepetition.overloadedPatterns).toContain("public_humiliation");
+    expect(topicRes.outputs.antiRepetition.overloadedPatterns).toContain("physical_evidence_reveal");
+    expect(topicRes.outputs.antiRepetition.recurringNames).toContain("老周");
+    const topicCall = fw.sceneCalls.find((c) => c.scene === "topic");
+    expect(topicCall.inputValues.constraints).toContain("结构级防同质化禁令");
+    expect(topicCall.inputValues.constraints).toContain("旧案甲标题");
+    expect(topicCall.inputValues.constraints).toContain("老周");
+
+    // 2. write_story injects anti-repetition block into both premise and style_tone
+    const writeRes = await pkg.run({
+      action: "write_story",
+      inputs: {
+        series: "海湾夜哨",
+        episode_no: "1",
+        story_track: "suspense_twist",
+        idea: "停用十年的海湾气象监测点半夜发出异常气压信号。",
+      },
+    });
+    expect(writeRes.outputs.narrativeAudit.passed).toBe(true);
+    expect(writeRes.outputs.antiRepetition.analyzedCount).toBe(2);
+    expect(writeRes.outputs.antiRepetition.overloadedPatterns).toContain("elder_protagonist");
+    const writerCall = fw.sceneCalls.find((c) => c.scene === "story_writer");
+    expect(writerCall.inputValues.premise).toContain("结构级防同质化禁令");
+    expect(writerCall.inputValues.style_tone).toContain("结构级防同质化禁令");
+    expect(writerCall.inputValues.style_tone).toContain("近期高频撞车人名/称呼（本篇禁用）：老周");
+
+    // 3. Rewriting an existing story excludes itself from recent anti-repetition scan
+    fw.sceneCalls.length = 0;
+    const rewriteRes = await pkg.run({
+      action: "write_story",
+      inputs: {
+        series: "旧案乙",
+        episode_no: "1",
+        story_track: "suspense_twist",
+        idea: "重写为非打脸悬念版本。",
+      },
+    });
+    expect(rewriteRes.outputs.antiRepetition.recentTitles).not.toContain("旧案乙标题");
+  });
+});
+
