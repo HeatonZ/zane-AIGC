@@ -281,6 +281,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        dispatcher: Any | None = None
         if db is not None and manage_db_lifecycle:
             await db.open()
             if auto_migrate:
@@ -294,7 +295,16 @@ def create_app(
             bootstrap = getattr(system_settings_service, "bootstrap_concurrency", None)
             if callable(bootstrap):
                 await bootstrap()
-        if package_service is not None:
+        # The worker lifecycle (package-run recovery + run dispatcher) belongs to the
+        # listener that owns a run executor. Public listeners carry run_executor=None
+        # and generation builds set manage_worker_lifecycle=False (the hot-update host
+        # runs the shared dispatcher instead); neither must claim runs.
+        if (
+            manage_worker_lifecycle
+            and package_service is not None
+            and run_service is not None
+            and run_executor is not None
+        ):
             with suppress(Exception):
                 await package_service.recover_orphaned_runs()
             from backend.engine.dispatcher import RunDispatcher, RunTarget
