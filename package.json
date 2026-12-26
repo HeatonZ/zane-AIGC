@@ -1,11 +1,7 @@
 {
   "name": "zane-aigc-studio",
   "private": true,
-<<<<<<< HEAD
-  "version": "0.15.29",
-=======
   "version": "0.15.30",
->>>>>>> 7ea0d4a (fix(story_video): produce_frame saves final_result image with legacy fallback)
   "type": "module",
   "scripts": {
     "dev": "vite",
