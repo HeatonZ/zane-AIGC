@@ -704,3 +704,108 @@ test("assemble_episode uses qc.probe.durationSec for timeline anchoring and bloc
   });
   expect(res.outputs.sfxTimeline[0].startSec).toBe(13.25);
 });
+
+test("produce_segment sanitizes bare <Audio>/<Picture> tags in director_notes and preserves completed take when a retake fails", async () => {
+  let videoCallCount = 0;
+  const videoPrompts = [];
+  const mock = createMockFramework({
+    video: ({ runId, inputValues }) => {
+      videoCallCount += 1;
+      videoPrompts.push(String(inputValues.prompt || ""));
+      if (videoCallCount === 2) {
+        throw new Error("模拟第二次重拍失败");
+      }
+      return {
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [`/fixture/vid-${runId}.mp4`] }],
+      };
+    },
+  });
+  const pkg = createPackage(mock.framework);
+  const series = "裸标签与失败保底测试";
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "测试设定",
+      character_assets: [
+        { assetId: "c-hero", assetVersion: 1, assetName: `${series}-主角`, voiceRef: "/fixture/hero.wav", voiceNote: "男童童声" },
+      ],
+    },
+  });
+  await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "主角：「开场！」" } });
+
+  const first = await pkg.run({
+    action: "run_segment",
+    inputs: {
+      series,
+      episode_no: "1",
+      segment: "s01",
+      brief: "主角开口说话",
+      director_notes: "严格以 <Audio> 参考音为基准，参考 <Picture> 构图，保留 <Audio 1> 声线",
+      cast: ["主角"],
+    },
+    runId: "r-bare-1",
+  });
+  expect(videoPrompts[0]).not.toMatch(/<Audio\s*>/i);
+  expect(videoPrompts[0]).not.toMatch(/<Picture\s*>/i);
+  expect(videoPrompts[0]).toContain("<Audio 1>");
+  expect(videoPrompts[0]).toContain("对应音频参考");
+
+  await expect(
+    pkg.run({
+      action: "run_segment",
+      inputs: {
+        series,
+        episode_no: "1",
+        segment: "s01",
+        brief: "主角重拍",
+        cast: ["主角"],
+      },
+      runId: "r-bare-2",
+    }),
+  ).rejects.toThrow("模拟第二次重拍失败");
+
+  const ep = (await mock.framework.store.get(episodeStoreKey(series, "1"))).value;
+  expect(ep.segments.s01.status).toBe("completed");
+  expect(ep.segments.s01.activeTakeId).toBe(first.outputs.takeId);
+  expect(ep.segments.s01.takes).toHaveLength(2);
+  expect(ep.segments.s01.takes[1].status).toBe("failed");
+});
+
+test("manage_assets upsert at series scope syncs voiceNote to episode and emits voiceRegenerateHint when audio URL unchanged", async () => {
+  const mock = createMockFramework();
+  const pkg = createPackage(mock.framework);
+  const series = "upsert同步测试剧";
+  await pkg.run({
+    action: "create_series",
+    inputs: {
+      series,
+      series_bible: "测试设定",
+      character_assets: [
+        { assetId: "c-w1", assetVersion: 1, assetName: `${series}-魏逆生`, voiceRef: "/fixture/old.wav", voiceNote: "旧全局美术规范" },
+      ],
+    },
+  });
+  await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "测试" } });
+
+  const res = await pkg.run({
+    action: "manage_assets",
+    inputs: {
+      series,
+      episode_no: "1",
+      asset_op: "upsert",
+      asset_type: "character",
+      save_scope: "series",
+      asset_name: "魏逆生",
+      asset_ref: { assetId: "c-w1", assetName: `${series}-魏逆生`, assetVersion: 1 },
+      voice_ref: ["/fixture/old.wav"],
+      voice_note: "十岁男童童声，干净清澈",
+    },
+  });
+  expect(res.outputs.result.episodeVoiceSynced).toBe(true);
+  expect(res.outputs.result.voiceRegenerateHint).toContain("generate_assets");
+  const ep = (await mock.framework.store.get(episodeStoreKey(series, "1"))).value;
+  expect(ep.character_assets[0].voiceNote).toBe("十岁男童童声，干净清澈");
+});

@@ -234,6 +234,7 @@ export async function manageAssets({ framework, inputs, log }) {
         throw new Error(`upsert 需要提供 asset_ref（或 ${field} / asset_id）`);
       }
       const nextList = [...currentList];
+      let voiceNoteChangedWithoutNewAudio = false;
       for (const ref of incoming) {
         const refKey = extractAssetEntityKey(ref, series) || targetKey;
         const refId = assetRefIdentity(ref);
@@ -254,6 +255,17 @@ export async function manageAssets({ framework, inputs, log }) {
                 ...ref,
               }
             : ref;
+          if (
+            field === "character_assets"
+            && typeof prevItem === "object"
+            && typeof merged === "object"
+            && merged.voiceNote
+            && merged.voiceNote !== prevItem.voiceNote
+            && merged.voiceRef
+            && merged.voiceRef === prevItem.voiceRef
+          ) {
+            voiceNoteChangedWithoutNewAudio = true;
+          }
           archiveAssetVersions(doc, field, [prevItem], { seriesName: series, source: "manage_upsert_prev" });
           nextList[idx] = merged;
         } else {
@@ -265,7 +277,16 @@ export async function manageAssets({ framework, inputs, log }) {
       if (targetScope === "episode" && field === "character_assets") {
         doc.character_assets_override = nextList.length > 0;
       }
-      mutateResult = { updated: incoming, count: nextList.length };
+      mutateResult = {
+        updated: incoming,
+        count: nextList.length,
+        ...(voiceNoteChangedWithoutNewAudio
+          ? {
+              voiceRegenerateHint:
+                "提示：本次仅更新了角色音色备注（voice_note），绑定的参考音频文件（voice_ref）未重新生成；如需按新描述重新合成音色 WAV，请调用 generate_assets(asset_scope='仅角色音色', regenerate_voices=true)。",
+            }
+          : {}),
+      };
     } else if (op === "bind_voice") {
       if (!assetName && !assetId) {
         throw new Error("bind_voice 需要提供 asset_name 或 asset_id（角色名或角色 ID）");
@@ -384,6 +405,53 @@ export async function manageAssets({ framework, inputs, log }) {
     const res = await updateDoc(framework, seriesStoreKey(series), () => createEmptySeries(series), applyMutation, log);
     updatedDoc = res.value;
     await syncSeriesSummary(framework, updatedDoc, log);
+    if (op === "upsert" && field === "character_assets" && epDoc && mutateResult && Array.isArray(mutateResult.updated) && mutateResult.updated.length) {
+      const updatedSeriesChars = Array.isArray(updatedDoc.character_assets) ? updatedDoc.character_assets : [];
+      const epChars = Array.isArray(epDoc.character_assets) ? epDoc.character_assets : [];
+      if (epChars.length && updatedSeriesChars.length) {
+        const { value: syncedEp } = await updateDoc(
+          framework,
+          episodeStoreKey(series, episodeNo),
+          () => createEmptyEpisode(series, episodeNo),
+          (ep) => {
+            if (ep.deleted || !Array.isArray(ep.character_assets) || !ep.character_assets.length) return;
+            let changed = false;
+            const nextEpList = ep.character_assets.map((epItem) => {
+              if (!epItem || typeof epItem !== "object") return epItem;
+              const epIdLower = assetRefIdentity(epItem).toLowerCase();
+              const epKey = extractAssetEntityKey(epItem, series);
+              const matched = updatedSeriesChars.find((sc) => {
+                if (!sc || typeof sc !== "object") return false;
+                if (epIdLower && assetRefIdentity(sc).toLowerCase() === epIdLower) return true;
+                if (epItem.entityId && sc.entityId === epItem.entityId) return true;
+                return Boolean(epKey && extractAssetEntityKey(sc, series) === epKey);
+              });
+              if (!matched) return epItem;
+              const sameRef = (epItem.voiceRef ?? undefined) === (matched.voiceRef ?? undefined);
+              const sameNote = (epItem.voiceNote ?? undefined) === (matched.voiceNote ?? undefined);
+              if (sameRef && sameNote) return epItem;
+              changed = true;
+              return toCompactAssetRef(epItem, epItem.assetName || matched.assetName || "", {
+                field: "character_assets",
+                seriesName: series,
+                voiceRef: matched.voiceRef ?? "",
+                voiceNote: matched.voiceNote ?? "",
+              }) || epItem;
+            });
+            if (changed) {
+              ep.character_assets = nextEpList;
+              ep.updatedAt = new Date().toISOString();
+              episodeVoiceSynced = true;
+            }
+          },
+          log,
+        );
+        if (episodeVoiceSynced) {
+          await syncSummary(framework, syncedEp, log, updatedDoc);
+          mutateResult = { ...mutateResult, episodeVoiceSynced: true };
+        }
+      }
+    }
     if (op === "bind_voice" && epDoc && mutateResult) {
       const boundVoiceRef = mutateResult.voiceRef;
       const boundVoiceNote = mutateResult.voiceNote;

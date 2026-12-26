@@ -857,6 +857,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         ? Math.round(panelCount)
         : 0));
 
+  const sanitizeBareMediaTags = (raw) => String(raw || "").replace(/<(Audio|Picture|Video|Image)\s*>/gi, (_, tag) => {
+    const lower = String(tag).toLowerCase();
+    if (lower === "audio") return "对应音频参考";
+    if (lower === "video") return "对应视频参考";
+    return "对应图片参考";
+  });
+  const safeDirectorNotes = directorNotes ? sanitizeBareMediaTags(directorNotes) : "";
+  const safeCustomPrompt = inherited.custom_prompt ? sanitizeBareMediaTags(inherited.custom_prompt) : "";
   if (inherited.raw_prompt) {
     const rawParts = [inherited.raw_prompt];
     if (refEntries.length && !inherited.raw_prompt.includes("<Picture ")) {
@@ -867,15 +875,15 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   } else {
     // 画面与表演最优先：先给导演返工指令/外部自定义提示词、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
     const parts = [];
-    if (directorNotes) {
-      parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
+    if (safeDirectorNotes) {
+      parts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + safeDirectorNotes);
     }
-    if (inherited.custom_prompt) {
+    if (safeCustomPrompt) {
       parts.push(
         (isReplacePromptMode
           ? "【外部自定义提示词（完全接管内置默认标准）】\n"
           : "【外部自定义提示词（高于默认标准，冲突时以本段为准）】\n")
-        + inherited.custom_prompt,
+        + safeCustomPrompt,
       );
     }
     const slimBrief = (useH3StructuredPrompt && derivedPanelBeats.length > 0)
@@ -1262,7 +1270,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           allowHybridMode: true,
         });
         const panelPromptParts = [];
-        if (directorNotes) panelPromptParts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + directorNotes);
+        if (safeDirectorNotes) panelPromptParts.push("【导演现场讲戏与返工指令（本条最高优先执行）】\n" + safeDirectorNotes);
         panelPromptParts.push("【本镜首帧硬锁定 + 参考图/音色混合模式（I2VA+Ref2VA）】本镜 0.00s 起帧已硬锁定为本分镜格 16:9 独立高清图（first_frame，不占参考图编号）；严格保留首帧构图、光影、角色五官、道具激活位置与纹理自然微动，严禁跳切或变形。");
         panelPromptParts.push(`【第 ${pIdx + 1}/${panelBeats.length} 镜拍摄简报（时长 ${pDur}s）】\n${panelLine}`);
         if (panelIsCalm) {
@@ -1348,7 +1356,17 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
             error: String(error?.message ?? error).slice(0, 500),
             at: new Date().toISOString(),
           });
-          if (record.activeTakeId === takeId) snapshotTake(record, take);
+          if (record.activeTakeId === takeId) {
+            const prevCompleted = [...(record.takes || [])].reverse().find(
+              (item) => item && item.takeId !== takeId && item.status === "completed",
+            );
+            if (prevCompleted) {
+              snapshotTake(record, prevCompleted);
+              record.lastError = take.error;
+            } else {
+              snapshotTake(record, take);
+            }
+          }
         }
       },
       log,
