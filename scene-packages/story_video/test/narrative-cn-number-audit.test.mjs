@@ -105,4 +105,13 @@ describe("narrativeAudit Chinese numeral and everyday object compatibility", () 
       expect(full.passed).toBe(false);
     }
   });
+
+  test("colloquial 一块儿 meaning together is not mistaken for a quantity", () => {
+    const audit = evaluateStoryCraft({
+      story: Array.from({ length: 5 }, () => "大伙儿一块儿坐着闲聊，谁也不肯先表态。").join("\n"),
+      hookLine: "大伙儿一块儿坐着闲聊，谁也不肯先表态。",
+      storyTrack: "modern_fable",
+    });
+    expect(audit.issues.map((it) => it.code)).toContain("LOW_CONCRETE_DETAIL");
+  });
 });
