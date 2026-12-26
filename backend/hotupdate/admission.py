@@ -387,6 +387,14 @@ class AdmissionGate:
     def claimable_parents(self) -> list[str]:
         return [p.run_id for p in self._parents.values() if p not in self._parent_waits]
 
+    def cancel_requestable_parent(self, run_id: str) -> bool:
+        """True when a local generation still holds a live permit without a reconciliation hold."""
+        permit = self._parents.get(run_id)
+        if permit is None:
+            return False
+        pause = self._parent_waits.get(permit)
+        return pause is None or not pause.needs_reconciliation
+
     def can_claim(self, protected_parent_id: str | None) -> bool:
         if self._uncertain or self._sealing:
             return False

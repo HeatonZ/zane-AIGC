@@ -383,7 +383,7 @@ def _row_tuple(status: str = "running") -> tuple:
     expiry = now if status == "running" else None
     return (
         "pr-1", "pkg", "u1", status, 0, 0, 1, {}, now, now,
-        owner, expiry, now,
+        owner, expiry, now, None, None, None,
     )
 
 
@@ -404,11 +404,11 @@ class PostgresPackageLeaseSqlTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(col, insert_sql.split("VALUES")[0])
             self.assertIn(col, insert_sql.split("RETURNING")[1])
 
-        # get / list / hold / finalize / create_private_ledger SQL lists must stay 13-wide for _run.
+        # get / list / hold / finalize / create_private_ledger SQL lists must stay 16-wide for _run.
         cur2 = _FakeCursor([_row_tuple(), _row_tuple(), _row_tuple()])
         repo2 = PostgresPackageRepo(_FakeDb(cur2))  # type: ignore[arg-type]
         await repo2.get_package_run("pr-1")
-        self.assertEqual(len(cur2.calls[0][0].split("FROM")[0].split(",")), 13)
+        self.assertEqual(len(cur2.calls[0][0].split("FROM")[0].split(",")), 16)
 
         cur3 = _FakeCursor([_row_tuple(), _row_tuple("completed")])
         repo3 = PostgresPackageRepo(_FakeDb(cur3))  # type: ignore[arg-type]

@@ -375,7 +375,7 @@ class RuntimeHost:
 
         built.close = close
 
-    def _build_context(self, *, release_id: str, frontend_handle: Any | None = None) -> Any:
+    def _build_context(self, *, release_id: str, generation_id: str | None = None, frontend_handle: Any | None = None) -> Any:
         from backend.runtime.build import GenerationBuildContext
 
         settings = self.settings.model_copy(update={"release_id": release_id})
@@ -400,6 +400,7 @@ class RuntimeHost:
             trusted_origin=self.trusted_origin,
             admission_gate=self.admission_gate,
             tela_serve_manager=self.tela_serve_manager,
+            generation_id=generation_id,
         )
 
     def _acquire_frontend(self, code_snapshot: Path, release_id: str) -> Any | None:
@@ -467,7 +468,11 @@ class RuntimeHost:
             else:
                 build_module = loader.load_build_module()
                 result = build_module.build_generation(
-                    self._build_context(release_id=release_id, frontend_handle=frontend_handle)
+                    self._build_context(
+                        release_id=release_id,
+                        generation_id=generation_id,
+                        frontend_handle=frontend_handle,
+                    )
                 )
                 if self.admission_gate is not None:
                     services = result.get("services", {})

@@ -35,6 +35,7 @@ class GenerationBuildContext:
     admission_gate: Any | None = None
     frontend_release_id: str | None = None
     tela_serve_manager: Any | None = None
+    generation_id: str | None = None
 
 
 def build_services(context: GenerationBuildContext) -> dict[str, Any]:
@@ -166,6 +167,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
         child_runs_reader=_read_child_runs,
         admission_gate=admission_gate,
+        generation_id=context.generation_id,
     )
     credit_svc.bind_package_validator(pkg_svc.require_bindable_package)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)

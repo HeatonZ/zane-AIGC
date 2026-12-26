@@ -58,6 +58,9 @@ class StoredPackageRun:
     lease_owner: str | None = None
     lease_expires_at: str | None = None
     heartbeat_at: str | None = None
+    cancel_requested_at: str | None = None
+    cancel_reason: str | None = None
+    generation_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +97,15 @@ class PackageRepository(Protocol):
         snapshot: dict[str, Any],
         lease_owner: str | None = None,
         lease_ttl_seconds: int = 60,
+        generation_id: str | None = None,
     ) -> StoredPackageRun: ...
     async def renew_package_run_leases(
         self, *, lease_owner: str, package_run_ids: Sequence[str], lease_ttl_seconds: int
     ) -> int: ...
+    async def request_package_run_cancel(self, package_run_id: str, reason: str) -> StoredPackageRun | None: ...
+    async def list_cancel_requested_package_runs(
+        self, *, lease_owner: str, package_run_ids: Sequence[str]
+    ) -> list[StoredPackageRun]: ...
     async def list_expired_package_runs(
         self, *, limit: int, after_created_at: str | None = None, after_package_run_id: str | None = None
     ) -> list[StoredPackageRun]: ...
@@ -247,6 +255,7 @@ class MemoryPackageRepo:
         snapshot: dict[str, Any],
         lease_owner: str | None = None,
         lease_ttl_seconds: int = 60,
+        generation_id: str | None = None,
     ) -> StoredPackageRun:
         async with self._lock:
             if package_run_id in self._runs:
@@ -297,9 +306,38 @@ class MemoryPackageRepo:
                 lease_owner=lease_owner,
                 lease_expires_at=expires_s,
                 heartbeat_at=now_s if lease_owner is not None else None,
+                generation_id=generation_id,
             )
             self._runs[package_run_id] = row
             return deepcopy(row)
+
+    async def request_package_run_cancel(self, package_run_id: str, reason: str) -> StoredPackageRun | None:
+        async with self._lock:
+            cur = self._runs.get(package_run_id)
+            if cur is None or cur.status != "running":
+                return None
+            now_s = self._now()
+            nxt = replace(
+                cur,
+                cancel_requested_at=cur.cancel_requested_at if cur.cancel_requested_at is not None else now_s,
+                cancel_reason=cur.cancel_reason if cur.cancel_reason is not None else reason,
+                updated_at=now_s,
+            )
+            self._runs[package_run_id] = nxt
+            return deepcopy(nxt)
+
+    async def list_cancel_requested_package_runs(
+        self, *, lease_owner: str, package_run_ids: Sequence[str]
+    ) -> list[StoredPackageRun]:
+        wanted = set(package_run_ids)
+        async with self._lock:
+            rows = [
+                r for r in self._runs.values()
+                if r.package_run_id in wanted and r.lease_owner == lease_owner
+                and r.status == "running" and r.cancel_requested_at is not None
+            ]
+            rows.sort(key=lambda r: (self._parse_ts(r.created_at), r.package_run_id))
+            return [deepcopy(r) for r in rows]
 
     async def renew_package_run_leases(
         self, *, lease_owner: str, package_run_ids: Sequence[str], lease_ttl_seconds: int
@@ -492,7 +530,8 @@ class MemoryPackageRepo:
 
 _RUN_COLUMNS = (
     "package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, "
-    "revision, snapshot_jsonb, created_at, updated_at, lease_owner, lease_expires_at, heartbeat_at"
+    "revision, snapshot_jsonb, created_at, updated_at, lease_owner, lease_expires_at, heartbeat_at, "
+    "cancel_requested_at, cancel_reason, generation_id"
 )
 
 
@@ -514,6 +553,9 @@ class PostgresPackageRepo:
             lease_owner=r[10] if len(r) > 10 else None,
             lease_expires_at=_iso(r[11]) if len(r) > 11 and r[11] is not None else None,
             heartbeat_at=_iso(r[12]) if len(r) > 12 and r[12] is not None else None,
+            cancel_requested_at=_iso(r[13]) if len(r) > 13 and r[13] is not None else None,
+            cancel_reason=r[14] if len(r) > 14 else None,
+            generation_id=r[15] if len(r) > 15 else None,
         )
 
     async def get_config(self, package_id: str) -> StoredPackageConfig | None:
@@ -575,6 +617,7 @@ class PostgresPackageRepo:
         snapshot: dict[str, Any],
         lease_owner: str | None = None,
         lease_ttl_seconds: int = 60,
+        generation_id: str | None = None,
     ) -> StoredPackageRun:
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
@@ -589,20 +632,21 @@ class PostgresPackageRepo:
                 f"""
                 INSERT INTO code_package_runs (
                     package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits,
-                    revision, snapshot_jsonb, lease_owner, lease_expires_at, heartbeat_at
+                    revision, snapshot_jsonb, lease_owner, lease_expires_at, heartbeat_at, generation_id
                 )
                 VALUES (
                     %s, %s, %s, 'running', %s, 0, 1, %s::jsonb,
                     %s,
                     CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() + (%s * interval '1 second') END,
-                    CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() END
+                    CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() END,
+                    %s
                 )
                 ON CONFLICT (package_run_id) DO NOTHING
                 RETURNING {_RUN_COLUMNS}
                 """,
                 (
                     package_run_id, package_id, owner_user_id, reserved, json.dumps(snapshot, ensure_ascii=False),
-                    lease_owner, lease_owner, lease_ttl_seconds, lease_owner,
+                    lease_owner, lease_owner, lease_ttl_seconds, lease_owner, generation_id,
                 ),
             )
             out = await cur.fetchone()
@@ -648,6 +692,40 @@ class PostgresPackageRepo:
                 (lease_ttl_seconds, lease_owner, list(package_run_ids)),
             )
             return int(cur.rowcount or 0)
+
+    async def request_package_run_cancel(self, package_run_id: str, reason: str) -> StoredPackageRun | None:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                f"""
+                UPDATE code_package_runs
+                SET cancel_requested_at = COALESCE(cancel_requested_at, clock_timestamp()),
+                    cancel_reason = COALESCE(cancel_reason, %s),
+                    updated_at = clock_timestamp()
+                WHERE package_run_id = %s AND status = 'running'
+                RETURNING {_RUN_COLUMNS}
+                """,
+                (reason, package_run_id),
+            )
+            row = await cur.fetchone()
+            return self._run(row) if row is not None else None
+
+    async def list_cancel_requested_package_runs(
+        self, *, lease_owner: str, package_run_ids: Sequence[str]
+    ) -> list[StoredPackageRun]:
+        if not package_run_ids:
+            return []
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                f"""
+                SELECT {_RUN_COLUMNS}
+                FROM code_package_runs
+                WHERE lease_owner = %s AND package_run_id = ANY(%s)
+                  AND status = 'running' AND cancel_requested_at IS NOT NULL
+                ORDER BY created_at ASC, package_run_id ASC
+                """,
+                (lease_owner, list(package_run_ids)),
+            )
+            return [self._run(row) for row in await cur.fetchall()]
 
     async def list_expired_package_runs(
         self, *, limit: int, after_created_at: str | None = None, after_package_run_id: str | None = None
