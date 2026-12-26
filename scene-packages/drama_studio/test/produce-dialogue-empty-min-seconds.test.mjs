@@ -93,8 +93,14 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
     expect(videoPrompts).toHaveLength(1);
     expect(videoPrompts[0]).not.toContain("归我，还是归族里");
     const after = (await mock.framework.store.get(eKey)).value;
-    expect(after.segments.s01.dialogue_lines || []).toEqual([]);
-    expect(after.segments.s01.dialogue_entries || []).toEqual([]);
+    expect(after.segments.s01.dialogue_lines).toEqual([]);
+    expect(after.segments.s01.dialogue_entries).toEqual([]);
+    expect(after.segments.s01.speakers).toEqual([]);
+    const retakeDry = await pkg.run({
+      action: "produce_segment",
+      inputs: { series: SERIES, episode_no: "1", segment: "s01", dry_run: true },
+    });
+    expect(retakeDry.outputs.sceneInputsPreview.prompt).not.toContain("归我，还是归族里");
   });
 
   test("正式 dialogue: [] 出片后，下次省略 dialogue/brief 的重拍不再出现 brief 台词列里的旧台词", async () => {
