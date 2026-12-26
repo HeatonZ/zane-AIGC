@@ -2696,4 +2696,279 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(checklist[3].check).toContain("单段说话人 ≤ 3 名");
     expect(checklist[3].check).not.toContain("单段说话人 ≤ 2 名");
   });
+
+  test("单段重绘保留 brief 与台词、分离 visual_brief，并锚定请求段号（支持 overwrite_brief 显式覆盖）", async () => {
+    let sbRound = 0;
+    const mock = createMockFramework({
+      storyboard: ({ runId }) => {
+        sbRound += 1;
+        if (sbRound === 1) {
+          return {
+            runId,
+            status: "completed",
+            outputs: [
+              { key: "storyboard", type: "text", value: "重绘 s03 画面" },
+              {
+                key: "boards",
+                type: "json",
+                value: [{
+                  sheet_index: 1,
+                  // 模拟 LLM 误返回 s01
+                  segment: "s01",
+                  duration_sec: 9,
+                  panel_count: 2,
+                  speakers: ["叔父"],
+                  summary: "新构图：冷光厅堂俯拍压迫感",
+                  panels: [
+                    { panel_index: 1, shot_type: "特写", camera: "缓推", visual: "手按在檀木桌沿", speaker: "叔父", dialogue: "叔父的手，压得挺稳" },
+                    { panel_index: 2, shot_type: "反打近景", camera: "固定", visual: "唐欣妍抬眼冷视", speaker: "", dialogue: "" },
+                  ],
+                }],
+              },
+              { key: "result", type: "image_list", value: ["/api/v1/self/runs/sb-redraw-1/media/s03-v2.png"] },
+            ],
+          };
+        }
+        return {
+          runId,
+          status: "completed",
+          outputs: [
+            { key: "storyboard", type: "text", value: "显式覆写 s03" },
+            {
+              key: "boards",
+              type: "json",
+              value: [{
+                sheet_index: 1,
+                segment: "s03",
+                duration_sec: 7,
+                panel_count: 1,
+                speakers: ["林晚"],
+                summary: "全新剧情画面",
+                panels: [
+                  { panel_index: 1, shot_type: "全景", visual: "雨夜庭院", speaker: "林晚", dialogue: "这局换我出牌。" },
+                ],
+              }],
+            },
+            { key: "result", type: "image_list", value: ["/api/v1/self/runs/sb-redraw-2/media/s03-v3.png"] },
+          ],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    const series = "单段重绘保台词剧";
+    await pkg.run({ action: "create_series", inputs: { series, series_bible: "世界观" } });
+    await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "原剧本" } });
+    const eKey = stateMod.episodeStoreKey(series, "1");
+    const originalBrief = "1｜近景｜厅堂对峙｜台词：唐欣妍：你以为我看不出来？\n2｜特写｜袖中握拳｜台词：叔父：小孩子懂什么。";
+    const originalEntries = [
+      { speaker: "唐欣妍", line: "你以为我看不出来？", emotion: "冷笑", mode: "dialogue", voice_desc: "" },
+      { speaker: "叔父", line: "小孩子懂什么。", emotion: "阴沉", mode: "dialogue", voice_desc: "" },
+      { speaker: "唐欣妍", line: "账本我早抄完了。", emotion: "笃定", mode: "inner_monologue", voice_desc: "" },
+    ];
+    const originalLines = ["唐欣妍：你以为我看不出来？", "叔父：小孩子懂什么。", "唐欣妍：账本我早抄完了。"];
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s01: { segment: "s01", status: "completed", brief: "s01 绝对不能被改", dialogue_lines: ["s01台词"] },
+      s03: {
+        segment: "s03",
+        status: "draft",
+        brief: originalBrief,
+        speakers: ["唐欣妍", "叔父"],
+        dialogue_lines: originalLines,
+        dialogue_entries: originalEntries,
+        storyboard_image: { assetId: "sb-s03-v1", assetVersion: 1 },
+        panels: [{ panel_index: 1, shot_type: "近景", visual: "旧画面", speaker: "叔父", dialogue: "叔父的手，压得挺稳" }],
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    const redrawRes = await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series, episode_no: "1", segment: "s03", max_sheets: 1, story: "重画画面..." },
+    });
+    const afterRedraw = (await mock.framework.store.get(eKey)).value;
+    // s01 未被 LLM 错误返回的 board.segment 覆盖
+    expect(afterRedraw.segments.s01.brief).toBe("s01 绝对不能被改");
+    expect(afterRedraw.segments.s01.dialogue_lines).toEqual(["s01台词"]);
+    // s03 原 brief 和台词完整保留
+    expect(afterRedraw.segments.s03.brief).toBe(originalBrief);
+    expect(afterRedraw.segments.s03.dialogue_lines).toEqual(originalLines);
+    expect(afterRedraw.segments.s03.dialogue_entries).toEqual(originalEntries);
+    expect(afterRedraw.segments.s03.speakers).toEqual(["唐欣妍", "叔父"]);
+    // 画面描述单独写入 visual_brief，且不含模型臆造台词
+    expect(afterRedraw.segments.s03.visual_brief).toContain("冷光厅堂俯拍压迫感");
+    expect(afterRedraw.segments.s03.visual_brief).not.toContain("叔父的手，压得挺稳");
+    expect(afterRedraw.segments.s03.panels).toHaveLength(2);
+    expect(afterRedraw.segments.s03.panels.every((p) => p.dialogue === "" && p.speaker === "")).toBe(true);
+    expect(afterRedraw.storyboard.boards[0].segment).toBe("s03");
+    expect(afterRedraw.storyboard.boards[0].panels.every((p) => p.dialogue === "")).toBe(true);
+    expect(afterRedraw.storyboard.boards[0].dialogue_lines).toEqual(originalLines);
+    expect(redrawRes.outputs.boards[0].panels.every((p) => p.dialogue === "")).toBe(true);
+
+    // inspect_episode 暴露 visualBrief 与 dialogueEntries
+    const inspected = await pkg.run({ action: "inspect_episode", inputs: { series, episode_no: "1", segment: "s03" } });
+    expect(inspected.segmentDetail.visualBrief).toContain("冷光厅堂俯拍压迫感");
+    expect(inspected.segmentDetail.dialogueEntries).toEqual(originalEntries);
+
+    // dry_run 必须包含全部 3 句保留台词（不会在 2 格分镜时丢第 3 句）且不含臆造台词
+    const dryRes = await pkg.run({
+      action: "produce_segment",
+      inputs: { series, episode_no: "1", segment: "s03", dry_run: true },
+    });
+    const h3Prompt = dryRes.outputs.sceneInputsPreview.prompt;
+    expect(h3Prompt).toContain("<d>[Chinese] 你以为我看不出来？</d>");
+    expect(h3Prompt).toContain("<d>[Chinese] 小孩子懂什么。</d>");
+    expect(h3Prompt).toContain("<d>[Chinese] 账本我早抄完了。</d>");
+    expect(h3Prompt).not.toContain("叔父的手，压得挺稳");
+
+    // 显式传 overwrite_brief=true 时才允许覆写 brief 与台词，并清除旧 dialogue_entries
+    await pkg.run({
+      action: "generate_storyboard",
+      inputs: { series, episode_no: "1", segment: "s03", max_sheets: 1, overwrite_brief: true, story: "重写本段" },
+    });
+    const afterOverwrite = (await mock.framework.store.get(eKey)).value;
+    expect(afterOverwrite.segments.s03.brief).toContain("全新剧情画面");
+    expect(afterOverwrite.segments.s03.dialogue_lines).toEqual(["林晚：这局换我出牌。"]);
+    expect(afterOverwrite.segments.s03.dialogue_entries).toBeUndefined();
+    expect(afterOverwrite.segments.s03.panels[0].dialogue).toBe("这局换我出牌。");
+  });
+
+  test("produce_segment 显式 dialogue 覆盖陈旧 panels/brief 台词（含 per_panel），重拍与自动音频审片均沿用 dialogue_entries", async () => {
+    const videoPrompts = [];
+    let audioReviewBrief = "";
+    const mock = createMockFramework({
+      video: async ({ inputValues }) => {
+        videoPrompts.push(String(inputValues.prompt || ""));
+        return {
+          runId: `vid-dlg-${videoPrompts.length}`,
+          status: "completed",
+          outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/vid-dlg-${videoPrompts.length}/media/out.mp4`] }],
+        };
+      },
+      audio_review: async ({ inputValues }) => {
+        audioReviewBrief = String(inputValues.brief || "");
+        return {
+          runId: "aud-rev-dlg-1",
+          status: "completed",
+          outputs: [{
+            key: "result",
+            type: "json",
+            value: {
+              passed: true,
+              heard_text: "你以为我看不出来？小孩子懂什么。账本我早抄完了。",
+              defects: [],
+            },
+          }],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+    const stateMod = await import("../lib/state.mjs");
+    const series = "显式台词优先剧";
+    await pkg.run({ action: "create_series", inputs: { series, series_bible: "世界观" } });
+    await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "剧本" } });
+    const eKey = stateMod.episodeStoreKey(series, "1");
+    const stored = await mock.framework.store.get(eKey);
+    stored.value.segments = {
+      s03: {
+        segment: "s03",
+        status: "draft",
+        brief: "1｜近景｜手按桌沿｜台词：叔父：叔父的手，压得挺稳\n2｜特写｜冷眼反视｜台词：叔父：别乱说话",
+        panel_count: 2,
+        storyboard_image: { assetId: "sb-s03", assetVersion: 1 },
+        panel_keyframes: [
+          { panelIndex: 1, ref: { assetId: "kf-1", assetVersion: 1 } },
+          { panelIndex: 2, ref: { assetId: "kf-2", assetVersion: 1 } },
+        ],
+        panel_keyframes_source: "sequential_keyframes",
+        panels: [
+          { panel_index: 1, shot_type: "近景", visual: "手按桌沿", speaker: "叔父", dialogue: "叔父的手，压得挺稳" },
+          { panel_index: 2, shot_type: "特写", visual: "冷眼反视", speaker: "叔父", dialogue: "别乱说话" },
+        ],
+        dialogue_lines: ["叔父：叔父的手，压得挺稳"],
+        speakers: ["叔父"],
+      },
+    };
+    await mock.framework.store.set(eKey, stored.value, { expectedRevision: stored.revision });
+
+    const explicitDialogue = [
+      { speaker: "唐欣妍", line: "你以为我看不出来？", mode: "dialogue" },
+      { speaker: "叔父", line: "小孩子懂什么。", mode: "dialogue" },
+      { speaker: "唐欣妍", line: "账本我早抄完了。", mode: "inner_monologue" },
+    ];
+
+    // 1) Ref2VA dry_run：显式 dialogue 彻底覆盖 panels/brief 里的陈旧台词，且 3 句全保留
+    const dryRes = await pkg.run({
+      action: "produce_segment",
+      inputs: { series, episode_no: "1", segment: "s03", dry_run: true, dialogue: explicitDialogue },
+    });
+    const dryPrompt = dryRes.outputs.sceneInputsPreview.prompt;
+    expect(dryPrompt).toContain("【台词优先级声明】");
+    expect(dryPrompt).toContain("<d>[Chinese] 你以为我看不出来？</d>");
+    expect(dryPrompt).toContain("<d>[Chinese] 小孩子懂什么。</d>");
+    expect(dryPrompt).toContain("<d>[Chinese] 账本我早抄完了。</d>");
+    expect(dryPrompt).not.toContain("叔父的手，压得挺稳");
+    expect(dryPrompt).not.toContain("别乱说话");
+
+    // 2) per_panel 正式出片：每个子镜头仅携带分配到的显式台词，不带陈旧台词，且落账保存 dialogue_entries 并清空 panels 旧台词
+    mock.framework.localExport = {
+      writePlan: async ({ kind }) => {
+        if (kind === "concat-segment-clips") {
+          return {
+            file: "/tmp/s03-concat.mp4",
+            frames: [{ position: "opening", timestampSec: 0, previewUrl: "/tmp/f0.jpg" }],
+            qc: { passed: true, warnings: [], probe: { durationSec: 8, hasAudio: true } },
+          };
+        }
+        return {};
+      },
+    };
+    await pkg.run({
+      action: "produce_segment",
+      inputs: {
+        series,
+        episode_no: "1",
+        segment: "s03",
+        production_route: "first_frame_refs",
+        panel_split_mode: "per_panel",
+        target_seconds: 8,
+        dialogue: explicitDialogue,
+      },
+    });
+    expect(videoPrompts.length).toBe(2);
+    const combinedPerPanel = videoPrompts.join("\n");
+    expect(combinedPerPanel).toContain("<d>[Chinese] 你以为我看不出来？</d>");
+    expect(combinedPerPanel).toContain("<d>[Chinese] 小孩子懂什么。</d>");
+    expect(combinedPerPanel).toContain("<d>[Chinese] 账本我早抄完了。</d>");
+    expect(combinedPerPanel).not.toContain("叔父的手，压得挺稳");
+    expect(combinedPerPanel).not.toContain("别乱说话");
+
+    // 音频审片 brief 使用 dialogue_entries 而非被清空的 panels
+    expect(audioReviewBrief).toContain("你以为我看不出来？");
+    expect(audioReviewBrief).toContain("小孩子懂什么。");
+    expect(audioReviewBrief).toContain("账本我早抄完了。");
+    expect(audioReviewBrief).not.toContain("叔父的手，压得挺稳");
+
+    // 落账检查
+    const afterProduce = (await mock.framework.store.get(eKey)).value;
+    expect(afterProduce.segments.s03.dialogue_lines).toEqual([
+      "唐欣妍：你以为我看不出来？",
+      "叔父：小孩子懂什么。",
+      "唐欣妍：账本我早抄完了。",
+    ]);
+    expect(afterProduce.segments.s03.dialogue_entries).toHaveLength(3);
+    expect(afterProduce.segments.s03.panels.every((p) => p.dialogue === "" && p.speaker === "")).toBe(true);
+
+    // 3) 后续重拍不重复传 dialogue，依然沿用已落账的 dialogue_entries
+    const retakeDry = await pkg.run({
+      action: "produce_segment",
+      inputs: { series, episode_no: "1", segment: "s03", dry_run: true },
+    });
+    const retakePrompt = retakeDry.outputs.sceneInputsPreview.prompt;
+    expect(retakePrompt).toContain("<d>[Chinese] 你以为我看不出来？</d>");
+    expect(retakePrompt).toContain("<d>[Chinese] 小孩子懂什么。</d>");
+    expect(retakePrompt).toContain("<d>[Chinese] 账本我早抄完了。</d>");
+    expect(retakePrompt).not.toContain("叔父的手，压得挺稳");
+  });
 });

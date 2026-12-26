@@ -46,6 +46,7 @@ function buildAuditBoardsFromEpisode(epDoc, segIds) {
       summary: rec.brief || "",
       beat_role: rec.director?.beat_role || "",
       cut_out: rec.director?.cut_out || "",
+      dialogue_lines: Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines : [],
       panels: Array.isArray(rec.panels) && rec.panels.length
         ? rec.panels
         : (Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.map((line) => ({ dialogue: line })) : []),
@@ -400,15 +401,38 @@ function buildAudioReviewBrief(segment, segRec) {
   const dur = segRec?.target_seconds != null ? `${segRec.target_seconds}s` : "";
   lines.push(`分段：${segment}${dur ? `（目标时长 ${dur}）` : ""}`);
   const expectedLines = [];
-  const panels = Array.isArray(segRec?.panels) ? segRec.panels : [];
-  for (const p of panels) {
-    if (!p || typeof p !== "object") continue;
-    const dlg = String(p.dialogue || "").trim();
-    if (!dlg) continue;
-    expectedLines.push({
-      speaker: String(p.speaker || "").trim(),
-      text: dlg,
-    });
+  if (Array.isArray(segRec?.dialogue_entries) && segRec.dialogue_entries.length) {
+    for (const entry of segRec.dialogue_entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const dlg = String(entry.line ?? entry.text ?? entry.dialogue ?? "").trim();
+      if (!dlg) continue;
+      expectedLines.push({
+        speaker: String(entry.speaker ?? entry.role ?? entry.character ?? "").trim(),
+        text: dlg,
+      });
+    }
+  } else if (Array.isArray(segRec?.dialogue_lines) && segRec.dialogue_lines.length) {
+    for (const rawLine of segRec.dialogue_lines) {
+      const clean = String(rawLine || "").trim();
+      if (!clean) continue;
+      const match = clean.match(/^([^：:]{1,20})[：:]\s*(.+)$/);
+      if (match) {
+        expectedLines.push({ speaker: match[1].trim(), text: match[2].trim() });
+      } else {
+        expectedLines.push({ speaker: "", text: clean });
+      }
+    }
+  } else {
+    const panels = Array.isArray(segRec?.panels) ? segRec.panels : [];
+    for (const p of panels) {
+      if (!p || typeof p !== "object") continue;
+      const dlg = String(p.dialogue || "").trim();
+      if (!dlg) continue;
+      expectedLines.push({
+        speaker: String(p.speaker || "").trim(),
+        text: dlg,
+      });
+    }
   }
   if (expectedLines.length) {
     lines.push("期望台词（按顺序）：");

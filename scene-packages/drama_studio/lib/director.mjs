@@ -99,6 +99,37 @@ export function extractBoardDirectorMeta(board) {
   return Object.values(meta).some(Boolean) ? meta : null;
 }
 
+export function buildVisualBriefFromBoard(board) {
+  if (!board || typeof board !== "object") return "";
+  const parts = [];
+  const meta = extractBoardDirectorMeta(board);
+  if (meta) {
+    const header = [
+      meta.beat_role ? `戏剧功能：${meta.beat_role}` : "",
+      meta.emotion_arc ? `情绪曲线：${meta.emotion_arc}` : "",
+    ].filter(Boolean).join("｜");
+    if (header) parts.push(`【本段导演调度】${header}`);
+    if (meta.camera_plan) parts.push(`运镜与动机：${meta.camera_plan}`);
+    if (meta.acting_notes) parts.push(`表演执导：${meta.acting_notes}`);
+    if (meta.sound_design) parts.push(`声画与静默：${meta.sound_design}`);
+    if (meta.cut_in) parts.push(`入画衔接：${meta.cut_in}`);
+  }
+  if (board.summary) parts.push(`画面概要：${board.summary}`);
+  if (Array.isArray(board.panels) && board.panels.length) {
+    for (const p of board.panels) {
+      const line = [
+        p.panel_no || p.panel_index,
+        p.shot_type,
+        p.camera ? `机位/运镜：${p.camera}` : "",
+        p.visual || p.action,
+      ].filter(Boolean).join("｜");
+      if (line) parts.push(line);
+    }
+  }
+  if (meta?.cut_out) parts.push(`出画定格：${meta.cut_out}`);
+  return parts.join("\n").trim() || board.image_prompt || "";
+}
+
 export function buildDirectorBriefFromBoard(board) {
   if (!board || typeof board !== "object") return "";
   const parts = [];

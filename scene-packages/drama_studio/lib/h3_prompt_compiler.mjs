@@ -80,6 +80,26 @@ function formatDialogueLineForH3(lineOrEntry, idx, speakerSubjectMap, allowInner
   return `${subjectPrefix} says${voiceHint}: <d>[Chinese] ${spokenText}</d>`;
 }
 
+function distributeDialogueToShots(items, shotCount) {
+  const buckets = Array.from({ length: shotCount }, () => []);
+  const m = Array.isArray(items) ? items.length : 0;
+  if (!m || shotCount <= 0) return buckets;
+  if (m <= shotCount) {
+    for (let k = 0; k < m; k++) {
+      buckets[k].push({ item: items[k], globalIdx: k });
+    }
+    return buckets;
+  }
+  for (let i = 0; i < shotCount; i++) {
+    const start = Math.floor((i * m) / shotCount);
+    const end = Math.floor(((i + 1) * m) / shotCount);
+    for (let k = start; k < end; k++) {
+      buckets[i].push({ item: items[k], globalIdx: k });
+    }
+  }
+  return buckets;
+}
+
 function buildShotTimelineLines({
   brief,
   orderedBeats = [],
@@ -93,6 +113,7 @@ function buildShotTimelineLines({
   panelPicMap = new Map(),
   allowInnerMonologue = true,
   shotMode = "standard",
+  explicitDialogueOverride = false,
 }) {
   const cleanBeats = Array.isArray(orderedBeats)
     ? orderedBeats.filter((b) => b && typeof b === "object" && (b.visual || b.action || b.summary || b.dialogue))
@@ -155,6 +176,35 @@ function buildShotTimelineLines({
   let cursor = 0;
   let speakerCounter = 0;
   const anyBeatHasDialogue = slices.some((b) => Boolean(b.dialogue && String(b.dialogue).trim()));
+  let useDistributedDialogue = !anyBeatHasDialogue && effectiveDialogueItems.length > 0;
+  if (explicitDialogueOverride && effectiveDialogueItems.length > 0) {
+    if (!anyBeatHasDialogue) {
+      useDistributedDialogue = true;
+    } else {
+      const matchedIndices = new Set();
+      let allBeatsMatch = true;
+      for (const b of slices) {
+        if (!b.dialogue || !String(b.dialogue).trim()) continue;
+        const cleanBeatDlg = String(b.dialogue).replace(/^[^：:]{1,20}[：:]\s*/, "").trim();
+        const idx = effectiveDialogueItems.findIndex((item, itemIdx) => {
+          if (matchedIndices.has(itemIdx)) return false;
+          const text = item && typeof item === "object" ? String(item.line || "") : String(item || "");
+          return text && (String(b.dialogue).includes(text) || text.includes(cleanBeatDlg));
+        });
+        if (idx < 0) {
+          allBeatsMatch = false;
+          break;
+        }
+        matchedIndices.add(idx);
+      }
+      if (!allBeatsMatch || matchedIndices.size < effectiveDialogueItems.length) {
+        useDistributedDialogue = true;
+      }
+    }
+  }
+  const distributedBuckets = useDistributedDialogue
+    ? distributeDialogueToShots(effectiveDialogueItems, slices.length)
+    : null;
 
   for (let i = 0; i < slices.length; i++) {
     const beat = slices[i];
@@ -168,7 +218,23 @@ function buildShotTimelineLines({
       .filter(Boolean)
       .join(", ");
     let beatDialogue = "";
-    if (beat.dialogue && String(beat.dialogue).trim()) {
+    if (distributedBuckets) {
+      beatDialogue = distributedBuckets[i]
+        .map(({ item, globalIdx }) => {
+          const itemSpeaker = item && typeof item === "object"
+            ? String(item.speaker || beat.speaker || "").trim()
+            : (String(item || "").match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]/)?.[1]?.trim() || String(beat.speaker || "").trim());
+          return formatDialogueLineForH3(
+            item,
+            globalIdx,
+            speakerSubjectMap,
+            allowInnerMonologue,
+            getAudioTag(globalIdx, itemSpeaker),
+          );
+        })
+        .filter(Boolean)
+        .join(" ");
+    } else if (beat.dialogue && String(beat.dialogue).trim()) {
       const matchedEntryIdx = effectiveDialogueItems.findIndex((item) => {
         const text = item && typeof item === "object" ? String(item.line || "") : String(item || "");
         return text && (String(beat.dialogue).includes(text) || text.includes(String(beat.dialogue).replace(/^[^：:]{1,20}[：:]\s*/, "").trim()));
@@ -188,18 +254,6 @@ function buildShotTimelineLines({
         getAudioTag(entryIdx, sourceSpeaker),
       );
       speakerCounter += 1;
-    } else if (!anyBeatHasDialogue && i < effectiveDialogueItems.length) {
-      const fallbackItem = effectiveDialogueItems[i];
-      const fallbackSpeaker = fallbackItem && typeof fallbackItem === "object"
-        ? String(fallbackItem.speaker || beat.speaker || "").trim()
-        : (String(fallbackItem || "").match(/^([^：:（(]+?)(?:[（(][^）)]*[）)])?[：:]/)?.[1]?.trim() || String(beat.speaker || "").trim());
-      beatDialogue = formatDialogueLineForH3(
-        fallbackItem,
-        i,
-        speakerSubjectMap,
-        allowInnerMonologue,
-        getAudioTag(i, fallbackSpeaker),
-      );
     }
     const prefix = i === 0
       ? "[Shot 1]"
@@ -235,6 +289,7 @@ export function buildH3StructuredPromptBlock({
   allowInnerMonologue = true,
   shotMode = "standard",
   allowHybridMode = false,
+  explicitDialogueOverride = false,
 } = {}) {
   const mode = resolveH3Mode({ useFirstFrameLock, hasLastFrame, refEntries, voiceRefEntries, allowHybridMode });
   const isRefFamily = mode === "ref2va" || mode === "i2va_ref2va";
@@ -305,6 +360,7 @@ export function buildH3StructuredPromptBlock({
     panelPicMap,
     allowInnerMonologue,
     shotMode,
+    explicitDialogueOverride,
   });
 
   if (isRefFamily) {
