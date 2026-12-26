@@ -294,6 +294,11 @@ def create_app(
         finally:
             if dispatcher is not None:
                 await dispatcher.stop()
+            if package_service is not None:
+                # Stop renewing package-run leases before the DB closes; the lease then
+                # expires and a successor can reclaim any run this process still owns.
+                with suppress(Exception):
+                    await package_service.shutdown()
             if tela_serve_manager is not None:
                 # 关闭常驻 serve：取消空闲计时器并终止子进程；幂等，未启动也安全。
                 with suppress(Exception):

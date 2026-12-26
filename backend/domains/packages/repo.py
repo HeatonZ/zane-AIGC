@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -55,6 +55,9 @@ class StoredPackageRun:
     snapshot: dict[str, Any]
     created_at: str
     updated_at: str
+    lease_owner: str | None = None
+    lease_expires_at: str | None = None
+    heartbeat_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +92,15 @@ class PackageRepository(Protocol):
         billable: bool,
         max_reserved_credits: int,
         snapshot: dict[str, Any],
+        lease_owner: str | None = None,
+        lease_ttl_seconds: int = 60,
     ) -> StoredPackageRun: ...
+    async def renew_package_run_leases(
+        self, *, lease_owner: str, package_run_ids: Sequence[str], lease_ttl_seconds: int
+    ) -> int: ...
+    async def list_expired_package_runs(
+        self, *, limit: int, after_created_at: str | None = None, after_package_run_id: str | None = None
+    ) -> list[StoredPackageRun]: ...
     async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None: ...
     async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun: ...
     async def list_package_runs(
@@ -204,6 +215,10 @@ class MemoryPackageRepo:
     def _now(self) -> str:
         return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
+    @staticmethod
+    def _parse_ts(value: str) -> datetime:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
     async def get_config(self, package_id: str) -> StoredPackageConfig | None:
         row = self._configs.get(package_id)
         return deepcopy(row) if row else None
@@ -230,6 +245,8 @@ class MemoryPackageRepo:
         billable: bool,
         max_reserved_credits: int,
         snapshot: dict[str, Any],
+        lease_owner: str | None = None,
+        lease_ttl_seconds: int = 60,
     ) -> StoredPackageRun:
         async with self._lock:
             if package_run_id in self._runs:
@@ -260,7 +277,12 @@ class MemoryPackageRepo:
                 )
                 if not ok:
                     raise ApiError(402, "CREDIT_INSUFFICIENT", "积分余额不足，无法启动场景包")
-            now_s = self._now()
+            now_dt = self._clock().astimezone(timezone.utc)
+            now_s = now_dt.isoformat().replace("+00:00", "Z")
+            expires_s = (
+                (now_dt + timedelta(seconds=lease_ttl_seconds)).isoformat().replace("+00:00", "Z")
+                if lease_owner is not None else None
+            )
             row = StoredPackageRun(
                 package_run_id=package_run_id,
                 package_id=package_id,
@@ -272,9 +294,47 @@ class MemoryPackageRepo:
                 snapshot=deepcopy(snapshot),
                 created_at=now_s,
                 updated_at=now_s,
+                lease_owner=lease_owner,
+                lease_expires_at=expires_s,
+                heartbeat_at=now_s if lease_owner is not None else None,
             )
             self._runs[package_run_id] = row
             return deepcopy(row)
+
+    async def renew_package_run_leases(
+        self, *, lease_owner: str, package_run_ids: Sequence[str], lease_ttl_seconds: int
+    ) -> int:
+        wanted = set(package_run_ids)
+        async with self._lock:
+            now_dt = self._clock().astimezone(timezone.utc)
+            now_s = now_dt.isoformat().replace("+00:00", "Z")
+            expires_s = (now_dt + timedelta(seconds=lease_ttl_seconds)).isoformat().replace("+00:00", "Z")
+            renewed = 0
+            for run_id in wanted:
+                cur = self._runs.get(run_id)
+                if cur is None or cur.status != "running" or cur.lease_owner != lease_owner:
+                    continue
+                self._runs[run_id] = replace(
+                    cur, heartbeat_at=now_s, lease_expires_at=expires_s, updated_at=now_s
+                )
+                renewed += 1
+            return renewed
+
+    async def list_expired_package_runs(
+        self, *, limit: int, after_created_at: str | None = None, after_package_run_id: str | None = None
+    ) -> list[StoredPackageRun]:
+        now_dt = self._clock().astimezone(timezone.utc)
+        async with self._lock:
+            rows = [
+                r for r in self._runs.values()
+                if r.status == "running"
+                and (r.lease_expires_at is None or self._parse_ts(r.lease_expires_at) < now_dt)
+            ]
+            rows.sort(key=lambda r: (self._parse_ts(r.created_at), r.package_run_id))
+            if after_created_at is not None and after_package_run_id is not None:
+                after_key = (self._parse_ts(after_created_at), after_package_run_id)
+                rows = [r for r in rows if (self._parse_ts(r.created_at), r.package_run_id) > after_key]
+            return [deepcopy(r) for r in rows[:limit]]
 
     async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None:
         row = self._runs.get(package_run_id)
@@ -348,6 +408,8 @@ class MemoryPackageRepo:
                 revision=cur.revision + 1,
                 snapshot=deepcopy(snapshot),
                 updated_at=self._now(),
+                lease_owner=None,
+                lease_expires_at=None,
             )
             self._runs[package_run_id] = nxt
             return deepcopy(nxt)
@@ -394,7 +456,8 @@ class MemoryPackageRepo:
             target = StoredPackageKv(package_id, target_key, 1, deepcopy(target_value), self._now())
             index = StoredPackageKv(package_id, index_key, index_revision + 1, deepcopy(index_value), self._now())
             completed = replace(run, status="completed", revision=run.revision + 1,
-                                snapshot=deepcopy(completion), updated_at=self._now())
+                                snapshot=deepcopy(completion), updated_at=self._now(),
+                                lease_owner=None, lease_expires_at=None)
             self._kv[(package_id, target_key)] = target
             self._kv[(package_id, index_key)] = index
             self._runs[run_id] = completed
@@ -427,6 +490,12 @@ class MemoryPackageRepo:
         return deepcopy(row) if row else None
 
 
+_RUN_COLUMNS = (
+    "package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, "
+    "revision, snapshot_jsonb, created_at, updated_at, lease_owner, lease_expires_at, heartbeat_at"
+)
+
+
 class PostgresPackageRepo:
     """PostgreSQL 19 repository targeting 0001_foundation.sql Section 7 tables."""
 
@@ -440,7 +509,12 @@ class PostgresPackageRepo:
 
     @staticmethod
     def _run(r: tuple[Any, ...]) -> StoredPackageRun:
-        return StoredPackageRun(r[0], r[1], r[2], r[3], int(r[4]), int(r[5]), int(r[6]), _loads_obj(r[7]), _iso(r[8]), _iso(r[9]))
+        return StoredPackageRun(
+            r[0], r[1], r[2], r[3], int(r[4]), int(r[5]), int(r[6]), _loads_obj(r[7]), _iso(r[8]), _iso(r[9]),
+            lease_owner=r[10] if len(r) > 10 else None,
+            lease_expires_at=_iso(r[11]) if len(r) > 11 and r[11] is not None else None,
+            heartbeat_at=_iso(r[12]) if len(r) > 12 and r[12] is not None else None,
+        )
 
     async def get_config(self, package_id: str) -> StoredPackageConfig | None:
         async with self._db.read_only_tx() as cur:
@@ -499,6 +573,8 @@ class PostgresPackageRepo:
         billable: bool,
         max_reserved_credits: int,
         snapshot: dict[str, Any],
+        lease_owner: str | None = None,
+        lease_ttl_seconds: int = 60,
     ) -> StoredPackageRun:
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
@@ -510,15 +586,24 @@ class PostgresPackageRepo:
             # Insert code_package_runs first with ON CONFLICT DO NOTHING so concurrent duplicates
             # serialize on the package_run_id PK lock before touching credit_accounts/credit_entries.
             await cur.execute(
-                """
+                f"""
                 INSERT INTO code_package_runs (
-                    package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb
+                    package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits,
+                    revision, snapshot_jsonb, lease_owner, lease_expires_at, heartbeat_at
                 )
-                VALUES (%s, %s, %s, 'running', %s, 0, 1, %s::jsonb)
+                VALUES (
+                    %s, %s, %s, 'running', %s, 0, 1, %s::jsonb,
+                    %s,
+                    CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() + (%s * interval '1 second') END,
+                    CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() END
+                )
                 ON CONFLICT (package_run_id) DO NOTHING
-                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                RETURNING {_RUN_COLUMNS}
                 """,
-                (package_run_id, package_id, owner_user_id, reserved, json.dumps(snapshot, ensure_ascii=False)),
+                (
+                    package_run_id, package_id, owner_user_id, reserved, json.dumps(snapshot, ensure_ascii=False),
+                    lease_owner, lease_owner, lease_ttl_seconds, lease_owner,
+                ),
             )
             out = await cur.fetchone()
             if out is None:
@@ -546,10 +631,49 @@ class PostgresPackageRepo:
                 )
             return self._run(out)
 
+    async def renew_package_run_leases(
+        self, *, lease_owner: str, package_run_ids: Sequence[str], lease_ttl_seconds: int
+    ) -> int:
+        if not package_run_ids:
+            return 0
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                """
+                UPDATE code_package_runs
+                SET heartbeat_at = clock_timestamp(),
+                    lease_expires_at = clock_timestamp() + (%s * interval '1 second'),
+                    updated_at = clock_timestamp()
+                WHERE lease_owner = %s AND package_run_id = ANY(%s) AND status = 'running'
+                """,
+                (lease_ttl_seconds, lease_owner, list(package_run_ids)),
+            )
+            return int(cur.rowcount or 0)
+
+    async def list_expired_package_runs(
+        self, *, limit: int, after_created_at: str | None = None, after_package_run_id: str | None = None
+    ) -> list[StoredPackageRun]:
+        clauses = ["status = 'running'", "(lease_expires_at IS NULL OR lease_expires_at < clock_timestamp())"]
+        params: list[Any] = []
+        if after_created_at is not None and after_package_run_id is not None:
+            clauses.append("(created_at, package_run_id) > (%s::timestamptz, %s)")
+            params.extend([after_created_at, after_package_run_id])
+        params.append(limit)
+        async with self._db.read_only_tx() as cur:
+            await cur.execute(
+                f"""
+                SELECT {_RUN_COLUMNS}
+                FROM code_package_runs
+                WHERE {' AND '.join(clauses)}
+                ORDER BY created_at ASC, package_run_id ASC LIMIT %s
+                """,
+                tuple(params),
+            )
+            return [self._run(r) for r in await cur.fetchall()]
+
     async def get_package_run(self, package_run_id: str) -> StoredPackageRun | None:
         async with self._db.read_only_tx() as cur:
             await cur.execute(
-                "SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at FROM code_package_runs WHERE package_run_id = %s",
+                f"SELECT {_RUN_COLUMNS} FROM code_package_runs WHERE package_run_id = %s",
                 (package_run_id,),
             )
             r = await cur.fetchone()
@@ -584,7 +708,7 @@ class PostgresPackageRepo:
         async with self._db.read_only_tx() as cur:
             await cur.execute(
                 f"""
-                SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                SELECT {_RUN_COLUMNS}
                 FROM code_package_runs {where} ORDER BY created_at DESC, package_run_id DESC LIMIT %s
                 """,
                 tuple(params),
@@ -594,13 +718,12 @@ class PostgresPackageRepo:
     async def hold_package_run(self, package_run_id: str, evidence: dict[str, Any]) -> StoredPackageRun:
         async with self._db.write_tx() as cur:
             await cur.execute(
-                """
+                f"""
                 UPDATE code_package_runs SET snapshot_jsonb = snapshot_jsonb || %s::jsonb,
                     revision = revision + 1, updated_at = clock_timestamp()
                 WHERE package_run_id = %s AND status = 'running'
                   AND snapshot_jsonb->'releaseAdmissionGuard' = 'true'::jsonb
-                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits,
-                    settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                RETURNING {_RUN_COLUMNS}
                 """,
                 (json.dumps({"admissionHold": evidence}), package_run_id),
             )
@@ -621,7 +744,7 @@ class PostgresPackageRepo:
     ) -> StoredPackageRun:
         async with self._db.write_tx() as cur:
             await cur.execute(
-                "SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at FROM code_package_runs WHERE package_run_id = %s FOR UPDATE",
+                f"SELECT {_RUN_COLUMNS} FROM code_package_runs WHERE package_run_id = %s FOR UPDATE",
                 (package_run_id,),
             )
             r = await cur.fetchone()
@@ -655,11 +778,12 @@ class PostgresPackageRepo:
                         (str(uuid4()), cur_row.owner_user_id, refund, next_bal, package_run_id, idemp, _billing_actor(cur_row.owner_user_id, cur_row.snapshot), f"结算场景包 {cur_row.package_id}:{package_run_id}"),
                     )
             await cur.execute(
-                """
+                f"""
                 UPDATE code_package_runs
-                SET status = %s, settled_credits = %s, revision = revision + 1, snapshot_jsonb = %s::jsonb, updated_at = clock_timestamp()
+                SET status = %s, settled_credits = %s, revision = revision + 1, snapshot_jsonb = %s::jsonb,
+                    updated_at = clock_timestamp(), lease_owner = NULL, lease_expires_at = NULL
                 WHERE package_run_id = %s
-                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits, revision, snapshot_jsonb, created_at, updated_at
+                RETURNING {_RUN_COLUMNS}
                 """,
                 (status, charged, json.dumps(snapshot, ensure_ascii=False), package_run_id),
             )
@@ -726,9 +850,8 @@ class PostgresPackageRepo:
                   (index_key, index_revision, json.dumps(index_value, ensure_ascii=False)))
         async with self._db.write_tx() as cur:
             await _require_card_package_lock(cur, owner_id, package_id, require_card=True)
-            await cur.execute("""
-                SELECT package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits,
-                       revision, snapshot_jsonb, created_at, updated_at
+            await cur.execute(f"""
+                SELECT {_RUN_COLUMNS}
                 FROM code_package_runs WHERE package_run_id = %s FOR UPDATE
             """, (run_id,))
             row = await cur.fetchone()
@@ -760,13 +883,12 @@ class PostgresPackageRepo:
                 saved = await cur.fetchone()
                 if saved is None or int(saved[0]) != expected + 1:
                     raise _creation_conflict()
-            await cur.execute("""
+            await cur.execute(f"""
                 UPDATE code_package_runs
                 SET status = 'completed', revision = revision + 1, snapshot_jsonb = %s::jsonb,
-                    updated_at = clock_timestamp()
+                    updated_at = clock_timestamp(), lease_owner = NULL, lease_expires_at = NULL
                 WHERE package_run_id = %s AND status = 'running'
-                RETURNING package_run_id, package_id, owner_user_id, status, max_reserved_credits, settled_credits,
-                          revision, snapshot_jsonb, created_at, updated_at
+                RETURNING {_RUN_COLUMNS}
             """, (json.dumps(completion, ensure_ascii=False), run_id))
             row = await cur.fetchone()
             if row is None:
