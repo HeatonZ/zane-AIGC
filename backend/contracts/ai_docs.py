@@ -117,14 +117,19 @@ def render_mcp_tools(registry: Any | None = None) -> str:
     """Describe only the MCP endpoints and tools the server actually mounts.
 
     Base tools come from ``package_mcp._base_tool_definitions`` and operator
-    tools from ``operator_episode.TOOLS``; the HTTP surface is never presented
-    as if all of it were reachable over MCP.
+    tools come from 各扩展契约声明的运营工具; the HTTP surface is never
+    presented as if all of it were reachable over MCP.
     """
     from backend.contracts.package_mcp import _base_tool_definitions
-    from backend.domains.packages.operator_episode import TOOLS as operator_tools
+    from backend.domains.packages.extensions import get_default_extension_registry
 
     base_tools = _base_tool_definitions(has_credits=True, has_assets=True, has_runs=True)
-    operator_names = sorted(operator_tools)
+    contributions = get_default_extension_registry().admin_contributions()
+    operator_names = sorted({name for c in contributions for name in c.tool_names})
+    admin_rows = [
+        f"| `POST {c.endpoint}` | `{c.doc_source}` | {len(c.tool_names)} |" + c.doc_note
+        for c in contributions
+    ]
     summaries: dict[str, str] = {}
     if registry is not None:
         summaries = {op.mcp_tool: op.summary for op in registry.operations if op.mcp_tool}
@@ -139,8 +144,7 @@ def render_mcp_tools(registry: Any | None = None) -> str:
         " 账号基础工具；账号只解析出唯一可用场景包时，同一路径改为直接服务该包的工具集 |",
         "| `POST /mcp/packages/{package_id}` | 该包 `package.json` 的 `zaneScenePackage.mcp.actions[].toolName` |"
         " 按包动态 | 场景包工具；包在运行时安装，用 `list_packages` 或 `zane://packages` 读取当前账号的包与工具名 |",
-        f"| `POST /mcp/admin/drama-episodes` | `operator_episode.TOOLS` | {len(operator_names)} |"
-        " 运营分集工具；要求 admin 角色与分集操作凭据 |",
+        *admin_rows,
         "",
         f"## `POST /mcp` 基础工具（{len(base_tools)}）",
         "",
