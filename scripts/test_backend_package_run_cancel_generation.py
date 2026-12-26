@@ -240,6 +240,129 @@ class ServiceCancelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.credit.get_balance_summary("u1"))[0], 10000)
         self.assertTrue(task.done())
 
+    async def test_repeated_heartbeat_and_http_cancel_do_not_interrupt_slow_finalize(self):
+        class SlowFinalizeRepo(MemoryPackageRepo):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.finalize_entered = asyncio.Event()
+                self.finalize_release = asyncio.Event()
+                self.finalize_calls = 0
+
+            async def finalize_package_run(self, run_id, **kwargs):
+                self.finalize_calls += 1
+                if self.finalize_calls == 1 and kwargs.get("status") == "failed":
+                    self.finalize_entered.set()
+                    await self.finalize_release.wait()
+                return await super().finalize_package_run(run_id, **kwargs)
+
+        self.repo = SlowFinalizeRepo(credit_repo=self.credit)
+        worker = BlockingWorker()
+        a, b = self.service(worker), self.service()
+        _, task = await self.start(a)
+        await self.cancel(b)
+        await a._heartbeat_once()
+        await asyncio.wait_for(self.repo.finalize_entered.wait(), 2)
+
+        # While the owner task is suspended inside finalize_package_run, both a second
+        # heartbeat and concurrent HTTP cancels must not deliver another task.cancel().
+        hb1 = asyncio.create_task(a._heartbeat_once())
+        hb2 = asyncio.create_task(a._heartbeat_once())
+        c1 = asyncio.create_task(self.cancel(a, "second-http"))
+        c2 = asyncio.create_task(self.cancel(a, "third-http"))
+        await asyncio.wait_for(asyncio.gather(hb1, hb2), 2)
+        await asyncio.sleep(0.05)
+        await asyncio.wait_for(a._heartbeat_once(), 2)
+        self.repo.finalize_release.set()
+        results = await asyncio.wait_for(asyncio.gather(c1, c2, asyncio.shield(task), return_exceptions=True), 3)
+        self.assertFalse(task.cancelled(), f"task cancelled during finalize: {results!r}")
+        final = results[-1]
+        self.assertEqual(final.status, "failed")
+        self.assertEqual(final.snapshot["error"]["code"], "PACKAGE_RUN_CANCELLED")
+        self.assertEqual(final.snapshot["error"]["message"], "first")
+        for res in results[:2]:
+            self.assertEqual(res.status, "failed")
+        self.assertEqual(worker.cancel_count, 1)
+        self.assertEqual((await self.credit.get_balance_summary("u1"))[0], 10000)
+        entries = [e for e in self.credit._entries if e.kind == "settle"]
+        self.assertEqual(len(entries), 1)
+
+    async def test_repeated_heartbeat_and_http_cancel_do_not_interrupt_slow_hold(self):
+        gate = AdmissionGate(None, max_gate_wait=1.0)
+
+        class SlowHoldRepo(MemoryPackageRepo):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.hold_entered = asyncio.Event()
+                self.hold_release = asyncio.Event()
+                self.hold_calls = 0
+
+            async def hold_package_run(self, run_id, evidence):
+                self.hold_calls += 1
+                if self.hold_calls == 1:
+                    self.hold_entered.set()
+                    await self.hold_release.wait()
+                return await super().hold_package_run(run_id, evidence)
+
+        self.repo = SlowHoldRepo(credit_repo=self.credit)
+        repo = self.repo
+        worker = BlockingWorker()
+
+        class HoldOnCancelWorker:
+            def __init__(self):
+                self.inner = worker
+                self.started = worker.started
+                self.release = worker.release
+                self.cleanup_release = worker.cleanup_release
+                self.cancel_count = 0
+
+            async def invoke(self, method, payload, **kwargs):
+                self.inner.started.set()
+                try:
+                    await self.inner.release.wait()
+                except asyncio.CancelledError:
+                    self.cancel_count += 1
+                    permit = gate._parents[payload["packageRunId"]]
+                    gate.hold_parent(permit, child_run_id="child-hold-1")
+                return {"result": {"ok": True}}
+
+        hw = HoldOnCancelWorker()
+        svc = self.service(hw, admission_gate=gate)
+        task = None
+        with patch.object(gate, "status", new=AsyncMock(return_value={"unconfirmed": False, "phase": "open"})):
+            with patch.object(gate, "recheck_ownership", new=AsyncMock(return_value=None)):
+                await svc.start_run("demo_pkg", StartPackageRunRequest(packageRunId="r", asyncMode=True),
+                                    principal=self.owner, enforce_package_acl=True)
+        task = svc._active_tasks["r"]
+
+        async def finish():
+            repo.hold_release.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        self.addAsyncCleanup(finish)
+        await asyncio.wait_for(hw.started.wait(), 2)
+        await repo.request_package_run_cancel("r", "first")
+        await svc._heartbeat_once()
+        await asyncio.wait_for(repo.hold_entered.wait(), 2)
+
+        await asyncio.wait_for(asyncio.gather(svc._heartbeat_once(), svc._heartbeat_once()), 2)
+        c1 = asyncio.create_task(self.cancel(svc, "second-http"))
+        c2 = asyncio.create_task(self.cancel(svc, "third-http"))
+        await asyncio.sleep(0.05)
+        repo.hold_release.set()
+        results = await asyncio.wait_for(asyncio.gather(c1, c2, asyncio.shield(task), return_exceptions=True), 3)
+        self.assertFalse(task.cancelled(), f"task cancelled during hold_package_run: {results!r}")
+        for res in results[:2]:
+            self.assertFalse(isinstance(res, BaseException), repr(res))
+            self.assertEqual(res.status, "running")
+        row = await repo.get_package_run("r")
+        hold = row.snapshot.get("admissionHold")
+        self.assertIsNotNone(hold, f"admissionHold was not persisted: {results!r}")
+        self.assertEqual(hold["childRunId"], "child-hold-1")
+        self.assertEqual(hw.cancel_count, 1)
+        self.assertEqual((await self.credit.get_balance_summary("u1"))[0], 9000)
+
     async def test_heartbeat_does_not_cancel_foreign_owner_or_outside_active_ids(self):
         a, b = self.service(), self.service()
         _, task = await self.start(a)

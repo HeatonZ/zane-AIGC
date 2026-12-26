@@ -1152,7 +1152,9 @@ class CodePackageService:
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
             except BaseException as exc:
-                cancel_reason = self._cancel_reasons.pop(pkg_run_id, None)
+                # Keep the delivered-cancel marker until _cleanup_task: slow finalize/hold below
+                # must not receive a second task.cancel() from repeated heartbeats or HTTP cancels.
+                cancel_reason = self._cancel_reasons.get(pkg_run_id)
                 is_cancelled = isinstance(exc, asyncio.CancelledError)
                 if admission is not None and admission.hold_required(exc, permit, explicit_cancel=cancel_reason is not None):
                     hold = admission.parent_wait(permit)
@@ -1271,6 +1273,10 @@ class CodePackageService:
             # still holds a live permit for the run (another generation is executing it) and
             # that permit is not in a reconciliation hold. Permits disappear when the task
             # finishes, even if lease expiry has not elapsed and the hold note failed to save.
+            # Topology boundary: this assumes co-located generations sharing one in-process
+            # AdmissionGate (current single-process hot-update model). In a multi-process
+            # topology peer permits are invisible here and guard rows conservatively require
+            # manual reconciliation (409) rather than risking an unnotified cross-process cancel.
             requestable = getattr(self._admission_gate, "cancel_requestable_parent", None)
             if not (callable(requestable) and requestable(package_run_id)):
                 raise ApiError(409, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED",
