@@ -2203,6 +2203,28 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(r2.outputs.audioReview.defects[0].severity).toBe("major");
     expect(r2.outputs.audioReview.defects[0].unverified).toBeUndefined();
 
+    // (3a) 低覆盖率非空 transcript + 仅 voice_mismatch + passed=false -> 不得掩盖合成的 dialogue_coverage_low (major)，保持 passed=false
+    audioPayload = {
+      transcript: [{ start: 0.5, end: 1.5, text: "嗯啊" }],
+      line_audit: [],
+      defects: [
+        { timestamp: "0.5s–1.5s", severity: "blocker", type: "voice_mismatch", detail: "听起来像青年女性" },
+      ],
+      passed: false,
+      score: 45,
+      summary: "内容几乎听不清且怀疑音色不一致",
+      suggested_director_notes: "核对对白完整性",
+    };
+    const r3a = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "声音回归剧", episode_no: "1", segment: "s01", target_seconds: 10 },
+    });
+    expect(r3a.outputs.audioReview.defects.some((d) => d.type === "voice_mismatch" && d.severity === "minor" && d.unverified === true)).toBe(true);
+    expect(r3a.outputs.audioReview.defects.some((d) => d.type === "dialogue_coverage_low" && d.severity === "major")).toBe(true);
+    expect(r3a.outputs.audioReview.blockerCount).toBe(0);
+    expect(r3a.outputs.audioReview.passed).toBe(false);
+    expect(r3a.outputs.audioReview.suggestedDirectorNotes).toBe("核对对白完整性");
+
     // (3) 模型返回 passed: false 且 defects 仅含 voice_mismatch blocker -> 修正 passed=true、清空 suggestedDirectorNotes、pending 且合片放行
     audioPayload = {
       transcript: [

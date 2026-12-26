@@ -7,7 +7,7 @@
   3. `scene-packages/drama_studio/lib/actions/review.mjs`：当模型返回 `passed: false` 且仅因未验证缺陷被防御性降级、不存在任何已验证 blocker/major 缺陷时，修正 `passed` 为 `true` 并清空 `suggestedDirectorNotes`，避免误拦合片。
   4. `scene-packages/drama_studio/lib/actions/review.mjs`：无显式台词且 `hasAudio === false` 时在调用 `audio_review` 场景前直接短路返回 `major` 级 `no_audio_track`（`passed: true, blockerCount: 0`），避免调用后端因 `LLM_AUDIO_TRACK_MISSING` 被吞掉。
 - 将线上 `video_audio_review` 目标模型切换为 `group/audio`（同 `video_visual_review` 的供应商 `providerId`），配置 `videoMedia: "audio"` 与严格 `json_schema`（强制 `score` 为 0–100 百分制整数）。
-- 版本升级：根 `package.json` `0.15.17 -> 0.15.18`（`bun.lock` 不含根版本号，无需改动），`scene-packages/drama_studio/package.json` `3.8.0 -> 3.8.1`。
+- 版本升级：根 `package.json` `0.15.17 -> 0.15.18`（仓库无根锁文件，无需改动），`scene-packages/drama_studio/package.json` `3.8.0 -> 3.8.1`。
 
 ## `group/audio` 真实样本校准结论（2026-12-26）
 - 样本：线上 `s03` 完成运行 `s03_sample.wav`（中文多角色对白）与阴性对照 `sine_440.wav`（440Hz 纯正弦波）。

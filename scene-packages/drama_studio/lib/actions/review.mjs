@@ -589,7 +589,6 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
       : [];
 
     const rawHadUnverifiedDowngrade = defects.some((d) => d.unverified === true);
-    const rawHasVerifiedNonMinor = defects.some((d) => !d.unverified && d.severity !== "minor");
 
     if (
       briefInfo.expectedLineCount > 0
@@ -622,8 +621,9 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
       });
     }
 
+    const hasVerifiedNonMinor = defects.some((d) => !d.unverified && d.severity !== "minor");
     const blockerCount = defects.filter((d) => d.severity === "blocker").length;
-    const passed = blockerCount === 0 && (raw.passed === true || (rawHadUnverifiedDowngrade && !rawHasVerifiedNonMinor));
+    const passed = blockerCount === 0 && (raw.passed === true || (rawHadUnverifiedDowngrade && !hasVerifiedNonMinor));
     const rawScore = raw.score;
     const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
       && Number.isFinite(Number(rawScore));
