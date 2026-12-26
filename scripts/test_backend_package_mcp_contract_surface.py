@@ -1073,6 +1073,13 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sc_up_ok["data"]["project"], "pkg:syn_explicit")
             self.assertEqual(sc_up_ok["data"]["enforceQuota"], False)  # admin enforce_quota=False
 
+            # Omitted createId falls back to mcp-<16 hex chars>
+            import re as _re
+
+            sc_up_rand, _ = await call(pkg_path, "upload_media", {"fileName": "a.png", "contentBase64": base64.b64encode(PNG_BYTES).decode()})
+            self.assertTrue(sc_up_rand["ok"])
+            self.assertIsNotNone(_re.fullmatch(r"mcp-[0-9a-f]{16}", sc_up_rand["data"]["assetId"]))
+
             # view_asset_image validation & image block
             sc_va_bad, _ = await call(pkg_path, "view_asset_image", {"assetId": "a1", "version": True})
             self.assertEqual(sc_va_bad["error"]["code"], "INVALID_REQUEST")
