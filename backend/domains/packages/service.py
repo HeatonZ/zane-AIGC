@@ -59,6 +59,7 @@ from .models import (
 )
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
 from .creation_fence import CreationFence
+from .extensions import ExtensionRegistry, get_default_extension_registry
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -113,7 +114,6 @@ PackageExportReadFn = Callable[..., Awaitable[OperationResult]]
 ChildRunsReaderFn = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 _PACKAGE_TIMEOUT_SECONDS = 2400.0
-_USER_STATE_PACKAGES = frozenset({"drama_studio", "drama_episode", "story_video"})
 _LEASE_TTL_SECONDS = 60
 _LEASE_HEARTBEAT_SECONDS = 10
 _ORPHAN_SWEEP_INTERVAL_SECONDS = 60
@@ -435,8 +435,10 @@ class CodePackageService:
         clock: Callable[[], datetime] | None = None,
         admission_gate: Any | None = None,
         generation_id: str | None = None,
+        extensions: ExtensionRegistry | None = None,
     ) -> None:
         self._repo = repo
+        self._extensions = extensions if extensions is not None else get_default_extension_registry()
         self._packages_root = packages_root.resolve() if packages_root is not None else None
         self._worker = js_worker or BunJsWorkerClient()
         self._scene_runner = scene_runner
@@ -648,6 +650,10 @@ class CodePackageService:
         self._manifests = loaded
         return list(loaded.values())
 
+    def _uses_user_state(self, package_id: str) -> bool:
+        contract = self._extensions.for_package(package_id)
+        return contract is not None and contract.user_state
+
     def _effective_summary(self, man: LoadedPackageManifest, cfg: StoredPackageConfig | None) -> CodePackageSummary:
         ov = cfg.config if cfg is not None else {}
         enabled = bool(ov.get("enabled", True))
@@ -663,23 +669,10 @@ class CodePackageService:
         pres = deepcopy(ov["presentation"]) if isinstance(ov.get("presentation"), dict) else deepcopy(man.presentation)
         # Older saved layouts fully replace the shipped layout. Repair only missing
         # fields on the projection; do not rewrite the operator's custom settings.
-        if man.package_id == "drama_studio" and isinstance(ov.get("presentation"), dict):
-            workspace = pres.get("workspace")
-            mt = workspace.get("multiTurn") if isinstance(workspace, dict) else None
-            if isinstance(mt, dict):
-                keys = mt.get("seriesFields")
-                if isinstance(keys, list) and keys:
-                    mt["seriesFields"] = [k for k in ("series", "series_bible") if k not in keys] + keys
-                stages = mt.get("stageActions")
-                for stage in stages if isinstance(stages, list) else []:
-                    if isinstance(stage, dict) and stage.get("action") == "assemble_episode":
-                        keys = stage.get("inputFields")
-                        if keys is None or isinstance(keys, list):
-                            keys = list(keys or [])
-                            if "auto_subtitles" not in keys:
-                                keys.append("auto_subtitles")
-                            stage["inputFields"] = keys
-                            stage.setdefault("showInputFields", True)
+        contract = self._extensions.for_package(man.package_id)
+        if (contract is not None and contract.presentation_repair is not None
+                and isinstance(ov.get("presentation"), dict)):
+            contract.presentation_repair(pres)
         rev = cfg.revision if cfg is not None else 0
         single_exec = (
             {"sceneId": execs[0].sceneId, "versionId": execs[0].versionId}
@@ -842,7 +835,8 @@ class CodePackageService:
     ) -> WorkerCallbacks:
         exec_by_key = {e["key"]: e for e in executors}
         creation = episode_fence if isinstance(episode_fence, CreationFence) else None
-        if creation and (package_id != "drama_studio" or creation.owner_id != execution.owner_user_id):
+        contract = self._extensions.for_package(package_id)
+        if creation and (not (contract and contract.creation_fence) or creation.owner_id != execution.owner_user_id):
             raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建目标归属错误")
 
         async def scene_run(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1015,14 +1009,16 @@ class CodePackageService:
         billable = principal is not None and getattr(principal, "role", None) != "admin"
         if isinstance(episode_fence, CreationFence):
             # This typed fence denies every asset, child, export and other write.
-            if (package_id != "drama_studio" or principal is None or principal.user_id != episode_fence.owner_id
+            contract = self._extensions.for_package(package_id)
+            if (not (contract and contract.creation_fence)
+                    or principal is None or principal.user_id != episode_fence.owner_id
                     or not operator_audit or operator_audit.get("action") != episode_fence.action
                     or episode_fence.action not in ("create_series", "create_episode")
                     or merged_inputs.get("action") != episode_fence.action):
                 raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "免费新建操作必须明确限定归属及动作")
             billable = False
         owner_id = principal.user_id if principal is not None else None
-        is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
+        is_private = self._uses_user_state(package_id) or _is_private_workbench(summ.presentation)
         planned_units = _planned_pricing_units(summ.pricing)
         reserved_units = max(req.maxReservedCreditsUnits, planned_units) if billable else 0
         executors = [e.model_dump(mode="json") for e in summ.executors]
@@ -1329,7 +1325,7 @@ class CodePackageService:
         summ = self._effective_summary(man, cfg)
         if not summ.enabled:
             raise ApiError(409, "PACKAGE_DISABLED", "该场景包已禁用")
-        is_private = package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation)
+        is_private = self._uses_user_state(package_id) or _is_private_workbench(summ.presentation)
         executors = [e.model_dump(mode="json") for e in summ.executors]
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
@@ -1674,7 +1670,7 @@ class CodePackageService:
         cfg = await self._repo.get_config(package_id)
         summ = self._effective_summary(man, cfg)
         storage_key = _resolve_store_key(
-            is_private=package_id in _USER_STATE_PACKAGES or _is_private_workbench(summ.presentation),
+            is_private=self._uses_user_state(package_id) or _is_private_workbench(summ.presentation),
             owner_user_id=principal.user_id,
             key=kv_key,
         )

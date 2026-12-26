@@ -479,6 +479,7 @@ class EpisodeOperator:
                 index_value=index_value, series_revision=series_row.revision if series_row else 0,
                 series_value=series_row.value if series_row else None,
                 reauthorize=lambda: self._active_subject(subject.user_id),
+                package_id=PACKAGE,
             )
         except ApiError as err:
             if err.status_code in (404, 409):

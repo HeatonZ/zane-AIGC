@@ -1,0 +1,759 @@
+"""Tests for package extension contracts and directory discovery (Plan B-1)."""
+from __future__ import annotations
+
+import ast
+import importlib
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import unittest
+
+from backend.core.errors import ApiError
+from backend.core.security import Principal
+from backend.domains.packages.models import StartPackageRunRequest
+from backend.domains.packages.repo import MemoryPackageRepo, StoredPackageConfig, StoredPackageRun
+from backend.domains.packages.service import CodePackageService, LoadedPackageManifest, PackageExecution
+
+BUSINESS_PACKAGE_IDS = {"drama_studio", "drama_episode", "story_video"}
+
+
+class ExtensionContractTests(unittest.TestCase):
+    def test_contract_shape_and_defaults(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract
+
+        c = ExtensionContract(package_ids=("custom_pkg",))
+        self.assertEqual(c.package_ids, ("custom_pkg",))
+        self.assertFalse(c.user_state)
+        self.assertFalse(c.asset_save)
+        self.assertFalse(c.creation_fence)
+        self.assertEqual(c.export_kinds, ())
+        self.assertIsNone(c.export_video_filename)
+        self.assertFalse(c.export_strict_video)
+        self.assertIsNone(c.presentation_repair)
+        with self.assertRaises(AttributeError):
+            c.user_state = True  # frozen
+
+    def test_registry_lookup_conflict_and_empty(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        self.assertEqual(ExtensionRegistry(()).contracts(), ())
+        self.assertIsNone(ExtensionRegistry(()).for_package("anything"))
+        self.assertEqual(ExtensionRegistry(()).package_ids(), set())
+        with self.assertRaises(ValueError):
+            ExtensionRegistry((ExtensionContract(package_ids=()),))
+        with self.assertRaises(ValueError):
+            ExtensionRegistry((
+                ExtensionContract(package_ids=("shared_pkg",)),
+                ExtensionContract(package_ids=("other_pkg", "shared_pkg")),
+            ))
+        a = ExtensionContract(package_ids=("pkg_a", "pkg_a2"), user_state=True)
+        b = ExtensionContract(package_ids=("pkg_b",))
+        reg = ExtensionRegistry([a, b])
+        self.assertIs(reg.for_package("pkg_a"), a)
+        self.assertIs(reg.for_package("pkg_a2"), a)
+        self.assertIsNone(reg.for_package("pkg_c"))
+        self.assertEqual(reg.package_ids(), {"pkg_a", "pkg_a2", "pkg_b"})
+        self.assertEqual(reg.contracts(), (a, b))
+
+
+class ExtensionDiscoveryTests(unittest.TestCase):
+    def _load_discovery_api(self):
+        pkg = importlib.import_module("backend.domains.packages.extensions")
+        return pkg.discover_extensions, pkg.get_default_extension_registry
+
+    def _make_temp_dir(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def _run_in_temp_dir(self, root: Path, fn):
+        ext_pkg = importlib.import_module("backend.domains.packages.extensions")
+        old_path = list(ext_pkg.__path__)
+        ext_pkg.__path__.insert(0, str(root))
+        created = set()
+        try:
+            return fn()
+        finally:
+            ext_pkg.__path__[:] = old_path
+            for name in list(sys.modules):
+                prefix = "backend.domains.packages.extensions."
+                if name.startswith(prefix) and name[len(prefix):] not in {"contract", "drama", "story_video"}:
+                    created.add(name)
+                    del sys.modules[name]
+
+    def test_temp_directory_discovers_sorted_skips_helpers_and_contract(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        root = self._make_temp_dir()
+        (root / "zeta_mod.py").write_text(
+            "from .contract import ExtensionContract\n"
+            "CONTRACTS = (ExtensionContract(package_ids=('pkg_z',)),)\n",
+            encoding="utf-8",
+        )
+        (root / "alpha_mod.py").write_text(
+            "from .contract import ExtensionContract\n"
+            "CONTRACTS = (ExtensionContract(package_ids=('pkg_a1',)), ExtensionContract(package_ids=('pkg_a2',)))\n",
+            encoding="utf-8",
+        )
+        (root / "helper_mod.py").write_text("HELPER = True\n", encoding="utf-8")
+        (root / "_private_mod.py").write_text(
+            "from .contract import ExtensionContract\n"
+            "CONTRACTS = (ExtensionContract(package_ids=('pkg_hidden',)),)\n",
+            encoding="utf-8",
+        )
+        # contract.py is skipped by discovery (never scanned/executed as extension).
+        (root / "contract.py").write_text("BROKEN_SYNTAX( =\n", encoding="utf-8")
+        reg = self._run_in_temp_dir(root, lambda: discover_extensions(root))
+        self.assertEqual(reg.package_ids(), {"pkg_a1", "pkg_a2", "pkg_z"})
+        self.assertEqual(
+            [c.package_ids for c in reg.contracts()],
+            [("pkg_a1",), ("pkg_a2",), ("pkg_z",)],
+        )
+
+    def test_duplicate_ids_in_temp_dir_raise_value_error(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        root = self._make_temp_dir()
+        for name, pid in (("a_mod.py", "dup_pkg"), ("b_mod.py", "dup_pkg")):
+            (root / name).write_text(
+                f"from .contract import ExtensionContract\nCONTRACTS = (ExtensionContract(package_ids=('{pid}',)),)\n",
+                encoding="utf-8",
+            )
+        with self.assertRaises(ValueError):
+            self._run_in_temp_dir(root, lambda: discover_extensions(root))
+
+    def test_broken_module_error_names_module(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        root = self._make_temp_dir()
+        (root / "broken_ext.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        with self.assertRaises(Exception) as ctx:
+            self._run_in_temp_dir(root, lambda: discover_extensions(root))
+        self.assertIn("broken_ext", str(ctx.exception))
+        self.assertNotIn("backend.domains.packages.extensions.broken_ext", sys.modules)
+
+    def test_explicit_directory_same_stem_dirs_do_not_share_cached_module(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        dir_a = self._make_temp_dir()
+        dir_b = self._make_temp_dir()
+        for root, tag, pid in ((dir_a, "A", "custom_dir_pkg_a"), (dir_b, "B", "custom_dir_pkg_b")):
+            (root / "shared_ext.py").write_text(
+                "from .contract import ExtensionContract\n"
+                f"def _mark(pres):\n    pres['dir_tag'] = {tag!r}\n"
+                f"CONTRACTS = (ExtensionContract(package_ids=({pid!r},), presentation_repair=_mark),)\n",
+                encoding="utf-8",
+            )
+        before = set(sys.modules)
+        try:
+            reg_a = discover_extensions(dir_a)
+            reg_b = discover_extensions(dir_b)  # same stem 'shared_ext', must NOT reuse dir A module
+            self.assertEqual(reg_a.package_ids(), {"custom_dir_pkg_a"})
+            self.assertEqual(reg_b.package_ids(), {"custom_dir_pkg_b"})
+            seen: dict = {}
+            reg_a.for_package("custom_dir_pkg_a").presentation_repair(seen)
+            self.assertEqual(seen, {"dir_tag": "A"})
+            seen = {}
+            reg_b.for_package("custom_dir_pkg_b").presentation_repair(seen)
+            self.assertEqual(seen, {"dir_tag": "B"})
+        finally:
+            for name in list(sys.modules):
+                if name not in before and name.startswith("backend.domains.packages.extensions."):
+                    del sys.modules[name]
+
+    def test_explicit_directory_drama_stem_does_not_reuse_host_drama_module(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        host_drama = importlib.import_module("backend.domains.packages.extensions.drama")
+        self.assertIn("backend.domains.packages.extensions.drama", sys.modules)
+        root = self._make_temp_dir()
+        (root / "drama.py").write_text(
+            "from .contract import ExtensionContract\n"
+            "CONTRACTS = (ExtensionContract(package_ids=('custom_dir_drama_pkg',), user_state=False),)\n",
+            encoding="utf-8",
+        )
+        before = set(sys.modules)
+        try:
+            reg = discover_extensions(root)
+            self.assertEqual(reg.package_ids(), {"custom_dir_drama_pkg"})
+            self.assertIsNone(reg.for_package("drama_studio"))
+            self.assertIs(sys.modules["backend.domains.packages.extensions.drama"], host_drama)
+        finally:
+            for name in list(sys.modules):
+                if name not in before and name.startswith("backend.domains.packages.extensions."):
+                    del sys.modules[name]
+
+    def test_extensions_init_source_passes_snapshot_dynamic_import_check(self) -> None:
+        from backend.hotupdate.loader import rewrite_backend_imports
+
+        ext_init = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "extensions" / "__init__.py"
+        rewritten = rewrite_backend_imports(ext_init.read_text(encoding="utf-8"), "_zane_gen_test")
+        self.assertIn("def discover_extensions(", rewritten)
+
+    def test_default_directory_discovers_business_contracts_and_singleton(self) -> None:
+        discover_extensions, get_default = self._load_discovery_api()
+        reg = discover_extensions()
+        self.assertEqual(reg.package_ids(), BUSINESS_PACKAGE_IDS)
+        self.assertEqual(len(reg.contracts()), 3)
+        self.assertIs(get_default(), get_default())
+        self.assertIsNotNone(reg.for_package("drama_studio").presentation_repair)
+        self.assertIsNone(reg.for_package("drama_episode").presentation_repair)
+        for pkg_id in ("drama_studio", "drama_episode", "story_video"):
+            c = reg.for_package(pkg_id)
+            self.assertTrue(c.user_state, pkg_id)
+            self.assertTrue(c.asset_save, pkg_id)
+        self.assertTrue(reg.for_package("drama_studio").creation_fence)
+        self.assertFalse(reg.for_package("drama_episode").creation_fence)
+        self.assertFalse(reg.for_package("story_video").creation_fence)
+        self.assertEqual(
+            reg.for_package("drama_studio").export_kinds,
+            ("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
+        )
+        self.assertEqual(reg.for_package("drama_episode").export_kinds, reg.for_package("drama_studio").export_kinds)
+        self.assertEqual(reg.for_package("story_video").export_kinds, ("story-video", "story-timeline"))
+        self.assertEqual(reg.for_package("drama_studio").export_video_filename, "episode.mp4")
+        self.assertEqual(reg.for_package("drama_episode").export_video_filename, "episode.mp4")
+        self.assertTrue(reg.for_package("drama_studio").export_strict_video)
+        self.assertTrue(reg.for_package("drama_episode").export_strict_video)
+        self.assertEqual(reg.for_package("story_video").export_video_filename, "story.mp4")
+        self.assertFalse(reg.for_package("story_video").export_strict_video)
+
+    def test_generation_namespace_discovery(self) -> None:
+        from backend.hotupdate.loader import GenerationFinder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = Path(tmp)
+            bdir = snap / "backend"
+            pkg_dir = bdir / "domains" / "packages" / "extensions"
+            pkg_dir.mkdir(parents=True)
+            for init_path, src in (
+                (bdir / "__init__.py", '"""snap backend"""\n'),
+                (bdir / "domains" / "__init__.py", '"""snap domains"""\n'),
+                (bdir / "domains" / "packages" / "__init__.py", '"""snap packages"""\n'),
+            ):
+                init_path.write_text(src, encoding="utf-8")
+
+            real_ext_dir = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "extensions"
+            for fname in ("contract.py", "__init__.py"):
+                (pkg_dir / fname).write_bytes((real_ext_dir / fname).read_bytes())
+            (pkg_dir / "drama.py").write_text(textwrap.dedent("""\
+                from .contract import ExtensionContract
+
+                CONTRACTS = (
+                    ExtensionContract(
+                        package_ids=("drama_studio",),
+                        user_state=True, asset_save=True, creation_fence=True,
+                        export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
+                        export_video_filename="episode.mp4", export_strict_video=True,
+                        presentation_repair=lambda pres: None,
+                    ),
+                    ExtensionContract(
+                        package_ids=("drama_episode",),
+                        user_state=True, asset_save=True, creation_fence=False,
+                        export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
+                        export_video_filename="episode.mp4", export_strict_video=True,
+                    ),
+                )
+                """), encoding="utf-8")
+            (pkg_dir / "story_video.py").write_text(textwrap.dedent("""\
+                from .contract import ExtensionContract
+
+                CONTRACTS = (
+                    ExtensionContract(
+                        package_ids=("story_video",),
+                        user_state=True, asset_save=True, creation_fence=False,
+                        export_kinds=("story-video", "story-timeline"),
+                        export_video_filename="story.mp4", export_strict_video=False,
+                    ),
+                )
+                """), encoding="utf-8")
+
+            prefix = "_zane_gen_ext_b1_test"
+            finder = GenerationFinder(snap, prefix, {})
+            sys.meta_path.insert(0, finder)
+            try:
+                ext_pkg = importlib.import_module(f"{prefix}.backend.domains.packages.extensions")
+                self.assertTrue(ext_pkg.__name__.startswith(f"{prefix}.backend."))
+                reg = ext_pkg.discover_extensions()
+                self.assertEqual(reg.package_ids(), BUSINESS_PACKAGE_IDS)
+                self.assertEqual(len(reg.contracts()), 3)
+                c = reg.for_package("drama_studio")
+                self.assertIsNotNone(c)
+                self.assertEqual(c.export_video_filename, "episode.mp4")
+                self.assertTrue(callable(c.presentation_repair))
+                self.assertIn(f"{prefix}.backend.domains.packages.extensions.drama", sys.modules)
+                self.assertIn(f"{prefix}.backend.domains.packages.extensions.story_video", sys.modules)
+            finally:
+                sys.meta_path.remove(finder)
+                for name in list(sys.modules):
+                    if name == prefix or name.startswith(f"{prefix}."):
+                        del sys.modules[name]
+            self.assertFalse(any(n == prefix or n.startswith(f"{prefix}.") for n in sys.modules))
+            self.assertNotIn(finder, sys.meta_path)
+
+
+class PlatformAstCleanlinessTests(unittest.TestCase):
+    def test_no_business_package_names_in_platform_files(self) -> None:
+        backend_root = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages"
+        for fname in ("service.py", "runtime.py", "creation_fence.py"):
+            with self.subTest(file=fname):
+                tree = ast.parse((backend_root / fname).read_text(encoding="utf-8"), filename=fname)
+                bad_consts = [
+                    node.value for node in ast.walk(tree)
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and node.value in BUSINESS_PACKAGE_IDS
+                ]
+                bad_names = [
+                    node.id for node in ast.walk(tree)
+                    if isinstance(node, ast.Name) and node.id in BUSINESS_PACKAGE_IDS
+                ]
+                bad_attrs = [
+                    node.attr for node in ast.walk(tree)
+                    if isinstance(node, ast.Attribute) and node.attr in BUSINESS_PACKAGE_IDS
+                ]
+                self.assertEqual(bad_consts, [])
+                self.assertEqual(bad_names, [])
+                self.assertEqual(bad_attrs, [])
+
+
+def _make_manifest(package_id: str) -> LoadedPackageManifest:
+    return LoadedPackageManifest(
+        package_id=package_id,
+        title=f"Title {package_id}",
+        version="1.0.0",
+        summary="",
+        description="",
+        entry_path=Path("index.mjs"),
+        executors=[{"key": "main", "sceneId": "sc1", "versionId": "1"}],
+        inputs=[],
+        pricing={},
+        presentation={},
+        admin_runs={},
+        mcp={},
+        has_task_hooks=False,
+        loaded_at="2026-01-01T00:00:00Z",
+    )
+
+
+class _RecordingRepo(MemoryPackageRepo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.kv_writes: list[tuple[str, str, object]] = []
+        self.configs: dict[str, StoredPackageConfig] = {}
+        self.runs: dict[str, StoredPackageRun] = {}
+
+    async def kv_set(self, package_id: str, kv_key: str, *, value, expected_revision):
+        self.kv_writes.append((package_id, kv_key, value))
+        return await super().kv_set(package_id, kv_key, value=value, expected_revision=expected_revision)
+
+    async def get_config(self, package_id: str):
+        return self.configs.get(package_id)
+
+    async def get_package_run(self, package_run_id: str):
+        return self.runs.get(package_run_id)
+
+
+class _InlineWorker:
+    def __init__(self, on_run=None) -> None:
+        self.on_run = on_run
+
+    async def invoke(self, method, payload, *, timeout_seconds, callbacks=None):
+        if method == "run_package" and callbacks is not None and self.on_run is not None:
+            result = await self.on_run(callbacks)
+            return {"result": result or {"outputs": {}}}
+        return {"result": {"outputs": {}}}
+
+
+def _make_fence(owner_id: str = "owner1", package_id: str = "drama_studio"):
+    from backend.domains.packages.creation_fence import CreationFence
+
+    async def _reauth():
+        return Principal(user_id=owner_id, username="o", role="user", enabled=True)
+
+    return CreationFence(
+        owner_id=owner_id, action="create_series", series="S", episode_no=None,
+        shard="s1", series_shard="series_S", index_revision=0, index_value=None,
+        series_revision=0, series_value=None, reauthorize=_reauth, package_id=package_id,
+    )
+
+
+class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
+    def _service(self, extensions=None, worker=None):
+        repo = _RecordingRepo()
+        svc = CodePackageService(repo, js_worker=worker, extensions=extensions)
+        return svc, repo
+
+    async def test_user_state_real_package_ids_via_store(self) -> None:
+        principal = Principal(user_id="user_1", username="u", role="admin", enabled=True, package_ids=("*",))
+        for pkg_id in ("drama_studio", "drama_episode", "story_video"):
+            async def do_kv(cb):
+                await cb.store_set("state", {"v": 1}, {"expectedRevision": None})
+                return {"outputs": {}}
+
+            repo = _RecordingRepo()
+            svc = CodePackageService(repo, js_worker=_InlineWorker(on_run=do_kv))
+            svc._manifests[pkg_id] = _make_manifest(pkg_id)
+            res = await svc.start_run(
+                pkg_id,
+                StartPackageRunRequest(packageRunId=f"r-{pkg_id}", inputs={}, asyncMode=False),
+                principal=principal,
+                enforce_package_acl=False,
+            )
+            self.assertEqual(res.status, "completed")
+            self.assertEqual([k for (_, k, _) in repo.kv_writes], [f"{principal.user_id}/state"])
+
+    async def test_user_state_custom_contract_and_plain_package(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((ExtensionContract(package_ids=("my_ext_pkg",), user_state=True),))
+        principal = Principal(user_id="user_2", username="u2", role="admin", enabled=True, package_ids=("*",))
+        for pkg_id, expected_keys in (("my_ext_pkg", ["user_2/state"]), ("unlisted_pkg", ["state"])):
+            repo = _RecordingRepo()
+
+            async def do_kv(cb):
+                await cb.store_set("state", {"ok": True}, {"expectedRevision": None})
+                return {"outputs": {}}
+
+            svc = CodePackageService(repo, js_worker=_InlineWorker(on_run=do_kv), extensions=reg)
+            svc._manifests[pkg_id] = _make_manifest(pkg_id)
+            res = await svc.start_run(
+                pkg_id,
+                StartPackageRunRequest(packageRunId=f"r-{pkg_id}", inputs={}, asyncMode=False),
+                principal=principal,
+                enforce_package_acl=False,
+            )
+            self.assertEqual(res.status, "completed")
+            self.assertEqual([k for (_, k, _) in repo.kv_writes], expected_keys)
+
+    async def test_worker_callbacks_creation_fence_gate_by_contract(self) -> None:
+        principal = Principal(user_id="owner1", username="o", role="admin", enabled=True)
+        for pkg_id, expected_ok in (
+            ("drama_studio", True), ("drama_episode", False), ("story_video", False), ("custom_pkg", False),
+        ):
+            fence = _make_fence(owner_id="owner1", package_id=pkg_id)
+            svc, _ = self._service()
+            if expected_ok:
+                cb = svc._build_worker_callbacks(
+                    package_id=pkg_id, executors=[], execution=PackageExecution(pkg_id, "run_x", principal, "owner1"),
+                    is_private_workbench=True, pricing={}, logs=[], charged_acc=[0], episode_fence=fence,
+                )
+                self.assertIsNotNone(cb)
+            else:
+                with self.assertRaises(ApiError) as ctx:
+                    svc._build_worker_callbacks(
+                        package_id=pkg_id, executors=[], execution=PackageExecution(pkg_id, "run_x", principal, "owner1"),
+                        is_private_workbench=True, pricing={}, logs=[], charged_acc=[0], episode_fence=fence,
+                    )
+                self.assertEqual(ctx.exception.code, "EPISODE_SCOPE_REQUIRED")
+
+    async def test_start_run_creation_fence_gate_by_contract(self) -> None:
+        principal = Principal(user_id="owner1", username="owner1", role="admin", enabled=True)
+        for pkg_id, allowed in (
+            ("drama_studio", True), ("drama_episode", False), ("story_video", False), ("other_pkg", False),
+        ):
+            fence = _make_fence(owner_id="owner1", package_id=pkg_id)
+            fence._staged["s1"] = (1, {"series": "S", "series_bible": "bible"})
+            fence._staged["episode-state"] = (1, {"series": {"S": {"series": "S"}}, "seriesList": ["S"], "episodes": {}})
+            svc, _ = self._service()
+            svc._manifests[pkg_id] = _make_manifest(pkg_id)
+
+            async def do_create(cb):
+                return {"action": "create_series"}
+
+            svc._worker = _InlineWorker(on_run=do_create)
+            if allowed:
+                # commit on MemoryPackageRepo requires credit_repo/ownership; patch commit to isolate admission gate.
+                from unittest.mock import patch
+                from backend.domains.packages.creation_fence import CreationFence
+
+                async def fake_commit(self, repo, run_id, inputs, result, completion):
+                    return await repo.finalize_package_run(
+                        run_id, status="completed", billable=False, actual_charged_credits=0,
+                        snapshot={"result": result},
+                    )
+                with patch.object(CreationFence, "commit", fake_commit):
+                    res = await svc.start_run(
+                        pkg_id,
+                        StartPackageRunRequest(packageRunId=f"c-{pkg_id}", action="create_series", inputs={}, asyncMode=False),
+                        principal=principal, enforce_package_acl=False,
+                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1"}, episode_fence=fence,
+                    )
+                self.assertEqual(res.status, "completed")
+            else:
+                with self.assertRaises(ApiError) as ctx:
+                    await svc.start_run(
+                        pkg_id,
+                        StartPackageRunRequest(packageRunId=f"c-{pkg_id}", action="create_series", inputs={}, asyncMode=False),
+                        principal=principal, enforce_package_acl=False,
+                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1"}, episode_fence=fence,
+                    )
+                self.assertEqual(ctx.exception.code, "EPISODE_SCOPE_REQUIRED")
+
+    def test_presentation_repair_only_for_drama_studio(self) -> None:
+        ov = {
+            "presentation": {
+                "workspace": {
+                    "multiTurn": {
+                        "seriesFields": ["style", "series"],
+                        "stageActions": [
+                            {"action": "assemble_episode"},
+                            {"action": "assemble_episode", "inputFields": ["idea"]},
+                        ],
+                    }
+                }
+            }
+        }
+        expected_pres = {
+            "workspace": {
+                "multiTurn": {
+                    "seriesFields": ["series_bible", "style", "series"],
+                    "stageActions": [
+                        {"action": "assemble_episode", "inputFields": ["auto_subtitles"], "showInputFields": True},
+                        {"action": "assemble_episode", "inputFields": ["idea", "auto_subtitles"], "showInputFields": True},
+                    ],
+                }
+            }
+        }
+        svc, repo = self._service()
+        for pkg_id, should_repair in (("drama_studio", True), ("drama_episode", False), ("story_video", False)):
+            cfg = StoredPackageConfig(pkg_id, 3, ov, "2026-01-01T00:00:00Z")
+            repo.configs[pkg_id] = cfg
+            actual = svc._effective_summary(_make_manifest(pkg_id), cfg).presentation
+            self.assertEqual(actual, expected_pres if should_repair else ov["presentation"])
+
+
+class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
+    def _runtime(self, extensions=None, tmp: Path | None = None):
+        from backend.domains.packages.runtime import PackageRuntime
+
+        if tmp is None:
+            t = tempfile.TemporaryDirectory()
+            self.addCleanup(t.cleanup)
+            tmp = Path(t.name)
+        repo = _RecordingRepo()
+        rt = PackageRuntime(None, None, None, repo, data_dir=tmp, extensions=extensions)
+        return rt, repo
+
+    async def test_save_asset_gate_by_contract(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((ExtensionContract(package_ids=("asset_pkg",), asset_save=True),))
+        rt, _ = self._runtime(extensions=reg)
+
+        async def fake_source(run_id, execution):
+            raise ApiError(404, "REACHED_SOURCE", "reached source")
+
+        rt._source_run = fake_source
+        for pkg_id, should_pass_gate in (
+            ("asset_pkg", True), ("drama_studio", False), ("drama_episode", False), ("story_video", False), ("other", False),
+        ):
+            execution = PackageExecution(pkg_id, "run1", None, "u1")
+            with self.assertRaises(ApiError) as ctx:
+                await rt.save_asset({"source": {"runId": "r1", "outputKey": "k"}}, None, execution)
+            if should_pass_gate:
+                self.assertEqual(ctx.exception.code, "REACHED_SOURCE")
+            else:
+                self.assertEqual(ctx.exception.code, "INVALID_ASSET_REFERENCE")
+        rt_def, _ = self._runtime()
+        rt_def._source_run = fake_source
+        for pkg_id in ("drama_studio", "drama_episode", "story_video"):
+            with self.assertRaises(ApiError) as ctx:
+                await rt_def.save_asset(
+                    {"source": {"runId": "r1", "outputKey": "k"}}, None, PackageExecution(pkg_id, "run1", None, "u1")
+                )
+            self.assertEqual(ctx.exception.code, "REACHED_SOURCE", pkg_id)
+
+    async def test_write_export_dispatch_matrix(self) -> None:
+        rt, repo = self._runtime()
+        calls = []
+
+        def make_handler(tag):
+            async def _handler(plan, execution):
+                calls.append((tag, execution.package_id))
+                return {"via": tag}
+            return _handler
+
+        rt._compose_episode = make_handler("episode-video")
+        rt._extract_video_keyframes = make_handler("video-keyframes")
+        rt._split_storyboard_panels = make_handler("split-storyboard-panels")
+        rt._concat_segment_clips = make_handler("concat-segment-clips")
+        rt._compose_story_video = make_handler("story-video")
+
+        repo.runs["prun1"] = StoredPackageRun(
+            package_run_id="prun1", package_id="story_video", owner_user_id="u1", status="running",
+            max_reserved_credits=0, settled_credits=0, revision=1, snapshot={}, created_at="t", updated_at="t",
+        )
+
+        async def fake_export_source(source, kind, execution):
+            return b"img-bytes", ".png"
+
+        rt._export_source = fake_export_source
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rt._export_root = Path(tmp)
+
+            for pid in ("drama_studio", "drama_episode"):
+                ex = PackageExecution(pid, "prun1", None, "u1")
+                for kind, tag in (
+                    ("episode-video", "episode-video"),
+                    ("video-keyframes", "video-keyframes"),
+                    ("split-storyboard-panels", "split-storyboard-panels"),
+                    ("concat-segment-clips", "concat-segment-clips"),
+                ):
+                    out = await rt.write_export({"kind": kind}, ex)
+                    self.assertEqual(out, {"via": tag})
+                for kind in ("story-video", "story-timeline", "unknown"):
+                    with self.assertRaises(ApiError) as ctx:
+                        await rt.write_export({"kind": kind}, ex)
+                    self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+            ex_story = PackageExecution("story_video", "prun1", None, "u1")
+            out = await rt.write_export({"kind": "story-video"}, ex_story)
+            self.assertEqual(out, {"via": "story-video"})
+            for kind in ("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips", "nope"):
+                with self.assertRaises(ApiError) as ctx:
+                    await rt.write_export({"kind": kind}, ex_story)
+                self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+            tl = await rt.write_export({"kind": "story-timeline", "images": ["img"], "srt": "s", "fcpxml": "x"}, ex_story)
+            self.assertIn("/api/v1/self/packages/story_video/runs/prun1/export", tl["bundle"]["path"])
+
+            ex_other = PackageExecution("other_pkg", "prun1", None, "u1")
+            for kind in ("episode-video", "story-video", "story-timeline"):
+                with self.assertRaises(ApiError) as ctx:
+                    await rt.write_export({"kind": kind}, ex_other)
+                self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+            with self.assertRaises(ApiError) as ctx:
+                await rt.write_export(None, ex_story)  # type: ignore[arg-type]
+            self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+            with self.assertRaises(ApiError) as ctx:
+                await rt.write_export({"kind": "story-timeline"}, PackageExecution("story_video", None, None, "u1"))
+            self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+    async def test_write_export_unmapped_contract_kind_rejected(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((
+            ExtensionContract(
+                package_ids=("custom_export_pkg",),
+                export_kinds=("brand-new-kind", "story-timeline"),
+            ),
+        ))
+        rt, repo = self._runtime(extensions=reg)
+        repo.runs["prun_custom"] = StoredPackageRun(
+            package_run_id="prun_custom", package_id="custom_export_pkg", owner_user_id="u1", status="running",
+            max_reserved_credits=0, settled_credits=0, revision=1, snapshot={}, created_at="t", updated_at="t",
+        )
+
+        async def fake_export_source(source, kind, execution):
+            return b"img-bytes", ".png"
+
+        rt._export_source = fake_export_source
+        ex = PackageExecution("custom_export_pkg", "prun_custom", None, "u1")
+        with self.assertRaises(ApiError) as ctx:
+            await rt.write_export(
+                {
+                    "kind": "brand-new-kind",
+                    "images": [{"runId": "r1", "outputKey": "k"}],
+                    "srt": "1\n00:00:00,000 --> 00:00:01,000\nhi\n",
+                    "fcpxml": "<fcpxml/>",
+                },
+                ex,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+        tl = await rt.write_export(
+            {"kind": "story-timeline", "images": [{"runId": "r1", "outputKey": "k"}], "srt": "s", "fcpxml": "<fcpxml/>"},
+            ex,
+        )
+        self.assertIn("/api/v1/self/packages/custom_export_pkg/runs/prun_custom/export", tl["bundle"]["path"])
+
+    async def test_read_export_three_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rt, repo = self._runtime(tmp=Path(tmp))
+            export_base = Path(tmp) / "package-exports"
+            pr = Principal(user_id="u1", username="u", role="user", enabled=True)
+            run_by_pkg = {
+                "drama_studio": "prun_studio",
+                "drama_episode": "prun_episode",
+                "story_video": "prun_story",
+                "other_pkg": "prun_other",
+            }
+            for pkg_id, run_id in run_by_pkg.items():
+                repo.runs[run_id] = StoredPackageRun(
+                    package_run_id=run_id, package_id=pkg_id, owner_user_id="u1", status="completed",
+                    max_reserved_credits=0, settled_credits=0, revision=1, snapshot={}, created_at="t", updated_at="t",
+                )
+                run_dir = export_base / run_id
+                run_dir.mkdir(parents=True)
+                (run_dir / "story-edit-package.zip").write_bytes(b"zip-bytes")
+            for pkg_id in ("drama_studio", "drama_episode"):
+                (export_base / run_by_pkg[pkg_id] / "episode.mp4").write_bytes(b"ep-video-bytes")
+            (export_base / run_by_pkg["story_video"] / "story.mp4").write_bytes(b"story-video-bytes")
+
+            for pkg_id in ("drama_studio", "drama_episode", "story_video"):
+                res = await rt.read_export(pkg_id, run_by_pkg[pkg_id], pr)
+                self.assertEqual(res.media_type, "video/mp4", pkg_id)
+
+            (export_base / run_by_pkg["story_video"] / "story.mp4").unlink()
+            res = await rt.read_export("story_video", run_by_pkg["story_video"], pr)
+            self.assertEqual(res.media_type, "application/zip")
+
+            # story-edit-package.zip is still present; strict drama contracts must 404 on missing mp4.
+            (export_base / run_by_pkg["drama_studio"] / "episode.mp4").unlink()
+            (export_base / run_by_pkg["drama_episode"] / "episode.mp4").unlink()
+            for pkg_id in ("drama_studio", "drama_episode"):
+                run_id = run_by_pkg[pkg_id]
+                with self.assertRaises(ApiError) as ctx:
+                    await rt.read_export(pkg_id, run_id, pr)
+                self.assertEqual(ctx.exception.status_code, 404, pkg_id)
+                self.assertEqual(ctx.exception.code, "OBJECT_NOT_FOUND", pkg_id)
+
+            res = await rt.read_export("other_pkg", run_by_pkg["other_pkg"], pr)
+            self.assertEqual(res.media_type, "application/zip")
+
+
+class CreationFenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_commit_uses_configured_package_id_and_rejects_empty(self) -> None:
+        from backend.domains.packages.creation_fence import CreationFence
+
+        async def reauth():
+            return Principal(user_id="u1", username="u", role="user", enabled=True)
+
+        recorded = []
+
+        class FakeRepo:
+            async def create_private_ledger(self, package_id, **kwargs):
+                recorded.append(package_id)
+                return package_id
+
+        for pid in ("custom_ledger_pkg", "", "drama_episode"):
+            fence = CreationFence(
+                owner_id="u1", action="create_series", series="S", episode_no=None,
+                shard="s1", series_shard="series_S", index_revision=0, index_value=None,
+                series_revision=0, series_value=None, reauthorize=reauth, package_id=pid,
+            )
+            fence._staged["s1"] = (1, {"series": "S", "series_bible": "bible"})
+            fence._staged["episode-state"] = (1, {"series": {"S": {"series": "S"}}, "seriesList": ["S"], "episodes": {}})
+            if not pid:
+                with self.assertRaises(ValueError):
+                    await fence.commit(FakeRepo(), "run1", {"series_bible": "bible"}, {"action": "create_series"}, {})
+            else:
+                out = await fence.commit(FakeRepo(), "run1", {"series_bible": "bible"}, {"action": "create_series"}, {})
+                self.assertEqual(out, pid)
+        self.assertEqual(recorded, ["custom_ledger_pkg", "drama_episode"])
+
+    def test_creation_fence_default_package_id_empty(self) -> None:
+        from backend.domains.packages.creation_fence import CreationFence
+
+        async def reauth():
+            return Principal(user_id="u1", username="u", role="user", enabled=True)
+
+        fence = CreationFence(
+            owner_id="u1", action="create_series", series="S", episode_no=None,
+            shard="s1", series_shard="series_S", index_revision=0, index_value=None,
+            series_revision=0, series_value=None, reauthorize=reauth,
+        )
+        self.assertEqual(fence.package_id, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

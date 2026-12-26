@@ -48,6 +48,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
     from backend.domains.credits.service import CreditService
     from backend.domains.feedback.repo import MemoryFeedbackRepo, PostgresFeedbackRepo
     from backend.domains.feedback.service import FeedbackService
+    from backend.domains.packages.extensions import get_default_extension_registry
     from backend.domains.packages.repo import MemoryPackageRepo, PostgresPackageRepo
     from backend.domains.packages.runtime import PackageRuntime
     from backend.domains.packages.service import CodePackageService
@@ -154,8 +155,10 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         scene_service=scene_svc,
         admission_gate=admission_gate,
     )
+    extensions = get_default_extension_registry()
     package_runtime = PackageRuntime(scene_svc, run_svc, asset_svc, pkg_repo, data_dir=context.data_dir,
-                                      video_postproc=video_postproc_svc, admission_gate=admission_gate)
+                                      video_postproc=video_postproc_svc, admission_gate=admission_gate,
+                                      extensions=extensions)
     async def _read_child_runs(package_run_id: str) -> list[dict[str, Any]]:
         listed = await run_svc.list_runs(package_run_id=package_run_id, limit=50)
         return [item.model_dump(mode="json") for item in listed.items]
@@ -168,6 +171,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         child_runs_reader=_read_child_runs,
         admission_gate=admission_gate,
         generation_id=context.generation_id,
+        extensions=extensions,
     )
     credit_svc.bind_package_validator(pkg_svc.require_bindable_package)
     fb_svc = FeedbackService(fb_repo, auth_service=auth_svc)
