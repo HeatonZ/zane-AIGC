@@ -307,6 +307,9 @@ def _to_run_response(r: StoredPackageRun, *, billable: bool, title: str = "") ->
         snapshot=deepcopy(r.snapshot),
         createdAt=r.created_at,
         updatedAt=r.updated_at,
+        generationId=r.generation_id,
+        cancelRequestedAt=r.cancel_requested_at,
+        cancelReason=r.cancel_reason,
         packageRun=proj,
     )
 
@@ -431,6 +434,7 @@ class CodePackageService:
         child_runs_reader: ChildRunsReaderFn | None = None,
         clock: Callable[[], datetime] | None = None,
         admission_gate: Any | None = None,
+        generation_id: str | None = None,
     ) -> None:
         self._repo = repo
         self._packages_root = packages_root.resolve() if packages_root is not None else None
@@ -445,6 +449,7 @@ class CodePackageService:
         self._active_tasks: dict[str, asyncio.Task[CodePackageRunResponse]] = {}
         self._cancel_reasons: dict[str, str] = {}
         self._lease_owner = f"pkg-{uuid.uuid4().hex}"
+        self._generation_id = generation_id
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._last_orphan_sweep = 0.0
         self._orphan_lock = asyncio.Lock()
@@ -474,23 +479,32 @@ class CodePackageService:
                 if row.snapshot.get("releaseAdmissionGuard") is True:
                     continue
                 snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
-                snap["error"] = {
-                    "code": "PACKAGE_INTERRUPTED_ON_RESTART",
-                    "message": "服务重启导致场景包运行中断，预扣积分已退回，可重新发起。",
-                }
-                await self._repo.finalize_package_run(
+                cancelled = row.cancel_requested_at is not None
+                reason = row.cancel_reason or "user_cancelled"
+                snap["error"] = (
+                    {"code": "PACKAGE_RUN_CANCELLED", "message": reason}
+                    if cancelled
+                    else {
+                        "code": "PACKAGE_INTERRUPTED_ON_RESTART",
+                        "message": "服务重启导致场景包运行中断，预扣积分已退回，可重新发起。",
+                    }
+                )
+                fin = await self._repo.finalize_package_run(
                     row.package_run_id,
                     status="failed",
                     billable=row.max_reserved_credits > 0,
                     actual_charged_credits=0,
                     snapshot=snap,
                 )
+                if fin.status != "failed":
+                    continue
                 recovered += 1
                 log(
                     "warn",
-                    "package.run.orphan_recovered",
+                    "package.run.cancelled" if cancelled else "package.run.orphan_recovered",
                     packageId=row.package_id,
                     packageRunId=row.package_run_id,
+                    reason=reason if cancelled else None,
                     refundedCredits=row.max_reserved_credits,
                 )
             if len(page) < 100:
@@ -515,11 +529,23 @@ class CodePackageService:
         ]
         if not ids:
             return 0
-        return await self._repo.renew_package_run_leases(
+        renewed = await self._repo.renew_package_run_leases(
             lease_owner=self._lease_owner,
             package_run_ids=ids,
             lease_ttl_seconds=_LEASE_TTL_SECONDS,
         )
+        requested = await self._repo.list_cancel_requested_package_runs(
+            lease_owner=self._lease_owner,
+            package_run_ids=ids,
+        )
+        for row in requested:
+            run_id = row.package_run_id
+            task = self._active_tasks.get(run_id)
+            if task is None or task.done() or run_id in self._cancel_reasons:
+                continue
+            self._cancel_reasons[run_id] = row.cancel_reason or "user_cancelled"
+            task.cancel()
+        return renewed
 
     async def _lease_heartbeat_loop(self) -> None:
         while True:
@@ -1022,6 +1048,7 @@ class CodePackageService:
             },
             lease_owner=self._lease_owner,
             lease_ttl_seconds=_LEASE_TTL_SECONDS,
+            generation_id=self._generation_id,
         )
         self._ensure_heartbeat_task()
         logs: list[dict[str, Any]] = []
@@ -1105,6 +1132,12 @@ class CodePackageService:
                     if episode_fence.revision <= initial_episode_revision or not confirmed:
                         raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
                 if not isinstance(episode_fence, CreationFence):
+                    # Close the window between a DB cancel request and local task notification:
+                    # a completion only wins if no cancel request was persisted before it settled.
+                    latest = await self._repo.get_package_run(pkg_run_id)
+                    if latest is not None and latest.status == "running" and latest.cancel_requested_at is not None:
+                        self._cancel_reasons.setdefault(pkg_run_id, latest.cancel_reason or "user_cancelled")
+                        raise asyncio.CancelledError()
                     fin = await self._repo.finalize_package_run(
                         pkg_run_id, status="completed", billable=billable,
                         actual_charged_credits=charged_acc[0], snapshot=completion,
@@ -1119,8 +1152,8 @@ class CodePackageService:
                 )
                 return _to_run_response(fin, billable=billable, title=man.title)
             except BaseException as exc:
-                is_cancelled = isinstance(exc, asyncio.CancelledError)
                 cancel_reason = self._cancel_reasons.pop(pkg_run_id, None)
+                is_cancelled = isinstance(exc, asyncio.CancelledError)
                 if admission is not None and admission.hold_required(exc, permit, explicit_cancel=cancel_reason is not None):
                     hold = admission.parent_wait(permit)
                     try:
@@ -1217,7 +1250,6 @@ class CodePackageService:
         owner_scope: str | None,
         reason: str = "user_cancelled",
     ) -> CodePackageRunResponse:
-        await self._ensure_orphans_recovered()
         if owner_scope is not None:
             self._authorize_package(principal, package_id)
         row = await self._repo.get_package_run(package_run_id)
@@ -1228,39 +1260,54 @@ class CodePackageService:
         if row.status != "running":
             return _to_run_response(row, billable=row.max_reserved_credits > 0, title=title)
 
-        clean_reason = (reason or "user_cancelled").strip()[:200] or "user_cancelled"
+        # Do not settle orphans inline here: persist the cancel request first so an
+        # expired/lease-less row settles as PACKAGE_RUN_CANCELLED via orphan recovery.
         task = self._active_tasks.get(package_run_id)
+        local_live = task is not None and not task.done()
+        clean_reason = (reason or "user_cancelled").strip()[:200] or "user_cancelled"
+        snapshot = row.snapshot if isinstance(row.snapshot, dict) else {}
+        if not local_live and snapshot.get("releaseAdmissionGuard") is True:
+            # Cross-generation delivery is safe only when this host's shared AdmissionGate
+            # still holds a live permit for the run (another generation is executing it) and
+            # that permit is not in a reconciliation hold. Permits disappear when the task
+            # finishes, even if lease expiry has not elapsed and the hold note failed to save.
+            requestable = getattr(self._admission_gate, "cancel_requestable_parent", None)
+            if not (callable(requestable) and requestable(package_run_id)):
+                raise ApiError(409, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED",
+                               "父运行不再在线或存在未确认子任务回执，请先核对原有回执；不会自动重发或结算")
+
+        requested = await self._repo.request_package_run_cancel(package_run_id, clean_reason)
+        if requested is None:
+            # Terminal race (completed/failed or reclaimed): never cancel a finished task or re-settle.
+            actual = await self._repo.get_package_run(package_run_id)
+            if actual is None:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
+            return _to_run_response(actual, billable=actual.max_reserved_credits > 0, title=title)
+
+        stored_reason = requested.cancel_reason or clean_reason
         if task is not None and not task.done():
-            self._cancel_reasons[package_run_id] = clean_reason
-            task.cancel()
+            if package_run_id not in self._cancel_reasons:
+                self._cancel_reasons[package_run_id] = stored_reason
+                task.cancel()
             try:
                 return await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
             except (TimeoutError, asyncio.CancelledError):
-                pass
+                current = await self._repo.get_package_run(package_run_id)
+                return _to_run_response(
+                    current if current is not None else requested,
+                    billable=row.max_reserved_credits > 0,
+                    title=title,
+                )
 
-        if row.snapshot.get("releaseAdmissionGuard") is True:
-            raise ApiError(409, "PACKAGE_ADMISSION_RECONCILIATION_REQUIRED",
-                           "父运行不再在线，请先核对原有回执；不会自动重发或结算")
-        snap = deepcopy(row.snapshot) if isinstance(row.snapshot, dict) else {}
-        snap["error"] = {
-            "code": "PACKAGE_RUN_CANCELLED",
-            "message": clean_reason,
-        }
-        fin = await self._repo.finalize_package_run(
-            package_run_id,
-            status="failed",
-            billable=row.max_reserved_credits > 0,
-            actual_charged_credits=0,
-            snapshot=snap,
-        )
+        # Persisted for a peer owner or an expired lease; never settle another generation's task here.
         log(
-            "warn",
-            "package.run.cancelled",
+            "info",
+            "package.run.cancel_requested",
             packageId=package_id,
             packageRunId=package_run_id,
-            reason=clean_reason,
+            reason=stored_reason,
         )
-        return _to_run_response(fin, billable=row.max_reserved_credits > 0, title=title)
+        return _to_run_response(requested, billable=requested.max_reserved_credits > 0, title=title)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         # Hooks can write package state without creating a persisted package run.

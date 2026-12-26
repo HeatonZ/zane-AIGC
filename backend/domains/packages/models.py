@@ -89,6 +89,9 @@ class CodePackageRunResponse(BaseModel):
     snapshot: dict[str, Any] = Field(default_factory=dict)
     createdAt: str
     updatedAt: str
+    generationId: str | None = None
+    cancelRequestedAt: str | None = None
+    cancelReason: str | None = None
     packageRun: dict[str, Any] | None = None
 
 class CodePackageRunListResponse(BaseModel):
