@@ -852,8 +852,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
-  const explicitDialogueOverride = Boolean(hasExplicitDialogue && (dialogueInfo.entries.length > 0 || explicitEmptyDialogue))
-    || Boolean(!hasExplicitDialogue && !explicitBriefChanged && hasStoredDialogueEntries);
+  const explicitDialogueOverride = hasExplicitDialogue
+    || Boolean(!explicitBriefChanged && hasStoredDialogueEntries);
   const briefForPrompt = (explicitDialogueOverride && !explicitBriefChanged)
     ? stripInlineDialogueFromBrief(brief)
     : brief;
@@ -1239,11 +1239,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         if (Array.isArray(record.panels) && record.panels.length && !explicitBriefChanged) {
           record.panels = record.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }));
         }
-      } else if (hasExplicitDialogue) {
+      } else if (explicitEmptyDialogue) {
         record.dialogue_lines = [];
         record.dialogue_entries = [];
+        record.brief = stripInlineDialogueFromBrief(brief);
+        record.speakers = [];
+        if (Array.isArray(record.panels) && record.panels.length) {
+          record.panels = record.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }));
+        }
       }
-      record.target_seconds = seconds;
+      record.target_seconds = sceneInputs.time;
       if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
       if (explicitStoryboardRef) {
         record.storyboard_image = explicitStoryboardRef;

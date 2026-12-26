@@ -18,10 +18,10 @@ Hermes 经 A2A 反馈两条实测问题（2026-12-26）：
 - 新增 `isExplicitEmptyDialogueInput`：识别空数组与字符串 `"[]"` 为显式空；空字符串与 `null`/`undefined` 仍视为未传。
 - `explicitEmptyDialogue` 时：
   - `buildCharacterDialogueBlock` 的 `plannedDialogueLines`/`plannedSpeakers` 传空（不用存档回落）；
-  - `explicitDialogueOverride` 为 true（用于剥离存档 brief 分镜行里的「台词：」列）；`briefForPrompt` 只在 `!explicitBriefChanged`（brief 来自存档）时剥离；
+  - `explicitDialogueOverride` 为 true（用于剥离存档 brief 分镜行里的「台词：」列；只要显式传了 dialogue 就为 true，含全部被过滤的情况）；`briefForPrompt` 只在 `!explicitBriefChanged`（brief 来自存档）时剥离；
   - `effectiveH3Beats` 去掉 beat 的 `dialogue`/`speaker`；
   - H3 `dialogueLines` 参数在显式 dialogue 无 entries 时不再回落 `plannedSeg.dialogue_lines`；
-  - 正式出片落账时清空 `record.dialogue_lines`/`dialogue_entries`，避免下次不重复传参数时又回落；dry_run 不落账。
+  - 正式出片落账时清空 `record.dialogue_lines`/`dialogue_entries`/`record.speakers`，清掉 `record.panels[].dialogue/speaker`，并将 `record.brief` 写成剥离「台词：」列后的文本——确保**下一次省略 dialogue/brief 的重拍**也不会从 brief 或 panels 重新派生出旧台词；dry_run 不落账。
 - preflight：`target_seconds` 有效范围改为 3–30（整数/小数先过范围，沿用原有取整逻辑），报错文案 `3–30` 与 `target_seconds` 值保持点名。
 - produce `sceneInputs.time` 下限夹紧 2 → 3（覆盖未显式传 `target_seconds` 而存档目标值为 2 的场景）。
 

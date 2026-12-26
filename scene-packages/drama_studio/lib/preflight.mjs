@@ -188,7 +188,7 @@ export function validateSegmentPreflight({
         "INVALID_TARGET_SECONDS",
         `单段目标时长 target_seconds=${inputs.target_seconds} 超出视频场景可生成范围（3–30 秒）`,
         {
-          fixHint: `请将 target_seconds 调整为 3–30 之间的整数（当前体裁推荐 ${rec} 秒）。`,
+          fixHint: `请将 target_seconds 调整为 3–30 之间（当前体裁推荐 ${rec} 秒）。`,
           suggestedInputs: { target_seconds: rec },
         },
       );

@@ -97,6 +97,62 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
     expect(after.segments.s01.dialogue_entries || []).toEqual([]);
   });
 
+  test("正式 dialogue: [] 出片后，下次省略 dialogue/brief 的重拍不再出现 brief 台词列里的旧台词", async () => {
+    const { mock } = makeMock();
+    const seg = {
+      ...storedDialogueSegment(),
+      brief: "1｜近景｜手按桌沿｜台词：魏逆生：归我，还是归族里？",
+    };
+    const { pkg, eKey } = await seedStoredSegment(mock, seg);
+
+    await pkg.run({
+      action: "produce_segment",
+      inputs: {
+        series: SERIES,
+        episode_no: "1",
+        segment: "s01",
+        dialogue: [],
+        target_seconds: 3,
+      },
+    });
+
+    const after = (await mock.framework.store.get(eKey)).value;
+    expect(after.segments.s01.dialogue_lines).toEqual([]);
+    expect(after.segments.s01.dialogue_entries).toEqual([]);
+
+    const retake = await pkg.run({
+      action: "produce_segment",
+      inputs: { series: SERIES, episode_no: "1", segment: "s01", dry_run: true },
+    });
+    const prompt = retake.outputs.sceneInputsPreview.prompt;
+    expect(prompt).not.toContain("归我，还是归族里");
+    expect(prompt).not.toContain("says: <d>");
+  });
+
+  test("正式 dialogue: [] 出片（另传新 brief）后，省略参数重拍不再从存档 panels 派生旧台词", async () => {
+    const { mock } = makeMock();
+    const seg = {
+      ...storedDialogueSegment(),
+      panels: [
+        { panel_index: 1, shot_type: "近景", visual: "手按桌沿", speaker: "魏逆生", dialogue: "归我，还是归族里？" },
+      ],
+    };
+    const { pkg } = await seedStoredSegment(mock, seg);
+
+    await pkg.run({
+      action: "produce_segment",
+      inputs: { ...explicitEmptyInputs, dialogue: [], target_seconds: 3 },
+    });
+
+    const retake = await pkg.run({
+      action: "produce_segment",
+      inputs: { series: SERIES, episode_no: "1", segment: "s01", dry_run: true },
+    });
+    const prompt = retake.outputs.sceneInputsPreview.prompt;
+    expect(prompt).not.toContain("归我，还是归族里");
+    expect(prompt).not.toContain("says: <d>");
+  });
+
   test("省略 dialogue 时仍沿用存档台词，不被空数组规则误伤", async () => {
     const { mock } = makeMock();
     const { pkg } = await seedStoredSegment(mock, storedDialogueSegment());
@@ -173,6 +229,30 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
       },
     });
     const prompt = dry.outputs.sceneInputsPreview.prompt;
+    expect(prompt).not.toContain("归我，还是归族里");
+    expect(prompt).toContain("手按桌沿");
+  });
+
+  test("显式 dialogue 全被过滤（如只传旁白被拦）时，也不把存档 brief/存档行里的旧台词拼进提示词", async () => {
+    const { mock } = makeMock();
+    const seg = {
+      ...storedDialogueSegment(),
+      brief: "1｜近景｜手按桌沿｜台词：魏逆生：归我，还是归族里？",
+    };
+    const { pkg } = await seedStoredSegment(mock, seg);
+    const dry = await pkg.run({
+      action: "produce_segment",
+      inputs: {
+        series: SERIES,
+        episode_no: "1",
+        segment: "s01",
+        dialogue: [{ speaker: "旁白", text: "画外音独白测试" }],
+        dry_run: true,
+      },
+    });
+    const prompt = dry.outputs.sceneInputsPreview.prompt;
+    expect(dry.outputs.narrationViolations.length).toBeGreaterThanOrEqual(1);
+    expect(prompt).not.toContain("画外音独白测试");
     expect(prompt).not.toContain("归我，还是归族里");
     expect(prompt).toContain("手按桌沿");
   });
