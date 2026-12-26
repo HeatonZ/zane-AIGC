@@ -874,6 +874,53 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_built_in_worker_closes_serve_on_host_loop(self) -> None:
         await self._assert_generation_close_stops_serve(worker_build=True)
 
+    async def test_host_owned_tela_manager_survives_generation_close_and_stops_on_host_close(self) -> None:
+        from types import SimpleNamespace
+        from backend.hotupdate.cancel import CancelRegistry
+        from backend.hotupdate.host import RuntimeHost
+        from backend.hotupdate.policy import PROTECTED_BACKEND_FILES
+        from backend.engine.queue import MemoryRunStore
+        from backend.engine.scheduler import ResourceScheduler
+
+        self.assertIn("backend/engine/tela_serve.py", PROTECTED_BACKEND_FILES)
+
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        process = manager._process
+
+        # Generation close must NOT stop a host-owned TelaServeManager.
+        context = SimpleNamespace(tela_serve_manager=manager)
+        services = {"run_executor": object(), "tela_serve_manager": manager}
+        with patch("backend.runtime.build.build_services", return_value=services), \
+             patch("backend.runtime.build.build_apps", return_value=(object(), None)):
+            generation = build_generation(context)
+        generation["close"]()
+        await asyncio.sleep(0)
+        self.assertFalse(process.terminated)
+        self.assertIsNotNone(manager._process)
+
+        # RuntimeHost shares the same host-owned manager in every GenerationBuildContext
+        # and stops it when the host itself closes.
+        from backend.core.config import BackendSettings
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            host = RuntimeHost(
+                settings=BackendSettings(source_root=root / "src", data_dir=root / "data", release_id="v-test"),
+                db=None,
+                run_store=MemoryRunStore(),
+                scheduler=ResourceScheduler(),
+                cancel_registry=CancelRegistry(),
+                tela_serve_manager=manager,
+            )
+            ctx1 = host._build_context(release_id="v1")
+            ctx2 = host._build_context(release_id="v2")
+            self.assertIs(ctx1.tela_serve_manager, manager)
+            self.assertIs(ctx2.tela_serve_manager, manager)
+
+            await host.close()
+        self.assertTrue(process.terminated)
+        self.assertIsNone(manager._process)
+
     async def test_free_failure_is_only_logged(self) -> None:
         manager, _order, _payloads, _spawned = self._manager(free_status=502)
         await self._started(manager)

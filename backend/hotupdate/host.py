@@ -166,6 +166,7 @@ class RuntimeHost:
         retain_seconds: float = 300,
         max_retained_generations: int = 2,
         admission_gate: Any | None = None,
+        tela_serve_manager: Any | None = None,
     ) -> None:
         if not 0 <= retain_seconds < float("inf") or max_retained_generations < 1:
             raise ValueError("invalid generation retention settings")
@@ -196,6 +197,25 @@ class RuntimeHost:
         self.run_store = run_store
         self.scheduler = scheduler
         self.cancel_registry = cancel_registry
+        if tela_serve_manager is None:
+            from backend.engine.tela_serve import TelaServeManager
+
+            async def _is_run_active() -> bool:
+                for status in ("queued", "running", "cancelling", "waiting"):
+                    rows = await self.run_store.list_runs(
+                        project_key=None,
+                        owner_user_id=None,
+                        status=status,
+                        limit=1,
+                        after_created_at=None,
+                        after_run_id=None,
+                    )
+                    if rows:
+                        return True
+                return False
+
+            tela_serve_manager = TelaServeManager(is_run_active=_is_run_active)
+        self.tela_serve_manager = tela_serve_manager
         self.admission_gate = admission_gate
         self.manage_db_lifecycle = manage_db_lifecycle
         self.auto_migrate = auto_migrate
@@ -379,6 +399,7 @@ class RuntimeHost:
             secure_cookies=self.secure_cookies,
             trusted_origin=self.trusted_origin,
             admission_gate=self.admission_gate,
+            tela_serve_manager=self.tela_serve_manager,
         )
 
     def _acquire_frontend(self, code_snapshot: Path, release_id: str) -> Any | None:
@@ -1069,5 +1090,10 @@ class RuntimeHost:
                             _logger.exception("generation shutdown failed: %s", generation.generation_id)
                 self._retained.clear()
                 self._current = None
+                if self.tela_serve_manager is not None:
+                    try:
+                        await self.tela_serve_manager.stop()
+                    except Exception:
+                        _logger.exception("host tela_serve_manager shutdown failed")
             finally:
                 await self._close_database()

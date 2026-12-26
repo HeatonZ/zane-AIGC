@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _PROTECTED = (
     "backend/core/db.py", "backend/core/config.py", "backend/core/errors.py",
     "backend/engine/queue.py", "backend/engine/scheduler.py",
-    "backend/engine/contracts.py", "backend/domains/credits/units.py",
+    "backend/engine/contracts.py", "backend/engine/tela_serve.py", "backend/domains/credits/units.py",
 )
 _PACKAGE_JSON = '{"name":"fixture","private":true,"version":"0.15.0","scripts":{"start":"bun src.mjs"}}'
 
