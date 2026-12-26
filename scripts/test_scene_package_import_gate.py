@@ -1,5 +1,6 @@
 """Behavioral controls for the AST-only scene-package gate (never run fixtures)."""
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,11 @@ class ScenePackageImportGateTests(unittest.TestCase):
             self.fail("checker must emit a JSON report even on scan errors: " + result.stdout + result.stderr)
         for field in ("scannedFiles", "skippedFiles", "rawFindings", "exemptions", "violations", "diagnostics"):
             self.assertIsInstance(report[field], list, field)
-        self.assertEqual(len(report["rawFindings"]), len(report["exemptions"]) + len(report["violations"]))
+        def finding_key(finding):
+            return tuple(finding[field] for field in ("file", "line", "column", "rule", "specifier", "kind"))
+        self.assertEqual(Counter(map(finding_key, report["rawFindings"])),
+                         Counter(map(finding_key, report["exemptions"])) +
+                         Counter(map(finding_key, report["violations"])))
         return report
 
     def forbidden(self, source, specifier, *, file="new_package/index.mjs", line=1, column=None):
@@ -97,15 +102,22 @@ class ScenePackageImportGateTests(unittest.TestCase):
         self.assertEqual(report["scannedFiles"], scanned)
         self.assertEqual(report["skippedFiles"], skipped)
         self.assertEqual(report["skippedTestFiles"], len(skipped))
-        self.assertIn(LEGACY, scanned)
+        if (scene_root / LEGACY).is_file():
+            self.assertIn(LEGACY, scanned, "archived source must remain in scan scope")
         self.assertEqual(report["violations"], [])
         self.assertEqual(report["diagnostics"], [])
-        self.assertEqual(len(report["rawFindings"]), 14)
-        self.assertEqual(len(report["exemptions"]), 14)
-        counts = {}
+        # Counts are observed, not frozen: removing a legitimate UI fetch must
+        # not fail the gate. The fixture tests pin the exact exemption policy.
         for finding in report["exemptions"]:
-            counts[finding["file"]] = counts.get(finding["file"], 0) + 1
-        self.assertEqual(counts, {UI_FILES[0]: 8, UI_FILES[1]: 1, UI_FILES[2]: 4, LEGACY: 1})
+            if finding["file"] == LEGACY:
+                self.assertEqual((finding["rule"], finding["kind"], finding["specifier"], finding["line"]),
+                                 ("forbidden-module", "static-import", "node:fs/promises", 1))
+                self.assertFalse((scene_root / "legacy/package.json").exists())
+                self.assertFalse((scene_root / "legacy/story_video/package.json").exists())
+            else:
+                self.assertIn(finding["file"], UI_FILES)
+                self.assertEqual((finding["rule"], finding["kind"], finding["specifier"]),
+                                 ("bare-fetch", "fetch-call", "fetch"))
 
     def test_dynamic_node_fs_without_manifest_has_exact_location(self):
         self.forbidden('// inert text\n  import("node:fs");\n', "node:fs", line=2, column=10)
