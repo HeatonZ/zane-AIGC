@@ -34,6 +34,7 @@ class GenerationBuildContext:
     local_only: bool = True
     admission_gate: Any | None = None
     frontend_release_id: str | None = None
+    tela_serve_manager: Any | None = None
 
 
 def build_services(context: GenerationBuildContext) -> dict[str, Any]:
@@ -125,8 +126,11 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
                 return True
         return False
 
-    # 默认关闭；图片/视频/超分共用本 generation 的单一受管实例。
-    tela_serve_manager = TelaServeManager(is_run_active=is_run_active)
+    # 优先复用宿主级共享受管实例（跨热更新保持单租约与常驻模型）；无宿主注入时退回本代自建。
+    host_tela_manager = getattr(context, "tela_serve_manager", None)
+    tela_serve_manager = (
+        host_tela_manager if host_tela_manager is not None else TelaServeManager(is_run_active=is_run_active)
+    )
     providers = build_default_provider_registry(
         js_worker=js_worker,
         settings_repo=settings_repo,
@@ -202,11 +206,16 @@ def build_apps(
         # when frontend hot-update is enabled, or the host's boot release otherwise).
         "frontend_release_id": context.frontend_release_id or context.settings.release_id,
     }
+    admin_services = (
+        {**services, "tela_serve_manager": None}
+        if getattr(context, "tela_serve_manager", None) is not None
+        else services
+    )
     admin_app = create_app(
         context.generation_settings,
         **common,
         public_user_only=False,
-        **services,
+        **admin_services,
     )
     public_app = None
     if public_enabled:
@@ -231,6 +240,7 @@ def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
     executor = services["run_executor"]
 
     manager = services["tela_serve_manager"]
+    host_owned_tela = getattr(context, "tela_serve_manager", None) is not None
     try:
         build_loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -243,6 +253,9 @@ def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
         """Stop generation-owned serve without closing host-owned infrastructure."""
         nonlocal closed, stop_task
         if closed:
+            return
+        closed = True
+        if host_owned_tela or manager is None:
             return
         closed = True
         try:

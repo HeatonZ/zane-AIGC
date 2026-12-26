@@ -23,6 +23,7 @@ PROTECTED_BACKEND_FILES: tuple[str, ...] = (
     "backend/engine/queue.py",
     "backend/engine/scheduler.py",
     "backend/engine/contracts.py",
+    "backend/engine/tela_serve.py",
     "backend/domains/credits/units.py",
 )
 
