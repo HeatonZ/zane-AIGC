@@ -375,13 +375,28 @@ class RuntimeHost:
 
         built.close = close
 
-    def _build_context(self, *, release_id: str, generation_id: str | None = None, frontend_handle: Any | None = None) -> Any:
+    def _build_context(
+        self,
+        *,
+        release_id: str,
+        generation_id: str | None = None,
+        frontend_handle: Any | None = None,
+        snapshot_root: Path | None = None,
+    ) -> Any:
         from backend.runtime.build import GenerationBuildContext
 
         settings = self.settings.model_copy(update={"release_id": release_id})
         static_proxy = frontend_handle.proxy if frontend_handle is not None else self.static_proxy
         frontend_ready = True if frontend_handle is not None else self.frontend_ready
         frontend_release_id = getattr(frontend_handle, "release_id", None)
+        resolved_snapshot: Path | None = None
+        packages_root = self.packages_root
+        if snapshot_root is not None:
+            raw_snapshot = str(snapshot_root).strip()
+            if not raw_snapshot:
+                raise ValueError("snapshot_root must not be empty")
+            resolved_snapshot = Path(raw_snapshot).resolve()
+            packages_root = resolved_snapshot / "scene-packages"
         return GenerationBuildContext(
             settings=self.settings,
             generation_settings=settings,
@@ -390,7 +405,7 @@ class RuntimeHost:
             scheduler=self.scheduler,
             cancel_registry=self.cancel_registry,
             data_dir=Path(self.settings.data_dir),
-            packages_root=self.packages_root,
+            packages_root=packages_root,
             assets_root=self.assets_root,
             bun_executable=getattr(self.settings, "bun_executable", None),
             static_proxy=static_proxy,
@@ -401,6 +416,7 @@ class RuntimeHost:
             admission_gate=self.admission_gate,
             tela_serve_manager=self.tela_serve_manager,
             generation_id=generation_id,
+            snapshot_root=resolved_snapshot,
         )
 
     def _acquire_frontend(self, code_snapshot: Path, release_id: str) -> Any | None:
@@ -472,6 +488,7 @@ class RuntimeHost:
                         release_id=release_id,
                         generation_id=generation_id,
                         frontend_handle=frontend_handle,
+                        snapshot_root=code_snapshot,
                     )
                 )
                 if self.admission_gate is not None:

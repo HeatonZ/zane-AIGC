@@ -36,6 +36,29 @@ class GenerationBuildContext:
     frontend_release_id: str | None = None
     tela_serve_manager: Any | None = None
     generation_id: str | None = None
+    snapshot_root: Path | None = None
+
+
+def _snapshot_packages_root(snapshot_root: Path | str) -> Path:
+    raw = str(snapshot_root).strip()
+    if not raw or raw == ".":
+        raise ValueError("snapshot_root must not be empty")
+    packages_dir = Path(raw).expanduser().resolve() / "scene-packages"
+    if not packages_dir.is_dir():
+        raise ValueError(f"snapshot scene-packages directory is missing: {packages_dir}")
+    return packages_dir
+
+
+def _resolve_packages_root(context: GenerationBuildContext) -> Path | None:
+    """Use the generation snapshot's scene-packages; direct start keeps context.packages_root."""
+    snapshot_root = getattr(context, "snapshot_root", None)
+    if snapshot_root is not None:
+        return _snapshot_packages_root(snapshot_root)
+    if __name__.startswith("_zane_gen_"):
+        # Loaded via GenerationLoader: __file__ is <code_snapshot>/backend/runtime/build.py.
+        # Also covers a boot-time RuntimeHost that predates passing snapshot_root.
+        return _snapshot_packages_root(Path(__file__).resolve().parents[2])
+    return context.packages_root
 
 
 def build_services(context: GenerationBuildContext) -> dict[str, Any]:
@@ -164,7 +187,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
         return [item.model_dump(mode="json") for item in listed.items]
 
     pkg_svc = CodePackageService(
-        pkg_repo, packages_root=context.packages_root,
+        pkg_repo, packages_root=_resolve_packages_root(context),
         js_worker=BunJsWorkerClient(bun_executable=context.bun_executable),
         scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,

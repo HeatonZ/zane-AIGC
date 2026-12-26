@@ -640,6 +640,7 @@ class GenerationSeamTests(unittest.IsolatedAsyncioTestCase):
         source.mkdir()
         snap_dir = self.root / "snapshots" / "s1"
         (snap_dir / "backend" / "migrations").mkdir(parents=True)
+        (snap_dir / "scene-packages").mkdir()
         import hashlib
         import json as _json
         (snap_dir / "package.json").write_text('{"name":"f","private":true,"version":"0.0.1"}', encoding="utf-8")
