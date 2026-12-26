@@ -70,6 +70,78 @@ def _ensure_package_mcp_enabled(pkg: CodePackageSummary) -> None:
         raise ApiError(404, "PACKAGE_MCP_DISABLED", f"该场景包未启用 MCP 服务: {pkg.packageId}")
 
 
+def _run_result_envelope(data: dict[str, Any], rid: str) -> tuple[dict[str, Any], bool]:
+    """Map single-run tool payloads to MCP envelopes.
+
+    - Non-cancel business failure (`status == "failed"`): `ok: false`, `isError: true`,
+      with top-level `error: {code, message}` and original `data` preserved.
+    - Cancelled runs: treated as an explicit cancellation outcome rather than an
+      execution exception (`ok: true`, `isError: false`, `cancelled: true`, `error`).
+    - `completed` and async accept states (`running`/`queued`) stay `ok: true`, `isError: false`.
+    """
+    status = data.get("status")
+    if "packageRunId" not in data or not isinstance(status, str):
+        return {"ok": True, "data": data, "requestId": rid}, False
+    snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+    raw_error = snapshot.get("error") if isinstance(snapshot.get("error"), dict) else {}
+    raw_code = raw_error.get("code")
+    code = raw_code.strip() if isinstance(raw_code, str) and raw_code.strip() else None
+    raw_message = raw_error.get("message")
+    message = raw_message if isinstance(raw_message, str) and raw_message.strip() else None
+
+    is_cancelled = (
+        status == "cancelled"
+        or code == "PACKAGE_RUN_CANCELLED"
+        or (
+            status == "failed"
+            and not raw_error
+            and bool(data.get("cancelReason") or snapshot.get("cancelReason"))
+        )
+    )
+    if is_cancelled:
+        return (
+            {
+                "ok": True,
+                "cancelled": True,
+                "error": {
+                    "code": code or "PACKAGE_RUN_CANCELLED",
+                    "message": message or "场景包运行已取消",
+                },
+                "data": data,
+                "requestId": rid,
+            },
+            False,
+        )
+
+    if status == "failed":
+        return (
+            {
+                "ok": False,
+                "error": {
+                    "code": code or "PACKAGE_EXECUTION_FAILED",
+                    "message": message or "场景包运行失败",
+                },
+                "data": data,
+                "requestId": rid,
+            },
+            True,
+        )
+
+    return {"ok": True, "data": data, "requestId": rid}, False
+
+
+def _tool_run_result(
+    data: dict[str, Any],
+    extra_content: list[dict[str, Any]],
+    rid: str,
+) -> dict[str, Any]:
+    payload, is_error = _run_result_envelope(data, rid)
+    result = _tool_text_result(payload, is_error=is_error)
+    if extra_content:
+        result["content"].extend(extra_content)
+    return result
+
+
 async def _resolve_default_package_id(
     package_service: CodePackageService, principal: Principal
 ) -> str | None:
@@ -414,9 +486,7 @@ def create_package_mcp_router(
                     credit_service=credit_service,
                     asset_service=asset_service,
                 )
-                result = _tool_text_result({"ok": True, "data": data, "requestId": rid})
-                if extra_content:
-                    result["content"].extend(extra_content)
+                result = _tool_run_result(data, extra_content, rid)
                 return _jsonrpc_ok(rpc_id, result, rid)
             except ApiError as err:
                 msg_text = redact_error_text(err.message) if ctx.public_user_only else err.message
@@ -637,9 +707,7 @@ def create_package_mcp_router(
                     credit_service=credit_service,
                     asset_service=asset_service,
                 )
-                result = _tool_text_result({"ok": True, "data": data, "requestId": rid})
-                if extra_content:
-                    result["content"].extend(extra_content)
+                result = _tool_run_result(data, extra_content, rid)
                 return _jsonrpc_ok(rpc_id, result, rid)
             except ApiError as err:
                 msg_text = redact_error_text(err.message) if ctx.public_user_only else err.message

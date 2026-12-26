@@ -16,6 +16,7 @@ import uuid
 
 from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError, redact_error_text
+from backend.core.error_text import sanitize_package_error_text
 from backend.core.logging import log
 from backend.core.pagination import decode_cursor, encode_cursor
 from backend.core.security import EpisodeChildAdmission, Principal, resolve_contained_path
@@ -1178,12 +1179,12 @@ class CodePackageService:
                 creation_unknown = isinstance(episode_fence, CreationFence) and episode_fence.commit_uncertain
                 err_code = "EPISODE_OUTCOME_UNCONFIRMED" if creation_unknown else (
                     "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"))
-                err_msg = (
-                    "新建提交回执未知；只核对原请求及目标，不要重发" if creation_unknown else
-                    (cancel_reason or "场景包运行已取消")
-                    if is_cancelled
-                    else redact_error_text(str(exc)[:500])
-                )
+                if creation_unknown:
+                    err_msg, err_truncated = "新建提交回执未知；只核对原请求及目标，不要重发", False
+                elif is_cancelled:
+                    err_msg, err_truncated = sanitize_package_error_text(cancel_reason or "场景包运行已取消")
+                else:
+                    err_msg, err_truncated = sanitize_package_error_text(str(exc))
                 if creation_unknown:
                     try:
                         observed = await self._repo.get_package_run(pkg_run_id)
@@ -1208,6 +1209,7 @@ class CodePackageService:
                         "error": {
                             "code": err_code,
                             "message": err_msg,
+                            **({"truncated": True} if err_truncated else {}),
                         },
                         "logs": logs,
                     },

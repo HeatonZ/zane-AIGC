@@ -11,7 +11,8 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from backend.contracts.registry import OperationResult
-from backend.core.errors import ApiError, redact_error_text
+from backend.core.error_text import sanitize_package_error_text
+from backend.core.errors import ApiError
 from backend.core.logging import bind_context, log
 from backend.core.media import serve_media_file
 from backend.core.mime import detect_media_mime_type
@@ -101,7 +102,10 @@ def _extract_run_steps(snap: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _run_error_message(value: Any) -> str | None:
     message = value.get("message") if isinstance(value, dict) else value
-    return redact_error_text(message) if isinstance(message, str) else None
+    if not isinstance(message, str):
+        return None
+    cleaned, _ = sanitize_package_error_text(message)
+    return cleaned
 
 
 def _apply_input_defaults(workflow: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
