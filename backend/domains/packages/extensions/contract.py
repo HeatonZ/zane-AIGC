@@ -3,6 +3,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class AdminMcpContribution:
+    """Declares an admin-only MCP endpoint, HTTP scope prefixes and key resolution."""
+
+    endpoint: str
+    path_prefixes: tuple[str, ...]
+    tool_names: frozenset[str]
+    scoped_tools: Callable[[Any], frozenset[str]]
+    resolve_key: Callable[[str | None], str | None]
+    key_header: str
+    doc_source: str
+    doc_note: str
+    register_operations: Callable[[Any, Any, Any], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +33,7 @@ class ExtensionContract:
     export_video_filename: str | None = None
     export_strict_video: bool = False
     presentation_repair: Callable[[dict], None] | None = None
+    admin_mcp: AdminMcpContribution | None = None
 
 
 class ExtensionRegistry:
@@ -25,6 +42,8 @@ class ExtensionRegistry:
     def __init__(self, contracts: Iterable[ExtensionContract]) -> None:
         items = tuple(contracts)
         by_package: dict[str, ExtensionContract] = {}
+        admin_items: list[AdminMcpContribution] = []
+        admin_endpoints: set[str] = set()
         for contract in items:
             if not contract.package_ids:
                 raise ValueError("extension contract must declare at least one package_id")
@@ -32,8 +51,14 @@ class ExtensionRegistry:
                 if package_id in by_package:
                     raise ValueError(f"duplicate extension package_id: {package_id}")
                 by_package[package_id] = contract
+            if contract.admin_mcp is not None:
+                if contract.admin_mcp.endpoint in admin_endpoints:
+                    raise ValueError(f"duplicate admin mcp endpoint: {contract.admin_mcp.endpoint}")
+                admin_endpoints.add(contract.admin_mcp.endpoint)
+                admin_items.append(contract.admin_mcp)
         self._contracts = items
         self._by_package = by_package
+        self._admin_contributions = tuple(admin_items)
 
     def for_package(self, package_id: str) -> ExtensionContract | None:
         return self._by_package.get(package_id)
@@ -43,3 +68,6 @@ class ExtensionRegistry:
 
     def package_ids(self) -> set[str]:
         return set(self._by_package)
+
+    def admin_contributions(self) -> tuple[AdminMcpContribution, ...]:
+        return self._admin_contributions

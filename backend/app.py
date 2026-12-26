@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 import json
@@ -25,7 +25,8 @@ from backend.core.local_access import is_allowed_ingress_ip, local_owner_princip
 from backend.core.logging import bind_context, configure_logging, get_runtime, log
 from backend.core.security import Principal, RequestContext
 from backend.domains.ops.routes import register_ops_routes
-from backend.domains.packages.operator_episode import EpisodeOperator, operator_tools, register_episode_operator, resolve_scope
+from backend.domains.packages.extensions import get_default_extension_registry
+from backend.domains.packages.extensions.contract import AdminMcpContribution
 
 if TYPE_CHECKING:
     from backend.domains.assets.service import AssetService
@@ -63,6 +64,21 @@ _ALLOWED_STATIC_HEADERS = frozenset(
 
 
 async def _default_auth_resolver(_request: Request) -> Principal | None:
+    return None
+
+
+def _resolve_extension_scope(
+    contributions: Iterable[AdminMcpContribution],
+    path: str,
+    headers: Any,
+    loopback_ok: bool,
+) -> str | None:
+    """Resolve an extension admin scope from contract path/header declarations."""
+    if not loopback_ok:
+        return None
+    for c in contributions:
+        if path == c.endpoint or any(path.startswith(prefix) for prefix in c.path_prefixes):
+            return c.resolve_key(headers.get(c.key_header))
     return None
 
 
@@ -201,6 +217,7 @@ def create_app(
         credit_service.bind_identity(auth_service)
 
     registry = OperationRegistry()
+    admin_contributions = get_default_extension_registry().admin_contributions()
     register_ops_routes(
         registry,
         settings,
@@ -242,7 +259,8 @@ def create_app(
 
         register_package_routes(registry, package_service)
         if auth_service is not None and not public_user_only:
-            register_episode_operator(registry, EpisodeOperator(package_service, auth_service))
+            for c in admin_contributions:
+                c.register_operations(registry, package_service, auth_service)
     if feedback_service is not None:
         from backend.domains.feedback.routes import register_feedback_routes
 
@@ -371,12 +389,10 @@ def create_app(
 
     async def resolve_context(request: Request) -> RequestContext:
         rid = request_id_from(request)
-        is_operator_mcp = request.url.path == "/mcp/admin/drama-episodes"
-        is_episode_management = is_operator_mcp or request.url.path.startswith("/api/v1/admin/drama-episodes/")
-        episode_scope = (resolve_scope(request.headers.get("x-zane-episode-key"))
-                         if is_episode_management and not public_user_only and not is_public_entry
-                         and request.client is not None and is_loopback_host(request.client.host)
-                         and is_loopback_host(request.url.hostname or "") else None)
+        loopback_ok = (not public_user_only and not is_public_entry
+                       and request.client is not None and is_loopback_host(request.client.host)
+                       and is_loopback_host(request.url.hostname or ""))
+        episode_scope = _resolve_extension_scope(admin_contributions, request.url.path, request.headers, loopback_ok)
         if local_only:
             # No account, cookie or token is consulted in single-tenant mode.
             # Keep the real Origin/Host/Sec-Fetch-Site headers: even without
@@ -449,9 +465,10 @@ def create_app(
     if package_service is not None and not public_user_only:
         if auth_service is not None and not is_public_entry:
             from backend.contracts.mcp import create_mcp_router
-            app.include_router(create_mcp_router(
-                registry, resolve_context, release_id=settings.release_id, trusted_origin=trusted_origin,
-                endpoint="/mcp/admin/drama-episodes", scoped_tools=operator_tools))
+            for c in admin_contributions:
+                app.include_router(create_mcp_router(
+                    registry, resolve_context, release_id=settings.release_id, trusted_origin=trusted_origin,
+                    endpoint=c.endpoint, scoped_tools=c.scoped_tools))
         app.include_router(
             create_package_mcp_router(
                 package_service,
