@@ -65,16 +65,43 @@ def _health_state(health: dict[str, Any]) -> str:
     ready_text = "True" if ready is True else "False" if ready is False else "unknown"
     return f"status={status_text} ready={ready_text}"
 
+def _extract_job_error(body: Any, *, api_key: str = "") -> str:
+    """Extract and sanitize Tela job error detail from JSON body (if present)."""
+    raw: Any = None
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            raw = err.get("message") or err.get("error") or err.get("detail")
+        elif err is not None:
+            raw = err
+        if raw is None:
+            raw = body.get("detail") or body.get("message")
+    if not isinstance(raw, str):
+        return ""
+    cleaned = " ".join(_redact_text(raw, api_key).split()).strip()
+    if len(cleaned) > 400:
+        cleaned = cleaned[:397] + "..."
+    return cleaned
+
 
 class TelaServeUnavailable(RuntimeError):
     """serve 启动或渲染失败。sent 表示请求可能已发给 tela，禁止调用方自动重放。"""
 
-    def __init__(self, code: str, message: str, *, sent: bool = False, outcome_unknown: bool = False) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        sent: bool = False,
+        outcome_unknown: bool = False,
+        keep_process: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.sent = sent
         self.outcome_unknown = outcome_unknown
+        self.keep_process = keep_process
 
 
 def _option_value(value: Any) -> str:
@@ -727,8 +754,17 @@ class TelaServeManager:
                                                    timeout_seconds=remaining(), cancel_event=cancel_event)
                 # 实测 v0.5.19：application/json 提交返回 202，form 提交返回 200；两者都可能，统一接受。
                 if response.status_code not in (200, 202):
-                    raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", f"Tela 视频提交返回 {response.status_code}",
-                                               sent=True, outcome_unknown=True)
+                    detail = ""
+                    try:
+                        detail = _extract_job_error(json.loads(response.content), api_key=self._api_key)
+                    except (ValueError, TypeError):
+                        detail = ""
+                    if detail:
+                        log("warn", "tela.serve.video_submit_failed", status=response.status_code, detail=detail)
+                    msg = f"Tela 视频提交返回 {response.status_code}：{detail}" if detail else f"Tela 视频提交返回 {response.status_code}"
+                    raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", msg,
+                                               sent=True, outcome_unknown=True,
+                                               keep_process=400 <= response.status_code < 500)
                 body = json.loads(response.content)
                 job_id = body.get("id") if isinstance(body, dict) else None
                 if not isinstance(job_id, str) or not re.fullmatch(r"vid_[A-Za-z0-9_-]{1,128}", job_id):
@@ -739,8 +775,11 @@ class TelaServeManager:
                     if status == "completed":
                         break
                     if status == "failed":
-                        raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", "Tela 视频 job 失败",
-                                                   sent=True, outcome_unknown=True)
+                        detail = _extract_job_error(body, api_key=self._api_key)
+                        log("warn", "tela.serve.video_job_failed", jobId=job_id, detail=detail or "unknown")
+                        msg = f"Tela 视频 job 失败：{detail}" if detail else "Tela 视频 job 失败"
+                        raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", msg,
+                                                   sent=True, outcome_unknown=True, keep_process=True)
                     if status not in ("queued", "in_progress"):
                         raise ValueError("未知视频 job 状态")
                     response = await self._request("GET", f"/v1/videos/{job_id}",
@@ -752,8 +791,11 @@ class TelaServeManager:
                     if status == "completed":
                         break
                     if status == "failed":
-                        raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", "Tela 视频 job 失败",
-                                                   sent=True, outcome_unknown=True)
+                        detail = _extract_job_error(body, api_key=self._api_key)
+                        log("warn", "tela.serve.video_job_failed", jobId=job_id, detail=detail or "unknown")
+                        msg = f"Tela 视频 job 失败：{detail}" if detail else "Tela 视频 job 失败"
+                        raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", msg,
+                                                   sent=True, outcome_unknown=True, keep_process=True)
                     if status not in ("queued", "in_progress"):
                         raise ValueError("未知视频 job 状态")
                     await asyncio.sleep(min(self._poll_interval, remaining()))
@@ -775,16 +817,16 @@ class TelaServeManager:
                                                sent=True, outcome_unknown=True) from None
                 raise
             except Exception as err:
-                # 先尽力 DELETE，再终止自身进程；停止后 base URL 会被清空。
+                # 先尽力 DELETE；若为进程健康的业务/参数失败（keep_process=True），保留常驻 serve 避免重复冷启动。
                 await cleanup_job()
-                await self._stop_after_send()
+                if not (isinstance(err, TelaServeUnavailable) and err.keep_process):
+                    await self._stop_after_send()
                 if isinstance(err, TelaServeUnavailable):
                     raise
                 raise TelaServeUnavailable("TELA_SERVE_RENDER_FAILED", _safe_message(err),
                                            sent=True, outcome_unknown=True) from err
             finally:
                 await cleanup_job()
-
     async def _free_locked(self) -> None:
         if not self._base_url:
             return

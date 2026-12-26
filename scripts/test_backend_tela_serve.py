@@ -660,6 +660,26 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TelaServeUnavailable) as raised:
             await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
         self.assertTrue(raised.exception.outcome_unknown)
+        self.assertIn("bad", raised.exception.message)
+        self.assertIsNotNone(manager._process)
+        await manager.stop()
+
+    async def test_video_submit_500_is_unknown_and_stops_process(self) -> None:
+        manager, _order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def rejected(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "POST" and path == "/v1/videos":
+                return httpx.Response(500, json={"error": {"message": "engine overloaded"}})
+            return await original(method, path, **kwargs)
+
+        manager._request = rejected
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video("cat", fields={"frames": 49}, idle_seconds=0)
+        self.assertTrue(raised.exception.outcome_unknown)
+        self.assertIn("engine overloaded", raised.exception.message)
+        self.assertIsNone(manager._process)
 
     async def test_video_post_send_poll_failure_is_unknown_and_cleans_job(self) -> None:
         manager, order, _payloads, _spawned = self._manager()
@@ -678,6 +698,33 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(raised.exception.outcome_unknown)
         self.assertIn("video-delete", order)
         self.assertIsNone(manager._process)
+
+    async def test_video_failed_status_surfaces_error_and_keeps_process(self) -> None:
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+
+        async def failed_job(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if method == "GET" and path == "/v1/videos/vid_00000004_b253f95d":
+                order.append("video-poll")
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "vid_00000004_b253f95d",
+                        "status": "failed",
+                        "error": {"message": "latent-upscaler: split mode cannot run with context windowing"},
+                    },
+                )
+            return await original(method, path, **kwargs)
+
+        manager._request = failed_job
+        with self.assertRaises(TelaServeUnavailable) as raised:
+            await manager.render_video("cat", fields={"frames": 277}, idle_seconds=0)
+        self.assertEqual(raised.exception.code, "TELA_SERVE_RENDER_FAILED")
+        self.assertIn("latent-upscaler: split mode cannot run with context windowing", raised.exception.message)
+        self.assertIn("video-delete", order)
+        self.assertIsNotNone(manager._process)
+        await manager.stop()
 
     async def test_local_path_rejection_is_unknown_without_replay(self) -> None:
         manager, _order, _payloads, spawned = self._manager()
