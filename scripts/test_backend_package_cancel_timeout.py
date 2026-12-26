@@ -43,7 +43,7 @@ _DRIVER = textwrap.dedent(
 
     root, entry, method, mode, timeout_seconds, timeout_ms, cancel_at = sys.argv[1:]
     sys.path.insert(0, root)
-    from backend.js_worker.client import BunJsWorkerClient
+    from backend.js_worker.client import BunJsWorkerClient, WorkerCallbacks
 
     async def main() -> None:
         client = BunJsWorkerClient()
@@ -52,11 +52,17 @@ _DRIVER = textwrap.dedent(
             params["hook"] = "tick"
         start = time.perf_counter()
         try:
-            if mode == "cancel_task":
-                task = asyncio.create_task(client.invoke(method, params, timeout_seconds=float(timeout_seconds)))
+            if mode in ("cancel_task", "cancel_blocked_pipe"):
+                callbacks = None
+                if mode == "cancel_blocked_pipe":
+                    async def store_get(key):
+                        return {"value": "x" * 200000, "revision": 1}
+                    callbacks = WorkerCallbacks(store_get=store_get)
+                task = asyncio.create_task(client.invoke(
+                    method, params, timeout_seconds=float(timeout_seconds), callbacks=callbacks))
                 await asyncio.sleep(float(cancel_at))
                 task.cancel()
-                result = await task
+                result = await asyncio.wait_for(task, timeout=8.0)
             elif mode == "cancel_event":
                 cancel_event = asyncio.Event()
                 async def fire_and_set():
@@ -123,6 +129,19 @@ def _hook_body(marker: Path) -> str:
         '        signal.addEventListener("abort", onAbort);',
         "      });",
         "    },",
+        "  } };",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _blocked_pipe_body() -> str:
+    lines = [
+        "export default function createPackage(framework) {",
+        "  return { async run() {",
+        '    framework.store.get("big").catch(() => {});',
+        "    while (true) {}",
         "  } };",
         "}",
         "",
@@ -201,6 +220,14 @@ class PackageCancelTests(_RealWorkerCase):
                          mode="cancel_event", cancel_at=0.7)
         self.assertTrue(data.get("cancelled"), data)
         self.assertTrue(marker.is_file(), "cancel_event path did not send the frame")
+        self._assert_no_new_bun()
+
+    async def test_cancel_while_callback_reply_is_blocked_is_bounded(self):
+        entry = self._package("blocked_pipe", _blocked_pipe_body())
+        data = self._run("run_package", entry, timeout_seconds=12.0, timeout_ms=60000,
+                         mode="cancel_blocked_pipe", cancel_at=0.8)
+        self.assertTrue(data.get("cancelled"), data)
+        self.assertLessEqual(data["elapsed"], 4.5, f"cancel hung behind blocked stdin write: {data}")
         self._assert_no_new_bun()
 
     async def test_cancel_without_js_listener_still_cleans_up_within_grace(self):
@@ -326,11 +353,23 @@ class StructureTests(unittest.TestCase):
         self.assertTrue(any(isinstance(n, ast.Constant) and n.value == "$/cancel"
                             or isinstance(n, ast.Name) and n.id == "_CANCEL_FRAME_METHOD"
                             for n in ast.walk(frame)))
+        # The frame write itself must be wrapped in a hard deadline.
+        wait_for_calls = [n for n in ast.walk(graceful)
+                          if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                          and n.func.attr == "wait_for"]
+        self.assertEqual(len(wait_for_calls), 1)
+        self.assertTrue(any(node is write_calls[0] for node in ast.walk(wait_for_calls[0])))
+        wait_for_kw = {k.arg: k.value for k in wait_for_calls[0].keywords if k.arg is not None}
+        self.assertEqual(ast.unparse(wait_for_kw["timeout"]), "_CANCEL_GRACE_SECONDS")
+        # The wait for the JS reply is bounded by the remaining shared deadline.
         wait_calls = [n for n in ast.walk(graceful)
                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "wait"]
         self.assertEqual(len(wait_calls), 1)
         wait_kw = {k.arg: k.value for k in wait_calls[0].keywords if k.arg is not None}
-        self.assertEqual(ast.unparse(wait_kw["timeout"]), "_CANCEL_GRACE_SECONDS")
+        wait_timeout_names = {n.id for n in ast.walk(wait_kw["timeout"]) if isinstance(n, ast.Name)}
+        deadline_names = {n.id for n in ast.walk(graceful) if isinstance(n, ast.Name)}
+        self.assertTrue(wait_timeout_names, "asyncio.wait timeout must be a dynamic remaining deadline")
+        self.assertTrue(wait_timeout_names <= deadline_names)
 
 
 if __name__ == "__main__":

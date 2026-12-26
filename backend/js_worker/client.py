@@ -290,15 +290,26 @@ class BunJsWorkerClient:
                 tasks = {comm_task} | ({cancel_task} if cancel_task is not None else set())
 
                 async def _graceful_cancel() -> None:
+                    # The whole notification path (stdin lock, blocked pipe write and
+                    # JS cleanup) shares one hard deadline: a reader that is not
+                    # draining stdin must never extend cancellation past the grace.
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + _CANCEL_GRACE_SECONDS
                     try:
-                        await _write_line({
-                            "jsonrpc": "2.0",
-                            "method": _CANCEL_FRAME_METHOD,
-                            "params": {"requestId": _CANCEL_FRAME_REQUEST_ID},
-                        })
+                        await asyncio.wait_for(
+                            _write_line({
+                                "jsonrpc": "2.0",
+                                "method": _CANCEL_FRAME_METHOD,
+                                "params": {"requestId": _CANCEL_FRAME_REQUEST_ID},
+                            }),
+                            timeout=_CANCEL_GRACE_SECONDS,
+                        )
                     except Exception:
                         return
-                    await asyncio.wait({comm_task}, timeout=_CANCEL_GRACE_SECONDS)
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        return
+                    await asyncio.wait({comm_task}, timeout=remaining)
 
                 try:
                     done, _pending = await asyncio.wait(
