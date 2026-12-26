@@ -14,6 +14,7 @@ from typing import Any
 
 from backend.core.errors import ApiError
 from backend.core.security import resolve_contained_path
+from backend.js_worker import process_limits
 
 _RUNNER_MJS = Path(__file__).resolve().parent / "runner.mjs"
 _MAX_LIST_ENTRIES = 500
@@ -91,10 +92,12 @@ class BunJsWorkerClient:
         bun_executable: str | None = None,
         file_access_root: Path | None = None,
         local_export_root: Path | None = None,
+        memory_limit_mb: int | None = None,
     ) -> None:
         self._bun_explicit = bun_executable
         self._file_access_root = file_access_root.resolve() if file_access_root is not None else None
         self._local_export_root = local_export_root.resolve() if local_export_root is not None else None
+        self._memory_limit_mb = memory_limit_mb
 
     def _resolve_fs_path(self, rel_path: str) -> Path:
         if self._file_access_root is None:
@@ -213,6 +216,9 @@ class BunJsWorkerClient:
 
         with tempfile.TemporaryDirectory(prefix="zane_bun_env_") as tmp_env_dir:
             env = build_sanitized_worker_env(tmp_env_dir)
+            job_guard = process_limits.create_job_object(
+                process_limits.resolve_memory_limit_mb(self._memory_limit_mb)
+            )
             proc = subprocess.Popen(
                 [bun_bin, "run", str(_RUNNER_MJS)],
                 stdin=subprocess.PIPE,
@@ -221,6 +227,7 @@ class BunJsWorkerClient:
                 env=env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
+            process_limits.assign_process(job_guard, proc)
 
             try:
                 stderr_task = asyncio.create_task(asyncio.to_thread(proc.stderr.read)) if proc.stderr is not None else None
@@ -354,3 +361,7 @@ class BunJsWorkerClient:
                             await asyncio.to_thread(stream.close)
                         except Exception:
                             pass
+                # Closing the job handle terminates any descendant processes that
+                # survived the worker (KILL_ON_JOB_CLOSE); idempotent and a no-op
+                # on non-Windows or when no guard was created.
+                process_limits.close_job(job_guard)
