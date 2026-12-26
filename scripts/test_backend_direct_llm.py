@@ -520,11 +520,16 @@ class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
                 {"kind": "video", "filename": "clip.mp4", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/clip.mp4"}}
             ]}
             try:
-                result = await provider.execute(context(
-                    {"providerId": PID, "outputMode": "text", "videoMedia": "audio"},
-                    {"prompt": "审听", "video": media},
-                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
-                ))
+                with patch.object(
+                    DirectLlmProvider,
+                    "_extract_audio_track",
+                    side_effect=AssertionError("should not extract audio for anthropic"),
+                ):
+                    result = await provider.execute(context(
+                        {"providerId": PID, "outputMode": "text", "videoMedia": "audio"},
+                        {"prompt": "审听", "video": media},
+                        output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                    ))
                 self.assertEqual(result.status, "failed")
                 self.assertEqual(result.error_code, "LLM_AUDIO_UNSUPPORTED")
             finally:
@@ -535,9 +540,10 @@ class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
         await provider.validate_config({"videoMedia": "frames"})
         await provider.validate_config({"videoMedia": "audio"})
         await provider.validate_config({"videoMedia": "both"})
-        with self.assertRaises(Exception) as ctx:
-            await provider.validate_config({"videoMedia": "x"})
-        self.assertEqual(getattr(ctx.exception, "code", None), "INVALID_LLM_CONFIG")
+        for bad in ("x", [], {}, 123, True):
+            with self.assertRaises(Exception) as ctx:
+                await provider.validate_config({"videoMedia": bad})
+            self.assertEqual(getattr(ctx.exception, "code", None), "INVALID_LLM_CONFIG", f"bad={bad!r}")
 
 
 class DirectLlmLoopbackTests(unittest.IsolatedAsyncioTestCase):

@@ -42,3 +42,4 @@
   - 后端 `core.llm` 仍完整实现 `videoMedia: "frames" | "audio" | "both"` 与 `input_audio` WAV 传递，兼容未来接入原生音频模型。
   - `video_audio_review` 定位收窄为「音轨信号预检 + ASR 对白转写核对」：仅传 `video` 与 `brief`（含期望台词），不传音色设定与 BGM 规则，明确禁止判断音色/性别年龄/变声/BGM/情绪。
   - `drama_studio` 防御性降级：匹配音色/声线/性别/年龄/配乐/BGM/情绪/语气类缺陷一律降为 `minor` 且标记 `unverified: true`；仅 `no_speech`、`missing_line`、`replaced_line`、`garbled` 允许作为 `blocker`（其余降为 `major`）；结果固定带 `voiceVerified: false`、`bgmVerified: false`，所有通过提示明确告知音色一致性、情绪与是否混入 BGM 仍需人工实听确认。
+- **后续调整（2026-12-26）**：线上 `video_audio_review` 目标模型已调整为 `group/audio`，PR #321 评审回归修复详见 [2026-12-26-drama-studio-audio-review-followup.md](./2026-12-26-drama-studio-audio-review-followup.md)。
