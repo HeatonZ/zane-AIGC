@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -461,6 +464,84 @@ class PostgresPackageLeaseSqlTests(unittest.IsolatedAsyncioTestCase):
         )
         recovered = await asyncio.wait_for(svc.recover_orphaned_runs(), timeout=5)
         self.assertEqual(recovered, 1)
+
+
+class _RecordingPackageRepo(MemoryPackageRepo):
+    """Memory repo that records the lease kwargs the service actually sends."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.create_kwargs: list[dict[str, object]] = []
+
+    async def create_package_run(self, **kwargs: object):  # type: ignore[override]
+        self.create_kwargs.append(dict(kwargs))
+        return await super().create_package_run(**kwargs)  # type: ignore[arg-type]
+
+
+def _write_demo_package(root: Path) -> Path:
+    pkg_dir = root / "demo_pkg"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "index.mjs").write_text("export default function() { return {}; }\n", encoding="utf-8")
+    (pkg_dir / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo_pkg",
+                "zaneScenePackage": {
+                    "id": "demo_pkg",
+                    "title": "Demo Package",
+                    "version": "1.0.0",
+                    "entry": "index.mjs",
+                    "pricing": {"base": 0},
+                    "inputs": [{"key": "prompt", "type": "text"}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return pkg_dir
+
+
+class _InstantWorker:
+    async def invoke(self, method, payload, *, timeout_seconds, callbacks):  # noqa: ANN001
+        await asyncio.sleep(0)
+        return {"result": {"outputs": {"ok": True}}}
+
+
+class StartRunLeaseWiringTests(unittest.IsolatedAsyncioTestCase):
+    """Locks the seam: _start_run must hand its own lease id to the repo and start the heartbeat."""
+
+    async def test_start_run_passes_lease_owner_and_starts_heartbeat(self) -> None:
+        from backend.core.security import Principal
+        from backend.domains.packages.models import StartPackageRunRequest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_demo_package(Path(tmp))
+            repo = _RecordingPackageRepo()
+            svc = CodePackageService(repo, packages_root=Path(tmp), js_worker=_InstantWorker())  # type: ignore[arg-type]
+            principal = Principal(
+                user_id="u1", username="alice", role="user", enabled=True, package_ids=("demo_pkg",)
+            )
+            try:
+                started = await svc.start_run(
+                    "demo_pkg",
+                    StartPackageRunRequest(packageRunId="lease-seam-1", inputs={"prompt": "hi"}, asyncMode=True),
+                    principal=principal,
+                    enforce_package_acl=True,
+                )
+                self.assertEqual(started.status, "running")
+
+                self.assertEqual(len(repo.create_kwargs), 1)
+                sent = repo.create_kwargs[0]
+                self.assertEqual(sent["lease_owner"], svc._lease_owner)
+                self.assertEqual(sent["lease_ttl_seconds"], _LEASE_TTL_SECONDS)
+                self.assertIsNotNone(svc._heartbeat_task, "start_run must lazily start the lease heartbeat")
+
+                row = await repo.get_package_run("lease-seam-1")
+                self.assertIsNotNone(row)
+                assert row is not None
+                self.assertEqual(row.lease_owner, svc._lease_owner)
+            finally:
+                await svc.shutdown()
 
 
 if __name__ == "__main__":
