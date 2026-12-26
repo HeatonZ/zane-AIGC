@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any
 import uuid
 
@@ -113,6 +114,9 @@ ChildRunsReaderFn = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 _PACKAGE_TIMEOUT_SECONDS = 2400.0
 _USER_STATE_PACKAGES = frozenset({"drama_studio", "drama_episode", "story_video"})
+_LEASE_TTL_SECONDS = 60
+_LEASE_HEARTBEAT_SECONDS = 10
+_ORPHAN_SWEEP_INTERVAL_SECONDS = 60
 
 
 def _is_private_workbench(presentation: dict[str, Any]) -> bool:
@@ -440,29 +444,28 @@ class CodePackageService:
         self._manifests: dict[str, LoadedPackageManifest] = {}
         self._active_tasks: dict[str, asyncio.Task[CodePackageRunResponse]] = {}
         self._cancel_reasons: dict[str, str] = {}
-        self._orphans_recovered: bool = False
+        self._lease_owner = f"pkg-{uuid.uuid4().hex}"
+        self._heartbeat_task: asyncio.Task[None] | None = None
+        self._last_orphan_sweep = 0.0
         self._orphan_lock = asyncio.Lock()
         self._admission_gate = admission_gate
         if self._packages_root is not None:
             self.reload_all()
 
     async def recover_orphaned_runs(self) -> int:
-        """Mark stale `running` package runs from a previous process as failed and refund reserved credits."""
+        """Fail and refund `running` runs whose DB lease has expired (or has no lease) and are not local tasks."""
         recovered = 0
         after_at: str | None = None
         after_id: str | None = None
         while True:
-            rows = await self._repo.list_package_runs(
-                package_id=None,
-                owner_user_id=None,
-                status="running",
-                limit=100,
-                after_created_at=after_at,
-                after_run_id=after_id,
+            rows = await self._repo.list_expired_package_runs(
+                limit=100, after_created_at=after_at, after_package_run_id=after_id
             )
-            page = rows[:100]
-            if not page:
+            if not rows:
                 break
+            page = rows[:100]
+            after_at = page[-1].created_at
+            after_id = page[-1].package_run_id
             for row in page:
                 if row.package_run_id in self._active_tasks:
                     continue
@@ -490,20 +493,58 @@ class CodePackageService:
                     packageRunId=row.package_run_id,
                     refundedCredits=row.max_reserved_credits,
                 )
-            if len(rows) <= 100:
+            if len(page) < 100:
                 break
-            after_at = page[-1].created_at
-            after_id = page[-1].package_run_id
-        self._orphans_recovered = True
         return recovered
 
     async def _ensure_orphans_recovered(self) -> None:
-        if self._orphans_recovered:
+        now = time.monotonic()
+        if self._last_orphan_sweep != 0.0 and (now - self._last_orphan_sweep) < _ORPHAN_SWEEP_INTERVAL_SECONDS:
             return
         async with self._orphan_lock:
-            if self._orphans_recovered:
+            now = time.monotonic()
+            if self._last_orphan_sweep != 0.0 and (now - self._last_orphan_sweep) < _ORPHAN_SWEEP_INTERVAL_SECONDS:
                 return
             await self.recover_orphaned_runs()
+            self._last_orphan_sweep = time.monotonic()
+
+    async def _heartbeat_once(self) -> int:
+        ids = [
+            run_id for run_id, task in list(self._active_tasks.items())
+            if not task.done()
+        ]
+        if not ids:
+            return 0
+        return await self._repo.renew_package_run_leases(
+            lease_owner=self._lease_owner,
+            package_run_ids=ids,
+            lease_ttl_seconds=_LEASE_TTL_SECONDS,
+        )
+
+    async def _lease_heartbeat_loop(self) -> None:
+        while True:
+            await asyncio.sleep(_LEASE_HEARTBEAT_SECONDS)
+            try:
+                await self._heartbeat_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log("warn", "package.lease.renew_failed", errorType=type(exc).__name__, error=str(exc)[:300])
+
+    def _ensure_heartbeat_task(self) -> None:
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
+            return
+        self._heartbeat_task = asyncio.create_task(self._lease_heartbeat_loop(), name="pkg-lease-heartbeat")
+
+    async def shutdown(self) -> None:
+        """Stop the lease heartbeat loop; idempotent and safe when it never started."""
+        task = self._heartbeat_task
+        self._heartbeat_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
     def _now_iso(self) -> str:
         return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -979,7 +1020,10 @@ class CodePackageService:
                 # Persist before starting the worker: a successor may boot after our writer session is lost.
                 **({"releaseAdmissionGuard": True} if admission is not None else {}),
             },
+            lease_owner=self._lease_owner,
+            lease_ttl_seconds=_LEASE_TTL_SECONDS,
         )
+        self._ensure_heartbeat_task()
         logs: list[dict[str, Any]] = []
         charged_acc = [0]
         log(
