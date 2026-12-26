@@ -406,6 +406,139 @@ class MultimodalLlmTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await client.aclose()
 
+    def _make_video(self, path: Path, *, with_audio: bool) -> None:
+        import shutil, subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not installed")
+        cmd = [
+            ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:d=6:r=10",
+        ]
+        if with_audio:
+            cmd.extend(["-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-c:a", "aac", "-shortest"])
+        cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)])
+        subprocess.run(cmd, check=True)
+
+    async def test_video_media_audio_and_both_and_default(self):
+        captured = []
+
+        def handle(request):
+            captured.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "audio ok"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        repo = await settings()
+        run_id = uuid4()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / str(run_id) / "outputs" / "media"
+            media_dir.mkdir(parents=True)
+            self._make_video(media_dir / "clip.mp4", with_audio=True)
+            provider = DirectLlmProvider(http_client=client, settings_repo=repo, artifacts_root=Path(tmp))
+            media = {"kind": "media", "__zaneRuntime": "media", "mediaKind": "video", "items": [
+                {"kind": "video", "filename": "clip.mp4", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/clip.mp4"}}
+            ]}
+            try:
+                # (a) audio only
+                r_audio = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text", "videoMedia": "audio"},
+                    {"prompt": "审听", "video": media},
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(r_audio.status, "completed", r_audio.error_message)
+                parts_a = captured[-1]["messages"][0]["content"][1:]
+                self.assertEqual(sum(1 for p in parts_a if p["type"] == "input_audio"), 1)
+                self.assertEqual(sum(1 for p in parts_a if p["type"] == "image_url"), 0)
+                audio_part = next(p for p in parts_a if p["type"] == "input_audio")
+                self.assertEqual(audio_part["input_audio"]["format"], "wav")
+                self.assertTrue(len(audio_part["input_audio"]["data"]) > 100)
+
+                # (b) both frames and audio
+                r_both = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text", "videoMedia": "both"},
+                    {"prompt": "审视听", "video": media},
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(r_both.status, "completed", r_both.error_message)
+                parts_b = captured[-1]["messages"][0]["content"][1:]
+                self.assertEqual(sum(1 for p in parts_b if p["type"] == "input_audio"), 1)
+                self.assertGreaterEqual(sum(1 for p in parts_b if p["type"] == "image_url"), 1)
+
+                # (c) default (unset) stays frames only
+                r_default = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text"},
+                    {"prompt": "只看图", "video": media},
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(r_default.status, "completed", r_default.error_message)
+                parts_d = captured[-1]["messages"][0]["content"][1:]
+                self.assertEqual(sum(1 for p in parts_d if p["type"] == "input_audio"), 0)
+                self.assertGreaterEqual(sum(1 for p in parts_d if p["type"] == "image_url"), 1)
+            finally:
+                await client.aclose()
+
+    async def test_video_media_audio_missing_track_fails(self):
+        client = SafeHttpClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": [{"message": {"content": "x"}}]})),
+            resolver=lambda *_: ["8.8.8.8"],
+        )
+        repo = await settings()
+        run_id = uuid4()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / str(run_id) / "outputs" / "media"
+            media_dir.mkdir(parents=True)
+            self._make_video(media_dir / "silent.mp4", with_audio=False)
+            provider = DirectLlmProvider(http_client=client, settings_repo=repo, artifacts_root=Path(tmp))
+            media = {"kind": "media", "__zaneRuntime": "media", "mediaKind": "video", "items": [
+                {"kind": "video", "filename": "silent.mp4", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/silent.mp4"}}
+            ]}
+            try:
+                result = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text", "videoMedia": "audio"},
+                    {"prompt": "审听", "video": media},
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.error_code, "LLM_AUDIO_TRACK_MISSING")
+            finally:
+                await client.aclose()
+
+    async def test_anthropic_rejects_audio_attachment(self):
+        client = SafeHttpClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"content": [{"text": "x"}]})),
+            resolver=lambda *_: ["8.8.8.8"],
+        )
+        repo = await settings(protocol="anthropic")
+        run_id = uuid4()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / str(run_id) / "outputs" / "media"
+            media_dir.mkdir(parents=True)
+            self._make_video(media_dir / "clip.mp4", with_audio=True)
+            provider = DirectLlmProvider(http_client=client, settings_repo=repo, artifacts_root=Path(tmp))
+            media = {"kind": "media", "__zaneRuntime": "media", "mediaKind": "video", "items": [
+                {"kind": "video", "filename": "clip.mp4", "locator": {"type": "url", "value": f"/api/v1/runs/{run_id}/media/clip.mp4"}}
+            ]}
+            try:
+                result = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text", "videoMedia": "audio"},
+                    {"prompt": "审听", "video": media},
+                    output_ports=({"key": "prompt", "type": "text"},), run_id=run_id,
+                ))
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.error_code, "LLM_AUDIO_UNSUPPORTED")
+            finally:
+                await client.aclose()
+
+    async def test_validate_config_rejects_invalid_video_media(self):
+        provider = DirectLlmProvider()
+        await provider.validate_config({"videoMedia": "frames"})
+        await provider.validate_config({"videoMedia": "audio"})
+        await provider.validate_config({"videoMedia": "both"})
+        with self.assertRaises(Exception) as ctx:
+            await provider.validate_config({"videoMedia": "x"})
+        self.assertEqual(getattr(ctx.exception, "code", None), "INVALID_LLM_CONFIG")
+
 
 class DirectLlmLoopbackTests(unittest.IsolatedAsyncioTestCase):
     """A provider may be explicitly allowed to target a local http endpoint.

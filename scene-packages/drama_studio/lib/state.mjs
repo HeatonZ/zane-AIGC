@@ -259,9 +259,9 @@ export function snapshotTake(segmentRecord, take) {
   if (Array.isArray(take.outputs)) {
     take.outputs = sanitizeSegmentOutputs(take.outputs);
   }
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
-    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode"].includes(field)) delete segmentRecord[field];
+    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode"].includes(field)) delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
@@ -368,6 +368,20 @@ export function compactVisualReview(vr) {
     ...(vr.suggestedDirectorNotes ? { suggestedDirectorNotes: String(vr.suggestedDirectorNotes).slice(0, 600) } : {}),
     ...(vr.sceneRunId ? { sceneRunId: vr.sceneRunId } : {}),
     ...(vr.at ? { at: vr.at } : {}),
+  };
+}
+
+export function compactAudioReview(ar) {
+  const base = compactVisualReview(ar);
+  if (!base) return null;
+  const cov = ar.dialogueCoverage;
+  const hasCoverage = cov !== null && cov !== undefined && cov !== "" && typeof cov !== "boolean"
+    && Number.isFinite(Number(cov));
+  return {
+    ...base,
+    ...(hasCoverage ? { dialogueCoverage: Number(Number(cov).toFixed(2)) } : {}),
+    voiceVerified: false,
+    bgmVerified: false,
   };
 }
 
@@ -513,6 +527,7 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       openingSheet: rec.openingSheet ? { ref: rec.openingSheet.ref || null, previewUrl: rec.openingSheet.previewUrl || null } : null,
       qc: compactQcSummary(rec.qc),
       visualReview: compactVisualReview(rec.visualReview || rec.visual_review),
+      audioReview: compactAudioReview(rec.audioReview),
       storyboard_image: rec.storyboard_image || null,
       keyframe_image: rec.keyframe_image || null,
       director_review: compactDirectorReview(rec.director_review),

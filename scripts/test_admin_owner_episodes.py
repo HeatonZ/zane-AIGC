@@ -428,9 +428,9 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         made = await self.wait_outcome(got.json())
         self.assertEqual(made.status,"completed",made.snapshot.get("error"))
         self.assertGreater(made.settled_credits,0)
-        self.assertEqual(scenes,[("video","card:sample-a","card:sample-a")])
+        self.assertEqual(scenes,[("video","card:sample-a","card:sample-a"),("audio_review","card:sample-a","card:sample-a")])
         self.assertTrue((await self.post("/actions",gen)).json()["replayed"])
-        self.assertEqual(len(scenes),1)
+        self.assertEqual(len(scenes),2)
         exports_before_assembly = len(exports)  # native generation may also create a synthetic QC preview
         detail = (await self.post("/inspect",await self.selected())).json()
         asm = {k:v for k,v in gen.items() if k != "segment"} | {

@@ -21,11 +21,12 @@ import {
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
 import { extractFinalByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
-import { runAutoVisualReview } from "./review.mjs";
+import { buildAutoReviewEntry, isAutoReviewSource, runAutoAudioReview, runAutoVisualReview } from "./review.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
   assetRefIdentity,
   auditEpisodeAssetCoverage,
+  compactAudioReview,
   compactVisualReview,
   filterPropsForContext,
   resolveSegmentAssetBindings,
@@ -1467,87 +1468,95 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   }
 
   let autoVisualReview = null;
-  if (
-    inputs.auto_review !== false
-    && updated?.value
-    && (openingSheet || contactSheet || previewFrames.length)
-  ) {
+  let autoAudioReview = null;
+  if (inputs.auto_review !== false && updated?.value) {
     const updatedSegRec = updated.value.segments?.[segment] || null;
     const completedTake = updatedSegRec?.takes?.find((item) => item.takeId === takeId) || {
       takeId,
+      files,
       openingSheet,
       contactSheet,
       previewFrames,
+      qc: qcReport,
     };
-    const vr = await runAutoVisualReview({
-      framework,
-      series,
-      episodeNo,
-      segment,
-      take: completedTake,
-      segRec: updatedSegRec,
-      log,
-    });
-    autoVisualReview = vr;
-    if (vr.ok) {
-      const autoEntry = !vr.passed
-        ? {
-            takeId,
-            verdict: "retake",
-            director_notes: vr.suggestedDirectorNotes || vr.summary,
-            pendingRetake: true,
-            consumedByTakeId: null,
-            source: "auto_visual_review",
-            score: vr.score,
-            defectCount: vr.defects.length,
-            at: vr.at,
-          }
-        : null;
-      const vrSaved = await updateDoc(
-        framework,
-        episodeStoreKey(series, episodeNo),
-        () => createEmptyEpisode(series, episodeNo),
-        (ep) => {
-          const rec = ep.segments?.[segment];
-          if (!rec) return;
-          const tk = Array.isArray(rec.takes) ? rec.takes.find((item) => item.takeId === takeId) : null;
-          if (tk) {
-            tk.visualReview = vr;
-            if (autoEntry && candidateOnly) tk.director_review = autoEntry;
-          }
-          const isActiveTake = rec.activeTakeId === takeId;
-          if (isActiveTake) {
-            rec.visualReview = vr;
-          }
-          if (autoEntry && !candidateOnly && isActiveTake) {
-            const existing = rec.director_review;
-            const hasManual = existing && existing.source !== "auto_visual_review"
-              && (!existing.takeId || existing.takeId === takeId)
-              && (existing.verdict === "pass" || existing.verdict === "retake" || Boolean(String(existing.director_notes || "").trim()));
-            if (!hasManual) {
-              rec.director_review = autoEntry;
+    const shouldRunVisual = Boolean(openingSheet || contactSheet || previewFrames.length);
+    const shouldRunAudio = Boolean(Array.isArray(completedTake.files) && completedTake.files.length);
+    if (shouldRunVisual || shouldRunAudio) {
+      const [vr, ar] = await Promise.all([
+        shouldRunVisual
+          ? runAutoVisualReview({
+              framework,
+              series,
+              episodeNo,
+              segment,
+              take: completedTake,
+              segRec: updatedSegRec,
+              log,
+            })
+          : Promise.resolve(null),
+        shouldRunAudio
+          ? runAutoAudioReview({
+              framework,
+              series,
+              episodeNo,
+              segment,
+              take: completedTake,
+              segRec: updatedSegRec,
+              log,
+            })
+          : Promise.resolve(null),
+      ]);
+      autoVisualReview = vr;
+      autoAudioReview = ar;
+      if (vr?.ok || ar?.ok) {
+        const autoEntry = buildAutoReviewEntry({ takeId, visual: vr, audio: ar });
+        const vrSaved = await updateDoc(
+          framework,
+          episodeStoreKey(series, episodeNo),
+          () => createEmptyEpisode(series, episodeNo),
+          (ep) => {
+            const rec = ep.segments?.[segment];
+            if (!rec) return;
+            const tk = Array.isArray(rec.takes) ? rec.takes.find((item) => item.takeId === takeId) : null;
+            if (vr?.ok) {
+              if (tk) tk.visualReview = vr;
+              if (rec.activeTakeId === takeId) rec.visualReview = vr;
             }
-          }
-        },
-        log,
-      ).catch((err) => {
-        log?.("warn", "自动视觉审片结果落账失败（不影响视频交付）", {
-          segment,
-          error: String(err?.message ?? err).slice(0, 200),
+            if (ar?.ok) {
+              if (tk) tk.audioReview = ar;
+              if (rec.activeTakeId === takeId) rec.audioReview = ar;
+            }
+            if (tk && autoEntry && candidateOnly) tk.director_review = autoEntry;
+            const isActiveTake = rec.activeTakeId === takeId;
+            if (autoEntry && !candidateOnly && isActiveTake) {
+              const existing = rec.director_review;
+              const hasManual = existing && !isAutoReviewSource(existing.source)
+                && (!existing.takeId || existing.takeId === takeId)
+                && (existing.verdict === "pass" || existing.verdict === "retake" || Boolean(String(existing.director_notes || "").trim()));
+              if (!hasManual) {
+                rec.director_review = autoEntry;
+              }
+            }
+          },
+          log,
+        ).catch((err) => {
+          log?.("warn", "自动视听审片结果落账失败（不影响视频交付）", {
+            segment,
+            error: String(err?.message ?? err).slice(0, 200),
+          });
+          return null;
         });
-        return null;
-      });
-      if (vrSaved?.value) {
-        await syncSummary(framework, vrSaved.value, log).catch(() => {});
+        if (vrSaved?.value) {
+          await syncSummary(framework, vrSaved.value, log).catch(() => {});
+        }
+        log?.("info", "出片后自动视听审片完成", {
+          episode: label,
+          segment,
+          takeId,
+          visualPassed: vr?.ok ? vr.passed : null,
+          audioPassed: ar?.ok ? ar.passed : null,
+        });
       }
-      log?.("info", "出片后自动视觉审片完成", {
-        episode: label,
-        segment,
-        takeId,
-        passed: vr.passed,
-        score: vr.score,
-        blockerCount: vr.blockerCount,
-      });
     }
   }
 
@@ -1594,10 +1603,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     previewFrameCount: previewFrames.length,
     hasContactSheet: Boolean(contactSheet),
     hasOpeningSheet: Boolean(openingSheet),
-    reviewStatus: autoVisualReview?.ok ? (autoVisualReview.passed ? "pending" : "retake") : "pending",
+    reviewStatus: (autoVisualReview?.ok && !autoVisualReview.passed) || (autoAudioReview?.ok && !autoAudioReview.passed) ? "retake" : "pending",
     ...(autoVisualReview?.ok ? { visualReview: compactVisualReview(autoVisualReview) } : {}),
     ...(autoVisualReview && !autoVisualReview.ok && autoVisualReview.skippedReason
       ? { visualReviewSkippedReason: autoVisualReview.skippedReason }
+      : {}),
+    ...(autoAudioReview?.ok ? { audioReview: compactAudioReview(autoAudioReview) } : {}),
+    ...(autoAudioReview && !autoAudioReview.ok && autoAudioReview.skippedReason
+      ? { audioReviewSkippedReason: autoAudioReview.skippedReason }
       : {}),
     ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
@@ -1619,6 +1632,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
     ...(h3Compiled ? { h3StructuredPrompt: true, h3PromptMode: h3Compiled.mode, h3ShotCount: h3Compiled.shotCount } : { h3StructuredPrompt: false }),
     visualVerified: Boolean(autoVisualReview?.ok),
+    audioVerified: Boolean(autoAudioReview?.ok),
     directorContext: {
       position: dirCtx.position,
       beatRole: dirCtx.beatRole || null,
@@ -1666,14 +1680,30 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ...(openingSheet ? { openingSheet } : {}),
       ...(qcReport ? { qc: qcReport } : {}),
       ...(autoVisualReview?.ok ? { visualReview: autoVisualReview } : {}),
+      ...(autoAudioReview?.ok ? { audioReview: autoAudioReview } : {}),
       ...(autoExcludedProps.length ? { excludedProps: autoExcludedProps } : {}),
       ...(assetWarnings.length ? { assetWarnings } : {}),
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
-      nextActionHint: autoVisualReview?.ok && !autoVisualReview.passed
-        ? `自动视觉审片检测到 ${autoVisualReview.blockerCount} 处 blocker 穿帮（评分 ${autoVisualReview.score}/100），已自动标记待重拍并写入返工 director_notes；请直接调用 produce_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 带入修正指令重拍，或先调用 review_segment 查看详情。`
-        : autoVisualReview?.ok && autoVisualReview.passed
-          ? `自动视觉审片通过（评分 ${autoVisualReview.score}/100，零 blocker 穿帮）；仍请实听真实视频音轨核对角色声线无异常后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`
-          : `分段 ${segment} 已出片但尚未完成视频审查；请立即调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 并实听实际音轨核验无穿模无变声后，再给 review_verdict="pass" 或 "retake"。`,
+      nextActionHint: (() => {
+        const vFail = Boolean(autoVisualReview?.ok && !autoVisualReview.passed);
+        const aFail = Boolean(autoAudioReview?.ok && !autoAudioReview.passed);
+        if (vFail || aFail) {
+          const parts = [];
+          if (vFail) parts.push(`画面 ${autoVisualReview.blockerCount} 处 blocker（${autoVisualReview.score}/100）`);
+          if (aFail) parts.push(`声音 ${autoAudioReview.blockerCount} 处 blocker（${autoAudioReview.score}/100）`);
+          return `自动视听审片检测到 ${parts.join("、")}，已自动标记待重拍并写入返工 director_notes；请直接调用 produce_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 带入修正指令重拍，或先调用 review_segment 查看详情。`;
+        }
+        if (autoVisualReview?.ok && autoAudioReview?.ok) {
+          return `自动视听审片通过（画面 ${autoVisualReview.score}/100，声音对白核对 ${autoAudioReview.score}/100）；音色一致性、情绪与是否混入 BGM 仍需人工实听确认后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`;
+        }
+        if (autoVisualReview?.ok) {
+          return `自动视觉审片通过（评分 ${autoVisualReview.score}/100，零 blocker 穿帮）；仍请实听真实视频音轨核对对白、音色一致性、情绪与无 BGM 后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`;
+        }
+        if (autoAudioReview?.ok) {
+          return `自动声音对白核对通过（评分 ${autoAudioReview.score}/100）；仍请查看 openingSheet/contactSheet 并实听确认音色一致性、情绪与是否混入 BGM 后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`;
+        }
+        return `分段 ${segment} 已出片但尚未完成视频审查；请立即调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 并实听实际音轨核验无穿模无变声后，再给 review_verdict="pass" 或 "retake"。`;
+      })(),
       segmentsSoFar,
     },
   };

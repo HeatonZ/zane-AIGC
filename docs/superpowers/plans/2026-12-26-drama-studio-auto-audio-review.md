@@ -33,3 +33,12 @@
 - 多模态模型音频输入协议差异或转写误差：先用免费模型真实音频校准确认可用的 content 形态与模型；确定性 `dialogueCoverage` 仅记 `major`，避免同音字转写误差误判 `blocker`。
 - 审片场景缺失、超时或音频提取失败：所有审片调用均包在 `try/catch` 内，仅记录 `audioReviewSkippedReason` 与告警日志，不阻断视频交付和既有单测。
 - 人工判决被自动结果覆盖：统一通过 `isAutoReviewSource` 判定自动来源，且仅在当前版本无人工判决时写入自动 `retake`。
+
+## 校准结论与设计调整（2026-12-26）
+- 样本：线上 `s03` 完成运行 `ae6096b9-f61c-4f6b-81ab-97320556e9f5`（中文多角色对白，16kHz 单声道 WAV，`mean_volume: -25.0 dB`、`max_volume: -0.3 dB`）。
+- 可用模型与协议：`group/memory` 不可用（HTTP 502，上游域名解析失败）；`auto/mimo-v2.6-flash-free` 使用 `{"type":"input_audio","input_audio":{"data":"<b64>","format":"wav"}}` 稳定可用，`audio_url` 超时。
+- 关键发现：对照截短 4s 样本、纯 440Hz 正弦波及模型 `reasoning_content` 确认，当前网关在服务端先将 `input_audio` 转写为文字，再将纯文本交给模型，模型并未直接听取原始音频波形。三句中文对白转写几乎一字不差，但性别/年龄感/音色与 BGM 属于模型依据台词的猜测（曾将男童误猜为青年女性）。
+- 据此调整定位：
+  - 后端 `core.llm` 仍完整实现 `videoMedia: "frames" | "audio" | "both"` 与 `input_audio` WAV 传递，兼容未来接入原生音频模型。
+  - `video_audio_review` 定位收窄为「音轨信号预检 + ASR 对白转写核对」：仅传 `video` 与 `brief`（含期望台词），不传音色设定与 BGM 规则，明确禁止判断音色/性别年龄/变声/BGM/情绪。
+  - `drama_studio` 防御性降级：匹配音色/声线/性别/年龄/配乐/BGM/情绪/语气类缺陷一律降为 `minor` 且标记 `unverified: true`；仅 `no_speech`、`missing_line`、`replaced_line`、`garbled` 允许作为 `blocker`（其余降为 `major`）；结果固定带 `voiceVerified: false`、`bgmVerified: false`，所有通过提示明确告知音色一致性、情绪与是否混入 BGM 仍需人工实听确认。

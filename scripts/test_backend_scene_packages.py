@@ -119,7 +119,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, package_id, key, *, newer=False):
         entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
         scene_id = entry["sceneId"]
-        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "json" if key in ("visual_review", "story_review") else "image"
+        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "json" if key in ("visual_review", "audio_review", "story_review") else "image"
         output_type = "json" if kind == "json" else kind + "_list"
         output_key = "review" if kind == "json" else "result"
         workflow = {
@@ -129,7 +129,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
                 ("ratio", "select"), ("model", "select"), ("time", "number"),
                 ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list"),
                 ("opening_sheet", "image_list"), ("contact_sheet", "image_list"), ("preview_frames", "image_list"),
-                ("brief", "textarea"), ("image_guide", "textarea"),
+                ("video", "video_list"), ("brief", "textarea"), ("image_guide", "textarea"),
                 ("story", "textarea"), ("title", "text"), ("story_track", "text"),
                 ("constraints", "textarea"), ("series_bible", "textarea"), ("symbolic_prop_mode", "text")]],
             "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
@@ -183,7 +183,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 19)
+        self.assertEqual(len(bindings()), 20)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:

@@ -1697,6 +1697,370 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(rFallback.outputs.receipt.visualReviewSkippedReason).toContain("SCENE_VERSION_NOT_FOUND");
   });
 
+  test("v3.8.0 自动声音审片：对白转写核对、信号预检短路、防御性降级、双审合并与合片拦截", async () => {
+    const stateMod = await import("../lib/state.mjs");
+    const mock = createMockFramework({
+      videoResult: (runId) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [`/api/v1/runs/${runId}/media/out.mp4`] }],
+      }),
+    });
+    const originalRun = mock.framework.scenes.run;
+    let qcHasAudio = true;
+    let qcMeanVolumeDb = -20.0;
+    mock.framework.localExport.writePlan = async (plan) => {
+      mock.exportPlans.push(structuredClone(plan));
+      if (plan.kind === "video-keyframes") {
+        return {
+          frames: [{ position: "start", timestampSec: 0, ref: { assetId: "pf-1", assetVersion: 1 }, previewUrl: "/f/1.png" }],
+          lastFrame: { position: "end", timestampSec: 10, exactEnd: true, ref: { assetId: "pf-end", assetVersion: 1 }, previewUrl: "/f/end.png" },
+          openingSheet: { fps: 4, windowSec: 3, columns: 4, rows: 3, ref: { assetId: "os-1", assetVersion: 1 }, previewUrl: "/f/os.png" },
+          contactSheet: { fps: 1, columns: 5, rows: 3, ref: { assetId: "cs-1", assetVersion: 1 }, previewUrl: "/f/cs.png" },
+          qc: {
+            passed: qcHasAudio,
+            warningCount: qcHasAudio ? 0 : 1,
+            warnings: qcHasAudio ? [] : ["未检测到音轨（成片无声）"],
+            probe: { durationSec: 10, hasAudio: qcHasAudio },
+            audio: { hasAudio: qcHasAudio, meanVolumeDb: qcMeanVolumeDb, maxVolumeDb: -2.0, clippingRisk: false },
+            silenceGaps: [],
+          },
+        };
+      }
+      return { url: "/api/v1/self/packages/drama_studio/runs/export-av/export", segments: plan.segments?.length || 0 };
+    };
+
+    let visualMode = "pass";
+    let audioMode = "missing_line";
+    const audioCalls = [];
+
+    mock.framework.scenes.run = async (args) => {
+      if (args.scene === "visual_review") {
+        if (visualMode === "blocker") {
+          return {
+            runId: "vr-av-blocker",
+            status: "completed",
+            outputs: [{
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  passed: false,
+                  score: 40,
+                  summary: "画面出现双角色穿帮",
+                  defects: [{ shot: "S1", timestamp: "2s", severity: "blocker", type: "duplicate_character", detail: "双分身" }],
+                  suggested_director_notes: "移除左侧重复人物",
+                },
+              },
+            }],
+          };
+        }
+        return {
+          runId: "vr-av-pass",
+          status: "completed",
+          outputs: [{
+            key: "review",
+            type: "json",
+            value: {
+              review: { passed: true, score: 90, summary: "画面正常", defects: [], suggested_director_notes: "" },
+            },
+          }],
+        };
+      }
+      if (args.scene === "audio_review") {
+        audioCalls.push(args);
+        if (audioMode === "throw") throw new Error("AUDIO_SCENE_UNAVAILABLE");
+        if (audioMode === "missing_line") {
+          return {
+            runId: "ar-missing",
+            status: "completed",
+            outputs: [{
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  transcript: [{ start: 1.0, end: 3.0, text: "我娘的嫁妆呢" }],
+                  line_audit: [
+                    { line: 1, expected_text: "我娘的嫁妆，也一起过到你名下？", heard_text: "我娘的嫁妆呢", match: "partial" },
+                    { line: 2, expected_text: "嫁妆，先归族里代管。", heard_text: "", match: "missing" },
+                  ],
+                  defects: [{ timestamp: "3s–6s", severity: "blocker", type: "missing_line", detail: "第2句台词整句缺失" }],
+                  passed: false,
+                  score: 35,
+                  summary: "缺失第2句关键台词",
+                  suggested_director_notes: "重拍补齐魏明德台词：嫁妆，先归族里代管。",
+                },
+              },
+            }],
+          };
+        }
+        if (audioMode === "pass") {
+          return {
+            runId: "ar-pass",
+            status: "completed",
+            outputs: [{
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  transcript: [
+                    { start: 0.5, end: 3.5, text: "我娘的嫁妆，也一起过到你名下？" },
+                    { start: 3.8, end: 6.2, text: "嫁妆，先归族里代管。" },
+                  ],
+                  line_audit: [
+                    { line: 1, expected_text: "我娘的嫁妆，也一起过到你名下？", heard_text: "我娘的嫁妆，也一起过到你名下？", match: "exact" },
+                    { line: 2, expected_text: "嫁妆，先归族里代管。", heard_text: "嫁妆，先归族里代管。", match: "exact" },
+                  ],
+                  defects: [],
+                  passed: true,
+                  score: 95,
+                  summary: "两句台词完整一致",
+                  suggested_director_notes: "",
+                },
+              },
+            }],
+          };
+        }
+        if (audioMode === "low_coverage") {
+          return {
+            runId: "ar-low-cov",
+            status: "completed",
+            outputs: [{
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  transcript: [{ start: 1.0, end: 2.0, text: "嗯啊" }],
+                  line_audit: [],
+                  defects: [],
+                  passed: true,
+                  score: 80,
+                  summary: "仅识别到短语气词",
+                  suggested_director_notes: "",
+                },
+              },
+            }],
+          };
+        }
+        if (audioMode === "voice_false_positive") {
+          return {
+            runId: "ar-voice-fp",
+            status: "completed",
+            outputs: [{
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  transcript: [
+                    { start: 0.5, end: 3.5, text: "我娘的嫁妆，也一起过到你名下？" },
+                    { start: 3.8, end: 6.2, text: "嫁妆，先归族里代管。" },
+                  ],
+                  line_audit: [],
+                  defects: [{ timestamp: "0.5s–3.5s", severity: "blocker", type: "voice_mismatch", detail: "听起来像青年女性声音" }],
+                  passed: true,
+                  score: 88,
+                  summary: "台词完整",
+                  suggested_director_notes: "",
+                },
+              },
+            }],
+          };
+        }
+        if (audioMode === "empty_transcript") {
+          return {
+            runId: "ar-empty",
+            status: "completed",
+            outputs: [{
+              key: "review",
+              type: "json",
+              value: {
+                review: {
+                  transcript: [],
+                  line_audit: [],
+                  defects: [],
+                  passed: true,
+                  score: 70,
+                  summary: "未转写出内容",
+                  suggested_director_notes: "",
+                },
+              },
+            }],
+          };
+        }
+      }
+      return originalRun(args);
+    };
+
+    const pkg = createPackage(mock.framework);
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "自动声音审片剧",
+        series_bible: "3D漫剧",
+        character_assets: [{ assetId: "char-1", assetVersion: 1, assetName: "自动声音审片剧-魏逆生" }],
+      },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "自动声音审片剧", episode_no: "1", script: "魏逆生质问嫁妆，魏明德称代管。" },
+    });
+    await pkg.run({
+      action: "review_story",
+      inputs: { series: "自动声音审片剧", episode_no: "1", review_verdict: "pass" },
+    });
+    const eKey = stateMod.episodeStoreKey("自动声音审片剧", "1");
+    const doc = await mock.framework.store.get(eKey);
+    doc.value.segments = {
+      s03: {
+        segment: "s03",
+        status: "draft",
+        target_seconds: 10,
+        brief: "两人就嫁妆交锋",
+        panels: [
+          { panel_index: 1, speaker: "魏逆生", dialogue: "我娘的嫁妆，也一起过到你名下？" },
+          { panel_index: 2, speaker: "魏明德", dialogue: "嫁妆，先归族里代管。" },
+        ],
+        storyboard_image: { assetId: "sb-s03", assetVersion: 1, previewUrl: "/f/sb03.png" },
+      },
+    };
+    await mock.framework.store.set(eKey, doc.value, { expectedRevision: doc.revision });
+
+    // (a) 声音出 missing_line blocker -> retake, source=auto_audio_review, notes 含【声音】
+    const rA = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(audioCalls).toHaveLength(1);
+    expect(audioCalls[0].inputValues.video).toHaveLength(1);
+    expect(audioCalls[0].inputValues.brief).toContain("期望台词");
+    expect(audioCalls[0].inputValues.brief).not.toContain("BGM");
+    expect(audioCalls[0].inputValues.brief).not.toContain("音色设定");
+    expect(rA.outputs.receipt.reviewStatus).toBe("retake");
+    expect(rA.outputs.receipt.audioVerified).toBe(true);
+    expect(rA.outputs.audioReview.voiceVerified).toBe(false);
+    expect(rA.outputs.audioReview.bgmVerified).toBe(false);
+    const epAfterA = await mock.framework.store.get(eKey);
+    expect(epAfterA.value.segments.s03.director_review.source).toBe("auto_audio_review");
+    expect(epAfterA.value.segments.s03.director_review.director_notes).toContain("【声音】");
+
+    // (b) 视听都通过 -> pending, audioVerified=true, 提示仍需人工实听音色/情绪/BGM
+    visualMode = "pass";
+    audioMode = "pass";
+    const rB = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rB.outputs.receipt.reviewStatus).toBe("pending");
+    expect(rB.outputs.receipt.visualVerified).toBe(true);
+    expect(rB.outputs.receipt.audioVerified).toBe(true);
+    expect(rB.outputs.receipt.audioReview.voiceVerified).toBe(false);
+    expect(rB.outputs.receipt.audioReview.bgmVerified).toBe(false);
+    expect(rB.outputs.receipt.audioReview.dialogueCoverage).toBe(1);
+    expect(rB.outputs.nextActionHint).toContain("音色一致性、情绪与是否混入 BGM");
+
+    // (c) 视听都出 blocker -> source=auto_av_review, notes 同时含【画面】和【声音】
+    visualMode = "blocker";
+    audioMode = "missing_line";
+    const rC = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rC.outputs.receipt.reviewStatus).toBe("retake");
+    const epAfterC = await mock.framework.store.get(eKey);
+    expect(epAfterC.value.segments.s03.director_review.source).toBe("auto_av_review");
+    expect(epAfterC.value.segments.s03.director_review.director_notes).toContain("【画面】");
+    expect(epAfterC.value.segments.s03.director_review.director_notes).toContain("【声音】");
+
+    // (d) 声音场景不可用 -> 有 audioReviewSkippedReason，视觉流程不受影响
+    visualMode = "pass";
+    audioMode = "throw";
+    const rD = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rD.outputs.receipt.visualVerified).toBe(true);
+    expect(rD.outputs.receipt.audioVerified).toBe(false);
+    expect(rD.outputs.receipt.audioReviewSkippedReason).toContain("AUDIO_SCENE_UNAVAILABLE");
+    expect(rD.outputs.receipt.reviewStatus).toBe("pending");
+
+    // (e) 有台词且 qc hasAudio=false -> 直接出 no_audio_track blocker，不调用 audio_review 场景
+    const callsBeforeSignal = audioCalls.length;
+    qcHasAudio = false;
+    qcMeanVolumeDb = -91.0;
+    audioMode = "pass";
+    const rE = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(audioCalls.length).toBe(callsBeforeSignal);
+    expect(rE.outputs.audioReview.passed).toBe(false);
+    expect(rE.outputs.audioReview.defects[0].type).toBe("no_audio_track");
+    expect(rE.outputs.audioReview.defects[0].severity).toBe("blocker");
+    expect(rE.outputs.receipt.reviewStatus).toBe("retake");
+    qcHasAudio = true;
+    qcMeanVolumeDb = -20.0;
+
+    // (f) dialogueCoverage 低只出 major，不出 blocker
+    audioMode = "low_coverage";
+    const rF = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rF.outputs.audioReview.passed).toBe(true);
+    expect(rF.outputs.audioReview.blockerCount).toBe(0);
+    expect(rF.outputs.audioReview.dialogueCoverage).toBeLessThan(0.35);
+    expect(rF.outputs.audioReview.defects.some((d) => d.type === "dialogue_coverage_low" && d.severity === "major")).toBe(true);
+
+    // (g) 模型误报 voice_mismatch blocker 时防御性降为 minor 且带 unverified=true，整体 passed=true
+    audioMode = "voice_false_positive";
+    const rG = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rG.outputs.audioReview.passed).toBe(true);
+    expect(rG.outputs.audioReview.blockerCount).toBe(0);
+    expect(rG.outputs.audioReview.defects[0].severity).toBe("minor");
+    expect(rG.outputs.audioReview.defects[0].unverified).toBe(true);
+
+    // (h) 有台词但 transcript 为空 -> 补出 no_speech blocker
+    audioMode = "empty_transcript";
+    const rH = await pkg.run({
+      action: "run_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", target_seconds: 10 },
+    });
+    expect(rH.outputs.audioReview.passed).toBe(false);
+    expect(rH.outputs.audioReview.defects.some((d) => d.type === "no_speech" && d.severity === "blocker")).toBe(true);
+    expect(rH.outputs.receipt.reviewStatus).toBe("retake");
+
+    // (i) review_segment(auto_review: true) 并行跑视听审片且不覆盖已有人工判决
+    audioMode = "missing_line";
+    visualMode = "pass";
+    await pkg.run({
+      action: "review_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", review_verdict: "pass" },
+    });
+    const callsBeforeRv = audioCalls.length;
+    const rvManualKept = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "自动声音审片剧", episode_no: "1", segment: "s03", auto_review: true },
+    });
+    expect(audioCalls.length).toBe(callsBeforeRv + 1);
+    expect(rvManualKept.outputs.audioReview.passed).toBe(false);
+    expect(rvManualKept.outputs.reviewStatus).toBe("passed");
+    expect(rvManualKept.outputs.directorReview.verdict).toBe("pass");
+
+    // (j) assemble_episode 在当前选片声音未通过时拦截，传 allow_blocker_segments: true 放行
+    await expect(pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "自动声音审片剧", episode_no: "1" },
+    })).rejects.toThrow("自动视听审片");
+    const asmAllowed = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "自动声音审片剧", episode_no: "1", allow_blocker_segments: true },
+    });
+    expect(asmAllowed.outputs.action).toBe("assemble_episode");
+  });
+
   test("v3.7.1 对白主导剧情设计：story_writer style_tone 硬覆盖、策划/分镜对白保留、dialogue_or_vo 继承与三阶段审计", async () => {
     const {
       auditEpisodeContent,
