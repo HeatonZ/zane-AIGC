@@ -392,6 +392,17 @@ class ActionLabelBehaviorTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(views[0].title, "Title story_video · 一键直出")
 
+        # cancel_run fast path for non-running rows uses _to_run_response with action_labels.
+        done_row = _stored_run(
+            "prun_sv_done",
+            "story_video",
+            snapshot={"title": "story_video", "inputs": {"action": "create_story_video"}},
+        )
+        object.__setattr__(done_row, "status", "completed")
+        repo.runs["prun_sv_done"] = done_row
+        cancelled = await svc.cancel_run("story_video", "prun_sv_done", principal=principal, owner_scope="u1")
+        self.assertEqual(cancelled.packageRun["title"], "Title story_video · 一键直出")
+
     async def test_other_action_labels_and_custom_contract_labels(self) -> None:
         from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
 
