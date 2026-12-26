@@ -52,13 +52,13 @@ export default function createPackage(framework) {
     assemble_episode: (ctx) => rebuildEpisode(ctx),
   };
   return {
-    async run({ inputs = {}, log = framework.log, runId, action } = {}) {
+    async run({ inputs = {}, log = framework.log, runId, action, signal } = {}) {
       const effectiveAction = action || inputs.action || "run_segment";
       const handler = handlers[effectiveAction];
       if (!handler) {
         throw new Error("不支持的短剧工坊操作：" + String(effectiveAction));
       }
-      return handler({ framework, inputs, log, runId, action: effectiveAction });
+      return handler({ framework, inputs, log, runId, action: effectiveAction, signal });
     },
     adminRuns: {
       presentRun: (ctx) => presentDramaAdminRun(ctx),
