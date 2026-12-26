@@ -3,7 +3,7 @@
  * 支持单镜独立抽卡、重抽与多版本 takes 切换，避免因单张图不满意整条重跑。
  */
 import { buildAnchoredShotPrompt } from "../script.mjs";
-import { normalizeMediaList, runImageScene } from "../sdk.mjs";
+import { extractMedia, normalizeMediaList, runImageScene } from "../sdk.mjs";
 import {
   appendFrameTake,
   assetRefIdentity,
@@ -130,7 +130,11 @@ export async function produceFrame({ framework, inputs = {}, log }) {
     });
 
     const createdAt = new Date().toISOString();
-    const image = res.media[0];
+    const finalImages = extractMedia(
+      (res.outputs || []).filter((item) => item && item.stepId === "final_result" && item.key === "images"),
+      "image_list",
+    );
+    const image = finalImages[0] || res.media[0];
     generatedItems.push({
       frameId: frame.frameId,
       text: frame.text || "",
