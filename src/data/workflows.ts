@@ -1,8 +1,8 @@
-import commerceAiPackage from "../../examples/scenes/commerce-ai.json";
-import basicImageLayoutPackage from "../../examples/scenes/basic-image-layout.json";
-import commercePackPackage from "../../examples/scenes/commerce-pack.json";
+import commerceAiPackage from "../builtin/scenes/commerce-ai.json";
+import basicImageLayoutPackage from "../builtin/scenes/basic-image-layout.json";
+import commercePackPackage from "../builtin/scenes/commerce-pack.json";
 import type { SceneId, SceneModule, WorkflowDefinition } from "../types";
-import imageToImagePackage from "../../examples/scenes/image-to-image-qwen21.json";
+import imageToImagePackage from "../builtin/scenes/image-to-image-qwen21.json";
 
 export const defaultWorkflows: Record<string, WorkflowDefinition> = {
   commerce_ai: commerceAiPackage.workflow as unknown as WorkflowDefinition,
