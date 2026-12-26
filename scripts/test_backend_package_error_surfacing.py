@@ -202,6 +202,42 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
         self.assertIn("[REDACTED]", err["message"])
         self.assertIn("下一行病因保留 message: 第3段为空", err["message"])
 
+    async def test_overlong_credentials_are_fully_redacted_with_no_tail_leak(self) -> None:
+        # 1) 5000-char token= value: previously first 4096 masked, last 904 leaked (and no truncation flag).
+        long_tok = "K9" * 2500
+        err1 = await self._run_with_error(JsWorkerError("WORKER_ERROR", f"token={long_tok}"))
+        self.assertNotIn("K9", err1["message"])
+        self.assertIn("[REDACTED]", err1["message"])
+
+        # 2) 5000-char Bearer token
+        long_bearer = "b7" * 2500
+        err2 = await self._run_with_error(JsWorkerError("WORKER_ERROR", f"Authorization failed for Bearer {long_bearer} at edge"))
+        self.assertNotIn("b7", err2["message"])
+        self.assertIn("at edge", err2["message"])
+
+        # 3) 2500-char URL userinfo password
+        long_pw = "p8" * 1250
+        err3 = await self._run_with_error(JsWorkerError("WORKER_ERROR", f"connect https://user:{long_pw}@example.com/v1 failed"))
+        self.assertNotIn("p8", err3["message"])
+        self.assertIn("[REDACTED]@example.com/v1", err3["message"])
+
+        # 4) 603-char bare sk- token (beyond old 512 cap broke \b lookahead)
+        long_sk = SK + ("A1" * 300)
+        err4 = await self._run_with_error(JsWorkerError("WORKER_ERROR", f"auth rejected {long_sk} upstream"))
+        self.assertNotIn("A1", err4["message"])
+        self.assertIn("[REDACTED]", err4["message"])
+
+    async def test_overlong_json_password_stays_valid_json(self) -> None:
+        for n in (4097, 12000):
+            with self.subTest(secret_len=n):
+                secret = "P7" * (n // 2)
+                payload = json.dumps({"password": secret, "message": "正常病因保留"}, ensure_ascii=False)
+                err = await self._run_with_error(JsWorkerError("WORKER_ERROR", payload))
+                parsed = json.loads(err["message"])
+                self.assertEqual(parsed["password"], "[REDACTED]")
+                self.assertEqual(parsed["message"], "正常病因保留")
+                self.assertNotIn("P7", err["message"])
+
     async def test_sanitizer_regexes_are_linear_on_adversarial_inputs(self) -> None:
         from backend.core.error_text import sanitize_package_error_text
 

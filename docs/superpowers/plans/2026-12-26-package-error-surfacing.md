@@ -9,7 +9,7 @@
 
 1. **错误字段被全局脱敏 `_KV_RE` 整行吞掉**：
    - 不改 `backend/core/redaction.py` 全局规则。
-   - 新增 `backend/core/error_text.py`（纯 stdlib），提供 `sanitize_package_error_text`（只做凭据脱敏：password/passwd/secret/token/api_key/access_key/private_key/authorization/cookie/credential/session/dsn 等键值、`Bearer`/`Basic` 凭据、URL userinfo 密码、`sk-...` 令牌、未闭合引号密钥整行脱敏；所有量词有界 + 词边界锚定防 ReDoS），**不吞 `message:` / `prompt:` 等正文字段、不破坏 JSON 引号与结构**。
+   - 新增 `backend/core/error_text.py`（纯 stdlib），提供 `sanitize_package_error_text`（只做凭据脱敏：password/passwd/secret/token/api_key/access_key/private_key/authorization/cookie/credential/session/dsn 等键值、`Bearer`/`Basic` 凭据、URL userinfo 密码、`sk-...` 令牌、未闭合引号密钥整行脱敏；键名/scheme 有界锚定防 ReDoS，凭据值完整消费防超长尾部泄露且分支互斥保证线性），**不吞 `message:` / `prompt:` 等正文字段、不破坏 JSON 引号与结构**。
    - 用于 `packages/service.py` 包运行失败落库 `snapshot.error.message` 与 `runs/service.py` 子场景 `_run_error_message`（消除子场景侧第一层吞 `message:`）。
 2. **先硬切 `[:500]` 再脱敏、丢内容无标记**：
    - 改为**先脱敏、再按 4000 字符上限截断**，超限追加 `…[TRUNCATED]`（总长 ≤4000），并在 `snapshot.error` 上仅在截断时附加 `"truncated": True`（未截断不加键，保持取消态等精确字典断言兼容；`code`/`message` 位置不变）。

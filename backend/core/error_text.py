@@ -23,22 +23,26 @@ _CRED_KEY_NAME = (
     r"|api[_-]?key|(?:access|private|secret|encryption|signing)[_-]?key|client[_-]?secret"
     r"|authorization|cookies?|set[-_]?cookie|credentials?|session(?:[_-]?(?:id|key))?|dsn)"
 )
-# All quantifiers are bounded (no unbounded adjacent stars or unanchored schemes) so
-# adversarial multi-KB strings cannot trigger O(N^2) regex backtracking on the event loop.
+# Key names and URL schemes stay bounded with word-boundary / lookbehind anchors so there
+# are no O(N^2) start positions. Secret VALUES must NOT be length-capped: a capped value
+# match would redact only a prefix and leave the long secret tail in plaintext below the
+# 4000-char output limit. Instead values are consumed in full via linear, non-overlapping
+# patterns (quoted bodies use disjoint `\\.` vs `[^"\\]` alternatives; unquoted bodies stop
+# at delimiters), so backtracking never scans the same span from multiple start positions.
 _CRED_KV_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_.-])([\"']?[A-Za-z0-9_.-]{{0,32}}{_CRED_KEY_NAME}[A-Za-z0-9_.-]{{0,24}}[\"']?[ \t]{{0,4}}[=:][ \t]{{0,4}})"
     rf"(?!\[REDACTED\])("
-    rf"\"(?:\\.|[^\"\\\r\n]){{0,4096}}\""
-    rf"|'(?:\\.|[^'\\\r\n]){{0,4096}}'"
-    rf"|\"(?:\\.|[^\"\\\r\n]){{0,8192}}"
-    rf"|'(?:\\.|[^'\\\r\n]){{0,8192}}"
-    rf"|(?:Bearer|Basic)[ \t]{{1,4}}[^\s,;}}\]]{{1,4096}}"
-    rf"|[^\s,;}}\]]{{1,4096}}"
+    rf"\"(?:\\.|[^\"\\\r\n])*\""
+    rf"|'(?:\\.|[^'\\\r\n])*'"
+    rf"|\"(?:\\.|[^\"\\\r\n])*"
+    rf"|'(?:\\.|[^'\\\r\n])*"
+    rf"|(?:Bearer|Basic)[ \t]+[^\s,;}}\]]+"
+    rf"|[^\s,;}}\]]+"
     rf")"
 )
-_BEARER_RE = re.compile(r"\b(Bearer[ \t]{1,8})[A-Za-z0-9._~+/=-]{1,4096}", re.I)
-_URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]{0,31}://[^/\s:@]{1,256}:)[^@\s/]{1,2048}(@)", re.I)
-_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9]{16,512}\b")
+_BEARER_RE = re.compile(r"\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]+", re.I)
+_URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]{0,31}://[^/\s:@]+:)[^@\s/]+(@)", re.I)
+_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9]{16,}\b")
 
 
 def _redact_kv_value(match: re.Match[str]) -> str:
