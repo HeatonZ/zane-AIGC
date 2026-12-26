@@ -222,6 +222,16 @@ class WorkerLifecycleStructureTests(unittest.TestCase):
         self.assertIn("common", dict_assigns)
         common_keys = [k.value for k in dict_assigns["common"].keys if isinstance(k, ast.Constant)]
         self.assertIn("manage_worker_lifecycle", common_keys)
+        common_values = [
+            value
+            for key, value in zip(
+                dict_assigns["common"].keys, dict_assigns["common"].values, strict=True
+            )
+            if isinstance(key, ast.Constant) and key.value == "manage_worker_lifecycle"
+        ]
+        self.assertEqual(len(common_values), 1)
+        self.assertIsInstance(common_values[0], ast.Name)
+        self.assertEqual(common_values[0].id, "manage_worker_lifecycle")
         public_common = dict_assigns.get("public_common")
         if public_common is not None:
             spreads_common = any(
