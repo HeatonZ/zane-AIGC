@@ -1,8 +1,8 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.6.1",
-    "summary": "第三人称说书人连环画静帧工坊：内置编剧起稿与自动改稿（复用平台 topic_ideation / story_creation / long_text_adaptation / story_logic_review 底层场景）、语义逻辑常识质检（review_story）与强叙事多波峰 strict 门禁、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
+    "version": "3.7.0",
+    "summary": "第三人称说书人连环画静帧工坊：内置编剧起稿与自动改稿（复用平台 topic_ideation / story_creation / long_text_adaptation / story_logic_review 底层场景）、分赛道差异化叙事门禁与结构级防同质化机制、语义逻辑常识质检（review_story）、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
     "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 强叙事多波峰引擎与严格门禁（v3.6.1）：默认说书人音色 dylan；默认单集（1 集完整讲完）、目标成片约 2 分钟（360–460 字）/ 最高 3 分钟（≤576 字 / 180 秒）；默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认开启 narrative_gate=strict 严格质检；内置 5 类强冲突高爽感赛道（suspense_twist / silver_wisdom / modern_fable / hidden_history / counter_intuitive）+ 1 类温情纪实克制赛道（warm_chronicle），强制校验卖点三问（hook_line / twist_or_insight / takeaway）与中段钩子密度、爽点兑现（可选 payoff_line）及空洞流水账拦截。\n2. 一键直出（create_story_video）：粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story）：系列级赛道、叙事门禁、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n\n【说书人内容创作与验收硬规（v3.6.1）】\n- 篇幅硬规：默认 1 集完整讲完，目标约 2 分钟（360–460 字），最高不超过 3 分钟（≤180 秒 / 576 字）。\n- 拒绝空洞动作流水账：每句 12–22 字，必须推进一步信息差、台词交锋、利益筹码或冲突升级；严禁连续 3 句只写搬、放、端、站、走等无信息增量的机械动作。\n- 密集钩子与多波峰爽点：中长篇每 4–6 镜（约 120–150 字）必须抛 1 个小钩子/新危机/嚣张加码或局部伏笔；强冲突赛道走「强钩立赌注 → 羞辱加码 → 伏笔小反转 → 绝境压迫 → 底牌拍脸大反转 → 反派吃瘪/赔钱/落败爽点兑现 → 金句收尾」闭环。\n- 温情纪实分流：偏温情/纪实克制题材请显式选择 story_track=warm_chronicle，保留真实细节与克制余味，不强行硬塞打脸爽点。\n- 默认门禁 strict：未通过叙事质检直接打回，请按返回的 issues 逐条改写后再提交（MCP 渠道已锁定 strict 门禁，不支持 Agent 自行降级绕过）。\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
     "adminRuns": {
       "enabled": true,

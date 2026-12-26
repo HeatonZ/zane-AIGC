@@ -99,6 +99,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-26：[故事工坊反同质化改造](superpowers/plans/2026-12-26-story-video-anti-homogenization.md) — 拆开 `story_video` 各赛道打脸门禁、清理提示词旧案例锚定词，并在 `ideate_topics` / `write_story` 引入基于近期已入库故事的结构级防重复机制（`story_video` v3.7.0）。
 - 2026-12-25：[短剧工坊放宽单段支持 3 个声音/说话人](superpowers/plans/2026-12-25-drama-studio-3-voices.md) — 统一 `MAX_SPEAKERS_PER_SEGMENT` / `MAX_VOICES_PER_SEGMENT` 为 3，放宽预检与分镜截断，补齐显式台词资产绑定与 3 路音色优先级。
 - 2026-12-25：[故事工坊剧情逻辑与常识质检升级](superpowers/plans/2026-12-25-story-video-logic-review.md) — 新建 `story_logic_review` 场景并接入 `story_video` v3.6.0，修复 `write_story` 丢弃 `constraints`/`audience` 并补充逻辑常识底线与 `review_story` 复审动作。
 - 2026-12-25：[短剧工坊对白主导剧情设计升级](superpowers/plans/2026-12-25-drama-studio-dialogue-first.md) — 打通 `story_writer` `style_tone` 硬覆盖，升级对白比例/密度预设与三阶段审计，修复策划到分镜的 `dialogue_or_vo` 继承。
