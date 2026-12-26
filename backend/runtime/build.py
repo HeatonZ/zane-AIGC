@@ -188,7 +188,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
 
     pkg_svc = CodePackageService(
         pkg_repo, packages_root=_resolve_packages_root(context),
-        js_worker=BunJsWorkerClient(bun_executable=context.bun_executable),
+        js_worker=BunJsWorkerClient(bun_executable=context.bun_executable, file_access_root=_resolve_packages_root(context)),
         scene_runner=package_runtime.run_scene, asset_saver=package_runtime.save_asset,
         export_writer=package_runtime.write_export, export_reader=package_runtime.read_export,
         child_runs_reader=_read_child_runs,
