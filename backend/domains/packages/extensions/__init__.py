@@ -1,6 +1,7 @@
 """Extension package discovery via directory scanning (hot-update safe)."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import sys
@@ -21,9 +22,11 @@ _default_registry: ExtensionRegistry | None = None
 def discover_extensions(directory: Path | None = None) -> ExtensionRegistry:
     """Scan an extension directory for modules exporting ``CONTRACTS``.
 
-    Uses ``importlib.util.find_spec`` + ``module_from_spec`` + ``exec_module`` so
-    snapshot loading (``GenerationFinder`` + ``_SnapshotLoader``) handles relative
-    imports and rejects dynamic imports. Never calls ``importlib.import_module``.
+    Default directory uses ``importlib.util.find_spec`` + ``module_from_spec`` +
+    ``exec_module`` so snapshot loading (``GenerationFinder`` + ``_SnapshotLoader``)
+    handles relative imports and rejects dynamic imports. Explicit directories load
+    directly from file paths with isolated names so cached ``sys.modules`` entries
+    never leak across directories. Never calls ``importlib.import_module``.
     """
     root = Path(directory).resolve() if directory is not None else Path(__file__).resolve().parent
     files = sorted(
@@ -34,35 +37,29 @@ def discover_extensions(directory: Path | None = None) -> ExtensionRegistry:
     if not files:
         return ExtensionRegistry(())
 
-    # When scanning an explicit directory, let ``find_spec(f"{__package__}.{stem}")``
-    # resolve inside it by temporarily prepending it to this package's __path__.
-    pkg_module = sys.modules[__package__]
-    search_path = getattr(pkg_module, "__path__", None)
-    restore_path: list[str] | None = None
-    if directory is not None and isinstance(search_path, list) and str(root) not in search_path:
-        restore_path = list(search_path)
-        search_path.insert(0, str(root))
-
     collected: list[ExtensionContract] = []
-    try:
-        for file_path in files:
+    for file_path in files:
+        if directory is None:
             fullname = f"{__package__}.{file_path.stem}"
-            try:
+            spec = None
+        else:
+            digest = hashlib.sha256(f"{root}\0{file_path}".encode("utf-8")).hexdigest()[:16]
+            fullname = f"{__name__}._custom_{digest}_{file_path.stem}"
+            spec = importlib.util.spec_from_file_location(fullname, str(file_path))
+        try:
+            if spec is None:
                 spec = importlib.util.find_spec(fullname)
-                if spec is None or spec.loader is None:
-                    raise ImportError(f"cannot find module spec for {fullname}")
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[spec.name] = module
-                spec.loader.exec_module(module)
-            except BaseException as exc:
-                sys.modules.pop(fullname, None)
-                raise RuntimeError(f"failed to load extension module {fullname}: {exc}") from exc
-            contracts = getattr(module, "CONTRACTS", None)
-            if contracts is not None:
-                collected.extend(contracts)
-    finally:
-        if restore_path is not None and isinstance(search_path, list):
-            search_path[:] = restore_path
+            if spec is None or spec.loader is None:
+                raise ImportError(f"cannot find module spec for {fullname}")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+        except BaseException as exc:
+            sys.modules.pop(fullname, None)
+            raise RuntimeError(f"failed to load extension module {fullname}: {exc}") from exc
+        contracts = getattr(module, "CONTRACTS", None)
+        if contracts is not None:
+            collected.extend(contracts)
 
     return ExtensionRegistry(collected)
 

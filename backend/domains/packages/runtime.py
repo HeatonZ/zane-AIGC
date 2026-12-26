@@ -1713,6 +1713,8 @@ class PackageRuntime:
         handler = handlers.get(kind) if isinstance(kind, str) else None
         if handler is not None:
             return await handler(plan, execution)
+        if kind != "story-timeline":
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")

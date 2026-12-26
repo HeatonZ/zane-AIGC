@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import replace as dc_replace
 import importlib
 from pathlib import Path
 import sys
@@ -130,6 +129,62 @@ class ExtensionDiscoveryTests(unittest.TestCase):
             self._run_in_temp_dir(root, lambda: discover_extensions(root))
         self.assertIn("broken_ext", str(ctx.exception))
         self.assertNotIn("backend.domains.packages.extensions.broken_ext", sys.modules)
+
+    def test_explicit_directory_same_stem_dirs_do_not_share_cached_module(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        dir_a = self._make_temp_dir()
+        dir_b = self._make_temp_dir()
+        for root, tag, pid in ((dir_a, "A", "custom_dir_pkg_a"), (dir_b, "B", "custom_dir_pkg_b")):
+            (root / "shared_ext.py").write_text(
+                "from .contract import ExtensionContract\n"
+                f"def _mark(pres):\n    pres['dir_tag'] = {tag!r}\n"
+                f"CONTRACTS = (ExtensionContract(package_ids=({pid!r},), presentation_repair=_mark),)\n",
+                encoding="utf-8",
+            )
+        before = set(sys.modules)
+        try:
+            reg_a = discover_extensions(dir_a)
+            reg_b = discover_extensions(dir_b)  # same stem 'shared_ext', must NOT reuse dir A module
+            self.assertEqual(reg_a.package_ids(), {"custom_dir_pkg_a"})
+            self.assertEqual(reg_b.package_ids(), {"custom_dir_pkg_b"})
+            seen: dict = {}
+            reg_a.for_package("custom_dir_pkg_a").presentation_repair(seen)
+            self.assertEqual(seen, {"dir_tag": "A"})
+            seen = {}
+            reg_b.for_package("custom_dir_pkg_b").presentation_repair(seen)
+            self.assertEqual(seen, {"dir_tag": "B"})
+        finally:
+            for name in list(sys.modules):
+                if name not in before and name.startswith("backend.domains.packages.extensions."):
+                    del sys.modules[name]
+
+    def test_explicit_directory_drama_stem_does_not_reuse_host_drama_module(self) -> None:
+        discover_extensions, _ = self._load_discovery_api()
+        host_drama = importlib.import_module("backend.domains.packages.extensions.drama")
+        self.assertIn("backend.domains.packages.extensions.drama", sys.modules)
+        root = self._make_temp_dir()
+        (root / "drama.py").write_text(
+            "from .contract import ExtensionContract\n"
+            "CONTRACTS = (ExtensionContract(package_ids=('custom_dir_drama_pkg',), user_state=False),)\n",
+            encoding="utf-8",
+        )
+        before = set(sys.modules)
+        try:
+            reg = discover_extensions(root)
+            self.assertEqual(reg.package_ids(), {"custom_dir_drama_pkg"})
+            self.assertIsNone(reg.for_package("drama_studio"))
+            self.assertIs(sys.modules["backend.domains.packages.extensions.drama"], host_drama)
+        finally:
+            for name in list(sys.modules):
+                if name not in before and name.startswith("backend.domains.packages.extensions."):
+                    del sys.modules[name]
+
+    def test_extensions_init_source_passes_snapshot_dynamic_import_check(self) -> None:
+        from backend.hotupdate.loader import rewrite_backend_imports
+
+        ext_init = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "extensions" / "__init__.py"
+        rewritten = rewrite_backend_imports(ext_init.read_text(encoding="utf-8"), "_zane_gen_test")
+        self.assertIn("def discover_extensions(", rewritten)
 
     def test_default_directory_discovers_business_contracts_and_singleton(self) -> None:
         discover_extensions, get_default = self._load_discovery_api()
@@ -572,32 +627,87 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                 await rt.write_export({"kind": "story-timeline"}, PackageExecution("story_video", None, None, "u1"))
             self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
 
+    async def test_write_export_unmapped_contract_kind_rejected(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((
+            ExtensionContract(
+                package_ids=("custom_export_pkg",),
+                export_kinds=("brand-new-kind", "story-timeline"),
+            ),
+        ))
+        rt, repo = self._runtime(extensions=reg)
+        repo.runs["prun_custom"] = StoredPackageRun(
+            package_run_id="prun_custom", package_id="custom_export_pkg", owner_user_id="u1", status="running",
+            max_reserved_credits=0, settled_credits=0, revision=1, snapshot={}, created_at="t", updated_at="t",
+        )
+
+        async def fake_export_source(source, kind, execution):
+            return b"img-bytes", ".png"
+
+        rt._export_source = fake_export_source
+        ex = PackageExecution("custom_export_pkg", "prun_custom", None, "u1")
+        with self.assertRaises(ApiError) as ctx:
+            await rt.write_export(
+                {
+                    "kind": "brand-new-kind",
+                    "images": [{"runId": "r1", "outputKey": "k"}],
+                    "srt": "1\n00:00:00,000 --> 00:00:01,000\nhi\n",
+                    "fcpxml": "<fcpxml/>",
+                },
+                ex,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+        tl = await rt.write_export(
+            {"kind": "story-timeline", "images": [{"runId": "r1", "outputKey": "k"}], "srt": "s", "fcpxml": "<fcpxml/>"},
+            ex,
+        )
+        self.assertIn("/api/v1/self/packages/custom_export_pkg/runs/prun_custom/export", tl["bundle"]["path"])
+
     async def test_read_export_three_branches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rt, repo = self._runtime(tmp=Path(tmp))
-            root = Path(tmp) / "package-exports" / "prun1"
-            root.mkdir(parents=True)
-            (root / "episode.mp4").write_bytes(b"ep-video-bytes")
-            (root / "story.mp4").write_bytes(b"story-video-bytes")
-            (root / "story-edit-package.zip").write_bytes(b"zip-bytes")
+            export_base = Path(tmp) / "package-exports"
             pr = Principal(user_id="u1", username="u", role="user", enabled=True)
-            for pkg_id in ("drama_studio", "drama_episode", "story_video"):
-                repo.runs["prun1"] = StoredPackageRun(
-                    package_run_id="prun1", package_id=pkg_id, owner_user_id="u1", status="completed",
+            run_by_pkg = {
+                "drama_studio": "prun_studio",
+                "drama_episode": "prun_episode",
+                "story_video": "prun_story",
+                "other_pkg": "prun_other",
+            }
+            for pkg_id, run_id in run_by_pkg.items():
+                repo.runs[run_id] = StoredPackageRun(
+                    package_run_id=run_id, package_id=pkg_id, owner_user_id="u1", status="completed",
                     max_reserved_credits=0, settled_credits=0, revision=1, snapshot={}, created_at="t", updated_at="t",
                 )
-                res = await rt.read_export(pkg_id, "prun1", pr)
-                self.assertEqual(res.media_type, "video/mp4")
-            (root / "story.mp4").unlink()
-            res = await rt.read_export("story_video", "prun1", pr)
-            self.assertEqual(res.media_type, "application/zip")
-            (root / "episode.mp4").unlink()
+                run_dir = export_base / run_id
+                run_dir.mkdir(parents=True)
+                (run_dir / "story-edit-package.zip").write_bytes(b"zip-bytes")
             for pkg_id in ("drama_studio", "drama_episode"):
+                (export_base / run_by_pkg[pkg_id] / "episode.mp4").write_bytes(b"ep-video-bytes")
+            (export_base / run_by_pkg["story_video"] / "story.mp4").write_bytes(b"story-video-bytes")
+
+            for pkg_id in ("drama_studio", "drama_episode", "story_video"):
+                res = await rt.read_export(pkg_id, run_by_pkg[pkg_id], pr)
+                self.assertEqual(res.media_type, "video/mp4", pkg_id)
+
+            (export_base / run_by_pkg["story_video"] / "story.mp4").unlink()
+            res = await rt.read_export("story_video", run_by_pkg["story_video"], pr)
+            self.assertEqual(res.media_type, "application/zip")
+
+            # story-edit-package.zip is still present; strict drama contracts must 404 on missing mp4.
+            (export_base / run_by_pkg["drama_studio"] / "episode.mp4").unlink()
+            (export_base / run_by_pkg["drama_episode"] / "episode.mp4").unlink()
+            for pkg_id in ("drama_studio", "drama_episode"):
+                run_id = run_by_pkg[pkg_id]
                 with self.assertRaises(ApiError) as ctx:
-                    await rt.read_export(pkg_id, "prun1", pr)
-                self.assertEqual(ctx.exception.status_code, 404)
-            repo.runs["prun1"] = dc_replace(repo.runs["prun1"], package_id="other_pkg")
-            res = await rt.read_export("other_pkg", "prun1", pr)
+                    await rt.read_export(pkg_id, run_id, pr)
+                self.assertEqual(ctx.exception.status_code, 404, pkg_id)
+                self.assertEqual(ctx.exception.code, "OBJECT_NOT_FOUND", pkg_id)
+
+            res = await rt.read_export("other_pkg", run_by_pkg["other_pkg"], pr)
             self.assertEqual(res.media_type, "application/zip")
 
 
