@@ -143,7 +143,7 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
         return err
 
     async def test_message_field_cause_survives_and_credentials_redacted(self) -> None:
-        k1 = SK + "secret1234567890abcdef"
+        k1 = "keyvalue" + "1234567890abcdef"
         k2 = TOK + "live_99887766"
         raw = (
             "子场景 LLM 输出校验失败：缺少第3段转折 message: 模型返回的 JSON 字段 storyLines 为空，"
@@ -160,7 +160,7 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
         self.assertFalse(err["message"].endswith("…[TRUNCATED]"))
 
     async def test_json_error_payload_stays_valid_and_preserves_message(self) -> None:
-        secret = SK + "live1234567890abcdef"
+        secret = "jsonkey" + "9876543210abcdef"
         payload = {
             "code": "LLM_BAD",
             "message": "真实原因：参考图第3张模糊且人物崩坏",
