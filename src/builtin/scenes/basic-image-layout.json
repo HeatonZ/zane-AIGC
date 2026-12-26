@@ -1,0 +1,174 @@
+{
+  "format": "zane-studio-scene",
+  "version": 1,
+  "exportedAt": "2026-10-02T06:00:00.000Z",
+  "scene": {
+    "id": "basic_image_layout",
+    "title": "基础图片排版（旧版兼容）",
+    "shortTitle": "图片排版（旧版）",
+    "summary": "仅兼容已发布快照与历史运行；新场景不再新增媒体选择与合并、图片画布与排版步骤",
+    "description": "旧版兼容示例：素材选择 → 通用逐项画布排版，仍可执行、历史运行不变。media.select_references 与 media.image_layout 已标记 compatibilityOnly，不再向新步骤提供：新场景把已授权媒体输入直接绑定到模型或 ComfyUI 步骤，图中版式与文案由图像模型直接生成，数据传递与拼装用 core.code。商品图、封面、海报不再依赖本地确定性排版；不包含电商ZIP协议或平台政策。",
+    "accent": "green",
+    "stages": [
+      "图片与规格",
+      "素材选择",
+      "逐项排版"
+    ],
+    "cover": "/basic-image-layout.svg",
+    "coverPosition": "center"
+  },
+  "optionPresets": [],
+  "workflow": {
+    "sceneId": "basic_image_layout",
+    "name": "旧版兼容 · 图片选择与多规格排版",
+    "inputs": [
+      {
+        "key": "images",
+        "label": "源图片",
+        "type": "image_list",
+        "required": true
+      },
+      {
+        "key": "selection",
+        "label": "选择序号（从1开始）",
+        "type": "json",
+        "required": true,
+        "defaultValue": {
+          "images": [
+            1
+          ]
+        }
+      },
+      {
+        "key": "layouts",
+        "label": "画布/文案规格",
+        "type": "json",
+        "required": true,
+        "defaultValue": [
+          {
+            "width": 1080,
+            "height": 1080,
+            "margin": 40,
+            "background": "#ffffff",
+            "title": "",
+            "caption": ""
+          },
+          {
+            "width": 1080,
+            "height": 1440,
+            "margin": 40,
+            "background": "#fafaf7",
+            "title": "",
+            "caption": ""
+          }
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "references",
+        "name": "基础素材选择",
+        "kind": "capability",
+        "capabilityId": "media.select_references",
+        "capabilityVersion": "1",
+        "capabilityConfig": {
+          "groups": [
+            {
+              "key": "images",
+              "kind": "image",
+              "tag": "Image"
+            }
+          ]
+        },
+        "inputs": [
+          {
+            "key": "selection",
+            "label": "选择序号",
+            "sourceRef": "input.selection"
+          },
+          {
+            "key": "images",
+            "label": "源图片",
+            "sourceRef": "input.images"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "selected",
+            "label": "所选素材",
+            "type": "json"
+          },
+          {
+            "key": "prompt",
+            "label": "映射提示词",
+            "type": "text"
+          },
+          {
+            "key": "reference_map",
+            "label": "引用映射",
+            "type": "json"
+          }
+        ],
+        "promptTemplate": ""
+      },
+      {
+        "id": "layout",
+        "name": "基础画布与排版",
+        "kind": "capability",
+        "capabilityId": "media.image_layout",
+        "capabilityVersion": "1",
+        "inputs": [
+          {
+            "key": "image",
+            "label": "所选图片",
+            "sourceRef": "step.references.outputs.selected.images"
+          },
+          {
+            "key": "layout",
+            "label": "当前规格",
+            "sourceRef": "iteration.item"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "images",
+            "label": "排版图片",
+            "type": "image_list"
+          },
+          {
+            "key": "layout_manifest",
+            "label": "排版记录",
+            "type": "json"
+          }
+        ],
+        "execution": {
+          "mode": "for_each",
+          "sourceRef": "input.layouts",
+          "onError": "stop",
+          "maxConcurrency": 2
+        },
+        "promptTemplate": ""
+      }
+    ],
+    "outputs": [
+      {
+        "key": "images",
+        "label": "所有排版图片",
+        "type": "image_list",
+        "sourceRef": "step.layout.outputs.images"
+      },
+      {
+        "key": "layout_manifest",
+        "label": "排版清单",
+        "type": "json",
+        "sourceRef": "step.layout.outputs.layout_manifest"
+      },
+      {
+        "key": "reference_map",
+        "label": "素材映射",
+        "type": "json",
+        "sourceRef": "step.references.outputs.reference_map"
+      }
+    ]
+  }
+}
