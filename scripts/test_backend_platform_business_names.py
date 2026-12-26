@@ -86,10 +86,7 @@ def _stored_run(run_id: str, package_id: str, *, owner: str = "u1", snapshot: di
 class _FakeRepo(MemoryPackageRepo):
     def __init__(self) -> None:
         super().__init__()
-        self.runs: dict[str, StoredPackageRun] = {}
-
-    async def get_package_run(self, package_run_id: str):
-        return self.runs.get(package_run_id)
+        self.runs = self._runs
 
 
 class _FakeWorker:
@@ -245,6 +242,9 @@ class StoryVideoExportContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["url"], "/api/v1/self/packages/story_video/runs/prun1/export")
 
         pr = Principal(user_id="u1", username="u", role="user", enabled=True)
+        completed = _stored_run("prun1", "story_video", owner="u1")
+        object.__setattr__(completed, "status", "completed")
+        repo.runs["prun1"] = completed
         served = await rt.read_export("story_video", "prun1", pr)
         self.assertEqual(served.media_type, "video/mp4")
         self.assertIn(b"ftyp", served.raw_body[:16])
@@ -379,12 +379,12 @@ class ActionLabelBehaviorTests(unittest.IsolatedAsyncioTestCase):
             snapshot={"title": "story_video", "inputs": {"action": "create_story_video"}},
         )
         legacy = await svc.get_run("story_video", "prun_sv_legacy", principal=principal, owner_scope=None)
-        self.assertEqual(legacy.packageRun["title"], "Title story_video · 一键直出")
+        self.assertEqual(legacy.packageRun["title"], "story_video · 一键直出")
 
         # list_runs path uses _to_run_response too.
         listed = await svc.list_runs("story_video", principal=principal, owner_scope="u1")
         titles = {item.packageRunId: item.packageRun["title"] for item in listed.items}
-        self.assertEqual(titles.get("prun_sv_legacy"), "Title story_video · 一键直出")
+        self.assertEqual(titles.get("prun_sv_legacy"), "story_video · 一键直出")
 
         # Admin projection fallback path uses _default_admin_run_view / _derive_package_run_title.
         _, views = await svc._project_admin_runs(

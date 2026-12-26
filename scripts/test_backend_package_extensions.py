@@ -560,7 +560,11 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.code, "REACHED_SOURCE", pkg_id)
 
     async def test_write_export_dispatch_matrix(self) -> None:
-        rt, repo = self._runtime()
+        from dataclasses import replace
+
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.extensions.contract import ExtensionRegistry
+
         calls = []
 
         def make_handler(tag):
@@ -569,11 +573,19 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                 return {"via": tag}
             return _handler
 
+        async def story_handler(runtime, plan, execution):
+            return await make_handler("story-video")(plan, execution)
+
+        default_reg = get_default_extension_registry()
+        story_base = default_reg.for_package("story_video")
+        other_contracts = [c for c in default_reg.contracts() if "story_video" not in c.package_ids]
+        reg = ExtensionRegistry((*other_contracts, replace(story_base, export_handlers={"story-video": story_handler})))
+        rt, repo = self._runtime(extensions=reg)
+
         rt._compose_episode = make_handler("episode-video")
         rt._extract_video_keyframes = make_handler("video-keyframes")
         rt._split_storyboard_panels = make_handler("split-storyboard-panels")
         rt._concat_segment_clips = make_handler("concat-segment-clips")
-        rt._compose_story_video = make_handler("story-video")
 
         repo.runs["prun1"] = StoredPackageRun(
             package_run_id="prun1", package_id="story_video", owner_user_id="u1", status="running",

@@ -1,9 +1,11 @@
 """Extension capability contracts for code scene packages (no third-party deps)."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
+
+ExportHandler = Callable[[Any, dict[str, Any], Any], Awaitable[dict[str, Any]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +36,8 @@ class ExtensionContract:
     export_strict_video: bool = False
     presentation_repair: Callable[[dict], None] | None = None
     admin_mcp: AdminMcpContribution | None = None
+    export_handlers: Mapping[str, ExportHandler] = field(default_factory=dict)
+    action_labels: Mapping[str, str] = field(default_factory=dict)
 
 
 class ExtensionRegistry:
@@ -71,3 +75,9 @@ class ExtensionRegistry:
 
     def admin_contributions(self) -> tuple[AdminMcpContribution, ...]:
         return self._admin_contributions
+
+    def action_labels(self) -> dict[str, str]:
+        labels: dict[str, str] = {}
+        for contract in self._contracts:
+            labels.update(contract.action_labels)
+        return labels

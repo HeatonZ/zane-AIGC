@@ -300,6 +300,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch("backend.domains.packages.story_video_export.run_process", fake_run_process), \
              mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
@@ -688,6 +689,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             return 0, b"", b""
 
         with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch("backend.domains.packages.story_video_export.run_process", fake_run_process), \
              mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
@@ -738,6 +740,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             return 0, b"", b""
 
         with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch("backend.domains.packages.story_video_export.run_process", fake_run_process), \
              mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {
@@ -796,6 +799,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             return 0, b"", b""
 
         with mock.patch("backend.domains.packages.runtime.run_process", fake_run_process), \
+             mock.patch("backend.domains.packages.story_video_export.run_process", fake_run_process), \
              mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"), \
              mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"):
             run = await self.run_package("story_video", {

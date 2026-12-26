@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass
@@ -244,7 +244,6 @@ _ACTION_TITLE_LABELS: dict[str, str] = {
     "synthesize_voice": "旁白配音",
     "generate_bgm": "配套音乐",
     "assemble_story": "成片合成",
-    "create_story_video": "一键直出",
     "run_segment": "分段出片",
     "select_take": "选片",
     "upscale_segment": "超分增强",
@@ -258,6 +257,7 @@ def _derive_package_run_title(
     *,
     package_id: str,
     fallback: str = "",
+    action_labels: Mapping[str, str] | None = None,
 ) -> str:
     snap = snapshot if isinstance(snapshot, dict) else {}
     explicit = str(snap.get("title") or "").strip()
@@ -268,7 +268,8 @@ def _derive_package_run_title(
     episode_no = str(inputs.get("episode_no") or "").strip()
     segment = str(inputs.get("segment") or "").strip()
     action = str(inputs.get("action") or "").strip()
-    action_label = _ACTION_TITLE_LABELS.get(action, action)
+    labels = _ACTION_TITLE_LABELS if action_labels is None else action_labels
+    action_label = labels.get(action, action)
     if series:
         head = f"{series} 第{episode_no}集" if episode_no else series
         tail_parts = [p for p in (segment, action_label) if p]
@@ -280,12 +281,15 @@ def _derive_package_run_title(
     return (fallback or explicit or package_id)[:200]
 
 
-def _to_run_response(r: StoredPackageRun, *, billable: bool, title: str = "") -> CodePackageRunResponse:
+def _to_run_response(
+    r: StoredPackageRun, *, billable: bool, title: str = "", action_labels: Mapping[str, str] | None = None
+) -> CodePackageRunResponse:
     stage = r.status if r.status in ("completed", "failed") else "running"
     resolved_title = _derive_package_run_title(
         r.snapshot,
         package_id=r.package_id,
         fallback=title or r.package_id,
+        action_labels=action_labels,
     )
     proj = {
         "packageRunId": r.package_run_id,
@@ -371,10 +375,14 @@ def _coerce_admin_run_view(raw: Any, *, fallback_title: str) -> AdminPackageRunV
     )
 
 
-def _default_admin_run_view(row: StoredPackageRun, *, fallback_title: str) -> AdminPackageRunView:
+def _default_admin_run_view(
+    row: StoredPackageRun, *, fallback_title: str, action_labels: Mapping[str, str] | None = None
+) -> AdminPackageRunView:
     snap = row.snapshot if isinstance(row.snapshot, dict) else {}
     inputs = snap.get("inputs") if isinstance(snap.get("inputs"), dict) else {}
-    title = _derive_package_run_title(snap, package_id=row.package_id, fallback=fallback_title)
+    title = _derive_package_run_title(
+        snap, package_id=row.package_id, fallback=fallback_title, action_labels=action_labels
+    )
     summary_fields: list[AdminPackageRunField] = []
     for k, v in list(inputs.items())[:6]:
         if v is None or v == "":
@@ -439,6 +447,7 @@ class CodePackageService:
     ) -> None:
         self._repo = repo
         self._extensions = extensions if extensions is not None else get_default_extension_registry()
+        self._action_labels: dict[str, str] = {**_ACTION_TITLE_LABELS, **self._extensions.action_labels()}
         self._packages_root = packages_root.resolve() if packages_root is not None else None
         self._worker = js_worker or BunJsWorkerClient()
         self._scene_runner = scene_runner
@@ -1027,6 +1036,7 @@ class CodePackageService:
             {"inputs": merged_inputs},
             package_id=package_id,
             fallback=man.title or package_id,
+            action_labels=self._action_labels,
         )
         if episode_fence:
             await episode_fence.reauthorize()
@@ -1146,7 +1156,7 @@ class CodePackageService:
                     chargedUnits=charged_acc[0],
                     workerLogCount=len(logs),
                 )
-                return _to_run_response(fin, billable=billable, title=man.title)
+                return _to_run_response(fin, billable=billable, title=man.title, action_labels=self._action_labels)
             except BaseException as exc:
                 # Keep the delivered-cancel marker until _cleanup_task: slow finalize/hold below
                 # must not receive a second task.cancel() from repeated heartbeats or HTTP cancels.
@@ -1162,7 +1172,7 @@ class CodePackageService:
                             packageRunId=pkg_run_id, errorType=type(store_error).__name__)
                         row = created
                     log("warn", "package.run.admission_held", packageRunId=pkg_run_id)
-                    return _to_run_response(row, billable=billable, title=man.title)
+                    return _to_run_response(row, billable=billable, title=man.title, action_labels=self._action_labels)
                 if not isinstance(exc, (Exception, asyncio.CancelledError)):
                     raise
                 creation_unknown = isinstance(episode_fence, CreationFence) and episode_fence.commit_uncertain
@@ -1185,7 +1195,7 @@ class CodePackageService:
                                 "targetKey": episode_fence.owner_id + "/" + episode_fence.shard,
                                 "runId": pkg_run_id,
                             }):
-                        return _to_run_response(observed, billable=False, title=man.title)
+                        return _to_run_response(observed, billable=False, title=man.title, action_labels=self._action_labels)
                 fin = await self._repo.finalize_package_run(
                     pkg_run_id,
                     status="failed",
@@ -1205,7 +1215,7 @@ class CodePackageService:
                 # A lost ACK after atomic creation must return the already-committed
                 # receipt rather than rewriting it as a failed or cancelled run.
                 if creation_unknown and fin.status == "completed":
-                    return _to_run_response(fin, billable=False, title=man.title)
+                    return _to_run_response(fin, billable=False, title=man.title, action_labels=self._action_labels)
                 log(
                     "error",
                     "package.run.failed",
@@ -1215,7 +1225,7 @@ class CodePackageService:
                     code=err_code,
                     chargedUnits=0 if is_cancelled else charged_acc[0],
                 )
-                return _to_run_response(fin, billable=billable, title=man.title)
+                return _to_run_response(fin, billable=billable, title=man.title, action_labels=self._action_labels)
 
         background = _execute_background()
         try:
@@ -1235,7 +1245,7 @@ class CodePackageService:
 
         task.add_done_callback(_cleanup_task)
         if req.asyncMode:
-            return _to_run_response(created, billable=billable, title=man.title)
+            return _to_run_response(created, billable=billable, title=man.title, action_labels=self._action_labels)
         # 使用 shield 保护后台任务：即使 HTTP/MCP 客户端在 300s 超时断连，后台任务仍会完整落库并结算积分
         return await asyncio.shield(task)
 
@@ -1256,7 +1266,7 @@ class CodePackageService:
         man = self._manifests.get(package_id)
         title = man.title if man else package_id
         if row.status != "running":
-            return _to_run_response(row, billable=row.max_reserved_credits > 0, title=title)
+            return _to_run_response(row, billable=row.max_reserved_credits > 0, title=title, action_labels=self._action_labels)
 
         # Do not settle orphans inline here: persist the cancel request first so an
         # expired/lease-less row settles as PACKAGE_RUN_CANCELLED via orphan recovery.
@@ -1284,7 +1294,7 @@ class CodePackageService:
             actual = await self._repo.get_package_run(package_run_id)
             if actual is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
-            return _to_run_response(actual, billable=actual.max_reserved_credits > 0, title=title)
+            return _to_run_response(actual, billable=actual.max_reserved_credits > 0, title=title, action_labels=self._action_labels)
 
         stored_reason = requested.cancel_reason or clean_reason
         if task is not None and not task.done():
@@ -1299,6 +1309,7 @@ class CodePackageService:
                     current if current is not None else requested,
                     billable=row.max_reserved_credits > 0,
                     title=title,
+                    action_labels=self._action_labels,
                 )
 
         # Persisted for a peer owner or an expired lease; never settle another generation's task here.
@@ -1309,7 +1320,7 @@ class CodePackageService:
             packageRunId=package_run_id,
             reason=stored_reason,
         )
-        return _to_run_response(requested, billable=requested.max_reserved_credits > 0, title=title)
+        return _to_run_response(requested, billable=requested.max_reserved_credits > 0, title=title, action_labels=self._action_labels)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         # Hooks can write package state without creating a persisted package run.
@@ -1400,7 +1411,7 @@ class CodePackageService:
             else None
         )
         return CodePackageRunListResponse(
-            items=[_to_run_response(r, billable=r.max_reserved_credits > 0) for r in page],
+            items=[_to_run_response(r, billable=r.max_reserved_credits > 0, action_labels=self._action_labels) for r in page],
             nextCursor=next_cur,
             hasMore=has_more,
         )
@@ -1414,7 +1425,7 @@ class CodePackageService:
         row = await self._repo.get_package_run(package_run_id)
         if row is None or row.package_id != package_id or (owner_scope is not None and row.owner_user_id != owner_scope):
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
-        return _to_run_response(row, billable=row.max_reserved_credits > 0)
+        return _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels)
 
     async def _project_admin_runs(
         self,
@@ -1454,11 +1465,13 @@ class CodePackageService:
                 views: list[AdminPackageRunView] = []
                 for idx, row in enumerate(rows):
                     raw_v = raw_views[idx] if idx < len(raw_views) else None
-                    fallback_title = _derive_package_run_title(row.snapshot, package_id=row.package_id, fallback=man.title)
+                    fallback_title = _derive_package_run_title(
+                        row.snapshot, package_id=row.package_id, fallback=man.title, action_labels=self._action_labels
+                    )
                     views.append(
                         _coerce_admin_run_view(raw_v, fallback_title=fallback_title)
                         if isinstance(raw_v, dict)
-                        else _default_admin_run_view(row, fallback_title=man.title)
+                        else _default_admin_run_view(row, fallback_title=man.title, action_labels=self._action_labels)
                     )
                 return True, views
         except Exception as exc:
@@ -1469,7 +1482,7 @@ class CodePackageService:
                 errorType=type(exc).__name__,
                 message=redact_error_text(str(exc)[:300]),
             )
-        return False, [_default_admin_run_view(r, fallback_title=man.title) for r in rows]
+        return False, [_default_admin_run_view(r, fallback_title=man.title, action_labels=self._action_labels) for r in rows]
 
     async def list_admin_runs(
         self,
@@ -1835,6 +1848,7 @@ class CodePackageService:
                 r.snapshot,
                 package_id=r.package_id,
                 fallback=man.title if man else r.package_id,
+                action_labels=self._action_labels,
             )
             stage = r.status if r.status in ("completed", "failed") else "running"
             items.append(
@@ -1860,6 +1874,7 @@ class CodePackageService:
             row.snapshot,
             package_id=row.package_id,
             fallback=man.title if man else row.package_id,
+            action_labels=self._action_labels,
         )
         stage = row.status if row.status in ("completed", "failed") else "running"
         credit_info = (
@@ -1873,7 +1888,7 @@ class CodePackageService:
             if row.max_reserved_credits > 0
             else None
         )
-        base = _to_run_response(row, billable=row.max_reserved_credits > 0)
+        base = _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels)
         return SelfPackageRunDetailResponse(
             **base.model_dump(),
             title=title,
