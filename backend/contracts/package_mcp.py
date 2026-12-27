@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.core.errors import ApiError, redact_error_text, request_id_from
+from backend.domains.packages.input_validation import safe_package_error_details
 from backend.core.logging import log
 from backend.core.security import Principal, RequestContext
 from backend.domains.packages.models import (
@@ -120,6 +121,9 @@ def _run_result_envelope(data: dict[str, Any], rid: str) -> tuple[dict[str, Any]
                 "error": {
                     "code": code or "PACKAGE_EXECUTION_FAILED",
                     "message": message or "场景包运行失败",
+                    **({"details": safe_package_error_details(code, raw_error.get("details")),
+                        "outcome": "failed", "recovery": "check_package_executor"}
+                       if code == "PACKAGE_OUTPUT_INVALID" else {}),
                 },
                 "data": data,
                 "requestId": rid,
@@ -500,6 +504,8 @@ def create_package_mcp_router(
                                 "message": msg_text,
                                 "outcome": err.outcome or "rejected",
                                 "recovery": err.recovery or "fix_and_retry",
+                                **({"details": safe_package_error_details(err.code, err.details)}
+                                   if safe_package_error_details(err.code, err.details) else {}),
                             },
                             "requestId": rid,
                         },
@@ -721,6 +727,8 @@ def create_package_mcp_router(
                                 "message": msg_text,
                                 "outcome": err.outcome or "rejected",
                                 "recovery": err.recovery or "fix_and_retry",
+                                **({"details": safe_package_error_details(err.code, err.details)}
+                                   if safe_package_error_details(err.code, err.details) else {}),
                             },
                             "requestId": rid,
                         },
@@ -802,22 +810,17 @@ async def _dispatch_tool_call(
         unknown = [k for k in arguments if k not in allowed_set]
         if unknown:
             raise ApiError(400, "INVALID_REQUEST", f"不支持的参数字段: {', '.join(unknown)}")
-        missing = [
-            k
-            for k in act.required_fields
-            if k not in arguments
-            or arguments[k] is None
-            or (isinstance(arguments[k], str) and not arguments[k].strip())
-        ]
-        if missing:
-            raise ApiError(400, "INVALID_REQUEST", f"缺少必填参数: {', '.join(missing)}")
+        # Manifest input contract (required/type/enum/bounds) is enforced once inside
+        # PackageService.start_run with enforce_input_contract=True, so MCP and HTTP report
+        # the same PACKAGE_INPUT_INVALID envelope; this layer keeps only the tool-scoped
+        # unknown-key rejection above.
         client_req_id = arguments.get("clientRequestId")
         if client_req_id is not None and (not isinstance(client_req_id, str) or not client_req_id.strip() or len(client_req_id) > 128):
             raise ApiError(400, "INVALID_REQUEST", "clientRequestId 必须为 1–128 字符的非空字符串")
         async_mode = arguments.get("asyncMode", False)
         if not isinstance(async_mode, bool):
             raise ApiError(400, "INVALID_REQUEST", "asyncMode 必须为布尔值")
-        inputs = {k: arguments[k] for k in act.allowed_fields if k in arguments and arguments[k] is not None}
+        inputs = {k: arguments[k] for k in act.allowed_fields if k in arguments}
         if act.action is not None and any(
             isinstance(f, dict) and f.get("key") == "action" for f in pkg.inputs
         ):
@@ -833,6 +836,7 @@ async def _dispatch_tool_call(
             req,
             principal=principal,
             enforce_package_acl=True,
+            enforce_input_contract=True,
         )
         return res.model_dump(mode="json"), []
 

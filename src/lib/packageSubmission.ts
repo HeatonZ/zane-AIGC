@@ -85,8 +85,10 @@ export function rejectedPackagePost(error: unknown): boolean {
   return error instanceof AccessApiError && (
     (error.status === 402 && error.code === "CREDIT_INSUFFICIENT") ||
     (error.status === 403 && error.code === "PACKAGE_ACCESS_DENIED") ||
-    (error.status === 400 && ["REQUIRED_INPUT_MISSING", "INPUT_TYPE_MISMATCH", "INPUT_TOO_LARGE", "INPUT_OUT_OF_RANGE",
-      "INVALID_INPUT_OPTION", "INVALID_TAKE_ID", "INVALID_PACKAGE_RUN_ID"].includes(error.code))
+    // PACKAGE_INPUT_INVALID is the manifest input contract's structured pre-admission rejection
+    // (required / type / enum / bounds); it never starts a run, so the slot must be released.
+    (error.status === 400 && ["PACKAGE_INPUT_INVALID", "REQUIRED_INPUT_MISSING", "INPUT_TYPE_MISMATCH", "INPUT_TOO_LARGE",
+      "INPUT_OUT_OF_RANGE", "INVALID_INPUT_OPTION", "INVALID_TAKE_ID", "INVALID_PACKAGE_RUN_ID"].includes(error.code))
   );
 }
 

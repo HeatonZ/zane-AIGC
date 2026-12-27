@@ -289,11 +289,16 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         listed = await self.call_tool(self.adm_client, "/mcp", "list_runs", {"limit": 10})
         self.assertEqual(len(listed["items"]), 2)
 
-        # Unknown argument & missing required argument rejected cleanly
+        # Unknown argument rejected by the tool surface; a missing declared input is the
+        # manifest contract's business, reported as the shared structured code.
         await self.call_tool(
             self.adm_client, "/mcp", "generate_image", {"prompt": "hi", "extraField": 1}, expect_error="INVALID_REQUEST"
         )
-        await self.call_tool(self.adm_client, "/mcp", "generate_image", {}, expect_error="INVALID_REQUEST")
+        missing_prompt = await self.call_tool(
+            self.adm_client, "/mcp", "generate_image", {}, expect_error="PACKAGE_INPUT_INVALID"
+        )
+        self.assertEqual(missing_prompt["details"]["fieldPath"], "inputs.prompt")
+        self.assertEqual(missing_prompt["details"]["actualType"], "missing")
 
     async def test_drama_regular_mcp_has_assets_and_one_complete_storyboard(self) -> None:
         self.active_principal = self.user_multi
@@ -344,8 +349,9 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.worker.calls[-1]["params"]["inputs"], {**base, **options, "action": action})
 
         count = len(self.worker.calls)
+        # Missing declared input -> shared PACKAGE_INPUT_INVALID; undeclared key -> INVALID_REQUEST.
         await self.call_tool(self.adm_client, path, "delete_episode", {"series": base["series"]},
-                             expect_error="INVALID_REQUEST")
+                             expect_error="PACKAGE_INPUT_INVALID")
         await self.call_tool(self.adm_client, path, "delete_episode", {**base, "asset_version": 1},
                              expect_error="INVALID_REQUEST")
         self.assertEqual(len(self.worker.calls), count)
