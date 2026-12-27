@@ -47,3 +47,19 @@
 - 红测：集成测试 4 pass / 2 fail（原 fallback 清空候选；第二页未完成时真实 Qwen option 0 而期望 1）。修复后四文件定向测试 38 pass / 0 fail，覆盖三类真实 JSX 的未知/失败保留与完整目录过滤；lint/typecheck/docs:structure:check 通过，lint 仅原有两条未改文件警告。
 - 不能过滤原始 workspace 后保存，否则相当于删除历史数据。
 - 目录存在但未配置的能力不算退役；不在本次范围内检查配置/版本。
+
+## 独立评审 BLOCK 修复契约（2026-12-27）
+- 基线：被评审 HEAD `9c65a5bc51ea9d52b3fcba3e8d9ab855cdbac338`，分支 base `753e47f94f76baa6c595b6a9f1a829dd94db1409`，版本 0.15.47，开工工作树干净。
+- 根因 1：客户端 `!page.hasMore` 把缺失/非 boolean 值视为完整终页，且 false + 非空 nextCursor 的矛盾回执也被提交；其后 hook loaded=true，错误过滤正常候选。
+- 契约：只有 hasMore === false 且无剩余 cursor 才提交完整目录；缺失/非 boolean/矛盾终页、分页未完成、首/次页失败 → 不 ready，三类真实选择器 Qwen/audio/ordinary 均为 1 并提示“尚未过滤”；完整目录 → Qwen 0、audio/ordinary 各 1。
+- 根因 2：重复 ID 防线已有但测试未能抓住删除。补同页/跨页精确重复 200 回执 → ApiError INVALID_CAPABILITY_PAGE，hook 不 ready、原候选保留；core.llm 与 CORE.LLM 不是重复，目录和过滤均保持大小写精确匹配。
+- 修 bug 三类邻域：保留原失败用例；合法完整单/多页与大小写不同 ID 可读；新增非 boolean/矛盾终页、第二页失败与重复回执作为新增风险用例，不修改历史/API/DB 数据。
+- 三组变异：删退役过滤；回退 falsy 完成并删不完整拒绝；删重复拒绝。各组必须被业务断言 KILLED，try/finally 恢复原字节并记录 SHA256，不用 git checkout。
+- 仅客户端最小修复与相关测试/记录；跑定向五文件 + lint/typecheck/docs/diff，不跑 ci:local、不扩 UI、不升版、不合并、不部署、不生产写、不写 PR 评论。
+- 红测：api / 真实 hook SSR / helper 三文件 44 pass / 6 fail，缺失 hasMore、null/0/空串、false+cursor 均未拒绝，真实 hook loaded=true；同页/跨页重复 ID 用例在防线存在时通过。
+- 修复：仅 api.ts 增加 boolean/终页 cursor 一致性检查、显式 false 完成与后续 cursor 字符串校验，保留已有精确重复 ID 拒绝。最终五文件定向测试 63 pass / 0 fail；lint/typecheck/docs:structure:check/docs:ai:check 通过，lint 仅两条未改文件既有警告。
+- 变异 remove-retired-filter：KILLED，50 pass / 13 fail，退役 Qwen 被重新输出，三类真实 option 与 helper 断言红；src/lib/selectableScenes.ts 原字节恢复前后 SHA256 均为 `9f42b6f6567ccc5d7c5483ed943ece2d7f2cbdc7664b1a2d83d6ccf248b7193d`。
+- 变异 falsy-completion-without-integrity-guard：KILLED，55 pass / 8 fail，缺失/非 boolean hasMore 与矛盾 cursor 被当成功、真实 hook ready；src/lib/api.ts 原字节恢复前后 SHA256 均为 `00588642753416853d903044b4d668fee6c00ab5b8b7a973698ee90d63ba59c7`。
+- 变异 remove-duplicate-rejection：KILLED，60 pass / 3 fail，同页/跨页精确重复回执不再抛 ApiError、hook 变为 ready；src/lib/api.ts 原字节恢复前后 SHA256 均为 `00588642753416853d903044b4d668fee6c00ab5b8b7a973698ee90d63ba59c7`。三组均 try/finally 按原 Buffer 恢复，没有 git checkout。
+- 真实三类选择器 SSR：未知/未加载/首或次页 HTTP/网络失败/缺 hasMore/非 boolean/矛盾终页/重复 ID 时 Qwen=1、audio=1、ordinary=1，均带“尚未过滤”，总 option flows=7 / nested=6 / packages=7；完整目录后分别 Qwen=0、audio=1、ordinary=1，总 option flows=4 / nested=4 / packages=5（嵌套排除自身，提示 option 计入总数）。
+- 未执行：本次未访问生产、未启动浏览器 E2E、未复跑 ci:local；历史原快照 GET/原 workspace 保留测试仍绿，独立复审由 lead 安排，提交与推送精确 HEAD 在最终交付报告给出。

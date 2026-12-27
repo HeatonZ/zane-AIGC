@@ -47,6 +47,15 @@ test("manual/control 和纯本地空场景不依赖目录，声明缺失能力�
   const workflows = { local: flow("local", []), manual: flow("manual", [{ ...step(""), kind: "manual" }]), control: flow("control", [{ ...step(""), kind: "control" }]), explicit: flow("explicit", [{ ...step("removed.vendor"), kind: "manual" }]) };
   assert.deepEqual(ids(filterSelectableScenes(Object.keys(workflows).map(scene), workflows, [])), ["local", "manual", "control"]);
 });
+test("能力 ID 大小写精确匹配，未知的大写 ID 不被小写目录误认", () => {
+  const scenes = [scene("lower"), scene("upper")];
+  const workflows = { lower: flow("lower", [step("core.llm")]), upper: flow("upper", [step("CORE.LLM")]) };
+  const lower = builtinCapabilities.find(item => item.id === "core.llm");
+  assert.ok(lower);
+  assert.deepEqual(ids(filterSelectableScenes(scenes, workflows, [lower])), ["lower"]);
+  assert.deepEqual(ids(filterSelectableScenes(scenes, workflows, [{ ...lower, id: "CORE.LLM" }])), ["upper"]);
+  assert.deepEqual(ids(filterSelectableScenes(scenes, workflows, [lower, { ...lower, id: "CORE.LLM" }])), ["lower", "upper"]);
+});
 test("旧 comfyui 步骤按当前目录解析，而不是因为未写 capabilityId 就通过", () => {
   const scenes = [scene("legacy")];
   const workflows = { legacy: flow("legacy", [{ ...step(""), kind: "comfyui" }]) };

@@ -186,7 +186,7 @@ test("加载中/失败三类真实选择器保留全部原候选并明确尚未�
   assert.equal(JSON.stringify(input), before);
 });
 
-const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 function startCatalogHook() {
   const state = { loaded: false, error: "", capabilities: builtinCapabilities };
@@ -201,26 +201,80 @@ function startCatalogHook() {
   return { state, cleanup };
 }
 
-test("真实能力 hook 在第二页完成前不 loaded；分页失败保留目录并呈现错误", async () => {
+function hookChoices(state: { loaded: boolean; error: string; capabilities: typeof builtinCapabilities }) {
+  return choices({ ...fixture(), capabilityCatalogLoaded: state.loaded, capabilityCatalogError: state.error, capabilities: state.capabilities });
+}
+
+test("真实能力 hook 只有完整终页才 ready：未知/失败/矛盾终页矩阵均为未知态且三类选择器保留候选", async () => {
   const originalFetch = globalThis.fetch;
   try {
-    let finish: ((response: Response) => void) | undefined;
     const audioCapability = builtinCapabilities.find(item => item.id === "core.audiocpp_tts");
     assert.ok(audioCapability);
     const otherCapabilities = builtinCapabilities.filter(item => item.id === "core.llm" || item.id === "core.scene");
-    globalThis.fetch = (async (input: RequestInfo | URL) => String(input).includes("cursor=") ? new Promise<Response>(resolve => { finish = resolve; }) : json({ schemaVersion: 1, revision: "stable", capabilities: [audioCapability], hasMore: true, nextCursor: "next" })) as unknown as typeof fetch;
+    const page = (capabilities: Array<{ id: string }>, fields: Record<string, unknown>) => json({ schemaVersion: 1, revision: "stable", capabilities, ...fields });
+    type Scenario = { name: string; response: (input: RequestInfo | URL, requests: number) => Response | Promise<Response>; expectedRequests?: number };
+    const invalidFlags: Record<string, unknown>[] = [
+      { nextCursor: "next" },
+      {},
+      { hasMore: "true" },
+      ...[null, 0, 1, "", "false", "true", [], {}].map(hasMore => ({ hasMore, nextCursor: "next" })),
+      { hasMore: false, nextCursor: "next" },
+      { hasMore: true },
+    ];
+    const scenarios: Scenario[] = [
+      ...invalidFlags.map(fields => ({ name: `非完整回执 ${JSON.stringify(fields)}`, response: () => page([audioCapability], fields), expectedRequests: 1 })),
+      { name: "首请求 HTTP 失败", response: () => json({ error: "目录不可用" }, 500), expectedRequests: 1 },
+      { name: "首请求网络失败", response: () => Promise.reject(new Error("目录网络失败")), expectedRequests: 1 },
+      { name: "第二页 HTTP 失败", response: (_input, requests) => requests === 1 ? page([audioCapability], { hasMore: true, nextCursor: "next" }) : json({ error: "第二页失败" }, 500), expectedRequests: 2 },
+      { name: "第二页网络失败", response: (_input, requests) => requests === 1 ? page([audioCapability], { hasMore: true, nextCursor: "next" }) : Promise.reject(new Error("第二页网络失败")), expectedRequests: 2 },
+      { name: "同页重复 ID", response: () => page([audioCapability, audioCapability], { hasMore: false }), expectedRequests: 1 },
+      { name: "第二页重复 ID", response: (_input, requests) => requests === 1 ? page([audioCapability], { hasMore: true, nextCursor: "next" }) : page([audioCapability], { hasMore: false }), expectedRequests: 2 },
+    ];
+    for (const scenario of scenarios) {
+      let requests = 0;
+      globalThis.fetch = (async (input: RequestInfo | URL) => { requests++; return scenario.response(input, requests); }) as unknown as typeof fetch;
+      const invalid = startCatalogHook();
+      await flush();
+      try {
+        assert.equal(invalid.state.loaded, false, scenario.name);
+        assert.ok(invalid.state.error, scenario.name);
+        assert.equal(requests, scenario.expectedRequests, scenario.name);
+        assertUnknownChoices(hookChoices(invalid.state), true);
+      } finally { invalid.cleanup(); }
+    }
+    let pendingResolve: ((response: Response) => void) | undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("cursor=")) return new Promise<Response>(resolve => { pendingResolve = resolve; });
+      return page([audioCapability], { hasMore: true, nextCursor: "next" });
+    }) as unknown as typeof fetch;
     const pending = startCatalogHook();
-    await flush(); assert.ok(finish); assert.equal(pending.state.loaded, false);
-    assertUnknownChoices(choices({ ...fixture(), capabilityCatalogLoaded: pending.state.loaded, capabilityCatalogError: pending.state.error, capabilities: pending.state.capabilities }), false);
-    finish(json({ schemaVersion: 1, revision: "stable", capabilities: otherCapabilities, hasMore: false }));
-    await flush(); assert.equal(pending.state.loaded, true); assert.equal(pending.state.capabilities.length, 3);
+    assert.equal(pending.state.loaded, false); assertUnknownChoices(hookChoices(pending.state), false);
+    await flush();
+    assert.ok(pendingResolve); assert.equal(pending.state.loaded, false);
+    assertUnknownChoices(hookChoices(pending.state), false);
+    pendingResolve(page(otherCapabilities, { hasMore: false }));
+    await flush();
+    assert.equal(pending.state.loaded, true); assert.equal(pending.state.error, ""); assert.equal(pending.state.capabilities.length, 3);
     const confirmed = choices({ ...fixture(), capabilityCatalogLoaded: pending.state.loaded, capabilityCatalogError: pending.state.error, capabilities: pending.state.capabilities });
-    const confirmedHtml = selectMarkup(designer, "选择配置场景", { ...designerProps(confirmed), sceneId: "audio", onSceneChange: () => {} });
-    assertAvailable(confirmedHtml, 4); assert.doesNotMatch(confirmedHtml, /尚未过滤/); pending.cleanup();
-    globalThis.fetch = (async () => json({ revision: "stable", capabilities: [], hasMore: true, nextCursor: "repeat" })) as unknown as typeof fetch;
-    const failed = startCatalogHook(); await flush();
-    assert.equal(failed.state.loaded, false); assert.ok(failed.state.error); assert.strictEqual(failed.state.capabilities, builtinCapabilities);
-    assertUnknownChoices(choices({ ...fixture(), capabilityCatalogLoaded: failed.state.loaded, capabilityCatalogError: failed.state.error, capabilities: failed.state.capabilities }), true); failed.cleanup();
+    const props = designerProps(confirmed);
+    const flowHtml = selectMarkup(designer, "选择配置场景", { ...props, sceneId: "audio", onSceneChange: () => {} });
+    assertAvailable(flowHtml, 4); assert.doesNotMatch(flowHtml, /尚未过滤/);
+    const nestedConsumer = jsx(designer, "SceneStepConfig");
+    const nestedScope: Record<string, unknown> = { ...props, sceneId: "parent", targetSceneId: "voice_qwen3_tts", writeConfig: () => {} };
+    for (const name of ["selectableScenes", "sceneChoiceNotice", "currentSceneId"]) nestedScope[name] = prop(designer, nestedConsumer, name, nestedScope);
+    const candidates = evaluate(initializer(nested, "candidates"), nestedScope);
+    const selected = evaluate(initializer(nested, "selected"), { ...nestedScope, candidates });
+    assertAvailable(selectMarkup(nested, "目标场景", { ...nestedScope, candidates, selected }), 4);
+    const packageConsumer = jsx(app, "PackageManagement");
+    const packageScope = { scenes: prop(app, packageConsumer, "scenes", confirmed), sceneChoiceNotice: prop(app, packageConsumer, "sceneChoiceNotice", confirmed), entry: { sceneId: "voice_qwen3_tts" }, patchCode: () => {}, codeExecutors: [], index: 0, publishedVersionOf: () => "" };
+    const selectors = nodes(packages, node => ts.isJsxElement(node) && node.openingElement.tagName.getText(packages) === "select") as ts.JsxElement[];
+    const select = selectors.find(node => nodes(node, child => (ts.isJsxSelfClosingElement(child) || ts.isJsxOpeningElement(child)) && child.tagName.getText(packages) === "SceneSelectionOptions").length);
+    assert.ok(select);
+    assertAvailable(renderToStaticMarkup(evaluate(select.getText(packages), { SceneSelectionOptions, ...packageScope })), 5);
+    pending.cleanup();
+    globalThis.fetch = (async () => page([], { hasMore: false })) as unknown as typeof fetch;
+    const empty = startCatalogHook(); await flush();
+    assert.equal(empty.state.loaded, true); assert.equal(empty.state.error, ""); empty.cleanup();
   } finally { globalThis.fetch = originalFetch; }
 });
 

@@ -69,14 +69,15 @@ export async function loadWorkflowCapabilities() {
     const query = new URLSearchParams({ limit: "100" });
     if (cursor) query.set("cursor", cursor);
     const page = await request<Page>("/api/v1/capabilities?" + query);
+    if (typeof page.hasMore !== "boolean" || (page.hasMore === false && page.nextCursor != null && page.nextCursor !== "")) throw new ApiError("能力目录分页回执不完整，未使用不完整目录", 502, "INVALID_CAPABILITY_PAGE");
     if (first && page.revision !== first.revision) throw new ApiError("能力目录在分页期间变化，请重新加载", 409, "CAPABILITY_PAGE_CHANGED");
     first ??= page;
     for (const item of page.capabilities) {
       if (seenIds.has(item.id)) throw new ApiError("能力目录包含重复ID，未使用不完整目录", 502, "INVALID_CAPABILITY_PAGE");
       seenIds.add(item.id); capabilities.push(item);
     }
-    if (!page.hasMore) return { ...first, capabilities, hasMore: false, nextCursor: undefined };
-    if (!page.revision || !page.nextCursor || seenCursors.has(page.nextCursor)) throw new ApiError("能力目录分页回执无效，未使用不完整目录", 502, "INVALID_CAPABILITY_PAGE");
+    if (page.hasMore === false) return { ...first, capabilities, hasMore: false, nextCursor: undefined };
+    if (!page.revision || typeof page.nextCursor !== "string" || !page.nextCursor || seenCursors.has(page.nextCursor)) throw new ApiError("能力目录分页回执无效，未使用不完整目录", 502, "INVALID_CAPABILITY_PAGE");
     cursor = page.nextCursor; seenCursors.add(cursor);
   } while (cursor);
   throw new ApiError("能力目录加载未完成", 502, "INVALID_CAPABILITY_PAGE");

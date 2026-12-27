@@ -1,7 +1,7 @@
 import { applyRunWire, diffRunWire } from "./contracts/runStreamDelta";
 import assert from "node:assert/strict";
 import { afterEach, jest, test } from "bun:test";
-import { loadWorkspaceStatus, ApiError, cancelWorkflowRun, loadWorkflowRun, loadWorkflowRuns, runWorkflow, subscribeWorkflowRun, previewWorkflowRerun, submitWorkflowRerun, waitForWorkflowRun } from "./api";
+import { loadWorkspaceStatus, loadWorkflowCapabilities, ApiError, cancelWorkflowRun, loadWorkflowRun, loadWorkflowRuns, runWorkflow, subscribeWorkflowRun, previewWorkflowRerun, submitWorkflowRerun, waitForWorkflowRun } from "./api";
 import type { WorkflowDefinition, WorkflowRunRecord } from "../types";
 
 const originalFetch = globalThis.fetch;
@@ -240,6 +240,52 @@ test("能力目录客户端读完分页才提交完整目录，快照变化/坏�
   await assert.rejects(loadWorkflowCapabilities(), (error: unknown) => error instanceof ApiError && error.code === "INVALID_CAPABILITY_PAGE");
 });
 
+
+const invalidCapabilityPageFlags: Array<{ label: string; fields: Record<string, unknown> }> = [
+  { label: "缺失 hasMore 且仍有 cursor", fields: { nextCursor: "next" } },
+  { label: "缺失 hasMore 且无 cursor", fields: {} },
+  { label: "hasMore 非 boolean 且无 cursor", fields: { hasMore: "true" } },
+  ...[null, 0, 1, "", "false", "true", [], {}].map(value => ({ label: `hasMore 非 boolean ${JSON.stringify(value)}`, fields: { hasMore: value, nextCursor: "next" } })),
+  { label: "false 仍带剩余 cursor", fields: { hasMore: false, nextCursor: "next" } },
+  { label: "true 缺失 cursor", fields: { hasMore: true } },
+  { label: "true 非字符串 cursor", fields: { hasMore: true, nextCursor: 1 } },
+  { label: "true 空数组 cursor", fields: { hasMore: true, nextCursor: [] } },
+  { label: "false 非字符串剩余 cursor", fields: { hasMore: false, nextCursor: 0 } },
+];
+for (const { label, fields } of invalidCapabilityPageFlags) {
+  test(`能力目录不完整分页 ${label} 明确拒绝，不提交伪终页`, async () => {
+    globalThis.fetch = (async () => json({ schemaVersion: 1, revision: "stable", capabilities: [{ id: "core.audiocpp_tts" }], ...fields })) as unknown as typeof fetch;
+    await assert.rejects(loadWorkflowCapabilities(), (error: unknown) => error instanceof ApiError && error.code === "INVALID_CAPABILITY_PAGE" && error.status === 502);
+  });
+}
+for (const crossPage of [false, true]) {
+  test(`能力目录${crossPage ? "跨页" : "同页"}精确重复 ID 的 200 回执必须拒绝而非去重`, async () => {
+    let requests = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests++;
+      const second = String(input).includes("cursor=");
+      return json({ schemaVersion: 1, revision: "stable", capabilities: crossPage ? [{ id: "core.llm" }] : [{ id: "core.llm" }, { id: "core.llm" }], hasMore: crossPage && !second, ...(crossPage && !second ? { nextCursor: "next" } : {}) });
+    }) as unknown as typeof fetch;
+    await assert.rejects(loadWorkflowCapabilities(), (error: unknown) => error instanceof ApiError && error.code === "INVALID_CAPABILITY_PAGE" && error.status === 502);
+    assert.equal(requests, crossPage ? 2 : 1);
+  });
+}
+test("能力目录 ID 大小写精确匹配，core.llm 和 CORE.LLM 是两个不同 ID", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const second = String(input).includes("cursor=");
+    return json({ schemaVersion: 1, revision: "stable", capabilities: [{ id: second ? "CORE.LLM" : "core.llm" }], hasMore: !second, ...(second ? {} : { nextCursor: "next" }) });
+  }) as unknown as typeof fetch;
+  const result = await loadWorkflowCapabilities();
+  assert.deepEqual(result.capabilities.map(item => item.id), ["core.llm", "CORE.LLM"]);
+  assert.equal(result.hasMore, false); assert.equal(result.nextCursor, undefined);
+});
+test("能力目录只有显式 false 且无剩余 cursor 的终页才完成", async () => {
+  for (const nextCursor of [undefined, null, ""]) {
+    globalThis.fetch = (async () => json({ schemaVersion: 1, revision: "stable", capabilities: [{ id: "core.llm" }], hasMore: false, nextCursor })) as unknown as typeof fetch;
+    const result = await loadWorkflowCapabilities();
+    assert.deepEqual(result.capabilities.map(item => item.id), ["core.llm"]); assert.equal(result.hasMore, false);
+  }
+});
 
 test("元数据端点缺失时直接报错，不回退到旧后台快照", async () => {
   const paths: string[] = [];
