@@ -1,0 +1,824 @@
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+from urllib.parse import quote, urlencode
+
+from backend.core.errors import ApiError
+from backend.core.security import Principal
+from backend.domains.packages.editing_plan import editing_plan_sha256
+from backend.domains.packages.repo import MemoryPackageRepo
+from backend.domains.packages.runtime import PackageRuntime
+from backend.domains.packages.service import PackageExecution
+
+
+def pid_alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenProcess(0x1000, 0, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_uint32()
+        return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        kernel.CloseHandle(handle)
+
+
+class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.trace = self.root / "peer.jsonl"
+        self.owner = Principal("concat-owner", "Owner", "user", True, package_ids=("drama_studio",))
+        self.execution = PackageExecution("drama_studio", "concat-run", self.owner, self.owner.user_id)
+        repo = MemoryPackageRepo()
+        parent = SimpleNamespace(package_id="drama_studio", owner_user_id=self.owner.user_id)
+        lookup = mock.patch.object(repo, "get_package_run", mock.AsyncMock(return_value=parent))
+        lookup.start()
+        self.addCleanup(lookup.stop)
+        self.sources = self.root / "runs" / "source-run" / "outputs" / "media"
+        self.sources.mkdir(parents=True)
+        self.source_one = self.sources / "one.mp4"
+        self.source_two = self.sources / "two.mp4"
+        self.source_one.write_bytes(b"\x00\x00\x00\x18ftypmp42source-one")
+        self.source_two.write_bytes(b"\x00\x00\x00\x18ftypmp42source-two")
+        self.urls = [f"/api/v1/runs/source-run/media/{quote(path.name)}" for path in (self.source_one, self.source_two)]
+        child = SimpleNamespace(
+            runId="source-run", status="completed", ownerUserId=self.owner.user_id, packageRunId="source-parent",
+            outputs=[{"key": "result", "value": {"result": {"__zaneRuntime": "media", "mediaKind": "video", "items": [
+                {"kind": "video", "locator": {"type": "url", "value": url}} for url in self.urls
+            ]}}}], workflow={"steps": [{"id": "result", "outputs": []}]}, steps=[],
+        )
+        self.runtime = PackageRuntime(None, SimpleNamespace(get_run=mock.AsyncMock(return_value=child)), None, repo, data_dir=self.root)
+        self.ffmpeg_calls: list[list[str]] = []
+        self.probe_calls: list[Path] = []
+        self.probe_overrides: dict[str, dict] = {}
+        self.output_probe: dict | None = None
+        for name in ("_ffmpeg_path", "_ffprobe_path"):
+            patcher = mock.patch.object(self.runtime, name, mock.AsyncMock(return_value=name[1:7]))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        process = mock.patch("backend.domains.packages.runtime.run_process", side_effect=self.fake_process)
+        process.start()
+        self.addCleanup(process.stop)
+        materialize = mock.patch.object(self.runtime, "_materialize_story_media", side_effect=self.fake_materialize)
+        materialize.start()
+        self.addCleanup(materialize.stop)
+        self.target = self.runtime._export_path(self.execution.package_run_id, "episode.mp4")
+
+    def command(self, mode: str = "done", *, delay: float = 0, child: bool = False) -> str:
+        command = [sys.executable, str(Path(__file__).parent / "fixtures" / "fake_concat_mcp.py"),
+                   "--trace", str(self.trace), "--mode", mode, "--delay", str(delay)]
+        if child:
+            command.append("--spawn-child")
+        return json.dumps(command)
+
+    def plan(self, **changes) -> dict:
+        return {"kind": "episode-video", "title": "Concat test", "exportBackend": "concat",
+                "audioLimiter": False, "segments": [{"runId": "source-run", "files": list(self.urls)}], **changes}
+
+    def probe(self, path: Path) -> dict:
+        return self.probe_overrides.get(path.name) or (self.output_probe if path.parent.name == "concat" else None) or {
+            "format": {"duration": "4.0"},
+            "streams": [{"index": 0, "codec_type": "video", "width": 720, "height": 1280,
+                         "avg_frame_rate": "24/1", "r_frame_rate": "24/1"},
+                        {"index": 1, "codec_type": "audio", "codec_name": "aac"}],
+        }
+
+    async def fake_process(self, command, **_kwargs):
+        if "ffprob" in Path(command[0]).name:
+            path = Path(command[-1])
+            self.probe_calls.append(path)
+            return 0, json.dumps(self.probe(path)).encode(), b""
+        self.ffmpeg_calls.append(command)
+        output = Path(command[-1])
+        if str(output) != "-":
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"\x00\x00\x00\x18ftypmp42FFMPEG")
+        return 0, b"", b""
+
+    async def fake_materialize(self, _reference, _kind, _execution, directory, name):
+        path = directory / f"{name}.wav"
+        path.write_bytes(b"audio")
+        return path
+
+    async def compose(self, plan: dict | None = None, *, mode: str = "done", execution=None, child: bool = False, delay: float = 0) -> dict:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_COMMAND": self.command(mode, delay=delay, child=child)}):
+            return await self.runtime.write_export(plan or self.plan(), execution or self.execution)
+
+    def events(self) -> list[dict]:
+        if not self.trace.exists():
+            return []
+        return [json.loads(line) for line in self.trace.read_text(encoding="utf-8").splitlines()]
+
+    def require_backend(self) -> None:
+        self.assertIsNotNone(importlib.util.find_spec("backend.domains.packages.concat_backend"), "Concat host backend is not implemented")
+
+    async def wait_event(self, event: str) -> None:
+        async def wait() -> None:
+            while not any(item["event"] == event for item in self.events()):
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait(), 3)
+
+    async def assert_clean(self) -> None:
+        self.assertEqual(list(self.runtime._export_root.rglob(".concat-job-*")), [])
+        self.assertEqual(list(self.runtime._export_root.rglob("*.tmp")), [])
+        self.assertEqual(list(self.runtime._export_root.rglob("*.part")), [])
+        pids = {item["pid"] for item in self.events()} | {item["childPid"] for item in self.events() if "childPid" in item}
+        for _attempt in range(40):
+            if not any(pid_alive(pid) for pid in pids):
+                break
+            await asyncio.sleep(0.05)
+        self.assertFalse(any(pid_alive(pid) for pid in pids), f"leaked process tree: {pids}")
+
+    async def test_default_ffmpeg_plan_adds_only_backend_and_hashed_result_receipt(self) -> None:
+        plan = self.plan()
+        del plan["exportBackend"]
+        result = await self.compose(plan)
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertEqual(result["mode"], "concat_copy")
+        self.assertNotIn("fallbackReason", result)
+        self.assertFalse(self.trace.exists())
+        receipt = self.target.parent / "edit_result.json"
+        self.assertEqual(result["editResult"], {"url": result["url"] + "?" + urlencode({"file": receipt.name}),
+                                                 "sha256": hashlib.sha256(receipt.read_bytes()).hexdigest()})
+        self.assertEqual(json.loads(receipt.read_bytes())["outputSha256"], hashlib.sha256(self.target.read_bytes()).hexdigest())
+        self.assertFalse((self.target.parent / "editing_plan_v1.json").exists())
+
+    async def test_concat_success_uses_isolated_plan_roots_and_never_composes_ffmpeg(self) -> None:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": str(self.root / "not-allowed")}):
+            result = await self.compose()
+            self.assertEqual(os.environ["CONCAT_MCP_ROOTS"], str(self.root / "not-allowed"))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        self.assertEqual(self.ffmpeg_calls, [])
+        self.assertNotIn("fallbackReason", result)
+        self.assertEqual(self.target.read_bytes(), b"\x00\x00\x00\x18ftypmp42FAKE:" + self.source_one.read_bytes() + b"|" + self.source_two.read_bytes())
+        events = self.events()
+        created = next(item for item in events if item["event"] == "project_create")
+        root = Path(created["root"])
+        self.assertEqual(root.parent, self.target.parent)
+        self.assertTrue(root.name.startswith(".concat-job-"))
+        self.assertEqual(created["arguments"]["location"], str(root))
+        self.assertEqual(created["arguments"]["video"], {"width": 720, "height": 1280, "rateNum": 24, "rateDen": 1, "colorSpace": "sdr"})
+        self.assertEqual(sum(item["event"] == "media_import" for item in events), 2)
+        self.assertEqual(sum(item["event"] == "clips_add_sequence" for item in events), 1)
+        self.assertEqual(sum(item["event"] == "export_wait" for item in events), 2)
+        receipt_path = self.target.parent / "edit_result.json"
+        receipt = json.loads(receipt_path.read_bytes())
+        self.assertEqual(result["editResult"]["sha256"], hashlib.sha256(receipt_path.read_bytes()).hexdigest())
+        self.assertEqual(receipt["planSchema"], "zane.editing_plan/v1")
+        self.assertRegex(receipt["planSha256"], r"^[a-f0-9]{64}$")
+        self.assertEqual(receipt["output"], str(self.target.resolve()))
+        self.assertEqual(receipt["outputMtime"], self.target.stat().st_mtime)
+        self.assertEqual(receipt["outputSha256"], hashlib.sha256(self.target.read_bytes()).hexdigest())
+        self.assertEqual(receipt["concatVersion"], "0.2.14")
+        self.assertEqual(receipt["concatBuildCommit"], "ef21b1520bb7")
+        self.assertIn("ef21b1520bb7", receipt["concatBuildCommitSource"])
+        self.assertIn("documentation", receipt["concatBuildCommitSource"])
+        self.assertEqual(receipt["exportBackend"], "concat")
+        self.assertTrue(receipt["ffprobe"]["streams"])
+        self.assertEqual(len(receipt["timelineSnapshot"]["clips"]), 2)
+        self.assertTrue(any(path.parent == root / "concat" for path in self.probe_calls))
+        self.assertNotIn("editingPlan", result)
+        await self.assert_clean()
+
+    async def test_text_captions_are_sent_as_one_batch_using_real_mcp_style_schema(self) -> None:
+        result = await self.compose(self.plan(overlays=[
+            {"type": "text", "text": "one", "startSec": 0.1, "endSec": 1.0},
+            {"text": "two", "startSec": 4.0, "endSec": 6.0},
+        ]))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        batches = [item["arguments"] for item in self.events() if item["event"] == "captions_add"]
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0]["captions"], [{"start": 0.1, "end": 1.0, "text": "one"}, {"start": 4.0, "end": 6.0, "text": "two"}])
+        self.assertEqual(batches[0]["offsetY"], 0.34)
+        await self.assert_clean()
+
+    async def test_emit_editing_plan_true_keeps_a_persistent_downloadable_bundle(self) -> None:
+        result = await self.compose(self.plan(emitEditingPlan=True))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        path = self.target.parent / "editing_plan_v1.json"
+        plan = json.loads(path.read_bytes())
+        self.assertEqual(result["editingPlan"]["sha256"], editing_plan_sha256(plan))
+        self.assertEqual(plan["project"]["dir"], str(self.target.parent.resolve()))
+        self.assertTrue(all(Path(media["path"]).is_file() for media in plan["media"]))
+        await self.assert_clean()
+
+    async def test_unsupported_features_fall_back_with_exact_reasons(self) -> None:
+        cases = [
+            ({"audioLimiter": True}, "audioLimiter"), ({"audioLimiter": None}, "audioLimiter"),
+            ({"audioLimiter": 0}, "audioLimiter"), ({"bgmAudio": {"assetId": "a", "assetVersion": 1}}, "bgmAudio"),
+            ({"sfxTracks": [{"audio": "a"}]}, "sfxTracks"), ({"dubTracks": [{"audio": "a"}]}, "dubTracks"),
+            ({"fxEvents": [{"type": "shake"}]}, "fxEvents"),
+            ({"segments": [{"runId": "source-run", "files": self.urls, "jCutSec": 0.1}]}, "jCutSec"),
+            ({"segments": [{"runId": "source-run", "files": self.urls, "lCutSec": 0.1}]}, "lCutSec"),
+            ({"overlays": [{"type": "stamp", "text": "stamp"}]}, "overlay_type"),
+            ({"overlays": [{"type": "inner_monologue", "text": "voice"}]}, "overlay_type"),
+            ({"overlays": [{"type": "number", "text": "10"}]}, "overlay_type"),
+            ({"keepOriginalAudio": False}, "keepOriginalAudio"), ({"originalVolume": 0.5}, "originalVolume"),
+        ]
+        for changes, feature in cases:
+            with self.subTest(feature=feature, changes=changes):
+                result = await self.compose(self.plan(**changes))
+                self.assertEqual(result.get("exportBackend"), "ffmpeg")
+                self.assertEqual(result.get("fallbackReason"), f"unsupported_feature:{feature}")
+        plan = self.plan()
+        del plan["audioLimiter"]
+        result = await self.compose(plan)
+        self.assertEqual(result.get("fallbackReason"), "unsupported_feature:audioLimiter")
+        self.assertFalse(self.trace.exists())
+
+    async def test_supported_neighbors_keep_concat_enabled(self) -> None:
+        result = await self.compose(self.plan(keepOriginalAudio=True, originalVolume=1, sfxTracks=[], dubTracks=[], fxEvents=[],
+                                               segments=[{"runId": "source-run", "files": self.urls, "jCutSec": 0, "lCutSec": 0, "trimStart": 0, "trimEnd": 4}]))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        await self.assert_clean()
+
+    async def test_real_trims_and_shorter_duration_fall_back_without_guessing_delta(self) -> None:
+        for trim in ({"trimStart": 0.1}, {"trimEnd": 3.9}, {"durationSec": 3.9}):
+            with self.subTest(trim=trim):
+                result = await self.compose(self.plan(segments=[{"runId": "source-run", "files": self.urls, **trim}]))
+                self.assertEqual(result.get("fallbackReason"), "unsupported_feature:clip_trim")
+                self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertFalse(self.trace.exists())
+        await self.assert_clean()
+
+    async def test_canvas_mismatch_and_invalid_editing_plan_fall_back_instead_of_500(self) -> None:
+        self.probe_overrides["two.mp4"] = {"format": {"duration": "4"}, "streams": [
+            {"index": 0, "codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "24/1"}, {"index": 1, "codec_type": "audio"},
+        ]}
+        result = await self.compose()
+        self.assertEqual(result.get("fallbackReason"), "unsupported_feature:canvas_mismatch")
+        self.probe_overrides["two.mp4"] = {"format": {"duration": "4"}, "streams": [
+            {"index": 0, "codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "0/0"}, {"index": 1, "codec_type": "audio"},
+        ]}
+        result = await self.compose()
+        self.assertEqual(result.get("fallbackReason"), "unsupported_feature:editing_plan_invalid")
+        self.assertFalse(self.trace.exists())
+        await self.assert_clean()
+
+    async def test_v1_timeline_limits_fall_back_without_limiting_legacy_ffmpeg(self) -> None:
+        result = await self.compose(self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]]}] * 16))
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertEqual(result.get("fallbackReason"), "unsupported_feature:editing_plan_invalid")
+
+    async def test_no_original_audio_falls_back_before_starting_concat(self) -> None:
+        for path in (self.source_one, self.source_two):
+            self.probe_overrides[path.name] = {"format": {"duration": "4"}, "streams": [
+                {"index": 0, "codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"},
+            ]}
+        result = await self.compose()
+        self.assertEqual(result.get("fallbackReason"), "unsupported_feature:no_original_audio")
+        self.assertFalse(self.trace.exists())
+        await self.assert_clean()
+
+    async def test_missing_concat_and_start_failure_have_explicit_unavailable_errors(self) -> None:
+        for command in (str(self.root / "missing-concat.exe"), json.dumps([str(self.root / "missing"), "argument"])):
+            with self.subTest(command=command), mock.patch.dict(os.environ, {"CONCAT_MCP_COMMAND": command}):
+                result = await self.runtime.write_export(self.plan(), self.execution)
+                self.assertEqual(result.get("fallbackReason"), "concat_unavailable")
+                with self.assertRaises(ApiError) as caught:
+                    await self.runtime.write_export(self.plan(exportBackendFallback=False), self.execution)
+                self.assertEqual(caught.exception.status_code, 503)
+                self.assertIn("concat_unavailable", caught.exception.message)
+        await self.assert_clean()
+
+    async def test_tool_busy_and_project_lock_are_classified_as_concat_busy(self) -> None:
+        for mode in ("busy", "locked"):
+            with self.subTest(mode=mode):
+                result = await self.compose(mode=mode)
+                self.assertEqual(result.get("exportBackend"), "ffmpeg")
+                self.assertEqual(result.get("fallbackReason"), "concat_busy")
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose(self.plan(exportBackendFallback=False), mode=mode)
+                self.assertEqual(caught.exception.status_code, 503)
+                self.assertIn("concat_busy", caught.exception.message)
+                await self.assert_clean()
+
+    async def test_export_failed_and_protocol_failures_have_short_failed_reasons(self) -> None:
+        for mode in ("failed", "invalid-json", "rpc-error", "oversized", "empty-output"):
+            with self.subTest(mode=mode):
+                result = await self.compose(mode=mode)
+                self.assertEqual(result.get("exportBackend"), "ffmpeg")
+                self.assertTrue(str(result.get("fallbackReason")).startswith("concat_failed:"), result)
+                self.assertLessEqual(len(result["fallbackReason"]), 120)
+                await self.assert_clean()
+
+    async def test_text_content_without_structured_content_is_supported(self) -> None:
+        result = await self.compose(mode="text-only")
+        self.assertEqual(result.get("exportBackend"), "concat")
+        await self.assert_clean()
+
+    async def test_unsupported_with_fallback_false_raises_before_exporting(self) -> None:
+        with self.assertRaises(ApiError) as caught:
+            await self.compose(self.plan(audioLimiter=True, exportBackendFallback=False))
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("unsupported_feature:audioLimiter", caught.exception.message)
+        self.assertEqual(self.ffmpeg_calls, [])
+        self.assertFalse(self.target.exists())
+
+    async def test_invalid_host_backend_never_silently_uses_ffmpeg(self) -> None:
+        for backend in (None, "", "bad", [], True):
+            with self.subTest(backend=backend):
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose(self.plan(exportBackend=backend))
+                self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(self.ffmpeg_calls, [])
+
+    async def test_invalid_ffprobe_rejects_concat_output_and_preserves_previous_target(self) -> None:
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"previous-output")
+        receipt = self.target.parent / "edit_result.json"
+        receipt.write_bytes(b"previous-receipt")
+        for invalid in ({"format": {"duration": "0"}, "streams": [{"codec_type": "video"}]},
+                        {"format": {"duration": "4"}, "streams": [{"codec_type": "audio"}]},
+                        {"format": {"duration": "NaN"}, "streams": [{"codec_type": "video"}]}):
+            self.output_probe = invalid
+            with self.subTest(probe=invalid):
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose(self.plan(exportBackendFallback=False))
+                self.assertIn("concat_failed:", caught.exception.message)
+                self.assertEqual(self.target.read_bytes(), b"previous-output")
+                self.assertEqual(receipt.read_bytes(), b"previous-receipt")
+                await self.assert_clean()
+
+    async def test_output_and_receipt_publish_only_via_temporary_atomic_replacement(self) -> None:
+        self.require_backend()
+        from backend.domains.packages import concat_backend
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"old-output")
+        receipt = self.target.parent / "edit_result.json"
+        receipt.write_bytes(b"old-receipt")
+        original_replace = os.replace
+        publications: list[str] = []
+
+        def replace(source, destination):
+            destination = Path(destination)
+            if destination in (self.target, receipt):
+                self.assertNotEqual(Path(source), destination)
+                self.assertEqual(Path(source).parent, destination.parent)
+                self.assertTrue(Path(source).is_file())
+                if destination == self.target:
+                    self.assertEqual(self.target.read_bytes(), b"old-output")
+                    self.assertTrue(any(path.parent.name == "concat" for path in self.probe_calls))
+                publications.append(destination.name)
+            return original_replace(source, destination)
+
+        with mock.patch.object(concat_backend.os, "replace", side_effect=replace):
+            result = await self.compose()
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertEqual(publications, ["episode.mp4", "edit_result.json"])
+        await self.assert_clean()
+
+    async def test_timeout_falls_back_and_reaps_the_entire_process_tree_and_job(self) -> None:
+        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.7):
+            result = await self.compose(mode="timeout", child=True)
+        self.assertEqual(result.get("fallbackReason"), "concat_timeout")
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertTrue(any("childPid" in item for item in self.events()))
+        await self.assert_clean()
+
+    async def test_timeout_with_fallback_false_is_a_504_without_a_final_output(self) -> None:
+        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.7):
+            with self.assertRaises(ApiError) as caught:
+                await self.compose(self.plan(exportBackendFallback=False), mode="timeout", child=True)
+        self.assertEqual(caught.exception.status_code, 504)
+        self.assertIn("concat_timeout", caught.exception.message)
+        self.assertFalse(self.target.exists())
+        await self.assert_clean()
+
+    async def test_cancellation_propagates_without_fallback_and_cleans_descendants(self) -> None:
+        self.require_backend()
+        task = asyncio.create_task(self.compose(mode="timeout", child=True))
+        await self.wait_event("export_wait")
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(self.ffmpeg_calls, [])
+        self.assertFalse(self.target.exists())
+        await self.assert_clean()
+
+    async def test_execution_cancel_callback_interrupts_stdio_and_cleans_the_job(self) -> None:
+        self.require_backend()
+        cancelled = False
+        execution = PackageExecution("drama_studio", "concat-run", self.owner, self.owner.user_id,
+                                     is_cancel_requested=lambda: cancelled)
+        task = asyncio.create_task(self.compose(mode="timeout", child=True, execution=execution))
+        await self.wait_event("export_wait")
+        cancelled = True
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_parent_eof_still_reaps_descendants_and_falls_back(self) -> None:
+        self.require_backend()
+        result = await self.compose(mode="eof", child=True)
+        self.assertTrue(result["fallbackReason"].startswith("concat_failed:"))
+        self.assertTrue(any("childPid" in item for item in self.events()))
+        await self.assert_clean()
+
+    async def test_two_concurrent_runs_are_serial_and_keep_their_media_and_job_roots_separate(self) -> None:
+        execution_two = PackageExecution("drama_studio", "concat-run-two", self.owner, self.owner.user_id)
+        plan_one = self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]]}])
+        plan_two = self.plan(segments=[{"runId": "source-run", "files": [self.urls[1]]}])
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_COMMAND": self.command(delay=0.04)}):
+            result_one, result_two = await asyncio.gather(
+                self.runtime.write_export(plan_one, self.execution), self.runtime.write_export(plan_two, execution_two),
+            )
+        self.assertEqual(result_one.get("exportBackend"), "concat")
+        self.assertEqual(result_two.get("exportBackend"), "concat")
+        target_two = self.runtime._export_path(execution_two.package_run_id, "episode.mp4")
+        self.assertTrue(self.target.read_bytes().endswith(self.source_one.read_bytes()))
+        self.assertTrue(target_two.read_bytes().endswith(self.source_two.read_bytes()))
+        events = self.events()
+        starts = [index for index, item in enumerate(events) if item["event"] == "started"]
+        self.assertEqual(len(starts), 2)
+        self.assertNotEqual(events[starts[0]]["root"], events[starts[1]]["root"])
+        self.assertTrue(all(item["root"] == events[starts[0]]["root"] for item in events[:starts[1]]))
+        self.assertTrue(all(item["root"] == events[starts[1]]["root"] for item in events[starts[1]:]))
+        await self.assert_clean()
+
+    async def test_ffmpeg_does_not_wait_on_the_concat_lock(self) -> None:
+        self.require_backend()
+        active = asyncio.create_task(self.compose(mode="timeout"))
+        await self.wait_event("export_wait")
+        execution_two = PackageExecution("drama_studio", "ffmpeg-parallel", self.owner, self.owner.user_id)
+        plan = self.plan(exportBackend="ffmpeg")
+        result = await asyncio.wait_for(self.runtime.write_export(plan, execution_two), 1)
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertFalse(active.done())
+        active.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await active
+        await self.assert_clean()
+
+    async def test_cancel_while_waiting_for_the_lock_creates_no_job_and_preserves_lock_owner(self) -> None:
+        await self.runtime._concat_lock.acquire()
+        try:
+            pending = asyncio.create_task(self.compose())
+            await asyncio.sleep(0.05)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertTrue(self.runtime._concat_lock.locked())
+            self.assertFalse(self.trace.exists())
+            self.assertEqual(self.ffmpeg_calls, [])
+            await self.assert_clean()
+        finally:
+            self.runtime._concat_lock.release()
+
+    async def test_execution_cancel_callback_also_interrupts_lock_wait(self) -> None:
+        cancelled = False
+        execution = PackageExecution("drama_studio", "concat-run", self.owner, self.owner.user_id,
+                                     is_cancel_requested=lambda: cancelled)
+        await self.runtime._concat_lock.acquire()
+        try:
+            pending = asyncio.create_task(self.compose(execution=execution))
+            await asyncio.sleep(0.05)
+            cancelled = True
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(pending, 1)
+            self.assertTrue(self.runtime._concat_lock.locked())
+            self.assertEqual(self.ffmpeg_calls, [])
+            self.assertFalse(self.trace.exists())
+        finally:
+            self.runtime._concat_lock.release()
+
+    async def test_lock_wait_timeout_is_busy_and_does_not_block_ffmpeg_fallback(self) -> None:
+        await self.runtime._concat_lock.acquire()
+        try:
+            with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.1):
+                result = await self.compose()
+                self.assertEqual(result["fallbackReason"], "concat_busy")
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose(self.plan(exportBackendFallback=False))
+                self.assertEqual(caught.exception.status_code, 503)
+            self.assertTrue(self.runtime._concat_lock.locked())
+            self.assertFalse(self.trace.exists())
+            await self.assert_clean()
+        finally:
+            self.runtime._concat_lock.release()
+
+    async def test_cancel_during_plan_preparation_removes_copied_media_before_spawn(self) -> None:
+        started = asyncio.Event()
+        original = self.runtime._write_editing_plan_receipt
+
+        async def build(*args, **kwargs):
+            await original(*args, **kwargs)
+            started.set()
+            await asyncio.Event().wait()
+
+        with mock.patch.object(self.runtime, "_write_editing_plan_receipt", side_effect=build):
+            pending = asyncio.create_task(self.compose())
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertTrue(list(self.target.parent.rglob("editing_media")))
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(self.target.exists())
+        await self.assert_clean()
+
+    async def test_cancel_and_timeout_during_output_validation_share_cleanup_and_preserve_old_file(self) -> None:
+        original = self.runtime._probe_media_info
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"previous-output")
+        for cancel in (True, False):
+            started = asyncio.Event()
+
+            async def probe(path):
+                if path.parent.name == "concat":
+                    started.set()
+                    await asyncio.Event().wait()
+                return await original(path)
+
+            with self.subTest(cancel=cancel), mock.patch.object(self.runtime, "_probe_media_info", side_effect=probe), \
+                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.9):
+                pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), child=True))
+                await asyncio.wait_for(started.wait(), 2)
+                if cancel:
+                    pending.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+                else:
+                    with self.assertRaises(ApiError) as caught:
+                        await pending
+                    self.assertEqual(caught.exception.status_code, 504)
+                self.assertEqual(self.target.read_bytes(), b"previous-output")
+                self.assertEqual(self.ffmpeg_calls, [])
+                await self.assert_clean()
+
+    async def test_probe_api_error_is_a_concat_failure_and_can_fall_back(self) -> None:
+        original = self.runtime._probe_media_info
+
+        async def probe(path):
+            if path.parent.name == "concat":
+                raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "ffprobe unavailable")
+            return await original(path)
+
+        with mock.patch.object(self.runtime, "_probe_media_info", side_effect=probe):
+            try:
+                result = await self.compose()
+            except Exception as error:
+                self.fail(f"probe failure escaped instead of falling back: {type(error).__name__}")
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertTrue(result["fallbackReason"].startswith("concat_failed:"))
+        await self.assert_clean()
+
+    async def test_malformed_tool_content_falls_back_instead_of_raising_a_type_error(self) -> None:
+        try:
+            result = await self.compose(mode="content-null")
+        except Exception as error:
+            self.fail(f"malformed MCP result escaped instead of falling back: {type(error).__name__}")
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertTrue(result["fallbackReason"].startswith("concat_failed:"))
+        await self.assert_clean()
+
+    async def test_repeated_cancellation_waits_for_tree_cleanup_before_returning(self) -> None:
+        from backend.domains.packages import concat_backend
+        started = threading.Event()
+        finished = threading.Event()
+        self.addAsyncCleanup(asyncio.to_thread, finished.wait, 3)
+        original = concat_backend._McpClient._kill_tree
+
+        def delayed(client):
+            started.set()
+            time.sleep(0.3)
+            result = original(client)
+            finished.set()
+            return result
+
+        with mock.patch.object(concat_backend._McpClient, "_kill_tree", delayed):
+            pending = asyncio.create_task(self.compose(mode="timeout", child=True))
+            await self.wait_event("export_wait")
+            for _attempt in range(10):
+                pending.cancel()
+                await asyncio.sleep(0.005)
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            pending.cancel()
+            try:
+                await pending
+            except asyncio.CancelledError:
+                pass
+            except Exception as error:
+                self.fail(f"repeated cancel lost cancellation: {type(error).__name__}")
+            else:
+                self.fail("repeated cancel unexpectedly completed")
+            self.assertTrue(finished.is_set(), "cancellation returned before process-tree cleanup completed")
+            await self.assert_clean()
+
+    async def test_large_stderr_is_drained_without_blocking_protocol_or_leaking_resources(self) -> None:
+        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 3):
+            result = await self.compose(mode="stderr-flood")
+        self.assertEqual(result["exportBackend"], "concat")
+        await self.assert_clean()
+
+    async def test_initialize_timeout_has_the_same_cleanup_contract(self) -> None:
+        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.7):
+            result = await self.compose(mode="init-timeout")
+        self.assertEqual(result["fallbackReason"], "concat_timeout")
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        await self.assert_clean()
+
+    async def test_output_replace_failure_never_overwrites_the_previous_output_or_receipt(self) -> None:
+        from backend.domains.packages import concat_backend
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"previous-output")
+        receipt = self.target.parent / "edit_result.json"
+        receipt.write_bytes(b"previous-receipt")
+        original = os.replace
+
+        def replace(source, destination):
+            if Path(destination) == self.target:
+                raise PermissionError("target is in use")
+            return original(source, destination)
+
+        with mock.patch.object(concat_backend.os, "replace", side_effect=replace):
+            with self.assertRaises(ApiError) as caught:
+                await self.compose(self.plan(exportBackendFallback=False))
+        self.assertIn("concat_failed:", caught.exception.message)
+        self.assertEqual(self.target.read_bytes(), b"previous-output")
+        self.assertEqual(receipt.read_bytes(), b"previous-receipt")
+        await self.assert_clean()
+
+    async def test_receipt_stage_failure_prevents_output_publication(self) -> None:
+        from backend.domains.packages import concat_backend
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"previous-output")
+        with mock.patch.object(concat_backend, "_stage_receipt", side_effect=OSError("disk full")):
+            with self.assertRaises(ApiError) as caught:
+                await self.compose(self.plan(exportBackendFallback=False))
+        self.assertIn("concat_failed:", caught.exception.message)
+        self.assertEqual(self.target.read_bytes(), b"previous-output")
+        await self.assert_clean()
+
+    async def test_quoted_command_override_is_executed_without_a_shell(self) -> None:
+        command = f'"{sys.executable}" "{Path(__file__).parent / "fixtures" / "fake_concat_mcp.py"}" --trace "{self.trace}"'
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_COMMAND": command}):
+            result = await self.runtime.write_export(self.plan(), self.execution)
+        self.assertEqual(result["exportBackend"], "concat")
+        await self.assert_clean()
+
+    async def test_v1_sixty_second_neighbor_and_clip_count_boundary(self) -> None:
+        result = await self.compose(self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]]}] * 15))
+        self.assertEqual(result["exportBackend"], "concat")
+        self.probe_overrides["one.mp4"] = {"format": {"duration": "0.5"}, "streams": [
+            {"index": 0, "codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"}, {"index": 1, "codec_type": "audio"},
+        ]}
+        for count, backend in ((60, "concat"), (61, "ffmpeg")):
+            with self.subTest(count=count):
+                result = await self.compose(self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]]}] * count))
+                self.assertEqual(result["exportBackend"], backend)
+                if count == 61:
+                    self.assertEqual(result["fallbackReason"], "unsupported_feature:editing_plan_invalid")
+        await self.assert_clean()
+
+    async def test_v1_caption_limit_falls_back_instead_of_silently_dropping_cues(self) -> None:
+        result = await self.compose(self.plan(overlays=[
+            {"type": "text", "text": f"cue-{index}", "startSec": 0, "endSec": 1} for index in range(151)
+        ]))
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertEqual(result["fallbackReason"], "unsupported_feature:editing_plan_invalid")
+        self.assertFalse(self.trace.exists())
+        await self.assert_clean()
+
+    async def test_partial_job_directory_creation_failure_cleans_up_and_falls_back(self) -> None:
+        original = Path.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            if path.name == "concat" and path.parent.name.startswith(".concat-job-"):
+                original(path.parent, parents=True, exist_ok=True)
+                raise OSError("cannot create project directory")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "mkdir", mkdir):
+            try:
+                result = await self.compose()
+            except Exception as error:
+                self.fail(f"job creation escaped instead of falling back: {type(error).__name__}")
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertTrue(result["fallbackReason"].startswith("concat_failed:"))
+        await self.assert_clean()
+
+    async def test_transient_job_cleanup_lock_is_retried_after_the_tree_exits(self) -> None:
+        from backend.domains.packages import concat_backend
+        original = concat_backend.shutil.rmtree
+        attempts = 0
+
+        def remove(path, *args, **kwargs):
+            nonlocal attempts
+            if Path(path).name.startswith(".concat-job-"):
+                attempts += 1
+                if attempts == 1:
+                    raise PermissionError("transient closed handle")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(concat_backend.shutil, "rmtree", side_effect=remove):
+            try:
+                result = await self.compose()
+            except Exception as error:
+                self.fail(f"transient cleanup lock escaped instead of retrying: {type(error).__name__}")
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertGreaterEqual(attempts, 2)
+        await self.assert_clean()
+
+    async def test_source_probe_api_failure_or_timeout_can_fall_back(self) -> None:
+        for status, reason in ((503, "concat_failed:editing_plan_probe_failed"), (504, "concat_timeout")):
+            with self.subTest(status=status), mock.patch.object(
+                self.runtime, "_probe_media_info", side_effect=ApiError(status, "PROBE_FAILED", "probe failed"),
+            ):
+                try:
+                    result = await self.compose()
+                except Exception as error:
+                    self.fail(f"source probe escaped instead of falling back: {type(error).__name__}")
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertEqual(result["fallbackReason"], reason)
+                await self.assert_clean()
+
+    async def test_parent_lookup_uses_the_same_concat_deadline_not_an_unbounded_preflight(self) -> None:
+        started = asyncio.Event()
+
+        async def lookup(_run_id):
+            started.set()
+            await asyncio.Event().wait()
+
+        with mock.patch.object(self.runtime._packages, "get_package_run", side_effect=lookup), \
+             mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.1):
+            try:
+                await asyncio.wait_for(self.compose(self.plan(exportBackendFallback=False)), 1)
+            except ApiError as error:
+                self.assertEqual(error.status_code, 504)
+                self.assertIn("concat_timeout", error.message)
+            except TimeoutError:
+                self.fail("parent lookup escaped the concat deadline")
+            else:
+                self.fail("parent lookup unexpectedly completed")
+        self.assertTrue(started.is_set())
+        self.assertFalse(self.trace.exists())
+        self.assertEqual(self.ffmpeg_calls, [])
+
+    async def test_execution_cancellation_also_interrupts_parent_lookup(self) -> None:
+        started = asyncio.Event()
+        cancelled = False
+
+        async def lookup(_run_id):
+            started.set()
+            await asyncio.Event().wait()
+
+        execution = PackageExecution("drama_studio", "concat-run", self.owner, self.owner.user_id,
+                                     is_cancel_requested=lambda: cancelled)
+        with mock.patch.object(self.runtime._packages, "get_package_run", side_effect=lookup):
+            pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
+            await asyncio.wait_for(started.wait(), 1)
+            cancelled = True
+            try:
+                await asyncio.wait_for(pending, 1)
+            except asyncio.CancelledError:
+                pass
+            except TimeoutError:
+                self.fail("parent lookup ignored the execution cancellation callback")
+            else:
+                self.fail("cancelled parent lookup unexpectedly completed")
+        self.assertFalse(self.trace.exists())
+        self.assertEqual(self.ffmpeg_calls, [])
+
+    async def test_non_array_overlays_fall_back_as_invalid_plans_not_500_or_silent_loss(self) -> None:
+        for overlays in (42, {}, "not-an-array"):
+            with self.subTest(overlays=overlays):
+                try:
+                    result = await self.compose(self.plan(overlays=overlays))
+                except Exception as error:
+                    self.fail(f"invalid overlay container escaped instead of falling back: {type(error).__name__}")
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertEqual(result["fallbackReason"], "unsupported_feature:editing_plan_invalid")
+                await self.assert_clean()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -47,6 +47,10 @@ function prioritizeUpscaledFiles(files) {
 
 export async function rebuildEpisode({ framework, inputs, log }) {
   rejectAutomaticSfx(inputs);
+  const exportBackend = inputs.export_backend == null || inputs.export_backend === "" ? "ffmpeg" : inputs.export_backend;
+  if (exportBackend !== "ffmpeg" && exportBackend !== "concat") {
+    throw new Error("export_backend 只接受 ffmpeg 或 concat（留空默认 ffmpeg）");
+  }
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
   const key = episodeKey(series, episodeNo);
@@ -362,6 +366,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ...(normalizedDub.length ? { dubTracks: normalizedDub.map(({ audio, startSec, durationSec, volume, replaceMode }) => ({ audio, startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode })) } : {}),
     ...(audioLimiter !== undefined ? { audioLimiter } : {}),
     ...(inputs.emit_editing_plan === true ? { emitEditingPlan: true } : {}),
+    ...(exportBackend === "concat" ? { exportBackend, exportBackendFallback: inputs.export_backend_fallback !== false } : {}),
   };
 
   const result = await framework.localExport.writePlan(exportPlan);
@@ -413,6 +418,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
       ...(result.qc ? { qc: result.qc } : {}),
       ...(result.editingPlan ? { editingPlan: result.editingPlan } : {}),
+      ...(result.exportBackend ? { exportBackend: result.exportBackend } : {}),
+      ...(result.editResult ? { editResult: result.editResult } : {}),
+      ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     },
   };
 }

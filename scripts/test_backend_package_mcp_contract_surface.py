@@ -64,10 +64,10 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
     # Preserve main's story auto_subtitles and drama emit_editing_plan together
-    # with PR357 audio fields; regenerate on the combined schema, never pick a side.
-    "combined": "c21a30b91e523a0c02e401c367a931553f4fab67e18d8be7b151cd1b4e118138",
+    # with PR357 audio fields; regenerate on the combined schema after R3.
+    "combined": "9f0d792ac0e122646bc90e95832c388acb0b53e0869b9699279c20d308606118",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "a377e1084b589d168902755bcf6b112ed15c1758c38977a63eb5823ae7ac36ef",
+    "projected_actions": "b129a9c158c7d84d4811f3f0ddff9a5833837c3a7fe375e10cc3cb1fd221094c",
     "projected_resources": "b7cd6e8156842e7d3d248ec74ff21f7e051932da5e5b904dc3a84bfa0e5a3d3d",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
@@ -751,6 +751,15 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
             _make_pkg("p_bool", pricing={"base": True, "items": {"x": {"credits": True}}}, mcp={"toolName": "t"})
         )
         self.assertNotIn("参考积分上限", base_bool_credits[0].description)
+        drama = next(package for package in _real_package_summaries() if package.packageId == "drama_studio")
+        assemble = next(action for action in package_mcp._project_package_actions(drama) if action.action == "assemble_episode")
+        properties = assemble.input_schema["properties"]
+        self.assertEqual(properties["export_backend"]["type"], "string")
+        self.assertEqual(properties["export_backend"]["enum"], ["ffmpeg", "concat"])
+        self.assertEqual(properties["export_backend"]["default"], "ffmpeg")
+        self.assertEqual(properties["export_backend_fallback"]["type"], "boolean")
+        self.assertIs(properties["export_backend_fallback"]["default"], True)
+        self.assertEqual(list(assemble.required_fields), ["series", "episode_no"])
 
     async def test_http_surface_baseline_digests(self) -> None:
         self.assertTrue(BASELINE_HTTP_DIGESTS, "HTTP baseline digests must be recorded")
