@@ -20,7 +20,11 @@ _RUNNER_MJS = Path(__file__).resolve().parent / "runner.mjs"
 _MAX_LIST_ENTRIES = 500
 _MAX_READ_TEXT_BYTES = 1024 * 1024
 _MAX_PATH_LEN = 1024
-_MAX_WORKER_LINE_BYTES = 4 * 1024 * 1024
+# Unified JSON-RPC frame budget for both IPC directions (the whole line
+# including its trailing newline, measured in UTF-8 bytes). Oversized frames
+# fail immediately with WORKER_PROTOCOL_ERROR instead of blocking until timeout.
+# A full 4 MiB serialized KV value must fit with its JSON-RPC envelope.
+_MAX_WORKER_FRAME_BYTES = 4 * 1024 * 1024 + 64 * 1024
 # Single-line JSON-RPC control notification (no id) asking the worker to abort
 # its current invocation; the worker keeps answering on the same stdout pipe.
 _CANCEL_FRAME_METHOD = "$/cancel"
@@ -231,16 +235,15 @@ class BunJsWorkerClient:
 
             try:
                 stderr_task = asyncio.create_task(asyncio.to_thread(proc.stderr.read)) if proc.stderr is not None else None
-                stdout_pending: list[bytes] = []
 
                 async def _readline() -> bytes:
-                    if stdout_pending:
-                        return stdout_pending.pop(0)
-                    line = await asyncio.to_thread(proc.stdout.readline, _MAX_WORKER_LINE_BYTES + 1)
-                    if len(line) > _MAX_WORKER_LINE_BYTES and not line.endswith(b"\n"):
-                        remainder = await asyncio.to_thread(proc.stdout.read, _MAX_WORKER_LINE_BYTES + 1)
-                        stdout_pending.append(remainder + line[_MAX_WORKER_LINE_BYTES + 1 :])
-                        line = line[: _MAX_WORKER_LINE_BYTES + 1]
+                    assert proc.stdout is not None
+                    # readline returns at a newline, at `limit` bytes or at EOF, so
+                    # an oversized frame is rejected from the first budget+1 bytes
+                    # instead of waiting for a fixed-size read to fill.
+                    line = await asyncio.to_thread(proc.stdout.readline, _MAX_WORKER_FRAME_BYTES + 1)
+                    if len(line) > _MAX_WORKER_FRAME_BYTES:
+                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS→Python Worker 帧超过 4 MiB + 64 KiB（4259840 字节，含换行）上限")
                     return line
 
                 stdin_lock = asyncio.Lock()
@@ -248,6 +251,8 @@ class BunJsWorkerClient:
                 async def _write_line(payload: dict[str, Any]) -> None:
                     assert proc.stdin is not None
                     line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+                    if len(line) > _MAX_WORKER_FRAME_BYTES:
+                        raise JsWorkerError("WORKER_PROTOCOL_ERROR", "Python→JS Worker 帧超过 4 MiB + 64 KiB（4259840 字节，含换行）上限")
                     async with stdin_lock:
                         await asyncio.to_thread(proc.stdin.write, line)
                         await asyncio.to_thread(proc.stdin.flush)
@@ -257,17 +262,14 @@ class BunJsWorkerClient:
                     await _write_line({"jsonrpc": "2.0", "id": "main", "method": method, "params": params})
 
                     while True:
-                        try:
-                            line_bytes = await _readline()
-                        except ValueError as exc:
-                            raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限") from exc
+                        line_bytes = await _readline()
                         if not line_bytes:
                             stderr_txt = ""
                             if stderr_task is not None:
                                 stderr_txt = (await stderr_task).decode("utf-8", errors="replace").strip()
                             raise JsWorkerError("WORKER_EXITED", f"JS Worker 意外退出: {stderr_txt or 'EOF'}")
-                        if len(line_bytes) > _MAX_WORKER_LINE_BYTES or not line_bytes.endswith(b"\n"):
-                            raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 单行输出超过 4 MiB 上限")
+                        if not line_bytes.endswith(b"\n"):
+                            raise JsWorkerError("WORKER_PROTOCOL_ERROR", "JS Worker 返回了不完整的 JSON-RPC 帧")
                         try:
                             msg = json.loads(line_bytes.decode("utf-8"))
                         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
