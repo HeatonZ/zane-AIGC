@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import types
@@ -147,8 +148,31 @@ _TERMINAL_STATUSES = {
 }
 
 
+# Idle-SQL run guard: the receipt sub-query must exclude receipts whose run is
+# already terminal. ``NOT EXISTS`` is required (fail-closed): a receipt without a
+# matching ``runs`` row must keep blocking idle.
+_RECEIPT_RUN_GUARD = re.compile(
+    r"(NOT )?EXISTS \( SELECT 1 FROM runs rr WHERE rr\.run_id = r\.run_id"
+    r" AND rr\.status (NOT )?IN \(([^)]*)\) \)",
+    re.IGNORECASE,
+)
+
+
+def _receipt_run_guard(sql: str) -> tuple[bool, bool, set[str]] | None:
+    """Derive the receipt→run filter the executed SQL actually asks for."""
+    match = _RECEIPT_RUN_GUARD.search(" ".join(sql.split()))
+    if match is None:
+        return None
+    statuses = {item.strip().strip("'") for item in match.group(3).split(",")}
+    return bool(match.group(1)), bool(match.group(2)), statuses
+
+
 class _WindowedIdleDb:
-    """In-memory stand-in for the idle-check SQL that honours ``updated_at`` windows."""
+    """In-memory stand-in for the idle-check SQL that honours ``updated_at`` windows.
+
+    ``receipt_runs`` maps a receipt row index to its run status; a missing entry
+    means the receipt has no matching ``runs`` row at all.
+    """
 
     def __init__(
         self,
@@ -156,6 +180,7 @@ class _WindowedIdleDb:
         runs: list[tuple[str | None, float]] = (),
         package_runs: list[tuple[str | None, float]] = (),
         receipts: list[tuple[str | None, float]] = (),
+        receipt_runs: dict[int, str | None] | None = None,
     ) -> None:
         self.is_open = True
         self.rows = {
@@ -163,6 +188,7 @@ class _WindowedIdleDb:
             "code_package_runs": list(package_runs),
             "external_task_receipts": list(receipts),
         }
+        self.receipt_runs = dict(receipt_runs or {})
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
 
     async def close(self) -> None:
@@ -186,17 +212,26 @@ class _WindowedIdleCursor:
         if sql.count("%s") != len(bound) or len(bound) != 3:
             raise AssertionError(f"expected 3 bound window params, got {bound!r} for SQL: {sql}")
         windowed = sql.count("updated_at") >= 3
+        run_guard = _receipt_run_guard(sql)
         counts: list[int] = []
         for table, window_seconds in zip(
             ("runs", "code_package_runs", "external_task_receipts"), bound, strict=True
         ):
             terminal = _TERMINAL_STATUSES[table]
             count = 0
-            for status, age_seconds in self.db.rows[table]:
+            for index, (status, age_seconds) in enumerate(self.db.rows[table]):
                 if status is not None and status in terminal:
                     continue
                 if windowed and age_seconds > window_seconds:
                     continue
+                if table == "external_task_receipts" and run_guard is not None:
+                    exists_negated, status_negated, run_statuses = run_guard
+                    run_status = self.db.receipt_runs.get(index)
+                    run_exists = run_status is not None
+                    matched = run_exists and ((run_status in run_statuses) != status_negated)
+                    # ``NOT EXISTS`` drops rows whose run sub-query matched.
+                    if matched if exists_negated else not matched:
+                        continue
                 count += 1
             counts.append(count)
         self._result = tuple(counts)
@@ -437,6 +472,52 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
         blockers, _ = await self._idle_blockers(db)
         self.assertEqual(blockers, ["db.runs=1", "db.externalReceipts=1"])
 
+    async def test_idle_check_ignores_receipts_of_completed_run(self) -> None:
+        # Production shape (2026-12-27): receipts still submitted/unknown while
+        # their run already reached a terminal state must not block idle.
+        db = _WindowedIdleDb(
+            receipts=[("submitted", 60.0), ("unknown", 60.0)],
+            receipt_runs={0: "completed", 1: "completed"},
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, [])
+
+    async def test_idle_check_ignores_receipts_of_stale_or_failed_run(self) -> None:
+        db = _WindowedIdleDb(
+            receipts=[("submitted", 60.0), ("submitting", 60.0), ("unknown", 60.0)],
+            receipt_runs={0: "stale", 1: "failed", 2: "cancelled"},
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, [])
+
+    async def test_idle_check_counts_receipts_of_live_run(self) -> None:
+        db = _WindowedIdleDb(
+            receipts=[("submitted", 60.0), ("submitted", 60.0), ("submitted", 60.0)],
+            receipt_runs={0: "running", 1: "queued", 2: "waiting"},
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, ["db.externalReceipts=3"])
+
+    async def test_idle_check_keeps_receipts_without_run_row(self) -> None:
+        # Fail-closed: a receipt whose run row is missing cannot be proven done.
+        db = _WindowedIdleDb(
+            receipts=[("submitted", 60.0)],
+            receipt_runs={},
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, ["db.externalReceipts=1"])
+
+    async def test_idle_check_window_still_applies_to_live_run_receipts(self) -> None:
+        db = _WindowedIdleDb(
+            receipts=[
+                ("submitted", _IDLE_RECEIPT_WINDOW_SECONDS),
+                ("submitted", _IDLE_RECEIPT_WINDOW_SECONDS + 1),
+            ],
+            receipt_runs={0: "running", 1: "running"},
+        )
+        blockers, _ = await self._idle_blockers(db)
+        self.assertEqual(blockers, ["db.externalReceipts=1"])
+
     async def test_idle_check_sql_binds_recent_window_parameters(self) -> None:
         db = _WindowedIdleDb()
         _, executed = await self._idle_blockers(db)
@@ -452,6 +533,17 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sql.count("updated_at"), 3)
         for table in ("FROM runs", "FROM code_package_runs", "FROM external_task_receipts"):
             self.assertIn(table, sql)
+        # The receipt sub-query must keep excluding receipts of terminal runs,
+        # fail-closed on missing run rows; deleting the guard must not stay green.
+        flat = " ".join(sql.split())
+        self.assertIn("NOT EXISTS ( SELECT 1 FROM runs rr", flat)
+        self.assertIn("rr.run_id = r.run_id", flat)
+        self.assertIn("rr.status IN (", flat)
+        self.assertNotIn("rr.status NOT IN", flat)
+        guard = _receipt_run_guard(sql)
+        self.assertIsNotNone(guard)
+        assert guard is not None
+        self.assertEqual(guard, (True, False, {"completed", "failed", "cancelled", "stale"}))
         for literal in ("7200", "86400", "2 hours", "24 hours", "interval '2", "interval '24"):
             self.assertNotIn(literal, sql)
 
