@@ -13,7 +13,7 @@
 ## Global Constraints / 开工前自检
 
 - Risk level: C — cross-layer generation/route/MCP gate; requires full local CI and mutation evidence.
-- Base: `24b9161d402bd5b89a890a765e7bfbf9b560dd00`, inherited product version `0.15.48`; do not use the old main checkout as current source.
+- Base: `d82233f36a48d8ce6270d246e94698b06931bb31` (final fresh fetch), inherited product version `0.15.50`; the follow-up first rebased to `24b9161d402bd5b89a890a765e7bfbf9b560dd00` (0.15.48), then main advanced through #354/#355 before delivery and the branch was rebased again. Do not use the old main checkout as current source.
 - Work only in the setup-script initialized `fix/package-mcp-hotupdate-contract` worktree. Preserve the caller's untracked files.
 - No version bump, merge, deployment, production endpoints, GPU, settings or process operations. Cold host restart required for hotupdate gate code; parent owns delivery.
 - Do not change external tool descriptions, generated AI documents or existing MCP digest baselines; stop and report if a baseline change is required.
@@ -70,7 +70,7 @@ Original failure: OpenAPI-only validation accepts hidden MCP route/name/schema d
 
 ## BLOCK follow-up — 2026-12-27
 
-**Base alignment:** Fresh fetch found `origin/main=24b9161d402bd5b89a890a765e7bfbf9b560dd00`, version `0.15.48`. Rebased original HEAD `95d613d3ed5369fa61eb9543f44b0a1c2870ac52` to `72f17ffd5d4403e0084fcfbf1db1730ac729fd4f`; both commits are `=` in range-diff, and all eight original delivery files are byte-identical. The inherited main version is not a version bump by this thread.
+**Base alignment:** First fresh fetch found `origin/main=24b9161d402bd5b89a890a765e7bfbf9b560dd00`, version `0.15.48`; original HEAD `95d613d3ed5369fa61eb9543f44b0a1c2870ac52` became `72f17ffd5d4403e0084fcfbf1db1730ac729fd4f` with both commits `=` in range-diff and all eight delivery files byte-identical. After the repaired `85e4a01453676008d1da6d035fbe42de5a071e19` full run, fresh fetch found main `d82233f36a48d8ce6270d246e94698b06931bb31` (0.15.50, #354/#355). Rebased all three PR commits to this latest main; all three are `=` in range-diff and no conflict occurred. The inherited main version is not a version bump by this thread. Results on 85e4a01 are historical after this second rebase; final full checks/mutations must run again on the new exact HEAD.
 
 **Approach:** Select MCP routes by endpoint metadata (`__mcp_contract__` or an explicit MCP route marker) and effective `/mcp` prefixes; mark registered GET/DELETE guards as well as POST collectors and deny fallbacks. Compare each generation independently so renaming out of the prefix still exposes the old deletion. Keep the old OpenAPI helpers unchanged. `jsonschema` is neither declared in `backend/requirements.txt` nor installed in the authorized Python venv; avoid a new runtime dependency and implement declaration-shape checks for the supported keywords before normalization. This is not an instance validator or a complete JSON Schema dialect implementation: preserve unknown extension keywords, support local document references without network resolution, and fail closed for unsupported references rather than silently trusting them.
 
