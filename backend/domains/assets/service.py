@@ -622,6 +622,35 @@ class AssetService:
             raise
         return _to_asset_detail(saved)
 
+    async def discard_package_upload(
+        self,
+        asset_id: str,
+        *,
+        package_run_id: str,
+        owner_user_id: str | None,
+        project: str,
+        expected_sha256: str,
+        attempt: str,
+    ) -> None:
+        row = await self._repo.get_asset(asset_id)
+        if row is None or row.owner_user_id != owner_user_id or row.project != project or row.revision != 1:
+            raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
+        version = next((item for item in row.metadata.get("versions") or []
+                       if isinstance(item, dict) and item.get("version") == 1), None)
+        digest = str((version or {}).get("sha256") or "").strip().lower()
+        if (not digest or digest != expected_sha256.strip().lower()
+                or row.metadata.get("category") != "package-attempt"
+                or row.metadata.get("group") != package_run_id
+                or not attempt or row.metadata.get("description") != attempt):
+            raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
+        target = resolve_contained_path(self._blob_root, row.blob_relpath)
+        deleted = await self._repo.delete_package_upload(
+            asset_id, owner_user_id=owner_user_id, project=project, blob_relpath=row.blob_relpath
+        )
+        if not deleted:
+            raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
+        target.unlink(missing_ok=True)
+
     async def update_asset(
         self, asset_id: str, req: AssetUpdateRequest, *, owner_scope: str | None = None
     ) -> AssetDetailResponse:

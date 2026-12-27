@@ -43,8 +43,15 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
             aid = f"asset-{len(self.assets)}"
             self.assets[aid] = kwargs
             return SimpleNamespace(reference={"assetId": aid, "assetVersion": 1, "previewUrl": f"/api/v1/self/assets/{aid}/versions/1/media"})
+        async def discard(asset_id, *, package_run_id, owner_user_id, project, expected_sha256, attempt):
+            current = self.assets[asset_id]
+            if (current["owner_user_id"] != owner_user_id or current["project"] != project
+                    or current.get("group") != package_run_id or current.get("description") != attempt
+                    or sha256(current["raw_bytes"]).hexdigest() != expected_sha256):
+                raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "not this attempt")
+            del self.assets[asset_id]
         self.runtime = PackageRuntime(None, SimpleNamespace(get_run=get_run),
-            SimpleNamespace(upload_asset=upload, read_version_media_bytes=read_asset),
+            SimpleNamespace(upload_asset=upload, read_version_media_bytes=read_asset, discard_package_upload=discard),
             SimpleNamespace(get_package_run=AsyncMock(return_value=self.parent)), data_dir=self.root)
         self.execution = PackageExecution("drama_studio", "parent", SimpleNamespace(user_id="owner"), "owner")
 

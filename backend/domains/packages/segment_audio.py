@@ -88,11 +88,60 @@ async def audio_source_info(host, source, path, execution, *, purpose):
     return {"source": "user_supplied" if known_user else "unknown", "sha256": digest}
 
 
-async def _upload(host, path, execution, name, kind):
-    saved = await host._assets.upload_asset(raw_bytes=path.read_bytes(), raw_filename_header=path.name, asset_id=None,
-        name=name, kind=kind, project=execution.package_id, owner_user_id=execution.owner_user_id,
-        expected_revision=None, enforce_quota=False)
-    return saved.reference
+def check_execution_cancel(execution, cancel: asyncio.Event) -> None:
+    if cancel.is_set() or (execution.is_cancel_requested and execution.is_cancel_requested()):
+        cancel.set()
+        raise ApiError(409, "RUN_CANCELLED", "本次音轨处理已取消")
+
+
+class _AttemptUploads:
+    """Only host-created uploads in this attempt can be rolled back; no shared mutable state."""
+    def __init__(self, host, execution, cancel, token: str | None = None):
+        self.host, self.execution, self.cancel = host, execution, cancel
+        self.token = token or uuid4().hex
+        self.uploads: list[dict[str, Any]] = []
+        self.ticket: str | None = None
+
+    def _record(self, saved, digest):
+        self.uploads.append({"ref": saved.reference, "sha256": digest, "attempt": self.token})
+        return saved
+
+    async def upload_asset(self, **kwargs):
+        check_execution_cancel(self.execution, self.cancel)
+        kwargs.update(category="package-attempt", group=self.execution.package_run_id, description=self.token)
+        digest = sha256(kwargs["raw_bytes"]).hexdigest()
+        # A cancelled await must still learn whether the DB accepted the new asset.
+        # Shield this one upload, then roll it back; never cancel another attempt.
+        pending = asyncio.create_task(self.host._assets.upload_asset(**kwargs))
+        try:
+            saved = await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            self._record(await pending, digest)
+            raise
+        self._record(saved, digest)
+        check_execution_cancel(self.execution, self.cancel)
+        return saved
+
+    async def upload_path(self, path, name, kind):
+        saved = await self.upload_asset(raw_bytes=path.read_bytes(), raw_filename_header=path.name, asset_id=None,
+            name=name, kind=kind, project=self.execution.package_id, owner_user_id=self.execution.owner_user_id,
+            expected_revision=None, enforce_quota=False)
+        return saved.reference
+
+    async def rollback(self):
+        failures = []
+        for item in reversed(self.uploads):
+            try:
+                await self.host._assets.discard_package_upload(item["ref"]["assetId"],
+                    package_run_id=self.execution.package_run_id, owner_user_id=self.execution.owner_user_id,
+                    project=self.execution.package_id, expected_sha256=item["sha256"], attempt=item["attempt"])
+            except Exception as error:
+                failures.append(error)
+        if failures:
+            raise ApiError(500, "PACKAGE_AUDIO_CLEANUP_FAILED", "本次上传回收失败，票据保留供核查") from failures[0]
+        if self.ticket:
+            for suffix in (".json", ".wav"):
+                self.host._export_path(self.execution.package_run_id, f"audio-{self.ticket}{suffix}").unlink(missing_ok=True)
 
 
 def audio_ticket_path(host, package_run_id: str, ticket: str) -> Path:
@@ -138,22 +187,32 @@ async def export_segment_audio(host, plan: dict[str, Any], execution) -> dict[st
     parent = await host._packages.get_package_run(execution.package_run_id)
     if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
         raise ApiError(404, "OBJECT_NOT_FOUND", "本段场景包运行不存在")
+    if plan.get("phase") == "cleanup":
+        # Cleanup is allowed after cancellation, but only for an uncommitted owner-scoped ticket.
+        return await _cleanup(host, plan, execution)
     async with execution_cancel(execution) as cancel:
         work = host._export_path(execution.package_run_id, f".segment-{uuid4().hex}")
         work.mkdir(parents=True, exist_ok=False)
+        attempt = _AttemptUploads(host, execution, cancel)
         try:
             if plan.get("phase") == "prepare":
-                return await _prepare(host, plan, execution, work, cancel)
+                return await _prepare(host, plan, execution, work, cancel, attempt)
             if plan.get("phase") == "mix":
-                return await _mix(host, plan, execution, work, cancel)
-            if plan.get("phase") == "cleanup":
-                return await _cleanup(host, plan, execution)
+                receipt = read_audio_ticket(host, execution, plan.get("ticket"))
+                if receipt.get("mixedSha256") or receipt.get("mixedRef"):
+                    raise ApiError(409, "AUDIO_TICKET_COMMITTED", "该音轨票据已完成混音，禁止重复混音")
+                attempt.ticket = receipt["ticket"]
+                attempt.uploads.extend(receipt.get("attemptUploads") or [])
+                return await _mix(host, plan, execution, work, cancel, attempt)
             raise ApiError(400, "INVALID_EXPORT_PLAN", "segment-audio phase 仅支持 prepare/mix/cleanup")
+        except BaseException:
+            await attempt.rollback()
+            raise
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
 
-async def _prepare(host, plan, execution, work, cancel):
+async def _prepare(host, plan, execution, work, cancel, attempt):
     target = plan.get("targetDurationSec")
     if type(target) not in (int, float) or not math.isfinite(target) or not 3 <= target <= 120:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 3–120s")
@@ -237,6 +296,7 @@ async def _prepare(host, plan, execution, work, cancel):
         after = 0.0
     fingerprint = sha256(json.dumps([s["lineFingerprint"] for s in sources], ensure_ascii=False).encode()).hexdigest() if sources else None
     ticket = uuid4().hex
+    attempt.ticket = ticket
     stored_wav = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
     receipt = {"packageRunId": execution.package_run_id, "ownerUserId": execution.owner_user_id, "ticket": ticket,
         "sources": sources, "beforeDurationSec": before, "afterDurationSec": after, "atempoFactor": factor,
@@ -245,12 +305,14 @@ async def _prepare(host, plan, execution, work, cancel):
         "pad": f"apad=whole_dur={target:.9f}",
         "limiter": "alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"}
     ref = None
+    stored_receipt = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
     if paths:
         complete.replace(stored_wav)
         receipt["sha256"] = sha256(stored_wav.read_bytes()).hexdigest()
-        ref = await _upload(host, stored_wav, execution, "完整段对白", "audio")
+        ref = await attempt.upload_path(stored_wav, "完整段对白", "audio")
         receipt["trackRef"] = ref
-    stored_receipt = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
+    check_execution_cancel(execution, cancel)
+    receipt["attemptUploads"] = list(attempt.uploads)
     stored_receipt.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
     return {"ticket": ticket, "ref": ref, "audioReceipt": receipt}
 
@@ -260,13 +322,15 @@ async def _cleanup(host, plan, execution):
     receipt = read_audio_ticket(host, execution, ticket)
     if receipt.get("mixedSha256") or receipt.get("mixedRef"):
         raise ApiError(409, "AUDIO_TICKET_COMMITTED", "已完成混音的历史票据不得回收")
-    for suffix in (".json", ".wav"):
-        path = host._export_path(execution.package_run_id, f"audio-{ticket}{suffix}")
-        path.unlink(missing_ok=True)
+    attempt = _AttemptUploads(host, execution, asyncio.Event())
+    attempt.ticket = ticket
+    attempt.uploads.extend(receipt.get("attemptUploads") or [])
+    await attempt.rollback()
     return {"cleaned": True, "ticket": ticket}
 
 
-async def _mix(host, plan, execution, work, cancel):
+async def _mix(host, plan, execution, work, cancel, attempt):
+    upload = attempt.upload_path
     ticket = plan.get("ticket")
     if not isinstance(ticket, str) or len(ticket) != 32 or any(c not in "0123456789abcdef" for c in ticket):
         raise ApiError(400, "INVALID_EXPORT_PLAN", "缺少本段音轨票据")
@@ -277,6 +341,8 @@ async def _mix(host, plan, execution, work, cancel):
         raise ApiError(404, "OBJECT_NOT_FOUND", "本段音轨票据不存在") from None
     if receipt.get("packageRunId") != execution.package_run_id or receipt.get("ownerUserId") != execution.owner_user_id:
         raise ApiError(404, "OBJECT_NOT_FOUND", "本段音轨票据不存在")
+    if receipt.get("mixedSha256") or receipt.get("mixedRef"):
+        raise ApiError(409, "AUDIO_TICKET_COMMITTED", "该音轨票据已完成混音，禁止重复混音")
     clips = plan.get("clips")
     if not isinstance(clips, list) or not 1 <= len(clips) <= 12:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "需要1–12条无声H3子镜头")
@@ -343,7 +409,7 @@ async def _mix(host, plan, execution, work, cancel):
             "-c:a", "pcm_s16le", str(lossless)], work, cancel)
         await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(raw), "-i", str(lossless), "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(mixed)], work, cancel)
-        receipt["losslessMixRef"] = await _upload(host, lossless, execution, "完整无损混音轨", "audio")
+        receipt["losslessMixRef"] = await upload(lossless, "完整无损混音轨", "audio")
         receipt["losslessMixSha256"] = sha256(lossless.read_bytes()).hexdigest()
     else:
         shutil.copyfile(raw, mixed)
@@ -351,13 +417,16 @@ async def _mix(host, plan, execution, work, cancel):
     _, final_count, _ = await _probe(host, mixed, cancel)
     if final_count != bool(receipt["sources"]):
         raise ApiError(502, "AUDIO_MIX_INVALID", "最终音轨数量不匹配完整对白")
-    raw_ref = await _upload(host, raw, execution, "H3无声raw", "video")
-    ref = await _upload(host, mixed, execution, "audio.cpp外轨成片", "video")
-    receipt.update(durationSec=duration, rawAudioStreamCount=0, mixedAudioStreamCount=final_count,
-        h3Children=children, rawRef=raw_ref, mixedRef=ref, mixedSha256=sha256(mixed.read_bytes()).hexdigest(), mixFilter=graph)
-    # Receipt is written before derived QC so an optional QC failure cannot lose provenance.
-    stored.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    raw_ref = await upload(raw, "H3无声raw", "video")
+    ref = await upload(mixed, "audio.cpp外轨成片", "video")
+    check_execution_cancel(execution, cancel)
     kf = await host._extract_keyframes_from_path(mixed, title=str(plan.get("title") or "segment"), execution=execution)
+    check_execution_cancel(execution, cancel)
+    receipt.update(durationSec=duration, rawAudioStreamCount=0, mixedAudioStreamCount=final_count,
+        h3Children=children, rawRef=raw_ref, mixedRef=ref, mixedSha256=sha256(mixed.read_bytes()).hexdigest(),
+        mixFilter=graph, attemptUploads=list(attempt.uploads))
+    # Commit only after derived work and cancellation checks; failed attempts are rollbackable.
+    stored.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
     primary_file = ref.get("previewUrl") if isinstance(ref, dict) else None
     derived = {key: kf[key] for key in ("frames", "lastFrame", "contactSheet", "openingSheet", "qc") if key in kf}
     return {**derived, "file": primary_file, "ref": ref, "audioReceipt": receipt}
