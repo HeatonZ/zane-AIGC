@@ -790,6 +790,8 @@ def create_package_mcp_router(
             headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
         )
 
+    package_mcp_method_not_allowed.__mcp_route__ = True
+
     @router.post("/mcp/packages/{package_id}", include_in_schema=False)
     async def package_mcp_post(request: Request, package_id: str) -> JSONResponse:
         return await _handle_package_mcp(request, package_id)
@@ -806,6 +808,8 @@ def create_package_mcp_router(
                 content={"error": "Streamable HTTP /mcp 仅支持 POST", "code": "METHOD_NOT_ALLOWED", "requestId": rid},
                 headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
             )
+
+        root_package_mcp_method_not_allowed.__mcp_route__ = True
 
         @router.post("/mcp", include_in_schema=False)
         async def root_package_mcp_post(request: Request) -> JSONResponse:

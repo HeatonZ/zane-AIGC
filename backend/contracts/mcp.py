@@ -135,6 +135,8 @@ def create_mcp_router(
             headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
         )
 
+    mcp_method_not_allowed.__mcp_route__ = True
+
     @router.post(endpoint, include_in_schema=False)
     async def mcp_post(request: Request) -> JSONResponse:
         rid = request_id_from(request)

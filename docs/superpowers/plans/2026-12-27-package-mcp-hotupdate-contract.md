@@ -13,7 +13,7 @@
 ## Global Constraints / 开工前自检
 
 - Risk level: C — cross-layer generation/route/MCP gate; requires full local CI and mutation evidence.
-- Base: `753e47f94f76baa6c595b6a9f1a829dd94db1409`, product version `0.15.47`; do not use the old main checkout as current source.
+- Base: `24b9161d402bd5b89a890a765e7bfbf9b560dd00`, inherited product version `0.15.48`; do not use the old main checkout as current source.
 - Work only in the setup-script initialized `fix/package-mcp-hotupdate-contract` worktree. Preserve the caller's untracked files.
 - No version bump, merge, deployment, production endpoints, GPU, settings or process operations. Cold host restart required for hotupdate gate code; parent owns delivery.
 - Do not change external tool descriptions, generated AI documents or existing MCP digest baselines; stop and report if a baseline change is required.
@@ -21,7 +21,7 @@
 
 ## Acceptance (输入 → 可观察结果)
 
-1. Identical real route catalogs → accepted; method, raw path (including converters) or name set additions/removals → `HOT_UPDATE_CONTRACT_CHANGED`, stage contracts, with sorted per-route details.
+1. Identical real MCP route catalogs → accepted; MCP method, raw path (including converters) or name set additions/removals → `HOT_UPDATE_CONTRACT_CHANGED`, stage contracts, with sorted per-route details. Ordinary HTTP operations retain the existing admin/public OpenAPI compatibility rules; additive authenticated HTTP endpoints are allowed.
 2. Actual registered MCP catalogs → names and normalized inputSchema exactly match; new/removed/renamed tools, type/required/bounds/default/tuple structure changes → rejection with endpoint/catalog/tool/field details.
 3. Dictionary/tool ordering, schema required/enum/type/anyOf/oneOf/allOf order changes only → accepted across hash seeds; positional arrays and literal arrays inside default/const/enum values retain their semantics.
 4. Per-generation registries, loaded package lists and optional service combinations → each bundle is independently collected; empty package/catalog cases are legitimate, malformed lists/duplicate names/provider exceptions/missing providers → fail closed.
@@ -66,8 +66,45 @@
 
 ## Bug / 二阶回归检查
 
-Original failure: OpenAPI-only validation accepts hidden MCP route/name/schema drift. Root cause is `validate_contracts` only exporting OpenAPI, whose paths omit MCP endpoints and manifest-projected tools. The patch adds real-route/provider collection while preserving OpenAPI checks. Legal neighbors are doc-only changes and schema set-order changes. New risks are generation cross-talk, invalid or empty catalogs and positional array sorting; the tests above pin them. No BLOCK received in this thread.
+Original failure: OpenAPI-only validation accepts hidden MCP route/name/schema drift. The first patch added real-route/provider collection, but independent review [BLOCK comment 8121802434](https://github.com/HeatonZ/zane-AIGC/pull/356#issuecomment-8121802434) identified two defects: `_route_map` unconditionally froze ordinary HTTP routes before compatible OpenAPI validation, and normalization validated JSON/container shape rather than schema declaration validity. The follow-up changes only the MCP route selection boundary and schema declaration validation; existing OpenAPI checks, external descriptors and digest baselines remain fixed.
+
+## BLOCK follow-up — 2026-12-27
+
+**Base alignment:** Fresh fetch found `origin/main=24b9161d402bd5b89a890a765e7bfbf9b560dd00`, version `0.15.48`. Rebased original HEAD `95d613d3ed5369fa61eb9543f44b0a1c2870ac52` to `72f17ffd5d4403e0084fcfbf1db1730ac729fd4f`; both commits are `=` in range-diff, and all eight original delivery files are byte-identical. The inherited main version is not a version bump by this thread.
+
+**Approach:** Select MCP routes by endpoint metadata (`__mcp_contract__` or an explicit MCP route marker) and effective `/mcp` prefixes; mark registered GET/DELETE guards as well as POST collectors and deny fallbacks. Compare each generation independently so renaming out of the prefix still exposes the old deletion. Keep the old OpenAPI helpers unchanged. `jsonschema` is neither declared in `backend/requirements.txt` nor installed in the authorized Python venv; avoid a new runtime dependency and implement declaration-shape checks for the supported keywords before normalization. This is not an instance validator or a complete JSON Schema dialect implementation: preserve unknown extension keywords, support local document references without network resolution, and fail closed for unsupported references rather than silently trusting them.
+
+### Three counterexample classes (written before implementation)
+
+1. **Original failures:** Candidate adds authenticated `GET /api/v1/new_http`, name `op_new_http`, without `mcp_tool` → total `validate_contracts` and host accept it; real admin/user-only exports remain compatible. Each identical invalid schema in both generations (`type:'banana'`, `type:[]`, `minLength:-1`, duplicate required, `maxItems:'bad'`) → reject before comparison with generation/endpoint/catalog/tool/field coordinates. Also test invalid candidate with valid current so neither side can be trusted implicitly.
+2. **Legal neighbors:** Ordinary non-MCP hidden routes, `/mcpish` HTTP paths and additive authenticated HTTP remain allowed; HTTP removal/security/metadata incompatibility and public admin leaks retain their original rejection. Schemas allow `type:['string','null']`, zero counts/lengths, empty required, negative numeric bounds, boolean subschemas, tuple/prefix items, combinations, local recursive refs, and arbitrary default/const/enum literal arrays without interpreting those values as schemas.
+3. **New risks introduced by the patch:** MCP guards/collectors renamed outside `/mcp`, custom endpoints under included-router prefixes, missing collectors, and public deny fallback method/path/name drift → reject via metadata and raw route identity. Recursively invalid schemas inside maps/combinations/tuple items and local reference definitions, malformed/unresolvable refs, duplicate type/dependentRequired entries and bounds with boolean/string values → fail closed at their coordinates; valid extension/literal data is not over-rejected. Host does not promote a rejected candidate and closes it.
+
+### Follow-up execution / verification
+
+**Files:** Modify `backend/hotupdate/contracts.py` (selection + supported declaration checks), `backend/contracts/mcp.py` and `backend/contracts/package_mcp.py` (guard endpoint metadata), and `scripts/test_backend_hotupdate_mcp_contracts.py` (three classes + host). Update only this existing plan for documentation. Public fallback already carries collector metadata. All original generation-local provider logic and external digest fixtures remain unchanged.
+
+- [x] Read the complete BLOCK comment; fresh fetch, clean rebase and compare original patches/content.
+- [x] Record root causes, changed conditions, the three counterexample classes and schema-validator scope before implementation.
+- [x] Write behavioral tests for all three classes; run against rebased unchanged implementation and preserve raw red output (`review-followup/red.log`, plus independent BLOCK logs; no import/compile false red).
+- [x] Fix MCP route selection/metadata; run route, OpenAPI and host tests independently (admin/public/package entries each covered).
+- [x] Add recursive supported schema declaration validation with safe field diagnostics; run invalid/valid/ref/literal cases and original catalog suites.
+- [ ] Commit the candidate, run targeted tests and at least five cp-restored/SHA-256-verified mutations on that exact HEAD, including independent removal of each review-blocker fix.
+- [ ] Run `bun scripts/run-python-tests.mjs` and `bun run ci:local` with the verified Python venv; retain complete raw logs and exact counts under `.run-artifacts/mcp-contract-gate/review-followup/`.
+- [ ] Push the rebased/repaired clean branch with an exact remote-head lease; update Draft PR description and ordinary Conversation comment with precise base/head, BLOCK fixes, three classes, mutations, actual results and unverified scope. No Ready transition, version bump, merge, deployment or endpoint operations.
+
+### Follow-up evidence (candidate content; exact tested SHA is recorded in PR Conversation)
+
+- **BLOCK 1 red** (`review-followup/red-block-1-original.log`): 2 tests, 2 failures + 1 business `HotUpdateError`; compatible admin/user-only HTTP additions were rejected by route freezing. No import/compile failure.
+- **BLOCK 2 red** (`review-followup/red-block-2-original.log`): 2 tests, 30 failures; identical invalid schemas were accepted. No import/compile failure.
+- **Targeted green**: six contract/host modules `120 tests / 11.806s / OK` (`review-followup/targeted-final-precommit.log`); new module alone `50 tests / 4.456s / OK` (`new-module-post-mutation.log`).
+- **Mutations**: 9/9 KILLED on candidate content, each applied alone, restored from cp backup with exact SHA-256; details in `followup-mutations.json` and `mutations/*.log`. m1 alone (route gate disabled) turns admin/public hidden-GET entry tests red; m5 alone (package catalogs skipped) turns package root/scoped/real-catalog tests red; m6/m7 independently remove public/admin audiences; m8/m9 cover pointer-addressed set positions and integral JSON counts.
+- **Schema boundary**: no `jsonschema` dependency; declaration-shape checks only. Local document JSON pointers are supported without network resolution; external/anchor/dynamic refs and nested `$id` fail closed. Regex/format semantics and cross-key satisfiability are not evaluated. Empty `required` is legal; empty `anyOf`/`prefixItems`/tuple `items` are rejected; integral JSON numbers such as `0.0` are accepted as counts; arrays addressed by a local pointer keep their positions instead of being sorted.
+
+### Cold-start boundary
+
+Actual `PROTECTED_BACKEND_FILES` is `backend/core/db.py`, `backend/core/config.py`, `backend/core/errors.py`, `backend/engine/queue.py`, `backend/engine/scheduler.py`, `backend/engine/contracts.py`, `backend/engine/tela_serve.py`, `backend/domains/credits/units.py`; it does **not** contain `backend/hotupdate/contracts.py` (the protected one is `backend/engine/contracts.py`). `backend/hotupdate/host.py:21` statically imports `validate_contracts` and `host.py:620` awaits it. A generation hot update only swaps snapshot modules; it cannot replace this host-process module. The gate change therefore requires a cold host restart to take effect. No restart, deployment, production endpoint, GPU, settings, data or process operation is performed in this thread.
 
 ## Verification status
 
-Draft PR #356 was created on plan-only HEAD `9236963` before tests or implementation. Red: three behavioral tests produced eight expected assertion failures (missing route/name/schema rejection). Green: original contract/host/MCP baseline suites and the expanded generation tests pass; the existing external digests remain unchanged. All five requested mutations were KILLED with cp restoration and equal SHA-256 after each mutation. Final exact-HEAD Python/CI counts and raw log locations are recorded in PR Conversation after the implementation commit, not inferred from these earlier runs. Independent review, delta review, versioning, merge and cold restart are explicitly delegated to the parent thread.
+Historical first-round evidence belongs to HEAD `95d613d`: 76 targeted tests; Python 1055 tests (1054 pass + one existing skip); final CI 371 Bun pass / zero fail; five mutations KILLED. The first heartbeat CI failure and subsequent unchanged-HEAD rerun remain preserved. None of these historical results substitutes for the follow-up HEAD. Follow-up candidate content has completed red, 120-test targeted green and 9/9 single-point mutations; full Python and `ci:local` results, exact tested SHA, and raw log paths are recorded in PR Conversation after the final exact-HEAD run. Independent delta review, final versioning, merge and cold restart remain delegated to the parent thread.

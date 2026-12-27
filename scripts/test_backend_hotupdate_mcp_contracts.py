@@ -17,13 +17,21 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 import httpx
+from pydantic import BaseModel
 
 from backend.contracts.registry import OperationRegistry
-from backend.hotupdate.contracts import validate_contracts
+from backend.core.security import Principal, RequestContext
+from backend.hotupdate.contracts import (
+    _export, _validate_existing_operations, _validate_public_surface, validate_contracts,
+)
 from backend.hotupdate.loader import GenerationLoader
 from backend.hotupdate.snapshot import HotUpdateError
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class _HttpResponse(BaseModel):
+    pass
 
 
 def _tool(name="echo", schema=None):
@@ -53,6 +61,18 @@ def _bundle(app):
     return SimpleNamespace(admin_app=app, public_app=app)
 
 
+def _register_http(app, *, op_id="new_http", path="/api/v1/new_http", access="authenticated"):
+    async def handler(_ctx):
+        return _HttpResponse()
+
+    async def resolve(_req):
+        return RequestContext(request_id="test", principal=Principal("u", "User", "user", True))
+
+    app.state.registry.operation(op_id=op_id, method="GET", path=path, access=access,
+                                 summary="HTTP only", response_model=_HttpResponse)(handler)
+    app.state.registry.mount_fastapi(app, resolve)
+
+
 async def _validate(cur, cand):
     # Old gate is sync; preserve behavioral assertion failures in the red run.
     result = validate_contracts(_bundle(cur), _bundle(cand))
@@ -70,7 +90,7 @@ class McpContractGateTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(detail, caught.exception.message)
 
     async def test_hidden_routes_method_path_name_and_addition_rejected(self):
-        for mutation, detail in (("method", "GET"), ("path", "/mcp/changed"), ("name", "renamed"), ("added", "/hidden")):
+        for mutation, detail in (("method", "GET"), ("path", "/mcp/changed"), ("name", "renamed"), ("added", "/mcp/hidden")):
             with self.subTest(mutation=mutation):
                 cur, cand = _app(), _app()
                 if mutation == "method":
@@ -82,7 +102,7 @@ class McpContractGateTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     async def hidden():
                         return {}
-                    cand.add_api_route("/hidden", hidden, methods=["GET"], include_in_schema=False)
+                    cand.add_api_route("/mcp/hidden", hidden, methods=["GET"], include_in_schema=False)
                 await self.assert_drift(cur, cand, "route", detail)
 
     async def test_route_removal_and_converter_change_rejected(self):
@@ -93,6 +113,70 @@ class McpContractGateTests(unittest.IsolatedAsyncioTestCase):
         cur.routes[0].path = "/mcp/{rest:path}"
         cand.routes[0].path = "/mcp/{rest}"
         await self.assert_drift(cur, cand, "route", "{rest:path}")
+
+    async def test_authenticated_http_addition_preserves_both_openapi_audiences(self):
+        # Reverting MCP-only selection rejects this legitimate additive HTTP operation.
+        cur, cand = _app(), _app()
+        _register_http(cand)
+        route = next(r for r in cand.routes if r.path == "/api/v1/new_http" and "GET" in r.methods)
+        self.assertEqual(route.name, "op_new_http")
+        for attribute, audience in (("admin_app", "admin"), ("public_app", "user-only")):
+            left, right = _export(_bundle(cur), attribute, audience), _export(_bundle(cand), attribute, audience)
+            self.assertNotIn("/api/v1/new_http", left["paths"])
+            self.assertIn("get", right["paths"]["/api/v1/new_http"])
+            entry = next(op for op in right["x-zane-operations"] if op["opId"] == "new_http")
+            self.assertEqual(entry["access"], "authenticated")
+            self.assertIsNone(entry["mcpTool"])
+            _validate_existing_operations(left, right)
+            if audience == "user-only":
+                _validate_public_surface(_bundle(cand), right)
+        await _validate(cur, cand)
+
+    async def test_non_mcp_hidden_routes_and_similar_prefix_are_not_frozen(self):
+        # Prefix-only mistakes also over-freeze /mcpish; metadata-free HTTP is not MCP.
+        for path in ("/hidden", "/mcpish", "/api/v1/mcp-helper"):
+            with self.subTest(path=path):
+                cur, cand = _app(), _app()
+                async def hidden():
+                    return {}
+                cand.add_api_route(path, hidden, methods=["GET"], include_in_schema=False)
+                await _validate(cur, cand)
+
+    async def test_existing_http_removal_and_access_change_still_rejected(self):
+        for change, detail in (("remove", "operation removed"), ("access", "metadata access")):
+            with self.subTest(change=change):
+                cur, cand = _app(), _app()
+                _register_http(cur, op_id="stable", path="/api/v1/stable")
+                _register_http(cand, op_id="stable", path="/api/v1/stable",
+                               access="admin" if change == "access" else "authenticated")
+                if change == "remove":
+                    cand.routes[:] = [route for route in cand.routes if route.path != "/api/v1/stable"]
+                await self.assert_drift(cur, cand, detail, "stable")
+
+    async def test_mcp_renaming_outside_prefix_and_custom_metadata_remain_strict(self):
+        # Removing prefix/collector discovery loses a renamed/custom MCP surface.
+        cur, cand = _app(), _app()
+        cand.routes[0].path = "/rpc/renamed"
+        cand.routes[0].name = "new_endpoint_name"
+        await self.assert_drift(cur, cand, "route", "removed", "/mcp/test", "/rpc/renamed")
+        cur, cand = _app(), _app()
+        for app in (cur, cand):
+            app.routes[0].path = "/rpc/custom"
+            app.routes[0].name = "endpoint_not_named_mcp"
+        await _validate(cur, cand)
+        cand.routes[0].name = "another_name"
+        await self.assert_drift(cur, cand, "route", "endpoint_not_named_mcp", "another_name")
+        cur, cand = _app(), _app()
+        for app in (cur, cand):
+            app.routes[0].path = "/rpc/custom"
+            app.routes[0].name = "endpoint_not_named_mcp"
+        cand.routes[0].endpoint.__mcp_contract__ = None
+        await self.assert_drift(cur, cand, "candidate", "/rpc/custom", "collector missing")
+        # Even an uninstrumented renamed MCP deletion must not disappear from current.
+        cur, cand = _app(), _app()
+        del cand.routes[0].endpoint.__mcp_contract__
+        cand.routes[0].path = "/rpc/unmarked"
+        await self.assert_drift(cur, cand, "route", "removed", "/mcp/test")
 
     async def test_only_new_tool_rejected(self):
         await self.assert_drift(_app(), _app([_tool(), _tool("new_tool")]), "added=['new_tool']")
@@ -107,6 +191,7 @@ class McpContractGateTests(unittest.IsolatedAsyncioTestCase):
         from fastapi import APIRouter
         async def endpoint():
             return {}
+        endpoint.__mcp_route__ = True
         router = APIRouter()
         router.add_api_route("/hidden", endpoint, methods=["GET"], include_in_schema=False)
         cur, cand = _app(), _app()
@@ -130,6 +215,150 @@ class McpContractGateTests(unittest.IsolatedAsyncioTestCase):
         cand = _tool()
         cand["inputSchema"]["properties"]["optional"] = {"type": "string"}
         await self.assert_drift(_app(), _app([cand]), "optional")
+
+    async def test_review_invalid_schemas_fail_closed_in_each_generation(self):
+        # Skipping declaration validation accepts all five identical bad baselines.
+        cases = [
+            ({"type": "object", "properties": {"prompt": {"type": "banana"}}}, "properties.prompt.type"),
+            ({"type": "object", "properties": {"prompt": {"type": []}}}, "properties.prompt.type"),
+            ({"type": "object", "properties": {"prompt": {"type": "string", "minLength": -1}}}, "properties.prompt.minLength"),
+            ({"type": "object", "required": ["prompt", "prompt"]}, "inputSchema.required"),
+            ({"type": "object", "properties": {"refs": {"type": "array", "maxItems": "bad"}}}, "properties.refs.maxItems"),
+        ]
+        for schema, field in cases:
+            for generation in ("both", "current", "candidate"):
+                with self.subTest(field=field, generation=generation):
+                    left = schema if generation != "candidate" else {}
+                    right = schema if generation != "current" else {}
+                    await self.assert_drift(_app([_tool(schema=left)]), _app([_tool(schema=right)]),
+                                            "admin", "current" if generation == "both" else generation,
+                                            "/mcp/test", "base", "echo", "invalid inputSchema", field)
+
+    async def test_legal_schema_boundaries_and_literal_values_are_accepted(self):
+        # Treating literals as schemas, or requiring positive rather than nonnegative counts, over-rejects these.
+        literal = {"type": "banana", "required": ["x", "x"], "minLength": -1,
+                   "$ref": "not-a-schema-ref", "properties": {"anything": []}}
+        cases = [
+            {"type": ["string", "null"], "minLength": 0, "maxLength": 0, "required": []},
+            {"type": "array", "minItems": 0, "maxItems": 0, "minContains": 0, "maxContains": 0,
+             "items": False, "contains": True, "uniqueItems": True},
+            {"type": "number", "minimum": -5, "maximum": -1, "exclusiveMinimum": -9,
+             "exclusiveMaximum": -0.5, "multipleOf": 0.125},
+            {"properties": {"description": True, "required": False}, "required": ["undeclared"],
+             "minProperties": 0, "maxProperties": 0, "additionalProperties": False,
+             "patternProperties": {"^x": {"type": "integer"}}, "propertyNames": True,
+             "dependentRequired": {"x": [], "y": ["x", "z"]}, "dependentSchemas": {"x": False}},
+            {"anyOf": [True, {"type": "string"}], "allOf": [False, {}], "oneOf": [True, True],
+             "not": False, "if": True, "then": False, "else": {}, "unevaluatedProperties": True,
+             "unevaluatedItems": False, "contentSchema": True},
+            {"type": "array", "items": [True, {"type": "string"}], "additionalItems": False},
+            {"type": "array", "prefixItems": [False, {"type": "integer"}], "items": True},
+            {"default": literal, "const": [literal, ["z", "a"]], "enum": [["z", "a"], literal, None],
+             "examples": [literal], "x-extension": literal},
+            {"minimum": 3, "maximum": -3, "minLength": 2, "maxLength": 1},
+        ]
+        for schema in cases:
+            with self.subTest(schema=schema):
+                await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]))
+        ordered = {"dependentRequired": {"a": ["b", "c"]},
+                   "dependencies": {"x": ["y", "z"], "y": {"required": ["a", "b"]}}}
+        reordered = {"dependencies": {"y": {"required": ["b", "a"]}, "x": ["z", "y"]},
+                     "dependentRequired": {"a": ["c", "b"]}}
+        await _validate(_app([_tool(schema=ordered)]), _app([_tool(schema=reordered)]))
+
+    async def test_supported_keyword_declarations_are_recursively_validated(self):
+        # Omitting any supported keyword branch or only validating the root loses its field-specific rejection.
+        cases = [
+            ({"type": ["string", "string"]}, "inputSchema.type"),
+            ({"type": ["string", "banana"]}, "inputSchema.type"),
+            ({"type": ["string", False]}, "inputSchema.type"),
+            ({"required": [1]}, "inputSchema.required"),
+            ({"enum": []}, "inputSchema.enum"),
+            ({"enum": [{"a": 1}, {"a": 1.0}]}, "inputSchema.enum"),
+            ({"dependentRequired": {"x": ["y", "y"]}}, "dependentRequired.x"),
+            ({"dependencies": {"x": ["y", "y"]}}, "dependencies.x"),
+            ({"multipleOf": 0}, "inputSchema.multipleOf"),
+            ({"minimum": True}, "inputSchema.minimum"),
+            ({"exclusiveMaximum": "2"}, "inputSchema.exclusiveMaximum"),
+            ({"uniqueItems": 1}, "inputSchema.uniqueItems"),
+            ({"pattern": []}, "inputSchema.pattern"),
+            ({"properties": []}, "inputSchema.properties"),
+            ({"dependentRequired": {"x": {}}}, "dependentRequired.x"),
+            ({"dependencies": {"x": "y"}}, "dependencies.x"),
+            ({"anyOf": []}, "inputSchema.anyOf"),
+            ({"oneOf": [{"properties": {"x": {"type": "banana"}}}]}, "oneOf[0].properties.x.type"),
+            ({"allOf": [True, {"maxItems": -1}]}, "allOf[1].maxItems"),
+            ({"prefixItems": [{"maxLength": "2"}]}, "prefixItems[0].maxLength"),
+            ({"items": [True, {"type": []}]}, "items[1].type"),
+            ({"items": "string"}, "inputSchema.items"),
+            ({"patternProperties": {"^x": {"required": ["a", "a"]}}}, "patternProperties.^x.required"),
+            ({"$defs": {"bad": {"type": "banana"}}}, "$defs.bad.type"),
+            ({"definitions": {"bad": {"minLength": -1}}}, "definitions.bad.minLength"),
+            ({"dependentSchemas": {"x": {"type": []}}}, "dependentSchemas.x.type"),
+            ({"not": {"type": "banana"}}, "not.type"),
+            ({"if": {"maxItems": "bad"}}, "if.maxItems"),
+            ({"then": {"type": []}}, "then.type"),
+            ({"else": {"minLength": -1}}, "else.minLength"),
+            ({"additionalProperties": {"type": "banana"}}, "additionalProperties.type"),
+            ({"additionalItems": {"minItems": -1}}, "additionalItems.minItems"),
+            ({"contains": {"maxLength": "bad"}}, "contains.maxLength"),
+            ({"propertyNames": {"type": []}}, "propertyNames.type"),
+            ({"unevaluatedProperties": {"type": "banana"}}, "unevaluatedProperties.type"),
+            ({"unevaluatedItems": {"minItems": -1}}, "unevaluatedItems.minItems"),
+            ({"contentSchema": {"type": "banana"}}, "contentSchema.type"),
+        ]
+        for keyword in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minContains", "maxContains"):
+            for bad in (-1, True, 0.5, "bad"):
+                cases.append(({keyword: bad}, f"inputSchema.{keyword}"))
+        for schema, field in cases:
+            with self.subTest(field=field, schema=schema):
+                await self.assert_drift(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]),
+                                        "current", "invalid inputSchema", field)
+        # JSON equality for enum distinguishes booleans from numbers but not 1 from 1.0.
+        for schema in ({"enum": [True, 1, False, 0]}, {"enum": [["a", "b"], ["b", "a"]]}):
+            await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]))
+
+    async def test_document_local_and_recursive_references_are_accepted(self):
+        cases = [
+            {"$defs": {"node": {"type": "object", "properties": {"next": {"anyOf": [{"$ref": "#/$defs/node"}, {"type": "null"}]}}}},
+             "$ref": "#/$defs/node"},
+            {"type": "object", "properties": {"next": {"$ref": "#"}}},
+            {"$defs": {"a/b~c": {"type": "string"}}, "$ref": "#/$defs/a~1b~0c"},
+            {"$defs": {"text value": {"type": "string"}}, "$ref": "#/%24defs/text%20value"},
+            {"definitions": {"flag": False}, "$ref": "#/definitions/flag"},
+            {"anyOf": [False, {"$ref": "#/anyOf/0"}]},
+        ]
+        for schema in cases:
+            with self.subTest(schema=schema):
+                await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]))
+
+    async def test_unresolvable_unsupported_and_invalid_target_references_fail_closed(self):
+        # Resolving without validation, or silently ignoring unavailable refs, treats bad schemas as a baseline.
+        cases = [
+            ({"$ref": "#/$defs/missing"}, "inputSchema.$ref"),
+            ({"$ref": "#/$defs/bad~2escape", "$defs": {}}, "inputSchema.$ref"),
+            ({"$ref": 3}, "inputSchema.$ref"),
+            ({"$ref": "https://example.invalid/schema"}, "inputSchema.$ref"),
+            ({"$ref": "#named_anchor"}, "inputSchema.$ref"),
+            ({"$ref": "#/default", "default": [1, 2]}, "inputSchema.$ref"),
+            ({"$ref": "#/x-schema", "x-schema": {"type": "banana"}}, "inputSchema.$ref"),
+            ({"$dynamicRef": "#node"}, "inputSchema.$dynamicRef"),
+            ({"$recursiveRef": "#"}, "inputSchema.$recursiveRef"),
+        ]
+        for schema, field in cases:
+            with self.subTest(schema=schema):
+                await self.assert_drift(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]),
+                                        "current", "invalid inputSchema", field)
+
+    async def test_invalid_public_schema_has_audience_tool_field_without_value_leak(self):
+        schema = {"properties": {"prompt": {"type": "SECRET_BAD_TYPE"}}}
+        current = SimpleNamespace(admin_app=_app(), public_app=_app([_tool(schema=schema)]))
+        candidate = SimpleNamespace(admin_app=_app(), public_app=_app([_tool(schema=copy.deepcopy(schema))]))
+        with self.assertRaises(HotUpdateError) as caught:
+            await validate_contracts(current, candidate)
+        for detail in ("user-only", "current", "/mcp/test", "base", "echo", "properties.prompt.type"):
+            self.assertIn(detail, caught.exception.message)
+        self.assertNotIn("SECRET_BAD_TYPE", caught.exception.message)
 
     async def test_normalization_ignores_only_semantic_set_order_and_documentation(self):
         schema = {"type": "object", "properties": {
@@ -225,6 +454,222 @@ print(json.dumps(_normalize_mcp_schema(schema), sort_keys=True))'''
         self.assertEqual(outputs[1], outputs[2])
 
 
+class McpBlockFollowupTests(unittest.IsolatedAsyncioTestCase):
+    async def assert_bundle_drift(self, current, candidate, *details):
+        with self.assertRaises(HotUpdateError) as caught:
+            await validate_contracts(current, candidate)
+        self.assertEqual(caught.exception.code, "HOT_UPDATE_CONTRACT_CHANGED")
+        self.assertEqual(caught.exception.stage, "contracts")
+        for detail in details:
+            self.assertIn(detail, caught.exception.message)
+
+    async def assert_schema_invalid(self, schema, field, *, side="both", attribute="admin_app"):
+        current = SimpleNamespace(admin_app=_app(), public_app=_app())
+        candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+        if side in ("both", "current"):
+            setattr(current, attribute, _app([_tool(schema=copy.deepcopy(schema))]))
+        if side in ("both", "candidate"):
+            setattr(candidate, attribute, _app([_tool(schema=copy.deepcopy(schema))]))
+        await self.assert_bundle_drift(
+            current, candidate, "admin" if attribute == "admin_app" else "user-only",
+            "current" if side != "candidate" else "candidate", "/mcp/test", "base", "echo",
+            "invalid inputSchema", field,
+        )
+
+    async def test_http_addition_is_accepted_in_each_audience_independently(self):
+        # Reintroducing all-HTTP route freezing rejects either legal entry independently.
+        for attribute, audience in (("admin_app", "admin"), ("public_app", "user-only")):
+            with self.subTest(audience=audience):
+                current = SimpleNamespace(admin_app=_app(), public_app=_app())
+                candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+                _register_http(getattr(candidate, attribute))
+                left, right = _export(current, attribute, audience), _export(candidate, attribute, audience)
+                _validate_existing_operations(left, right)
+                if audience == "user-only":
+                    _validate_public_surface(candidate, right)
+                try:
+                    await validate_contracts(current, candidate)
+                except HotUpdateError as exc:
+                    self.fail(f"compatible {audience} HTTP addition rejected: {exc.message}")
+
+    async def test_ordinary_http_route_name_is_not_an_mcp_identity(self):
+        # A HTTP-only function name is not its stable OpenAPI operationId.
+        current, candidate = _app(), _app()
+        for app in (current, candidate):
+            _register_http(app, op_id="stable", path="/api/v1/stable")
+        route = next(r for r in candidate.routes if r.path == "/api/v1/stable")
+        route.name = "renamed_http_handler"
+        await _validate(current, candidate)
+
+    async def test_five_identical_invalid_review_schemas_fail_closed(self):
+        # Skipping declaration validation trusts an equally malformed current catalog.
+        cases = (
+            ({"type": "object", "properties": {"prompt": {"type": "banana"}}}, "properties.prompt.type"),
+            ({"type": "object", "properties": {"prompt": {"type": []}}}, "properties.prompt.type"),
+            ({"type": "object", "properties": {"prompt": {"type": "string", "minLength": -1}}}, "properties.prompt.minLength"),
+            ({"type": "object", "required": ["prompt", "prompt"]}, "inputSchema.required"),
+            ({"type": "object", "properties": {"refs": {"type": "array", "maxItems": "bad"}}}, "properties.refs.maxItems"),
+        )
+        for attribute, (schema, field) in product(("admin_app", "public_app"), cases):
+            with self.subTest(attribute=attribute, field=field, schema=schema):
+                await self.assert_schema_invalid(schema, field, attribute=attribute)
+
+    async def test_single_invalid_generation_is_not_hidden_by_schema_differences(self):
+        # Validating only one generation, or merely comparing, loses the invalid-side coordinate.
+        cases = (
+            ({"type": "object", "properties": {"prompt": {"type": "banana"}}}, "properties.prompt.type"),
+            ({"type": "object", "properties": {"prompt": {"type": []}}}, "properties.prompt.type"),
+            ({"type": "object", "properties": {"prompt": {"type": "string", "minLength": -1}}}, "properties.prompt.minLength"),
+            ({"type": "object", "required": ["prompt", "prompt"]}, "inputSchema.required"),
+            ({"type": "object", "properties": {"refs": {"type": "array", "maxItems": "bad"}}}, "properties.refs.maxItems"),
+        )
+        for attribute, side, (schema, field) in product(("admin_app", "public_app"), ("current", "candidate"), cases):
+            with self.subTest(attribute=attribute, side=side, field=field):
+                await self.assert_schema_invalid(schema, field, side=side, attribute=attribute)
+
+    async def test_invalid_subschemas_are_checked_recursively_with_coordinates(self):
+        # A root-only validator misses declaration errors inside maps and positional/combinator arrays.
+        for keyword in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+            with self.subTest(keyword=keyword):
+                await self.assert_schema_invalid({keyword: {"nested": {"type": "banana"}}}, f"{keyword}.nested.type")
+        for keyword in ("anyOf", "oneOf", "allOf", "prefixItems", "items"):
+            with self.subTest(keyword=keyword):
+                await self.assert_schema_invalid({keyword: [True, {"type": "banana"}]}, f"{keyword}[1].type")
+        for keyword in ("items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems",
+                        "contains", "propertyNames", "not", "if", "then", "else", "additionalItems"):
+            with self.subTest(keyword=keyword):
+                await self.assert_schema_invalid({keyword: {"type": "banana"}}, f"{keyword}.type")
+
+    async def test_invalid_keyword_shapes_and_local_references_have_field_detail(self):
+        # Dropping keyword/ref checks makes identical invalid catalogs pass or loses the field.
+        cases = (
+            ({"type": ["string", "string"]}, "type"),
+            ({"type": ["string", 1]}, "type"),
+            ({"type": True}, "type"),
+            ({"required": ["x", 1]}, "required"),
+            ({"required": "x"}, "required"),
+            ({"dependentRequired": {"x": ["y", "y"]}}, "dependentRequired.x"),
+            ({"dependentRequired": {"x": "y"}}, "dependentRequired.x"),
+            ({"minItems": True}, "minItems"),
+            ({"minProperties": -1}, "minProperties"),
+            ({"maxLength": 1.5}, "maxLength"),
+            ({"minimum": "bad"}, "minimum"),
+            ({"exclusiveMaximum": False}, "exclusiveMaximum"),
+            ({"multipleOf": 0}, "multipleOf"),
+            ({"uniqueItems": "yes"}, "uniqueItems"),
+            ({"properties": {"x": []}}, "properties.x"),
+            ({"prefixItems": {}}, "prefixItems"),
+            ({"prefixItems": []}, "prefixItems"),
+            ({"items": []}, "items"),
+            ({"anyOf": []}, "anyOf"),
+            ({"$ref": "#/$defs/missing"}, "$ref"),
+            ({"$ref": "https://invalid.example/schema"}, "$ref"),
+            ({"$ref": 1}, "$ref"),
+            ({"$defs": {"x": 1}, "$ref": "#/$defs/x"}, "$defs.x"),
+            ({"$defs": {"x": {}}, "$ref": "#/$defs/~2x"}, "$ref"),
+        )
+        for schema, field in cases:
+            with self.subTest(schema=schema, field=field):
+                await self.assert_schema_invalid(schema, "inputSchema." + field)
+
+    async def test_legal_schema_boundaries_refs_and_literal_data_remain_valid(self):
+        # Treating literal/extension objects as schemas, or requiring positive counts, over-rejects.
+        literal = {"type": "banana", "required": ["x", "x"], "minLength": -1,
+                   "description": "literal", "nested": ["b", "a"]}
+        cases = (
+            {},
+            {"type": ["string", "null"], "minLength": 0, "maxLength": 0},
+            {"type": "array", "minItems": 0, "maxItems": 0, "minContains": 0, "maxContains": 0},
+            {"minLength": 0.0, "maxLength": 1.0, "minItems": -0.0, "maxItems": 2.0,
+             "minProperties": 0.0, "maxProperties": 1.0, "minContains": 0.0, "maxContains": 1.0},
+            {"type": "object", "required": [], "minProperties": 0, "maxProperties": 0,
+             "dependentRequired": {"x": []}},
+            {"type": "number", "minimum": -2.5, "maximum": -1, "exclusiveMinimum": -3,
+             "exclusiveMaximum": 0, "multipleOf": 0.5},
+            {"properties": {"x": True, "y": False}, "additionalProperties": False,
+             "not": False, "if": True, "then": {}, "else": False, "unevaluatedProperties": True},
+            {"type": "array", "items": [True, {"type": "string"}], "additionalItems": False},
+            {"type": "array", "prefixItems": [False, {"type": "integer"}], "items": True},
+            {"type": "array", "prefixItems": [{"type": "string"}], "$ref": "#/prefixItems/0"},
+            {"properties": {"x": {"type": "string"}}, "$ref": "#/properties/x"},
+            {"anyOf": [True, {"type": "string"}], "oneOf": [False, {}], "allOf": [{}, True]},
+            {"default": literal, "const": literal, "enum": [literal, ["b", "a"], None], "x-data": literal},
+            {"$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
+             "$ref": "#/$defs/Node"},
+            {"definitions": {"a/b~c": {"type": "string"}}, "$ref": "#/definitions/a~1b~0c"},
+            {"$defs": {"with space": {"type": "string"}}, "$ref": "#/$defs/with%20space"},
+            {"properties": {"self": {"$ref": "#"}}},
+        )
+        for schema in cases:
+            with self.subTest(schema=schema):
+                await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]))
+
+    async def test_references_make_combinator_indices_positional(self):
+        # Sorting a pointer-addressed combinator hides a real change of its referenced target.
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            with self.subTest(keyword=keyword):
+                schema = {keyword: [{"type": "string"}, {"type": "integer"}], "$ref": f"#/{keyword}/0"}
+                changed = copy.deepcopy(schema)
+                changed[keyword].reverse()
+                await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]))
+                await self.assert_bundle_drift(_bundle(_app([_tool(schema=schema)])),
+                                               _bundle(_app([_tool(schema=changed)])), f"inputSchema.{keyword}")
+        schema = {"properties": {"prompt": {"anyOf": [{"minLength": 1}, {"maxLength": 20}]}},
+                  "$ref": "#/properties/prompt/anyOf/0"}
+        changed = copy.deepcopy(schema)
+        changed["properties"]["prompt"]["anyOf"].reverse()
+        await self.assert_bundle_drift(_bundle(_app([_tool(schema=schema)])),
+                                       _bundle(_app([_tool(schema=changed)])), "inputSchema.properties.prompt.anyOf")
+
+    async def test_dependent_required_and_combinators_are_semantic_sets_not_literals(self):
+        schema = {"type": "object", "required": [], "dependentRequired": {"a": ["b", "c"]},
+                  "properties": {"a": {"type": ["null", "string"], "minLength": 0}},
+                  "allOf": [{"minProperties": 0}, True], "default": {"required": ["c", "b"]}}
+        changed = copy.deepcopy(schema)
+        changed["dependentRequired"]["a"].reverse()
+        changed["properties"]["a"]["type"].reverse()
+        changed["allOf"].reverse()
+        await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=changed)]))
+        changed["default"]["required"].reverse()
+        await self.assert_bundle_drift(_bundle(_app([_tool(schema=schema)])),
+                                       _bundle(_app([_tool(schema=changed)])), "inputSchema.default.required")
+        changed = copy.deepcopy(schema)
+        changed["oneOf"] = [True, True]
+        schema["oneOf"] = [True]
+        await self.assert_bundle_drift(_bundle(_app([_tool(schema=schema)])),
+                                       _bundle(_app([_tool(schema=changed)])), "inputSchema.oneOf")
+
+    async def assert_audience_route_drift(self, attribute, audience):
+        # Only this audience changes; deleting its opt-in must not be masked by the sibling app.
+        current = SimpleNamespace(admin_app=_app(), public_app=_app())
+        candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+        async def hidden_get():
+            return {}
+        getattr(candidate, attribute).add_api_route("/mcp/independent", hidden_get, methods=["GET"], include_in_schema=False)
+        await self.assert_bundle_drift(current, candidate, audience, "route", "added", "/mcp/independent")
+
+    async def test_admin_route_gate_is_independent(self):
+        await self.assert_audience_route_drift("admin_app", "admin")
+
+    async def test_public_route_gate_is_independent(self):
+        await self.assert_audience_route_drift("public_app", "user-only")
+
+    async def assert_audience_catalog_drift(self, attribute, audience):
+        # A schema-only change cannot be caught by route identities or the unchanged sibling catalog.
+        current = SimpleNamespace(admin_app=_app(), public_app=_app())
+        candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+        tool = _tool()
+        tool["inputSchema"]["properties"]["prompt"]["maxLength"] = 21
+        setattr(candidate, attribute, _app([tool]))
+        await self.assert_bundle_drift(current, candidate, audience, "MCP", "prompt.maxLength")
+
+    async def test_admin_catalog_gate_is_independent(self):
+        await self.assert_audience_catalog_drift("admin_app", "admin")
+
+    async def test_public_catalog_gate_is_independent(self):
+        await self.assert_audience_catalog_drift("public_app", "user-only")
+
+
 class RealGenerationMcpTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from backend.core.config import BackendSettings
@@ -281,7 +726,7 @@ class RealGenerationMcpTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("view_run_image" in names, flags[0])
             self.assertEqual("get_account_credits" in names, flags[1])
             self.assertEqual("upload_media" in names, flags[2])
-        await self.assert_rejected(self.make_app(), self.make_app(flags=(False, False, True)), "route set changed")
+        await self.assert_rejected(self.make_app(), self.make_app(flags=(False, False, True)), "upload_media")
         public = self.make_app(public=True)
         await _validate(public, self.make_app(public=True))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public), base_url="http://test") as client:
@@ -293,6 +738,46 @@ class RealGenerationMcpTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HotUpdateError) as caught:
             await _validate(cur, cand)
         self.assertIn(detail, caught.exception.message)
+
+    async def test_registered_guard_metadata_pins_renamed_transports_outside_prefix(self):
+        from backend.contracts.mcp import create_mcp_router
+        from backend.contracts.package_mcp import create_package_mcp_router
+
+        async def context(_req):
+            return RequestContext(request_id="test", principal=Principal("a", "Admin", "admin", True))
+
+        guards = (("registry", "mcp_method_not_allowed"), ("package", "package_mcp_method_not_allowed"),
+                  ("root", "root_package_mcp_method_not_allowed"))
+        for kind, endpoint_name in guards:
+            with self.subTest(kind=kind):
+                apps = []
+                for index in range(2):
+                    app = _app()
+                    if kind == "registry":
+                        router = create_mcp_router(app.state.registry, context, release_id="test", endpoint="/rpc/registry")
+                    else:
+                        router = create_package_mcp_router(self.service_type(self.repo_type()), context, mount_root_mcp=True)
+                    guard = next(route for route in router.routes if route.endpoint.__name__ == endpoint_name)
+                    # Endpoint metadata, not its old name or /mcp prefix, must pin this guard.
+                    guard.path = f"/rpc/{kind}"
+                    guard.name = "guard_before" if index == 0 else "guard_after"
+                    app.include_router(router)
+                    apps.append(app)
+                await self.assert_rejected(*apps, "guard_after")
+
+    async def test_public_mcp_deny_fallback_raw_route_changes_are_rejected(self):
+        for change, detail in (("path", "/rpc/denied"), ("method", "DELETE"), ("name", "denied_renamed")):
+            with self.subTest(change=change):
+                cur, cand = self.make_app(public=True), self.make_app(public=True)
+                route = next(route for route in cand.routes if getattr(route, "name", "") == "public_mcp_fallback"
+                             and route.path == "/mcp")
+                if change == "path":
+                    route.path = detail
+                elif change == "method":
+                    route.methods.remove(detail)
+                else:
+                    route.name = detail
+                await self.assert_rejected(cur, cand, detail)
 
     async def test_real_package_catalog_matches_tools_list_and_pins_disabled_packages(self):
         from backend.contracts.package_mcp import create_package_mcp_router
@@ -328,6 +813,54 @@ class RealGenerationMcpTests(unittest.IsolatedAsyncioTestCase):
         await _validate(*apps)  # Disabled package remains pinned, not silently omitted.
         services[1]._manifests["fixture"].inputs[0]["type"] = "number"
         await self.assert_rejected(*apps, "prompt.type")
+
+    async def assert_package_endpoint_independent(self, target_path):
+        from backend.contracts.package_mcp import create_package_mcp_router
+
+        async def context(_req):
+            return RequestContext(request_id="test", principal=Principal("u", "User", "user", True,
+                                                                         package_ids=("fixture",)))
+
+        apps = []
+        for tag, input_type, schema_type in (("old", "text", "string"), ("new", "number", "number")):
+            package_dir = self.root / tag / "packages" / "fixture"
+            package_dir.mkdir(parents=True)
+            (package_dir / "index.mjs").write_text("export default {}", encoding="utf-8")
+            (package_dir / "package.json").write_text(json.dumps({"zaneScenePackage": {
+                "title": "Fixture", "version": "1.0.0", "inputs": [{"key": "prompt", "type": input_type}],
+                "mcp": {"toolName": "generate"}}}), encoding="utf-8")
+            changing = self.service_type(self.repo_type(), packages_root=package_dir.parent)
+            unchanged = self.service_type(self.repo_type())
+            app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+            app.state.registry = OperationRegistry()
+            app.state.public_user_only = False
+            for service, target in ((changing, True), (unchanged, False)):
+                router = create_package_mcp_router(service, context, mount_root_mcp=True)
+                # Both transports remain mounted, but only the target's actual service/catalog changes.
+                router.routes[:] = [r for r in router.routes if (r.path == target_path) == target]
+                app.include_router(router)
+            request_path = target_path.replace("{package_id}", "fixture")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post(request_path, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                self.assertEqual(response.status_code, 200)
+                tools = response.json()["result"]["tools"]
+                generated = next(tool for tool in tools if tool["name"] == "generate")
+                self.assertEqual(generated["inputSchema"]["properties"]["prompt"]["type"], schema_type)
+            apps.append(app)
+        with self.assertRaises(HotUpdateError) as caught:
+            await _validate(*apps)
+        self.assertEqual(caught.exception.code, "HOT_UPDATE_CONTRACT_CHANGED")
+        self.assertEqual(caught.exception.stage, "contracts")
+        self.assertIn(target_path, caught.exception.message)
+        self.assertIn("prompt.type", caught.exception.message)
+
+    async def test_package_scoped_tools_gate_is_independent(self):
+        # Skipping only /mcp/packages must not be masked by an unchanged real root collector.
+        await self.assert_package_endpoint_independent("/mcp/packages/{package_id}")
+
+    async def test_package_root_tools_gate_is_independent(self):
+        # Skipping only /mcp must not be masked by the unchanged package-scoped collector.
+        await self.assert_package_endpoint_independent("/mcp")
 
     async def test_registry_scope_filter_changes_are_detected(self):
         from backend.contracts.mcp import create_mcp_router
@@ -427,6 +960,111 @@ class HostMcpContractIntegrationTests(host_fixtures._HostFixture):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.snapshots = {name: host_fixtures._make_snapshot(self.root / name, release_id=name) for name in ("gen0", "gen1")}
+
+    async def test_compatible_authenticated_http_addition_promotes_candidate(self):
+        factory = host_fixtures._FakeGenerationFactory()
+
+        def build(snapshot, **kwargs):
+            bundle = factory(snapshot, **kwargs)
+            for app in (bundle.admin_app, bundle.public_app):
+                if kwargs["release_id"] == "gen1":
+                    _register_http(app)
+                app.routes.extend(_app().routes)
+            return bundle
+
+        host = self.make_host(generation_factory=build)
+        try:
+            await host.start(self.snapshots["gen0"], release_id="gen0")
+            await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+            self.assertEqual(host.current.generation_id, "gen_1")
+            self.assertTrue(host.status()["lastValidation"]["ok"])
+            self.assertFalse(factory.bundles["gen_1"].closed)
+        finally:
+            await host.close()
+
+    async def test_invalid_candidate_schema_does_not_promote_and_closes_candidate(self):
+        factory = host_fixtures._FakeGenerationFactory()
+
+        def build(snapshot, **kwargs):
+            bundle = factory(snapshot, **kwargs)
+            schema = {"properties": {"prompt": {"type": "string"}}}
+            if kwargs["release_id"] == "gen1":
+                schema["properties"]["prompt"]["minLength"] = -1
+            for app in (bundle.admin_app, bundle.public_app):
+                app.routes.extend(_app([_tool(schema=schema)]).routes)
+            return bundle
+
+        host = self.make_host(generation_factory=build)
+        try:
+            await host.start(self.snapshots["gen0"], release_id="gen0")
+            with self.assertRaises(HotUpdateError) as caught:
+                await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+            self.assertEqual(caught.exception.code, "HOT_UPDATE_CONTRACT_CHANGED")
+            self.assertIn("invalid inputSchema", caught.exception.message)
+            self.assertIn("candidate", caught.exception.message)
+            self.assertIn("properties.prompt.minLength", caught.exception.message)
+            self.assertEqual(host.current.generation_id, "gen_0")
+            self.assertTrue(factory.bundles["gen_1"].closed)
+            self.assertFalse(host.status()["lastValidation"]["ok"])
+            self.assertEqual(host.status()["lastValidation"]["stage"], "contracts")
+        finally:
+            await host.close()
+
+    async def test_http_addition_promotes_each_audience_independently(self):
+        # A compatible addition in only one host entry must not be rejected by a global route freeze.
+        for attribute in ("admin_app", "public_app"):
+            with self.subTest(attribute=attribute):
+                factory = host_fixtures._FakeGenerationFactory()
+
+                def build(snapshot, **kwargs):
+                    bundle = factory(snapshot, **kwargs)
+                    for app in (bundle.admin_app, bundle.public_app):
+                        app.routes.extend(_app().routes)
+                    if kwargs["release_id"] == "gen1":
+                        _register_http(getattr(bundle, attribute))
+                    return bundle
+
+                host = self.make_host(generation_factory=build)
+                try:
+                    await host.start(self.snapshots["gen0"], release_id="gen0")
+                    await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+                    self.assertEqual(host.current.generation_id, "gen_1")
+                    self.assertTrue(host.status()["lastValidation"]["ok"])
+                    self.assertFalse(factory.bundles["gen_1"].closed)
+                    app = getattr(host.current, attribute)
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                        self.assertEqual((await client.get("/api/v1/new_http")).status_code, 200)
+                finally:
+                    await host.close()
+
+    async def test_identical_invalid_schema_rejects_each_host_entry_without_promotion(self):
+        # A bad current schema in either entry is not a trusted baseline merely because candidate is equal.
+        for attribute, audience in (("admin_app", "admin"), ("public_app", "user-only")):
+            with self.subTest(attribute=attribute):
+                factory = host_fixtures._FakeGenerationFactory()
+
+                def build(snapshot, **kwargs):
+                    bundle = factory(snapshot, **kwargs)
+                    bad = _tool(schema={"properties": {"prompt": {"type": "string", "minLength": -1}}})
+                    for name in ("admin_app", "public_app"):
+                        getattr(bundle, name).routes.extend(_app([bad] if name == attribute else None).routes)
+                    return bundle
+
+                host = self.make_host(generation_factory=build)
+                try:
+                    await host.start(self.snapshots["gen0"], release_id="gen0")
+                    with self.assertRaises(HotUpdateError) as caught:
+                        await host.hot_update(self.snapshots["gen1"], release_id="gen1", expected_sha="gen1-sha")
+                    for detail in (audience, "current", "invalid inputSchema", "properties.prompt.minLength"):
+                        self.assertIn(detail, caught.exception.message)
+                    self.assertEqual(caught.exception.code, "HOT_UPDATE_CONTRACT_CHANGED")
+                    self.assertEqual(caught.exception.stage, "contracts")
+                    self.assertEqual(host.current.generation_id, "gen_0")
+                    self.assertTrue(factory.bundles["gen_1"].closed)
+                    self.assertFalse(host.status()["lastValidation"]["ok"])
+                    self.assertEqual(host.status()["lastValidation"]["stage"], "contracts")
+                finally:
+                    await host.close()
 
     async def test_schema_drift_does_not_promote_and_closes_candidate(self):
         factory = host_fixtures._FakeGenerationFactory()
