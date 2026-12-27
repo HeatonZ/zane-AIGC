@@ -160,8 +160,25 @@ class StoryVideoExportContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
             calls.append(list(args))
             ass_path = Path(cwd) / "subtitles.ass"
-            if require_ass and not ass_path.is_file():
-                return 3, b"", b"missing subtitles.ass"
+            filter_script = None
+            for index, arg in enumerate(args):
+                if arg == "-filter_complex_script" and index + 1 < len(args):
+                    filter_script = Path(args[index + 1])
+                    break
+            if filter_script is None or not filter_script.is_file():
+                return 4, b"", b"missing filter_complex_script"
+            filter_text = filter_script.read_text(encoding="utf-8")
+            if require_ass:
+                if not ass_path.is_file():
+                    return 3, b"", b"missing subtitles.ass"
+                if "ass=" not in filter_text:
+                    return 4, b"", b"filter script missing ass="
+            else:
+                # These two assertions must happen before write_export removes cwd.
+                if ass_path.exists():
+                    return 4, b"", b"unexpected subtitles.ass"
+                if "ass=" in filter_text:
+                    return 4, b"", b"unexpected ass= filter"
             if rc != 0:
                 return rc, b"", b"ffmpeg boom"
             Path(args[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42data" if ftyp else b"not-an-mp4")
@@ -269,11 +286,7 @@ class StoryVideoExportContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["subtitleCount"], 1)
         self.assertFalse(out["burnSubtitles"])
         self.assertEqual(out["cues"], [{"start": 0.0, "end": 3.0, "text": "你好"}])
-        args = calls[0]
-        self.assertFalse(any("ass=" in str(arg) for arg in args))
-        filter_script = next((Path(arg) for arg in args if str(arg).endswith(".ffscript")), None)
-        if filter_script is not None and filter_script.is_file():
-            self.assertNotIn("ass=", filter_script.read_text(encoding="utf-8"))
+        self.assertFalse(any("ass=" in str(arg) for arg in calls[0]))
 
     async def test_story_video_export_error_codes_and_gates(self) -> None:
         rt, repo, _ = self._runtime()
