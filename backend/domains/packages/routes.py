@@ -69,6 +69,7 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
             if_none_match=ctx.if_none_match,
             cache_control=ctx.cache_control,
             method=ctx.method,
+            file=dict(ctx.query_params).get("file"),
         )
 
     # ---- Admin code-package routes ----

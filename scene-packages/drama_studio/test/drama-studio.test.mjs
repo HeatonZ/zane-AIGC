@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import createPackage from "../index.mjs";
-import { episodeStoreKey } from "../lib/state.mjs";
+import { createEmptyEpisode, episodeStoreKey } from "../lib/state.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
 
 function makeStandardHandlers() {
@@ -655,6 +655,62 @@ describe("drama_studio full pipeline", () => {
     expect(stage.inputFields).toContain(sub.key);
     const tool = manifest.mcp.actions.find(a => a.toolName === "assemble_episode");
     expect(tool.inputFields.filter(k => visible.has(k))).toContain(sub.key);
+  });
+
+  test("emit_editing_plan 默认 false，UI 合片阶段与 MCP assemble_episode 都暴露布尔字段", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).zaneScenePackage;
+    const field = manifest.inputs.find(item => item.key === "emit_editing_plan");
+    expect(field).toMatchObject({ type: "boolean", defaultValue: false, required: false });
+    expect(field.hidden).not.toBe(true);
+    const stage = manifest.presentation.workspace.multiTurn.stageActions.find(item => item.action === "assemble_episode");
+    expect(stage.inputFields).toContain("emit_editing_plan");
+    expect(stage.showInputFields).toBe(true);
+    const tool = manifest.mcp.actions.find(item => item.action === "assemble_episode");
+    expect(tool.inputFields).toContain("emit_editing_plan");
+    expect(tool.requiredFields).not.toContain("emit_editing_plan");
+  });
+
+  test("emit_editing_plan 只有 exact true 透传 exportPlan，editingPlan 原样进入 outputs；缺省和 false 不添键", async () => {
+    const receipt = {
+      url: "/api/v1/self/packages/drama_studio/runs/editing-plan/export?file=editing_plan_v1.json",
+      schema: "zane.editing_plan/v1",
+      sha256: "a".repeat(64),
+      warnings: ["SFX unsupported"],
+    };
+    for (const flag of [undefined, false, "true", 1, null, true]) {
+      const mock = createMockFramework();
+      const episode = createEmptyEpisode("编辑计划回归", "1");
+      episode.segments = {
+        "1": { segment: "1", status: "completed", sceneRunId: "source-run", files: ["/source.mp4"] },
+      };
+      await mock.framework.store.set(episodeStoreKey("编辑计划回归", "1"), episode);
+      const writePlan = mock.framework.localExport.writePlan.bind(mock.framework.localExport);
+      mock.framework.localExport.writePlan = async plan => ({
+        ...await writePlan(plan),
+        ...(plan.emitEditingPlan === true ? { editingPlan: receipt } : {}),
+      });
+      const result = await createPackage(mock.framework).run({
+        action: "assemble_episode",
+        inputs: {
+          series: "编辑计划回归",
+          episode_no: "1",
+          auto_subtitles: false,
+          auto_j_cut_sec: 0,
+          audio_limiter: false,
+          ...(flag !== undefined ? { emit_editing_plan: flag } : {}),
+        },
+      });
+      expect(mock.exportPlans).toHaveLength(1);
+      expect(mock.exportPlans[0].kind).toBe("episode-video");
+      expect(result.outputs.file).toContain("/export");
+      if (flag === true) {
+        expect(mock.exportPlans[0].emitEditingPlan).toBe(true);
+        expect(result.outputs.editingPlan).toEqual(receipt);
+      } else {
+        expect(Object.hasOwn(mock.exportPlans[0], "emitEditingPlan")).toBe(false);
+        expect(Object.hasOwn(result.outputs, "editingPlan")).toBe(false);
+      }
+    }
   });
 
   test("上一个已登记镜头失去尾帧时不得跳回更早镜头当首帧或参考图", async () => {

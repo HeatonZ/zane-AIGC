@@ -340,6 +340,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ...(normalizedSfx.length ? { sfxTracks: normalizedSfx.map(({ audio, startSec, volume }) => ({ audio, startSec, volume })) } : {}),
     ...(normalizedDub.length ? { dubTracks: normalizedDub.map(({ audio, startSec, durationSec, volume, replaceMode }) => ({ audio, startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode })) } : {}),
     ...(audioLimiter !== undefined ? { audioLimiter } : {}),
+    ...(inputs.emit_editing_plan === true ? { emitEditingPlan: true } : {}),
   };
 
   const result = await framework.localExport.writePlan(exportPlan);
@@ -387,6 +388,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(normalizedDub.length ? { dubTimeline: normalizedDub.map(({ startSec, durationSec, volume, replaceMode, segment, anchor }) => ({ startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode, ...(segment ? { segment, anchor } : {}) })) } : {}),
       ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
       ...(result.qc ? { qc: result.qc } : {}),
+      ...(result.editingPlan ? { editingPlan: result.editingPlan } : {}),
     },
   };
 }

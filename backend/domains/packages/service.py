@@ -1712,6 +1712,7 @@ class CodePackageService:
         if_none_match: str | None = None,
         cache_control: str | None = None,
         method: str = "GET",
+        file: str | None = None,
     ) -> OperationResult:
         self._authorize_package(principal, package_id)
         if self._export_reader is None:
@@ -1724,6 +1725,7 @@ class CodePackageService:
             if_none_match=if_none_match,
             cache_control=cache_control,
             method=method,
+            file=file,
         )
 
     async def read_self_store(self, principal: Principal, package_id: str, kv_key: str) -> PackageKvReadResponse:
