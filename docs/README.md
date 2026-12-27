@@ -31,6 +31,7 @@
 - [infrastructure.md](guides/infrastructure.md) — PostgreSQL 权威存储、执行边界与本地源码运行基建。
 - [mcp-runtime.md](guides/mcp-runtime.md) — 后端进程内 HTTP MCP 的接入、权限与热更新连接边界。
 - [ai-handover.md](guides/ai-handover.md) — 本机工作台接入验收：健康检查、身份与契约核对。
+- [rework-prevention.md](guides/rework-prevention.md) — 返工预防：变更风险等级配套的「开工前 3 分钟自检」与「修 bug 防二阶回归检查」模板。
 
 部署与上线：
 
@@ -99,6 +100,7 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-27：[变更风险等级与返工预防规则](superpowers/plans/2026-12-27-rework-prevention-gates.md) — 在 AGENTS.md 落地 A/B/C 定级与返工预防硬规则，新增两份自检模板并把 PR 模板补成可核验字段，现有门禁不削弱。
 - 2026-12-26：[故事工坊反同质化改造](superpowers/plans/2026-12-26-story-video-anti-homogenization.md) — 拆开 `story_video` 各赛道打脸门禁、清理提示词旧案例锚定词，并在 `ideate_topics` / `write_story` 引入基于近期已入库故事的结构级防重复机制（`story_video` v3.7.0）。
 - 2026-12-25：[短剧工坊放宽单段支持 3 个声音/说话人](superpowers/plans/2026-12-25-drama-studio-3-voices.md) — 统一 `MAX_SPEAKERS_PER_SEGMENT` / `MAX_VOICES_PER_SEGMENT` 为 3，放宽预检与分镜截断，补齐显式台词资产绑定与 3 路音色优先级。
 - 2026-12-25：[故事工坊剧情逻辑与常识质检升级](superpowers/plans/2026-12-25-story-video-logic-review.md) — 新建 `story_logic_review` 场景并接入 `story_video` v3.6.0，修复 `write_story` 丢弃 `constraints`/`audience` 并补充逻辑常识底线与 `review_story` 复审动作。
