@@ -56,6 +56,7 @@ MEMORY_LIMIT_ENV_VAR = "ZANE_JS_WORKER_MEMORY_LIMIT_MB"
 JOB_GUARD_UNSUPPORTED = "JOB_GUARD_UNSUPPORTED"
 JOB_GUARD_CREATE_FAILED = "JOB_GUARD_CREATE_FAILED"
 JOB_GUARD_ASSIGN_FAILED = "JOB_GUARD_ASSIGN_FAILED"
+JOB_GUARD_CLOSE_FAILED = "JOB_GUARD_CLOSE_FAILED"
 
 
 class JobGuardError(RuntimeError):
@@ -73,6 +74,18 @@ class JobGuardError(RuntimeError):
         self.reason = reason
         self.winerror = winerror
         super().__init__(f"{code}: {reason}")
+
+
+def _append_cleanup_diagnostic(exc: BaseException, diagnostic: str) -> None:
+    """Preserve the primary error while surfacing a cleanup failure."""
+    if isinstance(exc, JobGuardError):
+        exc.reason = f"{exc.reason}；清理诊断：{diagnostic}"
+        exc.args = (f"{exc.code}: {exc.reason}",)
+        return
+    try:
+        exc.add_note(f"清理诊断：{diagnostic}")
+    except Exception:
+        pass
 
 
 def _last_error() -> int | None:
@@ -139,12 +152,41 @@ class JobObjectGuard:
         return self._handle
 
     def close(self) -> None:
-        """Close the job handle; ``KILL_ON_JOB_CLOSE`` reaps any surviving processes."""
+        """Close the job handle; a failed close keeps the handle for retry."""
         handle = self._handle
-        self._handle = None
         if handle is None:
             return
-        _kernel32().CloseHandle(handle)
+        try:
+            lib = _kernel32()
+        except Exception as exc:
+            winerror = _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CLOSE_FAILED,
+                f"加载 kernel32 的 CloseHandle 异常（{type(exc).__name__}: {exc}；winerror={winerror}）",
+                winerror=winerror,
+            ) from exc
+        if lib is None:
+            raise JobGuardError(
+                JOB_GUARD_CLOSE_FAILED,
+                f"无法加载 kernel32 的 CloseHandle，Job Object 句柄 {handle} 仍未关闭",
+            )
+        try:
+            closed = lib.CloseHandle(handle)
+        except Exception as exc:
+            winerror = getattr(exc, "winerror", None) or _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CLOSE_FAILED,
+                f"CloseHandle 关闭 Job Object 句柄异常（handle={handle}，{type(exc).__name__}: {exc}；winerror={winerror}）",
+                winerror=winerror,
+            ) from exc
+        if not closed:
+            winerror = _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CLOSE_FAILED,
+                f"CloseHandle 关闭 Job Object 句柄失败（handle={handle}，winerror={winerror}）",
+                winerror=winerror,
+            )
+        self._handle = None
 
     def __enter__(self) -> "JobObjectGuard":
         return self
@@ -217,56 +259,88 @@ def create_job_object(memory_limit_mb: int | None = None) -> JobObjectGuard | No
     """
     if not platform_supports_job_objects():
         return None
-    lib = _kernel32()
+    try:
+        lib = _kernel32()
+    except Exception as exc:
+        winerror = _last_error()
+        raise JobGuardError(
+            JOB_GUARD_CREATE_FAILED,
+            f"加载 kernel32 的 Job Object API 异常（{type(exc).__name__}: {exc}；winerror={winerror}）",
+            winerror=winerror,
+        ) from exc
     if lib is None:
         raise JobGuardError(
             JOB_GUARD_UNSUPPORTED,
             "无法加载 kernel32 的 Job Object API（CreateJobObjectW 不可用）",
         )
-    handle = lib.CreateJobObjectW(None, None)
-    if not handle:
-        winerror = _last_error()
-        raise JobGuardError(
-            JOB_GUARD_CREATE_FAILED,
-            f"CreateJobObjectW 返回空句柄（winerror={winerror}）",
-            winerror=winerror,
-        )
-    info = _ExtendedLimitInformation()
-    flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if memory_limit_mb is not None and memory_limit_mb > 0:
-        flags |= _JOB_OBJECT_LIMIT_JOB_MEMORY
-        info.JobMemoryLimit = memory_limit_mb * 1024 * 1024
-    info.BasicLimitInformation.LimitFlags = flags
-    if not lib.SetInformationJobObject(
-        handle,
-        _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-        ctypes.byref(info),
-        ctypes.sizeof(info),
-    ):
-        winerror = _last_error()
-        lib.CloseHandle(handle)
-        raise JobGuardError(
-            JOB_GUARD_CREATE_FAILED,
-            f"SetInformationJobObject 设置 KILL_ON_JOB_CLOSE 失败（winerror={winerror}）",
-            winerror=winerror,
-        )
-    return JobObjectGuard(handle)
 
-
-def _process_handle(proc: subprocess.Popen) -> int | None:
-    """Return a process HANDLE for ``proc``, preferring Popen's own handle."""
-    handle = getattr(proc, "_handle", None)
-    if handle:
-        return int(handle)
-    lib = _kernel32()
-    if lib is None:
-        return None
-    opened = lib.OpenProcess(
-        _PROCESS_ASSIGN_TO_JOB_OBJECT | _PROCESS_QUERY_LIMITED_INFORMATION,
-        0,
-        int(proc.pid),
-    )
-    return int(opened) if opened else None
+    guard: JobObjectGuard | None = None
+    handle: int | None = None
+    failure: BaseException | None = None
+    cleanup_failure: JobGuardError | None = None
+    try:
+        try:
+            created = lib.CreateJobObjectW(None, None)
+        except Exception as exc:
+            winerror = getattr(exc, "winerror", None) or _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CREATE_FAILED,
+                f"CreateJobObjectW 调用异常（{type(exc).__name__}: {exc}；winerror={winerror}）",
+                winerror=winerror,
+            ) from exc
+        if not created:
+            winerror = _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CREATE_FAILED,
+                f"CreateJobObjectW 返回空句柄（winerror={winerror}）",
+                winerror=winerror,
+            )
+        handle = int(created)
+        info = _ExtendedLimitInformation()
+        flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if memory_limit_mb is not None and memory_limit_mb > 0:
+            flags |= _JOB_OBJECT_LIMIT_JOB_MEMORY
+            info.JobMemoryLimit = memory_limit_mb * 1024 * 1024
+        info.BasicLimitInformation.LimitFlags = flags
+        try:
+            configured = lib.SetInformationJobObject(
+                handle,
+                _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+        except Exception as exc:
+            winerror = getattr(exc, "winerror", None) or _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CREATE_FAILED,
+                f"SetInformationJobObject 设置 KILL_ON_JOB_CLOSE 异常（{type(exc).__name__}: {exc}；winerror={winerror}）",
+                winerror=winerror,
+            ) from exc
+        if not configured:
+            winerror = _last_error()
+            raise JobGuardError(
+                JOB_GUARD_CREATE_FAILED,
+                f"SetInformationJobObject 设置 KILL_ON_JOB_CLOSE 失败（winerror={winerror}）",
+                winerror=winerror,
+            )
+        guard = JobObjectGuard(handle)
+        handle = None
+    except BaseException as exc:
+        failure = exc
+    finally:
+        if handle is not None:
+            try:
+                JobObjectGuard(handle).close()
+            except JobGuardError as exc:
+                cleanup_failure = exc
+    if failure is not None:
+        if cleanup_failure is not None:
+            _append_cleanup_diagnostic(failure, str(cleanup_failure))
+        raise failure
+    if cleanup_failure is not None:
+        raise cleanup_failure
+    assert guard is not None
+    return guard
 
 
 def assign_process(guard: JobObjectGuard | None, proc: subprocess.Popen) -> None:
@@ -276,33 +350,108 @@ def assign_process(guard: JobObjectGuard | None, proc: subprocess.Popen) -> None
     has already logged that explicit skip, so there is nothing to install.
     Everything else is a real failure: the caller must kill the just-spawned
     worker rather than let it run without ``KILL_ON_JOB_CLOSE`` / memory limits.
+    A process handle opened through ``OpenProcess`` is owned here and is always
+    closed; ``Popen``'s borrowed ``_handle`` is never closed.
     """
     if guard is None:
         return
     if not guard.active:
         raise JobGuardError(JOB_GUARD_ASSIGN_FAILED, "Job Object 句柄已关闭，无法挂载进程")
-    lib = _kernel32()
+    try:
+        lib = _kernel32()
+    except Exception as exc:
+        winerror = getattr(exc, "winerror", None) or _last_error()
+        raise JobGuardError(
+            JOB_GUARD_ASSIGN_FAILED,
+            f"加载 kernel32 的 Job Object API 异常（{type(exc).__name__}: {exc}；winerror={winerror}）",
+            winerror=winerror,
+        ) from exc
     if lib is None:
         raise JobGuardError(
             JOB_GUARD_UNSUPPORTED,
             "无法加载 kernel32 的 Job Object API（AssignProcessToJobObject 不可用）",
         )
-    handle = _process_handle(proc)
-    if not handle:
-        raise JobGuardError(
-            JOB_GUARD_ASSIGN_FAILED,
-            f"无法取得 worker 进程句柄（pid={getattr(proc, 'pid', '?')}）",
-        )
-    if not lib.AssignProcessToJobObject(guard.handle, handle):
-        winerror = _last_error()
-        raise JobGuardError(
-            JOB_GUARD_ASSIGN_FAILED,
-            f"AssignProcessToJobObject 挂载 worker（pid={getattr(proc, 'pid', '?')}）失败（winerror={winerror}）",
-            winerror=winerror,
-        )
+    job_handle = guard.handle
+    if job_handle is None:
+        raise JobGuardError(JOB_GUARD_ASSIGN_FAILED, "Job Object 句柄已关闭，无法挂载进程")
+
+    pid = getattr(proc, "pid", "?")
+    owned_handle: int | None = None
+    failure: BaseException | None = None
+    cleanup_failure: JobGuardError | None = None
+    try:
+        borrowed = getattr(proc, "_handle", None)
+        if borrowed:
+            process_handle = int(borrowed)
+        else:
+            try:
+                opened = lib.OpenProcess(
+                    _PROCESS_ASSIGN_TO_JOB_OBJECT | _PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    int(pid),
+                )
+            except Exception as exc:
+                winerror = getattr(exc, "winerror", None) or _last_error()
+                raise JobGuardError(
+                    JOB_GUARD_ASSIGN_FAILED,
+                    f"OpenProcess 获取 worker 进程句柄异常（pid={pid}，{type(exc).__name__}: {exc}；winerror={winerror}）",
+                    winerror=winerror,
+                ) from exc
+            if not opened:
+                winerror = _last_error()
+                raise JobGuardError(
+                    JOB_GUARD_ASSIGN_FAILED,
+                    f"无法取得 worker 进程句柄（pid={pid}，winerror={winerror}）",
+                    winerror=winerror,
+                )
+            process_handle = int(opened)
+            owned_handle = process_handle
+        try:
+            assigned = lib.AssignProcessToJobObject(job_handle, process_handle)
+        except Exception as exc:
+            winerror = getattr(exc, "winerror", None) or _last_error()
+            raise JobGuardError(
+                JOB_GUARD_ASSIGN_FAILED,
+                f"AssignProcessToJobObject 挂载 worker（pid={pid}）异常（{type(exc).__name__}: {exc}；winerror={winerror}）",
+                winerror=winerror,
+            ) from exc
+        if not assigned:
+            winerror = _last_error()
+            raise JobGuardError(
+                JOB_GUARD_ASSIGN_FAILED,
+                f"AssignProcessToJobObject 挂载 worker（pid={pid}）失败（winerror={winerror}）",
+                winerror=winerror,
+            )
+    except BaseException as exc:
+        failure = exc
+    finally:
+        if owned_handle is not None:
+            try:
+                closed = lib.CloseHandle(owned_handle)
+            except Exception as exc:
+                winerror = getattr(exc, "winerror", None) or _last_error()
+                cleanup_failure = JobGuardError(
+                    JOB_GUARD_ASSIGN_FAILED,
+                    f"CloseHandle 关闭 OpenProcess 临时进程句柄异常（pid={pid}，handle={owned_handle}，{type(exc).__name__}: {exc}；winerror={winerror}）",
+                    winerror=winerror,
+                )
+            else:
+                if not closed:
+                    winerror = _last_error()
+                    cleanup_failure = JobGuardError(
+                        JOB_GUARD_ASSIGN_FAILED,
+                        f"CloseHandle 关闭 OpenProcess 临时进程句柄失败（pid={pid}，handle={owned_handle}，winerror={winerror}）",
+                        winerror=winerror,
+                    )
+    if failure is not None:
+        if cleanup_failure is not None:
+            _append_cleanup_diagnostic(failure, str(cleanup_failure))
+        raise failure
+    if cleanup_failure is not None:
+        raise cleanup_failure
 
 
 def close_job(guard: JobObjectGuard | None) -> None:
-    """Close ``guard`` if present (idempotent, safe on any platform)."""
+    """Close ``guard`` if present; failures propagate and keep the handle."""
     if guard is not None:
         guard.close()
