@@ -621,6 +621,75 @@ class McpBlockFollowupTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_bundle_drift(_bundle(_app([_tool(schema=schema)])),
                                        _bundle(_app([_tool(schema=changed)])), "inputSchema.properties.prompt.anyOf")
 
+    async def test_reference_into_annotation_or_literal_fails_closed_per_audience(self):
+        # A ref target under examples/description/default would otherwise be dropped or hidden by normalization.
+        cases = (
+            ("examples_target", {
+                "type": "object", "properties": {"prompt": {"$ref": "#/examples/0"}},
+                "examples": [{"type": "string"}],
+            }, lambda schema: schema["examples"][0].update(type="integer")),
+            ("examples_nested_target", {
+                "type": "object", "properties": {"prompt": {"$ref": "#/examples/0/items"}},
+                "examples": [{"items": {"type": "string"}}],
+            }, lambda schema: schema["examples"][0]["items"].update(type="integer")),
+            ("description_target", {
+                "type": "object", "properties": {"prompt": {"$ref": "#/description"}},
+                "description": {"type": "string"},
+            }, lambda schema: schema["description"].update(type="integer")),
+            ("default_identical", {
+                "properties": {"prompt": {"$ref": "#/default/0"}},
+                "default": [{"type": "string"}],
+            }, lambda schema: None),
+        )
+        for attribute, audience in (("admin_app", "admin"), ("public_app", "user-only")):
+            for label, schema, mutate in cases:
+                with self.subTest(attribute=attribute, case=label):
+                    changed = copy.deepcopy(schema)
+                    mutate(changed)
+                    current = SimpleNamespace(admin_app=_app(), public_app=_app())
+                    candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+                    setattr(current, attribute, _app([_tool(schema=schema)]))
+                    setattr(candidate, attribute, _app([_tool(schema=changed)]))
+                    await self.assert_bundle_drift(
+                        current, candidate, audience, "invalid inputSchema", "$ref", "unsupported",
+                    )
+
+    async def test_unreferenced_annotations_and_defs_refs_remain_supported(self):
+        # Free text/illustrations stay outside the gate; normal schema $refs keep drift detection.
+        schema = {
+            "type": "object", "properties": {"prompt": {"type": "string"}},
+            "title": "old", "description": "old", "examples": [{"note": "old"}],
+            "example": {"note": "old"}, "deprecated": False, "$comment": "old",
+        }
+        changed = copy.deepcopy(schema)
+        changed.update(title="new", description="new", examples=[{"note": "new", "type": "integer"}],
+                       example={"note": "new"}, deprecated=True)
+        changed["$comment"] = "new"
+        await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=changed)]))
+
+        for label, schema in (
+            ("defs", {"$defs": {"x": {"type": "string"}},
+                      "properties": {"prompt": {"$ref": "#/$defs/x"}}}),
+            ("definitions", {"definitions": {"x": {"type": "string"}},
+                             "properties": {"prompt": {"$ref": "#/definitions/x"}}}),
+            ("properties", {"properties": {"prompt": {"type": "string"}},
+                            "$ref": "#/properties/prompt"}),
+        ):
+            with self.subTest(legal_ref=label):
+                await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=copy.deepcopy(schema))]))
+
+        for attribute, audience in (("admin_app", "admin"), ("public_app", "user-only")):
+            with self.subTest(drift=audience):
+                schema = {"$defs": {"x": {"type": "string"}},
+                          "properties": {"prompt": {"$ref": "#/$defs/x"}}}
+                changed = copy.deepcopy(schema)
+                changed["$defs"]["x"]["type"] = "integer"
+                current = SimpleNamespace(admin_app=_app(), public_app=_app())
+                candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+                setattr(current, attribute, _app([_tool(schema=schema)]))
+                setattr(candidate, attribute, _app([_tool(schema=changed)]))
+                await self.assert_bundle_drift(current, candidate, audience, "$defs.x.type")
+
     async def test_dependent_required_and_combinators_are_semantic_sets_not_literals(self):
         schema = {"type": "object", "required": [], "dependentRequired": {"a": ["b", "c"]},
                   "properties": {"a": {"type": ["null", "string"], "minLength": 0}},

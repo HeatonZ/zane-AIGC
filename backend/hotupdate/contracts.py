@@ -612,6 +612,7 @@ def _validate_existing_operations(
 
 
 _MCP_SCHEMA_DOC_KEYS = frozenset(("title", "description", "examples", "example", "deprecated", "$comment"))
+_MCP_SCHEMA_NON_SCHEMA_KEYS = _MCP_SCHEMA_DOC_KEYS | frozenset(("default", "const", "enum"))
 _MCP_SCHEMA_MAP_KEYS = frozenset(("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"))
 _MCP_SUBSCHEMA_KEYS = frozenset(("items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems",
                                "contains", "propertyNames", "not", "if", "then", "else", "additionalItems", "contentSchema"))
@@ -653,15 +654,49 @@ def _validate_mcp_schema(schema: Any) -> set[int]:
     extensions and annotation/literal values are not schemas. References are
     document-local JSON pointers only: no network, anchors or nested resources.
     Recursive local references terminate without expanding the comparison tree.
+    References into annotation/literal subtrees (examples, default, const, enum,
+    ...) are unsupported and fail closed; unreferenced annotations stay free.
     Return arrays addressed by pointer indices: their positions are semantic,
     even when the keyword would otherwise be normalized as a set.
     Regex/format semantics and cross-key satisfiability are outside this gate.
     """
     seen: set[int] = set()
     positional_arrays: set[int] = set()
+    forbidden_prefixes: set[tuple[str, ...]] = set()
+    collected: set[int] = set()
 
     def invalid(path: str, rule: str) -> None:
         raise _McpSchemaError(f"{path}: {rule}")
+
+    def collect_non_schema(node: Any, tokens: tuple[str, ...]) -> None:
+        # Record annotation/literal subtrees so a $ref into them fails closed
+        # instead of being silently dropped from the normalized comparison.
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict) or any(not isinstance(key, str) for key in node):
+            return
+        if id(node) in collected:
+            return
+        collected.add(id(node))
+        for key, value in node.items():
+            child = tokens + (key,)
+            if key in _MCP_SCHEMA_NON_SCHEMA_KEYS:
+                forbidden_prefixes.add(child)
+            elif key in _MCP_SCHEMA_MAP_KEYS:
+                if isinstance(value, dict):
+                    for name, child_schema in value.items():
+                        collect_non_schema(child_schema, child + (name,))
+            elif key == "dependencies":
+                if isinstance(value, dict):
+                    for name, child_schema in value.items():
+                        if not isinstance(child_schema, list):
+                            collect_non_schema(child_schema, child + (name,))
+            elif key in _MCP_SCHEMA_SETS or key == "prefixItems" or key == "items" and isinstance(value, list):
+                if isinstance(value, list):
+                    for index, child_schema in enumerate(value):
+                        collect_non_schema(child_schema, child + (str(index),))
+            elif key in _MCP_SUBSCHEMA_KEYS:
+                collect_non_schema(value, child)
 
     def strings(value: Any, path: str, *, nonempty: bool = False) -> None:
         if (not isinstance(value, list) or nonempty and not value
@@ -674,11 +709,16 @@ def _validate_mcp_schema(schema: Any) -> set[int]:
         fragment = unquote(reference[1:]) if reference else ""
         if fragment and not fragment.startswith("/"):
             invalid(path, "only document-local JSON pointer references are supported")
-        target: Any = schema
+        tokens: list[str] = []
         for token in fragment.split("/")[1:] if fragment else ():
             if re.search(r"~(?![01])", token):
                 invalid(path, "invalid JSON pointer escape")
-            token = token.replace("~1", "/").replace("~0", "~")
+            tokens.append(token.replace("~1", "/").replace("~0", "~"))
+        pointer = tuple(tokens)
+        if any(pointer[:len(prefix)] == prefix for prefix in forbidden_prefixes):
+            invalid(path, "references into annotation/literal values are unsupported")
+        target: Any = schema
+        for token in tokens:
             if isinstance(target, dict) and token in target:
                 target = target[token]
             elif isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]*", token) and int(token) < len(target):
@@ -752,6 +792,7 @@ def _validate_mcp_schema(schema: Any) -> set[int]:
             elif key in ("$dynamicRef", "$recursiveRef"):
                 invalid(field, "dynamic and recursive reference keywords are unsupported; use local $ref")
 
+    collect_non_schema(schema, ())
     walk(schema, "inputSchema")
     return positional_arrays
 

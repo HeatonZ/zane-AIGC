@@ -99,7 +99,7 @@
 
 ## 计划（`superpowers/plans/`）
 
-- 2026-12-27：[Package MCP 热更新契约门禁](superpowers/plans/2026-12-27-package-mcp-hotupdate-contract.md) — 真实 generation 路由与工具名称/schema 严格漂移校验及首轮验证。
+- 2026-12-27：[Package MCP 热更新契约门禁](superpowers/plans/2026-12-27-package-mcp-hotupdate-contract.md) — 真实 generation 路由与工具名称/schema 严格漂移校验；本地 `$ref` 只支持正常 schema 位置，指向 annotation/literal 子树显式 fail-closed，未引用文案仍保持自由。
 
 - 2026-12-27：[Package 输入/返回校验 BLOCK 修复](superpowers/plans/2026-12-27-package-input-validation.md) — PR #352 的 action、窄转换、递归 schema、管理员 HTTP 与输出安全错误验证报告。
 
