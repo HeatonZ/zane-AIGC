@@ -140,16 +140,41 @@ test("真实包新绑定 JSX 按发布投影过滤，现有退役绑定不变成
   assert.equal(packageScope.entry.sceneId, "voice_qwen3_tts");
 });
 
-test("加载中/失败不宣称退役，禁用真实 flows 选择器并保留原 workspace/history 数据绑定", () => {
+function assertUnknownChoices(scope: Record<string, unknown>, failed: boolean) {
+  const props = designerProps(scope);
+  const flowHtml = selectMarkup(designer, "选择配置场景", { ...props, sceneId: "voice_qwen3_tts", onSceneChange: () => {} });
+  const nestedConsumer = jsx(designer, "SceneStepConfig");
+  const nestedScope: Record<string, unknown> = { ...props, sceneId: "parent", targetSceneId: "voice_qwen3_tts", writeConfig: () => {} };
+  for (const name of ["selectableScenes", "sceneChoiceNotice", "currentSceneId"]) nestedScope[name] = prop(designer, nestedConsumer, name, nestedScope);
+  const candidates = evaluate(initializer(nested, "candidates"), nestedScope);
+  const selected = evaluate(initializer(nested, "selected"), { ...nestedScope, candidates });
+  const nestedHtml = selectMarkup(nested, "目标场景", { ...nestedScope, candidates, selected });
+  const packageConsumer = jsx(app, "PackageManagement");
+  const packageScope = { scenes: prop(app, packageConsumer, "scenes", scope), sceneChoiceNotice: prop(app, packageConsumer, "sceneChoiceNotice", scope), entry: { sceneId: "voice_qwen3_tts" }, patchCode: () => {}, codeExecutors: [], index: 0, publishedVersionOf: () => "" };
+  const selectors = nodes(packages, node => ts.isJsxElement(node) && node.openingElement.tagName.getText(packages) === "select") as ts.JsxElement[];
+  const select = selectors.find(node => nodes(node, child => (ts.isJsxSelfClosingElement(child) || ts.isJsxOpeningElement(child)) && child.tagName.getText(packages) === "SceneSelectionOptions").length);
+  assert.ok(select);
+  const packageHtml = renderToStaticMarkup(evaluate(select.getText(packages), { SceneSelectionOptions, ...packageScope }));
+  for (const [html, count] of [[flowHtml, 7], [nestedHtml, 6], [packageHtml, 7]] as const) {
+    assert.equal(countOption(html, "voice_qwen3_tts"), 1, html);
+    assert.equal(countOption(html, "audio"), 1, html);
+    assert.equal(countOption(html, "ordinary"), 1, html);
+    assert.equal((html.match(/<option/g) ?? []).length, count, html);
+    assert.match(html, /尚未过滤/);
+    assert.match(html, failed ? /目录读取失败/ : /正在读取能力目录/);
+    assert.doesNotMatch(html, /不可执行|已退役|没有可执行场景/);
+    assert.doesNotMatch(html, /<select[^>]*disabled/);
+  }
+}
+
+test("加载中/失败三类真实选择器保留全部原候选并明确尚未过滤，workspace/history 不变", () => {
   const input = fixture();
   const before = JSON.stringify(input);
-  for (const state of [{ capabilityCatalogLoaded: false, capabilityCatalogError: "" }, { capabilityCatalogLoaded: false, capabilityCatalogError: "目录读取失败" }]) {
+  for (const state of [{ capabilityCatalogLoaded: false, capabilityCatalogError: "" }, { capabilityCatalogLoaded: false, capabilityCatalogError: "目录读取失败" }, { capabilityCatalogLoaded: true, capabilityCatalogError: "目录读取失败" }]) {
     const scope = choices({ ...input, ...state });
-    const html = selectMarkup(designer, "选择配置场景", { ...designerProps(scope), sceneId: "voice_qwen3_tts", onSceneChange: () => {} });
-    assert.equal((html.match(/<option/g) ?? []).length, 1);
-    assert.match(html, /disabled/);
-    assert.match(html, state.capabilityCatalogError ? /目录读取失败/ : /正在读取能力目录/);
-    assert.doesNotMatch(html, /退役/);
+    assert.strictEqual(scope.selectableScenes, input.scenes);
+    assert.strictEqual(scope.executableScenes, input.scenes);
+    assertUnknownChoices(scope, !!state.capabilityCatalogError);
   }
   const scope = choices(input);
   for (const tag of ["History", "WorkflowRuns", "PackageRuns", "Library"]) {
@@ -180,14 +205,22 @@ test("真实能力 hook 在第二页完成前不 loaded；分页失败保留目�
   const originalFetch = globalThis.fetch;
   try {
     let finish: ((response: Response) => void) | undefined;
-    globalThis.fetch = (async (input: RequestInfo | URL) => String(input).includes("cursor=") ? new Promise<Response>(resolve => { finish = resolve; }) : json({ schemaVersion: 1, revision: "stable", capabilities: [builtinCapabilities[0]], hasMore: true, nextCursor: "next" })) as unknown as typeof fetch;
+    const audioCapability = builtinCapabilities.find(item => item.id === "core.audiocpp_tts");
+    assert.ok(audioCapability);
+    const otherCapabilities = builtinCapabilities.filter(item => item.id === "core.llm" || item.id === "core.scene");
+    globalThis.fetch = (async (input: RequestInfo | URL) => String(input).includes("cursor=") ? new Promise<Response>(resolve => { finish = resolve; }) : json({ schemaVersion: 1, revision: "stable", capabilities: [audioCapability], hasMore: true, nextCursor: "next" })) as unknown as typeof fetch;
     const pending = startCatalogHook();
     await flush(); assert.ok(finish); assert.equal(pending.state.loaded, false);
-    finish(json({ schemaVersion: 1, revision: "stable", capabilities: [builtinCapabilities[1]], hasMore: false }));
-    await flush(); assert.equal(pending.state.loaded, true); assert.equal(pending.state.capabilities.length, 2); pending.cleanup();
+    assertUnknownChoices(choices({ ...fixture(), capabilityCatalogLoaded: pending.state.loaded, capabilityCatalogError: pending.state.error, capabilities: pending.state.capabilities }), false);
+    finish(json({ schemaVersion: 1, revision: "stable", capabilities: otherCapabilities, hasMore: false }));
+    await flush(); assert.equal(pending.state.loaded, true); assert.equal(pending.state.capabilities.length, 3);
+    const confirmed = choices({ ...fixture(), capabilityCatalogLoaded: pending.state.loaded, capabilityCatalogError: pending.state.error, capabilities: pending.state.capabilities });
+    const confirmedHtml = selectMarkup(designer, "选择配置场景", { ...designerProps(confirmed), sceneId: "audio", onSceneChange: () => {} });
+    assertAvailable(confirmedHtml, 4); assert.doesNotMatch(confirmedHtml, /尚未过滤/); pending.cleanup();
     globalThis.fetch = (async () => json({ revision: "stable", capabilities: [], hasMore: true, nextCursor: "repeat" })) as unknown as typeof fetch;
     const failed = startCatalogHook(); await flush();
-    assert.equal(failed.state.loaded, false); assert.ok(failed.state.error); assert.strictEqual(failed.state.capabilities, builtinCapabilities); failed.cleanup();
+    assert.equal(failed.state.loaded, false); assert.ok(failed.state.error); assert.strictEqual(failed.state.capabilities, builtinCapabilities);
+    assertUnknownChoices(choices({ ...fixture(), capabilityCatalogLoaded: failed.state.loaded, capabilityCatalogError: failed.state.error, capabilities: failed.state.capabilities }), true); failed.cleanup();
   } finally { globalThis.fetch = originalFetch; }
 });
 

@@ -173,11 +173,11 @@ export default function App({ userId }: { userId: string }) {
   const [optionPresets, setOptionPresets] = useState<WorkflowOptionPreset[]>(initialWorkspace.optionPresets);
   const [sceneVersions, setSceneVersions] = useState<Record<SceneId, SceneVersionRecord>>(initialWorkspace.sceneVersions);
   const { capabilities, error: capabilityCatalogError, loaded: capabilityCatalogLoaded } = useCapabilities();
-  const sceneChoiceNotice = capabilityCatalogError || (!capabilityCatalogLoaded ? "正在读取能力目录…" : "");
+  const sceneChoiceNotice = capabilityCatalogError ? `能力目录读取失败，尚未过滤。${capabilityCatalogError}` : !capabilityCatalogLoaded ? "正在读取能力目录，尚未过滤…" : "";
   // Nested execution/binding follows publication; editing a draft must not change its published dependencies.
   const publishedWorkflows = useMemo(() => Object.fromEntries(scenes.map(scene => [scene.id, publishedSceneVersion(sceneVersions[scene.id])?.workflow ?? workflows[scene.id]])), [scenes, sceneVersions, workflows]);
-  const selectableScenes = useMemo(() => capabilityCatalogLoaded && !capabilityCatalogError ? filterSelectableScenes(scenes, workflows, capabilities, publishedWorkflows) : [], [scenes, workflows, publishedWorkflows, capabilities, capabilityCatalogLoaded, capabilityCatalogError]);
-  const executableScenes = useMemo(() => capabilityCatalogLoaded && !capabilityCatalogError ? filterSelectableScenes(scenes, publishedWorkflows, capabilities) : [], [scenes, publishedWorkflows, capabilities, capabilityCatalogLoaded, capabilityCatalogError]);
+  const selectableScenes = useMemo(() => capabilityCatalogLoaded && !capabilityCatalogError ? filterSelectableScenes(scenes, workflows, capabilities, publishedWorkflows) : scenes, [scenes, workflows, publishedWorkflows, capabilities, capabilityCatalogLoaded, capabilityCatalogError]);
+  const executableScenes = useMemo(() => capabilityCatalogLoaded && !capabilityCatalogError ? filterSelectableScenes(scenes, publishedWorkflows, capabilities) : scenes, [scenes, publishedWorkflows, capabilities, capabilityCatalogLoaded, capabilityCatalogError]);
   const workspaceRef = useRef<WorkspaceSnapshot>(initialWorkspace);
   const workspaceSaveQueueRef = useRef<RetainedSaveQueue<WorkspaceSnapshot> | null>(null);
   const workspaceAbortInFlightRef = useRef<() => void>(() => {});
