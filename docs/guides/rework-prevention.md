@@ -1,12 +1,13 @@
 # 返工预防：开工前自检与修 bug 二阶回归检查
 
-两份模板，配合 `AGENTS.md` 的「变更风险等级」使用：B/C 级开工前填第一份，收到 BLOCK 或修 bug 时补第二份。A 级可跳过，但仍要写清改了什么、跑了哪项检查。
+两份自检模板与三条送审前探针，配合 `AGENTS.md` 的「变更风险等级」使用：B/C 级开工前填第一份，送审前执行适用的探针，收到 BLOCK 或修 bug 时补第二份。A 级可跳过，但仍要写清改了什么、跑了哪项检查。
 
 模板不是勾选仪式：**勾选框不算通过，测试结果和可观察输出才算。** 填完的内容进 PR 描述或计划文档，不留在聊天里。
 
 ## 什么时候必须用
 
 - 新功能、行为修复、跨层改动（B/C 级）：开工前填「开工前 3 分钟自检」，结果进 PR 描述。
+- B/C 级送审前：逐条核对三条探针，涉及相应边界就必须执行；不适用的条目在 PR 中写明理由，不能等评审 BLOCK 后再补。
 - 收到评审 BLOCK：先补「修 bug 防二阶回归检查」，再写补丁。
 - 需求方改需求：先改验收契约，再改实现。
 
@@ -56,7 +57,7 @@
 
 ### 变异证据怎么写
 
-对核心断言做 1–3 处定向破坏，记录结果：
+对核心断言通常做 1–3 处定向破坏，记录结果；同一守卫接 N 个入口时，必须逐个入口单独变异，不受这个数量建议限制：
 
 - 删掉修复（还原到修复前的写法）→ 哪条测试红，红在哪一行断言。
 - 反转关键条件（`>=` 改 `>`、`is` 改 `is not`）→ 哪条测试红。
@@ -68,6 +69,64 @@
 git checkout -- <被改的文件>
 git diff --exit-code -- <被改的文件>   # 无输出、退出码 0 才算真的还原
 ```
+
+## 送审前三条探针（#352 BLOCK）
+
+这三条都是「送审前自证」，不是评审者替你发现；变异与用例要写进 PR 的「测试能否抓错」字段并附精确 head。
+
+下列证据固定在 [#352 原 BLOCK 评论](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018) 审阅的历史 head `c20c19c5a543f90e5ecf2df6a802b8c04da6cb12`，不是修复后的 head，也不冒充本次候选的验证结果。后续修复已合并，不改变这次暴露的送审缺口。
+
+### 1. 同一守卫接多个入口，变异必须逐个入口单独删
+
+**证据来源：** [#352 原 BLOCK §E「测试承重与变异」](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018)。作者六组变异全 KILLED；reviewer 另做 M7，只删管理端 `/api/v1/code-packages/{id}/runs` 的 opt-in、保留用户路由，新增 16 项加指定定向 79 项共 95 项全绿，exit 0，变异存活。两条 HTTP 路由一起删的 M5 被 KILLED，不能证明管理端单独承重：联合变异被另一入口的测试掩盖。该存活结论只覆盖实跑的 95 项，不扩大成全量测试结论。
+
+**执行步骤：**
+
+1. 列出「守卫 × 入口」矩阵，包括用户 HTTP 路由、管理 HTTP 路由、MCP dispatch、CLI 等所有接入点；接到 N 个入口就至少做 N 次独立变异。
+2. 每次只删除一个入口的校验接线、前置调用或 opt-in，其他入口保持不变；从被删的真实入口提交同一类非法输入，不能只调用共用 service。
+3. 每个入口各自有一条承重用例报红。对启动前置校验，基线断言拒绝且无 run、无预扣、无 worker；删该入口后，这些业务断言必须失败，不以导入、语法或哈希门禁失败算 KILLED。
+4. 按入口记录变异位置、命令、用例名、失败断言与 exit code，再还原并核验；不得只报「一起删」的联合变异或总 KILLED 数。
+
+### 2. action 未声明或缺失时，required 策略必须显式
+
+**证据来源：** [#352 原 BLOCK §B「required 按 action 收敛」](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018)。`resolve_action_required_keys(pkg, None)` 与未声明 action 返回空集，导致 `{packageRunId, inputs:{}}`、`rebuild_episode` 缺 `episode_no` 都 HTTP 200 建 run、启动 worker，required 前置校验对这类调用等于不存在。未声明别名 `adapt_source / audit_story / design_plan / design_visual_assets / produce_segment` 也能进入真实业务分支。包内后来报错不等于启动前拒绝，记录 worker 的 completed 也不证明真实业务成功。
+
+**执行步骤：**
+
+1. 在验收契约写明未知 action 的策略：直接拒绝，或把明确支持的别名映射到 canonical action 后按 canonical required 校验；不得让未匹配 action 默默返回空 required。
+2. 写明无 action 的默认策略：直接拒绝，或解析真实默认 action 后校验其 required；不能把「没传 action」当成「没有必填字段」。保留合法默认、canonical、别名以及无 action catalog 的单 action 包邻域。
+3. 至少分别补以下真实 HTTP 用例，且每条都断言 `400/PACKAGE_INPUT_INVALID`、无 run、无积分预扣、无 worker：
+   - 无 action 且 `inputs:{}`，缺少真实默认 action 的必填字段。
+   - 完全未知或未声明且不支持的 action。
+   - 已支持但未声明的别名缺 canonical 必填，例如 `rebuild_episode` 只传 `series`、缺 `episode_no`；其他真实别名逐项核对映射与 required，不能只遍历 manifest 目录。
+4. 分别把默认/别名 required 解析改回空集、撤掉未知 action 拒绝，确认对应 HTTP 业务断言报红；不能仅测 resolver 返回值，或把合法邻域一起误拒来制造红测。
+
+### 3. 可选字段的字符串空白语义必须写死
+
+**证据来源：** [#352 原 BLOCK §C「窄转换」](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018)。docstring 声明 `""`/`" "` 仍然非法，但 `_is_missing` 跳过它们，并把原值透传给 worker；真实 HTTP 入口的 `original_volume:" "` 返回 200。该反例是可选 number/integer 接收到空白字符串，规则同样要求可选字符串字段明确语义；不能因为可选就绕过类型或约束。
+
+**执行步骤：**
+
+1. 在契约中为每个可选字段选择一种空白语义：`""`/`" "` 算「缺失」还是「非法」。字段 absent、显式空白与合法非空值分别列出，docstring 与实现必须一致。
+2. 「缺失」策略至少一条真实 HTTP 用例：其他输入合法，提交 `""`/`" "` 后允许启动，断言实际交给 worker 的 payload 已移除该字段，而不是保留空白原值。
+3. 「非法」策略至少一条真实 HTTP 用例：其他输入合法，提交 `""`/`" "` 后断言 `400/PACKAGE_INPUT_INVALID`，且无 run、无预扣、无 worker。
+4. 两种情况各有真实 HTTP 断言，单个字段按已声明的策略执行；可用不同字段或契约 fixture 分别覆盖两种策略。不能只测字段 absent；保留真正 absent 与合法非空值的通过用例。
+5. 单独恢复「空白直接跳过并原样透传」的错误，确认对应 payload 或拒绝断言报红；只验证 HTTP 状态或 worker 被调用不足以证明缺失语义。
+
+### 送审证据怎么交付
+
+在 PR「测试能否抓错」字段逐项写入，不以测试数量或历史 #352 结果替代当前候选证据：
+
+```text
+送审 / 测试精确 head（完整 SHA）：
+探针 / 入口 / 单点变异（其他入口保持不变）：
+真实入口输入 / HTTP 状态与错误码 / run、预扣、worker 或 payload 断言：
+命令 / 用例名 / 失败断言 / exit code / KILLED：
+变异还原核验 / 还原后绿测：
+不适用的探针及理由：
+```
+
+先在精确 head 验基线绿，再逐点变异验业务断言红，还原后重新验绿并核对无变异残留；head 推进后重跑，不沿用旧 SHA 的结果。
 
 ## 修 bug 防二阶回归检查
 
