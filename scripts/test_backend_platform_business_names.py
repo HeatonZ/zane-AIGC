@@ -818,6 +818,64 @@ class ActionLabelServiceCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.packageRun["title"], "Title p_two · 第二")
         self.assertEqual(svc._action_labels["create_series"], "第一建剧")
 
+    async def test_custom_contribution_before_builtins_keeps_legacy_key_override(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        defaults = get_default_extension_registry()
+        custom = ExtensionContract(
+            package_ids=("custom_first",),
+            action_labels={"run_segment": "专属出片", "create_story_video": "自定义直出"},
+        )
+        reg = ExtensionRegistry((custom, *defaults.contracts()))
+        svc, repo = self._service(extensions=reg)
+        svc._manifests["custom_first"] = _make_manifest("custom_first")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+
+        legacy = _stored_run(
+            "prun_custom_first", "custom_first",
+            snapshot={"title": "custom_first", "inputs": {"action": "run_segment"}},
+        )
+        repo.runs[legacy.package_run_id] = legacy
+        got = await svc.get_run("custom_first", "prun_custom_first", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], "custom_first · 专属出片")
+
+        started = await svc.start_run(
+            "custom_first", StartPackageRunRequest(
+                packageRunId="prun_custom_first_start", inputs={"action": "run_segment"}, asyncMode=False
+            ),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(started.packageRun["title"], "Title custom_first · 专属出片")
+        self.assertEqual(svc._action_labels["run_segment"], "专属出片")
+        # Newer contribution-only labels still follow ordinary last-wins.
+        self.assertEqual(svc._action_labels["create_story_video"], "一键直出")
+
+    async def test_custom_contribution_after_builtins_overrides_both_key_sets(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        defaults = get_default_extension_registry()
+        custom = ExtensionContract(
+            package_ids=("custom_last",),
+            action_labels={"run_segment": "最后出片", "create_story_video": "最后直出"},
+        )
+        reg = ExtensionRegistry((*defaults.contracts(), custom))
+        svc, _ = self._service(extensions=reg)
+        svc._manifests["custom_last"] = _make_manifest("custom_last")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        for idx, (action, expected) in enumerate((
+            ("run_segment", "Title custom_last · 最后出片"),
+            ("create_story_video", "Title custom_last · 最后直出"),
+        )):
+            res = await svc.start_run(
+                "custom_last", StartPackageRunRequest(
+                    packageRunId=f"prun_custom_last_{idx}", inputs={"action": action}, asyncMode=False
+                ),
+                principal=principal, enforce_package_acl=False,
+            )
+            self.assertEqual(res.packageRun["title"], expected)
+
     async def test_old_record_titles_do_not_regress_across_read_paths(self) -> None:
         svc, repo = self._service()
         svc._manifests["drama_studio"] = _make_manifest("drama_studio")

@@ -233,6 +233,26 @@ def _extract_cursor_pair(cursor: str, *, expected_filter_hash: str) -> tuple[str
     return at, cid
 
 
+def _merge_action_labels(registry: ExtensionRegistry) -> dict[str, str]:
+    """Keep legacy labels as the base without letting built-ins erase earlier custom labels.
+
+    Built-in contracts now declare the migrated values themselves. A custom
+    contribution that precedes them in registry order must still win, as it did
+    before those values lived in contributions; only contributions that merely
+    repeat the legacy value are treated as base fallback.
+    """
+    legacy = get_legacy_action_labels()
+    builtin_ids = get_default_extension_registry().package_ids()
+    labels = dict(legacy)
+    for contract in registry.contracts():
+        is_builtin = bool(set(contract.package_ids) & builtin_ids)
+        for action, label in contract.action_labels.items():
+            if is_builtin and action in legacy and label == legacy[action]:
+                continue
+            labels[action] = label
+    return labels
+
+
 def _derive_package_run_title(
     snapshot: dict[str, Any] | None,
     *,
@@ -428,7 +448,7 @@ class CodePackageService:
     ) -> None:
         self._repo = repo
         self._extensions = extensions if extensions is not None else get_default_extension_registry()
-        self._action_labels: dict[str, str] = {**get_legacy_action_labels(), **self._extensions.action_labels()}
+        self._action_labels: dict[str, str] = _merge_action_labels(self._extensions)
         self._packages_root = packages_root.resolve() if packages_root is not None else None
         self._worker = js_worker or BunJsWorkerClient()
         self._scene_runner = scene_runner

@@ -4,7 +4,7 @@
 
 **Goal:** 只完成 G/A2：把 service 的短剧/故事动作标签迁到已有 `ExtensionContract.action_labels`，保持所有既有标题输出。
 
-**Architecture:** 短剧与故事扩展各持有原始标签，共享 action 使用相同旧值；registry 仍按贡献顺序全局聚合。`manage_assets` 也只有业务包动作路由，随业务扩展迁移；当前词典没有已证实的独立平台动作，完整迁出 29 项。扩展组合入口提供旧词典兼容聚合，供无 labels helper 和自定义 registry 的旧回退使用；不把已有 `create_story_video` 标签扩展到此前不认识它的无 labels helper。业务模块 import 只留在 extension 组合层，service 不硬编码具体业务模块名。
+**Architecture:** 短剧与故事扩展各持有原始标签，共享 action 使用相同旧值；registry 仍按贡献顺序全局聚合。`manage_assets` 也只有业务包动作路由，随业务扩展迁移；当前词典没有已证实的独立平台动作，完整迁出 29 项。扩展组合入口提供旧词典兼容聚合，供无 labels helper 和自定义 registry 的旧回退使用；不把已有 `create_story_video` 标签扩展到此前不认识它的无 labels helper。业务模块 import 只留在 extension 组合层，service 不硬编码具体业务模块名。内置贡献重复旧值时只作底值，不覆盖注册表中位于其前的自定义旧键；自定义之间及新标签仍按最后声明覆盖。
 
 **Tech Stack:** Python unittest / AST、现有 extension registry、Bun 本地门禁；不新增依赖。
 
@@ -34,7 +34,7 @@
 ## 验收契约（输入 → 可观察结果）
 
 1. service AST 与默认业务贡献 → 29 个迁移业务标签不在 service 字面量里，业务贡献旧值完整（含 `manage_assets`）；无标签或协议变化。
-2. 默认 / 空 registry / 自定义 labels / 重名 action → 完整旧标签输出等价，自定义覆盖旧标签，贡献间仍最后声明覆盖；不声明 labels 的包不报错。
+2. 默认 / 空 registry / 自定义 labels / 重名 action / 自定义前置内置后置 → 完整旧标签输出等价，自定义覆盖旧标签（前置或后置均保留旧键覆盖），贡献间仍最后声明覆盖；不声明 labels 的包不报错。
 3. 旧 snapshot（无 title、title=package id、已保存中文 title）与 helper 未传/传空 labels → 29 个旧标签标题、snapshot 原值与显式 labels 语义保持；无 labels helper 与空 registry 不新增 `create_story_video` 翻译，但 29 个旧标签都从兼容聚合回退。
 4. start / get / list / admin / cancel fast path → 原完整标题与关键响应、状态、revision 等价；空白/未知 action、非法 snapshot、199/200/201 字符和超长输入遵循原算法。
 5. tools/list 与现有 MCP digest → 未修改 digest 常量，纯函数和进程内 HTTP 基线通过；无外部服务或生产调用。
@@ -56,7 +56,7 @@
 | root/package tools/list | 实际目录与合成 fixture，既有 digest | 工具/schema/响应不变 → 相同；现有契约 suite |
 | CLI / deny fallback / 创建与写入守卫 | 与本次标签修改无调用接线变化 | 不修改；完整门禁覆盖既有测试，不新增准入断言 |
 
-重点反例：缺 title 与 title=package id；空 labels 不等于缺省 labels；贡献共享键值一致但自定义最后覆盖；custom registry 不能丢失旧回退；无 labels helper 不新增 `create_story_video` 翻译，未知 action 仍显示原值。每项落实到下列定向测试。
+重点反例：缺 title 与 title=package id；空 labels 不等于缺省 labels；贡献共享键值一致但自定义最后覆盖；自定义 contribution 排在默认内置之前仍保留旧键覆盖而后置新标签仍最后覆盖；custom registry 不能丢失旧回退；无 labels helper 不新增 `create_story_video` 翻译，未知 action 仍显示原值。每项落实到下列定向测试。
 
 ## Task 1: 计划与 Draft PR
 
