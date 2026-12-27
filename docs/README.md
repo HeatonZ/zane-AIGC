@@ -99,6 +99,8 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-28：[AI 文档 MCP 入口按 extension contribution 分组](superpowers/plans/2026-12-28-g-docs-contribution.md) — 只做 G/A1：逐 contribution 输出运营 MCP endpoint、工具表与入口说明，用现有元数据替代硬编码短剧标题；零贡献、同名工具、确定性与 digest 回归有测试。
+
 - 2026-12-27：[Package MCP 热更新契约门禁](superpowers/plans/2026-12-27-package-mcp-hotupdate-contract.md) — 真实 generation 路由与工具名称/schema 严格漂移校验；本地 `$ref` 只支持正常 schema 位置，指向 annotation/literal 子树显式 fail-closed；比较前 JSON detach，避免共享对象别名路径漏检，未引用文案仍保持自由。
 
 - 2026-12-27：[Package 输入/返回校验 BLOCK 修复](superpowers/plans/2026-12-27-package-input-validation.md) — PR #352 的 action、窄转换、递归 schema、管理员 HTTP 与输出安全错误验证报告。
