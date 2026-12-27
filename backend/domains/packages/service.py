@@ -578,6 +578,10 @@ class CodePackageService:
             return
         self._heartbeat_task = asyncio.create_task(self._lease_heartbeat_loop(), name="pkg-lease-heartbeat")
 
+    def in_flight_run_count(self) -> int:
+        """Count live package tasks owned by this generation (asyncMode and shielded sync share the registry)."""
+        return sum(1 for task in tuple(self._active_tasks.values()) if not task.done())
+
     async def shutdown(self) -> None:
         """Stop the lease heartbeat loop; idempotent and safe when it never started."""
         task = self._heartbeat_task
