@@ -1,14 +1,14 @@
 import { ChevronDown, RefreshCw } from "lucide-react";
+import SceneSelectionOptions from "./SceneSelectionOptions";
 import { useEffect, useState } from "react";
 import {
   loadAdminSceneDetail,
-  loadAdminScenes,
   loadAdminSceneVersion,
   type AdminSceneDetail,
-  type AdminSceneSummary,
 } from "../lib/api";
 import type {
   JsonValue,
+  SceneModule,
   WorkflowFieldType,
   WorkflowStepDefinition,
   WorkflowStepInput,
@@ -41,15 +41,18 @@ function defaultLiteralForInput(value: JsonValue | undefined): string {
 /** 嵌套场景步骤（kind: "scene"）的子场景与版本选择：读写 step.scene，并在运行时展开为子场景的具体步骤。 */
 export default function SceneStepConfig({
   currentSceneId,
+  selectableScenes,
+  sceneChoiceNotice,
   step,
   onChange,
 }: {
   currentSceneId: string;
+  selectableScenes: readonly SceneModule[];
+  sceneChoiceNotice?: string;
   step: WorkflowStepDefinition;
   onChange(step: WorkflowStepDefinition): void;
 }) {
-  const [scenes, setScenes] = useState<AdminSceneSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [detail, setDetail] = useState<AdminSceneDetail | null>(null);
@@ -63,43 +66,31 @@ export default function SceneStepConfig({
       ? String(rawVersion)
       : "";
 
-  const candidates = scenes.filter((item) => item.sceneId !== currentSceneId);
-  const selected = candidates.find((item) => item.sceneId === targetSceneId);
-  const versions = detail?.sceneId === targetSceneId ? detail.versions : [];
-  const effectiveVersion = pinnedVersion ? Number(pinnedVersion) : selected?.publishedVersion ?? detail?.publishedVersion ?? null;
+  // Reuse App's complete projection instead of treating one /scenes page as the whole catalog.
+  const candidates = selectableScenes.filter((item) => item.id !== currentSceneId);
+  const selected = candidates.find((item) => item.id === targetSceneId);
+  const selectedDetail = detail?.sceneId === targetSceneId ? detail : null;
+  const versions = selectedDetail?.versions ?? [];
+  const effectiveVersion = pinnedVersion ? Number(pinnedVersion) : selectedDetail?.publishedVersion ?? null;
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
     setError("");
-    loadAdminScenes({ limit: 100 }, controller.signal)
-      .then((page) => {
-        if (!controller.signal.aborted) {
-          setScenes(page.items);
-          setLoading(false);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setScenes([]);
-        setLoading(false);
-        setError(reason instanceof Error ? reason.message : "无法读取场景列表");
-      });
-    return () => controller.abort();
-  }, [refresh]);
-
-  useEffect(() => {
     if (!targetSceneId) {
       setDetail(null);
+      setLoading(false);
       return;
     }
     const controller = new AbortController();
+    setLoading(true);
     loadAdminSceneDetail(targetSceneId, controller.signal)
       .then((loaded) => {
-        if (!controller.signal.aborted) setDetail(loaded);
+        if (!controller.signal.aborted) { setDetail(loaded); setLoading(false); }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setDetail(null);
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setError(reason instanceof Error ? reason.message : "无法读取场景详情");
+        }
       });
     return () => controller.abort();
   }, [targetSceneId, refresh]);
@@ -183,7 +174,8 @@ export default function SceneStepConfig({
           <div className="select-wrap">
             <select
               className="text-input"
-              value={targetSceneId}
+              value={selected ? targetSceneId : ""}
+              disabled={!candidates.length}
               onChange={(event) =>
                 writeConfig({
                   sceneId: event.target.value,
@@ -192,16 +184,7 @@ export default function SceneStepConfig({
               }
               aria-label="目标场景"
             >
-              <option value="">选择子场景</option>
-              {!selected && targetSceneId && (
-                <option value={targetSceneId}>{targetSceneId}（未在当前列表中）</option>
-              )}
-              {candidates.map((item) => (
-                <option key={item.sceneId} value={item.sceneId}>
-                  {item.name || item.sceneId}（{item.sceneId}）
-                  {item.publishedVersion ? ` · 已发布 v${item.publishedVersion}` : " · 未发布"}
-                </option>
-              ))}
+              <SceneSelectionOptions scenes={candidates} selectedId={targetSceneId} placeholder="选择子场景" notice={sceneChoiceNotice} />
             </select>
             <ChevronDown size={13} />
           </div>
@@ -220,7 +203,7 @@ export default function SceneStepConfig({
             >
               <option value="">
                 自动跟踪最新已发布版
-                {selected?.publishedVersion ? `（当前 v${selected.publishedVersion}）` : ""}
+                {selectedDetail?.publishedVersion ? `（当前 v${selectedDetail.publishedVersion}）` : ""}
               </option>
               {pinnedVersion && !versions.some((v) => String(v.version) === pinnedVersion) && (
                 <option value={pinnedVersion}>固定 v{pinnedVersion}</option>
@@ -251,7 +234,7 @@ export default function SceneStepConfig({
       {targetSceneId && targetSceneId === currentSceneId && (
         <div className="designer-profile-error">不能调用当前场景自身，否则会触发循环引用错误。</div>
       )}
-      {selected && !selected.publishedVersion && (
+      {selected && selectedDetail && !selectedDetail.publishedVersion && (
         <div className="designer-profile-error">该子场景尚未发布任何版本，执行时会报错；请先发布该子场景。</div>
       )}
       {syncNotice && <small className="field-help">{syncNotice}</small>}

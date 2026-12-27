@@ -13,6 +13,27 @@
 3. 定向测试 → lint/typecheck → Bun 测试；针对过滤与 UI 绑定做定向变异。
 4. Draft PR 交 lead 独立评审，不合并、不部署。版本仅在合并前升至最新 origin/main 之上。
 
+## 接手自检与验收细化（2026-12-27）
+- 范围：保留当前 worktree / Draft PR #355，仅收尾 UI 投影与测试；不改 speed、后端 API、历史数据或生产，不升版、不合并、不部署、不写 PR 评论；独立评审由 lead 安排。
+- 正常输入：目录完整且含 core.audiocpp_tts / 普通能力 → flows、嵌套、包新绑定真实 option 保留可用项，退役 voice_qwen3_tts 为 0；同名场景改用合法能力仍保留，不硬编码名称。
+- 发布/草稿邻域：flows 按当前草稿，嵌套/包按最新发布工作流；父场景嵌套依赖按子场景发布工作流判断，不因子场景未发布的草稿变化误隐藏。
+- 最坏输入：目录加载中、失败、分页未完成 → 禁用加载/错误提示；空目录、缺失工作流、混合缺失能力、缺失/循环嵌套 → 无非法候选；manual/control/空步骤保留。
+- 保持不变：历史列表仍收到原 scenes，原 workspace 未被过滤；历史 run / scene detail GET 可读取退役场景；选择器不自动写回或删除旧选择。
+- 最可能 BLOCK：漏传过滤列表（AST 执行真实 JSX 并 SSR）；draft/publication 混用（相反发布/草稿夹具）；场景 API 第一页误当完整候选（嵌套候选直接使用完整 UI 投影，不另读分页列表）。
+- 红测证据：交接报告初始 0 pass / 9 fail；本次接手初版已实际 9 pass / 0 fail，新增缺口用例先红再修。
+- 变异：临时去掉 helper 过滤 / 断掉 App 过滤透传 → 承重 SSR option 断言必须红；try/finally 原字节恢复并核对 SHA256，不用 git checkout，不动共享 node_modules/junction。
+- 基线：计划提交 a8a0968；精确交付 HEAD、命令结果与未验证项在最终报告交给 lead。
+
+## 接手执行记录
+- 本次新增红测：14 项中 11 pass / 3 fail；失败分别为子场景第一页面遗漏 audiocpp、父 draft 错用子 draft 判退役、capability kind 的 core.scene 未递归检查缺失/循环引用。
+- 修复后定向测试（helper、option SSR、AST/真实 JSX 集成、历史/API）：38 pass / 0 fail；typecheck 通过。lint 通过且仅有未改文件 McpToolStepConfig.tsx / UserPortal.tsx 的既有 no-useless-fallback-in-spread 警告。
+- Ruling：嵌套选择器复用 App 的完整发布投影，不再单独读场景列表第一页；详情与历史版本仍走现有 GET，失败保留已读取详情并提示错误。若工作区遗漏了合法场景，此投影也无法展示，需由 lead 在真实工作区检查。
+- Ruling：草稿父场景按已发布子工作流检查依赖；没有发布记录时保留既有 draft fallback，不增加“必须已发布”的新门禁。固定历史版本的能力兼容性不在本次版本校验范围内。
+- docs:structure:check 通过；docs:ai:check 首次因 PATH 无 Python 失败，ci:local 使用交接指定 ZANE_PYTHON 解释器重新验证并通过（Bun 389 pass / 0 fail；Python 与静态门禁全部通过）。
+- 变异 remove-retired-filter：helper 直接返回原 scenes，真实 flows / 嵌套 / 包 option 断言红，3 pass / 3 fail，退出 1。try/finally 恢复前后 SHA256 均为 `9f42b6f6567ccc5d7c5483ed943ece2d7f2cbdc7664b1a2d83d6ccf248b7193d`。
+- 变异 disconnect-flow-projection：App 给 flows 透传原 scenes，真实 flows option 与加载状态断言红，4 pass / 2 fail，退出 1。try/finally 恢复前后 SHA256 均为 `bd741014bc3d6517a01c40b753e80d1079574876d3b8234cf375ded928eff42b`。
+- 未验证：未启动浏览器/真实工作区链路，GET 证据为真实客户端加受控 HTTP 回执；独立评审由 lead 另派。当前不升版/merge/deploy，PR 保持 Draft 且不写评论。
+
 ## 反例/风险
 - 缺失工作流不能当作可执行；空步骤合法（可编辑新场景）。嵌套引用缺失/循环 fail closed。
 - 能力目录读取失败不以旧 builtin 目录冒充当前目录；显示错误/等待，不给新候选。

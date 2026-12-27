@@ -5,12 +5,13 @@ import { loadWorkflowCapabilities } from "../lib/api";
 export function useCapabilities() {
   const [capabilities, setCapabilities] = useState<CapabilityDefinition[]>(builtinCapabilities);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let active = true;
-    loadWorkflowCapabilities().then((result) => { if (active) { setCapabilities(withBuiltinCapabilityUsage(result.capabilities)); setError(""); } }).catch((reason: unknown) => {
+    loadWorkflowCapabilities().then((result) => { if (active) { setCapabilities(withBuiltinCapabilityUsage(result.capabilities)); setLoaded(true); setError(""); } }).catch((reason: unknown) => {
       if (active) setError(reason instanceof Error ? reason.message : "能力目录加载失败");
     });
     return () => { active = false; };
   }, []);
-  return { capabilities, error };
+  return { capabilities, error, loaded };
 }
