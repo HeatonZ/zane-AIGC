@@ -1,11 +1,16 @@
-import { createInterface } from "node:readline";
 import vm from "node:vm";
+import { writeSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const MAX_CODE_BYTES = 64 * 1024;
 const MAX_OUTPUT_BYTES = 1048576;
 const MAX_LOG_LINES = 200;
 const MAX_LOG_BYTES = 32 * 1024;
+// Unified JSON-RPC frame budget shared with backend/js_worker/client.py
+// (`_MAX_WORKER_FRAME_BYTES`): the whole UTF-8 line including trailing newline.
+// Include envelope headroom for the existing 4 MiB serialized KV value contract.
+const MAX_FRAME_BYTES = 4 * 1024 * 1024 + 64 * 1024;
+const MAX_LINE_CONTENT_BYTES = MAX_FRAME_BYTES - 1;
 
 // Reserve stdout strictly for JSON-RPC frames; redirect package console.* to stderr.
 const writeStdout = process.stdout.write.bind(process.stdout);
@@ -19,11 +24,40 @@ for (const m of ["log", "info", "warn", "error", "debug"]) {
   };
 }
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const lineQueue = [];
 let nextWaiter = null;
+let pendingChunks = [];
+let pendingLength = 0;
+let inputClosed = false;
+let frameOverflowed = false;
 
-rl.on("line", (line) => {
+function emitProtocolErrorAndExit(message) {
+  if (frameOverflowed) return;
+  frameOverflowed = true;
+  const line = JSON.stringify({
+    jsonrpc: "2.0",
+    id: "main",
+    error: { code: "WORKER_PROTOCOL_ERROR", message },
+  }) + "\n";
+  try {
+    writeSync(1, Buffer.from(line, "utf8"));
+  } catch {
+    try {
+      writeStdout(line);
+    } catch {
+      /* ignore */
+    }
+  }
+  process.exit(1);
+}
+
+function deliverLine(lineBuffer) {
+  if (lineBuffer.length > MAX_LINE_CONTENT_BYTES) {
+    emitProtocolErrorAndExit("Python→JS Worker 帧超过 4 MiB + 64 KiB（4259840 字节，含换行）上限");
+    return;
+  }
+  let line = lineBuffer.toString("utf8");
+  if (line.endsWith("\r")) line = line.slice(0, -1);
   if (!line.trim()) return;
   if (nextWaiter) {
     const resolve = nextWaiter;
@@ -32,25 +66,93 @@ rl.on("line", (line) => {
   } else {
     lineQueue.push(line);
   }
+}
+
+function takePendingLine(piece) {
+  if (pendingChunks.length === 0) return piece;
+  const line = Buffer.concat([...pendingChunks, piece], pendingLength + piece.length);
+  pendingChunks = [];
+  pendingLength = 0;
+  return line;
+}
+
+process.stdin.on("data", (chunk) => {
+  if (frameOverflowed || inputClosed) return;
+  let offset = 0;
+  while (offset < chunk.length && !frameOverflowed) {
+    const newline = chunk.indexOf(0x0a, offset);
+    if (newline === -1) {
+      const piece = chunk.subarray(offset);
+      if (pendingLength + piece.length > MAX_LINE_CONTENT_BYTES) {
+        emitProtocolErrorAndExit("Python→JS Worker 帧超过 4 MiB + 64 KiB（4259840 字节，含换行）上限");
+        return;
+      }
+      if (piece.length > 0) {
+        pendingChunks.push(piece);
+        pendingLength += piece.length;
+      }
+      return;
+    }
+    const piece = chunk.subarray(offset, newline);
+    if (pendingLength + piece.length > MAX_LINE_CONTENT_BYTES) {
+      emitProtocolErrorAndExit("Python→JS Worker 帧超过 4 MiB + 64 KiB（4259840 字节，含换行）上限");
+      return;
+    }
+    const line = takePendingLine(piece);
+    offset = newline + 1;
+    deliverLine(line);
+  }
 });
 
-rl.on("close", () => {
+function finishInput(flushPending) {
+  if (inputClosed) return;
+  if (flushPending && !frameOverflowed && pendingLength > 0) {
+    const line = Buffer.concat(pendingChunks, pendingLength);
+    pendingChunks = [];
+    pendingLength = 0;
+    deliverLine(line);
+    if (frameOverflowed) return;
+  }
+  inputClosed = true;
   if (nextWaiter) {
     const resolve = nextWaiter;
     nextWaiter = null;
     resolve(null);
-  } else {
-    lineQueue.push(null);
   }
-});
+}
+
+process.stdin.on("end", () => finishInput(true));
+process.stdin.on("close", () => finishInput(false));
 
 function readLine() {
   if (lineQueue.length > 0) {
     return Promise.resolve(lineQueue.shift());
   }
+  if (inputClosed) return Promise.resolve(null);
   return new Promise((resolve) => {
     nextWaiter = resolve;
   });
+}
+
+function closeInput() {
+  if (!inputClosed) {
+    inputClosed = true;
+    try {
+      process.stdin.pause();
+    } catch {
+      /* ignore */
+    }
+    try {
+      process.stdin.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
+  if (nextWaiter) {
+    const resolve = nextWaiter;
+    nextWaiter = null;
+    resolve(null);
+  }
 }
 
 let rpcSeq = 0;
@@ -90,7 +192,12 @@ function releaseAbortController(controller) {
 }
 
 function writeMessage(obj) {
-  writeStdout(JSON.stringify(obj) + "\n");
+  const line = JSON.stringify(obj) + "\n";
+  if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
+    emitProtocolErrorAndExit("JS→Python Worker 帧超过 4 MiB + 64 KiB（4259840 字节，含换行）上限");
+    return;
+  }
+  writeStdout(line);
 }
 
 function makeError(code, message) {
@@ -104,7 +211,12 @@ async function hostCall(method, params) {
   const replyPromise = new Promise((resolve, reject) => {
     pendingReplies.set(id, { resolve, reject });
   });
-  writeMessage({ jsonrpc: "2.0", id, method, params });
+  try {
+    writeMessage({ jsonrpc: "2.0", id, method, params });
+  } catch (err) {
+    pendingReplies.delete(id);
+    throw err;
+  }
   return replyPromise;
 }
 
@@ -651,7 +763,7 @@ async function main() {
         else if (msg.method === "present_admin_runs") result = await presentAdminRuns(msg.params || {});
         else throw makeError("UNKNOWN_METHOD", `Unsupported worker method: ${msg.method}`);
         writeMessage({ jsonrpc: "2.0", id: msg.id, result });
-        rl.close();
+        closeInput();
       } catch (err) {
         writeMessage({
           jsonrpc: "2.0",
@@ -661,7 +773,7 @@ async function main() {
             message: err instanceof Error ? err.message : String(err),
           },
         });
-        rl.close();
+        closeInput();
       }
     })();
   }
