@@ -74,6 +74,7 @@
 
 历史验收与事故记录：
 
+- [2026-12-27-h3-external-audio-measurement.md](archive/2026-12-27-h3-external-audio-measurement.md) — PR357返工精确head的真实PCM/AAC数值、固定参数、tail窗口与产物sha。
 - [2026-12-27-h3-external-audio-evidence.md](archive/2026-12-27-h3-external-audio-evidence.md) — H3 none / audio.cpp 外轨 CPU 红绿、PCM/AAC、六组变异证据与未完成门禁；Draft 交付，不合并或部署。
 
 - [2026-12-15-image-generation-failures.md](archive/2026-12-15-image-generation-failures.md) — 近期生图失败分组、默认输入与错误摘要修复、验证和部署边界。
