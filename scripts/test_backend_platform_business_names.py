@@ -876,6 +876,31 @@ class ActionLabelServiceCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(res.packageRun["title"], expected)
 
+    async def test_custom_only_registry_using_default_package_id_is_still_custom(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((
+            ExtensionContract(package_ids=("third_party",), action_labels={"run_segment": "先"}),
+            ExtensionContract(package_ids=("drama_studio",), action_labels={"run_segment": "分段出片"}),
+        ))
+        svc, repo = self._service(extensions=reg)
+        svc._manifests["drama_studio"] = _make_manifest("drama_studio")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        legacy = _stored_run(
+            "prun_custom_pkg_id", "drama_studio",
+            snapshot={"title": "drama_studio", "inputs": {"action": "run_segment"}},
+        )
+        repo.runs[legacy.package_run_id] = legacy
+        got = await svc.get_run("drama_studio", "prun_custom_pkg_id", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], "drama_studio · 分段出片")
+        started = await svc.start_run(
+            "drama_studio", StartPackageRunRequest(
+                packageRunId="prun_custom_pkg_start", inputs={"action": "run_segment"}, asyncMode=False
+            ),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(started.packageRun["title"], "Title drama_studio · 分段出片")
+
     async def test_old_record_titles_do_not_regress_across_read_paths(self) -> None:
         svc, repo = self._service()
         svc._manifests["drama_studio"] = _make_manifest("drama_studio")

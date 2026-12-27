@@ -242,10 +242,13 @@ def _merge_action_labels(registry: ExtensionRegistry) -> dict[str, str]:
     repeat the legacy value are treated as base fallback.
     """
     legacy = get_legacy_action_labels()
-    builtin_ids = get_default_extension_registry().package_ids()
+    builtin_contracts = get_default_extension_registry().contracts()
     labels = dict(legacy)
     for contract in registry.contracts():
-        is_builtin = bool(set(contract.package_ids) & builtin_ids)
+        is_builtin = any(
+            contract.package_ids == builtin.package_ids and dict(contract.action_labels) == dict(builtin.action_labels)
+            for builtin in builtin_contracts
+        )
         for action, label in contract.action_labels.items():
             if is_builtin and action in legacy and label == legacy[action]:
                 continue

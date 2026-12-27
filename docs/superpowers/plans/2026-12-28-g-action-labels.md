@@ -4,7 +4,7 @@
 
 **Goal:** 只完成 G/A2：把 service 的短剧/故事动作标签迁到已有 `ExtensionContract.action_labels`，保持所有既有标题输出。
 
-**Architecture:** 短剧与故事扩展各持有原始标签，共享 action 使用相同旧值；registry 仍按贡献顺序全局聚合。`manage_assets` 也只有业务包动作路由，随业务扩展迁移；当前词典没有已证实的独立平台动作，完整迁出 29 项。扩展组合入口提供旧词典兼容聚合，供无 labels helper 和自定义 registry 的旧回退使用；不把已有 `create_story_video` 标签扩展到此前不认识它的无 labels helper。业务模块 import 只留在 extension 组合层，service 不硬编码具体业务模块名。内置贡献重复旧值时只作底值，不覆盖注册表中位于其前的自定义旧键；自定义之间及新标签仍按最后声明覆盖。
+**Architecture:** 短剧与故事扩展各持有原始标签，共享 action 使用相同旧值；registry 仍按贡献顺序全局聚合。`manage_assets` 也只有业务包动作路由，随业务扩展迁移；当前词典没有已证实的独立平台动作，完整迁出 29 项。扩展组合入口提供旧词典兼容聚合，供无 labels helper 和自定义 registry 的旧回退使用；不把已有 `create_story_video` 标签扩展到此前不认识它的无 labels helper。业务模块 import 只留在 extension 组合层，service 不硬编码具体业务模块名。内置贡献重复旧值时只作底值，不覆盖注册表中位于其前的自定义旧键；识别以 package_ids 与默认贡献的完整 action_labels 同时相等为准，不只看包 ID。自定义之间及新标签仍按最后声明覆盖；自定义 registry 使用默认包 ID 也不丢弃显式旧键覆盖。
 
 **Tech Stack:** Python unittest / AST、现有 extension registry、Bun 本地门禁；不新增依赖。
 
