@@ -76,12 +76,14 @@ class GenerationBundle:
     frontend_handle: Any | None = field(default=None, repr=False)
     active_requests: int = field(default=0, init=False)
     active_workers: int = field(default=0, init=False)
+    in_flight_package_runs: Callable[[], int] = field(default=lambda: 0, repr=False)
     retiring: bool = field(default=False, init=False)
     closed: bool = field(default=False, init=False)
     started_at: float = field(default_factory=time.time, init=False)
     activated_at: float | None = field(default=None, init=False)
     retired_at: float | None = field(default=None, init=False)
     _drained_since: float | None = field(default=None, init=False, repr=False)
+    _package_probe_failed: bool = field(default=False, init=False, repr=False)
 
     def close_once(self) -> None:
         if self.closed:
@@ -264,6 +266,40 @@ class RuntimeHost:
         from backend.hotupdate.loader import GenerationLoader
 
         return GenerationLoader(snapshot, generation_id, protected_alias_modules())
+
+    @staticmethod
+    def _package_run_probe(package_service: Any | None) -> Callable[[], int]:
+        """Bind to this generation's service, never the host's current generation or a shared DB."""
+        if package_service is None:
+            return lambda: 0  # Legacy builds/test factories without a package service own no package tasks.
+        count = getattr(package_service, "in_flight_run_count", None)
+        if callable(count):
+            return count
+        # Rollback can load a pre-probe service; it already owns the same task registry.
+        active_tasks = getattr(package_service, "_active_tasks", None)
+        if isinstance(active_tasks, dict):
+            return lambda: sum(1 for task in tuple(active_tasks.values()) if not task.done())
+        log("warn", "hotupdate.package_run_probe_unavailable")
+        return lambda: 1  # An unobservable nonempty service must not release a live snapshot.
+
+    @staticmethod
+    def _in_flight_package_runs(generation: GenerationBundle) -> int:
+        try:
+            count = generation.in_flight_package_runs()
+            if type(count) is not int or count < 0:
+                raise ValueError("invalid in-flight package run count")
+            generation._package_probe_failed = False
+            return count
+        except Exception as exc:
+            if not generation._package_probe_failed:
+                generation._package_probe_failed = True
+                log(
+                    "warn",
+                    "hotupdate.package_run_probe_failed",
+                    generationId=generation.generation_id,
+                    errorType=type(exc).__name__,
+                )
+            return 1
 
     def _check_update_root(self, snapshot: Path) -> Path:
         resolved = snapshot.resolve()
@@ -491,8 +527,8 @@ class RuntimeHost:
                         snapshot_root=code_snapshot,
                     )
                 )
+                services = result.get("services") or {}
                 if self.admission_gate is not None:
-                    services = result.get("services", {})
                     if any(
                         getattr(services.get(name), "_admission_gate", None) is not self.admission_gate
                         for name in ("run_service", "package_service")
@@ -503,6 +539,7 @@ class RuntimeHost:
                             message="candidate services do not share the configured admission gate",
                             stage="lifecycle",
                         )
+                package_service = services.get("package_service") if isinstance(services, dict) else None
                 built = GenerationBundle(
                     generation_id=generation_id,
                     release_id=release_id,
@@ -512,6 +549,7 @@ class RuntimeHost:
                     public_app=result["public_app"],
                     executor=result["executor"],
                     close=result["close"],
+                    in_flight_package_runs=self._package_run_probe(package_service),
                 )
         except BaseException:
             if frontend_handle is not None:
@@ -671,7 +709,11 @@ class RuntimeHost:
             if generation.closed:
                 self._retained.remove(generation)
                 continue
-            if generation.active_requests or generation.active_workers:
+            if (
+                generation.active_requests
+                or generation.active_workers
+                or self._in_flight_package_runs(generation)
+            ):
                 generation._drained_since = None
                 delay = _DRAIN_POLL_SECONDS
             else:
@@ -954,8 +996,7 @@ class RuntimeHost:
             )
             return self.status()
 
-    @staticmethod
-    def _generation_status(generation: GenerationBundle, *, current: bool) -> dict[str, Any]:
+    def _generation_status(self, generation: GenerationBundle, *, current: bool) -> dict[str, Any]:
         return {
             "generationId": generation.generation_id,
             "releaseId": generation.release_id,
@@ -964,6 +1005,7 @@ class RuntimeHost:
             "snapshotRoot": str(generation.snapshot_root),
             "activeRequests": generation.active_requests,
             "activeWorkers": generation.active_workers,
+            "activePackageRuns": self._in_flight_package_runs(generation),
             "retiring": generation.retiring,
             "closed": generation.closed,
             "current": current,
@@ -980,6 +1022,7 @@ class RuntimeHost:
             "sourceSha": None,
             "activeRequests": 0,
             "activeWorkers": 0,
+            "activePackageRuns": 0,
         }
         retained: list[dict[str, Any]] = []
         if self._current is not None:
@@ -1010,6 +1053,7 @@ class RuntimeHost:
             "snapshotRefs": {str(path): count for path, count in self._snapshot_refs.items() if count > 0},
             "activeRequests": current.get("activeRequests", 0),
             "activeWorkers": current.get("activeWorkers", 0),
+            "activePackageRuns": current.get("activePackageRuns", 0),
         }
 
     def _retain_snapshot(self, snapshot: Path) -> None:
