@@ -1,0 +1,115 @@
+{
+  "revision": 1,
+  "workflow": {
+    "inputs": [
+      {
+        "key": "text",
+        "label": "台词",
+        "type": "textarea",
+        "required": true
+      },
+      {
+        "key": "mode",
+        "label": "生成模式（auto/voice_clone/voice_design/custom_voice）",
+        "type": "text",
+        "required": false,
+        "defaultValue": "auto"
+      },
+      {
+        "key": "voice_description",
+        "label": "声音描述（voice_design 优先）",
+        "type": "textarea",
+        "required": false
+      },
+      {
+        "key": "instruct",
+        "label": "声音指令（voice_description 为空时使用）",
+        "type": "textarea",
+        "required": false
+      },
+      {
+        "key": "voice_id",
+        "label": "内置音色（仅 US_Emma/US_James/UK_George/UK_Charlotte）",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "reference_audio",
+        "label": "参考音频（voice_clone 用）",
+        "type": "audio_list",
+        "required": false
+      },
+      {
+        "key": "reference_text",
+        "label": "参考台词",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "seed",
+        "label": "随机种子",
+        "type": "number",
+        "required": false
+      }
+    ],
+    "steps": [
+      {
+        "id": "generate",
+        "name": "audio.cpp TTS",
+        "kind": "capability",
+        "capabilityId": "core.audiocpp_tts",
+        "capabilityConfig": {
+          "family": "ming3_tts",
+          "language": "zh"
+        },
+        "inputs": [
+          {
+            "key": "text",
+            "sourceRef": "input.text"
+          },
+          {
+            "key": "mode",
+            "sourceRef": "input.mode"
+          },
+          {
+            "key": "voice_description",
+            "sourceRef": "input.voice_description"
+          },
+          {
+            "key": "instruct",
+            "sourceRef": "input.instruct"
+          },
+          {
+            "key": "voice_id",
+            "sourceRef": "input.voice_id"
+          },
+          {
+            "key": "reference_audio",
+            "sourceRef": "input.reference_audio"
+          },
+          {
+            "key": "reference_text",
+            "sourceRef": "input.reference_text"
+          },
+          {
+            "key": "seed",
+            "sourceRef": "input.seed"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "audio",
+            "type": "audio_list"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "key": "audio",
+        "type": "audio_list",
+        "sourceRef": "step.generate.outputs.audio"
+      }
+    ]
+  }
+}

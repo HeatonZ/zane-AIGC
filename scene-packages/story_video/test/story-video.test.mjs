@@ -76,6 +76,47 @@ function createMockFramework() {
   };
 }
 
+describe("audio.cpp voice routing contract", () => {
+  test("one-click uses clone with a reference, design with voice instruction without one", async () => {
+    for (const useReference of [true, false]) {
+      const fw = createMockFramework();
+      const pkg = createPackage(fw);
+      const reference = { assetId: "voice-ref", assetVersion: 1 };
+      await pkg.run({ inputs: {
+        story: "第一句故事。第二句故事。", narrative_gate: "off", bgm_mode: "none",
+        images: [{ assetId: "image-1", assetVersion: 1 }],
+        voice_instruct: "语速偏慢，像朋友聊天",
+        ...(useReference ? { voice_reference: [reference] } : {}),
+      } });
+      const tts = fw.sceneCalls.filter((c) => c.scene === "tts");
+      expect(tts).toHaveLength(1);
+      expect(tts[0].inputValues.mode).toBe(useReference ? "voice_clone" : "voice_design");
+      expect(tts[0].inputValues.instruct).toContain("语速偏慢，像朋友聊天");
+      expect(tts[0].inputValues.reference_audio).toEqual(useReference ? [reference] : undefined);
+      expect(tts[0].inputValues.voice).toBeUndefined();
+      expect(tts[0].inputValues.speaker).toBeUndefined();
+    }
+  });
+
+  test("synthesize_voice keeps reference vs design routing and inherited voice instruction", async () => {
+    for (const useReference of [true, false]) {
+      const fw = createMockFramework();
+      const pkg = createPackage(fw);
+      const reference = { assetId: "voice-ref", assetVersion: 1 };
+      await pkg.run({ action: "create_series", inputs: { series: "音色测试", narrative_gate: "off", bgm_mode: "none", voice_instruct: "轻声讲述，语速平缓" } });
+      await pkg.run({ action: "create_story", inputs: { series: "音色测试", episode_no: "1", story: "第一句故事。第二句故事。" } });
+      await pkg.run({ action: "synthesize_voice", inputs: { series: "音色测试", episode_no: "1", ...(useReference ? { voice_reference: [reference] } : {}) } });
+      const tts = fw.sceneCalls.filter((c) => c.scene === "tts");
+      expect(tts).toHaveLength(1);
+      expect(tts[0].inputValues.mode).toBe(useReference ? "voice_clone" : "voice_design");
+      expect(tts[0].inputValues.instruct).toContain("轻声讲述，语速平缓");
+      expect(tts[0].inputValues.reference_audio).toEqual(useReference ? [reference] : undefined);
+      expect(tts[0].inputValues.voice).toBeUndefined();
+      expect(tts[0].inputValues.speaker).toBeUndefined();
+    }
+  });
+});
+
 describe("story_video v3.0.0 — backward-compatible one-click mode", () => {
   test("splits Chinese/English story text into punchy subtitle lines", () => {
     const lines = __test.splitStoryIntoLines(
