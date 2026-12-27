@@ -1096,7 +1096,8 @@
               "stateField": "stages.merged",
               "inputFields": [
                 "auto_subtitles",
-                "allow_partial"
+                "allow_partial",
+                "emit_editing_plan"
               ],
               "showInputFields": true,
               "requiresCompletedSegment": true
