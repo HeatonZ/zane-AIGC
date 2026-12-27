@@ -225,9 +225,17 @@ class AutoUpdater:
                             (SELECT count(*) FROM code_package_runs
                              WHERE (status IS NULL OR status NOT IN ('completed','failed'))
                                AND updated_at >= clock_timestamp() - (%s * interval '1 second')),
-                            (SELECT count(*) FROM external_task_receipts
-                             WHERE (state IS NULL OR state NOT IN ('completed','failed'))
-                               AND updated_at >= clock_timestamp() - (%s * interval '1 second'))
+                            (SELECT count(*) FROM external_task_receipts r
+                             WHERE (r.state IS NULL OR r.state NOT IN ('completed','failed'))
+                               AND r.updated_at >= clock_timestamp() - (%s * interval '1 second')
+                               -- Receipts of finished runs can never converge again:
+                               -- only receipts whose run is missing (conservative) or
+                               -- still live count as active work.
+                               AND NOT EXISTS (
+                                 SELECT 1 FROM runs rr
+                                 WHERE rr.run_id = r.run_id
+                                   AND rr.status IN ('completed','failed','cancelled','stale')
+                               ))
                         """,
                         (
                             _IDLE_RUN_WINDOW_SECONDS,
