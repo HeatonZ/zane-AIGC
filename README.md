@@ -22,7 +22,7 @@ bun run test:file -- src/lib/api.test.ts
 bun run typecheck
 bun run lint
 bun run check:fast         # typecheck | lint | docs:ai:check | docs:structure:check | test:python
-bun run ci:local           # 合并前必跑：check:fast + Bun 单测
+bun run ci:local           # 合并前检查（B/C 级必跑）：check:fast + Bun 单测
 bun run check              # 完整验收：前端构建 + 静态门禁 + 单测
 ```
 

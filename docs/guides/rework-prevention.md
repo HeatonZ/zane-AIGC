@@ -106,6 +106,6 @@ git diff --exit-code -- <被改的文件>   # 无输出、退出码 0 才算真�
 
 ## 与门禁的关系
 
-- 定级见 `AGENTS.md`「变更风险等级（A/B/C）」：A 级跑定向检查，diff 只允许文档类文件与 `package.json` 的 `version`；B 级红测 + 定向测试 + Draft PR 上对精确 head 的一次独立评审；C 级另加全量 `bun run ci:local`、delta 复审与变异验证。
+- 定级见 `AGENTS.md`「变更风险等级（A/B/C）」：A 级跑定向检查，diff 只允许 `docs/**`、`*.md`、`AGENTS.md`、`.github/pull_request_template.md`、`.github/ISSUE_TEMPLATE/**` 与 `package.json` 的 `version`；B 级红测 + 定向测试 + Draft PR 上对精确 head 的一次独立评审；C 级另加全量 `bun run ci:local`、delta 复审与变异验证。
 - 三级都保留 worktree（唯一入口 `scripts/setup-worktree.ps1`）、Draft PR、合并前升版与精确 head 守卫。
 - 本指南只加执行质量，不新增审批层；若某项检查在本仓库跑不通，写清原因并说明用什么替代证据，不要静默跳过。
