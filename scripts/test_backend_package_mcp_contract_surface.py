@@ -60,9 +60,11 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 BASELINE_PURE_DIGESTS: dict[str, str] = {
     "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
-    "combined": "8f717472caba97c30e7f12065f750aa3b965de5f6e858193670d30c6baa745c0",
+    # R1 (2026-12-27): story_video create_story_video/assemble_story gained the
+    # auto_subtitles input, so the projected action schema (and combined snapshot) moved.
+    "combined": "642de31457885ad346aaabd4fa5b61d54a8317eb7ae6b3ab66bfc606ca3c81fa",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "0277f67fd17ccc81734b204f1b71eba23f93068a2a901bfac832895bf5683296",
+    "projected_actions": "021e5a89b58f8bcd8527963367d30645efebf6b52316df9180a9af8ba9dd9cc1",
     "projected_resources": "b7cd6e8156842e7d3d248ec74ff21f7e051932da5e5b904dc3a84bfa0e5a3d3d",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
