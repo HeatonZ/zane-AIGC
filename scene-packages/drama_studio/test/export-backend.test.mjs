@@ -44,6 +44,23 @@ describe("assemble_episode export_backend contract", () => {
     }
   });
 
+  test("concat retains auto-subtitle overrides for the host's shared-style eligibility", async () => {
+    const mock = await setup();
+    const key = episodeStoreKey(mock.inputs.series, "1");
+    const episode = (await mock.framework.store.get(key)).value;
+    episode.segments.s01.dialogue_lines = ["first subtitle", "second subtitle"];
+    await mock.framework.store.set(key, episode);
+    await mock.pkg.run({ action: "assemble_episode", inputs: {
+      ...mock.inputs, export_backend: "concat", auto_subtitles: true,
+      subtitle_style: { position: "center", fontSize: 50, color: "#FF3366", speakerPrefix: false },
+    } });
+    expect(mock.exportPlans[0].overlays).toHaveLength(2);
+    for (const overlay of mock.exportPlans[0].overlays) {
+      expect(overlay).toMatchObject({ type: "text", position: "center", fontSize: 50, color: "#FF3366" });
+    }
+    expect(mock.exportPlans[0]).toMatchObject({ exportBackend: "concat", exportBackendFallback: true });
+  });
+
   test("canonical and legacy alias actions forward backend, edit receipt and fallback reason", async () => {
     for (const action of ["assemble_episode", "rebuild_episode"]) {
       const mock = await setup();

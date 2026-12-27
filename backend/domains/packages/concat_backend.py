@@ -20,6 +20,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import threading
 from typing import Any
 from uuid import uuid4
 
@@ -69,6 +70,35 @@ def unsupported_feature(plan: dict[str, Any]) -> str | None:
     if plan.get("originalVolume", 1) != 1:
         return "originalVolume"
     return None
+
+
+def shared_caption_style(overlays: list[Any], canvas: dict[str, Any]) -> dict[str, Any]:
+    styles: list[tuple[str, int, str]] = []
+    height = canvas["height"]
+    default_size = max(24, round(height * 0.042))
+    for overlay in overlays:
+        if not isinstance(overlay, dict) or not str(overlay.get("text") or "").strip():
+            continue
+        position = str(overlay.get("position") or "bottom").strip().lower()
+        if position not in {"bottom", "center"}:
+            raise ConcatBackendError("unsupported_feature:overlay_style")
+        raw_size = overlay.get("fontSize")
+        if isinstance(raw_size, (int, float)):
+            if not math.isfinite(raw_size):
+                raise ConcatBackendError("unsupported_feature:overlay_style")
+            font_size = int(raw_size)
+            font_size = max(16, min(160, font_size)) if font_size else default_size
+        else:
+            font_size = default_size
+        color = overlay.get("color")
+        color = color.strip().lower() if isinstance(color, str) and color.strip() else "#ffffff"
+        if re.fullmatch(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?", color) is None:
+            raise ConcatBackendError("unsupported_feature:overlay_style")
+        styles.append((position, font_size, color))
+    if not styles or any(style != styles[0] for style in styles[1:]):
+        raise ConcatBackendError("unsupported_feature:overlay_style")
+    position, font_size, color = styles[0]
+    return {"fontSize": font_size / height, "color": color, "offsetY": 0.34 if position == "bottom" else 0}
 
 
 async def with_deadline(
@@ -314,6 +344,43 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+async def copy_media(source: Path, destination: Path) -> str:
+    stopped = threading.Event()
+
+    def copy() -> str:
+        digest = hashlib.sha256()
+        if stopped.is_set():
+            raise asyncio.CancelledError()
+        with source.open("rb") as reader, destination.open("xb") as writer:
+            while True:
+                if stopped.is_set():
+                    raise asyncio.CancelledError()
+                chunk = reader.read(1024 * 1024)
+                if stopped.is_set():
+                    raise asyncio.CancelledError()
+                if not chunk:
+                    break
+                writer.write(chunk)
+                digest.update(chunk)
+            writer.flush()
+            os.fsync(writer.fileno())
+        return digest.hexdigest()
+
+    worker = asyncio.create_task(asyncio.to_thread(copy))
+    try:
+        return await asyncio.shield(worker)
+    finally:
+        stopped.set()
+        cancelled = False
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError()
+
+
 def _receipt_document(
     target: Path, output: Path, *, backend: str, plan_schema: str | None, plan_sha256: str | None,
     output_sha256: str, probe: dict[str, Any], timeline: dict[str, Any] | None,
@@ -358,6 +425,64 @@ def write_edit_result(
     return {"url": f"{base_url}?file=edit_result.json", "sha256": digest}
 
 
+async def _publish_artifacts(
+    artifacts: list[tuple[Path, Path]],
+    job_root: Path,
+    export_root: Path,
+    is_cancel_requested: Callable[[], bool] | None,
+) -> None:
+    _check_job(job_root, export_root)
+    backup_dir = job_root / "publication-backups"
+    backup_dir.mkdir(exist_ok=False)
+    previous: dict[Path, Path | None] = {}
+    published: list[Path] = []
+    created_dirs: list[Path] = []
+    completed = False
+    try:
+        for index, (staged, destination) in enumerate(artifacts):
+            if (destination in previous or destination.is_symlink() or staged.is_symlink()
+                    or not destination.resolve().is_relative_to(export_root)
+                    or not staged.resolve().is_relative_to(export_root) or not staged.is_file()):
+                raise ConcatBackendError("concat_failed:invalid_publication_path")
+            if not destination.parent.exists():
+                destination.parent.mkdir()
+                created_dirs.append(destination.parent)
+            if destination.exists():
+                backup = backup_dir / str(index)
+                try:
+                    os.link(destination, backup)
+                except OSError:
+                    await copy_media(destination, backup)
+                    shutil.copystat(destination, backup)
+                previous[destination] = backup
+            else:
+                previous[destination] = None
+        if is_cancel_requested is not None and is_cancel_requested():
+            raise asyncio.CancelledError()
+        for staged, destination in artifacts:
+            os.replace(staged, destination)
+            published.append(destination)
+        completed = True
+    except BaseException:
+        rollback_errors: list[OSError] = []
+        for destination in reversed(published):
+            try:
+                backup = previous[destination]
+                if backup is None:
+                    destination.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, destination)
+            except OSError as error:
+                rollback_errors.append(error)
+        if rollback_errors:
+            raise ConcatBackendError("concat_failed:publication_rollback") from rollback_errors[0]
+        raise
+    finally:
+        if not completed:
+            for directory in reversed(created_dirs):
+                directory.rmdir()
+
+
 async def export_episode(
     target: Path,
     base_url: str,
@@ -366,6 +491,9 @@ async def export_episode(
     *,
     timeout_seconds: float = 1200,
     is_cancel_requested: Callable[[], bool] | None = None,
+    prepare_publication: Callable[
+        [dict[str, Any], Path], Awaitable[tuple[list[tuple[Path, Path]], dict[str, Any]]]
+    ] | None = None,
 ) -> dict[str, Any]:
     async def export() -> dict[str, Any]:
         export_root = target.parent.resolve()
@@ -379,6 +507,7 @@ async def export_episode(
             project_dir.mkdir(parents=True, exist_ok=False)
             plan = await build_plan(project_dir / "episode.mp4", job_root)
             _validate_plan(plan, job_root, project_dir)
+            additional_artifacts, result_fields = await prepare_publication(plan, job_root) if prepare_publication else ([], {})
             await client.start()
             welcome = await client.request("initialize", {
                 "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
@@ -434,28 +563,24 @@ async def export_episode(
                 reason = "concat_timeout" if getattr(error, "status_code", None) == 504 else "concat_failed:output_probe_failed"
                 raise ConcatBackendError(reason) from error
             duration = _output_duration(probe)
-            digest = hashlib.sha256()
-            with output.open("rb") as reader, temporary.open("xb") as writer:
-                while chunk := reader.read(1024 * 1024):
-                    writer.write(chunk)
-                    digest.update(chunk)
-                    await asyncio.sleep(0)
-                writer.flush()
-                os.fsync(writer.fileno())
+            digest = await copy_media(output, temporary)
             shutil.copystat(output, temporary)
             document = _receipt_document(
                 target, temporary, backend="concat", plan_schema=plan["schema"], plan_sha256=editing_plan_sha256(plan),
-                output_sha256=digest.hexdigest(), probe=probe, timeline=snapshot, concat_version=version,
+                output_sha256=digest, probe=probe, timeline=snapshot, concat_version=version,
             )
             receipt_temp, receipt_digest = _stage_receipt(target, document)
             if is_cancel_requested is not None and is_cancel_requested():
                 raise asyncio.CancelledError()
-            os.replace(temporary, target)
-            os.replace(receipt_temp, export_root / "edit_result.json")
+            await _publish_artifacts(
+                [(temporary, target), (receipt_temp, export_root / "edit_result.json"), *additional_artifacts],
+                job_root, export_root, is_cancel_requested,
+            )
             return {
                 "url": base_url, "segments": len(plan["clips"]), "mode": "concat", "durationSec": duration,
                 "audioLimiter": False, "exportBackend": "concat",
                 "editResult": {"url": f"{base_url}?file=edit_result.json", "sha256": receipt_digest},
+                **result_fields,
             }
         except (OSError, ValueError) as error:
             raise ConcatBackendError("concat_failed:export_io") from error
