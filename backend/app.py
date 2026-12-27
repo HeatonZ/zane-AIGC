@@ -513,6 +513,13 @@ def create_app(
             suffix = f"/{rest}" if rest else ""
             raise ApiError(404, "PUBLIC_ENDPOINT_UNAVAILABLE", f"公共入口不提供 /mcp{suffix}")
 
+        async def denied_mcp_contract() -> dict[str, Any]:
+            return {}
+
+        # Explicitly declare the intentionally empty surface of the deny fallback;
+        # uninstrumented MCP POST handlers otherwise fail closed in the host gate.
+        public_mcp_fallback.__mcp_contract__ = denied_mcp_contract
+
     if static_proxy is not None:
 
         @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)

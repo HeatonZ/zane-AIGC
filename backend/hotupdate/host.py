@@ -617,7 +617,7 @@ class RuntimeHost:
             candidate.snapshot_root,
             db_schema_version=db_schema_version,
         )
-        validate_contracts(self._current, candidate)
+        await validate_contracts(self._current, candidate)
 
     async def start(self, initial_snapshot: Path, *, release_id: str) -> None:
         async with self._lifecycle_lock:

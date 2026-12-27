@@ -1,9 +1,11 @@
 """Backward-compatible gates for admin/public API contracts across generations."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from backend.hotupdate.snapshot import HotUpdateError
 
@@ -609,11 +611,388 @@ def _validate_existing_operations(
         )
 
 
-def validate_contracts(current: Any, candidate: Any) -> None:
-    """Reject breaking removal or mutation of operations exposed by either audience."""
+_MCP_SCHEMA_DOC_KEYS = frozenset(("title", "description", "examples", "example", "deprecated", "$comment"))
+_MCP_SCHEMA_NON_SCHEMA_KEYS = _MCP_SCHEMA_DOC_KEYS | frozenset(("default", "const", "enum"))
+_MCP_SCHEMA_MAP_KEYS = frozenset(("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"))
+_MCP_SUBSCHEMA_KEYS = frozenset(("items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems",
+                               "contains", "propertyNames", "not", "if", "then", "else", "additionalItems", "contentSchema"))
+_MCP_SCHEMA_SETS = frozenset(("anyOf", "oneOf", "allOf"))
+_MCP_SCHEMA_TYPES = frozenset(("null", "boolean", "object", "array", "number", "string", "integer"))
+_MCP_COUNT_KEYS = frozenset(("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties",
+                            "minContains", "maxContains"))
+_MCP_NUMBER_KEYS = frozenset(("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"))
+_MCP_STRING_KEYS = frozenset(("pattern", "format", "contentEncoding", "contentMediaType", "$id", "$schema", "$anchor"))
+
+
+def _json_key(value: Any) -> str:
+    # Unlike jsonable_encoder, this must not turn malformed sets/classes into
+    # apparently valid schemas. NaN/Infinity are not JSON and must fail closed.
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _detach_mcp_schema(schema: Any) -> Any:
+    """Return a fresh JSON tree so distinct schema paths cannot alias one Python object."""
+    return json.loads(_json_key(schema))
+
+
+class _McpSchemaError(ValueError):
+    """Controlled keyword/path diagnostics; never include schema literal values."""
+
+
+def _same_json_value(left: Any, right: Any) -> bool:
+    # JSON Schema enum equality equates 1 and 1.0, but not true and 1.
+    if _is_number(left) and _is_number(right):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json_value(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _validate_mcp_schema(schema: Any) -> set[int]:
+    """Validate supported declaration shapes, not instances or an entire dialect.
+
+    Supports modern keywords and legacy tuple/dependencies shapes. Unknown
+    extensions and annotation/literal values are not schemas. References are
+    document-local JSON pointers only: no network, anchors or nested resources.
+    Recursive local references terminate without expanding the comparison tree.
+    References into annotation/literal subtrees (examples, default, const, enum,
+    ...) are unsupported and fail closed; unreferenced annotations stay free.
+    Return arrays addressed by pointer indices: their positions are semantic,
+    even when the keyword would otherwise be normalized as a set.
+    Regex/format semantics and cross-key satisfiability are outside this gate.
+    """
+    seen: set[int] = set()
+    positional_arrays: set[int] = set()
+    forbidden_prefixes: set[tuple[str, ...]] = set()
+    collected: set[int] = set()
+
+    def invalid(path: str, rule: str) -> None:
+        raise _McpSchemaError(f"{path}: {rule}")
+
+    def collect_non_schema(node: Any, tokens: tuple[str, ...]) -> None:
+        # Record annotation/literal subtrees so a $ref into them fails closed
+        # instead of being silently dropped from the normalized comparison.
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict) or any(not isinstance(key, str) for key in node):
+            return
+        if id(node) in collected:
+            return
+        collected.add(id(node))
+        for key, value in node.items():
+            child = tokens + (key,)
+            if key in _MCP_SCHEMA_NON_SCHEMA_KEYS:
+                forbidden_prefixes.add(child)
+            elif key in _MCP_SCHEMA_MAP_KEYS:
+                if isinstance(value, dict):
+                    for name, child_schema in value.items():
+                        collect_non_schema(child_schema, child + (name,))
+            elif key == "dependencies":
+                if isinstance(value, dict):
+                    for name, child_schema in value.items():
+                        if not isinstance(child_schema, list):
+                            collect_non_schema(child_schema, child + (name,))
+            elif key in _MCP_SCHEMA_SETS or key == "prefixItems" or key == "items" and isinstance(value, list):
+                if isinstance(value, list):
+                    for index, child_schema in enumerate(value):
+                        collect_non_schema(child_schema, child + (str(index),))
+            elif key in _MCP_SUBSCHEMA_KEYS:
+                collect_non_schema(value, child)
+
+    def strings(value: Any, path: str, *, nonempty: bool = False) -> None:
+        if (not isinstance(value, list) or nonempty and not value
+                or any(not isinstance(item, str) for item in value) or len(value) != len(set(value))):
+            invalid(path, "must be a unique string list" + (" (nonempty)" if nonempty else ""))
+
+    def reference_target(reference: Any, path: str) -> Any:
+        if not isinstance(reference, str) or reference and not reference.startswith("#"):
+            invalid(path, "only document-local JSON pointer references are supported")
+        fragment = unquote(reference[1:]) if reference else ""
+        if fragment and not fragment.startswith("/"):
+            invalid(path, "only document-local JSON pointer references are supported")
+        tokens: list[str] = []
+        for token in fragment.split("/")[1:] if fragment else ():
+            if re.search(r"~(?![01])", token):
+                invalid(path, "invalid JSON pointer escape")
+            tokens.append(token.replace("~1", "/").replace("~0", "~"))
+        pointer = tuple(tokens)
+        if any(pointer[:len(prefix)] == prefix for prefix in forbidden_prefixes):
+            invalid(path, "references into annotation/literal values are unsupported")
+        target: Any = schema
+        for token in tokens:
+            if isinstance(target, dict) and token in target:
+                target = target[token]
+            elif isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]*", token) and int(token) < len(target):
+                positional_arrays.add(id(target))
+                target = target[int(token)]
+            else:
+                invalid(path, "unresolvable local reference")
+        if not isinstance(target, (dict, bool)):
+            invalid(path, "reference target must be a schema object or boolean")
+        return target
+
+    def walk(node: Any, path: str) -> None:
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict) or any(not isinstance(key, str) for key in node):
+            invalid(path, "must be a schema object or boolean")
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        if path != "inputSchema" and "$id" in node:
+            invalid(f"{path}.$id", "nested resource identifiers are unsupported")
+        for key, value in node.items():
+            field = f"{path}.{key}"
+            if key == "type":
+                if isinstance(value, list):
+                    strings(value, field, nonempty=True)
+                    names = value
+                elif isinstance(value, str):
+                    names = [value]
+                else:
+                    invalid(field, "must be a JSON Schema type or unique nonempty type list")
+                if any(name not in _MCP_SCHEMA_TYPES for name in names):
+                    invalid(field, "must use JSON Schema type names")
+            elif key in _MCP_SCHEMA_MAP_KEYS or key in ("dependentRequired", "dependencies"):
+                if not isinstance(value, dict) or any(not isinstance(name, str) for name in value):
+                    invalid(field, "must be a map with string keys")
+                for name, child in value.items():
+                    child_path = f"{field}.{name}"
+                    if key == "dependentRequired" or key == "dependencies" and isinstance(child, list):
+                        strings(child, child_path)
+                    else:
+                        walk(child, child_path)
+            elif key in _MCP_SCHEMA_SETS or key == "prefixItems" or key == "items" and isinstance(value, list):
+                if not isinstance(value, list) or not value:
+                    invalid(field, "must be a nonempty schema list")
+                for index, child in enumerate(value):
+                    walk(child, f"{field}[{index}]")
+            elif key in _MCP_SUBSCHEMA_KEYS:
+                walk(value, field)
+            elif key == "required":
+                strings(value, field)
+            elif key == "enum":
+                if (not isinstance(value, list) or not value
+                        or any(_same_json_value(item, prior) for index, item in enumerate(value) for prior in value[:index])):
+                    invalid(field, "must be a nonempty list of unique JSON values")
+            elif key in _MCP_COUNT_KEYS:
+                # JSON Schema integers include integral JSON numbers such as 0.0.
+                if not _is_number(value) or value < 0 or isinstance(value, float) and not value.is_integer():
+                    invalid(field, "must be a nonnegative integer")
+            elif key in _MCP_NUMBER_KEYS:
+                if not _is_number(value) or key == "multipleOf" and value <= 0:
+                    invalid(field, "must be a number" + (" greater than zero" if key == "multipleOf" else ""))
+            elif key == "uniqueItems":
+                if not isinstance(value, bool):
+                    invalid(field, "must be a boolean")
+            elif key in _MCP_STRING_KEYS:
+                if not isinstance(value, str):
+                    invalid(field, "must be a string")
+            elif key == "$ref":
+                walk(reference_target(value, field), field)
+            elif key in ("$dynamicRef", "$recursiveRef"):
+                invalid(field, "dynamic and recursive reference keywords are unsupported; use local $ref")
+
+    collect_non_schema(schema, ())
+    walk(schema, "inputSchema")
+    return positional_arrays
+
+
+def _normalize_mcp_schema(schema: Any, *, positional_arrays: set[int] | None = None) -> Any:
+    """Normalize schema maps and semantic sets; literal/positional arrays stay ordered.
+
+    Traversal is schema-aware: a property named 'description' or 'required' is
+    not documentation/a set, and enum/const/default objects are data, not schemas.
+    Defaults are pinned here, unlike the backward-compatible OpenAPI gate.
+    """
+    if positional_arrays is None:
+        schema = _detach_mcp_schema(schema)
+        positional_arrays = _validate_mcp_schema(schema)
+    if isinstance(schema, bool):
+        return schema
+    if not isinstance(schema, dict) or any(not isinstance(key, str) for key in schema):
+        raise ValueError("schema must be an object or boolean")
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _MCP_SCHEMA_DOC_KEYS:
+            continue
+        if key in _MCP_SCHEMA_MAP_KEYS:
+            if not isinstance(value, dict):
+                raise ValueError(f"{key} must be a schema map")
+            value = {name: _normalize_mcp_schema(child, positional_arrays=positional_arrays)
+                     for name, child in value.items()}
+        elif key in _MCP_SCHEMA_SETS:
+            if not isinstance(value, list) or not value:
+                raise ValueError(f"{key} must be a nonempty schema list")
+            # Do not deduplicate oneOf or reorder pointer-addressed positions.
+            positional = id(value) in positional_arrays
+            value = [_normalize_mcp_schema(child, positional_arrays=positional_arrays) for child in value]
+            if not positional:
+                value.sort(key=_json_key)
+        elif key == "prefixItems" or (key == "items" and isinstance(value, list)):
+            if not isinstance(value, list):
+                raise ValueError(f"{key} must be a schema list")
+            value = [_normalize_mcp_schema(child, positional_arrays=positional_arrays) for child in value]
+        elif key in _MCP_SUBSCHEMA_KEYS:
+            value = _normalize_mcp_schema(value, positional_arrays=positional_arrays)
+        elif key == "type" and not isinstance(value, (str, list)):
+            raise ValueError("type must be a string or list")
+        elif key in ("required", "enum") or (key == "type" and isinstance(value, list)):
+            if not isinstance(value, list):
+                raise ValueError(f"{key} must be a list")
+            if key != "enum" and any(not isinstance(item, str) for item in value):
+                raise ValueError(f"{key} entries must be strings")
+            value = sorted(value, key=_json_key)
+        elif key == "dependentRequired":
+            if not isinstance(value, dict) or any(
+                not isinstance(items, list) or any(not isinstance(item, str) for item in items)
+                for items in value.values()
+            ):
+                raise ValueError("dependentRequired must map to string lists")
+            value = {name: sorted(items) for name, items in value.items()}
+        elif key == "dependencies":
+            if not isinstance(value, dict):
+                raise ValueError("dependencies must be a schema/string-list map")
+            value = {name: sorted(child) if isinstance(child, list) else _normalize_mcp_schema(
+                child, positional_arrays=positional_arrays) for name, child in value.items()}
+        out[key] = value
+    # Round-trip to detach data and produce deterministic key order at every depth.
+    return json.loads(_json_key(out))
+
+
+def _is_mcp_route(route: Any) -> bool:
+    endpoint = getattr(route, "endpoint", None)
+    path = getattr(route, "path", "")
+    # Metadata survives custom endpoints, included-router prefixes and renames.
+    # Prefix discovery also pins uninstrumented transports and old deletions.
+    return (hasattr(endpoint, "__mcp_contract__") or getattr(endpoint, "__mcp_route__", False)
+            or isinstance(path, str) and (path == "/mcp" or path.startswith("/mcp/")))
+
+
+def _route_map(app: Any) -> dict[tuple[str, str, str], Any]:
+    import fastapi.routing
+
+    routes: dict[tuple[str, str, str], Any] = {}
+    # Recent FastAPI retains included routers lazily; older versions flatten on
+    # include_router. Use the public context iterator to see effective prefixes.
+    iterator = getattr(fastapi.routing, "iter_route_contexts", None)
+    actual_routes = iterator(app.routes) if iterator is not None else app.routes
+    for route in actual_routes:
+        if not _is_mcp_route(route):
+            continue
+        if (not isinstance(route.path, str) or not isinstance(route.name, str)
+                or not getattr(route, "methods", None) or any(not isinstance(method, str) for method in route.methods)):
+            raise ValueError("MCP route path/name/methods are not observable")
+        for method in route.methods:
+            key = (method.upper(), route.path, route.name)
+            if key in routes:
+                raise ValueError(f"duplicate HTTP route: {key}")
+            routes[key] = route
+    return routes
+
+
+def _validate_routes(current_routes: dict, candidate_routes: dict, audience: str) -> None:
+    removed = sorted(current_routes.keys() - candidate_routes.keys())
+    added = sorted(candidate_routes.keys() - current_routes.keys())
+    if removed or added:
+        _raise(f"{audience} MCP route set changed: removed={removed}; added={added}")
+
+
+async def _mcp_catalogs(routes: dict, audience: str, generation: str) -> dict:
+    catalogs: dict = {}
+    for (method, path, name), route in sorted(routes.items()):
+        provider = getattr(route.endpoint, "__mcp_contract__", None)
+        if method != "POST":
+            continue
+        label = f"{audience} {generation} MCP {method} {path} {name}"
+        if not callable(provider):
+            _raise(f"{label}: contract collector missing")
+        try:
+            surface = await asyncio.wait_for(provider(), timeout=10)
+        except Exception as exc:
+            # Service exceptions can contain credentials/paths/user data.
+            _raise(f"{label}: contract collection failed ({type(exc).__name__})")
+        if not isinstance(surface, dict):
+            _raise(f"{label}: catalog surface must be an object")
+        for catalog, tools in surface.items():
+            if not isinstance(catalog, str) or not catalog or not isinstance(tools, list):
+                _raise(f"{label}: catalog must have a nonempty name and tools list")
+            indexed: dict[str, Any] = {}
+            for index, tool in enumerate(tools):
+                if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"].strip():
+                    _raise(f"{label} {catalog}: invalid tool name at index {index}")
+                tool_name = tool["name"]
+                if tool_name in indexed:
+                    _raise(f"{label} {catalog}: duplicate tool name {tool_name}")
+                if not isinstance(tool.get("inputSchema"), dict):
+                    _raise(f"{label} {catalog} {tool_name}: inputSchema must be an object")
+                try:
+                    detached = _detach_mcp_schema(tool["inputSchema"])
+                    positional_arrays = _validate_mcp_schema(detached)
+                    indexed[tool_name] = _normalize_mcp_schema(detached, positional_arrays=positional_arrays)
+                except _McpSchemaError as exc:
+                    _raise(f"{label} {catalog} {tool_name}: invalid inputSchema at {exc}")
+                except Exception as exc:
+                    _raise(f"{label} {catalog} {tool_name}: invalid inputSchema at inputSchema ({type(exc).__name__})")
+            catalogs[(method, path, name, catalog)] = indexed
+    return catalogs
+
+
+def _schema_differences(current: Any, candidate: Any, path: str = "inputSchema") -> list[str]:
+    if type(current) is not type(candidate):
+        return [path]
+    if isinstance(current, dict):
+        differences = [f"{path}.{key}" for key in sorted(current.keys() ^ candidate.keys())]
+        for key in sorted(current.keys() & candidate.keys()):
+            differences.extend(_schema_differences(current[key], candidate[key], f"{path}.{key}"))
+        return differences
+    if isinstance(current, list):
+        if len(current) != len(candidate):
+            return [path]
+        return [detail for index, (left, right) in enumerate(zip(current, candidate))
+                for detail in _schema_differences(left, right, f"{path}[{index}]")]
+    return [] if current == candidate else [path]
+
+
+def _validate_mcp_catalogs(current: dict, candidate: dict, audience: str) -> None:
+    removed_catalogs = sorted(current.keys() - candidate.keys())
+    added_catalogs = sorted(candidate.keys() - current.keys())
+    if removed_catalogs or added_catalogs:
+        _raise(f"{audience} MCP catalog set changed: removed={removed_catalogs}; added={added_catalogs}")
+    for key in sorted(current):
+        label = f"{audience} MCP {' '.join(key)}"
+        left, right = current[key], candidate[key]
+        removed = sorted(left.keys() - right.keys())
+        added = sorted(right.keys() - left.keys())
+        if removed or added:
+            _raise(f"{label} tool names changed: removed={removed}; added={added}")
+        for name in sorted(left.keys() & right.keys()):
+            changes = _schema_differences(left[name], right[name])
+            if changes:
+                _raise(f"{label} tool {name} schema changed: {', '.join(changes)}")
+
+
+async def validate_contracts(current: Any, candidate: Any) -> None:
+    """Pin real route/MCP surfaces, retaining admin/public OpenAPI compatibility."""
     for attribute, audience in _AUDIENCES:
-        current_document = _export(current, attribute, audience)
-        candidate_document = _export(candidate, attribute, audience)
+        try:
+            current_routes = _route_map(getattr(current, attribute))
+            candidate_routes = _route_map(getattr(candidate, attribute))
+        except Exception as exc:
+            _raise(f"{audience} route collection failed ({type(exc).__name__})")
+        _validate_routes(current_routes, candidate_routes, audience)
+        current_catalogs = await _mcp_catalogs(current_routes, audience, "current")
+        candidate_catalogs = await _mcp_catalogs(candidate_routes, audience, "candidate")
+        _validate_mcp_catalogs(current_catalogs, candidate_catalogs, audience)
+        try:
+            current_document = _export(current, attribute, audience)
+            candidate_document = _export(candidate, attribute, audience)
+        except Exception as exc:
+            _raise(f"{audience} OpenAPI collection failed ({type(exc).__name__})")
         if audience == "user-only":
             _validate_public_surface(candidate, candidate_document)
         _validate_existing_operations(current_document, candidate_document)

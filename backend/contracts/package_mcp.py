@@ -389,6 +389,49 @@ def create_package_mcp_router(
     """Create base + package-scoped Streamable HTTP MCP router for end-users and external agents."""
     router = APIRouter()
 
+    def base_tools() -> list[dict[str, Any]]:
+        return _base_tool_definitions(
+            has_credits=credit_service is not None,
+            has_assets=asset_service is not None,
+            has_runs=run_service is not None,
+        )
+
+    def package_tools(pkg: CodePackageSummary, actions: list[_ProjectedAction] | None = None) -> list[dict[str, Any]]:
+        action_tools = [
+            {
+                "name": act.tool_name,
+                "description": act.description,
+                "inputSchema": act.input_schema,
+                "annotations": {"readOnlyHint": act.read_only, "idempotentHint": True},
+            }
+            for act in (actions if actions is not None else _project_package_actions(pkg))
+        ]
+        return [*action_tools, *_auxiliary_tool_definitions(
+            pkg,
+            has_credits=credit_service is not None,
+            has_assets=asset_service is not None,
+            has_runs=run_service is not None,
+        )]
+
+    async def collect_package_contract() -> dict[str, list[dict[str, Any]]]:
+        # The injected service owns this generation's loaded manifests and effective
+        # summaries (including presentation repair/config). Never re-read the live
+        # source checkout or import the globally current projection in the host.
+        packages = (await package_service.list_admin_packages()).packages
+        catalogs: dict[str, list[dict[str, Any]]] = {}
+        for pkg in packages:
+            key = f"package:{pkg.packageId}"
+            if key in catalogs:
+                raise ValueError("duplicate package in MCP contract catalog")
+            # Pin even disabled packages: enabling one later must not reveal drift.
+            catalogs[key] = package_tools(pkg)
+        return catalogs
+
+    async def collect_root_contract() -> dict[str, list[dict[str, Any]]]:
+        # Root can resolve to base or any sole accessible package. Empty package
+        # lists must still check the base tools and optional service wiring.
+        return {"base": base_tools(), **await collect_package_contract()}
+
     async def _handle_base_mcp(request: Request, ctx: RequestContext, rid: str) -> JSONResponse:
         assert ctx.principal is not None
         msg = await _read_message(request)
@@ -429,11 +472,7 @@ def create_package_mcp_router(
             return _jsonrpc_ok(
                 rpc_id,
                 {
-                    "tools": _base_tool_definitions(
-                        has_credits=credit_service is not None,
-                        has_assets=asset_service is not None,
-                        has_runs=run_service is not None,
-                    )
+                    "tools": base_tools()
                 },
                 rid,
             )
@@ -597,27 +636,8 @@ def create_package_mcp_router(
         actions_by_name = {a.tool_name: a for a in actions}
         resources = _project_package_resources(pkg)
         resources_by_uri = {r.uri: r for r in resources}
-        has_credits = credit_service is not None
-        has_assets = asset_service is not None
-        has_runs = run_service is not None
-
         if method == "tools/list":
-            action_tools = [
-                {
-                    "name": act.tool_name,
-                    "description": act.description,
-                    "inputSchema": act.input_schema,
-                    "annotations": {"readOnlyHint": act.read_only, "idempotentHint": True},
-                }
-                for act in actions
-            ]
-            aux_tools = _auxiliary_tool_definitions(
-                pkg,
-                has_credits=has_credits,
-                has_assets=has_assets,
-                has_runs=has_runs,
-            )
-            return _jsonrpc_ok(rpc_id, {"tools": [*action_tools, *aux_tools]}, rid)
+            return _jsonrpc_ok(rpc_id, {"tools": package_tools(pkg, actions)}, rid)
 
         if method == "resources/list":
             return _jsonrpc_ok(
@@ -770,9 +790,13 @@ def create_package_mcp_router(
             headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
         )
 
+    package_mcp_method_not_allowed.__mcp_route__ = True
+
     @router.post("/mcp/packages/{package_id}", include_in_schema=False)
     async def package_mcp_post(request: Request, package_id: str) -> JSONResponse:
         return await _handle_package_mcp(request, package_id)
+
+    package_mcp_post.__mcp_contract__ = collect_package_contract
 
     if mount_root_mcp:
 
@@ -785,9 +809,13 @@ def create_package_mcp_router(
                 headers={"Allow": "POST", "X-Request-ID": rid, "Cache-Control": "no-store"},
             )
 
+        root_package_mcp_method_not_allowed.__mcp_route__ = True
+
         @router.post("/mcp", include_in_schema=False)
         async def root_package_mcp_post(request: Request) -> JSONResponse:
             return await _handle_package_mcp(request, None)
+
+        root_package_mcp_post.__mcp_contract__ = collect_root_contract
 
     return router
 
