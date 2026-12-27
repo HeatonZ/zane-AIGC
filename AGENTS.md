@@ -12,17 +12,17 @@
 
 - 局部快测：`bun run test:changed` 或 `bun run test:file -- <path>`
 - 静态与 Python 快检：`bun run check:fast`（并行跑 `typecheck | lint | docs:ai:check | docs:structure:check | test:python`）
-- 合并前必跑：`bun run ci:local`（`check:fast` + Bun 单测，失败即停；仓库不配置 GitHub 自动 CI）；B/C 级不得跳过，A 级按「变更风险等级」用定向检查替代
+- 合并前检查（按等级）：`bun run ci:local`（`check:fast` + Bun 单测，失败即停；仓库不配置 GitHub 自动 CI）；A 级可改用定向检查（见「变更风险等级」），B/C 级不得跳过
 - 完整验收：`bun run check`（`build` + 静态门禁 + Bun 单测）
 - AI 契约重生成：`bun run docs:ai`（用 `bun run docs:ai:check` 校验漂移；`bun run ai:doctor` 只读核对后端契约）
 
 ## 变更风险等级（A/B/C）
 
-开工先定级，把等级与理由写进 PR 描述；等级只决定**最小充分检查**，不豁免 worktree、Draft PR、合并前升版与精确 head 守卫（三级都保留）。
+开工先定级，把等级与理由写进 PR 描述；等级只决定**最小充分检查**，不豁免 worktree、Draft PR、合并前升版与精确 head 守卫（三级都保留）。精确 head 由谁核对：B/C 级看独立评审记录，A 级看 PR 描述里的「测试 SHA」自证。
 
-- **A 级 · 纯文档/注释/UI 文案**：不改变代码行为。跑定向文档检查（如 `bun run docs:structure:check`）或 lint 即可，独立评审可选。
-- **B 级 · 单文件或局部逻辑、已有测试覆盖**：红测 → 定向测试 → lint → 一次针对精确 head 的独立评审 → PR。
-- **C 级 · 跨层、数据/迁移、浏览器链路、发布/回执、权限**：全量 `bun run ci:local` + 独立评审 + delta 复审 + 变异验证，一项不省。
+- **A 级 · 纯文档/注释/UI 文案**：不改变代码行为。可核对的边界：diff 只允许 `docs/**`、`*.md`、`AGENTS.md`、`.github/**` 与 `package.json` 的 `version` 一行；触及 `.ts/.tsx/.py/.mjs/.cjs/.js` 等代码文件即自动升 B。检查跑定向文档检查（如 `bun run docs:structure:check`）或 `bun run lint`，独立评审可选。
+- **B 级 · 单文件或局部逻辑、已有测试覆盖**：红测 → 定向测试 → lint（改到 `docs/` 或契约时加 `docs:structure:check`、`docs:ai:check`）→ 先建 Draft PR，再在 Draft PR 上对精确 head 做一次独立评审。
+- **C 级 · 跨层、数据/迁移、浏览器链路、发布/回执、权限**：全量 `bun run ci:local` + 独立评审 + delta 复审 + 变异验证，一项不省；同样先建 Draft PR。
 
 定级拿不准时取更高一级；一个 PR 内混入更高等级改动（例如文档 PR 夹带行为变化）即按更高等级执行，或拆成两个 PR。
 
