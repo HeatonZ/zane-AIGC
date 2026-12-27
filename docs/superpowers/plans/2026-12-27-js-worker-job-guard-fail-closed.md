@@ -40,16 +40,17 @@
   - 真机（Windows+bun）：assign 失败时刚 spawn 的 worker 确实在运行（`GetExitCodeProcess` 判活）且随后被杀、handle 关闭、日志只 1 次、未走执行超时；成功调用则 guard 在 assign 时活着、调用结束后关闭。
 - `scripts/test_backend_js_worker_frame_budget.py`：三处用假 `Popen` 的用例改继承 `_FakeWorkerHostTestCase`，显式把宿主建模为「没有 Job Object」（并静音该 warn），因为假进程没有 Win32 进程句柄，不能假装装上了护栏；fail-closed 与「跳过必须记日志」由新测试文件覆盖。
 
-## 验证
+## 验证（实测）
 
-- 目标测试：新增 16 例 + 既有 `test_backend_js_worker_job_limits.py`（16 例）+ `test_backend_js_worker_frame_budget.py`（27 例）+ `test_backend_windows_spawn_flags.py`。
-- 全量：`bun run ci:local`（`check:fast` + Bun 单测）与仓库既有 Python 全量（`bun scripts/run-python-tests.mjs`），报实际数字。
-- 变异验证（至少 4 组，全部须 KILLED）：
-  1. `assign_process` 改回返回 `bool`、客户端忽略返回值继续跑；
-  2. create 失败分支改回返回 `None`（不抛错）；
-  3. assign 失败路径不关 job handle；
-  4. `Popen` 异常路径不关 job handle；
-  5. SetInformation 失败时不关 handle。
+- 目标测试：新增 16 例全绿；既有 `test_backend_js_worker_job_limits.py` 16 例全绿；`test_backend_js_worker_frame_budget.py` 27 例全绿；`test_backend_windows_spawn_flags.py` 3 例全绿。
+- 全量：`bun run ci:local` exit 0（Bun 367 pass / 0 fail，42 文件）；Python 全量 `bun scripts/run-python-tests.mjs` exit 0，**Ran 974 tests … OK (skipped=1)**（130.7s）。
+- 变异验证（6 组，全部 KILLED，逐字节恢复后 sha256 与基线一致）：
+  1. M1 客户端吞掉 assign 失败继续跑 → `AssertionError: JsWorkerError not raised`；
+  2. M2 `CreateJobObjectW` 失败改回 `return None` → create 失败用例红；
+  3. M3 assign 失败路径不关 job handle → `job handle leaked on the assign-failure path`；
+  4. M4 `Popen` 异常路径不关 job handle → `job handle leaked after a failed spawn`；
+  5. M5 `SetInformationJobObject` 失败不关半成品 handle → `Lists differ: [] != [4660]`；
+  6. M6 `AssignProcessToJobObject` 失败静默 `return`（返回值当成成功）→ `JobGuardError not raised`。
 - 独立评审对精确 PR head，结论以普通评论发到 PR 并标注 reviewed head；修完做 delta 复审。
 
 ## 风险与边界
