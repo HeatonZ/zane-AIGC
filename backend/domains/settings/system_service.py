@@ -18,13 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.config import is_loopback_host
 from backend.core.errors import ApiError
+from backend.core.redaction import redact_error_text
 from backend.core.security import is_public_ip, validate_public_http_url
 from backend.engine.scheduler import resolve_step_limits
 from backend.engine.tela_foundation import probe_tela_runtime
 
 from backend.engine.providers.blender import resolve_template_entry
 
-from .models import BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
+from .models import AudioCppTtsUpdateRequest, BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
 from .repo import SettingsRepository
 from .service import QwenTtsSettingsService
 from .video_postproc_service import VideoPostprocSettingsService
@@ -320,6 +321,79 @@ class SystemSettingsService:
         }
 
     # ---- Tela H3 ----
+
+    # ---- audio.cpp TTS (IndexTTS2 / Ming3 CLI) ----
+    def _project_audiocpp_tts(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
+        v = saved or {}
+        exe = str(v.get("executablePath") or "")
+        index = str(v.get("indexTts2ModelPath") or "")
+        ming = str(v.get("ming3TtsModelPath") or "")
+        return {
+            "id": "audiocpp-tts", "format": "zane-studio.audiocpp-tts/v1",
+            "configured": bool(exe and (index or ming)), "nextAction": "check_audiocpp_tts_settings",
+            "revision": revision, "enabled": bool(v.get("enabled", False)),
+            "executablePath": exe, "indexTts2ModelPath": index, "ming3TtsModelPath": ming,
+            "backend": str(v.get("backend") or "cuda").strip().lower(),
+            "device": int(v.get("device") if v.get("device") is not None else 0),
+            "timeoutSeconds": int(v.get("timeoutSeconds") or 900),
+        }
+
+    async def _probe_audiocpp_tts(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        exe = Path(cfg["executablePath"]) if cfg["executablePath"] else None
+        exe_ok = bool(exe and exe.is_file())
+        index_ok = bool(cfg["indexTts2ModelPath"] and Path(cfg["indexTts2ModelPath"]).is_file())
+        ming_ok = bool(cfg["ming3TtsModelPath"] and Path(cfg["ming3TtsModelPath"]).is_file())
+        backend_ok = cfg["backend"] in {"cuda", "cpu", "vulkan", "hip", "best"}
+        version, version_ok = "", False
+        message = "未找到 audio.cpp CLI，跳过版本探测"
+        if exe_ok and exe is not None:
+            try:
+                completed = await asyncio.to_thread(
+                    subprocess.run, [str(exe.resolve()), "--version"], cwd=str(exe.resolve().parent),
+                    capture_output=True, timeout=10.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+                text = (completed.stdout or b"").decode("utf-8", "replace").strip()
+                if completed.returncode == 0 and text:
+                    version = redact_error_text(text.splitlines()[0])[:200]
+                    version_ok = cfg["backend"] != "cuda" or "cuda" in text.lower()
+                    message = version if version_ok else "CLI 未报告 cuda 后端支持"
+                else:
+                    message = f"audio.cpp --version 返回码 {completed.returncode}"
+            except subprocess.TimeoutExpired:
+                message = "audio.cpp --version 执行超时"
+            except OSError:
+                message = "无法执行 audio.cpp CLI"
+        checks = [
+            {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "CLI 存在" if exe_ok else "CLI 文件缺失"},
+            {"code": "version", "status": "pass" if version_ok else "fail", "message": message},
+            {"code": "backend", "status": "pass" if backend_ok else "fail", "message": "后端配置有效" if backend_ok else "后端配置无效"},
+            {"code": "index_tts2_model", "status": "pass" if index_ok else "fail", "message": "IndexTTS2 模型存在" if index_ok else "IndexTTS2 模型文件缺失"},
+            {"code": "ming3_tts_model", "status": "pass" if ming_ok else "fail", "message": "Ming3 模型存在" if ming_ok else "Ming3 模型文件缺失"},
+        ]
+        return {"ready": exe_ok and version_ok and backend_ok and (index_ok or ming_ok),
+                "executableExists": exe_ok, "indexTts2ModelExists": index_ok, "ming3TtsModelExists": ming_ok,
+                "version": version, "checks": checks}
+
+    async def get_audiocpp_tts(self) -> dict[str, Any]:
+        row = await self._repo.get("audiocpp-tts")
+        cfg = self._project_audiocpp_tts(row.value if row else None, row.revision if row else 0)
+        return {**cfg, **await self._probe_audiocpp_tts(cfg)}
+
+    async def update_audiocpp_tts(self, req: AudioCppTtsUpdateRequest) -> dict[str, Any]:
+        backend = req.backend.strip().lower()
+        if backend not in {"cuda", "cpu", "vulkan", "hip", "best"}:
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp backend 仅支持 cuda/cpu/vulkan/hip/best")
+        payload = req.model_dump(exclude={"revision"})
+        for key in ("executablePath", "indexTts2ModelPath", "ming3TtsModelPath"):
+            payload[key] = payload[key].strip()
+        payload["backend"] = backend
+        stored = await self._repo.put_checked("audiocpp-tts", req.revision, payload)
+        return self._project_audiocpp_tts(stored.value, stored.revision)
+
+    async def check_audiocpp_tts(self) -> dict[str, Any]:
+        cfg = await self.get_audiocpp_tts()
+        return {key: cfg[key] for key in ("revision", "configured", "enabled", "ready", "executableExists", "indexTts2ModelExists", "ming3TtsModelExists", "version", "checks")}
 
     # ---- Music (audio.cpp / ACE-Step 1.5 CLI) ----
     def _project_music(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Adapters for the 8 canonical CORE_CAPABILITY_IDS sharing unified SafeHttpClient & ResourceScheduler."""
+"""Adapters for the canonical CORE_CAPABILITY_IDS sharing unified SafeHttpClient & ResourceScheduler."""
 from __future__ import annotations
 
 import asyncio
@@ -2831,6 +2831,151 @@ class MusicProvider:
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
             return _provider_failure("MUSIC_PROCESS_FAILED", _safe_provider_message(err))
 
+
+class AudioCppTtsProvider:
+    """One-shot reference-voice cloning with exclusive GPU scheduling."""
+
+    capability_id = "core.audiocpp_tts"
+    gpu_mode: GpuMode = "exclusive"
+    external_receipt_required = False
+
+    def __init__(self, *, settings_repo: Any | None = None, artifacts_root: Path | None = None) -> None:
+        self._settings = settings_repo
+        self._artifacts_root = artifacts_root
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        family = config.get("family")
+        if not isinstance(family, str) or family not in {"index_tts2", "ming3_tts"}:
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 index_tts2 或 ming3_tts")
+        language = config.get("language", "zh")
+        if not isinstance(language, str) or not language.strip():
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "language 必须为非空字符串")
+
+    async def _settings_snapshot(self) -> dict[str, Any]:
+        if self._settings is None:
+            raise ApiError(503, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 设置仓库未装配")
+        row = await self._settings.get("audiocpp-tts")
+        if row is None or not isinstance(row.value, dict):
+            raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 尚未配置")
+        raw = row.value
+        # Persisted rows are untrusted host data too: malformed values must never reach spawn.
+        enabled = raw.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+        if not enabled:
+            raise ApiError(409, "AUDIOCPP_TTS_DISABLED", "audio.cpp TTS 未启用")
+        value = {"enabled": True}
+        for key in ("executablePath", "indexTts2ModelPath", "ming3TtsModelPath", "backend"):
+            text = raw.get(key, "")
+            if not isinstance(text, str):
+                raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+            value[key] = text
+        value["backend"] = value["backend"].strip().lower()
+        device = raw.get("device", 0)
+        if isinstance(device, bool) or not isinstance(device, int) or not 0 <= device <= 15:
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+        timeout = raw.get("timeoutSeconds", 900)
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 10 <= timeout <= 21600:
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+        value["device"] = device
+        value["timeoutSeconds"] = timeout
+        return value
+
+    @staticmethod
+    def _validate_wav(path: Path) -> bool:
+        # A RIFF/WAVE signature alone accepts corrupt or truncated output.
+        import wave
+        try:
+            with wave.open(str(path), "rb") as audio:
+                if audio.getcomptype() != "NONE" or audio.getsampwidth() != 2 or audio.getnframes() <= 0:
+                    return False
+                expected = audio.getnframes() * audio.getnchannels() * audio.getsampwidth()
+                actual = 0
+                while chunk := audio.readframes(65536):
+                    actual += len(chunk)
+                return actual == expected
+        except (OSError, EOFError, wave.Error):
+            return False
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        try:
+            await self.validate_config(ctx.config)
+            settings = await self._settings_snapshot()
+            text = ctx.inputs.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "text 必须为非空字符串（整段台词）")
+            reference_text = ctx.inputs.get("reference_text")
+            if reference_text is not None and not isinstance(reference_text, str):
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_text 必须为字符串")
+            seed = ctx.inputs.get("seed")
+            if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 0xFFFFFFFF):
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "seed 必须为 0 到 4294967295 的整数")
+            if self._artifacts_root is None:
+                raise ApiError(503, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 归档目录未装配")
+            run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
+            try:
+                refs = resolve_media_files(ctx.inputs.get("reference_audio"), kind="audio", run_dir=run_dir, max_items=1)
+            except ApiError as err:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", f"参考音频无效：{err.message}") from err
+            if len(refs) != 1:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 必须为一条本次运行已归档音频")
+            family = ctx.config["family"]
+            model_key = "indexTts2ModelPath" if family == "index_tts2" else "ming3TtsModelPath"
+            exe_raw = settings["executablePath"].strip()
+            model_raw = settings[model_key].strip()
+            if not exe_raw or not model_raw:
+                raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp CLI 或所选 TTS 模型路径未配置")
+            exe_path, model_path = Path(exe_raw).resolve(), Path(model_raw).resolve()
+            if not exe_path.is_file() or not model_path.is_file():
+                raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "未找到 audio.cpp CLI 或所选 TTS 模型文件")
+            backend = settings["backend"].strip().lower()
+            if backend not in _MUSIC_BACKENDS:
+                raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp backend 无效")
+            if ctx.cancel_event.is_set():
+                return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+            media_dir = run_dir / "outputs" / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            slot = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{ctx.step_id}_{ctx.item_key}")[:48] or "voice"
+            filename = f"audiocpp_tts_{slot}_{uuid4().hex[:8]}.wav"
+            with tempfile.TemporaryDirectory(prefix="audiocpp-tts-", dir=str(media_dir)) as scratch:
+                temp_output = (Path(scratch) / filename).resolve()
+                argv = [
+                    str(exe_path), "--task", "clon", "--family", family,
+                    "--model", str(model_path), "--backend", backend,
+                    "--device", str(settings["device"]), "--language", ctx.config.get("language", "zh").strip(),
+                    "--text", text, "--voice-ref", str(refs[0]),
+                ]
+                if family == "ming3_tts" and reference_text:
+                    argv.extend(["--reference-text", reference_text])
+                if seed is not None:
+                    argv.extend(["--seed", str(seed)])
+                argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
+                try:
+                    returncode, _stdout, stderr = await run_process(
+                        argv, cwd=exe_path.parent, timeout_seconds=settings["timeoutSeconds"], cancel_event=ctx.cancel_event,
+                    )
+                except ApiError as err:
+                    if err.code == "RUN_CANCELLED":
+                        return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+                    if err.code == "VIDEO_POSTPROC_PROCESS_TIMEOUT":
+                        return _provider_failure("AUDIOCPP_TTS_TIMEOUT", "audio.cpp TTS 执行超时")
+                    return _provider_failure(str(err.code), _safe_provider_message(err.message))
+                if ctx.cancel_event.is_set():
+                    return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+                if returncode != 0:
+                    detail = _safe_provider_message(stderr.decode("utf-8", "replace"))
+                    return _provider_failure("AUDIOCPP_TTS_PROCESS_FAILED", f"audio.cpp TTS 失败（exit {returncode}）：{detail}")
+                if not temp_output.is_file() or not self._validate_wav(temp_output):
+                    raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
+                temp_output.replace(media_dir / filename)
+            output_key = MusicProvider._resolve_output_key(ctx.output_ports)
+            return ProviderOutcome(status="completed", outputs={output_key: _media_value("audio", filename, ctx.run_id)})
+        except ApiError as err:
+            return _provider_failure(str(err.code), _safe_provider_message(err.message))
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            return _provider_failure("AUDIOCPP_TTS_PROCESS_FAILED", _safe_provider_message(err))
+
+
 class CodeWorkerProvider:
     """Adapter hosting inline code execution via isolated restricted Bun JS Worker.
 
@@ -3201,7 +3346,7 @@ def build_default_provider_registry(
     tela_serve_manager: Any | None = None,
     scene_service: Any | None = None,
 ) -> ProviderRegistry:
-    """Register all 8 canonical core capabilities into a ProviderRegistry."""
+    """Register all canonical core capabilities into a ProviderRegistry."""
     reg = ProviderRegistry()
     reg.register(ComfyUiProvider(
         http_client,
@@ -3220,6 +3365,7 @@ def build_default_provider_registry(
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root, serve_manager=tela_serve_manager))
     reg.register(QwenTtsProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(MusicProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
+    reg.register(AudioCppTtsProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     from backend.engine.providers.blender import BlenderProvider
     reg.register(BlenderProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(

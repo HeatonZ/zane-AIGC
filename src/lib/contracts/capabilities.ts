@@ -269,6 +269,26 @@ export const builtinCapabilities: CapabilityDefinition[] = [
     result: { renderer: "media" },
   },
   {
+    id: "core.audiocpp_tts", version: "1",
+    usage: { whenToUse: "本机 audio.cpp IndexTTS2 / Ming3 语音克隆；整段台词加单条参考音，一次生成一条 WAV，使用独占 GPU 锁。" },
+    label: "audio.cpp TTS",
+    description: "通过本机 audio.cpp CLI 一次整段台词与单条参考音克隆语音，输出已归档 WAV。",
+    category: "模型", legacy: { kind: "capability" },
+    inputs: [
+      { key: "text", label: "整段台词", type: "text", required: true },
+      { key: "reference_audio", label: "参考音频", type: "audio_list", required: true, description: "仅一条本次运行已归档音频。" },
+      { key: "reference_text", label: "参考台词", type: "text", description: "仅 Ming3 传给 CLI；IndexTTS2 忽略。" },
+      { key: "seed", label: "随机种子", type: "number", description: "可选整数 0–4294967295。" },
+    ],
+    outputs: [{ key: "audio", label: "生成语音", type: "audio_list" }],
+    config: [
+      { key: "family", label: "模型家族", type: "select", required: true, options: ["index_tts2", "ming3_tts"] },
+      { key: "language", label: "语言代码", type: "text", defaultValue: "zh" },
+    ],
+    editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: false },
+    result: { renderer: "media" },
+  },
+  {
     id: "core.blender", version: "1",
     usage: { whenToUse: "使用本机无头 Blender Workbench 引擎按结构化镜头与走位 JSON 快速渲染 3D 多色灰模预演视频，用于复杂运镜/切镜预演或作为下游 Ref2VA 运动参考。" },
     label: "Blender 白模预演",
