@@ -1355,7 +1355,7 @@ class PackageRuntime:
                 clip_start = elapsed
                 clip_end = elapsed + max(0.1, min(trim_end if trim_end is not None else dur, dur) - (trim_start or 0.0))
                 elapsed = clip_end
-                if verified_mixed:
+                if verified_mixed and receipt.get("dialogueFingerprint"):
                     mixed_spans.append((clip_start, clip_end))
                 if not verified_mixed and meta.get("requiresDialogue") is True:
                     required_dub_spans.append((str(meta.get("segment") or "raw"), clip_start, clip_end))

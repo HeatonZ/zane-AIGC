@@ -58,7 +58,18 @@ Python 失败：
 
 Bun 主要缺口：旧 mock-framework 没有 voice handler 或 segment-audio ticket，新 prepare/mix 前置触发失败；其它既有断言仍要求 H3 audio_references/Audio N。必须逐条适配新契约并保留原本的内容/时序/权限断言，不能为了绿测回落 H3发声或绕过 host。
 
-## 仍未完成 / 尚未自动验证
+## 2026-12-28 返工阶段：回归根因与阶段验证
+
+从 `e822b148c8736925707ac9e5d7ea41f1cabe7ae6` 继续，保留 `576fad3822958c100b93eaf3ff1e40ae0294ca2f` 的 CPU 测量产物与报告。本阶段代码与测试尚不是最终 C 级候选；以下结果来自阶段工作树，不替代最终精确 HEAD 的 `ci:local`。
+
+- Bun 全量 `bun-rework-green.log`：**383 项 / 44 文件，382 pass、1 skip、0 fail**。原内容、权限、失败隔离、CAS、审片与时序负例保留；只有与新契约冲突的 H3 音色断言迁移为「voice 子 run 完整台词/本人参考音色，H3 audio=none 且无 Audio N」。
+- 默认宿主 mock 明确支持 prepare/mix/cleanup 与 mixed 后抽帧；取消会保留历史。移除动态 getter 导致的递归，不以缺票据的返回值伪造绿测。
+- 新抓到的真实缺陷：空对白 external 成片的 null 指纹被误认成「已有对白」，包层与 host 都拒绝后来提供的 dub。`empty-mixed-red.log` 红 → `rework-host-green.log` **9/9**（包含原有 mixed 重复配音拒绝）；只对真实非空对白指纹禁止重叠。
+- 音色预览和回执独立为 `voiceBindings`/`voiceRefs`，H3 `audioRefCount=0`。`voice-binding-red.log`、`voice-preview-red.log` → `voice-bindings-green.log` **3/3**；缺音色告警仍保留，明确使用 audio.cpp voice_design。
+- Python 全量 `python-resume-red.log`：**1087 项，5 failures + 2 errors**，未全部归为 mock。两个 operator 等待错误发生在新增 prepare 前置（原 video/lookup 尚未执行）；native generation 的旧 export 仅返回 url；foreign-pointer 用例未装 export host，先报 LOCAL_EXPORT_DISABLED；extension export kind 的旧相等断言与包限定范围冲突；pure digest 仅 projected_actions/combined 随新公开入参变化；scene package 假视频/假 provider 不满足真实 host H3 回执和 ffprobe，需换 CPU fixture。
+- lint 与文档结构检查退出0；lint 保留两条既有前端 warning，未改 UI。Python 7 项根因的定向修复、nested/取消完整矩阵、最终精确候选全量与六组变异仍继续，不停止于本阶段。
+
+## 初版仍未完成 / 尚未自动验证（历史清单，后续以返工与最终 PR 证据为准）
 
 1. **全量回归适配未完成。** 上述 Python fixtures 与54项 Bun旧模拟尚未逐项修正；最终候选必须重跑 ci:local，结果在PR中更新。
 2. **整集 mixed/raw 的 host 级来源与去重硬门禁尚不完整。** 包层已避免展开已混段与同段 dub，但后端还须验证既有 mixed clip 的本段票据与音源指纹、按 clip 强制 raw 关原声/完整dub，不能信客户 mixedAudioVerified。不得将本轮包层校验称为完整后端认证。

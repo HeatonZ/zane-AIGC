@@ -276,7 +276,8 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     .filter(d => d && typeof d === "object" && d.audio)
     .filter(d => {
       const seg = typeof d.segment === "string" ? target.segments?.[d.segment.trim()] : null;
-      if (seg?.audioMode === "external" && seg.audioReceipt?.dialogueFingerprint === seg.dialogueFingerprint) {
+      if (seg?.audioMode === "external" && seg.dialogueFingerprint
+          && seg.audioReceipt?.dialogueFingerprint === seg.dialogueFingerprint) {
         throw new Error(`DUPLICATE_DIALOGUE：分段 ${d.segment} 已含 audio.cpp 完整对白成片，禁止整集再叠同段 dub_tracks`);
       }
       return true;

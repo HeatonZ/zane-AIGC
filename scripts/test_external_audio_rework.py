@@ -178,6 +178,24 @@ class HostTicketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mixed["audioReceipt"]["rawAudioStreamCount"], 0)
         self.assertEqual(mixed["ref"], mixed["audioReceipt"]["mixedRef"])
 
+    async def test_empty_mixed_receipt_has_no_dialogue_to_duplicate(self):
+        prepared = await self.runtime.write_export({"kind": "segment-audio", "phase": "prepare",
+            "targetDurationSec": 3, "tracks": []}, self.execution)
+        raw_url, _ = self.source("empty-video", "video", 3)
+        mixed = await self.runtime.write_export({"kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+            "clips": [{"runId": "empty-video", "files": [raw_url]}]}, self.execution)
+        self.assertIsNone(mixed["audioReceipt"]["dialogueFingerprint"])
+        self.assertEqual(mixed["audioReceipt"]["mixedAudioStreamCount"], 0)
+        dub, _ = self.source("new-dub", "audio", 1)
+        segment = {"runId": "empty-video", "files": [mixed["file"]], "audioMode": "external",
+            "audioTicket": {"packageRunId": "parent", "ticket": prepared["ticket"], "dialogueFingerprint": None}}
+        result = await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+            "dubTracks": [{"audio": dub, "startSec": .5}]}, self.execution)
+        pcm = self.pcm((self.root / "package-exports" / "parent" / "episode.mp4").read_bytes())
+        samples = struct.unpack("<" + "h" * (len(pcm) // 2), pcm)
+        self.assertGreater(max(abs(v) for v in samples[60000:100000]), 100)
+        self.assertEqual(result["dubCount"], 1)
+
     async def test_raw_clip_is_muted_per_clip_and_complete_dub_is_required(self):
         url, _ = self.source("raw", "video", 3, audio=True)
         dub, _ = self.source("dub", "audio", 1)

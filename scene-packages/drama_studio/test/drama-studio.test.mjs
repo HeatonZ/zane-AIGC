@@ -146,7 +146,8 @@ describe("drama_studio full pipeline", () => {
       runId: "p-4",
     });
     expect(assets.outputs.images.length).toBe(2);
-    expect(mock.savedAssets.length).toBe(2);
+    expect(mock.savedAssets.filter(a => a.nameOrInput.source.outputKey === "images")).toHaveLength(2);
+    expect(mock.savedAssets.filter(a => a.nameOrInput.source.outputKey === "audio")).toHaveLength(1);
 
     const sb = await pkg.run({
       action: "generate_storyboard",
@@ -385,7 +386,10 @@ describe("drama_studio full pipeline", () => {
       inputs: { series: "去重测试剧", episode_no: "1", segment: "s01", brief: "测试去重", target_seconds: 4 },
       runId: "d-2",
     });
-    expect(seg.outputs.result).toEqual(["/api/v1/self/runs/run-vid-dup/media/clip.mp4"]);
+    const mixPlan = mock.exportPlans.find(p => p.kind === "segment-audio" && p.phase === "mix");
+    expect(mixPlan.clips).toEqual([{ runId: "run-vid-dup", files: ["/api/v1/self/runs/run-vid-dup/media/clip.mp4"] }]);
+    expect(seg.outputs.result).toHaveLength(1);
+    expect(seg.outputs.result[0]).toMatch(/^\/api\/v1\/self\/assets\/mock-mixed-/);
     expect(seg.outputs.script).toContain("最终镜头提示词");
     expect(seg.outputs.script).not.toContain("h3-prompt-writing");
   });
@@ -436,7 +440,8 @@ describe("drama_studio full pipeline", () => {
       runId: "f-2",
     });
     expect(assets.outputs.images).toEqual(["/media/final1.png", "/media/final2.png"]);
-    expect(mock.savedAssets.length).toBe(2);
+    expect(mock.savedAssets.filter(a => a.nameOrInput.source.outputKey === "images")).toHaveLength(2);
+    expect(mock.savedAssets.filter(a => a.nameOrInput.source.outputKey === "audio")).toHaveLength(1);
 
     const sb = await pkg.run({
       action: "generate_storyboard",
@@ -454,7 +459,10 @@ describe("drama_studio full pipeline", () => {
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.references.length).toBe(3);
-    expect(vCall.inputValues.references[2]).toMatchObject({ assetId: "asset-5", assetVersion: 1, url: "/assets/asset-5.png" });
+    const savedBoard = mock.savedAssets.at(-1);
+    expect(savedBoard.nameOrInput.source.outputKey).toBe("result");
+    expect(savedBoard.nameOrInput.source.mediaIndex).toBe(0);
+    expect(vCall.inputValues.references[2]).toMatchObject({ assetId: savedBoard.assetId, assetVersion: 1, url: savedBoard.url });
   });
 
   test("透传 series_bible 到策划、分镜纳入道具参考图、视频注入参考图编号对照并过滤底层 JSON", async () => {
@@ -1374,6 +1382,7 @@ describe("drama_studio full pipeline", () => {
     const capturedPlans = [];
     mock.framework.localExport = {
       async writePlan(plan) {
+        if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
         capturedPlans.push(plan);
         if (plan.kind === "video-keyframes") {
           return { frames: [], lastFrame: { assetId: "lf-" + plan.runId, url: "/api/v1/assets/lf-" + plan.runId } };
@@ -1647,7 +1656,7 @@ describe("drama_studio full pipeline", () => {
     expect(planRes.outputs.contentAudit.score).toBeLessThanOrEqual(80);
     expect(planRes.outputs.contentAudit.warnings.some(w => w.includes("旁白"))).toBe(true);
 
-    // 2. run_segment 传入角色台词与参考音色时，自动注入 <Audio N> 映射与角色原声口型同步纪律
+    // 2. 台词由 audio.cpp 完整外轨生成；H3 无音色注入，但原对白仍保留在无声口型提示词中
     const segRes = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -1664,16 +1673,16 @@ describe("drama_studio full pipeline", () => {
       runId: "an-4",
     });
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
-    expect(vCall.inputValues.audio_references).toHaveLength(2);
-    expect(vCall.inputValues.prompt).toContain("<Audio 1>：角色参考音色（林晚）");
-    expect(vCall.inputValues.prompt).toContain("<Audio 2>：角色参考音色（婆婆）");
+    expect(vCall.inputValues.audio_references).toBeUndefined();
+    expect(vCall.inputValues.audio).toBe("none");
     expect(vCall.inputValues.prompt).toContain("【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】");
-    expect(vCall.inputValues.prompt).toContain("婆婆（严格锁定 <Audio 2> 本人音色；情绪：傲慢冷笑；仅该角色张口原声说出、嘴型清晰同步");
+    expect(vCall.inputValues.prompt).toContain("婆婆（");
     expect(vCall.inputValues.prompt).toContain("房子是我儿子的，你净身出户！");
-    expect(vCall.inputValues.prompt).toContain("林晚（严格锁定 <Audio 1> 本人音色；情绪：冷峻压迫；仅该角色张口原声说出、嘴型清晰同步");
+    expect(vCall.inputValues.prompt).toContain("林晚（");
     expect(vCall.inputValues.prompt).toContain("看清楚，这栋楼写的是我的名字。");
+    expect(mock.sceneCalls.filter(c => c.scene === "voice")).toHaveLength(2);
     expect(segRes.outputs.receipt.dialogueLineCount).toBe(2);
-    expect(segRes.outputs.receipt.audioRefCount).toBe(2);
+    expect(segRes.outputs.receipt.audioRefCount).toBe(0);
   });
 
   test("纯净声场禁配乐门禁：全链路禁 BGM 提示词、审计拦截配乐描述与合片默认拦截 bgm_audio（v0.4.18）", async () => {
@@ -1811,9 +1820,10 @@ describe("drama_studio full pipeline", () => {
     // 1. 第三人称旁白条目被拦截
     expect(prompt).not.toContain("婚礼进行到一半，新娘先掀了桌");
     expect(segRes.outputs.receipt.narrationViolations?.length).toBe(1);
-    // 2. 婆婆与林晚分别精准绑定 <Picture M> 与 <Audio N>
-    expect(prompt).toContain("画面对应 <Picture 2>；严格锁定 <Audio 2> 本人音色");
-    expect(prompt).toContain("画面对应 <Picture 1>；严格锁定 <Audio 1> 本人音色");
+    // 2. 婆婆与林晚分别精准绑定 <Picture M>；音色编号仅保留在无 H3 使用面
+    expect(prompt).toContain("画面对应 <Picture 2>；");
+    expect(prompt).toContain("画面对应 <Picture 1>；");
+    expect(prompt).not.toMatch(/<Audio\s+\d+>/);
     // 3. 说话人防错位与闭嘴硬约束
     expect(prompt).toContain("同一时刻画面中其余所有人物嘴唇必须完全闭合、严禁抢口型或替说");
     expect(prompt).toContain("多角色轮流发声时严格按序号先后切换说话人与画面焦点");
@@ -1822,12 +1832,20 @@ describe("drama_studio full pipeline", () => {
     expect(prompt).toContain("第一人称内心戏/心声（OS），必须使用该角色本人声线");
     expect(prompt).toContain("嘴唇完全闭合、不得张口对嘴型");
     expect(segRes.outputs.receipt.speakerBindings.map(b => `${b.speaker}:${b.mode}:${b.picture}:${b.audio}`)).toEqual([
-      "婆婆:dialogue:<Picture 2>:<Audio 2>",
-      "林晚:inner_monologue:<Picture 1>:<Audio 1>",
-      "林晚:inner_monologue:<Picture 1>:<Audio 1>",
-      "林晚:dialogue:<Picture 1>:<Audio 1>",
+      "婆婆:dialogue:<Picture 2>:null",
+      "林晚:inner_monologue:<Picture 1>:null",
+      "林晚:inner_monologue:<Picture 1>:null",
+      "林晚:dialogue:<Picture 1>:null",
     ]);
-    expect(segRes.outputs.receipt.audioRefMapping.length).toBe(2);
+    expect(segRes.outputs.receipt.voiceBindings.map(b => [b.speaker, b.reference])).toEqual([
+      ["婆婆", { assetId: "voice-popo", assetVersion: 1, mediaKind: "audio", assetName: "音色与内心戏测试剧-婆婆音色.wav" }],
+      ["林晚", { assetId: "voice-linwan", assetVersion: 1, mediaKind: "audio", assetName: "音色与内心戏测试剧-林晚音色.wav" }],
+      ["林晚", { assetId: "voice-linwan", assetVersion: 1, mediaKind: "audio", assetName: "音色与内心戏测试剧-林晚音色.wav" }],
+      ["林晚", { assetId: "voice-linwan", assetVersion: 1, mediaKind: "audio", assetName: "音色与内心戏测试剧-林晚音色.wav" }],
+    ]);
+    expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.text)).toEqual([
+      "净身出户！一分钱也别想带走！", "三年前我忍了，今天轮到你们还债。", "正好，省得我费口舌。", "这栋楼，都是我的嫁妆。",
+    ]);
     expect(segRes.outputs.receipt.voiceAlignmentWarnings).toBeUndefined();
 
     // 5. 自动字幕区分 inner_monologue 与普通对白
@@ -3431,8 +3449,14 @@ describe("drama_studio full pipeline", () => {
     expect(vCall1.inputValues.prompt).toContain("non_diegetic_music: N/A");
     expect(vCall1.inputValues.prompt).toContain("[Shot 1]");
     expect(vCall1.inputValues.prompt).toContain("[Shot 2] At 00:04.000,");
-    expect(vCall1.inputValues.prompt).toContain("<Subject 1> (S1) says using the timbre of <Audio 1>: <d>[Chinese] 这局你输定了。</d>");
-    expect(vCall1.inputValues.prompt).toContain("says in an off-screen voiceover (lips remain closed) using the timbre of <Audio 1>: <d>[Chinese] 底牌还没亮完呢。</d>");
+    expect(vCall1.inputValues.prompt).toContain("<Subject 1> (S1) says: <d>[Chinese] 这局你输定了。</d>");
+    expect(vCall1.inputValues.prompt).toContain("says in an off-screen voiceover (lips remain closed): <d>[Chinese] 底牌还没亮完呢。</d>");
+    expect(vCall1.inputValues.audio).toBe("none");
+    expect(vCall1.inputValues.prompt).not.toMatch(/<Audio\s+\d+>/);
+    expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.reference_audio)).toEqual([
+      [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
+      [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
+    ]);
     expect(seg1.outputs.receipt.h3StructuredPrompt).toBe(true);
     expect(seg1.outputs.receipt.h3PromptMode).toBe("ref2va");
     expect(seg1.outputs.receipt.h3ShotCount).toBe(2);
@@ -3779,8 +3803,11 @@ describe("drama_studio full pipeline", () => {
     const videoCall = mock.sceneCalls.find((c) => c.scene === "video");
     expect(videoCall.inputValues.references).toHaveLength(1);
     expect(videoCall.inputValues.references[0].assetId).toBe("asset-hero");
-    expect(videoCall.inputValues.audio_references).toHaveLength(1);
-    expect(videoCall.inputValues.audio_references[0].assetId).toBe("voice-hero-1");
+    expect(videoCall.inputValues.audio_references).toBeUndefined();
+    expect(videoCall.inputValues.audio).toBe("none");
+    const clonedVoice = mock.sceneCalls.filter(c => c.scene === "voice").at(-1);
+    expect(clonedVoice.inputValues.reference_audio[0].assetId).toBe("voice-hero-1");
+    expect(clonedVoice.inputValues.text).toBe("你以为我没留后手？");
     expect(segRes.outputs.receipt.castFilter).toEqual([heroEntityId]);
     expect(segRes.outputs.receipt.boundVoicesUsed).toEqual(["林深-四视图"]);
 
@@ -3801,6 +3828,9 @@ describe("drama_studio full pipeline", () => {
 
   test("v3.1.0 Agent-first：trim_take 本地零算力切尾 + assemble_episode 自动继承 + select_take 回切原版", async () => {
     const mock = createMockFramework(makeStandardHandlers());
+    const writePlan = mock.framework.localExport.writePlan;
+    mock.framework.localExport.writePlan = plan => plan.kind === "video-keyframes"
+      ? Promise.resolve({ qc: { probe: { durationSec: 10, hasAudio: false } } }) : writePlan(plan);
     const pkg = createPackage(mock.framework);
 
     await pkg.run({

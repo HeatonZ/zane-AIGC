@@ -37,13 +37,22 @@ function checkAbort(signal) {
   if (signal?.aborted) throw new Error("RUN_CANCELLED: 本次分段已取消");
 }
 
+export function dialogueVoiceBindings(entries, voiceEntries) {
+  return entries.map(entry => {
+    const explicit = entry.audio_index ? voiceEntries[entry.audio_index - 1] : null;
+    const matched = explicit || matchSpeakerToIndexedRef(entry.speaker, voiceEntries)?.entry;
+    return { speaker: entry.speaker || "", line: entry.line,
+      mode: matched?.ref ? "voice_clone" : "voice_design", reference: matched?.ref ?? null };
+  });
+}
+
 export async function prepareDialogue({ framework, inputs, entries, voiceEntries, duration, title, signal }) {
   checkAbort(signal);
   const tracks = [];
-  for (const entry of entries) {
+  const bindings = dialogueVoiceBindings(entries, voiceEntries);
+  for (const [index, entry] of entries.entries()) {
     checkAbort(signal);
-    const match = matchSpeakerToIndexedRef(entry.speaker, voiceEntries);
-    const ref = match?.entry?.ref;
+    const ref = bindings[index].reference;
     const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`, signal,
       inputValues: { text: entry.line, mode: ref ? "voice_clone" : "voice_design",
         ...(ref ? { reference_audio: [ref] } : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });

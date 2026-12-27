@@ -21,7 +21,7 @@ import {
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
 import { extractFinalByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
-import { audioMode, frameDuration, mixDialogue, prepareDialogue, rejectAutomaticSfx, silentH3Prompt } from "../segment_audio.mjs";
+import { audioMode, dialogueVoiceBindings, frameDuration, mixDialogue, prepareDialogue, rejectAutomaticSfx, silentH3Prompt } from "../segment_audio.mjs";
 import { buildAutoReviewEntry, isAutoReviewSource, runAutoAudioReview, runAutoVisualReview } from "./review.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
@@ -857,6 +857,11 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
   const segmentAudioMode = audioMode(inputs, dialogueInfo.entries);
+  const voiceBindings = dialogueVoiceBindings(dialogueInfo.entries, voiceRefEntries);
+  const missingVoiceSpeakers = [...new Set(voiceBindings.filter(b => !b.reference && b.speaker).map(b => b.speaker))];
+  const voiceAlignmentWarnings = missingVoiceSpeakers.length
+    ? [`角色（${missingVoiceSpeakers.join("、")}）未匹配到本人参考音色；audio.cpp 使用 voice_design，跨段音色尚未锁定。`]
+    : [];
   if (inputs.bgm_audio) throw new Error("BGM_NOT_IN_SEGMENT: BGM 请通过整集 audio.cpp/core.music 音轨入口提供，短剧默认禁BGM");
   const explicitDialogueOverride = hasExplicitDialogue
     || Boolean(!explicitBriefChanged && hasStoredDialogueEntries);
@@ -1169,7 +1174,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         mode,
         hasFirstFrame,
         refCount: assetRefs.length,
-        audioRefCount: voiceRefEntries.length,
+        audioRefCount: 0,
         promptLength: sceneInputs.prompt.length,
         prompt: sceneInputs.prompt,
       },
@@ -1178,16 +1183,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         role: entry.role,
         label: entry.label,
       })),
-      audioRefMapping: voiceRefEntries.map((entry, idx) => ({
-        audio: `<Audio ${idx + 1}>`,
-        name: entry.name,
-        label: entry.label,
-      })),
+      voiceRefs: voiceRefEntries.map((entry, idx) => ({ index: idx + 1, name: entry.name, label: entry.label })),
+      voiceBindings,
       speakerBindings: dialogueInfo.speakerBindings || [],
       excludedAssets: autoExcludedAssets,
       excludedProps: autoExcludedProps,
       assetWarnings,
-      voiceAlignmentWarnings: dialogueInfo.voiceAlignmentWarnings || [],
+      voiceAlignmentWarnings,
       narrationViolations: dialogueInfo.narrationViolations || [],
       prevFrameDecision: {
         used: prevFrameUsed,
@@ -1764,6 +1766,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const segmentsSoFar = sortSegmentIds(finalUpdated?.value?.segments || { [segment]: { segment } });
   const receipt = {
     audioMode: segmentAudioMode,
+    audioRefCount: 0,
     audioReceipt: segmentAudioReceipt,
     mode: isFirstFrameRefsRoute ? "I2VA_Ref2VA" : (extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"))),
     productionRoute,
@@ -1809,17 +1812,16 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
     ...(hasExplicitDialogue && dialogueInfo.entries.length ? { dialogueLineCount: dialogueInfo.entries.length } : {}),
     ...(dialogueInfo.speakerBindings?.length ? { speakerBindings: dialogueInfo.speakerBindings } : {}),
-    ...(dialogueInfo.voiceAlignmentWarnings?.length ? { voiceAlignmentWarnings: dialogueInfo.voiceAlignmentWarnings } : {}),
+    ...(voiceAlignmentWarnings.length ? { voiceAlignmentWarnings } : {}),
     ...(dialogueInfo.narrationViolations?.length ? { narrationViolations: dialogueInfo.narrationViolations } : {}),
     ...(castSelection.applied ? { castFilter: castSelection.matchedSelectors } : {}),
     ...(boundVoicesUsed.length ? { boundVoicesUsed } : {}),
     ...(voiceRefEntries.length ? {
-      audioRefCount: voiceRefEntries.length,
-      audioRefMapping: voiceRefEntries.map((entry, idx) => ({
-        audio: `<Audio ${idx + 1}>`,
-        name: entry.name,
-        label: entry.label,
-      })),
+      voiceRefCount: voiceRefEntries.length,
+      voiceRefs: voiceRefEntries.map((entry, idx) => ({ index: idx + 1, name: entry.name, label: entry.label })),
+    } : {}),
+    ...(voiceBindings.length ? {
+      voiceBindings: voiceBindings.map((binding, idx) => ({ index: idx + 1, speaker: binding.speaker, mode: binding.mode, reference: binding.reference })),
     } : {}),
     ...(styleLockInfo.applied ? { styleLock: { applied: true, profile: styleLockInfo.profile } } : {}),
     ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
