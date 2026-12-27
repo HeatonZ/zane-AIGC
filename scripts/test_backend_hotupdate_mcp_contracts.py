@@ -690,6 +690,79 @@ class McpBlockFollowupTests(unittest.IsolatedAsyncioTestCase):
                 setattr(candidate, attribute, _app([_tool(schema=changed)]))
                 await self.assert_bundle_drift(current, candidate, audience, "$defs.x.type")
 
+    async def test_shared_schema_alias_paths_are_checked_per_audience(self):
+        # A shared Python dict under a/b must not lose the b/examples path during alias dedup.
+        part = {"examples": [{"type": "string"}]}
+        schema = {"type": "object", "properties": {
+            "a": part, "b": part, "prompt": {"$ref": "#/properties/b/examples/0"},
+        }}
+        changed = copy.deepcopy(schema)
+        self.assertIs(changed["properties"]["a"], changed["properties"]["b"])
+        changed["properties"]["b"]["examples"][0]["type"] = "integer"
+        detached = json.loads(json.dumps(schema))
+        detached_changed = json.loads(json.dumps(changed))
+        self.assertIsNot(detached["properties"]["a"], detached["properties"]["b"])
+        for attribute, audience in (("admin_app", "admin"), ("public_app", "user-only")):
+            for label, left, right in (
+                ("shared_drift", schema, changed),
+                ("shared_identical", schema, copy.deepcopy(schema)),
+                ("detached_drift", detached, detached_changed),
+                ("detached_identical", detached, copy.deepcopy(detached)),
+            ):
+                with self.subTest(attribute=attribute, case=label):
+                    current = SimpleNamespace(admin_app=_app(), public_app=_app())
+                    candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+                    setattr(current, attribute, _app([_tool(schema=left)]))
+                    setattr(candidate, attribute, _app([_tool(schema=right)]))
+                    await self.assert_bundle_drift(
+                        current, candidate, audience, "invalid inputSchema", "$ref", "unsupported",
+                    )
+
+    async def test_shared_schema_legal_neighbors(self):
+        # Shared objects without an annotation ref stay legal; docs remain free and $defs refs work.
+        shared = {"type": "string", "description": "old", "examples": [{"note": "old"}]}
+        schema = {"type": "object", "properties": {"a": shared, "b": shared},
+                  "$defs": {"x": shared, "y": shared}}
+        changed = copy.deepcopy(schema)
+        changed["properties"]["a"]["description"] = "new"
+        changed["properties"]["a"]["examples"][0]["note"] = "new"
+        await _validate(_app([_tool(schema=schema)]), _app([_tool(schema=changed)]))
+        ref_schema = {"$defs": {"x": shared, "y": shared},
+                      "properties": {"a": {"$ref": "#/$defs/x"}, "b": {"$ref": "#/$defs/y"}}}
+        await _validate(_app([_tool(schema=ref_schema)]),
+                        _app([_tool(schema=copy.deepcopy(ref_schema))]))
+
+    async def test_shared_schema_rejection_is_hash_seed_stable(self):
+        # Detaching the JSON tree must make a/b aliases independent under every hash seed.
+        code = '''import asyncio, copy
+from types import SimpleNamespace
+from scripts.test_backend_hotupdate_mcp_contracts import _app, _tool
+from backend.hotupdate.contracts import validate_contracts
+from backend.hotupdate.snapshot import HotUpdateError
+async def main():
+    part = {"examples": [{"type": "string"}]}
+    left = {"type": "object", "properties": {
+        "a": part, "b": part, "prompt": {"$ref": "#/properties/b/examples/0"}}}
+    right = copy.deepcopy(left)
+    right["properties"]["b"]["examples"][0]["type"] = "integer"
+    current = SimpleNamespace(admin_app=_app(), public_app=_app())
+    candidate = SimpleNamespace(admin_app=_app(), public_app=_app())
+    current.admin_app = _app([_tool(schema=left)])
+    candidate.admin_app = _app([_tool(schema=right)])
+    try:
+        await validate_contracts(current, candidate)
+        print("ACCEPTED")
+    except HotUpdateError as exc:
+        print("REJECTED", exc.code, exc.stage)
+asyncio.run(main())'''
+        outputs = []
+        for seed in ("1", "7", "99"):
+            result = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT,
+                                    env={**os.environ, "PYTHONHASHSEED": seed},
+                                    capture_output=True, text=True, check=True)
+            outputs.append(result.stdout.strip())
+        self.assertEqual(outputs, ["REJECTED HOT_UPDATE_CONTRACT_CHANGED contracts"] * 3)
+
     async def test_dependent_required_and_combinators_are_semantic_sets_not_literals(self):
         schema = {"type": "object", "required": [], "dependentRequired": {"a": ["b", "c"]},
                   "properties": {"a": {"type": ["null", "string"], "minLength": 0}},

@@ -115,6 +115,26 @@ Actual `PROTECTED_BACKEND_FILES` is `backend/core/db.py`, `backend/core/config.p
 
 **Version/base:** final base `8ded14b66980e54425cdf88a718d19b05ff3439a` (0.15.51). The earlier explicit `0.15.51` version commit `047ecec…` was dropped during the final rebase because main already contains that exact version; no second bump was made.
 
+## Shared-object path follow-up — 2026-12-28 (BLOCK 8125607759)
+
+**Root cause:** `collect_non_schema` used a global Python object-id set. A valid JSON schema whose `a` and `b` properties shared the same Python dict only recorded `a/examples`; a `$ref` to `#/properties/b/examples/0` bypassed the annotation/literal guard, and normalization dropped the referenced `examples`, hiding target drift. JSON roundtrip (`json.loads(json.dumps(...))`) already detached the aliases and rejected correctly, so the defect depended on Python memory identity rather than the actual JSON surface.
+
+**Decision (minimal):** Add `_detach_mcp_schema` using the existing `_json_key` serialization check plus `json.loads`, producing one fresh JSON tree per tool schema. `_mcp_catalogs` validates and normalizes that same detached tree; `_normalize_mcp_schema` detaches when called directly without positional-array ids. This prevents alias paths from being lost without changing the contract, digest, tool text, or schema-content rules.
+
+**Boundary matrix (admin_app and public_app, separately):**
+
+| Input state | Shared Python aliases | JSON-detached equivalent | Covered result |
+| --- | --- | --- | --- |
+| `$ref` to second path `b/examples/0` with target type drift | accepted before fix | rejected before/after | shared drift must reject; detached drift must reject |
+| same invalid surface, no target drift | accepted before fix | rejected before/after | shared identical must reject; detached identical must reject |
+| unreferenced shared annotations (`description`/`examples`) | n/a | n/a | changes remain free |
+| shared object in `$defs` with normal refs | legal | legal | normal `$defs`/definitions refs remain supported |
+| shared schema under hash seeds 1/7/99 | n/a | n/a | shared-path rejection is seed-stable |
+
+**Tests/evidence:** New red before fix: `3 tests / 5 failures` (shared drift and identity for admin/public, plus hash-seed subprocess); legal shared neighbors passed. After fix: new module 55 tests, six-module targeted 125 tests. New single-point mutation removes `_detach_mcp_schema`'s JSON conversion and must turn shared-path assertions red; combined mutation suite and full Python/ci results are recorded in PR Conversation for the exact new HEAD.
+
+**Version/base:** final base `8ded14b66980e54425cdf88a718d19b05ff3439a` (0.15.51); no version bump.
+
 ## Verification status
 
 Historical first-round evidence belongs to HEAD `95d613d`: 76 targeted tests; Python 1055 tests (1054 pass + one existing skip); final CI 371 Bun pass / zero fail; five mutations KILLED. The first heartbeat CI failure and subsequent unchanged-HEAD rerun remain preserved. None of these historical results substitutes for the follow-up HEAD. Follow-up candidate content has completed red, 120-test targeted green and 9/9 single-point mutations; full Python and `ci:local` results, exact tested SHA, and raw log paths are recorded in PR Conversation after the final exact-HEAD run. Independent delta review, final versioning, merge and cold restart remain delegated to the parent thread.

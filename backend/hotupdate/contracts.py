@@ -630,6 +630,11 @@ def _json_key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def _detach_mcp_schema(schema: Any) -> Any:
+    """Return a fresh JSON tree so distinct schema paths cannot alias one Python object."""
+    return json.loads(_json_key(schema))
+
+
 class _McpSchemaError(ValueError):
     """Controlled keyword/path diagnostics; never include schema literal values."""
 
@@ -805,6 +810,7 @@ def _normalize_mcp_schema(schema: Any, *, positional_arrays: set[int] | None = N
     Defaults are pinned here, unlike the backward-compatible OpenAPI gate.
     """
     if positional_arrays is None:
+        schema = _detach_mcp_schema(schema)
         positional_arrays = _validate_mcp_schema(schema)
     if isinstance(schema, bool):
         return schema
@@ -925,9 +931,9 @@ async def _mcp_catalogs(routes: dict, audience: str, generation: str) -> dict:
                 if not isinstance(tool.get("inputSchema"), dict):
                     _raise(f"{label} {catalog} {tool_name}: inputSchema must be an object")
                 try:
-                    _json_key(tool["inputSchema"])
-                    positional_arrays = _validate_mcp_schema(tool["inputSchema"])
-                    indexed[tool_name] = _normalize_mcp_schema(tool["inputSchema"], positional_arrays=positional_arrays)
+                    detached = _detach_mcp_schema(tool["inputSchema"])
+                    positional_arrays = _validate_mcp_schema(detached)
+                    indexed[tool_name] = _normalize_mcp_schema(detached, positional_arrays=positional_arrays)
                 except _McpSchemaError as exc:
                     _raise(f"{label} {catalog} {tool_name}: invalid inputSchema at {exc}")
                 except Exception as exc:
