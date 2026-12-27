@@ -15,6 +15,30 @@ from ..runtime import _EPISODE_FILENAME
 from .contract import AdminMcpContribution, ExtensionContract
 
 
+# Original platform title labels; keep these values distinct from admin-view copy.
+LEGACY_ACTION_LABELS: dict[str, str] = {
+    "create_series": "建剧",
+    "update_series": "更新全局设定",
+    "delete_series": "删除系列",
+    "ideate_topics": "爆款选题",
+    "create_story": "故事创作",
+    "adapt_source": "长文改编",
+    "adapt_long_text": "长文改编",
+    "create_episode": "建集",
+    "design_plan": "短视频策划",
+    "design_short_video": "短视频策划",
+    "generate_assets": "视觉定妆",
+    "manage_assets": "资产管理",
+    "design_visual_assets": "视觉定妆",
+    "generate_storyboard": "分镜设计",
+    "run_segment": "分段出片",
+    "select_take": "选片",
+    "upscale_segment": "超分增强",
+    "rebuild_episode": "整集拼片",
+    "assemble_episode": "整集拼片",
+}
+
+
 def _register_drama_operator(registry: Any, package_service: Any, auth_service: Any) -> None:
     register_episode_operator(registry, EpisodeOperator(package_service, auth_service))
 
@@ -63,6 +87,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         export_strict_video=True,
         presentation_repair=_repair_drama_presentation,
         admin_mcp=_DRAMA_ADMIN_MCP,
+        action_labels=dict(LEGACY_ACTION_LABELS),
     ),
     ExtensionContract(
         package_ids=("drama_episode",),
@@ -73,5 +98,6 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         export_video_filename=_EPISODE_FILENAME,
         export_strict_video=True,
         presentation_repair=None,
+        action_labels=dict(LEGACY_ACTION_LABELS),
     ),
 )

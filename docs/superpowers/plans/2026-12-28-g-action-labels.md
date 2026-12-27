@@ -4,7 +4,7 @@
 
 **Goal:** 只完成 G/A2：把 service 的短剧/故事动作标签迁到已有 `ExtensionContract.action_labels`，保持所有既有标题输出。
 
-**Architecture:** 短剧与故事扩展各持有原始标签，共享 action 使用相同旧值；registry 仍按贡献顺序全局聚合。通用 `manage_assets: 资产管理` 留在 service。扩展组合入口提供旧词典兼容聚合，供无 labels helper 和自定义 registry 的旧回退使用；不把已有 `create_story_video` 标签扩展到此前不认识它的无 labels helper。
+**Architecture:** 短剧与故事扩展各持有原始标签，共享 action 使用相同旧值；registry 仍按贡献顺序全局聚合。`manage_assets` 也只有业务包动作路由，随业务扩展迁移；当前词典没有已证实的独立平台动作，完整迁出 29 项。扩展组合入口提供旧词典兼容聚合，供无 labels helper 和自定义 registry 的旧回退使用；不把已有 `create_story_video` 标签扩展到此前不认识它的无 labels helper。业务模块 import 只留在 extension 组合层，service 不硬编码具体业务模块名。
 
 **Tech Stack:** Python unittest / AST、现有 extension registry、Bun 本地门禁；不新增依赖。
 
@@ -33,9 +33,9 @@
 
 ## 验收契约（输入 → 可观察结果）
 
-1. service AST 与默认业务贡献 → 28 个迁移业务标签不在 service 字面量里，业务贡献旧值完整；通用 `manage_assets` 不变。
+1. service AST 与默认业务贡献 → 29 个迁移业务标签不在 service 字面量里，业务贡献旧值完整（含 `manage_assets`）；无标签或协议变化。
 2. 默认 / 空 registry / 自定义 labels / 重名 action → 完整旧标签输出等价，自定义覆盖旧标签，贡献间仍最后声明覆盖；不声明 labels 的包不报错。
-3. 旧 snapshot（无 title、title=package id、已保存中文 title）与 helper 未传/传空 labels → 保持旧标题、snapshot 原值与显式 labels 的语义；无 labels helper 不新增 `create_story_video` 翻译。
+3. 旧 snapshot（无 title、title=package id、已保存中文 title）与 helper 未传/传空 labels → 29 个旧标签标题、snapshot 原值与显式 labels 语义保持；无 labels helper 与空 registry 不新增 `create_story_video` 翻译，但 29 个旧标签都从兼容聚合回退。
 4. start / get / list / admin / cancel fast path → 原完整标题与关键响应、状态、revision 等价；空白/未知 action、非法 snapshot、199/200/201 字符和超长输入遵循原算法。
 5. tools/list 与现有 MCP digest → 未修改 digest 常量，纯函数和进程内 HTTP 基线通过；无外部服务或生产调用。
 
@@ -56,7 +56,7 @@
 | root/package tools/list | 实际目录与合成 fixture，既有 digest | 工具/schema/响应不变 → 相同；现有契约 suite |
 | CLI / deny fallback / 创建与写入守卫 | 与本次标签修改无调用接线变化 | 不修改；完整门禁覆盖既有测试，不新增准入断言 |
 
-重点反例：缺 title 与 title=package id；空 labels 不等于缺省 labels；贡献共享键值一致但自定义最后覆盖；custom registry 不能丢失旧回退；无 labels helper 不能偷偷认识新 action。每项落实到下列定向测试。
+重点反例：缺 title 与 title=package id；空 labels 不等于缺省 labels；贡献共享键值一致但自定义最后覆盖；custom registry 不能丢失旧回退；无 labels helper 不新增 `create_story_video` 翻译，未知 action 仍显示原值。每项落实到下列定向测试。
 
 ## Task 1: 计划与 Draft PR
 
@@ -74,7 +74,7 @@
 - [ ] 先运行现有标题/扩展/MCP suite，记录基线 exit 与数量。
 - [ ] 增加 AST/贡献归属红测，以及完整旧表、两包/第三包、空/冲突 labels、旧记录、各 fast path 与标题边界的行为测试。
 - [ ] 运行定向 unittest：归属/AST 用例因旧实现失败，其他等价断言通过；记录真实失败断言。
-- [ ] 把原 28 个业务标签原样声明在 drama / story_video 贡献；共享键复制原中文值，不采用 JS 管理视图的不同文案。
+- [ ] 把原 29 个业务标签原样声明在 drama / story_video 贡献；共享键复制原中文值，不采用 JS 管理视图的不同文案。
 - [ ] 通过扩展组合入口合并旧业务映射，保留 helper/custom registry 旧回退；平台资产管理标签不变。
 - [ ] 重跑 `scripts.test_backend_platform_business_names`、`scripts.test_backend_package_extensions`、`scripts.test_backend_package_mcp_contract_surface` 与定向 scene-packages helper 测试，exit 0；运行 lint / docs 检查。
 - [ ] 提交实现与测试并 push Draft PR，固定候选 head。
