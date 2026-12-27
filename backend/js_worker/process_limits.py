@@ -10,8 +10,13 @@ defenses the audit found missing:
   runaway package cannot exhaust host memory.
 
 The module is intentionally importable on every platform: it only uses portable
-``ctypes`` scalar types and loads ``kernel32`` lazily. On non-Windows hosts every
-helper is a safe no-op so the worker keeps working unchanged in portable tests.
+``ctypes`` scalar types and loads ``kernel32`` lazily.
+
+Failure policy is **fail closed**: on a Windows host, any inability to create or
+configure the job object, or to assign the freshly spawned worker to it, raises
+:class:`JobGuardError` so the host terminates that worker instead of running it
+without the resource guard. Only a genuinely unsupported host (no Windows Job
+Objects at all) skips the guard, and the caller must log that explicitly.
 
 No CPU-time limit is applied: the worker already has a 2400s timeout plus buffer,
 and a hard CPU quota could kill legitimate long-running packages.
@@ -44,6 +49,43 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DEFAULT_MEMORY_LIMIT_MB = 1024
 
 MEMORY_LIMIT_ENV_VAR = "ZANE_JS_WORKER_MEMORY_LIMIT_MB"
+
+#: Failure codes surfaced by :class:`JobGuardError`; the caller re-raises them as
+#: the worker's structured ``JsWorkerError.code`` so operators can tell a missing
+#: platform capability from a real Win32 failure.
+JOB_GUARD_UNSUPPORTED = "JOB_GUARD_UNSUPPORTED"
+JOB_GUARD_CREATE_FAILED = "JOB_GUARD_CREATE_FAILED"
+JOB_GUARD_ASSIGN_FAILED = "JOB_GUARD_ASSIGN_FAILED"
+
+
+class JobGuardError(RuntimeError):
+    """Fail-closed Job Object installation failure.
+
+    Raised instead of returning "no guard" whenever the guard cannot be
+    installed on a host that should support it. ``code`` is one of the
+    ``JOB_GUARD_*`` constants, ``reason`` names the concrete cause (Win32 API
+    plus ``winerror`` when available) so the host can log it verbatim, and
+    ``winerror`` carries the raw ``GetLastError()`` value when there is one.
+    """
+
+    def __init__(self, code: str, reason: str, *, winerror: int | None = None) -> None:
+        self.code = code
+        self.reason = reason
+        self.winerror = winerror
+        super().__init__(f"{code}: {reason}")
+
+
+def _last_error() -> int | None:
+    """Return the calling thread's last Win32 error, or ``None`` off Windows."""
+    try:
+        return int(ctypes.get_last_error()) or None
+    except Exception:
+        return None
+
+
+def platform_supports_job_objects() -> bool:
+    """True only on Windows, where Job Objects (and this guard) exist at all."""
+    return os.name == "nt"
 
 
 class _IoCounters(ctypes.Structure):
@@ -167,15 +209,28 @@ def resolve_memory_limit_mb(explicit: int | None = None) -> int | None:
 def create_job_object(memory_limit_mb: int | None = None) -> JobObjectGuard | None:
     """Create a Job Object with ``KILL_ON_JOB_CLOSE`` plus an optional memory ceiling.
 
-    Returns ``None`` when Job Objects are unavailable (non-Windows) or creation
-    fails; callers treat ``None`` as "run unguarded", matching today's behavior.
+    Returns ``None`` only on a host without Windows Job Objects at all
+    (non-Windows), which the caller must log as an explicit unsupported skip.
+    Any failure on a Windows host raises :class:`JobGuardError`; the caller then
+    terminates the worker instead of running it unguarded. The partially built
+    job handle is closed before the error escapes, so nothing leaks.
     """
+    if not platform_supports_job_objects():
+        return None
     lib = _kernel32()
     if lib is None:
-        return None
+        raise JobGuardError(
+            JOB_GUARD_UNSUPPORTED,
+            "无法加载 kernel32 的 Job Object API（CreateJobObjectW 不可用）",
+        )
     handle = lib.CreateJobObjectW(None, None)
     if not handle:
-        return None
+        winerror = _last_error()
+        raise JobGuardError(
+            JOB_GUARD_CREATE_FAILED,
+            f"CreateJobObjectW 返回空句柄（winerror={winerror}）",
+            winerror=winerror,
+        )
     info = _ExtendedLimitInformation()
     flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if memory_limit_mb is not None and memory_limit_mb > 0:
@@ -188,8 +243,13 @@ def create_job_object(memory_limit_mb: int | None = None) -> JobObjectGuard | No
         ctypes.byref(info),
         ctypes.sizeof(info),
     ):
+        winerror = _last_error()
         lib.CloseHandle(handle)
-        return None
+        raise JobGuardError(
+            JOB_GUARD_CREATE_FAILED,
+            f"SetInformationJobObject 设置 KILL_ON_JOB_CLOSE 失败（winerror={winerror}）",
+            winerror=winerror,
+        )
     return JobObjectGuard(handle)
 
 
@@ -209,17 +269,37 @@ def _process_handle(proc: subprocess.Popen) -> int | None:
     return int(opened) if opened else None
 
 
-def assign_process(guard: JobObjectGuard | None, proc: subprocess.Popen) -> bool:
-    """Attach ``proc`` to ``guard``'s Job Object. Best-effort; ``False`` if unavailable."""
-    if guard is None or not guard.active:
-        return False
+def assign_process(guard: JobObjectGuard | None, proc: subprocess.Popen) -> None:
+    """Attach ``proc`` to ``guard``'s Job Object, or raise :class:`JobGuardError`.
+
+    ``guard is None`` means the host does not support Job Objects; the caller
+    has already logged that explicit skip, so there is nothing to install.
+    Everything else is a real failure: the caller must kill the just-spawned
+    worker rather than let it run without ``KILL_ON_JOB_CLOSE`` / memory limits.
+    """
+    if guard is None:
+        return
+    if not guard.active:
+        raise JobGuardError(JOB_GUARD_ASSIGN_FAILED, "Job Object 句柄已关闭，无法挂载进程")
     lib = _kernel32()
     if lib is None:
-        return False
+        raise JobGuardError(
+            JOB_GUARD_UNSUPPORTED,
+            "无法加载 kernel32 的 Job Object API（AssignProcessToJobObject 不可用）",
+        )
     handle = _process_handle(proc)
     if not handle:
-        return False
-    return bool(lib.AssignProcessToJobObject(guard.handle, handle))
+        raise JobGuardError(
+            JOB_GUARD_ASSIGN_FAILED,
+            f"无法取得 worker 进程句柄（pid={getattr(proc, 'pid', '?')}）",
+        )
+    if not lib.AssignProcessToJobObject(guard.handle, handle):
+        winerror = _last_error()
+        raise JobGuardError(
+            JOB_GUARD_ASSIGN_FAILED,
+            f"AssignProcessToJobObject 挂载 worker（pid={getattr(proc, 'pid', '?')}）失败（winerror={winerror}）",
+            winerror=winerror,
+        )
 
 
 def close_job(guard: JobObjectGuard | None) -> None:

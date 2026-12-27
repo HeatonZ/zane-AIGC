@@ -13,6 +13,7 @@ import tempfile
 from typing import Any
 
 from backend.core.errors import ApiError
+from backend.core.logging import log
 from backend.core.security import resolve_contained_path
 from backend.js_worker import process_limits
 
@@ -32,6 +33,13 @@ _CANCEL_FRAME_REQUEST_ID = "main"
 # Give the worker a bounded grace period to run signal-listener cleanup before
 # the host falls back to terminating the Bun process.
 _CANCEL_GRACE_SECONDS = 1.5
+
+#: Log event recorded exactly once per fail-closed Job Object installation failure.
+_JOB_GUARD_EVENTS = {
+    process_limits.JOB_GUARD_UNSUPPORTED: "js_worker.job_guard_unsupported",
+    process_limits.JOB_GUARD_CREATE_FAILED: "js_worker.job_guard_create_failed",
+    process_limits.JOB_GUARD_ASSIGN_FAILED: "js_worker.job_guard_assign_failed",
+}
 
 
 class JsWorkerError(RuntimeError):
@@ -54,6 +62,47 @@ def resolve_bun_executable(explicit: str | None = None) -> str:
     if candidate.is_file():
         return str(candidate)
     raise ApiError(503, "BUN_NOT_AVAILABLE", "未找到 Bun 运行时，无法启动 JS Worker")
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """Terminate ``proc`` and every descendant, then reap it (blocking helper).
+
+    Used on the fail-closed path before the Job Object handle is closed: the
+    just-spawned worker has no guard yet, so ``taskkill /T`` is the only reliable
+    way to take down the whole tree. ``Popen.kill`` is the fallback.
+    """
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+        except Exception:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def _close_worker_streams(proc: subprocess.Popen) -> None:
+    """Close the worker's stdio pipes, ignoring already-broken handles."""
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None and hasattr(stream, "close"):
+            try:
+                stream.close()
+            except Exception:
+                pass
 
 
 def build_sanitized_worker_env(temp_dir: str) -> dict[str, str]:
@@ -203,6 +252,83 @@ class BunJsWorkerClient:
 
         raise JsWorkerError("UNKNOWN_HOST_METHOD", f"未知宿主回调: {method}")
 
+    def _create_job_guard(self) -> process_limits.JobObjectGuard | None:
+        """Install the Job Object guard, or raise when it cannot be installed.
+
+        A host without Windows Job Objects at all (non-Windows) runs the worker
+        unguarded -- but that skip is logged explicitly, never silent. On a
+        Windows host every failure is fatal for this invocation: the caller
+        terminates the worker instead of letting it run without the guard.
+        """
+        if not process_limits.platform_supports_job_objects():
+            log(
+                "warn",
+                "js_worker.job_guard_unsupported",
+                platform=os.name,
+                reason="当前平台没有 Windows Job Object，本次 worker 无资源护栏运行",
+            )
+            return None
+        memory_limit_mb = process_limits.resolve_memory_limit_mb(self._memory_limit_mb)
+        try:
+            return process_limits.create_job_object(memory_limit_mb)
+        except process_limits.JobGuardError as err:
+            log(
+                "error",
+                _JOB_GUARD_EVENTS.get(err.code, "js_worker.job_guard_failed"),
+                code=err.code,
+                reason=err.reason,
+                winerror=err.winerror,
+                memoryLimitMb=memory_limit_mb,
+            )
+            raise JsWorkerError(
+                err.code,
+                f"无法为 JS Worker 安装 Job Object 资源护栏，本次调用已终止：{err.reason}",
+            ) from err
+
+    async def _spawn_guarded_worker(
+        self, bun_bin: str, env: dict[str, str]
+    ) -> tuple[subprocess.Popen, process_limits.JobObjectGuard | None]:
+        """Spawn the Bun worker and attach it to its Job Object, or fail closed.
+
+        No worker is left running without the guard. If ``Popen`` fails, the job
+        handle is closed and the original spawn error propagates unchanged; if
+        the assignment fails, the just-spawned process tree is terminated, the
+        handle closed, and a structured ``JsWorkerError`` raised.
+        """
+        guard = self._create_job_guard()
+        try:
+            proc = subprocess.Popen(
+                [bun_bin, "run", str(_RUNNER_MJS)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+            )
+        except BaseException:
+            # Nothing was spawned, but the job handle must never leak.
+            process_limits.close_job(guard)
+            raise
+        try:
+            process_limits.assign_process(guard, proc)
+        except process_limits.JobGuardError as err:
+            await asyncio.to_thread(_terminate_process_tree, proc)
+            process_limits.close_job(guard)
+            await asyncio.to_thread(_close_worker_streams, proc)
+            log(
+                "error",
+                _JOB_GUARD_EVENTS.get(err.code, "js_worker.job_guard_failed"),
+                code=err.code,
+                reason=err.reason,
+                winerror=err.winerror,
+                pid=proc.pid,
+            )
+            raise JsWorkerError(
+                err.code,
+                f"无法把 JS Worker 挂载到 Job Object 资源护栏，已终止该 worker：{err.reason}",
+            ) from err
+        return proc, guard
+
     async def invoke(
         self,
         method: str,
@@ -220,18 +346,7 @@ class BunJsWorkerClient:
 
         with tempfile.TemporaryDirectory(prefix="zane_bun_env_") as tmp_env_dir:
             env = build_sanitized_worker_env(tmp_env_dir)
-            job_guard = process_limits.create_job_object(
-                process_limits.resolve_memory_limit_mb(self._memory_limit_mb)
-            )
-            proc = subprocess.Popen(
-                [bun_bin, "run", str(_RUNNER_MJS)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-            )
-            process_limits.assign_process(job_guard, proc)
+            proc, job_guard = await self._spawn_guarded_worker(bun_bin, env)
 
             try:
                 stderr_task = asyncio.create_task(asyncio.to_thread(proc.stderr.read)) if proc.stderr is not None else None

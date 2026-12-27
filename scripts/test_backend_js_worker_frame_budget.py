@@ -245,8 +245,31 @@ class FrameBudgetStructureTests(unittest.TestCase):
         self.assertLess(min(compare_lines), min(write_lines))
 
 
-class InboundFrameBudgetTests(unittest.IsolatedAsyncioTestCase):
+class _FakeWorkerHostTestCase(unittest.IsolatedAsyncioTestCase):
+    """Base for tests that drive ``invoke`` with a fake ``Popen`` double.
+
+    A fake process has no Win32 process handle, so it cannot be attached to a
+    real Job Object. These tests therefore model a host without Windows Job
+    Objects -- the explicit, logged unsupported skip -- instead of pretending a
+    guard was installed. The fail-closed contract itself (including that this
+    skip is logged, never silent) is covered by
+    ``scripts/test_backend_js_worker_job_guard_fail_closed.py``.
+    """
+
     async def asyncSetUp(self) -> None:
+        self._patch_platform = mock.patch.object(
+            worker_client.process_limits, "platform_supports_job_objects", return_value=False
+        )
+        self._patch_platform.start()
+        self.addCleanup(self._patch_platform.stop)
+        self._patch_log = mock.patch.object(worker_client, "log")
+        self._patch_log.start()
+        self.addCleanup(self._patch_log.stop)
+
+
+class InboundFrameBudgetTests(_FakeWorkerHostTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
         self._patch_bun = mock.patch.object(worker_client, "resolve_bun_executable", return_value="bun")
         self._patch_bun.start()
         self.addCleanup(self._patch_bun.stop)
@@ -332,8 +355,9 @@ class InboundFrameBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(proc.killed)
 
 
-class OutboundFrameBudgetTests(unittest.IsolatedAsyncioTestCase):
+class OutboundFrameBudgetTests(_FakeWorkerHostTestCase):
     async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
         self._patch_bun = mock.patch.object(worker_client, "resolve_bun_executable", return_value="bun")
         self._patch_bun.start()
         self.addCleanup(self._patch_bun.stop)
@@ -404,7 +428,7 @@ class OutboundFrameBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(proc.killed)
 
 
-class FullStoreValueFrameTests(unittest.IsolatedAsyncioTestCase):
+class FullStoreValueFrameTests(_FakeWorkerHostTestCase):
     async def _assert_fake_get_full_value(self, kind: str) -> None:
         value = _full_store_value(kind)
         callback_line = _frame_bytes({
