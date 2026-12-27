@@ -820,16 +820,29 @@ class PackageRuntime:
                 return None
             except (ValueError, OSError):
                 continue
-        return message.format(reason="不含该目录")
+        raise ValueError("project.dir must be inside CONCAT_MCP_ROOTS")
+
+    async def _preflight_editing_plan_media(self, clip_entries: list[tuple[Path, dict[str, Any]]]) -> None:
+        canvas: tuple[int, int] | None = None
+        for source, _meta in clip_entries:
+            try:
+                info = await self._probe_editing_media(source, kind="video")
+            except ValueError as error:
+                raise ApiError(400, "INVALID_EDITING_PLAN", str(error)) from error
+            current = (info["width"], info["height"])
+            if canvas is None:
+                canvas = current
+            elif current != canvas:
+                raise ApiError(400, "INVALID_EDITING_PLAN", "all video media must match the canvas resolution")
 
     @staticmethod
-    def _editing_media_name(kind: str, index: int, source: Path) -> str:
+    def _editing_media_name(kind: str, index: int, source: Path, bundle: str) -> str:
         stem = re.sub(r"[^A-Za-z0-9_-]+", "-", source.stem).strip("-")[:60] or "media"
         suffix = source.suffix.lower()
         if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix) is None:
             suffix = ".bin"
         prefix = "media" if kind == "video" else "audio"
-        return f"{prefix}-{index:02d}-{stem}{suffix}"
+        return f"{prefix}-{index:02d}-{stem}-{bundle}{suffix}"
 
     async def _probe_editing_media(self, path: Path, *, kind: str) -> dict[str, Any]:
         probe = await self._probe_media_info(path)
@@ -911,6 +924,7 @@ class PackageRuntime:
         created_final: list[Path] = []
         plan_existed = plan_path.exists()
         plan_written = False
+        bundle = uuid4().hex[:8]
         try:
             warnings: list[str] = []
             root_warning = self._editing_plan_roots_warning(export_dir)
@@ -947,7 +961,13 @@ class PackageRuntime:
                     raw_out = source_in + float(meta["durationSec"])
                 if raw_out is None:
                     raw_out = info["duration"]
-                source_out = min(raw_out, info["duration"])
+                raw_out = min(raw_out, info["duration"])
+                if raw_out - source_in < 0.1:
+                    warnings.append("至少一个片段短于 0.1s，计划按实际 NLE 最短裁剪 0.1s 取齐。")
+                source_out = max(source_in + 0.1, raw_out)
+                if source_out > info["duration"] + 1e-6:
+                    raise ValueError("clip trim is shorter than the NLE 0.1s minimum")
+                source_out = min(source_out, info["duration"])
                 if source_out <= source_in:
                     raise ValueError("clip sourceOut must be greater than sourceIn")
                 media_id = media_by_source.get(cache_key)
@@ -955,7 +975,7 @@ class PackageRuntime:
                     media_index += 1
                     media_id = f"media-{media_index:02d}"
                     media_by_source[cache_key] = media_id
-                    name = self._editing_media_name("video", media_index, source)
+                    name = self._editing_media_name("video", media_index, source, bundle)
                     staged = staging / name
                     digest = self._copy_editing_media(source, staged)
                     staged_files.append((staged, name))
@@ -1003,7 +1023,7 @@ class PackageRuntime:
                     audio_index += 1
                     media_id = f"audio-{audio_index:02d}"
                     media_by_source[key] = media_id
-                    name = self._editing_media_name("audio", audio_index, source)
+                    name = self._editing_media_name("audio", audio_index, source, bundle)
                     staged = staging / name
                     digest = self._copy_editing_media(source, staged)
                     staged_files.append((staged, name))
@@ -1022,6 +1042,7 @@ class PackageRuntime:
 
             if bgm_path is not None:
                 await add_audio(bgm_path, 0.0, bgm_volume, "bgm")
+                warnings.append("BGM 的循环/裁剪/淡出/音量归一未在 v1 表达，需在 Concat 后处理复核。")
             for spec in sfx_specs:
                 await add_audio(spec.path, spec.start_sec, spec.volume, "ambience")
             for spec in dub_specs:
@@ -1050,28 +1071,46 @@ class PackageRuntime:
 
             caption_cues: list[dict[str, Any]] = []
             if raw_overlays:
+                if len(raw_overlays) > _COMPOSE_OVERLAY_LIMIT:
+                    warnings.append(
+                        f"overlay 超过实际合片上限 {_COMPOSE_OVERLAY_LIMIT} 条，计划只按前 {_COMPOSE_OVERLAY_LIMIT} 条生成字幕。"
+                    )
+                overlays = raw_overlays[:_COMPOSE_OVERLAY_LIMIT]
                 clamped = 0
-                for overlay in raw_overlays:
-                    if not isinstance(overlay, dict) or str(overlay.get("type") or "text").strip().lower() != "text":
+                shortened = 0
+                non_text = 0
+                for overlay in overlays:
+                    if not isinstance(overlay, dict):
                         continue
+                    kind = str(overlay.get("type") or "text").strip().lower()
                     text = str(overlay.get("text") or "").strip()
                     if not text:
                         continue
-                    start = float(overlay.get("startSec") or 0.0)
+                    if kind != "text":
+                        non_text += 1
+                    start = max(0.0, float(overlay.get("startSec") or 0.0))
                     end = float(overlay.get("endSec") or (start + 2.5))
-                    start = max(0.0, start)
+                    if end <= start:
+                        end = start + 0.05
+                        shortened += 1
+                    if start >= cursor:
+                        continue
                     if end > cursor:
                         end = cursor
                         clamped += 1
                     if end <= start:
                         continue
                     caption_cues.append({
-                        "start": start,
-                        "end": end,
+                        "start": round(start, 3),
+                        "end": round(end, 3),
                         "text": text.replace("\r\n", "\n").replace("\r", "\n"),
                     })
                 if clamped:
                     warnings.append(f"{clamped} 条 overlay 结束时间超出片长，已收紧到时间线末端。")
+                if shortened:
+                    warnings.append(f"{shortened} 条 overlay 时长不足，计划按实际渲染最短 0.05s 取齐。")
+                if non_text:
+                    warnings.append(f"{non_text} 条非 text overlay 会按 captions 近似，原始样式需人工核对。")
                 if len(caption_cues) > 150:
                     raise ValueError("captions exceed the v1 limit of 150 cues")
 
@@ -1202,6 +1241,9 @@ class PackageRuntime:
                     raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
                 for p in chosen:
                     clip_entries.append((p, segment))
+
+            if plan.get("emitEditingPlan") is True:
+                await self._preflight_editing_plan_media(clip_entries)
 
             paths = [p for p, _ in clip_entries]
             ffmpeg = await self._ffmpeg_path()

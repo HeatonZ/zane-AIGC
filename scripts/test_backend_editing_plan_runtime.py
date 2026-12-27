@@ -118,7 +118,10 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
             output.write_bytes(b"\x00\x00\x00\x18ftypmp42composed-output")
         return 0, b"", b""
 
-    async def _compose(self, *, emit: bool, nle: bool = False, overlays: list[dict] | None = None) -> dict:
+    async def _compose(
+        self, *, emit: bool, nle: bool = False, overlays: list[dict] | None = None,
+        trim: tuple[float, float] | None = None,
+    ) -> dict:
         plan = {
             "kind": "episode-video",
             "title": "编辑计划测试",
@@ -128,6 +131,8 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         }
         if nle:
             plan["segments"][0].update(trimStart=0.5, trimEnd=2.0, jCutSec=0.2)
+        if trim is not None:
+            plan["segments"][0].update(trimStart=trim[0], trimEnd=trim[1])
         if overlays is not None:
             plan["overlays"] = overlays
         if emit:
@@ -222,14 +227,48 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("逐条" in warning and "样式" in warning for warning in result["editingPlan"]["warnings"]))
         self.assertEqual(result["editingPlan"]["sha256"], hashlib.sha256(canonical_json_bytes(plan)).hexdigest())
 
-    async def test_non_text_overlay_does_not_add_captions(self) -> None:
+    async def test_non_text_overlay_maps_to_captions_with_warning(self) -> None:
         with mock.patch("backend.domains.packages.runtime.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
             result = await self._compose(emit=True, overlays=[
                 {"type": "stamp", "text": "视觉印章", "startSec": 0.0, "endSec": 1.0},
             ])
         plan = json.loads((self.export_dir / "editing_plan_v1.json").read_text(encoding="utf-8"))
-        self.assertNotIn("captions", plan)
-        self.assertTrue(any("样式" in warning for warning in result["editingPlan"]["warnings"]))
+        self.assertEqual([cue["text"] for cue in plan["captions"]["cues"]], ["视觉印章"])
+        self.assertTrue(any("非 text" in warning for warning in result["editingPlan"]["warnings"]))
+        self.assertTrue(any("逐条" in warning and "样式" in warning for warning in result["editingPlan"]["warnings"]))
+
+    async def test_short_overlay_uses_minimum_render_duration(self) -> None:
+        with mock.patch("backend.domains.packages.runtime.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
+            result = await self._compose(emit=True, overlays=[
+                {"type": "text", "text": "瞬时", "startSec": 1.0, "endSec": 1.0},
+            ])
+        plan = json.loads((self.export_dir / "editing_plan_v1.json").read_text(encoding="utf-8"))
+        self.assertEqual([(cue["start"], cue["end"]) for cue in plan["captions"]["cues"]], [(1.0, 1.05)])
+        self.assertTrue(any("0.05s" in warning for warning in result["editingPlan"]["warnings"]))
+
+    async def test_nle_minimum_trim_is_reflected_in_plan(self) -> None:
+        result = await self._compose(emit=True, nle=True, trim=(1.0, 1.04))
+        plan = json.loads((self.export_dir / "editing_plan_v1.json").read_text(encoding="utf-8"))
+        self.assertEqual([(clip["sourceIn"], clip["sourceOut"], clip["start"]) for clip in plan["clips"]], [
+            (1.0, 1.1, 0.0), (1.0, 1.1, 0.1),
+        ])
+        self.assertTrue(any("0.1s" in warning for warning in result["editingPlan"]["warnings"]))
+
+    async def test_plan_write_failure_keeps_previous_bundle_consistent(self) -> None:
+        await self._compose(emit=True)
+        old_plan = (self.export_dir / "editing_plan_v1.json").read_bytes()
+        old_media = {path.name: path.read_bytes() for path in (self.export_dir / "editing_media").iterdir()}
+        with mock.patch(
+            "backend.domains.packages.runtime.write_editing_plan_atomic",
+            side_effect=OSError("simulated plan write failure"),
+        ):
+            with self.assertRaises(OSError):
+                await self._compose(emit=True)
+        self.assertEqual((self.export_dir / "editing_plan_v1.json").read_bytes(), old_plan)
+        self.assertEqual(
+            {path.name: path.read_bytes() for path in (self.export_dir / "editing_media").iterdir()},
+            old_media,
+        )
 
     async def test_resolution_mismatch_fails_closed_without_plan(self) -> None:
         self.probe_sizes["source-two.mp4"] = (1080, 1920, "24/1", 4.0)
@@ -237,6 +276,7 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await self._compose(emit=True)
         self.assertEqual((caught.exception.status_code, caught.exception.code), (400, "INVALID_EDITING_PLAN"))
         self.assertFalse((self.export_dir / "editing_plan_v1.json").exists())
+        self.assertFalse((self.export_dir / "episode.mp4").exists())
         self.assertEqual(list(self.export_dir.rglob("*.tmp")), [])
         self.assertEqual(list(self.export_dir.rglob("*.part")), [])
 
@@ -248,11 +288,24 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.export_dir / "editing_plan_v1.json").exists())
         self.assertFalse(any(path.name.startswith(".editing") for path in self.export_dir.iterdir()))
 
-    async def test_outside_concat_roots_is_a_warning_not_a_plan_failure(self) -> None:
+    async def test_configured_concat_roots_outside_export_dir_fails_closed(self) -> None:
         with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": str(self.root / "another-root")}):
+            with self.assertRaises(ApiError) as caught:
+                await self._compose(emit=True)
+        self.assertEqual((caught.exception.status_code, caught.exception.code), (400, "INVALID_EDITING_PLAN"))
+        self.assertFalse((self.export_dir / "editing_plan_v1.json").exists())
+        self.assertFalse((self.export_dir / "editing_media").exists())
+
+    async def test_unconfigured_concat_roots_is_a_warning(self) -> None:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": ""}):
             result = await self._compose(emit=True)
         self.assertTrue((self.export_dir / "editing_plan_v1.json").is_file())
-        self.assertTrue(any("不含该目录" in warning for warning in result["editingPlan"]["warnings"]))
+        self.assertTrue(any("未配置" in warning for warning in result["editingPlan"]["warnings"]))
+
+    async def test_configured_concat_roots_inside_export_dir_has_no_warning(self) -> None:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": str(self.export_dir.parent)}):
+            result = await self._compose(emit=True)
+        self.assertFalse(any("CONCAT_MCP_ROOTS" in warning for warning in result["editingPlan"]["warnings"]))
 
 
 def quote_name(name: str) -> str:
