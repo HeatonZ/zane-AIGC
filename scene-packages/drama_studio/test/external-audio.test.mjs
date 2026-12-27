@@ -92,6 +92,27 @@ test("failed empty retake never resurrects previous dialogue track", async () =>
   expect(record.status).toBe("failed");
 });
 
+test("failed retake cleans only this attempt ticket and never revives old dialogue", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
+  const scenes = mock.framework.scenes.run;
+  const cleanup = [];
+  mock.framework.scenes.run = args => args.scene === "video" ? Promise.reject(new Error("H3 failed")) : scenes(args);
+  const writePlan = mock.framework.localExport.writePlan;
+  mock.framework.localExport.writePlan = async plan => {
+    if (plan.phase === "cleanup") { cleanup.push(plan.ticket); return { cleaned: true, ticket: plan.ticket }; }
+    return writePlan(plan);
+  };
+  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, dialogue: [], audio_mode: "silent" }, runId: "new-parent" })).rejects.toThrow("H3 failed");
+  expect(cleanup).toHaveLength(1);
+  expect(cleanup[0]).toHaveLength(32);
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.audioReceipt).toBeNull();
+  expect(record.dialogueFingerprint).toBeNull();
+  expect(record.takes[0].audioReceipt).toBeTruthy();
+  expect(record.status).toBe("failed");
+});
+
 test("assemble preserves verified mixed segment, does not expand its historical raw subclips or redub", async () => {
   const { pkg, mock, inputs } = await setup();
   await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
@@ -105,6 +126,44 @@ test("assemble preserves verified mixed segment, does not expand its historical 
   expect(plan.segments[0].files[0]).toContain("assets/mixed");
   expect(plan.segments[0].keepOriginalAudio).toBe(true);
   await expect(pkg.run({ action: "assemble_episode", inputs: { series: "test", episode_no: "1", dub_tracks: [{ segment: "s01", audio: "same-dialogue.wav" }] } })).rejects.toThrow("DUPLICATE_DIALOGUE");
+});
+
+test("completed is written only after automatic review has run", async () => {
+  const statuses = [];
+  const mock = createMockFramework({
+    voice: async ({ runId }) => ({ runId, status: "completed", outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/v.wav`] }] }),
+    video: async ({ runId }) => ({ runId, status: "completed", outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/raw.mp4`] }] }),
+    visual_review: async ({ runId }) => {
+      const doc = mock.storeMap.get(episodeStoreKey("test", "1"));
+      statuses.push(doc.value.segments.s01.takes.at(-1).status);
+      return { runId, status: "completed", outputs: [{ key: "text", type: "text", value: JSON.stringify({ verdict: "pass", score: 90 }) }] };
+    },
+  });
+  mock.framework.localExport.writePlan = async (plan) => {
+    if (plan.kind === "segment-audio" && plan.phase === "prepare") return { ticket: "b".repeat(32), audioReceipt: { ticket: "b".repeat(32), dialogueFingerprint: "fp", sources: [] } };
+    if (plan.kind === "segment-audio" && plan.phase === "mix") return { file: "/mixed.mp4", ref: { assetId: "mixed", assetVersion: 1 }, ticket: "b".repeat(32),
+      audioReceipt: { ticket: "b".repeat(32), rawAudioStreamCount: 0, dialogueFingerprint: "fp", sources: [] },
+      openingSheet: { assetId: "opening", assetVersion: 1, previewUrl: "/open.png", fps: 4 }, qc: { probe: { durationSec: 3, hasAudio: true } } };
+    return { url: "/export" };
+  };
+  const pkg = createPackage(mock.framework);
+  await pkg.run({ action: "create_series", inputs: { series: "test", series_bible: "世界观" } });
+  await pkg.run({ action: "create_episode", inputs: { series: "test", episode_no: "1", script: "剧本" } });
+  await pkg.run({ action: "produce_segment", runId: "parent", inputs: { series: "test", episode_no: "1", segment: "s01", target_seconds: 3, brief: "近景", dialogue: [], audio_mode: "silent" } });
+  expect(statuses.length).toBeGreaterThan(0);
+  expect(statuses[0]).toBe("running");
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.status).toBe("completed");
+});
+
+test("frame duration and explicit unsupported segment SFX", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const dry = await pkg.run({ action: "produce_segment", inputs: { ...inputs, dry_run: true } });
+  expect(dry.outputs.sceneInputsPreview.audio).toBe("none");
+  expect(dry.outputs.audioMode).toBe("external");
+  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, sfx_tracks: [{ audio: { assetId: "sfx", assetVersion: 1 } }] } }))
+    .rejects.toThrow("SEGMENT_SFX_UNSUPPORTED");
+  expect(mock.sceneCalls).toHaveLength(0);
 });
 
 test("automatic SFX is explicitly unsupported", async () => {

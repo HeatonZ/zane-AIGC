@@ -70,7 +70,7 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
             outputs=[{"key": "gen", "value": {kind: [url]}}])
         if kind == "video":
             write_tela_artifact_meta(path, {"provider": "core.tela", "audio": "none", "checkpoint": "minimax-h3-cpu-fixture.safetensors",
-                "sha256": sha256(path.read_bytes()).hexdigest()})
+                "filename": path.name, "sha256": sha256(path.read_bytes()).hexdigest()})
         if kind == "audio" and authenticated:
             path.with_suffix(path.suffix + ".audio-source.json").write_text(json.dumps({
                 "provider": "core.audiocpp_tts", "model": "cpu-fixture-model", "family": "ming3_tts",

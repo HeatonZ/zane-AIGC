@@ -82,6 +82,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
         return validSubs.map((sub, subIdx) => ({
           runId: sub.runId,
           files: prioritizeUpscaledFiles(sub.files),
+          audioMode: "raw",
+          keepOriginalAudio: false,
+          requiresDialogue: Boolean(seg.dialogue_entries?.length || seg.dialogue_lines?.length),
           ...(subIdx === 0 && jCutSec > 0 ? { jCutSec } : {}),
         }));
       }
@@ -89,7 +92,12 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     return [{
       runId: seg.sceneRunId,
       files: prioritizeUpscaledFiles(seg.files),
-      ...(verifiedMixed ? { keepOriginalAudio: true, mixedAudioVerified: true } : {}),
+      audioMode: verifiedMixed ? "external" : "raw",
+      ...(verifiedMixed ? { keepOriginalAudio: true, audioTicket: {
+        packageRunId: seg.packageRunId,
+        ticket: seg.audioReceipt.ticket,
+        dialogueFingerprint: seg.audioReceipt.dialogueFingerprint,
+      } } : { keepOriginalAudio: false, requiresDialogue: Boolean(seg.dialogue_entries?.length || seg.dialogue_lines?.length) }),
       ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
       ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
       ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
@@ -393,6 +401,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
       ...(result.hasBgm != null ? { hasBgm: result.hasBgm } : {}),
       ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
+      ...(result.sfxSources ? { sfxSources: result.sfxSources } : {}),
+      ...(result.bgmSource ? { bgmSource: result.bgmSource } : {}),
+      ...(result.clipAudio ? { clipAudio: result.clipAudio } : {}),
       ...(result.fxCount != null ? { fxCount: result.fxCount } : {}),
       ...(result.dubCount != null ? { dubCount: result.dubCount } : {}),
       ...(normalizedSfx.length ? { sfxTimeline: normalizedSfx.map(({ startSec, volume, segment, anchor }) => ({ startSec, volume, ...(segment ? { segment, anchor } : {}) })) } : {}),

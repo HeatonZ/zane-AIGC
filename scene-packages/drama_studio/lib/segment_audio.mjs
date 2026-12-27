@@ -44,7 +44,7 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     checkAbort(signal);
     const match = matchSpeakerToIndexedRef(entry.speaker, voiceEntries);
     const ref = match?.entry?.ref;
-    const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`,
+    const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`, signal,
       inputValues: { text: entry.line, mode: ref ? "voice_clone" : "voice_design",
         ...(ref ? { reference_audio: [ref] } : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });
     checkAbort(signal);

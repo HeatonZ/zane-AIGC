@@ -16,6 +16,7 @@ class EpisodeClipSpec:
     trim_end: float | None = None
     j_cut_sec: float = 0.0
     l_cut_sec: float = 0.0
+    keep_audio: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -368,7 +369,8 @@ def build_episode_ffmpeg_args(
         concat_v_inputs.append(f"[v{idx}]")
 
         if not has_jl_cut:
-            if clip.has_audio and keep_original_audio:
+            keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
+            if keep_clip_audio:
                 vol = max(0.0, min(3.0, float(original_volume)))
                 a_chain = (
                     f"[{idx}:a]"
@@ -386,7 +388,8 @@ def build_episode_ffmpeg_args(
             filters.append(a_chain)
             concat_va_inputs.append(f"[v{idx}][a{idx}]")
         else:
-            if clip.has_audio and keep_original_audio:
+            keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
+            if keep_clip_audio:
                 vol = max(0.0, min(3.0, float(original_volume)))
                 j_sec = max(0.0, min(2.0, float(clip.j_cut_sec or 0.0)))
                 l_sec = max(0.0, min(2.0, float(clip.l_cut_sec or 0.0)))

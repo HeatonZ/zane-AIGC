@@ -41,7 +41,7 @@ from .episode_compose import (
     resolve_cjk_font_path,
 )
 from .frame_extract import final_ref, frame_args
-from .segment_audio import audio_source_info, execution_cancel
+from .segment_audio import audio_source_info, execution_cancel, verify_mixed_clip
 from .repo import PackageRepository
 from .service import PackageExecution
 from .editing_plan import (
@@ -449,6 +449,8 @@ class PackageRuntime:
 
         if gate is not None:
             await wait_for_admission(None)
+        if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+            raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
         version, resolved_version_id, workflow = await self._workflow(entry)
         inputs = payload.get("inputValues")
         if not isinstance(inputs, dict):
@@ -502,6 +504,9 @@ class PackageRuntime:
                         # Only an exact pre-write refusal may retry, using the original UUID.
                         await wait_for_admission(None, scene_timeout)
                 while run.status in ("queued", "running", "cancelling"):
+                    if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                        await self._cancel(run_id, execution)
+                        raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
                     if gate is not None and run.status == "queued" and gate.uncertain:
                         await wait_for_admission(run_id, scene_timeout)
                         run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
@@ -1256,7 +1261,10 @@ class PackageRuntime:
             ffmpeg = await self._ffmpeg_path()
             url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
 
-            if not needs_nle_pipeline(plan):
+            if not needs_nle_pipeline(plan) and not any(
+                isinstance(seg, dict) and (seg.get("audioMode") or seg.get("audioTicket") or seg.get("requiresDialogue"))
+                for seg in segments
+            ):
                 list_path = target.with_name("concat.txt")
                 list_path.write_text(
                     "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
@@ -1301,6 +1309,10 @@ class PackageRuntime:
                     )
                 return result
             clip_specs: list[EpisodeClipSpec] = []
+            mixed_spans: list[tuple[float, float]] = []
+            required_dub_spans: list[tuple[str, float, float]] = []
+            clip_audio: list[dict[str, Any]] = []
+            elapsed = 0.0
             canvas_w = 720
             canvas_h = 1280
             canvas_fps = 24.0
@@ -1326,15 +1338,44 @@ class PackageRuntime:
                     trim_end = (trim_start or 0.0) + float(meta["durationSec"])
                 j_cut = float(meta["jCutSec"]) if isinstance(meta.get("jCutSec"), (int, float)) else 0.0
                 l_cut = float(meta["lCutSec"]) if isinstance(meta.get("lCutSec"), (int, float)) else 0.0
+                actual_has_audio = bool(qc_probe.get("hasAudio", False))
+                audio_mode = meta.get("audioMode")
+                ticket = meta.get("audioTicket")
+                verified_mixed = False
+                receipt = None
+                if ticket:
+                    receipt = await verify_mixed_clip(self, execution, ticket, path, int(actual_has_audio))
+                    verified_mixed = True
+                elif meta.get("mixedAudioVerified") is True:
+                    raise ApiError(400, "AUDIO_TICKET_MISSING", "客户端 mixedAudioVerified 不能代替后端票据")
+                elif audio_mode == "external":
+                    raise ApiError(400, "AUDIO_TICKET_MISSING", "external 段缺少后端 mixed 票据")
+                elif audio_mode == "silent" and actual_has_audio:
+                    raise ApiError(400, "H3_RAW_AUDIO_PRESENT", "silent 段必须是无声资产")
+                clip_start = elapsed
+                clip_end = elapsed + max(0.1, min(trim_end if trim_end is not None else dur, dur) - (trim_start or 0.0))
+                elapsed = clip_end
+                if verified_mixed:
+                    mixed_spans.append((clip_start, clip_end))
+                if not verified_mixed and meta.get("requiresDialogue") is True:
+                    required_dub_spans.append((str(meta.get("segment") or "raw"), clip_start, clip_end))
+                clip_audio.append({
+                    "segment": meta.get("segment"), "mode": "mixed" if verified_mixed else ("raw" if audio_mode == "raw" else "legacy"),
+                    "keepOriginalAudio": bool(actual_has_audio and (verified_mixed or audio_mode is None)),
+                    "mutedOriginal": bool(actual_has_audio and audio_mode in {"raw", "silent"}),
+                    "fingerprint": receipt.get("dialogueFingerprint") if receipt else None,
+                    "dialogueAudio": int(actual_has_audio if verified_mixed else 0),
+                })
                 clip_specs.append(
                     EpisodeClipSpec(
                         path=path,
                         duration_sec=dur,
-                        has_audio=bool(qc_probe.get("hasAudio", True)),
+                        has_audio=actual_has_audio if verified_mixed or audio_mode is None else False,
                         trim_start=trim_start,
                         trim_end=trim_end,
                         j_cut_sec=max(0.0, j_cut),
                         l_cut_sec=max(0.0, l_cut),
+                        keep_audio=True if verified_mixed else (False if audio_mode in {"raw", "silent"} else None),
                     )
                 )
             raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
@@ -1398,6 +1439,7 @@ class PackageRuntime:
                 )
 
             dub_specs: list[EpisodeDubSpec] = []
+            dub_spans: list[tuple[float, float]] = []
             raw_dub = plan.get("dubTracks") if isinstance(plan.get("dubTracks"), list) else []
             for idx, item in enumerate(raw_dub[:_COMPOSE_DUB_LIMIT]):
                 if not isinstance(item, dict) or not item.get("audio"):
@@ -1411,6 +1453,9 @@ class PackageRuntime:
                 declared = item.get("durationSec")
                 if isinstance(declared, (int, float)) and declared + 1 / 48000 < dub_dur:
                     raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "durationSec 不能截短完整配音")
+                if any(start < end and start + dub_dur > begin for begin, end in mixed_spans):
+                    raise ApiError(400, "DUPLICATE_DIALOGUE", "配音与已混对白段时间重叠，禁止重复叠同段对白")
+                dub_spans.append((start, start + dub_dur))
                 dub_specs.append(
                     EpisodeDubSpec(
                         path=dub_file,
@@ -1420,6 +1465,10 @@ class PackageRuntime:
                         replace_mode=str(item.get("replaceMode") or "mute_original").strip().lower(),
                     )
                 )
+            for label, begin, end in required_dub_spans:
+                covered = any(dub_start < end and dub_end > begin for dub_start, dub_end in dub_spans)
+                if not covered:
+                    raise ApiError(400, "DIALOGUE_AUDIO_MISSING", f"raw 段 {label} 关闭原声后缺少完整 dub 轨")
 
             keep_orig = plan.get("keepOriginalAudio") is not False
             orig_vol = float(plan.get("originalVolume")) if isinstance(plan.get("originalVolume"), (int, float)) else 1.0
@@ -1488,6 +1537,7 @@ class PackageRuntime:
             **({"bgmSource": bgm_source} if bgm_source else {}),
             "fxCount": len(fx_specs),
             "dubCount": len(dub_specs),
+            "clipAudio": clip_audio,
             "audioLimiter": audio_limiter,
             **({"editingPlan": editing_receipt} if editing_receipt is not None else {}),
             **({"qc": qc} if qc is not None else {}),

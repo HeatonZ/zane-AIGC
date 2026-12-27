@@ -95,6 +95,45 @@ async def _upload(host, path, execution, name, kind):
     return saved.reference
 
 
+def audio_ticket_path(host, package_run_id: str, ticket: str) -> Path:
+    if not isinstance(ticket, str) or not re.fullmatch(r"[0-9a-f]{32}", ticket):
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "本段音轨票据无效")
+    return host._export_path(package_run_id, f"audio-{ticket}.json")
+
+
+def read_audio_ticket(host, execution, ticket: str) -> dict[str, Any]:
+    path = audio_ticket_path(host, execution.package_run_id, ticket)
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ApiError(404, "OBJECT_NOT_FOUND", "本段音轨票据不存在") from None
+    if receipt.get("packageRunId") != execution.package_run_id or receipt.get("ownerUserId") != execution.owner_user_id:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "本段音轨票据不存在")
+    return receipt
+
+
+async def verify_mixed_clip(host, execution, ticket: Any, path: Path, audio_count: int) -> dict[str, Any]:
+    if not isinstance(ticket, dict):
+        raise ApiError(400, "AUDIO_TICKET_MISSING", "mixed 段需要后端票据")
+    package_run_id, token = ticket.get("packageRunId"), ticket.get("ticket")
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ApiError(400, "AUDIO_TICKET_MISSING", "mixed 段票据无效")
+    parent = await host._packages.get_package_run(package_run_id)
+    if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "mixed 段来源运行不存在")
+    try:
+        receipt = json.loads(host._export_path(package_run_id, f"audio-{token}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ApiError(404, "OBJECT_NOT_FOUND", "mixed 段票据不存在") from None
+    if (receipt.get("packageRunId") != package_run_id or receipt.get("ownerUserId") != execution.owner_user_id
+            or receipt.get("dialogueFingerprint") != ticket.get("dialogueFingerprint")
+            or receipt.get("mixedSha256") != sha256(path.read_bytes()).hexdigest()):
+        raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "mixed 段指纹或字节不匹配后端回执")
+    if receipt.get("rawAudioStreamCount") != 0 or receipt.get("mixedAudioStreamCount") != audio_count:
+        raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "mixed 段音轨数不匹配后端回执")
+    return receipt
+
+
 async def export_segment_audio(host, plan: dict[str, Any], execution) -> dict[str, Any]:
     parent = await host._packages.get_package_run(execution.package_run_id)
     if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
@@ -107,7 +146,9 @@ async def export_segment_audio(host, plan: dict[str, Any], execution) -> dict[st
                 return await _prepare(host, plan, execution, work, cancel)
             if plan.get("phase") == "mix":
                 return await _mix(host, plan, execution, work, cancel)
-            raise ApiError(400, "INVALID_EXPORT_PLAN", "segment-audio phase 仅支持 prepare/mix")
+            if plan.get("phase") == "cleanup":
+                return await _cleanup(host, plan, execution)
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "segment-audio phase 仅支持 prepare/mix/cleanup")
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -122,6 +163,12 @@ async def _prepare(host, plan, execution, work, cancel):
     tracks = plan.get("tracks")
     if not isinstance(tracks, list) or len(tracks) > 100:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "完整台词音轨需要数组，最多100条")
+    gap = plan.get("trackGapSec", 0)
+    gain_db = plan.get("trackGainDb", 0)
+    if type(gap) not in (int, float) or not math.isfinite(gap) or not 0 <= gap <= 2:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
+    if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -24 <= gain_db <= 6:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGainDb 必须为 -24–6 dB")
     paths, sources = [], []
     for idx, item in enumerate(tracks):
         if not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip():
@@ -149,7 +196,7 @@ async def _prepare(host, plan, execution, work, cancel):
         paths.append(path)
         sources.append({**receipt, "durationSec": duration, "speaker": str(item.get("speaker") or ""),
             "lineFingerprint": sha256(json.dumps([item.get("speaker", ""), item["line"]], ensure_ascii=False).encode()).hexdigest()})
-    before = sum(s["durationSec"] for s in sources)
+    before = sum(s["durationSec"] for s in sources) + gap * max(0, len(sources) - 1)
     if before > target and policy != "atempo":
         raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", f"完整对白 {before:.6f}s 超过帧格片长 {target:.6f}s，H3 尚未调用")
     factor = before / (target - 0.05) if before > target else 1.0
@@ -161,27 +208,42 @@ async def _prepare(host, plan, execution, work, cancel):
         args = [ffmpeg, "-nostdin", "-v", "error", "-y"]
         for path in paths:
             args += ["-i", str(path)]
-        filters = [f"[{i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]" for i in range(len(paths))]
-        filters += ["".join(f"[a{i}]" for i in range(len(paths))) + f"concat=n={len(paths)}:v=0:a=1[full]"]
+        gain = 10 ** (gain_db / 20)
+        filters = []
+        starts = []
+        cursor = 0.0
+        for idx, source in enumerate(sources):
+            delay_ms = max(0, int(round(cursor * 1000)))
+            starts.append(delay_ms / 1000)
+            filters.append(f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={gain:.6f},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS[a{idx}]")
+            cursor += float(source["durationSec"]) + gap
+        filters.append("".join(f"[a{i}]" for i in range(len(paths)))
+            + f"amix=inputs={len(paths)}:duration=longest:dropout_transition=0:normalize=0[full]")
         tempos, left = [], factor
         while left > 2:
             tempos.append("atempo=2")
             left /= 2
         if factor != 1:
             tempos.append(f"atempo={left:.12f}")
-        filters += ["[full]" + ",".join([*tempos, "anull"]) + "[out]"]
+        filters.append("[full]" + ",".join([*tempos, "anull"]) + "[out]")
         await _process([*args, "-filter_complex", ";".join(filters), "-map", "[out]", "-c:a", "pcm_s16le", str(complete)], work, cancel)
         after, _, _ = await _probe(host, complete, cancel)
         if after > target:
             raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "atempo 后完整对白仍越界，禁止截断")
+        for idx, source in enumerate(sources):
+            source["startSec"] = starts[idx]
     else:
         after = 0.0
     fingerprint = sha256(json.dumps([s["lineFingerprint"] for s in sources], ensure_ascii=False).encode()).hexdigest() if sources else None
     ticket = uuid4().hex
     stored_wav = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
-    receipt = {"packageRunId": execution.package_run_id, "ownerUserId": execution.owner_user_id,
+    receipt = {"packageRunId": execution.package_run_id, "ownerUserId": execution.owner_user_id, "ticket": ticket,
         "sources": sources, "beforeDurationSec": before, "afterDurationSec": after, "atempoFactor": factor,
-        "targetDurationSec": target, "dialogueFingerprint": fingerprint, "sampleRate": 48000, "channels": 2}
+        "targetDurationSec": target, "dialogueFingerprint": fingerprint, "sampleRate": 48000, "channels": 2,
+        "gainDb": gain_db, "trackGapSec": gap, "resample": "aresample=48000",
+        "pad": f"apad=whole_dur={target:.9f}",
+        "limiter": "alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"}
     ref = None
     if paths:
         complete.replace(stored_wav)
@@ -191,6 +253,17 @@ async def _prepare(host, plan, execution, work, cancel):
     stored_receipt = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
     stored_receipt.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
     return {"ticket": ticket, "ref": ref, "audioReceipt": receipt}
+
+
+async def _cleanup(host, plan, execution):
+    ticket = plan.get("ticket")
+    receipt = read_audio_ticket(host, execution, ticket)
+    if receipt.get("mixedSha256") or receipt.get("mixedRef"):
+        raise ApiError(409, "AUDIO_TICKET_COMMITTED", "已完成混音的历史票据不得回收")
+    for suffix in (".json", ".wav"):
+        path = host._export_path(execution.package_run_id, f"audio-{ticket}{suffix}")
+        path.unlink(missing_ok=True)
+    return {"cleaned": True, "ticket": ticket}
 
 
 async def _mix(host, plan, execution, work, cancel):
@@ -285,4 +358,6 @@ async def _mix(host, plan, execution, work, cancel):
     # Receipt is written before derived QC so an optional QC failure cannot lose provenance.
     stored.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
     kf = await host._extract_keyframes_from_path(mixed, title=str(plan.get("title") or "segment"), execution=execution)
-    return {"file": ref.get("previewUrl"), "ref": ref, "audioReceipt": receipt, **kf}
+    primary_file = ref.get("previewUrl") if isinstance(ref, dict) else None
+    derived = {key: kf[key] for key in ("frames", "lastFrame", "contactSheet", "openingSheet", "qc") if key in kf}
+    return {**derived, "file": primary_file, "ref": ref, "audioReceipt": receipt}

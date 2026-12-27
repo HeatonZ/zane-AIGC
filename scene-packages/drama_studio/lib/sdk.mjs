@@ -58,8 +58,18 @@ export function extractTexts(outputs) {
   return list;
 }
 
-export async function runBoundScene(framework, { scene, inputValues, title }) {
+export async function runBoundScene(framework, { scene, inputValues, title, signal }) {
+  if (signal?.aborted) {
+    const cancelled = new Error("RUN_CANCELLED: 本次场景子任务已取消");
+    cancelled.code = "RUN_CANCELLED";
+    throw cancelled;
+  }
   const finished = await framework.scenes.run({ scene, inputValues, title });
+  if (signal?.aborted) {
+    const cancelled = new Error("RUN_CANCELLED: 本次场景子任务已取消");
+    cancelled.code = "RUN_CANCELLED";
+    throw cancelled;
+  }
   if (!finished || finished.status !== "completed") {
     const err = new Error("工作台场景「" + scene + "」执行失败：" + (finished?.error || finished?.status || "unknown"));
     if (typeof finished?.errorCode === "string" && finished.errorCode.trim()) {
