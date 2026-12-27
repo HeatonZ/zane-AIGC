@@ -10,7 +10,13 @@ const fast = process.argv.slice(2).includes("--fast");
 const bun = process.env.ZANE_BUN ?? "bun";
 
 function spawnScript(script, stdio) {
-  return spawn(bun, ["run", script], { cwd: root, stdio });
+  // ci:local/check:fast must not trust an incremental cache (even a newer {}).
+  // Resolve the installed compiler directly: no shared .bin shim mutations and
+  // no package.json script changes that would require a production restart.
+  const args = script === "typecheck"
+    ? [fileURLToPath(import.meta.resolve("typescript/bin/tsc")), "-b", "--force", "--pretty", "false"]
+    : ["run", script];
+  return spawn(bun, args, { cwd: root, stdio });
 }
 
 /** Run one Bun script, streaming its output. Resolves to the exit code. */

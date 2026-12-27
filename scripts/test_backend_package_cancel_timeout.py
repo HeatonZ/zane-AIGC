@@ -1,12 +1,15 @@
 """Real Bun worker cancel/timeout signal tests plus structural Python assertions."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from pathlib import Path
 import unittest
 
@@ -14,24 +17,74 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = Path(os.environ.get("ZANE_PYTHON") or sys.executable)
 
 
-def _bun_pids() -> set[int]:
-    if os.name != "nt":
-        return set()
-    try:
-        completed = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             'Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "bun.exe" } | ForEach-Object { $_.ProcessId }'],
-            capture_output=True, text=True, timeout=15,
-        )
-    except Exception:
-        return set()
-    pids: set[int] = set()
-    for raw in completed.stdout.split():
+def _bun_executable() -> str:
+    found = shutil.which("bun")
+    if found:
+        return found
+    candidate = Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun")
+    if candidate.is_file():
+        return str(candidate)
+    raise AssertionError("bun executable not found for fixture")
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, int(pid))
+        if not handle:
+            return False
         try:
-            pids.add(int(raw))
-        except ValueError:
-            continue
-    return pids
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _terminate_pid(pid: int, timeout: float = 10.0) -> None:
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.TerminateProcess.restype = ctypes.c_int
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.OpenProcess(0x0001 | 0x00100000, False, int(pid))
+        if not handle:
+            return
+        try:
+            kernel32.TerminateProcess(handle, 1)
+            kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+        finally:
+            kernel32.CloseHandle(handle)
+        return
+    import signal
+
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return
+        time.sleep(0.05)
 
 
 _DRIVER = textwrap.dedent(
@@ -43,7 +96,24 @@ _DRIVER = textwrap.dedent(
 
     root, entry, method, mode, timeout_seconds, timeout_ms, cancel_at = sys.argv[1:]
     sys.path.insert(0, root)
-    from backend.js_worker.client import BunJsWorkerClient, WorkerCallbacks
+
+    import subprocess
+
+    _spawned = []
+    _RealPopen = subprocess.Popen
+
+    class _TrackingPopen(_RealPopen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            _spawned.append(self)
+
+    subprocess.Popen = _TrackingPopen
+
+    from backend.js_worker.client import (
+        BunJsWorkerClient,
+        WorkerCallbacks,
+        resolve_bun_executable,
+    )
 
     async def main() -> None:
         client = BunJsWorkerClient()
@@ -51,6 +121,7 @@ _DRIVER = textwrap.dedent(
         if method == "run_package_hook":
             params["hook"] = "tick"
         start = time.perf_counter()
+        intentional_leak_pid = None
         try:
             if mode in ("cancel_task", "cancel_blocked_pipe"):
                 callbacks = None
@@ -75,13 +146,23 @@ _DRIVER = textwrap.dedent(
             else:
                 result = await client.invoke(method, params, timeout_seconds=float(timeout_seconds))
         except asyncio.CancelledError:
-            print(json.dumps({"cancelled": True, "elapsed": time.perf_counter() - start}))
+            outcome = {"cancelled": True, "elapsed": time.perf_counter() - start}
         except Exception as exc:
-            print(json.dumps({"ok": False, "cancelled": False, "error": str(exc),
-                              "code": getattr(exc, "code", None), "elapsed": time.perf_counter() - start}))
+            outcome = {"ok": False, "cancelled": False, "error": str(exc),
+                       "code": getattr(exc, "code", None), "elapsed": time.perf_counter() - start}
         else:
-            print(json.dumps({"ok": True, "cancelled": False, "result": result,
-                              "elapsed": time.perf_counter() - start}))
+            outcome = {"ok": True, "cancelled": False, "result": result,
+                       "elapsed": time.perf_counter() - start}
+        if mode == "leak_owned_worker":
+            leaked_proc = subprocess.Popen(
+                [resolve_bun_executable(), "-e", "setTimeout(() => {}, 60000)"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            intentional_leak_pid = leaked_proc.pid
+        outcome["workerPids"] = [proc.pid for proc in _spawned]
+        outcome["leakedPids"] = [proc.pid for proc in _spawned if proc.poll() is None]
+        outcome["intentionalLeakPid"] = intentional_leak_pid
+        print(json.dumps(outcome))
 
     asyncio.run(main())
     '''
@@ -159,7 +240,7 @@ class _RealWorkerCase(unittest.IsolatedAsyncioTestCase):
         driver = self.tmp / "driver.py"
         driver.write_text(_DRIVER, encoding="utf-8")
         self.driver = driver
-        self._bun_before = _bun_pids()
+        self._last_result: dict | None = None
 
     def _package(self, name: str, body: str) -> Path:
         entry = self.tmp / "pkg" / name
@@ -176,11 +257,28 @@ class _RealWorkerCase(unittest.IsolatedAsyncioTestCase):
         )
         if completed.returncode != 0:
             raise AssertionError(f"driver failed: {completed.stderr.strip()}")
-        return json.loads(completed.stdout)
+        data = json.loads(completed.stdout)
+        self._last_result = data
+        if mode != "leak_owned_worker" and isinstance(data.get("leakedPids"), list):
+            for pid in data["leakedPids"]:
+                if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                    self.addCleanup(_terminate_pid, pid)
+        return data
 
     def _assert_no_new_bun(self):
-        leaked = _bun_pids() - self._bun_before
-        self.assertEqual(leaked, set(), f"retained bun workers: {sorted(leaked)}")
+        data = getattr(self, "_last_result", None)
+        self.assertIsInstance(data, dict, "driver did not report worker accounting")
+        workers = data.get("workerPids")
+        leaked = data.get("leakedPids")
+        self.assertIsInstance(workers, list, "driver workerPids must be a list")
+        self.assertTrue(workers, "driver did not record an attributed worker")
+        self.assertIsInstance(leaked, list, "driver leakedPids must be a list")
+        for pid in workers + leaked:
+            self.assertTrue(isinstance(pid, int) and not isinstance(pid, bool) and pid > 0,
+                            f"invalid attributed PID: {pid!r}")
+        self.assertEqual(len(workers), len(set(workers)), "duplicate attributed worker PID")
+        self.assertTrue(set(leaked) <= set(workers), "leaked PID was not started by this driver")
+        self.assertEqual(leaked, [], f"retained bun workers: {sorted(leaked)}")
 
 
 class PackageTimeoutTests(_RealWorkerCase):
@@ -260,6 +358,108 @@ class ServiceCancelContractTests(_RealWorkerCase):
             cwd=ROOT, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+
+class BunWorkerAttributionTests(_RealWorkerCase):
+    async def test_unrelated_live_bun_is_not_attributed_to_driver(self):
+        bun = _bun_executable()
+        ready = self.tmp / "external_bun.ready"
+        script = (
+            'import { writeFileSync } from "node:fs";'
+            'writeFileSync(process.argv[1], "ready");'
+            "await Bun.sleep(60000);"
+        )
+        external = subprocess.Popen(
+            [bun, "-e", script, str(ready)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 10.0
+            while not ready.is_file():
+                if external.poll() is not None:
+                    self.fail(f"external bun fixture exited before READY: {external.returncode}")
+                if time.monotonic() >= deadline:
+                    self.fail("timed out waiting for external bun fixture READY")
+                await asyncio.sleep(0.05)
+            self.assertIsNone(external.poll(), "external bun fixture is not alive after READY")
+
+            marker = self.tmp / "pkg" / "attribution.marker"
+            entry = self._package("attribution", _timeout_body(marker))
+            data = self._run("run_package", entry, timeout_seconds=4.0, timeout_ms=1000)
+            self._assert_no_new_bun()
+            worker_pids = data.get("workerPids")
+            self.assertIsInstance(worker_pids, list, data)
+            self.assertTrue(worker_pids, f"driver did not record its own worker: {data}")
+            self.assertNotIn(external.pid, worker_pids, data)
+            self.assertEqual(data.get("leakedPids"), [], data)
+            self.assertEqual(data.get("code"), "CODE_TIMEOUT", data)
+            self.assertTrue(marker.is_file(), "JS abort listener never ran")
+            self.assertIsNone(external.poll(), "external bun fixture exited during worker run")
+        finally:
+            if external.poll() is None:
+                external.kill()
+            external.wait(timeout=10.0)
+
+    async def test_driver_owned_leaked_bun_is_reported_by_assertion(self):
+        bun = _bun_executable()
+        marker = self.tmp / "pkg" / "leak_owned.marker"
+        entry = self._package("leak_owned", _timeout_body(marker))
+        cleanup_pids: set[int] = set()
+        try:
+            data = self._run(
+                "run_package", entry, timeout_seconds=4.0, timeout_ms=1000,
+                mode="leak_owned_worker",
+            )
+            intentional_pid = data.get("intentionalLeakPid")
+            if isinstance(intentional_pid, int) and not isinstance(intentional_pid, bool):
+                cleanup_pids.add(intentional_pid)
+            leaked = data.get("leakedPids")
+            if isinstance(leaked, list):
+                cleanup_pids.update(
+                    pid for pid in leaked
+                    if isinstance(pid, int) and not isinstance(pid, bool)
+                )
+            with self.assertRaises(AssertionError) as caught:
+                self._assert_no_new_bun()
+            self.assertIsInstance(data.get("leakedPids"), list, data)
+            self.assertIsInstance(intentional_pid, int, data)
+            self.assertNotIsInstance(intentional_pid, bool, data)
+            self.assertEqual(data.get("leakedPids"), [intentional_pid], data)
+            self.assertIn(intentional_pid, data.get("workerPids", []), data)
+            self.assertTrue(_pid_alive(intentional_pid), "intentional leaked bun is not alive")
+            self.assertIn(str(intentional_pid), str(caught.exception))
+            self.assertEqual(data.get("code"), "CODE_TIMEOUT", data)
+        finally:
+            for pid in sorted(cleanup_pids):
+                _terminate_pid(pid)
+
+
+class WorkerAttributionFailClosedTests(_RealWorkerCase):
+    async def test_missing_or_empty_driver_accounting_fails_closed(self):
+        invalid_payloads = [
+            None,
+            {},
+            {"workerPids": [], "leakedPids": []},
+            {"workerPids": [123]},
+            {"workerPids": [123], "leakedPids": None},
+            {"workerPids": [True], "leakedPids": []},
+            {"workerPids": ["123"], "leakedPids": []},
+            {"workerPids": [0], "leakedPids": []},
+            {"leakedPids": []},
+            {"workerPids": [123], "leakedPids": [456]},
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                case = _RealWorkerCase()
+                case._last_result = payload
+                with self.assertRaises(AssertionError):
+                    case._assert_no_new_bun()
+        with self.subTest(payload="missing result"):
+            case = _RealWorkerCase()
+            with self.assertRaises(AssertionError):
+                case._assert_no_new_bun()
 
 
 class StructureTests(unittest.TestCase):
