@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from fractions import Fraction
+import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -41,6 +43,11 @@ from .episode_compose import (
 from .frame_extract import final_ref, frame_args
 from .repo import PackageRepository
 from .service import PackageExecution
+from .editing_plan import (
+    editing_plan_sha256,
+    validate_editing_plan,
+    write_editing_plan_atomic,
+)
 
 _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)")
 _ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
@@ -69,6 +76,9 @@ _FREEZE_DUR_RE = re.compile(r"freeze_duration:\s*(?P<dur>[0-9.]+)")
 _MEAN_VOL_RE = re.compile(r"mean_volume:\s*(?P<val>-?[0-9.]+)\s*dB")
 _MAX_VOL_RE = re.compile(r"max_volume:\s*(?P<val>-?[0-9.]+)\s*dB")
 _SILENCE_END_RE = re.compile(r"silence_end:\s*(?P<end>[0-9.]+)\s*\|\s*silence_duration:\s*(?P<dur>[0-9.]+)")
+_EDITING_PLAN_SCHEMA = "zane.editing_plan/v1"
+_EDITING_PLAN_FILENAME = "editing_plan_v1.json"
+_EDITING_MEDIA_DIR = "editing_media"
 
 def _parse_fps(raw: Any) -> float | None:
     if not isinstance(raw, str) or not raw or raw == "0/0":
@@ -793,6 +803,341 @@ class PackageRuntime:
         except Exception:
             return None
 
+    def _editing_plan_roots_warning(self, export_dir: Path) -> str | None:
+        configured = os.environ.get("CONCAT_MCP_ROOTS", "").strip()
+        message = (
+            "Concat 直接导入前，需要将整个 run export directory 复制到 CONCAT_MCP_ROOTS "
+            "已允许的根目录并重算 planSha256；当前 CONCAT_MCP_ROOTS {reason}。"
+        )
+        if not configured:
+            return message.format(reason="未配置")
+        separator = ";" if ";" in configured or PureWindowsPath(configured).is_absolute() else os.pathsep
+        roots = [root.strip() for root in configured.split(separator) if root.strip()]
+        resolved_export = export_dir.resolve()
+        for root in roots:
+            try:
+                resolved_export.relative_to(Path(root).resolve())
+                return None
+            except (ValueError, OSError):
+                continue
+        return message.format(reason="不含该目录")
+
+    @staticmethod
+    def _editing_media_name(kind: str, index: int, source: Path) -> str:
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "-", source.stem).strip("-")[:60] or "media"
+        suffix = source.suffix.lower()
+        if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix) is None:
+            suffix = ".bin"
+        prefix = "media" if kind == "video" else "audio"
+        return f"{prefix}-{index:02d}-{stem}{suffix}"
+
+    async def _probe_editing_media(self, path: Path, *, kind: str) -> dict[str, Any]:
+        probe = await self._probe_media_info(path)
+        if not isinstance(probe, dict) or not probe:
+            raise ValueError(f"{path.name}: cannot probe media")
+        fmt = probe.get("format") if isinstance(probe.get("format"), dict) else {}
+        streams = probe.get("streams") if isinstance(probe.get("streams"), list) else []
+        video = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
+        audio = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"), None)
+        duration_raw = fmt.get("duration") or (video.get("duration") if video else None) or (audio.get("duration") if audio else None)
+        try:
+            duration = float(duration_raw)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{path.name}: invalid duration") from error
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError(f"{path.name}: invalid duration")
+        if kind == "video":
+            if video is None:
+                raise ValueError(f"{path.name}: missing video stream")
+            try:
+                width, height = int(video["width"]), int(video["height"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"{path.name}: invalid video dimensions") from error
+            if width <= 0 or height <= 0:
+                raise ValueError(f"{path.name}: invalid video dimensions")
+            raw_rate = video.get("avg_frame_rate") or video.get("r_frame_rate")
+            try:
+                rate = Fraction(str(raw_rate))
+            except (ValueError, ZeroDivisionError) as error:
+                raise ValueError(f"{path.name}: invalid frame rate") from error
+            if rate <= 0:
+                raise ValueError(f"{path.name}: invalid frame rate")
+            audio_index = audio.get("index") if audio is not None else None
+            if audio is not None and (isinstance(audio_index, bool) or not isinstance(audio_index, int) or audio_index < 0):
+                raise ValueError(f"{path.name}: invalid audio stream index")
+            return {
+                "duration": duration,
+                "width": width,
+                "height": height,
+                "rateNum": rate.numerator,
+                "rateDen": rate.denominator,
+                "hasAudio": audio is not None,
+                "audioStream": audio_index,
+            }
+        if audio is None:
+            raise ValueError(f"{path.name}: missing audio stream")
+        return {"duration": duration}
+
+    @staticmethod
+    def _copy_editing_media(source: Path, destination: Path) -> str:
+        digest = hashlib.sha256()
+        with source.open("rb") as reader, destination.open("wb") as writer:
+            while chunk := reader.read(1024 * 1024):
+                digest.update(chunk)
+                writer.write(chunk)
+        return digest.hexdigest()
+
+    async def _write_editing_plan_receipt(
+        self,
+        compose_plan: dict[str, Any],
+        execution: PackageExecution,
+        clip_entries: list[tuple[Path, dict[str, Any]]],
+        target: Path,
+        base_url: str,
+        *,
+        bgm_path: Path | None,
+        sfx_specs: list[EpisodeSfxSpec],
+        dub_specs: list[EpisodeDubSpec],
+        keep_original_audio: bool,
+        original_volume: float,
+        bgm_volume: float,
+        audio_limiter: bool,
+    ) -> dict[str, Any]:
+        export_dir = target.parent
+        plan_path = export_dir / _EDITING_PLAN_FILENAME
+        media_dir = export_dir / _EDITING_MEDIA_DIR
+        staging = export_dir / f".editing-media-{uuid4().hex[:8]}"
+        staging.mkdir(parents=True, exist_ok=False)
+        created_final: list[Path] = []
+        plan_existed = plan_path.exists()
+        plan_written = False
+        try:
+            warnings: list[str] = []
+            root_warning = self._editing_plan_roots_warning(export_dir)
+            if root_warning is not None:
+                warnings.append(root_warning)
+
+            probe_cache: dict[Path, dict[str, Any]] = {}
+            media_entries: list[dict[str, Any]] = []
+            media_by_source: dict[tuple[str, Path], str] = {}
+            staged_files: list[tuple[Path, str]] = []
+            media_index = 0
+            canvas: dict[str, Any] | None = None
+            clips: list[dict[str, Any]] = []
+            cursor = 0.0
+            for source, meta in clip_entries:
+                resolved = source.resolve()
+                cache_key = ("video", resolved)
+                info = probe_cache.get(resolved)
+                if info is None:
+                    info = await self._probe_editing_media(source, kind="video")
+                    probe_cache[resolved] = info
+                if canvas is None:
+                    canvas = {
+                        "width": info["width"], "height": info["height"],
+                        "rateNum": info["rateNum"], "rateDen": info["rateDen"], "colorSpace": "sdr",
+                    }
+                elif (info["width"], info["height"]) != (canvas["width"], canvas["height"]):
+                    raise ValueError("all video media must match the canvas resolution")
+                source_in = float(meta["trimStart"]) if isinstance(meta.get("trimStart"), (int, float)) else 0.0
+                if source_in < 0:
+                    raise ValueError("clip sourceIn cannot be negative")
+                raw_out = float(meta["trimEnd"]) if isinstance(meta.get("trimEnd"), (int, float)) else None
+                if raw_out is None and isinstance(meta.get("durationSec"), (int, float)) and float(meta["durationSec"]) > 0:
+                    raw_out = source_in + float(meta["durationSec"])
+                if raw_out is None:
+                    raw_out = info["duration"]
+                source_out = min(raw_out, info["duration"])
+                if source_out <= source_in:
+                    raise ValueError("clip sourceOut must be greater than sourceIn")
+                media_id = media_by_source.get(cache_key)
+                if media_id is None:
+                    media_index += 1
+                    media_id = f"media-{media_index:02d}"
+                    media_by_source[cache_key] = media_id
+                    name = self._editing_media_name("video", media_index, source)
+                    staged = staging / name
+                    digest = self._copy_editing_media(source, staged)
+                    staged_files.append((staged, name))
+                    media_entries.append({
+                        "id": media_id,
+                        "kind": "video",
+                        "path": str((media_dir / name).resolve()),
+                        "sha256": digest,
+                        "duration": info["duration"],
+                        **({"hasAudio": True} if info["hasAudio"] else {}),
+                        **({"audioStream": info["audioStream"]} if info["hasAudio"] else {}),
+                    })
+                audio_mode = "keep" if keep_original_audio and info["hasAudio"] else "mute"
+                clip_duration = source_out - source_in
+                clips.append({
+                    "media": media_id,
+                    "start": round(cursor, 6),
+                    "sourceIn": source_in,
+                    "sourceOut": source_out,
+                    "speed": 1.0,
+                    "audio": audio_mode,
+                    "volume": original_volume if audio_mode == "keep" else 1.0,
+                    "allowSpeedWithAudio": False,
+                })
+                cursor = round(cursor + clip_duration, 6)
+            if canvas is None:
+                raise ValueError("editing plan requires at least one video clip")
+
+            audio_entries: list[dict[str, Any]] = []
+            audio_index = 0
+
+            async def add_audio(source: Path, start: float, volume: float, role: str) -> None:
+                nonlocal audio_index
+                resolved = source.resolve()
+                info = probe_cache.get(resolved)
+                if info is None:
+                    audio_info = await self._probe_editing_media(source, kind="audio")
+                    probe_cache[resolved] = {"duration": audio_info["duration"], "hasAudio": True}
+                    info = probe_cache[resolved]
+                if start < 0 or start > cursor:
+                    raise ValueError("audio start is outside the video timeline")
+                key = ("audio", resolved)
+                media_id = media_by_source.get(key)
+                if media_id is None:
+                    audio_index += 1
+                    media_id = f"audio-{audio_index:02d}"
+                    media_by_source[key] = media_id
+                    name = self._editing_media_name("audio", audio_index, source)
+                    staged = staging / name
+                    digest = self._copy_editing_media(source, staged)
+                    staged_files.append((staged, name))
+                    media_entries.append({
+                        "id": media_id, "kind": "audio",
+                        "path": str((media_dir / name).resolve()),
+                        "sha256": digest, "duration": info["duration"],
+                    })
+                audio_entries.append({
+                    "id": f"{role}-{len(audio_entries) + 1:02d}",
+                    "media": media_id,
+                    "start": round(start, 6),
+                    "volume": volume,
+                    "role": role,
+                })
+
+            if bgm_path is not None:
+                await add_audio(bgm_path, 0.0, bgm_volume, "bgm")
+            for spec in sfx_specs:
+                await add_audio(spec.path, spec.start_sec, spec.volume, "ambience")
+            for spec in dub_specs:
+                await add_audio(spec.path, spec.start_sec, spec.volume, "narration")
+
+            raw_overlays = compose_plan.get("overlays") if isinstance(compose_plan.get("overlays"), list) else []
+            if raw_overlays:
+                warnings.append(
+                    f"{len(raw_overlays)} 条 overlay 的逐条位置/字号/颜色等样式差异未在 v1 等价表达，需人工核对。"
+                )
+            if isinstance(compose_plan.get("fxEvents"), list) and compose_plan["fxEvents"]:
+                warnings.append("FX 事件（shake/flash/punch_zoom）未在 v1 表达。")
+            if isinstance(compose_plan.get("sfxTracks"), list) and compose_plan["sfxTracks"]:
+                warnings.append("SFX 已按 ambience 音轨近似表达，逐条音效语义与空间处理细节未在 v1 表达。")
+            if isinstance(compose_plan.get("dubTracks"), list) and compose_plan["dubTracks"]:
+                warnings.append("dub 已按 narration 音轨近似表达，replaceMode、逐轨 duration 等细节未在 v1 表达。")
+            if audio_limiter:
+                warnings.append("音频 limiter 未在 v1 表达，需在 Concat 后处理中保留。")
+            if any(
+                isinstance(meta.get(field), (int, float)) and float(meta[field]) > 0
+                for _path, meta in clip_entries for field in ("jCutSec", "lCutSec")
+            ):
+                warnings.append("J/L cut 未在 v1 表达，需要人工按实际剪辑复核。")
+            if not audio_entries and not any(clip["audio"] == "keep" for clip in clips):
+                warnings.append("成品没有可听音轨；v1 无法表达额外静音底轨。")
+
+            caption_cues: list[dict[str, Any]] = []
+            if raw_overlays:
+                clamped = 0
+                for overlay in raw_overlays:
+                    if not isinstance(overlay, dict) or str(overlay.get("type") or "text").strip().lower() != "text":
+                        continue
+                    text = str(overlay.get("text") or "").strip()
+                    if not text:
+                        continue
+                    start = float(overlay.get("startSec") or 0.0)
+                    end = float(overlay.get("endSec") or (start + 2.5))
+                    start = max(0.0, start)
+                    if end > cursor:
+                        end = cursor
+                        clamped += 1
+                    if end <= start:
+                        continue
+                    caption_cues.append({
+                        "start": start,
+                        "end": end,
+                        "text": text.replace("\r\n", "\n").replace("\r", "\n"),
+                    })
+                if clamped:
+                    warnings.append(f"{clamped} 条 overlay 结束时间超出片长，已收紧到时间线末端。")
+                if len(caption_cues) > 150:
+                    raise ValueError("captions exceed the v1 limit of 150 cues")
+
+            captions: dict[str, Any] | None = None
+            if caption_cues:
+                font_path = resolve_cjk_font_path()
+                style: dict[str, Any] = {
+                    "fontFamily": "Microsoft YaHei",
+                    "fontSize": 0.032,
+                    "maxWidth": 0.9,
+                    "color": "#ffffff",
+                    "background": "#000000aa",
+                    "offsetY": 0.34,
+                }
+                if font_path:
+                    style["fontPath"] = Path(font_path).resolve().as_posix()
+                captions = {"burn": True, "style": style, "cues": caption_cues}
+
+            plan = {
+                "schema": _EDITING_PLAN_SCHEMA,
+                "planId": re.sub(r"[^A-Za-z0-9_-]+", "-", str(execution.package_run_id or "run")).strip("-") or "run",
+                "origin": {"package": execution.package_id, "runId": str(execution.package_run_id or "")},
+                "project": {
+                    "name": str(compose_plan.get("title") or execution.package_run_id or "episode"),
+                    "dir": str(export_dir.resolve()),
+                    "canvas": canvas,
+                },
+                "media": media_entries,
+                "clips": clips,
+                "audio": audio_entries,
+                **({"captions": captions} if captions is not None else {}),
+                "export": {"output": target.name, "codec": "h264", "crf": 20, "preset": "medium"},
+            }
+            try:
+                validate_editing_plan(plan)
+            except ValueError as error:
+                raise ApiError(400, "INVALID_EDITING_PLAN", str(error)) from error
+
+            media_dir.mkdir(parents=True, exist_ok=True)
+            for staged, name in staged_files:
+                destination = media_dir / name
+                existed = destination.exists()
+                os.replace(staged, destination)
+                if not existed:
+                    created_final.append(destination)
+            receipt = {
+                "url": f"{base_url}?{urlencode({'file': _EDITING_PLAN_FILENAME})}",
+                "schema": _EDITING_PLAN_SCHEMA,
+                "sha256": editing_plan_sha256(plan),
+                "warnings": warnings,
+            }
+            write_editing_plan_atomic(plan, plan_path)
+            plan_written = True
+            return receipt
+        except ApiError:
+            raise
+        except ValueError as error:
+            raise ApiError(400, "INVALID_EDITING_PLAN", str(error)) from error
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            if not plan_written:
+                for destination in created_final:
+                    destination.unlink(missing_ok=True)
+                if not plan_existed:
+                    plan_path.unlink(missing_ok=True)
+
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
@@ -885,7 +1230,27 @@ class PackageRuntime:
                 finally:
                     temp.unlink(missing_ok=True)
                     list_path.unlink(missing_ok=True)
-                return {"url": url, "segments": len(paths), "mode": "concat_copy"}
+                result = {"url": url, "segments": len(paths), "mode": "concat_copy"}
+                if plan.get("emitEditingPlan") is True:
+                    result["editingPlan"] = await self._write_editing_plan_receipt(
+                        plan,
+                        execution,
+                        clip_entries,
+                        target,
+                        url,
+                        bgm_path=None,
+                        sfx_specs=[],
+                        dub_specs=[],
+                        keep_original_audio=plan.get("keepOriginalAudio") is not False,
+                        original_volume=(
+                            float(plan.get("originalVolume"))
+                            if isinstance(plan.get("originalVolume"), (int, float))
+                            else 1.0
+                        ),
+                        bgm_volume=0.22,
+                        audio_limiter=False,
+                    )
+                return result
             clip_specs: list[EpisodeClipSpec] = []
             canvas_w = 720
             canvas_h = 1280
@@ -1040,6 +1405,22 @@ class PackageRuntime:
                 raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "ffmpeg 输出不是有效的 MP4")
             os.replace(temp, target)
             qc = await self._run_video_qc(target, work_dir)
+            editing_receipt = None
+            if plan.get("emitEditingPlan") is True:
+                editing_receipt = await self._write_editing_plan_receipt(
+                    plan,
+                    execution,
+                    clip_entries,
+                    target,
+                    url,
+                    bgm_path=bgm_path,
+                    sfx_specs=sfx_specs,
+                    dub_specs=dub_specs,
+                    keep_original_audio=keep_orig,
+                    original_volume=orig_vol,
+                    bgm_volume=bgm_vol,
+                    audio_limiter=audio_limiter,
+                )
         finally:
             temp.unlink(missing_ok=True)
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -1053,6 +1434,7 @@ class PackageRuntime:
             "fxCount": len(fx_specs),
             "dubCount": len(dub_specs),
             "audioLimiter": audio_limiter,
+            **({"editingPlan": editing_receipt} if editing_receipt is not None else {}),
             **({"qc": qc} if qc is not None else {}),
         }
 

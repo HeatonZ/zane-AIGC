@@ -156,7 +156,6 @@ def validate_editing_plan(plan: object) -> None:
     project = _object(plan["project"], "project", {"name", "dir", "canvas"}, set())
     _text(project["name"], "project.name")
     project_dir = _absolute_path(project["dir"], "project.dir")
-    _check_roots(project_dir, "project.dir")
     canvas = _object(project["canvas"], "project.canvas", {
         "width", "height", "rateNum", "rateDen",
     }, {"colorSpace"})
@@ -280,7 +279,6 @@ def write_editing_plan_atomic(plan: dict, path: str | Path) -> str:
     destination = destination.resolve()
     if not _within(str(destination), str(project_dir)) or destination == project_dir or destination.is_dir():
         raise ValueError("path: must be a file inside project.dir")
-    _check_roots(str(destination), "path")
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
