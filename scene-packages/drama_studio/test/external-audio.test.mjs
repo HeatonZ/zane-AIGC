@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import createPackage from "../index.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
 import { episodeStoreKey } from "../lib/state.mjs";
+import { runAutoAudioReview, runAutoVisualReview } from "../lib/actions/review.mjs";
 
 async function setup() {
   const order = [];
@@ -28,6 +29,60 @@ async function setup() {
   return { pkg, mock, order, inputs: { series: "test", episode_no: "1", segment: "s01", target_seconds: 3, brief: "近景，两人交谈。", auto_review: false,
     character_assets: [{ assetId: "a", assetVersion: 1, assetName: "test-A", voiceRef: { assetId: "voice-a", assetVersion: 1 } }, { assetId: "b", assetVersion: 1, assetName: "test-B", voiceRef: { assetId: "voice-b", assetVersion: 1 } }],
     dialogue: [{ speaker: "A", line: "第一句。第二句。" }, { speaker: "B", line: "尾句不可截断。" }] } };
+}
+
+async function reviewCancellationFixture(abortScene, abortAfterReview = false) {
+  const context = await setup();
+  const controller = new AbortController();
+  const scenes = context.mock.framework.scenes.run;
+  const writes = context.mock.framework.localExport.writePlan;
+  const reviewed = [];
+  context.mock.framework.scenes.run = async args => {
+    if (!["visual_review", "audio_review"].includes(args.scene)) return scenes(args);
+    reviewed.push(args.scene);
+    if (args.scene === abortScene) controller.abort();
+    return { runId: `review-${args.scene}`, status: "completed", outputs: [{ key: "json", type: "json",
+      value: JSON.stringify({ passed: true, score: 90, defects: [], transcript: [], dialogue_coverage: 1 }) }] };
+  };
+  context.mock.framework.localExport.writePlan = async plan => {
+    const result = await writes(plan);
+    return plan.phase === "mix" ? { ...result, openingSheet: { ref: { assetId: "opening", assetVersion: 1 } } } : result;
+  };
+  return { ...context, controller, reviewed, run: () => context.pkg.run({ action: "produce_segment", runId: "review-parent",
+    inputs: { ...context.inputs, auto_review: true }, signal: controller.signal,
+    log: (_level, message) => { if (abortAfterReview && message === "出片后自动视听审片完成") controller.abort(); } }) };
+}
+
+for (const scene of ["visual_review", "audio_review"]) {
+  test(`R1 abort inside ${scene} never succeeds or writes completed`, async () => {
+    const { run, mock, reviewed } = await reviewCancellationFixture(scene);
+    await expect(run()).rejects.toThrow("RUN_CANCELLED");
+    expect(reviewed).toContain(scene);
+    const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+    expect(record.takes.at(-1).status).not.toBe("completed");
+    expect(record.status).not.toBe("completed");
+  });
+}
+
+test("R1 abort after review completion blocks final completed write", async () => {
+  const { run, mock, reviewed } = await reviewCancellationFixture(null, true);
+  await expect(run()).rejects.toThrow("RUN_CANCELLED");
+  expect(reviewed).toEqual(["visual_review", "audio_review"]);
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.takes.at(-1).status).not.toBe("completed");
+});
+
+for (const [scene, review] of [["visual_review", runAutoVisualReview], ["audio_review", runAutoAudioReview]]) {
+  test(`R1 ${scene} helper propagates AbortSignal instead of graceful skip`, async () => {
+    const controller = new AbortController();
+    const framework = { scenes: { run: async () => {
+      controller.abort();
+      return { runId: "review-child", status: "completed", outputs: [{ key: "json", type: "json", value: "{\"passed\":true,\"score\":90}" }] };
+    } } };
+    await expect(review({ framework, series: "test", episodeNo: "1", segment: "s01", signal: controller.signal,
+      take: { files: ["/mixed.mp4"], openingSheet: { ref: { assetId: "opening", assetVersion: 1 } } },
+      segRec: { dialogue_lines: ["完整台词"] } })).rejects.toThrow("RUN_CANCELLED");
+  });
 }
 
 test("default external uses complete voice child runs before H3 and replaces take files after mix", async () => {

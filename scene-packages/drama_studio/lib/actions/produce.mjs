@@ -1644,6 +1644,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
               take: completedTake,
               segRec: updatedSegRec,
               log,
+              signal,
             })
           : Promise.resolve(null),
         shouldRunAudio
@@ -1655,6 +1656,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
               take: completedTake,
               segRec: updatedSegRec,
               log,
+              signal,
             })
           : Promise.resolve(null),
       ]);
@@ -1712,6 +1714,11 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     }
   }
 
+  if (signal?.aborted) {
+    const cancelled = new Error("RUN_CANCELLED: 本次分段在审片期间已取消");
+    cancelled.code = "RUN_CANCELLED";
+    throw cancelled;
+  }
   const finalUpdated = await updateDoc(
     framework,
     episodeStoreKey(series, episodeNo),
