@@ -56,6 +56,12 @@
 - [ ] bun run ci:local，文档结构检查，记录最终 Tested SHA 与全部失败/未测项。
 - [ ] 推送并更新 Draft PR：Risk level、Acceptance criteria、Boundary counterexamples+evidence、Unverified、Tested SHA；不转 Ready、不 merge，保留 worktree。
 
+## Execution status (2026-12-27)
+
+已保存 provider 与外轨 host/package 实现，Draft PR #357。定向 Python51项、Bun9项通过，六组承重变异均因业务断言红且字节还原sha一致；**不是 C 级完成**。中间全量 ci:local Python4失败+2错误，另跑Bun54失败，旧测试模拟与新外轨前置需要适配；最终候选全量结果在PR记录。整集host来源/去重、取消矩阵、completed与审片顺序及真实nestedscene链路仍缺验收，不自行删减需求。
+
+详细证据与逐项剩余见 [验收记录](../../archive/2026-12-27-h3-external-audio-evidence.md)；[发布runbook](../../guides/h3-external-audio-rollout.md)仅提供代码fixture与待授权步骤，本轮未发布场景/未跑GPU。worktree保留，独立评审与delta复审由上级另派，保持Draft、不升版、不merge/deploy。
+
 ## Unverified at kickoff
 
 真实 audio.cpp/GPU 输出、真实 H3 无声输出、生产发布链路均未运行。本地 CPU fixtures 可证明合成与门禁；不能代替 GPU 实测。独立评审由上级另派。当前文件实际位置已变化：`backend/domains/packages/{runtime.py,episode_compose.py,extensions/drama.py}`，不是 brief 的旧 js_worker 路径。

@@ -526,6 +526,34 @@
         "required": false
       },
       {
+        "key": "audio_mode",
+        "type": "select",
+        "label": "对白音轨模式：external（audio.cpp 完整外轨）或 silent（仅空对白）",
+        "required": false,
+        "defaultValue": "external",
+        "options": ["external", "silent"]
+      },
+      {
+        "key": "long_audio_policy",
+        "type": "select",
+        "label": "长对白处理：reject（H3前拒绝）或显式 atempo（记录压缩因子）",
+        "required": false,
+        "defaultValue": "reject",
+        "options": ["reject", "atempo"]
+      },
+      {
+        "key": "generate_sfx",
+        "type": "boolean",
+        "label": "不支持自动生成 SFX；传 true 明确报错",
+        "required": false
+      },
+      {
+        "key": "dub_tracks",
+        "type": "json",
+        "label": "整集独立对白轨：[{audio, segment, start_sec, volume, replace_mode}]；完整台词不可截断，已混对白段禁止重复叠轨",
+        "required": false
+      },
+      {
         "key": "dialogue",
         "type": "json",
         "label": "本段角色原声台词与内心戏列表（可选；单段最多支持 3 名说话人/声音；格式 [{speaker, line, emotion, mode: \"dialogue\"|\"inner_monologue\", audio_index, voice_desc}] 或文本数组如「林晚（内心）：...」；自动按说话人绑定 <Picture M> 与 <Audio N> 防错位/对齐音色；严禁第三人称旁白，允许第一人称内心戏 OS）",
@@ -1530,6 +1558,9 @@
             "brief",
             "beats",
             "dialogue",
+            "audio_mode",
+            "long_audio_policy",
+            "generate_sfx",
             "cast",
             "location",
             "props",
@@ -1676,6 +1707,8 @@
             "bgm_audio",
             "bgm_volume",
             "sfx_tracks",
+            "dub_tracks",
+            "generate_sfx",
             "audio_limiter",
             "emit_editing_plan"
           ],

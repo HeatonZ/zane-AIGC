@@ -79,6 +79,34 @@ test("empty retake clears audio receipt/fingerprint but preserves historical tak
   expect(record.takes.at(-1).audioMode).toBe("silent");
 });
 
+test("failed empty retake never resurrects previous dialogue track", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
+  const scenes = mock.framework.scenes.run;
+  mock.framework.scenes.run = args => args.scene === "video" ? Promise.reject(new Error("H3 failed")) : scenes(args);
+  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, dialogue: [], audio_mode: "silent" }, runId: "new-parent" })).rejects.toThrow("H3 failed");
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.audioReceipt).toBeNull();
+  expect(record.dialogueFingerprint).toBeNull();
+  expect(record.takes[0].audioReceipt).toBeTruthy();
+  expect(record.status).toBe("failed");
+});
+
+test("assemble preserves verified mixed segment, does not expand its historical raw subclips or redub", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
+  const key = episodeStoreKey("test", "1");
+  const doc = await mock.framework.store.get(key);
+  doc.value.segments.s01.subClips = [{ runId: "old-raw", files: ["/old-raw.mp4"] }];
+  await mock.framework.store.set(key, doc.value, { expectedRevision: doc.revision });
+  await pkg.run({ action: "assemble_episode", inputs: { series: "test", episode_no: "1", auto_j_cut_sec: 0 } });
+  const plan = mock.exportPlans.at(-1);
+  expect(plan.segments).toHaveLength(1);
+  expect(plan.segments[0].files[0]).toContain("assets/mixed");
+  expect(plan.segments[0].keepOriginalAudio).toBe(true);
+  await expect(pkg.run({ action: "assemble_episode", inputs: { series: "test", episode_no: "1", dub_tracks: [{ segment: "s01", audio: "same-dialogue.wav" }] } })).rejects.toThrow("DUPLICATE_DIALOGUE");
+});
+
 test("automatic SFX is explicitly unsupported", async () => {
   const { pkg, mock, inputs } = await setup();
   await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, generate_sfx: true } })).rejects.toThrow("SFX");

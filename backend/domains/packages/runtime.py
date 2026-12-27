@@ -41,7 +41,7 @@ from .episode_compose import (
     resolve_cjk_font_path,
 )
 from .frame_extract import final_ref, frame_args
-from .segment_audio import execution_cancel
+from .segment_audio import audio_source_info, execution_cancel
 from .repo import PackageRepository
 from .service import PackageExecution
 from .editing_plan import (
@@ -1186,6 +1186,8 @@ class PackageRuntime:
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        if plan.get("generateSfx") is True or any(isinstance(t, dict) and (t.get("generate") is True or (not t.get("audio") and t.get("prompt"))) for t in plan.get("sfxTracks", [])):
+            raise ApiError(400, "AUTO_SFX_UNSUPPORTED", "没有独立SFX provider，仅支持用户提供音效")
         segments = plan.get("segments")
         if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
             raise ApiError(400, "INVALID_EXPORT_PLAN", f"需要 1 至 {_COMPOSE_SEGMENT_LIMIT} 个已完成分段")
@@ -1358,14 +1360,18 @@ class PackageRuntime:
                 )
 
             bgm_path: Path | None = None
+            bgm_source = None
             if plan.get("bgmAudio"):
                 bgm_path = await self._materialize_story_media(plan["bgmAudio"], "audio", execution, work_dir, "bgm")
+                bgm_source = await audio_source_info(self, plan["bgmAudio"], bgm_path, execution, purpose="bgm")
             sfx_specs: list[EpisodeSfxSpec] = []
+            sfx_sources = []
             raw_sfx = plan.get("sfxTracks") if isinstance(plan.get("sfxTracks"), list) else []
             for idx, item in enumerate(raw_sfx[:_COMPOSE_SFX_LIMIT]):
                 if not isinstance(item, dict) or not item.get("audio"):
                     continue
                 sfx_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"sfx-{idx}")
+                sfx_sources.append(await audio_source_info(self, item["audio"], sfx_file, execution, purpose="sfx"))
                 sfx_specs.append(
                     EpisodeSfxSpec(
                         path=sfx_file,
@@ -1477,6 +1483,9 @@ class PackageRuntime:
             "mode": "nle_master",
             "durationSec": est_dur,
             "sfxCount": len(sfx_specs),
+            "sfxSources": sfx_sources,
+            "hasBgm": bgm_path is not None,
+            **({"bgmSource": bgm_source} if bgm_source else {}),
             "fxCount": len(fx_specs),
             "dubCount": len(dub_specs),
             "audioLimiter": audio_limiter,

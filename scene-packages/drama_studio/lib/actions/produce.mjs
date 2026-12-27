@@ -1493,7 +1493,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
             const prevCompleted = [...(record.takes || [])].reverse().find(
               (item) => item && item.takeId !== takeId && item.status === "completed",
             );
-            if (prevCompleted) {
+            if (prevCompleted && !explicitEmptyDialogue) {
               snapshotTake(record, prevCompleted);
               record.lastError = take.error;
             } else {

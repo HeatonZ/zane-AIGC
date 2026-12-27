@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from hashlib import sha256
 import json
 import math
+import re
 from pathlib import Path
 import shutil
 from typing import Any
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 from backend.core.errors import ApiError
 from backend.engine.providers.video_postproc import run_process
+from backend.engine.tela_foundation import read_tela_artifact_meta
 
 
 @asynccontextmanager
@@ -57,6 +59,33 @@ async def _probe(host, path, cancel):
     if not math.isfinite(duration) or duration <= 0:
         raise ApiError(502, "MEDIA_PROBE_FAILED", "无法确认媒体实际时长")
     return duration, sum(s.get("codec_type") == "audio" for s in streams), video
+
+
+async def audio_source_info(host, source, path, execution, *, purpose):
+    claim = source.get("source") if isinstance(source, dict) else None
+    match = re.fullmatch(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)", source) if isinstance(source, str) else None
+    receipt = {}
+    if match:
+        run = await host._source_run(match[1], execution)
+        original = host._archive_file(source, run.runId, "audio")
+        try:
+            receipt = json.loads(original.with_suffix(original.suffix + ".audio-source.json").read_text(encoding="utf-8")) if original else {}
+        except (OSError, ValueError):
+            receipt = {}
+        providers = {s.get("capabilityId") for s in (run.workflow or {}).get("steps", [])}
+        if purpose == "bgm" and "core.tela" in providers:
+            raise ApiError(400, "BGM_NATIVE_AUDIO_FORBIDDEN", "BGM不能来自H3原生音轨")
+    digest = sha256(path.read_bytes()).hexdigest()
+    if receipt.get("provider") == "core.music" and receipt.get("sha256") == digest and receipt.get("model"):
+        return {"source": "audio.cpp", "provider": "core.music", "model": receipt["model"], "sha256": digest,
+            "runId": receipt.get("runId"), "stepId": receipt.get("stepId")}
+    if claim == "audio.cpp":
+        raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "client source=audio.cpp不是后端来源认证")
+    if purpose == "bgm" and receipt.get("provider"):
+        raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "自动BGM只能来自core.music/audio.cpp")
+    known_user = isinstance(source, dict) and isinstance(source.get("assetId"), str)
+    known_user = known_user or (isinstance(source, str) and re.match(r"/api/v1/(?:self/)?assets/", source) is not None)
+    return {"source": "user_supplied" if known_user else "unknown", "sha256": digest}
 
 
 async def _upload(host, path, execution, name, kind):
@@ -185,6 +214,30 @@ async def _mix(host, plan, execution, work, cancel):
         if not isinstance(files, list) or len(files) != 1:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "每个H3子镜头需要一个主视频")
         content, suffix = await host._export_source(files[0], "video", execution)
+        steps = (run.workflow or {}).get("steps", [])
+        tela_steps = {s.get("id") for s in steps if s.get("capabilityId") == "core.tela"}
+        original = host._archive_file(files[0], run.runId, "video")
+        meta = read_tela_artifact_meta(original) if original else None
+        # A normal scene can return post-processed video. The H3 raw and its
+        # backend sidecar remain authoritative; client source fields are not.
+        if meta is None:
+            candidates = [out.get("value", {}).get("meta") for out in run.outputs
+                if out.get("key") in tela_steps and isinstance(out.get("value"), dict)]
+            for candidate in candidates:
+                if not isinstance(candidate, dict) or not isinstance(candidate.get("filename"), str):
+                    continue
+                raw_source = host._archive_file(f"/api/v1/self/runs/{run.runId}/media/{candidate['filename']}", run.runId, "video")
+                server_meta = read_tela_artifact_meta(raw_source) if raw_source else None
+                if server_meta:
+                    original, meta = raw_source, server_meta
+                    break
+        if not tela_steps or not isinstance(meta, dict) or meta.get("provider") != "core.tela" or meta.get("audio") != "none":
+            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 缺少后端 provider/none 回执，不能用 client source 认证")
+        if not original or meta.get("sha256") != sha256(original.read_bytes()).hexdigest() or not meta.get("checkpoint"):
+            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 字节或模型不匹配后端回执")
+        _, original_count, _ = await _probe(host, original, cancel)
+        if original_count:
+            raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含音轨，禁止后处理绕过")
         path = work / f"raw-{idx}{suffix}"
         path.write_bytes(content)
         seconds, count, video = await _probe(host, path, cancel)
@@ -194,7 +247,8 @@ async def _mix(host, plan, execution, work, cancel):
             raise ApiError(400, "INVALID_EXPORT_SOURCE", "H3每镜必须至少3s")
         paths.append(path)
         duration += seconds
-        children.append({"runId": run.runId, "sha256": sha256(content).hexdigest(), "durationSec": seconds})
+        children.append({"runId": run.runId, "stepIds": sorted(tela_steps), "provider": meta["provider"],
+            "model": meta["checkpoint"], "sha256": sha256(content).hexdigest(), "durationSec": seconds})
     if receipt["afterDurationSec"] > duration:
         raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "完整对白超过实测H3片长，禁止截断")
     ffmpeg = await host._ffmpeg_path()
@@ -211,8 +265,13 @@ async def _mix(host, plan, execution, work, cancel):
         if not track.is_file() or sha256(track.read_bytes()).hexdigest() != receipt.get("sha256"):
             raise ApiError(409, "AUDIO_SOURCE_UNVERIFIED", "完整段轨不匹配后端票据")
         graph = f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={duration:.9f},alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"
-        await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(raw), "-i", str(track), "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", "-af", graph, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(mixed)], work, cancel)
+        lossless = work / "segment-mix.wav"
+        await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(track), "-af", graph,
+            "-c:a", "pcm_s16le", str(lossless)], work, cancel)
+        await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(raw), "-i", str(lossless), "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(mixed)], work, cancel)
+        receipt["losslessMixRef"] = await _upload(host, lossless, execution, "完整无损混音轨", "audio")
+        receipt["losslessMixSha256"] = sha256(lossless.read_bytes()).hexdigest()
     else:
         shutil.copyfile(raw, mixed)
         graph = "none"

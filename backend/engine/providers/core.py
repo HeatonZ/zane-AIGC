@@ -2586,6 +2586,19 @@ class MusicProvider:
                     raise ApiError(502, "MUSIC_INVALID_OUTPUT", "audio.cpp 输出不是有效的 WAV 音频")
                 temp_output.replace(final_path)
 
+            import wave
+            with wave.open(str(final_path), "rb") as audio:
+                actual_duration = audio.getnframes() / audio.getframerate()
+            receipt = {"provider": self.capability_id, "model": model_path.name, "family": "ace_step",
+                "runId": str(ctx.run_id), "stepId": ctx.step_id, "durationSec": actual_duration,
+                "sha256": sha256(final_path.read_bytes()).hexdigest()}
+            receipt_path = final_path.with_suffix(final_path.suffix + ".audio-source.json")
+            receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
+            try:
+                receipt_temp.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+                receipt_temp.replace(receipt_path)
+            finally:
+                receipt_temp.unlink(missing_ok=True)
             output_key = self._resolve_output_key(ctx.output_ports)
             return ProviderOutcome(
                 status="completed",

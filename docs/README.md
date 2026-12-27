@@ -45,6 +45,7 @@
 - [qwen-image-editing.md](guides/qwen-image-editing.md) — Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词。
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
+- [h3-external-audio-rollout.md](guides/h3-external-audio-rollout.md) — H3 none 与 audio.cpp 外轨发布代码 fixture、完整音轨契约及待授权发布步骤（当前门禁未全绿，不发布）。
 - [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述单次整理为完整 H3 提示词：迁移白名单、revision-CAS 发布步骤与风险清单。
 - [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
 - [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。
@@ -72,6 +73,8 @@
 ## 历史归档（`archive/`）
 
 历史验收与事故记录：
+
+- [2026-12-27-h3-external-audio-evidence.md](archive/2026-12-27-h3-external-audio-evidence.md) — H3 none / audio.cpp 外轨 CPU 红绿、PCM/AAC、六组变异证据与未完成门禁；Draft 交付，不合并或部署。
 
 - [2026-12-15-image-generation-failures.md](archive/2026-12-15-image-generation-failures.md) — 近期生图失败分组、默认输入与错误摘要修复、验证和部署边界。
 

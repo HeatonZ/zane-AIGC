@@ -165,6 +165,25 @@ class MusicProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(items), 1)
         archived = self.artifacts / str(run_id) / "outputs" / "media" / items[0]["filename"]
         self.assertTrue(archived.is_file())
+    async def test_music_backend_receipt_not_client_source_is_audio_cpp_proof(self) -> None:
+        import json
+        from hashlib import sha256
+        async def spawn(argv, **kwargs):
+            Path(argv[argv.index("--out") + 1]).write_bytes(_make_wav_bytes())
+            return 0, b"", b""
+        run_id = uuid4()
+        with patch("backend.engine.providers.core.run_process", side_effect=spawn):
+            result = await self.provider.execute(ProviderContext(run_id=run_id, step_id="bgm", item_key="0",
+                inputs={"prompt": "piano"}, config={}, cancel_event=asyncio.Event()))
+        self.assertEqual(result.status, "completed", result.error_message)
+        item = next(iter(result.outputs.values()))["items"][0]
+        path = self.artifacts / str(run_id) / "outputs" / "media" / item["filename"]
+        self.assertTrue(path.with_suffix(path.suffix + ".audio-source.json").exists())
+        receipt = json.loads(path.with_suffix(path.suffix + ".audio-source.json").read_text())
+        self.assertEqual(receipt["provider"], "core.music")
+        self.assertEqual(receipt["model"], self.model.name)
+        self.assertEqual(receipt["sha256"], sha256(_make_wav_bytes()).hexdigest())
+
     async def test_fail_closed_on_cli_error_and_invalid_wav(self) -> None:
         with patch("backend.engine.providers.core.run_process", new=AsyncMock(return_value=(1, b"", b"CUDA OOM"))):
             res = await self.provider.execute(
