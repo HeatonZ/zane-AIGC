@@ -64,6 +64,7 @@ import StepCapabilityPicker from "../components/StepCapabilityPicker";
 import CapabilityConfigEditor from "../components/CapabilityConfigEditor";
 import McpToolStepConfig from "../components/McpToolStepConfig";
 import SceneStepConfig from "../components/SceneStepConfig";
+import SceneSelectionOptions from "../components/SceneSelectionOptions";
 import { useCapabilities } from "../hooks/useCapabilities";
 import { applyCapabilityToStep, capabilityForStep, capabilityConfigErrors, type CapabilityDefinition } from "../lib/capabilities";
 import { builtinCapabilities } from "../lib/contracts/capabilities";
@@ -74,6 +75,8 @@ import { isEmptyWorkflowInput } from "../lib/contracts/inputValidation";
 interface FlowDesignerProps {
   sceneId: SceneId;
   scenes: SceneModule[];
+  executableScenes: SceneModule[];
+  sceneChoiceNotice?: string;
   scene: SceneModule;
   workflow: WorkflowDefinition;
   optionPresets: WorkflowOptionPreset[];
@@ -528,7 +531,7 @@ function syncComfySourceFormat(
   return { workflow: updatedWorkflow, binding: { ...next, sourceInputFormat: undefined, sourceOutputFormat } };
 }
 
-export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, scene, workflow, optionPresets, versionRecord, onSceneChange, onSortScenes, onChange, onOptionPresetsChange, onPublish, onApplyVersion, onOpenConnections }: FlowDesignerProps) {
+export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, executableScenes, sceneChoiceNotice, scene, workflow, optionPresets, versionRecord, onSceneChange, onSortScenes, onChange, onOptionPresetsChange, onPublish, onApplyVersion, onOpenConnections }: FlowDesignerProps) {
   const [selection, setSelection] = useState<Selection>({ kind: "inputs" });
   const [directProviders, setDirectProviders] = useState<DirectLlmProvider[]>([]);
   const [directProvidersLoading, setDirectProvidersLoading] = useState(false);
@@ -1264,8 +1267,8 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
           <div className="designer-scene-control">
             <label htmlFor="designer-scene-select">当前场景</label>
             <div className="select-wrap">
-              <select id="designer-scene-select" value={sceneId} onChange={(event) => onSceneChange(event.target.value)} aria-label="选择配置场景">
-                {scenes.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
+              <select id="designer-scene-select" value={scenes.some(item => item.id === sceneId) ? sceneId : ""} disabled={!scenes.length} onChange={(event) => onSceneChange(event.target.value)} aria-label="选择配置场景">
+                <SceneSelectionOptions scenes={scenes} selectedId={sceneId} notice={sceneChoiceNotice} />
               </select>
               <ChevronDown size={14} aria-hidden="true" />
             </div>
@@ -1414,7 +1417,7 @@ export default function FlowDesigner({ saveStatus = "saved", sceneId, scenes, sc
             </div>
             {capabilityError && selectedStep.kind !== "scene" && <div className="notice" role="status">能力目录未连接，暂时显示内置能力。{capabilityError}</div>}
             {selectedStep.kind === "scene" || selectedStep.capabilityId === "core.scene"
-              ? <SceneStepConfig currentSceneId={sceneId} step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} />
+              ? <SceneStepConfig currentSceneId={sceneId} selectableScenes={executableScenes} sceneChoiceNotice={sceneChoiceNotice} step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} />
               : <>
                 {selectedCapability && selectedStep.capabilityId === "core.mcp_tool" ? <McpToolStepConfig step={selectedStep} onChange={(next) => updateStep(selectedStep.id, () => next)} onOpenConnections={onOpenConnections} /> : null}
                 {selectedCapability ? <CapabilityConfigEditor step={selectedStep} definition={selectedStep.capabilityId === "core.mcp_tool" ? { ...selectedCapability, label: "参数与输出映射", description: "工具参数、参考图映射、异步轮询与输出路径；服务和工具在上方选择。", config: selectedCapability.config.filter((field) => field.key !== "connectionId" && field.key !== "toolName") } : selectedDirect ? { ...selectedCapability, config: selectedCapability.config.filter(field => field.key !== "providerId" && field.key !== "model") } : selectedCapability} references={selectedStepReferenceOptions} onChange={(next) => updateStep(selectedStep.id, () => next)} onDraftPending={(key, flush) => { if (flush) pendingConfigFlushRef.current.set(key, flush); else pendingConfigFlushRef.current.delete(key); }} /> : <div className="notice error" role="alert">此能力包未安装，现有配置保留；请安装对应能力后再运行。</div>}

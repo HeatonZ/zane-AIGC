@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
+import SceneSelectionOptions from "../components/SceneSelectionOptions";
 import { accessApi, jsonBody } from "../lib/accessApi";
 import { countCodePackageStatuses, filterCodePackages, type PackageStatusFilter } from "../lib/adminUiHelpers";
 import type { SceneModule } from "../types";
@@ -58,12 +59,14 @@ interface CodePackageRunDetail {
  */
 export default function PackageManagement({
   scenes,
+  sceneChoiceNotice,
   sceneVersions,
   onOpenRuns,
   onOpenPackageRuns,
   onPackagesChanged,
 }: {
   scenes: SceneModule[];
+  sceneChoiceNotice?: string;
   sceneVersions: Record<string, SceneVersionRecord>;
   onOpenRuns?: (sceneId: string) => void;
   onOpenPackageRuns?: (packageId: string) => void;
@@ -391,12 +394,11 @@ export default function PackageManagement({
       <p className="access-hint">一个包只用一条流水线时配单个场景；要用多个场景（如短剧的四视图→场景图→分镜→出片）就加多行，代码用 <code>framework.scenes.run({"{ scene: \"键\" }"})</code> 按「场景键」选。所有场景都归这个包的工作台台账。</p>
       {codeExecutors.map((entry, index) => <div className="package-binding" key={"exec-" + index}>
         <input className="text-input" value={entry.key} placeholder="场景键（如 four_view）" onChange={e => patchCode({ executors: codeExecutors.map((candidate, position) => position === index ? { ...candidate, key: e.target.value } : candidate) })} />
-        <select className="text-input" value={entry.sceneId} onChange={e => {
+        <select className="text-input" value={scenes.some(scene => scene.id === entry.sceneId) ? entry.sceneId : ""} disabled={!scenes.length} onChange={e => {
           const sceneId = e.target.value;
           patchCode({ executors: codeExecutors.map((candidate, position) => position === index ? { ...candidate, sceneId, versionId: sceneId ? publishedVersionOf(sceneId) : "" } : candidate) });
         }}>
-          <option value="">请选择场景</option>
-          {scenes.map(scene => <option key={scene.id} value={scene.id}>{scene.title}</option>)}
+          <SceneSelectionOptions scenes={scenes} selectedId={entry.sceneId} placeholder="请选择场景" notice={sceneChoiceNotice} />
         </select>
         <select className="text-input" value={entry.versionId} onChange={e => {
           const versionId = e.target.value;

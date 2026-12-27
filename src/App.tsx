@@ -4,7 +4,9 @@ import { DraftFavoriteUnconfirmedError, writeDraftFavorite } from "./lib/draftFa
 import { useConfirmDialog } from "./components/ConfirmDialog";
 import { RetainedSaveQueue } from "./lib/retainedSaveQueue";
 import { saveWaitTimeoutMs, workspaceSaveStallTimeoutMs, type SaveStatus } from "./lib/saveGate";
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCapabilities } from "./hooks/useCapabilities";
+import { filterSelectableScenes } from "./lib/selectableScenes";
 import { ChevronRight, Command, Database, LoaderCircle, RotateCw, Rocket, Search } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import CommandPalette from "./components/CommandPalette";
@@ -170,6 +172,12 @@ export default function App({ userId }: { userId: string }) {
   const [workflows, setWorkflows] = useState<Record<SceneId, WorkflowDefinition>>(initialWorkspace.workflows);
   const [optionPresets, setOptionPresets] = useState<WorkflowOptionPreset[]>(initialWorkspace.optionPresets);
   const [sceneVersions, setSceneVersions] = useState<Record<SceneId, SceneVersionRecord>>(initialWorkspace.sceneVersions);
+  const { capabilities, error: capabilityCatalogError, loaded: capabilityCatalogLoaded } = useCapabilities();
+  const sceneChoiceNotice = capabilityCatalogError ? `能力目录读取失败，尚未过滤。${capabilityCatalogError}` : !capabilityCatalogLoaded ? "正在读取能力目录，尚未过滤…" : "";
+  // Nested execution/binding follows publication; editing a draft must not change its published dependencies.
+  const publishedWorkflows = useMemo(() => Object.fromEntries(scenes.map(scene => [scene.id, publishedSceneVersion(sceneVersions[scene.id])?.workflow ?? workflows[scene.id]])), [scenes, sceneVersions, workflows]);
+  const selectableScenes = useMemo(() => capabilityCatalogLoaded && !capabilityCatalogError ? filterSelectableScenes(scenes, workflows, capabilities, publishedWorkflows) : scenes, [scenes, workflows, publishedWorkflows, capabilities, capabilityCatalogLoaded, capabilityCatalogError]);
+  const executableScenes = useMemo(() => capabilityCatalogLoaded && !capabilityCatalogError ? filterSelectableScenes(scenes, publishedWorkflows, capabilities) : scenes, [scenes, publishedWorkflows, capabilities, capabilityCatalogLoaded, capabilityCatalogError]);
   const workspaceRef = useRef<WorkspaceSnapshot>(initialWorkspace);
   const workspaceSaveQueueRef = useRef<RetainedSaveQueue<WorkspaceSnapshot> | null>(null);
   const workspaceAbortInFlightRef = useRef<() => void>(() => {});
@@ -781,13 +789,13 @@ export default function App({ userId }: { userId: string }) {
             {page === "history" && <History drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onSetFavorite={changeDraftFavorite} favoriteBusy={draftFavoriteBusy} favoriteUnknown={draftFavoriteUnknown} onReconcileFavorites={reconcileDraftFavorites} />}
             {page === "runs" && !runsPackageId && <WorkflowRuns scenes={scenes} onNavigate={setPage} initialSceneFilter={runsSceneFilter} onSceneFilterChange={setRunsSceneFilter} selectedRunId={selectedRunId} onSelectRun={selectRun} onCancelRun={cancelWorkflowRun} onResumeRun={resumeWorkflowRun} onRerunRun={rerunWorkflowRun} activeRunId={selectedRunId !== null && activeRunIds.includes(selectedRunId) ? selectedRunId : null} submissionPending={selectedRunId !== null && pendingSubmissionIds.includes(selectedRunId)} runStartError={selectedRunId ? runStartErrors[selectedRunId] : undefined} />}
             {page === "runs" && runsPackageId && <PackageRuns packageId={runsPackageId} registration={activeAdminRunPackage} scenes={scenes} onOpenWorkflowRun={(runId) => { setRunsSceneFilter(""); selectRun(runId); setPage("runs"); }} onBackToWorkflowRuns={() => setPage("runs")} />}
-            {page === "packages" && <PackageManagement scenes={scenes} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} onOpenPackageRuns={openPackageRuns} onPackagesChanged={() => void refreshAdminRunPackages()} />}
+            {page === "packages" && <PackageManagement scenes={executableScenes} sceneChoiceNotice={sceneChoiceNotice} sceneVersions={sceneVersions} onOpenRuns={sceneId => { setRunsSceneFilter(sceneId); selectRun(null); setPage("runs"); }} onOpenPackageRuns={openPackageRuns} onPackagesChanged={() => void refreshAdminRunPackages()} />}
             {page === "assets" && <Library drafts={drafts} scenes={scenes} onNavigate={setPage} onOpenScene={openScene} onOpenRun={runId => { selectRun(runId); setPage("runs"); }} />}
             {page === "credits" && <CreditManagement />}
             {page === "feedback" && <SystemFeedback key={userId} userId={userId} admin />}
             {page === "logs" && <Logs />}
             {page === "connections" && <Connections connectors={connectors} onRefresh={refreshConnections} />}
-            {page === "flows" && selectedScene && selectedWorkflow && <FlowDesigner saveStatus={workspaceSaveStatus} sceneId={sceneId} scenes={scenes} scene={selectedScene} workflow={selectedWorkflow} optionPresets={optionPresets} versionRecord={selectedVersionRecord} onSceneChange={setSceneId} onSortScenes={() => setShowSceneOrder(true)} onChange={updateWorkflow} onOptionPresetsChange={updateOptionPresets} onPublish={() => publishWorkspaceScene(sceneId)} onApplyVersion={(version: SceneVersion) => applyWorkspaceSceneVersion(sceneId, version.id)} onOpenConnections={() => setPage("connections")} />}
+            {page === "flows" && selectedScene && selectedWorkflow && <FlowDesigner saveStatus={workspaceSaveStatus} sceneId={sceneId} scenes={selectableScenes} executableScenes={executableScenes} sceneChoiceNotice={sceneChoiceNotice} scene={selectedScene} workflow={selectedWorkflow} optionPresets={optionPresets} versionRecord={selectedVersionRecord} onSceneChange={setSceneId} onSortScenes={() => setShowSceneOrder(true)} onChange={updateWorkflow} onOptionPresetsChange={updateOptionPresets} onPublish={() => publishWorkspaceScene(sceneId)} onApplyVersion={(version: SceneVersion) => applyWorkspaceSceneVersion(sceneId, version.id)} onOpenConnections={() => setPage("connections")} />}
             </Suspense>
           </div>
           <footer className="app-footer"><span>在本地专注创作</span><span><Command size={12} /> ZANE STUDIO</span></footer>
