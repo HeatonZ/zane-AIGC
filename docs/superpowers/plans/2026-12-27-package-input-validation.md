@@ -14,7 +14,7 @@
 
 - 基点 `c20c19c5a543f90e5ecf2df6a802b8c04da6cb12`；base `4bc626d6f2b330ddda464861375d700a2ef8678f`；短期分支 `feat/package-input-validation`，PR 仍为 Draft。
 - 限定 `input_validation.py`、packages service、package MCP、相关测试及此报告/必要文档索引；不改工具投影/sha256 基线。
-- 保留 0.15.46，不重新定版本。保留实现者 tmp。不 merge、不部署、不访问 8799/8800。
+- 首轮修复保留已 push 的 0.15.46；后续按用户要求 fresh rebase 并重新定版，当前候选规则见「Fresh base 续修」。保留原实现者 tmp，仅清理本轮及此前 BLOCK 修复中可确认归属的副本。不 merge、不部署、不访问 8799/8800。
 - 变异仅隔离副本；逐组 cp 备份、cp 还原、sha256 核对，禁止 git checkout --。无变异时运行全量 Python、ci:local，并在 committed exact head 再验证。
 - `backend/core/errors.py` 在 `backend/hotupdate/policy.py:22` 的保护清单中，不修改它或清单。公开 HTTP redact 仍移除 details：本轮不能宣称公开 HTTP/MCP 详情完全一致。
 
@@ -109,10 +109,20 @@
 - service.py `6f0658750ecc109305fac7c6a4cad07ce037a77fd0b54d6c2a4ddc2625c9a465`
 - routes.py `53c520780e58bc662b89d29a08fe978eebe6c2fd653da9fe86aba1df75683834`
 
-这些是隔离副本的文件哈希，不冒充 commit SHA。脚本及逐组日志保留 tmp，由用户清理；未使用 git checkout --。
+这些是首轮隔离副本的文件哈希，不冒充 commit SHA。首轮脚本及逐组日志当时保留 tmp；后续按用户续修要求清理可确认由本 agent 生成的副本及 byproducts，原实现者文件不动；未使用 git checkout --。
 
 ## 残余风险 / 未执行
 
 1. **保护边界：** errors.py 属 protected；遵守用户指令不改。公开 HTTP error handler 在 redact 模式仍去掉 validation details，不能宣称公开 HTTP/MCP 详情完全一致。service failed snapshot 的输出详情不经过该异常 handler；MCP 使用本轮安全投影。修公开异常信封需要后续经授权调整受保护模块及重启策略。
 2. 未改工具定义/sha256 基线、PROTECTED_BACKEND_FILES、迁移或成功结果形状。未 merge、部署、访问 8799/8800、发布 APPROVE。PR 保持 Draft，独立 reviewer 由用户后续 resume。
-3. 版本仍为已 push 的 0.15.46，fresh base 后重新定版由用户处理。内部 ledger 入口未纳入新 manifest admission，不将外部校验保证扩展到内部路径。
+3. 首轮版本为已 push 的 0.15.46；fresh base 续修已按用户要求改为 0.15.47。内部 ledger 入口未纳入新 manifest admission，不将外部校验保证扩展到内部路径。
+
+## Fresh base 续修（2026-12-27）
+
+- **风险等级 C：** PR 涉及 HTTP/MCP、管理员身份、pre-admission 副作用与 worker 输出边界；此续修不新增业务行为，不降低原验收标准。
+- **expectedBase / 当前 main sourceSHA：** `eba890fd1ebe9456e57777eb7e55eaa9553eb389`，fresh `git fetch origin` 后确认。以此 SHA 为 rebase 目标；不把原 base `4bc626d6f2b330ddda464861375d700a2ef8678f` 当作当前候选基线。
+- **版本：** expectedBase 的 package.json 为 `0.15.46`，本候选为其上一个 patch `0.15.47`；通过 Read/Edit 修改，不使用 shell 写文件。仓库没有跟踪的产品锁文件，不新建锁文件。
+- **历史改写：** 从已推送 `26cb5e76a57b47fb426deffc1b3f66aa58bdf63c` rebase 两笔原提交，无冲突；docs/README.md 同时保留 main 的返工预防入口与 PR #352 报告入口。使用明确远端旧 HEAD 的 force-with-lease 推送。
+- **最终候选验证：** 提交后在同一个 exact HEAD 重跑包链路定向、完整 Python 与 ci:local；历史 110/1034/367 绿测仅作首轮记录，不充当新 HEAD 证据。新完整 SHA、actual counts/exit/skips 与清理结果写入 PR Conversation，避免报告所在提交自引用其 SHA。独立 delta reviewer 由用户派出，不自行 APPROVE。
+- **边界核验：** 当前候选与 expectedBase 的 PROTECTED_BACKEND_FILES 交集必须为空，policy.py 及工具 sha256 基线不改；不 merge、不部署、不访问生产端口。
+- **清理范围：** 仅删除前次 BLOCK 修复可确认归属的 exact-mut-root、mut-root、red-root 及其 harness/日志等副产物，以及本次新建的验证日志；保留原实现者 tmp/scan*、mut-backup、run_mutants.py、pytest-full.log、pr-body.md 等，无法确认归属的文件不删。
