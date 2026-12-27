@@ -62,8 +62,15 @@ def main() -> None:
             assert params["protocolVersion"] == "2025-06-18"
             if args.mode == "init-timeout":
                 time.sleep(3600)
+            server_info: object = {"name": "concat", "version": "0.2.14"}
+            invalid_server_info = {
+                "bad-server-info": ["not-an-object"], "bad-server-info-string": "not-an-object",
+                "bad-server-info-number": 1, "bad-server-info-null": None,
+            }
+            if args.mode in invalid_server_info:
+                server_info = invalid_server_info[args.mode]
             reply(request, {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                            "serverInfo": {"name": "concat", "version": "0.2.14"}})
+                            "serverInfo": server_info})
             continue
         assert initialized
         assert request["method"] == "tools/call"

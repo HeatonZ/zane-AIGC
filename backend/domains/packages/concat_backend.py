@@ -289,9 +289,13 @@ class _McpClient:
                         stream.close()
 
 
-def _check_job(root: Path, export_root: Path) -> None:
-    if root.is_symlink() or root.resolve().parent != export_root.resolve() or not root.name.startswith(".concat-job-"):
+def _check_temporary_root(root: Path, export_root: Path, prefix: str) -> None:
+    if root.is_symlink() or root.resolve().parent != export_root.resolve() or not root.name.startswith(prefix):
         raise ConcatBackendError("concat_failed:invalid_job_root")
+
+
+def _check_job(root: Path, export_root: Path) -> None:
+    _check_temporary_root(root, export_root, ".concat-job-")
 
 
 async def _remove_job(root: Path, export_root: Path) -> None:
@@ -425,49 +429,21 @@ def write_edit_result(
     return {"url": f"{base_url}?file=edit_result.json", "sha256": digest}
 
 
-async def _publish_artifacts(
-    artifacts: list[tuple[Path, Path]],
-    job_root: Path,
-    export_root: Path,
-    is_cancel_requested: Callable[[], bool] | None,
-) -> None:
-    _check_job(job_root, export_root)
-    backup_dir = job_root / "publication-backups"
-    backup_dir.mkdir(exist_ok=False)
-    previous: dict[Path, Path | None] = {}
-    published: list[Path] = []
-    created_dirs: list[Path] = []
-    completed = False
-    try:
-        for index, (staged, destination) in enumerate(artifacts):
-            if (destination in previous or destination.is_symlink() or staged.is_symlink()
-                    or not destination.resolve().is_relative_to(export_root)
-                    or not staged.resolve().is_relative_to(export_root) or not staged.is_file()):
-                raise ConcatBackendError("concat_failed:invalid_publication_path")
-            if not destination.parent.exists():
-                destination.parent.mkdir()
-                created_dirs.append(destination.parent)
-            if destination.exists():
-                backup = backup_dir / str(index)
-                try:
-                    os.link(destination, backup)
-                except OSError:
-                    await copy_media(destination, backup)
-                    shutil.copystat(destination, backup)
-                previous[destination] = backup
-            else:
-                previous[destination] = None
-        if is_cancel_requested is not None and is_cancel_requested():
-            raise asyncio.CancelledError()
-        for staged, destination in artifacts:
-            os.replace(staged, destination)
-            published.append(destination)
-        completed = True
-    except BaseException:
+class _Publication:
+    def __init__(self, export_root: Path) -> None:
+        self.export_root = export_root
+        self.backup_dir = export_root / f".concat-backup-{uuid4().hex}"
+        _check_temporary_root(self.backup_dir, export_root, ".concat-backup-")
+        self.backup_dir.mkdir(exist_ok=False)
+        self.previous: dict[Path, Path | None] = {}
+        self.published: list[Path] = []
+        self.created_dirs: list[Path] = []
+
+    def rollback(self) -> None:
         rollback_errors: list[OSError] = []
-        for destination in reversed(published):
+        for destination in reversed(self.published):
             try:
-                backup = previous[destination]
+                backup = self.previous[destination]
                 if backup is None:
                     destination.unlink(missing_ok=True)
                 else:
@@ -476,11 +452,55 @@ async def _publish_artifacts(
                 rollback_errors.append(error)
         if rollback_errors:
             raise ConcatBackendError("concat_failed:publication_rollback") from rollback_errors[0]
+        self.published.clear()
+        for directory in reversed(self.created_dirs):
+            directory.rmdir()
+        self.created_dirs.clear()
+
+    def discard(self) -> None:
+        _check_temporary_root(self.backup_dir, self.export_root, ".concat-backup-")
+        shutil.rmtree(self.backup_dir)
+
+
+async def _publish_artifacts(
+    artifacts: list[tuple[Path, Path]],
+    job_root: Path,
+    export_root: Path,
+    is_cancel_requested: Callable[[], bool] | None,
+) -> _Publication:
+    _check_job(job_root, export_root)
+    publication = _Publication(export_root)
+    try:
+        for index, (staged, destination) in enumerate(artifacts):
+            if (destination in publication.previous or destination.is_symlink() or staged.is_symlink()
+                    or not destination.resolve().is_relative_to(export_root)
+                    or not staged.resolve().is_relative_to(export_root) or not staged.is_file()):
+                raise ConcatBackendError("concat_failed:invalid_publication_path")
+            if not destination.parent.exists():
+                destination.parent.mkdir()
+                publication.created_dirs.append(destination.parent)
+            if destination.exists():
+                backup = publication.backup_dir / str(index)
+                try:
+                    os.link(destination, backup)
+                except OSError:
+                    await copy_media(destination, backup)
+                    shutil.copystat(destination, backup)
+                publication.previous[destination] = backup
+            else:
+                publication.previous[destination] = None
+        if is_cancel_requested is not None and is_cancel_requested():
+            raise asyncio.CancelledError()
+        for staged, destination in artifacts:
+            os.replace(staged, destination)
+            publication.published.append(destination)
+        return publication
+    except BaseException:
+        try:
+            publication.rollback()
+        finally:
+            publication.discard()
         raise
-    finally:
-        if not completed:
-            for directory in reversed(created_dirs):
-                directory.rmdir()
 
 
 async def export_episode(
@@ -502,6 +522,25 @@ async def export_episode(
         temporary = export_root / f".episode-{uuid4().hex}.part"
         receipt_temp: Path | None = None
         client = _McpClient(job_root)
+        publication: _Publication | None = None
+        client_closed = False
+        job_removed = False
+        completed = False
+
+        async def cleanup() -> None:
+            nonlocal client_closed, job_removed
+            try:
+                if not client_closed:
+                    await client.close()
+                    client_closed = True
+            finally:
+                temporary.unlink(missing_ok=True)
+                if receipt_temp is not None:
+                    receipt_temp.unlink(missing_ok=True)
+                if not job_removed:
+                    await _remove_job(job_root, export_root)
+                    job_removed = True
+
         try:
             _check_job(job_root, export_root)
             project_dir.mkdir(parents=True, exist_ok=False)
@@ -515,7 +554,8 @@ async def export_episode(
             })
             if welcome.get("protocolVersion") != PROTOCOL_VERSION:
                 raise ConcatBackendError("concat_failed:protocol_version")
-            version = (welcome.get("serverInfo") or {}).get("version")
+            server_info = welcome.get("serverInfo")
+            version = server_info.get("version") if isinstance(server_info, dict) else None
             if not isinstance(version, str) or not version:
                 raise ConcatBackendError("concat_failed:missing_version")
             await client.notify("notifications/initialized")
@@ -572,10 +612,16 @@ async def export_episode(
             receipt_temp, receipt_digest = _stage_receipt(target, document)
             if is_cancel_requested is not None and is_cancel_requested():
                 raise asyncio.CancelledError()
-            await _publish_artifacts(
+            publication = await _publish_artifacts(
                 [(temporary, target), (receipt_temp, export_root / "edit_result.json"), *additional_artifacts],
                 job_root, export_root, is_cancel_requested,
             )
+            await cleanup()
+            if is_cancel_requested is not None and is_cancel_requested():
+                raise asyncio.CancelledError()
+            publication.discard()
+            publication = None
+            completed = True
             return {
                 "url": base_url, "segments": len(plan["clips"]), "mode": "concat", "durationSec": duration,
                 "audioLimiter": False, "exportBackend": "concat",
@@ -585,13 +631,16 @@ async def export_episode(
         except (OSError, ValueError) as error:
             raise ConcatBackendError("concat_failed:export_io") from error
         finally:
-            try:
-                await client.close()
-            finally:
-                temporary.unlink(missing_ok=True)
-                if receipt_temp is not None:
-                    receipt_temp.unlink(missing_ok=True)
-                await _remove_job(job_root, export_root)
+            if not completed:
+                try:
+                    if publication is not None:
+                        publication.rollback()
+                finally:
+                    try:
+                        await cleanup()
+                    finally:
+                        if publication is not None:
+                            publication.discard()
 
     try:
         return await with_deadline(export(), timeout_seconds, is_cancel_requested)

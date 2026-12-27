@@ -193,6 +193,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
 
     async def assert_clean(self) -> None:
         self.assertEqual(list(self.runtime._export_root.rglob(".concat-job-*")), [])
+        self.assertEqual(list(self.runtime._export_root.rglob(".concat-backup-*")), [])
         self.assertEqual(list(self.runtime._export_root.rglob("*.tmp")), [])
         self.assertEqual(list(self.runtime._export_root.rglob("*.part")), [])
         pids = {item["pid"] for item in self.events()} | {item["childPid"] for item in self.events() if "childPid" in item}
@@ -201,6 +202,37 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(0.05)
         self.assertFalse(any(pid_alive(pid) for pid in pids), f"leaked process tree: {pids}")
+
+    def previous_export(self, name: str, existing: bool, *, emit: bool):
+        execution = PackageExecution("drama_studio", name, self.owner, self.owner.user_id)
+        target = self.runtime._export_path(name, "episode.mp4")
+        target.parent.mkdir(parents=True)
+        snapshots = {"episode.mp4": b"previous-output", "edit_result.json": b"previous-receipt"}
+        if emit:
+            snapshots["editing_plan_v1.json"] = b"previous-plan"
+        if existing:
+            for filename, content in snapshots.items():
+                (target.parent / filename).write_bytes(content)
+            if emit:
+                media_dir = target.parent / "editing_media"
+                media_dir.mkdir()
+                (media_dir / "previous.mp4").write_bytes(b"previous-media")
+        self.target = target
+        return execution, target, snapshots
+
+    def assert_previous_export(self, target: Path, snapshots: dict[str, bytes], existing: bool, *, emit: bool) -> None:
+        for filename, content in snapshots.items():
+            if existing:
+                self.assertEqual((target.parent / filename).read_bytes(), content)
+            else:
+                self.assertFalse((target.parent / filename).exists(), filename)
+        if emit:
+            media_dir = target.parent / "editing_media"
+            if existing:
+                self.assertEqual({path.name: path.read_bytes() for path in media_dir.iterdir()},
+                                 {"previous.mp4": b"previous-media"})
+            else:
+                self.assertFalse(media_dir.exists())
 
     async def test_default_ffmpeg_plan_adds_only_backend_and_hashed_result_receipt(self) -> None:
         plan = self.plan()
@@ -857,6 +889,35 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["exportBackend"], "ffmpeg")
         await self.assert_clean()
 
+    async def test_malformed_server_info_is_a_bounded_fallback_not_an_attribute_error(self) -> None:
+        for mode in ("bad-server-info", "bad-server-info-string", "bad-server-info-number", "bad-server-info-null"):
+            with self.subTest(mode=mode):
+                try:
+                    result = await self.compose(mode=mode)
+                except Exception as error:
+                    self.fail(f"malformed serverInfo escaped: {type(error).__name__}")
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertTrue(result["fallbackReason"].startswith("concat_failed:"), result)
+                self.assertLessEqual(len(result["fallbackReason"]), 120)
+                await self.assert_clean()
+                self.target.write_bytes(b"previous-output")
+                receipt = self.target.parent / "edit_result.json"
+                receipt.write_bytes(b"previous-receipt")
+                calls_before = len(self.ffmpeg_calls)
+                try:
+                    await self.compose(self.plan(exportBackendFallback=False), mode=mode)
+                except ApiError as error:
+                    self.assertEqual(error.status_code, 502)
+                    self.assertIn("concat_failed:", error.message)
+                except Exception as error:
+                    self.fail(f"malformed serverInfo escaped without a bounded error: {type(error).__name__}")
+                else:
+                    self.fail("malformed serverInfo unexpectedly exported")
+                self.assertEqual(self.target.read_bytes(), b"previous-output")
+                self.assertEqual(receipt.read_bytes(), b"previous-receipt")
+                self.assertEqual(len(self.ffmpeg_calls), calls_before)
+                await self.assert_clean()
+
     async def test_output_replace_failure_never_overwrites_the_previous_output_or_receipt(self) -> None:
         from backend.domains.packages import concat_backend
         self.target.parent.mkdir(parents=True)
@@ -1059,6 +1120,133 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan_path.read_bytes(), b"previous-plan")
         self.assertEqual({path.name: path.read_bytes() for path in media_dir.iterdir()}, {"previous.mp4": b"previous-media"})
         await self.assert_clean()
+
+    async def test_cleanup_timeout_rolls_back_previous_or_absent_persistent_export_artifacts(self) -> None:
+        from backend.domains.packages import concat_backend
+        original = concat_backend._McpClient.close
+        for existing in (True, False):
+            execution, target, snapshots = self.previous_export(f"close-timeout-{existing}", existing, emit=True)
+            started = asyncio.Event()
+            calls = 0
+
+            async def slow_close(client):
+                nonlocal calls
+                calls += 1
+                await original(client)
+                if calls == 1:
+                    started.set()
+                    await asyncio.Event().wait()
+
+            with self.subTest(existing=existing), mock.patch.object(concat_backend._McpClient, "close", slow_close), \
+                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                pending = asyncio.create_task(self.compose(
+                    self.plan(exportBackendFallback=False, emitEditingPlan=True), execution=execution, child=True,
+                ))
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertIn(b"FAKE:", target.read_bytes(), "timeout did not exercise the post-publication phase")
+                with self.assertRaises(ApiError) as caught:
+                    await asyncio.wait_for(pending, 2)
+                self.assertEqual(caught.exception.status_code, 504)
+                self.assertIn("concat_timeout", caught.exception.message)
+                self.assert_previous_export(target, snapshots, existing, emit=True)
+                self.assertEqual(self.ffmpeg_calls, [])
+                await self.assert_clean()
+
+    async def test_cancel_during_cleanup_rolls_back_previous_or_absent_persistent_export_artifacts(self) -> None:
+        from backend.domains.packages import concat_backend
+        original = concat_backend._McpClient.close
+        for existing in (True, False):
+            execution, target, snapshots = self.previous_export(f"close-cancel-{existing}", existing, emit=True)
+            started = asyncio.Event()
+            calls = 0
+
+            async def slow_close(client):
+                nonlocal calls
+                calls += 1
+                await original(client)
+                if calls == 1:
+                    started.set()
+                    await asyncio.Event().wait()
+
+            with self.subTest(existing=existing), mock.patch.object(concat_backend._McpClient, "close", slow_close):
+                pending = asyncio.create_task(self.compose(
+                    self.plan(emitEditingPlan=True), execution=execution, child=True,
+                ))
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertIn(b"FAKE:", target.read_bytes(), "cancellation did not exercise the post-publication phase")
+                pending.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+                self.assert_previous_export(target, snapshots, existing, emit=True)
+                self.assertEqual(self.ffmpeg_calls, [])
+                await self.assert_clean()
+
+    async def test_process_cleanup_failure_rolls_back_or_falls_back_without_leaking_artifacts(self) -> None:
+        from backend.domains.packages import concat_backend
+        original = concat_backend._McpClient.close
+        for existing in (True, False):
+            for fallback in (True, False):
+                execution, target, snapshots = self.previous_export(f"close-error-{existing}-{fallback}", existing, emit=True)
+                calls = 0
+
+                async def fail_close(client):
+                    nonlocal calls
+                    calls += 1
+                    await original(client)
+                    if calls == 1:
+                        raise concat_backend.ConcatBackendError("concat_failed:process_tree_cleanup")
+
+                with self.subTest(existing=existing, fallback=fallback), \
+                     mock.patch.object(concat_backend._McpClient, "close", fail_close):
+                    if fallback:
+                        result = await self.compose(self.plan(emitEditingPlan=True), execution=execution, child=True)
+                        self.assertEqual(result["exportBackend"], "ffmpeg")
+                        self.assertEqual(result["fallbackReason"], "concat_failed:process_tree_cleanup")
+                        self.assertEqual(target.read_bytes(), b"\x00\x00\x00\x18ftypmp42FFMPEG")
+                        receipt = json.loads((target.parent / "edit_result.json").read_bytes())
+                        self.assertEqual(receipt["exportBackend"], "ffmpeg")
+                        self.assertEqual(receipt["outputSha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+                    else:
+                        calls_before = len(self.ffmpeg_calls)
+                        with self.assertRaises(ApiError) as caught:
+                            await self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False),
+                                               execution=execution, child=True)
+                        self.assertIn("concat_failed:process_tree_cleanup", caught.exception.message)
+                        self.assert_previous_export(target, snapshots, existing, emit=True)
+                        self.assertEqual(len(self.ffmpeg_calls), calls_before)
+                    await self.assert_clean()
+
+    async def test_job_cleanup_failure_rolls_back_or_falls_back_even_after_the_job_was_removed(self) -> None:
+        from backend.domains.packages import concat_backend
+        original = concat_backend._remove_job
+        for existing in (True, False):
+            for fallback in (True, False):
+                execution, target, snapshots = self.previous_export(f"job-error-{existing}-{fallback}", existing, emit=True)
+                calls = 0
+
+                async def fail_remove(root, export_root):
+                    nonlocal calls
+                    calls += 1
+                    await original(root, export_root)
+                    if calls == 1:
+                        raise concat_backend.ConcatBackendError("concat_failed:job_cleanup")
+
+                with self.subTest(existing=existing, fallback=fallback), \
+                     mock.patch.object(concat_backend, "_remove_job", side_effect=fail_remove):
+                    if fallback:
+                        result = await self.compose(self.plan(emitEditingPlan=True), execution=execution)
+                        self.assertEqual(result["exportBackend"], "ffmpeg")
+                        self.assertEqual(result["fallbackReason"], "concat_failed:job_cleanup")
+                        self.assertEqual(target.read_bytes(), b"\x00\x00\x00\x18ftypmp42FFMPEG")
+                        self.assertEqual(json.loads((target.parent / "edit_result.json").read_bytes())["exportBackend"], "ffmpeg")
+                    else:
+                        calls_before = len(self.ffmpeg_calls)
+                        with self.assertRaises(ApiError) as caught:
+                            await self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False), execution=execution)
+                        self.assertIn("concat_failed:job_cleanup", caught.exception.message)
+                        self.assert_previous_export(target, snapshots, existing, emit=True)
+                        self.assertEqual(len(self.ffmpeg_calls), calls_before)
+                    await self.assert_clean()
 
     async def test_new_persistent_plan_publication_failure_removes_all_new_artifacts(self) -> None:
         from backend.domains.packages import concat_backend
