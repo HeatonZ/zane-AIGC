@@ -43,24 +43,24 @@
 
 **Interfaces:** `async validate_contracts(current, candidate) -> None`; providers return endpoint-local `dict[str, list[dict]]` catalog snapshots. Raw route tuples are `(method, path, name)`.
 
-- [ ] Write behavioral red tests against unchanged validate_contracts: hidden route changes, name/schema mutations, new tools, ordering and error cases.
-- [ ] Run targeted unittest; record assertion failures, not file-substring checks.
-- [ ] Implement strict route/catalog comparison and context-aware JSON Schema canonicalization; preserve existing OpenAPI compatibility helpers.
-- [ ] Await gate from `_validate_candidate`; test exception propagation and candidate non-promotion.
+- [x] Write behavioral red tests against unchanged validate_contracts: hidden route changes, name/schema mutations, new tools, ordering and error cases.
+- [x] Run targeted unittest; record assertion failures, not file-substring checks.
+- [x] Implement strict route/catalog comparison and context-aware JSON Schema canonicalization; preserve existing OpenAPI compatibility helpers.
+- [x] Await gate from `_validate_candidate`; test exception propagation and candidate non-promotion.
 
 ### Task 2: Generation-local providers
 
 **Files:** `backend/contracts/package_mcp.py`, `backend/contracts/mcp.py`, `backend/app.py`.
 
-- [ ] Share tools/list helpers without changing descriptor contents/order. Attach providers to real route endpoints, capturing generation-local services/registry.
-- [ ] Enumerate package summaries from the injected service, including disabled packages, and include base tools independent of package count. No tool execution.
-- [ ] Preserve registry scope filtering; collect both supported operator scopes without consulting credentials or settings.
-- [ ] Test actual route/provider wiring, optional services, registry differences, and two loaded generation implementations. Keep existing external digest tests unchanged.
+- [x] Share tools/list helpers without changing descriptor contents/order. Attach providers to real route endpoints, capturing generation-local services/registry.
+- [x] Enumerate package summaries from the injected service, including disabled packages, and include base tools independent of package count. No tool execution.
+- [x] Preserve registry scope filtering; collect both supported operator scopes without consulting credentials or settings.
+- [x] Test actual route/provider wiring, optional services, registry differences, and two loaded generation implementations. Keep existing external digest tests unchanged.
 
 ### Task 3: Delivery evidence
 
-- [ ] Run targeted green tests, existing MCP surface baseline tests, docs structure check.
-- [ ] Kill at least five mutations: skip route check, skip names, skip schema, disable stable sorting, allow added tools. Backup with cp, restore in finally, verify SHA-256; retain raw logs.
+- [x] Run targeted green tests, existing MCP surface baseline tests, docs structure check.
+- [x] Kill at least five mutations: skip route check, skip names, skip schema, disable stable sorting, allow added tools. Backup with cp, restore in finally, verify SHA-256; retain raw logs.
 - [ ] Commit implementation; run `bun scripts/run-python-tests.mjs` and `bun run ci:local` on exact HEAD with working Python. Record actual counts and logs in ignored workspace evidence directory.
 - [ ] Push all implementation, update Draft PR description/Conversation with tested SHA, red/green/mutation results and unverified cold restart/independent review. Return clean worktree, PR/base/head/file list to parent. Do not mark Ready or merge.
 
@@ -70,4 +70,4 @@ Original failure: OpenAPI-only validation accepts hidden MCP route/name/schema d
 
 ## Verification status
 
-Not yet run. Tested SHA: pending (plan-only HEAD first). Independent review, delta review, versioning, merge and cold restart are explicitly delegated to the parent thread.
+Draft PR #356 was created on plan-only HEAD `9236963` before tests or implementation. Red: three behavioral tests produced eight expected assertion failures (missing route/name/schema rejection). Green: original contract/host/MCP baseline suites and the expanded generation tests pass; the existing external digests remain unchanged. All five requested mutations were KILLED with cp restoration and equal SHA-256 after each mutation. Final exact-HEAD Python/CI counts and raw log locations are recorded in PR Conversation after the implementation commit, not inferred from these earlier runs. Independent review, delta review, versioning, merge and cold restart are explicitly delegated to the parent thread.

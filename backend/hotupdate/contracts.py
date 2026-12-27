@@ -1,6 +1,7 @@
 """Backward-compatible gates for admin/public API contracts across generations."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any, Literal
@@ -609,11 +610,186 @@ def _validate_existing_operations(
         )
 
 
-def validate_contracts(current: Any, candidate: Any) -> None:
-    """Reject breaking removal or mutation of operations exposed by either audience."""
+_MCP_SCHEMA_DOC_KEYS = frozenset(("title", "description", "examples", "example", "deprecated", "$comment"))
+_MCP_SCHEMA_MAP_KEYS = frozenset(("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"))
+_MCP_SUBSCHEMA_KEYS = frozenset(("items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems",
+                               "contains", "propertyNames", "not", "if", "then", "else", "additionalItems"))
+_MCP_SCHEMA_SETS = frozenset(("anyOf", "oneOf", "allOf"))
+
+
+def _json_key(value: Any) -> str:
+    # Unlike jsonable_encoder, this must not turn malformed sets/classes into
+    # apparently valid schemas. NaN/Infinity are not JSON and must fail closed.
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _normalize_mcp_schema(schema: Any) -> Any:
+    """Normalize schema maps and semantic sets; literal/positional arrays stay ordered.
+
+    Traversal is schema-aware: a property named 'description' or 'required' is
+    not documentation/a set, and enum/const/default objects are data, not schemas.
+    Defaults are pinned here, unlike the backward-compatible OpenAPI gate.
+    """
+    if isinstance(schema, bool):
+        return schema
+    if not isinstance(schema, dict) or any(not isinstance(key, str) for key in schema):
+        raise ValueError("schema must be an object or boolean")
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _MCP_SCHEMA_DOC_KEYS:
+            continue
+        if key in _MCP_SCHEMA_MAP_KEYS:
+            if not isinstance(value, dict):
+                raise ValueError(f"{key} must be a schema map")
+            value = {name: _normalize_mcp_schema(child) for name, child in value.items()}
+        elif key in _MCP_SCHEMA_SETS:
+            if not isinstance(value, list) or not value:
+                raise ValueError(f"{key} must be a nonempty schema list")
+            # Do not deduplicate oneOf: duplicate branches alter its semantics.
+            value = sorted((_normalize_mcp_schema(child) for child in value), key=_json_key)
+        elif key == "prefixItems" or (key == "items" and isinstance(value, list)):
+            if not isinstance(value, list):
+                raise ValueError(f"{key} must be a schema list")
+            value = [_normalize_mcp_schema(child) for child in value]
+        elif key in _MCP_SUBSCHEMA_KEYS:
+            value = _normalize_mcp_schema(value)
+        elif key == "type" and not isinstance(value, (str, list)):
+            raise ValueError("type must be a string or list")
+        elif key in ("required", "enum") or (key == "type" and isinstance(value, list)):
+            if not isinstance(value, list):
+                raise ValueError(f"{key} must be a list")
+            if key != "enum" and any(not isinstance(item, str) for item in value):
+                raise ValueError(f"{key} entries must be strings")
+            value = sorted(value, key=_json_key)
+        elif key == "dependentRequired":
+            if not isinstance(value, dict) or any(
+                not isinstance(items, list) or any(not isinstance(item, str) for item in items)
+                for items in value.values()
+            ):
+                raise ValueError("dependentRequired must map to string lists")
+            value = {name: sorted(items) for name, items in value.items()}
+        out[key] = value
+    # Round-trip to detach data and produce deterministic key order at every depth.
+    return json.loads(_json_key(out))
+
+
+def _route_map(app: Any) -> dict[tuple[str, str, str], Any]:
+    import fastapi.routing
+
+    routes: dict[tuple[str, str, str], Any] = {}
+    # Recent FastAPI retains included routers lazily; older versions flatten on
+    # include_router. Use the public context iterator to see effective prefixes.
+    iterator = getattr(fastapi.routing, "iter_route_contexts", None)
+    actual_routes = iterator(app.routes) if iterator is not None else app.routes
+    for route in actual_routes:
+        if not isinstance(route.path, str) or not isinstance(route.name, str) or not route.methods:
+            raise ValueError("HTTP route path/name/methods are not observable")
+        for method in route.methods:
+            key = (method.upper(), route.path, route.name)
+            if key in routes:
+                raise ValueError(f"duplicate HTTP route: {key}")
+            routes[key] = route
+    return routes
+
+
+def _validate_routes(current_routes: dict, candidate_routes: dict, audience: str) -> None:
+    removed = sorted(current_routes.keys() - candidate_routes.keys())
+    added = sorted(candidate_routes.keys() - current_routes.keys())
+    if removed or added:
+        _raise(f"{audience} route set changed: removed={removed}; added={added}")
+
+
+async def _mcp_catalogs(routes: dict, audience: str, generation: str) -> dict:
+    catalogs: dict = {}
+    for (method, path, name), route in sorted(routes.items()):
+        provider = getattr(route.endpoint, "__mcp_contract__", None)
+        if method != "POST":
+            continue
+        if (provider is None and path != "/mcp" and not path.startswith("/mcp/")
+                and name not in ("mcp_post", "package_mcp_post", "root_package_mcp_post", "public_mcp_fallback")):
+            continue
+        label = f"{audience} {generation} MCP {method} {path} {name}"
+        if not callable(provider):
+            _raise(f"{label}: contract collector missing")
+        try:
+            surface = await asyncio.wait_for(provider(), timeout=10)
+        except Exception as exc:
+            # Service exceptions can contain credentials/paths/user data.
+            _raise(f"{label}: contract collection failed ({type(exc).__name__})")
+        if not isinstance(surface, dict):
+            _raise(f"{label}: catalog surface must be an object")
+        for catalog, tools in surface.items():
+            if not isinstance(catalog, str) or not catalog or not isinstance(tools, list):
+                _raise(f"{label}: catalog must have a nonempty name and tools list")
+            indexed: dict[str, Any] = {}
+            for index, tool in enumerate(tools):
+                if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"].strip():
+                    _raise(f"{label} {catalog}: invalid tool name at index {index}")
+                tool_name = tool["name"]
+                if tool_name in indexed:
+                    _raise(f"{label} {catalog}: duplicate tool name {tool_name}")
+                if not isinstance(tool.get("inputSchema"), dict):
+                    _raise(f"{label} {catalog} {tool_name}: inputSchema must be an object")
+                try:
+                    _json_key(tool["inputSchema"])
+                    indexed[tool_name] = _normalize_mcp_schema(tool["inputSchema"])
+                except Exception as exc:
+                    _raise(f"{label} {catalog} {tool_name}: invalid inputSchema ({type(exc).__name__})")
+            catalogs[(method, path, name, catalog)] = indexed
+    return catalogs
+
+
+def _schema_differences(current: Any, candidate: Any, path: str = "inputSchema") -> list[str]:
+    if type(current) is not type(candidate):
+        return [path]
+    if isinstance(current, dict):
+        differences = [f"{path}.{key}" for key in sorted(current.keys() ^ candidate.keys())]
+        for key in sorted(current.keys() & candidate.keys()):
+            differences.extend(_schema_differences(current[key], candidate[key], f"{path}.{key}"))
+        return differences
+    if isinstance(current, list):
+        if len(current) != len(candidate):
+            return [path]
+        return [detail for index, (left, right) in enumerate(zip(current, candidate))
+                for detail in _schema_differences(left, right, f"{path}[{index}]")]
+    return [] if current == candidate else [path]
+
+
+def _validate_mcp_catalogs(current: dict, candidate: dict, audience: str) -> None:
+    removed_catalogs = sorted(current.keys() - candidate.keys())
+    added_catalogs = sorted(candidate.keys() - current.keys())
+    if removed_catalogs or added_catalogs:
+        _raise(f"{audience} MCP catalog set changed: removed={removed_catalogs}; added={added_catalogs}")
+    for key in sorted(current):
+        label = f"{audience} MCP {' '.join(key)}"
+        left, right = current[key], candidate[key]
+        removed = sorted(left.keys() - right.keys())
+        added = sorted(right.keys() - left.keys())
+        if removed or added:
+            _raise(f"{label} tool names changed: removed={removed}; added={added}")
+        for name in sorted(left.keys() & right.keys()):
+            changes = _schema_differences(left[name], right[name])
+            if changes:
+                _raise(f"{label} tool {name} schema changed: {', '.join(changes)}")
+
+
+async def validate_contracts(current: Any, candidate: Any) -> None:
+    """Pin real route/MCP surfaces, retaining admin/public OpenAPI compatibility."""
     for attribute, audience in _AUDIENCES:
-        current_document = _export(current, attribute, audience)
-        candidate_document = _export(candidate, attribute, audience)
+        try:
+            current_routes = _route_map(getattr(current, attribute))
+            candidate_routes = _route_map(getattr(candidate, attribute))
+        except Exception as exc:
+            _raise(f"{audience} route collection failed ({type(exc).__name__})")
+        _validate_routes(current_routes, candidate_routes, audience)
+        current_catalogs = await _mcp_catalogs(current_routes, audience, "current")
+        candidate_catalogs = await _mcp_catalogs(candidate_routes, audience, "candidate")
+        _validate_mcp_catalogs(current_catalogs, candidate_catalogs, audience)
+        try:
+            current_document = _export(current, attribute, audience)
+            candidate_document = _export(candidate, attribute, audience)
+        except Exception as exc:
+            _raise(f"{audience} OpenAPI collection failed ({type(exc).__name__})")
         if audience == "user-only":
             _validate_public_surface(candidate, candidate_document)
         _validate_existing_operations(current_document, candidate_document)

@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from backend.core.errors import ApiError, redact_error_text, request_id_from
 from backend.core.logging import log
-from backend.core.security import RequestContext
+from backend.core.security import Principal, RequestContext
 
 from .registry import OperationRegistry, OperationResult, enforce_access, path_parameter_names
 
@@ -110,6 +110,22 @@ def create_mcp_router(
     """Create stateless Streamable HTTP /mcp router wired directly to in-process operations."""
     router = APIRouter()
 
+    def listed_tools(ctx: RequestContext, allowed: frozenset[str] | None) -> list[dict[str, Any]]:
+        tools = registry.mcp_tool_definitions(public_user_only=ctx.public_user_only)
+        return [tool for tool in tools if tool["name"] in allowed] if allowed is not None else tools
+
+    async def collect_contract() -> dict[str, list[dict[str, Any]]]:
+        # Enumerate the supported operator contexts, not environment keys. The
+        # same scoped_tools filter runs for real tools/list and this bound reader.
+        principal = Principal("contract-probe", "Contract probe", "admin", True)
+        if scoped_tools is None:
+            return {"tools": listed_tools(RequestContext(request_id="contract-probe", principal=principal), None)}
+        catalogs = {}
+        for scope in ("admin_safe", "admin_ops"):
+            ctx = RequestContext(request_id="contract-probe", principal=principal, episode_operator_scope=scope)
+            catalogs[scope] = listed_tools(ctx, scoped_tools(ctx))
+        return catalogs
+
     @router.api_route(endpoint, methods=["GET", "DELETE"], include_in_schema=False)
     async def mcp_method_not_allowed(request: Request) -> JSONResponse:
         rid = request_id_from(request)
@@ -166,10 +182,7 @@ def create_mcp_router(
             return _jsonrpc_ok(rpc_id, {}, rid)
 
         if method == "tools/list":
-            tools = registry.mcp_tool_definitions(public_user_only=ctx.public_user_only)
-            if allowed is not None:
-                tools = [tool for tool in tools if tool["name"] in allowed]
-            return _jsonrpc_ok(rpc_id, {"tools": tools}, rid)
+            return _jsonrpc_ok(rpc_id, {"tools": listed_tools(ctx, allowed)}, rid)
 
         if method == "resources/list":
             return _jsonrpc_ok(rpc_id, {"resources": list_guide_resources()}, rid)
@@ -291,4 +304,5 @@ def create_mcp_router(
 
         return _jsonrpc_err(rpc_id, -32601, f"Method not found: {method}", rid)
 
+    mcp_post.__mcp_contract__ = collect_contract
     return router
