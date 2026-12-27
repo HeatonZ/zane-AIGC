@@ -1,6 +1,6 @@
 # 独立类型检查入口强制检查（已获维护重启授权）
 
-日期：2026-12-27；分支 `fix/standalone-typecheck-force`；基线 rebase 到 `903dc7c`（v0.15.38，含 #345），本 PR 版本 0.15.39。
+日期：2026-12-27；分支 `fix/standalone-typecheck-force`；基线 rebase 到 `b06884d`（v0.15.39，含 #343/#344），本 PR 版本 0.15.40。
 
 ## 范围
 
