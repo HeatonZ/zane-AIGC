@@ -709,6 +709,13 @@
         "required": false
       },
       {
+        "key": "emit_editing_plan",
+        "type": "boolean",
+        "label": "同时导出 zane.editing_plan/v1 编辑计划（assemble_episode 可选，默认关闭）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
         "key": "auto_subtitles",
         "type": "boolean",
         "label": "合片时自动叠加对白字幕（关闭后不加字幕，保留原声）",
@@ -1668,7 +1675,8 @@
             "bgm_audio",
             "bgm_volume",
             "sfx_tracks",
-            "audio_limiter"
+            "audio_limiter",
+            "emit_editing_plan"
           ],
           "requiredFields": [
             "series",
