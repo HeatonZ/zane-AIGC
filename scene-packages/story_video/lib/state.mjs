@@ -6,7 +6,7 @@
  * - series_<hash>：系列级档案（世界观、画风/画风锁、说书人音色、字幕/画幅默认配置、跨故事继承的定妆资产）。
  * - story_<hash>：单个故事详细档案（文案拆句、逐镜提示词与多版本 takes、缓存旁白音轨、配乐、成片记录）。
  */
-import { DEFAULT_IMAGE_STYLE, DEFAULT_VOICE_INSTRUCT } from "./style_presets.mjs";
+import { DEFAULT_AUDIOCPP_VOICE_DESCRIPTION, DEFAULT_IMAGE_STYLE, DEFAULT_VOICE_INSTRUCT } from "./style_presets.mjs";
 
 export const SUMMARY_KEY = "story-state";
 const MAX_TAKES_PER_FRAME = 20;
@@ -180,7 +180,7 @@ export function createEmptySeries(series) {
     symbolic_prop_mode: false,
     ratio: "9:16 (Portrait Widescreen)",
     image_mp: "1",
-    voice: "dylan",
+    voice: DEFAULT_AUDIOCPP_VOICE_DESCRIPTION,
     voice_instruct: DEFAULT_VOICE_INSTRUCT,
     voice_reference: [],
     subtitle_position: "center",
@@ -410,7 +410,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     symbolic_prop_mode: pickBool("symbolic_prop_mode", false),
     ratio: normalizeRatioOption(pickStr("ratio", "9:16 (Portrait Widescreen)")),
     image_mp: normalizeMpOption(pickStr("image_mp", "1")),
-    voice: pickStr("voice", "dylan"),
+    voice: pickStr("voice", DEFAULT_AUDIOCPP_VOICE_DESCRIPTION),
     voice_instruct: pickStr("voice_instruct", DEFAULT_VOICE_INSTRUCT),
     voice_reference: voiceReference,
     subtitle_position: pickStr("subtitle_position", "center"),

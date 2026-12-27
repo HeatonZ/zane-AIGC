@@ -5,6 +5,11 @@ from pathlib import Path
 import re
 import sys
 import unittest
+import tempfile
+from unittest.mock import patch
+
+from backend.contracts.ai_docs import _build_admin_app
+from backend.engine.providers import core
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -24,10 +29,26 @@ def _builtin_core_ids() -> tuple[str, ...]:
 
 class CapabilityCatalogConsistencyTest(unittest.TestCase):
     def test_core_execution_ids_metadata_and_frontend_builtin_agree(self) -> None:
-        self.assertEqual(len(CORE_CAPABILITY_IDS), 11)
-        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 11)
+        self.assertEqual(len(CORE_CAPABILITY_IDS), 10)
+        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 10)
         self.assertEqual(set(_CAPABILITY_METADATA), set(CORE_CAPABILITY_IDS))
         self.assertEqual(set(_builtin_core_ids()).intersection(CORE_CAPABILITY_IDS), set(CORE_CAPABILITY_IDS))
+
+    def test_qwen_settings_operations_and_capability_ids_are_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as data_dir, patch("backend.contracts.ai_docs._external_data_dir", return_value=Path(data_dir)):
+            app = _build_admin_app()
+        operations = app.state.registry.operations
+        self.assertTrue(any(op.op_id == "get_audiocpp_tts_settings" for op in operations))
+        self.assertFalse(hasattr(core, "QwenTtsProvider"))
+        registered_ids = core.build_default_provider_registry().registered_ids
+        self.assertIn("core.audiocpp_tts", registered_ids)
+        for ids in (CORE_CAPABILITY_IDS, tuple(_CAPABILITY_METADATA), registered_ids, _builtin_core_ids()):
+            self.assertNotIn("core.qwen_tts", ids)
+        for op in operations:
+            for field in (op.op_id, op.path, op.mcp_tool or ""):
+                self.assertNotIn("qwen", field.lower(), f"retired Qwen operation remains: {op}")
+        for path in app.openapi()["paths"]:
+            self.assertNotIn("qwen", path.lower())
 
     def test_backend_metadata_comes_from_shared_core_capability_ids(self) -> None:
         routes = ROUTES_PY.read_text(encoding="utf-8")

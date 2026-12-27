@@ -1,4 +1,4 @@
-"""Runtime hygiene: no dead type shim, portable Bun discovery, portable Qwen guide."""
+"""Runtime hygiene: no dead type shim, portable Bun discovery, gitignore protection."""
 from __future__ import annotations
 
 import importlib
@@ -58,13 +58,6 @@ class BunDiscoveryTests(unittest.TestCase):
         self.assertNotIn("C:\\Users\\", source)
         self.assertIn("Path.home() / \".bun\" / \"bin\"", source)
 
-
-class PortableGuideTests(unittest.TestCase):
-    def test_qwen_guide_uses_placeholders_and_environment_variables(self):
-        guide = (ROOT / "docs/guides/qwen3-tts.md").read_text(encoding="utf-8")
-        self.assertNotRegex(guide, r"(?i)[a-z]:[\\/](soft|code|users)[\\/]")
-        self.assertIn("QWEN3_TTS_HOME", guide)
-        self.assertIn("ZANE_REPO_ROOT", guide)
 
 
 class GitignoreProtectionTests(unittest.TestCase):

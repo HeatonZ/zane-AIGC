@@ -51,12 +51,14 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 # Recorded from unmodified package_mcp.py before relocation (sha256 of canonical
 # UTF-8 JSON with separators=(",", ":") and sort_keys=False, so both list order
 # and dict key insertion order are pinned).
+# projected_actions/combined were refreshed when story_video and drama_studio switched
+# their voice bindings and voice options to audio.cpp voice_design (2026-12-27).
 BASELINE_PURE_DIGESTS: dict[str, str] = {
     "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
-    "combined": "673dba85cd77ee149bb710344758576b260ad680f12400fc1fa1b9b2774eaf6d",
+    "combined": "8f717472caba97c30e7f12065f750aa3b965de5f6e858193670d30c6baa745c0",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "b8cb6867b28552abdcb9a4a34c80df75f421bd84378714a567747e4b0643f8c3",
+    "projected_actions": "0277f67fd17ccc81734b204f1b71eba23f93068a2a901bfac832895bf5683296",
     "projected_resources": "b7cd6e8156842e7d3d248ec74ff21f7e051932da5e5b904dc3a84bfa0e5a3d3d",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

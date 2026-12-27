@@ -85,18 +85,6 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
         return await service.check_integrations()
 
     @registry.operation(
-        op_id="check_qwen_tts_settings",
-        method="POST",
-        path="/api/v1/settings/qwen-tts/check",
-        access="admin",
-        summary="校验 Qwen3-TTS 运行器与模型路径是否存在（不加载模型）",
-        response_model=_AnyDictResponse,
-        tags=("settings",),
-    )
-    async def check_qwen_tts_settings(_ctx: RequestContext) -> dict[str, Any]:
-        return await service.check_qwen_tts()
-
-    @registry.operation(
         op_id="get_audiocpp_tts_settings", method="GET", path="/api/v1/settings/audiocpp-tts",
         access="admin", mcp_tool="get_audiocpp_tts_settings",
         summary="读取本机 audio.cpp TTS 设置并探测 CLI 版本（不加载模型）",

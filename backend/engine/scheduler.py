@@ -86,7 +86,7 @@ def resolve_step_limits() -> tuple[int, int]:
 class ResourceScheduler:
     """Process-wide step permits with a global GPU cap and a separate general cap.
 
-    The GPU cap counts *every* GPU step (ComfyUI shared calls and Tela/Qwen3-TTS/
+    The GPU cap counts *every* GPU step (ComfyUI shared calls and Tela/audio.cpp TTS/
     video-postprocess exclusive calls alike), so `gpu_limit=1` means at most one
     GPU step fleet-wide. Exclusive steps additionally drain shared readers and are
     writer-priority, preserving the local-model mutual-exclusion barrier. ComfyUI

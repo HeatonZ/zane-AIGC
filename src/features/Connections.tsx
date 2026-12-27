@@ -3,7 +3,6 @@ import LocalExportConfig from "../components/LocalExportConfig";
 import DirectLlmConfig from "../components/DirectLlmConfig";
 import McpServersConfig from "../components/McpServersConfig";
 import TelaConfig from "../components/TelaConfig";
-import QwenTtsConfig from "../components/QwenTtsConfig";
 import MusicConfig from "../components/MusicConfig";
 import VideoPostprocConfig from "../components/VideoPostprocConfig";
 import NotificationWebhookConfig from "../components/NotificationWebhookConfig";
@@ -177,7 +176,6 @@ export default function Connections({ connectors, onRefresh }: ConnectionsProps)
       {showMedia && (
         <>
           <TelaConfig />
-          <QwenTtsConfig />
           <MusicConfig />
           <VideoPostprocConfig />
         </>

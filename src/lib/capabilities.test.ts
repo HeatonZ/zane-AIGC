@@ -9,7 +9,6 @@ const CORE_CAPABILITY_IDS = [
   "core.http_request",
   "core.mcp_tool",
   "core.tela",
-  "core.qwen_tts",
   "core.music",
   "core.audiocpp_tts",
   "core.code",
@@ -30,6 +29,16 @@ function backendCatalog(): CapabilityDefinition[] {
       result: { renderer: "auto" },
     }));
 }
+
+test("retired Qwen capability is absent and audio.cpp has optional reference and mode inputs", () => {
+  assert.ok(builtinCapabilities.every((cap) => !cap.id.includes("qwen")));
+  const audio = builtinCapabilities.find((cap) => cap.id === "core.audiocpp_tts");
+  assert.ok(audio);
+  const ports = new Map(audio.inputs?.map((port) => [port.key, port]));
+  for (const key of ["text", "mode", "reference_audio", "reference_text", "voice_description", "instruct", "voice_id", "seed"]) assert.ok(ports.has(key), key);
+  assert.equal(ports.get("text")?.required, true);
+  assert.notEqual(ports.get("reference_audio")?.required, true);
+});
 
 test("first-paint builtin catalog covers every core execution capability", () => {
   const ids = new Set(builtinCapabilities.map((item) => item.id));

@@ -14,7 +14,7 @@ from backend.core.video_postproc import (
 
 from .models import VideoPostprocUpdateRequest
 from .repo import SettingsRepository
-from .service import _TRIM, _valid_local_path
+from .path_validation import _TRIM, _valid_local_path
 
 _TELA_KEY = "tela"
 

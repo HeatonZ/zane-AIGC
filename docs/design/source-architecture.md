@@ -27,7 +27,7 @@ flowchart TB
   Launcher --> BunFE["frontend/source.mjs：Bun 内存编译与静态服务"]
   Proxy --> BunFE
   Providers -->|"core.code：受限 JSON-RPC stdio"| Worker["backend/js_worker/：Bun 代码沙箱"]
-  Providers -->|"受控 HTTP / 子进程"| External["ComfyUI / LLM / MCP / Tela / Qwen3-TTS / 视频后处理"]
+  Providers -->|"受控 HTTP / 子进程"| External["ComfyUI / LLM / MCP / Tela / audio.cpp TTS/音乐 / 视频后处理"]
   Domains & Queue -->|"Database / psycopg_pool"| PG["PostgreSQL：唯一业务库"]
   Providers --> Disk["源码外数据目录：assets、runs、临时文件"]
 ```
@@ -78,7 +78,7 @@ flowchart TB
 
 ## 能力与兼容边界
 
-`backend/engine/contracts.py` 定义七个可执行核心能力：`core.comfyui`、`core.llm`、`core.http_request`、`core.mcp_tool`、`core.tela`、`core.qwen_tts`、`core.code`；由 `build_default_provider_registry` 装配。`core.comfyui` 必须保留，它执行工作流绑定、上传、提交、轮询与归档，不是应删除的历史代码。
+`backend/engine/contracts.py` 定义可执行核心能力，包括 `core.comfyui`、`core.llm`、`core.http_request`、`core.mcp_tool`、`core.tela`、`core.music`、`core.audiocpp_tts`、`core.code` 等；由 `build_default_provider_registry` 装配。`core.comfyui` 必须保留，它执行工作流绑定、上传、提交、轮询与归档，不是应删除的历史代码。
 
 旧 `comfyui.*` capability ID 仍由 `validate_capability_id` 拒绝，返回 **410 / `LEGACY_CAPABILITY_RETIRED`**。客户端保留旧快照的展示/配置定义，或保留旧 MCP 工具名适配，均不代表退役能力重新可执行；不删除这些兼容入口，不自动改写或迁移历史场景。新场景差异优先用配置、通用步骤与 `core.code` 表达。
 

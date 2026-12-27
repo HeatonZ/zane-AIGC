@@ -27,7 +27,6 @@ from backend.engine.providers.blender import resolve_template_entry
 
 from .models import AudioCppTtsUpdateRequest, BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
 from .repo import SettingsRepository
-from .service import QwenTtsSettingsService
 from .video_postproc_service import VideoPostprocSettingsService
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -248,13 +247,11 @@ class SystemSettingsService:
         self,
         repo: SettingsRepository,
         *,
-        qwen_service: QwenTtsSettingsService | None = None,
         video_postproc_service: VideoPostprocSettingsService | None = None,
         scheduler: Any | None = None,
         data_dir: Path | None = None,
     ) -> None:
         self._repo = repo
-        self._qwen = qwen_service
         self._video_postproc = video_postproc_service
         self._scheduler = scheduler
         self._data_dir = data_dir
@@ -296,29 +293,6 @@ class SystemSettingsService:
             return [{"id": "comfyui", "name": "ComfyUI", "status": "error", "message": f"HTTP {resp.status_code}", "checkedAt": checked_at}]
         except Exception as exc:
             return [{"id": "comfyui", "name": "ComfyUI", "status": "error", "message": f"无法连接 ComfyUI: {type(exc).__name__}", "checkedAt": checked_at}]
-
-    # ---- Qwen Check ----
-    async def check_qwen_tts(self) -> dict[str, Any]:
-        cfg = await (self._qwen.read() if self._qwen is not None else QwenTtsSettingsService(self._repo).read())
-        py_ok = bool(cfg["pythonPath"]) and Path(cfg["pythonPath"]).is_file()
-        run_ok = bool(cfg["runnerPath"]) and Path(cfg["runnerPath"]).is_file()
-        mod_ok = bool(cfg["modelPath"]) and Path(cfg["modelPath"]).exists()
-        checks = [
-            {"code": "python_path", "status": "pass" if py_ok else "fail", "message": "Python 解释器存在" if py_ok else "未找到 Python 解释器"},
-            {"code": "runner_path", "status": "pass" if run_ok else "fail", "message": "Runner 脚本存在" if run_ok else "未找到 Runner 脚本"},
-            {"code": "model_path", "status": "pass" if mod_ok else "fail", "message": "模型目录/文件存在" if mod_ok else "未找到模型路径"},
-        ]
-        ready = bool(cfg["enabled"]) and py_ok and run_ok and mod_ok
-        return {
-            "revision": cfg["revision"],
-            "configured": cfg["configured"],
-            "enabled": cfg["enabled"],
-            "ready": ready,
-            "pythonExists": py_ok,
-            "runnerExists": run_ok,
-            "modelExists": mod_ok,
-            "checks": checks,
-        }
 
     # ---- Tela H3 ----
 

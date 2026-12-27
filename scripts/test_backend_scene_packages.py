@@ -705,13 +705,15 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["hasBgm"])
         self.assertTrue(data.get("bgmFallbackReason"))
         self.assertTrue(len(data.get("ttsRunIds") or []) == 1)
-        # Verify both speaker and voice were forwarded to the TTS scene
+        # Verify audio.cpp voice_design receives a Chinese description, not a Qwen voice id
         from uuid import UUID
         tts_run = await self.store.get_run(UUID(data["ttsRunIds"][0]))
         self.assertIsNotNone(tts_run)
         tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
-        self.assertEqual(tts_inputs.get("speaker"), "dylan")
-        self.assertEqual(tts_inputs.get("voice"), "dylan")
+        self.assertEqual(tts_inputs.get("mode"), "voice_design")
+        self.assertIsNone(tts_inputs.get("speaker"))
+        self.assertIsNone(tts_inputs.get("voice"))
+        self.assertIn("普通话男声", tts_inputs.get("instruct") or "")
         self.assertIn("第三人称说书人", tts_inputs.get("instruct") or "")
 
     async def test_story_video_single_pass_tts_instruct_highres_mp_and_bottom_safe_margin(self):
@@ -759,8 +761,10 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         tts_inputs = (tts_run.submission or {}).get("inputValues") or {}
         self.assertIn("夜风吹过长街", tts_inputs.get("text") or "")
         self.assertIn("远处的灯火渐渐亮起", tts_inputs.get("text") or "")
-        self.assertEqual(tts_inputs.get("speaker"), "dylan")
-        self.assertEqual(tts_inputs.get("instruct"), "像聊天一样娓娓道来，语速偏慢")
+        self.assertEqual(tts_inputs.get("mode"), "voice_design")
+        self.assertIsNone(tts_inputs.get("speaker"))
+        self.assertIn("普通话男声", tts_inputs.get("instruct") or "")
+        self.assertIn("像聊天一样娓娓道来，语速偏慢", tts_inputs.get("instruct") or "")
 
         # Default image_mp="1" (auto routing) and unified default style forwarded; shot 2 anchors to shot 1
         self.assertEqual(len(data.get("imageRunIds") or []), 2)

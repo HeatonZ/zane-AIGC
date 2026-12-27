@@ -34,7 +34,7 @@ export default function TaskConcurrencyConfig() {
         <div className="field-group">
           <label className="field-label" htmlFor="task-concurrency">GPU 步骤并发上限</label>
           <input id="task-concurrency" className="text-input" type="number" required min={1} max={32} step={1} value={value} onChange={event => setValue(event.target.value)} disabled={busy || !snapshot || needsReconcile} />
-          <small className="field-help">范围 1–32。限制同时执行的 GPU 步骤：ComfyUI、Tela、Qwen3-TTS 与视频后处理共享此名额，并继续通过同一 GPU 互斥屏障串行。调高立即放行等待步骤，调低不打断已取得名额的步骤。不需重启。</small>
+          <small className="field-help">范围 1–32。限制同时执行的 GPU 步骤：ComfyUI、Tela、audio.cpp TTS/音乐 与视频后处理共享此名额，并继续通过同一 GPU 互斥屏障串行。调高立即放行等待步骤，调低不打断已取得名额的步骤。不需重启。</small>
           <small className="field-help">步骤 for_each 的 maxConcurrency 与 ComfyUI 资源限流（ZANE_COMFYUI_MAX_CONCURRENCY）仍独立生效。</small>
         </div>
         <div className="field-group">

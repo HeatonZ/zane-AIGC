@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { accessApi, AccessApiError, jsonBody, setCurrentActor, type Account } from "../lib/accessApi";
-import { ApiError } from "../lib/api";
 import PrivateSourceAdmin from "./PrivateSourceAdmin";
 
 type User = Pick<Account, "id" | "displayName" | "role" | "enabled">;
@@ -12,13 +11,6 @@ export function gateAfterLogout(receipt: unknown): Gate {
   return receipt !== null && typeof receipt === "object" && Object.hasOwn(receipt, "loggedOut") && (receipt as { loggedOut?: unknown }).loggedOut === true
     ? { kind: "login" } : { kind: "unavailable", message: "未能确认退出结果，请刷新本页核对会话。" };
 }
-export function gateAfterSettingsError(error: unknown): Gate | undefined {
-  if (!(error instanceof ApiError)) return;
-  if (error.status === 401) return expired;
-  if ((error.status === 403 && error.code === "ADMIN_REQUIRED") || (error.status === 409 && error.code === "IDENTITY_CHANGED"))
-    return { kind: "unavailable", message: "账号或权限已变更。请刷新本页重新确认身份。" };
-}
-
 export default function PrivateSourceSession() {
   const [page, setPage] = useState<Page>({ kind: "waiting" });
   const epoch = useRef(0), submitting = useRef(false);
@@ -76,12 +68,7 @@ export default function PrivateSourceSession() {
   }
 
   if (page.kind === "account") {
-    const owner = epoch.current;
-    return <PrivateSourceAdmin key={page.user.id} account={page.user} onLogout={() => void submit()} onSettingsError={error => {
-      const next = gateAfterSettingsError(error);
-      if (next && epoch.current === owner) clear(next); // A late request from an old session cannot clear a new one.
-      return !!next;
-    }} />;
+    return <PrivateSourceAdmin key={page.user.id} account={page.user} onLogout={() => void submit()} />;
   }
   return <PrivateSourceGate page={page} onLogin={event => void submit(event)} />;
 }

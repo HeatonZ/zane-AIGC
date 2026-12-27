@@ -43,7 +43,6 @@
 - [commerce-pack.md](guides/commerce-pack.md) — 旧版兼容的电商套图 `commerce_pack` 场景说明。
 - [commerce-ai.md](guides/commerce-ai.md) — 电商套图由 AI 设计并直接生成完整图片的场景说明。
 - [qwen-image-editing.md](guides/qwen-image-editing.md) — Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词。
-- [qwen3-tts.md](guides/qwen3-tts.md) — Qwen3-TTS 本机独立 Python runner 的使用步骤。
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
 - [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述单次整理为完整 H3 提示词：迁移白名单、revision-CAS 发布步骤与风险清单。

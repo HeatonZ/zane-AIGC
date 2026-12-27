@@ -201,17 +201,9 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": True},
         "result": {"renderer": "media"},
     },
-    "core.qwen_tts": {
-        "label": "Qwen3-TTS",
-        "description": "通过独立 Python runner 执行 Qwen3-TTS 语音合成、声音设计与音频克隆。",
-        "category": "模型",
-        "legacy": {"kind": "capability"},
-        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
-        "result": {"renderer": "media"},
-    },
     "core.audiocpp_tts": {
         "label": "audio.cpp TTS",
-        "description": "通过本机 audio.cpp CLI 一次整段台词与单条参考音克隆语音，输出已归档 WAV。",
+        "description": "通过本机 audio.cpp CLI 生成声音设计、参考音克隆或内置音色语音，输出已归档 WAV。",
         "category": "模型", "legacy": {"kind": "capability"},
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
         "result": {"renderer": "media"},

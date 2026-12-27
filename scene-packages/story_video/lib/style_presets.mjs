@@ -124,6 +124,41 @@ export function resolveEffectiveVoiceInstruct({ stylePreset = "", voiceInstruct 
   return preset?.voiceInstruct || custom || DEFAULT_VOICE_INSTRUCT;
 }
 
+
+
+export const AUDIOCPP_VOICE_DESCRIPTIONS = [
+  "普通话男声，温和自然，音色清亮，语速平稳",
+  "普通话男声，中年感，温厚沉稳，带轻微沙哑",
+  "普通话女声，温柔明亮，亲切自然，吐字清楚",
+  "普通话女声，年轻清甜，轻快灵动，表达细腻",
+  "普通话男声，年轻清朗，语气克制，吐字清晰",
+  "普通话男声，成熟低沉，语速舒缓，叙述沉稳",
+  "普通话男声，年轻有朝气，声音清晰有力",
+  "普通话女声，日系柔和气质，语调轻柔自然",
+  "普通话女声，清澈柔和，节奏舒缓，表达细腻",
+];
+export const DEFAULT_AUDIOCPP_VOICE_DESCRIPTION = AUDIOCPP_VOICE_DESCRIPTIONS[0];
+
+const LEGACY_VOICE_DESCRIPTIONS = {
+  dylan: AUDIOCPP_VOICE_DESCRIPTIONS[0],
+  uncle_fu: AUDIOCPP_VOICE_DESCRIPTIONS[1],
+  vivian: AUDIOCPP_VOICE_DESCRIPTIONS[2],
+  serena: AUDIOCPP_VOICE_DESCRIPTIONS[3],
+  eric: AUDIOCPP_VOICE_DESCRIPTIONS[4],
+  ryan: AUDIOCPP_VOICE_DESCRIPTIONS[5],
+  aiden: AUDIOCPP_VOICE_DESCRIPTIONS[6],
+  ono_anna: AUDIOCPP_VOICE_DESCRIPTIONS[7],
+  sohee: AUDIOCPP_VOICE_DESCRIPTIONS[8],
+};
+
+export function resolveAudioCppVoiceInstruct({ voice = "", stylePreset = "", voiceInstruct = "" } = {}) {
+  const selected = String(voice || "").trim();
+  const voiceDescription = LEGACY_VOICE_DESCRIPTIONS[selected]
+    || (AUDIOCPP_VOICE_DESCRIPTIONS.includes(selected) ? selected : DEFAULT_AUDIOCPP_VOICE_DESCRIPTION);
+  const styleInstruction = resolveEffectiveVoiceInstruct({ stylePreset, voiceInstruct });
+  return [voiceDescription, styleInstruction].filter(Boolean).join("；");
+}
+
 export function resolveEffectiveNegative({ stylePreset = "", styleNegative = "" } = {}) {
   const custom = String(styleNegative || "").trim();
   const preset = resolveStylePreset(stylePreset);
