@@ -22,6 +22,42 @@ from backend.domains.packages.runtime import parse_video_qc_output
 
 
 class EpisodeComposeTest(unittest.TestCase):
+    def test_effective_audio_cuts_match_renderer_timeline_source_and_final_duration_bounds(self) -> None:
+        from backend.domains.packages import episode_compose
+        report = getattr(episode_compose, "effective_episode_audio_cuts", None)
+        self.assertTrue(callable(report), "effective episode audio cuts are not reported")
+        clips = [
+            EpisodeClipSpec(Path("first.mp4"), 4, True, 0, 2, 0.2, 0.3),
+            EpisodeClipSpec(Path("middle.mp4"), 4, True, 0, 2, 9, 0.4),
+            EpisodeClipSpec(Path("last.mp4"), 4, True, 1, 3, 0.25, 9),
+        ]
+        result = report(clips, keep_original_audio=True, original_volume=1)
+        self.assertEqual(result, {"effectiveJCutSec": [0, 2, 0.25], "effectiveLCutSec": [0.3, 0, 0]})
+        command, _duration = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg", clips=clips, output_path=Path("out.mp4"), width=320, height=180, audio_limiter=False,
+        )
+        graph = command[command.index("-filter_complex") + 1]
+        self.assertIn("atrim=start=0.000:end=2.300", graph)
+        self.assertIn("atrim=start=0.000:end=2.400", graph)
+        self.assertIn("adelay=3750|3750", graph)
+
+    def test_effective_audio_cuts_are_zero_for_absent_muted_audio_and_bound_l_cut_by_source_tail(self) -> None:
+        from backend.domains.packages import episode_compose
+        report = getattr(episode_compose, "effective_episode_audio_cuts", None)
+        self.assertTrue(callable(report), "effective episode audio cuts are not reported")
+        clips = [
+            EpisodeClipSpec(Path("first.mp4"), 4, True, 0.5, 3.9, 0.2, 0.3),
+            EpisodeClipSpec(Path("last.mp4"), 4, False, 0, 1, 0.2, 0.3),
+        ]
+        self.assertEqual(report(clips, keep_original_audio=True, original_volume=1), {
+            "effectiveJCutSec": [0, 0], "effectiveLCutSec": [0.1, 0],
+        })
+        for keep, volume in ((False, 1), (True, 0)):
+            with self.subTest(keep=keep, volume=volume):
+                self.assertEqual(report(clips, keep_original_audio=keep, original_volume=volume), {
+                    "effectiveJCutSec": [0, 0], "effectiveLCutSec": [0, 0],
+                })
+
     def test_plain_concat_does_not_trigger_nle_pipeline(self) -> None:
         self.assertFalse(needs_nle_pipeline({
             "kind": "episode-video",

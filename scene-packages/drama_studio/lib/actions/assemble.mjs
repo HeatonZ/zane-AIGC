@@ -416,6 +416,8 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(normalizedFx.length ? { fxTimeline: normalizedFx.map(({ type, startSec, durationSec, intensity, segment, anchor }) => ({ type, startSec, durationSec, intensity, ...(segment ? { segment, anchor } : {}) })) } : {}),
       ...(normalizedDub.length ? { dubTimeline: normalizedDub.map(({ startSec, durationSec, volume, replaceMode, segment, anchor }) => ({ startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode, ...(segment ? { segment, anchor } : {}) })) } : {}),
       ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
+      ...(result.effectiveJCutSec != null ? { effectiveJCutSec: result.effectiveJCutSec } : {}),
+      ...(result.effectiveLCutSec != null ? { effectiveLCutSec: result.effectiveLCutSec } : {}),
       ...(result.qc ? { qc: result.qc } : {}),
       ...(result.editingPlan ? { editingPlan: result.editingPlan } : {}),
       ...(result.exportBackend ? { exportBackend: result.exportBackend } : {}),

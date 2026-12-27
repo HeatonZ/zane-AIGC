@@ -335,12 +335,71 @@ def _validate_plan(plan: dict[str, Any], root: Path, project: Path) -> None:
             raise ValueError("media outside job root")
         by_id = {media["id"]: media for media in plan["media"]}
         for clip in plan["clips"]:
-            if clip.get("sourceIn", 0) > 0 or clip["sourceOut"] < by_id[clip["media"]]["duration"]:
-                raise ConcatBackendError("unsupported_feature:clip_trim")
+            if clip["sourceOut"] > by_id[clip["media"]]["duration"]:
+                raise ValueError("clip outside media duration")
         if not any(clip["audio"] == "keep" and clip.get("volume", 1) > 0 for clip in plan["clips"]):
             raise ConcatBackendError("unsupported_feature:no_original_audio")
     except (ValueError, KeyError, TypeError) as error:
         raise ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
+
+
+def _validated_timeline(
+    snapshot: Any, plan: dict[str, Any], imported: dict[str, str], *, trimmed: bool,
+    clip_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("clips"), list):
+        raise ConcatBackendError("concat_failed:missing_timeline")
+    all_clips = snapshot["clips"]
+    if any(not isinstance(clip, dict) or clip.get("kind", "video") not in ("video", "text") for clip in all_clips):
+        raise ConcatBackendError("concat_failed:timeline_mismatch")
+    clips = [clip for clip in all_clips if clip.get("kind", "video") == "video"]
+    if len(clips) != len(plan["clips"]):
+        raise ConcatBackendError("concat_failed:timeline_mismatch")
+    ids = [clip.get("id") for clip in all_clips]
+    if any(not isinstance(value, str) or not value.strip() for value in ids) or len(set(ids)) != len(ids):
+        raise ConcatBackendError("concat_failed:clip_ids")
+
+    def number(value: Any) -> float:
+        try:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError("invalid timeline number")
+            return float(value)
+        except (OverflowError, TypeError, ValueError) as error:
+            raise ConcatBackendError("concat_failed:timeline_mismatch") from error
+
+    clips = sorted(clips, key=lambda clip: number(clip.get("start")))
+    if clip_ids is not None and [clip["id"] for clip in clips] != clip_ids:
+        raise ConcatBackendError("concat_failed:clip_ids")
+    canvas = plan["project"]["canvas"]
+    tolerance = canvas["rateDen"] / canvas["rateNum"] + 0.001
+    texts = sorted([clip for clip in all_clips if clip.get("kind") == "text"],
+                   key=lambda clip: (number(clip.get("start")), number(clip.get("duration")), str(clip.get("text"))))
+    cues = sorted((plan.get("captions") or {}).get("cues", []) if trimmed else [],
+                  key=lambda cue: (cue["start"], cue["end"] - cue["start"], cue["text"]))
+    if len(texts) != len(cues):
+        raise ConcatBackendError("concat_failed:timeline_mismatch")
+    for text, cue in zip(texts, cues, strict=True):
+        if (text.get("text") != cue["text"] or abs(number(text.get("start")) - cue["start"]) > tolerance
+                or abs(number(text.get("duration")) - (cue["end"] - cue["start"])) > tolerance):
+            raise ConcatBackendError("concat_failed:timeline_mismatch")
+    media_by_id = {media["id"]: media for media in plan["media"]}
+    cursor = 0.0
+    for actual, expected in zip(clips, plan["clips"], strict=True):
+        source_start = expected.get("sourceIn", 0) if trimmed else 0.0
+        duration = expected["sourceOut"] - source_start if trimmed else media_by_id[expected["media"]]["duration"]
+        start = expected["start"] if trimmed else cursor
+        if actual.get("media") != imported[expected["media"]]:
+            raise ConcatBackendError("concat_failed:timeline_mismatch")
+        for value, desired in ((actual.get("start"), start), (actual.get("duration"), duration),
+                               (actual.get("sourceStart", 0), source_start)):
+            if abs(number(value) - desired) > tolerance:
+                raise ConcatBackendError("concat_failed:timeline_mismatch")
+        if "end" in actual and abs(number(actual["end"]) - start - duration) > tolerance:
+            raise ConcatBackendError("concat_failed:timeline_mismatch")
+        cursor = start + duration
+    if "duration" in snapshot and abs(number(snapshot["duration"]) - cursor) > tolerance:
+        raise ConcatBackendError("concat_failed:timeline_mismatch")
+    return {**snapshot, "clips": sorted(all_clips, key=lambda clip: number(clip.get("start")))}
 
 
 def _output_duration(probe: dict[str, Any]) -> float:
@@ -616,15 +675,31 @@ async def export_episode(
             await client.tool("clips_add_sequence", {
                 "path": str(project_dir), "mediaIds": [imported[clip["media"]] for clip in plan["clips"]], "start": 0.0,
             })
+            initial = _validated_timeline(
+                (await client.tool("timeline_read", {"path": str(project_dir)})).get("timeline"),
+                plan, imported, trimmed=False,
+            )
+            clip_ids = [clip["id"] for clip in initial["clips"]]
+            media_by_id = {media["id"]: media for media in plan["media"]}
+            for clip_id, clip in zip(clip_ids, plan["clips"], strict=True):
+                tail_delta = clip["sourceOut"] - media_by_id[clip["media"]]["duration"]
+                if tail_delta < 0:
+                    await client.tool("clip_trim", {"path": str(project_dir), "clipId": clip_id,
+                                                    "edge": "end", "delta": tail_delta, "ripple": True})
+                source_in = clip.get("sourceIn", 0)
+                if source_in > 0:
+                    await client.tool("clip_trim", {"path": str(project_dir), "clipId": clip_id,
+                                                    "edge": "start", "delta": source_in, "ripple": True})
             if plan.get("captions"):
                 captions = plan["captions"]
                 style = {key: value for key, value in captions["style"].items() if key not in {"offsetY", "fontPath"}}
                 await client.tool("captions_add", {"path": str(project_dir), "captions": captions["cues"], "style": style,
                                                    "offsetY": captions["style"].get("offsetY", 0.34)})
             await client.tool("project_save", {"path": str(project_dir)})
-            snapshot = (await client.tool("timeline_read", {"path": str(project_dir)})).get("timeline")
-            if not isinstance(snapshot, dict):
-                raise ConcatBackendError("concat_failed:missing_timeline")
+            snapshot = _validated_timeline(
+                (await client.tool("timeline_read", {"path": str(project_dir)})).get("timeline"),
+                plan, imported, trimmed=True, clip_ids=clip_ids,
+            )
             output = project_dir / "episode.mp4"
             started = await client.tool("export_start", {"path": str(project_dir), "output": str(output),
                                                          "codec": "h264", "crf": 20, "preset": "medium"})
@@ -667,6 +742,7 @@ async def export_episode(
             result = {
                 "url": base_url, "segments": len(plan["clips"]), "mode": "concat", "durationSec": duration,
                 "audioLimiter": False, "exportBackend": "concat",
+                "effectiveJCutSec": [0] * len(plan["clips"]), "effectiveLCutSec": [0] * len(plan["clips"]),
                 "editResult": {"url": f"{base_url}?file=edit_result.json", "sha256": receipt_digest},
                 **result_fields,
             }

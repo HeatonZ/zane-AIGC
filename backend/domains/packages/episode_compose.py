@@ -54,6 +54,44 @@ class EpisodeDubSpec:
     replace_mode: str = "mute_original"  # "mute_original" | "duck_original" | "mix"
 
 
+def _episode_clip_bounds(clip: EpisodeClipSpec) -> tuple[float, float, float]:
+    start = max(0.0, float(clip.trim_start)) if clip.trim_start is not None else 0.0
+    raw_end = float(clip.trim_end) if clip.trim_end is not None else clip.duration_sec
+    end = max(start + 0.1, min(raw_end, clip.duration_sec)) if clip.duration_sec > 0 else max(start + 0.1, raw_end)
+    return start, end, max(0.1, end - start)
+
+
+def _episode_jl_audio_bounds(
+    clip: EpisodeClipSpec, start: float, end: float, video_start: float,
+) -> tuple[float, float, float, float]:
+    j_sec = max(0.0, min(2.0, float(clip.j_cut_sec or 0.0)))
+    l_sec = max(0.0, min(2.0, float(clip.l_cut_sec or 0.0)))
+    timeline_start = max(0.0, video_start - j_sec)
+    source_start = max(0.0, start - (video_start - timeline_start))
+    source_end = min(clip.duration_sec, end + l_sec) if clip.duration_sec > 0 else end + l_sec
+    return timeline_start, source_start, source_end, max(0.05, source_end - source_start)
+
+
+def effective_episode_audio_cuts(
+    clips: list[EpisodeClipSpec], *, keep_original_audio: bool = True, original_volume: float = 1.0,
+) -> dict[str, list[float]]:
+    bounds = [_episode_clip_bounds(clip) for clip in clips]
+    total_duration = sum(duration for _start, _end, duration in bounds)
+    video_start = 0.0
+    effective_j: list[float] = []
+    effective_l: list[float] = []
+    for clip, (start, end, duration) in zip(clips, bounds, strict=True):
+        actual_j = actual_l = 0.0
+        if clip.has_audio and keep_original_audio and original_volume > 0:
+            timeline_start, _source_start, _source_end, audio_duration = _episode_jl_audio_bounds(clip, start, end, video_start)
+            actual_j = video_start - timeline_start
+            actual_l = max(0.0, min(total_duration, timeline_start + audio_duration) - (video_start + duration))
+        effective_j.append(round(actual_j, 6))
+        effective_l.append(round(actual_l, 6))
+        video_start += duration
+    return {"effectiveJCutSec": effective_j, "effectiveLCutSec": effective_l}
+
+
 def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
     """Return True when the episode compose plan requests trimming, J/L-cut, FX, dubbing, overlays, audio mixing, or peak limiting."""
     if not isinstance(plan, dict):
@@ -350,10 +388,7 @@ def build_episode_ffmpeg_args(
     total_duration = 0.0
 
     for idx, clip in enumerate(clips):
-        start = max(0.0, float(clip.trim_start)) if clip.trim_start is not None else 0.0
-        raw_end = float(clip.trim_end) if clip.trim_end is not None else clip.duration_sec
-        end = max(start + 0.1, min(raw_end, clip.duration_sec)) if clip.duration_sec > 0 else max(start + 0.1, raw_end)
-        clip_dur = max(0.1, end - start)
+        start, end, clip_dur = _episode_clip_bounds(clip)
         v_start = total_duration
         total_duration += clip_dur
 
@@ -391,17 +426,7 @@ def build_episode_ffmpeg_args(
             keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
             if keep_clip_audio:
                 vol = max(0.0, min(3.0, float(original_volume)))
-                j_sec = max(0.0, min(2.0, float(clip.j_cut_sec or 0.0)))
-                l_sec = max(0.0, min(2.0, float(clip.l_cut_sec or 0.0)))
-                a_timeline_start = max(0.0, v_start - j_sec)
-                actual_j = v_start - a_timeline_start
-                a_src_start = max(0.0, start - actual_j)
-                a_src_end = (
-                    min(clip.duration_sec, end + l_sec)
-                    if clip.duration_sec > 0
-                    else (end + l_sec)
-                )
-                a_dur = max(0.05, a_src_end - a_src_start)
+                a_timeline_start, a_src_start, a_src_end, a_dur = _episode_jl_audio_bounds(clip, start, end, v_start)
                 delay_ms = max(0, int(round(a_timeline_start * 1000)))
                 fade_d = min(0.015, a_dur * 0.2)
                 fade_out_st = max(0.0, a_dur - fade_d)

@@ -15,6 +15,7 @@ def main() -> None:
     parser.add_argument("--trace", required=True)
     parser.add_argument("--mode", default="done")
     parser.add_argument("--delay", type=float, default=0)
+    parser.add_argument("--media-duration", type=float, default=4)
     parser.add_argument("--spawn-child", action="store_true")
     parser.add_argument("--mcp", choices=["headless"], required=True)
     args = parser.parse_args()
@@ -25,6 +26,7 @@ def main() -> None:
     timeline: dict = {"clips": [], "tracks": [], "media": []}
     output: Path | None = None
     initialized = False
+    saved = False
     waits = 0
 
     def record(event: str, **fields) -> None:
@@ -48,6 +50,14 @@ def main() -> None:
         path = Path(value).resolve()
         assert path.is_relative_to(root), (path, root)
         return path
+
+    def spawn_child() -> None:
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; from pathlib import Path; "
+                                  "handle=Path('child.lock').open('wb'); time.sleep(3600)"],
+                                 cwd=project, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        record("child", childPid=child.pid)
 
     record("started")
     for raw in sys.stdin:
@@ -107,7 +117,7 @@ def main() -> None:
             check_keys(arguments, {"path"})
             path = inside(arguments["path"])
             assert path.is_file() and path.parent == project / "editing_media"
-            reply(request, {"duration": 4.0, "streams": [{"kind": "video"}, {"kind": "audio"}]}, tool=True)
+            reply(request, {"duration": args.media_duration, "streams": [{"kind": "video"}, {"kind": "audio"}]}, tool=True)
         elif name == "media_import":
             check_keys(arguments, {"path", "file"})
             assert inside(arguments["path"]) == project
@@ -123,9 +133,37 @@ def main() -> None:
             assert arguments["start"] == 0
             assert arguments["mediaIds"] and all(value in media for value in arguments["mediaIds"])
             for index, media_id in enumerate(arguments["mediaIds"]):
-                timeline["clips"].append({"id": f"c{index + 1}", "media": media_id,
-                                           "start": index * 4.0, "duration": 4.0})
+                timeline["clips"].append({"id": f"c{index + 1}", "kind": "video", "media": media_id,
+                                           "start": index * args.media_duration, "duration": args.media_duration, "sourceStart": 0.0})
             reply(request, {"createdId": timeline["clips"][-1]["id"], "timeline": timeline}, tool=True)
+        elif name == "clip_trim":
+            check_keys(arguments, {"path", "clipId", "edge", "delta", "ripple"})
+            assert inside(arguments["path"]) == project
+            assert arguments["ripple"] is True
+            assert arguments["edge"] in {"end", "start"}
+            clip = next(clip for clip in timeline["clips"] if clip["id"] == arguments["clipId"])
+            if args.mode in {"trim-failed", "trim-locked", "trim-timeout"}:
+                if args.spawn_child:
+                    spawn_child()
+                if args.mode == "trim-timeout":
+                    time.sleep(3600)
+                message = "project folder is locked" if args.mode == "trim-locked" else "trim refused"
+                reply(request, {"error": {"code": "refused", "message": message}}, tool=True, error=True)
+                continue
+            delta = arguments["delta"]
+            if arguments["edge"] == "end":
+                assert delta < 0
+                shift = delta
+            else:
+                assert delta > 0
+                clip["sourceStart"] += delta
+                shift = -delta
+            clip["duration"] += shift
+            assert clip["duration"] > 0
+            index = timeline["clips"].index(clip)
+            for following in timeline["clips"][index + 1:]:
+                following["start"] += shift
+            reply(request, {"timeline": timeline}, tool=True)
         elif name == "captions_add":
             check_keys(arguments, {"path", "captions", "style", "offsetY"})
             assert inside(arguments["path"]) == project
@@ -133,11 +171,57 @@ def main() -> None:
             assert "fontPath" not in arguments["style"] and "offsetY" not in arguments["style"]
             assert set(arguments["style"]) <= {"fontFamily", "fontSize", "maxWidth", "color", "background"}
             timeline["captions"] = arguments["captions"]
+            for index, cue in enumerate(arguments["captions"]):
+                timeline["clips"].append({"id": f"caption-{index}", "kind": "text", "text": cue["text"],
+                                          "start": cue["start"], "duration": cue["end"] - cue["start"], "end": cue["end"]})
             reply(request, {"createdId": "caption-lane", "timeline": timeline}, tool=True)
         elif name in {"project_save", "timeline_read"}:
             check_keys(arguments, {"path"})
             assert inside(arguments["path"]) == project
-            reply(request, {"timeline": timeline} if name == "timeline_read" else {}, tool=True)
+            snapshot = json.loads(json.dumps(timeline))
+            if name == "project_save":
+                saved = True
+            if name == "timeline_read":
+                if args.mode == "missing-clip-id":
+                    snapshot["clips"][0].pop("id")
+                elif args.mode == "duplicate-clip-id":
+                    snapshot["clips"][-1]["id"] = snapshot["clips"][0]["id"]
+                elif args.mode == "wrong-media-order":
+                    snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
+                elif args.mode == "timeline-mismatch":
+                    snapshot["clips"][-1]["start"] += 0.2
+                elif args.mode == "shuffled-timeline":
+                    snapshot["clips"].reverse()
+                elif args.mode == "wrong-clip-count":
+                    snapshot["clips"].pop()
+                elif args.mode == "non-finite-start":
+                    snapshot["clips"][0]["start"] = float("nan")
+                elif args.mode == "huge-start":
+                    snapshot["clips"][0]["start"] = 10 ** 400
+                elif saved and args.mode == "final-swapped-ids":
+                    first, last = snapshot["clips"][0], snapshot["clips"][-1]
+                    first["id"], last["id"] = last["id"], first["id"]
+                elif saved and args.mode == "final-timeline-mismatch":
+                    snapshot["clips"][-1]["start"] += 0.2
+                elif saved and args.mode == "final-source-mismatch":
+                    snapshot["clips"][0]["sourceStart"] += 0.2
+                elif saved and args.mode == "final-media-mismatch":
+                    snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
+                elif args.mode == "extra-invalid-clip":
+                    snapshot["clips"].append(None)
+                elif args.mode == "extra-unknown-clip":
+                    snapshot["clips"].append({"id": "extra", "kind": "image", "start": 0, "duration": 1})
+                elif args.mode == "unexpected-text-clip":
+                    snapshot["clips"].append({"id": "extra", "kind": "text", "start": 0, "duration": 1, "text": "unexpected"})
+                elif saved and args.mode == "caption-missing":
+                    snapshot["clips"] = [clip for clip in snapshot["clips"] if clip["kind"] == "video"]
+                elif saved and args.mode == "caption-mismatch":
+                    next(clip for clip in snapshot["clips"] if clip["kind"] == "text")["text"] = "wrong text"
+                elif not saved and args.mode == "initial-wrong-media":
+                    snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
+                elif not saved and args.mode == "initial-timeline-mismatch":
+                    snapshot["clips"][-1]["start"] += 0.2
+            reply(request, {"timeline": snapshot} if name == "timeline_read" else {}, tool=True)
         elif name == "export_start":
             check_keys(arguments, {"path", "output"}, {"codec", "crf", "preset"})
             assert inside(arguments["path"]) == project
@@ -147,12 +231,7 @@ def main() -> None:
                 reply(request, {"error": {"code": "busy", "message": "one export is already running"}}, tool=True, error=True)
                 continue
             if args.spawn_child:
-                child = subprocess.Popen([sys.executable, "-c",
-                                          "import time; from pathlib import Path; "
-                                          "handle=Path('child.lock').open('wb'); time.sleep(3600)"],
-                                         cwd=project, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                record("child", childPid=child.pid)
+                spawn_child()
             if args.mode == "eof":
                 os._exit(17)
             reply(request, {"job": "j1"}, tool=True)
@@ -173,7 +252,7 @@ def main() -> None:
             else:
                 assert output is not None
                 payload = b"\x00\x00\x00\x18ftypmp42FAKE:" + b"|".join(
-                    media[clip["media"]].read_bytes() for clip in timeline["clips"]
+                    media[clip["media"]].read_bytes() for clip in timeline["clips"] if clip["kind"] == "video"
                 )
                 output.write_bytes(b"" if args.mode == "empty-output" else payload)
                 reply(request, {"state": "done", "output": str(output), "width": 720, "height": 1280}, tool=True)

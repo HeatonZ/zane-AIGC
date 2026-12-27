@@ -88,6 +88,45 @@ describe("assemble_episode export_backend contract", () => {
     expect(Object.hasOwn(result.outputs, "fallbackReason")).toBe(false);
   });
 
+  test("effective J/L seconds and limiter pass through canonical and alias results without inventing values", async () => {
+    for (const action of ["assemble_episode", "rebuild_episode"]) {
+      const mock = await setup();
+      mock.framework.localExport.writePlan = async () => ({
+        url: "/export", exportBackend: "ffmpeg", effectiveJCutSec: [0, 0.2],
+        effectiveLCutSec: [0.3, 0], audioLimiter: false, fallbackReason: "unsupported_feature:jCutSec",
+      });
+      const result = await mock.pkg.run({ action, inputs: { ...mock.inputs, export_backend: "concat" } });
+      expect(result.outputs.effectiveJCutSec).toEqual([0, 0.2]);
+      expect(result.outputs.effectiveLCutSec).toEqual([0.3, 0]);
+      expect(result.outputs.audioLimiter).toBe(false);
+      expect(result.outputs.fallbackReason).toBe("unsupported_feature:jCutSec");
+    }
+  });
+
+  test("default auto J-cut remains 0.2 only from the second business segment, not within subclips; zero disables it", async () => {
+    for (const export_backend of [undefined, "concat"]) {
+      for (const auto_j_cut_sec of [undefined, 0, 0.2]) {
+        const mock = await setup();
+        const key = episodeStoreKey(mock.inputs.series, "1");
+        const episode = (await mock.framework.store.get(key)).value;
+        episode.segments = {
+          s01: { segment: "s01", status: "completed", sceneRunId: "first", files: ["/first.mp4"], subClips: [
+            { runId: "first-a", files: ["/first-a.mp4"] }, { runId: "first-b", files: ["/first-b.mp4"] },
+          ] },
+          s02: { segment: "s02", status: "completed", sceneRunId: "second", files: ["/second.mp4"], subClips: [
+            { runId: "second-a", files: ["/second-a.mp4"] }, { runId: "second-b", files: ["/second-b.mp4"] },
+          ] },
+        };
+        await mock.framework.store.set(key, episode);
+        await mock.pkg.run({ action: "assemble_episode", inputs: { ...mock.inputs, auto_j_cut_sec, export_backend } });
+        const entries = mock.exportPlans[0].segments;
+        expect(entries.map(entry => entry.runId)).toEqual(["first-a", "first-b", "second-a", "second-b"]);
+        expect(entries.map(entry => entry.jCutSec ?? 0)).toEqual([0, 0, auto_j_cut_sec === 0 ? 0 : 0.2, 0]);
+        expect(entries.some(entry => Object.hasOwn(entry, "lCutSec"))).toBe(false);
+      }
+    }
+  });
+
   test("invalid nonempty backend rejects before exporting or updating the ledger", async () => {
     for (const export_backend of [" ", "CONCAT", "ffmpeg ", "bogus", true, 1, {}, []]) {
       const mock = await setup();
@@ -107,9 +146,12 @@ describe("assemble_episode export_backend contract", () => {
     expect(manifest.inputs.find(field => field.key === "export_backend_fallback")).toMatchObject({
       type: "boolean", defaultValue: true, required: false,
     });
+    expect(manifest.inputs.find(field => field.key === "auto_j_cut_sec")).toMatchObject({
+      type: "number", defaultValue: 0.2, required: false,
+    });
     const stage = manifest.presentation.workspace.multiTurn.stageActions.find(item => item.action === "assemble_episode");
     const action = manifest.mcp.actions.find(item => item.action === "assemble_episode");
-    for (const field of ["export_backend", "export_backend_fallback"]) {
+    for (const field of ["export_backend", "export_backend_fallback", "auto_j_cut_sec"]) {
       expect(stage.inputFields).toContain(field);
       expect(action.inputFields).toContain(field);
       expect(action.requiredFields).not.toContain(field);

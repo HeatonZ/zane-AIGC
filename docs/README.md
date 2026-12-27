@@ -40,6 +40,7 @@
 
 场景、功能与配置：
 
+- [drama-concat-export.md](guides/drama-concat-export.md) — R3 宿主 Concat 导出：默认 J-cut、原生裁剪、有效音频参数、明确回退与隔离回执。
 - [commerce-pack.md](guides/commerce-pack.md) — 旧版兼容的电商套图 `commerce_pack` 场景说明。
 - [commerce-ai.md](guides/commerce-ai.md) — 电商套图由 AI 设计并直接生成完整图片的场景说明。
 - [qwen-image-editing.md](guides/qwen-image-editing.md) — Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词。

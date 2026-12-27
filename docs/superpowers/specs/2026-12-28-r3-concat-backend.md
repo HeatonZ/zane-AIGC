@@ -27,7 +27,7 @@
 2. 从真实 timeline 取得每个 clipId，校验数量与顺序。
 3. 每个 clip 先尾剪：`edge="end", delta=-(media.duration-sourceOut), ripple=true`，零 delta 不调用。
 4. 再头剪：`edge="start", delta=+sourceIn, ripple=true`，零 delta 不调用。
-5. 从 timeline 验证每个 start/duration 与 plan 一致，超过浮点容差不是静默接受，分类为 `concat_failed:timeline_mismatch`。
+5. 从 timeline 验证视频 start/duration/sourceStart 与 plan 一致，容差为一个画布帧加 1ms；text captions 同样校验内容与时间，保留完整快照。缺失/重复 ID、未知 clip 或超出容差不能静默接受，分类为 `concat_failed:clip_ids` 或 `concat_failed:timeline_mismatch`。
 
 未知/缺失 clipId、原生工具错误/被锁/超时走同一明确回退；fallback=false 不跑 FFmpeg。先用真实 0.2.14 MCP 做隔离合成样本，验证工具 schema 与 delta/ripple 行为，再实现。
 

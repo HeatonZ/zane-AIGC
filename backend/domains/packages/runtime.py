@@ -40,6 +40,7 @@ from .episode_compose import (
     EpisodeOverlaySpec,
     EpisodeSfxSpec,
     build_episode_ffmpeg_args,
+    effective_episode_audio_cuts,
     needs_nle_pipeline,
     resolve_cjk_font_path,
 )
@@ -1363,7 +1364,9 @@ class PackageRuntime:
                 warning = self._editing_plan_roots_warning(target.parent)
                 persistent_target = root / "persistent" / _EPISODE_FILENAME
                 by_id = {media["id"]: media for media in editing_plan["media"]}
-                frozen_entries = [(Path(by_id[clip["media"]]["path"]), {}) for clip in editing_plan["clips"]]
+                frozen_entries = [(Path(by_id[clip["media"]]["path"]), {
+                    "trimStart": clip.get("sourceIn", 0), "trimEnd": clip["sourceOut"],
+                }) for clip in editing_plan["clips"]]
                 persistent_plan, receipt = await prepare_plan(persistent_target, root, frozen_entries)
                 persistent_plan["project"]["dir"] = str(target.parent.resolve())
                 artifacts: list[tuple[Path, Path]] = []
@@ -1438,7 +1441,8 @@ class PackageRuntime:
                 finally:
                     temp.unlink(missing_ok=True)
                     list_path.unlink(missing_ok=True)
-                result = {"url": url, "segments": len(paths), "mode": "concat_copy"}
+                result = {"url": url, "segments": len(paths), "mode": "concat_copy", "audioLimiter": False,
+                          "effectiveJCutSec": [0] * len(paths), "effectiveLCutSec": [0] * len(paths)}
                 if plan.get("emitEditingPlan") is True:
                     result["editingPlan"] = await self._write_editing_plan_receipt(
                         plan,
@@ -1703,6 +1707,7 @@ class PackageRuntime:
             "dubCount": len(dub_specs),
             "clipAudio": clip_audio,
             "audioLimiter": audio_limiter,
+            **effective_episode_audio_cuts(clip_specs, keep_original_audio=keep_orig, original_volume=orig_vol),
             **({"editingPlan": editing_receipt} if editing_receipt is not None else {}),
             **({"qc": qc} if qc is not None else {}),
         }

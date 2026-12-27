@@ -18,7 +18,7 @@
 - 明确不做：改 J-cut 默认、改 FFmpeg 编码/filtergraph、真实业务生成、合并、部署、升级别的产品/场景包版本。
 - 最可能 BLOCK：裁剪 delta/ripple 方向错；默认 0.2 被 concat 偷偷消掉；结果回执只反映请求值而非实际音频时间线。分别用原生 MCP smoke、默认/0/显式覆盖 JS 测试、FFmpeg 边界有效秒数测试抓错。
 - 环境：独立 linked worktree，测试用临时 run/端口和合成音视频，Python 由 `ZANE_PYTHON` 显式指定。
-- 未知：真实 `clip_trim` 语义；最便宜验证为隔离 0.2.14 tools/list + 两素材尾/头裁剪 timeline 实测。
+- 开工未知已验证：隔离 0.2.14 tools/list + 两素材尾/头裁剪 timeline 实测确认 delta/ripple；中间 clip 实测也确认前片不移动、后片闭合跟随。
 - 原失败/合法邻域/新增风险：保留旧 unsupported/fallback/cleanup 用例；裁剪由旧不支持改为经实测的支持，必须更新契约而非仅放宽断言；新增多 clip/ripple/持久 plan/原生工具失败测试。
 
 ## 边界矩阵（现在 → 应该）
@@ -57,7 +57,7 @@
 
 - [x] 检查分支/清洁工作树，fetch 并 rebase 当前 origin/main。
 - [x] 写验收、边界矩阵和范围；用户最新要求覆盖此前“不push/不PR/不升版”。
-- [ ] 提交计划/规格，push同一分支并创建 Draft PR；描述标明当前尚未重跑的 Tested SHA。
+- [x] 提交计划/规格，push同一分支并创建 Draft PR #363；最终 Tested SHA 留给精确候选检查，不冒用旧证据。
 
 ## Task 2：可发现输入、有效音频回执与原生裁剪
 
@@ -65,23 +65,24 @@
 
 **Interfaces:** 输入为既有 compose plan 与已解析 clips；输出添加有效 J/L 秒数数组及实际 audioLimiter；MCP `clip_trim {path,clipId,edge,delta,ripple}`。
 
-- [ ] 真实 tools/list/原生尾剪再头剪实测；未验证前不实现 guessed delta。
-- [ ] JS 红测：auto_j manifest/stage/MCP，默认0.2首段/后段/subclips与0关闭，有效数组/limiter透传。
-- [ ] Python 红测：合法trim native顺序/ripple/IDs/timeline、原生失败回退、持久计划trim、有效音频秒数与limiter。
-- [ ] 最小实现：保持FFmpeg指令；原生trim并校验timeline，effective回执与owner同源下载。
-- [ ] 定向测试全绿，单站点变异分别删除尾剪、头剪、ripple、ID顺序、effective透传和默认J-cut输入接线。
+- [x] 真实 tools/list/原生尾剪再头剪实测；未验证前不实现 guessed delta。
+- [x] JS 红测：auto_j manifest/stage/MCP，默认0.2首段/后段/subclips与0关闭，有效数组/limiter透传。
+- [x] Python 红测：合法trim native顺序/ripple/IDs/timeline、原生失败回退、持久计划trim、有效音频秒数与limiter。
+- [x] 最小实现：保持FFmpeg指令；原生trim并校验timeline，effective回执与owner同源下载。
+- [x] 定向测试全绿：148 Python / 60 JS；19 既有 + 12 原生/effective Python + 7 JS 单站点变异均 KILLED，源码恢复不变。
 
 ## Task 3：文档、版本与最终验收
 
 **Files:** `docs/guides/drama-concat-export.md`、`docs/README.md`、root `package.json`；AI生成物只由 `bun run docs:ai` 更新。
 
-- [ ] 文档写明默认J-cut=0.2、第二段起、0关闭、v1不表达J/L/limiter、明确回退和native trim步骤；无固定+0.2补偿。
-- [ ] 按当前main升下一patch 0.15.55，不升场景包或无关版本；按仓库锁文件政策处理。
-- [ ] 真实隔离trim smoke，视频/音轨/时长/原生MCP请求/timeline/SHA/无job残留证据。
-- [ ] 提交最终候选，独立精确head评审与delta复审；运行 `ZANE_PYTHON=... bun run ci:local`。
-- [ ] push精确候选，更新Draft PR模板Risk/Acceptance/Boundary/Unverified/Tested SHA与Conversation证据；核验isDraft=true、remote head一致、worktree干净；不合并/不部署。
+- [x] 文档写明默认J-cut=0.2、第二段起、0关闭、v1不表达J/L/limiter、明确回退和native trim步骤；无固定+0.2补偿。
+- [x] 按当前main升下一patch 0.15.55，不升场景包或无关版本；无 tracked lock 文件需同步。
+- [x] 真实隔离trim smoke：两段 3s 合成音视频，尾剪 -0.75 / 头剪 +0.5、ripple=true，输出 4.75s（视频+音轨）、原生 text caption、匹配 SHA、无 job/backup 残留、无 FFmpeg 合成。
+- 最终候选门禁（提交后执行，结果记录在 PR #363 的 Tested SHA / Conversation，避免计划提交自引用）：独立精确head整体/delta评审；`ZANE_PYTHON=... bun run ci:local`；push精确候选并核验Draft/remote head/干净worktree。不合并、不部署。
 
 ## 记录
 
 - 本轮更改验收：上一候选trim明确回退，本次需求要求在经真实协议实测的前提下支持原生trim；默认J-cut与其他非表达特性不因此放宽。
 - 结果、测试数、真实smoke、变异、评审与精确head记录在PR描述/Conversation；此计划不使用历史结果冒充最终验收。
+- 裁决：真实 captions_add 会在同一 timeline 中产生 text clips；完整快照保留它们，视频顺序单独验证，字幕按计划内容/时长校验。不能把 caption 当多余视频拒绝，也不能忽略未知 clip。
+- 最终候选前静态检查通过，lint 有两条既有 no-useless-fallback-in-spread 警告；144 组 FFmpeg 完整指令/filtergraph/估计片长与当前 origin/main 精确一致。

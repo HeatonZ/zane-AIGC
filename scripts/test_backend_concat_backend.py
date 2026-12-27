@@ -103,6 +103,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.probe_calls: list[Path] = []
         self.probe_overrides: dict[str, dict] = {}
         self.output_probe: dict | None = None
+        self.peer_duration = 4.0
         for name in ("_ffmpeg_path", "_ffprobe_path"):
             patcher = mock.patch.object(self.runtime, name, mock.AsyncMock(return_value=name[1:7]))
             patcher.start()
@@ -117,7 +118,8 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
 
     def command(self, mode: str = "done", *, delay: float = 0, child: bool = False) -> str:
         command = [sys.executable, str(Path(__file__).parent / "fixtures" / "fake_concat_mcp.py"),
-                   "--trace", str(self.trace), "--mode", mode, "--delay", str(delay)]
+                   "--trace", str(self.trace), "--mode", mode, "--delay", str(delay),
+                   "--media-duration", str(self.peer_duration)]
         if child:
             command.append("--spawn-child")
         return json.dumps(command)
@@ -298,6 +300,29 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batches[0]["offsetY"], 0.34)
         await self.assert_clean()
 
+    async def test_trimmed_video_and_native_text_clips_share_a_complete_validated_snapshot(self) -> None:
+        result = await self.compose(self.plan(exportBackendFallback=False, segments=[{
+            "runId": "source-run", "files": self.urls, "trimStart": 0.5, "trimEnd": 2.25,
+        }], overlays=[{"type": "text", "text": "native caption", "startSec": 0, "endSec": 1}]))
+        self.assertEqual(result["exportBackend"], "concat")
+        clips = json.loads((self.target.parent / "edit_result.json").read_bytes())["timelineSnapshot"]["clips"]
+        video = [clip for clip in clips if clip["kind"] == "video"]
+        captions = [clip for clip in clips if clip["kind"] == "text"]
+        self.assertEqual([(clip["start"], clip["duration"], clip["sourceStart"]) for clip in video], [(0, 1.75, 0.5), (1.75, 1.75, 0.5)])
+        self.assertEqual([(clip["start"], clip["duration"], clip["text"]) for clip in captions], [(0, 1, "native caption")])
+        self.assertEqual(len(clips), 3)
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_unknown_malformed_or_unplanned_caption_clips_fail_instead_of_silently_exporting(self) -> None:
+        for mode in ("extra-invalid-clip", "extra-unknown-clip", "unexpected-text-clip", "caption-missing", "caption-mismatch"):
+            with self.subTest(mode=mode):
+                overlays = [{"text": "expected", "startSec": 0, "endSec": 1}] if mode.startswith("caption-") else []
+                result = await self.compose(self.plan(overlays=overlays), mode=mode)
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertEqual(result["fallbackReason"], "concat_failed:timeline_mismatch")
+                await self.assert_clean()
+
     async def test_emit_editing_plan_true_keeps_a_persistent_downloadable_bundle(self) -> None:
         result = await self.compose(self.plan(emitEditingPlan=True))
         self.assertEqual(result.get("exportBackend"), "concat")
@@ -441,14 +466,167 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.get("exportBackend"), "concat")
         await self.assert_clean()
 
-    async def test_real_trims_and_shorter_duration_fall_back_without_guessing_delta(self) -> None:
-        for trim in ({"trimStart": 0.1}, {"trimEnd": 3.9}, {"durationSec": 3.9}):
-            with self.subTest(trim=trim):
-                result = await self.compose(self.plan(segments=[{"runId": "source-run", "files": self.urls, **trim}]))
-                self.assertEqual(result.get("fallbackReason"), "unsupported_feature:clip_trim")
-                self.assertEqual(result.get("exportBackend"), "ffmpeg")
-        self.assertFalse(self.trace.exists())
+    async def test_native_trim_uses_tail_then_head_deltas_with_ripple_and_no_ffmpeg_or_fixed_compensation(self) -> None:
+        try:
+            result = await self.compose(self.plan(exportBackendFallback=False, segments=[{
+                "runId": "source-run", "files": self.urls, "trimStart": 0.5, "trimEnd": 2.25,
+            }]))
+        except Exception as error:
+            self.fail(f"native trim must succeed without FFmpeg: {error}")
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertNotIn("fallbackReason", result)
+        trims = [item["arguments"] for item in self.events() if item["event"] == "clip_trim"]
+        self.assertEqual([(item["clipId"], item["edge"], item["delta"], item["ripple"]) for item in trims], [
+            ("c1", "end", -1.75, True), ("c1", "start", 0.5, True),
+            ("c2", "end", -1.75, True), ("c2", "start", 0.5, True),
+        ])
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertEqual([(item["start"], item["duration"], item["sourceStart"]) for item in receipt["timelineSnapshot"]["clips"]], [
+            (0, 1.75, 0.5), (1.75, 1.75, 0.5),
+        ])
+        self.assertEqual(result.get("effectiveJCutSec"), [0, 0])
+        self.assertEqual(result.get("effectiveLCutSec"), [0, 0])
+        self.assertIs(result["audioLimiter"], False)
+        self.assertEqual(self.ffmpeg_calls, [])
         await self.assert_clean()
+
+    async def test_native_head_only_tail_only_duration_and_full_clip_neighbors(self) -> None:
+        for trim, expected in (
+            ({"trimStart": 0.1}, [("start", 0.1)]),
+            ({"trimEnd": 3.9}, [("end", -0.1)]),
+            ({"durationSec": 3.9}, [("end", -0.1)]),
+            ({"trimStart": 0, "trimEnd": 4}, []),
+        ):
+            start = len(self.events())
+            with self.subTest(trim=trim):
+                result = await self.compose(self.plan(exportBackendFallback=False, segments=[{
+                    "runId": "source-run", "files": [self.urls[0]], **trim,
+                }]))
+                self.assertEqual(result["exportBackend"], "concat")
+                trims = [item["arguments"] for item in self.events()[start:] if item["event"] == "clip_trim"]
+                self.assertEqual([(item["edge"], round(item["delta"], 6)) for item in trims], expected)
+                self.assertTrue(all(item["ripple"] is True for item in trims))
+                self.assertEqual(self.ffmpeg_calls, [])
+                await self.assert_clean()
+
+    async def test_native_trim_repeated_media_has_independent_ids_and_persistent_plan_matches_trimmed_timeline(self) -> None:
+        result = await self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False, segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "trimStart": 0.5, "trimEnd": 2.25},
+            {"runId": "source-run", "files": [self.urls[0]], "trimStart": 1, "durationSec": 2},
+        ]))
+        self.assertEqual(result["exportBackend"], "concat")
+        plan = json.loads((self.target.parent / "editing_plan_v1.json").read_bytes())
+        self.assertEqual([(item["start"], item["sourceIn"], item["sourceOut"]) for item in plan["clips"]], [
+            (0, 0.5, 2.25), (1.75, 1, 3),
+        ])
+        self.assertEqual(len(plan["media"]), 1)
+        self.assertEqual(result["editingPlan"]["sha256"], editing_plan_sha256(plan))
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        clips = receipt["timelineSnapshot"]["clips"]
+        self.assertEqual([(item["id"], item["start"], item["duration"], item["sourceStart"]) for item in clips], [
+            ("c1", 0, 1.75, 0.5), ("c2", 1.75, 2, 1),
+        ])
+        self.assertEqual(clips[0]["media"], clips[1]["media"])
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_native_trim_failure_busy_and_timeout_follow_the_fallback_switch(self) -> None:
+        for mode, reason, status in (("trim-failed", "concat_failed:clip_trim_refused", 502),
+                                     ("trim-locked", "concat_busy", 503), ("trim-timeout", "concat_timeout", 504)):
+            plan = self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]], "trimStart": 0.5}])
+            with self.subTest(mode=mode), mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                result = await self.compose(plan, mode=mode, child=True)
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertEqual(result["fallbackReason"], reason)
+                calls_before = len(self.ffmpeg_calls)
+                self.target.write_bytes(b"previous-output")
+                (self.target.parent / "edit_result.json").write_bytes(b"previous-receipt")
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose({**plan, "exportBackendFallback": False}, mode=mode)
+                self.assertEqual(caught.exception.status_code, status)
+                self.assertIn(reason, caught.exception.message)
+                self.assertEqual(self.target.read_bytes(), b"previous-output")
+                self.assertEqual((self.target.parent / "edit_result.json").read_bytes(), b"previous-receipt")
+                self.assertEqual(len(self.ffmpeg_calls), calls_before)
+                await self.assert_clean()
+
+    async def test_native_sequence_invalid_ids_media_or_timing_never_silently_exports(self) -> None:
+        for mode, reason in (("missing-clip-id", "concat_failed:clip_ids"),
+                             ("duplicate-clip-id", "concat_failed:clip_ids"),
+                             ("wrong-media-order", "concat_failed:timeline_mismatch"),
+                             ("timeline-mismatch", "concat_failed:timeline_mismatch")):
+            with self.subTest(mode=mode):
+                try:
+                    result = await self.compose(mode=mode)
+                except Exception as error:
+                    self.fail(f"invalid native timeline must return a bounded fallback: {error}")
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertEqual(result["fallbackReason"], reason)
+                await self.assert_clean()
+        result = await self.compose(mode="shuffled-timeline")
+        self.assertEqual(result["exportBackend"], "concat")
+        await self.assert_clean()
+
+    async def test_initial_native_media_or_timing_mismatch_is_rejected_before_any_trim(self) -> None:
+        for mode in ("initial-wrong-media", "initial-timeline-mismatch"):
+            with self.subTest(mode=mode):
+                start = len(self.events())
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose(self.plan(exportBackendFallback=False, segments=[{
+                        "runId": "source-run", "files": self.urls, "trimStart": 0.5, "trimEnd": 2.25,
+                    }]), mode=mode)
+                self.assertIn("concat_failed:timeline_mismatch", caught.exception.message)
+                self.assertFalse(any(item["event"] == "clip_trim" for item in self.events()[start:]))
+                self.assertEqual(self.ffmpeg_calls, [])
+                await self.assert_clean()
+
+    async def test_effective_jl_seconds_and_limiter_are_reported_for_each_resolved_ffmpeg_clip(self) -> None:
+        plan = self.plan(segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "trimStart": 0.5, "trimEnd": 3, "lCutSec": 0.3},
+            {"runId": "source-run", "files": [self.urls[1]], "trimStart": 1, "trimEnd": 3, "jCutSec": 0.2},
+        ])
+        result = await self.compose(plan)
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertEqual(result["fallbackReason"], "unsupported_feature:lCutSec")
+        self.assertEqual(result.get("effectiveJCutSec"), [0, 0.2])
+        self.assertEqual(result.get("effectiveLCutSec"), [0.3, 0])
+        self.assertIs(result["audioLimiter"], False)
+        limited = await self.compose({**plan, "audioLimiter": True})
+        self.assertEqual(limited["fallbackReason"], "unsupported_feature:audioLimiter")
+        self.assertIs(limited["audioLimiter"], True)
+        self.assertEqual(limited.get("effectiveJCutSec"), [0, 0.2])
+        default = self.plan(exportBackend="ffmpeg")
+        result = await self.compose(default)
+        self.assertEqual(result.get("effectiveJCutSec"), [0, 0])
+        self.assertEqual(result.get("effectiveLCutSec"), [0, 0])
+        self.assertIs(result["audioLimiter"], False)
+        await self.assert_clean()
+
+    async def test_final_native_timeline_validation_rejects_identity_source_media_or_timing_before_export(self) -> None:
+        for mode, reason in (("final-swapped-ids", "concat_failed:clip_ids"),
+                             ("final-timeline-mismatch", "concat_failed:timeline_mismatch"),
+                             ("final-source-mismatch", "concat_failed:timeline_mismatch"),
+                             ("final-media-mismatch", "concat_failed:timeline_mismatch")):
+            with self.subTest(mode=mode):
+                start = len(self.events())
+                with self.assertRaises(ApiError) as caught:
+                    await self.compose(self.plan(exportBackendFallback=False, segments=[{
+                        "runId": "source-run", "files": self.urls, "trimStart": 0.5, "trimEnd": 2.25,
+                    }]), mode=mode)
+                self.assertIn(reason, caught.exception.message)
+                self.assertEqual(caught.exception.status_code, 502)
+                self.assertFalse(any(item["event"] == "export_start" for item in self.events()[start:]))
+                self.assertEqual(self.ffmpeg_calls, [])
+                self.assertFalse(self.target.exists())
+                await self.assert_clean()
+
+    async def test_untrusted_timeline_count_and_nonfinite_or_overflow_numbers_are_bounded_failures(self) -> None:
+        for mode in ("wrong-clip-count", "non-finite-start", "huge-start"):
+            with self.subTest(mode=mode):
+                result = await self.compose(mode=mode)
+                self.assertEqual(result["exportBackend"], "ffmpeg")
+                self.assertEqual(result["fallbackReason"], "concat_failed:timeline_mismatch")
+                await self.assert_clean()
 
     async def test_canvas_mismatch_and_invalid_editing_plan_fall_back_instead_of_500(self) -> None:
         self.probe_overrides["two.mp4"] = {"format": {"duration": "4"}, "streams": [
@@ -1676,6 +1854,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.probe_overrides["one.mp4"] = {"format": {"duration": "0.5"}, "streams": [
             {"index": 0, "codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"}, {"index": 1, "codec_type": "audio"},
         ]}
+        self.peer_duration = 0.5
         for count, backend in ((60, "concat"), (61, "ffmpeg")):
             with self.subTest(count=count):
                 result = await self.compose(self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]]}] * count))

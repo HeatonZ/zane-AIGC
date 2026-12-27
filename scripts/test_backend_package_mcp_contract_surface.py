@@ -63,11 +63,11 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 BASELINE_PURE_DIGESTS: dict[str, str] = {
     "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
-    # Preserve main's story auto_subtitles and drama emit_editing_plan together
-    # with PR357 audio fields; regenerate on the combined schema after R3.
-    "combined": "9f0d792ac0e122646bc90e95832c388acb0b53e0869b9699279c20d308606118",
+    # R1/R2/R3: preserve main's story and drama surface while exposing the
+    # Concat export contract; regenerate on the combined schema, never pick a side.
+    "combined": "2da48d7f3bf2f66a003798e8e96cd525d3dac3b79db6df548b44e31c8c332dea",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "b129a9c158c7d84d4811f3f0ddff9a5833837c3a7fe375e10cc3cb1fd221094c",
+    "projected_actions": "4c85ab10629171ca58cba8dab984d8431b5605d81b395a11b50f8a74a1236687",
     "projected_resources": "b7cd6e8156842e7d3d248ec74ff21f7e051932da5e5b904dc3a84bfa0e5a3d3d",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
@@ -759,6 +759,8 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(properties["export_backend"]["default"], "ffmpeg")
         self.assertEqual(properties["export_backend_fallback"]["type"], "boolean")
         self.assertIs(properties["export_backend_fallback"]["default"], True)
+        self.assertEqual(properties["auto_j_cut_sec"]["type"], "number")
+        self.assertEqual(properties["auto_j_cut_sec"]["default"], 0.2)
         self.assertEqual(list(assemble.required_fields), ["series", "episode_no"])
 
     async def test_http_surface_baseline_digests(self) -> None:
