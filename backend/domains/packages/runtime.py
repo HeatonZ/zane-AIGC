@@ -1608,6 +1608,7 @@ class PackageRuntime:
         if_none_match: str | None = None,
         cache_control: str | None = None,
         method: str = "GET",
+        file: str | None = None,
     ) -> OperationResult:
         parent = await self._packages.get_package_run(package_run_id)
         if (parent is None or parent.status != "completed" or parent.package_id != package_id
@@ -1635,6 +1636,21 @@ class PackageRuntime:
                 raw_body=res.raw_body,
                 media_type=res.media_type,
             )
+
+        if file is not None:
+            if file != "editing_plan_v1.json" and re.fullmatch(
+                r"editing_media/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", file
+            ) is None:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+            path = resolve_contained_path(self._export_path(package_run_id).parent, file)
+            if not path.is_file():
+                raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
+            media_type = (
+                "application/json" if file == "editing_plan_v1.json"
+                else detect_media_mime_type(None, path.name)
+            )
+            disposition = "inline" if media_type.startswith(("video/", "audio/")) else "attachment"
+            return _serve(path, media_type, path.name, disposition)
 
         contract = self._extensions.for_package(package_id)
         if contract is not None and contract.export_video_filename is not None:
