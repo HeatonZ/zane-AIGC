@@ -2761,6 +2761,23 @@ class AudioCppTtsProvider:
                 if not temp_output.is_file() or not self._validate_wav(temp_output):
                     raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
                 temp_output.replace(media_dir / filename)
+            import wave
+            final_audio = media_dir / filename
+            with wave.open(str(final_audio), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+            receipt = {
+                "provider": self.capability_id, "model": model_path.name, "family": family,
+                "runId": str(ctx.run_id), "stepId": ctx.step_id, "mode": mode,
+                "sha256": sha256(final_audio.read_bytes()).hexdigest(), "durationSec": duration,
+                "textSha256": sha256(text.encode("utf-8")).hexdigest(),
+            }
+            receipt_path = final_audio.with_suffix(final_audio.suffix + ".audio-source.json")
+            receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
+            try:
+                receipt_temp.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+                receipt_temp.replace(receipt_path)
+            finally:
+                receipt_temp.unlink(missing_ok=True)
             output_key = MusicProvider._resolve_output_key(ctx.output_ports)
             return ProviderOutcome(status="completed", outputs={output_key: _media_value("audio", filename, ctx.run_id)})
         except ApiError as err:

@@ -41,6 +41,7 @@ from .episode_compose import (
     resolve_cjk_font_path,
 )
 from .frame_extract import final_ref, frame_args
+from .segment_audio import execution_cancel
 from .repo import PackageRepository
 from .service import PackageExecution
 from .editing_plan import (
@@ -1178,6 +1179,10 @@ class PackageRuntime:
                     plan_path.unlink(missing_ok=True)
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        async with execution_cancel(execution) as cancel:
+            return await self._compose_episode_active(plan, execution, cancel)
+
+    async def _compose_episode_active(self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event) -> dict[str, Any]:
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
@@ -1259,7 +1264,7 @@ class PackageRuntime:
                     code, _stdout, stderr = await run_process(
                         [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
                          "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
-                        cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                        cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS, cancel_event=cancel,
                     )
                     if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
                         detail = stderr.decode("utf-8", "replace")[-300:]
@@ -1392,16 +1397,14 @@ class PackageRuntime:
                 if not isinstance(item, dict) or not item.get("audio"):
                     continue
                 dub_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"dub-{idx}")
-                dub_dur: float | None = (
-                    float(item["durationSec"])
-                    if isinstance(item.get("durationSec"), (int, float)) and float(item["durationSec"]) > 0
-                    else None
-                )
-                if dub_dur is None:
-                    try:
-                        dub_dur = await self._probe_audio_duration(dub_file)
-                    except Exception:
-                        dub_dur = None
+                dub_dur = await self._probe_audio_duration(dub_file)
+                start = float(item.get("startSec") or 0.0)
+                total = sum(max(0.1, min(c.trim_end if c.trim_end is not None else c.duration_sec, c.duration_sec) - (c.trim_start or 0.0)) for c in clip_specs)
+                if not math.isfinite(start) or start < 0 or start + dub_dur > total + 1 / 48000:
+                    raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "配音真实时长超出整集时间轴，禁止截断")
+                declared = item.get("durationSec")
+                if isinstance(declared, (int, float)) and declared + 1 / 48000 < dub_dur:
+                    raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "durationSec 不能截短完整配音")
                 dub_specs.append(
                     EpisodeDubSpec(
                         path=dub_file,
@@ -1431,12 +1434,13 @@ class PackageRuntime:
                 bgm_path=bgm_path,
                 bgm_volume=bgm_vol,
                 sfx_tracks=sfx_specs,
+                dub_tracks=dub_specs,
                 audio_limiter=audio_limiter,
                 font_path=resolve_cjk_font_path(),
                 filter_script_path=work_dir / "episode_filter.ffscript",
             )
             code, _stdout, stderr = await run_process(
-                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS, cancel_event=cancel,
             )
             if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
                 detail = stderr.decode("utf-8", "replace")[-400:]

@@ -1,0 +1,86 @@
+import { expect, test } from "bun:test";
+import createPackage from "../index.mjs";
+import { createMockFramework } from "./mock-framework.mjs";
+import { episodeStoreKey } from "../lib/state.mjs";
+
+async function setup() {
+  const order = [];
+  const mock = createMockFramework({
+    voice: async ({ runId, inputValues }) => {
+      order.push(["voice", inputValues]);
+      return { runId, status: "completed", outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/voice.wav`] }] };
+    },
+    video: async ({ runId, inputValues }) => {
+      order.push(["video", inputValues]);
+      return { runId, status: "completed", outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/raw.mp4`] }] };
+    },
+  });
+  mock.framework.localExport.writePlan = async (plan) => {
+    mock.exportPlans.push(structuredClone(plan));
+    order.push([plan.phase || plan.kind, plan]);
+    if (plan.kind === "segment-audio" && plan.phase === "prepare") return { ticket: "a".repeat(32), audioReceipt: { dialogueFingerprint: plan.tracks.length ? "new-fingerprint" : null, sources: plan.tracks } };
+    if (plan.kind === "segment-audio" && plan.phase === "mix") return { file: "/api/v1/self/assets/mixed/versions/1/media", ref: { assetId: "mixed", assetVersion: 1 }, audioReceipt: { rawAudioStreamCount: 0, dialogueFingerprint: "new-fingerprint", sources: [] }, qc: { probe: { durationSec: 3, hasAudio: true } } };
+    return { url: "/export" };
+  };
+  const pkg = createPackage(mock.framework);
+  await pkg.run({ action: "create_series", inputs: { series: "test", series_bible: "世界观" } });
+  await pkg.run({ action: "create_episode", inputs: { series: "test", episode_no: "1", script: "剧本" } });
+  return { pkg, mock, order, inputs: { series: "test", episode_no: "1", segment: "s01", target_seconds: 3, brief: "近景，两人交谈。", auto_review: false,
+    character_assets: [{ assetId: "a", assetVersion: 1, assetName: "test-A", voiceRef: { assetId: "voice-a", assetVersion: 1 } }, { assetId: "b", assetVersion: 1, assetName: "test-B", voiceRef: { assetId: "voice-b", assetVersion: 1 } }],
+    dialogue: [{ speaker: "A", line: "第一句。第二句。" }, { speaker: "B", line: "尾句不可截断。" }] } };
+}
+
+test("default external uses complete voice child runs before H3 and replaces take files after mix", async () => {
+  const { pkg, mock, order, inputs } = await setup();
+  const result = await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
+  expect(order.map(([key]) => key)).toEqual(["voice", "voice", "prepare", "video", "mix"]);
+  const voices = order.filter(([k]) => k === "voice").map(([, v]) => v);
+  expect(voices.map(v => v.text)).toEqual(["第一句。第二句。", "尾句不可截断。"]);
+  expect(voices[0].reference_audio).toEqual([{ assetId: "voice-a", assetVersion: 1 }]);
+  const video = order.find(([k]) => k === "video")[1];
+  expect(video.audio).toBe("none");
+  expect(video.audio_references).toBeUndefined();
+  expect(video.prompt).not.toMatch(/<Audio\s+\d+>|match reference audio voice timbres/i);
+  expect(result.outputs.result[0]).toContain("assets/mixed");
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.audioMode).toBe("external");
+  expect(record.files).toEqual(result.outputs.result);
+  expect(record.audioReceipt.rawAudioStreamCount).toBe(0);
+  expect(record.takes.at(-1).audioReceipt).toEqual(record.audioReceipt);
+});
+
+test("silent with dialogue and native/generate modes fail before scenes", async () => {
+  for (const audio_mode of ["silent", "native", "generate"]) {
+    const { pkg, mock, inputs } = await setup();
+    await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, audio_mode } })).rejects.toThrow();
+    expect(mock.sceneCalls.length).toBe(0);
+  }
+});
+
+test("long track rejection aborts before H3 and never falls back native", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const delegate = mock.framework.localExport.writePlan;
+  mock.framework.localExport.writePlan = async plan => {
+    if (plan.phase === "prepare") throw new Error("DIALOGUE_AUDIO_TOO_LONG");
+    return delegate(plan);
+  };
+  await expect(pkg.run({ action: "produce_segment", inputs, runId: "parent" })).rejects.toThrow("DIALOGUE_AUDIO_TOO_LONG");
+  expect(mock.sceneCalls.filter(c => c.scene === "video")).toHaveLength(0);
+});
+
+test("empty retake clears audio receipt/fingerprint but preserves historical takes", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
+  await pkg.run({ action: "produce_segment", inputs: { ...inputs, dialogue: [], audio_mode: "silent" }, runId: "new-parent" });
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.dialogue_lines).toEqual([]);
+  expect(record.dialogueFingerprint).toBeNull();
+  expect(record.takes[0].audioReceipt).toBeTruthy();
+  expect(record.takes.at(-1).audioMode).toBe("silent");
+});
+
+test("automatic SFX is explicitly unsupported", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, generate_sfx: true } })).rejects.toThrow("SFX");
+  expect(mock.sceneCalls).toHaveLength(0);
+});

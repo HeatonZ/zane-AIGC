@@ -491,11 +491,8 @@ def build_episode_ffmpeg_args(
     for d_pos, (in_idx, dub) in enumerate(dub_indices):
         delay_ms = max(0, int(round(max(0.0, dub.start_sec) * 1000)))
         dub_vol = max(0.0, min(3.0, float(dub.volume)))
-        trim_part = (
-            f"atrim=start=0:duration={float(dub.duration_sec):.3f},asetpts=PTS-STARTPTS,"
-            if dub.duration_sec is not None and float(dub.duration_sec) > 0
-            else ""
-        )
+        # Host probes and rejects out-of-timeline dialogue; never trim a complete dub.
+        trim_part = "asetpts=PTS-STARTPTS,"
         filters.append(
             f"[{in_idx}:a]"
             f"{trim_part}"

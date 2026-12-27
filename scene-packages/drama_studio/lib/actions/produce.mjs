@@ -21,6 +21,7 @@ import {
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
 import { extractFinalByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
+import { audioMode, frameDuration, mixDialogue, prepareDialogue, rejectAutomaticSfx, silentH3Prompt } from "../segment_audio.mjs";
 import { buildAutoReviewEntry, isAutoReviewSource, runAutoAudioReview, runAutoVisualReview } from "./review.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
@@ -334,7 +335,9 @@ function detectCrossSceneCutReason(epBefore, plannedSeg, prevSegmentId, brief) {
   return null;
 }
 
-export async function runSegment({ framework, inputs, log, runId }) {
+export async function runSegment({ framework, inputs, log, runId, signal }) {
+  rejectAutomaticSfx(inputs);
+  if (signal?.aborted) throw new Error("RUN_CANCELLED: 本次分段已取消");
   const retake = inputs._operator_retake_refs;
   const candidateOnly = Boolean(retake && typeof retake === "object" && !Array.isArray(retake));
   const series = safeId(inputs.series, "剧集名");
@@ -823,10 +826,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const boundVoicesUsed = voiceRefEntries
     .filter((entry) => entry.source === "character_bound")
     .map((entry) => entry.name);
-  const audioRefsForPrompt = (!useFirstFrameLock || keepRefsWithFirstFrame) ? voiceRefEntries : [];
-  if (audioRefsForPrompt.length) {
-    sceneInputs.audio_references = audioRefsForPrompt.map((entry) => entry.ref);
-  }
+  // Timbre references belong exclusively to the audio.cpp voice executor.
+  const audioRefsForPrompt = [];
   const characterRefEntries = refEntries.filter((entry) => entry.role === "character");
   const hasStoredDialogueEntries = Array.isArray(plannedSeg?.dialogue_entries) && plannedSeg.dialogue_entries.length > 0;
   const storedDialogueEntries = hasStoredDialogueEntries ? plannedSeg.dialogue_entries : [];
@@ -852,6 +853,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
+  const segmentAudioMode = audioMode(inputs, dialogueInfo.entries);
+  if (inputs.bgm_audio) throw new Error("BGM_NOT_IN_SEGMENT: BGM 请通过整集 audio.cpp/core.music 音轨入口提供，短剧默认禁BGM");
   const explicitDialogueOverride = hasExplicitDialogue
     || Boolean(!explicitBriefChanged && hasStoredDialogueEntries);
   const briefForPrompt = (explicitDialogueOverride && !explicitBriefChanged)
@@ -1113,6 +1116,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     sceneInputs.prompt = parts.join("\n\n");
   }
 
+  sceneInputs.audio = "none";
+  sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt);
   if (inputs.dry_run === true) {
     const segAssetCoverage = auditEpisodeAssetCoverage({
       segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
@@ -1152,7 +1157,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       productionRoute,
       panelSplitMode,
       ...(panelPlans ? { panelPlans } : {}),
+      audioMode: segmentAudioMode,
       sceneInputsPreview: {
+        audio: "none",
         time: sceneInputs.time,
         ratio: sceneInputs.ratio,
         mp: sceneInputs.mp,
@@ -1210,6 +1217,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         status: "running",
         packageRunId: runId,
         sceneRunId: null,
+        audioMode: segmentAudioMode,
+        audioReceipt: null,
+        dialogueFingerprint: null,
         productionRoute,
         panelSplitMode,
         files: [],
@@ -1248,6 +1258,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           record.panels = record.panels.map((p) => ({ ...p, dialogue: "", speaker: "" }));
         }
       }
+      record.audioMode = segmentAudioMode;
+      record.audioReceipt = null;
+      record.dialogueFingerprint = null;
       record.target_seconds = sceneInputs.time;
       if (subjectStateInfo.text) record.subject_state = subjectStateInfo.text;
       if (explicitStoryboardRef) {
@@ -1272,7 +1285,13 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   let splitPanelKeyframesUsed = autoSplitPanelKeyframes;
   let splitPanelKeyframesSourceUsed = autoSplitPanelKeyframesSource;
   let concatKfBundle = null;
+  let segmentAudioReceipt = null;
   try {
+    const plannedDurations = isPerPanelRoute
+      ? computePanelDurations(sceneInputs.time, effectiveH3Beats.slice(0, 4).length)
+      : [sceneInputs.time];
+    const prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
+      duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal });
     if (isPerPanelRoute) {
       const panelBeats = effectiveH3Beats.slice(0, 4);
       if (!panelBeats.length) {
@@ -1368,6 +1387,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           styleNegative: inherited.style_negative || formatPreset.styleLockNegative,
         });
         const panelIsCalm = isCalmNonBurstShot(pText);
+        pVoices = []; // Never condition H3 on audio timbre; voice refs were consumed by audio.cpp.
         const pH3 = buildH3StructuredPromptBlock({
           useFirstFrameLock: true,
           hasLastFrame: false,
@@ -1411,8 +1431,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           target_fps: sceneInputs.target_fps,
           first_frame: [kfRef],
           ...(baseRefEntries.length ? { references: baseRefEntries.map((e) => e.ref) } : {}),
-          ...(pVoices.length ? { audio_references: pVoices.map((e) => e.ref) } : {}),
-          prompt: panelPromptParts.join("\n\n"),
+          audio: "none",
+          prompt: silentH3Prompt(panelPromptParts.join("\n\n")),
         };
         const pRes = await runBoundScene(framework, {
           scene: "video",
@@ -1430,22 +1450,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         collectedOutputs.push(...(pRes.outputs || []));
       }
 
-      if (typeof framework?.localExport?.writePlan !== "function") {
-        throw new Error("当前环境缺少 localExport，无法拼接逐格首帧子镜头");
-      }
-      const stitched = await framework.localExport.writePlan({
-        kind: "concat-segment-clips",
-        clips: collectedSubClips.map((c) => ({ runId: c.runId, files: c.files })),
-        title: `${label} ${segment}`,
-      });
-      if (!stitched?.file) {
-        throw new Error("子镜头拼接完成但未返回合成视频路径");
-      }
       subClips = collectedSubClips;
       finishedRunId = collectedSubClips[0].runId;
       outputs = collectedOutputs;
-      files = [stitched.file];
-      concatKfBundle = stitched;
+      files = collectedSubClips[0].files;
     } else {
       const res = await runBoundScene(framework, {
         scene: "video",
@@ -1457,6 +1465,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       files = extractFinalByType(outputs, "video_list");
       if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
     }
+    const mixed = await mixDialogue({ framework, prepared,
+      clips: subClips ? subClips.map(c => ({ runId: c.runId, files: [c.files[0]] })) : [{ runId: finishedRunId, files: [files[0]] }],
+      title: `${label} ${segment}`, signal });
+    files = [mixed.file];
+    outputs = [{ key: "result", type: "video_list", value: files }];
+    segmentAudioReceipt = mixed.audioReceipt;
+    if (!dialogueInfo.entries.length) segmentAudioReceipt = { ...segmentAudioReceipt, dialogueFingerprint: null, sources: [] };
+    concatKfBundle = mixed;
   } catch (error) {
     const failedRes = await updateDoc(
       framework,
@@ -1552,6 +1568,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         status: "completed",
         packageRunId: runId,
         sceneRunId: finishedRunId,
+        audioMode: segmentAudioMode,
+        audioReceipt: segmentAudioReceipt,
+        dialogueFingerprint: segmentAudioReceipt?.dialogueFingerprint ?? null,
         productionRoute,
         panelSplitMode,
         ...(subClips ? { subClips } : {}),
@@ -1688,6 +1707,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   });
   const segmentsSoFar = sortSegmentIds(updated?.value?.segments || { [segment]: { segment } });
   const receipt = {
+    audioMode: segmentAudioMode,
+    audioReceipt: segmentAudioReceipt,
     mode: isFirstFrameRefsRoute ? "I2VA_Ref2VA" : (extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"))),
     productionRoute,
     panelSplitMode,

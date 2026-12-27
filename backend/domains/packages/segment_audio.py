@@ -1,0 +1,229 @@
+"""Host-owned complete dialogue tracks; tickets and receipts are never client attestations."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import shutil
+from typing import Any
+from uuid import uuid4
+
+from backend.core.errors import ApiError
+from backend.engine.providers.video_postproc import run_process
+
+
+@asynccontextmanager
+async def execution_cancel(execution):
+    event = asyncio.Event()
+    async def watch():
+        while True:
+            if execution.is_cancel_requested and execution.is_cancel_requested():
+                event.set()
+                return
+            await asyncio.sleep(0.05)
+    if execution.is_cancel_requested and execution.is_cancel_requested():
+        raise ApiError(409, "RUN_CANCELLED", "本次音轨处理已取消")
+    task = asyncio.create_task(watch())
+    try:
+        yield event
+        if event.is_set() or (execution.is_cancel_requested and execution.is_cancel_requested()):
+            raise ApiError(409, "RUN_CANCELLED", "本次音轨处理已取消")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _process(args, work, cancel):
+    code, _stdout, stderr = await run_process(args, cwd=work, timeout_seconds=1200, cancel_event=cancel)
+    if code:
+        raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"音轨处理失败：{stderr.decode('utf-8', 'replace')[-300:]}")
+    if cancel.is_set():
+        raise ApiError(409, "RUN_CANCELLED", "本次音轨处理已取消")
+
+
+async def _probe(host, path, cancel):
+    code, stdout, _stderr = await run_process([await host._ffprobe_path(), "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+        cwd=path.parent, timeout_seconds=30, cancel_event=cancel)
+    try:
+        info = json.loads(stdout) if code == 0 else {}
+        streams = info.get("streams", [])
+        video = next((s for s in streams if s.get("codec_type") == "video"), None)
+        duration = float((video or {}).get("duration") or info.get("format", {}).get("duration") or 0)
+    except (ValueError, TypeError):
+        raise ApiError(502, "MEDIA_PROBE_FAILED", "无法确认媒体实际时长") from None
+    if not math.isfinite(duration) or duration <= 0:
+        raise ApiError(502, "MEDIA_PROBE_FAILED", "无法确认媒体实际时长")
+    return duration, sum(s.get("codec_type") == "audio" for s in streams), video
+
+
+async def _upload(host, path, execution, name, kind):
+    saved = await host._assets.upload_asset(raw_bytes=path.read_bytes(), raw_filename_header=path.name, asset_id=None,
+        name=name, kind=kind, project=execution.package_id, owner_user_id=execution.owner_user_id,
+        expected_revision=None, enforce_quota=False)
+    return saved.reference
+
+
+async def export_segment_audio(host, plan: dict[str, Any], execution) -> dict[str, Any]:
+    parent = await host._packages.get_package_run(execution.package_run_id)
+    if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "本段场景包运行不存在")
+    async with execution_cancel(execution) as cancel:
+        work = host._export_path(execution.package_run_id, f".segment-{uuid4().hex}")
+        work.mkdir(parents=True, exist_ok=False)
+        try:
+            if plan.get("phase") == "prepare":
+                return await _prepare(host, plan, execution, work, cancel)
+            if plan.get("phase") == "mix":
+                return await _mix(host, plan, execution, work, cancel)
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "segment-audio phase 仅支持 prepare/mix")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+async def _prepare(host, plan, execution, work, cancel):
+    target = plan.get("targetDurationSec")
+    if type(target) not in (int, float) or not math.isfinite(target) or not 3 <= target <= 120:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 3–120s")
+    policy = plan.get("longAudioPolicy", "reject")
+    if policy not in ("reject", "atempo"):
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "长对白只支持 reject 或显式 atempo")
+    tracks = plan.get("tracks")
+    if not isinstance(tracks, list) or len(tracks) > 100:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "完整台词音轨需要数组，最多100条")
+    paths, sources = [], []
+    for idx, item in enumerate(tracks):
+        if not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip():
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "对白音轨缺少完整台词")
+        source = item.get("audio")
+        # Only backend-archived audio.cpp output, never owner asset with a source= claim.
+        content, suffix = await host._export_source(source, "audio", execution)
+        run = await host._source_run(item.get("runId"), execution)
+        original = host._archive_file(source, run.runId, "audio")
+        receipt_path = original.with_suffix(original.suffix + ".audio-source.json") if original else None
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path else {}
+        except (OSError, ValueError):
+            receipt = {}
+        digest = sha256(content).hexdigest()
+        if (receipt.get("provider") != "core.audiocpp_tts" or receipt.get("runId") != run.runId
+                or receipt.get("sha256") != digest or not receipt.get("model")
+                or receipt.get("textSha256") != sha256(item["line"].encode("utf-8")).hexdigest()):
+            raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "对白必须有后端 audio.cpp 真实来源与文本回执")
+        path = work / f"voice-{idx}{suffix}"
+        path.write_bytes(content)
+        duration, count, _ = await _probe(host, path, cancel)
+        if count != 1:
+            raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "对白必须有一条完整音轨")
+        paths.append(path)
+        sources.append({**receipt, "durationSec": duration, "speaker": str(item.get("speaker") or ""),
+            "lineFingerprint": sha256(json.dumps([item.get("speaker", ""), item["line"]], ensure_ascii=False).encode()).hexdigest()})
+    before = sum(s["durationSec"] for s in sources)
+    if before > target and policy != "atempo":
+        raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", f"完整对白 {before:.6f}s 超过帧格片长 {target:.6f}s，H3 尚未调用")
+    factor = before / (target - 0.05) if before > target else 1.0
+    if factor > 8:
+        raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "显式 atempo 也不能超过8倍")
+    ffmpeg = await host._ffmpeg_path()
+    complete = work / "dialogue.wav"
+    if paths:
+        args = [ffmpeg, "-nostdin", "-v", "error", "-y"]
+        for path in paths:
+            args += ["-i", str(path)]
+        filters = [f"[{i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]" for i in range(len(paths))]
+        filters += ["".join(f"[a{i}]" for i in range(len(paths))) + f"concat=n={len(paths)}:v=0:a=1[full]"]
+        tempos, left = [], factor
+        while left > 2:
+            tempos.append("atempo=2")
+            left /= 2
+        if factor != 1:
+            tempos.append(f"atempo={left:.12f}")
+        filters += ["[full]" + ",".join([*tempos, "anull"]) + "[out]"]
+        await _process([*args, "-filter_complex", ";".join(filters), "-map", "[out]", "-c:a", "pcm_s16le", str(complete)], work, cancel)
+        after, _, _ = await _probe(host, complete, cancel)
+        if after > target:
+            raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "atempo 后完整对白仍越界，禁止截断")
+    else:
+        after = 0.0
+    fingerprint = sha256(json.dumps([s["lineFingerprint"] for s in sources], ensure_ascii=False).encode()).hexdigest() if sources else None
+    ticket = uuid4().hex
+    stored_wav = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
+    receipt = {"packageRunId": execution.package_run_id, "ownerUserId": execution.owner_user_id,
+        "sources": sources, "beforeDurationSec": before, "afterDurationSec": after, "atempoFactor": factor,
+        "targetDurationSec": target, "dialogueFingerprint": fingerprint, "sampleRate": 48000, "channels": 2}
+    ref = None
+    if paths:
+        complete.replace(stored_wav)
+        receipt["sha256"] = sha256(stored_wav.read_bytes()).hexdigest()
+        ref = await _upload(host, stored_wav, execution, "完整段对白", "audio")
+        receipt["trackRef"] = ref
+    stored_receipt = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
+    stored_receipt.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    return {"ticket": ticket, "ref": ref, "audioReceipt": receipt}
+
+
+async def _mix(host, plan, execution, work, cancel):
+    ticket = plan.get("ticket")
+    if not isinstance(ticket, str) or len(ticket) != 32 or any(c not in "0123456789abcdef" for c in ticket):
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "缺少本段音轨票据")
+    stored = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
+    try:
+        receipt = json.loads(stored.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ApiError(404, "OBJECT_NOT_FOUND", "本段音轨票据不存在") from None
+    if receipt.get("packageRunId") != execution.package_run_id or receipt.get("ownerUserId") != execution.owner_user_id:
+        raise ApiError(404, "OBJECT_NOT_FOUND", "本段音轨票据不存在")
+    clips = plan.get("clips")
+    if not isinstance(clips, list) or not 1 <= len(clips) <= 12:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "需要1–12条无声H3子镜头")
+    paths, children, duration = [], [], 0.0
+    for idx, clip in enumerate(clips):
+        run = await host._source_run(clip.get("runId"), execution)
+        files = clip.get("files")
+        if not isinstance(files, list) or len(files) != 1:
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "每个H3子镜头需要一个主视频")
+        content, suffix = await host._export_source(files[0], "video", execution)
+        path = work / f"raw-{idx}{suffix}"
+        path.write_bytes(content)
+        seconds, count, video = await _probe(host, path, cancel)
+        if count:
+            raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含音轨，禁止混音/交付")
+        if not video or seconds < 3:
+            raise ApiError(400, "INVALID_EXPORT_SOURCE", "H3每镜必须至少3s")
+        paths.append(path)
+        duration += seconds
+        children.append({"runId": run.runId, "sha256": sha256(content).hexdigest(), "durationSec": seconds})
+    if receipt["afterDurationSec"] > duration:
+        raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "完整对白超过实测H3片长，禁止截断")
+    ffmpeg = await host._ffmpeg_path()
+    raw = work / "segment-raw.mp4"
+    if len(paths) == 1:
+        shutil.copyfile(paths[0], raw)
+    else:
+        listing = work / "concat.txt"
+        listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in paths), encoding="utf-8")
+        await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-an", "-c:v", "copy", str(raw)], work, cancel)
+    mixed = work / "segment-mixed.mp4"
+    track = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
+    if receipt["sources"]:
+        if not track.is_file() or sha256(track.read_bytes()).hexdigest() != receipt.get("sha256"):
+            raise ApiError(409, "AUDIO_SOURCE_UNVERIFIED", "完整段轨不匹配后端票据")
+        graph = f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={duration:.9f},alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"
+        await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(raw), "-i", str(track), "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-af", graph, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(mixed)], work, cancel)
+    else:
+        shutil.copyfile(raw, mixed)
+        graph = "none"
+    _, final_count, _ = await _probe(host, mixed, cancel)
+    if final_count != bool(receipt["sources"]):
+        raise ApiError(502, "AUDIO_MIX_INVALID", "最终音轨数量不匹配完整对白")
+    raw_ref = await _upload(host, raw, execution, "H3无声raw", "video")
+    ref = await _upload(host, mixed, execution, "audio.cpp外轨成片", "video")
+    receipt.update(durationSec=duration, rawAudioStreamCount=0, mixedAudioStreamCount=final_count,
+        h3Children=children, rawRef=raw_ref, mixedRef=ref, mixedSha256=sha256(mixed.read_bytes()).hexdigest(), mixFilter=graph)
+    # Receipt is written before derived QC so an optional QC failure cannot lose provenance.
+    stored.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    kf = await host._extract_keyframes_from_path(mixed, title=str(plan.get("title") or "segment"), execution=execution)
+    return {"file": ref.get("previewUrl"), "ref": ref, "audioReceipt": receipt, **kf}
