@@ -235,9 +235,12 @@ class ExtensionDiscoveryTests(unittest.TestCase):
         self.assertFalse(reg.for_package("story_video").creation_fence)
         self.assertEqual(
             reg.for_package("drama_studio").export_kinds,
-            ("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
+            ("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips", "segment-audio"),
         )
-        self.assertEqual(reg.for_package("drama_episode").export_kinds, reg.for_package("drama_studio").export_kinds)
+        self.assertEqual(reg.for_package("drama_episode").export_kinds,
+                         ("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"))
+        self.assertTrue(callable(reg.for_package("drama_studio").export_handlers["segment-audio"]))
+        self.assertNotIn("segment-audio",reg.for_package("drama_episode").export_handlers)
         self.assertEqual(reg.for_package("story_video").export_kinds, ("story-video", "story-timeline"))
         self.assertEqual(reg.for_package("drama_studio").export_video_filename, "episode.mp4")
         self.assertEqual(reg.for_package("drama_episode").export_video_filename, "episode.mp4")

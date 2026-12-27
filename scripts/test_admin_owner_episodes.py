@@ -194,6 +194,39 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         return await self.repo.get_package_run(receipt["packageRunId"])
 
 
+    async def _audio_export(self, plan, execution):
+        """Boundary double only: operator tests keep real Bun/store/asset ACLs.
+
+        Real provenance, ffprobe and PCM are exercised by ExternalMixTests and
+        HostTicketTests, not inferred from this synthetic response.
+        """
+        self.assertEqual(execution.package_id, PACKAGE)
+        tickets = self.__dict__.setdefault("_fixture_audio_tickets", {})
+        phase = plan.get("phase")
+        if phase == "prepare":
+            ticket = uuid4().hex
+            tracks = plan["tracks"]
+            fingerprint = _digest(tracks) if tracks else None
+            receipt = {"ticket": ticket, "packageRunId": execution.package_run_id,
+                       "ownerUserId": execution.owner_user_id, "sources": tracks,
+                       "dialogueFingerprint": fingerprint, "afterDurationSec": .5 * len(tracks)}
+            tickets[ticket] = receipt
+            return {"ticket": ticket, "audioReceipt": receipt}
+        receipt = tickets[plan["ticket"]]
+        self.assertEqual((receipt["packageRunId"],receipt["ownerUserId"]),
+                         (execution.package_run_id,execution.owner_user_id))
+        if phase == "cleanup":
+            tickets.pop(plan["ticket"])
+            return {"cleaned": True, "ticket": plan["ticket"]}
+        self.assertEqual(phase,"mix")
+        run_id = plan["clips"][0]["runId"]
+        file = "/fixture/mixed-" + run_id + ".mp4"
+        receipt = {**receipt, "rawAudioStreamCount": 0, "mixedAudioStreamCount": int(bool(receipt["sources"])),
+                   "h3Children": plan["clips"], "durationSec": 3}
+        return {"file": file, "ref": {"assetId": "fixture-mixed-"+run_id, "assetVersion": 1},
+                "ticket": receipt["ticket"], "audioReceipt": receipt,
+                "qc": {"probe": {"durationSec": 3, "hasAudio": bool(receipt["sources"])}}}
+
     async def _seed_retake(self, *, add_foreign_ref_to_old_ledger=False):
         owner_a, owner_b = "card:sample-a", "card:sample-b"
         assets = AssetService(MemoryAssetRepo(), blob_root=self.tmp / "fixture-assets")
@@ -262,6 +295,8 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
 
         async def export(plan, execution):
             self.assertEqual(execution.owner_user_id, owner)
+            if plan["kind"] == "segment-audio":
+                return await self._audio_export(plan,execution)
             if plan["kind"] == "video-keyframes":
                 return {}  # optional frame QA is not an episode export
             self.assertEqual(plan["kind"], "episode-video")
@@ -360,7 +395,8 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code,200,result.text)
             completed = await self.wait_outcome(result.json())
             self.assertEqual(completed.status,"completed",completed.snapshot.get("error"))
-            return [(clip["runId"],clip["files"][0]["url"]) for clip in assemblies[-1]["segments"]]
+            return [(clip["runId"],clip["files"][0] if isinstance(clip["files"][0],str) else clip["files"][0]["url"])
+                    for clip in assemblies[-1]["segments"]]
 
         # The real assembly action reads the old video until the explicit selection below.
         prior_clips = await assemble("explicit-assemble-before-selection")
@@ -376,7 +412,9 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after_selection.value["segments"]["s03"]["activeTakeId"],candidate["takeId"])
         selected_clips = await assemble("explicit-assemble-after-selection")
         expected_clips = [*prior_clips]
-        expected_clips[2] = ("fixture-retake-video","/fixture/new-s03.mp4")
+        expected_clips[2] = ("fixture-retake-video","/fixture/mixed-fixture-retake-video.mp4")
+        self.assertEqual(candidate["audioReceipt"]["rawAudioStreamCount"],0)
+        self.assertRegex(candidate["audioReceipt"]["ticket"],r"^[0-9a-f]{32}$")
         self.assertEqual(selected_clips,expected_clips)
         self.assertEqual(len(assemblies),2)
 
@@ -392,6 +430,7 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
             sent.append(payload)
             self.fail("foreign image must never reach the provider")
         self.svc._scene_runner = scene
+        self.svc._export_writer = self._audio_export
         req = {**(await self.selected()),"expectedRevision":before.revision,"action":"produce_segment",
                "segment":"s03","requestId":"retake-forged-old-pointer","retake":{"cast":[foreign_ref]}}
         credit_before = (await self.credit.get_balance_summary(owner))[0]
@@ -410,15 +449,28 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         other = await self.repo.kv_get(PACKAGE,"card:sample-b/"+self.shard)
         old = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
         fixture = {**old.value, "series_bible": "Synthetic set, two plain wooden blocks on a desk."}
-        fixture["segments"] = {"S1": {**fixture["segments"]["S1"], "brief":"A wooden block tilts, then settles."}}
+        fixture["segments"] = {"S1": {**fixture["segments"]["S1"], "brief":"A wooden block tilts, then settles.",
+            "dialogue_entries": [{"speaker": "A", "line": "The block is steady."}]}}
         await self.repo.kv_set(PACKAGE,"card:sample-a/"+self.shard,expected_revision=old.revision,value=fixture)
         scenes, exports = [], []
         async def scene(entry, payload, execution):
             scenes.append((entry["key"],execution.owner_user_id,execution.principal.user_id))
+            if entry["key"] == "voice":
+                self.assertEqual(payload["inputValues"]["text"],"The block is steady.")
+                return {"status":"completed","runId":"synthetic-voice-run","outputs":[
+                    {"type":"audio_list","key":"audio","value":["/fixture/voice.wav"]}]}
+            if entry["key"] == "audio_review":
+                self.assertEqual(payload["inputValues"]["video"],["/fixture/mixed-synthetic-video-run.mp4"])
+                return {"status":"completed","runId":"synthetic-review-run","outputs":[
+                    {"type":"json","key":"review","value":{"passed": True, "score": 90,
+                        "transcript": [{"text": "The block is steady."}], "defects": []}}]}
+            self.assertEqual(payload["inputValues"]["audio"],"none")
             return {"status":"completed","runId":"synthetic-video-run","outputs":[
                 {"type":"video_list","key":"video","value":[{"url":"/test/clip.mp4","kind":"video"}]}]}
         async def export(plan, execution):
             exports.append((plan,execution.owner_user_id))
+            if plan["kind"] == "segment-audio":
+                return await self._audio_export(plan,execution)
             return {"url":"/test/assembled.mp4","mode":"simulated_export"}
         self.svc._scene_runner, self.svc._export_writer = scene, export
         base = await self.action()
@@ -428,9 +480,10 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         made = await self.wait_outcome(got.json())
         self.assertEqual(made.status,"completed",made.snapshot.get("error"))
         self.assertGreater(made.settled_credits,0)
-        self.assertEqual(scenes,[("video","card:sample-a","card:sample-a"),("audio_review","card:sample-a","card:sample-a")])
+        self.assertEqual(scenes,[("voice","card:sample-a","card:sample-a"),("video","card:sample-a","card:sample-a"),
+                                 ("audio_review","card:sample-a","card:sample-a")])
         self.assertTrue((await self.post("/actions",gen)).json()["replayed"])
-        self.assertEqual(len(scenes),2)
+        self.assertEqual(len(scenes),3)
         exports_before_assembly = len(exports)  # native generation may also create a synthetic QC preview
         detail = (await self.post("/inspect",await self.selected())).json()
         asm = {k:v for k,v in gen.items() if k != "segment"} | {
@@ -880,13 +933,14 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         begin, proceed = asyncio.Event(), asyncio.Event()
         async def lookup(_entry):
             begin.set(); await proceed.wait()
-            return 1, {"steps":[{"id":"synthetic","unitCredits":25}]}
+            return 1, "fixture-publication", {"steps":[{"id":"synthetic","unitCredits":25}]}
         old = await self.repo.kv_get(PACKAGE,"card:sample-a/"+self.shard)
         ep = {**old.value,"series_bible":"Quiet desk with two clean wooden blocks."}
         ep["segments"] = {"S1":{**ep["segments"]["S1"],"brief":"A wooden block lands upright."}}
         await self.repo.kv_set(PACKAGE,"card:sample-a/"+self.shard,expected_revision=old.revision,value=ep)
         with patch.object(bridge,"_workflow",side_effect=lookup):
             self.svc._scene_runner = bridge.run_scene
+            self.svc._export_writer = self._audio_export
             req = await self.action()
             req = {k:v for k,v in req.items() if k!="takeId"} | {"action":"produce_segment"}
             got = await self.post("/actions",req)

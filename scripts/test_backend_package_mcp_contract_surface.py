@@ -57,15 +57,17 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 # and dict key insertion order are pinned).
 # projected_actions/combined were refreshed when story_video and drama_studio switched
 # their voice bindings and voice options to audio.cpp voice_design (2026-12-27).
+# PR357 additionally exposes audio_mode/long_audio_policy/generate_sfx for run_segment,
+# and dub_tracks/generate_sfx for assemble_episode. Only these two action schemas and
+# allowed-field lists differ; all other baseline digests stay unchanged.
 BASELINE_PURE_DIGESTS: dict[str, str] = {
     "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
-    # R1 (2026-12-27): story_video create_story_video/assemble_story gained auto_subtitles.
-    # R2 (2026-12-27): drama_studio assemble_episode gained optional emit_editing_plan;
-    # only projected action schema/combined moved, HTTP digests stayed unchanged.
-    "combined": "07a50e2c77c3ea00fce751554c9377bf1ac16734c32b3e1babf427fad8b74639",
+    # Preserve main's story auto_subtitles and drama emit_editing_plan together
+    # with PR357 audio fields; regenerate on the combined schema, never pick a side.
+    "combined": "4fab818b63d7bcf7cb046f18e578537083d75959b98a7025cf61fff8d85c0fec",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "292ad6af95ad53ed978e1dd27419707264de22d57de9880340c71914811a9516",
+    "projected_actions": "aa10dbc33bfed0c9d490f7742131eec01d8f7ff42eac8aac87e845ef273b740a",
     "projected_resources": "b7cd6e8156842e7d3d248ec74ff21f7e051932da5e5b904dc3a84bfa0e5a3d3d",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

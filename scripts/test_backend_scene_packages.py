@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
 from io import BytesIO
+import math
+import shutil
+import subprocess
 import json
 from pathlib import Path
 import tempfile
@@ -54,9 +58,25 @@ class _MediaProvider:
         self.calls = []
         self.failure = False
         self.empty = False
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.ffprobe = shutil.which("ffprobe")
 
     async def validate_config(self, config):
         pass
+
+    def _make_video(self, ctx, seconds):
+        root = self.root / "runs" / str(ctx.run_id) / "outputs" / "media"
+        root.mkdir(parents=True, exist_ok=True)
+        name = "result.mp4"
+        path = root / name
+        subprocess.run([self.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+            f"color=c=blue:s=64x64:r=24:d={seconds}", "-an", "-c:v", "libx264", str(path)],
+            check=True, capture_output=True)
+        from backend.engine.tela_foundation import write_tela_artifact_meta
+        write_tela_artifact_meta(path, {"provider": "core.tela", "audio": "none",
+            "checkpoint": "minimax-h3-cpu-fixture.safetensors", "filename": name,
+            "sha256": sha256(path.read_bytes()).hexdigest()})
+        return name, path
 
     async def execute(self, ctx):
         self.calls.append(ctx)
@@ -75,6 +95,21 @@ class _MediaProvider:
         return ProviderOutcome(status="completed", outputs={"result": media_collection(kind, [name], ctx.run_id)})
 
 
+class _CpuH3Provider(_MediaProvider):
+    """CPU media fixture behind the real executor, never the live Tela adapter."""
+    capability_id = "core.tela"
+
+    async def execute(self, ctx):
+        self.calls.append(ctx)
+        if ctx.inputs.get("audio") != "none":
+            return ProviderOutcome(status="failed", error_code="H3_NATIVE_AUDIO_FORBIDDEN")
+        seconds = (5 + math.ceil((math.ceil(max(3, float(ctx.inputs["time"])) * 24) - 5) / 17) * 17) / 24
+        name, path = self._make_video(ctx, seconds)
+        from backend.engine.tela_foundation import read_tela_artifact_meta
+        return ProviderOutcome(status="completed", outputs={"result": media_collection("video",[name],ctx.run_id),
+            "meta": read_tela_artifact_meta(path)})
+
+
 class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="zane_package_test_")
@@ -87,6 +122,8 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.provider = _MediaProvider(self.root)
         registry = ProviderRegistry()
         registry.register(self.provider)
+        self.video_provider = _CpuH3Provider(self.root)
+        registry.register(self.video_provider)
         self.executor = WorkflowExecutor(self.store, registry, ResourceScheduler())
         self.runs = RunService(self.store, executor=self.executor, data_dir=self.root, asset_service=self.assets)
         self.runtime = PackageRuntime(self.scenes, self.runs, self.assets, self.repo, data_dir=self.root)
@@ -126,17 +163,18 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             "inputs": [{"key": k, "type": t} for k, t in [
                 ("prompt", "textarea"), ("images", "image_list"), ("reference_images", "image_list"),
                 ("shots", "json"), ("content", "textarea"), ("provider", "select"), ("mp", "select"),
-                ("ratio", "select"), ("model", "select"), ("time", "number"),
+                ("ratio", "select"), ("model", "select"), ("time", "number"), ("audio", "select"),
                 ("text", "textarea"), ("mode", "text"), ("voice", "text"), ("reference_audio", "audio_list"),
                 ("opening_sheet", "image_list"), ("contact_sheet", "image_list"), ("preview_frames", "image_list"),
                 ("video", "video_list"), ("brief", "textarea"), ("image_guide", "textarea"),
                 ("story", "textarea"), ("title", "text"), ("story_track", "text"),
                 ("constraints", "textarea"), ("series_bible", "textarea"), ("symbolic_prop_mode", "text")]],
-            "steps": [{"id": "generate", "name": "generate", "kind": "capability", "capabilityId": "core.code",
+            "steps": [{"id": "generate", "name": "generate", "kind": "capability",
+                       "capabilityId": "core.tela" if package_id == "drama_studio" and key == "video" else "core.code",
                        "capabilityConfig": {"mediaKind": kind, "revisionMarker": key},
                        "inputs": [{"key": k, "sourceRef": f"input.{k}"} for k in
                                   ("prompt", "reference_images", "shots", "content", "provider", "mp",
-                                   "ratio", "model", "time", "images")],
+                                   "ratio", "model", "time", "images", "audio")],
                        "outputs": [{"key": output_key, "type": output_type}]}],
         }
         try:
@@ -486,7 +524,10 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         )
         seg_out = self.output(seg_run)
         src_run_id = seg_out["sceneRunId"]
-        src_video_url = seg_out["result"][0]
+        src_video_url = f"/api/v1/self/runs/{src_run_id}/media/result.mp4"
+        self.assertNotEqual(seg_out["result"][0],src_video_url)
+        self.assertEqual(seg_out["receipt"]["audioReceipt"]["rawAudioStreamCount"],0)
+        self.assertEqual(self.video_provider.calls[0].inputs["audio"],"none")
 
         # 1. _outputs extracts structured JSON and nested batched items[].images
         media_dir = self.runtime._run_root / src_run_id / "outputs" / "media"
