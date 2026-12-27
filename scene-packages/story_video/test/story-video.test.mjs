@@ -69,6 +69,7 @@ function createMockFramework() {
           imageCount: plan.images.length,
           narrationCount: plan.narrationAudios.length,
           subtitleCount: plan.cues.length,
+          cues: plan.cues.map((cue, index) => ({ start: index, end: index + 1, text: cue.text })),
           hasBgm: Boolean(plan.bgmAudio),
         };
       },
@@ -185,6 +186,27 @@ describe("story_video v3.0.0 — backward-compatible one-click mode", () => {
     expect(plan.motion).toBe("static");
     expect(plan.transition).toBe("cut");
     expect(res.outputs.hasBgm).toBe(false);
+  });
+
+  test("auto_subtitles=false asks the host not to burn subtitles but still returns cues", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+    const res = await pkg.run({
+      inputs: {
+        story: "第一句故事。\n第二句故事。",
+        narrative_gate: "off",
+        images: [{ assetId: "img-1", assetVersion: 1 }],
+        voice_audio: [{ assetId: "aud-1", assetVersion: 1 }],
+        bgm_mode: "none",
+        auto_subtitles: false,
+      },
+    });
+
+    const plan = fw.exportPlans[0];
+    expect(plan.subtitleBurn).toBe(false);
+    expect(plan.cues.length).toBeGreaterThan(0);
+    expect(res.outputs.autoSubtitles).toBe(false);
+    expect(res.outputs.cues.length).toBeGreaterThan(0);
   });
 
   test("rejects when neither story nor voice_audio is provided", async () => {

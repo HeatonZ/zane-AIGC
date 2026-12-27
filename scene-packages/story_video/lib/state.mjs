@@ -416,6 +416,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     subtitle_position: pickStr("subtitle_position", "center"),
     subtitle_size: pickStr("subtitle_size", "large"),
     subtitle_color: pickStr("subtitle_color", "white_outline"),
+    auto_subtitles: pickBool("auto_subtitles", true),
     bgm_mode: pickStr("bgm_mode", "none"),
     bgm_prompt: pickStr("bgm_prompt", ""),
     bgm_volume: Math.max(0.05, Math.min(0.5, pickNum("bgm_volume", 0.18))),

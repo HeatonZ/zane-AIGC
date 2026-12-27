@@ -66,6 +66,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const subtitleColor = VALID_COLORS.has(String(inputs.subtitle_color || "white_outline"))
     ? String(inputs.subtitle_color || "white_outline")
     : "white_outline";
+  const autoSubtitles = normalizeBool(inputs.auto_subtitles, true);
   const bgmMode = VALID_BGM_MODES.has(String(inputs.bgm_mode || "none"))
     ? String(inputs.bgm_mode || "none")
     : "none";
@@ -280,6 +281,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     narrationAudios,
     ...(bgmAudio ? { bgmAudio, bgmVolume } : {}),
     cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
+    subtitleBurn: autoSubtitles,
     ratio,
     motion,
     transition,
@@ -321,6 +323,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         size: subtitleSize,
         color: subtitleColor,
       },
+      autoSubtitles,
       ...(Array.isArray(composed.cues) && composed.cues.length
         ? { cues: composed.cues }
         : {}),

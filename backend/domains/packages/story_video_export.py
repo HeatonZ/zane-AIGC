@@ -113,9 +113,10 @@ async def compose_story_video_export(
                 cues = explicit if explicit else distribute_cue_timings(texts, total_duration)
 
         subtitle_cfg = plan.get("subtitle") if isinstance(plan.get("subtitle"), dict) else {}
+        subtitle_burn = plan.get("subtitleBurn") is not False
         ass_content = build_story_ass(cues, width=width, height=height, subtitle_cfg=subtitle_cfg)
         ass_filename: str | None = None
-        if ass_content:
+        if ass_content and subtitle_burn:
             ass_filename = "subtitles.ass"
             (work_dir / ass_filename).write_text(ass_content, encoding="utf-8")
 
@@ -173,6 +174,7 @@ async def compose_story_video_export(
         "imageCount": len(image_paths),
         "narrationCount": len(narration_paths),
         "subtitleCount": len(cues),
+        "burnSubtitles": subtitle_burn,
         "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in cues],
         "hasBgm": bgm_path is not None,
     }

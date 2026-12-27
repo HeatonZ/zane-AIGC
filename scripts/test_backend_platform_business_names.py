@@ -152,7 +152,7 @@ class StoryVideoExportContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         rt._materialize_story_media = fake_materialize
         rt._probe_audio_duration = fake_duration
 
-    def _patch_story_process(self, calls: list, *, rc: int = 0, ftyp: bool = True):
+    def _patch_story_process(self, calls: list, *, rc: int = 0, ftyp: bool = True, require_ass: bool = True):
         from unittest import mock
 
         import backend.domains.packages.story_video_export as sv_export
@@ -160,7 +160,7 @@ class StoryVideoExportContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         async def fake_run_process(args, *, cwd, timeout_seconds, cancel_event=None, env=None, stdin_bytes=None):
             calls.append(list(args))
             ass_path = Path(cwd) / "subtitles.ass"
-            if not ass_path.is_file():
+            if require_ass and not ass_path.is_file():
                 return 3, b"", b"missing subtitles.ass"
             if rc != 0:
                 return rc, b"", b"ffmpeg boom"
@@ -248,6 +248,32 @@ class StoryVideoExportContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         served = await rt.read_export("story_video", "prun1", pr)
         self.assertEqual(served.media_type, "video/mp4")
         self.assertIn(b"ftyp", served.raw_body[:16])
+
+    async def test_story_video_export_can_skip_burning_subtitles(self) -> None:
+        rt, repo, _ = self._runtime()
+        self._seed_story_parent(repo)
+        self._install_fake_media(rt)
+        calls: list = []
+        ex = PackageExecution("story_video", "prun1", None, "u1")
+        plan = {
+            "kind": "story-video",
+            "images": ["img-a"],
+            "narrationAudios": ["voice-a"],
+            "cues": ["你好"],
+            "subtitleBurn": False,
+        }
+        with self._patch_story_process(calls, require_ass=False):
+            out = await rt.write_export(plan, ex)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(out["subtitleCount"], 1)
+        self.assertFalse(out["burnSubtitles"])
+        self.assertEqual(out["cues"], [{"start": 0.0, "end": 3.0, "text": "你好"}])
+        args = calls[0]
+        self.assertFalse(any("ass=" in str(arg) for arg in args))
+        filter_script = next((Path(arg) for arg in args if str(arg).endswith(".ffscript")), None)
+        if filter_script is not None and filter_script.is_file():
+            self.assertNotIn("ass=", filter_script.read_text(encoding="utf-8"))
 
     async def test_story_video_export_error_codes_and_gates(self) -> None:
         rt, repo, _ = self._runtime()

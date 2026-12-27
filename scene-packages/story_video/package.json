@@ -276,6 +276,13 @@
         "defaultValue": "white_outline"
       },
       {
+        "key": "auto_subtitles",
+        "type": "boolean",
+        "label": "自动烧入字幕（关闭后成片无字幕，字幕文本仍随回执 cues 返回）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
         "key": "bgm_mode",
         "type": "select",
         "label": "配套音乐",
@@ -671,6 +678,7 @@
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
+            "auto_subtitles",
             "bgm_mode",
             "bgm_prompt",
             "bgm_audio",
@@ -1140,6 +1148,7 @@
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
+            "auto_subtitles",
             "motion",
             "transition",
             "with_cover",
