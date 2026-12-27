@@ -33,6 +33,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     () => createEmptyStory(series, episodeNo),
   );
   const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
+  const autoSubtitles = normalizeBool(ctx.auto_subtitles, true);
 
   // 1. 旁白音轨：有缓存直接复用，未生成则自动补跑一次 TTS
   let reusedVoice = Boolean(storyDoc.narration?.audio && !storyDoc.narration?.stale);
@@ -100,6 +101,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     narrationAudios: [storyDoc.narration.audio],
     ...(bgmAudio ? { bgmAudio, bgmVolume: ctx.bgm_volume } : {}),
     cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
+    subtitleBurn: autoSubtitles,
     ratio: ctx.ratio,
     motion: ctx.motion,
     transition: ctx.transition,
@@ -120,6 +122,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     height: composed.height,
     imageCount: composed.imageCount,
     subtitleCount: composed.subtitleCount,
+    autoSubtitles,
     hasBgm: Boolean(composed.hasBgm),
     speechRate: { totalChars, duration: composed.duration, charsPerSec },
     cues: Array.isArray(composed.cues) ? composed.cues : [],
@@ -152,6 +155,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
       height: composed.height,
       imageCount: composed.imageCount,
       subtitleCount: composed.subtitleCount,
+      autoSubtitles,
       hasBgm: Boolean(composed.hasBgm),
       reusedVoice,
       ...(coverUrl ? { cover: coverUrl } : {}),
