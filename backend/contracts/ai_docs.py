@@ -113,19 +113,24 @@ def _table_cell(value: object) -> str:
     return " ".join(str(value or "-").split()).replace("|", "\\|")
 
 
+def _contribution_doc_note(contribution: Any) -> str:
+    """Return the contribution's own note without its markdown table decoration."""
+    return str(getattr(contribution, "doc_note", "") or "").strip().rstrip("|").rstrip()
+
+
 def render_mcp_tools(registry: Any | None = None) -> str:
     """Describe only the MCP endpoints and tools the server actually mounts.
 
-    Base tools come from ``package_mcp._base_tool_definitions`` and operator
-    tools come from 各扩展契约声明的运营工具; the HTTP surface is never
-    presented as if all of it were reachable over MCP.
+    Base tools come from ``package_mcp._base_tool_definitions``; each extension
+    admin contribution is rendered as its own endpoint section so operator tools
+    are never regrouped under another business's endpoint. Tool summaries still
+    come from the live OperationRegistry, keyed by MCP tool name.
     """
     from backend.contracts.package_mcp import _base_tool_definitions
     from backend.domains.packages.extensions import get_default_extension_registry
 
     base_tools = _base_tool_definitions(has_credits=True, has_assets=True, has_runs=True)
     contributions = get_default_extension_registry().admin_contributions()
-    operator_names = sorted({name for c in contributions for name in c.tool_names})
     admin_rows = [
         f"| `POST {c.endpoint}` | `{c.doc_source}` | {len(c.tool_names)} |" + c.doc_note
         for c in contributions
@@ -156,19 +161,20 @@ def render_mcp_tools(registry: Any | None = None) -> str:
         lines.append(
             f"| `{tool['name']}` | {'read' if read_only else 'write'} | {_table_cell(tool.get('description'))} |"
         )
-    lines.extend(
-        [
-            "",
-            f"## `POST /mcp/admin/drama-episodes` 运营工具（{len(operator_names)}）",
-            "",
-            "要求 admin 角色，并携带该管理入口的分集操作凭据；普通管理员凭证不可用。",
-            "",
-            "| 工具 | 说明 |",
-            "| --- | --- |",
-        ]
-    )
-    for name in operator_names:
-        lines.append(f"| `{name}` | {_table_cell(summaries.get(name))} |")
+    for contribution in contributions:
+        note = _contribution_doc_note(contribution)
+        lines.extend(
+            [
+                "",
+                f"## `POST {contribution.endpoint}` 运营工具（{len(contribution.tool_names)}）",
+                "",
+            ]
+        )
+        if note:
+            lines.extend([note, ""])
+        lines.extend(["| 工具 | 说明 |", "| --- | --- |"])
+        for name in sorted(contribution.tool_names):
+            lines.append(f"| `{name}` | {_table_cell(summaries.get(name))} |")
     lines.extend(
         [
             "",
