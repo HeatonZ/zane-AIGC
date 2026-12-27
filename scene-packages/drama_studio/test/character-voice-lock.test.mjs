@@ -3,7 +3,14 @@ import createPackage from "../index.mjs";
 import { assetRefIdentity, episodeStoreKey, mergeAssetRefsWithOverride, seriesStoreKey } from "../lib/state.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
 
-test("generate_assets auto-generates & locks character voices via voice_qwen3_tts and run_segment passes audio_references in Ref2VA", async () => {
+test("voice executor binds voice_audiocpp_tts", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
+  expect(pkgJson.zaneScenePackage.executors.find((e) => e.key === "voice")).toEqual({ key: "voice", sceneId: "voice_audiocpp_tts", versionId: "latest" });
+});
+
+test("generate_assets auto-generates & locks character voices via audio.cpp and run_segment passes audio_references in Ref2VA", async () => {
   const mock = createMockFramework({
     visual_assets: ({ runId }) => ({
       runId,

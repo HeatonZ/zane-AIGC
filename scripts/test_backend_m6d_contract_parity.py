@@ -32,7 +32,6 @@ from backend.domains.runs.service import RunService
 from backend.domains.scenes.repo import MemorySceneRepo
 from backend.domains.scenes.service import SceneService
 from backend.domains.settings.repo import MemorySettingsRepo
-from backend.domains.settings.service import QwenTtsSettingsService
 from backend.domains.settings.system_service import ConnectionSettingsUpdate, SystemSettingsService
 from backend.engine.executor import WorkflowExecutor
 from backend.engine.providers.core import build_default_provider_registry
@@ -80,10 +79,9 @@ class TestM6dContractParity(unittest.TestCase):
                 credit_repo = MemoryCreditRepo()
                 credit_svc = CreditService(credit_repo)
                 settings_repo = MemorySettingsRepo()
-                qwen_svc = QwenTtsSettingsService(settings_repo)
                 scheduler = ResourceScheduler()
                 sys_svc = SystemSettingsService(
-                    settings_repo, qwen_service=qwen_svc, scheduler=scheduler, data_dir=data_dir
+                    settings_repo, scheduler=scheduler, data_dir=data_dir
                 )
                 await sys_svc.put_connections(
                     ConnectionSettingsUpdate(
@@ -140,7 +138,6 @@ class TestM6dContractParity(unittest.TestCase):
                     auth_resolver=resolve_test_principal,
                     auth_service=auth_svc,
                     credit_service=credit_svc,
-                    settings_service=qwen_svc,
                     system_settings_service=sys_svc,
                     scene_service=scene_svc,
                     asset_service=asset_svc,

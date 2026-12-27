@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     from backend.domains.packages.service import CodePackageService
     from backend.domains.runs.service import RunService
     from backend.domains.scenes.service import SceneService
-    from backend.domains.settings.service import QwenTtsSettingsService
 
 AuthResolver = Callable[[Request], Awaitable[Principal | None]]
 StaticProxyFn = Callable[[str, str], Awaitable["ProxiedAsset | None"]]
@@ -185,7 +184,6 @@ def create_app(
     auth_resolver: AuthResolver | None = None,
     auth_service: AuthService | None = None,
     credit_service: CreditService | None = None,
-    settings_service: QwenTtsSettingsService | None = None,
     system_settings_service: Any | None = None,
     scene_service: SceneService | None = None,
     asset_service: AssetService | None = None,
@@ -234,10 +232,6 @@ def create_app(
         from backend.domains.credits.routes import register_credit_routes
 
         register_credit_routes(registry, credit_service)
-    if settings_service is not None:
-        from backend.domains.settings.routes import register_settings_routes
-
-        register_settings_routes(registry, settings_service)
     if system_settings_service is not None:
         from backend.domains.settings.system_routes import register_system_settings_routes
 

@@ -17,7 +17,7 @@ import {
   toRuntimeMediaRef,
   updateDoc,
 } from "../state.mjs";
-import { resolveEffectiveVoiceInstruct } from "../style_presets.mjs";
+import { resolveAudioCppVoiceInstruct } from "../style_presets.mjs";
 
 export async function synthesizeVoice({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
@@ -50,7 +50,8 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     const voiceRef = normalizeMediaList(inputs.voice_reference).length
       ? normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean)
       : (ctx.voice_reference || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
-    const voiceInstruct = resolveEffectiveVoiceInstruct({
+    const voiceInstruct = resolveAudioCppVoiceInstruct({
+      voice: ctx.voice,
       stylePreset: ctx.style_preset,
       voiceInstruct: ctx.voice_instruct,
     });
@@ -58,9 +59,7 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
       scene: "tts",
       inputValues: {
         text: lines.join("\n"),
-        mode: voiceRef.length ? "voice_clone" : "custom_voice",
-        speaker: ctx.voice,
-        voice: ctx.voice,
+        mode: voiceRef.length ? "voice_clone" : "voice_design",
         instruct: voiceInstruct,
         ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
       },

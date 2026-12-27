@@ -26,31 +26,6 @@
 | `preview_rerun` | read |
 | `rerun` | execute |
 
-### qwen3-tts-step
-
-不依赖 ComfyUI 的本机 Qwen3-TTS 通用步骤：管理员配置独立 Python runner，步骤输入文本、预设声线、声音描述及可选当前运行参考音频；auto 模式优先参考音频 voice_clone，其次声音描述 voice_design，最后回退 custom_voice 预设声线；显式模式可覆盖。执行后归档一个 audio_list。配置、检查、草稿、校验和发布不调用模型，只有实际运行才生成；服务端固定 runner 参数与当前运行媒体边界，响应丢失按原 runId 对账。机器契约 x-qwen3-tts v1。
-
-| 工具 | 副作用 |
-| --- | --- |
-| `get_qwen_tts_settings` | read |
-| `update_qwen_tts_settings` | write |
-| `check_qwen_tts` | execute |
-| `list_capabilities` | read |
-| `create_scene` | write |
-| `get_scene_draft` | read |
-| `update_scene_draft` | write |
-| `validate_scene_draft` | read |
-| `publish_scene` | write |
-| `get_scene` | read |
-| `prepare_scene` | read |
-| `submit_scene` | execute |
-| `get_step_result` | read |
-| `resume_run` | execute |
-| `rerun` | execute |
-| `submit_own_scene` | execute |
-| `get_own_step_result` | read |
-| `resume_own_run` | execute |
-
 ### tela-cli
 
 本机 MiniMax H3 的 Tela CLI、角色 LoRA 与 sigma 配置；场景校验、发布和运行复用权威服务。Tela 单次最多一段参考视频和一段参考音频，参考音频作为 --ref 传入；多段参考音频复用 ComfyUI 的 ref_audios 多路绑定。
@@ -410,7 +385,7 @@ core.code 可选本地文件读取：capabilityConfig.fileAccess={enabled:true} 
 
 ### system-task-concurrency
 
-系统单例按 revision 配置步骤级并发：GPU 步骤池涵盖 ComfyUI、Tela、Qwen3-TTS 与视频后处理，其余提示词/远程 LLM/HTTP/代码步骤使用通用池；任务本身可同时推进，只有实际步骤申请名额。上限即时影响后续 admission，已取得名额的步骤不被打断；等待步骤不写 startedAt。保存回执丢失后读取同一单例对账。
+系统单例按 revision 配置步骤级并发：GPU 步骤池涵盖 ComfyUI、Tela、audio.cpp TTS 与视频后处理，其余提示词/远程 LLM/HTTP/代码步骤使用通用池；任务本身可同时推进，只有实际步骤申请名额。上限即时影响后续 admission，已取得名额的步骤不被打断；等待步骤不写 startedAt。保存回执丢失后读取同一单例对账。
 
 | 工具 | 副作用 |
 | --- | --- |

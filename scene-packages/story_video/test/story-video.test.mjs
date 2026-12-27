@@ -297,6 +297,9 @@ describe("story_video v3.0.0 — P0/P1 multi-stage workshop workflow", () => {
     });
     expect(vRes.outputs.voice).toBe("uncle_fu");
     const ttsCallsBeforeAssemble = fw.sceneCalls.filter((c) => c.scene === "tts").length;
+    const latestTtsCall = fw.sceneCalls.filter((c) => c.scene === "tts").at(-1);
+    expect(latestTtsCall.inputValues.mode).toBe("voice_design");
+    expect(latestTtsCall.inputValues.instruct).toContain("温厚沉稳");
 
     const asmRes = await pkg.run({
       action: "assemble_story",
@@ -538,8 +541,8 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
   });
 });
 
-describe("story_video v3.3.0 — storyteller comic standard & default dylan voice", () => {
-  test("defaults Qwen TTS speaker to dylan in create_series and one-click create_story_video", async () => {
+describe("story_video v3.3.0 — storyteller comic standard & audio.cpp voice design", () => {
+  test("keeps series voice metadata and uses audio.cpp voice_design for one-click narration", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
 
@@ -550,7 +553,7 @@ describe("story_video v3.3.0 — storyteller comic standard & default dylan voic
         story_track: "silver_wisdom",
       },
     });
-    expect(sRes.outputs.voice).toBe("dylan");
+    expect(sRes.outputs.voice).toBe("普通话男声，温和自然，音色清亮，语速平稳");
 
     await pkg.run({
       action: "create_story_video",
@@ -562,7 +565,10 @@ describe("story_video v3.3.0 — storyteller comic standard & default dylan voic
     });
     const ttsCall = fw.sceneCalls.find((c) => c.scene === "tts");
     expect(ttsCall).toBeDefined();
-    expect(ttsCall.inputValues.voice).toBe("dylan");
+    expect(ttsCall.inputValues.mode).toBe("voice_design");
+    expect(ttsCall.inputValues.instruct).toContain("普通话男声，温和自然");
+    expect(ttsCall.inputValues.voice).toBeUndefined();
+    expect(ttsCall.inputValues.speaker).toBeUndefined();
   });
 
   test("parseImagePrompts has no 24-frame cap for auto-split or explicit prompts and deduplicates 画面无文字", async () => {
@@ -1103,6 +1109,8 @@ describe("story_video v3.5.0 — built-in writing actions reusing platform scene
       fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
     );
     const execKeys = pkgJson.zaneScenePackage.executors.map((e) => e.key);
+    const ttsExecutor = pkgJson.zaneScenePackage.executors.find((e) => e.key === "tts");
+    expect(ttsExecutor).toEqual({ key: "tts", sceneId: "voice_audiocpp_tts", versionId: "latest" });
     expect(execKeys).toContain("topic");
     expect(execKeys).toContain("story_writer");
     expect(execKeys).toContain("adapt");
@@ -1975,7 +1983,7 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.7.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.7.1");
     expect(pkgJson.zaneScenePackage.description).toContain("v3.6.1");
     expect(pkgJson.zaneScenePackage.description).not.toContain("v3.5.4");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" && e.sceneId === "story_logic_review")).toBe(true);

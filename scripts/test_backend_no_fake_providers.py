@@ -6,7 +6,7 @@ import unittest
 from uuid import uuid4
 
 from backend.engine.contracts import ProviderContext
-from backend.engine.providers.core import ComfyUiProvider, CodeWorkerProvider, QwenTtsProvider
+from backend.engine.providers.core import AudioCppTtsProvider, ComfyUiProvider, CodeWorkerProvider
 
 
 def context(config=None, inputs=None):
@@ -26,10 +26,10 @@ class NoFakeSuccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("result", result.outputs)
         self.assertTrue(result.error_code)
 
-    async def test_qwentes_never_fakes_audio(self):
-        result = await QwenTtsProvider().execute(context({}, {"text": "hello"}))
+    async def test_audiocpptts_never_fakes_audio(self):
+        result = await AudioCppTtsProvider().execute(context({}, {"text": "hello"}))
         self.assertEqual(result.status, "failed")
-        self.assertNotIn("qwen_tts:", str(result.outputs))
+        self.assertFalse(result.outputs)
         self.assertTrue(result.error_code)
 
 

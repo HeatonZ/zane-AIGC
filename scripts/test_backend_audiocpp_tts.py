@@ -103,7 +103,7 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_inputs_never_spawn(self):
         variants = [{**self.inputs, "text": v} for v in (None, "", " ", 123, True)]
         variants += [{**self.inputs, "seed": v} for v in (True, -1, 0x100000000, 1.5, "1")]
-        variants += [{**self.inputs, "reference_audio": v} for v in (None, [], {"items": []}, {"items": self.inputs["reference_audio"]["items"] * 2}, {"items": [{"kind": "image", "path": str(self.ref)}]}, {"items": [{"path": str(self.model)}]})]
+        variants += [{**self.inputs, "reference_audio": v} for v in ({"items": self.inputs["reference_audio"]["items"] * 2}, {"items": [{"kind": "image", "path": str(self.ref)}]}, {"items": [{"path": str(self.model)}]})]
         variants += [{**self.inputs, "reference_text": 42}]
         with patch.object(core, "run_process", new=AsyncMock()) as spawn:
             for inputs in variants:
@@ -172,6 +172,70 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((self.run_dir / "outputs" / "media" / items[0]["filename"]).read_bytes(), wav())
             self.assertIn(str(self.run_id), items[0]["locator"]["value"])
             self.assertFalse(Path(args["--out"]).exists())
+
+    async def test_auto_routes_reference_to_clone_and_design_prompt_to_vdes(self):
+        for inputs, expected_task in (
+            ({"text": "你好", "reference_audio": self.inputs["reference_audio"], "instruct": "暖一点"}, "clon"),
+            ({"text": "你好", "voice_description": "温暖、清晰", "instruct": "不要用这条"}, "vdes"),
+        ):
+            captured = []
+            async def spawn(argv, **_kw):
+                captured.extend(argv)
+                Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+                return 0, b"", b""
+            with patch.object(core, "run_process", side_effect=spawn):
+                result = await self.provider().execute(self.ctx(inputs=inputs, config={"family": "ming3_tts"}))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(captured[captured.index("--task") + 1], expected_task)
+            self.assertEqual("--voice-ref" in captured, expected_task == "clon")
+
+    async def test_voice_design_uses_request_option_and_prefers_description(self):
+        captured = []
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(core, "run_process", side_effect=spawn):
+            result = await self.provider().execute(self.ctx(inputs={"text": "你好", "mode": "voice_design", "voice_description": "温暖、清晰", "instruct": "备用"}, config={"family": "ming3_tts"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        option = captured[captured.index("--request-option") + 1]
+        self.assertEqual(option, "instruct=温暖、清晰")
+
+    async def test_custom_voice_defaults_to_tts_and_maps_whitelisted_voice(self):
+        for voice_id, expected_options in ((None, []), ("US_Emma", ["template_name=ip", "voice_id=US_Emma"])):
+            captured = []
+            async def spawn(argv, **_kw):
+                captured.extend(argv)
+                Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+                return 0, b"", b""
+            inputs = {"text": "你好", "voice_id": voice_id} if voice_id else {"text": "你好"}
+            with patch.object(core, "run_process", side_effect=spawn):
+                result = await self.provider().execute(self.ctx(inputs=inputs, config={"family": "ming3_tts", "language": "zh"}))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(captured[captured.index("--task") + 1], "tts")
+            options = [captured[i + 1] for i, item in enumerate(captured) if item == "--request-option"]
+            self.assertEqual(options, expected_options)
+
+    async def test_custom_voice_rejects_unknown_voice_id(self):
+        result = await self.provider().execute(self.ctx(inputs={"text": "你好", "mode": "custom_voice", "voice_id": "dylan"}, config={"family": "ming3_tts"}))
+        self.assertEqual(result.error_code, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID")
+        self.assertEqual(result.status, "failed")
+
+    async def test_voice_design_rejects_index_family(self):
+        result = await self.provider().execute(self.ctx(inputs={"text": "你好", "mode": "voice_design", "instruct": "沉稳"}, config={"family": "index_tts2"}))
+        self.assertEqual(result.error_code, "AUDIOCPP_TTS_UNSUPPORTED_MODE")
+
+    async def test_custom_voice_allows_index_tts2_default_tts(self):
+        captured = []
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(core, "run_process", side_effect=spawn):
+            result = await self.provider().execute(self.ctx(inputs={"text": "你好", "mode": "custom_voice"}, config={"family": "index_tts2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured[captured.index("--task") + 1], "tts")
+        self.assertNotIn("--request-option", captured)
 
     async def test_failure_timeout_and_cancel(self):
         for side_effect, code in ((ApiError(504, "VIDEO_POSTPROC_PROCESS_TIMEOUT", "timeout"), "AUDIOCPP_TTS_TIMEOUT"), (ApiError(409, "RUN_CANCELLED", "cancel"), "RUN_CANCELLED"), (OSError("spawn failed"), "AUDIOCPP_TTS_PROCESS_FAILED")):

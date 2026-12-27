@@ -1,7 +1,6 @@
 import { applyRunWire } from "./contracts/runStreamDelta";
 import { sceneDiffPageSchema, sceneDiffValuePageSchema, type SceneDiffPage, type SceneDiffValuePage } from "./contracts/sceneDiff";
 import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "./contracts/tela";
-import { qwenTtsReadinessSchema, qwenTtsSettingsSchema, type QwenTtsSettings } from "./contracts/qwenTts";
 import { musicReadinessSchema, musicSettingsSchema, type MusicSettings } from "./contracts/music";
 import { videoPostprocReadinessSchema, videoPostprocSettingsSchema, type VideoPostprocSettings } from "./contracts/videoPostproc";
 import { ApiError, requestJson } from "./httpClient";
@@ -140,21 +139,6 @@ export async function checkTela() {
 export async function loadTelaModels(directory: TelaDirectory, offset = 0) {
   const query = new URLSearchParams({ directory, offset: String(offset), limit: "100" });
   return telaInventorySchema.parse(await request<unknown>(`${telaSettingsRoute}/models?${query}`));
-}
-
-const qwenTtsSettingsRoute = "/api/v1/settings/qwen-tts";
-export type QwenTtsSettingsUpdate = Omit<QwenTtsSettings, "id" | "format" | "configured" | "nextAction">;
-
-export async function loadQwenTtsSettings() {
-  return qwenTtsSettingsSchema.parse(await request<unknown>(qwenTtsSettingsRoute));
-}
-
-export async function saveQwenTtsSettings(input: QwenTtsSettingsUpdate) {
-  return qwenTtsSettingsSchema.parse(await request<unknown>(qwenTtsSettingsRoute, { method: "PATCH", body: JSON.stringify(input) }));
-}
-
-export async function checkQwenTts() {
-  return qwenTtsReadinessSchema.parse(await request<unknown>(`${qwenTtsSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
 }
 
 const musicSettingsRoute = "/api/v1/settings/music";

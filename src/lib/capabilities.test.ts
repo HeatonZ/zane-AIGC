@@ -9,7 +9,6 @@ const CORE_CAPABILITY_IDS = [
   "core.http_request",
   "core.mcp_tool",
   "core.tela",
-  "core.qwen_tts",
   "core.music",
   "core.audiocpp_tts",
   "core.code",

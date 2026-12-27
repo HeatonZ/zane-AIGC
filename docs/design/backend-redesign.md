@@ -26,7 +26,7 @@ flowchart TB
 
   Static -->|"登记页、/frontend/ready、固定 SVG、哈希 /assets/*"| FE["frontend/source.mjs\nBun 纯前端，零后端凭据"]
   Engine -->|"受限 JSON-RPC stdio"| Worker["backend/js_worker/"]
-  Engine -->|"有界 stdio / httpx"| Ext["ComfyUI / Direct LLM / Tela / Qwen3-TTS / ffmpeg / 视频后处理"]
+  Engine -->|"有界 stdio / httpx"| Ext["ComfyUI / Direct LLM / Tela / audio.cpp TTS/音乐 / ffmpeg / 视频后处理"]
   Domains & Engine --> Pool["psycopg_pool"] --> PG["PostgreSQL（唯一业务库）"]
   Engine --> Disk["独立数据目录（源码树外）"]
 ```

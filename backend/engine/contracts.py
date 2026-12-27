@@ -26,7 +26,6 @@ CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.http_request",
     "core.mcp_tool",
     "core.tela",
-    "core.qwen_tts",
     "core.music",
     "core.audiocpp_tts",
     "core.blender",

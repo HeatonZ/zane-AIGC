@@ -17,7 +17,7 @@ import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
 import { normalizeBool, normalizeRatioOption, toRuntimeMediaRef } from "./state.mjs";
 import {
   resolveEffectiveNegative,
-  resolveEffectiveVoiceInstruct,
+  resolveAudioCppVoiceInstruct,
 } from "./style_presets.mjs";
 import {
   evaluateStoryCraft,
@@ -78,7 +78,8 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const bgmVolume = clampBgmVolume(inputs.bgm_volume);
   const rawImageMp = String(inputs.image_mp ?? "1").trim();
   const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "1";
-  const voiceInstruct = resolveEffectiveVoiceInstruct({
+  const voiceInstruct = resolveAudioCppVoiceInstruct({
+    voice: inputs.voice,
     stylePreset,
     voiceInstruct: inputs.voice_instruct,
   });
@@ -114,13 +115,10 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   if (uploadedVoice.length) {
     narrationAudios.push(uploadedVoice[0]);
   } else {
-    const voiceName = String(inputs.voice || "dylan").trim() || "dylan";
     const fullNarrationText = storyLines.join("\n");
     const ttsInput = {
       text: fullNarrationText,
-      mode: voiceRef.length ? "voice_clone" : "custom_voice",
-      speaker: voiceName,
-      voice: voiceName,
+      mode: voiceRef.length ? "voice_clone" : "voice_design",
       instruct: voiceInstruct,
       ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
     };

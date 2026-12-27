@@ -232,26 +232,6 @@ POST /api/v1/redeem-batches/{batch_id}/void
 
 批量作废卡密批次中的有效或已兑卡密
 
-## get_qwen_tts_settings
-
-GET /api/v1/settings/qwen-tts
-
-- 权限：`admin`
-- MCP：`get_qwen_tts_settings`
-- 幂等：`none`
-
-读取 Qwen3-TTS 运行配置（不启动模型）
-
-## update_qwen_tts_settings
-
-PATCH /api/v1/settings/qwen-tts
-
-- 权限：`admin`
-- MCP：`update_qwen_tts_settings`
-- 幂等：`revision_cas`
-
-按 revision 乐观锁更新 Qwen3-TTS 配置（不检查或启动模型）
-
 ## get_connection_settings
 
 GET /api/settings
@@ -281,16 +261,6 @@ POST /api/integrations/check
 - 幂等：`none`
 
 探测已配置的外部连接器连通状态
-
-## check_qwen_tts_settings
-
-POST /api/v1/settings/qwen-tts/check
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`none`
-
-校验 Qwen3-TTS 运行器与模型路径是否存在（不加载模型）
 
 ## get_audiocpp_tts_settings
 
