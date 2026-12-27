@@ -84,6 +84,15 @@ Bun 主要缺口：旧 mock-framework 没有 voice handler 或 segment-audio tic
 
 仍未验证：真实 audio.cpp/H3/GPU 质量、真人实听/ASR、生产发布；新资产回收未连接真实 PostgreSQL。CPU 音调是可复验声学代理，不冒充真实音色或语义正确性。全量通过也不等于独立评审通过，不自动转 Ready 或合并。
 
+## 最终候选（2026-12-28）
+
+代码候选 `b7ab25186e6f4d3296a5c547c2dc2ac666bad685`（基线 `753e47f94f76baa6c595b6a9f1a829dd94db1409`）。
+
+- `bun run ci:local` **通过**：typecheck/lint/worktree/docs:ai/docs:structure 全绿；Python **1110 项 OK**（独立 `python-full-b7ab251.log`）；Bun **386 pass / 0 fail，386 项 / 44 文件**（`ci-b7ab251.log`）。本页随后只追加文档，代码树未变。
+- 六组承重变异 `mutations-b7ab251/mutations.json`：provider 入口门禁、dub 透传、恢复 H3 音色引用、允许长轨、跳过音源身份、取消不传 ffmpeg 全部因业务断言变红；每条还原前后 SHA256 相同，脚本不使用 `git checkout` 覆盖未提交实现。
+- CPU PCM/AAC（`measured-b7ab251/measurement.json`）：73 帧、raw audio streams **0**、mixed audio streams **1**、raw 与 mixed 容器时长均 **3.041667s**；无损 PCM `pcmEqual=true`、**292000 samples**、sha256 `85f2eaec…df129`；AAC 延迟 **0 samples**、相关性 **0.9999209432158179**、归一残差 **0.00016300081130674287**；末尾对白窗口 RMS **1025.4044**、末尾补静音窗口 RMS **0.0**。固定阈值 ±64 samples / >0.995 / <0.01。
+- 真实 nested core.scene + CPU 后处理回链、真实 executor/store 的 TTS/H3 运行中 cancel/timeout、真实 ffmpeg 进程 cancel/timeout、上传与派生 QC 取消回收、同票据并发 mix、用户 SFX 实际 PCM 与来源分类均有定向测试（`precommit-target.log` 49/49，含既有测试）。
+
 ## 初版仍未完成 / 尚未自动验证（历史清单，后续以返工与最终 PR 证据为准）
 
 1. **全量回归适配未完成。** 上述 Python fixtures 与54项 Bun旧模拟尚未逐项修正；最终候选必须重跑 ci:local，结果在PR中更新。
