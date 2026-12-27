@@ -1090,6 +1090,86 @@ class RealGenerationMcpTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(right_mod, "_base_tool_definitions", changed_base):
             await self.assert_rejected(apps[0], apps[1], "new_field")
 
+    def make_real_app(self, packages_root: Path, *, public: bool = False):
+        from backend.app import create_app
+
+        async def resolver(_request):
+            return Principal("u-drama", "Drama", "user", True, package_ids=("drama_studio",))
+
+        return create_app(
+            self.settings_type(source_root=self.root / "source", data_dir=self.root / "data", release_id="test"),
+            package_service=self.service_type(self.repo_type(), packages_root=packages_root),
+            auth_resolver=resolver,
+            public_user_only=public,
+            is_public_entry=public,
+            local_only=False,
+            manage_worker_lifecycle=False,
+        )
+
+    async def real_drama_tools(self, app, path="/mcp/packages/drama_studio"):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                path,
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["result"]["tools"]
+
+    async def test_real_editing_plan_surface_is_accepted_and_schema_drift_rejected(self):
+        # #360 adds optional emit_editing_plan and a file= export query; pin the real
+        # generation-local surface without changing the externally published descriptor.
+        # The existing root resolution must expose the same #360 schema for a sole authorized package.
+        source = ROOT / "scene-packages"
+        copied = self.root / "scene-packages"
+        shutil.copytree(source, copied)
+        current = SimpleNamespace(
+            admin_app=self.make_real_app(source),
+            public_app=self.make_real_app(source, public=True),
+        )
+        candidate = SimpleNamespace(
+            admin_app=self.make_real_app(copied),
+            public_app=self.make_real_app(copied, public=True),
+        )
+        tools = await self.real_drama_tools(candidate.admin_app)
+        self.assertEqual(await self.real_drama_tools(current.admin_app), tools)
+        self.assertEqual(await self.real_drama_tools(candidate.admin_app, "/mcp"), tools)
+        self.assertEqual(await self.real_drama_tools(current.admin_app, "/mcp"), tools)
+        tool = next(item for item in tools if item["name"] == "assemble_episode")
+        schema = tool["inputSchema"]
+        self.assertIn("emit_editing_plan", schema["properties"])
+        self.assertEqual(schema["properties"]["emit_editing_plan"]["type"], "boolean")
+        self.assertIs(schema["properties"]["emit_editing_plan"].get("default"), False)
+        self.assertNotIn("emit_editing_plan", schema.get("required", []))
+        await validate_contracts(current, candidate)
+
+        export_path = "/api/v1/self/packages/{package_id}/runs/{package_run_id}/export"
+        for attribute in ("admin_app", "public_app"):
+            routes = [route for route in getattr(candidate, attribute).routes
+                      if getattr(route, "path", "") == export_path]
+            self.assertEqual({method for route in routes for method in route.methods}, {"GET", "HEAD"})
+            # Ordinary HTTP handler names are not MCP identities; its operationId stays fixed.
+            for route in routes:
+                route.name = "renamed_export_http_handler"
+            await validate_contracts(current, candidate)
+
+        manifest = copied / "drama_studio" / "package.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        field = next(item for item in data["zaneScenePackage"]["inputs"] if item["key"] == "emit_editing_plan")
+        field["type"] = "number"
+        manifest.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        changed = SimpleNamespace(
+            admin_app=self.make_real_app(copied),
+            public_app=self.make_real_app(copied, public=True),
+        )
+        changed_tools = await self.real_drama_tools(changed.admin_app)
+        changed_tool = next(item for item in changed_tools if item["name"] == "assemble_episode")
+        self.assertEqual(changed_tool["inputSchema"]["properties"]["emit_editing_plan"]["type"], "number")
+        with self.assertRaises(HotUpdateError) as caught:
+            await validate_contracts(current, changed)
+        self.assertEqual(caught.exception.code, "HOT_UPDATE_CONTRACT_CHANGED")
+        self.assertEqual(caught.exception.stage, "contracts")
+        self.assertIn("emit_editing_plan.type", caught.exception.message)
+
 
 from scripts import test_backend_hotupdate_host as host_fixtures
 
