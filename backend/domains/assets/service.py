@@ -556,6 +556,7 @@ class AssetService:
         group: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
+        package_attempt: dict[str, str] | None = None,
     ) -> AssetDetailResponse:
         if not raw_bytes:
             raise ApiError(400, "INVALID_ASSET_REQUEST", "请选择非空媒体文件")
@@ -596,6 +597,10 @@ class AssetService:
             "sha256": digest,
             "createdAt": now_s,
         }
+        if package_attempt is not None:
+            # Internal-only upload context, deliberately absent from HTTP/MCP requests
+            # and material labels. It travels with the immutable first version.
+            ver_record["packageAttempt"] = deepcopy(package_attempt)
         extra_meta: dict[str, Any] = {}
         if category is not None:
             extra_meta["category"] = category
@@ -638,10 +643,10 @@ class AssetService:
         version = next((item for item in row.metadata.get("versions") or []
                        if isinstance(item, dict) and item.get("version") == 1), None)
         digest = str((version or {}).get("sha256") or "").strip().lower()
+        context = (version or {}).get("packageAttempt")
         if (not digest or digest != expected_sha256.strip().lower()
-                or row.metadata.get("category") != "package-attempt"
-                or row.metadata.get("group") != package_run_id
-                or not attempt or row.metadata.get("description") != attempt):
+                or not isinstance(context, dict) or context.get("packageRunId") != package_run_id
+                or not attempt or context.get("token") != attempt):
             raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
         target = resolve_contained_path(self._blob_root, row.blob_relpath)
         deleted = await self._repo.delete_package_upload(

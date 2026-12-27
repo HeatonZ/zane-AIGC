@@ -89,7 +89,8 @@ async def audio_source_info(host, source, path, execution, *, purpose):
 
 
 def check_execution_cancel(execution, cancel: asyncio.Event) -> None:
-    if cancel.is_set() or (execution.is_cancel_requested and execution.is_cancel_requested()):
+    requested = getattr(execution, "is_cancel_requested", None)
+    if cancel.is_set() or (requested and requested()):
         cancel.set()
         raise ApiError(409, "RUN_CANCELLED", "本次音轨处理已取消")
 
@@ -108,7 +109,7 @@ class _AttemptUploads:
 
     async def upload_asset(self, **kwargs):
         check_execution_cancel(self.execution, self.cancel)
-        kwargs.update(category="package-attempt", group=self.execution.package_run_id, description=self.token)
+        kwargs["package_attempt"] = {"packageRunId": self.execution.package_run_id, "token": self.token}
         digest = sha256(kwargs["raw_bytes"]).hexdigest()
         # A cancelled await must still learn whether the DB accepted the new asset.
         # Shield this one upload, then roll it back; never cancel another attempt.
@@ -187,6 +188,16 @@ async def export_segment_audio(host, plan: dict[str, Any], execution) -> dict[st
     parent = await host._packages.get_package_run(execution.package_run_id)
     if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
         raise ApiError(404, "OBJECT_NOT_FOUND", "本段场景包运行不存在")
+    if plan.get("phase") in ("mix", "cleanup"):
+        ticket = plan.get("ticket")
+        audio_ticket_path(host, execution.package_run_id, ticket)
+        lock = host._audio_ticket_locks.setdefault((execution.package_run_id, ticket), asyncio.Lock())
+        async with lock:
+            return await _execute_audio_export(host, plan, execution)
+    return await _execute_audio_export(host, plan, execution)
+
+
+async def _execute_audio_export(host, plan, execution):
     if plan.get("phase") == "cleanup":
         # Cleanup is allowed after cancellation, but only for an uncommitted owner-scoped ticket.
         return await _cleanup(host, plan, execution)
@@ -212,6 +223,33 @@ async def export_segment_audio(host, plan: dict[str, Any], execution) -> dict[st
             shutil.rmtree(work, ignore_errors=True)
 
 
+async def _prepare_sfx(host, plan, execution, work, cancel, target):
+    tracks = plan.get("sfxTracks", [])
+    if not isinstance(tracks, list) or len(tracks) > 100:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "用户 SFX 需要数组，最多100条")
+    if plan.get("generateSfx") is True or any(isinstance(t, dict) and
+            (t.get("generate") is True or (not t.get("audio") and (t.get("prompt") or t.get("text")))) for t in tracks):
+        raise ApiError(400, "AUTO_SFX_UNSUPPORTED", "没有独立SFX provider，仅支持用户提供音效")
+    sources, paths = [], []
+    for idx, item in enumerate(tracks):
+        if not isinstance(item, dict) or not item.get("audio"):
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "每条用户 SFX 需要明确音频素材")
+        if item.get("source") == "audio.cpp":
+            raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "client source=audio.cpp不是后端来源认证")
+        start, volume = item.get("startSec", 0), item.get("volume", .85)
+        if (type(start) not in (int, float) or not math.isfinite(start) or not 0 <= start < target
+                or type(volume) not in (int, float) or not math.isfinite(volume) or not 0 <= volume <= 2):
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "用户 SFX 起点/音量无效")
+        path = await host._materialize_story_media(item["audio"], "audio", execution, work, f"sfx-{idx}")
+        duration, count, _ = await _probe(host, path, cancel)
+        if count != 1 or start + duration > target + 1 / 48000:
+            raise ApiError(400, "SFX_AUDIO_TOO_LONG", "完整用户 SFX 必须位于本段真实时间轴内，禁止截断")
+        source = await audio_source_info(host, item["audio"], path, execution, purpose="sfx")
+        sources.append({**source, "audio": item["audio"], "startSec": start, "volume": volume, "durationSec": duration})
+        paths.append(path)
+    return sources, paths
+
+
 async def _prepare(host, plan, execution, work, cancel, attempt):
     target = plan.get("targetDurationSec")
     if type(target) not in (int, float) or not math.isfinite(target) or not 3 <= target <= 120:
@@ -228,6 +266,7 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
         raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
     if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -24 <= gain_db <= 6:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGainDb 必须为 -24–6 dB")
+    sfx_sources, sfx_paths = await _prepare_sfx(host, plan, execution, work, cancel, target)
     paths, sources = [], []
     for idx, item in enumerate(tracks):
         if not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip():
@@ -294,19 +333,45 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
             source["startSec"] = starts[idx]
     else:
         after = 0.0
+    prepared_duration, sfx_graph = after, "none"
+    if sfx_sources:
+        inputs, mix_labels, filters = [], [], []
+        if paths:
+            dialogue_only = work / "dialogue-only.wav"
+            complete.replace(dialogue_only)
+            inputs.append(dialogue_only)
+            filters.append("[0:a]anull[dlg]")
+            mix_labels.append("[dlg]")
+        offset = len(inputs)
+        for idx, source in enumerate(sfx_sources):
+            inputs.append(sfx_paths[idx])
+            delay_ms = int(round(float(source["startSec"]) * 1000))
+            filters.append(f"[{offset + idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={float(source['volume']):.6f},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS[s{idx}]")
+            mix_labels.append(f"[s{idx}]")
+        filters.append("".join(mix_labels) + f"amix=inputs={len(mix_labels)}:duration=longest:dropout_transition=0:normalize=0[out]")
+        sfx_graph = ";".join(filters)
+        args = [ffmpeg, "-nostdin", "-v", "error", "-y"]
+        for path in inputs:
+            args += ["-i", str(path)]
+        await _process([*args, "-filter_complex", sfx_graph, "-map", "[out]", "-c:a", "pcm_s16le", str(complete)], work, cancel)
+        prepared_duration, _, _ = await _probe(host, complete, cancel)
+        if prepared_duration > target + 1 / 48000:
+            raise ApiError(400, "SFX_AUDIO_TOO_LONG", "完整用户 SFX 超出本段时间轴，禁止截断")
     fingerprint = sha256(json.dumps([s["lineFingerprint"] for s in sources], ensure_ascii=False).encode()).hexdigest() if sources else None
     ticket = uuid4().hex
     attempt.ticket = ticket
     stored_wav = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
     receipt = {"packageRunId": execution.package_run_id, "ownerUserId": execution.owner_user_id, "ticket": ticket,
-        "sources": sources, "beforeDurationSec": before, "afterDurationSec": after, "atempoFactor": factor,
+        "sources": sources, "sfxSources": sfx_sources, "beforeDurationSec": before, "afterDurationSec": after, "atempoFactor": factor,
+        "preparedAudioDurationSec": prepared_duration, "sfxMixFilter": sfx_graph,
         "targetDurationSec": target, "dialogueFingerprint": fingerprint, "sampleRate": 48000, "channels": 2,
         "gainDb": gain_db, "trackGapSec": gap, "resample": "aresample=48000",
         "pad": f"apad=whole_dur={target:.9f}",
         "limiter": "alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"}
     ref = None
     stored_receipt = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
-    if paths:
+    if paths or sfx_sources:
         complete.replace(stored_wav)
         receipt["sha256"] = sha256(stored_wav.read_bytes()).hexdigest()
         ref = await attempt.upload_path(stored_wav, "完整段对白", "audio")
@@ -327,6 +392,69 @@ async def _cleanup(host, plan, execution):
     attempt.uploads.extend(receipt.get("attemptUploads") or [])
     await attempt.rollback()
     return {"cleaned": True, "ticket": ticket}
+
+
+def _recorded_step(run, step_id: Any, capability: str) -> bool:
+    if not isinstance(step_id, str):
+        return False
+    for step in (run.workflow or {}).get("steps", []):
+        sid = str(step.get("id") or "")
+        if sid and ((step_id == sid and step.get("capabilityId") == capability)
+                    or (step.get("capabilityId") == "core.scene" and step_id.startswith(sid + "__"))):
+            return True
+    return False
+
+
+def _h3_raw_source(host, run, delivered: Path | None):
+    """Follow only this run's host-written byte links, not current publications or client metadata."""
+    original, meta, post_steps = delivered, None, []
+    visited = set()
+    for _ in range(9):
+        if original is None or original in visited:
+            break
+        visited.add(original)
+        meta = read_tela_artifact_meta(original)
+        if meta is not None:
+            break
+        try:
+            link = json.loads(original.with_suffix(original.suffix + ".postproc-source.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            break
+        if (link.get("operation") != "video_postprocess" or link.get("runId") != run.runId
+                or link.get("sha256") != sha256(original.read_bytes()).hexdigest()
+                or not _recorded_step(run, link.get("stepId"), "core.code")):
+            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "后处理回链不匹配本次后端记录")
+        source = host._archive_file(f"/api/v1/self/runs/{run.runId}/media/{link.get('sourceFilename', '')}", run.runId, "video")
+        if source is None or link.get("sourceSha256") != sha256(source.read_bytes()).hexdigest():
+            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "后处理源视频字节不匹配后端记录")
+        post_steps.append(link["stepId"])
+        original = source
+    direct_steps = {s.get("id") for s in (run.workflow or {}).get("steps", []) if s.get("capabilityId") == "core.tela"}
+    if meta is None and not post_steps:
+        # Old direct scene outputs can carry the raw sidecar filename in the
+        # provider's server-stored output; never accept arbitrary client source.
+        for output in run.outputs:
+            candidate = output.get("value", {}).get("meta") if isinstance(output.get("value"), dict) else None
+            if output.get("key") not in direct_steps or not isinstance(candidate, dict):
+                continue
+            raw = host._archive_file(f"/api/v1/self/runs/{run.runId}/media/{candidate.get('filename', '')}", run.runId, "video")
+            raw_meta = read_tela_artifact_meta(raw) if raw else None
+            if raw_meta:
+                original, meta = raw, raw_meta
+                break
+    if not isinstance(meta, dict) or meta.get("provider") != "core.tela" or meta.get("audio") != "none":
+        raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 缺少后端 provider/none 回执")
+    if meta.get("stepId") is not None:
+        if meta.get("runId") != run.runId or not _recorded_step(run, meta.get("stepId"), "core.tela"):
+            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 不属于本次执行步骤")
+        tela_steps = [meta["stepId"]]
+    else:
+        tela_steps = sorted(direct_steps)
+        if not tela_steps:
+            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "嵌套 H3 缺少后端 scoped step 回执")
+    if not original or meta.get("sha256") != sha256(original.read_bytes()).hexdigest() or not meta.get("checkpoint"):
+        raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 字节或模型不匹配后端回执")
+    return original, meta, tela_steps, list(reversed(post_steps))
 
 
 async def _mix(host, plan, execution, work, cancel, attempt):
@@ -353,27 +481,7 @@ async def _mix(host, plan, execution, work, cancel, attempt):
         if not isinstance(files, list) or len(files) != 1:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "每个H3子镜头需要一个主视频")
         content, suffix = await host._export_source(files[0], "video", execution)
-        steps = (run.workflow or {}).get("steps", [])
-        tela_steps = {s.get("id") for s in steps if s.get("capabilityId") == "core.tela"}
-        original = host._archive_file(files[0], run.runId, "video")
-        meta = read_tela_artifact_meta(original) if original else None
-        # A normal scene can return post-processed video. The H3 raw and its
-        # backend sidecar remain authoritative; client source fields are not.
-        if meta is None:
-            candidates = [out.get("value", {}).get("meta") for out in run.outputs
-                if out.get("key") in tela_steps and isinstance(out.get("value"), dict)]
-            for candidate in candidates:
-                if not isinstance(candidate, dict) or not isinstance(candidate.get("filename"), str):
-                    continue
-                raw_source = host._archive_file(f"/api/v1/self/runs/{run.runId}/media/{candidate['filename']}", run.runId, "video")
-                server_meta = read_tela_artifact_meta(raw_source) if raw_source else None
-                if server_meta:
-                    original, meta = raw_source, server_meta
-                    break
-        if not tela_steps or not isinstance(meta, dict) or meta.get("provider") != "core.tela" or meta.get("audio") != "none":
-            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 缺少后端 provider/none 回执，不能用 client source 认证")
-        if not original or meta.get("sha256") != sha256(original.read_bytes()).hexdigest() or not meta.get("checkpoint"):
-            raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 字节或模型不匹配后端回执")
+        original, meta, tela_steps, post_steps = _h3_raw_source(host, run, host._archive_file(files[0], run.runId, "video"))
         _, original_count, _ = await _probe(host, original, cancel)
         if original_count:
             raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含音轨，禁止后处理绕过")
@@ -386,10 +494,11 @@ async def _mix(host, plan, execution, work, cancel, attempt):
             raise ApiError(400, "INVALID_EXPORT_SOURCE", "H3每镜必须至少3s")
         paths.append(path)
         duration += seconds
-        children.append({"runId": run.runId, "stepIds": sorted(tela_steps), "provider": meta["provider"],
+        children.append({"runId": run.runId, "stepIds": tela_steps, "provider": meta["provider"],
+            "postprocessStepIds": post_steps, "rawSha256": meta["sha256"],
             "model": meta["checkpoint"], "sha256": sha256(content).hexdigest(), "durationSec": seconds})
-    if receipt["afterDurationSec"] > duration:
-        raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "完整对白超过实测H3片长，禁止截断")
+    if receipt.get("preparedAudioDurationSec", receipt["afterDurationSec"]) > duration:
+        raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "完整对白/用户SFX超过实测H3片长，禁止截断")
     ffmpeg = await host._ffmpeg_path()
     raw = work / "segment-raw.mp4"
     if len(paths) == 1:
@@ -400,7 +509,8 @@ async def _mix(host, plan, execution, work, cancel, attempt):
         await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-an", "-c:v", "copy", str(raw)], work, cancel)
     mixed = work / "segment-mixed.mp4"
     track = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
-    if receipt["sources"]:
+    has_audio = bool(receipt["sources"] or receipt.get("sfxSources"))
+    if has_audio:
         if not track.is_file() or sha256(track.read_bytes()).hexdigest() != receipt.get("sha256"):
             raise ApiError(409, "AUDIO_SOURCE_UNVERIFIED", "完整段轨不匹配后端票据")
         graph = f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={duration:.9f},alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"
@@ -415,12 +525,13 @@ async def _mix(host, plan, execution, work, cancel, attempt):
         shutil.copyfile(raw, mixed)
         graph = "none"
     _, final_count, _ = await _probe(host, mixed, cancel)
-    if final_count != bool(receipt["sources"]):
+    if final_count != has_audio:
         raise ApiError(502, "AUDIO_MIX_INVALID", "最终音轨数量不匹配完整对白")
     raw_ref = await upload(raw, "H3无声raw", "video")
     ref = await upload(mixed, "audio.cpp外轨成片", "video")
     check_execution_cancel(execution, cancel)
-    kf = await host._extract_keyframes_from_path(mixed, title=str(plan.get("title") or "segment"), execution=execution)
+    kf = await host._extract_keyframes_from_path(mixed, title=str(plan.get("title") or "segment"), execution=execution,
+        cancel_event=cancel, upload_asset=attempt.upload_asset)
     check_execution_cancel(execution, cancel)
     receipt.update(durationSec=duration, rawAudioStreamCount=0, mixedAudioStreamCount=final_count,
         h3Children=children, rawRef=raw_ref, mixedRef=ref, mixedSha256=sha256(mixed.read_bytes()).hexdigest(),

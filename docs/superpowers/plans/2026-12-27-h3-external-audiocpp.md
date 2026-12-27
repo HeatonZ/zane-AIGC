@@ -24,7 +24,7 @@
 2. 默认 external、silent 只允许空对白 → 按说话人调用 voice 子 run 完整文本，音色仅给 audio.cpp；H3 不收 audio_references / Audio N 音色指令；长轨 H3 前拒绝，仅显式 atempo 可后处理，记录因子、真实前后时长。
 3. raw 实测无音轨 → 完整 WAV pad/mix、raw/mixed/轨回存本段 package run，记录 child run/step、实际 provider/model、sha256、duration、fingerprint、mix 参数；主 files 替换后抽帧/QC/审片；不能伪称同 run。
 4. 整集 mixed clips 保留原声、不重复叠对白；raw clips 关闭原声并混 dubTracks；真实 PCM 起音/尾音/片长证明传参；超出真实片长对白拒绝，禁止 atrim/shortest 偷截。
-5. 空对白重拍清当前轨/指纹不复活旧台词；失败/取消不降级 H3 发声，不删历史；取消信号贯穿本次子任务/ffmpeg；BGM core.music/audio.cpp，默认禁 BGM，用户 SFX 可混并标 user_supplied，伪来源/越权拒。
+5. 空对白重拍清当前轨/指纹不复活旧台词；失败/取消不降级 H3 发声，不删历史；取消信号贯穿本次子任务/ffmpeg/上传/派生 QC；BGM core.music/audio.cpp，默认禁 BGM。段内和整集的明确用户 SFX 可混并标 user_supplied，自动 SFX/伪来源/越权/越界拒；同票据并发或重复 mix 不产生第二份混音。
 
 ## Review Focus / Boundary counterexamples
 

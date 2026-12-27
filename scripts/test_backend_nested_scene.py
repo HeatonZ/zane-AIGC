@@ -232,17 +232,19 @@ class NestedH3AudioTests(unittest.IsolatedAsyncioTestCase):
         return TelaProvider(settings_repo=repo, artifacts_root=self.root / "runs",
                             serve_manager=manager), manager
 
-    async def _run(self, scene_service, workflow, input_values, *, tag, provider):
-        from backend.engine.contracts import ExternalReceiptState
+    async def _run(self, scene_service, workflow, input_values, *, tag, provider, extra_providers=(), owner=None, package_run_id=None):
         store = MemoryRunStore()
         registry = ProviderRegistry()
         registry.register(SceneProvider(scene_service=scene_service))
         registry.register(provider)
+        for extra in extra_providers:
+            registry.register(extra)
         executor = WorkflowExecutor(store, registry, ResourceScheduler(general_limit=4))
         run_service = RunService(store, executor=executor)
+        self.last_service = run_service
         await run_service.submit_run(SubmitRunRequest(projectKey=tag, sceneId=tag, workflow=workflow,
-                                                  inputValues=input_values), owner_user_id=None,
-                                     enforce_user_cap=False)
+                                                  inputValues=input_values), owner_user_id=owner,
+                                     enforce_user_cap=False, package_run_id=package_run_id)
         claimed = await store.claim_next(tag, uuid4(), 30)
         assert claimed is not None
         return await executor.execute_claimed(claimed)
@@ -312,6 +314,72 @@ class NestedH3AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payloads[0]["frames"],73)
         self.assertNotIn("audio_reference",payloads[0])
         self.assertIn(("DELETE","/v1/videos/vid_cpu_fixture"),methods)
+
+    async def test_nested_h3_real_postprocess_backchain_reaches_segment_host(self):
+        # Break caught: a nested core.scene has no top-level core.tela step;
+        # delivered postprocess bytes need a server-owned link to the actual H3 raw.
+        import json
+        from hashlib import sha256
+        from unittest.mock import AsyncMock, patch
+        from backend.domains.assets.repo import MemoryAssetRepo
+        from backend.domains.assets.service import AssetService
+        from backend.domains.packages.runtime import PackageRuntime
+        from backend.domains.packages.service import PackageExecution
+        from backend.engine.providers import video_postproc as post
+        provider, manager = await self.h3_provider(self.silent_video())
+        post_host = post.VideoPostprocessHost(artifacts_root=self.root / "runs")
+        post_host._load_settings = AsyncMock(return_value=({"enabled": True, "configured": True,
+            "ffprobePath": shutil.which("ffprobe"), "timeoutSeconds": 30}, {}))
+        async def cpu_upscale(**kwargs):
+            code, _, error = await post.run_process([shutil.which("ffmpeg"), "-v", "error", "-y",
+                "-i", str(kwargs["interpolated"]), "-vf", "scale=128:128", "-an", "-c:v", "libx264", str(kwargs["raw"])],
+                cwd=kwargs["raw"].parent, timeout_seconds=30, cancel_event=kwargs["cancel_event"])
+            self.assertEqual(code, 0, error)
+        post_host._upscale = cpu_upscale
+        plan = {"schemaVersion": 2, "operation": "video_postprocess", "source": "video", "targetFps": 24,
+            "output": {"width": 64, "height": 64, "keepAudio": False}}
+        class CpuPostprocessProvider:
+            capability_id = "core.code"
+            gpu_mode = "none"
+            external_receipt_required = False
+            async def validate_config(self, config):
+                pass
+            async def execute(self, ctx):
+                first, final = await post_host.execute(ctx, {"version": 2}, plan)
+                return ProviderOutcome(status="completed", outputs={"interpolated": first, "upscaled": final})
+        svc = self._scene()
+        child = svc._scenes["h3_video"]["versions"][1]["workflow"]
+        child["steps"].append({"id": "post", "kind": "capability", "capabilityId": "core.code",
+            "inputs": [{"key": "video", "sourceRef": "step.h3.outputs.result"}],
+            "outputs": [{"key": "upscaled", "type": "video_list"}]})
+        child["outputs"][0]["sourceRef"] = "step.post.outputs.upscaled"
+        parent = self._parent()
+        with patch.object(post, "inspect_video_postproc", new=AsyncMock(return_value={"checks": []})):
+            finished = await self._run(svc, parent, {"prompt": "synthetic hero"}, tag="nested-postprocess",
+                provider=provider, extra_providers=[CpuPostprocessProvider()], owner="owner", package_run_id="parent")
+        self.assertEqual(finished.status, "completed", finished.snapshot)
+        self.assertEqual(manager.calls[-1][2]["fields"]["audio"], "none")
+        package = SimpleNamespace(package_id="drama_studio", owner_user_id="owner")
+        runtime = PackageRuntime(None, self.last_service, AssetService(MemoryAssetRepo(), blob_root=self.root / "assets"),
+            SimpleNamespace(get_package_run=AsyncMock(return_value=package)), data_dir=self.root)
+        execution = PackageExecution("drama_studio", "parent", None, "owner")
+        run_id = str(finished.run_id)
+        child_run = await self.last_service.get_run(run_id, owner_scope="owner")
+        delivered = next(out["value"][0] for out in runtime._outputs(child_run) if out["type"] == "video_list")
+        prepared = await runtime.write_export({"kind": "segment-audio", "phase": "prepare", "targetDurationSec": 3, "tracks": []}, execution)
+        try:
+            result = await runtime.write_export({"kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+                "clips": [{"runId": run_id, "files": [delivered]}]}, execution)
+        except ApiError as error:
+            self.fail(f"valid nested H3/postprocess output rejected: {error.code}")
+        proof = result["audioReceipt"]["h3Children"][0]
+        self.assertEqual(proof["provider"], "core.tela")
+        self.assertEqual(proof["stepIds"], ["render__single__h3"])
+        self.assertEqual(proof["postprocessStepIds"], ["render__single__post"])
+        self.assertEqual(result["audioReceipt"]["rawAudioStreamCount"], 0)
+        self.assertEqual(proof["sha256"], sha256(runtime._archive_file(delivered, run_id, "video").read_bytes()).hexdigest())
+        self.assertNotEqual(proof["sha256"], proof["rawSha256"])
+        self.assertNotEqual(result["file"], delivered)
 
     async def test_nested_h3_explicit_audio_is_rejected_before_serve(self):
         provider, manager = await self.h3_provider(self.silent_video())

@@ -30,8 +30,8 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
         self.assets = {}
         self.parent = SimpleNamespace(package_id="drama_studio", owner_user_id="owner")
         async def get_run(run_id, *, owner_scope):
-            run = self.runs[run_id]
-            if run.ownerUserId != owner_scope:
+            run = self.runs.get(run_id)
+            if run is None or run.ownerUserId != owner_scope:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "not found")
             return run
         async def read_asset(asset_id, version, *, expected_kind, principal):
@@ -45,8 +45,9 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(reference={"assetId": aid, "assetVersion": 1, "previewUrl": f"/api/v1/self/assets/{aid}/versions/1/media"})
         async def discard(asset_id, *, package_run_id, owner_user_id, project, expected_sha256, attempt):
             current = self.assets[asset_id]
+            context = current.get("package_attempt") or {}
             if (current["owner_user_id"] != owner_user_id or current["project"] != project
-                    or current.get("group") != package_run_id or current.get("description") != attempt
+                    or context.get("packageRunId") != package_run_id or context.get("token") != attempt
                     or sha256(current["raw_bytes"]).hexdigest() != expected_sha256):
                 raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "not this attempt")
             del self.assets[asset_id]

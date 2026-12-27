@@ -2,10 +2,16 @@ import { matchSpeakerToIndexedRef } from "./format_standards.mjs";
 import { runBoundScene } from "./sdk.mjs";
 
 export function rejectAutomaticSfx(inputs) {
-  const tracks = Array.isArray(inputs.sfx_tracks) ? inputs.sfx_tracks : [];
+  if (inputs.sfx_tracks != null && (!Array.isArray(inputs.sfx_tracks) || inputs.sfx_tracks.length > 100)) {
+    throw new Error("INVALID_SFX_TRACKS: 用户 SFX 需要数组，最多 100 条");
+  }
+  const tracks = inputs.sfx_tracks || [];
   if (inputs.generate_sfx === true || ["auto", "generate", "native"].includes(inputs.sfx_mode)
       || tracks.some(t => t?.generate === true || (!t?.audio && (t?.prompt || t?.text)))) {
     throw new Error("AUTO_SFX_UNSUPPORTED: 无独立 SFX provider，不支持自动生成 SFX；仅支持明确用户提供的音效素材");
+  }
+  if (tracks.some(t => !t || typeof t !== "object" || !t.audio)) {
+    throw new Error("INVALID_SFX_TRACKS: 每条用户 SFX 需要明确音频素材");
   }
 }
 
@@ -60,9 +66,17 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     if (!voice.audios?.length) throw new Error("DIALOGUE_AUDIO_MISSING: audio.cpp 子 run 未返回完整台词 WAV");
     tracks.push({ audio: voice.audios[0], runId: voice.runId, speaker: entry.speaker || "", line: entry.line });
   }
-  const prepared = await framework.localExport.writePlan({ kind: "segment-audio", phase: "prepare", tracks,
+  const sfxTracks = (inputs.sfx_tracks || []).map(t => ({ audio: t.audio,
+    startSec: Number(t.start_sec ?? t.startSec ?? 0), volume: Number(t.volume ?? 0.85),
+    ...(t.source !== undefined ? { source: t.source } : {}) }));
+  const prepared = await framework.localExport.writePlan({ kind: "segment-audio", phase: "prepare", tracks, sfxTracks,
     targetDurationSec: duration, longAudioPolicy: inputs.long_audio_policy ?? "reject", title });
-  checkAbort(signal);
+  if (signal?.aborted) {
+    if (prepared?.ticket) {
+      await framework.localExport.writePlan({ kind: "segment-audio", phase: "cleanup", ticket: prepared.ticket });
+    }
+    checkAbort(signal);
+  }
   if (!prepared?.ticket) throw new Error("DIALOGUE_AUDIO_MISSING: host 未返回音轨票据，禁止 H3 调用");
   return prepared;
 }

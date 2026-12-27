@@ -2278,6 +2278,8 @@ class TelaProvider:
             elapsed_ms = int(round((time.monotonic() - started_monotonic) * 1000))
             artifact_meta: dict[str, Any] = {
                 "provider": self.capability_id,
+                "runId": str(ctx.run_id),
+                "stepId": ctx.step_id,
                 "role": role,
                 "kind": kind,
                 "filename": filename,

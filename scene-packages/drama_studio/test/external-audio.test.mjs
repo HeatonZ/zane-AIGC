@@ -113,6 +113,48 @@ test("failed retake cleans only this attempt ticket and never revives old dialog
   expect(record.status).toBe("failed");
 });
 
+test("cancel after prepare returns cleans its ticket before H3", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const controller = new AbortController();
+  const write = mock.framework.localExport.writePlan;
+  const cleaned = [];
+  mock.framework.localExport.writePlan = async plan => {
+    if (plan.phase === "cleanup") { cleaned.push(plan.ticket); return { cleaned: true }; }
+    const result = await write(plan);
+    if (plan.phase === "prepare") controller.abort();
+    return result;
+  };
+  await expect(pkg.run({ action: "produce_segment", runId: "cancel-parent", inputs, signal: controller.signal }))
+    .rejects.toThrow("RUN_CANCELLED");
+  expect(cleaned).toEqual(["a".repeat(32)]);
+  expect(mock.sceneCalls.filter(c => c.scene === "video")).toHaveLength(0);
+});
+
+test("selecting between sounding and silent takes restores only the selected receipt without remix", async () => {
+  const mock = createMockFramework({
+    video: async ({ runId }) => ({ runId, status: "completed", outputs: [{ key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/raw.mp4`] }] }),
+  });
+  const pkg = createPackage(mock.framework);
+  await pkg.run({ action: "create_series", inputs: { series: "test", series_bible: "世界观" } });
+  await pkg.run({ action: "create_episode", inputs: { series: "test", episode_no: "1", script: "剧本" } });
+  const base = { series: "test", episode_no: "1", segment: "s01", target_seconds: 3, brief: "近景，两人交谈。", auto_review: false };
+  await pkg.run({ action: "produce_segment", runId: "sounding-parent", inputs: { ...base, dialogue: [{ speaker: "A", line: "完整台词" }] } });
+  await pkg.run({ action: "produce_segment", runId: "silent-parent", inputs: { ...base, dialogue: [], audio_mode: "silent" } });
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  const [sounding, silent] = record.takes;
+  expect(sounding.dialogueFingerprint).toBeTruthy();
+  expect(silent.dialogueFingerprint).toBeNull();
+  const mixes = mock.exportPlans.filter(p => p.phase === "mix").length;
+  for (const take of [sounding, silent]) {
+    await pkg.run({ action: "select_take", inputs: { ...base, take_id: take.takeId } });
+    const selected = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+    expect(selected.files).toEqual(take.files);
+    expect(selected.dialogueFingerprint).toBe(take.dialogueFingerprint);
+    expect(selected.audioReceipt).toEqual(take.audioReceipt);
+  }
+  expect(mock.exportPlans.filter(p => p.phase === "mix")).toHaveLength(mixes);
+});
+
 test("assemble preserves verified mixed segment, does not expand its historical raw subclips or redub", async () => {
   const { pkg, mock, inputs } = await setup();
   await pkg.run({ action: "produce_segment", inputs, runId: "parent" });
@@ -156,14 +198,27 @@ test("completed is written only after automatic review has run", async () => {
   expect(record.status).toBe("completed");
 });
 
-test("frame duration and explicit unsupported segment SFX", async () => {
+test("frame duration and explicit user segment SFX reach host without H3 audio", async () => {
   const { pkg, mock, inputs } = await setup();
   const dry = await pkg.run({ action: "produce_segment", inputs: { ...inputs, dry_run: true } });
   expect(dry.outputs.sceneInputsPreview.audio).toBe("none");
   expect(dry.outputs.audioMode).toBe("external");
-  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, sfx_tracks: [{ audio: { assetId: "sfx", assetVersion: 1 } }] } }))
-    .rejects.toThrow("SEGMENT_SFX_UNSUPPORTED");
-  expect(mock.sceneCalls).toHaveLength(0);
+  const sfx = { assetId: "sfx", assetVersion: 1 };
+  await pkg.run({ action: "produce_segment", inputs: { ...inputs, sfx_tracks: [{ audio: sfx, start_sec: 0.5, volume: 0.5 }] } });
+  const prepared = mock.exportPlans.find(p => p.kind === "segment-audio" && p.phase === "prepare");
+  expect(prepared.targetDurationSec).toBe(73 / 24);
+  expect(prepared.sfxTracks).toEqual([{ audio: sfx, startSec: 0.5, volume: 0.5 }]);
+  const video = mock.sceneCalls.find(c => c.scene === "video").inputValues;
+  expect(video.audio).toBe("none");
+  expect(video.audio_references).toBeUndefined();
+});
+
+test("malformed or automatic segment SFX fail before scenes", async () => {
+  for (const sfx_tracks of [{ audio: "not-an-array" }, [{ prompt: "impact", generate: true }], [{ volume: 0.5 }]]) {
+    const { pkg, mock, inputs } = await setup();
+    await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, sfx_tracks } })).rejects.toThrow("SFX");
+    expect(mock.sceneCalls).toHaveLength(0);
+  }
 });
 
 test("automatic SFX is explicitly unsupported", async () => {

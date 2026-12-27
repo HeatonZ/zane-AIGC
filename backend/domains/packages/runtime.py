@@ -13,6 +13,7 @@ import shutil
 from typing import Any
 from urllib.parse import quote, unquote, urlencode
 from uuid import uuid4
+from weakref import WeakValueDictionary
 from zipfile import ZipFile
 
 from backend.contracts.registry import OperationResult
@@ -41,7 +42,7 @@ from .episode_compose import (
     resolve_cjk_font_path,
 )
 from .frame_extract import final_ref, frame_args
-from .segment_audio import audio_source_info, execution_cancel, verify_mixed_clip
+from .segment_audio import audio_source_info, check_execution_cancel, execution_cancel, verify_mixed_clip
 from .repo import PackageRepository
 from .service import PackageExecution
 from .editing_plan import (
@@ -390,6 +391,7 @@ class PackageRuntime:
         self._admission_gate = admission_gate
         self._run_root = (data_dir / "runs").resolve()
         self._export_root = (data_dir / "package-exports").resolve()
+        self._audio_ticket_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
     async def _workflow(self, entry: dict[str, str]) -> tuple[int, str, dict[str, Any]]:
         target_version_id = str(entry["versionId"]).strip()
@@ -534,6 +536,9 @@ class PackageRuntime:
             if isinstance(exc, TimeoutError):
                 raise ApiError(504, "PACKAGE_SCENE_TIMEOUT", "等待场景子运行超时") from exc
             raise
+        if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+            await self._cancel(run_id, execution)
+            raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
         run_snap = getattr(run, "snapshot", None)
         error_code = extract_error_code(run_snap.get("error")) if isinstance(run_snap, dict) else None
         return {"runId": run.runId, "sceneId": run.sceneId, "versionId": resolved_version_id,
@@ -1562,7 +1567,7 @@ class PackageRuntime:
                 return str(candidate)
         raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "未配置 ffprobe，无法读取配音时长")
 
-    async def _probe_audio_duration(self, audio_path: Path) -> float:
+    async def _probe_audio_duration(self, audio_path: Path, cancel_event: asyncio.Event | None = None) -> float:
         ffprobe = await self._ffprobe_path()
         code, stdout, stderr = await run_process(
             [
@@ -1577,6 +1582,7 @@ class PackageRuntime:
             ],
             cwd=audio_path.parent,
             timeout_seconds=30,
+            cancel_event=cancel_event,
         )
         if code != 0:
             detail = stderr.decode("utf-8", "replace")[-200:]
@@ -1673,7 +1679,12 @@ class PackageRuntime:
         *,
         title: str,
         execution: PackageExecution,
+        cancel_event: asyncio.Event | None = None,
+        upload_asset=None,
     ) -> dict[str, Any]:
+        cancel = cancel_event or asyncio.Event()
+        upload = upload_asset or self._assets.upload_asset
+        check_execution_cancel(execution, cancel)
         ffmpeg = await self._ffmpeg_path()
         probe_data: dict[str, Any] | None = None
         try:
@@ -1685,16 +1696,19 @@ class PackageRuntime:
                 ],
                 cwd=video_path.parent,
                 timeout_seconds=20,
+                cancel_event=cancel,
             )
             if p_code == 0 and p_out:
                 probe_data = json.loads(p_out.decode("utf-8", "replace"))
         except Exception:
             probe_data = None
+        check_execution_cancel(execution, cancel)
         duration = 0.0
         try:
-            duration = await self._probe_audio_duration(video_path)
+            duration = await self._probe_audio_duration(video_path, cancel_event=cancel)
         except Exception:
             duration = 0.0
+        check_execution_cancel(execution, cancel)
         if duration > 0.4:
             specs = [
                 ("start", 0.0),
@@ -1721,11 +1735,13 @@ class PackageRuntime:
                     frame_args(ffmpeg, video_path, out_file, ts, probe_data),
                     cwd=work_dir,
                     timeout_seconds=30,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 if code != 0 or not out_file.is_file() or out_file.stat().st_size <= 0:
                     continue
                 raw_bytes = out_file.read_bytes()
-                saved = await self._assets.upload_asset(
+                saved = await upload(
                     raw_bytes=raw_bytes,
                     raw_filename_header=f"{pos}.png",
                     asset_id=None,
@@ -1765,9 +1781,11 @@ class PackageRuntime:
                     ],
                     cwd=work_dir,
                     timeout_seconds=30,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 if os_code == 0 and opening_file.is_file() and opening_file.stat().st_size > 0:
-                    os_saved = await self._assets.upload_asset(
+                    os_saved = await upload(
                         raw_bytes=opening_file.read_bytes(),
                         raw_filename_header="opening-sheet.png",
                         asset_id=None,
@@ -1791,6 +1809,7 @@ class PackageRuntime:
                     }
             except Exception:
                 opening_sheet = None
+            check_execution_cancel(execution, cancel)
 
             # 1fps 逐秒联系表（contact sheet），最多取前 30 秒，5 列排布
             try:
@@ -1809,9 +1828,11 @@ class PackageRuntime:
                     ],
                     cwd=work_dir,
                     timeout_seconds=45,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 if cs_code == 0 and sheet_file.is_file() and sheet_file.stat().st_size > 0:
-                    cs_saved = await self._assets.upload_asset(
+                    cs_saved = await upload(
                         raw_bytes=sheet_file.read_bytes(),
                         raw_filename_header="contact-sheet.png",
                         asset_id=None,
@@ -1834,6 +1855,7 @@ class PackageRuntime:
                     }
             except Exception:
                 contact_sheet = None
+            check_execution_cancel(execution, cancel)
 
             # 零成本自动质检：ffprobe + blackdetect + freezedetect + volumedetect
             try:
@@ -1848,10 +1870,13 @@ class PackageRuntime:
                     ],
                     cwd=work_dir,
                     timeout_seconds=45,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 qc_report = parse_video_qc_output(q_err.decode("utf-8", "replace"), probe_data)
             except Exception:
                 qc_report = None
+            check_execution_cancel(execution, cancel)
         finally:
             if scratch_created:
                 shutil.rmtree(work_dir, ignore_errors=True)

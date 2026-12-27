@@ -337,9 +337,6 @@ function detectCrossSceneCutReason(epBefore, plannedSeg, prevSegmentId, brief) {
 
 export async function runSegment({ framework, inputs, log, runId, signal }) {
   rejectAutomaticSfx(inputs);
-  if (Array.isArray(inputs.sfx_tracks) && inputs.sfx_tracks.length) {
-    throw new Error("SEGMENT_SFX_UNSUPPORTED: 段内 SFX 未实现，禁止静默忽略；请在 assemble_episode.sfx_tracks 混入用户音效");
-  }
   if (signal?.aborted) throw new Error("RUN_CANCELLED: 本次分段已取消");
   const retake = inputs._operator_retake_refs;
   const candidateOnly = Boolean(retake && typeof retake === "object" && !Array.isArray(retake));

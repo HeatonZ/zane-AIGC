@@ -727,7 +727,7 @@
       {
         "key": "sfx_tracks",
         "type": "json",
-        "label": "独立音效轨列表（assemble_episode 可选；格式 [{audio, start_sec, volume}]）",
+        "label": "用户提供的音效轨（produce_segment / assemble_episode；格式 [{audio, start_sec, volume}]；无自动 SFX provider）",
         "required": false
       },
       {
@@ -1561,6 +1561,7 @@
             "audio_mode",
             "long_audio_policy",
             "generate_sfx",
+            "sfx_tracks",
             "cast",
             "location",
             "props",

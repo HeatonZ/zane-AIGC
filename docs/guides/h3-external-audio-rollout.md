@@ -9,7 +9,7 @@
 - H3 参数为 `audio=none`。后端解析 reproduction 与实际 checkpoint 后再门禁：旧发布、其它包、复现及缺省输入不能绕过；显式发声拒绝。新输出及缓存重放都必须 ffprobe 实测无音轨。
 - localExport `segment-audio/prepare` 验证 audio.cpp 的后端字节/模型/文本回执，回存完整 WAV 与本段票据。`mix` 验证 child H3 raw 及后处理产物无音轨，完整轨补静音并限幅，存无损轨、raw 与 mixed 视频。生成样本仍在 voice 子 run；混音回存归本段 package run，回执分别记录两者。
 - `assemble_episode.dub_tracks` 传到真实 ffmpeg 混音，声明 duration 不得缩短真实台词；已混对白段不再展开历史 raw subClips 或重复叠段对白。
-- BGM 继续默认禁用。显式允许后的自动音乐必须 `core.music`/ACE-Step/audio.cpp 后端回执；素材来源为 `user_supplied`，未知为 `unknown`，client `source=audio.cpp` 不构成认证。无独立 SFX provider，自动生成 SFX 明确报错；用户音效可经整集 `sfx_tracks` 混入。
+- BGM 继续默认禁用。显式允许后的自动音乐必须 `core.music`/ACE-Step/audio.cpp 后端回执；素材来源为 `user_supplied`，未知为 `unknown`，client `source=audio.cpp` 不构成认证。无独立 SFX provider，自动生成 SFX 明确报错；明确用户音效可经 `produce_segment.sfx_tracks` 或 `assemble_episode.sfx_tracks` 混入，记录来源、真实时长、起点、音量与滤镜，不截断越界素材。
 
 ## 本地只读代码 fixture
 
@@ -28,7 +28,7 @@ bun -e 'import {parameterCodeFixture, dryRunPackageRequest} from "./examples/sce
 1. 保存当前场景 draft revision、当前已发布 publicationId 与完整快照 hash；核对实际步骤 `tela_video_parameters`、两个 `core.tela` 生成分支及后处理步骤，不覆盖其它线程改动。
 2. 将 fixture 的代码差异应用到**当前**参数步骤，核对两个生成分支真实 `audio` 输入仍绑定参数步骤输出。禁止只改 manifest 或外部传入 audio=none 后指望旧参数脚本不覆盖。
 3. 移除 H3 音色引用与 `<Audio N>` 音色保留指令；首尾帧及媒体白名单保持现有 fail-closed 边界，不开放 `audio_input`。
-4. 若该生产快照包含 `video_postprocess`，其 raw 后处理 `keepAudio` 设为 false；保留实际 H3 raw 和 `.meta.json` 以供 host 核验，并确认后处理主输出可回链至原 H3 metadata。不要删历史产物。
+4. 若该生产快照包含 `video_postprocess`，其 raw 后处理 `keepAudio` 设为 false；保留实际 H3 raw 和 `.meta.json`，以及宿主写入的 `.mp4.postproc-source.json`。逐跳核对本次 run/scoped step、源和输出 sha256；缺失来源记录时拒绝，不用 client 字段补认证。不要删历史产物。
 5. 使用同源场景 HTTP/MCP 草稿入口和 revision-CAS 更新，先在隔离测试工程零算力预检。字段、发布调用及回执以当前 `docs/ai-openapi.json` / `docs/ai-tools.md` 为准，不复用旧 rollout 的白名单来发送本次新差异。此文不提供未经当前契约验证的生产 PATCH payload。
 6. 独立审查草稿实际 diff 与以下 CPU 门禁；另行 GPU 授权后做 audio.cpp 完整台词、H3 raw 0 audio stream、mixed 对白实听与后端来源回执验收。未知结果停止，不重试产生重复任务。
 7. 经新一次授权用当前 revision 发布新的唯一 publicationId，核对固定版本快照与发布回执。409/断连/回执不符停止并对账，不自动重发；保留旧发布便于回退。**本轮没有执行这些步骤。**

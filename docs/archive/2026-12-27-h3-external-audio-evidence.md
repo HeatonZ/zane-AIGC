@@ -31,7 +31,7 @@ bun test scripts/h3-none-publication.test.mjs scene-packages/drama_studio/test/e
 
 保存中间最终集合结果为 Python **51/51**，Bun **9/9**；这不是整个仓库全绿。`bun run lint` 退出0，有两条既有 frontend no-useless-fallback-in-spread warning；未改 UI。文档结构检查退出0。
 
-## 六组承重变异（已执行）
+## 六组承重变异（初版历史证据；最新精确 HEAD 另记 PR）
 
 命令：`"$ZANE_PYTHON" scripts/check_h3_audio_mutations.py`。每组都因业务断言失败，非编译/导入失败；脚本备份原始字节，finally 还原并比 SHA256，绝不 git checkout 覆盖未提交实现。完整记录 `mutations.json`。
 
@@ -68,6 +68,21 @@ Bun 主要缺口：旧 mock-framework 没有 voice handler 或 segment-audio tic
 - 音色预览和回执独立为 `voiceBindings`/`voiceRefs`，H3 `audioRefCount=0`。`voice-binding-red.log`、`voice-preview-red.log` → `voice-bindings-green.log` **3/3**；缺音色告警仍保留，明确使用 audio.cpp voice_design。
 - Python 全量 `python-resume-red.log`：**1087 项，5 failures + 2 errors**，未全部归为 mock。两个 operator 等待错误发生在新增 prepare 前置（原 video/lookup 尚未执行）；native generation 的旧 export 仅返回 url；foreign-pointer 用例未装 export host，先报 LOCAL_EXPORT_DISABLED；extension export kind 的旧相等断言与包限定范围冲突；pure digest 仅 projected_actions/combined 随新公开入参变化；scene package 假视频/假 provider 不满足真实 host H3 回执和 ffprobe，需换 CPU fixture。
 - lint 与文档结构检查退出0；lint 保留两条既有前端 warning，未改 UI。Python 7 项根因的定向修复、nested/取消完整矩阵、最终精确候选全量与六组变异仍继续，不停止于本阶段。
+
+## 2026-12-28 本轮实现与阶段验证
+
+保留原 PR #357、原 worktree 与既有 `576fad3` CPU 产物，不改 UI，不升版、不 merge/deploy/发布场景，不运行生产模型。独立评审和 delta 复审仍由上级安排。以下是已执行的阶段证据；最终精确 HEAD 的全量、测量与变异以 PR 的 Tested SHA 为准。
+
+- **原 54 Bun / 7 Python 回归**：旧音色断言迁移到 voice 子 run；host double 补 prepare/mix/cleanup，但保留原内容、权限、CAS、计费、失败隔离与时序负例。Python 的七类原因分别是 workflow 三元组/新音轨票据前置、缺 export host、扩展包范围、公开 MCP schema 漂移，以及假 MP4/假 H3 provider。实际 CPU H3 fixture 保留 ffprobe 与后端 sidecar 门禁，不用 production 旁路凑绿。Bun 阶段全量 `bun-full-candidate.log` 为 **385 pass / 1 skip / 0 fail，386 项、44 文件**。
+- **A 整集 host 门禁**：mixed 票据核对 owner/package、对白指纹、成片 sha256 和音轨数；全局 mute 不能静音可信 mixed clip，raw 逐 clip 关闭原声并要求 dub。空指纹不误认已有对白；有声 mixed 仍拒重复 dub。真实 PCM 验证起音/尾音，不靠 dubCount。
+- **B nested / 后处理回链**：真实 WorkflowExecutor → core.scene → TelaProvider → CPU 后处理宿主 → segment-audio。仅替代 GPU 推理；CPU ffmpeg/probe/归档与宿主回链真实执行。H3 sidecar 增加 run/scoped step，后处理 sidecar 逐跳验证 run/step、source/output sha256；不同 run、错误 scoped step、换字节和越界路径均拒。最终 HTTP JSON 仍 `audio=none`；旧发布/其它包/reproduce/cache 门禁保留。
+- **C 取消/超时**：真实 executor/store 的 TTS/H3 六个运行中停止分支保留无关 queued run；真实 CPU ffmpeg 的 request/task cancel 与 timeout 均检查进程已退出，临时目录回收、子 run 原 WAV 不删。上传途中取消和已写入 DB 后取消都通过真实 AssetService/MemoryAssetRepo；仅回收本次未提交资产/票据。取消期间的抽帧上传也跟随同一 attempt，历史 mixed 字节和票据保持不变。prepare 返回后 JS signal 取消会先清票据；同票据并发 mix 只允许一个成功，重复提交报 `AUDIO_TICKET_COMMITTED`。
+- **资产回收边界**：内部 attempt 记录放在不可由 HTTP/MCP 上传参数设置的首版本记录中，不用客户可编辑的 category/group/description 认证，正常 material 分类保持不变。回收核对 owner/project/revision=1/精确 blob path/hash/run/attempt；已修改版本和客户端标签伪装拒绝。没有执行生产删除。
+- **D 审片终结**：host 对派生 QC 返回值只取 frames/sheets/qc，主 asset/ref/audioReceipt 不能被替换成 raw；receipt 在派生处理和取消检查后提交。Bun 保留 completed 只能在自动审片运行后写入的断言；切换有声/无声历史 take 恢复对应 files/receipt，不触发重复 mix。
+- **E / SFX**：多 speaker 完整 WAV、固定 48k/stereo/gain/delay、73 帧/3s 帧格、pad/limiter 与末尾台词继续有 CPU PCM/AAC 证据。段内和整集都支持明确用户 SFX，实际 PCM 非静音并标 `user_supplied`；`before/afterDurationSec` 仍是对白真实时长，另记完整对白+SFX 的 `preparedAudioDurationSec` 和 `sfxMixFilter`。自动 SFX/伪 audio.cpp 来源/外部 URL/绝对路径明确拒绝。BGM 默认禁止及 core.music 认证不变。
+- **AI 契约**：`sfx_tracks` 加入 produce_segment 的同源 action schema。只变化 drama_studio run_segment 的 allowed_fields/input_schema 与 assemble_episode 的 SFX 描述；其它 pure/HTTP 基线未改变。已运行 `docs:ai`；生成物无漂移，不手编契约。
+
+仍未验证：真实 audio.cpp/H3/GPU 质量、真人实听/ASR、生产发布；新资产回收未连接真实 PostgreSQL。CPU 音调是可复验声学代理，不冒充真实音色或语义正确性。全量通过也不等于独立评审通过，不自动转 Ready 或合并。
 
 ## 初版仍未完成 / 尚未自动验证（历史清单，后续以返工与最终 PR 证据为准）
 
