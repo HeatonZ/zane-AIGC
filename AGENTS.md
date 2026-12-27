@@ -31,7 +31,10 @@
 适用于 B/C 级（A 级可跳过流程，但仍要写清改了什么、跑了哪项检查）。模板见 [docs/guides/rework-prevention.md](docs/guides/rework-prevention.md)：B/C 开工前填「开工前 3 分钟自检」，修 bug 时再补「修 bug 防二阶回归检查」。
 
 - **开工前写验收契约**：在 PR 描述或计划里写 3–5 条「输入 → 可观察结果」，覆盖正常行为、最坏输入、必须保持不变的行为与明确不做的部分；同时列出关键反例（空值/缺省、上限前后、超长输入、非法格式、并发、取消、重复执行中适用的几项）。
-- **送审前证明测试能抓错**：对核心断言做定向变异（删修复、反转条件、改错边界、断掉一层透传），并给出「故意改坏哪条测试会红」的证据；不用测试数量或覆盖率代替。
+- **送审前证明测试能抓错**：对核心断言做定向变异（删修复、反转条件、改错边界、断掉一层透传），并给出「故意改坏哪条测试会红」的证据；不用测试数量或覆盖率代替。以下三条都是「送审前自证」，不是评审者替你发现；变异与用例要写进 PR 的「测试能否抓错」字段并附精确 head，具体步骤见上述指南。
+- **同一守卫接多个入口，逐个入口单独删**：一个校验/前置接到 N 个入口（用户 HTTP、管理 HTTP、MCP dispatch、CLI 等）时，每次只删一个入口的接线或 opt-in，保留其他入口，并各自得到业务断言报红；不得只做「一起删」的联合变异。证据：[#352 原 BLOCK §E](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018) 中作者六组变异全 KILLED，但 reviewer 的 M7 只删管理端 `/api/v1/code-packages/{id}/runs` opt-in、保留用户路由，95 项定向全绿而存活；联合变异被另一入口的测试掩盖，管理端启动校验实际不承重。
+- **action 未声明或缺失，required 策略显式**：按 action 收敛 required 时，写明「未知 action 拒绝或显式映射到 canonical」与「无 action 时拒绝或按真实默认 action 校验」；未知、无 action 缺默认必填、别名缺 canonical 必填各有真实 HTTP 用例，断言 `400/PACKAGE_INPUT_INVALID` 且无 run、无预扣、无 worker。证据：[#352 原 BLOCK §B](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018) 的 `resolve_action_required_keys(pkg, None)` 与未声明 action 返回空集，`{packageRunId, inputs:{}}`、`rebuild_episode` 缺 `episode_no` 都 HTTP 200 建 run、启动 worker，未声明业务别名也能进入真实分支。
+- **可选字段的字符串空白语义写死**：契约明确可选字符串的 `""`/`" "` 算「缺失」还是「非法」；缺失就从 payload 移除，非法就拒绝。两种情况各有真实 HTTP 断言，分别验证 worker payload 无该字段、或 `400/PACKAGE_INPUT_INVALID` 且无 run/预扣/worker，不能只测字段 absent。证据：[#352 原 BLOCK §C](https://github.com/HeatonZ/zane-AIGC/pull/352#issuecomment-8117404018) 的 docstring 声明 `""`/`" "` 仍非法，但 `_is_missing` 跳过可选 number/integer 收到的空白字符串并原样透传，`original_volume:" "` 返回 200；可选不等于绕过已声明类型与约束。
 - **收到 BLOCK 后补三类用例**：先写清根因和补丁改变的条件，再补原失败用例（旧断言保留，不为变绿改断言）、合法邻域用例、本次新增风险用例。
 - **需求变就显式改验收**：需求变化先更新验收契约再改实现，不许把标准降到测试能过的位置。
 
