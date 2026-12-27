@@ -30,6 +30,10 @@ from backend.contracts.registry import OperationResult
 from backend.core.errors import ApiError, install_error_handlers, redact_error_text
 from backend.core.security import Principal, RequestContext
 from backend.domains.credits.models import CreditBalanceResponse
+from backend.domains.packages.input_validation import (
+    resolve_action_required_keys,
+    validate_package_inputs,
+)
 from backend.domains.packages.models import (
     CodePackageListResponse,
     CodePackageRunResponse,
@@ -426,12 +430,27 @@ class _FakePackageService:
         *,
         principal: Principal,
         enforce_package_acl: bool,
+        enforce_input_contract: bool = False,
     ) -> SelfPackageRunDetailResponse:
-        self.calls.append(("start_run", (package_id, req.packageRunId, req.action, req.asyncMode, principal.user_id, enforce_package_acl)))
+        self.calls.append(("start_run", (package_id, req.packageRunId, req.action, req.asyncMode,
+                                         principal.user_id, enforce_package_acl, enforce_input_contract)))
         if self.start_error is not None:
             raise self.start_error
         if self.validation_error_on_start:
             StartPackageRunRequest.model_validate({"packageRunId": "x" * 200})
+        if enforce_input_contract:
+            # The real service owns the manifest input contract; this double mirrors it so the
+            # dispatch contract can still assert what a bad payload returns.
+            pkg = self.packages[package_id]
+            merged = dict(req.inputs)
+            if req.action and "action" not in merged:
+                merged["action"] = req.action
+            validate_package_inputs(
+                package_id,
+                pkg.inputs,
+                merged,
+                required_keys=resolve_action_required_keys(pkg, req.action),
+            )
         rid = req.packageRunId or "auto-run-fixed"
         detail = _run_detail(
             rid,
@@ -1234,12 +1253,10 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(r_s3["structuredContent"]["data"]["snapshot"]["action"])
             self.assertNotIn("action", r_s3["structuredContent"]["data"]["snapshot"]["inputs"])
 
-            # Validation failures
+            # Validation failures split by owner: the tool surface owns undeclared/invalid
+            # transport arguments, the manifest input contract owns declared-field failures.
             path_noact = "/mcp/packages/p_noact"
             for bad_args in [
-                {},  # missing required prompt
-                {"prompt": "   "},  # whitespace-only required
-                {"prompt": None},
                 {"prompt": "ok", "extra_field": 1},
                 {"prompt": "ok", "clientRequestId": ""},
                 {"prompt": "ok", "clientRequestId": "x" * 129},
@@ -1252,6 +1269,22 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
                 # ApiError(400, INVALID_REQUEST, ...) carries outcome=None -> router defaults
                 self.assertEqual(r_bad["structuredContent"]["error"]["outcome"], "rejected")
                 self.assertEqual(r_bad["structuredContent"]["error"]["recovery"], "fix_and_retry")
+                self.assertNotIn("details", r_bad["structuredContent"]["error"])
+
+            for bad_args, actual_type in [
+                ({}, "missing"),  # absent required prompt
+                ({"prompt": "   "}, "string"),  # whitespace-only required
+                ({"prompt": None}, "missing"),  # None is dropped by the tool layer
+            ]:
+                r_bad = await call(path_noact, "aliased_tool", bad_args)
+                self.assertTrue(r_bad["isError"], bad_args)
+                error_bad = r_bad["structuredContent"]["error"]
+                self.assertEqual(error_bad["code"], "PACKAGE_INPUT_INVALID", bad_args)
+                self.assertEqual(error_bad["details"]["fieldPath"], "inputs.prompt", bad_args)
+                self.assertEqual(error_bad["details"]["actualType"], actual_type, bad_args)
+                # Input contract failures stop before execution, so the caller can fix and retry.
+                self.assertEqual(error_bad["outcome"], "not_executed")
+                self.assertEqual(error_bad["recovery"], "fix_arguments")
 
             # except ValidationError branch inside tools/call wrapper
             env_val = _build_env([p_noact], admin)

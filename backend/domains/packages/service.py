@@ -5,7 +5,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext, suppress
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -61,6 +61,11 @@ from .models import (
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
 from .creation_fence import CreationFence
 from .extensions import ExtensionRegistry, get_default_extension_registry
+from .input_validation import (
+    resolve_action_required_keys,
+    validate_package_inputs,
+    validate_package_worker_output,
+)
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -84,6 +89,8 @@ class LoadedPackageManifest:
     mcp: dict[str, Any]
     has_task_hooks: bool
     loaded_at: str
+    # Manifest-declared result contract; empty for every package that declares none.
+    outputs: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -633,6 +640,7 @@ class CodePackageService:
                 executors.append({"key": "default", "sceneId": str(ex["sceneId"]), "versionId": str(ex["versionId"])})
 
         inputs = [deepcopy(i) for i in (spec.get("inputs") or []) if isinstance(i, dict)]
+        outputs = [deepcopy(o) for o in (spec.get("outputs") or []) if isinstance(o, dict)]
         pricing = deepcopy(spec.get("pricing")) if isinstance(spec.get("pricing"), dict) else {}
         presentation = deepcopy(spec.get("presentation")) if isinstance(spec.get("presentation"), dict) else {}
         admin_runs = deepcopy(spec.get("adminRuns")) if isinstance(spec.get("adminRuns"), dict) else {}
@@ -652,6 +660,7 @@ class CodePackageService:
             mcp=mcp,
             has_task_hooks=bool(spec.get("executionPolicy")),
             loaded_at=self._now_iso(),
+            outputs=outputs,
         )
 
     def reload_all(self) -> list[LoadedPackageManifest]:
@@ -987,18 +996,29 @@ class CodePackageService:
         enforce_package_acl: bool,
         operator_audit: dict[str, str] | None = None,
         episode_fence: EpisodeWriteFence | CreationFence | None = None,
+        enforce_input_contract: bool = False,
     ) -> CodePackageRunResponse:
+        """Start one package run.
+
+        `enforce_input_contract=True` is set by the two external entry paths only (user/admin
+        HTTP start routes and the package MCP `tools/call` dispatch), so both reject the same
+        payload with the same `PACKAGE_INPUT_INVALID` envelope. Internal callers that build
+        inputs from an owned ledger (operator flows, worker harnesses, tests) stay as they are;
+        see backend/domains/packages/input_validation.py for what the contract checks.
+        """
         preparation = self._admission_gate.preparation() if self._admission_gate is not None else nullcontext()
         async with preparation:
             return await self._start_run(
                 package_id, req, principal=principal, enforce_package_acl=enforce_package_acl,
                 operator_audit=operator_audit, episode_fence=episode_fence,
+                enforce_input_contract=enforce_input_contract,
             )
 
     async def _start_run(
         self, package_id: str, req: StartPackageRunRequest, *,
         principal: Principal | None, enforce_package_acl: bool,
         operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | CreationFence | None,
+        enforce_input_contract: bool = False,
     ) -> CodePackageRunResponse:
         await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
@@ -1021,6 +1041,14 @@ class CodePackageService:
         merged_inputs.update(deepcopy(req.inputs))
         if req.action and "action" not in merged_inputs:
             merged_inputs["action"] = req.action
+        if enforce_input_contract:
+            # Reject before anything is created: no run row, no credit reservation, no worker.
+            # Required is action-scoped so an action that never accepts a form field is not
+            # forced to send it (manifest `required` is form-level, the action catalog decides).
+            required_keys = resolve_action_required_keys(summ, merged_inputs.get("action"))
+            merged_inputs = validate_package_inputs(
+                package_id, man.inputs, merged_inputs, required_keys=required_keys
+            )
 
         # Admins (including the fixed local-owner in single-tenant local mode) have
         # unlimited credits and are exempt from package billing/reservation.
@@ -1121,6 +1149,10 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS + _JS_WORKER_TIMEOUT_BUFFER_SECONDS,
                     callbacks=cb,
                 )
+                # Result envelope + declared outputs (PACKAGE_OUTPUT_INVALID). Legacy payloads
+                # without a `result` key stay accepted when the manifest declares no outputs,
+                # so the existing success shape is unchanged.
+                validate_package_worker_output(out, man.outputs)
                 completion = {
                     **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs),
                     "result": out.get("result"), "logs": logs,

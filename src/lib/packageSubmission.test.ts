@@ -34,7 +34,7 @@ test("an unresolved operation blocks changed inputs; other users, services and o
 
 test("only exact first-POST pre-admission errors are definite", () => {
   for (const [status, code] of [[400, "INVALID_INPUT_OPTION"], [400, "REQUIRED_INPUT_MISSING"],
-    [402, "CREDIT_INSUFFICIENT"], [403, "PACKAGE_ACCESS_DENIED"]] as const) {
+    [400, "PACKAGE_INPUT_INVALID"], [402, "CREDIT_INSUFFICIENT"], [403, "PACKAGE_ACCESS_DENIED"]] as const) {
     assert.ok(rejectedPackagePost(new AccessApiError("fixture", status, code)));
   }
   for (const [status, code] of [[0, "RESPONSE_UNKNOWN"], [404, "OBJECT_NOT_FOUND"], [403, "UNKNOWN"],

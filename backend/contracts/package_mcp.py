@@ -500,6 +500,8 @@ def create_package_mcp_router(
                                 "message": msg_text,
                                 "outcome": err.outcome or "rejected",
                                 "recovery": err.recovery or "fix_and_retry",
+                                # Structured field/expected/actual detail (e.g. PACKAGE_INPUT_INVALID).
+                                **({"details": err.details} if err.details else {}),
                             },
                             "requestId": rid,
                         },
@@ -721,6 +723,8 @@ def create_package_mcp_router(
                                 "message": msg_text,
                                 "outcome": err.outcome or "rejected",
                                 "recovery": err.recovery or "fix_and_retry",
+                                # Structured field/expected/actual detail (e.g. PACKAGE_INPUT_INVALID).
+                                **({"details": err.details} if err.details else {}),
                             },
                             "requestId": rid,
                         },
@@ -802,15 +806,10 @@ async def _dispatch_tool_call(
         unknown = [k for k in arguments if k not in allowed_set]
         if unknown:
             raise ApiError(400, "INVALID_REQUEST", f"不支持的参数字段: {', '.join(unknown)}")
-        missing = [
-            k
-            for k in act.required_fields
-            if k not in arguments
-            or arguments[k] is None
-            or (isinstance(arguments[k], str) and not arguments[k].strip())
-        ]
-        if missing:
-            raise ApiError(400, "INVALID_REQUEST", f"缺少必填参数: {', '.join(missing)}")
+        # Manifest input contract (required/type/enum/bounds) is enforced once inside
+        # PackageService.start_run with enforce_input_contract=True, so MCP and HTTP report
+        # the same PACKAGE_INPUT_INVALID envelope; this layer keeps only the tool-scoped
+        # unknown-key rejection above.
         client_req_id = arguments.get("clientRequestId")
         if client_req_id is not None and (not isinstance(client_req_id, str) or not client_req_id.strip() or len(client_req_id) > 128):
             raise ApiError(400, "INVALID_REQUEST", "clientRequestId 必须为 1–128 字符的非空字符串")
@@ -833,6 +832,7 @@ async def _dispatch_tool_call(
             req,
             principal=principal,
             enforce_package_acl=True,
+            enforce_input_contract=True,
         )
         return res.model_dump(mode="json"), []
 

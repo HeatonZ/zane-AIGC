@@ -145,6 +145,7 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
             body,
             principal=ctx.principal,
             enforce_package_acl=False,
+            enforce_input_contract=True,
         )
 
     @registry.operation(
@@ -382,6 +383,7 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
             body,
             principal=ctx.principal,
             enforce_package_acl=True,
+            enforce_input_contract=True,
         )
 
     @registry.operation(
