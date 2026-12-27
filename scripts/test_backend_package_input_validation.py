@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import unittest
 
@@ -70,7 +71,117 @@ class PackageInputValidationTests(unittest.TestCase):
         fields = [{"key": "target_seconds", "type": "number", "minimum": 1, "maximum": 30}]
         self.assertEqual(validate_package_inputs("drama_studio", fields, {"target_seconds": "4"}),
                          {"target_seconds": 4})
+        with self.assertRaises(ApiError):
+            validate_package_inputs("drama_studio", fields, {"target_seconds": " 4 "})
         self._invalid({"mode": "fast", "amount": "2s"}, "inputs.amount", "number", "string")
+
+    def test_generic_numeric_strings_are_not_coerced(self) -> None:
+        self._invalid({"mode": "fast", "amount": "2"}, "inputs.amount", "number", "string")
+        for package, key in [("test_pkg", "target_seconds"), ("drama_studio", "amount")]:
+            with self.subTest(package=package, key=key), self.assertRaises(ApiError):
+                validate_package_inputs(package, [{"key": key, "type": "number"}], {key: "4"})
+        with self.assertRaises(ApiError):
+            validate_package_inputs("drama_studio", [{"key": "config", "type": "object", "properties": {
+                "target_seconds": {"type": "number"}}}], {"config": {"target_seconds": "4"}})
+
+    def test_optional_explicit_null_and_blank_are_not_missing(self) -> None:
+        for kind in ["number", "integer", "boolean", "object", "array", "json", "select", "image_list"]:
+            fields = [{"key": "value", "type": kind, "options": ["ok"]}]
+            self.assertEqual(validate_package_inputs("test_pkg", fields, {}), {})
+            for value in [None, "", " "]:
+                with self.subTest(kind=kind, value=value):
+                    with self.assertRaises(ApiError) as caught:
+                        validate_package_inputs("test_pkg", fields, {"value": value})
+                    self.assertEqual(caught.exception.details["actualType"], "null" if value is None else "string")
+        for value in [None, "", " "]:
+            with self.subTest(nested=value), self.assertRaises(ApiError):
+                validate_package_inputs("test_pkg", self.fields, {"mode": "fast", "config": {"label": "ok", "ratio": value}})
+        # Blank optional text remains valid unless its enum/length says otherwise.
+        self.assertEqual(validate_package_inputs("test_pkg", [{"key": "s", "type": "string"}], {"s": ""}), {"s": ""})
+
+    def test_json_strings_only_on_verified_dialogue_input(self) -> None:
+        field = [{"key": "dialogue", "type": "json", "maxItems": 1}]
+        self.assertEqual(validate_package_inputs("drama_studio", field, {"dialogue": "[]"}), {"dialogue": "[]"})
+        for package, key in [("test_pkg", "dialogue"), ("drama_studio", "unverified")]:
+            with self.subTest(package=package, key=key), self.assertRaises(ApiError):
+                validate_package_inputs(package, [{"key": key, "type": "json"}], {key: "[]"})
+        with self.assertRaises(ApiError):
+            validate_package_inputs("drama_studio", field, {"dialogue": "[1,2]"})
+        with self.assertRaises(ApiError):
+            validate_package_inputs("drama_studio", [{"key": "cfg", "type": "object", "properties": {
+                "dialogue": {"type": "json"}}}], {"cfg": {"dialogue": "[]"}})
+
+    def test_untyped_fields_keep_values_and_apply_declared_constraints(self) -> None:
+        fields = [{"key": "v"}]
+        self.assertEqual(validate_package_inputs("test_pkg", [{"key": "v", "type": []}], {"v": False}), {"v": False})
+        for value in [None, False, 2, "", [], {}]:
+            with self.subTest(value=value):
+                self.assertEqual(validate_package_inputs("test_pkg", fields, {"v": value}), {"v": value})
+        for spec, value in [({"enum": [1]}, True), ({"minimum": 2}, 1), ({"maxLength": 1}, "ab"),
+                            ({"maxItems": 1}, [1, 2]), ({"properties": {"n": {"type": "number"}}}, {"n": "2"}),
+                            ({"items": {"type": "integer"}}, ["2"])]:
+            with self.subTest(spec=spec), self.assertRaises(ApiError):
+                validate_package_inputs("test_pkg", [{"key": "v", **spec}], {"v": value})
+
+    def test_enum_preserves_json_type_identity(self) -> None:
+        for allowed in [False, True, 0, 1, 1.5, "x", None]:
+            fields = [{"key": "v", "enum": [allowed]}]
+            self.assertEqual(validate_package_inputs("test_pkg", fields, {"v": allowed}), {"v": allowed})
+            wrong = int(allowed) if isinstance(allowed, bool) else (True if allowed == 1 else "wrong")
+            with self.subTest(allowed=allowed), self.assertRaises(ApiError):
+                validate_package_inputs("test_pkg", fields, {"v": wrong})
+        self.assertEqual(validate_package_inputs("test_pkg", [{"key": "v", "enum": [1]}], {"v": 1.0}), {"v": 1.0})
+
+    def test_recursive_bounds_and_finite_json_numbers(self) -> None:
+        field = [{"key": "cfg", "type": "object", "properties": {
+            "rows": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "object",
+                "required": ["n"], "properties": {"n": {"type": "number", "min": 1, "max": 2},
+                "s": {"type": "string", "minLength": 1, "maxLength": 2}}}}}}]
+        valid = {"cfg": {"rows": [{"n": 1, "s": "ok"}]}}
+        self.assertEqual(validate_package_inputs("test_pkg", field, valid), valid)
+        for rows in [[], [{"n": 0}], [{"n": 3}], [{}], [{"n": 1, "s": ""}], [{"n": 1, "s": "abc"}],
+                     [{"n": 1}] * 3, [{"n": None}], [{"n": "2"}]]:
+            with self.subTest(rows=rows), self.assertRaises(ApiError):
+                validate_package_inputs("test_pkg", field, {"cfg": {"rows": rows}})
+        for kind in ["number", "integer", "json", "object", "array"]:
+            for number in [float("nan"), float("inf"), float("-inf")]:
+                value = {"n": number} if kind in ["json", "object"] else [number] if kind == "array" else number
+                with self.subTest(kind=kind, number=number), self.assertRaises(ApiError):
+                    validate_package_inputs("test_pkg", [{"key": "v", "type": kind}], {"v": value})
+
+    def test_ratio_shorthand_requires_allowlist_and_unique_exact_token(self) -> None:
+        for package, key in [("drama_studio", "ratio"), ("story_video", "ratio"), ("story_video", "cover_ratio")]:
+            fields = [{"key": key, "type": "select", "options": ["16:9 (Widescreen)", "9:16 (Portrait)"]}]
+            with self.subTest(package=package, key=key):
+                self.assertEqual(validate_package_inputs(package, fields, {key: "16:9"}), {key: "16:9 (Widescreen)"})
+                for value in ["16", "16:", "16:90", " 16:9", "unknown"]:
+                    with self.subTest(value=value), self.assertRaises(ApiError):
+                        validate_package_inputs(package, fields, {key: value})
+        for package, key in [("test_pkg", "ratio"), ("drama_studio", "cover_ratio")]:
+            with self.subTest(package=package, key=key), self.assertRaises(ApiError):
+                validate_package_inputs(package, [{"key": key, "type": "select", "options": ["16:9 (Wide)"]}], {key: "16:9"})
+        with self.assertRaises(ApiError):
+            validate_package_inputs("story_video", [{"key": "ratio", "type": "select", "options": [
+                "16:9 (A)", "16:9 (B)"]}], {"ratio": "16:9"})
+
+    def test_outputs_never_use_input_coercions(self) -> None:
+        for kind, value in [("number", "4"), ("json", "[]"), ("number", None), ("number", " "),
+                            ("number", float("nan"))]:
+            with self.subTest(kind=kind, value=value):
+                with self.assertRaises(ApiError) as caught:
+                    validate_package_result({"target_seconds": value}, [{"key": "target_seconds", "type": kind, "required": False}])
+                self.assertEqual(caught.exception.code, "PACKAGE_OUTPUT_INVALID")
+        self.assertEqual(validate_package_result({}, [{"key": "n", "type": "number", "required": False}]), {})
+
+    def test_worker_protocol_requires_serializable_envelope_and_result(self) -> None:
+        from backend.domains.packages.input_validation import validate_package_worker_output
+        for value in [{}, {"result": None}, {"result": []}, {"result": {}, "extra": object()},
+                      {"result": {}, "extra": float("nan")}]:
+            with self.subTest(value=value):
+                with self.assertRaises(ApiError) as caught:
+                    validate_package_worker_output(value, [])
+                self.assertEqual(caught.exception.code, "PACKAGE_OUTPUT_INVALID")
+        self.assertEqual(validate_package_worker_output({"result": {}}, []), {"result": {}})
 
     def test_result_envelope_and_declared_outputs(self) -> None:
         self.assertEqual(validate_package_result({"result": {"ok": True}}, []), {"result": {"ok": True}})
@@ -102,8 +213,28 @@ class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ratio", resolve_action_required_keys(summ, "assemble_episode"))
         self.assertEqual(resolve_action_required_keys(summ, "delete_series"), ("series",))
         self.assertEqual(resolve_action_required_keys(summ, "manage_assets"), ("series",))
-        # An action outside the declared catalog is the package's own business.
-        self.assertEqual(resolve_action_required_keys(summ, "not_a_declared_action"), ())
+        # Unknown catalog actions must not bypass pre-admission required validation.
+        with self.assertRaises(ApiError) as caught:
+            resolve_action_required_keys(summ, "not_a_declared_action")
+        self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+        self.assertEqual(resolve_action_required_keys(summ, None), ("series", "episode_no", "segment"))
+        self.assertEqual(resolve_action_required_keys(summ, "rebuild_episode"), ("series", "episode_no"))
+        for action in [[], {"action": "x"}, 3]:
+            with self.subTest(action=action):
+                with self.assertRaises(ApiError) as caught:
+                    resolve_action_required_keys(summ, action)  # type: ignore[arg-type]
+                self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+
+    def test_native_aliases_keep_manifest_scope_and_story_default(self) -> None:
+        summ = self.packages["drama_studio"]
+        for alias, required in [("adapt_source", ("series", "idea")),
+                                ("audit_story", ("series", "episode_no")),
+                                ("design_plan", ("series", "episode_no")),
+                                ("design_visual_assets", ("series", "ratio")),
+                                ("produce_segment", ("series", "episode_no", "segment"))]:
+            with self.subTest(alias=alias):
+                self.assertEqual(resolve_action_required_keys(summ, alias), required)
+        self.assertEqual(resolve_action_required_keys(self.packages["story_video"], None), ())
 
     def test_single_action_package_keeps_manifest_required(self) -> None:
         self.assertEqual(resolve_action_required_keys(self.packages["ai_image"], None), ("prompt",))
@@ -124,9 +255,9 @@ class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(checked, 30)
 
     def test_internal_operator_retake_payload_stays_outside_the_contract(self) -> None:
-        # admin_act_on_owner_episode(retake=...) forwards `brief`/`director_notes` as structured
-        # objects for textarea fields (SegmentRetake.native_inputs), so the manifest contract is
-        # opt-in on the two external entry paths and is not applied to that ledger-driven caller.
+        # Internal ledger calls keep their existing contract scope. SegmentRetake actually
+        # constrains brief/director_notes to strings; this object is an invalid external input,
+        # not evidence that the real operator emits objects.
         summ = self.packages["drama_studio"]
         payload = {"series": "S", "episode_no": "1", "segment": "1",
                    "brief": {"summary": "雨夜"}, "_operator_retake_refs": {}}
@@ -257,13 +388,114 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["status"], "failed", payload)
         self.assertEqual(payload["snapshot"]["error"]["code"], "PACKAGE_OUTPUT_INVALID")
 
-        # The legacy shape without `result` still completes when no outputs are declared.
+        # run_package's real worker protocol always includes result; missing is invalid.
         self.worker.payload = {"outputs": {}}
         response = await self._start(
             "ai_image", {"packageRunId": "out-legacy-1", "inputs": {"prompt": "cat"}},
         )
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["status"], "completed")
+        self.assertEqual(response.json()["status"], "failed")
+        self.assertEqual(response.json()["snapshot"]["error"]["code"], "PACKAGE_OUTPUT_INVALID")
+
+    async def test_admin_and_user_invalid_matrix_is_pre_admission(self) -> None:
+        from unittest.mock import AsyncMock, patch
+        matrix = [({}, None), ({"series": "S"}, "rebuild_episode"), ({}, "totally_unknown"),
+                  ({"series": "S"}, "assemble_episode"),
+                  ({"series": "S", "episode_no": "1", "original_volume": " "}, "assemble_episode"),
+                  ({"series": "S", "episode_no": "1", "original_volume": ""}, "assemble_episode"),
+                  ({"series": "S", "episode_no": "1", "original_volume": None}, "assemble_episode"),
+                  ({"series": "S", "episode_no": "1", "auto_subtitles": "no"}, "assemble_episode")]
+        for role in ["user", "admin"]:
+            self.principal = Principal("u-1", "Test", role, True, package_ids=("drama_studio", "ai_image"))
+            url = "/api/v1/code-packages/drama_studio/runs" if role == "admin" else "/api/v1/self/packages/drama_studio/runs"
+            for index, (inputs, action) in enumerate(matrix):
+                with self.subTest(role=role, index=index), patch.object(
+                    self.service, "_ensure_orphans_recovered", new_callable=AsyncMock,
+                    wraps=self.service._ensure_orphans_recovered,
+                ) as sweep:
+                    response = await self.client.post(url, json={"packageRunId": f"bad-{role}-{index}", "inputs": inputs, "action": action})
+                    self.assertEqual(response.status_code, 400, response.text)
+                    self.assertEqual(response.json()["code"], "PACKAGE_INPUT_INVALID")
+                    self.assertEqual(self.pkg_repo._runs, {})
+                    self.assertEqual(self.worker.calls, [])
+                    balance = await self.credit_service.balance("u-1")
+                    self.assertEqual(balance.reserved or 0, 0)
+                    self.assertEqual(balance.balance, 50)
+                    sweep.assert_not_called()
+
+    async def test_default_alias_and_admin_legal_neighbors(self) -> None:
+        for role in ["admin", "user"]:
+            self.principal = Principal("u-1", "Test", role, True, package_ids=("drama_studio",))
+            url = "/api/v1/code-packages/drama_studio/runs" if role == "admin" else "/api/v1/self/packages/drama_studio/runs"
+            for index, (action, inputs) in enumerate([
+                (None, {"series": "S", "episode_no": "1", "segment": "1", "target_seconds": "4", "dialogue": "[]"}),
+                ("rebuild_episode", {"series": "S", "episode_no": "1"}),
+                ("assemble_episode", {"series": "S", "episode_no": "1"}),
+            ]):
+                with self.subTest(role=role, action=action):
+                    response = await self.client.post(url, json={"packageRunId": f"legal-{role}-{index}", "action": action, "inputs": inputs})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()["status"], "completed", response.text)
+        sent = self.worker.calls[0]["params"]["inputs"]
+        self.assertEqual(sent["target_seconds"], 4)
+        self.assertEqual(sent["dialogue"], "[]")
+
+    async def test_mcp_explicit_null_keeps_actual_type_and_no_side_effects(self) -> None:
+        rpc = await self.client.post("/mcp/packages/drama_studio", json={
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "assemble_episode", "arguments": {
+                "series": "S", "episode_no": "1", "auto_subtitles": None}}})
+        payload = rpc.json()["result"]["structuredContent"]
+        self.assertTrue(rpc.json()["result"]["isError"], payload)
+        self.assertEqual(payload["error"]["details"]["actualType"], "null")
+        self.assertEqual(self.pkg_repo._runs, {})
+        self.assertEqual(self.worker.calls, [])
+
+    async def test_disk_manifest_outputs_fail_with_safe_snapshot_and_mcp_details(self) -> None:
+        from backend.contracts.package_mcp import _run_result_envelope
+        from backend.domains.packages.models import StartPackageRunRequest
+        root = self.root / "packages"
+        package = root / "output_fixture"
+        package.mkdir(parents=True)
+        (package / "index.mjs").write_text("export default () => ({run: () => ({})});", encoding="utf-8")
+        (package / "package.json").write_text(json.dumps({"zaneScenePackage": {
+            "entry": "index.mjs", "inputs": [], "outputs": [{"key": "n", "type": "number"}],
+            "mcp": {"enabled": True, "toolName": "output_fixture"}}}), encoding="utf-8")
+        service = CodePackageService(self.pkg_repo, packages_root=root, js_worker=self.worker)
+        self.worker.payload = {"result": {"outputs": {"n": "4"}}}
+        result = await service.start_run("output_fixture", StartPackageRunRequest(packageRunId="disk-output"),
+            principal=Principal("u-1", "Test", "admin", True), enforce_package_acl=False, enforce_input_contract=True)
+        self.assertEqual(result.status, "failed")
+        err = result.snapshot["error"]
+        self.assertEqual(err["code"], "PACKAGE_OUTPUT_INVALID")
+        self.assertEqual(err["details"]["fieldPath"], "outputs.n")
+        self.assertEqual(err["details"]["actualType"], "string")
+        self.assertEqual(err["outcome"], "failed")
+        self.assertEqual(err["recovery"], "check_package_executor")
+        body, is_error = _run_result_envelope(result.model_dump(mode="json"), "rid")
+        self.assertTrue(is_error)
+        self.assertEqual(body["error"], err)
+        # Fixture changes alone must change the loaded result contract, not an injected manifest.
+        self.worker.payload = {"result": {"outputs": {"n": 4}}}
+        legal = await service.start_run("output_fixture", StartPackageRunRequest(packageRunId="disk-legal"),
+            principal=Principal("u-1", "Test", "admin", True), enforce_package_acl=False, enforce_input_contract=True)
+        self.assertEqual(legal.status, "completed")
+        self.assertEqual(legal.snapshot["result"], {"outputs": {"n": 4}})
+
+    async def test_mcp_never_passes_arbitrary_error_details(self) -> None:
+        from unittest.mock import AsyncMock, patch
+        for code, details in [("SOME_OTHER_ERROR", {"password": "secret"}),
+                              ("PACKAGE_INPUT_INVALID", {"fieldPath": "inputs.x", "actualType": "string",
+                                                         "password": "secret", "expected": "secret"})]:
+            with self.subTest(code=code), patch.object(self.service, "start_run", new_callable=AsyncMock) as start:
+                start.side_effect = ApiError(400, code, "fixture", details=details)
+                rpc = await self.client.post("/mcp/packages/ai_image", json={"jsonrpc": "2.0", "id": 4,
+                    "method": "tools/call", "params": {"name": "generate_image", "arguments": {"prompt": "cat"}}})
+                error = rpc.json()["result"]["structuredContent"]["error"]
+                self.assertNotIn("secret", json.dumps(error))
+                if code == "SOME_OTHER_ERROR":
+                    self.assertNotIn("details", error)
+                else:
+                    self.assertEqual(error["details"], {"fieldPath": "inputs.x", "actualType": "string"})
 
     async def test_http_and_mcp_report_the_same_verdict_for_the_same_payload(self) -> None:
         bad_inputs = {"series": "S", "episode_no": "1", "auto_subtitles": "no"}

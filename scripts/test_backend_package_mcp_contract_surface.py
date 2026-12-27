@@ -1274,7 +1274,7 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
             for bad_args, actual_type in [
                 ({}, "missing"),  # absent required prompt
                 ({"prompt": "   "}, "string"),  # whitespace-only required
-                ({"prompt": None}, "missing"),  # None is dropped by the tool layer
+                ({"prompt": None}, "null"),  # explicit null remains distinct from absence
             ]:
                 r_bad = await call(path_noact, "aliased_tool", bad_args)
                 self.assertTrue(r_bad["isError"], bad_args)

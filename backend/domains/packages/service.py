@@ -62,6 +62,7 @@ from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, S
 from .creation_fence import CreationFence
 from .extensions import ExtensionRegistry, get_default_extension_registry
 from .input_validation import (
+    safe_package_error_details,
     resolve_action_required_keys,
     validate_package_inputs,
     validate_package_worker_output,
@@ -1020,7 +1021,6 @@ class CodePackageService:
         operator_audit: dict[str, str] | None, episode_fence: EpisodeWriteFence | CreationFence | None,
         enforce_input_contract: bool = False,
     ) -> CodePackageRunResponse:
-        await self._ensure_orphans_recovered()
         man = self._require_manifest(package_id)
         if enforce_package_acl:
             self._authorize_package(principal, package_id)
@@ -1049,6 +1049,10 @@ class CodePackageService:
             merged_inputs = validate_package_inputs(
                 package_id, man.inputs, merged_inputs, required_keys=required_keys
             )
+
+        # Orphan recovery can finalize/refund DB rows; even this maintenance write
+        # must follow external input admission.
+        await self._ensure_orphans_recovered()
 
         # Admins (including the fixed local-owner in single-tenant local mode) have
         # unlimited credits and are exempt from package billing/reservation.
@@ -1149,9 +1153,8 @@ class CodePackageService:
                     timeout_seconds=_PACKAGE_TIMEOUT_SECONDS + _JS_WORKER_TIMEOUT_BUFFER_SECONDS,
                     callbacks=cb,
                 )
-                # Result envelope + declared outputs (PACKAGE_OUTPUT_INVALID). Legacy payloads
-                # without a `result` key stay accepted when the manifest declares no outputs,
-                # so the existing success shape is unchanged.
+                # run_package must return a JSON-serializable {result: object};
+                # declared outputs are strict and never use input conversions.
                 validate_package_worker_output(out, man.outputs)
                 completion = {
                     **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs),
@@ -1249,6 +1252,9 @@ class CodePackageService:
                         "error": {
                             "code": err_code,
                             "message": err_msg,
+                            **({"details": safe_package_error_details(err_code, exc.details),
+                                "outcome": exc.outcome, "recovery": exc.recovery}
+                               if isinstance(exc, ApiError) and err_code == "PACKAGE_OUTPUT_INVALID" else {}),
                             **({"truncated": True} if err_truncated else {}),
                         },
                         "logs": logs,

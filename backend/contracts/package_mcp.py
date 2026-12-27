@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.core.errors import ApiError, redact_error_text, request_id_from
+from backend.domains.packages.input_validation import safe_package_error_details
 from backend.core.logging import log
 from backend.core.security import Principal, RequestContext
 from backend.domains.packages.models import (
@@ -120,6 +121,9 @@ def _run_result_envelope(data: dict[str, Any], rid: str) -> tuple[dict[str, Any]
                 "error": {
                     "code": code or "PACKAGE_EXECUTION_FAILED",
                     "message": message or "场景包运行失败",
+                    **({"details": safe_package_error_details(code, raw_error.get("details")),
+                        "outcome": "failed", "recovery": "check_package_executor"}
+                       if code == "PACKAGE_OUTPUT_INVALID" else {}),
                 },
                 "data": data,
                 "requestId": rid,
@@ -500,8 +504,8 @@ def create_package_mcp_router(
                                 "message": msg_text,
                                 "outcome": err.outcome or "rejected",
                                 "recovery": err.recovery or "fix_and_retry",
-                                # Structured field/expected/actual detail (e.g. PACKAGE_INPUT_INVALID).
-                                **({"details": err.details} if err.details else {}),
+                                **({"details": safe_package_error_details(err.code, err.details)}
+                                   if safe_package_error_details(err.code, err.details) else {}),
                             },
                             "requestId": rid,
                         },
@@ -723,8 +727,8 @@ def create_package_mcp_router(
                                 "message": msg_text,
                                 "outcome": err.outcome or "rejected",
                                 "recovery": err.recovery or "fix_and_retry",
-                                # Structured field/expected/actual detail (e.g. PACKAGE_INPUT_INVALID).
-                                **({"details": err.details} if err.details else {}),
+                                **({"details": safe_package_error_details(err.code, err.details)}
+                                   if safe_package_error_details(err.code, err.details) else {}),
                             },
                             "requestId": rid,
                         },
@@ -816,7 +820,7 @@ async def _dispatch_tool_call(
         async_mode = arguments.get("asyncMode", False)
         if not isinstance(async_mode, bool):
             raise ApiError(400, "INVALID_REQUEST", "asyncMode 必须为布尔值")
-        inputs = {k: arguments[k] for k in act.allowed_fields if k in arguments and arguments[k] is not None}
+        inputs = {k: arguments[k] for k in act.allowed_fields if k in arguments}
         if act.action is not None and any(
             isinstance(f, dict) and f.get("key") == "action" for f in pkg.inputs
         ):

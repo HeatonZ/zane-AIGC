@@ -1,45 +1,21 @@
-"""Manifest-declared input/output validation for package runs.
+"""Manifest contracts at external HTTP/MCP admission and worker completion.
 
-One implementation, called from the two external entry paths that start a run —
-the user/admin HTTP routes (`start_own_package_run` / `start_code_package_run`) and the
-package MCP `tools/call` dispatch (`_dispatch_tool_call`) — so MCP and HTTP reject the
-same payload for the same reason. Internal callers (operator flows that derive inputs
-from an owned episode ledger, background workers, tests) call `start_run` directly and
-must set `enforce_input_contract=True` to opt in; they are trusted Python code, not an
-input boundary.
+Only declared inputs are inspected. Required fields follow the effective action;
+unknown catalog actions fail before any write. Optional means absent, not an
+explicit null or wrong type. Undeclared types stay unconstrained except for their
+explicit enum/bounds/properties/items. All recursion and outputs are strict.
 
-Rules:
-- Only declared manifest `inputs` are inspected. Undeclared keys keep their existing
-  behaviour per path (MCP still rejects them as `INVALID_REQUEST`; HTTP still ignores them).
-- Declared type mapping follows the manifest widget types:
-  text/textarea/select/string -> string, number -> number, integer -> integer,
-  boolean -> boolean, json -> object or array, object -> object, array -> array,
-  image_list/audio_list/video_list -> array of non-empty strings.
-- Bounds: `minimum`/`maximum` for numbers, `maxLength`/`minLength` for strings
-  (`maximum` doubles as max length for text/textarea/string, matching the MCP schema),
-  `minItems`/`maxItems` for arrays (`maximum` doubles as max items for media lists),
-  `options` for select enums. Nested `object`/`array` declarations validate their
-  `properties`/`items`/`required` recursively.
-- Narrow legacy conversions (documented, tested, and deliberately NOT a general
-  loosening):
-  1. A numeric string ("4", "0.5") for a declared `number`/`integer` input is accepted
-     and normalised to a number. Repo samples do this for `drama_studio.target_seconds`
-     (scripts/test_backend_scene_packages.py) and the scene packages themselves coerce
-     with `Number(...)`, so rejecting it would break existing legal calls. No other
-     implicit conversion is allowed: "4s", "", " " stay invalid, and numbers are not
-     coerced to strings (e.g. `mp: 1` for a select stays invalid).
-  2. A JSON-encoding string for a declared `json` input is parsed for validation only
-     and left as the original string, because the packages parse those strings at
-     runtime (assemble.mjs `parseJsonArrayInput`, produce.mjs `isExplicitEmptyDialogueInput`).
-- Results: the worker payload must be a JSON-serialisable object; when the manifest
-  declares `outputs`, declared outputs must exist and match their declared type. A
-  legacy payload without `result` stays accepted when no outputs are declared, so the
-  existing success shape is unchanged.
+Legacy input conversions are a package + top-level field allowlist, not widget
+policy: drama_studio.target_seconds numeric text; drama_studio.dialogue JSON
+text (validated but preserved); drama_studio.ratio, story_video.ratio and
+story_video.cover_ratio unique exact ratio tokens. See the dated PR #352 report.
+Internal ledger callers retain their existing admission contract scope.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import re
 from typing import Any, Mapping, Sequence
 
@@ -47,11 +23,21 @@ from backend.core.errors import ApiError
 
 PACKAGE_INPUT_INVALID = "PACKAGE_INPUT_INVALID"
 PACKAGE_OUTPUT_INVALID = "PACKAGE_OUTPUT_INVALID"
-
 _STRING_TYPES = frozenset({"text", "textarea", "select", "string"})
 _MEDIA_LIST_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 _NUMERIC_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
 _INTEGER_TEXT_RE = re.compile(r"^[+-]?\d+$")
+_RATIO_TOKEN_RE = re.compile(r"^\d+:\d+$")
+_NUMERIC_INPUTS = frozenset({("drama_studio", "target_seconds")})
+_JSON_TEXT_INPUTS = frozenset({("drama_studio", "dialogue")})
+_RATIO_INPUTS = frozenset({("drama_studio", "ratio"), ("story_video", "ratio"), ("story_video", "cover_ratio")})
+# Native routing in drama_studio/index.mjs. No tool catalog changes.
+_ACTION_DEFAULTS = {"drama_studio": "run_segment", "story_video": "create_story_video"}
+_ACTION_ALIASES = {"drama_studio": {
+    "rebuild_episode": "assemble_episode", "adapt_source": "adapt_long_text",
+    "audit_story": "review_story", "design_plan": "design_short_video",
+    "generate_assets": "design_visual_assets", "produce_segment": "run_segment",
+}}
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,31 +49,18 @@ class InputIssue:
     message: str
 
     def as_dict(self) -> dict[str, str]:
-        return {
-            "fieldPath": self.fieldPath,
-            "expected": self.expected,
-            "actualType": self.actualType,
-            "code": self.code,
-            "message": self.message,
-        }
+        return {"fieldPath": self.fieldPath, "expected": self.expected,
+                "actualType": self.actualType, "code": self.code, "message": self.message}
 
 
 def _actual_type(value: Any) -> str:
     if value is None:
         return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int):
-        return "integer"
-    if isinstance(value, float):
-        return "number"
-    if isinstance(value, str):
-        return "string"
-    if isinstance(value, list):
-        return "array"
-    if isinstance(value, dict):
-        return "object"
-    return type(value).__name__
+    for cls, name in ((bool, "boolean"), (int, "integer"), (float, "number"),
+                      (str, "string"), (list, "array"), (dict, "object")):
+        if isinstance(value, cls):
+            return name
+    return "non_json"
 
 
 def _is_number(value: Any) -> bool:
@@ -99,288 +72,256 @@ def _is_missing(value: Any) -> bool:
 
 
 def _field_kind(field: Mapping[str, Any]) -> str:
-    raw = str(field.get("type") or "text")
-    if raw in _STRING_TYPES:
+    raw = field.get("type")
+    if isinstance(raw, str) and raw in _STRING_TYPES:
         return "string"
-    if raw in _MEDIA_LIST_TYPES:
+    if isinstance(raw, str) and raw in _MEDIA_LIST_TYPES:
         return "media_list"
-    if raw in ("number", "integer", "boolean", "object", "array", "json"):
-        return raw
-    return "string"
+    return raw if raw in ("number", "integer", "boolean", "object", "array", "json", "null") else "any"
 
 
 def _describe(field: Mapping[str, Any], kind: str) -> str:
-    if kind == "string":
+    if kind == "string" and field.get("type") == "select":
         options = field.get("options")
-        if str(field.get("type") or "") == "select" and isinstance(options, list):
-            strings = [opt for opt in options if isinstance(opt, str)]
-            if strings:
-                return f"one of {strings!r}"
-        return "string"
-    if kind == "json":
-        return "object or array"
-    if kind == "media_list":
-        return "array"
-    return kind
+        if isinstance(options, list) and options:
+            return f"one of {options!r}"
+    return {"json": "object or array", "media_list": "array"}.get(kind, kind)
 
 
 def _bound(field: Mapping[str, Any], *keys: str) -> float | int | None:
     for key in keys:
         value = field.get(key)
-        if _is_number(value):
+        if _is_number(value) and (not isinstance(value, float) or math.isfinite(value)):
             return value
     return None
 
 
 def _issue(path: str, expected: str, actual: str, code: str) -> InputIssue:
-    return InputIssue(
-        fieldPath=path,
-        expected=expected,
-        actualType=actual,
-        code=code,
-        message=f"参数 {path} 不符合声明：期望 {expected}，实际 {actual}",
-    )
+    return InputIssue(path, expected, actual, code, f"参数 {path} 不符合声明：期望 {expected}，实际 {actual}")
 
 
-def _check_string(path: str, field: Mapping[str, Any], kind: str, value: Any, issues: list[InputIssue]) -> None:
-    if not isinstance(value, str):
-        issues.append(_issue(path, _describe(field, kind), _actual_type(value), "type"))
-        return
-    if str(field.get("type") or "") == "select":
-        options = field.get("options")
-        if isinstance(options, list):
-            strings = [opt for opt in options if isinstance(opt, str)]
-            if strings and value not in strings:
-                issues.append(_issue(path, _describe(field, kind), "string", "enum"))
-                return
-    min_len = _bound(field, "minLength")
-    max_len = _bound(field, "maxLength", "maximum")
-    if min_len is not None and len(value) < min_len:
-        issues.append(_issue(path, f"minimum {min_len:g} characters".replace(".0 ", " "), _actual_type(value), "minLength"))
-    elif max_len is not None and len(value) > max_len:
-        issues.append(_issue(path, f"maximum {max_len:g} characters".replace(".0 ", " "), _actual_type(value), "maxLength"))
+def _issues_details(issues: list[InputIssue]) -> dict[str, Any]:
+    first = issues[0]
+    return {"fieldPath": first.fieldPath, "expected": first.expected, "actualType": first.actualType,
+            "issueCode": first.code, "issues": [issue.as_dict() for issue in issues]}
 
 
-def _coerce_number(field_kind: str, value: Any) -> tuple[Any, bool]:
-    """Return (value, converted). Only the documented numeric-string form converts."""
-    if not isinstance(value, str):
-        return value, False
-    text = value.strip()
-    if field_kind == "integer":
-        if _INTEGER_TEXT_RE.fullmatch(text):
-            return int(text), True
-        return value, False
-    if _NUMERIC_TEXT_RE.fullmatch(text):
-        return (int(text) if _INTEGER_TEXT_RE.fullmatch(text) else float(text)), True
-    return value, False
+def safe_package_error_details(code: str, details: Any) -> dict[str, Any] | None:
+    """Only schema diagnostics for these two codes may cross a public MCP boundary.
+
+    Drop arbitrary fields and rebuild issue messages rather than copying them.
+    Paths must be schema coordinates, never filesystem paths; no submitted values.
+    """
+    if code not in (PACKAGE_INPUT_INVALID, PACKAGE_OUTPUT_INVALID) or not isinstance(details, dict):
+        return None
+
+    def fields(raw: dict[str, Any], *, issue: bool = False) -> dict[str, str]:
+        clean: dict[str, str] = {}
+        path = raw.get("fieldPath")
+        if isinstance(path, str) and len(path) <= 256 and re.fullmatch(r"(?:inputs|outputs|result)(?:\.[\w-]+|\[\d+\])*", path):
+            clean["fieldPath"] = path
+        expected = raw.get("expected")
+        if isinstance(expected, str):
+            if expected in ("any", "string", "number", "integer", "boolean", "object", "array", "null",
+                            "object or array", "declared action", "finite number", "JSON-serializable value"):
+                clean["expected"] = expected
+            elif re.fullmatch(r"(?:minimum|maximum) [\d.e+-]+(?: characters| items)?", expected):
+                clean["expected"] = expected
+            elif expected.startswith("one of "):
+                # Enum values are manifest data, but a forged ApiError could put
+                # arbitrary values here. Public diagnostics keep the schema category only.
+                clean["expected"] = "one of declared options"
+        actual = raw.get("actualType")
+        if actual in ("missing", "null", "boolean", "integer", "number", "string", "array", "object", "non_json"):
+            clean["actualType"] = actual
+        key = "code" if issue else "issueCode"
+        if raw.get(key) in ("type", "required", "enum", "minimum", "maximum", "minLength", "maxLength",
+                            "minItems", "maxItems", "not_serializable", "action"):
+            clean[key] = raw[key]
+        if issue and all(k in clean for k in ("fieldPath", "expected", "actualType", "code")):
+            clean["message"] = _issue(clean["fieldPath"], clean["expected"], clean["actualType"], clean["code"]).message
+        return clean
+
+    clean: dict[str, Any] = fields(details)
+    if isinstance(details.get("issues"), list):
+        clean["issues"] = [fields(item, issue=True) for item in details["issues"][:100] if isinstance(item, dict)]
+    return clean or None
 
 
-def _check_number(
-    path: str, field: Mapping[str, Any], kind: str, value: Any, issues: list[InputIssue]
-) -> Any:
-    if isinstance(value, str):
-        coerced, ok = _coerce_number(kind, value)
-        if ok:
-            value = coerced
-    if kind == "integer":
-        is_integral = isinstance(value, int) or (
-            isinstance(value, float) and not isinstance(value, bool) and value.is_integer()
-        )
-        if isinstance(value, bool) or not is_integral:
-            issues.append(_issue(path, "integer", _actual_type(value), "type"))
-            return value
-    elif not _is_number(value):
-        issues.append(_issue(path, "number", _actual_type(value), "type"))
-        return value
-    minimum = _bound(field, "minimum")
-    maximum = _bound(field, "maximum")
-    if minimum is not None and value < minimum:
-        issues.append(_issue(path, f"minimum {minimum:g}", _actual_type(value), "minimum"))
-    elif maximum is not None and value > maximum:
-        issues.append(_issue(path, f"maximum {maximum:g}", _actual_type(value), "maximum"))
-    return value
+def _raise_issues(code: str, issues: list[InputIssue], *, prefix: str) -> None:
+    output = code == PACKAGE_OUTPUT_INVALID
+    raise ApiError(500 if output else 400, code, f"{prefix}: {issues[0].message}",
+                   details=_issues_details(issues), outcome="failed" if output else "not_executed",
+                   recovery="check_package_executor" if output else "fix_arguments")
 
 
-def _check_array(
-    path: str, field: Mapping[str, Any], kind: str, value: Any, issues: list[InputIssue]
-) -> Any:
-    if not isinstance(value, list):
-        issues.append(_issue(path, "array", _actual_type(value), "type"))
-        return value
-    min_items = _bound(field, "minItems")
-    if min_items is None and kind == "array":
-        min_items = _bound(field, "minimum")
-    max_items = _bound(field, "maxItems")
-    if max_items is None and kind in ("array", "media_list"):
-        max_items = _bound(field, "maximum")
-    if min_items is not None and len(value) < min_items:
-        issues.append(_issue(path, f"minimum {min_items:g} items".replace(".0 ", " "), "array", "minItems"))
-    elif max_items is not None and len(value) > max_items:
-        issues.append(_issue(path, f"maximum {max_items:g} items".replace(".0 ", " "), "array", "maxItems"))
-    items_spec = field.get("items") if isinstance(field.get("items"), dict) else None
-    if kind == "media_list" and items_spec is None:
-        items_spec = {"type": "string", "minLength": 1}
-    if items_spec is not None:
-        for index, item in enumerate(value):
-            _check_value(f"{path}[{index}]", items_spec, item, issues)
-    return value
+def _json_equal(left: Any, right: Any) -> bool:
+    # JSON numbers compare numerically, booleans do not compare as 0/1.
+    if _is_number(left) and _is_number(right):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_json_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_json_equal(left[k], right[k]) for k in left)
+    return left == right
 
 
-def _check_object(
-    path: str, field: Mapping[str, Any], value: Any, issues: list[InputIssue]
-) -> None:
-    if not isinstance(value, dict):
-        issues.append(_issue(path, "object", _actual_type(value), "type"))
-        return
+def _check_object(path: str, field: Mapping[str, Any], value: dict[str, Any], issues: list[InputIssue]) -> None:
     properties = field.get("properties") if isinstance(field.get("properties"), dict) else {}
     required = field.get("required") if isinstance(field.get("required"), list) else []
     for key in required:
-        if not isinstance(key, str):
-            continue
-        if key not in value or _is_missing(value[key]):
+        if isinstance(key, str) and key not in value:
             spec = properties.get(key)
             expected = _describe(spec, _field_kind(spec)) if isinstance(spec, dict) else "any"
             issues.append(_issue(f"{path}.{key}", expected, "missing", "required"))
     for key, spec in properties.items():
-        if not isinstance(key, str) or not isinstance(spec, dict):
-            continue
-        if key in value and not _is_missing(value[key]):
+        if isinstance(key, str) and isinstance(spec, dict) and key in value:
             _check_value(f"{path}.{key}", spec, value[key], issues)
 
 
-def _check_value(path: str, field: Mapping[str, Any], value: Any, issues: list[InputIssue]) -> Any:
+def _check_value(path: str, field: Mapping[str, Any], value: Any, issues: list[InputIssue]) -> None:
     kind = _field_kind(field)
-    if kind == "string":
-        _check_string(path, field, kind, value, issues)
-        return value
-    if kind in ("number", "integer"):
-        return _check_number(path, field, kind, value, issues)
-    if kind == "boolean":
-        if not isinstance(value, bool):
-            issues.append(_issue(path, "boolean", _actual_type(value), "type"))
-        return value
-    if kind in ("array", "media_list"):
-        return _check_array(path, field, kind, value, issues)
-    if kind == "object":
-        _check_object(path, field, value, issues)
-        return value
-    if kind == "json":
-        parsed = value
-        if isinstance(value, str):
-            try:
-                parsed = json.loads(value)
-            except (TypeError, ValueError):
-                issues.append(_issue(path, "object or array", "string", "type"))
-                return value
-        if isinstance(parsed, dict) and isinstance(field.get("properties"), dict):
-            _check_object(path, field, parsed, issues)
-        elif isinstance(parsed, list) and isinstance(field.get("items"), dict):
-            _check_array(path, field, "array", parsed, issues)
-        elif not isinstance(parsed, (dict, list)):
-            issues.append(_issue(path, "object or array", _actual_type(value), "type"))
-        # Declared-but-kept: the original string stays in the payload; packages parse it.
-        return value
-    return value
-
-
-def _raise_issues(code: str, issues: list[InputIssue], *, prefix: str) -> None:
-    first = issues[0]
-    details: dict[str, Any] = {
-        "fieldPath": first.fieldPath,
-        "expected": first.expected,
-        "actualType": first.actualType,
-        "issueCode": first.code,
-        "issues": [item.as_dict() for item in issues],
+    actual = _actual_type(value)
+    matches = {
+        "any": True, "string": isinstance(value, str), "number": _is_number(value),
+        "integer": _is_number(value) and (isinstance(value, int) or (math.isfinite(value) and value.is_integer())),
+        "boolean": isinstance(value, bool), "object": isinstance(value, dict),
+        "array": isinstance(value, list), "media_list": isinstance(value, list),
+        "json": isinstance(value, (dict, list)), "null": value is None,
     }
-    raise ApiError(
-        400,
-        code,
-        f"{prefix}: {first.message}",
-        details=details,
-        outcome="not_executed",
-        recovery="fix_arguments",
-    )
+    if not matches[kind]:
+        issues.append(_issue(path, _describe(field, kind), actual, "type"))
+        return
+    if isinstance(value, float) and not math.isfinite(value):
+        issues.append(_issue(path, "finite number", actual, "type"))
+        return
+    options = field.get("enum")
+    if options is None and field.get("type") == "select":
+        options = field.get("options")
+    if isinstance(options, list) and not any(_json_equal(value, opt) for opt in options):
+        issues.append(_issue(path, f"one of {options!r}", actual, "enum"))
+        return
+    if _is_number(value):
+        for keys, comparison, code in ((('minimum', 'min'), lambda a, b: a < b, 'minimum'),
+                                       (('maximum', 'max'), lambda a, b: a > b, 'maximum')):
+            bound = _bound(field, *keys)
+            if bound is not None and comparison(value, bound):
+                issues.append(_issue(path, f"{code} {bound:g}", actual, code))
+    if isinstance(value, str):
+        minimum = _bound(field, "minLength")
+        maximum = _bound(field, "maxLength", "maximum")
+        if minimum is not None and len(value) < minimum:
+            issues.append(_issue(path, f"minimum {minimum:g} characters", actual, "minLength"))
+        elif maximum is not None and len(value) > maximum:
+            issues.append(_issue(path, f"maximum {maximum:g} characters", actual, "maxLength"))
+    if isinstance(value, list):
+        minimum = _bound(field, "minItems", "minimum")
+        maximum = _bound(field, "maxItems", "maximum")
+        if minimum is not None and len(value) < minimum:
+            issues.append(_issue(path, f"minimum {minimum:g} items", actual, "minItems"))
+        elif maximum is not None and len(value) > maximum:
+            issues.append(_issue(path, f"maximum {maximum:g} items", actual, "maxItems"))
+        spec = field.get("items")
+        if kind == "media_list" and not isinstance(spec, dict):
+            spec = {"type": "string", "minLength": 1}
+        if isinstance(spec, dict):
+            for index, item in enumerate(value):
+                _check_value(f"{path}[{index}]", spec, item, issues)
+    if isinstance(value, dict):
+        _check_object(path, field, value, issues)
+
+
+def _coerce_input(package_id: str, key: str, field: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    """Return (payload value, validation value); invoked only for top-level inputs."""
+    if not isinstance(value, str):
+        return value, value
+    kind = _field_kind(field)
+    if (package_id, key) in _NUMERIC_INPUTS and kind in ("number", "integer"):
+        pattern = _INTEGER_TEXT_RE if kind == "integer" else _NUMERIC_TEXT_RE
+        if pattern.fullmatch(value):
+            try:
+                converted = int(value) if _INTEGER_TEXT_RE.fullmatch(value) else float(value)
+            except ValueError:
+                return value, value
+            return converted, converted
+    if (package_id, key) in _JSON_TEXT_INPUTS and kind == "json":
+        try:
+            return value, json.loads(value)
+        except (ValueError, TypeError):
+            return value, value
+    if (package_id, key) in _RATIO_INPUTS and field.get("type") == "select" and _RATIO_TOKEN_RE.fullmatch(value):
+        options = field.get("options")
+        if isinstance(options, list) and value not in options:
+            matches = [opt for opt in options if isinstance(opt, str) and opt.split(" ", 1)[0] == value]
+            if len(matches) == 1:
+                return matches[0], matches[0]
+    return value, value
 
 
 def resolve_action_required_keys(package: Any, action: str | None) -> tuple[str, ...]:
-    """Return the keys this action actually requires, mirroring the MCP action projection.
-
-    Manifest `required` flags are form-level: for packages that declare an action catalog
-    (`mcp.actions`, then `presentation.workspace.multiTurn.stageActions`, then a `select`
-    action field), only the fields the requested action accepts can be required. Without a
-    catalog the single action owns every declared field, so manifest-wide required applies.
-    An action outside a declared catalog is not scoped here — the package validates it.
-
-    scripts/test_backend_package_input_validation.py pins this against
-    `_project_package_actions` for every real package action, so the two cannot drift.
-    """
-    declared: list[dict[str, Any]] = [f for f in (getattr(package, "inputs", None) or []) if isinstance(f, dict)]
-    fields_by_key = {
-        str(f["key"]): f for f in declared if isinstance(f.get("key"), str) and f["key"].strip()
-    }
-    if not fields_by_key:
-        return ()
-    all_required = tuple(k for k, f in fields_by_key.items() if f.get("required") is True)
-    mcp = package.mcp if isinstance(getattr(package, "mcp", None), dict) else {}
-    entries = mcp.get("actions")
-    if isinstance(entries, list) and entries:
-        match = None
-        for entry in entries:
-            if isinstance(entry, dict) and str(entry.get("action") or "").strip() == action:
-                match = entry
-                break
-        if match is None:
-            return ()
-        raw_fields = match.get("inputFields")
-        field_keys = (
-            [str(k) for k in raw_fields if isinstance(k, str) and k in fields_by_key]
-            if isinstance(raw_fields, list)
-            else [k for k in fields_by_key if k != "action"]
-        )
-        raw_req = match.get("requiredFields")
-        if isinstance(raw_req, list):
-            return tuple(k for k in raw_req if isinstance(k, str) and k in field_keys)
-        return tuple(k for k in field_keys if fields_by_key[k].get("required") is True)
-
-    presentation = package.presentation if isinstance(getattr(package, "presentation", None), dict) else {}
-    workspace = presentation.get("workspace") if isinstance(presentation.get("workspace"), dict) else {}
-    multi_turn = workspace.get("multiTurn") if isinstance(workspace.get("multiTurn"), dict) else {}
-    stages = multi_turn.get("stageActions")
-    if isinstance(stages, list) and stages:
-        identity = [str(k) for k in (multi_turn.get("identityFields") or []) if isinstance(k, str) and k in fields_by_key]
-        for stage in stages:
-            if not isinstance(stage, dict) or str(stage.get("action") or "").strip() != action:
+    """Resolve catalog scope including explicit native defaults/aliases, or reject."""
+    declared = [f for f in (getattr(package, "inputs", None) or []) if isinstance(f, dict)]
+    by_key = {f["key"]: f for f in declared if isinstance(f.get("key"), str) and f["key"].strip()}
+    all_required = tuple(k for k, f in by_key.items() if f.get("required") is True)
+    package_id = getattr(package, "packageId", None) or getattr(package, "package_id", "")
+    if action is None:
+        action = _ACTION_DEFAULTS.get(package_id)
+    elif not isinstance(action, str):
+        _raise_issues(PACKAGE_INPUT_INVALID, [_issue("inputs.action", "declared action", _actual_type(action), "action")], prefix=f"场景包 {package_id} 输入参数校验失败")
+    mcp = getattr(package, "mcp", None)
+    entries = mcp.get("actions") if isinstance(mcp, dict) else None
+    presentation = getattr(package, "presentation", None)
+    workspace = presentation.get("workspace") if isinstance(presentation, dict) else None
+    multi_turn = workspace.get("multiTurn") if isinstance(workspace, dict) else None
+    stages = multi_turn.get("stageActions") if isinstance(multi_turn, dict) else None
+    aliases = _ACTION_ALIASES.get(package_id, {})
+    candidates = [action, aliases.get(action) if isinstance(action, str) else None]
+    catalog: list[tuple[dict[str, Any], bool]] = []
+    seen_actions: set[str] = set()
+    for collection, from_stage in ((entries, False), (stages, True)):
+        if not isinstance(collection, list):
+            continue
+        for entry in collection:
+            name = entry.get("action") if isinstance(entry, dict) else None
+            if isinstance(name, str) and name not in seen_actions:
+                seen_actions.add(name)
+                catalog.append((entry, from_stage))
+    if catalog:
+        for entry, from_stage in catalog:
+            if entry.get("action") not in candidates:
                 continue
-            raw_fields = stage.get("inputFields")
-            stage_fields = (
-                [str(k) for k in raw_fields if isinstance(k, str) and k in fields_by_key]
-                if isinstance(raw_fields, list)
-                else []
-            )
-            merged = list(dict.fromkeys([*identity, *stage_fields])) or [k for k in fields_by_key if k != "action"]
-            return tuple(k for k in merged if fields_by_key[k].get("required") is True)
-        return ()
+            raw_fields = entry.get("inputFields")
+            keys = [k for k in raw_fields if isinstance(k, str) and k in by_key] if isinstance(raw_fields, list) else []
+            if from_stage:
+                identities = multi_turn.get("identityFields") if isinstance(multi_turn, dict) else None
+                keys = list(dict.fromkeys([k for k in (identities or []) if isinstance(k, str) and k in by_key] + keys)) or [k for k in by_key if k != "action"]
+            elif not keys and not isinstance(raw_fields, list):
+                keys = [k for k in by_key if k != "action"]
+            raw_req = entry.get("requiredFields")
+            return (tuple(k for k in raw_req if isinstance(k, str) and k in keys)
+                    if isinstance(raw_req, list) else tuple(k for k in keys if by_key[k].get("required") is True))
+    else:
+        action_field = by_key.get("action", {})
+        options = action_field.get("options") if action_field.get("type") == "select" else None
+        if isinstance(options, list) and options:
+            if action in options:
+                return all_required
+        else:
+            return all_required
+    _raise_issues(PACKAGE_INPUT_INVALID, [_issue("inputs.action", "declared action", _actual_type(action), "action")], prefix=f"场景包 {package_id} 输入参数校验失败")
+    return ()  # unreachable
 
-    action_field = fields_by_key.get("action")
-    if action_field is not None and action_field.get("type") == "select" and isinstance(action_field.get("options"), list):
-        options = [opt for opt in action_field["options"] if isinstance(opt, str)]
-        if options:
-            return all_required if action in options else ()
-    return all_required
+
+def _check_json(path: str, value: Any, issues: list[InputIssue]) -> None:
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        issues.append(_issue(path, "JSON-serializable value", _actual_type(value), "not_serializable"))
 
 
-def validate_package_inputs(
-    package_id: str,
-    declared: Sequence[Mapping[str, Any]],
-    values: Mapping[str, Any],
-    *,
-    required_keys: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Validate declared inputs and return the payload with documented narrow conversions applied.
-
-    `required_keys` is the action-scoped required set (see `resolve_action_required_keys`);
-    when omitted every field flagged `required` in the manifest is required.
-    """
+def validate_package_inputs(package_id: str, declared: Sequence[Mapping[str, Any]], values: Mapping[str, Any], *, required_keys: Sequence[str] | None = None) -> dict[str, Any]:
     issues: list[InputIssue] = []
     normalised = dict(values)
     for field in declared:
@@ -390,91 +331,59 @@ def validate_package_inputs(
         if not isinstance(key, str) or not key.strip():
             continue
         path = f"inputs.{key}"
-        required = (key in required_keys) if required_keys is not None else (field.get("required") is True)
+        required = key in required_keys if required_keys is not None else field.get("required") is True
         present = key in values
-        if not present or _is_missing(values[key]):
+        if not present or (required and _is_missing(values[key])):
             if required:
-                kind = _field_kind(field)
-                actual = "missing" if not present or values[key] is None else _actual_type(values[key])
-                issues.append(_issue(path, _describe(field, kind), actual, "required"))
+                actual = "missing" if not present else _actual_type(values[key])
+                issues.append(_issue(path, _describe(field, _field_kind(field)), actual, "required"))
             continue
-        kind = _field_kind(field)
-        checked = _check_value(path, field, values[key], issues)
-        if kind in ("number", "integer") and checked is not values[key]:
-            normalised[key] = checked
+        payload, checked = _coerce_input(package_id, key, field, values[key])
+        _check_value(path, field, checked, issues)
+        _check_json(path, checked, issues)
+        normalised[key] = payload
     if issues:
         _raise_issues(PACKAGE_INPUT_INVALID, issues, prefix=f"场景包 {package_id} 输入参数校验失败")
     return normalised
 
 
-def _result_issue(path: str, expected: str, actual: str, code: str) -> ApiError:
-    issue = _issue(path, expected, actual, code)
-    return ApiError(
-        500,
-        PACKAGE_OUTPUT_INVALID,
-        f"场景包结果不符合声明: {issue.message}",
-        details={
-            "fieldPath": issue.fieldPath,
-            "expected": issue.expected,
-            "actualType": issue.actualType,
-            "issueCode": issue.code,
-            "issues": [issue.as_dict()],
-        },
-        outcome="failed",
-        recovery="check_package_executor",
-    )
-
-
-def validate_package_result(result: Any, declared_outputs: Sequence[Mapping[str, Any]] | None) -> Any:
-    """Validate the result envelope (object, JSON-serialisable) and declared outputs."""
-    if not isinstance(result, dict):
-        raise _result_issue("result", "object", _actual_type(result), "type")
-    try:
-        json.dumps(result, ensure_ascii=False, allow_nan=False)
-    except (TypeError, ValueError):
-        raise _result_issue("result", "JSON-serializable object", _actual_type(result), "not_serializable")
-    outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else result
+def validate_package_result(result: Any, declared_outputs: Sequence[Mapping[str, Any]] | Mapping[str, Any] | None) -> Any:
     issues: list[InputIssue] = []
-    for spec in declared_outputs or ():
-        if not isinstance(spec, Mapping):
-            continue
-        key = spec.get("key")
-        if not isinstance(key, str) or not key.strip():
-            continue
-        path = f"outputs.{key}"
-        required = spec.get("required", True) is not False
-        if key not in outputs or _is_missing(outputs[key]):
-            if required:
-                issues.append(_issue(path, _describe(spec, _field_kind(spec)), "missing", "required"))
-            continue
-        _check_value(path, spec, outputs[key], issues)
+    if not isinstance(result, dict):
+        issues.append(_issue("result", "object", _actual_type(result), "type"))
+    else:
+        _check_json("result", result, issues)
+        outputs = result.get("outputs", result)
+        if isinstance(declared_outputs, Mapping):
+            _check_value("outputs", {"type": "object", **declared_outputs}, outputs, issues)
+        elif declared_outputs:
+            if not isinstance(outputs, dict):
+                issues.append(_issue("outputs", "object", _actual_type(outputs), "type"))
+            else:
+                for spec in declared_outputs:
+                    if not isinstance(spec, Mapping) or not isinstance(spec.get("key"), str):
+                        continue
+                    key = spec["key"]
+                    path = f"outputs.{key}"
+                    if key not in outputs:
+                        if spec.get("required", True) is not False:
+                            issues.append(_issue(path, _describe(spec, _field_kind(spec)), "missing", "required"))
+                    else:
+                        _check_value(path, spec, outputs[key], issues)
     if issues:
-        first = issues[0]
-        raise ApiError(
-            500,
-            PACKAGE_OUTPUT_INVALID,
-            f"场景包结果不符合声明: {first.message}",
-            details={
-                "fieldPath": first.fieldPath,
-                "expected": first.expected,
-                "actualType": first.actualType,
-                "issueCode": first.code,
-                "issues": [item.as_dict() for item in issues],
-            },
-            outcome="failed",
-            recovery="check_package_executor",
-        )
+        _raise_issues(PACKAGE_OUTPUT_INVALID, issues, prefix="场景包结果不符合声明")
     return result
 
 
-def validate_package_worker_output(output: Any, declared_outputs: Sequence[Mapping[str, Any]] | None) -> Any:
-    """Validate the worker's `{result: ...}` payload without changing legacy success shapes."""
+def validate_package_worker_output(output: Any, declared_outputs: Sequence[Mapping[str, Any]] | Mapping[str, Any] | None) -> Any:
+    issues: list[InputIssue] = []
     if not isinstance(output, dict):
-        raise _result_issue("result", "object", _actual_type(output), "type")
-    result = output.get("result")
-    if result is None:
-        if declared_outputs:
-            raise _result_issue("outputs", "object", "missing", "required")
-        return output
-    validate_package_result(result, declared_outputs)
+        issues.append(_issue("result", "object", _actual_type(output), "type"))
+    else:
+        _check_json("result", output, issues)
+        if "result" not in output:
+            issues.append(_issue("result", "object", "missing", "required"))
+    if issues:
+        _raise_issues(PACKAGE_OUTPUT_INVALID, issues, prefix="场景包结果不符合声明")
+    validate_package_result(output["result"], declared_outputs)
     return output

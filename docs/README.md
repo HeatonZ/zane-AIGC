@@ -99,6 +99,8 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-27：[Package 输入/返回校验 BLOCK 修复](superpowers/plans/2026-12-27-package-input-validation.md) — PR #352 的 action、窄转换、递归 schema、管理员 HTTP 与输出安全错误验证报告。
+
 - 2026-12-27：[变更风险等级与返工预防规则](superpowers/plans/2026-12-27-rework-prevention-gates.md) — 在 AGENTS.md 落地 A/B/C 定级与返工预防硬规则，新增两份自检模板并把 PR 模板补成可核验字段，现有门禁不削弱。
 - 2026-12-26：[故事工坊反同质化改造](superpowers/plans/2026-12-26-story-video-anti-homogenization.md) — 拆开 `story_video` 各赛道打脸门禁、清理提示词旧案例锚定词，并在 `ideate_topics` / `write_story` 引入基于近期已入库故事的结构级防重复机制（`story_video` v3.7.0）。
 - 2026-12-25：[短剧工坊放宽单段支持 3 个声音/说话人](superpowers/plans/2026-12-25-drama-studio-3-voices.md) — 统一 `MAX_SPEAKERS_PER_SEGMENT` / `MAX_VOICES_PER_SEGMENT` 为 3，放宽预检与分镜截断，补齐显式台词资产绑定与 3 路音色优先级。
