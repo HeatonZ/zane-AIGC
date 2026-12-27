@@ -1212,6 +1212,7 @@ class PackageRuntime:
         fallback_reason: str | None = None
         if backend == "concat":
             timeout_reason = "concat_timeout"
+            commit = concat_backend.ExportCommit()
 
             async def export() -> dict[str, Any]:
                 nonlocal timeout_reason
@@ -1222,12 +1223,14 @@ class PackageRuntime:
                 timeout_reason = "concat_busy"
                 async with self._concat_lock:
                     timeout_reason = "concat_timeout"
-                    return await self._concat_export(plan, execution, segments)
+                    return await self._concat_export(plan, execution, segments, commit=commit)
 
             try:
                 if execution.is_cancel_requested is not None and execution.is_cancel_requested():
                     raise asyncio.CancelledError()
-                return await concat_backend.with_deadline(export(), _COMPOSE_TIMEOUT_SECONDS, execution.is_cancel_requested)
+                return await concat_backend.with_deadline(
+                    export(), _COMPOSE_TIMEOUT_SECONDS, execution.is_cancel_requested, commit=commit,
+                )
             except TimeoutError:
                 fallback_reason = timeout_reason
             except concat_backend.ConcatBackendError as error:
@@ -1318,79 +1321,76 @@ class PackageRuntime:
 
     async def _concat_export(
         self, plan: dict[str, Any], execution: PackageExecution, segments: list[dict[str, Any]],
+        *, commit: concat_backend.ExportCommit | None = None,
     ) -> dict[str, Any]:
         target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
         target.parent.mkdir(parents=True, exist_ok=True)
-        work_dir = target.parent / f".nle-{uuid4().hex[:8]}"
-        work_dir.mkdir(exist_ok=False)
         url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
-        try:
-            clip_entries = await self._resolve_episode_clips(segments, execution, work_dir)
+        clip_entries: list[tuple[Path, dict[str, Any]]] = []
 
-            async def prepare_plan(
-                project_target: Path, root: Path, entries: list[tuple[Path, dict[str, Any]]] | None = None,
-            ) -> tuple[dict[str, Any], dict[str, Any]]:
-                try:
-                    receipt = await self._write_editing_plan_receipt(
-                        plan, execution, entries if entries is not None else clip_entries, project_target, url,
-                        bgm_path=None, sfx_specs=[], dub_specs=[],
-                        keep_original_audio=True, original_volume=1.0, bgm_volume=0.22, audio_limiter=False,
-                        allowed_root=root, concat_captions=True, media_copy=concat_backend.copy_media,
-                    )
-                    return json.loads((project_target.parent / _EDITING_PLAN_FILENAME).read_bytes()), receipt
-                except ApiError as error:
-                    if error.code != "INVALID_EDITING_PLAN":
-                        reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
-                        raise concat_backend.ConcatBackendError(reason) from error
-                    feature = "canvas_mismatch" if "match the canvas" in error.message else "editing_plan_invalid"
-                    raise concat_backend.ConcatBackendError(f"unsupported_feature:{feature}") from error
-                except (OSError, ValueError) as error:
-                    raise concat_backend.ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
-
-            async def build_plan(project_target: Path, root: Path) -> dict[str, Any]:
-                editing_plan, _receipt = await prepare_plan(project_target, root)
-                return editing_plan
-
-            async def prepare_publication(
-                editing_plan: dict[str, Any], root: Path,
-            ) -> tuple[list[tuple[Path, Path]], dict[str, Any]]:
-                if plan.get("emitEditingPlan") is not True:
-                    return [], {}
-                try:
-                    warning = self._editing_plan_roots_warning(target.parent)
-                    persistent_target = root / "persistent" / _EPISODE_FILENAME
-                    by_id = {media["id"]: media for media in editing_plan["media"]}
-                    frozen_entries = [(Path(by_id[clip["media"]]["path"]), {}) for clip in editing_plan["clips"]]
-                    persistent_plan, receipt = await prepare_plan(persistent_target, root, frozen_entries)
-                    persistent_plan["project"]["dir"] = str(target.parent.resolve())
-                    artifacts: list[tuple[Path, Path]] = []
-                    for media in persistent_plan["media"]:
-                        staged = Path(media["path"])
-                        destination = target.parent / _EDITING_MEDIA_DIR / staged.name
-                        media["path"] = str(destination.resolve())
-                        artifacts.append((staged, destination))
-                    staged_plan = persistent_target.parent / _EDITING_PLAN_FILENAME
-                    staged_plan.write_bytes(canonical_json_bytes(persistent_plan))
-                    artifacts.append((staged_plan, target.parent / _EDITING_PLAN_FILENAME))
-                    return artifacts, {"editingPlan": {
-                        **receipt, "sha256": editing_plan_sha256(persistent_plan),
-                        "warnings": [*receipt["warnings"], *([warning] if warning is not None else [])],
-                    }}
-                except ApiError as error:
+        async def prepare_plan(
+            project_target: Path, root: Path, entries: list[tuple[Path, dict[str, Any]]] | None = None,
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
+            try:
+                receipt = await self._write_editing_plan_receipt(
+                    plan, execution, entries if entries is not None else clip_entries, project_target, url,
+                    bgm_path=None, sfx_specs=[], dub_specs=[],
+                    keep_original_audio=True, original_volume=1.0, bgm_volume=0.22, audio_limiter=False,
+                    allowed_root=root, concat_captions=True, media_copy=concat_backend.copy_media,
+                )
+                return json.loads((project_target.parent / _EDITING_PLAN_FILENAME).read_bytes()), receipt
+            except ApiError as error:
+                if error.code != "INVALID_EDITING_PLAN":
                     reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
                     raise concat_backend.ConcatBackendError(reason) from error
-                except (ValueError, KeyError, TypeError) as error:
-                    raise concat_backend.ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
-                except OSError as error:
-                    raise concat_backend.ConcatBackendError("concat_failed:editing_plan_io") from error
+                feature = "canvas_mismatch" if "match the canvas" in error.message else "editing_plan_invalid"
+                raise concat_backend.ConcatBackendError(f"unsupported_feature:{feature}") from error
+            except (OSError, ValueError) as error:
+                raise concat_backend.ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
 
-            return await concat_backend.export_episode(
-                target, url, build_plan, self._probe_media_info, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
-                is_cancel_requested=execution.is_cancel_requested, prepare_publication=prepare_publication,
-            )
-        finally:
-            if work_dir.resolve().parent == target.parent.resolve() and not work_dir.is_symlink():
-                shutil.rmtree(work_dir)
+        async def build_plan(project_target: Path, root: Path) -> dict[str, Any]:
+            nonlocal clip_entries
+            clip_entries = await self._resolve_episode_clips(segments, execution, root)
+            editing_plan, _receipt = await prepare_plan(project_target, root)
+            return editing_plan
+
+        async def prepare_publication(
+            editing_plan: dict[str, Any], root: Path,
+        ) -> tuple[list[tuple[Path, Path]], dict[str, Any]]:
+            if plan.get("emitEditingPlan") is not True:
+                return [], {}
+            try:
+                warning = self._editing_plan_roots_warning(target.parent)
+                persistent_target = root / "persistent" / _EPISODE_FILENAME
+                by_id = {media["id"]: media for media in editing_plan["media"]}
+                frozen_entries = [(Path(by_id[clip["media"]]["path"]), {}) for clip in editing_plan["clips"]]
+                persistent_plan, receipt = await prepare_plan(persistent_target, root, frozen_entries)
+                persistent_plan["project"]["dir"] = str(target.parent.resolve())
+                artifacts: list[tuple[Path, Path]] = []
+                for media in persistent_plan["media"]:
+                    staged = Path(media["path"])
+                    destination = target.parent / _EDITING_MEDIA_DIR / staged.name
+                    media["path"] = str(destination.resolve())
+                    artifacts.append((staged, destination))
+                staged_plan = persistent_target.parent / _EDITING_PLAN_FILENAME
+                staged_plan.write_bytes(canonical_json_bytes(persistent_plan))
+                artifacts.append((staged_plan, target.parent / _EDITING_PLAN_FILENAME))
+                return artifacts, {"editingPlan": {
+                    **receipt, "sha256": editing_plan_sha256(persistent_plan),
+                    "warnings": [*receipt["warnings"], *([warning] if warning is not None else [])],
+                }}
+            except ApiError as error:
+                reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
+                raise concat_backend.ConcatBackendError(reason) from error
+            except (ValueError, KeyError, TypeError) as error:
+                raise concat_backend.ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
+            except OSError as error:
+                raise concat_backend.ConcatBackendError("concat_failed:editing_plan_io") from error
+
+        return await concat_backend.export_episode(
+            target, url, build_plan, self._probe_media_info, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+            is_cancel_requested=execution.is_cancel_requested, prepare_publication=prepare_publication, commit=commit,
+        )
 
     async def _compose_episode_ffmpeg(
         self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event,

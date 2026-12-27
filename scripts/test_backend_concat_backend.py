@@ -5,6 +5,7 @@ import contextlib
 import ctypes
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -1247,6 +1248,352 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                         self.assert_previous_export(target, snapshots, existing, emit=True)
                         self.assertEqual(len(self.ffmpeg_calls), calls_before)
                     await self.assert_clean()
+
+    async def test_partial_backup_disposal_retries_without_reverting_committed_artifacts(self) -> None:
+        from backend.domains.packages import concat_backend
+        execution, target, _snapshots = self.previous_export("backup-disposal-transient", True, emit=True)
+        original = concat_backend.shutil.rmtree
+        attempts = 0
+
+        def remove(path, *args, **kwargs):
+            nonlocal attempts
+            if Path(path).name.startswith(".concat-backup-"):
+                attempts += 1
+                if attempts == 1:
+                    (Path(path) / "0").unlink()
+                    raise PermissionError("transient backup cleanup lock")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(concat_backend.shutil, "rmtree", side_effect=remove):
+            try:
+                result = await self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False), execution=execution)
+            except Exception as error:
+                self.fail(f"partial disposal changed a committed export into {type(error).__name__}")
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertIn(b"FAKE:", target.read_bytes())
+        self.assertEqual(attempts, 2)
+        receipt = json.loads((target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["outputSha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        persistent = json.loads((target.parent / "editing_plan_v1.json").read_bytes())
+        self.assertEqual(result["editingPlan"]["sha256"], editing_plan_sha256(persistent))
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_permanent_postcommit_backup_lock_keeps_a_consistent_export_and_reports_gc_warning(self) -> None:
+        from backend.domains.packages import concat_backend
+        execution, target, snapshots = self.previous_export("backup-disposal-permanent", True, emit=False)
+        original = concat_backend.shutil.rmtree
+        attempts = 0
+
+        def remove(path, *args, **kwargs):
+            nonlocal attempts
+            if Path(path).name.startswith(".concat-backup-"):
+                attempts += 1
+                (Path(path) / "0").unlink(missing_ok=True)
+                raise PermissionError("persistent backup cleanup lock")
+            return original(path, *args, **kwargs)
+
+        messages = io.StringIO()
+        with mock.patch.object(concat_backend.shutil, "rmtree", side_effect=remove), \
+             contextlib.redirect_stderr(messages):
+            try:
+                result = await self.compose(self.plan(exportBackendFallback=False), execution=execution)
+            except Exception as error:
+                self.fail(f"postcommit disposal triggered rollback or fallback: {type(error).__name__}")
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertEqual(attempts, 3)
+        self.assertIn("concat_failed:backup_cleanup", messages.getvalue())
+        self.assertIn(b"FAKE:", target.read_bytes())
+        receipt_path = target.parent / "edit_result.json"
+        receipt = json.loads(receipt_path.read_bytes())
+        self.assertEqual(receipt["outputSha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        self.assertEqual(result["editResult"]["sha256"], hashlib.sha256(receipt_path.read_bytes()).hexdigest())
+        self.assertEqual(self.ffmpeg_calls, [])
+        self.assertEqual(list(target.parent.glob(".concat-job-*")), [])
+        backups = list(target.parent.glob(".concat-backup-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "1").read_bytes(), snapshots["edit_result.json"])
+        self.assertTrue(backups[0].resolve().is_relative_to(self.runtime._export_root))
+        original(backups[0])
+        await self.assert_clean()
+
+    async def test_failed_rollback_preserves_backups_and_can_retry_only_unrestored_artifacts(self) -> None:
+        from backend.domains.packages import concat_backend
+        execution, target, snapshots = self.previous_export("cleanup-rollback-recovery", True, emit=False)
+        original_close = concat_backend._McpClient.close
+        original_publication = concat_backend._Publication
+        original_replace = os.replace
+        publications = []
+        closes = 0
+
+        def publication(root):
+            created = original_publication(root)
+            publications.append(created)
+            return created
+
+        async def close(client):
+            nonlocal closes
+            closes += 1
+            await original_close(client)
+            if closes == 1:
+                raise concat_backend.ConcatBackendError("concat_failed:process_tree_cleanup")
+
+        def replace(source, destination):
+            if Path(source).parent.name.startswith(".concat-backup-") and Path(destination) == target:
+                raise PermissionError("old output cannot be restored yet")
+            return original_replace(source, destination)
+
+        with mock.patch.object(concat_backend, "_Publication", side_effect=publication), \
+             mock.patch.object(concat_backend._McpClient, "close", close), \
+             mock.patch.object(concat_backend.os, "replace", side_effect=replace):
+            with self.assertRaises(ApiError) as caught:
+                await self.compose(self.plan(exportBackendFallback=False), execution=execution)
+        self.assertIn("concat_failed:publication_rollback", caught.exception.message)
+        self.assertTrue(caught.exception.message.endswith("concat_failed:publication_rollback"))
+        backups = list(target.parent.glob(".concat-backup-*"))
+        self.assertEqual(len(backups), 1, "failed rollback erased recoverable previous artifacts")
+        self.assertEqual((backups[0] / "0").read_bytes(), snapshots["episode.mp4"])
+        self.assertEqual((target.parent / "edit_result.json").read_bytes(), snapshots["edit_result.json"])
+        self.assertEqual(list(target.parent.glob(".concat-job-*")), [])
+        self.assertEqual(self.ffmpeg_calls, [])
+        publications[0].rollback()
+        publications[0].discard()
+        self.assert_previous_export(target, snapshots, True, emit=False)
+        await self.assert_clean()
+
+    async def test_replacement_failure_and_failed_rollback_keep_recovery_material(self) -> None:
+        from backend.domains.packages import concat_backend
+        execution, target, snapshots = self.previous_export("replacement-rollback-recovery", True, emit=False)
+        original_publication = concat_backend._Publication
+        original_replace = os.replace
+        publications = []
+
+        def publication(root):
+            created = original_publication(root)
+            publications.append(created)
+            return created
+
+        def replace(source, destination):
+            if Path(destination) == target.parent / "edit_result.json":
+                raise PermissionError("cannot publish receipt")
+            if Path(source).parent.name.startswith(".concat-backup-") and Path(destination) == target:
+                raise PermissionError("cannot restore previous video yet")
+            return original_replace(source, destination)
+
+        with mock.patch.object(concat_backend, "_Publication", side_effect=publication), \
+             mock.patch.object(concat_backend.os, "replace", side_effect=replace):
+            with self.assertRaises(ApiError) as caught:
+                await self.compose(self.plan(exportBackendFallback=False), execution=execution)
+        self.assertIn("concat_failed:publication_rollback", caught.exception.message)
+        self.assertTrue(caught.exception.message.endswith("concat_failed:publication_rollback"))
+        backups = list(target.parent.glob(".concat-backup-*"))
+        self.assertEqual(len(backups), 1, "publication failure erased its failed-rollback backups")
+        self.assertEqual((backups[0] / "0").read_bytes(), snapshots["episode.mp4"])
+        self.assertEqual((target.parent / "edit_result.json").read_bytes(), snapshots["edit_result.json"])
+        self.assertEqual(self.ffmpeg_calls, [])
+        publications[0].rollback()
+        publications[0].discard()
+        self.assert_previous_export(target, snapshots, True, emit=False)
+        await self.assert_clean()
+
+    async def test_failed_backup_disposal_after_rollback_does_not_mask_the_original_cleanup_error(self) -> None:
+        from backend.domains.packages import concat_backend
+        execution, target, snapshots = self.previous_export("rollback-gc-warning", True, emit=False)
+        original_close = concat_backend._McpClient.close
+        original_remove = concat_backend.shutil.rmtree
+        closes = 0
+
+        async def close(client):
+            nonlocal closes
+            closes += 1
+            await original_close(client)
+            if closes == 1:
+                raise concat_backend.ConcatBackendError("concat_failed:process_tree_cleanup")
+
+        def remove(path, *args, **kwargs):
+            if Path(path).name.startswith(".concat-backup-"):
+                raise PermissionError("rollback backup GC is locked")
+            return original_remove(path, *args, **kwargs)
+
+        messages = io.StringIO()
+        with mock.patch.object(concat_backend._McpClient, "close", close), \
+             mock.patch.object(concat_backend.shutil, "rmtree", side_effect=remove), \
+             contextlib.redirect_stderr(messages):
+            try:
+                await self.compose(self.plan(exportBackendFallback=False), execution=execution)
+            except ApiError as error:
+                self.assertIn("concat_failed:process_tree_cleanup", error.message)
+            except Exception as error:
+                self.fail(f"backup disposal masked the original error: {type(error).__name__}")
+            else:
+                self.fail("failed process cleanup unexpectedly succeeded")
+        self.assert_previous_export(target, snapshots, True, emit=False)
+        self.assertIn("concat_failed:backup_cleanup", messages.getvalue())
+        self.assertEqual(self.ffmpeg_calls, [])
+        for root in target.parent.glob(".concat-backup-*"):
+            self.assertTrue(root.resolve().is_relative_to(self.runtime._export_root))
+            original_remove(root)
+        await self.assert_clean()
+
+    async def test_postcommit_cancel_callback_and_deadline_cannot_turn_success_into_fallback_or_rollback(self) -> None:
+        from backend.domains.packages import concat_backend
+        original = concat_backend._Publication.discard
+        for mode in ("task", "callback", "deadline"):
+            cancelled = False
+            execution, target, _snapshots = self.previous_export(f"postcommit-{mode}", True, emit=False)
+            execution = PackageExecution("drama_studio", execution.package_run_id, self.owner, self.owner.user_id,
+                                         is_cancel_requested=lambda: cancelled)
+            injected = False
+
+            def discard(publication):
+                nonlocal cancelled, injected
+                original(publication)
+                if not injected:
+                    injected = True
+                    if mode == "task":
+                        pending.cancel()
+                    elif mode == "callback":
+                        cancelled = True
+                    else:
+                        time.sleep(0.9)
+
+            with self.subTest(mode=mode), mock.patch.object(concat_backend._Publication, "discard", discard), \
+                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
+                try:
+                    result = await pending
+                except BaseException as error:
+                    self.fail(f"committed export became {type(error).__name__} in {mode} mode")
+                self.assertTrue(injected)
+                self.assertEqual(result["exportBackend"], "concat")
+                self.assertNotIn("fallbackReason", result)
+                self.assertIn(b"FAKE:", target.read_bytes())
+                receipt = json.loads((target.parent / "edit_result.json").read_bytes())
+                self.assertEqual(receipt["outputSha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+                self.assertEqual(self.ffmpeg_calls, [])
+                await self.assert_clean()
+
+    async def test_materialized_concat_assets_are_cleaned_inside_the_job_before_publication_commits(self) -> None:
+        from backend.domains.packages import concat_backend
+        materialized: list[Path] = []
+        original_remove = concat_backend.shutil.rmtree
+
+        async def materialize(_reference, _kind, _execution, directory, name):
+            path = directory / f"{name}.mp4"
+            path.write_bytes(self.source_one.read_bytes())
+            materialized.append(path)
+            return path
+
+        def remove(path, *args, **kwargs):
+            if Path(path).name.startswith(".nle-"):
+                raise PermissionError("postcommit legacy workspace cleanup is locked")
+            return original_remove(path, *args, **kwargs)
+
+        with mock.patch.object(self.runtime, "_materialize_story_media", side_effect=materialize), \
+             mock.patch.object(concat_backend.shutil, "rmtree", side_effect=remove):
+            try:
+                result = await self.compose(self.plan(exportBackendFallback=False, segments=[{
+                    "runId": "source-run", "files": ["/api/v1/self/assets/synthetic/versions/1/media"],
+                }]))
+            except Exception as error:
+                self.fail(f"materialized asset cleanup escaped the commit boundary: {type(error).__name__}")
+        root = Path(next(item["root"] for item in self.events() if item["event"] == "started"))
+        self.assertTrue(materialized)
+        self.assertTrue(all(path.is_relative_to(root) and not path.exists() for path in materialized))
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_failed_rollback_still_allows_the_required_ffmpeg_fallback_and_keeps_recovery_material(self) -> None:
+        from backend.domains.packages import concat_backend
+        execution, target, snapshots = self.previous_export("rollback-ffmpeg-fallback", True, emit=False)
+        original_close = concat_backend._McpClient.close
+        original_replace = os.replace
+        closes = 0
+
+        async def close(client):
+            nonlocal closes
+            closes += 1
+            await original_close(client)
+            if closes == 1:
+                raise concat_backend.ConcatBackendError("concat_failed:process_tree_cleanup")
+
+        def replace(source, destination):
+            if Path(source).parent.name.startswith(".concat-backup-") and Path(destination) == target:
+                raise PermissionError("old output restore is locked")
+            return original_replace(source, destination)
+
+        with mock.patch.object(concat_backend._McpClient, "close", close), \
+             mock.patch.object(concat_backend.os, "replace", side_effect=replace):
+            result = await self.compose(self.plan(), execution=execution)
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertEqual(result["fallbackReason"], "concat_failed:publication_rollback")
+        self.assertEqual(target.read_bytes(), b"\x00\x00\x00\x18ftypmp42FFMPEG")
+        receipt = json.loads((target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["exportBackend"], "ffmpeg")
+        self.assertEqual(receipt["outputSha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        backups = list(target.parent.glob(".concat-backup-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "0").read_bytes(), snapshots["episode.mp4"])
+        self.assertEqual(list(target.parent.glob(".concat-job-*")), [])
+        self.assertTrue(backups[0].resolve().is_relative_to(self.runtime._export_root))
+        concat_backend.shutil.rmtree(backups[0])
+        await self.assert_clean()
+
+    async def test_timeout_and_cancel_keep_the_original_outcome_when_rollback_is_locked(self) -> None:
+        from backend.domains.packages import concat_backend
+        original_close = concat_backend._McpClient.close
+        original_publication = concat_backend._Publication
+        original_replace = os.replace
+        for cancel in (True, False):
+            execution, target, snapshots = self.previous_export(f"rollback-lock-{cancel}", True, emit=False)
+            started = asyncio.Event()
+            closes = 0
+            publications = []
+
+            def publication(root):
+                created = original_publication(root)
+                publications.append(created)
+                return created
+
+            async def close(client):
+                nonlocal closes
+                closes += 1
+                await original_close(client)
+                if closes == 1:
+                    started.set()
+                    await asyncio.Event().wait()
+
+            def replace(source, destination):
+                if Path(source).parent.name.startswith(".concat-backup-") and Path(destination) == target:
+                    raise PermissionError("prior output restore is locked")
+                return original_replace(source, destination)
+
+            with self.subTest(cancel=cancel), mock.patch.object(concat_backend, "_Publication", side_effect=publication), \
+                 mock.patch.object(concat_backend._McpClient, "close", close), \
+                 mock.patch.object(concat_backend.os, "replace", side_effect=replace), \
+                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
+                await asyncio.wait_for(started.wait(), 2)
+                if cancel:
+                    pending.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+                else:
+                    with self.assertRaises(ApiError) as caught:
+                        await pending
+                    self.assertEqual(caught.exception.status_code, 504)
+                    self.assertIn("concat_timeout", caught.exception.message)
+                self.assertEqual(list(target.parent.glob(".concat-job-*")), [])
+                backups = list(target.parent.glob(".concat-backup-*"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual((backups[0] / "0").read_bytes(), snapshots["episode.mp4"])
+                self.assertEqual((target.parent / "edit_result.json").read_bytes(), snapshots["edit_result.json"])
+                self.assertEqual(self.ffmpeg_calls, [])
+            publications[0].rollback()
+            publications[0].discard()
+            self.assert_previous_export(target, snapshots, True, emit=False)
+            await self.assert_clean()
 
     async def test_new_persistent_plan_publication_failure_removes_all_new_artifacts(self) -> None:
         from backend.domains.packages import concat_backend

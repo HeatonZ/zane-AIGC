@@ -24,6 +24,7 @@ import threading
 from typing import Any
 from uuid import uuid4
 
+from backend.core.logging import log
 from backend.js_worker.process_limits import JobObjectGuard, assign_process, create_job_object
 
 from .editing_plan import editing_plan_sha256, validate_editing_plan
@@ -44,6 +45,11 @@ class ConcatBackendError(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ExportCommit:
+    def __init__(self) -> None:
+        self.result: dict[str, Any] | None = None
 
 
 def unsupported_feature(plan: dict[str, Any]) -> str | None:
@@ -105,6 +111,8 @@ async def with_deadline(
     operation: Awaitable[Any],
     timeout_seconds: float,
     is_cancel_requested: Callable[[], bool] | None = None,
+    *,
+    commit: ExportCommit | None = None,
 ) -> Any:
     task = asyncio.ensure_future(operation)
 
@@ -118,15 +126,21 @@ async def with_deadline(
         if is_cancel_requested is not None and is_cancel_requested():
             raise asyncio.CancelledError()
         done, _pending = await asyncio.wait(tasks, timeout=timeout_seconds, return_when=asyncio.FIRST_COMPLETED)
+        if commit is not None and commit.result is not None:
+            return commit.result
         if watcher is not None and watcher in done:
             watcher.result()
             raise asyncio.CancelledError()
         if task not in done:
             raise TimeoutError()
         return task.result()
+    except asyncio.CancelledError:
+        if commit is not None and commit.result is not None:
+            return commit.result
+        raise
     finally:
         for pending in tasks:
-            if not pending.done():
+            if not pending.done() and not (pending is task and commit is not None and commit.result is not None):
                 pending.cancel()
         cleanup = asyncio.gather(*tasks, return_exceptions=True)
         cancelled = False
@@ -135,7 +149,7 @@ async def with_deadline(
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
                 cancelled = True
-        if cancelled:
+        if cancelled and (commit is None or commit.result is None):
             raise asyncio.CancelledError()
 
 
@@ -438,10 +452,13 @@ class _Publication:
         self.previous: dict[Path, Path | None] = {}
         self.published: list[Path] = []
         self.created_dirs: list[Path] = []
+        self.state = "rollback_pending"
 
     def rollback(self) -> None:
+        if self.state == "committed":
+            raise ConcatBackendError("concat_failed:publication_committed")
         rollback_errors: list[OSError] = []
-        for destination in reversed(self.published):
+        for destination in reversed(self.published.copy()):
             try:
                 backup = self.previous[destination]
                 if backup is None:
@@ -450,16 +467,43 @@ class _Publication:
                     os.replace(backup, destination)
             except OSError as error:
                 rollback_errors.append(error)
+            else:
+                self.published.remove(destination)
+        for directory in reversed(self.created_dirs.copy()):
+            try:
+                directory.rmdir()
+            except FileNotFoundError:
+                self.created_dirs.remove(directory)
+            except OSError as error:
+                rollback_errors.append(error)
+            else:
+                self.created_dirs.remove(directory)
         if rollback_errors:
+            self.state = "rollback_failed"
+            log("warn", "package.concat.publication_rollback", packageRunId=self.export_root.name,
+                backup=self.backup_dir.name, reason="concat_failed:publication_rollback")
             raise ConcatBackendError("concat_failed:publication_rollback") from rollback_errors[0]
-        self.published.clear()
-        for directory in reversed(self.created_dirs):
-            directory.rmdir()
-        self.created_dirs.clear()
+        self.state = "rolled_back"
+
+    def commit(self) -> None:
+        if self.state != "rollback_pending":
+            raise ConcatBackendError("concat_failed:publication_state")
+        self.state = "committed"
 
     def discard(self) -> None:
-        _check_temporary_root(self.backup_dir, self.export_root, ".concat-backup-")
-        shutil.rmtree(self.backup_dir)
+        if self.state not in ("committed", "rolled_back"):
+            raise ConcatBackendError("concat_failed:publication_rollback_pending")
+        for attempt in range(3):
+            try:
+                _check_temporary_root(self.backup_dir, self.export_root, ".concat-backup-")
+                shutil.rmtree(self.backup_dir)
+                return
+            except FileNotFoundError:
+                return
+            except (OSError, ConcatBackendError):
+                if attempt == 2:
+                    log("warn", "package.concat.backup_cleanup", packageRunId=self.export_root.name,
+                        backup=self.backup_dir.name, reason="concat_failed:backup_cleanup")
 
 
 async def _publish_artifacts(
@@ -496,10 +540,8 @@ async def _publish_artifacts(
             publication.published.append(destination)
         return publication
     except BaseException:
-        try:
-            publication.rollback()
-        finally:
-            publication.discard()
+        publication.rollback()
+        publication.discard()
         raise
 
 
@@ -514,7 +556,10 @@ async def export_episode(
     prepare_publication: Callable[
         [dict[str, Any], Path], Awaitable[tuple[list[tuple[Path, Path]], dict[str, Any]]]
     ] | None = None,
+    commit: ExportCommit | None = None,
 ) -> dict[str, Any]:
+    commit = commit if commit is not None else ExportCommit()
+
     async def export() -> dict[str, Any]:
         export_root = target.parent.resolve()
         job_root = export_root / f".concat-job-{uuid4().hex}"
@@ -619,15 +664,17 @@ async def export_episode(
             await cleanup()
             if is_cancel_requested is not None and is_cancel_requested():
                 raise asyncio.CancelledError()
-            publication.discard()
-            publication = None
-            completed = True
-            return {
+            result = {
                 "url": base_url, "segments": len(plan["clips"]), "mode": "concat", "durationSec": duration,
                 "audioLimiter": False, "exportBackend": "concat",
                 "editResult": {"url": f"{base_url}?file=edit_result.json", "sha256": receipt_digest},
                 **result_fields,
             }
+            publication.commit()
+            commit.result = result
+            completed = True
+            publication.discard()
+            return result
         except (OSError, ValueError) as error:
             raise ConcatBackendError("concat_failed:export_io") from error
         finally:
@@ -639,10 +686,10 @@ async def export_episode(
                     try:
                         await cleanup()
                     finally:
-                        if publication is not None:
+                        if publication is not None and publication.state == "rolled_back":
                             publication.discard()
 
     try:
-        return await with_deadline(export(), timeout_seconds, is_cancel_requested)
+        return await with_deadline(export(), timeout_seconds, is_cancel_requested, commit=commit)
     except TimeoutError as error:
         raise ConcatBackendError("concat_timeout") from error
