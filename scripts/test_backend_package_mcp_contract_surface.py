@@ -68,9 +68,10 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # v3.8.0 (2026-12-28): story_video retired ideate_topics/write_story/adapt_source;
     # drama_studio then retired ideate_topics/create_story/adapt_long_text/design_short_video.
     # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
-    "combined": "1668ea90322306dedd6e006f826534ace853ddbc9cd4c5d185127b7492061f12",
+    # render_episode adds one drama_studio action schema; refresh projected_actions/combined.
+    "combined": "b744e35437143ed0c9839ef9ad2f65da2c7cc915905f59afd8a21c555ba71f3a",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "8fade06701999f9ec5cd0d5c248d8310a7bdf384a179b213cb30e2f715ad7167",
+    "projected_actions": "a80d24b473bf98dedc53606526174ce46b53511610cccbcbc7d2d891a02765ff",
     "projected_resources": "8536f6c424e25fdd8262f8cf02bea1fcf657809d2c149f3ea75f79bcc24e1210",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
