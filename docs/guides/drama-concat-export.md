@@ -8,6 +8,8 @@
 
 `auto_j_cut_sec` 是 manifest、整集合片 stage 与 MCP action 的可选 number，**默认保持 0.2 秒**，范围按既有规则夹取到 0–2。自动值仅加在第二个业务分段起的第一个 subclip；首段和同一分段内部的后续 subclips 不加。传 **0 关闭自动 J-cut**。显式剪辑单的 J/L cut 仍按旧规则处理，本 R3 不重写这些规则。
 
+HTTP/MCP admission 使用包＋顶层字段兼容白名单：此可选字段的历史字符串保持原样交给既有 JS `Number` 规则；null/缺省仍为 0.2，空串/空白串按旧规则为 0，非有限或非法数字字符串仍按旧规则为 0.2。`export_backend` 的 null/空串同样保留至 JS，仍选择 FFmpeg；仅空白的 backend 非法。其他包、嵌套字段、required 字段和输出不使用这条白名单，其他 optional number/select 的 null/空白拒绝语义不变。
+
 Concat 可表达子集的示例参数：
 
 ```json

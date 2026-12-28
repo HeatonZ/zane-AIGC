@@ -1316,17 +1316,40 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                     started.set()
                     await asyncio.Event().wait()
 
+            real_wait = asyncio.wait
+            deadline_calls = 0
+            observed_timeouts = []
+
+            async def gated_wait(tasks, *, timeout=None, **kwargs):
+                nonlocal deadline_calls
+                deadline_calls += 1
+                observed_timeouts.append(timeout)
+                if deadline_calls == 1:
+                    return await real_wait(tasks, timeout=None, **kwargs)
+                pending = asyncio.create_task(real_wait(tasks, timeout=None, **kwargs))
+                gate = asyncio.create_task(started.wait())
+                done, _ = await real_wait({pending, gate}, return_when=asyncio.FIRST_COMPLETED)
+                if gate in done:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+                    return await real_wait(tasks, timeout=timeout, **kwargs)
+                gate.cancel()
+                await asyncio.gather(gate, return_exceptions=True)
+                return pending.result()
+
             with self.subTest(existing=existing), mock.patch.object(concat_backend._McpClient, "close", slow_close), \
+                 mock.patch.object(concat_backend.asyncio, "wait", gated_wait), \
                  mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
                 pending = asyncio.create_task(self.compose(
-                    self.plan(exportBackendFallback=False, emitEditingPlan=True), execution=execution, child=True,
+                    self.plan(exportBackendFallback=False, emitEditingPlan=True), execution=execution, child=True, delay=0.5,
                 ))
-                await asyncio.wait_for(started.wait(), 2)
+                await asyncio.wait_for(started.wait(), 8)
                 self.assertIn(b"FAKE:", target.read_bytes(), "timeout did not exercise the post-publication phase")
                 with self.assertRaises(ApiError) as caught:
                     await asyncio.wait_for(pending, 2)
                 self.assertEqual(caught.exception.status_code, 504)
                 self.assertIn("concat_timeout", caught.exception.message)
+                self.assertEqual(observed_timeouts, [0.8, 0.8])
                 self.assert_previous_export(target, snapshots, existing, emit=True)
                 self.assertEqual(self.ffmpeg_calls, [])
                 await self.assert_clean()

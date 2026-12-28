@@ -91,6 +91,8 @@ _DRAMA_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
     numeric_text_fields=frozenset({"target_seconds"}),
     json_text_fields=frozenset({"dialogue"}),
     ratio_fields=frozenset({"ratio"}),
+    auto_j_cut_fields=frozenset({"auto_j_cut_sec"}),
+    empty_select_defaults={"export_backend": "ffmpeg"},
 )
 
 

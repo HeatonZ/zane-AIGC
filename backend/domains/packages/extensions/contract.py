@@ -36,6 +36,8 @@ class InputCompatibilityPolicy:
     numeric_text_fields: frozenset[str] = frozenset()
     json_text_fields: frozenset[str] = frozenset()
     ratio_fields: frozenset[str] = frozenset()
+    auto_j_cut_fields: frozenset[str] = frozenset()
+    empty_select_defaults: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

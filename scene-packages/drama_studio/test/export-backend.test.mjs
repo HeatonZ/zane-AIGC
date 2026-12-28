@@ -105,7 +105,8 @@ describe("assemble_episode export_backend contract", () => {
 
   test("default auto J-cut remains 0.2 only from the second business segment, not within subclips; zero disables it", async () => {
     for (const export_backend of [undefined, "concat"]) {
-      for (const auto_j_cut_sec of [undefined, 0, 0.2]) {
+      for (const [auto_j_cut_sec, expectedJ] of [[undefined, 0.2], [null, 0.2], [0, 0], [0.2, 0.2],
+        ["", 0], [" ", 0], ["0", 0], ["0.2", 0.2], [" 0.2 ", 0.2], ["1e-1", 0.1], ["bogus", 0.2], ["0x1", 1]]) {
         const mock = await setup();
         const key = episodeStoreKey(mock.inputs.series, "1");
         const episode = (await mock.framework.store.get(key)).value;
@@ -121,7 +122,7 @@ describe("assemble_episode export_backend contract", () => {
         await mock.pkg.run({ action: "assemble_episode", inputs: { ...mock.inputs, auto_j_cut_sec, export_backend } });
         const entries = mock.exportPlans[0].segments;
         expect(entries.map(entry => entry.runId)).toEqual(["first-a", "first-b", "second-a", "second-b"]);
-        expect(entries.map(entry => entry.jCutSec ?? 0)).toEqual([0, 0, auto_j_cut_sec === 0 ? 0 : 0.2, 0]);
+        expect(entries.map(entry => entry.jCutSec ?? 0)).toEqual([0, 0, expectedJ, 0]);
         expect(entries.some(entry => Object.hasOwn(entry, "lCutSec"))).toBe(false);
       }
     }

@@ -86,3 +86,12 @@
 - 结果、测试数、真实smoke、变异、评审与精确head记录在PR描述/Conversation；此计划不使用历史结果冒充最终验收。
 - 裁决：真实 captions_add 会在同一 timeline 中产生 text clips；完整快照保留它们，视频顺序单独验证，字幕按计划内容/时长校验。不能把 caption 当多余视频拒绝，也不能忽略未知 clip。
 - 最终候选前静态检查通过，lint 有两条既有 no-useless-fallback-in-spread 警告；144 组 FFmpeg 完整指令/filtergraph/估计片长与当前 origin/main 精确一致。
+
+## 855d708 独立评审 BLOCK 二阶回归
+
+- 原失败：新 number/select 声明在用户/管理 HTTP、MCP admission 拒绝历史 auto_j 字符串/null/空串及 backend null/空串；补真实三入口红测，不以 JS 单测代替入口证据。
+- 条件修复：仅可选顶层 drama_studio 字段使用兼容白名单；保留原 payload 给 JS 的旧转换规则，其他包/嵌套/required/输出不放宽。原 optional null/空白拒绝测试保持不变。
+- 合法邻域/新增风险：数字 0/0.2/1/2，旧数字/空白/非法数字字符串的默认语义，backend 精确 null/空串默认 vs 仅空白/大小写错拒绝；逐入口验证 worker payload 或拒绝无新 run/worker。
+- 原 CI 失败：855d708 全量 Python 1230 项，1 error/1 skipped；cleanup 专项 0.8s deadline 覆盖准备/启动阶段，负载下未到待验证阶段就超时。改为阶段门控后的真实 asyncio.wait deadline，仍使用传入 0.8s，并以大于它的导出延时证明测试不依赖快启动；旧 post-publication/回滚/进程树断言全部保留，不改生产 timeout。
+- 本次 delta 后重新提交并跑新精确 head 的 ci:local；855d708 失败不作为完成证据。最终 SHA/评审/检查结果仍记录在 PR #363。
+- delta 定向验证：181 Python / 60 JS 通过；7 个 admission/scope 单点变异 KILLED，包括用户 HTTP、管理 HTTP、包 MCP、根 MCP 各自断兼容接线；docs:ai:check/docs:structure:check 通过。

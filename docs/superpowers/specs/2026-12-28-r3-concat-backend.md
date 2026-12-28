@@ -13,6 +13,7 @@
 - `assemble_episode` 的 `export_backend` 为 `ffmpeg`（默认）或 `concat`；缺省/null/空串保留旧 FFmpeg plan；非法值明确拒绝。
 - `export_backend_fallback` 默认 true，仅精确 false 禁用回退。只有 concat plan 添加 `exportBackend/exportBackendFallback`。
 - manifest 全局 inputs、整集合片 stage `inputFields` 和 MCP action `inputFields` 声明 `auto_j_cut_sec`、后端和回退参数。
+- 新声明不收紧历史 wire forms：可选顶层 `drama_studio.auto_j_cut_sec` 的字符串/null 保留给旧 JS `Number`/缺省规则，`export_backend` 的 null/空串保留给 FFmpeg 默认规则。只使用包＋字段白名单；其他 number/select、嵌套、required 和输出仍严格校验。
 - 成功结果返回 `exportBackend`、`editResult {url,sha256}`、实际 `audioLimiter`；回退结果另有 `fallbackReason`。
 - 新增 `effectiveJCutSec`、`effectiveLCutSec` 两个秒数数组，顺序与最终解析的 MP4 clips 一致。J 是原声在时间线上实际提前起声的长度；L 是原声超过该视频 clip 结尾、仍在最终成片范围内的长度。无可听原声则两者均为 0。
 - Concat 成功的两个 effective 数组全为 0，limiter 为 false；请求非零 J/L 或 limiter 不为 false 时不能谎报成功，必须明确回退原因或 fallback=false 错误。
